@@ -52,6 +52,41 @@ describe('编辑抽屉', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it('在第二层确认保存时，返回第一层指出没填的必填项，保留草稿', async () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    function Nested() {
+      const [value, setValue] = useState('原来的');
+      const [inside, setInside] = useState(false);
+      return (
+        <Editor
+          title="连接"
+          draft={{ value }}
+          onClose={onClose}
+          onSave={onSave}
+          inner={inside ? { content: '连接模型', onBack: () => setInside(false) } : null}
+        >
+          <Input aria-label="名称" required value={value} onChange={(event) => setValue(event.target.value)} />
+          <Button type="button" onClick={() => setInside(true)}>查看模型</Button>
+        </Editor>
+      );
+    }
+    renderPage(<Nested />);
+    fireEvent.change(name(), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '查看模型' }));
+    expect(screen.queryByRole('textbox', { name: '名称' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '关闭连接' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '保存' }));
+    const field = await screen.findByRole<HTMLInputElement>('textbox', { name: '名称' });
+    expect(field.validity.valueMissing).toBe(true);
+    expect(screen.queryByText('连接模型')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '填好了' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
   it('改回原样后不再确认', async () => {
     const onClose = vi.fn();
     renderPage(<Page onClose={onClose} />);

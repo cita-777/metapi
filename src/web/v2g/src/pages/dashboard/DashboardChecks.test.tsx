@@ -1,29 +1,33 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, within } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { invalidateDomains } from '@/app/domainResources';
-import { usageLog } from '@/demo/fixtures/usage';
+import { settings } from '@/demo/fixtures/settings';
+import { listUsageLogs, usageLog } from '@/demo/fixtures/usage';
 import { renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
-import { account, downstreamKey, site } from '@/testing/records';
+import { account, channel, downstreamKey, route, site } from '@/testing/records';
 import DashboardPage from '../DashboardPage';
+import LogsPage from '../LogsPage';
 
 setupPageTests();
 
 const logs = 'GET /api/stats/proxy-logs';
 const keys = 'GET /api/downstream-keys';
-const routes = 'GET /api/routes/summary';
+const routes = 'GET /api/routes';
 const empty = { items: [], total: 0 };
 const failed = (message: string) => reply(503, { message });
 const card = async (name: string) => within(await screen.findByRole('region', { name }));
 
-function insights(estimatedCost: number | null) {
+function insights(estimatedCost: number | null, {
+  to = '2026-12-03T00:00:00Z', totalTokens = 30,
+}: { to?: string; totalTokens?: number | null } = {}) {
   const from = '2026-12-01T00:00:00Z';
-  const to = '2026-12-03T00:00:00Z';
   return ({ query }: ServedRequest) => ({
     generatedAt: to, timezone: 'UTC', scope: query.get('scope'), window: { from, to },
     coverage: { from, to, complete: true, unknownAccessCount: 0, missingUsageCount: 0, reason: [], rowBudget: 20_000 },
     calendar: { projectedThrough: null, complete: true, days: [] },
-    samples: [{ ...usageLog('Normal', 0), createdAt: '2026-12-02T23:30:00Z', vendor: 'OpenAI', estimatedCost }],
+    samples: [{ ...usageLog('Normal', 0), createdAt: '2026-12-02T23:30:00Z', vendor: 'OpenAI', estimatedCost, totalTokens }],
     scopeCounts: { all: 1, account: 1, oauth: 0, unknown: 0 },
   });
 }
@@ -71,12 +75,62 @@ it('有调用且费用均为 0 时仍显示整天的趋势和零峰值', async (
   expect(within(chart).getAllByRole('button')).toHaveLength(24);
 });
 
+it.each(['all', 'oauth', 'account'] as const)('%s 总机和小时柱保留渠道，日志查询保留精确的小时起止', async (scope) => {
+  const from = '2026-12-02T22:34:45.678Z';
+  const to = '2026-12-02T23:34:45.678Z';
+  const access = scope === 'all' ? null : scope;
+  server.on({
+    'GET /api/stats/routing-insights': insights(1, { to }),
+    [logs]: { items: [usageLog('Normal', 0)], total: 1 },
+  });
+  const page = renderPage(
+    <Routes>
+      <Route path="/" element={<DashboardPage />} />
+      <Route path="/logs" element={<LogsPage />} />
+    </Routes>,
+    { path: `/?scope=${scope}` },
+  );
+  const board = await card('总机');
+  const link = await board.findByRole('link', { name: /^成功\s*1$/ });
+  expect(link.getAttribute('href')).toBe(access ? `/logs?status=success&access=${access}` : '/logs?status=success');
+  const trend = await card('24h 趋势');
+  const chart = trend.getByRole('group', { name: '近 24 小时每小时消耗' });
+  server.on({
+    [logs]: ({ query }: ServedRequest) => query.get('view') === 'meta'
+      ? { clientOptions: [], sites: [] } : listUsageLogs([], query),
+    'GET /api/settings/runtime': settings,
+    'GET /api/stats/proxy-debug/traces': empty,
+  });
+  fireEvent.click(within(chart).getAllByRole('button').at(-1)!);
+  const target = new URL(page.address(), 'http://localhost');
+  expect(target.pathname).toBe('/logs');
+  expect(target.searchParams.get('access')).toBe(access);
+  expect(target.searchParams.get('from')).toBe(from);
+  expect(target.searchParams.get('to')).toBe(to);
+  await vi.waitFor(() => {
+    const request = server.requests(logs).find(({ query }) => query.get('status') === 'all');
+    expect(request?.query.get('from')).toBe(from);
+    expect(request?.query.get('to')).toBe(to);
+    expect(request?.query.get('accessType')).toBe(access);
+  });
+});
+
 it('有调用但费用缺失时提示没有费用记录，不以空闲时段的 0 作为调用费用', async () => {
   server.on({ 'GET /api/stats/routing-insights': insights(null) });
   renderPage(<DashboardPage />);
   const trend = await card('24h 趋势');
   expect(trend.getByText('近 24 小时的调用没有费用记录')).toBeTruthy();
   expect(trend.queryByRole('group', { name: '近 24 小时每小时消耗' })).toBeNull();
+});
+
+it('有费用但缺少 Token 时，切换指标后提示没有 Token 记录', async () => {
+  server.on({ 'GET /api/stats/routing-insights': insights(1, { totalTokens: null }) });
+  renderPage(<DashboardPage />);
+  const trend = await card('24h 趋势');
+  expect(trend.getByRole('group', { name: '近 24 小时每小时消耗' })).toBeTruthy();
+  fireEvent.click(trend.getByRole('button', { name: 'Token' }));
+  expect(trend.getByText('近 24 小时的调用没有 Token 记录')).toBeTruthy();
+  expect(trend.queryByText('近 24 小时的调用没有费用记录')).toBeNull();
 });
 
 it.each([
@@ -119,10 +173,17 @@ it('密钥和失败记录都没有读到时不报平稳，一次重试只重读�
   const alert = await list.findByRole('alert');
   expect(alert.textContent).toContain('未能核对待处理事项');
   expect(screen.queryByText('运行平稳')).toBeNull();
+  const pi = screen.getByRole('button', { name: '和 π 打个招呼' });
+  expect(pi.querySelector('[data-pi-state]')?.getAttribute('data-pi-state')).toBe('unknown');
+  fireEvent.click(pi);
+  expect(within(pi).getByText('1 条路由可用')).toBeTruthy();
+  expect(within(pi).queryByText(/畅通/)).toBeNull();
 
   server.on({ [keys]: { success: true, items: [] }, [logs]: empty });
   fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
   expect(await screen.findByText('运行平稳')).toBeTruthy();
+  fireEvent.click(pi);
+  expect(within(pi).getByText('1 条路由畅通！')).toBeTruthy();
   expect(list.queryByRole('alert')).toBeNull();
   expect(server.requests(keys)).toHaveLength(2);
   expect(server.requests(logs).filter(({ query }) => query.get('status') === 'failed')).toHaveLength(2);
@@ -130,23 +191,43 @@ it('密钥和失败记录都没有读到时不报平稳，一次重试只重读�
   expect(server.requests(routes)).toHaveLength(0);
 });
 
-it('有无通道记录时必须读到路由摘要，读取失败不能误报没有路由或运行平稳', async () => {
+function noChannelLogs({ query }: ServedRequest) {
   const row = { ...usageLog('Normal', 4), status: 'failed', accountId: null, channelId: null, modelRequested: 'chat' };
+  return query.has('status') ? { items: [row, { ...row, id: 6 }], total: 2 } : empty;
+}
+
+it('有无通道记录时必须读到完整路由，读取失败不能误报没有路由或运行平稳', async () => {
   server.on({
-    [logs]: ({ query }: ServedRequest) => query.has('status') ? { items: [row, { ...row, id: 6 }], total: 2 } : empty,
-    [routes]: failed('路由摘要暂时不可用'),
+    [logs]: noChannelLogs,
+    [routes]: failed('路由暂时不可用'),
   });
   renderPage(<DashboardPage />);
   const list = await card('需要处理');
-  expect((await list.findByRole('alert')).textContent).toContain('路由摘要暂时不可用');
+  expect((await list.findByRole('alert')).textContent).toContain('路由暂时不可用');
   expect(list.queryByText('没有路由')).toBeNull();
   expect(screen.queryByText('运行平稳')).toBeNull();
 
-  server.on({ [routes]: [{ id: 1, enabled: true, modelPattern: 'chat', enabledChannelCount: 1 }] });
+  server.on({ [routes]: [route({ modelPattern: 'chat' })] });
   fireEvent.click(list.getByRole('button', { name: '重试' }));
   expect(await screen.findByText('运行平稳')).toBeTruthy();
   expect(server.requests(routes)).toHaveLength(2);
+  expect(server.requests(routes)[0]?.query.get('view')).toBe('management');
   expect(server.requests(logs)).toHaveLength(2);
+});
+
+it.each(['账号', '站点'])('路由和通道都启用但所属%s已停用时，仍保留模型告警', async (disabled) => {
+  const connection = account({ status: disabled === '账号' ? 'disabled' : 'active' });
+  const source = channel({ site: site({ status: disabled === '站点' ? 'disabled' : 'active' }) });
+  server.on({
+    'GET /api/accounts': { accounts: [connection] },
+    [logs]: noChannelLogs,
+    [routes]: [route({ modelPattern: 'chat', channels: [source] })],
+  });
+  renderPage(<DashboardPage />);
+  const list = await card('需要处理');
+  expect(await list.findByText('路由里没有可用的通道')).toBeTruthy();
+  expect(list.getByRole('link', { name: /模型.*chat/ }).getAttribute('href')).toBe('/routes?edit=1');
+  expect(screen.queryByText('运行平稳')).toBeNull();
 });
 
 it('单独看 OAuth 只依赖本渠道的最近调用，切换时保留总机，失败后清掉旧记录并允许重试', async () => {
@@ -190,6 +271,10 @@ it('同渠道后台刷新失败时保留总机记录，重新核对成功前不�
   expect((await list.findByRole('alert')).textContent).toContain('最近调用没有更新');
   expect(board.getByText('最近 1 次请求')).toBeTruthy();
   expect(screen.queryByText('运行平稳')).toBeNull();
+  const pi = board.getByRole('button', { name: '和 π 打个招呼' });
+  expect(pi.querySelector('[data-pi-state]')?.getAttribute('data-pi-state')).toBe('unknown');
+  fireEvent.click(pi);
+  expect(within(pi).getByText('1 条路由可用')).toBeTruthy();
 
   // 下一次后台刷新会先清空错误，此时仍然只有上次失败时的缓存。
   let finish: () => void;

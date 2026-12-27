@@ -25,7 +25,25 @@ const FILTERS = {
 };
 export type LogFilters = FilterValues<typeof FILTERS>;
 
-/** 换成服务器的查询条件。地址里是本地时间，发出去的是 UTC。 */
+/** 图表和结果徽章共用日志页的筛选参数。时间范围保留绝对时刻，避免回拨时两个本地整点重合。 */
+export function logsPath({ status, access, keyId, range }: {
+  status?: LogView;
+  access?: LogFilters['access'] | 'all';
+  keyId?: number;
+  range?: { start: number; end: number };
+}): string {
+  const params = new URLSearchParams();
+  if (status && status !== 'all') params.set('status', status);
+  if (keyId) params.set('keyId', String(keyId));
+  if (range) {
+    params.set('from', new Date(range.start).toISOString());
+    params.set('to', new Date(range.end).toISOString());
+  }
+  if (access && access !== 'all') params.set('access', access);
+  return params.size ? `/logs?${params}` : '/logs';
+}
+
+/** 手动输入的本地时间和图表传来的绝对时刻都直接转成 UTC，不经过显示用的分钟值。 */
 export function logQuery(filters: LogFilters): InsightLogQuery {
   const { status, accountId, siteId, access, keyId, client, from, to } = filters;
   return {

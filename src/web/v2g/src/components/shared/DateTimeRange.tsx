@@ -3,6 +3,7 @@ import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { formatDateTimeInputValue } from '../../../../dateTime';
 import { useI18n } from '../../../../i18n';
 
 type DatePrecision = 'date' | 'datetime';
@@ -27,8 +28,30 @@ export function normalizeLocalDateInput(value: string, precision: DatePrecision)
   return precision === 'date' ? `${y}-${m}-${d}` : `${y}-${m}-${d}T${h}:${min}`;
 }
 
-/** 地址里的日期和时间，写错的当作没有。 */
-export const readDateTime = (text: string) => normalizeLocalDateInput(text, 'datetime') || null;
+const INSTANT = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+/** 地址兼容手填的本地时间和图表的精确时刻。先校验日历，避免 Date 自动进位到下个月。 */
+export function readDateTime(text: string): string | null {
+  const value = text.trim();
+  const instant = INSTANT.exec(value);
+  if (!instant) return normalizeLocalDateInput(value, 'datetime') || null;
+  return normalizeLocalDateInput(instant[1]!, 'datetime') && Number.isFinite(Date.parse(value)) ? value : null;
+}
+
+/** 精确时刻只在显示和编辑时换成本地时间。回拨后的重复时刻补上时区，便于区分两个同名整点。 */
+function localTime(value: string, editing = false): string {
+  if (!INSTANT.test(value)) return value;
+  const date = new Date(value);
+  const local = formatDateTimeInputValue(date);
+  if (editing) return local;
+  const ms = date.getMilliseconds();
+  const seconds = date.getSeconds() || ms ? ':' + pad(date.getSeconds()) : '';
+  const fraction = ms ? '.' + String(ms).padStart(3, '0') : '';
+  const offset = date.getTimezoneOffset();
+  const zone = offset === new Date(local).getTimezoneOffset() ? ''
+    : ' UTC' + (offset > 0 ? '-' : '+') + pad(Math.floor(Math.abs(offset) / 60)) + ':' + pad(Math.abs(offset) % 60);
+  return local + seconds + fraction + zone;
+}
 
 export function DateTimePicker({ value, onChange, label, emptyLabel = label, precision = 'date', align = 'start', className }: {
   value: string;
@@ -44,7 +67,8 @@ export function DateTimePicker({ value, onChange, label, emptyLabel = label, pre
   const { t, language } = useI18n();
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(value);
+  const input = localTime(value, true);
+  const [draft, setDraft] = useState(input);
   const [error, setError] = useState(false);
   const [month, setMonth] = useState(() => new Date());
   const locale = language === 'en' ? 'en-US' : 'zh-CN';
@@ -56,22 +80,23 @@ export function DateTimePicker({ value, onChange, label, emptyLabel = label, pre
   const apply = () => {
     const next = normalizeLocalDateInput(draft, precision);
     if (next === null) { setError(true); return; }
-    onChange(next);
+    // 打开后直接确认时，不丢掉输入框未显示的秒数或时区。
+    onChange(next === input ? value : next);
     setOpen(false);
   };
   return (
     <Popover open={open} onOpenChange={(next) => {
       if (next) {
-        setDraft(value);
+        setDraft(input);
         setError(false);
-        setMonth(value ? new Date(`${value.slice(0, 10)}T12:00:00`) : new Date());
+        setMonth(input ? new Date(`${input.slice(0, 10)}T12:00:00`) : new Date());
       }
       setOpen(next);
     }}>
       <PopoverTrigger aria-label={t(label)} render={<Button variant="secondary" className={className} />}>
         <CalendarDays />
         <span translate="no">
-          {value.replace('T', ' ') || t(emptyLabel)}
+          {localTime(value).replace('T', ' ') || t(emptyLabel)}
         </span>
       </PopoverTrigger>
       <PopoverContent aria-label={t(label)} align={align} className="w-80 max-w-[calc(100vw-2rem)] max-h-(--available-height) gap-0 overflow-hidden p-0" translate="no">
@@ -123,7 +148,7 @@ export function DateTimePicker({ value, onChange, label, emptyLabel = label, pre
 
 /** 选了时间范围时写在筛选按钮后面的文字，没有选时为 null。 */
 export const dateTimeRangeLabel = (from: string | null, to: string | null) =>
-  from || to ? [from, to].map((value) => (value ?? '').replace('T', ' ')).join(' – ') : null;
+  from || to ? [from, to].map((value) => localTime(value ?? '').replace('T', ' ')).join(' – ') : null;
 
 export function DateTimeRange({ from, to, onFromChange, onToChange }: {
   from: string; to: string; onFromChange(value: string): void; onToChange(value: string): void;

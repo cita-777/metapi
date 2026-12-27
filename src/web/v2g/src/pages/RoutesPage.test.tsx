@@ -503,6 +503,33 @@ describe('新建路由', () => {
     expect(changes()).toEqual(['POST /api/routes']);
   });
 
+  it('带入已有路由的模型，没改动时可以直接打开已有路由', async () => {
+    serve([route({ id: 7, modelPattern: 'model-a' })]);
+    const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
+    fireEvent.click(await screen.findByRole('link', { name: '打开已有的路由' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(address()).toBe('/routes?edit=7');
+    expect(changes()).toEqual([]);
+  });
+
+  it('打开已有路由前先确认，可以继续编辑新草稿，也可以放弃后跳转', async () => {
+    serve([route({ id: 7, modelPattern: 'model-a' })], { models: [marketplaceModel('model-a')] });
+    const path = '/routes?create=1';
+    const { address } = renderPage(<RoutesPage />, { path });
+    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    await chooseOption('选择目标模型', /model-a/);
+    mode(editor, '稳定优先');
+    const openExisting = () => fireEvent.click(editor.getByRole('link', { name: '打开已有的路由' }));
+    openExisting();
+    expect(address()).toBe(path);
+    await confirmWith('继续编辑');
+    expect(editor.getByRole('tab', { name: '稳定优先', selected: true })).toBeTruthy();
+    openExisting();
+    await confirmWith('不保存');
+    expect(address()).toBe('/routes?edit=7');
+    expect(changes()).toEqual([]);
+  });
+
   it('新建时先选模型，只预填提供该模型的可用连接，预览不写入路由', async () => {
     serve([], { models: [
       marketplaceModel('model-a', { accounts: [
@@ -546,6 +573,38 @@ describe('新建路由', () => {
     expect(await screen.findByText('路由已创建')).toBeTruthy();
     expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
     expect(changes()).toEqual(['POST /api/routes']);
+  });
+
+  it('手动移除全部预填通道后，新建时也移除服务端自动加入的通道', async () => {
+    const routes: ManagedRoute[] = [];
+    const saved = route({
+      id: 20,
+      modelPattern: 'model-a',
+      channels: channels(20, { id: 8, accountId: 1, sourceModel: 'model-a' }),
+    });
+    serve(routes, { models: [marketplaceModel('model-a')] });
+    server.on({
+      'POST /api/routes': () => {
+        routes.push(saved);
+        return saved;
+      },
+      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
+        saved.channels = saved.channels.filter(({ id }) => id !== Number(params.id));
+        return {};
+      },
+    });
+    const editor = await createEditor('/routes?create=1&model=model-a');
+    await editor.findByRole('switch', { name: '启用通道 user-1' });
+    await chooseFromMenu('user-1', '移除通道');
+    expect(editor.queryByRole('switch', { name: /^启用通道/ })).toBeNull();
+    expect(editor.getByText('没有通道时，请求会失败')).toBeTruthy();
+    // 带入的模型没变，单是清空通道也需要保留草稿。
+    press('关闭新建路由');
+    await confirmWith('继续编辑');
+    create();
+    expect(await screen.findByText('路由已创建')).toBeTruthy();
+    expect(changes()).toEqual(['POST /api/routes', 'DELETE /api/channels/8']);
+    expect((await screen.findByRole('listitem')).textContent).toContain('还没有通道');
   });
 
   it('切换模型后仍在草稿里的手动通道也会保存', async () => {
@@ -688,7 +747,10 @@ describe('新建路由', () => {
     fireEvent.change(await editor.findByRole('textbox', { name: name === '正则' ? '正则表达式' : '通配符' }), { target: { value: text } });
     expect(await editor.findByText(/匹配到 2 个模型/)).toBeTruthy();
     create();
-    await waitFor(() => expect(server.requests('POST /api/routes')[0]?.body).toMatchObject({ modelPattern: pattern }));
+    expect(await screen.findByText('路由已创建')).toBeTruthy();
+    expect(server.requests('POST /api/routes')[0]?.body).toMatchObject({ modelPattern: pattern });
+    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/routes']);
   });
 
   it('合并路由：勾选来源，用自己的名称对外', async () => {
@@ -941,6 +1003,34 @@ describe('编辑路由', () => {
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(server.requests('POST /api/routes')).toHaveLength(0);
+  });
+
+  it.each([
+    ['正则', '正则表达式', '^draft-'],
+    ['通配符', '通配符', 'draft-*'],
+  ])('切回指定模型再启用连接，刷新模型但保留之前的%s输入', async (mode, label, text) => {
+    const [first, ...others] = three().channels;
+    const routes = [three({ channels: [{ ...first!, account: { ...first!.account, status: 'disabled' } }, ...others] })];
+    serve(routes);
+    server.on({
+      'GET /api/routes/match-models': { matches: ['model-a'] },
+      'PUT /api/accounts/:id': () => {
+        routes[0] = three({ modelPattern: 'model-b' });
+        return { success: true };
+      },
+    });
+    const { editor } = await openEditor('/routes?edit=7');
+    press('高级设置');
+    const switchTo = (name: string) => fireEvent.click(editor.getByRole('tab', { name }));
+    switchTo(mode);
+    fireEvent.change(editor.getByRole('textbox', { name: label }), { target: { value: text } });
+    switchTo('指定模型');
+    expect(editor.getByPlaceholderText('model-a')).toBeTruthy();
+    press('启用连接');
+    await editor.findByPlaceholderText('model-b');
+    switchTo(mode);
+    expect(editor.getByRole('textbox', { name: label })).toHaveProperty('value', text);
+    expect(changes()).toEqual(['PUT /api/accounts/1']);
   });
 
   it('在编辑器里启用连接马上生效，没有启用时把原因写在这条通道', async () => {

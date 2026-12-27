@@ -96,6 +96,7 @@ export function punchCard(
   accounts: readonly ManagementAccount[],
   records: readonly CheckinItem[],
   days: readonly number[],
+  todayUnavailable = false,
 ): Punch[][] {
   const dayOf = (time: number) => {
     let index = days.length - 1;
@@ -123,15 +124,16 @@ export function punchCard(
   return rows.map((cells) =>
     cells.map((cell, index) => {
       const { account, day, record, reward } = cell;
-      const state = record ? checkinLamp(record.status) : 'off';
+      const today = index === days.length - 1;
+      const state = record ? checkinLamp(record.status) : today && todayUnavailable ? 'warn' : 'off';
       return {
         ...cell,
         id: `${account.id}:${day}`,
         name: account.displayName,
         state,
-        status: !record
-          ? index === days.length - 1 ? '还没有签到' : '没有签到'
-          : state === 'on' ? '已签到' : record.message || (state === 'error' ? '签到失败' : '已跳过'),
+        status: record
+          ? state === 'on' ? '已签到' : record.message || (state === 'error' ? '签到失败' : '已跳过')
+          : state === 'warn' ? '无法读取签到状态' : today ? '还没有签到' : '没有签到',
         // 亮度是奖励的多少。奖励不是余额时看不出多少，用中间的亮度。
         level: peak > 0 && reward > 0 ? Math.sqrt(reward) / peak : 0.6,
       };

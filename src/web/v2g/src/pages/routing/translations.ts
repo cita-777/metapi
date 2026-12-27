@@ -810,7 +810,6 @@ export const routingTranslations: Record<string, string> = {
   '添加通道…': 'Add channel…',
   '没有可添加的连接': 'No connections to add',
   '添加全部 {0} 个可用的连接': 'Add all {0} available {0|connection|connections}',
-  '不选则自动加入提供这个模型的连接': 'If you select none, connections that offer this model are added automatically',
   '没有通道时，请求会失败': 'Requests fail when there are no channels',
   '不选则自动加入匹配到的连接': 'If you select none, matching connections are added automatically',
   '没有可用的连接提供这个模型，请求会失败': 'No available connection offers this model, so requests will fail',

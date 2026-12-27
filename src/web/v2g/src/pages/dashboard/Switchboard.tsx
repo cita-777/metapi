@@ -33,6 +33,7 @@ import { connectionLamp } from '../management/connectionState';
 import type { ManagementAccount, ManagementDownstreamKey } from '../management/resourceQueries';
 import type { ConnectionSwitches } from '../management/useConnectionSwitches';
 import { deletedKeyLabel, failureOf, hadNoChannel, latencyLevel, logLamp } from '../proxy-logs/logPresentation';
+import { logsPath, type LogView } from '../proxy-logs/useLogFilters';
 import {
   arrange,
   nearest,
@@ -47,6 +48,7 @@ import {
   type Socket,
   type Thread,
 } from './boardLayout';
+import type { DashboardChannelScope } from './dashboardPresentation';
 import { Operator } from './Operator';
 import { Named, SocketCard, type Name } from './SocketCard';
 import type { Probes } from './useProbes';
@@ -59,7 +61,7 @@ const UNKNOWN = '?';
 /** 用全局访问令牌调用的，日志里没有密钥。 */
 const GLOBAL = '0';
 
-const OUTCOMES: readonly { lamp: LampState; label: string; view: string }[] = [
+const OUTCOMES: readonly { lamp: LampState; label: string; view: LogView }[] = [
   { lamp: 'on', label: '成功', view: 'success' },
   { lamp: 'warn', label: '换过通道', view: 'retried' },
   { lamp: 'error', label: '失败', view: 'failed' },
@@ -195,6 +197,7 @@ function plugsOf({ at: [y0, , , y3] }: Thread, { x: [x0, , , x3] }: Columns, { p
 }
 
 interface Props {
+  scope: DashboardChannelScope;
   accounts: readonly ManagementAccount[];
   /** 密钥还没有读到时为空。 */
   keys: readonly ManagementDownstreamKey[] | null;
@@ -227,7 +230,7 @@ export function Switchboard({ operator, recent: { calls, error, reload }, ...pro
   );
 }
 
-function Loom({ logs, accounts, keys, power, probes }: Omit<Props, 'operator'> & { logs: readonly InsightLog[] }) {
+function Loom({ scope, logs, accounts, keys, power, probes }: Omit<Props, 'operator'> & { logs: readonly InsightLog[] }) {
   const navigate = useNavigate();
   const { ref, width, grain } = useCanvas(1000);
   const { columns, size, narrow } = useMemo(() => layoutFor(width, grain), [width, grain]);
@@ -322,7 +325,7 @@ function Loom({ logs, accounts, keys, power, probes }: Omit<Props, 'operator'> &
             return (
               <Link
                 key={lamp}
-                to={`/logs?status=${view}`}
+                to={logsPath({ status: view, access: scope })}
                 onPointerEnter={(event) => event.pointerType !== 'touch' && look({ kind: 'outcome', lamp })}
                 onPointerLeave={() => look(null)}
                 onFocus={() => look({ kind: 'outcome', lamp })}

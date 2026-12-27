@@ -70,20 +70,26 @@ function daysLabel(start: number, end: number): string {
 
 /** 各格的起点和最后一格的终点。计数、标签和日志筛选共用同一组边界。 */
 function boundaries(range: TrendRange, now: number, first: number): number[] {
+  const today = new Date(now);
   if (range !== "all") {
-    const end = Math.floor(now / HOUR) * HOUR + HOUR;
-    const width = range === "24h" ? HOUR : 6 * HOUR;
     const count = range === "24h" ? 24 : 28;
+    // 按当前偏移取本地整点，保留夏令时回拨后第二个同名小时。24h 按实际经过的小时倒推。
+    const offset = today.getTimezoneOffset() * 60_000;
+    const hour = Math.floor((now - offset) / HOUR) * HOUR + offset;
+    // 7 天把服务端的小时桶按本地 0、6、12、18 点合并，跨夏令时的一格可以是 5 或 7 小时。
+    const block = Math.floor(today.getHours() / 6) * 6;
     return Array.from({ length: count + 1 }, (_, index) => {
-      const at = end - (count - index) * width;
-      // 刚过整点时，首格还要包含窗口前的那个桶，后续边界不变。
+      const steps = index - count + 1;
+      const at = range === "24h"
+        ? hour + steps * HOUR
+        : new Date(today.getFullYear(), today.getMonth(), today.getDate(), block + steps * 6).getTime();
+      // 滚动窗口可能还覆盖前一格里的桶，首格向前扩展，后续边界不变。
       return index === 0 ? Math.min(first, at) : at;
     });
   }
 
   // 用本地年月日计算相隔的日历天数。每格从本地零点开始，切换夏令时的那天可能只有 23 或多达 25 小时。
   const dayNumber = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY;
-  const today = new Date(now);
   const days = Math.max(1, dayNumber(today) - dayNumber(new Date(first)) + 1);
   const width = Math.ceil(days / MAX_SLOTS);
   const count = Math.ceil(days / width);

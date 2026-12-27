@@ -63,6 +63,26 @@ it('按天分组，今天和昨天直接写名称', () => {
   expect(within(screen.getByRole('region', { name: '时间未知' })).getByText('第 4 条')).toBeTruthy();
 });
 
+const sparse = items(4).map((item, index) => ({ ...item, at: day(index) }));
+
+it('每天只有一条记录时，仍在各自的日期标题里显示当天合计', () => {
+  renderPage(
+    <Page
+      load={() => ({ rows: sparse, total: sparse.length, status: 'ready' })}
+      aside={(rows, whole) => whole ? `奖励 ${rows[0]?.id}` : '部分'}
+    />,
+  );
+  expect(screen.getAllByRole('heading', { level: 2, name: /奖励/ })).toHaveLength(4);
+  expect(screen.getByRole('heading', { name: /今天\s*奖励 1/ })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: /昨天\s*奖励 2/ })).toBeTruthy();
+});
+
+it('没有合计时，稀疏的记录仍按紧凑模式显示', () => {
+  renderPage(<Page load={() => ({ rows: sparse, total: sparse.length, status: 'ready' })} />);
+  expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+  expect(within(screen.getByRole('region', { name: '记录' })).getAllByRole('listitem')).toHaveLength(4);
+});
+
 it('翻页改变请求的位置，换搜索词回到第一页', async () => {
   const load = vi.fn(({ offset, limit }: { offset: number; limit: number }) => ({
     rows: items(limit, offset + 1),

@@ -568,11 +568,21 @@ export function Editor({
   useEffect(() => (dirty ? guardBack((resume) => setLeaving({ next: resume })) : undefined), [dirty]);
   /** 选了“保存”，存好、面板关上以后去刚才要去的地方。没存成或者又接着改，就留在这里。 */
   const next = useRef<(() => void) | undefined>(undefined);
+  const unchecked = useRef(false);
+  const checkForm = () => {
+    if (form.current?.checkValidity()) return form.current;
+    if (inner) {
+      unchecked.current = true;
+      inner.onBack();
+    } else form.current?.reportValidity();
+    return null;
+  };
   const saveThenGo = () => {
     setLeaving(null);
-    if (!form.current?.reportValidity()) return;
+    const valid = checkForm();
+    if (!valid) return;
     next.current = leaving?.next;
-    form.current.requestSubmit();
+    valid.requestSubmit();
   };
   const previousContent = useRef(content);
   useEffect(() => {
@@ -605,7 +615,6 @@ export function Editor({
   const deeper = Boolean(inner);
   const turned = useInnerTurn(deeper, body);
   /** 在第二层点了保存，但第一层有没填对的地方：先回去，再指出是哪里。 */
-  const unchecked = useRef(false);
   useEffect(() => {
     if (deeper || !unchecked.current) return;
     unchecked.current = false;
@@ -748,10 +757,7 @@ export function Editor({
                         form={id}
                         disabled={saving}
                         onClick={(event) => {
-                          if (!inner || form.current?.checkValidity()) return;
-                          event.preventDefault();
-                          unchecked.current = true;
-                          inner.onBack();
+                          if (inner && !checkForm()) event.preventDefault();
                         }}
                       >
                         {saving ? savingLabel : (saveLabel ?? "保存更改")}

@@ -4,6 +4,7 @@ import { FastifyInstance } from 'fastify';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db, hasProxyLogDownstreamApiKeyIdColumn, runtimeDbDialect, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
+import { parseStoredUtcDateTime } from '../../services/localTimeService.js';
 import {
   getDownstreamApiKeyById,
   listDownstreamApiKeys,
@@ -33,6 +34,12 @@ function parseRouteId(raw: string): number | null {
 
 function validateKeyShape(key: string): boolean {
   return key.startsWith('sk-') && key.length >= 6;
+}
+
+/** 撤销用更新时间识别后续写入，同一毫秒里连续启停也要分得开。 */
+function nextUpdatedAt(previous: string | null): string {
+  const last = parseStoredUtcDateTime(previous)?.getTime() ?? 0;
+  return new Date(Math.max(Date.now(), last + 1)).toISOString();
 }
 
 type ErrorLike = {
@@ -611,7 +618,6 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: policyRefError });
     }
 
-    const nowIso = new Date().toISOString();
     try {
       await db.update(schema.downstreamApiKeys).set({
         name: normalized.name,
@@ -628,7 +634,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
         siteWeightMultipliers: toPersistenceJson(normalized.siteWeightMultipliers),
         excludedSiteIds: toPersistenceJson(normalized.excludedSiteIds),
         excludedCredentialRefs: toPersistenceJson(normalized.excludedCredentialRefs),
-        updatedAt: nowIso,
+        updatedAt: nextUpdatedAt(existing.updatedAt),
       }).where(eq(schema.downstreamApiKeys.id, id)).run();
 
       const updated = await getDownstreamApiKeyById(id);
@@ -658,7 +664,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     await db.update(schema.downstreamApiKeys).set({
       usedCost: 0,
       usedRequests: 0,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nextUpdatedAt(existing.updatedAt),
     }).where(eq(schema.downstreamApiKeys.id, id)).run();
 
     const item = await getDownstreamApiKeyById(id);
@@ -721,10 +727,17 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
 
     const successIds: number[] = [];
     const failedItems: Array<{ id: number; message: string }> = [];
+    const updatedAtById: Record<string, string> = {};
+    const conflict = '密钥状态已变化，无法撤销';
 
     for (const id of ids) {
       try {
         const existing = await getDownstreamApiKeyById(id);
+        const expected = action === 'enable' || action === 'disable' ? body.expectedUpdatedAt?.[id] : undefined;
+        if (expected !== undefined && existing?.updatedAt !== expected) {
+          failedItems.push({ id, message: conflict });
+          continue;
+        }
         if (!existing) {
           failedItems.push({ id, message: 'API key 不存在' });
           continue;
@@ -734,32 +747,38 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
           await db.delete(schema.downstreamApiKeys)
             .where(eq(schema.downstreamApiKeys.id, id))
             .run();
-        } else if (action === 'resetUsage') {
-          await db.update(schema.downstreamApiKeys).set({
-            usedCost: 0,
-            usedRequests: 0,
-            updatedAt: new Date().toISOString(),
-          }).where(eq(schema.downstreamApiKeys.id, id)).run();
+          successIds.push(id);
+          continue;
+        }
+
+        const updatedAt = nextUpdatedAt(existing.updatedAt);
+        const updates: Partial<typeof schema.downstreamApiKeys.$inferInsert> = { updatedAt };
+        if (action === 'resetUsage') {
+          updates.usedCost = 0;
+          updates.usedRequests = 0;
         } else if (action === 'updateMetadata') {
-          const nextGroupName = groupOperation === 'keep'
+          updates.groupName = groupOperation === 'keep'
             ? existing.groupName
             : (groupOperation === 'clear' ? null : normalizedGroupName);
           const nextTags = tagOperation === 'append'
             ? Array.from(new Map([...existing.tags, ...normalizedTags].map((tag) => [tag.toLowerCase(), tag])).values())
             : existing.tags;
-          await db.update(schema.downstreamApiKeys).set({
-            groupName: nextGroupName,
-            tags: toPersistenceJson(nextTags),
-            updatedAt: new Date().toISOString(),
-          }).where(eq(schema.downstreamApiKeys.id, id)).run();
+          updates.tags = toPersistenceJson(nextTags);
         } else {
-          await db.update(schema.downstreamApiKeys).set({
-            enabled: action === 'enable',
-            updatedAt: new Date().toISOString(),
-          }).where(eq(schema.downstreamApiKeys.id, id)).run();
+          updates.enabled = action === 'enable';
+        }
+        // 读取之后仍可能有其他标签页提交，写入时再由数据库核对一次。
+        const written = await db.update(schema.downstreamApiKeys).set(updates).where(and(
+          eq(schema.downstreamApiKeys.id, id),
+          expected === undefined ? undefined : eq(schema.downstreamApiKeys.updatedAt, expected),
+        )).run();
+        if (written.changes !== 1) {
+          failedItems.push({ id, message: expected === undefined ? 'API key 不存在' : conflict });
+          continue;
         }
 
         successIds.push(id);
+        updatedAtById[id] = updatedAt;
       } catch (error: any) {
         failedItems.push({ id, message: error?.message || '批量操作失败' });
       }
@@ -769,6 +788,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       success: true,
       successIds,
       failedItems,
+      updatedAtById,
     };
   });
 }

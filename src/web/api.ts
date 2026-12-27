@@ -1853,6 +1853,7 @@ export const api = {
     data: {
       ids: number[];
       action: "enable" | "disable" | "delete" | "resetUsage" | "updateMetadata";
+      expectedUpdatedAt?: Record<string, string>;
       groupOperation?: "keep" | "set" | "clear";
       groupName?: string;
       tagOperation?: "keep" | "append";
@@ -1860,7 +1861,12 @@ export const api = {
     },
     requestOptions: ApiRequestOptions = {},
   ) =>
-    request("/api/downstream-keys/batch", {
+    request<{
+      success: true;
+      successIds: number[];
+      failedItems: Array<{ id: number; message: string }>;
+      updatedAtById?: Record<string, string>;
+    }>("/api/downstream-keys/batch", {
       ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),

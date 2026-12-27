@@ -1,6 +1,6 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
@@ -461,6 +461,73 @@ describe('downstream api keys routes', () => {
     expect(await db.select().from(schema.downstreamApiKeys).all()).toHaveLength(0);
   });
 
+  it('同一毫秒内启用又停用后，旧撤销只恢复未被再次修改的密钥', async () => {
+    const now = '2026-12-01T12:00:00.000Z';
+    const [first, second] = await db.insert(schema.downstreamApiKeys).values(
+      ['one', 'two'].map((name) => ({ name, key: `sk-batch-${name}`, enabled: true, updatedAt: now })),
+    ).returning().all();
+    const batch = async (ids: number[], action: string, expectedUpdatedAt?: Record<string, string>) => {
+      const response = await app.inject({
+        method: 'POST', url: '/api/downstream-keys/batch', payload: { ids, action, expectedUpdatedAt },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(now));
+      const ids = [first.id, second.id];
+      const disabled = await batch(ids, 'disable');
+      expect(disabled.updatedAtById).toEqual({
+        [first.id]: '2026-12-01T12:00:00.001Z',
+        [second.id]: '2026-12-01T12:00:00.001Z',
+      });
+      const enabled = await batch([first.id], 'enable');
+      const disabledAgain = await batch([first.id], 'disable');
+      expect(enabled.updatedAtById[first.id]).toBe('2026-12-01T12:00:00.002Z');
+      expect(disabledAgain.updatedAtById[first.id]).toBe('2026-12-01T12:00:00.003Z');
+      const undo = await batch(ids, 'enable', disabled.updatedAtById);
+      expect(undo).toEqual({
+        success: true,
+        successIds: [second.id],
+        failedItems: [{ id: first.id, message: '密钥状态已变化，无法撤销' }],
+        updatedAtById: { [second.id]: '2026-12-01T12:00:00.002Z' },
+      });
+      const rows = await db.select().from(schema.downstreamApiKeys).orderBy(schema.downstreamApiKeys.id).all();
+      expect(rows).toMatchObject([
+        { enabled: false, updatedAt: disabledAgain.updatedAtById[first.id] },
+        { enabled: true, updatedAt: undo.updatedAtById[second.id] },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('读取和条件更新之间有新决定时，不覆盖新状态也不报告成功', async () => {
+    const service = await import('../../services/downstreamApiKeyService.js');
+    const original = '2026-12-01T12:00:00.001Z';
+    const newer = '2026-12-01T12:00:00.002Z';
+    const { id } = await db.insert(schema.downstreamApiKeys).values({
+      name: 'one', key: 'sk-batch-one', enabled: false, updatedAt: original,
+    }).returning().get();
+    const before = await service.getDownstreamApiKeyById(id);
+    await db.update(schema.downstreamApiKeys).set({ updatedAt: newer }).where(eq(schema.downstreamApiKeys.id, id)).run();
+    // 模拟请求刚读到的快照。执行 UPDATE 时库里已经有更新的写入。
+    const read = vi.spyOn(service, 'getDownstreamApiKeyById').mockResolvedValueOnce(before);
+    try {
+      const result = await app.inject({
+        method: 'POST', url: '/api/downstream-keys/batch',
+        payload: { ids: [id], action: 'enable', expectedUpdatedAt: { [id]: original } },
+      });
+      expect(result.json()).toEqual({
+        success: true, successIds: [], updatedAtById: {}, failedItems: [{ id, message: '密钥状态已变化，无法撤销' }],
+      });
+    } finally {
+      read.mockRestore();
+    }
+    expect(await service.getDownstreamApiKeyById(id)).toMatchObject({ enabled: false, updatedAt: newer });
+  });
+
   it('supports batch metadata update for group and tags', async () => {
     const inserted = await db.insert(schema.downstreamApiKeys).values([
       {
@@ -643,6 +710,13 @@ describe('downstream api keys routes', () => {
       success: false,
       message: '密钥 ID 列表无效，应为正整数数组',
     });
+    const invalidExpectation = await app.inject({
+      method: 'POST', url: '/api/downstream-keys/batch',
+      payload: { ids: [keyId], action: 'disable', expectedUpdatedAt: { [keyId]: 123 } },
+    });
+    expect(invalidExpectation.statusCode).toBe(400);
+    expect(invalidExpectation.json()).toMatchObject({ success: false, message: '密钥更新时间格式无效' });
+    expect((await db.select().from(schema.downstreamApiKeys).get())?.enabled).toBe(true);
   });
 
   it('returns summary, overview and trend aggregated from proxy logs', async () => {

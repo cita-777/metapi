@@ -15,7 +15,7 @@ const MAX_COLUMNS = 150;
 
 /** 签到总览：左边是今天签了几个，右边是每个连接最近一个月的打卡表。指到哪一格，读数就换成那一天。 */
 export function CheckinPanel({
-  card: { days, records, rows: cards },
+  card: { days, records, rows: cards, todayUnavailable },
   checking,
   selected,
   onSelect,
@@ -51,6 +51,7 @@ export function CheckinPanel({
   const today = rows.map((cells) => cells.at(-1)!);
   const active = activeId === null ? null : (rows.flat().find((cell) => cell.id === activeId) ?? null);
   const shown = active ?? today.find((cell) => String(cell.account.id) === selected);
+  const unavailable = todayUnavailable && (!shown || shown.day === days.at(-1));
   const count = (state: string) => today.filter((cell) => cell.record && cell.state === state).length;
   const failed = count('error');
   const skipped = count('off');
@@ -76,6 +77,8 @@ export function CheckinPanel({
       value={
         !records ? (
           <span className="cb-faint font-normal">– / {today.length}</span>
+        ) : unavailable ? (
+          <span className="text-2xl">状态未知</span>
         ) : !shown ? (
           <>
             {count('on')}
@@ -100,7 +103,7 @@ export function CheckinPanel({
               )}
             </LampStatus>
           </span>
-        ) : (
+        ) : todayUnavailable ? '无法读取签到状态' : (
           <span className="flex flex-wrap gap-x-3.5 gap-y-1 tabular-nums whitespace-normal">
             {failed > 0 && <span className="text-[var(--cb-down)]">{`${failed} 个失败`}</span>}
             {skipped > 0 && <span>{`${skipped} 个跳过`}</span>}

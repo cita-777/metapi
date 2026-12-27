@@ -153,6 +153,7 @@ export function DashboardPage() {
               keys={keys}
               projection={projection}
               called={called}
+              ready={attention.ready}
               recent={recent}
               resources={resources}
               list={values.list}
@@ -206,11 +207,12 @@ function statusOf(
   return { lamp: score < 40 ? 'error' : score < 70 ? 'warn' : 'on', title, asks: false };
 }
 
-function DashboardContent({ data, keys, projection, called, recent, resources: { power, stale }, list, onList, checkingIn }: {
+function DashboardContent({ data, keys, projection, called, ready, recent, resources: { power, stale }, list, onList, checkingIn }: {
   data: DashboardData;
   keys: ReturnType<typeof useDownstreamKeys>;
   projection: DashboardProjection;
   called: boolean;
+  ready: boolean;
   recent: ReturnType<typeof useRecentCalls>;
   resources: Resources;
   list: (typeof OPS_LISTS)[number];
@@ -255,16 +257,17 @@ function DashboardContent({ data, keys, projection, called, recent, resources: {
         <>
           <Figures corbel={corbel} />
           <Switchboard
+            scope={scope}
             recent={recent}
             accounts={accounts}
             keys={keys.data}
             power={power}
             probes={probes}
             operator={{
-              state: moodOf(corbel, { busy: checkingIn || probes.busy, stale }),
-              greeting: corbel.readyRoutes === 0
+              state: moodOf(corbel, { busy: checkingIn || probes.busy, stale, ready }),
+              greeting: ready && corbel.readyRoutes === 0
                 ? '还没有可用的路由'
-                : Number.isFinite(corbel.healthScore) && !stale
+                : ready && Number.isFinite(corbel.healthScore) && !stale
                   ? `${corbel.readyRoutes} 条路由畅通！`
                   : `${corbel.readyRoutes} 条路由可用`,
             }}
@@ -286,7 +289,7 @@ function DashboardContent({ data, keys, projection, called, recent, resources: {
           )}
           {called && (
             <>
-              <TrendCard corbel={corbel} className="flex flex-col @[1100px]:col-span-5" />
+              <TrendCard corbel={corbel} scope={scope} className="flex flex-col @[1100px]:col-span-5" />
               <div className="col-span-12 flex items-center justify-between gap-2">
                 <Button variant="secondary" size="sm" aria-expanded={chartsOpen} onClick={toggleCharts}>
                   {chartsOpen ? '收起图表' : '更多图表'}
@@ -321,7 +324,8 @@ function DashboardContent({ data, keys, projection, called, recent, resources: {
 }
 
 /** π 的神情。没有评分或评分过期时不知道现在是否正常，路由可用不等于调用正常。 */
-function moodOf(corbel: DashboardProjection['corbel'], { busy, stale }: { busy: boolean; stale: boolean }): PiState {
+function moodOf(corbel: DashboardProjection['corbel'], { busy, stale, ready }: { busy: boolean; stale: boolean; ready: boolean }): PiState {
+  if (!ready) return 'unknown';
   if (busy) return 'working';
   if (stale || !Number.isFinite(corbel.healthScore)) return 'unknown';
   if (corbel.healthScore < 40) return 'error';

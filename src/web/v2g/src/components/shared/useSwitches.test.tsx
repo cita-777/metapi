@@ -92,11 +92,50 @@ it('还没轮到保存就全拨了回来，什么也不发，也没有可撤销�
   expect(shown()).toEqual([false, false]);
   press('全部启用');
   expect(shown()).toEqual([true, true]);
+  // 换语言会重算 rows，但没有从服务器读到另一份数据。
+  press('切换语言');
   before.finish();
   expect(await screen.findByText('已启用 2 条')).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
   expect(screen.queryByText(/已停用/)).toBeNull();
   expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+});
+
+it.each([false, true])('排队时读到已停用，拨回启用仍保存到最新记录，保存失败为 %s', async (fails) => {
+  const before = pause();
+  void inTurn(() => before.done);
+  const stored = things('甲');
+  const save = vi.fn(async () => {
+    if (fails) throw new Error('数据库正忙');
+  });
+  renderPage(<List stored={stored} save={save} />);
+  flip('甲');
+  flip('甲');
+  stored[0] = { id: 1, name: '甲改名', on: false };
+  press('重新读取');
+  before.finish();
+  await settled();
+  expect(save).toHaveBeenCalledExactlyOnceWith(stored, true, expect.anything());
+  if (fails) expect(await alertText()).toContain('没有启用：数据库正忙');
+  expect(shown()).toEqual([!fails]);
+});
+
+it('请求在途时读到新状态，失败后不把旧基线盖回去', async () => {
+  const writing = pause();
+  const stored = things('甲');
+  const save = vi.fn(async () => {
+    await writing.done;
+    throw new Error('数据库正忙');
+  });
+  renderPage(<List stored={stored} save={save} />);
+  flip('甲');
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  stored[0] = { id: 1, name: '甲', on: false };
+  press('重新读取');
+  writing.finish();
+  await settled();
+  expect(shown()).toEqual([false]);
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('太多时分几次保存，哪一次没成功只算那一次的，成功的可以撤销', async () => {

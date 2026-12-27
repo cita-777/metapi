@@ -100,8 +100,8 @@ export function Feed<T extends { id: number }, V extends string = string>({
   const pages = Math.max(1, Math.ceil((shown?.total ?? 0) / feed.limit));
   const all = shown?.rows ?? [];
   const byDay = dateOf ? groupByDay(all, (row) => formatDayLabel(dateOf(row), language)) : [];
-  // 大多数日子只有一条时，一条就要占一行日期，不如把日期写进每一行。日期那行写着刻度时，还是要留着。
-  const dated = !!dateOf && typeof aside !== 'object' && all.length > 3 && byDay.length > all.length * 0.6;
+  // 大多数日子只有一条时，把日期写进每一行。日期旁有刻度或当天合计时，仍保留分组标题。
+  const dated = !!dateOf && aside == null && all.length > 3 && byDay.length > all.length * 0.6;
   const groups = !dateOf || dated ? [{ label: '', rows: all }] : byDay;
   const whole = (order: number) =>
     !!shown && (order > 0 || shown.page === 1) && (order < groups.length - 1 || shown.page >= shown.pages);

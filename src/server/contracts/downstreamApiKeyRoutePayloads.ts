@@ -38,6 +38,7 @@ const downstreamApiKeyPayloadSchema = z.object({
 const downstreamApiKeyBatchPayloadSchema = z.object({
   ids: z.array(z.number().int().positive()).optional(),
   action: z.string().optional(),
+  expectedUpdatedAt: z.record(z.string().regex(/^[1-9]\d*$/), z.string().min(1)).optional(),
   groupOperation: z.string().optional(),
   groupName: z.union([z.string(), z.null()]).optional(),
   tagOperation: z.string().optional(),
@@ -96,6 +97,9 @@ function formatDownstreamApiKeyPayloadError(error: z.ZodError): string {
   }
   if (firstPath === 'ids') {
     return '密钥 ID 列表无效，应为正整数数组';
+  }
+  if (firstPath === 'expectedUpdatedAt') {
+    return '密钥更新时间格式无效';
   }
   if (firstPath === 'action') {
     return '批量操作类型无效，应为字符串';

@@ -6,8 +6,8 @@ import { LampBoard } from "@/components/shared/Lamps";
 import { GuardedLink, useEditorLeave } from "@/components/shared/ManagementUi";
 import { RowFailure } from "@/components/shared/RowFailure";
 import { SpecFigures } from "@/components/shared/Specs";
-import { formatDateTimeInputValue } from "../../../../dateTime";
 import { formatCompactNumber, formatInteger, formatUsd } from "../../../../domain/displayFormat";
+import { logsPath } from "../proxy-logs/useLogFilters";
 import { trendSlots, trendTotals, type TrendRange, type TrendSlot } from "./keyTrend";
 import { api } from "./resourceQueries";
 
@@ -56,7 +56,6 @@ export function KeyStats({ id }: { id: number }) {
   const slots = useMemo(() => trendSlots(buckets ?? [], kept.range), [buckets, kept.range]);
   const totals = useMemo(() => trendTotals(buckets ?? []), [buckets]);
   const shown = active ?? totals;
-  const logs = `/logs?keyId=${id}`;
   return (
     <section aria-label="用量" className="grid gap-6">
       <div className="cb-ocean cb-ink p-5" data-guessing={(resource.loading && !resource.data) || undefined}>
@@ -65,7 +64,7 @@ export function KeyStats({ id }: { id: number }) {
             {active ? <span translate="no">{active.name}</span> : "请求"}
           </p>
           <GuardedLink
-            to={logs}
+            to={logsPath({ keyId: id })}
             className="cb-muted -my-1 -mr-2 flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium outline-none hover:bg-[var(--cb-well)] hover:text-[var(--cb-text)] focus-visible:ring-2 focus-visible:ring-ring"
           >
             使用日志
@@ -95,8 +94,7 @@ export function KeyStats({ id }: { id: number }) {
           // 点一根，去看那一段的日志。触屏第一次点只换读数。
           onOpen={(slot) => {
             if (slot.end === 0) return;
-            const at = (time: number) => encodeURIComponent(formatDateTimeInputValue(new Date(time)));
-            leave(() => void navigate(`${logs}&from=${at(slot.start)}&to=${at(slot.end)}`));
+            leave(() => void navigate(logsPath({ keyId: id, range: slot })));
           }}
           className="cb-kept mt-5 h-20"
         />

@@ -35,11 +35,13 @@ function serve(initial: ManagementDownstreamKey[], refused: Record<number, strin
     'POST /api/downstream-keys/batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
       const failedItems = ids.flatMap((id) => (refused[id] ? [{ id, message: refused[id] }] : []));
       const successIds = ids.filter((id) => !refused[id]);
+      const updatedAt = action === 'disable' ? '2026-12-01T12:00:00.001Z' : '2026-12-01T12:00:00.002Z';
       stored = stored.flatMap((key) => {
         if (!successIds.includes(key.id)) return [key];
-        return action === 'delete' ? [] : [{ ...key, enabled: action === 'enable', usedRequests: 9 }];
+        return action === 'delete' ? [] : [{ ...key, enabled: action === 'enable', usedRequests: 9, updatedAt }];
       });
-      return { success: true, successIds, failedItems };
+      const updatedAtById = action === 'delete' ? {} : Object.fromEntries(successIds.map(id => [id, updatedAt]));
+      return { success: true, successIds, failedItems, updatedAtById };
     },
   });
 }
@@ -395,7 +397,69 @@ describe('启用和停用', () => {
     expect(['甲', '乙', '丙'].map(isOn)).toEqual([true, true, false]);
     expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([
       { ids: [1, 2], action: 'disable' },
-      { ids: [1], action: 'enable' },
+      { ids: [1], action: 'enable', expectedUpdatedAt: { 1: '2026-12-01T12:00:00.001Z' } },
+    ]);
+  });
+
+  it('旧版服务端没有返回更新时间时，不发送无条件撤销', async () => {
+    let enabled = true;
+    server.on({
+      'GET /api/downstream-keys': () => ({
+        success: true, items: [downstreamKey({ id: 1, name: '甲', enabled }), downstreamKey({ id: 2 })],
+      }),
+      'POST /api/downstream-keys/batch': () => {
+        enabled = false;
+        return { success: true, successIds: [1], failedItems: [] };
+      },
+    });
+    renderPage(<KeysPage />);
+    await cards();
+    pick('甲');
+    batch('停用');
+    await screen.findByText('已停用 1 把密钥');
+    press('撤销');
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销甲未收到密钥更新时间，无法撤销');
+    expect(server.requests('POST /api/downstream-keys/batch')).toHaveLength(1);
+    expect(isOn('甲')).toBe(false);
+  });
+
+  it.each([false, true])('批量撤销使用提交回执里的时间，跨标签页冲突为 %s', async (conflict) => {
+    const committed = '2026-12-01T12:00:00.001Z';
+    const newer = '2026-12-01T12:00:00.003Z';
+    let key = downstreamKey({ id: 3, name: '命令行', updatedAt: '2026-12-01T12:00:00.000Z' });
+    server.on({
+      'GET /api/downstream-keys': () => ({ success: true, items: [key, downstreamKey({ id: 4 })] }),
+      'POST /api/downstream-keys/batch': ({ body }: { body: { action: string; expectedUpdatedAt?: Record<string, string> } }) => {
+        if (body.action === 'disable') {
+          // 列表刷新时另一端可能已经把它启用又停用了，不能把新时间当成本次提交的时间。
+          key = { ...key, enabled: false, usedRequests: 9, updatedAt: conflict ? newer : committed };
+          return { success: true, successIds: [3], failedItems: [], updatedAtById: { 3: committed } };
+        }
+        if (body.expectedUpdatedAt?.[3] !== key.updatedAt) {
+          return { success: true, successIds: [], failedItems: [{ id: 3, message: '密钥状态已变化，无法撤销' }], updatedAtById: {} };
+        }
+        key = { ...key, enabled: true, updatedAt: newer };
+        return { success: true, successIds: [3], failedItems: [], updatedAtById: { 3: newer } };
+      },
+    });
+    renderPage(<KeysPage />);
+    await cards();
+    pick('命令行');
+    batch('停用');
+    await screen.findByText('已停用 1 把密钥');
+    await screen.findByText('9 次请求');
+    press('撤销');
+    if (conflict) {
+      expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销命令行密钥状态已变化，无法撤销');
+      expect(screen.queryByText('已撤销')).toBeNull();
+    } else {
+      expect(await screen.findByText('已撤销')).toBeTruthy();
+    }
+    expect(isOn('命令行')).toBe(!conflict);
+    expect(key.enabled).toBe(!conflict);
+    expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([
+      { ids: [3], action: 'disable' },
+      { ids: [3], action: 'enable', expectedUpdatedAt: { 3: committed } },
     ]);
   });
 

@@ -1,4 +1,4 @@
-import type { InsightLog, RouteSummary } from '../../../../api';
+import type { InsightLog, ManagedRoute } from '../../../../api';
 import { parseServerUtcDateTime } from '../../../../domain/displayFormat';
 import { matchesTokenRouteModelPattern } from '../../../../../shared/tokenRoutePatterns.js';
 import { connectionLamp } from '../management/connectionState';
@@ -24,7 +24,7 @@ export type KeyLimit = 'expiry' | 'cost' | 'requests';
 export type Attention =
   | Of<'connection', { account: ManagementAccount; recent: Tally }>
   | Of<'key', { key: ManagementDownstreamKey; limit: KeyLimit }>
-  | Of<'model', { model: string; failed: number; lastAt: string | null; route: RouteSummary | null }>;
+  | Of<'model', { model: string; failed: number; lastAt: string | null; route: ManagedRoute | null }>;
 
 interface Tally {
   calls: number;
@@ -65,27 +65,46 @@ function keyTrouble(key: ManagementDownstreamKey, now: number): { limit: KeyLimi
   return requests >= NEARLY ? { limit: 'requests', lamp: 'warn' } : null;
 }
 
-const answersTo = (route: RouteSummary, model: string) =>
+const answersTo = (route: ManagedRoute, model: string) =>
   route.displayName?.trim() === model || matchesTokenRouteModelPattern(model, route.modelPattern);
 
-/** 合并路由的摘要已经计入来源路由的通道。 */
-const canServe = (route: RouteSummary) =>
-  route.enabled !== false && route.enabledChannelCount > 0;
+/** 合并路由也带有来源通道。开关刚拨过时，页面上的连接比路由快照更新。 */
+function canServe(route: ManagedRoute, accounts: ReadonlyMap<number, ManagementAccount>): boolean {
+  return route.enabled !== false && route.channels.some((channel) => {
+    if (!channel.enabled || channel.site?.status === 'disabled' || channel.token?.enabled === false) return false;
+    const current = accounts.get(channel.accountId);
+    const status = current?.status ?? channel.account?.status;
+    // 路由池能换成员，不能只看通道上登记的那一个账号。
+    if (channel.oauthRouteUnitId && channel.routeUnit) {
+      return channel.routeUnit.members.some(({ accountId }) => {
+        const member = accounts.get(accountId);
+        return member ? member.status === 'active' && member.site.status !== 'disabled'
+          : accountId === channel.accountId && status === 'active';
+      });
+    }
+    if (status === 'disabled' || current?.site.status === 'disabled') return false;
+    // 指定令牌的通道不依赖账号会话，缺少指定的令牌时也不能退回账号凭据。
+    if (channel.tokenId != null) return channel.token?.id === channel.tokenId;
+    return status === 'active' || !!channel.oauthRouteUnitId;
+  });
+}
 
 export function collectAttention(
-  { scope, accounts, recent, keys, stranded, routes }: {
+  { scope, accounts, placedAccounts = accounts, recent, keys, stranded, routes }: {
     scope: DashboardChannelScope;
     accounts: readonly ManagementAccount[];
+    /** 刚停用的连接在列表里暂时留在原处，核对通道时仍用最新状态。 */
+    placedAccounts?: readonly ManagementAccount[];
     /** 总机上画着的那些调用。 */
     recent: readonly InsightLog[];
     keys: readonly ManagementDownstreamKey[];
     stranded: Stranded;
-    routes: readonly RouteSummary[];
+    routes: readonly ManagedRoute[];
   },
   now = Date.now(),
 ): Attention[] {
   const items: Attention[] = [];
-  const inScope = accounts.filter((account) => scope === 'all' || (scope === 'oauth') === Boolean(account.oauthProvider));
+  const inScope = placedAccounts.filter((account) => scope === 'all' || (scope === 'oauth') === Boolean(account.oauthProvider));
   for (const account of [...inScope].sort((left, right) => left.id - right.id)) {
     const lamp = connectionLamp(account);
     if (lamp === 'off') continue;
@@ -101,9 +120,11 @@ export function collectAttention(
       const trouble = key.enabled ? keyTrouble(key, now) : null;
       if (trouble) items.push({ id: `key:${key.id}`, kind: 'key', key, ...trouble });
     }
+    const byId = new Map(accounts.map((account) => [account.id, account]));
     for (const [model, { failed, lastAt }] of stranded) {
+      if (failed < STRANDED) continue;
       const matching = routes.filter((route) => answersTo(route, model));
-      if (failed < STRANDED || matching.some(canServe)) continue;
+      if (matching.some((route) => canServe(route, byId))) continue;
       items.push({ id: `model:${model}`, kind: 'model', lamp: 'error', model, failed, lastAt, route: matching[0] ?? null });
     }
   }

@@ -5,6 +5,7 @@ import { settings } from '@/demo/fixtures/settings';
 import { listCheckins } from '@/demo/activity';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
+import { persistAuthSession } from '../../../authSession';
 import type { CheckinItem } from '../../../domain/operationsContracts';
 import CheckinPage from './CheckinPage';
 
@@ -66,6 +67,12 @@ function serve(items: CheckinItem[], { retry = [] as number[], accounts = [membe
 
 const lastQuery = () => Object.fromEntries(server.requests(LIST).at(-1)!.query);
 
+function freezeCardDate() {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 24, 12) });
+  // 会话过期时间也要基于打卡表的测试日期。
+  persistAuthSession(undefined, 'checkin-test');
+}
+
 describe('签到记录', () => {
   it.each([
     [{ checkinScheduleMode: 'cron', checkinCron: '0 8 * * *' }, '每天 08:00 自动签到'],
@@ -123,7 +130,7 @@ describe('签到记录', () => {
     serve(ids.map((id) => record({ id, createdAt: new Date().toISOString() })), { accounts: ids.map(member) });
     server.on({ 'POST /api/checkin/trigger/:id': { success: true } });
     renderPage(<CheckinPage />);
-    expect(await screen.findByRole('button', { name: '账号 3，已签到' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '账号 3，今天，已签到' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /^账号 3/, pressed: false }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ accountId: '3' }));
     fireEvent.click(screen.getByRole('button', { name: '签到这个连接' }));
@@ -131,6 +138,16 @@ describe('签到记录', () => {
     expect(server.writes()).toEqual(['POST /api/checkin/trigger/3']);
     fireEvent.click(screen.getByRole('button', { name: /^账号 3/, pressed: true }));
     expect(await screen.findByRole('button', { name: '全部签到' })).toBeTruthy();
+  });
+
+  it.each([1, 13])('有 %i 个连接时，读屏可按日期区分同一连接连续两天的签到', async (count) => {
+    freezeCardDate();
+    const rows = [23, 22].map((day) => record({ id: day, accountId: 1, createdAt: new Date(2026, 11, day, 8).toISOString() }));
+    serve([], { accounts: Array.from({ length: count }, (_, index) => member(index + 1)) });
+    server.on({ [LIST]: ({ query }: { query: URLSearchParams }) => listCheckins(rows, query) });
+    renderPage(<CheckinPage />);
+    const first = await screen.findByRole('button', { name: '账号 1，12/22，已签到' });
+    expect(screen.getByRole('button', { name: '账号 1，12/23，已签到' })).not.toBe(first);
   });
 
   it('打卡表从一个月缩到两周后，Tab、Home 和方向键只在可见日期间移动', async () => {
@@ -148,7 +165,7 @@ describe('签到记录', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     serve([record({ createdAt: new Date().toISOString() })], { accounts: [member(1)] });
     renderPage(<CheckinPage />);
-    const today = await screen.findByRole('button', { name: '账号 1，已签到' });
+    const today = await screen.findByRole('button', { name: '账号 1，今天，已签到' });
     const card = within(screen.getByRole('group', { name: '每个连接每天的签到结果' }));
     act(() => resize(0));
     const month = card.getAllByRole('button');
@@ -178,10 +195,34 @@ describe('签到记录', () => {
         query.has('to') ? reply(500, { message: '历史记录暂时不可用' }) : listCheckins(rows, query),
     });
     renderPage(<CheckinPage />);
-    await screen.findByRole('button', { name: '账号 1，已签到' });
+    await screen.findByRole('button', { name: '账号 1，今天，已签到' });
     const card = within(screen.getByRole('group', { name: '每个连接每天的签到结果' }));
     expect(card.getAllByRole('button')).toHaveLength(2);
-    expect(card.getByRole('button', { name: '账号 2，还没有签到' })).toBeTruthy();
+    expect(card.getByRole('button', { name: '账号 2，今天，还没有签到' })).toBeTruthy();
+  });
+
+  it('今天查询失败时，保留可打开的历史签到，今天的总览和单元格都不报未签到', async () => {
+    freezeCardDate();
+    const history = [record({ createdAt: new Date(2026, 11, 23, 8).toISOString() })];
+    serve([], { accounts: [member(1)] });
+    server.on({
+      [LIST]: ({ query }: { query: URLSearchParams }) =>
+        query.has('from') && !query.has('to')
+          ? reply(500, { message: '今日记录暂时不可用' })
+          : listCheckins(query.has('to') ? history : [], query),
+    });
+    renderPage(<CheckinPage />);
+    const yesterday = await screen.findByRole('button', { name: '账号 1，12/23，已签到' });
+    const panel = within(screen.getByRole('region', { name: '签到总览' }));
+    const today = panel.getByRole('button', { name: '账号 1，今天，无法读取签到状态' });
+    expect(panel.getByText('状态未知')).toBeTruthy();
+    act(() => today.focus());
+    expect(panel.getByText('状态未知')).toBeTruthy();
+    expect(panel.queryByText(/没有签到/)).toBeNull();
+    act(() => yesterday.focus());
+    expect(panel.getByText('已签到')).toBeTruthy();
+    fireEvent.click(yesterday);
+    expect(await screen.findByRole('dialog', { name: '账号 1' })).toBeTruthy();
   });
 
   it('点开一条看到完整说明和签到方式，并能重新签到', async () => {
@@ -219,7 +260,7 @@ describe('签到记录', () => {
     serve([], { accounts: [1, 2, 3, 4].map(member) });
     server.on({ [LIST]: ({ query }: { query: URLSearchParams }) => listCheckins(rows, query) });
     renderPage(<CheckinPage />);
-    expect(await screen.findByRole('button', { name: '账号 1，已签到' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '账号 1，今天，已签到' })).toBeTruthy();
     expect(screen.getAllByText('已移除的旧记录').length).toBeGreaterThan(0);
     const queries = server.requests(LIST).map(({ query }) => query);
     const card = queries.filter((query) => query.has('from'));

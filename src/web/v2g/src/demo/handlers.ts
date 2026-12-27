@@ -8,6 +8,7 @@ import type { RouteDraftPreview } from '../../../api';
 import { toPositiveInteger } from '../../../numberFormat';
 import { isRecord } from '../../../valueHelpers';
 import { countUnread, listAnnouncements, listCheckins, listEvents } from './activity';
+import { lazy } from './clock';
 import { listOauthConnections, oauthProviders, placeholderToken, tokenGroups } from './credentials';
 import type { DemoDataset, DemoScope } from './dataset';
 import { marketplace } from './fixtures/routes';
@@ -35,7 +36,7 @@ const paramsOf = (request: Request) => new URL(request.url).searchParams;
 const idOf = (value: unknown) => toPositiveInteger(Number(value)) ?? 0;
 const notFound = (message: string) => HttpResponse.json({ message }, { status: 404 });
 
-// 所有接口都只读合成数据；非 GET 请求统一拒绝，避免演示页面看起来保存成功。
+// 密钥启停只在当前演示会话的副本上模拟，其他写入仍然拒绝。
 export function createDemoHandlers(dataset: DemoDataset, origin: string, { live = false } = {}) {
   /** 演示页面里不断有新的调用。总数和图表仍按打开页面时的数据算。 */
   const recentLogs = () => (live ? [...dataset.arrivals(Date.now()), ...dataset.logs()] : dataset.logs());
@@ -46,7 +47,8 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
   const accountOf = (id: unknown) => dataset.accounts.find(item => item.id === idOf(id));
   // 站点与连接一一对应，编号相同。
   const siteModels = (id: unknown) => dataset.accountModels(idOf(id));
-  const keyOf = (id: unknown) => dataset.keys().find(item => item.id === idOf(id));
+  const keys = lazy(() => dataset.keys().map(key => ({ ...key })));
+  const keyOf = (id: unknown) => keys().find(item => item.id === idOf(id));
   return [
     // 任意非空令牌都视为演示会话，响应不回显输入内容。
     http.get(at('/api/settings/auth/info'), ({ request }) => {
@@ -104,9 +106,37 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
     }),
     http.get(at('/api/models/token-candidates'), () => HttpResponse.json(dataset.tokenCandidates)),
 
-    http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: dataset.keys() })),
+    http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: keys() })),
+    http.post(at('/api/downstream-keys/batch'), async ({ request }) => {
+      const body: unknown = await request.json().catch(() => null);
+      if (!isRecord(body) || (body.action !== 'enable' && body.action !== 'disable')) return undefined;
+      if (!Array.isArray(body.ids) || !body.ids.length || body.ids.some(id => !Number.isInteger(id) || id <= 0)) {
+        return HttpResponse.json({ success: false, message: '密钥 ID 列表无效，应为正整数数组' }, { status: 400 });
+      }
+      const expected = body.expectedUpdatedAt;
+      if (expected !== undefined && (!isRecord(expected) || Object.entries(expected).some(
+        ([id, value]) => !/^[1-9]\d*$/.test(id) || typeof value !== 'string' || !value,
+      ))) return HttpResponse.json({ success: false, message: '密钥更新时间格式无效' }, { status: 400 });
+      const successIds: number[] = [];
+      const failedItems: { id: number; message: string }[] = [];
+      const updatedAtById: Record<string, string> = {};
+      for (const id of [...new Set<number>(body.ids)].slice(0, 500)) {
+        const key = keyOf(id);
+        if (expected?.[id] !== undefined && expected[id] !== key?.updatedAt) {
+          failedItems.push({ id, message: '密钥状态已变化，无法撤销' });
+        } else if (!key) {
+          failedItems.push({ id, message: 'API key 不存在' });
+        } else {
+          key.enabled = body.action === 'enable';
+          key.updatedAt = clock.iso(Math.max(clock.now, (key.updatedAt ? Date.parse(key.updatedAt) : 0) + 1));
+          successIds.push(id);
+          updatedAtById[id] = key.updatedAt;
+        }
+      }
+      return HttpResponse.json({ success: true, successIds, failedItems, updatedAtById });
+    }),
     http.get(at('/api/downstream-keys/summary'), ({ request }) =>
-      HttpResponse.json(keySummary(dataset.keys(), dataset.logs(), paramsOf(request), dataset.now))),
+      HttpResponse.json(keySummary(keys(), dataset.logs(), paramsOf(request), dataset.now))),
     http.get(at('/api/downstream-keys/:id/value'), ({ params }) => {
       const key = keyOf(params.id);
       return key ? HttpResponse.json(downstreamKeyValue(key)) : notFound('密钥不存在');
@@ -174,7 +204,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
       const route = dataset.routes.find(item => item.id === Number(params.id));
       return route ? HttpResponse.json(route.channels) : notFound('路由不存在');
     }),
-    // 下面两个选路计算不会保存任何内容，演示模式只放行这两个 POST。
+    // 下面两个选路计算不会保存任何内容。
     http.post(at('/api/routes/decision/route-wide/batch'), async ({ request }) => {
       const body: unknown = await request.json().catch(() => null);
       const ids = isRecord(body) && Array.isArray(body.routeIds) ? body.routeIds : [];

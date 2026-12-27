@@ -211,7 +211,6 @@ export async function persistRouteDraft(
     if (saved.id === existingId) await api.updateRoute(saved.id, routePayload(draft), { signal });
     // 新建时由服务端自动管理的通道，即使部分保存后已有路由 ID，重试也不读写。
     if (!manageChannels || draft.routeMode === 'explicit_group') return saved.id;
-    if (!draft.channels.length && saved.id !== existingId) return saved.id;
     const current = await api.getManagementRouteChannels(saved.id, { signal });
     const retained = new Set<number>();
     for (const channel of draft.channels) {

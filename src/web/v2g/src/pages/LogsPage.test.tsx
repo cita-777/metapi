@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { settings } from '@/demo/fixtures/settings';
 import { renderPage, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
 import type { InsightLog, InsightLogsResponse } from '../../../api';
+import { persistAuthSession } from '../../../authSession';
 import LogsPage from './LogsPage';
+import { KeyStats } from './management/KeyStats';
 import { Streak } from './proxy-logs/Streak';
 
 setupPageTests();
@@ -91,6 +94,69 @@ const list = () => screen.findByRole('list');
 const filterGroup = (name: string) => screen.findByRole('group', { name });
 
 const many = Array.from({ length: 6 }, (_, index) => log({ id: index + 1, downstreamApiKeyId: index === 0 ? 5 : 1 }));
+
+describe('从图表打开使用日志', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['America/New_York', '2026-11-01T05:00:00.000Z', '2026-11-01T06:00:00.000Z'],
+    ['Asia/Kolkata', '2026-01-10T04:30:00.000Z', '2026-01-10T05:30:00.000Z'],
+  ])('%s 密钥小时柱从图表到日志请求保留整桶和密钥编号', async (zone, from, to) => {
+    vi.stubEnv('TZ', zone);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse(to) + 1_800_000);
+    // 会话也用图表的时钟计算过期时间。
+    persistAuthSession(undefined, 'trend-test');
+    serve(page(many));
+    server.on({
+      'GET /api/downstream-keys/1/trend': {
+        success: true, range: '24h', bucketSeconds: 3600,
+        buckets: [{ startUtc: from, totalRequests: 3, successRequests: 3, failedRequests: 0, totalTokens: 90, totalCost: 1 }],
+      },
+    });
+    const view = renderPage(
+      <Routes>
+        <Route path="/" element={<KeyStats id={1} />} />
+        <Route path="/logs" element={<LogsPage />} />
+      </Routes>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /，3 次请求$/ }));
+    await list();
+    const requestedZone = server.requests('GET /api/downstream-keys/1/trend')[0]?.query.get('timeZone');
+    expect(requestedZone).toBe(new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone);
+    const url = new URL(view.address(), 'http://localhost');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ keyId: '1', from, to });
+    expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
+    // 原样确认，特别是回拨后的第二个 01:00，不能退回第一个 01:00。
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    fireEvent.click(await screen.findByRole('button', { name: '结束时间（不含）' }));
+    fireEvent.click(await screen.findByRole('button', { name: '应用' }));
+    expect(view.address()).toBe(url.pathname + url.search);
+    expect(lastQuery()).toMatchObject({ from, to });
+  });
+
+  it('打开时间选择器显示本地时间，确认修改后只改变编辑过的端点', async () => {
+    vi.stubEnv('TZ', 'Asia/Kolkata');
+    const from = '2026-11-01T23:34:45.321Z';
+    const to = '2026-11-02T00:34:45.321Z';
+    serve(page(many));
+    const view = renderPage(<LogsPage />, { path: `/logs?${new URLSearchParams({ from, to })}` });
+    await list();
+    expect(lastQuery()).toMatchObject({ from, to });
+    expect(screen.getByText('2026-11-02 05:04:45.321 – 2026-11-02 06:04:45.321')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    const picker = await screen.findByRole('button', { name: '起始时间' });
+    expect(picker.textContent).toContain('2026-11-02 05:04:45.321');
+    fireEvent.click(picker);
+    const field = await screen.findByRole('textbox', { name: '起始时间' });
+    expect((field as HTMLInputElement).value).toBe('2026-11-02 05:04');
+    expect(lastQuery()).toMatchObject({ from, to });
+    fireEvent.change(field, { target: { value: '2026-11-02 05:06' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ from: '2026-11-01T23:36:00.000Z', to }));
+    expect(new URL(view.address(), 'http://localhost').searchParams.get('from')).toBe('2026-11-02T05:06');
+  });
+});
 
 describe('使用日志', () => {
   it('地址里的条件全部发给服务器，时间换成 UTC', async () => {
@@ -224,6 +290,27 @@ describe('使用日志', () => {
     const drawer = within(await screen.findByRole('dialog'));
     expect(await drawer.findByRole('button', { name: /主账号.*上游出错/ })).toBeTruthy();
     expect(drawer.queryByText('之前还试过 1 次')).toBeNull();
+  });
+
+  it.each([
+    ['success', 'zh', '已换到 备用，这次请求最后成功了'],
+    ['failed', 'zh', '已换到 备用，最后还是失败了'],
+    ['retried', 'zh', '已换到 备用，后续结果未确认'],
+    ['retried', 'en', 'Switched to 备用. The final result is unknown'],
+  ])('换过通道时，详情按最后一次尝试的状态 %s 说明结果并保留连接名（%s）', async (status, language, expected) => {
+    localStorage.setItem('app_language', language);
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const next = { ...first, id: 2, channelId: 2, accountId: 2, retryCount: 1, status: 'retried', createdAt: '2026-01-02T03:04:06.000Z' };
+    const last = log({
+      id: 3, channelId: 3, retryCount: 2, status, createdAt: '2026-01-02T03:04:07.000Z', errorMessage: '[session:one]',
+      terminationReason: status === 'success' ? 'completed' : 'upstream_error',
+      httpStatus: status === 'success' ? 200 : 503,
+    });
+    serve(page([last, next, first]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': first });
+    renderPage(<LogsPage />, { path: '/logs?detail=1' });
+    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    expect(await drawer.findByText(expected)).toBeTruthy();
   });
 
   it('没有计费明细的失败尝试仍能在详情看到记录的费用', async () => {

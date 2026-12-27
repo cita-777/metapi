@@ -10,7 +10,7 @@ import { demoBilling, DEMO_LOG_COUNT } from './traffic';
 const ORIGIN = 'http://demo.test';
 const NOW = Date.parse('2026-12-15T08:00:00.000Z');
 const dataset = createDemoDataset(NOW, 'Asia/Shanghai');
-const handlers = createDemoHandlers(dataset, ORIGIN);
+let handlers: ReturnType<typeof createDemoHandlers>;
 
 function memoryStorage() {
   const store = new Map<string, string>();
@@ -23,6 +23,7 @@ function memoryStorage() {
 
 // 页面里的 api.* 原样调用，fetch 只换成 MSW 的处理器；没有处理器接管的请求直接让用例失败。
 beforeEach(() => {
+  handlers = createDemoHandlers(dataset, ORIGIN);
   vi.stubGlobal('localStorage', memoryStorage());
   persistAuthSession(globalThis.localStorage as Storage, DEMO_TOKEN);
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -340,6 +341,28 @@ describe('demo handlers', () => {
     expect(hosts.length).toBeGreaterThan(0);
     expect(hosts.filter(host => !host.endsWith('.invalid'))).toEqual([]);
     expect([...everything.matchAll(/sk-[\w-]+/g)].filter(([value]) => !/^sk-de?m?$/.test(value))).toEqual([]);
+  });
+
+  it('密钥启停只影响当前演示会话，撤销时核对每把密钥的更新时间', async () => {
+    const keys = (await api.getManagementDownstreamKeys()).items;
+    const ids = [1, 2];
+    const disabled = await api.batchDownstreamApiKeys({ ids, action: 'disable' });
+    expect(disabled.successIds).toEqual(ids);
+    expect(disabled.updatedAtById).toMatchObject({ 1: expect.any(String), 2: expect.any(String) });
+    await api.batchDownstreamApiKeys({ ids: [1], action: 'enable' });
+    const changed = await api.batchDownstreamApiKeys({ ids: [1], action: 'disable' });
+    expect(changed.updatedAtById?.[1]).not.toEqual(disabled.updatedAtById?.[1]);
+    const undo = await api.batchDownstreamApiKeys({ ids, action: 'enable', expectedUpdatedAt: disabled.updatedAtById });
+    expect(undo).toEqual({
+      success: true, successIds: [2], updatedAtById: { 2: expect.any(String) },
+      failedItems: [{ id: 1, message: '密钥状态已变化，无法撤销' }],
+    });
+    expect((await api.getManagementDownstreamKeys()).items.slice(0, 2)).toMatchObject([
+      { id: 1, enabled: false, updatedAt: changed.updatedAtById?.[1] },
+      { id: 2, enabled: true, updatedAt: undo.updatedAtById?.[2] },
+    ]);
+    expect(dataset.keys()).toEqual(keys);
+    await expect(api.batchDownstreamApiKeys({ ids, action: 'delete' })).rejects.toMatchObject({ status: 405 });
   });
 
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {

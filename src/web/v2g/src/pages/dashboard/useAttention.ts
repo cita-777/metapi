@@ -98,8 +98,8 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
   );
   const stranded = failures.data ?? NONE_STRANDED;
   // 有没有路由接得住，只在有模型没选到通道时才查。
-  const strays = stranded.size > 0;
-  const routes = useDomainResource(['routes'], (signal) => api.getRoutesSummary({ signal }), { enabled: strays });
+  const strays = checkAll && stranded.size > 0;
+  const routes = useDomainResource(['routes', 'tokens', 'sites', 'oauth'], (signal) => api.getManagementRoutes({ signal }), { enabled: strays });
   const checks = [recent, ...(checkAll ? [keys, failures] : []), ...(strays ? [routes] : [])];
   const failedChecks = checks.filter(({ error }) => error !== null);
   const current = enabled && scope === shownScope;
@@ -121,7 +121,8 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
     ? collectAttention({
       scope: shownScope,
       recent: recent.data?.logs ?? NO_CALLS,
-      accounts: seen(accounts, isOn, power.placed),
+      accounts,
+      placedAccounts: seen(accounts, isOn, power.placed),
       keys: seen(keyPower.rows, keySwitch.isOn, keyPower.placed),
       stranded,
       // 还没读到路由时不能说没有路由。

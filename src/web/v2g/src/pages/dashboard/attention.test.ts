@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { usageLog } from '@/demo/fixtures/usage';
-import { account, downstreamKey, route } from '@/testing/records';
+import { account, channel, downstreamKey, route, site, token } from '@/testing/records';
 import { collectAttention, DAY, higherLimits, strandedModels } from './attention';
 
 const now = Date.UTC(2026, 0, 2, 12);
@@ -40,13 +40,53 @@ it('找不到通道的模型按名称合并并保留最新时间，只有一次�
   const stranded = strandedModels([row, { ...row, createdAt: at(-1) }, failed, { ...row, modelRequested: 'other' }]);
   expect(stranded.get('model-a')).toEqual({ failed: 2, lastAt: at(0) });
   expect(queue({ stranded })).toMatchObject([{ kind: 'model', model: 'model-a', failed: 2, route: null }]);
-  const matching = { ...route({ modelPattern: 'model-*' }), requestCount: 0, siteNames: [], channelCount: 1, enabledChannelCount: 0 };
+  const matching = route({ modelPattern: 'model-*', channels: [channel({ enabled: false })] });
   expect(queue({ stranded, routes: [matching] })).toMatchObject([{ route: { id: matching.id } }]);
-  expect(queue({ stranded, routes: [{ ...matching, enabledChannelCount: 1 }] })).toEqual([]);
+  expect(queue({ stranded, routes: [{ ...matching, channels: [channel()] }] })).toEqual([]);
   const group = { ...matching, routeMode: 'explicit_group' as const };
   expect(queue({ stranded, routes: [group] })).toMatchObject([{ kind: 'model', route: { id: group.id } }]);
-  expect(queue({ stranded, routes: [{ ...group, enabledChannelCount: 1 }] })).toEqual([]);
-  expect(queue({ stranded, routes: [{ ...group, enabled: false, enabledChannelCount: 1 }] })).toHaveLength(1);
+  expect(queue({ stranded, routes: [{ ...group, channels: [channel()] }] })).toEqual([]);
+  expect(queue({ stranded, routes: [{ ...group, enabled: false, channels: [channel()] }] })).toHaveLength(1);
+});
+
+const stranded = new Map([['model-1', { failed: 2, lastAt: at(0) }]]);
+
+it('核对通道用最新的账号和站点状态，刚停用的连接留在列表时也会提醒模型无通道', () => {
+  const input = { stranded, routes: [route()], placedAccounts: [account()] };
+  expect(queue({ ...input, accounts: [account({ status: 'disabled' })] })).toMatchObject([{ kind: 'model' }]);
+  expect(queue({ ...input, accounts: [account({ site: site({ status: 'disabled' }) })] })).toMatchObject([{ kind: 'model' }]);
+  const inactive = channel({ account: { ...channel().account, status: 'disabled' } });
+  const routes = [route({ channels: [inactive] })];
+  expect(queue({ stranded, routes })).toMatchObject([{ kind: 'model' }]);
+  expect(queue({ stranded, routes, accounts: [account()] })).toEqual([]);
+});
+
+it('启用的通道仍要核对站点、令牌和账号，会话过期时独立的有效令牌仍可用', () => {
+  const expired = { ...channel().account, status: 'expired' };
+  const withToken = channel({ tokenId: 1, token: token(), account: expired });
+  const blocked = [
+    channel({ site: site({ status: 'disabled' }) }),
+    channel({ account: expired }),
+    channel({ tokenId: 1, token: token({ enabled: false }) }),
+    channel({ tokenId: 1, token: null }),
+    channel({ ...withToken, account: { ...expired, status: 'disabled' } }),
+  ];
+  expect(queue({ stranded, routes: [route({ channels: blocked })] })).toMatchObject([{ kind: 'model' }]);
+  expect(queue({ stranded, routes: [route({ channels: [...blocked, withToken] })] })).toEqual([]);
+});
+
+it('OAuth 路由池按成员判断，登记账号停用时可换成员，未返回成员详情时仍识别池通道', () => {
+  const pool = channel({ oauthRouteUnitId: 8 });
+  const routeUnit = {
+    id: 8, name: 'pool', strategy: 'round_robin', memberCount: 2,
+    members: [1, 2].map((accountId) => ({ accountId, username: null, siteName: 'test' })),
+  };
+  const routes = [route({ channels: [{ ...pool, routeUnit }] })];
+  const disabled = account({ status: 'disabled' });
+  expect(queue({ stranded, routes, accounts: [disabled, account({ id: 2 })] })).toEqual([]);
+  expect(queue({ stranded, routes, accounts: [disabled, account({ id: 2, status: 'disabled' })] })).toMatchObject([{ kind: 'model' }]);
+  expect(queue({ stranded, routes: [route({ channels: [pool] })] })).toEqual([]);
+  expect(queue({ stranded, routes: [route({ channels: [pool] })], accounts: [disabled] })).toMatchObject([{ kind: 'model' }]);
 });
 
 it('密钥已耗尽时优先提示当前限制，恰好剩三天也会提醒', () => {

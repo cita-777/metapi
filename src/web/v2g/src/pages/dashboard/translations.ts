@@ -71,6 +71,8 @@ export const dashboardTranslations: Record<string, string> = {
   '近 24 小时没有调用': 'No calls in the last 24 hours',
   '统计不完整，无法确认近 24 小时有没有调用': 'Incomplete stats. Can\'t tell whether there were calls in the last 24 hours',
   '近 24 小时的调用没有费用记录': 'No cost recorded for calls in the last 24 hours',
+  '近 24 小时的调用没有次数记录': 'No call counts recorded in the last 24 hours',
+  '近 24 小时的调用没有 Token 记录': 'No token usage recorded for calls in the last 24 hours',
   '{0} 次，成功 {1} 次': '{0} {0|call|calls}, {1} succeeded',
   '没有调用': 'No calls',
   '{0} 次调用': '{0} {0|call|calls}',

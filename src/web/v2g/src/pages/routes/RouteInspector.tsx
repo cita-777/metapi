@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { Link } from 'react-router-dom';
 import { toast } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -10,7 +9,7 @@ import { Input, SegmentedControl, SegmentedControlItem } from '@/components/ui/c
 import { cn } from '@/lib/utils';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { inTurn } from '@/components/shared/inTurn';
-import { Choice, Editor, Facts, Field, FormSection } from '@/components/shared/ManagementUi';
+import { Choice, Editor, Facts, Field, FormSection, GuardedLink } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import { Money } from '@/components/shared/Money';
 import { RowFailure } from '@/components/shared/RowFailure';
@@ -100,11 +99,15 @@ const newChannel = (connection: RouteConnection, id: string, sortOrder: number):
 
 const isExact = (modelId: string) => !modelId.startsWith('re:') && !/[?*]/.test(modelId);
 
-/** 匹配方式和两边填过的内容。切换方式时另一边的留着，误点不会清空。 */
-const typedOf = ({ modelId }: RouteItem): { mode: MatchMode; exact: string; regex: string } =>
-  modelId.startsWith('re:')
-    ? { mode: 'regex', exact: '', regex: modelId.slice(3) }
-    : { mode: isExact(modelId) ? 'model' : 'glob', exact: modelId, regex: '' };
+type MatchDraft = { mode: MatchMode; exact: string; glob?: string; regex: string };
+
+/** 同一条路由刷新时只更新当前匹配方式，其他方式下填过的内容留着。 */
+function typedOf({ modelId }: RouteItem, previous?: MatchDraft): MatchDraft {
+  const fields = previous ?? { exact: '', regex: '' };
+  if (modelId.startsWith('re:')) return { ...fields, mode: 'regex', regex: modelId.slice(3) };
+  if (!isExact(modelId)) return { ...fields, mode: 'glob', glob: modelId };
+  return { ...fields, mode: 'model', exact: modelId };
+}
 
 export function RouteInspector({
   initial,
@@ -127,12 +130,16 @@ export function RouteInspector({
   const [opened, setOpened] = useState({ from: initial, route: initial, connById });
   const [draft, setDraft] = useState(initial);
   const [typed, setTyped] = useState(() => typedOf(initial));
-  const changed = signatureOf(draft) !== signatureOf(opened.route);
+  // 新建时手动删光预填通道也算改动。换模型后若还留着手动添加的其他来源，也按草稿保存。
+  const [editedChannels, setEditedChannels] = useState(false);
+  const taken = editedChannels || draft.channels.length > 0;
+  const manageChannels = !create || taken;
+  const changed = (create && taken) || signatureOf(draft) !== signatureOf(opened.route);
   // 没有改过时，重新读到什么就显示什么；改过的留着，等保存。
   if (initial !== opened.from && !changed && !saving) {
     setOpened({ from: initial, route: initial, connById });
     setDraft(initial);
-    setTyped(typedOf(initial));
+    setTyped(typedOf(initial, typed));
   }
   const [error, setError] = useState<string | Error>();
   const [issue, setIssue] = useState<RouteIssue | null>(null);
@@ -156,12 +163,9 @@ export function RouteInspector({
     [],
   );
 
-  /** 新建时动过通道没有。换模型后若还留着手动添加的其他来源，也按草稿保存。 */
-  const [editedChannels, setEditedChannels] = useState(false);
-  const taken = editedChannels || draft.channels.length > 0;
-  const setExactModel = useCallback(
+  const setModelOrGlob = useCallback(
     (modelId: string) => {
-      setTyped((prev) => ({ ...prev, exact: modelId }));
+      setTyped((prev) => prev.mode === 'glob' ? { ...prev, glob: modelId } : { ...prev, exact: modelId });
       patch((prev) => ({
         modelId,
         // 新建时换了模型，按原来的模型加的通道就用不上了。
@@ -184,11 +188,13 @@ export function RouteInspector({
     );
   };
 
+  // 第一次写通配符时可以从当前模型名接着改。
+  const glob = typed.glob ?? typed.exact;
   const switchMode = (mode: MatchMode) => {
     setTyped((prev) => ({ ...prev, mode }));
     patch({
       routeMode: mode === 'group' ? 'explicit_group' : 'pattern',
-      modelId: mode === 'regex' ? `re:${typed.regex}` : typed.exact,
+      modelId: mode === 'regex' ? `re:${typed.regex}` : mode === 'glob' ? glob : typed.exact,
     });
   };
 
@@ -379,7 +385,7 @@ export function RouteInspector({
     try {
       await settled();
       if (controller.signal.aborted) return;
-      await persistRouteDraft(draft, controller.signal, { manageChannels: !create || taken });
+      await persistRouteDraft(draft, controller.signal, { manageChannels });
       invalidateDomains(['routes', 'models'], session);
       await resource.reload({ silent: true });
       if (controller.signal.aborted) return;
@@ -445,13 +451,13 @@ export function RouteInspector({
         <div id={`${fieldId}-model`} className="grid gap-2">
           <Input
             aria-label={typed.mode === 'regex' ? '正则表达式' : '通配符'}
-            value={typed.mode === 'regex' ? typed.regex : typed.exact}
+            value={typed.mode === 'regex' ? typed.regex : glob}
             onChange={(e) => {
               const text = e.target.value;
               if (typed.mode === 'regex') {
                 setTyped((prev) => ({ ...prev, regex: text }));
                 patch({ modelId: `re:${text}` });
-              } else setExactModel(text);
+              } else setModelOrGlob(text);
             }}
             placeholder={typed.mode === 'regex' ? '^claude-sonnet-' : 'gpt-5*'}
             autoComplete="off"
@@ -485,7 +491,7 @@ export function RouteInspector({
         <div id={`${fieldId}-model`} className="grid gap-2">
           <ModelPicker
             value={typed.exact}
-            onValueChange={setExactModel}
+            onValueChange={setModelOrGlob}
             placeholder="选择模型…"
             {...invalidProps('model')}
           />
@@ -493,12 +499,12 @@ export function RouteInspector({
           {rival && (
             <p role="status" className="text-xs leading-5 text-[var(--cb-warn)]">
               这个模型已经有路由，再建一条收不到请求
-              <Link
+              <GuardedLink
                 to={{ search: `?edit=${rival.id}` }}
                 className="ml-2 font-medium whitespace-nowrap text-[var(--cb-text)] underline decoration-[var(--cb-line-2)] underline-offset-4 hover:decoration-current"
               >
                 打开已有的路由
-              </Link>
+              </GuardedLink>
             </p>
           )}
         </div>
@@ -514,9 +520,9 @@ export function RouteInspector({
   const channelsNote = () => {
     if (preview.unavailable) return '没有可用的通道，请求会失败';
     if (shown.channels.length === 0) {
-      if (!create) return '没有通道时，请求会失败';
+      if (manageChannels) return '没有通道时，请求会失败';
       if (!isExact(draft.modelId)) return '不选则自动加入匹配到的连接';
-      return taken ? '不选则自动加入提供这个模型的连接' : '没有可用的连接提供这个模型，请求会失败';
+      return '没有可用的连接提供这个模型，请求会失败';
     }
     if (shown.channels.length === 1) return '只有一条通道，它不可用时请求会失败';
     if (draft.strategy === 'round_robin' || grouped) return '';

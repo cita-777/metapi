@@ -2,20 +2,27 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LampBoard } from '@/components/shared/Lamps';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
-import { formatDateTimeInputValue } from '../../../../dateTime';
 import { formatCompactNumber, formatInteger, formatUsd } from '../../../../domain/displayFormat';
+import { logsPath } from '../proxy-logs/useLogFilters';
 import { ChartCard } from './ChartCard';
-import { spendDecimals, type DashboardProjection } from './dashboardPresentation';
+import { spendDecimals, type DashboardChannelScope, type DashboardProjection } from './dashboardPresentation';
 import { clockTicks, TREND_METRICS, trendHours, type TrendHour, type TrendMetric } from './trend';
 
-const TRENDS: Record<TrendMetric, { short: string; chart: string; exact: (value: number) => string }> = {
-  spend: { short: '消耗', chart: '近 24 小时每小时消耗', exact: (value) => formatUsd(value, { exact: true }) },
-  calls: { short: '调用', chart: '近 24 小时每小时调用次数', exact: formatInteger },
-  tokens: { short: 'Token', chart: '近 24 小时每小时 Token 用量', exact: formatInteger },
+const TRENDS: Record<TrendMetric, { short: string; chart: string; missing: string; exact: (value: number) => string }> = {
+  spend: {
+    short: '消耗', chart: '近 24 小时每小时消耗', missing: '近 24 小时的调用没有费用记录',
+    exact: (value) => formatUsd(value, { exact: true }),
+  },
+  calls: { short: '调用', chart: '近 24 小时每小时调用次数', missing: '近 24 小时的调用没有次数记录', exact: formatInteger },
+  tokens: { short: 'Token', chart: '近 24 小时每小时 Token 用量', missing: '近 24 小时的调用没有 Token 记录', exact: formatInteger },
 };
 
 /** 近 24 小时，一根灯柱是一个小时。只有读数正在说的那一根是亮的，点开是那一小时的日志。 */
-export function TrendCard({ corbel, className }: { corbel: DashboardProjection['corbel']; className?: string }) {
+export function TrendCard({ corbel, scope, className }: {
+  corbel: DashboardProjection['corbel'];
+  scope: DashboardChannelScope;
+  className?: string;
+}) {
   const navigate = useNavigate();
   const [metric, setMetric] = useState<TrendMetric>('spend');
   const [active, setActive] = useState<string | null>(null);
@@ -84,10 +91,7 @@ export function TrendCard({ corbel, className }: { corbel: DashboardProjection['
             items={hours}
             lit={last.id}
             onActive={(hour) => setActive(hour?.id ?? null)}
-            onOpen={({ start, end }) => {
-              const at = (time: number) => encodeURIComponent(formatDateTimeInputValue(new Date(time)));
-              void navigate(`/logs?from=${at(start)}&to=${at(end)}`);
-            }}
+            onOpen={(hour) => void navigate(logsPath({ range: hour, access: scope }))}
             className="min-h-36 flex-1 [&>button]:max-w-none"
           />
           <p aria-hidden="true" className="cb-faint relative mt-2.5 h-4 text-xs tabular-nums">
@@ -99,7 +103,7 @@ export function TrendCard({ corbel, className }: { corbel: DashboardProjection['
       ) : (
         <p className="cb-muted grid min-h-48 flex-1 place-items-center text-control">
           {hourlyBuckets.some(({ calls }) => calls > 0)
-            ? '近 24 小时的调用没有费用记录'
+            ? TRENDS[metric].missing
             : hourlyBuckets.some(({ calls }) => !Number.isFinite(calls))
               ? '统计不完整，无法确认近 24 小时有没有调用'
               : '近 24 小时没有调用'}

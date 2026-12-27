@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useLampCursor } from '@/components/shared/Lamps';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -58,10 +58,10 @@ export function PunchCard({
   const named = rows.length <= MAX_NAMED;
   const days = named && narrow ? allDays.slice(-NARROW_DAYS) : allDays;
   const last = days.length - 1;
-  const dayName = (index: number) =>
-    index === last
-      ? t('今天')
-      : new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric' }).format(days[index]);
+  const dayNames = useMemo(() => {
+    const format = new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric' });
+    return new Map(allDays.map((day) => [day, day === allDays.at(-1) ? t('今天') : format.format(day)]));
+  }, [allDays, language, t]);
   const activeDay = active ? days.indexOf(active.day) : -1;
   const lines: Line[] = named
     ? rows.map((cells) => {
@@ -97,7 +97,7 @@ export function PunchCard({
           cells: rows.map((cells) => cells[index]!),
           label: (
             <span className={cn('tabular-nums', index === activeDay || (activeDay < 0 && index === last) ? 'text-[var(--cb-text)]' : 'cb-faint')}>
-              {dayName(index)}
+              {dayNames.get(day)}
             </span>
           ),
         }))
@@ -121,7 +121,7 @@ export function PunchCard({
               const mark = index === activeDay || ((last - index) % 7 === 0 && (activeDay < 0 || Math.abs(index - activeDay) > 2));
               return (
                 <span key={day} data-old={old(index)}>
-                  {mark && <span className={cn((index === activeDay || (activeDay < 0 && index === last)) && 'text-[var(--cb-text)]')}>{dayName(index)}</span>}
+                  {mark && <span className={cn((index === activeDay || (activeDay < 0 && index === last)) && 'text-[var(--cb-text)]')}>{dayNames.get(day)}</span>}
                 </span>
               );
             })}
@@ -140,12 +140,14 @@ export function PunchCard({
                 <button
                   key={cell.id}
                   {...lamp(cell, row * size + index)}
+                  translate="no"
+                  aria-label={[cell.name, dayNames.get(cell.day), t(cell.status)].join(language === 'zh' ? '，' : ', ')}
                   data-old={old(index)}
                   className="cb-punch-cell outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span
                     data-state={cell.waiting ? undefined : cell.state}
-                    data-empty={(!cell.record && !cell.waiting) || undefined}
+                    data-empty={(!cell.record && !cell.waiting && cell.state === 'off') || undefined}
                     style={{ '--level': cell.state === 'on' ? 0.35 + cell.level * 0.65 : 1, '--i': row } as CSSProperties}
                     className={cn('cb-lamp cb-lamp-dot cb-punch-hole', cell.waiting && 'cb-lamp-wait')}
                   />

@@ -6,6 +6,7 @@ import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import { Editor, FormSection } from '@/components/shared/ManagementUi';
 import { FactList, RawRecord, SpecFigures } from '@/components/shared/Specs';
 import { useDomainResource } from '@/app/domainResources';
+import { formatMessage, useI18n } from '@/i18n';
 import { api, type InsightLog } from '../../../../api';
 import { resolveLogConnectionLabel } from '../../../../domain/connectionLabel';
 import { formatDateTimeLocal, formatDurationMs, formatUsd } from '../../../../domain/displayFormat';
@@ -19,8 +20,11 @@ import { UsageBill } from './UsageBill';
 
 const LINK = 'underline decoration-[var(--cb-line-2)] underline-offset-4 hover:decoration-current';
 
-const rescued = (name: string, last: InsightLog) =>
-  last.status === 'success' ? `已换到 ${name}，这次请求最后成功了` : `已换到 ${name}，最后还是失败了`;
+function retryMessage(last: InsightLog) {
+  if (last.status === 'success') return '已换到 {0}，这次请求最后成功了';
+  if (last.status === 'retried') return '已换到 {0}，后续结果未确认';
+  return '已换到 {0}，最后还是失败了';
+}
 
 /** 一次调用的详情：先说结果，再画这次请求走过的路，最后是花了多少。原始记录收在最下面。 */
 export function LogDetail({
@@ -45,6 +49,7 @@ export function LogDetail({
   onOpen: (id: number) => void;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const resource = useDomainResource(['usage'], (signal) => api.getInsightLogDetail(id, { signal }), {
     resourceKey: id,
   });
@@ -60,6 +65,7 @@ export function LogDetail({
   seen.current = attempts;
   const place = attempts.findIndex((log) => log.id === id);
   const next = attempts[place + 1];
+  const connection = next && resolveLogConnectionLabel(next, accounts);
   const last = attempts[attempts.length - 1];
   // 有接手的，就不算彻底失败。
   const settled = detail && next ? { ...detail, status: 'retried' } : detail;
@@ -102,8 +108,10 @@ export function LogDetail({
             <div className="cb-trip-text">
               <span aria-hidden="true" data-state={lamp} className="cb-lamp cb-trip-lamp" />
               <p className="text-2xl leading-8 font-semibold tracking-[-0.03em]">{failure.short}</p>
-              <p className="cb-muted mt-1 text-sm leading-relaxed text-pretty">
-                {next ? rescued(resolveLogConnectionLabel(next, accounts).label, last) : failure.hint}
+              <p translate="no" className="cb-muted mt-1 text-sm leading-relaxed text-pretty">
+                {connection
+                  ? formatMessage(retryMessage(last), { 0: connection.translate ? t(connection.label) : connection.label }, t)
+                  : t(failure.hint)}
               </p>
             </div>
           )}

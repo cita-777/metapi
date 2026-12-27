@@ -63,6 +63,8 @@ export interface CheckinCard {
   days: number[];
   /** 这些天的签到记录，从新到旧。还没有读到时为空，先画一张空表。 */
   records?: CheckinItem[];
+  /** 今天读取失败且没有可用的记录，不能据此判断是否已签到。 */
+  todayUnavailable: boolean;
   /** 一行一个连接，一格一天。连接没有读到时为空。 */
   rows: Punch[][];
 }
@@ -75,16 +77,17 @@ export function useCheckinCard(accounts: readonly ManagementAccount[] | undefine
     resourceKey: String(today),
   });
   const card = useMemo(() => {
-    // 以前的读不到时，先只看今天。
-    const ready = now.data && (past.data || past.error);
+    // 两段查询都结束后，保留各自读到的记录。历史不可用时只列今天。
+    const ready = (now.data || now.error) && (past.data || past.error);
     const first = past.data ? firstWholeDay(past.data, today) : past.error ? today : midnight(today, CARD_DAYS - 1);
     const days: number[] = [];
     for (let ago = CARD_DAYS - 1; ago >= 0; ago -= 1) {
       const day = midnight(today, ago);
       if (day >= first) days.push(day);
     }
-    return { days, records: ready ? [...now.data!.items, ...(past.data?.items ?? [])] : undefined };
-  }, [now.data, past.data, past.error, today]);
-  const rows = useMemo(() => punchCard(accounts ?? [], card.records ?? [], card.days), [accounts, card]);
+    const records = ready ? [...(now.data?.items ?? []), ...(past.data?.items ?? [])] : undefined;
+    return { days, records, todayUnavailable: !now.data && !!now.error };
+  }, [now.data, now.error, past.data, past.error, today]);
+  const rows = useMemo(() => punchCard(accounts ?? [], card.records ?? [], card.days, card.todayUnavailable), [accounts, card]);
   return { ...card, rows };
 }
