@@ -70,6 +70,18 @@ describe('保存和批量操作的结果', () => {
   it.each([
     ['后台任务失败', { status: 'failed', error: '模型读取失败' }, '模型读取失败'],
     [
+      '余额和模型刷新都失败',
+      {
+        status: 'succeeded',
+        result: { coverageRefresh: {
+          refresh: [{ accountId: 7, status: 'failed', errorMessage: '模型获取失败（请求超时）' }],
+          balance: { success: false, error: '连接已保存，余额刷新失败（HTTP 503）' },
+          rebuild: null,
+        } },
+      },
+      '部分操作未完成：模型获取失败（请求超时）；连接已保存，余额刷新失败（HTTP 503）',
+    ],
+    [
       '后台任务完成但有几项失败',
       {
         status: 'succeeded',

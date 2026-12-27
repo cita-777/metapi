@@ -1,4 +1,6 @@
 import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
+import { balanceRefreshWarning } from "../../../../domain/commandResult";
+import { toast } from "@/components/ui/toast";
 import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -705,7 +707,11 @@ export function ConnectionEditor({
       )
       .then((result) => {
         if (!result) return;
-        if (commandWarnings(commandResult(result)).length === 0) {
+        const receipt = commandResult(result);
+        // 只有余额未刷新时，连接已经可用，无需重新提交凭据或重新发现模型。
+        if (commandWarnings(receipt, { excludeBalance: true }).length === 0) {
+          const balance = balanceRefreshWarning(isRecord(receipt.taskResult) ? receipt.taskResult : receipt);
+          if (balance) toast.info(balance);
           if (onSaved) onSaved();
           else onClose();
           return;

@@ -1,3 +1,5 @@
+import { errorMessage, parseStatusFromFailureMessage } from '../shared/errors.js';
+import { asTrimmedString } from '../shared/values.js';
 import { checkinVerificationKind, isAlreadyCheckedInMessage, isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
 
 type FailureReasonCategory =
@@ -157,4 +159,21 @@ export function classifyFailureReason(
     actionHint: '查看详细日志后重试',
     detailHint: '暂未识别到明确错误类型，可根据原始信息进一步排查。',
   };
+}
+
+// 会话站点的错误可能附带凭据、响应正文或数据库参数。任务回执只使用受控的状态码和分类。
+export function initialBalanceWarning(error: unknown) {
+  const message = asTrimmedString(typeof error === 'string' ? error : errorMessage(error, ''));
+  const status = parseStatusFromFailureMessage(message);
+  if (status === 401 || status === 403) return `连接已保存，余额刷新失败（HTTP ${status}），请检查余额查询权限`;
+  if (status === 429 || message === 'OpenRouter 请求过于频繁，请稍后再试') return '连接已保存，余额刷新失败（HTTP 429），请稍后再试';
+  if (status) return `连接已保存，余额刷新失败（HTTP ${status}）`;
+  const code = /^余额查询失败（业务码 (-?\d{1,10})）$/.exec(message)?.[1];
+  if (code) return `连接已保存，余额刷新失败（业务码 ${code}）`;
+  if (/余额字段|币种|有效余额|有效的 JSON|超出有效范围/.test(message)) return '连接已保存，余额刷新失败，返回的余额数据无效';
+  const reason = classifyFailureReason({ message });
+  if (reason.category === 'auth' || /无权查看账户余额|缺少余额查询凭据/.test(message)) return '连接已保存，余额刷新失败，请检查余额查询权限';
+  if (reason.code === 'network_timeout') return '连接已保存，余额刷新失败（请求超时）';
+  if (reason.category === 'network' || /无法连接|fetch failed|network error/i.test(message)) return '连接已保存，余额刷新失败，请检查网络和代理设置';
+  return '连接已保存，余额刷新失败（未知错误）';
 }

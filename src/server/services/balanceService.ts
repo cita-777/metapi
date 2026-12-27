@@ -198,7 +198,7 @@ async function fetchTodayIncomeFromLogs(params: {
   return Math.round(totalIncome * 1_000_000) / 1_000_000;
 }
 
-export async function refreshBalance(accountId: number, expectedIdentityRevision?: number) {
+export async function refreshBalance(accountId: number, expectedIdentityRevision?: number, options?: { initializing: boolean }) {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -277,6 +277,8 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       ? adapter.getBalance(site.url, token, platformUserId, site)
       : adapter.getBalance(site.url, token, platformUserId));
   const handleBalanceError = async (err: unknown) => {
+    // 创建时已经验证过凭据。首次查余额失败由初始化任务报告，不能据此改写连接健康或过期状态。
+    if (options?.initializing) throw err;
     const message = appendSessionTokenRebindHint(errorMessage(err, '未知错误'));
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,

@@ -188,6 +188,10 @@ it.each([
   ['回执', false, { coverageRefresh: incomplete }, savedWarning],
   ['后台任务', true, { coverageRefresh: incomplete }, savedWarning],
   ['后台重建状态', true, { refreshedModels: true, rebuiltRoutes: false }, savedWarning],
+  ['仅余额失败', true, { refreshedModels: true, rebuiltRoutes: true, coverageRefresh: {
+    refresh: [{ accountId: 1, status: 'success' }], rebuild: null,
+    balance: { success: false, error: '连接已保存，余额刷新失败，请检查余额查询权限' },
+  } }, '连接已保存，余额刷新失败，请检查余额查询权限'],
   ['重建失败回执', false, rebuildFailed, rebuildWarning],
   ['后台重建失败', true, rebuildFailed, rebuildWarning],
   ['任务读取异常', true, null, '模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由'],
@@ -203,7 +207,7 @@ it.each([
   await waitFor(() => expect(submit.disabled).toBe(false));
   fireEvent.click(submit);
   await screen.findByText(warning);
-  expect(screen.getAllByText(/^模型 Key 已保存/)).toHaveLength(1);
+  expect(screen.queryAllByText(/^模型 Key 已保存/)).toHaveLength(warning.startsWith('模型 Key 已保存') ? 1 : 0);
   expect(addAccount).toHaveBeenCalledTimes(1);
   expect(getTask).toHaveBeenCalledTimes(queued ? 1 : 0);
   expect(screen.queryByLabelText('管理 Key')).toBeNull();

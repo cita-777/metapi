@@ -662,6 +662,7 @@ export const zhToEnSupplemental: Record<string, string> = {
   '余额': 'Balance',
   '余额不足': 'Insufficient balance',
   '余额不足提醒': 'Insufficient balance reminder',
+  '连接已保存，暂时无法确认余额刷新结果，请稍后查看': 'Connection saved. The balance refresh could not be confirmed. Check again later.',
   '余额权重': 'Balance weight',
   '每 1 美元兑换人民币': 'CNY per USD',
   '用于折算人民币余额，下次刷新余额后生效': 'Used to convert CNY balances on the next balance refresh',

@@ -1,6 +1,6 @@
 import { AccountAmount } from './accounts/AccountAmount.js';
 import { modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
-import { waitForTask } from '../domain/commandResult.js';
+import { balanceRefreshWarning, waitForTask } from '../domain/commandResult.js';
 import { getAuthSession } from '../authSession.js';
 import { ModelKeyFields } from './accounts/ModelKeyFields.js';
 import { formInputStyle } from '../components/formStyles.js';
@@ -628,13 +628,19 @@ export default function Accounts() {
       } else if (result.queued) {
         toast.info(result.message || "账号已添加，后台正在同步初始化信息。");
         const { jobId } = result;
-        if (createdModelKey && typeof jobId === "string" && initializationRef.current) {
+        if ((createdModelKey || result.capabilities?.canRefreshBalance) && typeof jobId === "string" && initializationRef.current) {
           const signal = AbortSignal.any([initializationRef.current.signal, getAuthSession().signal]);
           void waitForTask(() => api.getTask(jobId, { signal }), signal).then((task) => {
-            const taskWarning = modelKeyRefreshWarning(task);
-            if (!signal.aborted && taskWarning) toast.info(taskWarning);
+            if (signal.aborted) return;
+            const balanceWarning = balanceRefreshWarning(task);
+            if (balanceWarning) toast.info(balanceWarning);
+            const taskWarning = createdModelKey && modelKeyRefreshWarning(task);
+            if (taskWarning) toast.info(taskWarning);
+            if (task.refreshedBalance === true) void load(true);
           }).catch(() => {
-            if (!signal.aborted) toast.info("模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由");
+            if (!signal.aborted) toast.info(createdModelKey
+              ? "模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由"
+              : "连接已保存，暂时无法确认余额刷新结果，请稍后查看");
           });
         }
       } else if (result.tokenType === "apikey") {

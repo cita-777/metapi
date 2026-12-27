@@ -18,7 +18,12 @@ export function coverageRows(result: Record<string, unknown>): Record<string, un
   return result.coverageRefresh.refresh.filter(isRecord);
 }
 
-export function commandWarnings(result: Record<string, unknown>): string[] {
+export function balanceRefreshWarning(result: Record<string, unknown>): string | undefined {
+  const balance = isRecord(result.coverageRefresh) ? result.coverageRefresh.balance : null;
+  return isRecord(balance) && balance.success === false && typeof balance.error === 'string' ? balance.error : undefined;
+}
+
+export function commandWarnings(result: Record<string, unknown>, options?: { excludeBalance: boolean }): string[] {
   const lists = [result.failedItems, result.items, result.results];
   const rows = lists.flatMap((list) => Array.isArray(list) ? list : []);
   const failed = rows.flatMap((row: unknown) => {
@@ -41,8 +46,10 @@ export function commandWarnings(result: Record<string, unknown>): string[] {
     // 其他重建回执的 error 可能包含内部异常，只展示已知的保存提示。
     failed.push(rebuild.error === modelKeyRebuildWarning ? modelKeyRebuildWarning : '资源已保存，路由重建失败');
   }
+  const balance = balanceRefreshWarning(result);
+  if (balance && !options?.excludeBalance) failed.push(balance);
   if (result.taskResult && typeof result.taskResult === 'object') {
-    failed.push(...commandWarnings(result.taskResult as Record<string, unknown>));
+    failed.push(...commandWarnings(result.taskResult as Record<string, unknown>, options));
   }
   return failed;
 }

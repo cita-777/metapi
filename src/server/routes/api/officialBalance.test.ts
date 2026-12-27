@@ -39,7 +39,8 @@ beforeAll(async () => {
   dashboard = await import('../../services/dashboardSnapshotService.js');
   tasks = await import('../../services/backgroundTaskService.js');
   runtime = await import('../../services/runtimeSettingsService.js');
-  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./sites.js')).sitesRoutes);
+  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./sites.js')).sitesRoutes,
+    (await import('./tasks.js')).taskRoutes);
 });
 
 beforeEach(async () => {
@@ -94,11 +95,96 @@ it('定时刷新已有连接，折算后落库、汇总、提醒，两个视图�
   expect(mocks.send).toHaveBeenCalledOnce();
 });
 
-it('跳过模型发现的新连接也自动刷新余额', async () => {
+async function completedInitialization(jobId: string) {
+  await vi.waitFor(() => expect(tasks.getBackgroundTask(jobId)?.status).toBe('succeeded'));
+  const task = (await app.inject({ url: '/api/tasks/' + jobId })).json().task;
+  const { db, schema } = database;
+  const events = await vi.waitFor(async () => {
+    const rows = await db.select().from(schema.events).where(eq(schema.events.relatedType, 'task')).all();
+    expect(rows).toHaveLength(2);
+    return rows;
+  });
+  return { task, event: events.find((row) => !row.title.endsWith('已开始')) };
+}
+
+it('跳过模型发现时余额 401 仍保留已保存的连接和余额，任务及事件提示脱敏原因', async () => {
+  const { db, schema } = database;
+  const pending = Promise.withResolvers<Response>();
+  mocks.fetch.mockReturnValueOnce(pending.promise);
+  const response = await post('/api/accounts?view=management', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey, skipModelFetch: true });
+  const { id, jobId } = response.json();
+  expect(response.statusCode).toBe(200);
+  await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledOnce());
+  const lastBalanceRefresh = '2026-01-01T00:00:00.000Z';
+  await db.update(schema.accounts).set({ balance: 12.5, lastBalanceRefresh }).where(eq(schema.accounts.id, id)).run();
+  pending.resolve(Response.json({ error: apiKey }, { status: 401 }));
+  const { task, event } = await completedInitialization(jobId);
+  const warning = expect.stringMatching(/余额刷新失败.*HTTP 401/);
+  expect(task).toMatchObject({
+    status: 'succeeded', error: null, message: warning,
+    result: { refreshedBalance: false, coverageRefresh: { refresh: [], rebuild: null, balance: { success: false, error: warning } } },
+  });
+  expect(event).toMatchObject({ level: 'warning', title: expect.stringContaining('部分完成'), message: task.message });
+  expect(JSON.stringify({ task, event })).not.toContain(apiKey);
+  expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get())
+    .toMatchObject({ status: 'active', apiToken: apiKey, balance: 12.5, lastBalanceRefresh });
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it('余额 429 时仍发现模型并重建路由，任务同时报告两个步骤的结果', async () => {
+  mocks.fetch.mockImplementation(async (url: string) => url.endsWith('/users/me/balance')
+    ? Response.json({ error: apiKey }, { status: 429 })
+    : Response.json({ data: [{ id: 'kimi-test' }] }));
+  const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey });
+  expect(response.statusCode).toBe(200);
+  const { id, jobId } = response.json();
+  const { task, event } = await completedInitialization(jobId);
+  expect(task.result).toMatchObject({
+    refreshedBalance: false, refreshedModels: true, rebuiltRoutes: true,
+    coverageRefresh: {
+      refresh: [{ accountId: id, status: 'success', modelCount: 1 }], rebuild: null,
+      balance: { success: false, error: expect.stringMatching(/余额刷新失败.*HTTP 429/) },
+    },
+  });
+  expect(event).toMatchObject({ level: 'warning', message: expect.stringMatching(/余额刷新失败.*HTTP 429/) });
+  expect(JSON.stringify({ task, event })).not.toContain(apiKey);
+  const { db, schema } = database;
+  expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.accountId, id)).get()).toBeTruthy();
+});
+
+it('会话连接初始化余额失败时只报告受控原因，保留启用状态且不回显凭据或响应正文', async () => {
+  const { db, schema } = database;
+  const session = 'example-session-credential';
+  await db.insert(schema.sites).values({ id: 2, name: '面板', platform: 'new-api', url: 'https://panel.example.test' }).run();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
+  vi.spyOn(adapter, 'verifyToken').mockResolvedValue({ tokenType: 'session', userInfo: { username: 'demo' }, apiToken: apiKey });
+  vi.spyOn(adapter, 'getApiTokens').mockResolvedValue([]);
+  vi.spyOn(adapter, 'getBalance').mockRejectedValue(new Error(`HTTP 401: invalid token ${session} ${apiKey} private-body`));
+  try {
+    const response = await post('/api/accounts', { siteId: 2, credentialMode: 'session', accessToken: session, skipModelFetch: true });
+    expect(response.statusCode).toBe(200);
+    const { id, jobId } = response.json();
+    const { task, event } = await completedInitialization(jobId);
+    expect(task.message).toMatch(/余额刷新失败.*HTTP 401/);
+    expect(event).toMatchObject({ level: 'warning', message: task.message });
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get();
+    expect(saved.status).toBe('active');
+    const messages = JSON.stringify([task, await db.select().from(schema.events).all(), saved.extraConfig, mocks.send.mock.calls]);
+    for (const text of [apiKey, session, 'private-body']) expect(messages).not.toContain(text);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it('跳过模型发现的新连接也自动刷新余额，成功时保持原来的完成提示', async () => {
   const result = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey, skipModelFetch: true });
   expect(result.statusCode).toBe(200);
   expect(result.json()).toMatchObject({ queued: true, capabilities: { canRefreshBalance: true } });
-  await vi.waitFor(() => expect(tasks.getBackgroundTask(result.json().jobId)?.status).toBe('succeeded'));
+  const { task, event } = await completedInitialization(result.json().jobId);
+  const title = '初始化连接 #' + result.json().id;
+  expect(task).toMatchObject({ message: title + '已完成', result: { refreshedBalance: true } });
+  expect(task.result).not.toHaveProperty('coverageRefresh');
+  expect(event).toMatchObject({ level: 'info', title: title + ' 已完成', message: title + '已完成' });
   expect(mocks.fetch).toHaveBeenCalledOnce();
   expect((await database.db.select().from(database.schema.accounts).get()).balance).toBe(0.5);
 });

@@ -117,6 +117,7 @@ async function initializeAccountInBackground({
     defaultTokenSource: 'manual',
     ensurePreferredTokenBeforeSync: tokenType === 'session',
     upstreamTokens: fetchedUpstreamTokens,
+    initializing: true,
     refreshBalance: tokenType === 'session' || resolveApiKeyBalanceSource(adapter, site.url) !== null,
     refreshModels: refreshRequested,
     rebuildRoutes: refreshRequested,
@@ -129,7 +130,7 @@ async function initializeAccountInBackground({
   const rebuild = refreshRequested && !convergence.rebuiltRoutes
     ? { success: false as const, error: managed && tokenType === 'session' && apiToken ? modelKeyRebuildWarning : '重建路由失败' }
     : null;
-  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild) };
+  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning) };
 }
 
 function buildQueuedAccountInitializationMessage(
@@ -308,6 +309,10 @@ async function createManualAccountWithProxy({
         dedupeKey: `account-init-${result.id}`,
         notifyOnFailure: true,
         successMessage: () => `${taskTitle}已完成`,
+        warningMessage: ({ result }) => {
+          const receipt = result as Awaited<ReturnType<typeof initializeAccountInBackground>>;
+          return receipt.coverageRefresh?.balance?.error ?? '';
+        },
         failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || '未知错误'}`,
       },
       async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({

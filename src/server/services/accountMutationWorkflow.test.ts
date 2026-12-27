@@ -103,10 +103,35 @@ describe('accountMutationWorkflow', () => {
     });
 
     expect(result.refreshedBalance).toBe(false);
+    expect(result).not.toHaveProperty('balanceWarning');
     expect(result.refreshedModels).toBe(true);
     expect(result.rebuiltRoutes).toBe(true);
     expect(refreshModelsForAccountMock).toHaveBeenCalledWith(3);
     expect(rebuildTokenRoutesFromAvailabilityMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['请求超时', '超时'],
+    ['无法连接官方余额接口，请检查网络和代理设置', '网络'],
+    ['余额查询失败（业务码 42）', '业务码 42'],
+    ['Kimi 余额查询失败或返回的余额字段无效', '余额数据无效'],
+    ['此 Key 无权查看账户余额', '余额查询权限'],
+    ['HTTP 503: example-private-response', 'HTTP 503'],
+    ['example-private-response', '未知错误'],
+  ])('初始化只返回受控的余额失败原因 %s，其他步骤照常执行', async (message, reason) => {
+    refreshBalanceMock.mockRejectedValue(new Error(message));
+    const model = { status: 'failed', accountId: 3, errorMessage: '模型获取失败（请求超时）' };
+    refreshModelsForAccountMock.mockResolvedValue(model);
+    rebuildTokenRoutesFromAvailabilityMock.mockResolvedValue({ createdRoutes: 1 });
+    const { convergeAccountMutation } = await import('./accountMutationWorkflow.js');
+    const result = await convergeAccountMutation({
+      accountId: 3, initializing: true, refreshBalance: true, refreshModels: true, rebuildRoutes: true, continueOnError: true,
+    });
+    expect(result.balanceWarning).toContain('余额刷新失败');
+    expect(result.balanceWarning).toContain(reason);
+    expect(result.balanceWarning).not.toContain('example-private-response');
+    expect(result.modelRefreshResult).toEqual(model);
+    expect(result.rebuiltRoutes).toBe(true);
   });
 
   it('only marks refreshedModels when the refresh result explicitly says it refreshed', async () => {

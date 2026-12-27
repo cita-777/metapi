@@ -7,6 +7,7 @@ import Accounts from './Accounts.js';
 import Settings from './Settings.js';
 
 const api = vi.hoisted(() => ({
+  addAccount: vi.fn(), getTask: vi.fn(),
   getAccountsSnapshot: vi.fn(), getAuthInfo: async () => ({}), getRuntimeSettings: async () => ({}),
   getRuntimeDatabaseConfig: async () => ({}), getBrandList: async () => ({}), getModelTokenCandidates: async () => ({}),
   updateRuntimeSettings: vi.fn().mockResolvedValue({ success: true }),
@@ -48,4 +49,22 @@ it('原版设置显示汇率默认值、校验范围并保存小数', async () =
   fireEvent.change(field, { target: { value: '7.25' } });
   fireEvent.click(save);
   await waitFor(() => expect(api.updateRuntimeSettings).toHaveBeenCalledWith(expect.objectContaining({ balanceCnyPerUsd: 7.25 })));
+});
+
+it('原版添加官方 API Key 后显示后台任务的余额失败原因', async () => {
+  const site = { id: 1, name: 'DeepSeek', platform: 'openai', url: 'https://api.deepseek.com', status: 'active' };
+  const warning = '连接已保存，余额刷新失败（HTTP 401），请检查余额查询权限';
+  api.getAccountsSnapshot.mockResolvedValue({ sites: [site], accounts: [] });
+  api.addAccount.mockResolvedValue({ id: 2, queued: true, jobId: 'init-2', capabilities: { canRefreshBalance: true } });
+  api.getTask.mockResolvedValue({ task: { status: 'succeeded', result: {
+    refreshedBalance: false, coverageRefresh: { refresh: [], rebuild: null, balance: { success: false, error: warning } },
+  } } });
+  render(<MemoryRouter initialEntries={['/accounts?segment=apikey&siteId=1&create=1']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+  fireEvent.change(await screen.findByPlaceholderText('粘贴 API Key'), { target: { value: 'example-key' } });
+  const skip = screen.getByRole<HTMLInputElement>('checkbox', { name: /跳过模型验证/ });
+  if (!skip.checked) fireEvent.click(skip);
+  fireEvent.click(screen.getByRole('button', { name: '添加连接' }));
+  await screen.findByText(warning);
+  expect(screen.queryByText(/模型或路由刷新未完成/)).toBeNull();
+  expect(api.addAccount).toHaveBeenCalledOnce();
 });
