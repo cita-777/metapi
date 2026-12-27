@@ -4,6 +4,7 @@ import { createLogicalRequestLifecycle, runWithLogicalRequest } from '../proxy-c
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveUpstreamEndpointCandidates } from './upstreamEndpointDerivation.js';
 import {
+  buildProxyBillingDetails,
   calculateModelUsageBreakdown,
   calculateModelUsageCost,
   estimateProxyCost,
@@ -34,28 +35,68 @@ describe('共享定价目录', () => {
 
   beforeEach(() => { fetchMock.mockReset(); });
 
-  const endpoints = (name: string, model = modelName) => Response.json({ data: [{
-    model_name: model, model_ratio: 2, supported_endpoint_types: [name],
+  const endpoints = (name: string, model = modelName, ratio = 2) => Response.json({ data: [{
+    model_name: model, model_ratio: ratio, supported_endpoint_types: [name],
   }] });
 
-  it('更换身份后不再引用旧端点声明，保留价格和路由参考价的缓存行为', async () => {
+  it.each([
+    ['站点地址', { url: 'http://127.0.0.1/other' }, {}],
+    ['平台', { platform: 'claude' }, {}],
+    ['身份代次', {}, { identityRevision: 2 }],
+    ['访问令牌', {}, { accessToken: 'second' }],
+    ['默认 Key', {}, { apiToken: 'second' }],
+    ['上游用户', {}, { extraConfig: '{"platformUserId":7}' }],
+    ['连接代理', {}, { extraConfig: '{"proxyUrl":"http://127.0.0.1:8080"}' }],
+    ['使用系统代理的选择', {}, { extraConfig: '{"useSystemProxy":true}' }],
+  ] as const)('更换%s后重新取价，目录、端点声明和参考价同步变化', async (_, site, account) => {
     const input = request('openai');
-    const first = { ...input, account: { ...input.account, identityRevision: 1 } };
-    const next = { ...input, account: { ...input.account, identityRevision: 2, apiToken: 'second' } };
-    fetchMock.mockResolvedValueOnce(endpoints('messages'));
+    const first = { ...input, account: { ...input.account, identityRevision: 1, extraConfig: null } };
+    const next = { ...input, site: { ...input.site }, account: { ...first.account } };
+    fetchMock.mockResolvedValueOnce(endpoints('messages')).mockResolvedValueOnce(endpoints('chat', modelName, 3));
     expect(await resolveUpstreamEndpointCandidates(first, modelName, 'openai')).toEqual(['messages', 'responses', 'chat']);
     expect(getCachedModelEndpointTypes(first)).toEqual(['messages']);
-    const costKey = { siteId: input.site.id, accountId: input.account.id, modelName };
-    const price = getCachedModelRoutingReferenceCost(costKey);
-    expect(price).toBeGreaterThan(0);
+    expect(getCachedModelEndpointTypes(next)).toEqual(['messages']);
+    Object.assign(next.site, site);
+    Object.assign(next.account, account);
+    expect(getCachedModelPricingCatalog(next)).toBeNull();
+    expect(getCachedModelRoutingReferenceCost(next)).toBeNull();
     expect(getCachedModelEndpointTypes(next)).toBeUndefined();
-    expect(getCachedModelEndpointTypes(input)).toBeUndefined();
-    expect(getCachedModelPricingCatalog(next)?.models[0].supportedEndpointTypes).toEqual([]);
-    expect((await fetchModelPricingCatalog(next))?.models[0].supportedEndpointTypes).toEqual([]);
-    expect(await resolveUpstreamEndpointCandidates(next, modelName, 'openai')).toEqual(['responses', 'chat', 'messages']);
-    expect(await estimateProxyCost(next)).toBe(4);
-    expect(getCachedModelRoutingReferenceCost(costKey)).toBe(price);
+    expect(await estimateProxyCost(next)).toBe(6);
+    expect(getCachedModelRoutingReferenceCost(next)).toBe(6);
+    expect(getCachedModelEndpointTypes(next)).toEqual(['chat']);
+    expect(getCachedModelRoutingReferenceCost(first)).toBe(4);
+    expect(await estimateProxyCost(first)).toBe(4);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('仅改名称、备注、启停、余额和签到记录或使用等价站点地址与平台时不重新取价', async () => {
+    const input = request('claude');
+    const account = { ...input.account, identityRevision: 1, extraConfig: null };
+    fetchMock.mockResolvedValueOnce(catalog());
+    expect(await estimateProxyCost({ ...input, account })).toBe(4);
+    const edited = {
+      ...input, site: { ...input.site, platform: 'anthropic', url: input.site.url + '///' },
+      account: { ...account, username: 'renamed', status: 'disabled', balance: 10, lastCheckinAt: new Date().toISOString(),
+        extraConfig: JSON.stringify({ note: 'note', displayName: 'alias' }) },
+    };
+    expect(await estimateProxyCost(edited)).toBe(4);
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('旧失败不挡新凭据，连续换两次 Key 后各自使用自己的价格或无价回退', async () => {
+    const input = request('openai');
+    const second = { ...input, account: { ...input.account, apiToken: 'second' } };
+    const third = { ...input, account: { ...input.account, apiToken: 'third' } };
+    fetchMock.mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(catalog()).mockResolvedValueOnce(endpoints('chat', modelName, 3));
+    expect(await fetchModelPricingCatalog(input)).toBeNull();
+    expect(await estimateProxyCost(second)).toBe(4);
+    expect(await estimateProxyCost(third)).toBe(6);
+    expect(await estimateProxyCost(input)).toBe(fallbackTokenCost(input.promptTokens));
+    expect(await buildProxyBillingDetails(input)).toBeNull();
+    expect(getCachedModelRoutingReferenceCost(second)).toBe(4);
+    expect(getCachedModelRoutingReferenceCost(third)).toBe(6);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it.each(['同名模型', '其他模型', '空目录'])('旧身份的%s晚到，端点推导与通道统计仍使用新身份的声明', async (stale) => {
@@ -75,18 +116,70 @@ describe('共享定价目录', () => {
         fetchMock.mockResolvedValueOnce(Response.json({ data: [] })); // 公开目录也为空
         slow.respond(Response.json({ data: [] }));
       } else {
-        slow.respond(endpoints('responses', stale === '同名模型' ? modelName : 'vendor/other'));
+        slow.respond(endpoints('responses', stale === '同名模型' ? modelName : 'vendor/other', 3));
       }
       await pending;
     }
     expect(getCachedModelEndpointTypes(next)).toEqual(['messages']);
-    expect(getCachedModelEndpointTypes(first)).toBeUndefined();
-    const prices = getCachedModelPricingCatalog(next);
-    if (stale === '同名模型') expect(prices?.models[0].supportedEndpointTypes).toEqual(['messages']);
-    if (stale === '其他模型') expect(prices?.models[0].modelName).toBe('vendor/other');
-    if (stale === '空目录') expect(prices).toBeNull();
+    expect(getCachedModelPricingCatalog(next)?.models[0]).toMatchObject({ modelName, supportedEndpointTypes: ['messages'] });
+    expect(getCachedModelRoutingReferenceCost(next)).toBe(4);
+    expect(await estimateProxyCost(next)).toBe(4);
+    expect(await estimateProxyCost(first)).toBe(stale === '同名模型' ? 6 : fallbackTokenCost(input.promptTokens));
+    expect(getCachedModelEndpointTypes(first)).toEqual(stale === '同名模型' ? ['responses'] : undefined);
     expect(await resolveUpstreamEndpointCandidates(next, modelName, 'openai')).toEqual(['messages', 'responses', 'chat']);
     expect(fetchMock).toHaveBeenCalledTimes(stale === '空目录' ? 3 : 2);
+  });
+
+  it.each(['openai', 'openrouter'])('%s 同凭据只查一次，新凭据不等旧查询，旧失败不让新凭据冷却', async (platform) => {
+    const input = request(platform);
+    const next = { ...input, account: { ...input.account, accessToken: 'second' } };
+    const slow = deferNextFetch();
+    fetchMock.mockImplementation(async () => catalog());
+    const old = estimateProxyCost(input);
+    await slow.started;
+    const fresh = Promise.all([estimateProxyCost(next), buildProxyBillingDetails(next)]);
+    try {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      const [cost, details] = await fresh;
+      expect([cost, details?.breakdown.totalCost]).toEqual([4, 4]);
+    } finally {
+      if (platform === 'openai') fetchMock.mockResolvedValueOnce(Response.json({})); // 公开目录也为空
+      slow.respond(Response.json({}));
+      await Promise.all([old, fresh]);
+    }
+    expect(await estimateProxyCost(next)).toBe(4);
+    expect(getCachedModelRoutingReferenceCost(next)).toBe(platform === 'openai' ? 4 : 6);
+    expect(await refreshModelPricingCatalog(next)).not.toBeNull();
+  });
+
+  it('等待同一 Key 的取价失败期间原地换 Key，旧请求不会拿新 Key 补查', async () => {
+    const input = request('openrouter');
+    const slow = deferNextFetch();
+    const first = estimateProxyCost(input);
+    await slow.started;
+    const waiter = estimateProxyCost(input);
+    input.account.apiToken = 'second';
+    fetchMock.mockResolvedValueOnce(catalog());
+    slow.respond(Response.json({}));
+    expect(await Promise.all([first, waiter])).toEqual([2, 2]);
+    expect(await estimateProxyCost(input)).toBe(4);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('写入时清理已过期的旧凭据目录', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const input = request('openai');
+      fetchMock.mockImplementation(async () => catalog());
+      await fetchModelPricingCatalog(input);
+      vi.advanceTimersByTime(600_000);
+      await fetchModelPricingCatalog(request('openai'));
+      vi.setSystemTime(now); // 即使时钟回拨，已清理的目录也不会再次命中
+      expect(getCachedModelPricingCatalog(input)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('模型名仅大小写不同时，统计优先精确匹配，端点推导保留目录排序后的首项', async () => {

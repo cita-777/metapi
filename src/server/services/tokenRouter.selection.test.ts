@@ -8,9 +8,7 @@ type DbModule = typeof import('../db/index.js');
 type TokenRouterModule = typeof import('./tokenRouter.js');
 type ProxyChannelCoordinatorModule = typeof import('./proxyChannelCoordinator.js');
 
-const mockedCatalogRoutingCost = vi.fn<(
-  input: { siteId: number; accountId: number; modelName: string }
-) => number | null>(() => null);
+const mockedCatalogRoutingCost = vi.fn<typeof import('./modelPricingService.js').getCachedModelRoutingReferenceCost>(() => null);
 
 vi.mock('./modelPricingService.js', async () => {
   const actual = await vi.importActual<typeof import('./modelPricingService.js')>('./modelPricingService.js');
@@ -624,8 +622,8 @@ describe('TokenRouter selection scoring', () => {
       totalCost: 0,
     }).run();
 
-    mockedCatalogRoutingCost.mockImplementation(({ accountId, modelName }) => {
-      if (accountId !== accountCatalog.id) return null;
+    mockedCatalogRoutingCost.mockImplementation(({ account, modelName }) => {
+      if (account.id !== accountCatalog.id) return null;
       if (modelName !== 'claude-sonnet-4-5-20250929') return null;
       return 0.2;
     });

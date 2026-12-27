@@ -359,7 +359,7 @@ describe('OpenRouter', () => {
     const results = await Promise.all([bill(otherModelKey), bill(otherModelKey)]);
     for (const row of results) expect(row.estimatedCost).toBe(8);
     expect((await bill(otherModelKey)).estimatedCost).toBe(8);
-    expect(getCachedModelRoutingReferenceCost({ siteId: 120, accountId: 120, modelName: input.modelName })).toBe(4);
+    expect(getCachedModelRoutingReferenceCost(input)).toBe(4);
     expect(calls).toEqual(['model GET /models/user', 'other-model GET /models/user']);
   });
 
@@ -398,7 +398,7 @@ describe('OpenRouter', () => {
       expect(await billC()).toBe(6);
     }
     expect(await billB()).toBe(6);
-    expect(getCachedModelRoutingReferenceCost({ siteId: id, accountId: id, modelName: input.modelName })).toBe(4);
+    expect(getCachedModelRoutingReferenceCost(input)).toBe(4);
     expect(calls).toEqual(['model GET /models/user', 'unknown GET /models/user', 'other-model GET /models/user']);
   });
 
