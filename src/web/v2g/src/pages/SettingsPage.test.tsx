@@ -60,6 +60,36 @@ const saved = () => server.requests(RUNTIME).map(({ body }) => body);
 beforeEach(() => serve());
 
 describe('保存设置', () => {
+  it('手机上兼容缺少协议选路的旧设置，保存后回显且不改端点回退开关', async () => {
+    serve({ protocolRoutingMode: undefined, disableCrossProtocolFallback: true });
+    open('request', 375);
+    const group = within(await screen.findByRole('group', { name: '协议选路' }));
+    expect(group.getByRole('button', { pressed: true }).textContent).toBe('沿用现状');
+    fireEvent.click(group.getByRole('button', { name: '优先同协议' }));
+    expect(screen.getByText(/先用支持请求协议的通道/)).toBeTruthy();
+    fireEvent.click(group.getByRole('button', { name: '仅同协议' }));
+    expect(screen.getByText(/未知.*模型详情/)).toBeTruthy();
+    save();
+    await waitFor(() => expect(dock()).toBeNull());
+    expect(saved()).toEqual([{ protocolRoutingMode: 'strict' }]);
+    expect(group.getByRole('button', { pressed: true }).textContent).toBe('仅同协议');
+    fireEvent.click(await screen.findByRole('button', { name: '高级设置' }));
+    expect(await screen.findByRole('switch', { name: '失败时不换用其他协议', checked: true })).toBeTruthy();
+  });
+
+  it('协议选路保存失败会提示并保留草稿，放弃可恢复', async () => {
+    serve({ protocolRoutingMode: 'prefer' });
+    server.on({ [RUNTIME]: reply(400, { message: '协议选路保存失败' }) });
+    open('request');
+    const group = within(await screen.findByRole('group', { name: '协议选路' }));
+    fireEvent.click(group.getByRole('button', { name: '仅同协议' }));
+    save();
+    expect((await screen.findByRole('alert')).textContent).toContain('协议选路保存失败');
+    expect(group.getByRole('button', { pressed: true }).textContent).toBe('仅同协议');
+    fireEvent.click(within(dock()!).getByRole('button', { name: '放弃' }));
+    expect(group.getByRole('button', { pressed: true }).textContent).toBe('优先同协议');
+  });
+
   it('改动后才出现保存条，只提交改过的字段，保存后收起', async () => {
     open('general');
     await screen.findByLabelText('工作区名称');

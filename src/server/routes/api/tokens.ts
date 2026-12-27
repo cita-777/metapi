@@ -10,7 +10,9 @@ import {
 } from '../../services/routeGroupSources.js';
 import { FastifyInstance, type FastifyReply } from 'fastify';
 import { getKnownModelsMarketplace } from '../../services/knownModelsMarketplaceService.js';
-import { routePreviewPayloadSchema } from '../../contracts/routePreviewPayload.js';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
+import { withConversationProtocol } from '../../proxy-core/channelSelection.js';
+import { previewProtocolSchema, routePreviewPayloadSchema } from '../../contracts/routePreviewPayload.js';
 import { copyTokenRoute } from '../../services/routeCopyService.js';
 import { resolveNewRouteRouting, resolveUpdatedRouteRouting } from '../../services/routeRoutingPreset.js';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -272,6 +274,7 @@ type BatchRouteDecisionRouteModels = {
 };
 
 type BatchRouteWideDecisionRouteIds = {
+  protocol?: unknown;
   routeIds: number[];
   refreshPricingCatalog?: boolean;
   persistSnapshots?: boolean;
@@ -619,7 +622,9 @@ export async function tokensRoutes(app: FastifyInstance) {
   app.post<{ Body: unknown }>('/api/routes/preview', async (request, reply) => {
     const parsed = routePreviewPayloadSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ success: false, message: parsed.error.issues[0]?.message ?? '无效的模拟草稿' });
-    try { return { success: true, ...await tokenRouter.previewRouteDraft(parsed.data) }; }
+    const { protocol, ...draft } = parsed.data;
+    const policy = protocol && withConversationProtocol(EMPTY_DOWNSTREAM_ROUTING_POLICY, protocol);
+    try { return { success: true, ...await tokenRouter.previewRouteDraft(draft, policy) }; }
     catch (error) { return reply.code(400).send({ success: false, message: error instanceof Error ? error.message : '无法模拟路由' }); }
   });
   app.post<{ Params: { id: string } }>('/api/routes/:id/copy', async (request, reply) => {
@@ -862,13 +867,18 @@ export async function tokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: parsed.message });
     }
 
+    const protocol = previewProtocolSchema.safeParse(request.body.protocol);
+    if (!protocol.success || (protocol.data && parsed.persistSnapshots)) {
+      return reply.code(400).send({ success: false, message: '请求协议无效或尝试将协议预览保存为通用快照' });
+    }
+    const policy = protocol.data && withConversationProtocol(EMPTY_DOWNSTREAM_ROUTING_POLICY, protocol.data);
     const refreshedKeys = parsed.refreshPricingCatalog ? new Set<string>() : undefined;
     if (parsed.refreshPricingCatalog) {
       for (const routeId of parsed.routeIds) {
         await tokenRouter.refreshRouteWidePricingReferenceCosts(routeId, { refreshedKeys });
       }
     }
-    const decisions = await tokenRouter.explainSelectionRouteWideBatch(parsed.routeIds);
+    const decisions = await tokenRouter.explainSelectionRouteWideBatch(parsed.routeIds, policy);
 
     if (parsed.persistSnapshots) {
       await saveRouteDecisionSnapshots(parsed.routeIds.map((routeId) => ({

@@ -29,7 +29,8 @@ import {
   type Strategy,
 } from './routePresentation';
 import { persistRouteDraft, RouteSaveError, useRoutingResources } from './useRoutesResources';
-import { api } from '../../../../api';
+import { api, type RouteDraftPreview } from '../../../../api';
+import { previewProtocolOptions } from '../../../../domain/protocolRouting';
 import { getAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { setSiteModelsDisabled, useResourceAction } from '../management/resourceQueries';
@@ -96,6 +97,7 @@ export function RouteInspector({
   const exclusion = useResourceAction();
   const [saving, setSaving] = useState(false);
   const [simulating, setSimulating] = useState(false);
+  const [protocol, setProtocol] = useState<RouteDraftPreview['protocol']>();
   const [testModel, setTestModel] = useState(initial.matchedModelIds[0] ?? '');
   useEffect(
     () => () => {
@@ -371,6 +373,7 @@ export function RouteInspector({
       const response = await api.previewRoute(
         {
           model: requestModel,
+          protocol,
           iterations: SIMULATED_REQUESTS,
           seed: ++simSeedRef.current,
           route: {
@@ -615,16 +618,25 @@ export function RouteInspector({
             </span>
           }
         >
+          {canSimulate && (
+            <Choice
+              label="模拟请求协议"
+              value={protocol ?? ''}
+              options={previewProtocolOptions}
+              onChange={(value) => {
+                setProtocol((value || undefined) as RouteDraftPreview['protocol']);
+                patch({});
+              }}
+            />
+          )}
           {canSimulate && patterned && (
             <Input
               aria-label="模拟时请求的模型"
               placeholder="模拟时请求的模型"
               value={testModel}
               onChange={(event) => {
-                simulation.current?.abort();
-                setSimulating(false);
                 setTestModel(event.target.value);
-                setSimResult(null);
+                patch({});
               }}
               onKeyDown={(event) => {
                 // 回车用来模拟，不能提交外层的保存表单。

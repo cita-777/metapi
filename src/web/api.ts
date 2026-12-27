@@ -1,10 +1,10 @@
-import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
+import type { ConversationProtocol, ProxyProtocolLog } from '../shared/proxyLogMeta.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, parseContract, type RecordQuery } from './domain/operationsContracts';
 import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
-import type { RouteDecision } from '../shared/tokenRouteContract';
+import type { ProtocolRoutingMode, RouteDecision } from '../shared/tokenRouteContract';
 import type { RouteSummary, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 import type { ModelsMarketplaceResponse } from '../shared/modelsMarketplace';
@@ -281,6 +281,7 @@ export type RuntimeSettingsPayload = {
   modelAvailabilityProbeEnabled?: boolean;
   codexUpstreamWebsocketEnabled?: boolean;
   responsesCompactFallbackToResponsesEnabled?: boolean;
+  protocolRoutingMode?: ProtocolRoutingMode;
   disableCrossProtocolFallback?: boolean;
   proxySessionChannelConcurrencyLimit?: number;
   proxySessionChannelQueueWaitMs?: number;
@@ -1252,7 +1253,7 @@ export const api = {
     }),
   getRouteWideDecisionsBatch: (
     routeIds: number[],
-    options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
+    options?: { protocol?: ConversationProtocol; refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
     requestOptions: ApiRequestOptions = {},
   ) =>
     request<{ success: boolean; decisions: Record<string, RouteDecision> }>("/api/routes/decision/route-wide/batch", {
@@ -1260,6 +1261,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({
         routeIds,
+        protocol: options?.protocol,
         ...(options?.refreshPricingCatalog
           ? { refreshPricingCatalog: true }
           : {}),

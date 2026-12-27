@@ -7,21 +7,40 @@ import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
-
-const readMode = vi.hoisted(() => vi.fn(() => 'default'));
-vi.mock('../../services/channelProtocolSupport.js', async (load) => ({
-  ...await load<typeof import('../../services/channelProtocolSupport.js')>(),
-  readProtocolRoutingMode: readMode,
-}));
+import { createRouteApp } from '../../test-fixtures/tempDb.js';
+import * as protocolSupport from '../../services/channelProtocolSupport.js';
 
 const harness = useProxyConformance();
 let upstream: Awaited<ReturnType<typeof startMockUpstream>>;
-beforeAll(async () => { upstream = await startMockUpstream(); });
+let adminUrl: string;
+const bodies: string[] = [];
+beforeAll(async () => {
+  const { settingsRoutes } = await import('../../routes/api/settings.js');
+  const { statsRoutes } = await import('../../routes/api/stats.js');
+  const { tokensRoutes } = await import('../../routes/api/tokens.js');
+  const admin = await createRouteApp(settingsRoutes, statsRoutes, tokensRoutes);
+  adminUrl = await admin.listen({ host: '127.0.0.1', port: 0 });
+  upstream = await startMockUpstream({ onJsonBody(text: string) { bodies.push(text); } });
+});
 afterAll(() => upstream.close());
 beforeEach(() => {
   upstream.requests.length = 0;
-  readMode.mockReturnValue('default');
+  bodies.length = 0;
+  withConfig({ protocolRoutingMode: 'default' });
 });
+
+function putMode(protocolRoutingMode: string) {
+  return fetch(adminUrl + '/api/settings/runtime', {
+    method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ protocolRoutingMode }),
+  });
+}
+
+async function saveMode(mode: string) {
+  const result = await putMode(mode);
+  expect(result.status, await result.clone().text()).toBe(200);
+  expect(await result.json()).toMatchObject({ success: true, protocolRoutingMode: mode, restartRequired: false });
+}
 
 const same = { chat: 'gemini', messages: 'claude', responses: 'codex', gemini: 'gemini' };
 const other = { chat: 'claude', messages: 'gemini', responses: 'claude', gemini: 'claude' };
@@ -52,7 +71,7 @@ async function setup(format: DownstreamFormat, scenario: Scenario) {
 
 describe.each(downstreamFormats)('%s 下游', (format) => {
   it.each(['default', 'prefer', 'strict'])('%s 按资格和证据筛选，核对实际端点和发送数', async (mode) => {
-    readMode.mockReturnValue(mode);
+    await saveMode(mode);
     for (const scenario of ['mixed', 'converted', 'unknown', 'cooldown', 'disabled', 'excluded'] as const) {
       upstream.requests.length = 0;
       const { model, key } = await setup(format, scenario);
@@ -79,9 +98,123 @@ describe.each(downstreamFormats)('%s 下游', (format) => {
   });
 });
 
+it('缺省和恢复默认时选路和请求字节相同，非法值不会改动已保存的模式', async () => {
+  const { model, key } = await setup('chat', 'mixed');
+  const send = async () => {
+    const response = await harness.send('chat', model, key.key);
+    expect(response.status, await response.text()).toBe(200);
+  };
+  await send();
+  expect(bodies[0]).toBe('{"model":"first","stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"ping","cache_control":{"type":"ephemeral"}}]}],"max_tokens":32}');
+  await saveMode('strict');
+  expect((await putMode('other')).status).toBe(400);
+  const view = await fetch(adminUrl + '/api/settings/runtime?view=management');
+  expect(await view.json()).toMatchObject({ protocolRoutingMode: 'strict' });
+  await send();
+  await saveMode('default');
+  await send();
+  expect(upstream.requests.map(({ path }) => path)).toEqual([paths.messages, paths.chat, paths.messages]);
+  expect(bodies[2]).toBe(bodies[0]);
+});
+
+it('切换策略只影响新请求，已开始的换通道仍遵循原策略', async () => {
+  const mock = Fastify({ forceCloseConnections: true });
+  mock.post('/v1/messages', async (_request, reply) => {
+    await saveMode('strict');
+    return reply.code(500).send({ error: { message: 'unavailable' } });
+  });
+  const url = await mock.listen({ host: '127.0.0.1', port: 0 });
+  onTestFinished(() => mock.close());
+  const { model, key } = await harness.fixture('claude', [
+    { url, sourceModel: 'first' }, { url: upstream.url, sourceModel: 'second' },
+  ]);
+  const first = await harness.send('chat', model, key.key);
+  expect(first.status, await first.text()).toBe(200);
+  const next = await harness.send('chat', model, key.key);
+  expect(next.status, await next.text()).toBe(503);
+  expect(upstream.requests).toMatchObject([{ path: paths.messages, model: 'second' }]);
+});
+
+it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能力统计保持独立', async () => {
+  const { db, schema } = await import('../../db/index.js');
+  const { model, channelIds } = await setup('chat', 'mixed');
+  const [route] = await db.select().from(schema.tokenRoutes).all();
+  const channels = await db.select().from(schema.routeChannels).all();
+  await db.insert(schema.modelAvailability).values({ accountId: channels[0].accountId, modelName: model, available: true }).run();
+  const readCounts = async () => {
+    const response = await fetch(adminUrl + '/api/models/marketplace?scope=known');
+    expect(response.status).toBe(200);
+    const { models } = await response.json();
+    return models.find((row: { name: string }) => row.name === model).protocolCounts;
+  };
+  const draft = {
+    model, iterations: 10,
+    route: {
+      id: route.id, modelPattern: model, displayName: model, enabled: true,
+      channels: channels.map(({ id, accountId, tokenId, sourceModel, priority, weight }) =>
+        ({ id, accountId, tokenId, sourceModel, priority, weight, enabled: true })),
+    },
+  };
+  const post = (path: string, payload: unknown) => fetch(adminUrl + '/api/routes/' + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const batch = (options: object) => post('decision/route-wide/batch', { routeIds: [route.id], ...options });
+  const generic = (await (await batch({ persistSnapshots: true })).json()).decisions[route.id];
+  const counts = await readCounts();
+  expect(counts.chat).toEqual({ supported: 1, unknown: 0, unsupported: 1 });
+  for (const mode of ['prefer', 'strict', 'default']) {
+    await saveMode(mode);
+    const decision = (await (await batch({ protocol: 'chat' })).json()).decisions[route.id];
+    const results = [decision];
+    for (const routingStrategy of ['round_robin', 'stable_first', 'weighted']) {
+      const preview = await post('preview', { ...draft, route: { ...draft.route, routingStrategy }, protocol: 'chat' });
+      expect(preview.status, await preview.clone().text()).toBe(200);
+      const simulated = await preview.json();
+      if (mode !== 'default') expect(simulated.counts).toEqual({ [channelIds[1]]: 10 });
+      results.push(simulated.decision);
+    }
+    for (const result of results) {
+      const candidate = result.candidates.find((item: { channelId: number }) => item.channelId === channelIds[0]);
+      if (mode === 'default') {
+        expect(candidate.eligible).toBe(true);
+        expect(candidate.reason).not.toContain('协议');
+      } else {
+        expect(candidate).toMatchObject({
+          eligible: mode === 'prefer', probability: 0, protocolDisposition: mode === 'prefer' ? 'deferred' : 'excluded',
+          reason: expect.stringContaining(mode === 'prefer' ? '后移' : '已排除'),
+        });
+      }
+    }
+    expect(await readCounts()).toEqual(counts);
+  }
+  expect((await batch({ protocol: 'chat', persistSnapshots: true })).status).toBe(400);
+  expect((await batch({ protocol: 'invalid' })).status).toBe(400);
+  const [stored] = await db.select().from(schema.tokenRoutes).all();
+  expect(JSON.parse(stored.decisionSnapshot!)).toEqual(generic);
+  expect(upstream.requests).toEqual([]);
+});
+
+it('WebSocket 下一轮按新策略校验上轮通道', async () => {
+  const { model, key } = await setup('responses', 'converted');
+  const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+    headers: { authorization: 'Bearer ' + key.key },
+  });
+  try {
+    await once(socket, 'open');
+    const events: Array<{ type: string; status?: number }> = [];
+    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString())));
+    const turn = () => socket.send(JSON.stringify({ type: 'response.create', model, input: [{ role: 'user', content: 'ping' }] }));
+    turn();
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('response.completed'));
+    await saveMode('strict');
+    turn();
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'error', status: 503 }));
+    expect(upstream.requests).toMatchObject([{ path: paths.messages }]);
+  } finally { socket.close(); }
+});
+
 it('优先模式在换通道时逐档耗尽，禁跨协议回退仍可选异协议首端点', async () => {
-  readMode.mockReturnValue('prefer');
-  withConfig({ proxyMaxChannelAttempts: 4, disableCrossProtocolFallback: true });
+  withConfig({ protocolRoutingMode: 'prefer', proxyMaxChannelAttempts: 4, disableCrossProtocolFallback: true });
   const { model, key } = await harness.fixture('claude', [
     { sourceModel: 'last', url: upstream.url },
     { sourceModel: 'mock-500', url: upstream.url, platform: 'new-api' },
@@ -103,7 +236,7 @@ it.each(['prefer', 'strict'])('%s 忽略不合格的指定通道并用有效通�
     await (await harness.send('chat', model, key.key, false, { headers })).text();
     const stickyKey = bind.mock.calls[0]?.[0];
     expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[0]);
-    readMode.mockReturnValue(mode);
+    await saveMode(mode);
     await (await harness.send('chat', model, key.key, false, { headers })).text();
     expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[1]);
     await (await harness.send('chat', model, key.key, false, { headers: {
@@ -117,7 +250,7 @@ it.each(['prefer', 'strict'])('%s 忽略不合格的指定通道并用有效通�
 });
 
 it.each([true, false])('严格模式约束 WebSocket 和内部 HTTP 转发 generate=%s', async (generate) => {
-  readMode.mockReturnValue('strict');
+  withConfig({ protocolRoutingMode: 'strict' });
   const { model, key } = await setup('responses', 'converted');
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
     headers: { authorization: 'Bearer ' + key.key },
@@ -144,7 +277,7 @@ it.each([
   ['messages', '/v1/messages/count_tokens'], ['gemini', '/v1beta/models/MODEL:countTokens'],
   ['responses', '/v1/responses/compact'],
 ] as const)('严格模式下 %s 的附属动作沿用所属协议', async (format, path) => {
-  readMode.mockReturnValue('strict');
+  withConfig({ protocolRoutingMode: 'strict' });
   const { model, key } = await setup(format, 'unknown');
   const response = await fetch(harness.address + path.replace('MODEL', model), {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key },
@@ -375,7 +508,7 @@ it('账户登录通道使用本地公开模型列表，不调用账户内部发�
 });
 
 it('严格模式按缓存目录向支持 Gemini 的兼容站发送原生请求', async () => {
-  readMode.mockReturnValue('strict');
+  withConfig({ protocolRoutingMode: 'strict' });
   const { model, key } = await setup('gemini', 'unknown');
   const pricing = await import('../../services/modelPricingService.js');
   const cached = vi.spyOn(pricing, 'getCachedModelEndpointTypes').mockReturnValue(['gemini']);
@@ -393,7 +526,7 @@ it.each([
   ['strict', false, ['/v1/chat/completions']],
   ['strict', true, ['/v1/chat/completions']],
 ] as const)('%s 在历史偏好和端点回退下遵守首端点与禁回退开关 %s', async (mode, disabled, expected) => {
-  readMode.mockReturnValue(mode);
+  await saveMode(mode);
   withConfig({ disableCrossProtocolFallback: disabled, proxyMaxChannelAttempts: 1 });
   const app = Fastify({ forceCloseConnections: true });
   const requests: string[] = [];
@@ -423,7 +556,7 @@ it.each([
 });
 
 it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志记录两次', async () => {
-  readMode.mockReturnValue('strict');
+  withConfig({ protocolRoutingMode: 'strict' });
   const app = Fastify({ forceCloseConnections: true });
   const requests: string[] = [];
   app.post('/*', async (request, reply) => {
@@ -461,7 +594,8 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
 });
 
 it.each(['embeddings', 'images/generations', 'search', 'videos', 'completions'])('%s 不读取对话协议策略', async (path) => {
-  readMode.mockClear().mockReturnValue('strict');
+  const readMode = vi.spyOn(protocolSupport, 'readProtocolRoutingMode').mockReturnValue('strict');
+  onTestFinished(() => readMode.mockRestore());
   withConfig({ proxyMaxChannelAttempts: 1 });
   const app = Fastify({ forceCloseConnections: true });
   const requests: string[] = [];
@@ -483,7 +617,7 @@ it.each(['embeddings', 'images/generations', 'search', 'videos', 'completions'])
 });
 
 it('Gemini CLI 的生成和计数都按 Gemini 选路', async () => {
-  readMode.mockReturnValue('strict');
+  withConfig({ protocolRoutingMode: 'strict' });
   const { model, key } = await setup('gemini', 'converted');
   for (const action of ['generateContent', 'countTokens']) {
     const response = await fetch(harness.address + '/v1internal:' + action, {
@@ -497,7 +631,7 @@ it('Gemini CLI 的生成和计数都按 Gemini 选路', async () => {
 });
 
 it('严格模式不把含工具历史的 Chat 改发到 Gemini 原生入口', async () => {
-  readMode.mockReturnValue('strict');
+  withConfig({ protocolRoutingMode: 'strict' });
   const { model, key } = await setup('chat', 'mixed');
   const response = await harness.send('chat', model, key.key, false, {
     body: {
@@ -513,7 +647,7 @@ it('严格模式不把含工具历史的 Chat 改发到 Gemini 原生入口', as
 });
 
 it('严格模式无候选不触发模型发现或价格请求，已有粘性绑定保留', async () => {
-  readMode.mockReturnValue('strict');
+  withConfig({ protocolRoutingMode: 'strict' });
   withConfig({ proxyStickySessionEnabled: true });
   const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
   const app = Fastify({ forceCloseConnections: true });
@@ -551,7 +685,7 @@ it.each(['allowed-model', 'allowed-*'])('密钥只允许 %s 时，列表能通�
 });
 
 it('优先模式使用支持协议的粘性通道，未知绑定让位于已确认的通道', async () => {
-  readMode.mockReturnValue('prefer');
+  withConfig({ protocolRoutingMode: 'prefer' });
   withConfig({ proxyStickySessionEnabled: true });
   const { model, key, channelIds } = await harness.fixture('gemini', [
     { url: upstream.url, sourceModel: 'primary' },
@@ -573,7 +707,8 @@ it('优先模式使用支持协议的粘性通道，未知绑定让位于已确�
 });
 
 it('WebSocket 转内部 HTTP 使用同一轮策略快照', async () => {
-  readMode.mockReset().mockReturnValueOnce('default').mockReturnValue('strict');
+  const readMode = vi.spyOn(protocolSupport, 'readProtocolRoutingMode').mockReturnValueOnce('default').mockReturnValue('strict');
+  onTestFinished(() => readMode.mockRestore());
   const { model, key } = await setup('responses', 'converted');
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
     headers: { authorization: 'Bearer ' + key.key },

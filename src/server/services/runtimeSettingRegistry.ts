@@ -1,3 +1,4 @@
+import { protocolRoutingModes } from '../../shared/tokenRouteContract.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import cron from 'node-cron';
@@ -32,7 +33,7 @@ const stringList = z.union([z.array(z.string()), z.string()]).transform((value) 
 });
 
 const labels: Partial<Record<keyof Config, string>> = {
-  proxyToken: '代理访问 Token', checkinCron: '签到 Cron', payloadRules: 'Payload 规则', webhookEnabled: 'Webhook 开关',
+  protocolRoutingMode: '协议选路', proxyToken: '代理访问 Token', checkinCron: '签到 Cron', payloadRules: 'Payload 规则', webhookEnabled: 'Webhook 开关',
   telegramUseSystemProxy: 'Telegram 使用系统代理', logCleanupCron: '日志清理 Cron', logCleanupRetentionDays: '日志清理保留天数',
 };
 
@@ -80,6 +81,7 @@ const definitions: SettingDefinition[] = [
   })),
   define('modelAvailabilityProbeEnabled', flag, { effect: 'probe' }),
   define('codexUpstreamWebsocketEnabled', flag), define('responsesCompactFallbackToResponsesEnabled', flag),
+  define('protocolRoutingMode', z.enum(protocolRoutingModes)),
   define('disableCrossProtocolFallback', flag),
   define('proxySessionChannelConcurrencyLimit', integer(0)), define('proxySessionChannelQueueWaitMs', integer(0)),
   define('proxyDebugTraceEnabled', flag), define('proxyDebugCaptureHeaders', flag), define('proxyDebugCaptureBodies', flag), define('proxyDebugCaptureStreamChunks', flag),

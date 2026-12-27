@@ -1,3 +1,4 @@
+import { config } from '../config.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
@@ -7,11 +8,11 @@ import type { ProtocolRequestConstraints, ProtocolRoutingMode } from './downstre
 
 /** 对话入口统一在请求开始时读取一次。 */
 export function readProtocolRoutingMode(): ProtocolRoutingMode {
-  return 'default';
+  return config.protocolRoutingMode;
 }
 
 export type ProtocolSupport = 'supported' | 'unsupported' | 'unknown';
-export const conversationProtocols = ['chat', 'messages', 'responses', 'gemini'] as const;
+export { conversationProtocols } from '../../shared/tokenRouteContract.js';
 
 type PlatformEndpoints = {
   order: UpstreamEndpoint[];
