@@ -95,4 +95,4 @@ V2g 的「协议选路」只作用于四种对话协议。默认沿用原有优�
 - 站点自定义请求头默认不覆盖请求里已有的值，除非站点开启了覆盖。
 - Responses WebSocket 每轮重新验证密钥。回退到 HTTP 时丢弃握手里的凭据和正文相关头，只注入本轮的身份，这样策略和计费都算在当前密钥上。注入的凭据和内部标记不能进入调试记录或发往上游。
 - 调试记录在截断和写库之前过滤凭据头、`X-Metapi-*` 和地址里的 `key` 参数，只处理写入的副本。
-- Codex 的默认版本和 User-Agent 由转发和额度探测共用 [codexClientIdentity.ts](../../../src/server/shared/codexClientIdentity.ts)，普通 Responses 请求始终保留 `store=false`。
+- Codex 转发、模型目录和额度读取共用 [codexClientIdentity.ts](../../../src/server/shared/codexClientIdentity.ts) 的版本，普通 Responses 请求始终保留 `store=false`。主动刷新额度只读用量接口，不能为查额度发起生成请求或重置额度。

@@ -32,7 +32,7 @@
     "src/server/services/modelAvailabilityProbeService.ts": 1,
     "src/server/services/modelService.ts": 10,
     "src/server/services/oauth/routeUnitService.ts": 5,
-    "src/server/services/oauth/service.ts": 3,
+    "src/server/services/oauth/service.ts": 2,
     "src/server/services/operationsRecordService.ts": 2,
     "src/server/services/patternRouteChannelSyncService.ts": 8,
     "src/server/services/routeChannelService.ts": 10,

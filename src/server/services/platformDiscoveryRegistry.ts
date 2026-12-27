@@ -1,11 +1,11 @@
-import { extractCodexModelIds } from './platforms/codex.js';
+import { buildCodexModelsEndpoint, extractCodexModelIds } from './platforms/codex.js';
 import { collectModelPages } from './platforms/modelPages.js';
 import { extractAntigravityModelIds } from './platforms/antigravity.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
 import { schema } from '../db/index.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
-import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
+import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from './siteApiEndpointService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { CLAUDE_DEFAULT_ANTHROPIC_VERSION } from './oauth/claudeProvider.js';
 import {
@@ -33,11 +33,6 @@ function normalizeDiscoveredModels(models: string[]): string[] {
   }
 
   return normalizedModels;
-}
-
-function buildCodexModelsEndpoint(baseUrl: string): string {
-  const normalized = stripTrailingSlashes(baseUrl);
-  return `${normalized}/models?client_version=${encodeURIComponent('1.0.0')}`;
 }
 
 function extractClaudeModelIds(payload: unknown): string[] {
@@ -73,6 +68,7 @@ function buildAntigravityDiscoveryBaseUrls(siteUrl: string): string[] {
 export async function discoverCodexModelsFromCloud(input: {
   site: PlatformDiscoverySite;
   account: PlatformDiscoveryAccount;
+  signal?: AbortSignal;
 }): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
@@ -88,18 +84,26 @@ export async function discoverCodexModelsFromCloud(input: {
     headers['Chatgpt-Account-Id'] = oauth.accountId;
   }
 
-  const payload = await runWithSiteApiEndpointPool(input.site, async (target) => {
+  return runWithSiteApiEndpointPool(input.site, async (target) => {
     const response = await fetch(
       buildCodexModelsEndpoint(target.baseUrl),
-      withSiteRecordProxyRequestInit(input.site, { method: 'GET', headers }),
-    );
+      withSiteRecordProxyRequestInit(input.site, { method: 'GET', headers, signal: input.signal }),
+    ).catch(() => {
+      if (input.signal?.aborted) throw new SiteApiEndpointRequestError('请求超时', { addressIndependent: true });
+      throw new SiteApiEndpointRequestError('无法连接 Codex 模型目录，请检查此连接使用的代理', { status: 502 });
+    });
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${text || 'Codex 模型发现失败'}`);
+      void response.body?.cancel().catch(() => {});
+      if (response.status === 401) throw new Error('Codex 模型目录鉴权失败（HTTP 401），请重新授权');
+      if (response.status === 403) throw new Error('Codex 模型目录鉴权失败（HTTP 403），请检查账号权限');
+      throw new Error(`Codex 模型目录返回异常（HTTP ${response.status}），请稍后重试`);
     }
-    return response.json();
+    try {
+      return normalizeDiscoveredModels(extractCodexModelIds(await response.json()));
+    } catch {
+      throw new Error('Codex 模型目录返回异常，请稍后重试');
+    }
   });
-  return normalizeDiscoveredModels(extractCodexModelIds(payload));
 }
 
 export async function discoverClaudeModelsFromCloud(input: {

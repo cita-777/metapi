@@ -23,6 +23,8 @@ import {
 } from "../../services/accountExtraConfig.js";
 import { AccountLoginError, loginAndPersistAccount } from "../../services/accountLoginWorkflow.js";
 import { AccountUpdateConflictError, applyAccountUpdateWorkflow } from "../../services/accountUpdateWorkflow.js";
+import { withAccountIdentityTransaction } from "../../services/accountIdentityTransaction.js";
+import { isOauthAccountImportStaged, keepStagedOauthAccountDisabled } from "../../services/oauth/service.js";
 import { updateAccountSessionCredentials } from "../../services/accountCredentialUpdateService.js";
 import { startBackgroundTask } from "../../services/backgroundTaskService.js";
 import {
@@ -80,6 +82,14 @@ type AccountWithSiteRow = {
   accounts: typeof schema.accounts.$inferSelect;
   sites: typeof schema.sites.$inferSelect;
 };
+
+function coordinateOauthImportStatus(accountId: number, status: string) {
+  if (!isOauthAccountImportStaged(accountId)) return;
+  if (status !== 'disabled') {
+    throw new AccountUpdateConflictError('该 OAuth 连接正在导入验证，请稍后再启用');
+  }
+  keepStagedOauthAccountDisabled(accountId);
+}
 
 function managementAccountMutationResult(account: typeof schema.accounts.$inferSelect | undefined): { success: true; id: number; identityRevision: number } {
   if (!account) throw new AccountUpdateConflictError('连接已变更或删除，请重新读取');
@@ -944,6 +954,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         expectedAccount: account,
         expectedSite: managed && body.apiToken?.trim() ? site : undefined,
         updates,
+        onStatusWrite: coordinateOauthImportStatus,
         preferredApiToken:
           nextCredentialMode !== "apikey" && body.apiToken !== undefined ? updates.apiToken : null,
         preferredApiTokenChosenByUser: body.apiToken !== undefined,
@@ -1025,11 +1036,12 @@ export async function accountsRoutes(app: FastifyInstance) {
           for (const sourceId of sourceIds) deletedOwnerSourceIds.add(sourceId);
         } else {
           const nextStatus = action === "enable" ? "active" : "disabled";
-          await db
-            .update(schema.accounts)
-            .set({ status: nextStatus, updatedAt: new Date().toISOString() })
-            .where(eq(schema.accounts.id, id))
-            .run();
+          await withAccountIdentityTransaction(id, existing.identityRevision, async (tx, latest) => {
+            coordinateOauthImportStatus(id, nextStatus);
+            if (latest.status !== nextStatus) {
+              await tx.update(schema.accounts).set({ status: nextStatus }).where(eq(schema.accounts.id, id)).run();
+            }
+          });
         }
 
         successIds.push(id);
@@ -1041,8 +1053,12 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
     }
 
-    if (action === "delete" && successIds.length > 0) {
-      await rebuildRoutesBestEffort({ deletedOwnerSourceIds });
+    if (successIds.length > 0) {
+      if (action === "delete") {
+        await rebuildRoutesBestEffort({ deletedOwnerSourceIds });
+      } else if (action === "enable" || action === "disable") {
+        await rebuildRoutesBestEffort();
+      }
     }
 
     return {

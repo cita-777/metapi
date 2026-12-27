@@ -41,8 +41,10 @@ import {
   syncPatternRouteChannelsAfterAffectedRouteChanges,
 } from './patternRouteChannelSyncService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
-import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount } from './oauth/oauthAccount.js';
+import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount, OauthImportValidationError } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
+import { CODEX_TOKEN_TIMEOUT_MESSAGE } from './oauth/codexProvider.js';
+import type { OauthRefreshOptions } from './oauth/service.js';
 import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
 import {
   buildAccountModelContextLengthScope,
@@ -60,7 +62,7 @@ import {
 import { probeRuntimeModel, type RuntimeModelProbeStatus } from './runtimeModelProbe.js';
 
 const API_TOKEN_DISCOVERY_TIMEOUT_MS = 8_000;
-const MODEL_DISCOVERY_TIMEOUT_MS = 12_000;
+export const MODEL_DISCOVERY_TIMEOUT_MS = 12_000;
 const MODEL_REFRESH_BATCH_SIZE = 3;
 
 export type RebuildTokenRoutesOptions = {
@@ -114,6 +116,7 @@ export type ModelRefreshFailureResult = {
 
 export type ModelRefreshSuccessResult = {
   accountId: number;
+  catalogGeneration: number;
   refreshed: true;
   status: 'success';
   errorCode: null;
@@ -234,29 +237,34 @@ function normalizeModels(models: string[]): string[] {
   return normalizedModels;
 }
 
-async function updateOauthModelDiscoveryState(input: {
-  account: typeof schema.accounts.$inferSelect;
+type OauthDiscoveryState = {
   checkedAt: string;
   status: 'healthy' | 'abnormal';
   lastModelSyncError?: string;
   lastDiscoveredModels?: string[];
-}) {
-  return withAccountIdentityTransaction(input.account.id, input.account.identityRevision, async (database, latest) => {
-    const oauth = getOauthInfoFromAccount(latest);
-    if (!oauth) return latest.extraConfig;
-    const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
-      oauth: buildStoredOauthStateFromAccount(latest, {
-        provider: oauth.provider,
-        modelDiscoveryStatus: input.status,
-        lastModelSyncAt: input.checkedAt,
-        lastModelSyncError: input.lastModelSyncError,
-        lastDiscoveredModels: input.lastDiscoveredModels ?? [],
-      }),
-    });
-    await database.update(schema.accounts).set({ ...buildOauthIdentityBackfillPatch(latest), extraConfig, updatedAt: new Date().toISOString() })
-      .where(eq(schema.accounts.id, latest.id)).run();
-    return extraConfig;
+};
+
+async function writeOauthModelDiscoveryState(database: typeof db, latest: ModelDiscoveryAccountRow, input: OauthDiscoveryState) {
+  const oauth = getOauthInfoFromAccount(latest);
+  if (!oauth) return;
+  const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
+    oauth: buildStoredOauthStateFromAccount(latest, {
+      provider: oauth.provider,
+      modelDiscoveryStatus: input.status,
+      lastModelSyncAt: input.checkedAt,
+      lastModelSyncError: input.lastModelSyncError,
+      lastDiscoveredModels: input.lastDiscoveredModels ?? oauth.lastDiscoveredModels,
+    }),
   });
+  const saved = await database.update(schema.accounts).set({
+    ...buildOauthIdentityBackfillPatch(latest), extraConfig, updatedAt: new Date().toISOString(),
+  }).where(eq(schema.accounts.id, latest.id)).run();
+  if (saved.changes !== 1) throw new Error('保存模型发现状态失败');
+}
+
+function updateOauthModelDiscoveryState(input: OauthDiscoveryState & { account: ModelDiscoveryAccountRow }) {
+  return withAccountIdentityTransaction(input.account.id, input.account.identityRevision,
+    (database, latest) => writeOauthModelDiscoveryState(database, latest, input));
 }
 
 function buildAccountNotFoundRefreshResult(accountId: number): ModelRefreshAccountNotFoundResult {
@@ -313,6 +321,7 @@ function buildFailedRefreshResult(input: {
 
 function buildSuccessfulRefreshResult(input: {
   accountId: number;
+  catalogGeneration: number;
   modelCount: number;
   modelsPreview: string[];
   tokenScanned: number;
@@ -322,6 +331,7 @@ function buildSuccessfulRefreshResult(input: {
 }): ModelRefreshSuccessResult {
   return {
     accountId: input.accountId,
+    catalogGeneration: input.catalogGeneration,
     refreshed: true,
     status: 'success',
     errorCode: null,
@@ -344,6 +354,10 @@ function shouldRetryModelDiscoveryWithOauthRefresh(error: unknown): boolean {
 
 async function retryOauthModelDiscoveryWithRefresh<T>(input: {
   account: ModelDiscoveryAccountRow;
+  skipRefresh?: boolean;
+  assertCurrent?: () => void;
+  oauthRefreshOptions?: OauthRefreshOptions;
+  onRefreshed?: (account: ModelDiscoveryAccountRow) => void;
   attempt: (account: ModelDiscoveryAccountRow) => Promise<T>;
 }): Promise<{ result: T; account: ModelDiscoveryAccountRow }> {
   let discoveryAccount = input.account;
@@ -354,14 +368,33 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
       account: discoveryAccount,
     };
   } catch (error) {
-    if (!shouldRetryModelDiscoveryWithOauthRefresh(error)) {
+    if (input.skipRefresh || !shouldRetryModelDiscoveryWithOauthRefresh(error)) {
       throw error;
     }
 
-    await refreshOauthAccessTokenSingleflight(discoveryAccount.id, discoveryAccount.identityRevision);
+    input.assertCurrent?.();
+    const { id, identityRevision } = discoveryAccount;
+    const refreshed = await (input.oauthRefreshOptions
+      ? refreshOauthAccessTokenSingleflight(id, identityRevision, input.oauthRefreshOptions)
+      : refreshOauthAccessTokenSingleflight(id, identityRevision)
+    ).catch((refreshError: unknown) => {
+      if (refreshError instanceof OauthImportValidationError) throw refreshError;
+      if (refreshError instanceof Error && refreshError.message === CODEX_TOKEN_TIMEOUT_MESSAGE) throw refreshError;
+      // 保留目录拒绝访问的原因，不把刷新令牌接口的响应变成目录错误。
+      if (getOauthInfoFromAccount(discoveryAccount)?.provider === 'codex') throw error;
+      throw refreshError;
+    });
+    // 换新已经提交，即使下一次读取失败，导入回滚也要用新凭据匹配。
+    input.onRefreshed?.({
+      ...discoveryAccount,
+      accessToken: refreshed.accessToken,
+      extraConfig: refreshed.extraConfig,
+      oauthAccountKey: refreshed.accountKey ?? null,
+    });
+    input.assertCurrent?.();
     const refreshedAccount = await db.select().from(schema.accounts)
-      .where(eq(schema.accounts.id, discoveryAccount.id))
-      .get();
+      .where(eq(schema.accounts.id, id))
+      .get().catch(() => { throw new Error('换新后读取 OAuth 连接失败，请稍后重试'); });
     if (!refreshedAccount || refreshedAccount.identityRevision !== input.account.identityRevision) {
       throw error;
     }
@@ -394,20 +427,14 @@ export type ProbeSiteModelsProgress =
   | { type: 'action'; modelName: string; action: 'disabled' };
 
 async function disableProbedModels(
-  account: ModelDiscoveryAccountRow, siteId: number, modelNames: string[], checkedAt: string,
-  ordinaryOnly = false,
+  database: typeof db, accountId: number, siteId: number, modelNames: string[], checkedAt: string,
 ) {
-  return db.transaction(async (database: typeof db) => {
-    if (ordinaryOnly && await siteHasOAuthAccounts(siteId, database)) return false;
-    await lockAccountIdentity(database, account.id, account.identityRevision);
-    for (const modelName of modelNames) {
-      await database.update(schema.modelAvailability).set({ available: false, checkedAt })
-        .where(and(eq(schema.modelAvailability.accountId, account.id), eq(schema.modelAvailability.modelName, modelName)))
-        .run();
-      await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
-    }
-    return true;
-  });
+  for (const modelName of modelNames) {
+    await database.update(schema.modelAvailability).set({ available: false, checkedAt })
+      .where(and(eq(schema.modelAvailability.accountId, accountId), eq(schema.modelAvailability.modelName, modelName)))
+      .run();
+    await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
+  }
 }
 
 export async function probeSiteModels(
@@ -503,7 +530,13 @@ export async function probeSiteModels(
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
     const checkedAt = new Date().toISOString();
-    if (!await disableProbedModels(account, siteId, unsupportedModels, checkedAt, options?.ordinaryOnly)) {
+    const disabled = await db.transaction(async (database: typeof db) => {
+      if (options?.ordinaryOnly && await siteHasOAuthAccounts(siteId, database)) return false;
+      await lockAccountIdentity(database, account.id, account.identityRevision);
+      await disableProbedModels(database, account.id, siteId, unsupportedModels, checkedAt);
+      return true;
+    });
+    if (!disabled) {
       return { ...empty(scope, sharedOAuthSiteMessage), conflict: 'shared_site' };
     }
     for (const modelName of unsupportedModels) onProgress?.({ type: 'action', modelName, action: 'disabled' });
@@ -522,13 +555,19 @@ export async function probeSiteModels(
   return { success: true, scope, probed: details.length, unsupported: unsupportedModels.length, details };
 }
 
+// 导入激活后的探测在刷新队列外运行。同凭据重导时身份代次不变，目录仍会更新。
+const catalogGenerationByAccountId = new Map<number, number>();
+
 async function runPostRefreshProbeIfEnabled(params: {
   account: typeof schema.accounts.$inferSelect;
   site: typeof schema.sites.$inferSelect;
   discoveredModels: string[];
+  expectedCatalogGeneration: number;
 }): Promise<ModelRefreshSuccessResult['postProbeResult']> {
   if (!params.site.postRefreshProbeEnabled) return undefined;
   if (params.discoveredModels.length === 0) return undefined;
+  const { id, identityRevision } = params.account;
+  const isCurrent = () => catalogGenerationByAccountId.get(id) === params.expectedCatalogGeneration;
 
   const scope = params.site.postRefreshProbeScope === 'all' ? 'all' : 'single';
 
@@ -549,6 +588,7 @@ async function runPostRefreshProbeIfEnabled(params: {
   // Probe each model sequentially
   const details: Array<{ modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null }> = [];
   for (const modelName of modelsToProbe) {
+    if (!isCurrent()) return undefined;
     try {
       const result = await probeRuntimeModel({
         site: params.site,
@@ -573,19 +613,25 @@ async function runPostRefreshProbeIfEnabled(params: {
   // Handle unsupported models
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
+    if (!isCurrent()) return undefined;
     const checkedAt = new Date().toISOString();
-    await disableProbedModels(params.account, params.site.id, unsupportedModels, checkedAt);
-    // Update account health
     const reason = unsupportedModels.length === 1
       ? `刷新后探测失败：模型 ${unsupportedModels[0]} 不可用`
       : `刷新后探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
-    await setAccountRuntimeHealth(params.account.id, {
-      expectedIdentityRevision: params.account.identityRevision,
-      state: 'unhealthy',
-      reason,
-      source: 'post-refresh-probe',
-      checkedAt,
+    const disabled = await withAccountIdentityTransaction(id, identityRevision, async (database) => {
+      // 目录写入也持有这把账号锁，复核后直到健康状态提交前不会再换代。
+      if (!isCurrent()) throw new AccountUpdateConflictError('模型目录已更新，丢弃旧探测结果');
+      await disableProbedModels(database, id, params.site.id, unsupportedModels, checkedAt);
+      await setAccountRuntimeHealth(id, {
+        expectedIdentityRevision: identityRevision,
+        state: 'unhealthy', reason, source: 'post-refresh-probe', checkedAt,
+      }, database);
+      return true;
+    }).catch((error: unknown) => {
+      if (error instanceof AccountUpdateConflictError) return false;
+      throw error;
     });
+    if (!disabled) return undefined;
     // Single route rebuild for all changes
     rebuildTokenRoutesFromAvailability().catch((err) => {
       console.warn('[post-refresh-probe] route rebuild failed', err);
@@ -600,11 +646,34 @@ async function runPostRefreshProbeIfEnabled(params: {
   };
 }
 
+export function runCodexPostRefreshProbe(
+  account: ModelDiscoveryAccountRow,
+  site: typeof schema.sites.$inferSelect,
+  expectedCatalogGeneration: number,
+  discoveredModels = getOauthInfoFromAccount(account)?.lastDiscoveredModels ?? [],
+) {
+  return runPostRefreshProbeIfEnabled({ account, site, discoveredModels, expectedCatalogGeneration }).catch(() => {
+    // 目录已提交，后续探测的写入故障不能把目录刷新报成失败。
+    console.warn(`[post-refresh-probe] 账号 ${account.id} 的探测结果保存失败`);
+    return undefined;
+  });
+}
+
 const pendingAccountModelRefreshes = new Map<number, Promise<ModelRefreshResult>>();
+
+type ModelRefreshOptions = {
+  allowInactive?: boolean;
+  expectedIdentityRevision?: number;
+  isCurrent?: () => boolean;
+  skipOauthRefresh?: boolean;
+  skipPostRefreshProbe?: boolean;
+  oauthRefreshOptions?: OauthRefreshOptions;
+  onOauthRefreshed?: (account: ModelDiscoveryAccountRow) => void;
+};
 
 export async function refreshModelsForAccount(
   accountId: number,
-  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
+  options?: ModelRefreshOptions,
 ): Promise<ModelRefreshResult> {
   const previous = pendingAccountModelRefreshes.get(accountId);
   const current = (async () => {
@@ -638,7 +707,7 @@ export async function refreshModelsForAccount(
 
 async function refreshAccountModelAvailability(
   accountId: number,
-  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
+  options?: ModelRefreshOptions,
 ): Promise<ModelRefreshResult> {
   const row = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -662,7 +731,9 @@ async function refreshAccountModelAvailability(
   const withAvailabilityWrite = <T>(operation: (database: typeof db) => Promise<T>): Promise<T> =>
     withAccountIdentityTransaction(accountId, account.identityRevision, operation);
 
-  const restoreAvailabilityOnFailure = options?.allowInactive === true;
+  // Codex 目录可能在授权后才超时。拿到可用目录再在同一个事务里替换，等待期间也保留旧模型。
+  const replaceOnSuccess = oauth?.provider === 'codex';
+  const restoreAvailabilityOnFailure = !replaceOnSuccess && options?.allowInactive === true;
   const previousModelContextLengths = restoreAvailabilityOnFailure
     ? new Map(getAllModelContextLengths(modelContextScope))
     : null;
@@ -678,7 +749,7 @@ async function refreshAccountModelAvailability(
     return locked.changes === 1;
   };
 
-  const previous = await withAvailabilityWrite(async (database) => {
+  const clearAvailability = async (database: typeof db) => {
     const accountRows: Array<typeof schema.modelAvailability.$inferSelect> = restoreAvailabilityOnFailure
       ? await database.select().from(schema.modelAvailability).where(automaticModels).all() : [];
     await database.delete(schema.modelAvailability).where(automaticModels).run();
@@ -697,10 +768,11 @@ async function refreshAccountModelAvailability(
       await database.delete(schema.tokenModelAvailability).where(tokenRows).run();
     }
     return { accountRows, tokenSnapshots };
-  });
+  };
+  const previous = replaceOnSuccess ? null : await withAvailabilityWrite(clearAvailability);
 
   const restorePreviousAvailability = async () => {
-    if (!restoreAvailabilityOnFailure) return;
+    if (!restoreAvailabilityOnFailure || !previous) return;
     await withAvailabilityWrite(async (database) => {
       await database.delete(schema.modelAvailability).where(automaticModels).run();
       if (previous.accountRows.length) {
@@ -718,9 +790,23 @@ async function refreshAccountModelAvailability(
     });
   };
 
-  const saveDiscoveredModels = (
-    models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
-  ) => withAvailabilityWrite(async (database) => {
+  const previousGeneration = catalogGenerationByAccountId.get(accountId);
+  const catalogGeneration = (previousGeneration ?? 0) + 1;
+  const withCatalogWrite = async (write: (database: typeof db, latest: ModelDiscoveryAccountRow) => Promise<void>) => {
+    try {
+      await withAccountIdentityTransaction(accountId, account.identityRevision, write);
+    } catch (error) {
+      // 持账号锁写目录时已推进代次。事务回滚后，原目录的在途探测仍然有效。
+      if (catalogGenerationByAccountId.get(accountId) === catalogGeneration) {
+        if (previousGeneration === undefined) catalogGenerationByAccountId.delete(accountId);
+        else catalogGenerationByAccountId.set(accountId, previousGeneration);
+      }
+      throw error;
+    }
+  };
+  const writeDiscoveredModels = async (
+    database: typeof db, models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
+  ) => {
     const manualRows: Array<{ id: number; modelName: string }> = await database.select({
       id: schema.modelAvailability.id, modelName: schema.modelAvailability.modelName,
     }).from(schema.modelAvailability)
@@ -737,7 +823,11 @@ async function refreshAccountModelAvailability(
       }
     }
     if (newRows.length > 0) await database.insert(schema.modelAvailability).values(newRows).run();
-  });
+    catalogGenerationByAccountId.set(accountId, catalogGeneration);
+  };
+  const saveDiscoveredModels = (
+    models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
+  ) => withCatalogWrite((database) => writeDiscoveredModels(database, models, checkedAt, latencyFor));
 
   if (isSiteDisabled(site.status)) {
     return buildSkippedRefreshResult(accountId, 'site_disabled', '站点已禁用');
@@ -748,72 +838,61 @@ async function refreshAccountModelAvailability(
   }
 
   if (oauth?.provider === 'codex') {
+    const assertCurrent = () => {
+      if (options?.isCurrent?.() === false) throw new AccountUpdateConflictError('OAuth 连接身份已变更');
+    };
     const checkedAt = new Date().toISOString();
     const startedAt = Date.now();
     let discoveryAccount = account;
+    let codexModels: string[];
     try {
-      const { result: codexModels, account: refreshedAccount } = await retryOauthModelDiscoveryWithRefresh({
+      const discovery = await retryOauthModelDiscoveryWithRefresh({
         account,
-        attempt: async (candidateAccount) => withTimeout(
-          () => withAccountProxyOverride(accountProxyUrl,
-            () => discoverCodexModelsFromCloud({ site, account: candidateAccount })),
-          MODEL_DISCOVERY_TIMEOUT_MS,
-          `Codex 模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
-        ),
+        assertCurrent,
+        skipRefresh: options?.skipOauthRefresh || !oauth.refreshToken,
+        oauthRefreshOptions: options?.oauthRefreshOptions,
+        onRefreshed: options?.onOauthRefreshed,
+        attempt: async (candidateAccount) => {
+          assertCurrent();
+          const controller = new AbortController();
+          return withTimeout(
+            () => withAccountProxyOverride(accountProxyUrl,
+              () => discoverCodexModelsFromCloud({ site, account: candidateAccount, signal: controller.signal })),
+            MODEL_DISCOVERY_TIMEOUT_MS,
+            '请求超时',
+          ).finally(() => controller.abort());
+        },
       });
-      discoveryAccount = refreshedAccount;
+      discoveryAccount = discovery.account;
+      codexModels = discovery.result;
       if (codexModels.length === 0) {
-        throw new Error('未获取到可用模型');
+        throw new Error('Codex 模型目录未返回可用模型，请稍后重试');
       }
-
-      await saveDiscoveredModels(codexModels, checkedAt, () => Date.now() - startedAt);
-      await updateOauthModelDiscoveryState({
-        account: discoveryAccount,
-        checkedAt,
-        status: 'healthy',
-        lastDiscoveredModels: codexModels,
-      });
-      await setAccountRuntimeHealth(accountId, {
-        expectedIdentityRevision: account.identityRevision,
-        state: 'healthy',
-        reason: 'Codex 云端模型探测成功',
-        source: 'model-discovery',
-        checkedAt,
-      });
-      const codexPostProbeResult = await runPostRefreshProbeIfEnabled({
-        account: discoveryAccount,
-        site,
-        discoveredModels: codexModels,
-      });
-      return buildSuccessfulRefreshResult({
-        accountId,
-        modelCount: codexModels.length,
-        modelsPreview: codexModels.slice(0, 10),
-        tokenScanned: 0,
-        discoveredByCredential: true,
-        discoveredApiToken: false,
-        postProbeResult: codexPostProbeResult,
-      });
     } catch (err) {
+      assertCurrent();
+      if (err instanceof OauthImportValidationError) throw err;
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = getErrorMessage(err, 'Codex 模型发现失败');
+      const rawMessage = getErrorMessage(err, 'Codex 模型目录返回异常，请稍后重试');
       const errorCode = classifyModelDiscoveryError(rawMessage);
-      const errorMessage = `Codex 模型获取失败（${rawMessage}）`;
-      await updateOauthModelDiscoveryState({
-        account: discoveryAccount,
-        checkedAt,
-        status: 'abnormal',
-        lastModelSyncError: errorMessage,
-        lastDiscoveredModels: [],
+      const errorMessage = errorCode === 'timeout'
+        ? `读取 Codex 模型超时（${MODEL_DISCOVERY_TIMEOUT_MS / 1000} 秒），请检查此连接使用的代理`
+        : rawMessage;
+      await withAccountIdentityTransaction(accountId, discoveryAccount.identityRevision, async (database, latest) => {
+        assertCurrent();
+        await writeOauthModelDiscoveryState(database, latest, {
+          checkedAt, status: 'abnormal', lastModelSyncError: errorMessage,
+        });
+        await setAccountRuntimeHealth(account.id, {
+          expectedIdentityRevision: account.identityRevision,
+          state: 'unhealthy',
+          reason: errorMessage,
+          source: 'model-discovery',
+          checkedAt,
+        }, database);
+      }).catch((error) => {
+        if (error instanceof AccountUpdateConflictError) throw error;
+        console.warn(`[model-discovery] 账号 ${accountId} 的模型发现状态保存失败`);
       });
-      await setAccountRuntimeHealth(account.id, {
-        expectedIdentityRevision: account.identityRevision,
-        state: 'unhealthy',
-        reason: errorMessage,
-        source: 'model-discovery',
-        checkedAt,
-      });
-      await restorePreviousAvailability();
       return buildFailedRefreshResult({
         accountId,
         errorCode,
@@ -823,6 +902,43 @@ async function refreshAccountModelAvailability(
         discoveredApiToken: false,
       });
     }
+
+    try {
+      await withCatalogWrite(async (database, latest) => {
+        assertCurrent();
+        await clearAvailability(database);
+        await writeDiscoveredModels(database, codexModels, checkedAt, () => Date.now() - startedAt);
+        await writeOauthModelDiscoveryState(database, latest, {
+          checkedAt, status: 'healthy', lastDiscoveredModels: codexModels,
+        });
+        await setAccountRuntimeHealth(accountId, {
+          expectedIdentityRevision: account.identityRevision,
+          state: 'healthy',
+          reason: 'Codex 云端模型探测成功',
+          source: 'model-discovery',
+          checkedAt,
+        }, database);
+      });
+    } catch (error) {
+      if (error instanceof AccountUpdateConflictError) throw error;
+      // 数据库错误可能包含整段账号配置和凭据。
+      return buildFailedRefreshResult({
+        accountId, errorCode: 'unknown', errorMessage: '保存 Codex 模型目录失败，原有模型保持不变',
+        tokenScanned: 0, discoveredByCredential: false, discoveredApiToken: false,
+      });
+    }
+    const codexPostProbeResult = options?.skipPostRefreshProbe
+      ? undefined : await runCodexPostRefreshProbe(discoveryAccount, site, catalogGeneration, codexModels);
+    return buildSuccessfulRefreshResult({
+      accountId,
+      catalogGeneration,
+      modelCount: codexModels.length,
+      modelsPreview: codexModels.slice(0, 10),
+      tokenScanned: 0,
+      discoveredByCredential: true,
+      discoveredApiToken: false,
+      postProbeResult: codexPostProbeResult,
+    });
   }
 
   if (oauth?.provider === 'claude') {
@@ -861,9 +977,11 @@ async function refreshAccountModelAvailability(
         account: discoveryAccount,
         site,
         discoveredModels: claudeModels,
+        expectedCatalogGeneration: catalogGeneration,
       });
       return buildSuccessfulRefreshResult({
         accountId,
+        catalogGeneration,
         modelCount: claudeModels.length,
         modelsPreview: claudeModels.slice(0, 10),
         tokenScanned: 0,
@@ -939,9 +1057,11 @@ async function refreshAccountModelAvailability(
         account: discoveryAccount,
         site,
         discoveredModels: antigravityModels,
+        expectedCatalogGeneration: catalogGeneration,
       });
       return buildSuccessfulRefreshResult({
         accountId,
+        catalogGeneration,
         modelCount: antigravityModels.length,
         modelsPreview: antigravityModels.slice(0, 10),
         tokenScanned: 0,
@@ -1231,9 +1351,11 @@ async function refreshAccountModelAvailability(
     account,
     site,
     discoveredModels,
+    expectedCatalogGeneration: catalogGeneration,
   });
   return buildSuccessfulRefreshResult({
     accountId,
+    catalogGeneration,
     modelCount: accountModels.size,
     modelsPreview,
     tokenScanned: scannedTokenCount,

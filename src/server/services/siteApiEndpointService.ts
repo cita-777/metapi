@@ -269,6 +269,7 @@ export async function selectSiteApiEndpointTarget(
   site: SiteRow,
   now?: string | Date,
   requiredBaseUrl?: string,
+  excludedBaseUrls?: ReadonlySet<string>,
 ): Promise<SiteApiEndpointTarget | null> {
   const nowIso = toIsoTimestamp(now);
   const endpoints: SiteApiEndpointRow[] = await db.select().from(schema.siteApiEndpoints)
@@ -278,7 +279,7 @@ export async function selectSiteApiEndpointTarget(
 
   if (endpoints.length === 0) {
     const baseUrl = normalizeSiteApiEndpointBaseUrl(resolveOpenRouterApiUrl(site.platform, site.url));
-    if (requiredBaseUrl && requiredBaseUrl !== baseUrl) return null;
+    if ((requiredBaseUrl && requiredBaseUrl !== baseUrl) || excludedBaseUrls?.has(baseUrl)) return null;
     return {
       kind: 'site-fallback',
       siteId: site.id,
@@ -296,6 +297,7 @@ export async function selectSiteApiEndpointTarget(
   if (valid.length === 0) throw new OpenRouterUrlError();
   const eligible = valid
     .filter(({ url }) => !requiredBaseUrl || normalizeSiteApiEndpointBaseUrl(url) === requiredBaseUrl)
+    .filter(({ url }) => !excludedBaseUrls?.has(normalizeSiteApiEndpointBaseUrl(url)))
     .filter(({ endpoint }) => (endpoint.enabled ?? true) && !isEndpointCoolingDown(endpoint, nowIso))
     .sort(({ endpoint: left }, { endpoint: right }) => {
       const sortOrder = (left.sortOrder ?? 0) - (right.sortOrder ?? 0);
@@ -376,6 +378,7 @@ export async function runWithSiteApiEndpointPool<T>(
   site: SiteRow,
   operation: (target: SiteApiEndpointTarget) => Promise<T>,
   requiredBaseUrl?: string,
+  options?: { readOnly: true; tryNext: (error: unknown) => boolean },
 ): Promise<T> {
   throwIfRequestTerminated();
   const leaseResult = await proxyChannelCoordinator.acquireSiteLease({
@@ -391,12 +394,14 @@ export async function runWithSiteApiEndpointPool<T>(
   const siteLease = leaseResult.lease;
   let leaseHeldByResult = false;
   const attemptedEndpointIds = new Set<number>();
+  // 只读操作不记录推理端点的成败，改由本次请求记住已经尝试的地址。
+  const excludedBaseUrls = options?.readOnly ? new Set<string>() : undefined;
   let lastError: unknown;
 
   try {
     while (true) {
       throwIfRequestTerminated();
-      const target = await selectSiteApiEndpointTarget(site, undefined, requiredBaseUrl);
+      const target = await selectSiteApiEndpointTarget(site, undefined, requiredBaseUrl, excludedBaseUrls);
       if (!target) {
         if (lastError) throw lastError;
         if (requiredBaseUrl) throw new SiteApiEndpointRequestError('原 API 请求地址已不可用', { status: 503 });
@@ -410,7 +415,7 @@ export async function runWithSiteApiEndpointPool<T>(
       try {
         throwIfRequestTerminated();
         const result = await operation(target);
-        if (target.endpointId) {
+        if (target.endpointId && !options?.readOnly) {
           try {
             await recordSiteApiEndpointSuccess(target.endpointId);
           } catch (error) {
@@ -425,6 +430,11 @@ export async function runWithSiteApiEndpointPool<T>(
         lastError = error;
         if (!target.endpointId || (error instanceof SiteApiEndpointRequestError && error.addressIndependent)) {
           throw error;
+        }
+        if (excludedBaseUrls) {
+          if (!options?.tryNext(error)) throw error;
+          excludedBaseUrls.add(target.baseUrl);
+          continue;
         }
 
         const recordedFailure = await recordSiteApiEndpointFailure(target.endpointId, {
