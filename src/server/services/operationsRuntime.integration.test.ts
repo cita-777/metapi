@@ -114,7 +114,8 @@ describe('operations runtime persistence',()=>{
     await db.insert(schema.resourceIdentityOperations).values({operationKey:'test-operation',resourceType:'account',resourceId:1,expectedRevision:2,beforeIdentity:'{}',afterIdentity:'{}',result:'{}'}).run();
     const identitySnapshot=JSON.stringify({version:1,accountId:1,accountName:'old-name',siteId:8,siteName:'old-site',accountIdentityRevision:1});
     await db.insert(schema.checkinLogs).values({accountId:1,status:'success',identitySnapshot}).run();
-    await db.insert(schema.proxyLogs).values({accountId:1,status:'failed',accessTypeSnapshot:'account',terminationReason:'timeout',sourceSnapshot:'{"version":1}',isStream:true,firstByteLatencyMs:30}).run();
+    const errorMessage = '[wire:1|chat|sse|timeout|/v1/responses,sse,] [downstream:/v1/chat/completions]';
+    await db.insert(schema.proxyLogs).values({accountId:1,errorMessage,status:'failed',accessTypeSnapshot:'account',terminationReason:'timeout',sourceSnapshot:'{"version":1}',isStream:true,firstByteLatencyMs:30}).run();
     await db.insert(schema.insightDayUsage).values({localDay:'2026-12-01',model:'model-one',accessType:'account',successCount:4}).run();
     const exported=await backup.exportBackup('accounts');const result=await backup.importBackup(exported as unknown as Record<string,unknown>);expect(result.success).toBe(true);
     expect(await db.select().from(schema.accountTokens).get()).toMatchObject({revision:2,accountIdentityRevision:1,identityStatus:'quarantined',enabled:false,isDefault:false,modelAllowlist:'["model-one"]'});
@@ -123,7 +124,7 @@ describe('operations runtime persistence',()=>{
       {id:1,strategy:'stick_until_unavailable'}, {id:2,strategy:'round_robin'},
     ]);
     expect(await db.select().from(schema.oauthRouteUnitMembers).get()).toMatchObject({unitId:1,accountId:1,sortOrder:2});expect(await db.select().from(schema.resourceIdentityOperations).get()).toMatchObject({operationKey:'test-operation'});
-    expect(await db.select().from(schema.checkinLogs).get()).toMatchObject({identitySnapshot});expect(await db.select().from(schema.proxyLogs).get()).toMatchObject({terminationReason:'timeout',accessTypeSnapshot:'account',isStream:true,firstByteLatencyMs:30,sourceSnapshot:'{"version":1}'});expect(await db.select().from(schema.insightDayUsage).get()).toMatchObject({successCount:4});
+    expect(await db.select().from(schema.checkinLogs).get()).toMatchObject({identitySnapshot});expect(await db.select().from(schema.proxyLogs).get()).toMatchObject({errorMessage,terminationReason:'timeout',accessTypeSnapshot:'account',isStream:true,firstByteLatencyMs:30,sourceSnapshot:'{"version":1}'});expect(await db.select().from(schema.insightDayUsage).get()).toMatchObject({successCount:4});
   });
 
 });

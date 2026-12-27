@@ -1,9 +1,11 @@
+import type { ProxyProtocolLog } from '../../shared/proxyLogMeta.js';
 import type { RoutingInsightAggregates } from './routingInsightAggregation.js';
 
 export type InsightAccessType = 'account' | 'oauth' | 'unknown';
 export type InsightTermination =
   'completed' | 'upstream_error' | 'client_abort' | 'timeout' | 'unknown';
 export type InsightLog = {
+  protocol?: ProxyProtocolLog;
   id: number;
   createdAt: string | null;
   routeId: number | null;

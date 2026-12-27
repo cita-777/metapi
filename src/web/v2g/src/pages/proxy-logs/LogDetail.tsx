@@ -1,3 +1,4 @@
+import { protocolFacts } from '../../../../domain/proxyProtocolPresentation';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
@@ -115,6 +116,7 @@ export function LogDetail({
           />
           <FactList
             items={[
+              ...protocolFacts(detail.protocol),
               {
                 label: '连接',
                 value: connection && (
@@ -195,7 +197,7 @@ export function LogDetail({
                 ),
               },
               { label: 'HTTP 状态', value: failure && (detail.httpStatus ?? '未知') },
-              { label: '已重试', value: !!detail.retryCount && `${detail.retryCount} 次` },
+              { label: '换通道次数', value: detail.retryCount },
             ]}
           />
           {billing && (

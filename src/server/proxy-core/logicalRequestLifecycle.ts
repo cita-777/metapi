@@ -1,3 +1,4 @@
+import type { ProxyDispatchTrace } from './proxyDispatchTrace.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
@@ -26,7 +27,7 @@ type HttpRequestState = {
 const requests = new WeakMap<FastifyRequest, HttpRequestState>();
 let activeRequests = 0;
 
-export function createLogicalRequestLifecycle(auth?: ProxyAuthContext) {
+export function createLogicalRequestLifecycle(auth?: ProxyAuthContext, websocketTrace?: ProxyDispatchTrace) {
   const controller = new AbortController();
   const admitted = config.proxyGlobalConcurrencyLimit === 0 || activeRequests < config.proxyGlobalConcurrencyLimit;
   const state: { cause?: RequestTerminationCause; released: boolean; failureAlerted: boolean; timer?: ReturnType<typeof setTimeout> } = { released: false, failureAlerted: false };
@@ -48,6 +49,7 @@ export function createLogicalRequestLifecycle(auth?: ProxyAuthContext) {
   }
   return {
     auth,
+    websocketTrace,
     signal: controller.signal,
     admitted,
     deadlineAt,
