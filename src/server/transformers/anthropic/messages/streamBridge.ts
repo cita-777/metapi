@@ -29,8 +29,9 @@ type NativeBlock = {
   index?: number;
   stopped: boolean;
   tool: boolean;
+  input?: AnthropicStreamPayload | string;
 };
-type MessagesStreamEvent = AnthropicExtendedStreamEvent & { nativeFrame?: NativeFrame };
+type MessagesStreamEvent = AnthropicExtendedStreamEvent & { nativeFrame?: NativeFrame; nativeStopReason?: string };
 type MessagesStreamContext = StreamTransformContext & { nativeBlocks?: Map<number, NativeBlock> };
 type ContentEvent = Pick<AnthropicExtendedStreamEvent,
   'anthropic' | 'contentDelta' | 'reasoningDelta' | 'reasoningSignature' | 'redactedReasoningContent'
@@ -396,7 +397,7 @@ function startToolBlock(
   ];
 }
 
-function hasCompleteFunctionInput(context: ExtendedClaudeDownstreamContext, args: string, delta = ''): boolean {
+function hasClosedFunctionInput(context: ExtendedClaudeDownstreamContext, args: string, delta = ''): boolean {
   const scan = context.toolInputScan ??= { offset: 0, depth: 0, inString: false, escaped: false, closed: false };
   if (scan.closed || scan.offset === args.length) return false;
   // 出现等待者或刚切换工具时读一次已有前缀，之后直接扫描新片段，避免反复展开拼接中的长字符串。
@@ -416,7 +417,7 @@ function hasCompleteFunctionInput(context: ExtendedClaudeDownstreamContext, args
       if (scan.depth === 0) {
         // 顶层已闭合，若当前整段语法错误，继续追加也无法使它成为单个合法对象。
         scan.closed = true;
-        return char === '}' && isRecord(parseJsonSafe(args));
+        return char === '}';
       }
     }
   }
@@ -431,7 +432,12 @@ function hasCompleteToolInput(
 ): boolean {
   const custom = stream.responsesCustomTools?.[slot];
   if (custom) return custom === 'done';
-  return hasCompleteFunctionInput(context, stream.toolCalls[slot].arguments ?? '', delta);
+  const args = stream.toolCalls[slot].arguments ?? '';
+  return hasClosedFunctionInput(context, args, delta) && isRecord(parseJsonSafe(args));
+}
+
+function hasIncompleteNativeInput({ tool, input }: NativeBlock): boolean {
+  return tool && !isRecord(typeof input === 'string' ? parseJsonSafe(input) : input);
 }
 
 // 没有原生 start 的独立增量仍走已有转换，例如 Chat 思考之后的 signature_delta。
@@ -455,6 +461,7 @@ function enqueueNativeFrame(
     const native: NativeBlock = {
       frames: [frame], stopped: false, tool: kind === 'tool_use' || kind.endsWith('_tool_use'),
     };
+    if (native.tool && isRecord(block) && isRecord(block.input)) native.input = block.input;
     blocks.set(source, native);
     queue.add({ native });
     return;
@@ -462,6 +469,12 @@ function enqueueNativeFrame(
   const native = blocks.get(source);
   if (!native) return;
   native.frames.push(frame);
+  const delta = frame.payload.delta;
+  if (native.tool && isRecord(delta) && delta.type === 'input_json_delta') {
+    // 首个非空分片取代 start 里的占位对象，后续分片只追加到本块。
+    const part = asUntouchedString(delta.partial_json);
+    if (part) native.input = asUntouchedString(native.input) + part;
+  }
   if (frame.name === 'content_block_stop') {
     native.stopped = true;
     blocks.delete(source);
@@ -556,7 +569,10 @@ function flushOutput(
   const release = () => {
     const slot = context.activeToolSlot;
     if (slot == null) return true;
-    if (!finishing && !(toolStop && slot === stop)) {
+    if (finishing) {
+      const args = stream.toolCalls[slot].arguments;
+      if (args && !stream.responsesCustomTools?.[slot] && !hasClosedFunctionInput(context, args)) return false;
+    } else if (!(toolStop && slot === stop)) {
       if (!queue.size && stream.responsesCustomTools?.[slot] !== 'done') return false;
       if (!ready(slot)) return false;
     }
@@ -576,13 +592,18 @@ function flushOutput(
   let emittedContent = false;
   for (const item of queue) {
     if (typeof item === 'number') continue;
-    while (item.contentDelta && typeof next === 'number' && ready(next)) {
+    const block = item.native?.frames[0]?.payload.content_block;
+    const text = item.contentDelta || (item.native?.index == null && isRecord(block) && block.type === 'text');
+    while (text && typeof next === 'number' && ready(next)) {
       open(next);
       events.push(...closeActiveToolBlock(context, stream));
       next = head.next().value;
     }
     events.push(...emitContent(context, item));
-    if (item.native && !item.native.stopped) return events;
+    if (item.native && !item.native.stopped) {
+      if (!finishing || hasIncompleteNativeInput(item.native)) return events;
+      events.push(serializeSse('content_block_stop', { type: 'content_block_stop', index: item.native.index }));
+    }
     queue.delete(item);
     if (next === item) next = head.next().value;
     emittedContent = true;
@@ -600,7 +621,7 @@ function flushOutput(
 function buildDoneEvents(
   streamContext: StreamTransformContext,
   context: ExtendedClaudeDownstreamContext,
-  finishReason?: string | null,
+  event: MessagesStreamEvent,
 ): string[] {
   if (context.doneSent) return [];
 
@@ -612,7 +633,7 @@ function buildDoneEvents(
     serializeSse('message_delta', {
       type: 'message_delta',
       delta: {
-        stop_reason: toClaudeStopReason(finishReason),
+        stop_reason: event.nativeStopReason || toClaudeStopReason(event.finishReason),
         stop_sequence: null,
       },
       usage: {
@@ -918,9 +939,8 @@ function normalizeAnthropicRawEvent(
   }
 
   if (type === 'message_delta' && isRecord(payload.delta)) {
-    return {
-      finishReason: normalizeStopReason(payload.delta.stop_reason ?? payload.stop_reason),
-    };
+    const nativeStopReason = asTrimmedString(payload.delta.stop_reason ?? payload.stop_reason);
+    return { finishReason: normalizeStopReason(nativeStopReason) ?? nativeStopReason, nativeStopReason };
   }
 
   if (type === 'message_stop') {
@@ -982,6 +1002,7 @@ export function consumeAnthropicSseEvent(
         parsedPayload,
       };
     }
+    if (claudeEventName && !payloadType) parsedPayload = { ...parsedPayload, type: claudeEventName };
   }
 
   return {
@@ -1028,8 +1049,8 @@ export const anthropicMessagesStream = {
     const finishing = !interrupted && !!(event.finishReason || event.done);
     events.push(...flushOutput(streamContext, context, anthropicEvent, finishing));
     if (interrupted) events.push(...anthropicMessagesStream.flushInterrupted(streamContext, context));
-    if (finishing) {
-      events.push(...buildDoneEvents(streamContext, context, event.finishReason));
+    if (finishing && context.activeToolSlot == null && !context.pendingOutput?.size) {
+      events.push(...buildDoneEvents(streamContext, context, anthropicEvent));
     }
     return events;
   },
@@ -1043,7 +1064,15 @@ export const anthropicMessagesStream = {
     }
     const events = closeActiveToolBlock(context, stream);
     for (const item of context.pendingOutput ?? []) {
-      if (typeof item === 'number' || (item.native?.tool && item.native.index == null)) continue;
+      if (typeof item === 'number') {
+        context.toolInputScan = undefined;
+        if (!hasCompleteToolInput(stream, context, item)) break;
+        continue;
+      }
+      if (item.native?.tool && item.native.index == null) {
+        if (hasIncompleteNativeInput(item.native)) break;
+        continue;
+      }
       events.push(...emitContent(context, item));
       if (item.native && !item.native.stopped) break;
     }

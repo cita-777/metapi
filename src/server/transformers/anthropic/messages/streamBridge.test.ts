@@ -8,6 +8,19 @@ import {
 import { normalizeAnthropicMessagesFinalToNormalized } from './responseBridge.js';
 
 describe('anthropic messages stream bridge', () => {
+  it('转换后只用事件名的 message_start 更新消息信息且不重复开头', () => {
+    const stream = anthropicMessagesStream.createContext('test');
+    const downstream = anthropicMessagesStream.createDownstreamContext();
+    anthropicMessagesStream.serializeEvent({ contentDelta: 'before' }, stream, downstream);
+    const { parsedPayload } = consumeAnthropicSseEvent({
+      event: 'message_start', data: JSON.stringify({ message: { id: 'msg_mixed', model: 'demo' } }),
+    }, stream, downstream, 'test');
+    const event = anthropicMessagesStream.normalizeEvent(parsedPayload, stream, 'test');
+    expect(event.role).toBe('assistant');
+    expect(stream).toMatchObject({ id: 'msg_mixed', model: 'demo' });
+    expect(anthropicMessagesStream.serializeEvent(event, stream, downstream)).toEqual([]);
+  });
+
   it('passes through recognized raw anthropic SSE events and marks completion on message_stop', () => {
     const streamContext = anthropicMessagesStream.createContext('claude-test');
     const downstreamContext = anthropicMessagesStream.createDownstreamContext();

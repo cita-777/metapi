@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import { createChatProxyStreamSession } from './proxyStream.js';
 
-const frame = (type: string, payload: Record<string, unknown>) => (
-  `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`
+const namedFrame = (type: string, payload: Record<string, unknown>) => (
+  `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`
 );
+const frame = (type: string, payload: Record<string, unknown>) => namedFrame(type, { type, ...payload });
 
 async function streamToClaude(sse: string, successfulUpstreamPath: string) {
   const writes: string[] = [];
@@ -170,6 +171,113 @@ describe('Chat 与原生 Messages 内容块混合', () => {
   };
   const finish = chatFrame({}, 'stop');
 
+  it.each([
+    { type: 'text', order: ['call_0', 'call_1', 'text'] },
+    { type: 'thinking', order: ['call_0', 'thinking', 'call_1'] },
+  ])('已收全的等待调用与原生 $type 块按优先级整块交付', async ({ type, order }) => {
+    const block = { type, [type]: '' };
+    const deltas = ['one', 'two'].map((part) => ({ type: type + '_delta', [type]: part }));
+    const { text } = await streamToClaude([
+      chatFrame({ tool_calls: [tool(0, '{"a":'), tool(1, '{}')] }),
+      nativeBlock(7, block, deltas), chatFrame({ tool_calls: [tool(0, '1}')] }), finish,
+    ].join(''), '/v1/chat/completions');
+    expect(readBlocks(text).map((b) => b.kind)).toEqual(order);
+    expect(text).toContain(nativeBlock(order.indexOf(type), block, deltas));
+  });
+
+  it('等待调用收全时不拆开已经开始的原生正文', async () => {
+    const content_block = { type: 'text', text: '' };
+    const delta = { type: 'text_delta', text: 'demo' };
+    const { text } = await streamToClaude([
+      chatFrame({ tool_calls: [tool(0, '{"a":'), tool(1, '{')] }),
+      frame('content_block_start', { index: 8, content_block }),
+      chatFrame({ tool_calls: [tool(0, '1}')] }), chatFrame({ tool_calls: [tool(1, '}')] }),
+      frame('content_block_delta', { index: 8, delta }), frame('content_block_stop', { index: 8 }), finish,
+    ].join(''), '/v1/chat/completions');
+    expect(readBlocks(text).map((b) => b.kind)).toEqual(['call_0', 'text', 'call_1']);
+    expect(text).toContain(nativeBlock(1, content_block, [delta]));
+  });
+
+  it.each([
+    { block: { type: 'text', text: '' }, deltas: [{ type: 'text_delta', text: 'body' }] },
+    { block: { type: 'thinking', thinking: '' }, deltas: [{ type: 'thinking_delta', thinking: 'plan' }] },
+    { block: serverTool, deltas: toolDeltas },
+    { block: { type: 'tool_use', id: 'empty', name: 'Run', input: {} }, deltas: [] },
+    { block: { type: 'mcp_tool_use', id: 'from_start', name: 'Run', input: { value: 1 } }, deltas: [] },
+  ])('正常结束时补齐原生 $block.type 的 stop，按序交付尾部内容', async ({ block, deltas }) => {
+    const { text } = await streamToClaude([
+      chatFrame({ content: 'before' }), frame('content_block_start', { index: 7, content_block: block }),
+      ...deltas.map((delta) => frame('content_block_delta', { index: 7, delta })),
+      chatFrame({ content: 'after' }), finish,
+    ].join(''), '/v1/chat/completions');
+    expect(text).toContain(nativeBlock(1, block, deltas));
+    expect(readBlocks(text).map((b) => b.value)).toEqual(['before', expect.any(String), 'after']);
+    expect(text.match(/event: message_stop/g)).toHaveLength(1);
+    expect(text.lastIndexOf('event: content_block_stop')).toBeLessThan(text.indexOf('event: message_delta'));
+  });
+
+  it('原生工具缺少初始输入且只发空分片时不补停止帧', async () => {
+    const { text } = await streamToClaude([
+      chatFrame({ content: 'before' }),
+      frame('content_block_start', { index: 0, content_block: { type: 'tool_use', id: 'missing', name: 'Run' } }),
+      frame('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: '' } }), finish,
+    ].join(''), '/v1/chat/completions');
+    expect(text).not.toContain(frame('content_block_stop', { index: 1 }));
+    expect(text).not.toMatch(/message_delta|message_stop/);
+  });
+
+  it.each(['原生', '转换'])('正常结束时不把残缺的%s工具输入标为可执行', async (source) => {
+    const partial_json = '{"nested":{}';
+    const { text } = await streamToClaude([
+      chatFrame({ content: 'before' }),
+      source === '原生' ? frame('content_block_start', { index: 7, content_block: serverTool })
+        + frame('content_block_delta', { index: 7, delta: { type: 'input_json_delta', partial_json } })
+        : chatFrame({ tool_calls: [tool(0, partial_json)] }),
+      chatFrame({ content: 'after' }), finish,
+    ].join(''), '/v1/chat/completions');
+    expect(text).not.toContain(frame('content_block_stop', { index: 1 }));
+    expect(text).not.toMatch(/message_delta|message_stop/);
+    expect(readBlocks(text).map((b) => b.value)).toEqual(['before', partial_json]);
+  });
+
+  it('正常结束依次补齐多个原生块，工具和尾部正文都在消息结束前交付', async () => {
+    const { text } = await streamToClaude([
+      chatFrame({ content: 'before' }),
+      frame('content_block_start', { index: 4, content_block: { type: 'thinking', thinking: 'plan' } }),
+      frame('content_block_start', { index: 6, content_block: { type: 'text', text: 'body' } }),
+      chatFrame({ tool_calls: [tool(0, '{}')], content: 'after' }), namedFrame('message_stop', {}),
+    ].join(''), '/v1/chat/completions');
+    expect(readBlocks(text).map((b) => b.kind)).toEqual(['text', 'thinking', 'text', 'call_0', 'text']);
+    expect(text.match(/event: content_block_stop/g)).toHaveLength(5);
+    expect(text).toMatch(/after.*event: message_delta.*event: message_stop/s);
+  });
+
+  it.each(['max_tokens', 'stop_sequence', 'pause_turn', undefined])(
+    '转换后只用事件名的结束帧保留停止原因 %s，消息只结束一次', async (reason) => {
+      const sse = [
+        chatFrame({ content: 'before' }),
+        reason ? namedFrame('message_delta', { delta: { stop_reason: reason } }) : '',
+        namedFrame('message_stop', {}),
+      ].join('');
+      const { text } = await streamToClaude(sse, '/v1/chat/completions');
+      expect(text.match(/event: message_stop/g)).toHaveLength(1);
+      expect(text.match(/event: message_delta/g)).toHaveLength(1);
+      expect(text).toContain('"stop_reason":"' + (reason ?? 'end_turn') + '"');
+      expect(readBlocks(text).map((b) => b.value)).toEqual(['before']);
+    },
+  );
+
+  it.each([false, true])('中断时跳过未打开的原生工具，只有参数收全才交付尾部内容 %s', async (complete) => {
+    const { text } = await streamToClaude([
+      chatFrame({ tool_calls: [tool(0, '{')] }),
+      frame('content_block_start', { index: 0, content_block: serverTool }),
+      ...toolDeltas.slice(0, complete ? 2 : 1).map((delta) => frame('content_block_delta', { index: 0, delta })),
+      chatFrame({ content: 'after' }), chatFrame({ tool_calls: [tool(0, '}')] }, 'error'),
+    ].join(''), '/v1/chat/completions');
+    expect(readBlocks(text).map((b) => b.value)).toEqual(complete ? ['{}', 'after'] : ['{}']);
+    expect(text).not.toMatch(/server_tool_use|message_delta|message_stop/);
+  });
+
   it('保留服务端工具及结果，只重排索引，不占用后续 Chat 调用的槽位', async () => {
     const { text } = await streamToClaude([
       chatFrame({ reasoning_content: 'plan' }),
@@ -231,16 +339,21 @@ describe('Chat 与原生 Messages 内容块混合', () => {
     expect(readBlocks(text).map((b) => b.value)).toEqual(['before', '{"query":"demo"}', 'after']);
   });
 
-  it('原生工具被打断时不补 stop，也不启动后面的调用', async () => {
+  it.each([
+    { block: serverTool, delta: toolDeltas[0] },
+    { block: { type: 'text', text: '' }, delta: { type: 'text_delta', text: 'body' } },
+    { block: { type: 'thinking', thinking: '' }, delta: { type: 'thinking_delta', thinking: 'plan' } },
+  ])('原生 $block.type 被打断时不补 stop，也不启动后面的调用', async ({ block, delta }) => {
     const { text } = await streamToClaude([
       chatFrame({ content: 'before' }),
-      frame('content_block_start', { index: 0, content_block: serverTool }),
-      frame('content_block_delta', { index: 0, delta: toolDeltas[0] }),
+      frame('content_block_start', { index: 0, content_block: block }),
+      frame('content_block_delta', { index: 0, delta }),
       chatFrame({ content: 'after', tool_calls: [tool(0, '{}')] }),
-      frame('error', { error: { message: 'interrupted' } }),
+      namedFrame('error', { error: { message: 'interrupted' } }),
     ].join(''), '/v1/chat/completions');
-    expect(readBlocks(text).map((b) => b.kind)).toEqual(['text', 'srv_1']);
+    expect(readBlocks(text).map((b) => b.kind)).toEqual(['text', 'id' in block ? block.id : block.type]);
     expect(text).not.toContain(frame('content_block_stop', { index: 1 }));
+    expect(text).toContain('event: error');
     expect(text).not.toContain('message_stop');
   });
 
@@ -263,12 +376,21 @@ describe('Chat 与原生 Messages 内容块混合', () => {
     expect(text).toContain(nativeBlock(1, searchResult));
   });
 
-  it('混合流的独立签名增量仍归入已打开的 Chat 思考块', async () => {
+  it.each([frame, namedFrame])('混合流的独立签名增量仍归入已打开的 Chat 思考块 %#', async (serialize) => {
     const { text } = await streamToClaude([
       chatFrame({ reasoning_content: 'plan' }),
-      frame('content_block_delta', { index: 0, delta: { type: 'signature_delta', signature: 'sig' } }),
+      serialize('content_block_delta', { index: 0, delta: { type: 'signature_delta', signature: 'sig' } }),
     ].join(''), '/v1/chat/completions');
     expect(readBlocks(text)).toEqual([{ kind: 'thinking', value: 'plan', signature: 'sig' }]);
+  });
+
+  it('纯原生的 event-only 消息和心跳保持逐字节一致', async () => {
+    const sse = [
+      namedFrame('message_start', { message: { id: 'msg_stream', content: [] } }),
+      namedFrame('ping', {}), namedFrame('message_delta', { delta: { stop_reason: 'end_turn' } }),
+      namedFrame('message_stop', {}),
+    ].join('');
+    expect((await streamToClaude(sse, '/v1/messages')).text).toBe(sse);
   });
 
   it('纯原生的服务端工具、工具结果和引用保持逐字节一致', async () => {
@@ -380,6 +502,19 @@ describe('工具参数与独立内容交错', () => {
       { kind: 'text', value: 'body', signature: '' },
     ]);
     expect(text).not.toMatch(/message_delta|message_stop/);
+  });
+
+  it.each([
+    { inputs: ['{"a":'], tail: [] },
+    { inputs: ['{}', '{"a":'], tail: [] },
+    { inputs: ['{}', '{}'], tail: ['plan', 'body'] },
+  ])('同一错误帧未打开的调用逐项判断，残缺时不越过它交付思考和正文 %#', async ({ inputs, tail }) => {
+    const { text, result } = await streamToClaude(chatFrame({
+      tool_calls: inputs.map((args, i) => tool(i, args)), reasoning_content: 'plan', content: 'body',
+    }, 'error'), '/v1/chat/completions');
+    expect(result.status).toBe('failed');
+    expect(readBlocks(text).map((b) => b.value)).toEqual(tail);
+    expect(text).not.toMatch(/tool_use|message_delta|message_stop/);
   });
 
   it.each([true, false])('中断时 custom 输入必须有明确的完成事件才能关闭，已完成 $0', async (done) => {
