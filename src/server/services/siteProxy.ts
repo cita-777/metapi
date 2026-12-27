@@ -70,7 +70,7 @@ type SiteProxySnapshot = {
 };
 
 let siteProxyCache: SiteProxySnapshot | undefined;
-let siteProxyRefresh: Promise<SiteProxySnapshot | undefined> | undefined;
+let siteProxyRefresh: Promise<SiteProxySnapshot> | undefined;
 
 const dispatcherCache = new Map<string, Dispatcher>();
 
@@ -119,7 +119,7 @@ export function normalizeSiteUrl(value: string): string {
   }
 }
 
-async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxySnapshot | undefined> {
+async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxySnapshot> {
   if (siteProxyCache && nowMs - siteProxyCache.loadedAt < SITE_PROXY_CACHE_TTL_MS) {
     return siteProxyCache;
   }
@@ -136,7 +136,7 @@ async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxySnap
   return snapshot;
 }
 
-async function loadSiteProxyRows(nowMs: number): Promise<SiteProxySnapshot | undefined> {
+async function loadSiteProxyRows(nowMs: number): Promise<SiteProxySnapshot> {
   try {
     const [rows, systemProxySetting] = await Promise.all([
       db
@@ -180,7 +180,7 @@ async function loadSiteProxyRows(nowMs: number): Promise<SiteProxySnapshot | und
       systemProxyUrl: parsedSystemProxyUrl,
     };
   } catch {
-    return undefined;
+    return { loadedAt: nowMs, rows: [], systemProxyUrl: null, hasOriginalContent: false };
   }
 }
 
@@ -379,7 +379,7 @@ export function parseSiteProxyUrlInput(input: unknown): ParsedSiteProxyInput {
 
 // 解析请求时尚未选路。只用于决定是否延长正文的生命周期，发送时仍检查实际站点。
 export async function hasOriginalContentSite(): Promise<boolean> {
-  return (await getCachedSiteProxyRows())?.hasOriginalContent === true;
+  return (await getCachedSiteProxyRows()).hasOriginalContent;
 }
 
 export function invalidateSiteProxyCache(): void {
@@ -421,11 +421,9 @@ async function resolveSiteRequestConfigByRequestUrl(requestUrl: string): Promise
   }
 
   const snapshot = await getCachedSiteProxyRows();
-  const matchedRow = findBestMatchingSiteRow(snapshot?.rows ?? [], normalizedRequestUrl);
-  const proxyUrl = matchedRow?.proxyUrl
-    || (matchedRow?.useSystemProxy ? snapshot?.systemProxyUrl : null);
+  const matchedRow = findBestMatchingSiteRow(snapshot.rows, normalizedRequestUrl);
   return {
-    proxyUrl: proxyUrl || null,
+    proxyUrl: matchedRow?.proxyUrl || (matchedRow?.useSystemProxy ? snapshot.systemProxyUrl : null),
     customHeaders: matchedRow?.customHeaders ?? null,
     customHeadersOverrideRequestHeaders: !!matchedRow?.customHeadersOverrideRequestHeaders,
   };
