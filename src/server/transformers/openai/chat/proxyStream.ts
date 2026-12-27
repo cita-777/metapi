@@ -46,7 +46,7 @@ function hasChatUsage(payload: Record<string, unknown>): boolean {
 }
 
 // 只看上游的结束信号，不能用转换时补出的 stop 判断是否可以发送最终用量。
-function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: string): boolean {
+export function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: string): boolean {
   const type = asTrimmedString(payload.type) || sseEvent || '';
   const response = asRecord(payload.response);
   if (isRecord(payload.error) || isRecord(response?.error) || payload.status === 'failed') return false;
@@ -65,6 +65,17 @@ function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: stri
   else return false;
   const reason = normalizeStopReason(rawReason);
   return reason !== null && reason !== 'error';
+}
+
+export function hasMeaningfulChatAggregateOutput(chatAggregateState: ReturnType<typeof createOpenAiChatAggregateState> | null) {
+  if (!chatAggregateState) return false;
+  for (const choice of chatAggregateState.choices.values()) {
+    if (choice.content.length > 0) return true;
+    if (choice.reasoning.length > 0) return true;
+    if (choice.hasRefusalOrAudio) return true;
+    if (choice.toolCalls.size > 0) return true;
+  }
+  return false;
 }
 
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {
@@ -122,17 +133,6 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       status: 'failed',
       errorMessage: extractFailureMessage(payload, fallbackMessage),
     };
-  };
-
-  const hasMeaningfulChatAggregateOutput = (): boolean => {
-    if (!chatAggregateState) return false;
-    for (const choice of chatAggregateState.choices.values()) {
-      if (choice.content.length > 0) return true;
-      if (choice.reasoning.length > 0) return true;
-      if (choice.hasRefusalOrAudio) return true;
-      if (choice.toolCalls.size > 0) return true;
-    }
-    return false;
   };
 
   const hasMeaningfulNormalizedFinalOutput = (): boolean => {
@@ -210,7 +210,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     if (!config.proxyEmptyContentFailEnabled) return false;
     if (input.downstreamFormat !== 'openai') return false;
     if (terminalResult.status === 'failed') return false;
-    if (hasMeaningfulChatAggregateOutput()) return false;
+    if (hasMeaningfulChatAggregateOutput(chatAggregateState)) return false;
     if (hasMeaningfulNormalizedFinalOutput()) return false;
     return true;
   };
@@ -360,7 +360,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       emitLines(
         downstreamTransformer.serializeStreamEvent(normalizedEvent, streamContext, claudeContext),
         {
-          meaningful: hasMeaningfulChatAggregateOutput(),
+          meaningful: hasMeaningfulChatAggregateOutput(chatAggregateState),
           force: isTerminalErrorFinish,
         },
       );

@@ -1,0 +1,108 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`chat 关闭时沿用原流式响应 1`] = `
+{
+  "headers": {
+    "cache-control": "no-cache, no-transform",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream; charset=utf-8",
+    "transfer-encoding": "chunked",
+    "x-accel-buffering": "no",
+  },
+  "sha256": "5715c3418814579de312b81cd06f80d9763caca04f8fa5643a080e4451382560",
+  "status": 200,
+}
+`;
+
+exports[`chat 关闭时沿用原非流式响应 1`] = `
+{
+  "headers": {
+    "connection": "keep-alive",
+    "content-length": "374",
+    "content-type": "application/json; charset=utf-8",
+    "keep-alive": "timeout=72",
+  },
+  "sha256": "5802ef0b91593c60fe9e5289d99c1d3c0b7a612d6c00f6a51252574d4d8e51d6",
+  "status": 200,
+}
+`;
+
+exports[`gemini 关闭时沿用原流式响应 1`] = `
+{
+  "headers": {
+    "connection": "keep-alive",
+    "content-type": "text/event-stream; charset=UTF-8; v=1",
+    "keep-alive": "timeout=72",
+    "transfer-encoding": "chunked",
+  },
+  "sha256": "48344bbce368268c24d4771e0c8766970894914f7768f1605c06052fbc16fe76",
+  "status": 201,
+}
+`;
+
+exports[`gemini 关闭时沿用原非流式响应 1`] = `
+{
+  "headers": {
+    "connection": "keep-alive",
+    "content-length": "286",
+    "content-type": "application/json; charset=utf-8",
+    "keep-alive": "timeout=72",
+  },
+  "sha256": "614c836ea25349d65eeed83dfdd4d2caa4bce30a96dc910799caa06388ba54dd",
+  "status": 201,
+}
+`;
+
+exports[`messages 关闭时沿用原流式响应 1`] = `
+{
+  "headers": {
+    "cache-control": "no-cache, no-transform",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream; charset=utf-8",
+    "transfer-encoding": "chunked",
+    "x-accel-buffering": "no",
+  },
+  "sha256": "f4ffface3a6146e983541fd4b61256141d203f153416348b1839195b1ce3c3a4",
+  "status": 200,
+}
+`;
+
+exports[`messages 关闭时沿用原非流式响应 1`] = `
+{
+  "headers": {
+    "connection": "keep-alive",
+    "content-length": "265",
+    "content-type": "application/json; charset=utf-8",
+    "keep-alive": "timeout=72",
+  },
+  "sha256": "59c3a35c869b0107b1db652dbd8b8bb71b013ee0724da18f870d42e1b22602b6",
+  "status": 200,
+}
+`;
+
+exports[`responses 关闭时沿用原流式响应 1`] = `
+{
+  "headers": {
+    "cache-control": "no-cache, no-transform",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream; charset=utf-8",
+    "transfer-encoding": "chunked",
+    "x-accel-buffering": "no",
+  },
+  "sha256": "06a7611eae505e2c6b3818de20c96ae1bc0e2de24a775de80097d53bf45efb41",
+  "status": 200,
+}
+`;
+
+exports[`responses 关闭时沿用原非流式响应 1`] = `
+{
+  "headers": {
+    "connection": "keep-alive",
+    "content-length": "356",
+    "content-type": "application/json; charset=utf-8",
+    "keep-alive": "timeout=72",
+  },
+  "sha256": "9be89fa0540e2e224f17fca7e87ed2d657ef3ce1beaf370c7db09b3d30442a53",
+  "status": 200,
+}
+`;

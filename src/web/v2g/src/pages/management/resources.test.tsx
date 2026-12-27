@@ -275,6 +275,7 @@ describe('编辑站点', () => {
     renderPage(<SiteEditor value={site({ id: 3, preserveOriginalContent: true })} onClose={closed} />);
     fireEvent.click(screen.getByRole('button', { name: '代理和请求头' }));
     const toggle = screen.getByRole('switch', { name: /同协议时保留原始内容/ });
+    expect(screen.getByText(/请求和响应.*上游模型名.*不补.*结束标记/)).toBeTruthy();
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(toggle);
     expect(server.writes()).toEqual([]);

@@ -27,6 +27,7 @@ import { buildOauthProviderHeaders } from '../../services/oauth/service.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
 import {
+  collectResponsesHistoryItem,
   extractResponsesTerminalResponseId,
   isResponsesPreviousResponseNotFoundError,
   stripResponsesPreviousResponseId,
@@ -233,7 +234,7 @@ function synthesizePrewarmResponsePayloads(request: Record<string, unknown>) {
 }
 
 function createOutputCollector() {
-  const outputByIndex = new Map<number, unknown>();
+  const outputByIndex = new Map<number, Record<string, unknown>>();
   let completedOutput: unknown[] | null = null;
   let completed = false;
   let previousResponseNotFound = false;
@@ -250,20 +251,15 @@ function createOutputCollector() {
     if (type === 'error' || type === 'response.failed' || type === 'response.incomplete') {
       previousResponseNotFound = isResponsesPreviousResponseNotFoundError({ payload });
     }
-    const status = asTrimmedString(isRecord(payload.response) ? payload.response.status : payload.status);
-    completed = type === 'response.completed' ? !status || status === 'completed' : !type && status === 'completed';
-    responseId = extractResponsesTerminalResponseId(payload);
-    if ((type === 'response.output_item.added' || type === 'response.output_item.done')
-      && Number.isInteger(payload.output_index)
-      && payload.item !== undefined) {
-      outputByIndex.set(Number(payload.output_index), cloneJsonObject(payload.item));
-      return;
+    const terminal = type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed';
+    if (!type || terminal || type === 'error') {
+      const status = asTrimmedString(isRecord(payload.response) ? payload.response.status : payload.status);
+      completed = type === 'response.completed' ? !status || status === 'completed' : !type && status === 'completed';
+      responseId = extractResponsesTerminalResponseId(payload);
+    } else {
+      collectResponsesHistoryItem(outputByIndex, type, payload);
     }
-    if (
-      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
-      && isRecord(payload.response)
-      && Array.isArray(payload.response.output)
-    ) {
+    if (terminal && isRecord(payload.response) && Array.isArray(payload.response.output)) {
       const terminalOutput = cloneJsonObject(payload.response.output);
       if (terminalOutput.length > 0 || outputByIndex.size === 0) {
         completedOutput = terminalOutput;
@@ -271,7 +267,7 @@ function createOutputCollector() {
       return;
     }
     if (
-      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
+      terminal
       && isRecord(payload.response)
       && typeof payload.response.output_text === 'string'
       && payload.response.output_text.trim()
@@ -316,7 +312,7 @@ function createOutputCollector() {
       completed, responseId, previousResponseNotFound,
       output: completedOutput ?? [...outputByIndex.entries()]
         .sort((left, right) => left[0] - right[0])
-        .map(([, value]) => value),
+        .map(([, item]) => completed && item.status === 'in_progress' ? { ...item, status: 'completed' } : item),
     }),
   };
 }
@@ -468,12 +464,16 @@ async function forwardCodexWebsocketTurn(input: {
   let fallback = false;
   let continuationError: PreviousResponseNotFoundError | undefined;
 
-  async function forward(event: Record<string, unknown>) {
-    firstByteLatencyMs ??= Date.now() - startedAt;
+  function captureUsage(event: Record<string, unknown>) {
     if (hasProxyUsagePayload(event)) {
       upstreamUsagePresent = true;
       parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(event));
     }
+  }
+
+  async function forward(event: Record<string, unknown>) {
+    firstByteLatencyMs ??= Date.now() - startedAt;
+    captureUsage(event);
     output.accept(event);
     if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') {
       failure ??= asTrimmedString(event.type);
@@ -522,6 +522,8 @@ async function forwardCodexWebsocketTurn(input: {
         // 已发出部分输出或恢复后再次缺失时，运行时不会再重发。
         if ((!runtimeError.outputStarted || !input.turn.base?.complete)
           && isResponsesPreviousResponseNotFoundError({ payload: runtimeError.payload, rawErrText: runtimeError.message })) {
+          // 客户端只收到补发提示，未转发的失败终帧仍可能上报本轮用量。
+          for (const event of runtimeError.events) captureUsage(event);
           throw new PreviousResponseNotFoundError();
         }
         // 已经交付部分输出时，地址池不能重新派发该 turn。
