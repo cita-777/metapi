@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# 没写在这里的设置沿用 CodeRabbit 网页端。去掉这一行，网页端的设置会全部失效。
+inheritance: true
+
+reviews:
+  # PR 描述由作者写，末尾留给模型说明，不自动追加摘要。
+  high_level_summary: false
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: >-
+        以 [feature]、[fix]、[docs]、[refactor]、[perf]、[test]、[ci] 或 [chore] 开头，
+        后面用一句大白话写使用者会看到的变化，内部改动写达到的效果，不写实现方式。
+
+knowledge_base:
+  code_guidelines:
+    # AGENTS.md 会自动读取。规范文件默认只约束自己所在的目录，要指明它们管哪些源码。
+    filePatterns:
+      - files: ".trellis/spec/backend/*.md"
+        applyTo: "src/server/**,src/shared/**,drizzle/**,scripts/**"
+      - files: ".trellis/spec/frontend/*.md"
+        applyTo: "src/web/**"
