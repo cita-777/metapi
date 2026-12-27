@@ -4,6 +4,7 @@ import {
   convertClaudeRequestToOpenAiBody,
   createClaudeDownstreamContext,
   createStreamTransformContext,
+  normalizeGeminiCandidate,
   normalizeUpstreamFinalResponse,
   normalizeUpstreamStreamEvent,
   normalizeStopReason,
@@ -23,6 +24,65 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
 }
 
 describe('chatFormatsCore inline think parsing', () => {
+  describe.each(['openai-chat', 'mixed'] as const)('Chat 流式分段正文 %s', (format) => {
+    const text = (text: string) => ({ type: 'text', text });
+    const nested = format === 'openai-chat' ? { parts: [text('划')] } : { completion: '划' };
+    const nestedReasoning = format === 'openai-chat'
+      ? { parts: [{ type: 'reasoning', reasoning: '思' }, { output_text: '计' }] }
+      : { delta: { content: [{ thought: true, text: '思' }, { type: 'thinking_delta', text: '考' }, { partial_json: '计' }] } };
+    it.each([
+      { name: '与 reasoning_content 相同', content: [text('计划')], field: 'reasoning_content', expected: undefined },
+      { name: '与 reasoning 相同', content: [text('计'), nested], field: 'reasoning', expected: undefined },
+      {
+        name: '比较时跳过推理段',
+        content: [{ type: 'reasoning', text: '思' }, text('计划'), { type: 'thinking', text: '考' }],
+        field: 'reasoning_content', expected: undefined,
+      },
+      { name: '仅空白不同也保留', content: [text('计划'), text(' ')], field: 'reasoning', expected: '计划 ' },
+      { name: 'text 对象', content: text('计划'), field: 'reasoning_content', expected: undefined },
+      { name: 'output_text 对象', content: { output_text: '计划' }, field: 'reasoning', expected: undefined },
+      { name: 'content 字符串', content: { content: '计划' }, field: 'reasoning_content', expected: undefined },
+      {
+        name: 'parts 内的多层推理段不计入正文',
+        content: { parts: [{ type: 'reasoning', text: '思' }, { content: ['计', { type: 'thinking', text: '考' }] }, nested] },
+        field: 'reasoning', expected: undefined,
+      },
+      {
+        name: 'content 数组按格式跳过嵌套推理段',
+        content: { content: [nestedReasoning, '划'] },
+        field: 'reasoning_content', expected: undefined,
+      },
+      {
+        name: '去掉推理段后不同的正文逐字保留',
+        content: { content: [text('回'), { type: 'thinking', text: '思' }, '答 '] },
+        field: 'reasoning', expected: '回答 ',
+      },
+      {
+        name: '按格式读取对象内的文本字段',
+        content: format === 'openai-chat'
+          ? { content: { parts: [{ reasoning_content: '计' }, { reasoning: '划' }] } }
+          : { delta: { completion: '计划' } },
+        field: 'reasoning_content', expected: undefined,
+      },
+    ])('$name', ({ content, field, expected }) => {
+      const delta = { content, [field]: '计划' };
+      const event = normalizeUpstreamStreamEvent({ choices: [{ delta }] }, createStreamTransformContext('test'), 'test', format);
+      expect(event.contentDelta).toBe(expected);
+      expect(event.reasoningDelta).toBe('计划');
+    });
+
+    it.each([
+      { name: '分段数组', content: [text('<th')] },
+      { name: '对象', content: { parts: ['<', text('th')] } },
+    ])('$name 去重的标签前缀不影响下一分片的正文', ({ content }) => {
+      const context = createStreamTransformContext('test');
+      const send = (delta: object) => normalizeUpstreamStreamEvent({ choices: [{ delta }] }, context, 'test', format);
+      expect(send({ content, reasoning_content: '<th' }))
+        .toMatchObject({ contentDelta: undefined, reasoningDelta: '<th' });
+      expect(send({ content: '回答' })).toMatchObject({ contentDelta: '回答', reasoningDelta: undefined });
+    });
+  });
+
   it('tracks split think tags across stream chunks', () => {
     const context = createStreamTransformContext('gpt-test');
 
@@ -87,6 +147,36 @@ describe('chatFormatsCore inline think parsing', () => {
     });
   });
 
+  it.each([
+    ['<th', '<th', ''],
+    ['<think>计划</thi', '', '计划</thi'],
+    ['<think>计划</think>回答', '回答', '计划'],
+  ])('Responses 的累计快照只解析新文本 %s', (text, content, reasoning) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] };
+    const events = [
+      ...text.split('').map((delta) => ({ type: 'response.output_text.delta', delta })),
+      { type: 'response.output_text.done', text },
+      { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { status: 'completed', output: [item], output_text: text } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe(content);
+    expect(events.map((event) => event.reasoningDelta).join('')).toBe(reasoning);
+  });
+
+  it.each([
+    { type: 'response.incomplete', response: { status: 'incomplete' } },
+    { type: 'response.failed' },
+    { type: 'message_stop' },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+    { candidates: [{ finishReason: 'STOP' }] },
+  ])('终止事件保留残缺标签，不改动已有结束信号 %#', (terminal) => {
+    const context = createStreamTransformContext('test');
+    normalizeUpstreamStreamEvent({ choices: [{ delta: { content: '<th' } }] }, context, 'test');
+    const expected = normalizeUpstreamStreamEvent(terminal, createStreamTransformContext('test'), 'test');
+    expect(normalizeUpstreamStreamEvent(terminal, context, 'test')).toEqual({ ...expected, contentDelta: '<th' });
+  });
+
   it('treats response.reasoning_summary_text.done as reasoning-only stream output', () => {
     const context = createStreamTransformContext('gpt-test');
 
@@ -131,6 +221,25 @@ describe('chatFormatsCore inline think parsing', () => {
       summary_index: 0,
       text: 'plan first',
     }, context, 'gpt-test')).toEqual({});
+  });
+
+  it.each([
+    { parts: ['plan first\n'] },
+    { parts: ['plan ', 'first'] },
+  ])('Responses 推理快照保留空白，不重复已输出的摘要 $parts', ({ parts }) => {
+    const context = createStreamTransformContext('test');
+    const summary = parts.map((text) => ({ type: 'summary_text', text }));
+    const item = { type: 'reasoning', encrypted_content: 'signature', summary };
+    const frames = [
+      ...parts.flatMap((text, summary_index) => [
+        { type: 'response.reasoning_summary_text.delta', summary_index, delta: text },
+        { type: 'response.reasoning_summary_text.done', summary_index, text },
+      ]),
+      { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ];
+    expect(frames.map((frame) => normalizeUpstreamStreamEvent(frame, context, 'test').reasoningDelta).filter(Boolean))
+      .toEqual(parts);
   });
 
   it('preserves terminal-only native responses output item payloads in stream normalization', () => {
@@ -1187,6 +1296,19 @@ describe('chat format normalization and serialization', () => {
         output_tokens: 5,
       },
     });
+  });
+
+  it('Gemini 原生帧转为 Chat 增量时保留完整标签，交给同一个流解析', () => {
+    const frame = (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] });
+    const context = createStreamTransformContext('test');
+    const events = ['<think>', '计划', '</think>答案'].map((text) => {
+      const { content } = normalizeGeminiCandidate(frame(text), 'test', 'chunk');
+      return normalizeUpstreamStreamEvent({ choices: [{ delta: { content } }] }, context, 'test');
+    });
+    expect(events.map((event) => event.reasoningDelta).join('')).toBe('计划');
+    expect(events.map((event) => event.contentDelta).join('')).toBe('答案');
+    expect(normalizeUpstreamFinalResponse(frame('<think>计划</think>'), 'test', 'raw'))
+      .toMatchObject({ content: '', reasoningContent: '计划' });
   });
 
   it('normalizes Gemini native function calls as OpenAI tool calls', () => {

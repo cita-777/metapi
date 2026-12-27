@@ -180,7 +180,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
       async (signal) => (
         input.dispatchRequest
           ? await input.dispatchRequest(request, targetUrl, signal)
-          : await fetch(targetUrl, await withSiteProxyRequestInit(targetUrl, {
+          : await fetch(targetUrl, await withSiteProxyRequestInit(input.siteUrl, {
             method: 'POST',
             headers: request.headers,
             body: serializeProxyRequest(request),

@@ -1,5 +1,5 @@
 import { isNonEmptyString as hasNonEmptyString, isRecord } from '../shared/values.js';
-import { hasChatRefusalOrAudio } from '../transformers/shared/messageText.js';
+import { hasChatRefusalOrAudio, readChatReasoning } from '../transformers/shared/messageText.js';
 import { config } from '../config.js';
 import { pullSseDataEvents } from './proxyUsageParser.js';
 
@@ -49,7 +49,7 @@ function hasCompletionContentFromChoice(choice: any): boolean {
     }
   }
 
-  if (hasChatRefusalOrAudio(message)) return true;
+  if (hasChatRefusalOrAudio(message) || hasNonEmptyString(readChatReasoning(message))) return true;
   if (hasToolCallLike(message?.tool_calls)) return true;
   if (hasToolCallLike(message?.toolCalls)) return true;
   if (hasToolCallLike(message?.function_call)) return true;
@@ -62,7 +62,7 @@ function hasCompletionContentFromChoice(choice: any): boolean {
 
   const delta = choice?.delta;
   if (hasNonEmptyString(delta?.content)) return true;
-  if (hasChatRefusalOrAudio(delta)) return true;
+  if (hasChatRefusalOrAudio(delta) || hasNonEmptyString(readChatReasoning(delta))) return true;
   if (hasToolCallLike(delta?.tool_calls)) return true;
   if (hasToolCallLike(delta?.toolCalls)) return true;
   if (hasToolCallLike(delta?.function_call)) return true;

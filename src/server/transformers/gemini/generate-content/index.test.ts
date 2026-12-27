@@ -36,17 +36,20 @@ describe('geminiGenerateContentTransformer.inbound', () => {
       resolveGeminiNativeBaseUrl('https://example.com/native?alt=sse', 'v1beta'),
     ).toBe('https://example.com/native/v1beta?alt=sse');
     expect(
-      resolveGeminiModelsUrl('https://example.com/native?alt=sse', 'v1beta', 'api-key'),
-    ).toBe('https://example.com/native/v1beta/models?alt=sse&key=api-key');
+      resolveGeminiModelsUrl('https://example.com/native?alt=sse&key=old', 'v1beta'),
+    ).toBe('https://example.com/native/v1beta/models?alt=sse');
+    expect(resolveGeminiModelsUrl('https://example.com/v1beta/openai', 'v1beta'))
+      .toBe('https://example.com/v1beta/models');
+    expect(resolveGeminiModelsUrl('https://example.com/v1beta/models', 'v1beta'))
+      .toBe('https://example.com/v1beta/models');
     expect(
       resolveGeminiGenerateContentUrl(
-        'https://example.com/native?alt=sse',
+        'https://example.com/native?alt=json&key=old&trace=1',
         'v1beta',
         '/models/gemini-2.5-pro:generateContent',
-        'api-key',
-        '?trace=1',
+        '?alt=sse&key=one&fields=a&k%65y=two&fields=b&KEY=three',
       ),
-    ).toBe('https://example.com/native/v1beta/models/gemini-2.5-pro:generateContent?alt=sse&trace=1&key=api-key');
+    ).toBe('https://example.com/native/v1beta/models/gemini-2.5-pro:generateContent?trace=1&alt=sse&fields=a&fields=b');
   });
 
   it('parses native Gemini requests into canonical envelopes', () => {

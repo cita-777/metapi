@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { fetch, File as UndiciFile, FormData as UndiciFormData } from 'undici';
 import { config } from '../config.js';
 import { isRecord } from '../shared/values.js';
+import { cancelReaderOnAbort } from '../shared/async.js';
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../proxy-core/executors/types.js';
 import {
   normalizeForcedChannelId,
@@ -374,7 +375,7 @@ export function validateProxyEnvelope(
   }
 
   if (!isAllowedProxyPath(path)) {
-    reply.code(400).send({ error: { message: `不支持测试此请求路径：${path}`, type: 'validation_error' } });
+    reply.code(400).send({ error: { message: `不支持测试此请求路径：${path.split(/[?#]/, 1)[0]}`, type: 'validation_error' } });
     return null;
   }
 
@@ -523,16 +524,12 @@ async function buildUpstreamRequestInit(
     headers[TESTER_FORCED_CHANNEL_HEADER] = String(envelope.forcedChannelId);
   }
 
+  const init: UndiciRequestInit = { method: envelope.method, headers };
+  if (headers['x-goog-api-key']) init.redirect = 'error';
   if (envelope.requestKind === 'json') {
     headers['Content-Type'] = 'application/json';
-    return {
-      method: envelope.method,
-      headers,
-      body: serializeJsonEnvelopeBody(envelope, forceStream),
-    };
-  }
-
-  if (envelope.requestKind === 'multipart') {
+    init.body = serializeJsonEnvelopeBody(envelope, forceStream);
+  } else if (envelope.requestKind === 'multipart') {
     const formData = new UndiciFormData();
     for (const [field, value] of Object.entries(envelope.multipartFields || {})) {
       formData.append(field, value);
@@ -546,17 +543,9 @@ async function buildUpstreamRequestInit(
       );
     }
 
-    return {
-      method: envelope.method,
-      headers,
-      body: formData,
-    };
+    init.body = formData;
   }
-
-  return {
-    method: envelope.method,
-    headers,
-  };
+  return init;
 }
 
 async function fetchProxyBuffered(
@@ -657,6 +646,7 @@ export async function sendBufferedEnvelope(
   forceStream = false,
   request?: FastifyRequest,
 ) {
+  if (request?.raw.aborted || reply.raw.destroyed) return;
   const controller = new AbortController();
   const abort = () => controller.abort();
   const close = () => { if (!reply.raw.writableEnded) abort(); };
@@ -685,6 +675,7 @@ export async function sendStreamingEnvelope(
   reply: FastifyReply,
   forceStream = true,
 ) {
+  if (request.raw.aborted || reply.raw.destroyed) return;
   const controller = new AbortController();
   const abortUpstream = () => {
     try {
@@ -753,6 +744,7 @@ export async function sendStreamingEnvelope(
   try {
     if (reader) {
       const streamReader = reader;
+      cancelReaderOnAbort(streamReader, controller.signal);
       try {
         while (true) {
           const { done, value } = await streamReader.read();

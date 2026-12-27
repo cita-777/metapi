@@ -4,7 +4,7 @@ import type { AccountVerificationFailureReason } from '../accountVerificationDia
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
-import { withSiteProxyRequestInit, type SiteProxyConfigLike } from '../siteProxy.js';
+import { withSiteProxyRequestInit, withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from '../siteProxy.js';
 
 export interface CheckinResult {
   success: boolean;
@@ -119,6 +119,7 @@ export interface ApiTokenInfo {
 export type ApiTokenListObserver = (tokens: ApiTokenInfo[], canConfirmAbsence: boolean) => void;
 
 export interface TokenVerificationOptions {
+  site?: SiteProxyConfigLike;
   signal?: AbortSignal;
   onApiTokens?: ApiTokenListObserver;
   /** 供后续步骤超时时使用。null 表示已经验证过身份，不能再用其他凭据形式推断失败原因。 */
@@ -191,7 +192,8 @@ export interface PlatformAdapter {
   /** 先查状态再提交的适配器在提交前确认本地绑定仍然有效。 */
   checkin(baseUrl: string, accessToken: string, platformUserId?: number, canSubmitClaim?: () => Promise<boolean>): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo>;
-  getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
+  /** 地址池选出的 baseUrl 决定请求去向。同一网址可属于多个平台，代理和请求头取自所选站点。 */
+  getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, site?: SiteProxyConfigLike): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
   getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
@@ -214,9 +216,9 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string, platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo>;
-  abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
+  abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, site?: SiteProxyConfigLike): Promise<string[]>;
 
-  async verifyToken(baseUrl: string, token: string, _platformUserId?: number): Promise<TokenVerifyResult> {
+  async verifyToken(baseUrl: string, token: string, _platformUserId?: number, options?: TokenVerificationOptions): Promise<TokenVerifyResult> {
     // 1. Try as session/access token first (for management APIs)
     const userInfo = await this.getUserInfo(baseUrl, token);
     if (userInfo) {
@@ -229,7 +231,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
 
     // 2. Try as API key (for /v1/models)
     try {
-      const models = await this.getModels(baseUrl, token);
+      const models = await this.getModels(baseUrl, token, undefined, undefined, options?.site);
       if (models.length > 0) {
         return { tokenType: 'apikey', models };
       }
@@ -353,7 +355,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   }
 
   /** 需要同时判断 HTTP 状态与业务错误码时，由调用方读取一次响应体。 */
-  protected async fetchJsonResponse(url: string, options?: UndiciRequestInit) {
+  protected async fetchJsonResponse(url: string, options?: UndiciRequestInit, site?: SiteProxyConfigLike) {
     const requestOptions: UndiciRequestInit = {
       ...options,
       body: options?.body ?? undefined,
@@ -362,12 +364,14 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
         ...options?.headers,
       },
     };
-    const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
+    const proxiedRequestOptions = site
+      ? withSiteRecordProxyRequestInit(site, requestOptions)
+      : await withSiteProxyRequestInit(url, requestOptions);
     return fetch(url, proxiedRequestOptions);
   }
 
-  protected async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
-    const res = await this.fetchJsonResponse(url, options);
+  protected async fetchJson<T>(url: string, options?: UndiciRequestInit, site?: SiteProxyConfigLike): Promise<T> {
+    const res = await this.fetchJsonResponse(url, options, site);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${await res.text()}`);
     }

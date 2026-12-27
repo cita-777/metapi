@@ -691,7 +691,8 @@ it('Gemini 列表可用新模型发起，空页保留游标，翻页固定来源
     app.get<{ Querystring: Record<string, string> }>('/v1beta/models', async ({ query, headers }) => {
       seen.push({
         source, size: query.pageSize, token: query.pageToken,
-        onlyUpstreamAuth: query.key === 'fake' && !headers.cookie && !headers['x-goog-api-key'] && !headers.authorization,
+        onlyUpstreamAuth: !('key' in query) && !headers.cookie && headers['x-goog-api-key'] === 'fake'
+          && headers['x-api-key'] === 'gateway' && !headers.authorization,
       });
       return query.pageToken
         ? { models: [{ name: 'models/gemini-future' }, { name: 'models/other' }], nextPageToken: 'page-3' }
@@ -704,6 +705,7 @@ it('Gemini 列表可用新模型发起，空页保留游标，翻页固定来源
     const { db, schema } = await import('../../db/index.js');
     const { key, channelIds } = await harness.fixture('gemini',
       urls.map((url) => ({ url, sourceModel: 'gemini-future' })), 'gemini-future');
+    await db.update(schema.sites).set({ customHeaders: '{"x-api-key":"gateway"}' }).run();
     const list = (token?: string, apiKey = key.key) => fetch(harness.address + '/v1beta/models?pageSize=2' +
       (token ? '&pageToken=' + encodeURIComponent(token) : ''), {
       headers: { 'x-goog-api-key': apiKey, cookie: 'private=synthetic' },

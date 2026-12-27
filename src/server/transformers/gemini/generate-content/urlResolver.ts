@@ -1,62 +1,42 @@
-function normalizePathname(pathname: string): string {
-  let normalized = pathname;
-  while (normalized.endsWith('/')) {
-    normalized = normalized.slice(0, -1);
+import { stripTrailingSlashes } from '../../../../shared/urlNormalization.js';
+
+export function removeGeminiQueryKey(params: URLSearchParams) {
+  for (const name of [...params.keys()]) {
+    if (name.toLowerCase() === 'key') params.delete(name);
   }
-  return normalized;
 }
 
-function splitBaseUrl(baseUrl: string): { path: string; query: string } {
-  const queryIndex = baseUrl.indexOf('?');
-  if (queryIndex < 0) {
-    return { path: normalizePathname(baseUrl), query: '' };
-  }
-  return {
-    path: normalizePathname(baseUrl.slice(0, queryIndex)),
-    query: baseUrl.slice(queryIndex + 1),
-  };
-}
+function resolveNativeUrl(baseUrl: string, apiVersion: string, suffix: string, search?: string | URLSearchParams) {
+  const url = new URL(baseUrl);
+  const basePath = stripTrailingSlashes(url.pathname).replace(/\/(?:openai(?:\/models)?|models)$/i, '');
+  const versioned = /\/v\d+(?:beta)?(?:\/|$)/i.test(basePath)
+    ? basePath
+    : `${basePath}/${apiVersion.replace(/^\/+/, '')}`;
+  url.pathname = versioned + suffix;
 
-function baseIncludesVersion(path: string): boolean {
-  return /\/v\d+(?:beta)?(?:\/|$)/i.test(path);
+  // 下游参数覆盖站点默认值，同名的多个值逐个保留。
+  const params = new URLSearchParams(url.search);
+  const extra = new URLSearchParams(search);
+  for (const name of extra.keys()) params.delete(name);
+  for (const [name, value] of extra) params.append(name, value);
+  removeGeminiQueryKey(params);
+  url.search = params.toString();
+  return url.href;
 }
 
 export function resolveGeminiNativeBaseUrl(baseUrl: string, apiVersion: string): string {
-  const { path, query } = splitBaseUrl(baseUrl);
-  const normalizedPath = baseIncludesVersion(path)
-    ? path
-    : `${path}/${apiVersion.replace(/^\/+/, '')}`;
-  return `${normalizedPath}${query ? `?${query}` : ''}`;
+  return resolveNativeUrl(baseUrl, apiVersion, '');
 }
 
-export function resolveGeminiModelsUrl(
-  baseUrl: string,
-  apiVersion: string,
-  apiKey: string,
-): string {
-  const base = resolveGeminiNativeBaseUrl(baseUrl, apiVersion);
-  const [path, query = ''] = base.split('?', 2);
-  const params = new URLSearchParams(query);
-  params.set('key', apiKey);
-  return `${path}/models?${params.toString()}`;
+export function resolveGeminiModelsUrl(baseUrl: string, apiVersion: string): string {
+  return resolveNativeUrl(baseUrl, apiVersion, '/models');
 }
 
 export function resolveGeminiGenerateContentUrl(
   baseUrl: string,
   apiVersion: string,
   modelActionPath: string,
-  apiKey: string,
-  search: string,
+  search: string | URLSearchParams,
 ): string {
-  const base = resolveGeminiNativeBaseUrl(baseUrl, apiVersion);
-  const normalizedAction = modelActionPath.replace(/^\/+/, '');
-  const [path, baseQuery = ''] = base.split('?', 2);
-  const params = new URLSearchParams(baseQuery);
-  const extraParams = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-  for (const [key, value] of extraParams) {
-    params.set(key, value);
-  }
-  params.set('key', apiKey);
-  const query = params.toString();
-  return `${path}/${normalizedAction}${query ? `?${query}` : ''}`;
+  return resolveNativeUrl(baseUrl, apiVersion, '/' + modelActionPath.replace(/^\/+/, ''), search);
 }

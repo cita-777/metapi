@@ -19,6 +19,7 @@ import {
 
 type FetchModelsOptions = {
   baseUrl: string;
+  site?: SiteProxyConfigLike;
   headers?: Record<string, string>;
   resolveUrl?: (normalizedBaseUrl: string) => string;
   cursor?: ModelPageCursor;
@@ -69,7 +70,7 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
       ? options.resolveUrl(normalizedBaseUrl)
       : resolveVersionedModelsUrl(normalizedBaseUrl);
 
-    const read = (endpoint: string) => this.fetchJson<unknown>(endpoint, { headers: options.headers });
+    const read = (endpoint: string) => this.fetchJson<unknown>(endpoint, { headers: options.headers }, options.site);
     let first: unknown;
     try {
       first = await read(url);

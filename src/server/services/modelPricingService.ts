@@ -2,12 +2,15 @@ import { getAdapter } from './platforms/index.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+import { parseRecordOrEmpty } from '../shared/values.js';
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { runOutsideLogicalRequest } from '../proxy-core/logicalRequestLifecycle.js';
-import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
-import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { normalizeSiteUrl, withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
+import {
+  getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, getUseSystemProxyFromExtraConfig, resolveProxyUrlFromExtraConfig,
+} from './accountExtraConfig.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { prefersNewApiSessionCookie } from './platforms/newApiProtocol.js';
@@ -67,17 +70,10 @@ export interface ProxyBillingPricingOverride {
 }
 
 interface PricingCacheEntry {
-  fetchedAt: number;
-  ttlMs: number;
+  expiresAt: number;
   data: PricingData | null;
-  endpointCatalog?: { identityRevision: number; expiresAt: number; data: PricingData | null };
+  costs?: Map<string, number>;
   failedKeyUntil?: Map<string, number>;
-}
-
-interface RoutingReferenceCostCacheEntry {
-  fetchedAt: number;
-  ttlMs: number;
-  costs: Map<string, number>;
 }
 
 export interface EstimateProxyCostInput {
@@ -166,7 +162,7 @@ export interface ProxyBillingDetails {
 
 const pricingCache = new Map<string, PricingCacheEntry>();
 const pendingModelCatalogs = new Map<string, Promise<PricingData | null>>();
-const routingReferenceCostCache = new Map<string, RoutingReferenceCostCacheEntry>();
+const accountCacheKeys = new WeakMap<EstimateProxyCostInput['account'], { fields: unknown[]; key: string }>();
 
 function normalizeModelPrice(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -342,8 +338,26 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
   return normalizeCommonPricingPayload(payload);
 }
 
-function getCacheKey(input: Pick<EstimateProxyCostInput, 'site' | 'account'>): string {
-  return `${input.site.id}:${input.account.id}`;
+export function getModelPricingCacheKey({ site, account }: Pick<EstimateProxyCostInput, 'site' | 'account'>): string {
+  // 选路反复读取同一行，复用摘要前也要防止行对象被原地更新。
+  const { id, identityRevision, accessToken, apiToken, extraConfig } = account;
+  const fields = [site.id, site.url, site.platform, id, identityRevision, accessToken, apiToken, extraConfig];
+  const cached = accountCacheKeys.get(account);
+  if (cached && fields.every((value, i) => value === cached.fields[i])) return cached.key;
+
+  const extra = parseRecordOrEmpty(extraConfig);
+  const digest = createHash('sha256').update(JSON.stringify([
+    normalizeSiteUrl(site.url), normalizePlatformAlias(site.platform), identityRevision, accessToken, apiToken,
+    getPlatformUserIdFromExtraConfig(extra), getProxyUrlFromExtraConfig(extra), getUseSystemProxyFromExtraConfig(extra),
+  ])).digest('hex');
+  const key = `${site.id}:${id}:${digest}`;
+  accountCacheKeys.set(account, { fields, key });
+  return key;
+}
+
+function getActivePricing(key: string) {
+  const entry = pricingCache.get(key);
+  return entry && Date.now() < entry.expiresAt ? entry : undefined;
 }
 
 function normalizeModelKey(modelName: string): string {
@@ -362,43 +376,26 @@ function buildRoutingReferenceCostMap(data: PricingData): Map<string, number> {
   return costs;
 }
 
-function syncRoutingReferenceCostCache(
-  key: string,
-  fetchedAt: number,
-  ttlMs: number,
-  data: PricingData | null,
-): void {
-  if (!data) {
-    routingReferenceCostCache.delete(key);
-    return;
-  }
-
-  routingReferenceCostCache.set(key, {
-    fetchedAt,
-    ttlMs,
-    costs: buildRoutingReferenceCostMap(data),
-  });
-}
-
 async function fetchCommonPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
-  const baseUrl = stripTrailingSlashes(input.site.url);
+  const { id, platform, url } = input.site;
+  const baseUrl = stripTrailingSlashes(url);
   const tokenCandidates = buildTokenCandidates(input);
 
   for (const token of tokenCandidates) {
     try {
-      const data = await fetchCommonPricing(baseUrl, token, input.site.platform);
+      const data = await fetchCommonPricing(baseUrl, token, platform);
       if (data) return data;
     } catch {
-      console.warn(`[model-pricing] 站点 ${input.site.id} 的凭据定价查询失败`);
+      console.warn(`[model-pricing] 站点 ${id} 的凭据定价查询失败`);
     }
   }
 
   // Some sites expose pricing publicly.
   try {
-    const data = await fetchCommonPricing(baseUrl, undefined, input.site.platform);
+    const data = await fetchCommonPricing(baseUrl, undefined, platform);
     if (data) return data;
   } catch {
-    console.warn(`[model-pricing] 站点 ${input.site.id} 的公开定价查询失败`);
+    console.warn(`[model-pricing] 站点 ${id} 的公开定价查询失败`);
   }
 
   return null;
@@ -421,98 +418,81 @@ function getPricingCredential(input: EstimateProxyCostInput) {
 }
 
 async function getPricingDataCached(input: EstimateProxyCostInput, refresh = false): Promise<PricingData | null> {
-  const key = getCacheKey(input);
-  const { identityRevision } = input.account;
-  // 同一目录只保留一个进行中的请求。其他等待者可能先发起了补查，醒来后仍需复核。
-  let credential: ReturnType<typeof getPricingCredential> | undefined;
+  const key = getModelPricingCacheKey(input);
+  const adapter = getAdapter(input.site.platform);
+  const active = getActivePricing(key);
+  if (!refresh && active && (active.data || !adapter?.getModelPricing)) return active.data;
+
+  // 等待其他 Key 期间行对象可能更新。补查仍使用生成缓存键时的凭据和代理。
+  const { url } = input.site;
+  const { extraConfig } = input.account;
+  const getModelPricing = adapter?.getModelPricing?.bind(adapter);
+  const credential = getModelPricing ? getPricingCredential(input) : null;
   let pending = pendingModelCatalogs.get(key);
   while (pending) {
-    const current = pricingCache.get(key);
-    if (!refresh && current?.data && Date.now() - current.fetchedAt < current.ttlMs) return current.data;
-    const failures = current?.failedKeyUntil;
-    if (failures) {
-      credential ??= getPricingCredential(input);
-      if (credential && (failures.get(credential.digest) ?? 0) > Date.now()) return null;
-    }
-    // 强制刷新只由成功的请求满足，其他 Key 失败时仍可补查。
-    if (await pending) refresh = false;
+    if (!getModelPricing) return pending;
+    const failures = pricingCache.get(key)?.failedKeyUntil;
+    if (credential && (failures?.get(credential.digest) ?? 0) > Date.now()) return null;
+    const data = await pending;
+    if (data) return data;
+    // 失败后允许其他 Key 补查。另一个等待者可能已先发起查询。
     pending = pendingModelCatalogs.get(key);
   }
   const now = Date.now();
-  const cached = pricingCache.get(key);
-  const active = cached && now - cached.fetchedAt < cached.ttlMs ? cached : undefined;
-  if (!refresh && active?.data) {
-    if (!routingReferenceCostCache.has(key)) {
-      syncRoutingReferenceCostCache(key, active.fetchedAt, active.ttlMs, active.data);
-    }
-    return active.data;
-  }
 
   const store = (data: PricingData | null, fetchedAt: number, failedKeyUntil?: Map<string, number>) => {
-    const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
-    // 价格与参考价沿用原缓存。端点声明绑定发起查询时的身份，旧查询晚到不能覆盖新身份的声明。
-    const current = pricingCache.get(key)?.endpointCatalog;
-    const endpointCatalog = identityRevision != null && (!current || identityRevision >= current.identityRevision)
-      ? { identityRevision, expiresAt: fetchedAt + ttlMs, data }
-      : current;
-    pricingCache.set(key, { fetchedAt, ttlMs, data, endpointCatalog, failedKeyUntil });
-    syncRoutingReferenceCostCache(key, fetchedAt, ttlMs, data);
+    // 旧凭据的目录到期后不再保留。刷新失败的 Key 可能比原目录更晚结束冷却。
+    const time = Date.now();
+    for (const [id, entry] of pricingCache) {
+      if (entry.expiresAt <= time && !entry.failedKeyUntil?.size) pricingCache.delete(id);
+    }
+    pricingCache.set(key, {
+      expiresAt: fetchedAt + (data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS),
+      data, costs: data ? buildRoutingReferenceCostMap(data) : undefined, failedKeyUntil,
+    });
     return data;
   };
   // 目录和失败记录由同一连接的请求共享。保留账号代理和取价超时，独立于下游请求的取消。
-  const read = (query: () => Promise<PricingData | null>) => runOutsideLogicalRequest(() =>
-    withAccountProxyOverride(resolveProxyUrlFromExtraConfig(input.account.extraConfig), query));
-  const adapter = getAdapter(input.site.platform);
-  const getModelPricing = adapter?.getModelPricing?.bind(adapter);
+  const read = (query: () => Promise<PricingData | null>) => {
+    const request = runOutsideLogicalRequest(() =>
+      withAccountProxyOverride(resolveProxyUrlFromExtraConfig(extraConfig), query))
+      .finally(() => pendingModelCatalogs.delete(key));
+    pendingModelCatalogs.set(key, request);
+    return request;
+  };
   if (!getModelPricing) {
-    if (!refresh && active) return active.data;
-    return store(await read(() => fetchCommonPricingData(input)), now);
+    return read(async () => store(await fetchCommonPricingData(input), now));
   }
 
-  credential ??= getPricingCredential(input);
   if (!credential) return null;
   const { token, digest } = credential;
-  const failures = cached?.failedKeyUntil ?? new Map<string, number>();
+  const failures = pricingCache.get(key)?.failedKeyUntil ?? new Map<string, number>();
   // 各 Key 独立到期。满额时等待最早的记录到期，不能驱逐仍在冷却的 Key。
   for (const [id, until] of failures) {
     if (until <= now) failures.delete(id);
   }
   if (failures.has(digest) || failures.size >= MAX_FAILED_PRICING_KEYS_PER_ACCOUNT) return null;
 
-  const request = read(() => getModelPricing(stripTrailingSlashes(input.site.url), token))
-    .catch(() => null)
-    .then((data) => {
-      if (data) return store(data, now, failures.size ? failures : undefined);
-      const failedAt = Date.now();
-      const until = failedAt + PRICE_CACHE_FAILURE_TTL_MS;
-      failures.set(digest, until);
-      setTimeout(expireFailedPricingKey, PRICE_CACHE_FAILURE_TTL_MS, key, digest, until).unref();
-      // 刷新失败只让本次 Key 冷却，已有目录和参考价仍按原来的时间过期。
-      if (active?.data && failedAt - active.fetchedAt < active.ttlMs) {
-        active.failedKeyUntil = failures;
-        return null;
-      }
-      return store(null, failedAt, failures);
-    })
-    .finally(() => pendingModelCatalogs.delete(key));
-  pendingModelCatalogs.set(key, request);
-  return request;
+  return read(async () => {
+    const data = await getModelPricing(stripTrailingSlashes(url), token).catch(() => null);
+    if (data) return store(data, now, failures.size ? failures : undefined);
+    const failedAt = Date.now();
+    const until = failedAt + PRICE_CACHE_FAILURE_TTL_MS;
+    failures.set(digest, until);
+    setTimeout(expireFailedPricingKey, PRICE_CACHE_FAILURE_TTL_MS, key, digest, until).unref();
+    // 刷新失败只让本次 Key 冷却，已有目录和参考价仍按原来的时间过期。
+    if (active?.data && failedAt < active.expiresAt) {
+      active.failedKeyUntil = failures;
+      return null;
+    }
+    return store(null, failedAt, failures);
+  });
 }
 
-export function getCachedModelRoutingReferenceCost(input: {
-  siteId: number;
-  accountId: number;
-  modelName: string;
-}): number | null {
-  const key = `${input.siteId}:${input.accountId}`;
-  const cached = routingReferenceCostCache.get(key);
-  if (!cached) return null;
-
-  if (Date.now() - cached.fetchedAt >= cached.ttlMs) {
-    return null;
-  }
-
-  return cached.costs.get(normalizeModelKey(input.modelName)) ?? null;
+export function getCachedModelRoutingReferenceCost(
+  input: Pick<EstimateProxyCostInput, 'site' | 'account' | 'modelName'>,
+): number | null {
+  return getActivePricing(getModelPricingCacheKey(input))?.costs?.get(normalizeModelKey(input.modelName)) ?? null;
 }
 
 function resolveModel(modelName: string, data: PricingData): PricingModel | null {
@@ -687,19 +667,12 @@ export function calculateModelUsageCost(
   return details.breakdown.totalCost;
 }
 
-function getEndpointCatalog(input: Pick<EstimateProxyCostInput, 'site' | 'account'>) {
-  const catalog = pricingCache.get(getCacheKey(input))?.endpointCatalog;
-  if (!catalog || catalog.identityRevision !== input.account.identityRevision || Date.now() >= catalog.expiresAt) return;
-  return catalog.data;
-}
-
 function compareCatalogModels(a: { modelName: string }, b: { modelName: string }) {
   return a.modelName.localeCompare(b.modelName);
 }
 
-function buildModelPricingCatalogFromData(pricingData: PricingData, input: EstimateProxyCostInput): ModelPricingCatalog {
+function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricingCatalog {
   const groups = Array.from(new Set([DEFAULT_GROUP, ...Object.keys(pricingData.groupRatio)]));
-  const endpoints = getEndpointCatalog(input);
 
   const models: ModelPricingCatalogEntry[] = Array.from(pricingData.models.values())
     .map((model) => {
@@ -731,7 +704,7 @@ function buildModelPricingCatalogFromData(pricingData: PricingData, input: Estim
         quotaType: model.quotaType,
         modelDescription: model.modelDescription || null,
         tags: model.tags || [],
-        supportedEndpointTypes: endpoints?.models.get(model.modelName)?.supportedEndpointTypes ?? [],
+        supportedEndpointTypes: model.supportedEndpointTypes ?? [],
         ownerBy: model.ownerBy || null,
         enableGroups: model.enableGroups,
         groupPricing,
@@ -749,7 +722,7 @@ export function getCachedModelEndpointTypes(
   input: Pick<EstimateProxyCostInput, 'site' | 'account' | 'modelName'>,
   match: 'exact-first' | 'catalog-order' = 'exact-first',
 ): readonly string[] | undefined {
-  const catalog = getEndpointCatalog(input);
+  const catalog = getActivePricing(getModelPricingCacheKey(input))?.data;
   if (!catalog) return;
   if (match === 'exact-first') return resolveModel(input.modelName, catalog)?.supportedEndpointTypes;
   // 端点推导沿用价格目录的顺序。仅大小写不同的同名模型可能与精确匹配的结果不同。
@@ -763,20 +736,20 @@ export function getCachedModelEndpointTypes(
 }
 
 export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): ModelPricingCatalog | null {
-  const data = pricingCache.get(getCacheKey(input))?.data;
-  return data ? buildModelPricingCatalogFromData(data, input) : null;
+  const data = getActivePricing(getModelPricingCacheKey(input))?.data;
+  return data ? buildModelPricingCatalogFromData(data) : null;
 }
 
 export async function fetchModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
   const pricingData = await getPricingDataCached(input);
   if (!pricingData) return null;
-  return buildModelPricingCatalogFromData(pricingData, input);
+  return buildModelPricingCatalogFromData(pricingData);
 }
 
 export async function refreshModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
   const pricingData = await getPricingDataCached(input, true);
   if (!pricingData) return null;
-  return buildModelPricingCatalogFromData(pricingData, input);
+  return buildModelPricingCatalogFromData(pricingData);
 }
 
 export function fallbackTokenCost(totalTokens: number): number {

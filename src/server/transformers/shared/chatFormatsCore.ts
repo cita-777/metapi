@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import type { ProtocolParseResult } from '../contracts.js';
-import { extractTextAndReasoning, joinNonEmpty } from './messageText.js';
+import { extractTextAndReasoning, joinNonEmpty, readChatReasoning, readChatStreamContent, readRawMessageText } from './messageText.js';
 import {
   asTrimmedString, isNonEmptyString, isNonNullObject, isRecord, parseJsonOrValue, parseJsonSafe,
 } from '../../shared/values.js';
@@ -16,6 +16,7 @@ import {
   consumeThinkTaggedText,
   createThinkTagParserState,
   extractInlineThinkTags,
+  flushThinkTagDelta,
   type ThinkTagParserState,
 } from './thinkTagParser.js';
 
@@ -41,6 +42,7 @@ export type StreamTransformContext = {
   responsesTextByIndex: Record<number, string>;
   responsesReasoningByIndex: Record<number, string>;
   thinkTagParser: ThinkTagParserState;
+  chatChoiceIndex?: number;
 };
 
 export type ClaudeDownstreamContext = {
@@ -126,29 +128,6 @@ export function getChatMessageContent(message: unknown): unknown {
   return message.content ?? message.text ?? message.output_text ?? (Array.isArray(message.parts) ? message.parts : '');
 }
 
-function extractStreamingTextAndReasoning(
-  value: unknown,
-  thinkTagParser: ThinkTagParserState,
-  format: MessageTextFormat = 'mixed',
-): { content: string; reasoning: string } {
-  // 原生 Chat 的正文只经过当前 choice 的流式解析器，避免逐块预解析丢失未闭合标签的状态。
-  if (format === 'openai-chat') {
-    return extractTextAndReasoning(value, format, (text) => consumeThinkTaggedText(thinkTagParser, text));
-  }
-  const parsed = extractTextAndReasoning(value, format);
-  if (!parsed.content) {
-    return parsed;
-  }
-
-  const streamed = consumeThinkTaggedText(thinkTagParser, parsed.content);
-  return {
-    content: streamed.content,
-    reasoning: [parsed.reasoning, streamed.reasoning]
-      .filter((part) => part.length > 0)
-      .join(''),
-  };
-}
-
 export function normalizeStopReason(raw: unknown): string | null {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (!value) return null;
@@ -226,53 +205,21 @@ export function createClaudeDownstreamContext(): ClaudeDownstreamContext {
   };
 }
 
-function extractAssistantContent(choice: any): string {
-  const messageContent = choice?.message?.content;
-  const parsedMessage = extractTextAndReasoning(messageContent).content;
-  if (parsedMessage) return parsedMessage;
-
-  const content = extractTextAndReasoning(choice?.content).content;
-  if (content) return content;
-
-  if (typeof choice?.text === 'string' && choice.text.length > 0) {
-    return extractInlineThinkTags(choice.text).content;
-  }
-  if (typeof choice?.completion === 'string' && choice.completion.length > 0) {
-    return extractInlineThinkTags(choice.completion).content;
-  }
-  if (typeof choice?.output_text === 'string' && choice.output_text.length > 0) {
-    return extractInlineThinkTags(choice.output_text).content;
-  }
-  if (typeof choice?.delta?.content === 'string' && choice.delta.content.length > 0) {
-    return extractInlineThinkTags(choice.delta.content).content;
-  }
-
-  return '';
-}
-
-function extractAssistantReasoning(choice: any): string {
-  const message = choice?.message || {};
-  const direct = [
-    message.reasoning_content,
-    message.reasoning,
-    choice?.reasoning_content,
-    choice?.reasoning,
-  ].find((item) => typeof item === 'string' && item.length > 0);
-
-  if (typeof direct === 'string') return direct;
-
-  const parsed = extractTextAndReasoning(message.content);
-  if (parsed.reasoning) return parsed.reasoning;
-
-  const nested = extractTextAndReasoning(choice?.content).reasoning;
-  if (nested) return nested;
-
-  if (typeof choice?.delta?.content === 'string' && choice.delta.content.length > 0) {
-    const parsedDelta = extractInlineThinkTags(choice.delta.content);
-    if (parsedDelta.reasoning) return parsedDelta.reasoning;
-  }
-
-  return '';
+export function extractChatChoiceText(
+  choice: Record<string, unknown>,
+  format: MessageTextFormat = 'mixed',
+  stream?: ThinkTagParserState,
+) {
+  const primary = stream ? choice.delta : choice.message;
+  const secondary = stream ? choice.message : choice.delta;
+  const direct = readChatReasoning(primary) || readChatReasoning(secondary) || readChatReasoning(choice);
+  const text = getChatMessageContent(primary) || getChatMessageContent(secondary)
+    || choice.content || choice.text || choice.completion || choice.output_text;
+  // 在解析标签前过滤同一增量里的推理回显，避免回显的标签前缀影响下一片。整包回答仍保留原文。
+  const content = stream && direct ? readChatStreamContent(text, format) : text;
+  if (stream && direct && content === direct) return { content: '', reasoning: direct, hasText: true };
+  const parsed = extractTextAndReasoning(content, format, stream);
+  return { content: parsed.content, reasoning: direct || parsed.reasoning, hasText: !!text };
 }
 
 function parseClaudeMessageContent(content: unknown): string {
@@ -287,8 +234,8 @@ function parseResponsesOutputText(payload: Record<string, unknown>): string {
   const parts: string[] = [];
   for (const item of output) {
     if (!isNonNullObject(item)) continue;
-    const parsed = extractTextAndReasoning(item.content ?? item);
-    if (parsed.content) parts.push(parsed.content);
+    const text = readRawMessageText(item.content ?? item).content;
+    if (text) parts.push(text);
   }
 
   return parts.join('\n\n');
@@ -306,8 +253,7 @@ function parseResponsesReasoning(payload: Record<string, unknown>): {
     if (!isNonNullObject(item)) continue;
     if (asTrimmedString(item.type).toLowerCase() !== 'reasoning') continue;
 
-    const parsed = extractTextAndReasoning(item.summary ?? item.content ?? item);
-    const text = joinNonEmpty([parsed.content, parsed.reasoning]);
+    const text = extractResponsesItemText(item);
     if (text) reasoningParts.push(text);
 
     const encrypted = asTrimmedString(item.encrypted_content);
@@ -317,7 +263,7 @@ function parseResponsesReasoning(payload: Record<string, unknown>): {
   }
 
   return {
-    reasoningContent: joinNonEmpty(reasoningParts),
+    reasoningContent: reasoningParts.join('\n\n'),
     ...(reasoningSignature ? { reasoningSignature } : {}),
   };
 }
@@ -575,11 +521,12 @@ function extractResponsesOutputIndex(payload: Record<string, unknown>): number {
 function extractResponsesItemText(item: Record<string, unknown>): string {
   const itemType = asTrimmedString(item.type).toLowerCase();
   if (itemType === 'message') {
-    return extractTextAndReasoning(item.content ?? item).content;
+    return readRawMessageText(item.content ?? item).content;
   }
   if (itemType === 'reasoning') {
-    const parsed = extractTextAndReasoning(item.summary ?? item.content ?? item);
-    return joinNonEmpty([parsed.content, parsed.reasoning]);
+    // 快照要和已发送的增量逐字比较，裁掉首尾空白会让摘要重复输出。
+    const parsed = readRawMessageText(item.summary ?? item.content ?? item);
+    return [parsed.content, parsed.reasoning].filter(Boolean).join('\n\n');
   }
   return '';
 }
@@ -1174,6 +1121,30 @@ export function parseDownstreamChatRequest(
   };
 }
 
+export function normalizeGeminiCandidate(
+  payload: Record<string, unknown>,
+  fallbackModel: string,
+  mode: 'chunk' | 'final',
+  fallbackText = '',
+): NormalizedFinalResponse {
+  const candidate = Array.isArray(payload.candidates) ? payload.candidates[0] : undefined;
+  const parts = candidate?.content?.parts ?? candidate?.content;
+  // 原生帧转换为 Chat 增量后才有跨帧的解析状态，单帧不能提前吃掉开始标签。
+  const parsed = mode === 'chunk' ? readRawMessageText(parts) : extractTextAndReasoning(parts);
+  const toolCalls = collectToolCallsFromGeminiParts(parts);
+  return {
+    id: isNonEmptyString(payload.responseId) ? payload.responseId : `chatcmpl-meta-${Date.now()}`,
+    model: isNonEmptyString(payload.modelVersion) ? payload.modelVersion : fallbackModel,
+    created: Math.floor(Date.now() / 1000),
+    content: parsed.content || (parsed.reasoning || toolCalls.length ? '' : fallbackText),
+    reasoningContent: parsed.reasoning,
+    finishReason: toolCalls.length > 0
+      ? 'tool_calls'
+      : (normalizeStopReason(candidate?.finishReason || payload.finishReason) || 'stop'),
+    toolCalls,
+  };
+}
+
 export function normalizeUpstreamFinalResponse(
   payload: unknown,
   fallbackModel: string,
@@ -1191,14 +1162,16 @@ export function normalizeUpstreamFinalResponse(
 
   if (isNonNullObject(payload) && Array.isArray(payload.choices)) {
     const choice = payload.choices[0] ?? {};
-    const content = extractAssistantContent(choice) || extractAssistantContent(payload);
-    const reasoning = extractAssistantReasoning(choice) || extractAssistantReasoning(payload);
+    const parsed = extractChatChoiceText(choice);
+    const fallback = extractChatChoiceText(payload);
+    const content = parsed.content || fallback.content;
+    const reasoning = parsed.reasoning || fallback.reasoning;
     const toolCalls = collectToolCallsFromOpenAiChoice(choice);
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: ensureIntegerTimestamp(payload.created, now),
-      content: content || (toolCalls.length > 0 ? '' : fallbackText),
+      content: content || (parsed.hasText || fallback.hasText || reasoning || toolCalls.length > 0 ? '' : fallbackText),
       reasoningContent: reasoning,
       finishReason: toolCalls.length > 0
         ? 'tool_calls'
@@ -1209,12 +1182,13 @@ export function normalizeUpstreamFinalResponse(
 
   if (isNonNullObject(payload) && typeof payload.type === 'string' && payload.type === 'message') {
     const toolCalls = collectToolCallsFromClaudeContent(payload.content);
+    const parsed = extractTextAndReasoning(payload.content);
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: now,
-      content: parseClaudeMessageContent(payload.content) || (toolCalls.length > 0 ? '' : fallbackText),
-      reasoningContent: extractTextAndReasoning(payload.content).reasoning,
+      content: parsed.content || (parsed.reasoning || toolCalls.length ? '' : fallbackText),
+      reasoningContent: parsed.reasoning,
       finishReason: toolCalls.length > 0 ? 'tool_calls' : (normalizeStopReason(payload.stop_reason) || 'stop'),
       toolCalls,
     };
@@ -1223,12 +1197,14 @@ export function normalizeUpstreamFinalResponse(
   if (isNonNullObject(payload) && ((payload as any).object === 'response' || Array.isArray((payload as any).output))) {
     const toolCalls = collectToolCallsFromResponsesPayload(payload);
     const responsesReasoning = parseResponsesReasoning(payload);
+    const rawText = parseResponsesOutputText(payload);
+    const parsed = extractInlineThinkTags(rawText);
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: ensureIntegerTimestamp((payload as any).created_at ?? payload.created, now),
-      content: parseResponsesOutputText(payload) || (toolCalls.length > 0 ? '' : fallbackText),
-      reasoningContent: responsesReasoning.reasoningContent,
+      content: rawText || toolCalls.length || responsesReasoning.reasoningContent ? parsed.content : fallbackText,
+      reasoningContent: responsesReasoning.reasoningContent || parsed.reasoning,
       ...(responsesReasoning.reasoningSignature ? { reasoningSignature: responsesReasoning.reasoningSignature } : {}),
       finishReason: responsesStatusToChatFinishReason(
         payload.status ?? payload.finish_reason,
@@ -1240,23 +1216,7 @@ export function normalizeUpstreamFinalResponse(
   }
 
   if (isNonNullObject(payload) && Array.isArray(payload.candidates)) {
-    const candidate = payload.candidates[0] || {};
-    const candidateParts = candidate?.content?.parts || candidate?.content;
-    const parsedCandidate = extractTextAndReasoning(candidateParts);
-    const toolCalls = collectToolCallsFromGeminiParts(candidateParts);
-    return {
-      id: isNonEmptyString((payload as any).responseId) ? (payload as any).responseId : fallbackId,
-      model: isNonEmptyString((payload as any).modelVersion)
-        ? (payload as any).modelVersion
-        : fallbackModel,
-      created: now,
-      content: parsedCandidate.content || (toolCalls.length > 0 ? '' : fallbackText),
-      reasoningContent: parsedCandidate.reasoning,
-      finishReason: toolCalls.length > 0
-        ? 'tool_calls'
-        : (normalizeStopReason(candidate?.finishReason || (payload as any).finishReason) || 'stop'),
-      toolCalls,
-    };
+    return normalizeGeminiCandidate(payload, fallbackModel, 'final', fallbackText);
   }
 
   if (typeof payload === 'string' && payload.trim()) {
@@ -1295,35 +1255,10 @@ export function normalizeChatStreamChoice(
 ): NormalizedStreamEvent {
   if (isNonNullObject(choice)) {
     const delta = isNonNullObject(choice.delta) ? choice.delta : {};
-    const message = isNonNullObject(choice.message) ? choice.message : null;
     const nativeChat = chatFormat === 'openai-chat';
-    const deltaContent = nativeChat ? getChatMessageContent(delta) : delta.content ?? delta;
-    const messageContent = nativeChat ? getChatMessageContent(message) : message?.content ?? '';
-    const deltaParsed = extractStreamingTextAndReasoning(deltaContent, context.thinkTagParser, chatFormat);
-    const messageParsed = extractStreamingTextAndReasoning(messageContent, context.thinkTagParser, chatFormat);
-
-    const rawContentDelta = deltaParsed.content || messageParsed.content;
-
-    const reasoningDelta =
-      (typeof (delta as any).reasoning_content === 'string' ? (delta as any).reasoning_content : '')
-      || (typeof (delta as any).reasoning === 'string' ? (delta as any).reasoning : '')
-      || deltaParsed.reasoning
-      || messageParsed.reasoning;
-    const reasoningSignature = isNonEmptyString((delta as any).reasoning_signature)
-      ? (delta as any).reasoning_signature
-      : undefined;
-
-    // Some upstream providers (e.g. certain OpenAI-compatible aggregators) emit thinking
-    // tokens with the same text duplicated in both delta.content and delta.reasoning_content.
-    // When the two values are identical it means content is just echoing the reasoning —
-    // suppress it so internal thinking is never leaked to downstream consumers.
-    const contentDelta = (reasoningDelta && rawContentDelta === reasoningDelta)
-      ? ''
-      : rawContentDelta;
-
-    const rawToolCalls = Array.isArray((delta as any).tool_calls)
-      ? ((delta as any).tool_calls as unknown[])
-      : [];
+    const parsed = extractChatChoiceText(choice, chatFormat, context.thinkTagParser);
+    const reasoningSignature = isNonEmptyString(delta.reasoning_signature) ? delta.reasoning_signature : undefined;
+    const rawToolCalls: unknown[] = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
     const toolCallDeltas = rawToolCalls
       .map((item, itemIndex) => {
         if (!isNonNullObject(item)) return null;
@@ -1353,9 +1288,9 @@ export function normalizeChatStreamChoice(
       .filter((item): item is NonNullable<typeof item> => !!item);
 
     return {
-      role: (delta as any).role === 'assistant' ? 'assistant' : undefined,
-      contentDelta: contentDelta || undefined,
-      reasoningDelta: reasoningDelta || undefined,
+      role: delta.role === 'assistant' ? 'assistant' : undefined,
+      contentDelta: parsed.content || undefined,
+      reasoningDelta: parsed.reasoning || undefined,
       reasoningSignature,
       toolCallDeltas: toolCallDeltas.length > 0 ? toolCallDeltas : undefined,
       finishReason: normalizeStopReason(choice.finish_reason),
@@ -1370,11 +1305,27 @@ export function normalizeUpstreamStreamEvent(
   fallbackModel: string,
   chatFormat: MessageTextFormat = 'mixed',
 ): NormalizedStreamEvent {
+  const event = parseUpstreamStreamEvent(payload, context, fallbackModel, chatFormat);
+  if (event.finishReason || event.done) flushThinkTagDelta(context.thinkTagParser, event);
+  return event;
+}
+
+function parseUpstreamStreamEvent(
+  payload: unknown,
+  context: StreamTransformContext,
+  fallbackModel: string,
+  chatFormat: MessageTextFormat,
+): NormalizedStreamEvent {
   if (!isNonNullObject(payload)) return {};
 
   if (Array.isArray(payload.choices)) {
     updateChatStreamIdentity(payload, context);
-    return normalizeChatStreamChoice(payload.choices[0] ?? {}, context, chatFormat);
+    const choices = payload.choices;
+    // 单候选下游持续读取最先出现的 choice，不能把后续其他下标的内容拼进来。
+    if (choices.length === 0) return {};
+    context.chatChoiceIndex ??= choices[0]?.index ?? 0;
+    const choice = choices.find((item, index) => (item?.index ?? index) === context.chatChoiceIndex);
+    return normalizeChatStreamChoice(choice, context, chatFormat);
   }
 
   const type = typeof payload.type === 'string' ? payload.type : '';
@@ -1383,37 +1334,26 @@ export function normalizeUpstreamStreamEvent(
     const rawText = typeof payload.delta === 'string'
       ? payload.delta
       : (typeof (payload as any).text === 'string' ? (payload as any).text : '');
-    const parsed = extractStreamingTextAndReasoning(rawText, context.thinkTagParser);
-    const previousContent = context.responsesTextByIndex[outputIndex] ?? '';
-    const nextContent = type === 'response.output_text.done'
-      ? (parsed.content || previousContent)
-      : previousContent + parsed.content;
-    const novelContent = type === 'response.output_text.done'
-      ? computeNovelResponsesDelta(previousContent, parsed.content)
-      : parsed.content;
-    if (nextContent) context.responsesTextByIndex[outputIndex] = nextContent;
+    // .done 和 .completed 会重新携带标签。先在原文上补差，只把新增的字符交给解析器。
+    const previous = context.responsesTextByIndex[outputIndex] ?? '';
+    const delta = type === 'response.output_text.done' ? computeNovelResponsesDelta(previous, rawText) : rawText;
+    if (delta) context.responsesTextByIndex[outputIndex] = previous + delta;
+    const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
-      contentDelta: novelContent || undefined,
+      contentDelta: parsed.content || undefined,
       reasoningDelta: parsed.reasoning || undefined,
     };
   }
 
   if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_summary_text.done') {
     const outputIndex = extractResponsesOutputIndex(payload);
-    const deltaText = type === 'response.reasoning_summary_text.done'
-      ? (typeof (payload as any).text === 'string' ? (payload as any).text : extractTextAndReasoning(payload.text).content)
-      : (typeof payload.delta === 'string' ? payload.delta : extractTextAndReasoning(payload.delta).content);
-    const previousReasoning = context.responsesReasoningByIndex[outputIndex] || '';
-    const novelDelta = computeNovelResponsesDelta(previousReasoning, deltaText);
-    const nextReasoning = type === 'response.reasoning_summary_text.done'
-      ? (deltaText || previousReasoning)
-      : `${previousReasoning}${novelDelta}`;
-    if (nextReasoning) {
-      context.responsesReasoningByIndex[outputIndex] = nextReasoning;
-    }
-    return {
-      reasoningDelta: novelDelta || undefined,
-    };
+    const done = type === 'response.reasoning_summary_text.done';
+    const raw = done ? payload.text : payload.delta;
+    const text = typeof raw === 'string' ? raw : readRawMessageText(raw).content;
+    const previous = context.responsesReasoningByIndex[outputIndex] ?? '';
+    const delta = done ? computeNovelResponsesDelta(previous, text) : text;
+    if (delta) context.responsesReasoningByIndex[outputIndex] = previous + delta;
+    return { reasoningDelta: delta || undefined };
   }
 
   if (type === 'response.created' && isNonNullObject((payload as any).response)) {
@@ -1461,12 +1401,12 @@ export function normalizeUpstreamStreamEvent(
     if (item.type === 'message') {
       const fullText = extractResponsesItemText(item);
       const novelDelta = computeNovelResponsesDelta(context.responsesTextByIndex[outputIndex] || '', fullText);
-      if (fullText) {
-        context.responsesTextByIndex[outputIndex] = fullText;
-      }
+      if (fullText) context.responsesTextByIndex[outputIndex] = fullText;
+      const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
         role: item.role === 'assistant' ? 'assistant' : undefined,
-        contentDelta: novelDelta || undefined,
+        contentDelta: parsed.content || undefined,
+        reasoningDelta: parsed.reasoning || undefined,
       };
     }
   }
@@ -1511,7 +1451,8 @@ export function normalizeUpstreamStreamEvent(
     if (isNonEmptyString(responsePayload.id)) context.id = responsePayload.id;
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
     const content = parseResponsesOutputText(responsePayload);
-    const contentDelta = computeNovelResponsesDelta(joinIndexedResponsesText(context.responsesTextByIndex), content);
+    const delta = computeNovelResponsesDelta(joinIndexedResponsesText(context.responsesTextByIndex), content);
+    const { content: contentDelta, reasoning } = consumeThinkTaggedText(context.thinkTagParser, delta);
     if (content) {
       context.responsesTextByIndex = { ...context.responsesTextByIndex, [-1]: content } as Record<number, string>;
     }
@@ -1519,7 +1460,7 @@ export function normalizeUpstreamStreamEvent(
     const reasoningDelta = computeNovelResponsesDelta(
       joinIndexedResponsesText(context.responsesReasoningByIndex),
       responsesReasoning.reasoningContent,
-    );
+    ) || reasoning;
     if (responsesReasoning.reasoningContent) {
       context.responsesReasoningByIndex = {
         ...context.responsesReasoningByIndex,
@@ -1612,7 +1553,7 @@ export function normalizeUpstreamStreamEvent(
       };
     }
 
-    const parsed = extractStreamingTextAndReasoning(payload.content_block, context.thinkTagParser);
+    const parsed = extractTextAndReasoning(payload.content_block, 'mixed', context.thinkTagParser);
     return {
       contentDelta: parsed.content || undefined,
       reasoningDelta: parsed.reasoning || undefined,
@@ -1622,7 +1563,6 @@ export function normalizeUpstreamStreamEvent(
   if (type === 'content_block_delta') {
     const delta = isNonNullObject(payload.delta) ? payload.delta : {};
     const deltaType = typeof delta.type === 'string' ? delta.type : '';
-    const parsed = extractStreamingTextAndReasoning(delta, context.thinkTagParser);
 
     if (deltaType === 'input_json_delta') {
       const index = (
@@ -1630,9 +1570,7 @@ export function normalizeUpstreamStreamEvent(
           ? Math.max(0, Math.trunc((payload as any).index))
           : 0
       );
-      const partialJson = typeof (delta as any).partial_json === 'string'
-        ? (delta as any).partial_json
-        : undefined;
+      const partialJson = typeof delta.partial_json === 'string' ? delta.partial_json : undefined;
       return {
         toolCallDeltas: [{
           index,
@@ -1643,10 +1581,12 @@ export function normalizeUpstreamStreamEvent(
 
     if (deltaType === 'thinking_delta') {
       return {
-        reasoningDelta: parsed.content || parsed.reasoning || undefined,
+        reasoningDelta: typeof delta.thinking === 'string' ? delta.thinking
+          : typeof delta.text === 'string' ? delta.text : undefined,
       };
     }
 
+    const parsed = extractTextAndReasoning(delta, 'mixed', context.thinkTagParser);
     return {
       contentDelta: parsed.content || undefined,
       reasoningDelta: parsed.reasoning || undefined,
@@ -1666,9 +1606,9 @@ export function normalizeUpstreamStreamEvent(
 
   if (Array.isArray(payload.candidates)) {
     const candidate = payload.candidates[0] || {};
-    const parsed = extractStreamingTextAndReasoning(
+    const parsed = extractTextAndReasoning(
       (candidate as any).content?.parts || (candidate as any).content,
-      context.thinkTagParser,
+      'mixed', context.thinkTagParser,
     );
 
     if (isNonEmptyString((payload as any).modelVersion)) {
@@ -1684,7 +1624,7 @@ export function normalizeUpstreamStreamEvent(
     };
   }
 
-  const fallback = extractStreamingTextAndReasoning(payload, context.thinkTagParser);
+  const fallback = extractTextAndReasoning(payload, 'mixed', context.thinkTagParser);
   return {
     contentDelta: fallback.content || undefined,
     reasoningDelta: fallback.reasoning || undefined,

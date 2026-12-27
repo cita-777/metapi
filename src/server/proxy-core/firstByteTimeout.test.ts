@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { parseProxyUsage } from '../services/proxyUsageParser.js';
+import { createLogicalRequestLifecycle, runWithLogicalRequest } from './logicalRequestLifecycle.js';
 import {
   fetchWithObservedFirstByte,
   getObservedResponseMeta,
@@ -26,6 +27,29 @@ function buildDelayedResponse(bodyText: string, delayMs: number, status = 200): 
 }
 
 describe('fetchWithObservedFirstByte', () => {
+  it.each(['headers', 'read'])('在 %s 阶段取消时，即使 fetch 已不再监听信号也要停止读取首段', async (stage) => {
+    const lifecycle = createLogicalRequestLifecycle();
+    onTestFinished(() => lifecycle.release());
+    const headers = Promise.withResolvers<Response>();
+    const reading = Promise.withResolvers<void>();
+    const cancel = vi.fn();
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { body = controller; },
+      pull() { reading.resolve(); },
+      cancel,
+    }, { highWaterMark: 0 }));
+    const request = runWithLogicalRequest(lifecycle, () => fetchWithObservedFirstByte(() => headers.promise));
+    headers.resolve(response);
+    if (stage === 'read') await reading.promise;
+    lifecycle.terminate('client_abort');
+    // 让已返回的响应交给读取方。若未取消，关闭模拟流让断言立即报告错误。
+    await Promise.resolve();
+    if (!cancel.mock.calls.length) body.close();
+    await expect(request).rejects.toBe(lifecycle.signal.reason);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   it('replays the first chunk and records first-byte latency when upstream responds in time', async () => {
     const response = await fetchWithObservedFirstByte(
       async () => buildDelayedResponse('hello world', 5),

@@ -14,14 +14,14 @@ const upstream = Fastify({ forceCloseConnections: true });
 const flash = 'gemini-2.5-flash';
 const pro = 'gemini-2.5-pro';
 const nativeModel = { name: 'models/' + flash, supportedGenerationMethods: ['generateContent'] };
-const nativeList = vi.fn<(query: Record<string, string>, site: string) => {
+const nativeList = vi.fn<(query: Record<string, string>, site: string, apiKey: unknown) => {
   status?: number; body?: unknown; disconnect?: boolean;
 }>();
 let url: string;
 
 beforeAll(async () => {
-  upstream.get<{ Querystring: Record<string, string>; Params: { site: string } }>('/:site/v1beta/models', ({ query, params }, reply) => {
-    const { status = 200, body = { models: [nativeModel] }, disconnect } = nativeList(query, params.site);
+  upstream.get<{ Querystring: Record<string, string>; Params: { site: string } }>('/:site/v1beta/models', ({ query, params, headers }, reply) => {
+    const { status = 200, body = { models: [nativeModel] }, disconnect } = nativeList(query, params.site, headers['x-goog-api-key']);
     if (disconnect) return reply.raw.destroy();
     return reply.code(status).send(body);
   });
@@ -220,7 +220,10 @@ it.each(['gemini', 'antigravity'])('%s 加权通道翻完全部页始终使用�
   expect(await selection()).toEqual(initial);
   expect(await nextAccount()).toBe(second.id);
   expect(nativeList).toHaveBeenCalledTimes(platform === 'gemini' ? names.length : 0);
-  for (const [query] of nativeList.mock.calls) expect(query.key).toBe(first.accessToken);
+  for (const [query, , apiKey] of nativeList.mock.calls) {
+    expect(query).not.toHaveProperty('key');
+    expect(apiKey).toBe(first.accessToken);
+  }
   expect(refresh).not.toHaveBeenCalled();
 });
 
@@ -245,7 +248,9 @@ it.each([
     if (mode === 'prefer') {
       expect(response.status).toBe(200);
       expect(nativeList).toHaveBeenCalledTimes(2);
-      expect(nativeList.mock.calls[1][0]).toMatchObject({ key: first.accessToken, pageToken: 'next' });
+      const [query, , apiKey] = nativeList.mock.calls[1];
+      expect(query).toEqual({ pageToken: 'next' });
+      expect(apiKey).toBe(first.accessToken);
     } else {
       expect(response.status).toBe(503);
       expect((await response.json()).error.message).toBe('Gemini model list source is unavailable. Restart pagination.');
@@ -342,16 +347,15 @@ it('通配路由不再发现当页模型时跳过该名称，保留后续游标'
 
 it('本地游标共享名称数组，绑定密钥和 API 版本，最多保留 1024 条且 10 分钟过期', async () => {
   const { keyId } = await manualRoute('new-api', names);
-  const { tokenRouter } = await import('../../services/tokenRouter.js');
-  const { createGeminiModelPages, readRouteAwareGeminiModels } = await import('../surfaces/geminiModelList.js');
-  const selected = await tokenRouter.previewSelectedChannel(names[0]);
+  const { createGeminiModelPages, readRouteAwareGeminiModels, selectGeminiListSource } = await import('../surfaces/geminiModelList.js');
+  const source = await selectGeminiListSource(names, EMPTY_DOWNSTREAM_ROUTING_POLICY, [], null);
   const first = await readRouteAwareGeminiModels(names, EMPTY_DOWNSTREAM_ROUTING_POLICY, 1);
   expect(first.next?.names).toEqual(names);
   const second = await readRouteAwareGeminiModels([], EMPTY_DOWNSTREAM_ROUTING_POLICY, 1, first.next);
   expect(second.next?.names).toBe(first.next?.names);
 
   const pages = createGeminiModelPages();
-  const save = () => pages.save('v1beta', keyId, names[0], selected!, first.next!);
+  const save = () => pages.save('v1beta', keyId, source!, first.next!);
   const oldest = save();
   for (let index = 1; index < 1024; index++) save();
   expect(pages.read(oldest, 'v1beta', keyId)).toBeDefined();
@@ -363,6 +367,59 @@ it('本地游标共享名称数组，绑定密钥和 API 版本，最多保留 1
   try {
     expect(pages.read(latest, 'v1beta', keyId)).toBeUndefined();
   } finally { now.mockRestore(); }
+});
+
+it('严格模式指定原生通道后，首页和后续页只在请求头使用该站点覆盖的 Key', async () => {
+  withConfig({ protocolRoutingMode: 'strict' });
+  const { db, schema, list, channelIds } = await manualRoute('gemini', [flash, flash]);
+  await db.update(schema.sites).set({
+    customHeaders: JSON.stringify({ 'X-Goog-Api-Key': 'second-site-key' }),
+    customHeadersOverrideRequestHeaders: true,
+  }).where(eq(schema.sites.url, url + '/1')).run();
+  nativeList.mockReturnValueOnce({ body: { models: [nativeModel], nextPageToken: 'next' } });
+  const first = await (await list('', {
+    'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelIds[1]),
+  })).json();
+  expect(first.nextPageToken).toEqual(expect.any(String));
+  expect((await list('?pageToken=' + first.nextPageToken)).status).toBe(200);
+  expect(nativeList.mock.calls).toEqual([
+    [{}, '1', 'second-site-key'],
+    [{ pageToken: 'next' }, '1', 'second-site-key'],
+  ]);
+});
+
+it.each([
+  { override: true, nextKey: 'changed-secret', restart: true },
+  { override: false, nextKey: 'first-secret', restart: true },
+  { override: true, nextKey: 'first-secret', restart: false },
+])('原生列表按实际发出的 Key 复核游标，覆盖 $override，重新分页 $restart', async ({ override, nextKey, restart }) => {
+  const { db, schema, list } = await manualRoute('gemini');
+  const configure = async (key: string, enabled: boolean, trace: string) => {
+    await db.update(schema.sites).set({
+      customHeaders: JSON.stringify({ 'X-Goog-Api-Key': key, 'X-Trace': trace }),
+      customHeadersOverrideRequestHeaders: enabled,
+    }).run();
+  };
+  await configure('first-secret', true, 'first');
+  nativeList.mockReturnValueOnce({ body: { models: [nativeModel], nextPageToken: 'upstream-page' } });
+  const first = await (await list()).json();
+  expect(first.nextPageToken).toEqual(expect.any(String));
+  expect(JSON.stringify(first)).not.toMatch(/first-secret|upstream-page/);
+  expect(nativeList.mock.calls[0][2]).toBe('first-secret');
+
+  await configure(nextKey, override, 'second');
+  const response = await list('?pageToken=' + first.nextPageToken);
+  expect(response.status).toBe(restart ? 503 : 200);
+  const body = await response.text();
+  expect(body).not.toMatch(/first-secret|changed-secret|upstream-page/);
+  if (restart) {
+    expect(body).toContain('Restart pagination');
+    expect(nativeList).toHaveBeenCalledTimes(1);
+  } else {
+    expect(nativeList.mock.calls[1]).toEqual([{ pageToken: 'upstream-page' }, '0', 'first-secret']);
+  }
+  expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, lastFailAt: null, cooldownUntil: null });
+  expect(refresh).not.toHaveBeenCalled();
 });
 
 it.each([400, 422])('原生列表拒绝 pageSize 时透传 %i，不重试也不冷却通道', async (status) => {
