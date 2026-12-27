@@ -13,6 +13,8 @@
 
 `withConversationProtocol` 只为 Chat、Messages、Responses 和 Gemini 注入请求上下文。Messages 和 Gemini 的计数动作、Responses compact 沿用所属协议。每个请求开始时取一次策略，后续换通道和端点重试共用，保存后新请求立即生效。WebSocket 每轮重新取策略，预览、上轮通道复用和内部 HTTP 转发复用当轮上下文。旧 Completions、向量、图像、搜索、视频等入口不读取此策略。
 
+模型测试指定通道后，三种模式都只使用该通道，WebSocket 预热、直连与转 HTTP 也遵守这一限制。优先模式允许指定需要协议转换的可用通道，普通粘性选路仍按整条路由分档。选不中指定通道时返回含通道编号的 503，不切换通道或改动粘性绑定。严格模式还要求确认支持请求协议，错误提示同时写明协议名称。
+
 端点先满足文件、前文和工具配对限制，再应用运行时顺序。优先模式将可用的同协议端点移到首位，严格模式只保留同协议端点。OAuth 刷新在原端点重建请求。`disableCrossProtocolFallback` 限制跨端点回退，不能决定首个端点。严格模式无候选时返回含协议名称的 503，按无通道规则记零次派发。回归见 `proxy-core/conformance/protocolRouting.integration.test.ts`。
 
 Gemini 列表从可见路由和已发现模型选择来源，逐页复核密钥权限与可用通道。首次自动选择时，`TokenRouter.selectModelListSource` 批量读取路由快照，按 `supportsPublicGeminiModelList` 区分平台。优先在全部候选路由中选择可用的原生列表通道，再考虑兼容站点和使用内部发现接口的账户通道。查找来源不得提前消耗其他通道的轮询或加权选择。失败换通道沿用原尝试上限。指定通道和已有游标直接校验原通道，不参与平台优先排序。

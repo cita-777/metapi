@@ -1,5 +1,5 @@
 import {
-  downstreamFormats, streamedText, useProxyConformance, type ChannelSpec, type DownstreamFormat,
+  downstreamFormats, responseText, streamedText, useProxyConformance, type ChannelSpec, type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
@@ -102,7 +102,7 @@ describe.each(downstreamFormats)('%s 下游', (format) => {
 });
 
 it('缺省和恢复默认时选路和请求字节相同，非法值不会改动已保存的模式', async () => {
-  const { model, key } = await setup('chat', 'mixed');
+  const { model, key, channelIds } = await setup('chat', 'mixed');
   const send = async () => {
     const response = await harness.send('chat', model, key.key);
     expect(response.status, await response.text()).toBe(200);
@@ -116,8 +116,11 @@ it('缺省和恢复默认时选路和请求字节相同，非法值不会改动�
   await send();
   await saveMode('default');
   await send();
-  expect(upstream.requests.map(({ path }) => path)).toEqual([paths.messages, paths.chat, paths.messages]);
+  const pinned = await harness.send('chat', model, key.key, false, { headers: forcedHeaders(channelIds[0]) });
+  expect(pinned.status, await pinned.text()).toBe(200);
+  expect(upstream.requests.map(({ path }) => path)).toEqual([paths.messages, paths.chat, paths.messages, paths.messages]);
   expect(bodies[2]).toBe(bodies[0]);
+  expect(bodies[3]).toBe(bodies[0]);
 });
 
 it('切换策略只影响新请求，已开始的换通道仍遵循原策略', async () => {
@@ -197,10 +200,11 @@ it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能�
   expect(upstream.requests).toEqual([]);
 });
 
-it('WebSocket 下一轮按新策略校验上轮通道', async () => {
-  const { model, key } = await setup('responses', 'converted');
+it.each([false, true])('WebSocket 转 HTTP 和下一轮按当轮策略校验通道，指定通道=%s', async (forced) => {
+  if (forced) await saveMode('prefer');
+  const { model, key, channelIds } = await setup('responses', forced ? 'mixed' : 'converted');
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
-    headers: { authorization: 'Bearer ' + key.key },
+    headers: { authorization: 'Bearer ' + key.key, ...(forced ? forcedHeaders(channelIds[0]) : {}) },
   });
   try {
     await once(socket, 'open');
@@ -212,7 +216,7 @@ it('WebSocket 下一轮按新策略校验上轮通道', async () => {
     await saveMode('strict');
     turn();
     await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'error', status: 503 }));
-    expect(upstream.requests).toMatchObject([{ path: paths.messages }]);
+    expect(upstream.requests).toMatchObject([{ path: paths.messages, model: 'first' }]);
   } finally { socket.close(); }
 });
 
@@ -349,42 +353,99 @@ it.each(['首段前断流', '首段后断流', '缺少结束标记'])('Gemini �
   });
 });
 
-it.each(['prefer', 'strict'])('%s 忽略不合格的指定通道并用有效通道更新粘性绑定', async (mode) => {
-  withConfig({ proxyStickySessionEnabled: true });
+function forcedHeaders(channelId: number) {
+  return { 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelId) };
+}
+
+function strictChannelError(channelId: number, protocol: DownstreamFormat) {
+  return `指定通道 #${channelId} 当前不可用或未确认支持 ${protocol} 协议，固定通道模式不会自动切换其他通道`;
+}
+
+it.each(['default', 'prefer', 'strict'] as const)('%s 指定通道停用时不切换通道，不改动粘性绑定', async (mode) => {
+  withConfig({ protocolRoutingMode: mode, proxyStickySessionEnabled: true });
+  const { db, schema } = await import('../../db/index.js');
   const { model, key, channelIds } = await setup('chat', 'mixed');
+  await db.update(schema.routeChannels).set({ enabled: false }).where(eq(schema.routeChannels.id, channelIds[0])).run();
   const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const stickyKey = proxyChannelCoordinator.buildStickySessionKey({
+    downstreamApiKeyId: key.id, clientKind: 'codex', sessionId: 'sticky-test',
+    requestedModel: model, downstreamPath: '/v1/chat/completions',
+  });
+  proxyChannelCoordinator.bindStickyChannel(stickyKey, channelIds[1]);
   const bind = vi.spyOn(proxyChannelCoordinator, 'bindStickyChannel');
-  const headers = { 'session-id': 'sticky-test' };
-  try {
-    await (await harness.send('chat', model, key.key, false, { headers })).text();
-    const stickyKey = bind.mock.calls[0]?.[0];
-    expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[0]);
-    await saveMode(mode);
-    await (await harness.send('chat', model, key.key, false, { headers })).text();
-    expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[1]);
-    await (await harness.send('chat', model, key.key, false, { headers: {
-      ...headers, 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelIds[0]),
-    } })).text();
-    expect(upstream.requests.map((r) => r.path)).toEqual([paths.messages, paths.chat, paths.chat]);
-    expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[1]);
-  } finally {
-    bind.mockRestore();
-  }
+  onTestFinished(() => bind.mockRestore());
+  const response = await harness.send('chat', model, key.key, false, {
+    headers: { 'session-id': 'sticky-test', ...forcedHeaders(channelIds[0]) },
+  });
+  const message = mode === 'strict' ? strictChannelError(channelIds[0], 'chat')
+    : `指定通道 #${channelIds[0]} 当前不可用，固定通道模式不会自动切换其他通道`;
+  expect(response.status, await response.clone().text()).toBe(503);
+  expect(await response.json()).toEqual({ error: { type: 'server_error', message } });
+  expect(upstream.requests).toHaveLength(0);
+  expect(bind).not.toHaveBeenCalled();
+  expect(proxyChannelCoordinator.getStickyChannelId(stickyKey)).toBe(channelIds[1]);
+  const logs = await db.select().from(schema.proxyLogs).where(eq(schema.proxyLogs.downstreamApiKeyId, key.id)).all();
+  expect(logs).toMatchObject([{ channelId: null, httpStatus: 503, errorMessage: expect.stringContaining(message) }]);
+  expect(parseProxyLogMetadata(logs[0].errorMessage!).protocol?.dispatchCount).toBe(0);
 });
 
-it.each([true, false])('严格模式约束 WebSocket 和内部 HTTP 转发 generate=%s', async (generate) => {
+it.each(['default', 'prefer', 'strict'] as const)('%s 指定通道上游返回 500 时不换通道重试', async (mode) => {
+  withConfig({ protocolRoutingMode: mode });
+  const { model, key, channelIds } = await harness.fixture('gemini', [
+    { sourceModel: 'backup', url: upstream.url }, { sourceModel: 'mock-500', url: upstream.url + '/' },
+  ]);
+  const response = await harness.send('chat', model, key.key, false, { headers: forcedHeaders(channelIds[1]) });
+  expect(response.status, await response.text()).toBe(500);
+  expect(upstream.requests).toMatchObject([{ path: paths.chat, model: 'mock-500', status: 500 }]);
+});
+
+describe.each(downstreamFormats)('%s 指定通道', (format) => {
+  it('优先同协议时只向指定的异协议通道发送转换后的请求', async () => {
+    withConfig({ protocolRoutingMode: 'prefer' });
+    const { model, key, channelIds } = await setup(format, 'mixed');
+    const response = await harness.send(format, model, key.key, false, { headers: forcedHeaders(channelIds[0]) });
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    expect(responseText(format, text)).toBe('ok first');
+    expect(upstream.requests).toMatchObject([{ path: format === 'messages' ? paths.chat : paths.messages, model: 'first' }]);
+  });
+
+  it('仅同协议时拒绝不支持或未知的通道，指定已确认支持的通道可用', async () => {
+    withConfig({ protocolRoutingMode: 'strict' });
+    for (const scenario of ['unknown', 'mixed'] as const) {
+      const { model, key, channelIds } = await setup(format, scenario);
+      const send = (id: number) => harness.send(format, model, key.key, false, { headers: forcedHeaders(id) });
+      const rejected = await send(channelIds[0]);
+      expect(rejected.status, await rejected.clone().text()).toBe(503);
+      expect(await rejected.json()).toEqual({ error: { type: 'server_error', message: strictChannelError(channelIds[0], format) } });
+      expect(upstream.requests).toHaveLength(0);
+      if (scenario === 'mixed') {
+        const accepted = await send(channelIds[1]);
+        expect(accepted.status, await accepted.text()).toBe(200);
+        expect(upstream.requests).toMatchObject([{ path: paths[format], model: 'native' }]);
+      }
+    }
+  });
+});
+
+it.each([
+  [true, false], [false, false], [true, true], [false, true],
+])('严格模式约束 WebSocket 和内部 HTTP 转发 generate=%s 指定通道=%s', async (generate, forced) => {
   withConfig({ protocolRoutingMode: 'strict' });
-  const { model, key } = await setup('responses', 'converted');
+  const { model, key, channelIds } = await setup('responses', forced ? 'mixed' : 'converted');
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
-    headers: { authorization: 'Bearer ' + key.key },
+    headers: { authorization: 'Bearer ' + key.key, ...(forced ? forcedHeaders(channelIds[0]) : {}) },
   });
   try {
     await once(socket, 'open');
     const received = once(socket, 'message');
     socket.send(JSON.stringify({ type: 'response.create', model, generate, input: [{ role: 'user', content: 'ping' }] }));
     const [message] = await received;
-    expect(JSON.parse(message.toString())).toMatchObject({ type: 'error', status: 503 });
-    expect(message.toString()).toContain('responses');
+    expect(JSON.parse(message.toString())).toMatchObject({
+      type: 'error', status: 503,
+      error: { message: forced ? strictChannelError(channelIds[0], 'responses')
+        : 'No available channels with confirmed support for the responses protocol' },
+    });
     expect(upstream.requests).toEqual([]);
     const { db, schema } = await import('../../db/index.js');
     const [log] = await db.select().from(schema.proxyLogs).where(eq(schema.proxyLogs.downstreamApiKeyId, key.id)).all();
@@ -401,14 +462,18 @@ it.each([
   ['responses', '/v1/responses/compact'],
 ] as const)('严格模式下 %s 的附属动作沿用所属协议', async (format, path) => {
   withConfig({ protocolRoutingMode: 'strict' });
-  const { model, key } = await setup(format, 'unknown');
-  const response = await fetch(harness.address + path.replace('MODEL', model), {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key },
-    body: JSON.stringify({ model, input: 'ping', messages: [{ role: 'user', content: 'ping' }], contents: [] }),
-  });
-  expect(response.status, await response.clone().text()).toBe(503);
-  expect((await response.json()).error.message).toContain(format);
-  expect(upstream.requests).toEqual([]);
+  for (const forced of [false, true]) {
+    const { model, key, channelIds } = await setup(format, forced ? 'mixed' : 'unknown');
+    const response = await fetch(harness.address + path.replace('MODEL', model), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key, ...(forced ? forcedHeaders(channelIds[0]) : {}) },
+      body: JSON.stringify({ model, input: 'ping', messages: [{ role: 'user', content: 'ping' }], contents: [] }),
+    });
+    expect(response.status, await response.clone().text()).toBe(503);
+    expect((await response.json()).error.message).toBe(forced ? strictChannelError(channelIds[0], format)
+      : `No available channels with confirmed support for the ${format} protocol`);
+    expect(upstream.requests).toEqual([]);
+  }
 });
 
 describe('Gemini 混合列表', () => {

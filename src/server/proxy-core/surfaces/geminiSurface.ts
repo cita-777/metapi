@@ -313,7 +313,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
     const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
     const downstreamHeaders = withoutConnectionHeaders(request.headers);
-    let forcedChannelId = getTesterForcedChannelId({
+    const forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
@@ -372,7 +372,6 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }
 
-      if (forcedChannelId !== selected.channel.id) forcedChannelId = null;
       excludeChannelIds.push(selected.channel.id);
       await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
         stickySessionKey: null,

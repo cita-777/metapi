@@ -84,10 +84,13 @@ export function getTesterForcedChannelId(input?: TesterRequestInput): number | n
 }
 
 export function buildForcedChannelUnavailableMessage(forcedChannelId?: number | null, routing?: ProtocolRouting): string {
+  const normalizedForcedChannelId = normalizeForcedChannelId(forcedChannelId);
   if (routing?.mode === 'strict') {
+    if (normalizedForcedChannelId !== null) {
+      return `指定通道 #${normalizedForcedChannelId} 当前不可用或未确认支持 ${routing.protocol} 协议，固定通道模式不会自动切换其他通道`;
+    }
     return `No available channels with confirmed support for the ${routing.protocol} protocol`;
   }
-  const normalizedForcedChannelId = normalizeForcedChannelId(forcedChannelId);
   if (normalizedForcedChannelId === null) {
     return 'No available channels for this model';
   }
@@ -119,9 +122,10 @@ export async function selectProxyChannelForAttempt(input: {
       normalizedForcedChannelId,
       input.downstreamPolicy,
       input.excludeChannelIds,
+      { forced: true },
     );
     throwIfRequestTerminated();
-    if (forced || mode === 'default') return forced;
+    return forced;
   }
 
   let selected: SelectedChannel = null;

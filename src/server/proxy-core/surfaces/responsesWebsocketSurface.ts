@@ -1,4 +1,7 @@
-import { buildForcedChannelUnavailableMessage, withConversationProtocol } from '../channelSelection.js';
+import {
+  buildForcedChannelUnavailableMessage, getTesterForcedChannelId, TESTER_FORCED_CHANNEL_HEADER,
+  TESTER_REQUEST_HEADER, withConversationProtocol,
+} from '../channelSelection.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
@@ -545,7 +548,13 @@ export async function handleResponsesWebsocketConnection(
   authContext: ResponsesWebsocketAuthContext,
   codexWebsocketRuntime: ResponsesRuntime,
 ) {
-  const headers = withoutConnectionHeaders(request.headers);
+  const headers = { ...withoutConnectionHeaders(request.headers) };
+  const forcedChannelId = getTesterForcedChannelId({ headers, clientIp: request.socket.remoteAddress });
+  // 内部 HTTP 请求来自回环地址，测试头只能按原握手来源校验。
+  if (forcedChannelId === null) {
+    delete headers[TESTER_REQUEST_HEADER];
+    delete headers[TESTER_FORCED_CHANNEL_HEADER];
+  }
   const websocketSessionId = headerValueToString(headers['session-id'])
     || headerValueToString(headers['session_id'])
     || headerValueToString(headers['conversation-id'])
@@ -620,20 +629,33 @@ export async function handleResponsesWebsocketConnection(
       }
 
       const policy = withConversationProtocol(currentAuth.policy, 'responses');
+      const selectForTurn = async (preview = false) => {
+        if (forcedChannelId !== null) {
+          return tokenRouter.selectPreferredChannel(requestModel, forcedChannelId, policy, [], { forced: true, preview });
+        }
+        if (preview) return tokenRouter.previewSelectedChannel(requestModel, policy);
+        const preferred = selectedChannel && selectedChannelModelMatches(selectedChannel, requestModel)
+          ? await tokenRouter.selectPreferredChannel(requestModel, selectedChannel.channel.id, policy)
+          : null;
+        return preferred ?? (requestModel ? tokenRouter.selectChannel(requestModel, policy) : null);
+      };
+      const reportUnavailable = async (requestStartedAtMs: number) => {
+        const message = buildForcedChannelUnavailableMessage(forcedChannelId, policy.protocolRouting);
+        const downstreamPath = '/v1/responses';
+        await writeNoChannelProxyLog({
+          warningScope: 'responses', downstreamPath, downstreamTransport: 'websocket',
+          modelRequested: requestModel, retryCount: 0, requestStartedAtMs, errorMessage: message,
+          isStream: true, downstreamApiKeyId: currentAuth.key?.id ?? null,
+          clientContext: detectDownstreamClientContext({ downstreamPath, headers, body: parsed }),
+        });
+        await awaitRequestOperation(() => writeResponsesWebsocketError(socket, 503, message));
+        getCurrentRequestLifecycle()?.terminate('upstream_error');
+      };
       if (!lastRequest && parsed.generate === false) {
         const requestStartedAtMs = Date.now();
-        const preview = await tokenRouter.previewSelectedChannel(requestModel, policy).catch(() => null);
-        if (!preview && policy.protocolRouting?.mode === 'strict') {
-          const message = buildForcedChannelUnavailableMessage(null, policy.protocolRouting);
-          const downstreamPath = '/v1/responses';
-          await writeNoChannelProxyLog({
-            warningScope: 'responses', downstreamPath, downstreamTransport: 'websocket',
-            modelRequested: requestModel, retryCount: 0, requestStartedAtMs, errorMessage: message,
-            isStream: true, downstreamApiKeyId: currentAuth.key?.id ?? null,
-            clientContext: detectDownstreamClientContext({ downstreamPath, headers, body: parsed }),
-          });
-          await writeResponsesWebsocketError(socket, 503, message);
-          return;
+        const preview = await selectForTurn(true).catch(() => null);
+        if (!preview && (forcedChannelId !== null || policy.protocolRouting?.mode === 'strict')) {
+          return await reportUnavailable(requestStartedAtMs);
         }
         if (!selectedChannelSupportsIncrementalInput(preview, requestModel)) {
           const normalized = normalizeResponsesWebsocketRequest(parsed, null, [], false);
@@ -669,12 +691,10 @@ export async function handleResponsesWebsocketConnection(
       lifecycle.signal.addEventListener('abort', onAbort, { once: true });
       try {
         await runWithLogicalRequest(lifecycle, async () => {
-          // 每个 turn 重新校验可用渠道与凭据，同时优先保留可用的上一个会话渠道。
-          const preferred = selectedChannel && selectedChannelModelMatches(selectedChannel, requestModel)
-            ? await tokenRouter.selectPreferredChannel(requestModel, selectedChannel.channel.id, policy)
-            : null;
-          selectedChannel = preferred ?? (requestModel ? await tokenRouter.selectChannel(requestModel, policy) : null);
+          const requestStartedAtMs = Date.now();
+          selectedChannel = await selectForTurn();
           throwIfRequestTerminated();
+          if (!selectedChannel && forcedChannelId !== null) return reportUnavailable(requestStartedAtMs);
 
           const supportsIncrementalInput = selectedChannelSupportsIncrementalInput(selectedChannel, requestModel);
           const normalized = normalizeResponsesWebsocketRequest(parsed, lastRequest, lastResponseOutput, supportsIncrementalInput);

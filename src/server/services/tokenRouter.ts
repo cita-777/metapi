@@ -1987,6 +1987,7 @@ export class TokenRouter {
     preferredChannelId: number,
     downstreamPolicy: DownstreamRoutingPolicy = DEFAULT_DOWNSTREAM_POLICY,
     excludeChannelIds: number[] = [],
+    options: { forced?: boolean; preview?: boolean } = {},
   ): Promise<SelectedChannel | null> {
     if (!isModelAllowedByDownstreamPolicy(requestedModel, downstreamPolicy)) return null;
     const normalizedPreferredChannelId = Math.trunc(preferredChannelId);
@@ -1995,12 +1996,17 @@ export class TokenRouter {
 
     const match = await this.findRoute(requestedModel, downstreamPolicy);
     if (!match) return null;
+    // 固定通道只在自身及其池成员内分档，粘性首选仍须与整条路由比较。
+    const candidates = options.forced && downstreamPolicy.protocolRouting?.mode === 'prefer'
+      ? { ...match, channels: match.channels.filter(({ channel }) => channel.id === normalizedPreferredChannelId) }
+      : match;
     return await this.selectPreferredFromMatch(
-      match,
+      candidates,
       requestedModel,
       normalizedPreferredChannelId,
       downstreamPolicy,
       excludeChannelIds,
+      !options.preview,
     );
   }
 

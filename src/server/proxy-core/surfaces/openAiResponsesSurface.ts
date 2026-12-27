@@ -261,7 +261,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
     }
     if (!await ensureModelAllowedForDownstreamKey(request, reply, requestedModel)) return;
     const downstreamPolicy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'responses');
-    let forcedChannelId = getTesterForcedChannelId({
+    const forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
@@ -299,7 +299,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
     let lastRetryFailure: { status: number; payload: unknown; upstreamPath?: string | null; reason?: string } | null = null;
 
     while (retryCount <= maxRetries) {
-      const stickyPreferredChannelId = retryCount === 0
+      const stickyPreferredChannelId = retryCount === 0 && forcedChannelId === null
         ? getSurfaceStickyPreferredChannelId(stickySessionKey)
         : null;
       const selected = await selectSurfaceChannelForAttempt({
@@ -350,7 +350,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
         });
       }
 
-      if (forcedChannelId !== selected.channel.id) forcedChannelId = null;
       excludeChannelIds.push(selected.channel.id);
       await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
         stickySessionKey,
