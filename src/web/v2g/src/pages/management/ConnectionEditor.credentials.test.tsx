@@ -28,6 +28,23 @@ const openAdvanced = async () => {
   await screen.findByRole('switch', { name: '启用连接' });
 };
 
+it('新建直接提示缺少 ID 时保留凭据，填好 ID 即可重试', async () => {
+  server.on({
+    'POST /api/accounts': ({ body }: { body: { platformUserId?: number; accessToken: string } }) =>
+      body.platformUserId === 42 && body.accessToken === 'session-value'
+        ? saved
+        : reply(400, { success: false, requiresVerification: true, needsUserId: true, message: '需要用户 ID' }),
+  });
+  await open();
+  press('站点级访问令牌');
+  fill('站点级访问令牌', 'session-value');
+  press('添加连接');
+  expect((await screen.findByRole('alert')).textContent).toBe('这个站点还需要平台用户 ID，请填写后重试');
+  fill(/^平台用户 ID/, '42');
+  press('添加连接');
+  expect(await screen.findByText('连接已添加')).toBeTruthy();
+});
+
 it('站点要求平台用户 ID 时，这一项出现在凭据下面，填好后可以继续', async () => {
   server.on({
     'POST /api/accounts': ({ body }: { body: { platformUserId?: number } }) =>
@@ -49,6 +66,27 @@ it('站点要求平台用户 ID 时，这一项出现在凭据下面，填好后
 });
 
 describe('更新账号连接的凭据', () => {
+  it('更换凭据时提示补填 ID，换绑不匹配时可在原处纠正', async () => {
+    server.on({
+      'PUT /api/accounts/:id': ({ body }: { body: { accessToken?: string } }) => body.accessToken
+        ? reply(400, { success: false, needsUserId: true, message: '需要用户 ID' })
+        : saved,
+      'POST /api/accounts/:id/rebind-session': ({ body }: { body: { platformUserId: number } }) => body.platformUserId === 42
+        ? { success: true, identityRevision: 4 }
+        : reply(400, { success: false, invalidUserId: true, message: '用户 ID 不匹配' }),
+    });
+    await open(session());
+    fill('站点级访问令牌', 'session-value');
+    press('保存更改');
+    expect((await screen.findByRole('alert')).textContent).toBe('这个站点还需要平台用户 ID，请填写后重试');
+    fill(/^平台用户 ID/, '41');
+    press('保存更改');
+    expect(await screen.findByText('平台用户 ID 和凭据不匹配，请核对后重试')).toBeTruthy();
+    fill(/^平台用户 ID/, '42');
+    press('保存更改');
+    expect(await screen.findByText('连接已保存')).toBeTruthy();
+  });
+
   it('更换平台用户 ID 时连同新凭据一起重新绑定，其他设置先保存', async () => {
     server.on({
       'PUT /api/accounts/:id': saved,
@@ -69,7 +107,7 @@ describe('更新账号连接的凭据', () => {
     });
   });
 
-  it('重新绑定会启用连接，原本停用的保存后仍然停用', async () => {
+  it('停用的连接在重新绑定时直接保持停用，无需再次保存', async () => {
     server.on({
       'PUT /api/accounts/:id': saved,
       'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
@@ -80,7 +118,13 @@ describe('更新账号连接的凭据', () => {
     fill('站点级访问令牌', 'session-value');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('PUT /api/accounts/:id')[1]?.body).toEqual({ status: 'disabled', expectedIdentityRevision: 4 });
+    expect(server.writes()).toEqual(['PUT /api/accounts/7', 'POST /api/accounts/7/rebind-session']);
+    expect(server.requests('POST /api/accounts/:id/rebind-session')[0]?.body).toEqual({
+      accessToken: 'session-value',
+      platformUserId: 42,
+      expectedIdentityRevision: 3,
+      status: 'disabled',
+    });
   });
 
   it('只改平台用户 ID、没有填凭据时说明要一起填，不发请求', async () => {

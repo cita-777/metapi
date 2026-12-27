@@ -31,9 +31,9 @@ function buildProbe(platform: string, baseUrl: string, apiKey: string): { url: s
  * 这里单独看一次状态码：连不上、超时、接口不存在和防护页面都不算拒绝。
  * 账号代理由调用方的 withAccountProxyOverride 决定。
  */
-export async function isApiKeyRejected(site: typeof schema.sites.$inferSelect, apiKey: string): Promise<boolean> {
+export async function isApiKeyRejected(site: typeof schema.sites.$inferSelect, apiKey: string, baseUrl?: string): Promise<boolean> {
   try {
-    const { url, headers } = buildProbe(site.platform.trim().toLowerCase(), await requireSiteApiBaseUrl(site), apiKey);
+    const { url, headers } = buildProbe(site.platform.trim().toLowerCase(), baseUrl ?? await requireSiteApiBaseUrl(site), apiKey);
     const response = await fetch(url, withSiteRecordProxyRequestInit(site, {
       headers,
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
