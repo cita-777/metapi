@@ -25,6 +25,7 @@ export type WebsocketTurn = {
   base: LocalResponse | null;
   first: boolean;
   rebuilt: boolean;
+  keepAwaitingReplay?: boolean;
   /** HTTP 回退时记录转换前的响应 ID，避免把代理生成的 ID 发回上游。 */
   upstreamResponseId?: string | null;
 };
@@ -80,8 +81,11 @@ export function prepareWebsocketTurn(
   if (first && !sessionKey && parsed.generate === false) delete request.generate;
 
   const explicit = asTrimmedString(parsed.previous_response_id);
-  const create = parsed.type === 'response.create';
+  const create = asTrimmedString(parsed.type) === 'response.create';
   const replace = history?.awaitingReplay && create && !explicit;
+  // append 只能追加到已有的完整历史，不能代替客户端补发整段对话。
+  const keepAwaitingReplay = history?.awaitingReplay && !create && !explicit;
+  if (keepAwaitingReplay && !history.current?.complete) throw new PreviousResponseNotFoundError();
   const needsId = !explicit && !history?.awaitingReplay && history?.current?.complete === false;
   const canContinue = (create || needsId) && !!sessionKey && sessionKey === history?.sessionKey;
   let base = replace ? null : history?.current ?? null;
@@ -102,7 +106,7 @@ export function prepareWebsocketTurn(
   const input = base ? base.input.concat(delta) : delta;
   const rebuilt = !!base && (!canContinue || !asTrimmedString(request.previous_response_id));
   if (rebuilt) request = { ...stripResponsesPreviousResponseId(request).body, input };
-  return { request: structuredClone(request), input, base, first, rebuilt };
+  return { request: structuredClone(request), input, base, first, rebuilt, keepAwaitingReplay };
 }
 
 // 初次输入没有本地前缀。只有缓存推断且所有工具调用都在本轮时，才可以单独重发本轮。
@@ -146,6 +150,7 @@ export function finishWebsocketTurn(
     model, instructions, current,
     lastSuccess: result.completed ? current : previous?.lastSuccess ?? null,
     sessionKey: result.completed ? sessionKey : null,
+    awaitingReplay: turn.keepAwaitingReplay,
   };
 }
 

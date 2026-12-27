@@ -1,7 +1,7 @@
 import { prepareOriginalRequest } from '../originalRequest.js';
 import { getCurrentRequestLifecycle } from '../logicalRequestLifecycle.js';
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
-import { isNonNullObject } from '../../shared/values.js';
+import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { hasExplicitInclude, normalizeIncludeEntries } from '../../transformers/canonical/reasoning.js';
 import { isDeepStrictEqual, TextDecoder } from 'node:util';
@@ -527,6 +527,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           isCompactRequest,
         },
       });
+      let sentPreviousId = '';
       const executeEndpointResultForSiteApiBaseUrl = async (siteApiBaseUrl: string) => {
         const forceResponsesUpstreamStream = shouldForceResponsesUpstreamStream({
           sitePlatform: selected.site.platform,
@@ -592,6 +593,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           targetUrl?: string,
           signal?: AbortSignal,
         ) => {
+          sentPreviousId = asTrimmedString(endpointRequest.body.previous_response_id);
           websocketFallback?.onDispatch(endpointRequest.body);
           if (!isCodexSite || !endpointRequest.path.startsWith('/responses')) {
             return baseDispatchRequest(endpointRequest, targetUrl, signal);
@@ -654,11 +656,11 @@ export async function handleOpenAiResponsesSurfaceRequest(
               rawErrText: ctx.rawErrText,
             })
           ) {
+            if (codexSessionStoreKey) clearCodexSessionResponseId(codexSessionStoreKey, sentPreviousId);
             const hasPreviousId = Object.hasOwn(ctx.request.body, 'previous_response_id');
             const fullInput = websocketTurn
               ? responsesRecoveryInput(ctx.request.body, websocketTurn)
               : undefined;
-            if (codexSessionStoreKey) clearCodexSessionResponseId(codexSessionStoreKey);
             if (hasPreviousId) {
               let retryBody = ctx.request.body;
               if (fullInput) {
@@ -889,6 +891,17 @@ export async function handleOpenAiResponsesSurfaceRequest(
 
         const upstream = endpointResult.upstream;
         const successfulUpstreamPath = endpointResult.upstreamPath;
+        const trackResponseId = (payload: unknown) => {
+          // HTTP 200 也可能在终帧拒绝续接。流转换前记下错误，不能把失败帧的 ID 写回缓存。
+          if (isNonNullObject(payload)
+            && (payload.error || payload.type === 'error' || payload.type === 'response.failed' || payload.type === 'response.incomplete')
+            && isResponsesPreviousResponseNotFoundError({ payload })) {
+            if (websocketFallback) websocketFallback.previousResponseNotFound = true;
+            if (codexSessionStoreKey) clearCodexSessionResponseId(codexSessionStoreKey, sentPreviousId);
+          } else if (codexSessionStoreKey) {
+            rememberCodexSessionResponseId(codexSessionStoreKey, payload);
+          }
+        };
         const firstByteLatencyMs = getObservedResponseMeta(upstream)?.firstByteLatencyMs ?? null;
         const finalizeStreamSuccess = async (
           parsedUsage: UsageSummary,
@@ -978,21 +991,13 @@ export async function handleOpenAiResponsesSurfaceRequest(
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
                 if (websocketTurn) websocketTurn.upstreamResponseId ??= extractResponsesTerminalResponseId(payload);
-                // SSE 已开始，不能重发。通用流转换只保留错误消息，先保留续接错误的判定。
-                if (websocketFallback && isNonNullObject(payload)
-                  && (payload.type === 'error' || payload.type === 'response.failed')
-                  && isResponsesPreviousResponseNotFoundError({ payload })) {
-                  websocketFallback.previousResponseNotFound = true;
-                }
+                trackResponseId(payload);
                 if (!sawUpstreamPayload && websocketTransportRequest && isNonNullObject(payload)) {
                   initialTerminal = payload.type === 'response.completed' || payload.type === 'response.incomplete';
                 }
                 sawUpstreamPayload = true;
                 upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(payload);
                 parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(payload));
-                if (codexSessionStoreKey) {
-                  rememberCodexSessionResponseId(codexSessionStoreKey, payload);
-                }
               }
             },
             writeLines,
@@ -1042,9 +1047,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             } catch {
               upstreamData = rawText;
             }
-            if (codexSessionStoreKey) {
-              rememberCodexSessionResponseId(codexSessionStoreKey, upstreamData);
-            }
+            trackResponseId(upstreamData);
 
             parsedUsage = parseProxyUsage(upstreamData);
             upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(upstreamData);
@@ -1208,9 +1211,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             }
           }
         }
-        if (codexSessionStoreKey) {
-          rememberCodexSessionResponseId(codexSessionStoreKey, upstreamData);
-        }
+        trackResponseId(upstreamData);
         const latency = Date.now() - startTime;
         const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
         const upstreamUsagePresent = hasProxyUsagePayload(upstreamData);

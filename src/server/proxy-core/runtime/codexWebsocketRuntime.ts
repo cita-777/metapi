@@ -344,9 +344,7 @@ async function sendSessionRequest(
       });
     } catch (error) {
       if (
-        previousResponseRecoveryTried
-        || !(error instanceof CodexWebsocketRuntimeError)
-        || error.outputStarted
+        !(error instanceof CodexWebsocketRuntimeError)
         || !isResponsesPreviousResponseNotFoundError({
           payload: error.payload ?? error.events[error.events.length - 1],
           rawErrText: error.message,
@@ -355,11 +353,12 @@ async function sendSessionRequest(
         throw error;
       }
 
+      clearCodexSessionResponseId(session.sessionId, asTrimmedString(currentBody.previous_response_id));
+      if (previousResponseRecoveryTried || error.outputStarted) throw error;
       const fullInput = responsesRecoveryInput(currentBody, continuation?.turn, input.body);
       const retry = fullInput && continuation ? continuation.rebuild(fullInput) : currentBody;
       currentBody = stripResponsesPreviousResponseId(retry).body;
       previousResponseRecoveryTried = true;
-      clearCodexSessionResponseId(session.sessionId);
     }
   }
 }

@@ -9,7 +9,9 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { config } from '../../config.js';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
-import { resetCodexSessionResponseStore } from '../../proxy-core/runtime/codexSessionResponseStore.js';
+import {
+  buildCodexSessionResponseStoreKey, getCodexSessionResponseId, resetCodexSessionResponseStore, setCodexSessionResponseId,
+} from '../../proxy-core/runtime/codexSessionResponseStore.js';
 
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
@@ -1931,6 +1933,7 @@ describe('responses websocket transport', () => {
 
   describe('对话续接', () => {
     const model = 'gpt-5.4';
+    const sessionKey = buildCodexSessionResponseStoreKey({ sessionId: 'ws-switch', siteId: 44, accountId: 33, channelId: 11 });
     const user = (text: string) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
     const answer = (text: string) => ({
       id: 'msg_' + text, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }],
@@ -2030,7 +2033,10 @@ describe('responses websocket transport', () => {
         const replay = [user('full'), call, toolResult];
         const rejected = { type: 'error', status: 400, error: { code: missing.error.code } };
 
-        async function exchange(path: Path, id: number | '换账号', body: Record<string, unknown>, ...events: Record<string, unknown>[]) {
+        async function exchange(
+          path: Path, id: number | '换账号', body: Record<string, unknown>,
+          ...events: (Record<string, unknown> | (() => Record<string, unknown>))[]
+        ) {
           const channel = path === '非增量 HTTP'
             ? createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl })
             : createSelectedChannel({ siteUrl: path === 'HTTP' ? rejectedUpgradeSiteUrl : upstreamSiteUrl });
@@ -2042,7 +2048,8 @@ describe('responses websocket transport', () => {
           const sent: Record<string, unknown>[] = [];
           function respond(request: Record<string, unknown>) {
             sent.push(request);
-            return events[Math.min(sent.length, events.length) - 1] ?? completed;
+            const event = events[Math.min(sent.length, events.length) - 1] ?? completed;
+            return typeof event === 'function' ? event() : event;
           }
           upstreamMessageHandler = (upstream, request) => upstream.send(JSON.stringify(respond(request)));
           fetchMock.mockImplementation(async (_, init) => {
@@ -2059,12 +2066,16 @@ describe('responses websocket transport', () => {
           return { terminal, sent };
         }
 
-        async function reconnect() {
-          await exchange('WebSocket', 11, { input: [user('outside')] }, initial);
+        async function reopen() {
           socket.close();
           await waitForSocketClose(socket);
           socket = createClientSocket(baseUrl, { 'session-id': 'ws-switch' });
           await waitForSocketOpen(socket);
+        }
+
+        async function reconnect() {
+          await exchange('WebSocket', 11, { input: [user('outside')] }, initial);
+          await reopen();
         }
 
         async function begin(complete: boolean, waiting: boolean) {
@@ -2112,6 +2123,67 @@ describe('responses websocket transport', () => {
         });
 
         describe.each(['WebSocket', 'HTTP'] as const)('%s', (path) => {
+          it.each([
+            ['空', 11], ['空', 12], ['残缺', 11], ['残缺', 12], ['完整', 11], ['完整', 12],
+          ] as const)('等待补发且历史为%s时，通道 %i 的无 ID append 不能代替补发', async (state, channel) => {
+            if (state === '空') {
+              const first = await exchange(path, 11, { input: [user('first')], previous_response_id: 'resp_outside' }, missing);
+              expect(first.terminal).toMatchObject(rejected);
+              expect(first.sent).toHaveLength(1);
+            } else {
+              await begin(state === '完整', true);
+            }
+            const append = await exchange(path, channel, { type: 'response.append', input: [user('delta')] });
+            if (state === '完整') {
+              expect(append.terminal.type).toBe('response.completed');
+              expect(append.sent).toMatchObject([{ input: [...prefix, user('delta')] }]);
+              expect(append.sent[0].previous_response_id).toBeUndefined();
+            } else {
+              expect(append.terminal).toMatchObject(rejected);
+              expect(append.sent).toHaveLength(0);
+            }
+            expect(recordFailureMock).not.toHaveBeenCalled();
+            const retried = await exchange(path, channel, { input: replay });
+            expect(retried.terminal.type).toBe('response.completed');
+            expect(retried.sent).toMatchObject([{ input: replay }]);
+            expect(retried.sent[0].previous_response_id).toBeUndefined();
+            await checkNext(replay);
+          });
+
+          it.each(['显式', '缓存', '失败帧'])('首轮%s ID 被拒后，新连接不再推断该 ID', async (source) => {
+            await reconnect();
+            const failed = await exchange(path, 11, {
+              input: [toolResult], ...(source === '显式' && { previous_response_id: 'resp_base' }),
+            }, source === '失败帧'
+              ? { type: 'response.failed', response: { id: 'resp_failed', status: 'failed', error: missing.error } }
+              : missing);
+            expect(failed.sent).toMatchObject([{ previous_response_id: 'resp_base' }]);
+            expect(failed.terminal).toMatchObject(rejected);
+            await reopen();
+            const next = await exchange(path, 11, { input: replay });
+            expect(next.sent).toMatchObject([{ input: replay }]);
+            expect(next.sent[0].previous_response_id).toBeUndefined();
+          });
+
+          it.each([true, false])('拒绝旧 ID 时保留并发写入的新 ID，本轮可恢复为 %s', async (paired) => {
+            await reconnect();
+            const input = paired ? replay : [toolResult];
+            const failed = await exchange(path, 11, { input }, () => {
+              setCodexSessionResponseId(sessionKey, 'resp_new');
+              return missing;
+            }, missing);
+            expect(failed.terminal).toMatchObject(rejected);
+            expect(failed.sent).toHaveLength(paired ? 2 : 1);
+            expect(failed.sent[0]).toMatchObject({ previous_response_id: 'resp_base', input });
+            if (paired) {
+              expect(failed.sent[1].previous_response_id).toBeUndefined();
+              expect(failed.sent[1].input).toEqual(input);
+            }
+            await reopen();
+            const next = await exchange(path, 11, { input: [toolResult] });
+            expect(next.sent).toMatchObject([{ previous_response_id: 'resp_new', input: [toolResult] }]);
+          });
+
           describe.each([true, false])('本地历史完整为 %s', (complete) => {
             it.each([
               [false, true, '显式'], [false, true, '推断'], [false, true, '无'],
@@ -2499,6 +2571,7 @@ describe('responses websocket transport', () => {
         expect(upstreamRequests.length + fetchMock.mock.calls.length).toBe(2);
         await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(2));
         expect(recordFailureMock).not.toHaveBeenCalled();
+        expect(getCodexSessionResponseId(sessionKey)).toBeNull();
         const next = await turn('Codex', 3, user('full'), [], 'completed', false);
         expect(next.input).toEqual([user('full')]);
       });
