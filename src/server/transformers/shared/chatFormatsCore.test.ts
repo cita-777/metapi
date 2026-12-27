@@ -24,6 +24,34 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
 }
 
 describe('chatFormatsCore inline think parsing', () => {
+  describe.each(['openai-chat', 'mixed'] as const)('Chat 流式分段正文 %s', (format) => {
+    const text = (text: string) => ({ type: 'text', text });
+    const nested = format === 'openai-chat' ? { parts: [text('划')] } : { completion: '划' };
+    it.each([
+      { name: '与 reasoning_content 相同', content: [text('计划')], field: 'reasoning_content', expected: undefined },
+      { name: '与 reasoning 相同', content: [text('计'), nested], field: 'reasoning', expected: undefined },
+      {
+        name: '比较时跳过推理段',
+        content: [{ type: 'reasoning', text: '思' }, text('计划'), { type: 'thinking', text: '考' }],
+        field: 'reasoning_content', expected: undefined,
+      },
+      { name: '仅空白不同也保留', content: [text('计划'), text(' ')], field: 'reasoning', expected: '计划 ' },
+    ])('$name', ({ content, field, expected }) => {
+      const delta = { content, [field]: '计划' };
+      const event = normalizeUpstreamStreamEvent({ choices: [{ delta }] }, createStreamTransformContext('test'), 'test', format);
+      expect(event.contentDelta).toBe(expected);
+      expect(event.reasoningDelta).toBe('计划');
+    });
+
+    it('去重的标签前缀不影响下一分片的正文', () => {
+      const context = createStreamTransformContext('test');
+      const send = (delta: object) => normalizeUpstreamStreamEvent({ choices: [{ delta }] }, context, 'test', format);
+      expect(send({ content: [text('<th')], reasoning_content: '<th' }))
+        .toMatchObject({ contentDelta: undefined, reasoningDelta: '<th' });
+      expect(send({ content: '回答' })).toMatchObject({ contentDelta: '回答', reasoningDelta: undefined });
+    });
+  });
+
   it('tracks split think tags across stream chunks', () => {
     const context = createStreamTransformContext('gpt-test');
 
