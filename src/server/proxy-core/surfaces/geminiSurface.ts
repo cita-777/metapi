@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { TextDecoder } from 'node:util';
+import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { fetch } from 'undici';
 import { and, eq } from 'drizzle-orm';
 import { getProxyAuthContext } from '../../middleware/auth.js';
@@ -401,6 +402,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
     }
 
     const policy = getDownstreamRoutingPolicy(request);
+    const downstreamHeaders = withoutConnectionHeaders(request.headers);
     const forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
@@ -537,7 +539,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 'Content-Type': 'application/json',
                 ...(internalGeminiAction === 'streamGenerateContent' ? { Accept: 'text/event-stream' } : {}),
                 Authorization: `Bearer ${selected.tokenValue}`,
-                ...buildSurfaceProviderHeaders(selected.account, request.headers),
+                ...buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
               }
               : {
                 'Content-Type': 'application/json',
@@ -1013,8 +1015,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             openaiBody: openAiBody,
             downstreamFormat: 'openai',
             forceNormalizeClaudeBody: requestOptions.forceNormalizeClaudeBody,
-            downstreamHeaders: request.headers as Record<string, unknown>,
-            providerHeaders: buildSurfaceProviderHeaders(selected.account, request.headers),
+            downstreamHeaders,
+            providerHeaders: buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
           });
           return {
             endpoint,

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { extractBearerToken, getHeaderValue, getHeaderValues, getInputHeader, getRawStringHeader, getResponseHeader } from './headers.js';
+import { extractBearerToken, getHeaderValue, getHeaderValues, getInputHeader, getRawStringHeader, getResponseHeader, withoutConnectionHeaders } from './headers.js';
 
 describe('共享请求头读取', () => {
+  it('Connection 即使没有有效值也会移除，不影响其他头', () => {
+    for (const value of ['', '   ', [], [' ', null], undefined]) {
+      expect(withoutConnectionHeaders({ Connection: value, keep: 'ok' })).toStrictEqual({ keep: 'ok' });
+    }
+    expect(withoutConnectionHeaders({ connection: '', Connection: ['Drop, Other'], drop: 'x', other: 'y' })).toEqual({});
+  });
+
   it.each([
     ['Bearer abc', 'abc'],
     ['bEaReR\t abc ', 'abc'],
