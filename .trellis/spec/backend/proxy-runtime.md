@@ -9,7 +9,9 @@
 
 ## 对话协议与模型列表
 
-`readProtocolRoutingMode()` 是策略的唯一读取入口，当前固定返回 `default`。`withConversationProtocol` 只为 Chat、Messages、Responses 和 Gemini 注入请求上下文。Messages 和 Gemini 的计数动作、Responses compact 沿用所属协议。WebSocket 每轮重新取策略，预览、上轮通道复用和内部 HTTP 转发复用当轮上下文。旧 Completions、向量、图像、搜索、视频等入口不读取此策略。
+`readProtocolRoutingMode()` 是选路策略的唯一读取入口。运行时注册表通过 `GET /api/settings/runtime` 与 `PUT /api/settings/runtime` 读写 `protocolRoutingMode`，取值为 `default`、`prefer`、`strict`。环境变量 `PROTOCOL_ROUTING_MODE` 去除首尾空白、转小写后提供初值，缺失或无法识别时取 `default`。启动时以数据库的 `protocol_routing_mode` 为准。保存沿用注册表校验、审计和即时应用流程，备份导入沿用相同枚举校验。非法值返回 400，缺少此项的旧备份保留当前模式。保存模式不能连带修改 `disableCrossProtocolFallback`。回归见 `config.test.ts` 和 `operationsRuntime.integration.test.ts`。
+
+`withConversationProtocol` 只为 Chat、Messages、Responses 和 Gemini 注入请求上下文。Messages 和 Gemini 的计数动作、Responses compact 沿用所属协议。每个请求开始时取一次策略，后续换通道和端点重试共用，保存后新请求立即生效。WebSocket 每轮重新取策略，预览、上轮通道复用和内部 HTTP 转发复用当轮上下文。旧 Completions、向量、图像、搜索、视频等入口不读取此策略。
 
 端点先满足文件、前文和工具配对限制，再应用运行时顺序。优先模式将可用的同协议端点移到首位，严格模式只保留同协议端点。OAuth 刷新在原端点重建请求。`disableCrossProtocolFallback` 限制跨端点回退，不能决定首个端点。严格模式无候选时返回含协议名称的 503，按无通道规则记零次派发。回归见 `proxy-core/conformance/protocolRouting.integration.test.ts`。
 

@@ -1,5 +1,9 @@
 import { isExplicitGroupRoute } from '../helpers/routeListVisibility.js';
-import { Fragment, memo, useState, type CSSProperties, type ReactNode } from 'react';
+import { api } from '../../api.js';
+import { useAsyncResource } from '../../components/useAsyncResource.js';
+import { previewProtocolOptions } from '../../domain/protocolRouting.js';
+import type { ConversationProtocol } from '../../../shared/proxyLogMeta.js';
+import { Fragment, memo, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   DndContext,
@@ -605,8 +609,23 @@ function RouteCardInner({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
+  const [protocol, setProtocol] = useState<ConversationProtocol>();
+  const { data: preview, reload, reset, loading, error } = useAsyncResource(
+    async (signal) => {
+      const result = await api.getRouteWideDecisionsBatch([route.id], { protocol }, { signal });
+      return result.decisions[route.id];
+    },
+    { autoLoad: false },
+  );
+  useEffect(() => {
+    if (!expanded || !protocol) return;
+    void reload();
+    return reset;
+  }, [expanded, protocol, route.id, channels, routeDecision, reload, reset]);
+
+  const decision = protocol ? preview : routeDecision;
   const decisionMap = new Map<number, RouteDecisionCandidate>(
-    (routeDecision?.candidates || []).map((c) => [c.channelId, c]),
+    (decision?.candidates || []).map((c) => [c.channelId, c]),
   );
 
   const priorityBuckets = buildPriorityBuckets(channels || []);
@@ -1100,6 +1119,20 @@ function RouteCardInner({
         </div>
       )}
 
+      {!readOnlyRoute && !!channels?.length && (
+        <div style={{ marginBottom: 8 }}>
+          <div className="field-label">{tr('模拟请求协议')}</div>
+          <ModernSelect
+            size="sm"
+            aria-label={tr('模拟请求协议')}
+            value={protocol ?? ''}
+            options={previewProtocolOptions}
+            onChange={(value) => setProtocol((value || undefined) as ConversationProtocol | undefined)}
+          />
+          {protocol && error && <div role="alert">{tr('加载选路预览失败，请重新选择协议')}</div>}
+        </div>
+      )}
+
       {/* Missing token hints + Add channel button */}
       <div style={{ display: 'flex', alignItems: compact ? 'stretch' : 'flex-start', flexDirection: compact ? 'column' : 'row', justifyContent: 'space-between', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
         {showMissingTokenHints ? (
@@ -1200,7 +1233,7 @@ function RouteCardInner({
                             activeDragChannelId={activeDragChannelId}
                             decisionMap={decisionMap}
                             exactRoute={exactRoute}
-                            loadingDecision={loadingDecision}
+                            loadingDecision={protocol ? loading : loadingDecision}
                             channelManagementDisabled={channelManagementDisabled}
                             routeId={route.id}
                             onTokenDraftChange={onTokenDraftChange}

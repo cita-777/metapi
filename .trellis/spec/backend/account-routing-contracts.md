@@ -10,6 +10,7 @@
 - `TokenVerifyResult.platformUserId?: number` 表示已认证上游返回的用户 ID。
 - `resolveVerifiedPlatformUserId(reportedPlatformUserId, requestedPlatformUserId, username)` 按已验证值、显式输入、用户名推断的顺序解析身份。
 - `GET /api/routes/summary` 返回 `requestCount: number`，为实际渠道的 `successCount + failCount` 汇总。
+- `POST /api/routes/decision/route-wide/batch` 和 `POST /api/routes/preview` 接受可选的 `protocol: 'chat' | 'messages' | 'responses' | 'gemini'`。
 - `buildDesktopServerEnv({ ..., appVersion: string })` 将版本写入 `METAPI_RELEASE_VERSION`。
 - `proxyChannelCoordinator.bindStickyChannel(key, channelId)` 不依赖账户的上游凭据种类。
 
@@ -75,6 +76,8 @@ New API 站点级访问令牌由 `usesNewApiAccessToken(platform, token)` 按归
 
 选路和 `countModelProtocolChannels` 用同一函数读取实际模型在当前账号身份下的缓存目录与运行时证据，交给 `channelProtocolSupport` 判断。不得在此处取价、探测或触发路由刷新。OAuth 池按可用成员中的最高档计一个外层通道，实际派发也只在该档成员内选择。筛选不得改写缓存中的成员集合。
 
+路由缓存只保存尚未按协议分档的数据。读取缓存后再按本次请求的策略筛选，粘性绑定和上轮通道也要重新校验。模型详情按全部协议统计能力，切换策略不改变统计口径。未指定协议的解释和快照继续使用通用结果。指定协议时按请求开始时的策略即时计算，模拟的每一轮复用该策略，不能写入通用快照。候选的 `protocolDisposition` 仅在协议导致排除（`excluded`）或后移（`deferred`）时出现，同时返回可展示的 `reason`。
+
 `prefer` 只把当前最高可用档交给原路由策略，档次依次是支持、未知、不支持。换通道重新计算，沿用请求尝试上限。首选或粘性通道低于当前档时重新选择，成功后按原规则更新绑定。`strict` 只允许已确认支持的候选。回归见 `tokenRouter.downstream-policy.test.ts` 与 `tokenRouter.oauth-route-units.test.ts`。
 
 Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的默认版本和 User-Agent。升级时核对官方稳定 Release，保留显式下游版本；HTTP、重试及多轮请求均必须保留 `store=false`。
@@ -86,6 +89,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | 输入或场景 | 结果 |
 | --- | --- |
 | 平台检测失败 | HTTP 400，站点未入库，无成功提示 |
+| 预览协议无效，或批量解释指定了协议和 `persistSnapshots: true` | HTTP 400，不修改通用快照 |
 | 无效 proxyUrl | HTTP 400，未发送上游验证或登录请求 |
 | `POST /api/accounts/:id/identity-change` 用 API Key 验证时模型获取失败或目录为空 | 端点池完成切换和健康记录后再处理错误。读取失败和空目录分别提示“模型获取失败”和“未返回可用模型”，均返回 HTTP 422，身份未变更。保留已有 `ResourceIdentityError`，普通异常不回显上游正文或凭据 |
 | `POST /api/account-tokens/:id/reassign` 读取目标令牌清单失败 | HTTP 422，原令牌保持不变，不写身份操作记录 |
@@ -122,6 +126,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 - `sites.detection-failure.test.ts`：400、无入库、显式指定平台后成功。
 - `tokens.route-update-rebuild.test.ts`：普通路由与来源群组的调用次数。
 - `proxyChannelCoordinator.test.ts`、`sharedSurface.test.ts`：粘性 TTL、下游隔离、失效释放与正常路由资格检查。
+- `protocolRouting.integration.test.ts` 通过管理接口切换策略，核对实际派发、请求字节、进行中的重试、粘性及多轮复用、缓存、能力计数、解释、模拟和通用快照。
 - `headerUtils.test.ts`、`responses.codex-oauth.test.ts`：默认版本匹配 User-Agent，显式版本保留，第二轮仍为 store=false。
 - `runtime.test.ts`、`updateCenterVersionService.test.ts`：打包工作目录下版本传递。
 

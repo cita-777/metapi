@@ -1851,7 +1851,7 @@ function isExplicitTokenChannel(candidate: RouteChannelCandidate): boolean {
 export class TokenRouter {
   constructor(private readonly stableState = liveStableFirstSelectionState) {}
 
-  async previewRouteDraft(input: RoutePreviewPayload) {
+  async previewRouteDraft(input: Omit<RoutePreviewPayload, 'protocol'>, downstreamPolicy = DEFAULT_DOWNSTREAM_POLICY) {
     await ensureSiteRuntimeHealthStateLoaded();
     const stored: typeof schema.tokenRoutes.$inferSelect | undefined = input.route.id
       ? await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, input.route.id)).get()
@@ -1904,12 +1904,12 @@ export class TokenRouter {
     }) };
     // This copy owns round-robin timestamps. No dispatch, cache write, quota, health or ledger mutation.
     const simulator = new TokenRouter({ selectedSites: new Map(this.stableState.selectedSites), progress: new Map([...this.stableState.progress].map(([key, value]) => [key, { ...value }])), cooldowns: new Map(this.stableState.cooldowns) });
-    const decision = simulator.explainSelectionFromMatch(match, input.model);
+    const decision = simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
     const counts: Record<string, number> = {};
     const randomState = { value: (input.seed ?? 1) >>> 0 };
     const random = () => { randomState.value = (1664525 * randomState.value + 1013904223) >>> 0; return randomState.value / 4294967296; };
     for (let iteration = 0; iteration < input.iterations; iteration += 1) {
-      const current = route.routingStrategy === 'weighted' ? decision : simulator.explainSelectionFromMatch(match, input.model);
+      const current = route.routingStrategy === 'weighted' ? decision : simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
       const pool = current.candidates.filter((candidate) => candidate.probability > 0);
       if (!pool.length) break;
       const total = pool.reduce((sum, candidate) => sum + candidate.probability, 0);
@@ -1922,7 +1922,9 @@ export class TokenRouter {
       if (route.routingStrategy === 'stable_first') {
         const nowMs = Date.now(); const rotationKey = simulator.buildStableFirstRotationKey(route.id, input.model);
         const mappedModel = resolveMappedModel(input.model, route.modelMapping);
-        const eligible = match.channels.filter((candidate) => current.candidates.some((row) => row.channelId === candidate.channel.id && row.eligible && !row.avoidedByRecentFailure));
+        const eligible = match.channels.filter((candidate) => current.candidates.some((row) =>
+          row.channelId === candidate.channel.id && row.eligible && !row.avoidedByRecentFailure && !row.protocolDisposition,
+        ));
         const plan = buildStableFirstPoolPlan(eligible, mappedModel, nowMs);
         const selected = match.channels.find((candidate) => candidate.channel.id === chosen.channelId);
         if (selected) {
@@ -3145,6 +3147,7 @@ export class TokenRouter {
           const decision = explanations.get(candidate.channel.id);
           if (!decision) continue;
           decision.eligible = mode !== 'strict';
+          decision.protocolDisposition = mode === 'strict' ? 'excluded' : 'deferred';
           if (mode === 'strict') {
             decision.reason = tier === tiers.unknown
               ? `${protocol} 协议支持情况未知，仅同协议，已排除`

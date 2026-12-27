@@ -119,7 +119,16 @@ export function demoModel(model: MarketplaceModel, tokens: readonly ManagementTo
       tokens: tokensFor(tokens, account.id, model.name).map(({ id, name, isDefault }) => ({ id, name, isDefault: isDefault === true })),
     };
   });
-  return { ...model, accounts, tokenCount: accounts.reduce((sum, account) => sum + account.tokens.length, 0) };
+  return {
+    ...model, accounts, tokenCount: accounts.reduce((sum, account) => sum + account.tokens.length, 0),
+    // 每条演示路由固定有三个通道，展示已确认、待确认和不支持三种状态。
+    protocolCounts: {
+      chat: { supported: 2, unknown: 0, unsupported: 1 },
+      messages: { supported: 1, unknown: 1, unsupported: 1 },
+      responses: { supported: 1, unknown: 1, unsupported: 1 },
+      gemini: { supported: 1, unknown: 0, unsupported: 2 },
+    },
+  };
 }
 
 /** 站点上的令牌分组。只有账号接入的连接有，其他连接返回 undefined。 */

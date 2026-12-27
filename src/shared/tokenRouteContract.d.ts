@@ -1,3 +1,6 @@
+export declare const protocolRoutingModes: readonly ['default', 'prefer', 'strict'];
+export type ProtocolRoutingMode = typeof protocolRoutingModes[number];
+export declare const conversationProtocols: readonly ['chat', 'messages', 'responses', 'gemini'];
 export declare const ROUTE_DECISION_REFRESH_TASK_TYPE = "route-decision.refresh";
 export type RouteMode = 'pattern' | 'explicit_group';
 export type RouteDecisionCandidate = {
@@ -15,6 +18,7 @@ export type RouteDecisionCandidate = {
     avoidedByRecentFailure: boolean;
     probability: number;
     reason: string;
+    protocolDisposition?: 'excluded' | 'deferred';
 };
 export type RouteDecision = {
     requestedModel: string;

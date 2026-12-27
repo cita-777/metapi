@@ -726,6 +726,22 @@ describe('模拟选路', () => {
     decision: decisionOf(two, candidates),
   });
 
+  it('按请求协议模拟并在通道详情显示后移原因，换协议清除旧结果', async () => {
+    serve([two]);
+    const reason = 'chat 协议支持情况未知，优先同协议，已后移';
+    server.on({ 'POST /api/routes/preview': preview({ 2: 100 }, { 1: { reason, probability: 0 } }) });
+    await openEditor('/routes?edit=7');
+    await chooseOption('模拟请求协议', 'Chat Completions');
+    fireEvent.click(screen.getByRole('button', { name: '模拟选路' }));
+    await screen.findByText('100%');
+    expect(server.requests('POST /api/routes/preview')[0]?.body).toMatchObject({ protocol: 'chat' });
+    openChannel('user-1');
+    expect(await screen.findByText(reason)).toBeTruthy();
+    await chooseOption('模拟请求协议', 'Messages');
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.queryByText('100%')).toBeNull();
+  });
+
   it('从菜单打开时直接给出每条通道分到的请求', async () => {
     serve([two]);
     server.on({ 'POST /api/routes/preview': preview({ 1: 70, 2: 30 }) });

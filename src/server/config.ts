@@ -1,5 +1,6 @@
 import { BALANCE_CNY_PER_USD } from '../shared/officialBalance.js';
 import 'dotenv/config';
+import { protocolRoutingModes } from '../shared/tokenRouteContract.js';
 import { stripTrailingSlashes } from '../shared/urlNormalization.js';
 import type { FastifyServerOptions } from 'fastify';
 import { normalizePayloadRulesConfig } from './services/payloadRules.js';
@@ -65,6 +66,7 @@ function parseListenHost(env: NodeJS.ProcessEnv): string {
 
 export function buildConfig(env: NodeJS.ProcessEnv) {
   const dataDir = env.DATA_DIR || './data';
+  const protocolRoutingMode = env.PROTOCOL_ROUTING_MODE?.trim().toLowerCase();
 
   return {
     workspaceName: (env.WORKSPACE_NAME || 'Metapi').trim() || 'Metapi',
@@ -145,6 +147,7 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     proxySessionChannelLeaseKeepaliveMs: Math.max(1_000, Math.trunc(parseNumber(env.PROXY_SESSION_CHANNEL_LEASE_KEEPALIVE_MS, 15_000))),
     codexUpstreamWebsocketEnabled: parseBoolean(env.CODEX_UPSTREAM_WEBSOCKET_ENABLED, false),
     responsesCompactFallbackToResponsesEnabled: parseBoolean(env.RESPONSES_COMPACT_FALLBACK_TO_RESPONSES_ENABLED, false),
+    protocolRoutingMode: protocolRoutingModes.find((mode) => mode === protocolRoutingMode) ?? 'default',
     disableCrossProtocolFallback: parseBoolean(env.DISABLE_CROSS_PROTOCOL_FALLBACK, false),
     proxyDebugTraceEnabled: parseBoolean(env.PROXY_DEBUG_TRACE_ENABLED, false),
     proxyDebugCaptureHeaders: parseBoolean(env.PROXY_DEBUG_CAPTURE_HEADERS, true),

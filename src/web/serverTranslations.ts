@@ -8,6 +8,7 @@ export const serverTranslations: Record<string, string> = {
   '{0} 协议支持情况未知，优先同协议，已后移': 'Lower priority because support for {0} is unknown',
   '{0} 协议不支持当前请求，优先同协议，已后移': 'Lower priority because this channel cannot handle the request with {0}',
   '没有已确认支持 {0} 协议的可用通道': 'No available channels with confirmed support for {0}',
+  '请求协议无效或尝试将协议预览保存为通用快照': 'Invalid protocol or an attempt to save a protocol preview as a general snapshot',
   // 官方 API Key 余额
   '连接已保存，{0}': 'Connection saved. {0}',
   '连接已保存，站点已禁用，未刷新余额': 'Connection saved. The balance was not refreshed because the site is disabled.',

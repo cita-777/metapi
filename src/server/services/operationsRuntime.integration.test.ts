@@ -69,6 +69,37 @@ describe('operations runtime persistence',()=>{
     const rows:Array<{key:string;value:string}>=await database.db.select().from(database.schema.settings).all();hydration.applyRuntimeSettings(new Map(rows.map((row)=>[row.key,row.value])));expect(config).toMatchObject(fields);
     Object.assign(config,structuredClone(baseline.config)); const result=await backup.importBackup(saved as unknown as Record<string,unknown>);expect(result.outcome).toBe('complete');expect(config).toMatchObject(fields);
   });
+  it('协议选路与端点回退独立持久化，启动、备份和恢复默认都走同一注册表', async () => {
+    const { db, schema } = database;
+    const { applyRuntimeSettings } = await import('../runtimeSettingsHydration.js');
+    const { readProtocolRoutingMode } = await import('./channelProtocolSupport.js');
+    const fields = { protocolRoutingMode: 'strict', disableCrossProtocolFallback: true };
+    const result = await runtime.saveRuntimeSettings(fields, '127.0.0.1');
+    expect(result).toMatchObject({
+      ...fields, success: true, restartRequired: false, persistedValues: fields, effectiveValues: fields,
+    });
+    expect((await db.select().from(schema.events).get()).message).toContain('协议选路');
+    const saved = await backup.exportBackup('preferences');
+    expect(saved.preferences?.settings).toContainEqual({ key: 'protocol_routing_mode', value: 'strict' });
+    const rows: Array<{ key: string; value: string }> = await db.select().from(schema.settings).all();
+    Object.assign(config, structuredClone(baseline.config));
+    applyRuntimeSettings(new Map(rows.map(({ key, value }) => [key, value])));
+    expect(readProtocolRoutingMode()).toBe('strict');
+
+    await runtime.saveRuntimeSettings({ protocolRoutingMode: 'default' }, '127.0.0.1');
+    expect(readProtocolRoutingMode()).toBe('default');
+    expect(config.disableCrossProtocolFallback).toBe(true);
+    await backup.importBackup({ ...saved });
+    expect(readProtocolRoutingMode()).toBe('strict');
+    const preferences = (settings: Array<{ key: string; value: unknown }>) =>
+      backup.importBackup({ ...saved, preferences: { settings } });
+    await preferences([{ key: 'workspace_name', value: 'legacy' }]);
+    expect(readProtocolRoutingMode()).toBe('strict');
+    await expect(preferences([{ key: 'protocol_routing_mode', value: 'bad' }])).rejects.toMatchObject({ statusCode: 400 });
+    expect(await runtime.readRuntimeSettings()).toMatchObject({
+      protocolRoutingMode: 'strict', persistedValues: { protocolRoutingMode: 'strict' },
+    });
+  });
   it('retains every pending field when successive changes to the same runtime group fail', async () => {
     effects.checkin.mockImplementation(() => { throw new Error('scheduler unavailable'); });
     await runtime.saveRuntimeSettings({ checkinEnabled: false }, '127.0.0.1');

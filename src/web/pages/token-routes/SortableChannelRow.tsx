@@ -85,6 +85,9 @@ export function SortableChannelRow({
   };
 
   const decisionState = getChannelDecisionState(decisionCandidate, channel, isExactRoute, loadingDecision);
+  const protocolReason = decisionCandidate?.protocolDisposition && (
+    <div className="help-text">{decisionCandidate.reason}</div>
+  );
   const tokenBinding = describeTokenBinding(
     tokenOptions,
     activeTokenId,
@@ -226,6 +229,7 @@ export function SortableChannelRow({
               ) : null}
             </div>
 
+            {protocolReason}
             {routeUnitMemberSummaryText ? (
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 11, color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
@@ -463,6 +467,7 @@ export function SortableChannelRow({
           </>
         ) : null}
 
+        {protocolReason}
         {routeUnitMemberSummaryText ? (
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, width: '100%', flexWrap: 'wrap' }}>
             <span style={{ fontSize: 11, color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
