@@ -451,7 +451,7 @@ export function RouteInspector({
                 patch({ modelId: `re:${text}` });
               } else setExactModel(text);
             }}
-            placeholder={typed.mode === 'regex' ? '^claude-.*-sonnet$' : 'gpt-5*'}
+            placeholder={typed.mode === 'regex' ? '^claude-sonnet-' : 'gpt-5*'}
             autoComplete="off"
             spellCheck={false}
             className="font-mono text-control md:text-control"

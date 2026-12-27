@@ -14,15 +14,16 @@
 
 ## 当前支持的 provider
 
-| Provider | 对应平台 | 自动创建的站点名 | 典型用途 |
+| Provider | 对应平台 | 自动创建的站点名 | 使用说明 |
 |------|------|------|------|
 | Codex | `codex` | `ChatGPT Codex OAuth` | 直接用 Codex 账号授权 |
-| Claude | `claude` | `Anthropic Claude OAuth` | 直接用 Claude / Anthropic 账号授权 |
-| Antigravity | `antigravity` | `Google Antigravity OAuth` | 复用 Antigravity 账号授权 |
+| Claude | `claude` | `Anthropic Claude OAuth` | 第三方应用请使用 API Key 或受支持的云服务 |
+| Antigravity | `antigravity` | `Google Antigravity OAuth` | 凭据的使用范围受 Google 附加条款约束 |
 
----
+页面列出的是 Metapi 中的连接类型。使用前请核对提供方对账号和使用场景的授权范围。
 
-可用性取决于提供方对账号类型和使用方式的要求。使用第三方应用时，请先确认提供方允许该场景。仅需标准模型调用时优先使用官方 API Key。
+- **Claude**　[Anthropic 的 OAuth 使用规则](https://code.claude.com/docs/en/legal-and-compliance)不允许第三方产品提供 Claude.ai 登录、使用个人订阅凭据代用户转发请求，或收集、保存、中转 Claude.ai 凭据和会话令牌。接入模型时，请使用 Claude Console 签发的 API Key 或 Anthropic 支持的云服务。
+- **Antigravity**　[Google Antigravity 附加条款第 6 项](https://antigravity.google/terms/)禁止在官方运行时之外的第三方软件中直接使用 Antigravity 权益或凭据，也禁止将其运行时改作外部智能体或推理后端的模型代理，或在多人间共享、汇集、转售个人权益。通过 Gemini for business 或 Google Cloud Platform 使用时，请核对管理员接受或签署的适用条款。
 
 ## 授权前的准备
 
@@ -91,7 +92,7 @@ Metapi 会同时给出：
 |------|------|------|------|
 | 普通站点 + Session | 站点与连接（2.x）或连接管理（1.x） | 有后台面板，需要签到、余额、账号令牌管理 | New API（含 AnyRouter）、Sub2API |
 | 普通站点 + API Key | 站点与连接（2.x）或站点管理中的「添加 Key」（1.x） | 只关心代理调用和模型列表 | OpenAI-compatible、Claude-compatible、CPA |
-| OAuth 连接 | OAuth 管理 | 需要 provider 官方授权、刷新、重绑 | Codex、Claude、Antigravity |
+| OAuth 连接 | OAuth 管理 | 在提供方允许的范围内授权、刷新、重绑 | 见[各提供方的使用说明](#当前支持的-provider) |
 
 面板与兼容接口的配置步骤见[上游接入](/upstream-integration)。
 

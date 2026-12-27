@@ -74,17 +74,28 @@ it('关闭开关后新增的连接保持停用', async () => {
   expect(create.mock.calls[0][0]).toMatchObject({ status: 'disabled', displayName: '新连接' });
 });
 
-it('没有模型列表接口的编程套餐按预设补录推荐模型并跳过验证', async () => {
+it('DeepSeek 新连接按预设补录推荐模型并跳过验证', async () => {
   vi.mocked(api.getManagementSites).mockResolvedValue([{ ...site, url: 'https://api.deepseek.com/v1' }]);
   const create = vi.spyOn(api, 'addManagementAccount').mockResolvedValue(saved);
   const addModels = vi.spyOn(api, 'addAccountAvailableModels').mockResolvedValue({ success: true });
   const { close } = await openEditor();
-  expect(screen.getByText(/已填好.*的推荐模型/)).toBeTruthy();
   fillKey('sk-new');
   add();
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
   expect(create.mock.calls[0][0]).toMatchObject({ skipModelFetch: true });
-  expect(addModels).toHaveBeenCalledWith(saved.id, expect.arrayContaining([expect.stringContaining('deepseek')]), expect.anything());
+  expect(addModels).toHaveBeenCalledWith(saved.id, ['deepseek-flash', 'deepseek-v4-pro'], expect.anything());
+});
+
+it('旧 MiniMax 站点新建连接时读取模型列表，不把推荐项写成手动模型', async () => {
+  vi.mocked(api.getManagementSites).mockResolvedValue([{ ...site, url: 'https://api.minimaxi.com' }]);
+  const create = vi.spyOn(api, 'addManagementAccount').mockResolvedValue(saved);
+  const addModels = vi.spyOn(api, 'addAccountAvailableModels').mockResolvedValue({ success: true });
+  const { close } = await openEditor();
+  fillKey('sk-new');
+  add();
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(create.mock.calls[0][0].skipModelFetch).not.toBe(true);
+  expect(addModels).not.toHaveBeenCalled();
 });
 
 it('只支持授权的内置站点不进入普通编辑器，也不请求订阅提供商', async () => {

@@ -273,7 +273,7 @@ export function ConnectionEditor({
   const modelKeyCreation = useModelKeyCreation(managed ? Number(siteId) : 0);
   const panel = !managed && modes.includes("session");
   const sub2api = selectedSite?.platform === "sub2api";
-  // 编程套餐类站点没有模型列表接口：按预设填好推荐模型并跳过验证，否则无法添加或编辑。
+  // 仅新建且默认跳过模型列表的预设会预填模型。
   const detectedPreset =
     apiKeyMode && selectedSite
       ? detectSiteInitializationPreset(selectedSite.url, selectedSite.platform)
@@ -283,7 +283,8 @@ export function ConnectionEditor({
   const skipModelFetch =
     apiKeyMode && !managed &&
     (draft.skipModelFetch ??
-      Boolean(detectedPreset?.recommendedSkipModelFetch));
+      Boolean(detectedPreset?.recommendedSkipModelFetch ||
+        (value && detectedPreset?.skipModelValidationOnKeyChange)));
   const manualModels = editedModels ?? preset?.recommendedModels ?? [];
   const keys = apiKeyMode ? parseBatchApiKeys(draft.accessToken) : [];
   const batch = !value && !saved && keys.length > 1;
@@ -1085,7 +1086,7 @@ export function ConnectionEditor({
       {panel && userIdRequired && userIdField}
       {preset && skipModelFetch && (
         <p role="status" className="text-xs text-muted-foreground">
-          已填好 <span translate="no">{preset.label}</span> 的推荐模型，可以在高级设置里修改
+          已填好 <span>{preset.label}</span> 的推荐模型，可以在高级设置里修改
         </p>
       )}
       {sub2api && draft.mode === "session" && (

@@ -706,7 +706,10 @@ export function SiteEditor({
       }}
     >
       {!value && (
-        <Field label="常用服务">
+        <Field
+          label="常用服务"
+          hint={getSiteInitializationPreset(draft.initializationPresetId)?.description}
+        >
           <Choice
             label="常用服务"
             value={draft.initializationPresetId}

@@ -77,12 +77,12 @@
 
 现在 AI 生态里有越来越多基于 New API 系列的聚合中转站，要管理多个站点的余额、模型列表和 API 密钥，往往既分散又费时。
 
-**Metapi** 作为这些中转站之上的**元聚合层（Meta-Aggregation Layer）**，把多个站点统一到 **一个入口（可按项目配置多个下游 API Key）**——下游所有工具（Cursor、Claude Code、Codex、Open WebUI 等）即可无感接入全部模型。当前支持的上游范围已经不止传统聚合面板，还包括：
+**Metapi** 作为这些中转站之上的**元聚合层（Meta-Aggregation Layer）**，把多个站点统一到 **一个入口（可按项目配置多个下游 API Key）**。兼容的客户端可通过这个入口调用密钥有权使用的模型。
 
 - 聚合面板： [New API](https://github.com/QuantumNous/new-api)、[AnyRouter](https://anyrouter.top)、[Sub2API](https://github.com/Wei-Shaw/sub2api)
-- 通用兼容接口：OpenAI / Claude / Gemini compatible endpoints，以及 `cliproxyapi` / CPA、[OpenRouter](https://openrouter.ai)、[OrcaRouter](https://www.orcarouter.ai)、[Cheaper Inference](https://cheaperinference.com)、[Nodecode](https://nodecode.ai/abliterated)
-- 官方预设：阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot(Kimi)，MiniMax，ModelScope，OpenRouter，OrcaRouter，无限星河，Cheaper Inference，Nodecode
-- OAuth 连接：Codex、Claude、Antigravity
+- 通用兼容接口包括 OpenAI / Claude / Gemini、`cliproxyapi` / CPA、[OpenRouter](https://openrouter.ai)、[OrcaRouter](https://docs.orcarouter.ai/integrations/overview)、[Cheaper Inference](https://cheaperinference.com)、[Nodecode](https://nodecode.ai/docs/cyber-litellm)
+- 内置预设涵盖 DeepSeek、Kimi 国内站和国际站、MiniMax、ModelScope、OpenRouter、OrcaRouter、无限星河、Cheaper Inference、Nodecode，以及阿里云、智谱、豆包的 Coding Plan。个人编程套餐限本人在各厂商支持的工具中使用，配置预设不代表获得中转授权。
+- OAuth 管理列出 Codex、Claude 和 Antigravity。[Anthropic](https://code.claude.com/docs/en/legal-and-compliance) 不允许第三方产品提供 Claude.ai 登录或代用户转发个人订阅请求。[Google Antigravity 附加条款](https://antigravity.google/terms/)限制在官方运行时外复用凭据及用作模型代理。
 
 详细接法见 [上游接入](./docs/upstream-integration.md) 与 [OAuth 管理](./docs/oauth.md)。
 
@@ -210,7 +210,7 @@
 
 ### 🌐 统一代理网关
 
-- 兼容 **OpenAI** 与 **Claude** 下游格式，对接所有主流客户端
+- 兼容 **OpenAI** 与 **Claude** 下游格式，客户端需能将请求发往 Metapi
 - 支持 Responses / Chat Completions / Messages / Completions（Legacy）/ Embeddings / Images / Models，以及标准 `/v1/files` 文件接口
 - 完整的 SSE 流式传输支持，自动格式转换（OpenAI ⇄ Claude）
 
@@ -240,7 +240,7 @@
 | **Cheaper Inference** | `cheaperinference` | 官方 OpenAI 兼容网关 |
 | **Nodecode** | `nodecode` | 官方 OpenAI 兼容网关 |
 
-各平台适配器覆盖模型枚举、代理接入等通用能力；余额查询和 Token 管理仅在上游提供相应接口的平台可用（OrcaRouter、Cheaper Inference、Nodecode 目前不提供这两项能力）；登录、签到、用户信息等能力按平台而异。
+各平台适配器覆盖模型发现、代理接入等通用能力。Metapi 暂未接入 OrcaRouter、Cheaper Inference 和 Nodecode 的余额查询及上游令牌管理。登录、签到和用户信息等能力因平台而异。
 
 ### 👥 账号与 Token 管理
 

@@ -349,6 +349,52 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get()).toMatchObject({ enabled: false });
   });
 
+  it.each([true, false])('来源暂时失效时保留群组配置，恢复后只补通道（启用=%s）', async (enabled) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'source', url: 'http://127.0.0.1', platform: 'openai',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: '', apiToken: 'mock-key',
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'mimo-v2', available: true }).run();
+    const source = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'mimo-v2', displayName: 'MiMo', displayIcon: 'Xiaomi', routingStrategy: 'round_robin', enabled,
+    }).returning().get();
+    const group = await db.insert(schema.tokenRoutes).values({
+      routeMode: 'explicit_group', modelPattern: 'group', displayName: 'group',
+    }).returning().get();
+    const link = await db.insert(schema.routeGroupSources).values({
+      groupRouteId: group.id, sourceRouteId: source.id,
+    }).returning().get();
+    const pattern = await db.insert(schema.tokenRoutes).values({ modelPattern: 'mimo-*' }).returning().get();
+    const count = enabled ? 2 : 1;
+    const stable = { createdRoutes: 0, removedRoutes: 0, createdChannels: 0, removedChannels: 0 };
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject({ ...stable, createdChannels: count });
+    await db.update(schema.tokenRoutes).set({ decisionSnapshot: '{"selectedChannelId":1}' }).run();
+    await db.update(schema.accounts).set({ status: 'expired' }).run();
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject({
+      ...stable, models: 0, removedChannels: count, patternRouteRemovedChannels: count - 1,
+    });
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject(stable);
+    expect(await db.select().from(schema.routeChannels).all()).toEqual([]);
+    expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, source.id)).get()).toEqual(source);
+    expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, group.id)).get())
+      .toMatchObject({ decisionSnapshot: null });
+    expect(await db.select().from(schema.routeGroupSources).all()).toEqual([link]);
+
+    await db.update(schema.accounts).set({ status: 'active' }).run();
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject({
+      ...stable, createdChannels: count, patternRouteCreatedChannels: count - 1,
+    });
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject(stable);
+    expect((await db.select().from(schema.routeChannels).orderBy(schema.routeChannels.routeId).all()).map((row) => row.routeId))
+      .toEqual(enabled ? [source.id, pattern.id] : [source.id]);
+    expect(await db.select().from(schema.routeGroupSources).all()).toEqual([link]);
+    await db.delete(schema.routeGroupSources).run();
+    await db.update(schema.accounts).set({ status: 'expired' }).run();
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject({ ...stable, removedRoutes: 1, removedChannels: count });
+  });
+
   it('removes stale pattern-group channels when automatic rebuild deletes exact routes', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'site-stale-pattern',

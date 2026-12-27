@@ -1,3 +1,5 @@
+import { eq, inArray, or } from 'drizzle-orm';
+import { db, schema } from '../db/index.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
 import {
   rebuildTokenRoutesFromAvailability,
@@ -9,9 +11,28 @@ export async function rebuildRoutesOnly(options: RebuildTokenRoutesOptions = {})
   return rebuildTokenRoutesFromAvailability(options);
 }
 
-export async function rebuildRoutesBestEffort() {
+/** 级联删除前记下受影响的群组来源。账号已经失效时，通道可能已被清空，只剩模型记录。 */
+export async function listOwnerSourceRouteIds(owner: { accountId: number } | { siteId: number }, database = db): Promise<number[]> {
+  const { accounts, accountTokens, routeChannels, tokenRoutes, routeGroupSources, modelAvailability, tokenModelAvailability } = schema;
+  const owners = database.select({ id: accounts.id }).from(accounts)
+    .where('siteId' in owner ? eq(accounts.siteId, owner.siteId) : eq(accounts.id, owner.accountId));
+  const rows: Array<{ id: number }> = await database.selectDistinct({ id: tokenRoutes.id }).from(tokenRoutes)
+    .innerJoin(routeGroupSources, eq(routeGroupSources.sourceRouteId, tokenRoutes.id))
+    .where(or(
+      inArray(tokenRoutes.id, database.select({ id: routeChannels.routeId }).from(routeChannels)
+        .where(inArray(routeChannels.accountId, owners))),
+      inArray(tokenRoutes.modelPattern, database.select({ name: modelAvailability.modelName }).from(modelAvailability)
+        .where(inArray(modelAvailability.accountId, owners))),
+      inArray(tokenRoutes.modelPattern, database.select({ name: tokenModelAvailability.modelName }).from(tokenModelAvailability)
+        .innerJoin(accountTokens, eq(accountTokens.id, tokenModelAvailability.tokenId))
+        .where(inArray(accountTokens.accountId, owners))),
+    )).all();
+  return rows.map((row) => row.id);
+}
+
+export async function rebuildRoutesBestEffort(options: RebuildTokenRoutesOptions = {}) {
   try {
-    await rebuildRoutesOnly();
+    await rebuildRoutesOnly(options);
     return true;
   } catch (error) {
     console.warn('[route-refresh] 重建路由失败', error);

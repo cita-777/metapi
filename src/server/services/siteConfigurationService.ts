@@ -24,7 +24,7 @@ import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import { invalidateOriginalContentSites } from './originalContentSites.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
-import { rebuildRoutesBestEffort } from './routeRefreshWorkflow.js';
+import { listOwnerSourceRouteIds, rebuildRoutesBestEffort } from './routeRefreshWorkflow.js';
 
 const retiredPlatformMessage = '该上游平台已停止支持';
 
@@ -351,21 +351,21 @@ export async function restoreOauthProviderSite(id: number): Promise<SiteResult<{
 }
 
 async function deleteSiteRow(tx: typeof db, id: number) {
+  const sourceIds = await listOwnerSourceRouteIds({ siteId: id }, tx);
   await tx.delete(schema.sites).where(eq(schema.sites.id, id)).run();
   await removeLegacyPayloadRegistration(tx, id);
+  return sourceIds;
 }
 
 export async function deleteSiteConfiguration(id: number, ordinaryOnly = false) {
-  const deleted = await writeSite(async (tx) => {
+  const sourceIds = await writeSite(async (tx) => {
     if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return false;
-    await deleteSiteRow(tx, id);
-    return true;
+    return deleteSiteRow(tx, id);
   });
-  if (!deleted) return false;
+  if (!sourceIds) return false;
   forgetLegacyPayloadSite(id);
   invalidateSiteCaches();
-  // 通道随连接一起删除，重建后不会留下没有通道的路由。
-  await rebuildRoutesBestEffort();
+  await rebuildRoutesBestEffort({ deletedOwnerSourceIds: new Set(sourceIds) });
   return true;
 }
 
@@ -379,15 +379,17 @@ export function isSiteBatchAction(action: string): action is SiteBatchAction {
 export async function batchUpdateSiteConfigurations(ids: number[], action: SiteBatchAction, ordinaryOnly = false) {
   const successIds: number[] = [];
   const failedItems: Array<{ id: number; message: string }> = [];
+  const deletedOwnerSourceIds = new Set<number>();
   const status: SiteStatus | undefined = action === 'enable' ? 'active' : action === 'disable' ? 'disabled' : undefined;
   for (const id of ids) {
     try {
+      let sourceIds: number[] = [];
       const name = await writeSite(async (tx) => {
         const site = await tx.select({ name: schema.sites.name }).from(schema.sites).where(eq(schema.sites.id, id)).get();
         if (!site) return undefined;
         if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) throw new Error(sharedOAuthSiteMessage);
         if (action === 'delete') {
-          await deleteSiteRow(tx, id);
+          sourceIds = await deleteSiteRow(tx, id);
         } else {
           const result = await tx.update(schema.sites)
             .set({ ...(status ? { status } : { useSystemProxy: action === 'enableSystemProxy' }), updatedAt: new Date().toISOString() })
@@ -401,7 +403,10 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
         failedItems.push({ id, message: '站点不存在' });
         continue;
       }
-      if (action === 'delete') forgetLegacyPayloadSite(id);
+      if (action === 'delete') {
+        forgetLegacyPayloadSite(id);
+        for (const sourceId of sourceIds) deletedOwnerSourceIds.add(sourceId);
+      }
       if (status) await logSiteStatusChange(id, name, status);
       successIds.push(id);
     } catch (error) {
@@ -409,7 +414,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
     }
   }
   invalidateSiteCaches();
-  if (action === 'delete' && successIds.length > 0) await rebuildRoutesBestEffort();
+  if (action === 'delete' && successIds.length > 0) await rebuildRoutesBestEffort({ deletedOwnerSourceIds });
   return { success: true, successIds, failedItems };
 }
 
