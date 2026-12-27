@@ -70,7 +70,7 @@ type SiteProxySnapshot = {
 };
 
 let siteProxyCache: SiteProxySnapshot | undefined;
-let siteProxyRefresh: Promise<SiteProxySnapshot> | undefined;
+let siteProxyRefresh: { startedAt: number; promise: Promise<SiteProxySnapshot> } | undefined;
 
 const dispatcherCache = new Map<string, Dispatcher>();
 
@@ -123,12 +123,14 @@ async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxySnap
   if (siteProxyCache && nowMs - siteProxyCache.loadedAt < SITE_PROXY_CACHE_TTL_MS) {
     return siteProxyCache;
   }
-  if (siteProxyRefresh) return siteProxyRefresh;
+  if (siteProxyRefresh && nowMs - siteProxyRefresh.startedAt < SITE_PROXY_CACHE_TTL_MS) {
+    return siteProxyRefresh.promise;
+  }
 
-  const refresh = loadSiteProxyRows(nowMs);
+  const refresh = { startedAt: nowMs, promise: loadSiteProxyRows(nowMs) };
   siteProxyRefresh = refresh;
-  const snapshot = await refresh;
-  // 失效后可能已有新查询，旧查询只能返回给当时的调用方。
+  const snapshot = await refresh.promise;
+  // 过期或主动失效后可能已有新查询，旧查询只能返回给当时的调用方。
   if (siteProxyRefresh === refresh) {
     siteProxyCache = snapshot;
     siteProxyRefresh = undefined;
