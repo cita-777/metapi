@@ -465,6 +465,48 @@ it.each(['换成 API Key', '站点换址', '删除账号'])('批量健康检查�
   }
 });
 
+it('站点禁用后单个刷新保留上次余额，未报告的累计消费和总额度仍为 null', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({ ...source, id: 1 }).run();
+  const amounts = { balance: 0.5, used: null, quota: null };
+  expect((await post('/api/accounts/1/balance')).json()).toMatchObject(amounts);
+
+  await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+  const skipped = await post('/api/accounts/1/balance');
+  expect(skipped.statusCode).toBe(200);
+  expect(skipped.json()).toMatchObject({ ...amounts, skipped: true, reason: 'site_disabled' });
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['apikey', true, 'healthy', '模型探测成功'],
+  ['apikey', false, 'unknown', '尚未检测'],
+  ['session', false, 'unknown', '尚未检测'],
+] as const)('禁用站点后刷新余额再启用，%s 连接按已有探测结果显示状态（有模型：%s）', async (mode, hasModels, state, reason) => {
+  const { db, schema } = database;
+  const credentials = mode === 'apikey' ? source : { siteId: 1, accessToken: 'example-session' };
+  await db.insert(schema.accounts).values({ ...credentials, id: 1 }).run();
+  if (hasModels) {
+    await db.insert(schema.modelAvailability).values({ accountId: 1, modelName: 'example-model', available: true }).run();
+  }
+  const health = async (query = 'refresh=1') => (await app.inject({ url: '/api/accounts?' + query })).json().accounts[0].runtimeHealth;
+  await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+  expect((await post('/api/accounts/1/balance')).json()).toMatchObject({ skipped: true, reason: 'site_disabled' });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(await health()).toMatchObject({ state: 'disabled', source: 'system' });
+
+  await db.update(schema.sites).set({ status: 'active' }).where(eq(schema.sites.id, 1)).run();
+  const expected = { state, reason, checkedAt: null };
+  expect(await health()).toMatchObject(expected);
+  if (mode === 'apikey') {
+    expect((await post('/api/accounts/1/balance')).json()).toMatchObject({ balance: 0.5 });
+  }
+  expect(await health('view=management')).toMatchObject(expected);
+
+  await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, 1)).run();
+  expect(await health()).toMatchObject({ state: 'disabled', source: 'system' });
+});
+
 it('站点已禁用、仅代理的连接在批量刷新时列出原因，单独刷新仍返回 200 和跳过回执', async () => {
   const { db, schema } = database;
   await db.insert(schema.sites).values([
