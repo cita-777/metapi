@@ -84,6 +84,11 @@ describe('management resource projections', () => {
       checkinDetection: null, apiEndpoints: [{ url: 'https://fallback.example.test', enabled: false }],
     }]);
     const url = '/api/sites/' + response.json().id;
+    const renamed = await app.inject({ method: 'PUT', url: url + '?scope=ordinary', headers, payload: { name: 'Renamed' } });
+    expect(renamed.statusCode, renamed.body).toBe(200);
+    expect((await app.inject({ url: url + '?view=management', headers })).json()).toMatchObject({
+      name: 'Renamed', preserveOriginalContent: true,
+    });
     const invalid = await app.inject({ method: 'PUT', url, headers, payload: { preserveOriginalContent: 'true' } });
     expect(invalid.statusCode).toBe(400);
     const updated = await app.inject({ method: 'PUT', url, headers, payload: { preserveOriginalContent: false } });
