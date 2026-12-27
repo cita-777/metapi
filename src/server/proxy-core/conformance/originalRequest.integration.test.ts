@@ -7,6 +7,7 @@ import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
+import { createRouteApp } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 
 const harness = useProxyConformance();
@@ -118,6 +119,24 @@ it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
   const { key } = await fixture(format, false);
   await post(key.key, downstreamPath(format, model, false), sample(format));
   expect(sent.map(({ bytes }) => hash(bytes))).toMatchSnapshot();
+});
+
+it('管理接口开启保留原文后，下一次请求立即原样发送', async () => {
+  const { key } = await fixture('messages', false);
+  const { mayHaveOriginalContentSite } = await import('../../services/originalContentSites.js');
+  const admin = await createRouteApp((await import('../../routes/api/sites.js')).sitesRoutes);
+  const [site] = (await admin.inject({ url: '/api/sites?view=management' })).json();
+  const text = sample('messages');
+  await post(key.key, '/v1/messages', text);
+  expect(sent[0].bytes.toString()).not.toBe(text);
+  await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
+
+  const saved = await admin.inject({
+    method: 'PUT', url: `/api/sites/${site.id}?view=management&scope=ordinary`, payload: { preserveOriginalContent: true },
+  });
+  expect(saved.statusCode).toBe(200);
+  await post(key.key, '/v1/messages', text);
+  expect(sent[1].bytes.toString()).toBe(text);
 });
 
 it.each([

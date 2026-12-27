@@ -4,8 +4,8 @@ import { originalRequestText, registerOriginalRequestCapture } from './originalR
 import { decideOriginalRequest, prepareOriginalRequest, serializeProxyRequest } from './originalRequest.js';
 import { patchOriginalModel } from './originalModel.js';
 
-const enabled = vi.hoisted(() => vi.fn().mockResolvedValue(false));
-vi.mock('../services/siteProxy.js', () => ({ hasOriginalContentSite: enabled }));
+const enabled = vi.hoisted(() => vi.fn().mockReturnValue(false));
+vi.mock('../services/originalContentSites.js', () => ({ mayHaveOriginalContentSite: enabled }));
 
 const path = '/v1/messages';
 const source = ' \n{ "model": "same", "other": {"value": 1e0} }';
@@ -91,7 +91,7 @@ it('不保留未开启的正文，复用解析与校验，并在发送或响应�
   });
   try {
     expect((await send(source)).body).toBe('skipped');
-    enabled.mockResolvedValue(true);
+    enabled.mockReturnValue(true);
     expect((await send(source)).json()).toEqual({
       first: source, second: JSON.stringify(JSON.parse(source)), copy: '{"value":3}', edited: '{"model":"same","other":{"value":2}}',
       renewed: JSON.stringify(JSON.parse(source)), replaced: JSON.stringify(JSON.parse(source)),
