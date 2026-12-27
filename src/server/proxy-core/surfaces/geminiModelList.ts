@@ -102,7 +102,7 @@ export async function selectGeminiListSource(
     if (forcedChannelId !== null && page.channelId !== forcedChannelId) return null;
     if (!await isModelAllowedByPolicyOrAllowedRoutes(page.model, policy)) return null;
     const selected = await tokenRouter.selectPreferredChannel(
-      page.model, page.channelId, policy, excludeChannelIds, page.accountId,
+      page.model, page.channelId, policy, excludeChannelIds, { pinnedAccountId: page.accountId },
     );
     if (!selected) return null;
     const source = prepareListSource(page.model, selected);
@@ -114,7 +114,7 @@ export async function selectGeminiListSource(
     return source && prepareListSource(source.model, source.selected);
   }
   for (const model of candidates) {
-    const selected = await tokenRouter.selectPreferredChannel(model, forcedChannelId, policy, excludeChannelIds);
+    const selected = await tokenRouter.selectPreferredChannel(model, forcedChannelId, policy, excludeChannelIds, { forced: true });
     if (selected) return prepareListSource(model, selected);
   }
   return null;

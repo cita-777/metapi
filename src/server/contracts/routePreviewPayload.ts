@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { conversationProtocols } from '../../shared/tokenRouteContract.js';
 
 const previewChannel = z
   .object({
@@ -30,6 +31,7 @@ export const routePreviewPayloadSchema = z
       })
       .strict(),
     model: z.string().trim().min(1).max(500),
+    protocol: z.enum(conversationProtocols).optional(),
     iterations: z.number().int().min(1).max(1000),
     seed: z.number().int().optional(),
   })

@@ -1,6 +1,7 @@
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
+import type { ProtocolRoutingMode } from '../../shared/tokenRouteContract.js';
 
-export type ProtocolRoutingMode = 'default' | 'prefer' | 'strict';
+export type { ProtocolRoutingMode } from '../../shared/tokenRouteContract.js';
 
 export interface ProtocolRequestConstraints {
   hasRemoteDocumentUrl?: boolean;

@@ -1204,6 +1204,7 @@ export const serverTranslations: Record<string, string> = {
   '{0} 已启用，关联账号状态不变': '{0} enabled. Linked account statuses are unchanged',
   '统计投影正在其他实例运行，请稍后重试清理': 'Analytics projection is running on another instance. Retry cleanup later',
   '指定通道 #{0} 当前不可用，固定通道模式不会自动切换其他通道': 'Specified channel #{0} is unavailable; fixed-channel mode will not switch to another channel',
+  '指定通道 #{0} 当前不可用或未确认支持 {1} 协议，固定通道模式不会自动切换其他通道': 'Specified channel #{0} is unavailable or its support for the {1} protocol is unconfirmed. Fixed-channel mode will not switch to another channel.',
 
   // 更新中心补充说明（updateCenter*.ts）
   '目标版本不支持数据库已经执行或尝试的 schema / migration；请等待包含这些迁移的正式版，或由管理员手动恢复匹配的数据库备份。': 'Target version does not support database schemas or migrations already applied or attempted. Wait for a release that includes them, or manually restore a matching database backup.',

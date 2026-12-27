@@ -10,6 +10,7 @@ export const settings: RuntimeSettingsView = {
   balanceCnyPerUsd: BALANCE_CNY_PER_USD.default, balanceRefreshCron: '', logCleanupCron: '', logCleanupUsageLogsEnabled: false,
   logCleanupProgramLogsEnabled: false, logCleanupRetentionDays: 30,
   modelAvailabilityProbeEnabled: false, codexUpstreamWebsocketEnabled: false,
+  protocolRoutingMode: 'default',
   responsesCompactFallbackToResponsesEnabled: false, disableCrossProtocolFallback: false,
   proxySessionChannelConcurrencyLimit: 0, proxySessionChannelQueueWaitMs: 0,
   proxyDebugTraceEnabled: false, proxyDebugCaptureHeaders: false,

@@ -37,7 +37,7 @@ export type SettingsField = {
   /** 0 有特殊含义时写在这里，例如“不限”。输入框留空就是 0。 */
   zero?: string;
   required?: boolean;
-  options?: Array<{ value: string; label: string }>;
+  options?: Array<{ value: string; label: string; hint?: string }>;
   /** 依赖其他字段时才显示，例如关闭清理后不显示清理时间。隐藏的字段不会提交。 */
   when?: (draft: SettingsDraft) => boolean;
   /** 机密字段可以随机生成一个，这样的字段不能清除。 */

@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
+import { protocolRoutingModes } from '../../shared/tokenRouteContract.js';
 const str = z.string();
 const num = z.number().finite();
 const flag = z.boolean();
 const runtimeSettingsFields = z.object({
+  protocolRoutingMode: z.enum(protocolRoutingModes),
   workspaceName: str, checkinEnabled: flag, defaultRoutePreset: z.enum(['balanced', 'stable', 'cost']),
   proxyRequestTimeoutSec: num, proxyMaxChannelAttempts: num, proxyGlobalConcurrencyLimit: num,
   notifyEnabled: flag, notifyErrors: flag, notifyBalance: flag, notifyBalanceThresholdUsd: num,
@@ -22,8 +24,9 @@ const runtimeSettingsFields = z.object({
   proxyErrorKeywords: z.array(str), proxyEmptyContentFailEnabled: flag, proxyTokenMasked: str, globalBlockedBrands: z.array(str), globalAllowedModels: z.array(str),
   pendingFields: z.array(str).default([]), restartRequired: flag.default(false),
 });
-// 仅在读取旧服务端设置时补默认值，局部保存不能附带未编辑的汇率。
+// 只在读取设置时补默认值。局部保存不能给未修改的字段补值。
 export const runtimeSettingsSchema = runtimeSettingsFields.extend({
+  protocolRoutingMode: runtimeSettingsFields.shape.protocolRoutingMode.default('default'),
   balanceCnyPerUsd: runtimeSettingsFields.shape.balanceCnyPerUsd.default(BALANCE_CNY_PER_USD.default),
 });
 export type RuntimeSettingsView = z.infer<typeof runtimeSettingsSchema>;
