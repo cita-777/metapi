@@ -13,9 +13,10 @@ const session = (value: Partial<ManagementAccount> = {}) =>
 const saved = { success: true, id: 7, identityRevision: 3 };
 
 async function open(value?: ManagementAccount) {
-  server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' })] });
+  server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' })], 'GET /api/stats/proxy-logs': { items: [] } });
   const closed = vi.fn();
   renderPage(<ConnectionEditor value={value} onClose={closed} />);
+  if (value && screen.getByRole('button', { name: '站点和凭据' }).getAttribute('aria-expanded') === 'false') press('站点和凭据');
   await screen.findByRole('combobox', { name: '所属站点' });
   await waitFor(() => expect(screen.queryByText('正在读取…')).toBeNull());
   return closed;
@@ -23,10 +24,7 @@ async function open(value?: ManagementAccount) {
 const fill = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
-const openAdvanced = async () => {
-  press('高级设置');
-  await screen.findByRole('switch', { name: '启用连接' });
-};
+
 
 it('新建直接提示缺少 ID 时保留凭据，填好 ID 即可重试', async () => {
   server.on({
@@ -93,7 +91,6 @@ describe('更新账号连接的凭据', () => {
       'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
     });
     const closed = await open(session({ platformUserId: 41 }));
-    await openAdvanced();
     fill(/^平台用户 ID/, '42');
     fill('站点级访问令牌', 'session-value');
     press('保存更改');
@@ -113,7 +110,6 @@ describe('更新账号连接的凭据', () => {
       'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
     });
     const closed = await open(session({ status: 'disabled' }));
-    await openAdvanced();
     fill(/^平台用户 ID/, '42');
     fill('站点级访问令牌', 'session-value');
     press('保存更改');
@@ -129,7 +125,6 @@ describe('更新账号连接的凭据', () => {
 
   it('只改平台用户 ID、没有填凭据时说明要一起填，不发请求', async () => {
     await open(session({ platformUserId: 41 }));
-    await openAdvanced();
     fill(/^平台用户 ID/, '42');
     press('保存更改');
     expect((await screen.findByRole('alert')).textContent).toBe('更换平台用户 ID 时，请同时填写新的凭据');
@@ -150,7 +145,6 @@ describe('更新账号连接的凭据', () => {
 
   it('API Key 连接不能改用账号密码登录，也不显示改不了的平台用户 ID', async () => {
     await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
-    await openAdvanced();
     expect(screen.queryByRole('button', { name: '账号密码' })).toBeNull();
     expect(screen.queryByLabelText(/^平台用户 ID/)).toBeNull();
   });
@@ -193,12 +187,14 @@ describe('更新账号连接的凭据', () => {
       'PUT /api/accounts/:id': saved,
     });
     const closed = vi.fn();
+    server.on({ 'GET /api/stats/proxy-logs': { items: [] } });
     renderPage(
       <ConnectionEditor
         value={account({ id: 7, identityRevision: 3, displayName: 'DeepSeek', site: site({ id: 1, name: 'DeepSeek', url: 'https://api.deepseek.com/v1', platform: 'openai' }) })}
         onClose={closed}
       />,
     );
+    press('站点和凭据');
     await screen.findByRole('combobox', { name: '所属站点' });
     fill(/^API Key/, 'sk-preset-new');
     press('保存更改');
@@ -216,7 +212,7 @@ describe('更新账号连接的凭据', () => {
       'PUT /api/accounts/:id': saved,
     });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key', hasProxy: true }));
-    await openAdvanced();
+    press('代理');
     change();
     fill(/^API Key/, 'sk-new');
     press('保存更改');
@@ -232,7 +228,6 @@ describe('更新账号连接的凭据', () => {
       'PUT /api/accounts/:id': saved,
     });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
-    await openAdvanced();
     expect(screen.queryByRole('switch', { name: /^跳过模型列表验证/ })).toBeNull();
     fill(/^API Key/, 'sk-new');
     press('保存更改');
@@ -270,14 +265,17 @@ describe('更新账号连接的凭据', () => {
     expect(document.activeElement).toBe(input);
   });
 
-  it('编辑默认以站点命名的连接时，名称框显示与卡片一致的连接名，未改名时保留原名', async () => {
+  it('编辑默认以站点命名的连接时，抬头显示完整名称，只改备注保留原名', async () => {
     server.on({ 'PUT /api/accounts/:id': saved });
     const closed = await open(
       account({ id: 7, identityRevision: 3, displayName: '晨星 #2', site: site({ id: 1, name: '晨星' }) }),
     );
-    expect(screen.getByLabelText<HTMLInputElement>('连接名称').value).toBe('API Key #2');
+    expect(screen.getByLabelText<HTMLInputElement>('连接名称').value).toBe('晨星 #2');
+    expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
+    press('备注、排序和成本');
+    fill('备注', '只改备注');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ displayName: '晨星 #2' });
+    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ displayName: '晨星 #2', note: '只改备注' });
   });
 });

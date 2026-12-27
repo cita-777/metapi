@@ -1,4 +1,5 @@
 // 展示层统一规则：USD 使用 $；整数分组；KPI 从 1,000 起缩写。
+// 不足 1 美元按有效数字写，至少两位小数，一列金额才对得齐。
 // 完整金额用于 title，保留非缩写金额并去除浮点噪声，不参与计费计算。
 import { parseServerUtcDateTime } from './checkinLogTime.js';
 
@@ -42,7 +43,11 @@ export function formatCompactNumber(value: DisplayNumber): string {
   return isKnown(value) ? compact(value) : '未知';
 }
 
-export function formatUsd(value: DisplayNumber, options: { compact?: boolean; exact?: boolean } = {}): string {
+/** `decimals`：几笔金额要放在一起比时，用一样多的小数位。 */
+export function formatUsd(
+  value: DisplayNumber,
+  options: { compact?: boolean; exact?: boolean; decimals?: number } = {},
+): string {
   if (!isKnown(value)) return '未知';
   const abs = Math.abs(value);
   const sign = value < 0 ? '-' : '';
@@ -50,8 +55,10 @@ export function formatUsd(value: DisplayNumber, options: { compact?: boolean; ex
     ? abs > 0 && abs < 1 ? exactSmallMoney.format(abs) : exactMoney.format(abs)
     : options.compact && abs >= 1_000
       ? compact(abs, true)
+      : options.decimals !== undefined
+      ? abs.toFixed(options.decimals)
       : abs > 0 && abs < 1 && Number(abs.toPrecision(4)) < 1
-        ? smallMoney.format(abs)
+        ? smallMoney.format(abs).replace(/\.\d$/, '$&0')
         : money.format(abs);
   return `${sign}$${amount}`;
 }
@@ -68,15 +75,17 @@ const relativeUnits = [
   { unit: 'minute', seconds: 60 },
 ] as const;
 
-/** 距现在多久，例如“5分钟前”。按经过的时间算，不写“昨天”，以免和日历对不上。界面上把完整时间放在 title。 */
+/** 距现在多久，例如“5 分钟前”。按经过的时间算，不写“昨天”，以免和日历对不上。界面上把完整时间放在 title。 */
 export function formatRelativeTime(value: string | null | undefined, language: 'zh' | 'en' = 'zh', now = Date.now()): string {
   const date = parseServerUtcDateTime(value);
   if (!date) return value || '-';
   const elapsed = (date.getTime() - now) / 1000;
   const match = relativeUnits.find((entry) => Math.abs(elapsed) >= entry.seconds);
   if (!match) return language === 'zh' ? '刚刚' : 'just now';
-  return new Intl.RelativeTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US')
+  const text = new Intl.RelativeTimeFormat(language === 'zh' ? 'zh-CN' : 'en-US')
     .format(Math.trunc(elapsed / match.seconds), match.unit);
+  // 别处的数字和中文之间都空一格，这里也一样。
+  return language === 'zh' ? text.replace(/(\d)(?=\p{Script=Han})/u, '$1 ') : text;
 }
 
 /** 记录按天分组时的标题：今天、昨天，更早的写日期，不是今年的带年份。 */
@@ -89,12 +98,16 @@ export function formatDayLabel(value: string | null | undefined, language: 'zh' 
   // 夏令时切换的那天不是 24 小时，四舍五入到整天。
   const days = Math.round((midnight(date) - midnight(today)) / 86_400_000);
   if (days === 0 || days === -1) return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day');
+  // 中文的日期和星期连在一起不好读，中间空一格。
   return new Intl.DateTimeFormat(locale, {
     ...(date.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }),
     month: 'long',
     day: 'numeric',
     weekday: 'short',
-  }).format(date);
+  })
+    .formatToParts(date)
+    .map((part) => (language === 'zh' && part.type === 'weekday' ? ` ${part.value}` : part.value))
+    .join('');
 }
 
 export function formatDurationMs(value: DisplayNumber): string {

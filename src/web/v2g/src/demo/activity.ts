@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { ManagementAccount, ManagementToken } from '../../../../shared/managementResources';
+import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import type { InsightLog } from '../../../api';
 import type {
   AnnouncementItem,
@@ -120,7 +121,7 @@ export function demoEvents(
     .filter((row) => row.status === 'failed' && Date.parse(row.createdAt ?? '') >= week)
     .filter((_, index) => index % 6 === 0)
     .map((row) => event({
-      type: 'proxy', title: '代理全部失败', message: `模型=${row.modelRequested}, 原因=${row.errorMessage}`,
+      type: 'proxy', title: '代理全部失败', message: `模型=${row.modelRequested}, 原因=${parseProxyLogMetadata(row.errorMessage ?? '').messageText}`,
       level: 'error', relatedType: 'route', createdAt: row.createdAt,
     }));
   const synced = [...new Set(tokens.map((token) => token.accountId))].map((accountId, index) => {

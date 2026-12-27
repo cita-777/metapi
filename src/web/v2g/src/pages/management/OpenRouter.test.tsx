@@ -87,6 +87,7 @@ it.each(['常用服务', '平台类型'])('通过%s选择 OpenRouter 后不提�
 });
 
 it('编辑 OpenRouter 时能清除历史签到地址，不显示签到方式', async () => {
+  server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/sites/:id/disabled-models': { models: [] } });
   const old = 'https://legacy.example.test';
   server.on({
     'GET /api/sites': [{ ...gateway, externalCheckinUrl: old }],
@@ -170,10 +171,10 @@ it('没有模型 Key 时可以从连接入口新建或粘贴，限额不用面�
   renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
   expect(await dialog.findByText(notice)).toBeTruthy();
-  await chooseOption('创建方式', '填写已有令牌');
+  fireEvent.click(dialog.getByRole('button', { name: '填写已有令牌' }));
   expect(dialog.getByLabelText('完整令牌')).toBeTruthy();
   expect(dialog.queryByText(notice)).toBeNull();
-  await chooseOption('创建方式', '在站点上创建');
+  fireEvent.click(dialog.getByRole('button', { name: '在站点上创建' }));
   fireEvent.change(dialog.getByRole('spinbutton', { name: /^消费限额/ }), { target: { value: '0.1' } });
   fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
   await waitFor(() => expect(server.requests('POST /api/account-tokens')).toHaveLength(1));
@@ -196,11 +197,11 @@ it('V2g 粘贴模型 Key 在列表刷新后仍发送首次选中的代次，不�
   const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
   await dialog.findByText(notice);
   fireEvent.change(dialog.getByRole('spinbutton', { name: /^消费限额/ }), { target: { value: '1' } });
-  await chooseOption('创建方式', '填写已有令牌');
+  fireEvent.click(dialog.getByRole('button', { name: '填写已有令牌' }));
   fireEvent.change(dialog.getByLabelText('完整令牌'), { target: { value: 'example-model' } });
   server.on({ 'GET /api/accounts': { accounts: [{ ...target, displayName: '已换绑', identityRevision: 8 }] } });
   act(() => invalidateDomains(['accounts']));
-  await dialog.findByText(/已换绑/);
+  await dialog.findByPlaceholderText('已换绑');
   fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
   expect((await dialog.findByRole('alert')).textContent).toContain(message);
   const requests = server.requests('POST /api/account-tokens');
@@ -308,9 +309,9 @@ it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及
     account({ site: gateway, credentialMode: 'session', displayName: '连接乙', id: 2, identityRevision: 5 }),
   ] } });
   act(() => invalidateDomains(['accounts']));
-  await dialog.findByText(/连接甲已换绑/);
-  await chooseOption('创建方式', '填写已有令牌');
-  await chooseOption('创建方式', '在站点上创建');
+  await dialog.findByPlaceholderText('连接甲已换绑');
+  fireEvent.click(dialog.getByRole('button', { name: '填写已有令牌' }));
+  fireEvent.click(dialog.getByRole('button', { name: '在站点上创建' }));
   expect((await submit()).creationId).toBe(first.creationId);
   await chooseOption('所属连接', /连接乙/);
   const other = await submit();
@@ -352,11 +353,12 @@ it('上游 Key 只在打开后读取，改限额不覆盖周期，删除要再�
       return { item: { ...item, limit: body.changes?.limit, remaining: 0.25 } };
     },
   });
-  renderPage(<TokensPage />, { path: '/tokens?accountId=1', width: 375 });
+  const page = renderPage(<TokensPage />, { path: '/tokens?accountId=1', width: 375 });
   const open = await screen.findByRole('button', { name: '管理上游 Key' });
   expect(server.requests(path)).toHaveLength(0);
   fireEvent.click(open);
   const dialog = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  expect(page.address()).toBe('/tokens?accountId=1&upstreamKeys=1');
   await dialog.findByText('演示');
   expect(dialog.getByText(/默认工作区/)).toBeTruthy();
   expect(dialog.getByText('本地已停用')).toBeTruthy();
@@ -407,6 +409,25 @@ it('上游变更结果不明时停止提交，刷新后以重新读取的状态�
 const keyEndpoint = 'POST /api/account-tokens/openrouter';
 const tokenEndpoint = 'GET /api/account-tokens';
 const upstreamKey = { ref: 'one', name: '研发', limit: 10, usage: 4, remaining: 6, local: 'enabled', label: 'sk-or-v1-dev...001' };
+
+it('上游 Key 抽屉能从地址恢复，关闭后保留当前连接', async () => {
+  server.on({
+    'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 7 })] },
+    [tokenEndpoint]: [],
+    [keyEndpoint]: { items: [upstreamKey], localChanged: false },
+  });
+  const page = renderPage(<TokensPage />, { path: '/tokens?accountId=1&upstreamKeys=1' });
+  const panel = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  await panel.findByText(upstreamKey.name);
+  expect(server.requests(keyEndpoint).map(({ body }) => body)).toEqual([
+    { action: 'list', accountId: 1, siteId: 1, expectedIdentityRevision: 7 },
+  ]);
+  fireEvent.click(panel.getByRole('button', { name: '关闭管理上游 Key' }));
+  await waitFor(() => {
+    expect(page.address()).toBe('/tokens?accountId=1');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
 
 async function openUpstreamKeys() {
   server.on({
@@ -460,7 +481,7 @@ it.each(['响应丢失', '明确失败', '成功但本地无变化'])('上游写
   });
   fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
   await panel.findByRole('button', { name: '启用上游' });
-  fireEvent.click(panel.getByRole('button', { name: '关闭' }));
+  fireEvent.click(panel.getByRole('button', { name: '关闭管理上游 Key' }));
   expect(await screen.findByText('恢复读取的令牌')).toBeTruthy();
   expect(server.requests(tokenEndpoint)).toHaveLength(3);
 });
@@ -471,7 +492,7 @@ it('V2g 在上游写入期间关闭抽屉仍会完成请求并刷新父页面', 
   server.on({ [keyEndpoint]: () => pending.promise });
   fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
   await panel.findByText('正在提交上游 Key 操作…');
-  fireEvent.click(panel.getByRole('button', { name: '关闭' }));
+  fireEvent.click(panel.getByRole('button', { name: '关闭管理上游 Key' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   server.on({ [tokenEndpoint]: [token({ site: gateway, name: '关闭后读取的令牌', enabled: false })] });
   await act(async () => pending.resolve({ item: { ...upstreamKey, disabled: true }, localChanged: true }));
@@ -487,7 +508,7 @@ it.each(['写入回执丢失', '列表读取失败'])('%s后关闭再打开也�
   await panel.findByText(writing ? '结果未确认，请刷新列表核对' : '读取失败');
   const beforeReopen = writing ? 2 : 1;
   await waitFor(() => expect(server.requests(tokenEndpoint)).toHaveLength(beforeReopen));
-  fireEvent.click(panel.getByRole('button', { name: '关闭' }));
+  fireEvent.click(panel.getByRole('button', { name: '关闭管理上游 Key' }));
   server.on({
     [keyEndpoint]: { items: [{ ...upstreamKey, disabled: true }], localChanged: false },
     [tokenEndpoint]: [token({ site: gateway, name: '重开后读取的令牌', enabled: false })],
@@ -496,7 +517,7 @@ it.each(['写入回执丢失', '列表读取失败'])('%s后关闭再打开也�
     fireEvent.click(await screen.findByRole('button', { name: '管理上游 Key' }));
     const reopened = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
     await reopened.findByRole('button', { name: '启用上游' });
-    fireEvent.click(reopened.getByRole('button', { name: '关闭' }));
+    fireEvent.click(reopened.getByRole('button', { name: '关闭管理上游 Key' }));
     expect(await screen.findByText('重开后读取的令牌')).toBeTruthy();
     expect(server.requests(tokenEndpoint)).toHaveLength(beforeReopen + 1);
   }

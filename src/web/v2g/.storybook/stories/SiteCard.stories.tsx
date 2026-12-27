@@ -34,6 +34,7 @@ function SiteWall({ scenario }: { scenario: Scenario }) {
           site={site}
           accounts={accounts}
           slot={slot}
+          placed={(account) => account}
           menu={menu}
           control={<Switch size="sm" className="max-md:hidden" aria-label={`启用站点 ${site.name}`} checked={site.status === 'active'} />}
           connection={(account) => ({
@@ -48,6 +49,7 @@ function SiteWall({ scenario }: { scenario: Scenario }) {
           })}
           onOpen={() => {}}
           onOpenConnection={() => {}}
+          onConnect={() => {}}
         />
       )}
     />

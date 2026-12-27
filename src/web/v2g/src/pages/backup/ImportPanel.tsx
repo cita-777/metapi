@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FileJson2, X } from 'lucide-react';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { FileDrop } from '@/components/shared/FilePicker';
-import { SpecTiles } from '@/components/shared/Specs';
+import { SpecFigures } from '@/components/shared/Specs';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/primitives';
 import { formatDateTimeLocal, formatInteger } from '../../../../domain/displayFormat';
@@ -99,7 +99,7 @@ export function ImportPanel({ onResult }: { onResult: (response: unknown) => boo
               <X />
             </Button>
           </div>
-          <SpecTiles
+          <SpecFigures
             items={[
               { label: '站点', value: preview.sites !== null && formatInteger(preview.sites) },
               { label: '连接', value: preview.accounts !== null && formatInteger(preview.accounts) },

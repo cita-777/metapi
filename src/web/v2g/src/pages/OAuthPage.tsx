@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Gauge, Route } from 'lucide-react';
 import { api } from '../../../api';
@@ -7,6 +7,8 @@ import { disabledOAuthSites, oauthSiteRestoreDescription } from '../../../domain
 import { formatMessage, useI18n } from '@/i18n';
 import { useDomainResource } from '@/app/domainResources';
 import { useSearchable } from '@/components/shared/useSearchable';
+import { useFilters } from '@/components/shared/address';
+import { Drawers } from '@/components/shared/Drawers';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { TileWall } from '@/components/shared/Ledger';
 import {
@@ -17,6 +19,7 @@ import {
   PageHeading,
 } from '@/components/shared/ManagementUi';
 import type { RowAction } from '@/components/shared/RowMenu';
+import { flipPicked } from '@/components/shared/useSwitches';
 import { Button } from '@/components/ui/button';
 import { useSidebar } from '@/components/ui/sidebar';
 import { connectionProblem } from './management/connectionState';
@@ -24,8 +27,9 @@ import { OAuthCard } from './management/OAuthCard';
 import { OAuthImport, OAuthRouteUnitEditor, type EditableRouteUnit } from './management/OAuthTools';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { editConnectionPath } from './management/siteSetup';
-import { commandResult, commandWarnings, useAccounts, useSites, type ManagementAccount } from './management/resourceQueries';
-import { CONNECTION_DOMAINS, useConnectionActions } from './management/useConnectionActions';
+import { runPicked, useAccounts, useSites, type ManagementAccount } from './management/resourceQueries';
+import { useConnectionActions } from './management/useConnectionActions';
+import { CONNECTION_DOMAINS, useConnectionSwitches } from './management/useConnectionSwitches';
 import { useEditorParams } from './management/useEditorParams';
 
 const ConnectionEditor = lazy(() =>
@@ -35,7 +39,12 @@ const ConnectionEditor = lazy(() =>
 /** 服务器每次最多返回这么多条，更多时分批显示。 */
 const BATCH = 100;
 
-type View = 'all' | 'attention' | 'disabled';
+/** provider 已经用来指定新建哪一家的账号，按提供商筛选用 type。 */
+const FILTERS = { view: ['all', 'attention', 'disabled'], type: null, siteId: null } as const;
+type View = (typeof FILTERS.view)[number];
+
+/** 还没读到数据时用同一个空数组，开关按它换没换来判断有没有读到新的。 */
+const NO_ACCOUNTS: ManagementAccount[] = [];
 
 export default function OAuthPage() {
   const navigate = useNavigate();
@@ -45,9 +54,17 @@ export default function OAuthPage() {
   const sites = useSites();
   // 尚未创建账号的授权站点也能独立恢复，不依赖当前订阅列表的筛选或分页。
   const disabledSites = disabledOAuthSites(sites.data);
+  const filters = useFilters(FILTERS);
+  const { view, type: provider, siteId: site } = filters.values;
+  const [page, setPage] = useState({ site, offset: 0 });
+  const offset = page.site === site ? page.offset : 0;
+  const setOffset = (next: number) => setPage({ site, offset: next });
+  const power = useConnectionSwitches(resource.data?.accounts ?? NO_ACCOUNTS, { view: `${filters.place} ${offset}` });
   // 旧链接可以指向未显示的下一批账号，按完整的账号资源定位。
-  const subscriptions = resource.data?.accounts.filter((account) => account.oauthProvider);
-  const editor = useEditorParams(subscriptions, ['edit', 'focusAccountId'], 'create', ['provider']);
+  const subscriptions = resource.data ? power.rows.filter((account) => account.oauthProvider) : undefined;
+  const editor = useEditorParams(subscriptions, ['edit', 'focusAccountId', 'models'], 'create', ['provider']);
+  const seeingModels = editor.params.has('models');
+  const seeModels = (account: ManagementAccount) => editor.open(account, 'models');
   const editId = editor.params.get('edit') ?? editor.params.get('focusAccountId');
   const ordinary = !editor.params.has('create') && resource.data?.accounts.find(
     (account) => String(account.id) === editId && !account.oauthProvider,
@@ -55,18 +72,11 @@ export default function OAuthPage() {
   useEffect(() => {
     if (ordinary) void navigate(editConnectionPath(ordinary.id), { replace: true });
   }, [ordinary, navigate]);
-  const ops = useConnectionActions({ quota: true, onEdit: editor.open });
+  const ops = useConnectionActions({ power, quota: true, onEdit: editor.open, onModels: seeModels });
   const { action } = ops;
   const [importing, setImporting] = useState(false);
   const [unitMembers, setUnitMembers] = useState<number[] | null>(null);
   const [routeUnit, setRouteUnit] = useState<EditableRouteUnit | null>(null);
-  const [view, setView] = useState<View>('all');
-  const [provider, setProvider] = useState<string | null>(null);
-  const [selectedSite, setSelectedSite] = useState<string | null>(null);
-  const site = editor.params.get('siteId') ?? selectedSite;
-  const [page, setPage] = useState({ site, offset: 0 });
-  const offset = page.site === site ? page.offset : 0;
-  const setOffset = (next: number) => setPage({ site, offset: next });
   const oauth = useDomainResource(
     ['oauth', 'accounts'],
     async (signal) => {
@@ -87,11 +97,6 @@ export default function OAuthPage() {
       ? { site, offset: lastOffset }
       : current);
   }, [oauth.data, offset, site]);
-  const setSite = (next: string | null) => {
-    setPage({ site: next, offset: 0 });
-    if (editor.params.has('siteId')) editor.removeParams('siteId');
-    setSelectedSite(next);
-  };
 
   const connectionOf = new Map(oauth.data?.items.map((connection) => [connection.accountId, connection]));
   const accounts = (subscriptions ?? [])
@@ -100,18 +105,21 @@ export default function OAuthPage() {
       (left, right) =>
         Number(right.isPinned) - Number(left.isPinned) || left.sortOrder - right.sortOrder || left.id - right.id,
     );
-  const views: Record<View, ManagementAccount[]> = {
-    all: accounts,
-    attention: accounts.filter(
-      (account) =>
+  const inView: Record<View, (account: ManagementAccount) => boolean> = {
+    all: () => true,
+    attention: (account) =>
+      Boolean(
         connectionProblem(account) ||
-        (account.status === 'active' && connectionOf.get(account.id)?.lastModelSyncError),
-    ),
-    disabled: accounts.filter((account) => account.status === 'disabled'),
+          (account.status === 'active' && connectionOf.get(account.id)?.lastModelSyncError),
+      ),
+    disabled: (account) => account.status === 'disabled',
   };
-  const rows = views[view]
+  const countOf = (id: View) => accounts.filter(inView[id]).length;
+  // 刚拨过的账号按拨动之前的样子归类，换筛选以后才重新归位。
+  const rows = accounts
     .filter(
       (account) =>
+        inView[view](power.placed(account)) &&
         (provider === null || account.oauthProvider === provider) &&
         (site === null || String(account.siteId) === site),
     )
@@ -156,29 +164,19 @@ export default function OAuthPage() {
     ];
   };
 
-  const batch = (ids: string[], clear: () => void) => {
+  const batch = (ids: string[], drop: (ids: readonly string[]) => void) => {
     const selected = accounts.filter(({ id }) => ids.includes(String(id)));
-    const item = (label: string, onClick: () => void) => (
-      <Button size="xs" variant="ghost" disabled={action.busy} onClick={onClick}>
+    const item = (label: string, onClick: () => void, disabled = false) => (
+      <Button size="xs" variant="ghost" disabled={disabled} onClick={onClick}>
         {label}
       </Button>
     );
-    // 有没成功的就保留选择，处理后可以直接再试。
-    const setEnabled = async (enabled: boolean) => {
-      const result = await ops.setEnabled(selected, enabled);
-      if (result?.failedItems.length === 0) clear();
-    };
+    const setEnabled = (enabled: boolean) => flipPicked(power, selected, enabled, (count) => `${count} 个订阅账号`, drop);
     return (
       <>
-        {item('启用', () => {
-          void setEnabled(true);
-        })}
-        {item('停用', () => {
-          void setEnabled(false);
-        })}
-        {item('刷新额度', () => {
-          void ops.check(selected);
-        })}
+        {item('启用', () => void setEnabled(true))}
+        {item('停用', () => void setEnabled(false))}
+        {item('刷新额度', () => void ops.check(selected), ops.checking)}
         {selected.length > 1 && item('合并为路由单元', () => setUnitMembers(selected.map(({ id }) => id)))}
         <ConfirmButton
           size="xs"
@@ -188,16 +186,13 @@ export default function OAuthPage() {
           description="它们的路由通道会一起移除，历史日志保留。删除后不能恢复。"
           confirmLabel="删除"
           onConfirm={() => {
-            void action
-              .run(
-                (options) =>
-                  api.batchUpdateAccounts({ ids: selected.map(({ id }) => id), action: 'delete' }, options),
-                CONNECTION_DOMAINS,
-                '订阅账号已删除',
-              )
-              .then((result) => {
-                if (result && commandWarnings(commandResult(result)).length === 0) clear();
-              });
+            void runPicked(action, selected, {
+              nameOf: ({ displayName }) => displayName,
+              request: (ids, options) => api.batchUpdateAccounts({ ids, action: 'delete' }, options),
+              domains: CONNECTION_DOMAINS,
+              message: '订阅账号已删除',
+              drop,
+            });
           }}
         >
           删除
@@ -220,7 +215,7 @@ export default function OAuthPage() {
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={action.busy}
+                disabled={ops.checking}
                 onClick={() => {
                   void ops.check(rows.map(({ account }) => account));
                 }}
@@ -229,13 +224,12 @@ export default function OAuthPage() {
                 刷新额度
               </Button>
             )}
-            {!empty && <CreateButton onClick={() => editor.open(null)}>添加订阅账号</CreateButton>}
+            {!empty && <CreateButton onClick={() => editor.create()}>添加订阅账号</CreateButton>}
           </>
         }
       />
       <ResourceFeedback
-        error={resource.error ?? oauth.error ?? sites.error ?? action.error}
-        notice={action.notice}
+        error={resource.error ?? oauth.error ?? sites.error}
         retry={() => {
           void resource.reload({ forceRefresh: true });
           void oauth.reload();
@@ -273,15 +267,9 @@ export default function OAuthPage() {
       <TileWall
         label="订阅账号"
         rows={rows}
-        initialQuery={editor.params.get('q') ?? ''}
         status={status}
-        hasFilters={view !== 'all' || filtered}
-        resetKey={[provider, site].join()}
-        onClearFilters={() => {
-          setView('all');
-          setProvider(null);
-          setSite(null);
-        }}
+        hasFilters={filters.narrowed}
+        onClearFilters={filters.clear}
         filters={
           searchable && (
             <FacetFilter
@@ -290,7 +278,7 @@ export default function OAuthPage() {
                   id: 'provider',
                   label: '提供商',
                   value: provider,
-                  onChange: setProvider,
+                  onChange: filters.setter('type'),
                   items: facet(
                     (account) => account.oauthProvider ?? '',
                     (account) => resolveProviderLabel(account.oauthProvider ?? '').label,
@@ -300,7 +288,7 @@ export default function OAuthPage() {
                   id: 'site',
                   label: '站点',
                   value: site,
-                  onChange: setSite,
+                  onChange: filters.setter('siteId'),
                   items: facet((account) => String(account.siteId), (account) => account.site.name, subscriptions ?? []),
                 },
               ]}
@@ -310,7 +298,7 @@ export default function OAuthPage() {
         empty={
           <EmptyMessage
             title="还没有订阅账号"
-            action={<Button onClick={() => editor.open(null)}>添加订阅账号</Button>}
+            action={<Button onClick={() => editor.create()}>添加订阅账号</Button>}
           >
             可以授权 Codex、Claude、Antigravity 订阅账号
           </EmptyMessage>
@@ -333,23 +321,28 @@ export default function OAuthPage() {
         views={{
           label: '订阅账号状态',
           value: view,
-          onChange: setView,
+          onChange: filters.setter('view'),
           items: [
-            { id: 'all', label: '全部', count: views.all.length },
-            { id: 'attention', label: '需要处理', count: views.attention.length },
-            { id: 'disabled', label: '已停用', count: views.disabled.length },
+            { id: 'all', label: '全部', count: countOf('all') },
+            { id: 'attention', label: '需要处理', count: countOf('attention') },
+            { id: 'disabled', label: '已停用', count: countOf('disabled') },
           ],
         }}
         batch={batch}
+        openId={editor.target?.id}
         tile={({ account }, slot) => (
           <OAuthCard
             account={account}
             connection={connectionOf.get(account.id)}
             slot={slot}
+            failure={power.failure(account)}
             control={ops.switchOf(account)}
             action={ops.repairOf(account)}
             menu={menuOf(account)}
-            onOpen={() => editor.open(account)}
+            // 正在看模型时换到另一个账号，接着看它的模型。
+            onOpen={() =>
+              seeingModels && account.id !== editor.target?.id ? seeModels(account) : editor.open(account)
+            }
             onOpenUnit={() => setRouteUnit(unitOf(account))}
             footer={ops.modelsOf(account)}
           />
@@ -378,21 +371,27 @@ export default function OAuthPage() {
           </Button>
         </div>
       )}
-      {!ordinary && editor.target !== undefined && (
-        <Suspense fallback={null}>
+      <Drawers>
+        {!ordinary && editor.target !== undefined && (
           <ConnectionEditor
             oauth
             key={editor.target?.id ?? `create:${editor.params.get('provider')}`}
             provider={editor.params.get('provider') ?? undefined}
             value={editor.target ?? undefined}
+            live={subscriptions?.find((account) => account.id === editor.target?.id)}
+            models={{
+              open: seeingModels,
+              onOpen: (open) => {
+                if (editor.target) editor.open(editor.target, open ? 'models' : undefined);
+              },
+            }}
             onClose={editor.close}
           />
-        </Suspense>
-      )}
-      {ops.drawer}
-      {importing && <OAuthImport onClose={() => setImporting(false)} />}
-      {unitMembers && <OAuthRouteUnitEditor accountIds={unitMembers} onClose={() => setUnitMembers(null)} />}
-      {routeUnit && <OAuthRouteUnitEditor unit={routeUnit} onClose={() => setRouteUnit(null)} />}
+        )}
+        {importing && <OAuthImport onClose={() => setImporting(false)} />}
+        {unitMembers && <OAuthRouteUnitEditor accountIds={unitMembers} onClose={() => setUnitMembers(null)} />}
+        {routeUnit && <OAuthRouteUnitEditor unit={routeUnit} onClose={() => setRouteUnit(null)} />}
+      </Drawers>
     </div>
   );
 }

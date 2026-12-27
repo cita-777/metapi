@@ -8,14 +8,15 @@ import type { ManagedRoute } from '../../../../../shared/routingManagement';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 
 import { formatDateTimeMinuteLocal, parseServerUtcDateTime } from '../../../../domain/displayFormat';
-import { isUsable } from '../management/connectionState';
+import type { LampState } from '@/components/shared/Lamps';
+import { connectionLamp, connectionProblem, isUsable } from '../management/connectionState';
 export { formatCompactNumber, formatCompactUsd } from '../../../../domain/displayFormat';
 
 export type DashboardChannelScope = 'all' | 'account' | 'oauth';
 export type DashboardResources = {
   insights: DashboardInsightResponse;
-  accounts: ManagementAccount[];
-  sites: ManagementSite[];
+  accounts: readonly ManagementAccount[];
+  sites: readonly ManagementSite[];
   summary?: DashboardResourceSummary;
   models?: MarketplaceModel[];
   routes?: ManagedRoute[];
@@ -23,6 +24,8 @@ export type DashboardResources = {
 };
 import { aggregateRoutingInsights, topInsightParts as topParts } from '../../../../../shared/routingInsights';
 export const DASHBOARD_HEALTH_FORMULA_VERSION = 1;
+/** 超过这么久算响应慢。 */
+export const SLOW_LATENCY_MS = 3000;
 export function calculateDashboardHealthScore(
   successRate: number,
   latencyMs: number,
@@ -66,6 +69,32 @@ export function spendDecimals(values: Iterable<number>): number {
 export function parseInsightTime(value: string | null): number {
   return parseServerUtcDateTime(value)?.getTime() ?? Number.NaN;
 }
+
+/** 站点有一个连接可用就是亮的。都不可用时按问题最轻的那个显示，并写明原因。 */
+export function siteHealth(
+  site: Pick<ManagementSite, 'status'>,
+  accounts: readonly ManagementAccount[],
+): { lamp: LampState; problem: string } {
+  if (site.status === 'disabled') return { lamp: 'off', problem: '站点已停用' };
+  for (const lamp of ['on', 'warn', 'error'] as const) {
+    const account = accounts.find((item) => connectionLamp(item) === lamp);
+    if (account) return { lamp, problem: connectionProblem(account) };
+  }
+  return { lamp: 'off', problem: '没有可用的连接' };
+}
+
+/** 测速用站点的哪个连接：先用正常的，没有就用出了问题的，看它恢复没有。没有读到模型的测不了。 */
+export function probeTarget(accounts: readonly ManagementAccount[]): ManagementAccount | undefined {
+  const able = accounts.filter(({ status, site, modelCount }) => status === 'active' && site.status !== 'disabled' && modelCount > 0);
+  return able.find(isUsable) ?? able[0];
+}
+
+/** 出了问题的排在前面，停用的排在最后，其余保持原来的顺序。 */
+export function troubleFirst<T>(items: readonly T[], lampOf: (item: T) => LampState): T[] {
+  const order: Record<LampState, number> = { error: 0, warn: 1, on: 2, off: 3 };
+  return [...items].sort((a, b) => order[lampOf(a)] - order[lampOf(b)]);
+}
+
 function knownSum(values: Array<number | null>): number {
   const known = values.filter((value): value is number => value !== null && Number.isFinite(value));
   return known.length ? known.reduce((sum, value) => sum + value, 0) : Number.NaN;
@@ -106,23 +135,16 @@ export function projectDashboard(data: DashboardResources) {
       ),
   ).length;
   const connections = accounts.map((account) => ({
-    id: String(account.id),
-    accountId: account.id,
-    name: account.displayName,
-    site: account.site.name,
-    siteId: account.siteId,
-    status: account.status === 'active' ? 'ok' : 'off',
-    expired: account.status === 'expired',
-    balance: account.balance ?? Number.NaN,
-    checkin: account.checkinEnabled && account.capabilities.canCheckin,
+    account,
     latency: aggregate.accounts[String(account.id)] ?? Number.NaN,
   }));
-  const allSiteRows = sites
+  const siteRows = sites
     .map((site) => {
       const siteAccounts = accounts.filter((account) => account.siteId === site.id);
       const usage = aggregate.sites[String(site.id)];
       return {
         site,
+        accounts: siteAccounts,
         stats: {
           calls: usage?.calls ?? 0,
           totalBalance: knownSum(siteAccounts.map((account) => account.balance)),
@@ -131,7 +153,6 @@ export function projectDashboard(data: DashboardResources) {
       };
     })
     .sort((a, b) => b.stats.calls - a.stats.calls || a.site.id - b.site.id);
-  const siteInfoRows = allSiteRows.slice(0, 6);
   const anchorDay = aggregate.anchorDay;
   const { spend24h, tokens24h, successRate24h: rate, latency } = totals;
   const activeConnections = accounts.filter(isUsable).length;
@@ -139,8 +160,8 @@ export function projectDashboard(data: DashboardResources) {
   const hourlyBuckets = aggregate.hourlyBuckets.map(({ spend, calls, tokens, ...row }) => ({ ...row, ...numeric({ spend, calls, tokens }) }));
   const totalBalance = accounts.length ? knownSum(accounts.map((account) => account.balance)) : 0;
   return {
-    scopedConnections: connections,
-    siteInfoRows,
+    connections,
+    siteRows,
     corbel: {
       anchorDay,
       totalBalance,
@@ -153,17 +174,12 @@ export function projectDashboard(data: DashboardResources) {
       spendDelta: aggregate.deltas.spend,
       calls24h: totals.calls24h,
       failed24h: totals.failed24h,
-      recentFailures: aggregate.recentFailures,
       successRate24h: rate,
       successRateDelta: aggregate.deltas.successRate,
       tokens24h,
       tokensDelta: aggregate.deltas.tokens,
       rpm: totals.rpm,
       tpm: totals.tpm,
-      balanceBars: siteInfoRows.map((row) => row.stats.totalBalance).filter(Number.isFinite),
-      spendSpark: hourlyBuckets.map((row) => row.spend).filter(Number.isFinite),
-      callBars: hourlyBuckets.map((row) => row.calls).filter(Number.isFinite),
-      tokenEqualiser: hourlyBuckets.map((row) => row.tokens).filter(Number.isFinite),
       hourlyBuckets,
       healthScore,
       healthHeadline: dashboardHealthHeadline(healthScore, rate, latency, activeConnections, accounts.length),
@@ -171,7 +187,7 @@ export function projectDashboard(data: DashboardResources) {
       modelShareParts: aggregate.modelShareParts,
       topModelParts: aggregate.topModelParts,
       siteBalanceParts: topParts(
-        allSiteRows.map(({ site, stats }) => ({
+        siteRows.map(({ site, stats }) => ({
           id: String(site.id),
           label: site.name,
           value: stats.totalBalance,
@@ -191,7 +207,7 @@ export function projectDashboard(data: DashboardResources) {
         timeoutCount: aggregate.latency.timeoutCount,
         p50Ms: aggregate.latency.p50Ms ?? Number.NaN,
         p95Ms: aggregate.latency.p95Ms ?? Number.NaN,
-        sloMs: 3000,
+        sloMs: SLOW_LATENCY_MS,
         histLimitMs: 4500,
       },
       modelRankRows: aggregate.modelRankRows.map(({ id, model, fullModel, ...values }) => ({ id, model, fullModel, ...numeric(values) })),

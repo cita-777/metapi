@@ -5,10 +5,12 @@ import { SITE_DOCS_URL } from '../../../../docsLink';
 import { useI18n } from '../../../../i18n';
 import { Button } from '@/components/ui/button';
 import { CorbelLand } from '@/components/ui/corbel-dashboard';
+import { Fold } from '@/components/shared/Fold';
 import { PiMascot } from '@/components/shared/PiMascot';
 import { cn } from '@/lib/utils';
-import { useDownstreamKeys, type ManagementAccount } from '../management/resourceQueries';
+import type { ManagementAccount, useDownstreamKeys } from '../management/resourceQueries';
 import { addConnectionPath } from '../management/siteSetup';
+import type { ConnectionSwitches } from '../management/useConnectionSwitches';
 
 const CREDENTIALS = [
   { to: '/sites?create=1&from=dashboard', icon: Globe, title: '中转站或第三方', note: '公益站、New API、DeepSeek 等' },
@@ -57,40 +59,78 @@ function Step({ index, title, done, current, action, children }: {
   );
 }
 
+const isOpen = ({ status, site }: ManagementAccount) => status === 'active' && site.status === 'active';
+const isReady = (account: ManagementAccount) => isOpen(account) && account.modelCount > 0;
+
 /** 从添加连接到第一次调用。连接可用并且调用过之后不再显示。 */
-export function QuickStart({ accounts, called }: {
+export function QuickStart({ accounts, keys, power, called }: {
   accounts: readonly ManagementAccount[];
+  keys: Pick<ReturnType<typeof useDownstreamKeys>, 'data' | 'error'>;
+  power: ConnectionSwitches;
   called: boolean;
 }) {
-  const { language } = useI18n();
-  const keys = useDownstreamKeys();
-  const enabled = accounts.filter((account) => account.status === 'active' && account.site.status === 'active');
-  const connected = enabled.some((account) => account.modelCount > 0);
-  const hasKey = keys.data?.some((key) => key.enabled) ?? false;
   // 概况刷新失败时会沿用旧结果，密钥用量能更早看出已经调用过。
   const used = called || Boolean(keys.data?.some((key) => key.usedRequests > 0));
-  if (connected && used) return null;
-
-  const problem = enabled.length > 0
-    ? '连接已启用，但没有读到模型。'
-    : '连接都已停用，或者凭据已失效。';
-  if (used && accounts.length > 0)
-    return (
-      <CorbelLand label="没有可用的连接" className="cb-pane flex flex-wrap items-center gap-4 p-5 max-sm:p-4">
-        <PiMascot state="warning" size={48} />
-        <div className="min-w-0 basis-56 flex-1">
-          <h2 className="text-base font-semibold">没有可用的连接</h2>
-          <p className="cb-muted mt-0.5 text-sm">{problem}</p>
-        </div>
-        <Button asChild>
-          <Link to="/sites">查看连接</Link>
-        </Button>
-      </CorbelLand>
-    );
-
+  const connected = accounts.some(isReady);
+  if (used && accounts.length > 0) {
+    // 在下面的列表里拨开关时，这张卡片不会突然出现或消失，免得要拨的那一行跑掉。
+    const shown = !accounts.some((account) => isReady(power.placed(account)));
+    return <Fold>{shown && <Unusable accounts={accounts} power={power} connected={connected} />}</Fold>;
+  }
   // 等密钥数据到了再显示步骤，避免“创建密钥”闪现一下又变成已完成。
-  if (accounts.length > 0 && !keys.data && !keys.error) return null;
+  const known = accounts.length === 0 || Boolean(keys.data || keys.error);
+  return (
+    <Fold>
+      {known && (
+        <Steps
+          empty={accounts.length === 0}
+          problem={connected ? '' : whyUnusable(accounts, power)}
+          hasKey={keys.data?.some((key) => key.enabled) ?? false}
+          used={used}
+        />
+      )}
+    </Fold>
+  );
+}
 
+function whyUnusable(accounts: readonly ManagementAccount[], { models }: ConnectionSwitches): string {
+  if (accounts.some(models.isReading)) return '正在读取模型…';
+  return accounts.some(isOpen) ? '连接已启用，但没有读到模型。' : '连接都已停用，或者凭据已失效。';
+}
+
+/** 调用过，但是现在一个能用的连接都没有。刚恢复时先说一声，下次再收起。 */
+function Unusable({ accounts, power, connected }: {
+  accounts: readonly ManagementAccount[];
+  power: ConnectionSwitches;
+  connected: boolean;
+}) {
+  const title = connected ? '有可用的连接了' : '没有可用的连接';
+  return (
+    <CorbelLand label={title} className="cb-pane flex flex-wrap items-center gap-4 p-5 max-sm:p-4">
+      <PiMascot state={connected ? 'success' : 'warning'} size={48} />
+      <div className="min-w-0 basis-56 flex-1">
+        <h2 className="text-base font-semibold">{title}</h2>
+        <p className="cb-muted mt-0.5 text-sm">
+          {connected ? `${accounts.filter(isReady).length} 个连接可用` : whyUnusable(accounts, power)}
+        </p>
+      </div>
+      <Button asChild>
+        {connected ? <Link to="/playground">试一次调用</Link> : <Link to="/sites">查看连接</Link>}
+      </Button>
+    </CorbelLand>
+  );
+}
+
+function Steps({ empty, problem, hasKey, used }: {
+  /** 还没有添加过连接。 */
+  empty: boolean;
+  /** 连接为什么不能用，能用时为空。 */
+  problem: string;
+  hasKey: boolean;
+  used: boolean;
+}) {
+  const { language } = useI18n();
+  const connected = !empty && !problem;
   return (
     <CorbelLand label="快速开始" className="cb-pane p-6 max-sm:p-4">
       <h2 className="text-lg font-semibold">三步开始使用</h2>
@@ -100,10 +140,10 @@ export function QuickStart({ accounts, called }: {
           title="添加连接"
           done={connected}
           current={!connected}
-          action={accounts.length > 0 ? { to: '/sites', label: '查看连接' } : undefined}
+          action={empty ? undefined : { to: '/sites', label: '查看连接' }}
         >
-          {accounts.length > 0 && !connected && <p className="cb-muted mt-1 text-sm">{problem}</p>}
-          {accounts.length === 0 && (
+          {!empty && problem && <p className="cb-muted mt-1 text-sm">{problem}</p>}
+          {empty && (
             <div className="mt-3 grid gap-2.5 md:grid-cols-3">
               {CREDENTIALS.map(({ to, icon: Icon, title, note }) => (
                 <Link

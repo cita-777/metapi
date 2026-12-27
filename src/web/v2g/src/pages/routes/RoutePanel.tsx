@@ -1,18 +1,16 @@
 import { useCallback, useMemo, useState } from 'react';
 import { LampMatrix, LampMeter, LampPanel, LampStatus, type LampItem } from '@/components/shared/Lamps';
 import { RouteAvatar } from './RouteAvatar';
-import type { RouteItem } from './routePresentation';
+import type { RouteItem, Standing } from './routePresentation';
 
 /** 不到这个数量时，列表本身就能看完，不需要总览。 */
 const MIN_ROUTES = 12;
 /** 可用通道到这个数量就算充足，灯最亮。 */
 const AMPLE_CHANNELS = 4;
 
-export interface RouteSummary {
+export interface RouteSummary extends Standing {
   route: RouteItem;
   name: string;
-  eligibleCount: number;
-  availability: 'ready' | 'blocked' | 'disabled';
 }
 
 interface RouteLamp extends LampItem {

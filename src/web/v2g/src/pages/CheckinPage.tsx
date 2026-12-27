@@ -1,29 +1,31 @@
 import { useI18n } from '@/i18n';
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarClock } from 'lucide-react';
-import { useDomainResource } from '@/app/domainResources';
-import { DateTimeRange } from '@/components/shared/DateTimeRange';
+import { readId, useDrawerAddress, useFilters } from '@/components/shared/address';
+import { DateTimeRange, dateTimeRangeLabel, readDateTime } from '@/components/shared/DateTimeRange';
+import { Drawers } from '@/components/shared/Drawers';
 import { useErrorText } from '@/components/shared/ErrorText';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { Feed, useFeedState } from '@/components/shared/Feed';
-import { LineLamp } from '@/components/shared/Lamps';
-import { LedgerRow } from '@/components/shared/Ledger';
+import { LampNote, LineLamp } from '@/components/shared/Lamps';
 import { EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
+import { Money } from '@/components/shared/Money';
+import { RowTime } from '@/components/shared/RowTime';
 import { Button } from '@/components/ui/button';
-import { useSidebar } from '@/components/ui/sidebar';
 import { cn } from '@/lib/utils';
-import type { ApiRequestOptions } from '../../../api';
-import { resolveConnectionLabel, siteBeside } from '../../../domain/connectionLabel';
-import { formatDateTimeLocal, formatTimeLocal } from '../../../domain/displayFormat';
+import { resolveConnectionLabel } from '../../../domain/connectionLabel';
+import { formatDayLabel } from '../../../domain/displayFormat';
 import type { CheckinItem, RuntimeSettingsView } from '../../../domain/operationsContracts';
 import { CheckinDetail } from './checkin/CheckinDetail';
 import { CheckinPanel } from './checkin/CheckinPanel';
-import { CheckinReward, checkinLamp, checksIn, useCheckinName } from './checkin/checkinPresentation';
+import { balanceReward, CheckinReward, checkinLamp, checksIn, useCheckinName } from './checkin/checkinPresentation';
+import { useCheckin } from './checkin/useCheckin';
+import { useCheckinCard } from './checkin/useCheckinCard';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { useAccounts, useSites } from './management/resourceQueries';
 import { cronLabel, readCron } from './operations/CronField';
-import { api, useCheckinLogs, useOperationsAction, useRuntimeSettings } from './operations/useOperations';
+import { useCheckinLogs, useRuntimeSettings } from './operations/useOperations';
 
 const VIEWS = [
   { id: 'all', label: '全部' },
@@ -31,24 +33,13 @@ const VIEWS = [
   { id: 'failed', label: '失败' },
   { id: 'skipped', label: '跳过' },
 ] as const;
-type View = (typeof VIEWS)[number]['id'];
-
-/** 今日状态只统计仍有关联的记录，按时间从新到旧最多读 500 条。 */
-async function readToday(options: ApiRequestOptions): Promise<CheckinItem[]> {
-  const from = new Date();
-  from.setHours(0, 0, 0, 0);
-  const items: CheckinItem[] = [];
-  let total = 1;
-  while (items.length < total && items.length < 500) {
-    const page = await api.getCheckinQuery({
-      from: from.toISOString(), limit: 100, offset: items.length, includeDetached: false,
-    }, options);
-    if (page.items.length === 0) break;
-    items.push(...page.items);
-    total = page.total;
-  }
-  return items;
-}
+const FILTERS = {
+  view: VIEWS.map((view) => view.id),
+  account: readId,
+  site: readId,
+  from: readDateTime,
+  to: readDateTime,
+};
 
 /** 什么时候自动签到，同时是修改时间的入口。 */
 function Schedule({ settings }: { settings: RuntimeSettingsView }) {
@@ -62,80 +53,111 @@ function Schedule({ settings }: { settings: RuntimeSettingsView }) {
         : cronLabel(settings.checkinCron);
   return (
     <span>
-      <span className="max-sm:hidden">{when}{language === 'en' && ' '}</span>自动签到
+      <span className="max-sm:hidden">{when}{(language === 'en' || /\d$/.test(when)) && ' '}</span>自动签到
     </span>
   );
 }
 
-const localTime = (value: string) => (value ? new Date(value).toISOString() : undefined);
+const localTime = (value: string | null) => (value ? new Date(value).toISOString() : undefined);
 
+/** 一次签到。成功时写奖励，没有签到时写原因；手机上奖励在右边，时间和站点移到名字下面。 */
 function CheckinRow({
   item,
+  name,
+  beside,
   onRetry,
+  open,
   onOpen,
   busy,
+  waiting,
 }: {
   item: CheckinItem;
+  name: string;
+  /** 站点或用户名，写在连接名旁边。 */
+  beside: string;
   onRetry?: () => void;
+  open: boolean;
   onOpen: () => void;
   busy: boolean;
+  /** 正在重新签到。 */
+  waiting: boolean;
 }) {
-  const { isNarrow } = useSidebar();
   const errorText = useErrorText();
   const lamp = checkinLamp(item.status);
-  const name = useCheckinName(item);
-  const time = item.createdAt && (
-    <time title={formatDateTimeLocal(item.createdAt)} className="tabular-nums">{formatTimeLocal(item.createdAt)}</time>
-  );
   // 成功时灯和奖励已经说明结果，只写没有签到的原因。
   const reason = lamp !== 'on' && item.message ? errorText(item.message) : '';
+  const reward = !!item.reward && item.status === 'success' && (
+    <span className="shrink-0 text-sm font-semibold tabular-nums"><CheckinReward item={item} /></span>
+  );
   return (
-    <LedgerRow
-      line={{
-        name,
-        avatar: <LineLamp state={lamp} />,
-        subtitle: (
-          <span className="flex min-w-0 gap-2.5">
-            {isNarrow && time}
-            {item.verificationState === 'unverified' && <span className="shrink-0 font-medium text-[var(--cb-warn)]">奖励未核实</span>}
+    <>
+      <button
+        type="button"
+        data-line-main
+        data-record="签到记录"
+        aria-current={open || undefined}
+        onClick={onOpen}
+        className="cb-event"
+      >
+        <RowTime value={item.createdAt} className="[grid-area:time] @max-xl/paper:hidden" />
+        <span className="grid justify-items-center [grid-area:mark]"><LineLamp state={lamp} waiting={waiting} /></span>
+        <span className={cn('flex min-w-0 text-sm font-semibold [grid-area:title]', onRetry && '@max-xl/paper:pr-16')}>
+          <span translate="no" title={name} className="truncate">{name}</span>
+          <LampNote state={lamp} />
+        </span>
+        <span translate="no" title={beside || undefined} className="cb-faint truncate [grid-area:from] @max-xl/paper:hidden">{beside}</span>
+        <span className={cn('flex min-w-0 items-center gap-2.5 [grid-area:note] @max-xl/paper:items-start', onRetry && 'pr-16')}>
+          <RowTime value={item.createdAt} always className="@xl/paper:hidden" />
+          {reward && <span className="contents @max-xl/paper:hidden">{reward}</span>}
+          {item.verificationState === 'unverified' && <span className="shrink-0 font-medium text-[var(--cb-warn)]">奖励未核实</span>}
+          {reason ? (
             <span
               translate="no"
-              title={reason || item.siteName || undefined}
-              className={cn(
-                lamp === 'error' && reason ? 'line-clamp-2 font-medium whitespace-normal text-[var(--cb-down)]' : 'truncate',
-              )}
+              title={reason}
+              className={cn('min-w-0 @max-xl/paper:line-clamp-2 @xl/paper:truncate', lamp === 'error' ? 'font-medium text-[var(--cb-down)]' : 'cb-faint')}
             >
-              {reason || siteBeside(name, item.siteName)}
+              {reason}
             </span>
-          </span>
-        ),
-        cells: [
-          !!onRetry && {
-            id: 'retry',
-            content: <Button size="xs" variant="secondary" disabled={busy} onClick={onRetry}>重试</Button>,
-          },
-          !isNarrow && { id: 'time', className: 'cb-faint w-12 text-right', content: time },
-        ],
-        value: <span className="inline-block text-sm sm:min-w-24"><CheckinReward item={item} /></span>,
-        onOpen,
-      }}
-    />
+          ) : (
+            <span translate="no" className="cb-faint truncate @xl/paper:hidden">{beside}</span>
+          )}
+        </span>
+        <span className="[grid-area:end] @xl/paper:hidden">{reward}</span>
+      </button>
+      {onRetry && (
+        <Button size="xs" variant="secondary" disabled={busy} onClick={onRetry} className="absolute top-1/2 right-2 z-[1] -translate-y-1/2">
+          重试
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** 当天一共到账多少，写在日期那一行，和下面的奖励对齐。 */
+function DayTotal({ rows }: { rows: readonly CheckinItem[] }) {
+  const total = rows.reduce((sum, item) => sum + balanceReward(item), 0);
+  if (total <= 0 || rows.length < 2) return null;
+  return (
+    <span className="cb-event pointer-events-none absolute inset-0">
+      <span className="text-sm font-semibold text-[var(--cb-text)] tabular-nums [grid-area:note] @max-xl/paper:[grid-area:end]">
+        +<Money value={total} />
+      </span>
+    </span>
   );
 }
 
 export default function CheckinPage() {
   const feed = useFeedState();
-  const [view, setView] = useState<View>('all');
-  const [account, setAccount] = useState<string | null>(null);
-  const [site, setSite] = useState<string | null>(null);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [detail, setDetail] = useState<CheckinItem | null>(null);
+  const filters = useFilters(FILTERS);
+  const { view, account, site, from, to } = filters.values;
+  const { language } = useI18n();
+  const drawer = useDrawerAddress(['detail']);
   const accounts = useAccounts();
   const sites = useSites();
   const settings = useRuntimeSettings();
-  const today = useDomainResource(['checkin'], (signal) => readToday({ signal }), { resourceKey: 'today' });
-  const action = useOperationsAction();
+  const identify = useCheckinName(accounts.data?.accounts);
+  const card = useCheckinCard(accounts.data?.accounts);
+  const { checkin, checking, busy } = useCheckin(accounts.data?.accounts);
   const resource = useCheckinLogs({
     q: feed.q,
     status: view,
@@ -147,6 +169,9 @@ export default function CheckinPage() {
     limit: feed.limit,
   });
   const { data } = resource;
+  const detail = drawer.isOpen
+    ? [...(data?.items ?? []), ...(card.records ?? [])].find((item) => String(item.id) === drawer.params.get('detail'))
+    : undefined;
   // 只有“全部”的汇总带着每种结果的数量，切到某一种后沿用。成功的不写数量，手机上才放得下。
   const scopeKey = JSON.stringify([feed.q, account, site, from, to]);
   const counted = useRef<{ key: string; summary: NonNullable<typeof data>['summary'] }>(undefined);
@@ -161,8 +186,6 @@ export default function CheckinPage() {
     const row = data?.items.find((item) => item.accountId === id && item.status === 'failed');
     if (row) latestFailures.add(row.id);
   }
-  const run = (operation: (options: ApiRequestOptions) => Promise<unknown>) =>
-    void action.run(operation, ['checkin', 'accounts'], '签到已完成');
   return (
     <div className="space-y-5">
       <PageHeading
@@ -181,8 +204,8 @@ export default function CheckinPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={action.busy}
-                onClick={() => run((options) => api.triggerCheckinBatch(retryIds, options))}
+                disabled={busy}
+                onClick={() => checkin(retryIds)}
               >
                 {`重试失败项（${retryIds.length}）`}
               </Button>
@@ -190,29 +213,26 @@ export default function CheckinPage() {
             {participants.length > 0 && (
               <Button
                 size="sm"
-                disabled={action.busy}
-                onClick={() => run(chosen ? (options) => api.triggerCheckin(chosen.id, options) : api.triggerCheckinAll)}
+                disabled={busy}
+                onClick={() => checkin(chosen && [chosen.id])}
               >
-                {action.busy ? '签到中…' : chosen ? '签到这个连接' : '全部签到'}
+                {busy ? '签到中…' : chosen ? '签到这个连接' : '全部签到'}
               </Button>
             )}
           </>
         }
       />
-      <ResourceFeedback
-        error={resource.error ?? action.error}
-        notice={action.notice}
-        retry={() => void resource.reload()}
-      />
+      <ResourceFeedback error={resource.error} retry={() => void resource.reload()} />
       {data?.retryLimitReached && (
         <p className="cb-muted text-xs">失败的连接超过 500 个，请先缩小站点、连接或时间范围再重试</p>
       )}
-      {accounts.data && today.data && (
+      {accounts.data && (
         <CheckinPanel
-          accounts={accounts.data.accounts}
-          records={today.data}
+          card={card}
+          checking={checking}
           selected={account}
-          onSelect={feed.filter(setAccount)}
+          onSelect={filters.setter('account')}
+          onOpen={(item) => drawer.open({ detail: item.id })}
         />
       )}
       <Feed
@@ -221,9 +241,11 @@ export default function CheckinPage() {
         rows={data?.items}
         total={data?.total}
         status={listStatus(resource)}
-        dateOf={(item) => item.createdAt}
-        twoColumns
-        views={{ label: '签到结果', value: view, onChange: feed.filter(setView), items: VIEWS.map((item) => ({ ...item, count: item.id === 'failed' || item.id === 'skipped' ? counts?.[item.id] : undefined })) }}
+        // 只看一个连接时，每一行的名字都一样，改写日期。
+        dateOf={account ? undefined : (item) => item.createdAt}
+        selectedId={detail?.id}
+        aside={(items, whole) => whole && <DayTotal rows={items} />}
+        views={{ label: '签到结果', value: view, onChange: filters.setter('view'), items: VIEWS.map((item) => ({ ...item, count: item.id === 'failed' || item.id === 'skipped' ? counts?.[item.id] : undefined })) }}
         filters={
           <FacetFilter
             groups={[
@@ -231,7 +253,7 @@ export default function CheckinPage() {
                 id: 'account',
                 label: '连接',
                 value: account,
-                onChange: feed.filter(setAccount),
+                onChange: filters.setter('account'),
                 items: (accounts.data?.accounts ?? [])
                   .filter((item) => item.capabilities.canCheckin)
                   .map((item) => ({ key: String(item.id), ...resolveConnectionLabel(item) })),
@@ -240,7 +262,7 @@ export default function CheckinPage() {
                 id: 'site',
                 label: '站点',
                 value: site,
-                onChange: feed.filter(setSite),
+                onChange: filters.setter('site'),
                 items: (sites.data ?? [])
                   .filter((item) => item.accountCount > 0)
                   .map((item) => ({ key: String(item.id), label: item.name, translate: false })),
@@ -250,31 +272,22 @@ export default function CheckinPage() {
               {
                 id: 'time',
                 label: '时间',
-                value: from || to ? [from, to].map((value) => value.replace('T', ' ')).join(' – ') : null,
-                onClear: () => {
-                  setFrom('');
-                  feed.filter(setTo)('');
-                },
+                value: dateTimeRangeLabel(from, to),
+                onClear: () => filters.set({ from: null, to: null }),
                 control: (
                   <DateTimeRange
-                    from={from}
-                    to={to}
-                    onFromChange={feed.filter(setFrom)}
-                    onToChange={feed.filter(setTo)}
+                    from={from ?? ''}
+                    to={to ?? ''}
+                    onFromChange={filters.setter('from')}
+                    onToChange={filters.setter('to')}
                   />
                 ),
               },
             ]}
           />
         }
-        narrowed={view !== 'all' || account !== null || site !== null || from !== '' || to !== ''}
-        onClear={() => {
-          setView('all');
-          setAccount(null);
-          setSite(null);
-          setFrom('');
-          setTo('');
-        }}
+        narrowed={filters.narrowed}
+        onClear={filters.clear}
         empty={
           participants.length > 0 ? (
             <EmptyMessage title="还没有签到记录" state="idle" />
@@ -293,35 +306,38 @@ export default function CheckinPage() {
           )
         }
       >
-        {(item) => (
-          <CheckinRow
-            item={item}
-            busy={action.busy}
-            onOpen={() => setDetail(item)}
-            onRetry={
-              item.accountId != null && latestFailures.has(item.id)
-                ? () => {
-                    const id = item.accountId;
-                    if (id != null) run((options) => api.triggerCheckin(id, options));
-                  }
-                : undefined
-            }
+        {(item) => {
+          const retryable = item.accountId != null && latestFailures.has(item.id) ? item.accountId : null;
+          return (
+            <CheckinRow
+              item={item}
+              {...(account ? { name: formatDayLabel(item.createdAt, language), beside: '' } : identify(item))}
+              busy={busy}
+              waiting={retryable !== null && checking.includes(retryable)}
+              open={item.id === detail?.id}
+              onOpen={() => drawer.open({ detail: item.id })}
+              onRetry={retryable === null ? undefined : () => checkin([retryable])}
+            />
+          );
+        }}
+      </Feed>
+      <Drawers>
+        {detail && (
+          <CheckinDetail
+            item={detail}
+            name={identify(detail).name}
+            history={card.rows.find((cells) => cells[0]?.account.id === detail.accountId)}
+            onOpen={(item) => drawer.open({ detail: item.id })}
+            connected={accounts.data?.accounts.some((item) => item.id === detail.accountId) ?? false}
+            busy={busy}
+            onRetry={() => {
+              drawer.close();
+              if (detail.accountId != null) checkin([detail.accountId]);
+            }}
+            onClose={drawer.close}
           />
         )}
-      </Feed>
-      {detail && (
-        <CheckinDetail
-          item={detail}
-          connected={accounts.data?.accounts.some((item) => item.id === detail.accountId) ?? false}
-          busy={action.busy}
-          onRetry={() => {
-            setDetail(null);
-            const id = detail.accountId;
-            if (id != null) run((options) => api.triggerCheckin(id, options));
-          }}
-          onClose={() => setDetail(null)}
-        />
-      )}
+      </Drawers>
     </div>
   );
 }

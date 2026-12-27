@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { persistAuthSession } from '../../../../authSession';
 import { deferred } from '../../../../test-utils/deferred';
 import { subscribeDomains } from '@/app/domainResources';
@@ -42,7 +42,7 @@ describe('保存和批量操作的结果', () => {
     await act(async () => { await result.current.run(async () => batch, ['accounts']); });
     expect(server.requests('GET /api/tasks/:id').map(({ params }) => params.id).sort()).toEqual(['a', 'b']);
     expect(invalidated).toHaveBeenCalledTimes(2);
-    expect(success).toHaveBeenCalledExactlyOnceWith(batch.message);
+    expect(success).toHaveBeenCalledExactlyOnceWith(batch.message, undefined);
     expect(info).not.toHaveBeenCalled();
     expect(result.current.error).toBe('');
     end();
@@ -269,6 +269,10 @@ describe('添加站点', () => {
 });
 
 describe('编辑站点', () => {
+  beforeEach(() => {
+    server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/sites/:id/disabled-models': { models: [] } });
+  });
+
   it('回显原始内容保留设置，仅在保存时写入', async () => {
     server.on({ 'PUT /api/sites/:id': { success: true, id: 3 } });
     const closed = vi.fn();
@@ -298,6 +302,8 @@ describe('编辑站点', () => {
     const closed = vi.fn();
     const save = () => fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
     const { unmount } = renderPage(<SiteEditor value={site({ id: 3 })} onClose={closed} />);
+    expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('站点名称'), { target: { value: '更名' } });
     save();
     await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
     expect(server.writes()).toEqual(['PUT /api/sites/3']);

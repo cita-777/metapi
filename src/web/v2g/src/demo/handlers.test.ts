@@ -1,10 +1,11 @@
 import { getResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { api, type RoutingStrategy } from '../../../api';
 import { getAuthToken, persistAuthSession } from '../../../authSession';
-import { createDemoDataset, DEMO_LOG_COUNT } from './dataset';
+import { createDemoDataset } from './dataset';
 import { createDemoHandlers, DEMO_MISSING_MESSAGE, DEMO_READ_ONLY_MESSAGE, DEMO_TOKEN } from './handlers';
 import { settings } from './fixtures/settings';
+import { demoBilling, DEMO_LOG_COUNT } from './traffic';
 
 const ORIGIN = 'http://demo.test';
 const NOW = Date.parse('2026-12-15T08:00:00.000Z');
@@ -87,7 +88,7 @@ describe('demo handlers', () => {
     expect(failed.summary.failedCount).toBe(failed.total);
 
     const detail = await api.getInsightLogDetail(first.items[3].id);
-    expect(detail).toEqual(first.items[3]);
+    expect(detail).toEqual({ ...first.items[3], billingDetails: demoBilling(first.items[3]) });
     await expect(api.getInsightLogDetail(DEMO_LOG_COUNT + 1)).rejects.toMatchObject({ status: 404 });
   });
 
@@ -106,6 +107,40 @@ describe('demo handlers', () => {
     expect(Object.keys(decisions).sort()).toEqual(['1', '2']);
     const top = decisions['1'].candidates.filter(candidate => candidate.probability > 0);
     expect(top.reduce((sum, candidate) => sum + candidate.probability, 0)).toBeCloseTo(100, 0);
+  });
+
+  it('按编辑到一半的路由计算占比，不改动数据', async () => {
+    const before = structuredClone(dataset.routes);
+    const [route] = await api.getManagementRoutes();
+    const [first, second, third] = route.channels.map(({ id, accountId, tokenId, sourceModel, priority, weight, enabled }) =>
+      ({ id, accountId, tokenId, sourceModel, priority: priority ?? 0, weight: weight ?? 10, enabled: enabled === true }));
+    const sharesOf = async (channels: (Omit<typeof first, 'id'> & { id: number | string })[], routingStrategy: RoutingStrategy = 'weighted') => {
+      const { decision, channelIds, counts } = await api.previewRoute({
+        model: route.modelPattern,
+        iterations: 100,
+        route: { id: route.id, modelPattern: route.modelPattern, routingStrategy, enabled: true, channels },
+      });
+      const shares = Object.fromEntries(decision.candidates.map(({ channelId, probability }) => [channelIds[channelId], probability]));
+      return { shares, counts };
+    };
+    // 和服务端一样，权重先加 10 再分，写 0 也会分到。
+    await expect(sharesOf([{ ...first, weight: 30 }, second, third])).resolves.toMatchObject({
+      shares: { [first.id]: 66.67, [second.id]: 33.33, [third.id]: 0 },
+    });
+    await expect(sharesOf([{ ...first, weight: 0 }, { ...second, weight: 0 }])).resolves.toMatchObject({
+      shares: { [first.id]: 50, [second.id]: 50 },
+    });
+    // 最优先的都停用以后，用下一档；还没有保存的通道也算在内。
+    await expect(sharesOf([{ ...first, enabled: false }, { ...second, enabled: false }, third, { ...third, id: 'new' }])).resolves.toMatchObject({
+      shares: { [first.id]: 0, [second.id]: 0, [third.id]: 50, new: 50 },
+    });
+    // 轮询和稳定优先都不看优先级，次数加起来正好是 100 次。
+    await expect(sharesOf([first, second, third], 'round_robin')).resolves.toMatchObject({
+      counts: { [first.id]: 34, [second.id]: 33, [third.id]: 33 },
+    });
+    await expect(sharesOf([first, third], 'stable_first')).resolves.toMatchObject({ counts: { [first.id]: 50, [third.id]: 50 } });
+    await expect(sharesOf([{ ...first, enabled: false }])).resolves.toEqual({ shares: { [first.id]: 0 }, counts: {} });
+    expect(dataset.routes).toEqual(before);
   });
 
   it('按服务端口径返回站点可用性、模型排行和站点趋势', async () => {
@@ -321,11 +356,16 @@ describe('demo handlers', () => {
     expect(again.history()).toEqual(dataset.history());
   });
 
-  it('keeps firstByteLatencyMs within [0, latencyMs] across all 10,000 demo logs', () => {
+  it('keeps firstByteLatencyMs within [0, latencyMs] for all demo logs with a channel', () => {
     const logs = dataset.logs();
-    expect(logs.length).toBe(10_000);
+    expect(logs).toHaveLength(DEMO_LOG_COUNT);
     for (const row of logs) {
       expect(row.latencyMs).not.toBeNull();
+      if (row.channelId === null) {
+        expect(row.firstByteLatencyMs).toBeNull();
+        expect(row.httpStatus).toBe(503);
+        continue;
+      }
       expect(row.firstByteLatencyMs).toBeGreaterThanOrEqual(0);
       expect(row.firstByteLatencyMs).toBeLessThanOrEqual(row.latencyMs!);
     }

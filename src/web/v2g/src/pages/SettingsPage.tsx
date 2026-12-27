@@ -79,7 +79,7 @@ export default function SettingsPage() {
         <TabsList
           variant={stacked ? 'default' : 'rail'}
           aria-label="设置分区"
-          className={cn(!stacked && 'sticky top-24 w-full')}
+          className={cn(!stacked && 'sticky top-(--shell-top) w-full')}
         >
           {SETTINGS_SECTIONS.map((item) => (
             <TabsTrigger key={item.id} value={item.id}>

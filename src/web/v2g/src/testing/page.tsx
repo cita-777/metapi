@@ -121,6 +121,7 @@ export function setupPageTests(): void {
     // jsdom 没有实现下面这些浏览器接口。
     Object.defineProperties(Element.prototype, {
       getAnimations: { configurable: true, value: () => [] },
+      scrollIntoView: { configurable: true, value: () => {} },
       animate: {
         configurable: true,
         value: () => ({ cancel() {}, finish() {}, finished: Promise.resolve() }),
@@ -214,7 +215,8 @@ export async function confirmWith(label: string): Promise<void> {
 /** 在下拉选择框里选一项。 */
 export async function chooseOption(label: string | RegExp, option: string | RegExp): Promise<void> {
   const trigger = screen.getByRole('combobox', { name: label });
-  fireEvent.click(trigger);
+  if (trigger instanceof HTMLInputElement) fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  else fireEvent.click(trigger);
   const item = await screen.findByRole('option', { name: option });
   // 只有先按下指针，选项才会响应点击。
   fireEvent.pointerDown(item, { pointerType: 'mouse' });

@@ -23,7 +23,7 @@ function mountBanner() {
 export async function startDemo() {
   const banner = mountBanner();
   try {
-    await setupWorker(...createDemoHandlers(createDemoDataset(), window.location.origin)).start({
+    await setupWorker(...createDemoHandlers(createDemoDataset(), window.location.origin, { live: true })).start({
       quiet: true,
       onUnhandledRequest: 'bypass',
       serviceWorker: { url: `${import.meta.env.BASE_URL}mockServiceWorker.js` },

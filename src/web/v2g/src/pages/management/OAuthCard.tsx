@@ -4,7 +4,9 @@ import { Route } from 'lucide-react';
 import { ProviderLabel } from '@/components/shared/EnumLabel';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { PickSlot } from '@/components/shared/Ledger';
+import { OpenMark } from '@/components/shared/OpenMark';
 import { Ring } from '@/components/shared/Ring';
+import { RowFailure, type Failure } from '@/components/shared/RowFailure';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
 import { cn } from '@/lib/utils';
 import { formatDateTimeMinuteLocal } from '../../../../domain/displayFormat';
@@ -14,6 +16,12 @@ import { ProviderAvatar } from './ProviderAvatar';
 import type { ManagementAccount } from './resourceQueries';
 
 type QuotaWindow = NonNullable<OAuthConnectionInfo['quota']>['windows']['fiveHour'];
+
+/** 一天以内的写几点，更远的写哪一天，卡片窄时也放得下。 */
+const resetTime = (at: string) => {
+  const [date = '', time = ''] = formatDateTimeMinuteLocal(at).slice(5).split(' ');
+  return new Date(at).getTime() - Date.now() < 86_400_000 ? time : date;
+};
 
 function QuotaRing({ label, window }: { label: string; window: QuotaWindow }) {
   if (!window.supported || typeof window.remaining !== 'number') return null;
@@ -27,7 +35,9 @@ function QuotaRing({ label, window }: { label: string; window: QuotaWindow }) {
       <div className="min-w-0 text-xs leading-relaxed">
         <p className="font-semibold">{label}</p>
         {window.resetAt && (
-          <p className="cb-faint">{`${formatDateTimeMinuteLocal(window.resetAt).slice(5)} 重置`}</p>
+          <p title={formatDateTimeMinuteLocal(window.resetAt)} className="cb-faint whitespace-nowrap tabular-nums">
+            {`${resetTime(window.resetAt)} 重置`}
+          </p>
         )}
       </div>
     </div>
@@ -41,6 +51,7 @@ export function OAuthCard({
   slot,
   control,
   action,
+  failure,
   footer,
   menu,
   onOpen,
@@ -48,10 +59,12 @@ export function OAuthCard({
 }: {
   account: ManagementAccount;
   connection?: OAuthConnectionInfo;
-  slot: { picker: ReactNode; picking: boolean; picked: boolean };
+  slot: { picker: ReactNode; picking: boolean; picked: boolean; open?: boolean };
   control: ReactNode;
   /** 出问题时的处理按钮。 */
   action?: ReactNode;
+  /** 刚才没做成的事，写在套餐的位置。 */
+  failure?: Failure;
   footer: ReactNode;
   menu: RowAction[];
   onOpen: () => void;
@@ -62,7 +75,7 @@ export function OAuthCard({
   const { t } = useI18n();
   const quota = connection?.quota;
   const plan = quota?.subscription?.planType ?? connection?.planType;
-  const dim = account.status === 'disabled' || undefined;
+  const dim = account.status === 'disabled';
   const unit = connection?.routeUnit;
   // 平时不写在卡片上的信息，指到名称时能看到。
   const details = [
@@ -80,24 +93,32 @@ export function OAuthCard({
       data-selected={slot.picked || undefined}
       className="cb-pane cb-card flex h-full flex-col gap-5 p-5"
     >
+      {slot.open && <OpenMark shape="tile" />}
       <div className="flex items-start gap-3">
         <PickSlot picker={slot.picker} picking={slot.picking} dim={dim}>
           <ProviderAvatar provider={account.oauthProvider} />
         </PickSlot>
-        <button
-          type="button"
-          data-line-main
-          onClick={onOpen}
-          className="min-w-0 flex-1"
-        >
-          <span data-dim={dim} translate="no" title={details} className="block truncate text-[0.9375rem] leading-snug font-semibold">
-            {account.displayName}
-          </span>
-          <span data-dim={dim} className="cb-faint mt-0.5 block truncate text-xs">
-            <ProviderLabel value={account.oauthProvider} />
-            {plan && <span translate="no" className="capitalize"> {plan}</span>}
-          </span>
-        </button>
+        <div className="min-w-0 flex-1">
+          <button
+            type="button"
+            data-line-main
+            data-record="oauth"
+            aria-current={slot.open || undefined}
+            onClick={onOpen}
+            className="block w-full"
+          >
+            <span data-dim={dim} translate="no" title={details} className="block truncate text-[0.9375rem] leading-snug font-semibold">
+              {account.displayName}
+            </span>
+            {!failure && (
+              <span data-dim={dim} className="cb-faint mt-0.5 block truncate text-xs">
+                <ProviderLabel value={account.oauthProvider} />
+                {plan && <span translate="no" className="capitalize"> {plan}</span>}
+              </span>
+            )}
+          </button>
+          {failure && <RowFailure failure={failure} className="mt-0.5" />}
+        </div>
         <div className="flex items-center gap-1">
           {control}
           <span className="cb-reveal inline-flex">

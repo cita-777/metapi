@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { Drawers } from '@/components/shared/Drawers';
 import { Choice, Editor } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
@@ -93,9 +94,9 @@ export function PayloadRulesRow({ field, form }: { field: SettingsField; form: S
           编辑
         </Button>
       </div>
-      {open && (
-        <PayloadRulesEditor title={field.label} saved={saved} onClose={() => setOpen(false)} />
-      )}
+      <Drawers>
+        {open && <PayloadRulesEditor title={field.label} saved={saved} onClose={() => setOpen(false)} />}
+      </Drawers>
     </SettingRow>
   );
 }

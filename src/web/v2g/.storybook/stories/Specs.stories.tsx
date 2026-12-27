@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Money } from '@/components/shared/Money';
-import { FactList, SpecTiles } from '@/components/shared/Specs';
+import { FactList, SpecFigures } from '@/components/shared/Specs';
 import { formatCompactNumber, formatInteger, formatUsd } from '../../../domain/displayFormat';
 import { sample } from '@/demo/fixtures/scenarios';
 import type { Scenario } from '@/demo/fixtures/scenarios';
@@ -20,7 +20,7 @@ function Details({ scenario }: { scenario: Scenario }) {
     // 这些组件只放在抽屉里，内容区最宽 520px。
     <div className="mx-auto space-y-6" style={{ maxWidth: 520 }}>
       <h2 translate="no" title={item.route} className="truncate font-semibold">{item.route}</h2>
-      <SpecTiles
+      <SpecFigures
         items={[
           { label: '成功率', value: '100.0%' },
           { label: 'Token', value: formatCompactNumber(item.tokens), title: formatInteger(item.tokens) },

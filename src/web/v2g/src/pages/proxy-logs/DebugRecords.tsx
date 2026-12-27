@@ -5,9 +5,11 @@ import { useDomainResource } from '@/app/domainResources';
 import { useOperationsAction, useRuntimeSettings } from '@/pages/operations/useOperations';
 import { Button } from '@/components/ui/button';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { CopyButton } from '@/components/shared/CopyButton';
+import { Drawers } from '@/components/shared/Drawers';
 import { LampStatus } from '@/components/shared/Lamps';
 import { LedgerRow } from '@/components/shared/Ledger';
-import { Editor, EmptyMessage, FormSection, copyText } from '@/components/shared/ManagementUi';
+import { Editor, EmptyMessage, FormSection } from '@/components/shared/ManagementUi';
 import { FactList, RawRecord } from '@/components/shared/Specs';
 import { api, type ProxyDebugTraceListItem } from '../../../../api';
 import { formatDateTimeLocal, formatDateTimeMinuteLocal } from '../../../../domain/displayFormat';
@@ -27,9 +29,9 @@ function TraceDetail({ id, onClose }: { id: number; onClose: () => void }) {
       onClose={onClose}
       footer={
         detail && (
-          <Button variant="secondary" onClick={() => void copyText(JSON.stringify(detail, null, 2))}>
+          <CopyButton size="default" variant="secondary" value={JSON.stringify(detail, null, 2)}>
             复制全部
-          </Button>
+          </CopyButton>
         )
       }
     >
@@ -114,45 +116,47 @@ export function DebugRecords() {
       <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
         {recording ? <LampStatus state="error">调试记录</LampStatus> : <><Bug />调试记录</>}
       </Button>
-      {open && (
-        <Editor
-          title="调试记录"
-          description={recording ? '正在记录每次调用' : undefined}
-          onClose={() => setOpen(false)}
-          footer={
-            <>
-              <Button variant="secondary" asChild>
-                <Link to="/settings#debug">调试设置</Link>
-              </Button>
-              {recording && (
-                <Button
-                  disabled={action.busy}
-                  onClick={() =>
-                    void action.run(
-                      (options) => api.updateOperationsSettings({ proxyDebugTraceEnabled: false }, options),
-                      ['settings', 'usage'],
-                      '已停止记录',
-                    )
-                  }
-                >
-                  停止记录
+      <Drawers>
+        {open && (
+          <Editor
+            title="调试记录"
+            description={recording ? '正在记录每次调用' : undefined}
+            onClose={() => setOpen(false)}
+            footer={
+              <>
+                <Button variant="secondary" asChild>
+                  <Link to="/settings#debug">调试设置</Link>
                 </Button>
-              )}
-            </>
-          }
-        >
-          <ResourceFeedback error={traces.error ?? action.error} retry={() => void traces.reload()} />
-          {traces.data && rows.length === 0 && <EmptyMessage title="还没有记录" state="idle" />}
-          <ul aria-label="调试记录" className="-mx-3">
-            {rows.map((trace) => (
-              <li key={trace.id} className="cb-line min-w-0">
-                <TraceRow trace={trace} onOpen={() => setSelected(trace.id)} />
-              </li>
-            ))}
-          </ul>
-        </Editor>
-      )}
-      {selected !== null && <TraceDetail id={selected} onClose={() => setSelected(null)} />}
+                {recording && (
+                  <Button
+                    disabled={action.busy}
+                    onClick={() =>
+                      void action.run(
+                        (options) => api.updateOperationsSettings({ proxyDebugTraceEnabled: false }, options),
+                        ['settings', 'usage'],
+                        '已停止记录',
+                      )
+                    }
+                  >
+                    停止记录
+                  </Button>
+                )}
+              </>
+            }
+          >
+            <ResourceFeedback error={traces.error ?? action.error} retry={() => void traces.reload()} />
+            {traces.data && rows.length === 0 && <EmptyMessage title="还没有记录" state="idle" />}
+            <ul aria-label="调试记录" className="-mx-3">
+              {rows.map((trace) => (
+                <li key={trace.id} className="cb-line min-w-0">
+                  <TraceRow trace={trace} onOpen={() => setSelected(trace.id)} />
+                </li>
+              ))}
+            </ul>
+          </Editor>
+        )}
+      </Drawers>
+      <Drawers>{selected !== null && <TraceDetail id={selected} onClose={() => setSelected(null)} />}</Drawers>
     </>
   );
 }

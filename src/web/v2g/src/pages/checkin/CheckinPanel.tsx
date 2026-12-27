@@ -1,90 +1,129 @@
 import { useMemo, useState } from 'react';
 import { useErrorText } from '@/components/shared/ErrorText';
-import { LampBoard, LampPanel, LampStatus } from '@/components/shared/Lamps';
+import { LampMatrix, LampPanel, LampStatus } from '@/components/shared/Lamps';
 import { Money } from '@/components/shared/Money';
-import { formatTimeLocal } from '../../../../domain/displayFormat';
+import { useI18n } from '@/i18n';
+import { siteBeside } from '../../../../domain/connectionLabel';
+import { formatDayLabel, formatTimeLocal } from '../../../../domain/displayFormat';
 import type { CheckinItem } from '../../../../domain/operationsContracts';
-import type { ManagementAccount } from '../management/resourceQueries';
-import { todayLamps, type CheckinLamp } from './checkinPresentation';
+import { rewardSum, type Punch } from './checkinPresentation';
+import { PunchCard } from './PunchCard';
+import type { CheckinCard } from './useCheckinCard';
 
-/** 不到这个数量时，列表本身就能看完，不需要总览。 */
-const MIN_CONNECTIONS = 4;
+/** 再多就不分天了，只看今天的，一个连接一盏小灯。 */
+const MAX_COLUMNS = 150;
 
-/** 今日签到：一根灯柱是一个开启自动签到的连接，高度是奖励，颜色是结果。点一根只看这个连接的记录。 */
+/** 签到总览：左边是今天签了几个，右边是每个连接最近一个月的打卡表。指到哪一格，读数就换成那一天。 */
 export function CheckinPanel({
-  accounts,
-  records,
+  card: { days, records, rows: cards },
+  checking,
   selected,
   onSelect,
+  onOpen,
 }: {
-  accounts: readonly ManagementAccount[];
-  records: readonly CheckinItem[];
+  card: CheckinCard;
+  /** 正在签到的连接。 */
+  checking: readonly number[];
+  /** 正在只看哪个连接的记录。 */
   selected: string | null;
   onSelect: (accountId: string | null) => void;
+  onOpen: (record: CheckinItem) => void;
 }) {
+  const { language } = useI18n();
   const errorText = useErrorText();
-  const lamps = useMemo(
+  // 开始签到时最后一条是哪条，之后多出来的才是这次的结果。
+  const [since, setSince] = useState<number | null>(null);
+  if (records && checking.length > 0 !== (since !== null)) setSince(checking.length > 0 ? (records[0]?.id ?? 0) : null);
+  const rows = useMemo(
     () =>
-      todayLamps(accounts, records).map((lamp) =>
-        lamp.state !== 'on' && lamp.record
-          ? { ...lamp, status: errorText(lamp.status) }
-          : lamp,
+      cards.map((cells) =>
+        cells.map((cell, index) => ({
+          ...cell,
+          status: cell.state !== 'on' && cell.record ? errorText(cell.status) : cell.status,
+          waiting:
+            index === cells.length - 1 && since !== null && cell.latest <= since && checking.includes(cell.account.id),
+        })),
       ),
-    [accounts, records, errorText],
+    [cards, checking, since, errorText],
   );
-  const [active, setActive] = useState<CheckinLamp | null>(null);
-  if (lamps.length < MIN_CONNECTIONS) return null;
-  const shown = active ?? lamps.find((lamp) => lamp.id === selected);
-  const count = (state: string) => lamps.filter((lamp) => lamp.record && lamp.state === state).length;
+  const [activeId, setActive] = useState<string | null>(null);
+  if (rows.length === 0) return null;
+  const today = rows.map((cells) => cells.at(-1)!);
+  const active = activeId === null ? null : (rows.flat().find((cell) => cell.id === activeId) ?? null);
+  const shown = active ?? today.find((cell) => String(cell.account.id) === selected);
+  const count = (state: string) => today.filter((cell) => cell.record && cell.state === state).length;
   const failed = count('error');
   const skipped = count('off');
-  const reward = lamps.reduce((sum, lamp) => sum + lamp.reward, 0);
+  const reward = rewardSum(today);
+  const total = rewardSum(rows.flat());
+  const open = (cell: Punch) => cell.record && onOpen(cell.record);
+  const point = (cell: Punch | null) => setActive(cell?.id ?? null);
+  const site = shown && siteBeside(shown.name, shown.account.site.name);
   return (
     <LampPanel
-      label="今日签到"
-      className="@2xl/panel:h-44"
+      label="签到总览"
+      className="@2xl/panel:min-h-46"
       title={
-        <span translate={shown ? 'no' : undefined} className="truncate">
-          {shown ? shown.name : '今日签到'}
-        </span>
+        shown ? (
+          <span translate="no" className="truncate">
+            {shown.name}
+            {site && <span className="cb-faint ml-2 font-normal">{site}</span>}
+          </span>
+        ) : (
+          '今日签到'
+        )
       }
       value={
-        !shown ? (
+        !records ? (
+          <span className="cb-faint font-normal">– / {today.length}</span>
+        ) : !shown ? (
           <>
             {count('on')}
-            <span className="cb-faint font-normal"> / {lamps.length}</span>
+            <span className="cb-faint font-normal"> / {today.length}</span>
           </>
         ) : shown.reward > 0 ? (
           <>+<Money value={shown.reward} /></>
         ) : (
-          <span className="text-2xl">{shown.state === 'on' ? '已签到' : shown.state === 'error' ? '失败' : shown.record ? '已跳过' : '未签到'}</span>
+          <span className="text-2xl">{!shown.record ? '没有签到' : shown.state === 'on' ? '已签到' : shown.state === 'error' ? '失败' : '已跳过'}</span>
         )
       }
       note={
-        shown ? (
-          <LampStatus state={shown.state}>
-            {shown.record?.createdAt && <span className="mr-3 tabular-nums">{formatTimeLocal(shown.record.createdAt)}</span>}
-            {shown.state !== 'on' && shown.record && (
-              <span translate="no" title={shown.status}>{shown.status}</span>
-            )}
-          </LampStatus>
+        !records ? null : shown ? (
+          <span className="block wrap-anywhere whitespace-normal">
+            <LampStatus state={shown.state}>
+              <span className="tabular-nums first-letter:uppercase">
+                {formatDayLabel(new Date(shown.day).toISOString(), language)}
+                {shown.record?.createdAt && ` ${formatTimeLocal(shown.record.createdAt)}`}
+              </span>
+              {shown.state !== 'on' && shown.record && (
+                <span translate="no" className="ml-3">{shown.status}</span>
+              )}
+            </LampStatus>
+          </span>
         ) : (
-          <span className="flex gap-3.5 tabular-nums">
-            {reward > 0 && <span>得到 <Money value={reward} /></span>}
+          <span className="flex flex-wrap gap-x-3.5 gap-y-1 tabular-nums whitespace-normal">
             {failed > 0 && <span className="text-[var(--cb-down)]">{`${failed} 个失败`}</span>}
             {skipped > 0 && <span>{`${skipped} 个跳过`}</span>}
+            {reward > 0 && <span>得到 <Money value={reward} /></span>}
+            {total > reward && <span>{`近 ${days.length} 天`} <Money value={total} /></span>}
           </span>
         )
       }
     >
-      <LampBoard
-        label="每个连接今天的签到结果"
-        items={lamps}
-        selected={selected}
-        onActive={setActive}
-        onOpen={(lamp) => onSelect(lamp.id === selected ? null : lamp.id)}
-        className="h-24 @2xl/panel:h-full"
-      />
+      {rows.length > MAX_COLUMNS ? (
+        <LampMatrix items={today} label="每个连接今天的签到结果" onActive={point} onOpen={open} />
+      ) : (
+        <PunchCard
+          key={records ? 'punched' : 'blank'}
+          rows={rows}
+          days={days}
+          selected={selected}
+          active={active}
+          onActive={point}
+          onOpen={open}
+          onSelect={onSelect}
+        />
+      )}
     </LampPanel>
   );
 }

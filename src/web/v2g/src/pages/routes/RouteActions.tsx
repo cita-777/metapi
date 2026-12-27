@@ -8,10 +8,15 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/overlays';
+import { isRecord } from '../../../../valueHelpers';
+import { Drawers } from '@/components/shared/Drawers';
+import { inTurn } from '@/components/shared/inTurn';
 import { Choice, Editor, Field } from '@/components/shared/ManagementUi';
 import { api, type useOperationsAction } from '@/pages/operations/useOperations';
+import type { ConnectionNamer } from '../management/connectionNames';
 import { DisabledModels } from '../management/DisabledModels';
 import { saveSiteDisabledModels, useResourceAction, useSites } from '../management/resourceQueries';
+import { readModels } from '../operations/readModels';
 import { MissingTokens } from './MissingTokens';
 import { downloadJson, type RouteItem } from './routePresentation';
 import type { MissingToken } from './useRouteHints';
@@ -23,7 +28,7 @@ function SiteModelExclusions({ close }: { close: () => void }) {
   const action = useResourceAction();
   const save = async (disabled: string[]) => {
     const saved = await action.run(
-      (options) => saveSiteDisabledModels(Number(site), disabled, options),
+      (options) => inTurn(() => saveSiteDisabledModels(Number(site), disabled, options)),
       ['sites', 'models', 'routes'],
       '禁用的模型已保存',
     );
@@ -70,20 +75,25 @@ function SiteModelExclusions({ close }: { close: () => void }) {
 /** 重新读取所有连接的模型，再按结果生成路由。 */
 export function rebuildRoutes(action: ReturnType<typeof useOperationsAction>) {
   return action.run(
-    (options) => api.rebuildRoutes(true, false, options),
+    async (options, say) => {
+      const started: unknown = await inTurn(() => api.rebuildRoutes(true, false, options));
+      return readModels(isRecord(started) ? started.jobId : undefined, options, say);
+    },
     ['routes', 'models', 'accounts', 'tokens'],
     '路由已重新生成',
   );
 }
 
-/** 少用的维护操作收进菜单，进度和失败原因由页面顶部显示。 */
+/** 少用的维护操作收进菜单，进度和结果用提示说明。 */
 export function RouteActions({
   routes,
   missingTokens,
+  nameOf,
   action,
 }: {
-  routes: RouteItem[];
+  routes: readonly RouteItem[];
   missingTokens: MissingToken[];
+  nameOf: ConnectionNamer;
   action: ReturnType<typeof useOperationsAction>;
 }) {
   const [editSites, setEditSites] = useState(false);
@@ -137,8 +147,10 @@ export function RouteActions({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {showMissing && <MissingTokens items={missingTokens} onClose={() => setShowMissing(false)} />}
-      {editSites && <SiteModelExclusions close={() => setEditSites(false)} />}
+      <Drawers>
+        {showMissing && <MissingTokens items={missingTokens} nameOf={nameOf} onClose={() => setShowMissing(false)} />}
+        {editSites && <SiteModelExclusions close={() => setEditSites(false)} />}
+      </Drawers>
     </>
   );
 }

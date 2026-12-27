@@ -1,35 +1,28 @@
-import { protocolMarkers } from '../../../domain/proxyProtocolPresentation';
-import { Badge } from '@/components/ui/primitives';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Download } from 'lucide-react';
-import { api, type InsightLog, type InsightLogQuery, type InsightLogsResponse } from '../../../api';
+import { Download } from 'lucide-react';
+import { api, type InsightLogQuery, type InsightLogsResponse } from '../../../api';
 import { isAbortError } from '../../../components/useAsyncResource';
 import { useDomainResource } from '@/app/domainResources';
 import { Button } from '@/components/ui/button';
-import { useSidebar } from '@/components/ui/sidebar';
 import { toast } from '@/components/ui/toast';
-import { BrandAvatar } from '@/components/shared/BrandAvatar';
-import { DateTimeRange } from '@/components/shared/DateTimeRange';
+import { DateTimeRange, dateTimeRangeLabel } from '@/components/shared/DateTimeRange';
+import { Drawers } from '@/components/shared/Drawers';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { Feed } from '@/components/shared/Feed';
-import { LedgerRow } from '@/components/shared/Ledger';
 import { EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
-import { Money } from '@/components/shared/Money';
-import { resolveConnectionLabel, resolveLogConnectionLabel, siteBeside } from '../../../domain/connectionLabel';
-import {
-  formatCompactNumber,
-  formatDateTimeLocal,
-  formatDurationMs,
-  formatInteger,
-  formatTimeLocal,
-} from '../../../domain/displayFormat';
+import { resolveConnectionLabel } from '../../../domain/connectionLabel';
+import { formatDayLabel } from '../../../domain/displayFormat';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { useDownstreamKeys } from './management/resourceQueries';
+import { settleAttempts } from './proxy-logs/attempts';
 import { DebugRecords } from './proxy-logs/DebugRecords';
 import { LogDetail } from './proxy-logs/LogDetail';
 import { LogPanel } from './proxy-logs/LogPanel';
-import { deletedKeyLabel, failureOf, logLamp } from './proxy-logs/logPresentation';
+import { deletedKeyLabel } from './proxy-logs/logPresentation';
+import { LogRow } from './proxy-logs/LogRow';
+import { SpeedAxis } from './proxy-logs/SpeedLine';
+import { timeScale } from './proxy-logs/timeScale';
 import { LOG_VIEWS, logQuery, useLogFilters, type LogView } from './proxy-logs/useLogFilters';
 
 const ACCESS = [
@@ -38,113 +31,9 @@ const ACCESS = [
   { key: 'unknown', label: '未知归属' },
 ] as const;
 
-function LogRow({
-  log,
-  accounts,
-  keyLabel,
-  onOpen,
-}: {
-  log: InsightLog;
-  accounts: Parameters<typeof resolveLogConnectionLabel>[1];
-  keyLabel?: { label: string; translate: boolean };
-  onOpen: () => void;
-}) {
-  const { isNarrow } = useSidebar();
-  const connection = resolveLogConnectionLabel(log, accounts);
-  const failure = failureOf(log);
-  const lamp = logLamp(log);
-  const markers = protocolMarkers(log.protocol);
-  const modelName = log.modelRequested ?? '未知模型';
-  const time = (
-    <time title={formatDateTimeLocal(log.createdAt)} className="tabular-nums">{formatTimeLocal(log.createdAt)}</time>
-  );
-  return (
-    <LedgerRow
-      line={{
-        name: modelName,
-        title: markers.length > 0 ? (
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="truncate" translate="no" title={modelName}>{modelName}</span>
-            {markers.map((marker) => <Badge key={marker} variant="secondary">{marker}</Badge>)}
-          </span>
-        ) : undefined,
-        avatar: <BrandAvatar model={log.modelRequested ?? 'unknown'} size={26} />,
-        subtitle: (
-          <span className="flex min-w-0 gap-2.5">
-            {isNarrow && time}
-            {failure && (
-              <span
-                className={
-                  lamp === 'error'
-                    ? 'shrink-0 font-medium text-[var(--cb-down)]'
-                    : lamp === 'warn'
-                      ? 'shrink-0 font-medium text-[var(--cb-warn)]'
-                      : 'shrink-0'
-                }
-              >
-                {failure.short}
-              </span>
-            )}
-            <span
-              translate={connection.translate ? undefined : 'no'}
-              title={`${connection.label} ${siteBeside(connection.label, log.siteName)}`.trim()}
-              className="truncate"
-            >
-              <span className="cb-muted">{connection.label}</span>{' '}
-              <span className="ml-1">{siteBeside(connection.label, log.siteName)}</span>
-            </span>
-            {keyLabel && (
-              <span
-                translate={keyLabel.translate ? undefined : 'no'}
-                title={keyLabel.label}
-                className="max-w-40 shrink-0 truncate"
-              >
-                {keyLabel.label}
-              </span>
-            )}
-          </span>
-        ),
-        cells: [
-          !isNarrow && { id: 'time', className: 'cb-faint w-12 text-right', content: time },
-          {
-            id: 'latency',
-            className: 'hidden w-16 text-right tabular-nums @2xl/paper:block',
-            content: <span title="耗时">{formatDurationMs(log.latencyMs)}</span>,
-          },
-          {
-            id: 'tokens',
-            className: 'hidden w-36 justify-end gap-3 tabular-nums @3xl/paper:flex',
-            content: (
-              <span
-                title={`输入 ${formatInteger(log.promptTokens)}，输出 ${formatInteger(log.completionTokens)} Token`}
-                className="inline-flex gap-3"
-              >
-                <span className="inline-flex items-center gap-0.5">
-                  <ArrowUp className="size-3 opacity-60" aria-hidden="true" />
-                  {formatCompactNumber(log.promptTokens)}
-                </span>
-                <span className="inline-flex min-w-12 items-center justify-end gap-0.5">
-                  <ArrowDown className="size-3 opacity-60" aria-hidden="true" />
-                  {formatCompactNumber(log.completionTokens)}
-                </span>
-              </span>
-            ),
-          },
-        ],
-        // 没有成功的调用一般不计费，不显示 $0.00。
-        value: (
-          <span className="inline-block text-sm sm:min-w-24">
-            {log.estimatedCost !== null && (log.estimatedCost > 0 || !failure) && <Money value={log.estimatedCost} />}
-          </span>
-        ),
-        onOpen,
-      }}
-    />
-  );
-}
-
 export default function LogsPage() {
-  const { feed, filters, narrowed, set, clear, openDetail } = useLogFilters();
+  const { feed, filters, detail, openDetail, closeDetail } = useLogFilters();
+  const { status: view, ...scope } = filters.values;
   const [exporting, setExporting] = useState(false);
   const exportController = useRef<AbortController | null>(null);
   useEffect(() => () => exportController.current?.abort(), []);
@@ -152,7 +41,7 @@ export default function LogsPage() {
     limit: feed.limit,
     offset: feed.offset,
     search: feed.q,
-    ...logQuery(filters),
+    ...logQuery(filters.values),
   };
   const resource = useDomainResource(['usage'], (signal) => api.getInsightLogs(query, { signal }), {
     resourceKey: JSON.stringify(query),
@@ -180,12 +69,11 @@ export default function LogsPage() {
   }).data ?? [];
   // 密钥删除后日志还在，本页出现过的仍然可以选。
   const deletedKeys = keys
-    ? [...new Set([Number(filters.keyId ?? 0), ...(resource.data?.items ?? []).map((log) => log.downstreamApiKeyId ?? 0)])]
+    ? [...new Set([Number(scope.keyId ?? 0), ...(resource.data?.items ?? []).map((log) => log.downstreamApiKeyId ?? 0)])]
         .filter((id) => id > 0 && !keys.some((key) => key.id === id))
     : [];
   // 只有“全部”的汇总带着每一段的数量，切到某一段后沿用。
-  const { status: view, ...scope } = { ...filters, detail: null, q: feed.q };
-  const scopeKey = JSON.stringify(scope);
+  const scopeKey = JSON.stringify([scope, feed.q]);
   const counted = useRef<{ key: string; summary: InsightLogsResponse['summary'] }>(undefined);
   if (view === 'all' && resource.data) counted.current = { key: scopeKey, summary: resource.data.summary };
   const summary = counted.current?.key === scopeKey ? counted.current.summary : undefined;
@@ -197,6 +85,13 @@ export default function LogsPage() {
         stopped: summary.clientAbortCount,
       }
     : {};
+  // 整页共用一把尺，长短才能直接比。换条件重新读取时沿用上一次的，线不会跳。
+  const lastLogs = useRef(resource.data?.items);
+  if (resource.data) lastLogs.current = resource.data.items;
+  const logs = lastLogs.current;
+  const scale = useMemo(() => timeScale(logs ?? []), [logs]);
+  // 失败后换到别的通道的，和没人接手的分开显示。
+  const settled = useMemo(() => settleAttempts(resource.data?.items ?? []), [resource.data]);
   const mixedAccess =
     !!accounts?.some((item) => item.oauthProvider) && accounts.some((item) => !item.oauthProvider);
   const exportRows = async () => {
@@ -246,24 +141,25 @@ export default function LogsPage() {
       />
       <ResourceFeedback error={resource.error} retry={() => void resource.reload()} />
       {resource.data && (
-        <LogPanel logs={resource.data.items} summary={resource.data.summary} onOpen={openDetail} />
+        <LogPanel logs={settled.logs} summary={resource.data.summary} onOpen={openDetail} />
       )}
       <Feed
         label="日志"
         feed={feed}
-        rows={resource.data?.items}
+        rows={resource.data ? settled.logs : undefined}
         total={resource.data?.total}
         status={listStatus(resource)}
         dateOf={(log) => log.createdAt}
-        views={{ label: '请求状态', value: view, onChange: (status) => set({ status: status === 'all' ? null : status }), items: LOG_VIEWS.map((item) => ({ ...item, count: counts[item.id] })) }}
+        aside={<SpeedAxis scale={scale} />}
+        views={{ label: '请求状态', value: view, onChange: filters.setter('status'), items: LOG_VIEWS.map((item) => ({ ...item, count: counts[item.id] })) }}
         filters={
           <FacetFilter
             groups={[
               {
                 id: 'key',
                 label: '下游密钥',
-                value: filters.keyId,
-                onChange: (keyId) => set({ keyId }),
+                value: scope.keyId,
+                onChange: filters.setter('keyId'),
                 items: [
                   ...(keys ?? []).map((key) => ({ key: String(key.id), label: key.name, translate: false })),
                   ...deletedKeys.map((id) => ({ key: String(id), label: deletedKeyLabel(id) })),
@@ -272,8 +168,8 @@ export default function LogsPage() {
               {
                 id: 'site',
                 label: '站点',
-                value: filters.siteId,
-                onChange: (siteId) => set({ siteId }),
+                value: scope.siteId,
+                onChange: filters.setter('siteId'),
                 // 没有连接的站点可能还有以前的日志，排在后面。
                 items: [...(directory.data?.sites ?? [])]
                   .sort((left, right) => Number(right.accountCount > 0) - Number(left.accountCount > 0))
@@ -282,48 +178,45 @@ export default function LogsPage() {
               {
                 id: 'account',
                 label: '连接',
-                value: filters.accountId,
-                onChange: (accountId) => set({ accountId }),
+                value: scope.accountId,
+                onChange: filters.setter('accountId'),
                 items: (accounts ?? []).map((item) => ({ key: String(item.id), ...resolveConnectionLabel(item) })),
               },
               {
                 id: 'client',
                 label: '客户端',
-                value: filters.client,
-                onChange: (client) => set({ client }),
+                value: scope.client,
+                onChange: filters.setter('client'),
                 items: clients,
               },
               {
                 id: 'access',
                 label: '接入方式',
-                value: filters.access,
-                onChange: (access) => set({ access }),
-                items: mixedAccess ? [...ACCESS] : ACCESS.filter((item) => item.key === filters.access),
+                value: scope.access,
+                onChange: filters.setter('access'),
+                items: mixedAccess ? [...ACCESS] : ACCESS.filter((item) => item.key === scope.access),
               },
             ]}
             controls={[
               {
                 id: 'time',
                 label: '时间',
-                value:
-                  filters.from || filters.to
-                    ? [filters.from, filters.to].map((value) => value.replace('T', ' ')).join(' – ')
-                    : null,
-                onClear: () => set({ from: null, to: null }),
+                value: dateTimeRangeLabel(scope.from, scope.to),
+                onClear: () => filters.set({ from: null, to: null }),
                 control: (
                   <DateTimeRange
-                    from={filters.from}
-                    to={filters.to}
-                    onFromChange={(from) => set({ from })}
-                    onToChange={(to) => set({ to })}
+                    from={scope.from ?? ''}
+                    to={scope.to ?? ''}
+                    onFromChange={filters.setter('from')}
+                    onToChange={filters.setter('to')}
                   />
                 ),
               },
             ]}
           />
         }
-        narrowed={narrowed}
-        onClear={clear}
+        narrowed={filters.narrowed}
+        onClear={filters.clear}
         empty={
           <EmptyMessage
             title="还没有调用记录"
@@ -350,25 +243,36 @@ export default function LogsPage() {
             : log.downstreamApiKeyId && keys
               ? { label: deletedKeyLabel(log.downstreamApiKeyId), translate: true }
               : undefined;
+          const above = settled.logs[settled.logs.indexOf(log) - 1];
+          const next = settled.next.get(log.id);
           return (
             <LogRow
               log={log}
+              next={next}
+              // 接手的那次就在上面一行，用一根线连起来。
+              joined={!!next && next.id === above?.id && formatDayLabel(above.createdAt) === formatDayLabel(log.createdAt)}
               accounts={accounts}
               keyLabel={keyLabel}
+              scale={scale}
+              open={log.id === Number(detail)}
               onOpen={() => openDetail(log.id)}
             />
           );
         }}
       </Feed>
-      {filters.detail && (
-        <LogDetail
-          id={Number(filters.detail)}
-          accounts={accounts}
-          keys={keys}
-          clients={clients}
-          onClose={() => openDetail(null)}
-        />
-      )}
+      <Drawers>
+        {detail && (
+          <LogDetail
+            id={Number(detail)}
+            rows={logs ?? []}
+            accounts={accounts}
+            keys={keys}
+            clients={clients}
+            onOpen={openDetail}
+            onClose={closeDetail}
+          />
+        )}
+      </Drawers>
     </div>
   );
 }

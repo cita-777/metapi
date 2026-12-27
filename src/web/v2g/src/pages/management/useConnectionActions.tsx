@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { createModelKeyPath } from './siteSetup';
+import { Link } from 'react-router-dom';
 import {
   Activity,
   CalendarCheck,
@@ -14,104 +15,74 @@ import {
 } from 'lucide-react';
 import type { ApiRequestOptions } from '../../../../api';
 import { formatInteger } from '../../../../domain/displayFormat';
-import type { DomainId } from '@/app/domainResources';
+import { inTurn } from '@/components/shared/inTurn';
+import { Waiting } from '@/components/shared/Lamps';
 import type { RowAction } from '@/components/shared/RowMenu';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/controls';
-import { AccountModels, modelsReadMessage } from './AccountModels';
 import {
   api,
+  checkConnection,
+  commandFailures,
   commandResult,
-  commandWarnings,
-  discoverMissingModels,
-  discoverModels,
-  discoveredModelCount,
   hasSiteTokens,
   useResourceAction,
   type ManagementAccount,
+  type Say,
 } from './resourceQueries';
-
-export const CONNECTION_DOMAINS: DomainId[] = ['accounts', 'oauth', 'sites', 'tokens', 'models', 'routes'];
-
-export interface FailedItem {
-  id: number;
-  message: string;
-}
-
-export function failedItemsOf(result: Record<string, unknown>): FailedItem[] {
-  return Array.isArray(result.failedItems) ? result.failedItems : [];
-}
-
-/** 启用或停用连接。启用后补读还没有读过的模型，凭据失效的跳过并说明原因。 */
-export async function setConnectionsEnabled(
-  accounts: readonly ManagementAccount[],
-  enabled: boolean,
-  options: ApiRequestOptions,
-) {
-  const usable = enabled ? accounts.filter((account) => account.status !== 'expired') : accounts;
-  const [only] = usable;
-  const status = enabled ? 'active' : 'disabled';
-  const result = !only
-    ? { success: true }
-    : commandResult(
-        usable.length === 1
-          ? await api.updateManagementAccount(only.id, { status }, options)
-          : await api.batchUpdateAccounts(
-              { ids: usable.map(({ id }) => id), action: enabled ? 'enable' : 'disable' },
-              options,
-            ),
-      );
-  const failedItems = [
-    ...failedItemsOf(result),
-    ...accounts
-      .filter((account) => !usable.includes(account))
-      .map(({ id }) => ({ id, message: '凭据已失效，请先更新凭据' })),
-  ];
-  const missing = enabled
-    ? await discoverMissingModels(
-        usable.filter(({ id }) => !failedItems.some((item) => item.id === id)),
-        options,
-      )
-    : {};
-  return { ...result, ...missing, failedItems };
-}
+import { CONNECTION_DOMAINS, type ConnectionSwitches } from './useConnectionSwitches';
 
 /** 连接能做的操作，站点页和 OAuth 页共用。OAuth 页查询额度，不检测状态。 */
 export function useConnectionActions({
+  power,
   quota = false,
-  sharedSiteIds,
   onEdit,
+  onModels,
 }: {
+  power: ConnectionSwitches;
   quota?: boolean;
-  sharedSiteIds?: ReadonlySet<number>;
   onEdit: (account: ManagementAccount) => void;
+  /** 看这个连接有哪些模型。 */
+  onModels: (account: ManagementAccount) => void;
 }) {
-  const action = useResourceAction();
-  const [progress, setProgress] = useState('');
-  const [models, setModels] = useState<ManagementAccount | null>(null);
+  const action = useResourceAction({ floating: true });
+  // 检测和刷新要等很久，不挡住签到、置顶这些操作。
+  const slow = useResourceAction({ floating: true });
 
-  /** 逐个请求站点：连接多时不会超时，也能显示进行到第几个。失败的写明是哪个连接。 */
+  /** 逐个请求站点：连接多时不会超时，能看到进行到第几个，也能随时停下。 */
   const eachOf = async (
     accounts: readonly ManagementAccount[],
-    label: string,
-    request: (id: number) => Promise<unknown>,
-    options: ApiRequestOptions,
+    { label, finish }: { label: (step?: string) => string; finish: (done: number, stopped: boolean) => string },
+    request: (account: ManagementAccount, options: ApiRequestOptions) => Promise<unknown>,
+    { signal }: ApiRequestOptions,
+    say: Say,
   ) => {
+    const stopping = new AbortController();
+    const options = { signal: signal ? AbortSignal.any([signal, stopping.signal]) : stopping.signal };
     const failedItems: { name: string; message: string }[] = [];
-    for (const [index, { id, displayName: name }] of accounts.entries()) {
-      if (accounts.length > 1) setProgress(`${label} ${index + 1}/${accounts.length}`);
+    let troubled = 0;
+    let done = 0;
+    const [only] = accounts.length === 1 ? accounts : [];
+    if (only) say(label());
+    for (const [index, account] of accounts.entries()) {
+      if (!only) say(label(`${index + 1}/${accounts.length}`), () => stopping.abort());
       try {
-        const result = commandResult(await request(id));
-        failedItems.push(...commandWarnings(result).map((message) => ({ name, message })));
+        const [trouble] = commandFailures(commandResult(await request(account, options)));
+        if (trouble && only) throw new Error(trouble.error);
+        if (trouble) troubled += 1;
       } catch (error) {
-        if (accounts.length === 1 || options.signal?.aborted) throw error;
-        failedItems.push({ name, message: error instanceof Error ? error.message : '操作失败' });
+        if (stopping.signal.aborted) break;
+        if (only || signal?.aborted) throw error;
+        failedItems.push({ name: account.displayName, message: error instanceof Error ? error.message : '操作失败' });
       }
+      done += 1;
     }
-    return { success: true, failedItems };
+    const message = [finish(done, stopping.signal.aborted), troubled > 0 && `${troubled} 个异常`].filter(Boolean).join('，');
+    return { success: true, failedItems, message };
   };
 
-  const refreshQuotas = async (accounts: readonly ManagementAccount[], options: ApiRequestOptions) => {
+  const refreshQuotas = async (accounts: readonly ManagementAccount[], options: ApiRequestOptions, say: Say) => {
+    say('正在刷新额度…');
     // 服务器一次最多刷新这么多个。
     const result = await api.refreshOAuthConnectionQuotaBatch(accounts.slice(0, 100).map(({ id }) => id), options);
     const failedItems = result.items
@@ -126,46 +97,44 @@ export function useConnectionActions({
   };
 
   /** 站点页检测状态，OAuth 页刷新额度。 */
-  const check = async (accounts: readonly ManagementAccount[]) => {
-    await action.run(
-      (options) =>
+  const check = (accounts: readonly ManagementAccount[]) =>
+    slow.run(
+      (options, say) =>
         quota
-          ? refreshQuotas(accounts, options)
+          ? refreshQuotas(accounts, options, say)
           : eachOf(
               accounts,
-              '正在检测',
-              (id) => api.refreshAccountHealth({ accountId: id, wait: true }, options),
+              {
+                label: (step) => (step ? `正在检测 ${step}` : '正在检测状态…'),
+                finish: (done, stopped) => (stopped ? `已停止，检测了 ${done} 个` : '状态检测已完成'),
+              },
+              checkConnection,
               options,
+              say,
             ),
       ['accounts', 'oauth', 'models', 'routes'],
-      quota ? '额度已刷新' : '状态检测已完成',
+      '额度已刷新',
     );
-    setProgress('');
-  };
 
-  const refreshBalances = async (accounts: readonly ManagementAccount[]) => {
-    await action.run(
-      (options) => eachOf(accounts, '正在刷新余额', (id) => api.refreshBalance(id, options), options),
+  const refreshBalances = (accounts: readonly ManagementAccount[]) =>
+    slow.run(
+      (options, say) =>
+        eachOf(
+          accounts,
+          {
+            label: (step) => (step ? `正在刷新余额 ${step}` : '正在刷新余额…'),
+            finish: (done, stopped) => (stopped ? `已停止，刷新了 ${done} 个` : '余额已刷新'),
+          },
+          ({ id }, options) => api.refreshBalance(id, options),
+          options,
+          say,
+        ),
       ['accounts', 'sites'],
-      '余额已刷新',
-    );
-    setProgress('');
-  };
-
-  const setEnabled = (accounts: readonly ManagementAccount[], enabled: boolean) =>
-    action.run(
-      (options) => setConnectionsEnabled(accounts, enabled, options),
-      CONNECTION_DOMAINS,
-      (completed) => {
-        if (!enabled) return '连接已停用';
-        const count = discoveredModelCount(completed);
-        return count === undefined ? '连接已启用' : `连接已启用，发现 ${count} 个模型`;
-      },
     );
 
-  /** power 为 true 时菜单里带启用和停用，用在没有开关的地方。 */
-  const menuOf = (account: ManagementAccount, power: boolean): RowAction[] => [
-    { label: '查看模型', icon: <Layers />, onSelect: () => setModels(account) },
+  /** withPower 为 true 时菜单里带启用和停用，用在没有开关的地方。 */
+  const menuOf = (account: ManagementAccount, withPower: boolean): RowAction[] => [
+    { label: '查看模型', icon: <Layers />, onSelect: () => onModels(account) },
     ...(hasSiteTokens(account)
       ? [{ label: '管理令牌', icon: <KeyRound />, to: `/tokens?accountId=${account.id}` }]
       : []),
@@ -174,7 +143,7 @@ export function useConnectionActions({
           {
             label: '刷新余额',
             icon: <RefreshCw />,
-            disabled: action.busy,
+            disabled: slow.busy,
             onSelect: () => {
               void refreshBalances([account]);
             },
@@ -200,19 +169,18 @@ export function useConnectionActions({
     {
       label: quota ? '刷新额度' : '检测状态',
       icon: quota ? <Gauge /> : <Activity />,
-      disabled: action.busy,
+      disabled: slow.busy,
       onSelect: () => {
         void check([account]);
       },
     },
-    ...(power && account.status !== 'expired'
+    ...(withPower && account.status !== 'expired'
       ? [
           {
             label: account.status === 'active' ? '停用' : '启用',
             icon: <Power />,
-            disabled: action.busy,
             onSelect: () => {
-              void setEnabled([account], account.status !== 'active');
+              void power.set(account, account.status !== 'active');
             },
           },
         ]
@@ -246,9 +214,11 @@ export function useConnectionActions({
       onSelect: () => {
         void action.run(
           (options) =>
-            account.oauthProvider
-              ? api.deleteOAuthConnection(account.id, options)
-              : api.deleteAccount(account.id, options),
+            inTurn(() =>
+              account.oauthProvider
+                ? api.deleteOAuthConnection(account.id, options)
+                : api.deleteAccount(account.id, options),
+            ),
           CONNECTION_DOMAINS,
           '连接已删除',
         );
@@ -257,34 +227,32 @@ export function useConnectionActions({
   ];
 
   /** 模型数量，点开看列表；还没有读到模型时直接给出读取按钮。 */
-  const modelsOf = (account: ManagementAccount) =>
-    account.status === 'active' && account.modelCount === 0 ? (
-      <Button
-        size="xs"
-        variant="secondary"
-        disabled={action.busy}
-        onClick={() => {
-          void action.run(
-            (options) => discoverModels(account.id, account.identityRevision, options),
-            ['accounts', 'tokens', 'models', 'routes'],
-            modelsReadMessage,
-          );
-        }}
-      >
-        读取模型
-      </Button>
-    ) : (
+  const modelsOf = (account: ManagementAccount) => {
+    if (account.hasModelKey === false) {
+      return <Link className="text-xs underline" to={createModelKeyPath(account.id)}>新建或粘贴</Link>;
+    }
+    if (power.models.isReading(account)) return <Waiting label="正在读取模型" />;
+    if (account.status === 'active' && account.modelCount === 0) {
+      // 没读到的原因那一行已经有“重试”。
+      return power.models.failure(account) ? null : (
+        <Button size="xs" variant="secondary" onClick={() => power.models.read(account)}>
+          读取模型
+        </Button>
+      );
+    }
+    return (
       <button
         type="button"
         title={`${formatInteger(account.modelCount)} 个模型`}
         className="cb-faint relative inline-flex cursor-pointer items-center gap-1.5 rounded-full tabular-nums after:absolute after:-inset-2.5 after:content-[''] outline-none hover:text-[var(--cb-text)] focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => setModels(account)}
+        onClick={() => onModels(account)}
       >
         <Layers className="size-3.5" aria-hidden="true" />
         {formatInteger(account.modelCount)}
         <span className="sr-only"> 个模型</span>
       </button>
     );
+  };
 
   /** 凭据失效时打开开关不会恢复连接，直接给出更新凭据的入口。 */
   const repairOf = (account: ManagementAccount) =>
@@ -300,25 +268,19 @@ export function useConnectionActions({
         size="sm"
         className="max-md:hidden"
         aria-label={`启用连接 ${account.displayName}`}
-        checked={account.status === 'active'}
-        disabled={action.busy}
-        onCheckedChange={(enabled) => {
-          void setEnabled([account], enabled);
-        }}
+        {...power.propsOf(account)}
       />
     );
 
   return {
     action,
-    /** 正在处理第几个，例如“正在检测 12/45”。只处理一个时为空。 */
-    progress,
+    /** 正在检测或刷新。 */
+    checking: slow.busy,
     check,
     refreshBalances,
-    setEnabled,
     menuOf,
     modelsOf,
     repairOf,
     switchOf,
-    drawer: models && <AccountModels account={models} sharedSite={sharedSiteIds?.has(models.siteId)} onClose={() => setModels(null)} />,
   };
 }

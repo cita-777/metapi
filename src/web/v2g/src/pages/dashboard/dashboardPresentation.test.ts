@@ -1,11 +1,15 @@
 import { aggregateRoutingInsights, INSIGHT_SPECTRUM_SCALE } from '../../../../../shared/routingInsights';
 import { bucketize } from '@/components/liquid-charts/liquid/charts/signal/spectrum-data';
 import { expect, it } from 'vitest';
+import { account, site } from '@/testing/records';
 import {
   calculateDashboardHealthScore,
   dashboardHealthHeadline,
   formatTimeSpan,
+  probeTarget,
+  siteHealth,
   spendDecimals,
+  troubleFirst,
   DASHBOARD_HEALTH_FORMULA_VERSION,
   projectDashboard,
   type DashboardResources,
@@ -132,7 +136,8 @@ it('keeps uncollected idle windows unknown and collected zeros explicit', () => 
   expect(result.corbel.calls24h).toBeNaN();
   expect(result.corbel.healthScore).toBeNaN();
   expect(result.corbel.spendDelta).toBeUndefined();
-  expect(result.corbel.spendSpark).toEqual([]);
+  expect(result.corbel.hourlyBuckets).toHaveLength(24);
+  expect(result.corbel.hourlyBuckets.every(({ spend }) => Number.isNaN(spend))).toBe(true);
   expect(result.liquid.usageCalendar.days[0]?.spend).toBeNull();
 });
 it('versions the health formula and leaves absent latency or connection samples unknown', () => {
@@ -193,4 +198,39 @@ it('趋势的时间段换成本地的月日和时分，跨天时两端都带日�
   expect(formatTimeSpan(`${at(22, 21)} – ${at(22, 22)}`)).toBe('12/22 21:24–22:24');
   expect(formatTimeSpan(`${at(22, 23)} – ${at(23, 0)}`)).toBe('12/22 23:24 – 12/23 00:24');
   expect(formatTimeSpan('12/22 23时')).toBe('12/22 23时');
+});
+
+const sick = (reason: string, state = 'unhealthy') =>
+  account({ runtimeHealth: { state, reason, checkedAt: null } });
+
+it('站点有一个连接能用就算可用，都不能用时写问题最轻的那个', () => {
+  expect(siteHealth(site(), [sick('额度已用完'), account()])).toEqual({ lamp: 'on', problem: '' });
+  expect(siteHealth(site(), [sick('额度已用完'), sick('响应变慢', 'degraded')])).toEqual({
+    lamp: 'warn',
+    problem: '响应变慢',
+  });
+  expect(siteHealth(site(), [account({ status: 'disabled' }), account({ status: 'expired' })])).toEqual({
+    lamp: 'error',
+    problem: '凭据已失效',
+  });
+  expect(siteHealth(site(), [account({ status: 'disabled' })])).toEqual({ lamp: 'off', problem: '没有可用的连接' });
+  expect(siteHealth(site({ status: 'disabled' }), [account()])).toEqual({ lamp: 'off', problem: '站点已停用' });
+});
+
+it('测速先用正常的连接，没有就用出了问题的，停用、失效和没有模型的不用', () => {
+  const broken = { ...sick('额度已用完'), id: 2 };
+  expect(probeTarget([broken, account()])?.id).toBe(1);
+  expect(probeTarget([account({ modelCount: 0 }), broken])?.id).toBe(2);
+  expect(probeTarget([account({ status: 'disabled' }), account({ status: 'expired' })])).toBeUndefined();
+  expect(probeTarget([account({ site: { ...account().site, status: 'disabled' } })])).toBeUndefined();
+});
+
+it('出问题的排在前面，停用的排在最后，同样的保持原来的顺序', () => {
+  expect(troubleFirst(['on', 'off', 'warn', 'on2', 'error'] as const, (lamp) => (lamp === 'on2' ? 'on' : lamp))).toEqual([
+    'error',
+    'warn',
+    'on',
+    'on2',
+    'off',
+  ]);
 });

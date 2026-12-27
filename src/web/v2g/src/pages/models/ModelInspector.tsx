@@ -1,20 +1,23 @@
 import { protocolLabels } from '../../../../domain/proxyProtocolPresentation';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Copy, Play, Plus, Power, PowerOff } from 'lucide-react';
+import { ChevronRight, Play, Plus, Power, PowerOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SearchField, Switch } from '@/components/ui/controls';
 import { Badge } from '@/components/ui/primitives';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { CopyButton } from '@/components/shared/CopyButton';
 import { Money } from '@/components/shared/Money';
+import { RowFailure } from '@/components/shared/RowFailure';
 import { RowMenu } from '@/components/shared/RowMenu';
-import { FactList, SpecTiles } from '@/components/shared/Specs';
-import { Editor, Field, FormSection, copyText } from '@/components/shared/ManagementUi';
+import { FactList, SpecFigures } from '@/components/shared/Specs';
+import { flipPicked } from '@/components/shared/useSwitches';
+import { Editor, Field, FormSection } from '@/components/shared/ManagementUi';
 import { formatPrice } from '@/lib/modelPresentation';
 import { isConversationModel } from '../../../../../shared/conversationModel';
 import { formatCompactNumber, formatDurationMs } from '../../../../domain/displayFormat';
 import { accessLamp, compareAccess, endpointLabel } from './modelAccess';
-import type { ModelsResources, ModelView } from './useModelsResources';
+import type { ModelConnection, ModelsResources, ModelView } from './useModelsResources';
 import { editConnectionPath } from '../management/siteSetup';
 
 const SEARCHABLE_FROM = 8;
@@ -30,6 +33,17 @@ function cachePrice(price: GroupPrice): string {
     .join('  ');
 }
 
+/** 能用的排在前面。顺序在打开时排好，拨开关时不跳动，之后新出现的接在最后。 */
+function useOpeningOrder(connections: readonly ModelConnection[]): ModelConnection[] {
+  const [order] = useState(
+    () => new Map([...connections].sort(compareAccess).map(({ id }, index) => [id, index])),
+  );
+  const place = ({ id }: ModelConnection) => order.get(id) ?? order.size;
+  return [...connections].sort((left, right) => place(left) - place(right));
+}
+
+const PROTOCOLS = ['chat', 'responses', 'messages', 'gemini'] as const;
+
 /** 一个模型的详情：由哪些连接提供、走哪条路由、各处的价格。 */
 export function ModelInspector({
   model,
@@ -41,26 +55,37 @@ export function ModelInspector({
   onClose: () => void;
 }) {
   const { protocolCounts } = model.detail;
-  const { routesByModelId, modelAccess, toggleAccounts, saving } = resources;
+  const { routesByModelId, modelAccess, power } = resources;
   const [query, setQuery] = useState('');
   const access = modelAccess.get(model.id);
-  const connections = [...(access?.connections ?? [])].sort(compareAccess);
+  const connections = useOpeningOrder(access?.connections ?? []);
+  const accounts = useMemo(
+    () => new Map(power.rows.map((account) => [String(account.id), account])),
+    [power.rows],
+  );
   const needle = query.trim().toLowerCase();
   const shown = connections.filter((conn) =>
     `${conn.name} ${conn.site}`.toLowerCase().includes(needle),
   );
   const routes = routesByModelId.get(model.id) ?? [];
   // 凭据失效的连接要先更新凭据，直接启用不起作用。
-  const disabledIds = connections
-    .filter((conn) => conn.status !== 'ok' && !conn.expired)
-    .map((conn) => conn.id);
-  const enabledIds = connections.filter((conn) => conn.status === 'ok').map((conn) => conn.id);
+  const stopped = connections.filter((conn) => conn.status !== 'ok' && !conn.expired);
+  const running = connections.filter((conn) => conn.status === 'ok');
+  const flipAll = (picked: readonly ModelConnection[], on: boolean) =>
+    void flipPicked(
+      power,
+      picked.flatMap(({ id }) => accounts.get(id) ?? []),
+      on,
+      (count) => `${count} 个连接`,
+    );
   // 匹配规则也能带上这个模型，但想单独调整时仍然需要一条自己的路由。
   const hasOwnRoute = routes.some(
     (route) => route.modelPattern === model.id || route.displayName === model.id,
   );
   const createRoutePath = `/routes?create=1&model=${encodeURIComponent(model.id)}`;
   const unavailable = connections.length > 0 && !access?.activeCount;
+  // 打开时就不能用才在顶部说明，恢复后原处改成可以调用。自己停用最后一个时不插进来，下面的开关不会移位。
+  const [explained] = useState(unavailable);
   const prices = model.detail.pricingSources.flatMap((source) =>
     Object.entries(source.groupPricing).map(([group, price]) => ({ source, group, price })),
   );
@@ -72,36 +97,45 @@ export function ModelInspector({
       onClose={onClose}
       footer={
         <>
-          <Button variant="secondary" onClick={() => void copyText(model.id)}>
-            <Copy />
+          <CopyButton size="default" variant="secondary" value={model.id}>
             复制模型名
-          </Button>
-          {isConversationModel(model.id) && !unavailable && connections.length > 0 && (
-            <Button asChild>
-              <Link to={`/playground?model=${encodeURIComponent(model.id)}`}>
-                <Play />
-                试用
-              </Link>
-            </Button>
-          )}
+          </CopyButton>
+          {isConversationModel(model.id) &&
+            connections.length > 0 &&
+            (unavailable ? (
+              <span title="没有可用的连接">
+                <Button disabled>
+                  <Play />
+                  试用
+                </Button>
+              </span>
+            ) : (
+              <Button asChild>
+                <Link to={`/playground?model=${encodeURIComponent(model.id)}`}>
+                  <Play />
+                  试用
+                </Link>
+              </Button>
+            ))}
         </>
       }
     >
-      {unavailable && (
+      {explained && (
         <div
           role="status"
-          className="flex min-h-12 items-center justify-between gap-3 rounded-control bg-[var(--cb-warn-soft)] px-4 py-2.5 text-control font-medium text-[var(--cb-warn)]"
+          data-ready={!unavailable}
+          className="flex min-h-13 items-center justify-between gap-3 rounded-control bg-[var(--cb-warn-soft)] px-4 py-2.5 text-control font-medium text-[var(--cb-warn)] transition-colors duration-300 data-[ready=true]:bg-[var(--cb-up-soft)] data-[ready=true]:text-[var(--cb-up)]"
         >
-          连接都不可用，暂时不能调用
-          {disabledIds.length > 0 && (
-            <Button size="xs" className="shrink-0" disabled={saving} onClick={() => void toggleAccounts(disabledIds, true)}>
+          {unavailable ? '连接都不可用，暂时不能调用' : '可以调用了'}
+          {unavailable && stopped.length > 0 && (
+            <Button size="xs" className="shrink-0" onClick={() => flipAll(stopped, true)}>
               全部启用
             </Button>
           )}
         </div>
       )}
 
-      <SpecTiles
+      <SpecFigures
         items={[
           { label: '上下文', value: model.detail.contextLength ? formatCompactNumber(model.detail.contextLength) : '', title: model.ctx },
           { label: '输入 / 百万', value: model.input === null ? '' : formatPrice(model.input) },
@@ -127,7 +161,12 @@ export function ModelInspector({
         ]}
       />
       {protocolCounts && (
-        <Field group label="同协议通道">
+        <FormSection
+          title="同协议通道"
+          plain="还没有"
+          summary={PROTOCOLS.filter((protocol) => protocolCounts[protocol].supported > 0)
+            .map((protocol) => <span key={protocol} translate="no">{protocolLabels[protocol]}</span>)}
+        >
           <table className="w-full table-fixed text-right text-sm tabular-nums [&_th]:font-medium [&_th]:py-1">
             <thead className="cb-muted text-xs">
               <tr>
@@ -138,7 +177,7 @@ export function ModelInspector({
               </tr>
             </thead>
             <tbody>
-              {(['chat', 'responses', 'messages', 'gemini'] as const).map((protocol) => {
+              {PROTOCOLS.map((protocol) => {
                 const counts = protocolCounts[protocol];
                 return (
                   <tr key={protocol} className="break-words">
@@ -151,7 +190,7 @@ export function ModelInspector({
               })}
             </tbody>
           </table>
-        </Field>
+        </FormSection>
       )}
       {model.detail.description && (
         <p translate="no" className="cb-muted text-sm leading-relaxed">
@@ -179,19 +218,19 @@ export function ModelInspector({
                 {
                   label: '全部启用',
                   icon: <Power />,
-                  disabled: saving || disabledIds.length === 0,
-                  onSelect: () => void toggleAccounts(disabledIds, true),
+                  disabled: stopped.length === 0,
+                  onSelect: () => flipAll(stopped, true),
                 },
                 {
                   label: '全部停用',
                   icon: <PowerOff />,
-                  disabled: saving || enabledIds.length === 0,
+                  disabled: running.length === 0,
                   confirm: {
-                    title: `停用这 ${enabledIds.length} 个连接？`,
+                    title: `停用这 ${running.length} 个连接？`,
                     description: '这些连接的其他模型也会停用，之后可以重新启用。',
                     confirmLabel: '全部停用',
                   },
-                  onSelect: () => void toggleAccounts(enabledIds, false),
+                  onSelect: () => flipAll(running, false),
                 },
               ]}
             />
@@ -210,30 +249,36 @@ export function ModelInspector({
           <ul className="-mx-3 min-w-0">
             {shown.map((conn) => {
               const { state, status } = accessLamp(conn);
+              const account = accounts.get(conn.id);
+              const failure = account && power.failure(account);
               return (
                 <li key={conn.id} className="cb-line flex min-h-12 items-center gap-3 px-3 py-2">
                   <span title={status} data-state={state} className="cb-lamp h-5 w-1.5 shrink-0 rounded-full" />
                   <div className="min-w-0 flex-1">
                     <p translate="no" className="truncate text-sm leading-snug font-semibold">{conn.name}</p>
-                    <p className="cb-faint flex gap-2 text-xs leading-relaxed whitespace-nowrap">
-                      {conn.site !== conn.name && <span translate="no" className="truncate">{conn.site}</span>}
-                      <span className="shrink-0">{conn.type}</span>
-                      {conn.tokens.length > 1 && (
-                        <span
-                          className="shrink-0"
-                          title={conn.tokens
-                            .map((token) => (token.available ? token.name : `${token.name}（不可用）`))
-                            .join('、')}
-                        >
-                          {`${conn.tokens.length} 个令牌`}
-                        </span>
-                      )}
-                      {state === 'warn' && <span className="shrink-0 font-medium text-[var(--cb-warn)]">{status}</span>}
-                    </p>
+                    {failure ? (
+                      <RowFailure failure={failure} className="leading-relaxed" />
+                    ) : (
+                      <p className="cb-faint flex gap-2 text-xs leading-relaxed whitespace-nowrap">
+                        {conn.site !== conn.name && <span translate="no" className="truncate">{conn.site}</span>}
+                        <span className="shrink-0">{conn.type}</span>
+                        {conn.tokens.length > 1 && (
+                          <span
+                            className="shrink-0"
+                            title={conn.tokens
+                              .map((token) => (token.available ? token.name : `${token.name}（不可用）`))
+                              .join('、')}
+                          >
+                            {`${conn.tokens.length} 个令牌`}
+                          </span>
+                        )}
+                        {state === 'warn' && <span className="shrink-0 font-medium text-[var(--cb-warn)]">{status}</span>}
+                      </p>
+                    )}
                   </div>
                   <span className="cb-faint flex shrink-0 gap-3 text-xs tabular-nums max-sm:flex-col max-sm:items-end max-sm:gap-0">
                     {conn.latency !== null && <span title="延迟">{formatDurationMs(conn.latency)}</span>}
-                    {conn.balance !== null && conn.balance > 0 && (
+                    {conn.balance != null && (
                       <span title="余额">
                         <Money value={conn.balance} compact />
                       </span>
@@ -244,14 +289,14 @@ export function ModelInspector({
                       <Link to={editConnectionPath(conn.id)}>更新凭据</Link>
                     </Button>
                   ) : (
-                    <Switch
-                      size="sm"
-                      aria-label={`启用连接 ${conn.name}`}
-                      title="停用后，这个连接的其他模型也会停用"
-                      checked={conn.status === 'ok'}
-                      disabled={saving}
-                      onCheckedChange={(enabled) => void toggleAccounts([conn.id], enabled)}
-                    />
+                    account && (
+                      <Switch
+                        size="sm"
+                        aria-label={`启用连接 ${conn.name}`}
+                        title="停用后，这个连接的其他模型也会停用"
+                        {...power.propsOf(account)}
+                      />
+                    )
                   )}
                 </li>
               );

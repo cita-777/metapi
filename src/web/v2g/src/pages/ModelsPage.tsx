@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { lazy, useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { Ellipsis, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -8,7 +8,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/overlays';
-import { FacetFilter, type FacetGroupConfig } from '@/components/shared/FacetFilter';
+import { useDrawerAddress, useFilters } from '@/components/shared/address';
+import { Drawers } from '@/components/shared/Drawers';
+import { FacetFilter } from '@/components/shared/FacetFilter';
 import { TileWall } from '@/components/shared/Ledger';
 import { EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
 import { brandKeyOf, buildBrandFacets } from '@/lib/modelPresentation';
@@ -18,6 +20,7 @@ import { ModelTile } from './models/ModelTile';
 import { endpointLabel } from './models/modelAccess';
 import { useModelsResources, type ModelView } from './models/useModelsResources';
 import { addConnectionPath } from './management/siteSetup';
+import { readModels } from './operations/readModels';
 import { api, useOperationsAction } from './operations/useOperations';
 
 const ModelInspector = lazy(() =>
@@ -36,8 +39,15 @@ const SORTS = [
   { value: 'name', label: '名称 A–Z' },
   { value: 'name-desc', label: '名称 Z–A' },
 ] as const;
-type Sort = (typeof SORTS)[number]['value'];
-type View = 'all' | 'unavailable' | 'unrouted';
+
+const FILTERS = {
+  view: ['all', 'unavailable', 'unrouted'],
+  brand: null,
+  site: null,
+  access: [null, 'usable', 'routed', 'unconnected'],
+  endpoint: null,
+} as const;
+type View = (typeof FILTERS.view)[number];
 
 /** 没有数值的始终排在最后。 */
 function compareNullable(left: number | null, right: number | null, direction: 1 | -1 = 1): number {
@@ -46,33 +56,18 @@ function compareNullable(left: number | null, right: number | null, direction: 1
 }
 
 export function ModelsPage() {
-  const resources = useModelsResources();
-  const { models, modelById, modelAccess, routesByModelId, resource } = resources;
-  const [params, setParams] = useSearchParams();
-  const [brand, setBrand] = useState<string | null>(null);
-  const [site, setSite] = useState<string | null>(null);
-  const maintenance = useOperationsAction();
-  const [access, setAccess] = useState<string | null>(null);
-  const [endpoint, setEndpoint] = useState<string | null>(null);
-  const [view, setView] = useState<View>('all');
-  const [sort, setSort] = useState<Sort>('connections');
+  const filters = useFilters(FILTERS);
+  const { view, brand, site, access, endpoint } = filters.values;
+  const order = useFilters({ sort: SORTS.map((item) => item.value) });
+  const { sort } = order.values;
 
-  const inspectId = params.get('inspect');
-  const inspectedModel = inspectId ? modelById.get(inspectId) : undefined;
-  const openInspector = useCallback(
-    (id: string) =>
-      setParams((previous) => {
-        const next = new URLSearchParams(previous);
-        next.set('inspect', id);
-        return next;
-      }),
-    [setParams],
-  );
-  const closeInspector = () => {
-    const next = new URLSearchParams(params);
-    next.delete('inspect');
-    setParams(next);
-  };
+  const { params, isOpen, open, close } = useDrawerAddress(['inspect']);
+  const inspected = isOpen ? params.get('inspect') : null;
+  const resources = useModelsResources({ view: filters.place, inspected });
+  const { models, modelById, modelAccess, routesByModelId, resource } = resources;
+  const maintenance = useOperationsAction({ floating: true });
+  const inspectedModel = inspected === null ? undefined : modelById.get(inspected);
+  const openInspector = useCallback((id: string) => open({ inspect: id }), [open]);
 
   const brandItems = useMemo(() => buildBrandFacets(models.map((m) => m.id)), [models]);
   const siteItems = useMemo(() => {
@@ -103,21 +98,24 @@ export function ModelsPage() {
       .sort((left, right) => right[1] - left[1])
       .map(([key, count]) => ({ key, label: endpointLabel(key), translate: false, count }));
   }, [models]);
-  /** 与上方的分段互补：分段列出要处理的，这里选能用的。 */
-  const accessFilters = useMemo(
-    () => ({
-      usable: { label: '有可用连接', test: (m: ModelView) => (modelAccess.get(m.id)?.activeCount ?? 0) > 0 },
-      routed: { label: '已有路由', test: (m: ModelView) => Boolean(routesByModelId.get(m.id)?.length) },
-      unconnected: { label: '没有连接', test: (m: ModelView) => !modelAccess.has(m.id) },
-    }),
-    [modelAccess, routesByModelId],
-  );
+  const canCall = useCallback((m: ModelView) => (modelAccess.get(m.id)?.activeCount ?? 0) > 0, [modelAccess]);
+  const callable = useMemo(() => models.filter(canCall).length, [models, canCall]);
+  /** 与上方的分段互补：分段列出要处理的，这里选能用的。成员按拨动之前算，数量按现在算。 */
+  const accessFilters = useMemo(() => {
+    const routed = (m: ModelView) => Boolean(routesByModelId.get(m.id)?.length);
+    const unconnected = (m: ModelView) => !modelAccess.has(m.id);
+    return {
+      usable: { label: '有可用连接', test: (m: ModelView) => modelAccess.get(m.id)?.usable === true, count: callable },
+      routed: { label: '已有路由', test: routed, count: models.filter(routed).length },
+      unconnected: { label: '没有连接', test: unconnected, count: models.filter(unconnected).length },
+    };
+  }, [models, callable, modelAccess, routesByModelId]);
   const accessItems = useMemo(
     () =>
       Object.entries(accessFilters)
-        .map(([key, { label, test }]) => ({ key, label, count: models.filter(test).length }))
+        .map(([key, { label, count }]) => ({ key, label, count }))
         .filter((item) => item.count > 0),
-    [accessFilters, models],
+    [accessFilters],
   );
 
   const scoped = useMemo(
@@ -128,7 +126,7 @@ export function ModelsPage() {
             (!brand || brandKeyOf(m.id) === brand) &&
             (!site || modelAccess.get(m.id)?.sites.has(site)) &&
             (!endpoint || m.detail.supportedEndpointTypes.includes(endpoint)) &&
-            (!access || accessFilters[access as keyof typeof accessFilters].test(m)),
+            (!access || accessFilters[access].test(m)),
         )
         .sort((a, b) => {
           const byName = a.name.localeCompare(b.name);
@@ -154,23 +152,16 @@ export function ModelsPage() {
         }),
     [models, brand, site, endpoint, access, accessFilters, sort, modelAccess, routesByModelId],
   );
-  const usable = (m: ModelView) => (modelAccess.get(m.id)?.activeCount ?? 0) > 0;
   const views: Record<View, ModelView[]> = {
     all: scoped,
-    unavailable: scoped.filter((m) => !usable(m)),
-    unrouted: scoped.filter((m) => !routesByModelId.get(m.id)?.length),
+    unavailable: scoped.filter((m) => !accessFilters.usable.test(m)),
+    unrouted: scoped.filter((m) => !accessFilters.routed.test(m)),
   };
-  const groups: FacetGroupConfig[] = [
-    { id: 'brand', label: '品牌', items: brandItems, value: brand, onChange: setBrand, initialLimit: 12 },
-    { id: 'site', label: '站点', items: siteItems, value: site, onChange: setSite },
-    { id: 'access', label: '状态', items: accessItems, value: access, onChange: setAccess },
-    { id: 'endpoint', label: '接口', items: endpointItems, value: endpoint, onChange: setEndpoint },
-  ];
   const refreshCatalog = () =>
     maintenance.run(
-      async (options) => {
+      async (options, say) => {
         const { meta } = await api.getModelsMarketplace({ refresh: true, scope: 'known' }, options);
-        return { jobId: meta.refreshJobId };
+        return readModels(meta.refreshJobId, options, say);
       },
       ['models', 'routes', 'accounts', 'tokens'],
       '模型已更新',
@@ -199,17 +190,13 @@ export function ModelsPage() {
           )
         }
       />
-      <ResourceFeedback
-        error={resource.error ?? maintenance.error}
-        notice={maintenance.notice}
-        retry={() => void resource.reload()}
-      />
+      <ResourceFeedback error={resource.error} retry={() => void resource.reload()} />
       <BrandPanel
         brands={brandItems}
-        usable={models.filter(usable).length}
+        usable={callable}
         total={models.length}
         value={brand}
-        onChange={setBrand}
+        onChange={filters.setter('brand')}
       />
       <TileWall
         label="模型"
@@ -217,27 +204,43 @@ export function ModelsPage() {
         nameOf={(m) => m.id}
         className="grid-cols-2 gap-3 @3xl/wall:grid-cols-3 @5xl/wall:grid-cols-4"
         status={listStatus(resource)}
-        initialQuery={params.get('q') ?? ''}
-        hasFilters={view !== 'all' || groups.some((group) => group.value !== null)}
-        resetKey={[...groups.map((group) => group.value), sort].join()}
-        onClearFilters={() => {
-          setView('all');
-          groups.forEach((group) => group.onChange(null));
-        }}
+        hasFilters={filters.narrowed}
+        onClearFilters={filters.clear}
         searchText={(m) => `${m.id} ${m.provider}`}
         views={{
           label: '模型状态',
           value: view,
-          onChange: setView,
+          onChange: filters.setter('view'),
           items: [
             { id: 'all', label: '全部', count: views.all.length },
-            { id: 'unavailable', label: '没有可用连接', count: views.unavailable.length },
+            { id: 'unavailable', label: '没有可用连接', count: scoped.filter((m) => !canCall(m)).length },
             { id: 'unrouted', label: '没有路由', count: views.unrouted.length },
           ],
         }}
         filters={
           models.length > 0 && (
-            <FacetFilter groups={groups} sort={{ value: sort, onChange: setSort, items: [...SORTS] }} />
+            <FacetFilter
+              groups={[
+                {
+                  id: 'brand',
+                  label: '品牌',
+                  items: brandItems,
+                  value: brand,
+                  onChange: filters.setter('brand'),
+                  initialLimit: 12,
+                },
+                { id: 'site', label: '站点', items: siteItems, value: site, onChange: filters.setter('site') },
+                { id: 'access', label: '状态', items: accessItems, value: access, onChange: filters.setter('access') },
+                {
+                  id: 'endpoint',
+                  label: '接口',
+                  items: endpointItems,
+                  value: endpoint,
+                  onChange: filters.setter('endpoint'),
+                },
+              ]}
+              sort={{ value: sort, onChange: order.setter('sort'), items: [...SORTS] }}
+            />
           )
         }
         empty={
@@ -251,19 +254,24 @@ export function ModelsPage() {
           />
         }
         tile={(m) => (
-          <ModelTile model={m} connections={modelAccess.get(m.id)?.connections} onOpen={openInspector} />
+          <ModelTile
+            model={m}
+            connections={modelAccess.get(m.id)?.connections}
+            open={m.id === inspectedModel?.id}
+            onOpen={openInspector}
+          />
         )}
       />
-      {inspectedModel && (
-        <Suspense fallback={null}>
+      <Drawers>
+        {inspectedModel && (
           <ModelInspector
             key={inspectedModel.id}
             model={inspectedModel}
             resources={resources}
-            onClose={closeInspector}
+            onClose={close}
           />
-        </Suspense>
-      )}
+        )}
+      </Drawers>
     </div>
   );
 }

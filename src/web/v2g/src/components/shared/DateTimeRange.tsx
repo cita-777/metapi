@@ -27,13 +27,19 @@ export function normalizeLocalDateInput(value: string, precision: DatePrecision)
   return precision === 'date' ? `${y}-${m}-${d}` : `${y}-${m}-${d}T${h}:${min}`;
 }
 
-export function DateTimePicker({ value, onChange, label, emptyLabel = label, precision = 'date' }: {
+/** 地址里的日期和时间，写错的当作没有。 */
+export const readDateTime = (text: string) => normalizeLocalDateInput(text, 'datetime') || null;
+
+export function DateTimePicker({ value, onChange, label, emptyLabel = label, precision = 'date', align = 'start', className }: {
   value: string;
   onChange(value: string): void;
   label: string;
   /** 没有选择日期时按钮上的文字；筛选栏里直接显示 label。 */
   emptyLabel?: string;
   precision?: DatePrecision;
+  /** 日历和按钮的哪一边对齐。 */
+  align?: 'start' | 'end';
+  className?: string;
 }) {
   const { t, language } = useI18n();
   const id = useId();
@@ -62,13 +68,13 @@ export function DateTimePicker({ value, onChange, label, emptyLabel = label, pre
       }
       setOpen(next);
     }}>
-      <PopoverTrigger aria-label={t(label)} render={<Button variant="secondary" />}>
+      <PopoverTrigger aria-label={t(label)} render={<Button variant="secondary" className={className} />}>
         <CalendarDays />
         <span translate="no">
           {value.replace('T', ' ') || t(emptyLabel)}
         </span>
       </PopoverTrigger>
-      <PopoverContent aria-label={t(label)} align="start" className="w-80 max-w-[calc(100vw-2rem)] max-h-(--available-height) gap-0 overflow-hidden p-0" translate="no">
+      <PopoverContent aria-label={t(label)} align={align} className="w-80 max-w-[calc(100vw-2rem)] max-h-(--available-height) gap-0 overflow-hidden p-0" translate="no">
         <div data-slot="date-time-picker-body" className="min-h-0 overflow-y-auto overscroll-contain">
           <div className="flex flex-col gap-2.5 p-3.5 pb-2.5">
             <Input aria-label={t(label)} aria-invalid={error || undefined} aria-describedby={error ? `${id}-error` : undefined}
@@ -114,6 +120,10 @@ export function DateTimePicker({ value, onChange, label, emptyLabel = label, pre
     </Popover>
   );
 }
+
+/** 选了时间范围时写在筛选按钮后面的文字，没有选时为 null。 */
+export const dateTimeRangeLabel = (from: string | null, to: string | null) =>
+  from || to ? [from, to].map((value) => (value ?? '').replace('T', ' ')).join(' – ') : null;
 
 export function DateTimeRange({ from, to, onFromChange, onToChange }: {
   from: string; to: string; onFromChange(value: string): void; onToChange(value: string): void;

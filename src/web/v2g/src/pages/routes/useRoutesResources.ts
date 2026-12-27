@@ -1,0 +1,360 @@
+import { useMemo } from 'react';
+import {
+  api,
+  type ApiRequestOptions,
+  type ManagedRoute,
+  type ManagedRouteChannel,
+  type MarketplaceModel,
+} from '../../../../api';
+import { useI18n } from '../../../../i18n';
+import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
+import { useDomainResource } from '@/app/domainResources';
+import { useSwitches } from '@/components/shared/useSwitches';
+import { resolveBrand } from '@/lib/modelPresentation';
+import type { Model } from '@/types';
+import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
+import { commandResult } from '../management/resourceQueries';
+import { connectionSwitch } from '../management/useConnectionSwitches';
+import {
+  ACCOUNT_STATES,
+  routePayload,
+  type ChannelRecord,
+  type RouteAccount,
+  type RouteItem,
+  type RouteChannel,
+  type RouteConnection,
+} from './routePresentation';
+
+function channelRecord(channel: ManagedRouteChannel, nameOf: ConnectionNamer): ChannelRecord {
+  return {
+    routeId: channel.routeId,
+    siteId: channel.site.id,
+    success: channel.successCount ?? 0,
+    failed: channel.failCount ?? 0,
+    cost: channel.totalCost ?? 0,
+    lastUsedAt: channel.lastUsedAt,
+    consecutiveFails: channel.consecutiveFailCount,
+    cooldownUntil: channel.cooldownUntil,
+    manual: channel.manualOverride === true,
+    pool: channel.routeUnit && {
+      name: channel.routeUnit.name,
+      members: channel.routeUnit.members.map((member) => nameOf(member.accountId, member.username)),
+    },
+  };
+}
+
+function channelView(channel: ManagedRouteChannel): RouteChannel {
+  return {
+    id: String(channel.id),
+    connId: `channel:${channel.id}`,
+    accountId: channel.accountId,
+    tokenId: channel.tokenId,
+    oauthRouteUnitId: channel.oauthRouteUnitId,
+    sourceModel: channel.sourceModel,
+    weight: channel.weight ?? 10,
+    priority: channel.priority ?? 0,
+    sortOrder: channel.sortOrder,
+    on: channel.enabled === true,
+  };
+}
+
+export function projectRoutesResources(
+  data: {
+    routes: ManagedRoute[];
+    decisions: Record<string, RouteDecision>;
+    models: MarketplaceModel[];
+  } | null,
+  nameOf: ConnectionNamer,
+) {
+  const models = data?.models ?? [];
+  const accounts = new Map<number, RouteAccount>();
+  const accountOf = (id: number, username: string | null, status: string | null | undefined) => {
+    const account = accounts.get(id) ?? {
+      id,
+      name: nameOf(id, username),
+      status: status === 'active' || status === 'expired' ? status : 'disabled',
+    };
+    accounts.set(id, account);
+    return { accountId: id, name: account.name, ...ACCOUNT_STATES[account.status] };
+  };
+  const connections = new Map<string, RouteConnection>();
+  for (const model of models) {
+    for (const account of model.accounts) {
+      const credentials = account.tokens.length
+        ? account.tokens
+        : [{ id: null, name: null, enabled: true, available: account.available }];
+      for (const token of credentials) {
+        const id = `candidate:${account.id}:${token.id ?? 'direct'}:${model.name}`;
+        connections.set(id, {
+          id,
+          ...accountOf(account.id, account.username, account.status),
+          tokenId: token.id,
+          sourceModel: model.name,
+          token: token.name,
+          site: account.site,
+          platform: account.platform ?? '',
+          latency: account.latency ?? 0,
+          balance: account.balance,
+          models: [model.name],
+          offered:
+            token.enabled !== false && token.available !== false && (account.siteStatus ?? 'active') === 'active',
+        });
+      }
+    }
+  }
+  const routes: RouteItem[] = (data?.routes ?? []).map((route) => {
+    for (const channel of route.channels) {
+      const id = `channel:${channel.id}`;
+      connections.set(id, {
+        id,
+        ...accountOf(channel.accountId, channel.account.username, channel.account.status),
+        tokenId: channel.tokenId,
+        sourceModel: channel.sourceModel,
+        token: channel.routeUnit?.name ?? channel.token?.name,
+        site: channel.site.name,
+        platform: channel.site.platform,
+        latency: channel.successCount
+          ? Math.round((channel.totalLatencyMs ?? 0) / channel.successCount)
+          : 0,
+        balance: channel.account.balance,
+        models: channel.sourceModel ? [channel.sourceModel] : [],
+        record: channelRecord(channel, nameOf),
+      });
+    }
+    return {
+      id: String(route.id),
+      modelId: route.modelPattern,
+      name: route.displayName ?? undefined,
+      enabled: route.enabled === true,
+      strategy: route.routingStrategy,
+      preset: route.routingConfig ? 'cost' : undefined,
+      routeMode: route.routeMode,
+      modelMapping: route.modelMapping,
+      sourceRouteIds: route.sourceRouteIds,
+      channels: route.channels.map(channelView),
+      displayIcon: route.displayIcon,
+      requestCount: route.channels.reduce(
+        (sum, channel) => sum + (channel.successCount ?? 0) + (channel.failCount ?? 0),
+        0,
+      ),
+      decision: data?.decisions[String(route.id)],
+      matchedModelIds: models
+        .filter((model) => model.routeIds?.includes(route.id))
+        .map((model) => model.name),
+    };
+  });
+  return {
+    routes,
+    accounts: [...accounts.values()],
+    connById: connections as ReadonlyMap<string, RouteConnection>,
+    modelById: new Map(
+      models.map((model): [string, Model] => [
+        model.name,
+        {
+          id: model.name,
+          name: model.name,
+          provider: resolveBrand(model.name)?.name ?? '其他',
+          input: null,
+          output: null,
+          ctx: '',
+          tags: model.tags,
+        },
+      ]),
+    ),
+  };
+}
+
+export class RouteSaveError extends Error {
+  constructor(
+    message: string,
+    readonly savedRouteId: number | null,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * 换了档位或顺序的通道。档内顺序没变时沿用原来的序号，不牵动其他通道。
+ * 刚建好的路由由服务器自己排过一遍；列出来以后没有再排过的，按服务器的来。
+ */
+function changedOrder(
+  ordered: { actual: ManagedRouteChannel; priority: number; listed: number }[],
+  fresh: boolean,
+) {
+  const tiers = new Map<number, typeof ordered>();
+  for (const item of ordered) tiers.set(item.priority, [...(tiers.get(item.priority) ?? []), item]);
+  return [...tiers.values()].flatMap((tier) => {
+    const kept = tier.every(({ actual, listed }, index) => {
+      const previous = tier[index - 1];
+      return !previous || (fresh && previous.listed < listed) || previous.actual.sortOrder < actual.sortOrder
+        || (previous.actual.sortOrder === actual.sortOrder && previous.actual.id < actual.id);
+    });
+    return tier.flatMap(({ actual, priority }, index) => {
+      const sortOrder = kept ? actual.sortOrder : index;
+      return priority === (actual.priority ?? 0) && sortOrder === actual.sortOrder
+        ? []
+        : [{ id: actual.id, priority, sortOrder }];
+    });
+  });
+}
+
+export async function persistRouteDraft(draft: RouteItem, signal: AbortSignal): Promise<number> {
+  const existingId = Number(draft.id);
+  const saved = { id: Number.isSafeInteger(existingId) && existingId > 0 ? existingId : null };
+  try {
+    if (saved.id === null) saved.id = (await api.addRoute(routePayload(draft), { signal })).id;
+    if (saved.id === null) throw new Error('服务端未返回路由 ID');
+    if (saved.id === existingId) await api.updateRoute(saved.id, routePayload(draft), { signal });
+    if (draft.routeMode === 'explicit_group') return saved.id;
+    const current = await api.getManagementRouteChannels(saved.id, { signal });
+    // A new route with no manual channels uses the server's automatic population workflow.
+    if (!draft.channels.length && saved.id !== existingId) return saved.id;
+    const retained = new Set<number>();
+    for (const channel of draft.channels) {
+      const actual =
+        current.find((item) => String(item.id) === channel.id) ??
+        current.find(
+          (item) =>
+            item.accountId === channel.accountId &&
+            item.tokenId === channel.tokenId &&
+            item.oauthRouteUnitId === channel.oauthRouteUnitId &&
+            item.sourceModel === channel.sourceModel,
+        );
+      if (actual) {
+        // 提交过的通道会被记成手动设置，之后不再跟着连接自动增减，所以只提交改过的内容。
+        const stored = channelView(actual);
+        const changes = {
+          ...(channel.tokenId !== stored.tokenId && { tokenId: channel.tokenId }),
+          ...(channel.weight !== stored.weight && { weight: channel.weight }),
+          ...(channel.on !== stored.on && { enabled: channel.on }),
+        };
+        if (Object.keys(changes).length > 0) await api.updateChannel(actual.id, changes, { signal });
+        retained.add(actual.id);
+        continue;
+      }
+      if (channel.oauthRouteUnitId) throw new Error('OAuth 路由池已变化，请回读后重试');
+      const created: { id: number } = await api.addChannel(
+        saved.id,
+        {
+          accountId: channel.accountId,
+          tokenId: channel.tokenId,
+          sourceModel: channel.sourceModel,
+          priority: channel.priority,
+          weight: channel.weight,
+          enabled: channel.on,
+        },
+        { signal },
+      );
+      retained.add(created.id);
+    }
+    for (const channel of current) {
+      if (!retained.has(channel.id)) await api.deleteChannel(channel.id, { signal });
+    }
+    const reread = await api.getManagementRouteChannels(saved.id, { signal });
+    const ordered = draft.channels.flatMap((channel) => {
+      const actual = reread.find(
+        (item) =>
+          retained.has(item.id) &&
+          (String(item.id) === channel.id ||
+            (item.accountId === channel.accountId &&
+              item.tokenId === channel.tokenId &&
+              item.oauthRouteUnitId === channel.oauthRouteUnitId &&
+              item.sourceModel === channel.sourceModel)),
+      );
+      return actual ? [{ actual, priority: channel.priority, listed: channel.sortOrder }] : [];
+    });
+    const ordering = changedOrder(ordered, saved.id !== existingId);
+    if (ordering.length) await api.batchUpdateChannels(ordering, { signal });
+    return saved.id;
+  } catch (error) {
+    throw new RouteSaveError(
+      `${[saved.id && `路由 ${saved.id} 已保存部分配置`, error instanceof Error ? error.message : '保存失败'].filter(Boolean).join('；')}。保留草稿后可重试。`,
+      saved.id,
+    );
+  }
+}
+
+const routeSwitch = {
+  isOn: ({ enabled }: RouteItem) => enabled !== false,
+  turn: (route: RouteItem, enabled: boolean): RouteItem => ({ ...route, enabled }),
+  nameOf: ({ name, modelId }: RouteItem) => name || modelId,
+  /** 一次启停多条路由时，服务器只重建一次。 */
+  save: async (routes: readonly RouteItem[], enabled: boolean, options: ApiRequestOptions) => {
+    const ids = routes.map(({ id }) => Number(id));
+    if (ids.length === 1) await api.updateRoute(ids[0]!, { enabled }, options);
+    else commandResult(await api.batchUpdateRoutes({ ids, action: enabled ? 'enable' : 'disable' }, options));
+  },
+  atOnce: 500,
+};
+
+/** `view` 是当前的筛选、排序和页码，`inspected` 是正在编辑的路由。 */
+export function useRoutesResources({ view, inspected }: { view: string; inspected: string | null }) {
+  const { t } = useI18n();
+  const resource = useDomainResource(
+    ['routes', 'models', 'accounts', 'tokens', 'oauth', 'sites', 'settings'],
+    async (signal) => {
+      const [routes, marketplace, defaults, connections] = await Promise.all([
+        api.getManagementRoutes({ signal }),
+        api.getModelsMarketplace({ scope: 'known' }, { signal }),
+        api.getRouteDefaults({ signal }),
+        readConnections({ signal }),
+      ]);
+      const decisions: Record<string, RouteDecision> = {};
+      for (let offset = 0; offset < routes.length; offset += 500) {
+        const result = await api.getRouteWideDecisionsBatch(
+          routes.slice(offset, offset + 500).map((route) => route.id),
+          {},
+          { signal },
+        );
+        Object.assign(decisions, result.decisions);
+      }
+      return { routes, decisions, models: marketplace.models, defaultPreset: defaults.preset, connections };
+    },
+  );
+  const nameOf = useMemo(() => connectionNamer(resource.data?.connections ?? [], t), [resource.data, t]);
+  const read = useMemo(() => projectRoutesResources(resource.data, nameOf), [resource.data, nameOf]);
+  const routeSwitches = useSwitches<RouteItem>({
+    ...routeSwitch,
+    rows: read.routes,
+    source: resource.data,
+    domains: ['routes', 'models'],
+    view,
+  });
+  const connectionSwitches = useSwitches<RouteAccount>({
+    ...connectionSwitch,
+    rows: read.accounts,
+    source: resource.data,
+    nameOf: ({ name }) => name,
+    // 用到这个连接的路由可能跟着变成可用或不可用，先留在原处。
+    onFlip: (flipped) => {
+      const ids = new Set(flipped.map(({ id }) => id));
+      routeSwitches.hold(
+        read.routes.filter(({ channels }) => channels.some(({ accountId }) => ids.has(accountId))),
+      );
+    },
+    view,
+    drawer: inspected ?? '',
+  });
+  const connById = useMemo(() => {
+    if (connectionSwitches.rows === read.accounts) return read.connById;
+    const shown = new Map(connectionSwitches.rows.map(({ id, status }) => [id, ACCOUNT_STATES[status]]));
+    return new Map(
+      [...read.connById].map(([id, connection]) => [id, { ...connection, ...shown.get(connection.accountId) }]),
+    );
+  }, [read, connectionSwitches.rows]);
+  return {
+    resource,
+    routes: routeSwitches.rows,
+    accounts: connectionSwitches.rows,
+    connById,
+    /** 读到的那一刻的连接，不带刚拨动的结果，排序和归类用。 */
+    readConnById: read.connById,
+    modelById: read.modelById,
+    nameOf,
+    routeSwitches,
+    connectionSwitches,
+    defaultPreset: resource.data?.defaultPreset ?? 'balanced',
+  };
+}
+
+export type RoutesResources = ReturnType<typeof useRoutesResources>;

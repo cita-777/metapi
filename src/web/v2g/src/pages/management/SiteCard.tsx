@@ -1,7 +1,6 @@
 import { BalanceConversionNote } from '../../../../components/BalanceConversionNote';
 import { useI18n } from '@/i18n';
 import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { stripTrailingSlashes } from '../../../../../shared/urlNormalization.js';
@@ -11,10 +10,12 @@ import { useErrorText } from '@/components/shared/ErrorText';
 import { LampRow } from '@/components/shared/Lamps';
 import { PickSlot, type TileSlot } from '@/components/shared/Ledger';
 import { Money } from '@/components/shared/Money';
+import { OpenMark } from '@/components/shared/OpenMark';
+import { RowFailure, type Failure } from '@/components/shared/RowFailure';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
 import { connectionLabel, connectionLamp, connectionProblem, connectionStatus, shortReason } from './connectionState';
 import type { ManagementAccount, ManagementSite } from './resourceQueries';
-import { addConnectionPath, officialBrand, platformLabel } from './siteSetup';
+import { officialBrand, platformLabel } from './siteSetup';
 
 /** 连接更多时先收起一部分，同一排的卡片不会被撑得太高。 */
 const MAX_CONNECTIONS = 4;
@@ -29,6 +30,14 @@ export const connectionKey = (id: number) => `connection:${id}`;
 /** 地址去掉协议和末尾斜杠，窄卡片里能多显示几个字。 */
 const shortUrl = (url: string) => stripTrailingSlashes(url.replace(/^https?:\/\//, ''));
 
+/** 一个连接的模型数量、修复按钮、菜单和刚才没做成的事。 */
+interface ConnectionSlots {
+  models: ReactNode;
+  repair: ReactNode;
+  menu: RowAction[];
+  failure?: Failure;
+}
+
 function ConnectionLine({
   account,
   siteName,
@@ -36,14 +45,14 @@ function ConnectionLine({
   models,
   repair,
   menu,
+  failure,
+  open,
   onOpen,
-}: {
+}: ConnectionSlots & {
   account: ManagementAccount;
   siteName: string;
   slot: TileSlot;
-  models: ReactNode;
-  repair: ReactNode;
-  menu: RowAction[];
+  open: boolean;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
@@ -68,13 +77,13 @@ function ConnectionLine({
   const problem = rawProblem ? errorText(rawProblem) : '';
   const statusText = problem || t(connectionStatus(account));
   // 站点停用时整张卡片已经变淡，这里只管单独停用的连接。
-  const dim = (account.status === 'disabled' && account.site.status === 'active') || undefined;
+  const dim = account.status === 'disabled' && account.site.status === 'active';
   return (
     <li
       data-selected={slot.isItemPicked(key) || undefined}
-      className={cn('cb-line flex min-h-12 items-center gap-3 px-3 py-1 text-control',
-        hasBalanceDetails && 'flex-wrap gap-y-1 py-2')}
+      className="cb-line flex min-h-12 items-center gap-3 px-3 py-1 text-control"
     >
+      {open && <OpenMark />}
       {slot.picking && !slot.picked && <PickSlot picking picker={slot.itemPicker(key, account.displayName)} />}
       <span
         aria-hidden="true"
@@ -82,50 +91,50 @@ function ConnectionLine({
         data-state={lamp}
         className="cb-lamp h-4 w-1.5 shrink-0 rounded-full"
       />
-      <button
-        type="button"
-        data-line-main
-        data-dim={dim}
-        aria-label={`${account.displayName}，${statusText}`}
-        onClick={onOpen}
-        className="min-w-0 flex-1"
-      >
-        <span
-          translate={label === account.displayName ? 'no' : undefined}
-          title={details}
-          className="block truncate font-medium"
+      <div className="min-w-0 flex-1">
+        <button
+          type="button"
+          data-line-main
+          data-record="connection"
+          aria-current={open || undefined}
+          data-dim={dim}
+          aria-label={`${account.displayName}，${statusText}`}
+          onClick={onOpen}
+          className="block w-full"
         >
-          {label}
-        </span>
-        {problem && account.site.status === 'active' && (
           <span
-            translate="no"
-            title={problem}
-            className={cn(
-              'block text-xs',
-              account.hasModelKey === false ? 'whitespace-normal' : 'truncate',
-              lamp === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]',
-            )}
+            translate={label === account.displayName ? 'no' : undefined}
+            title={details}
+            className="block truncate font-medium"
           >
-            {shortReason(problem)}
+            {label}
           </span>
-        )}
-      </button>
-      {account.hasModelKey === false ? (
-        <Link className="shrink-0 text-xs underline" to={`/tokens?accountId=${account.id}&create=1`}>新建或粘贴</Link>
-      ) : repair || <span data-dim={dim} className="shrink-0">{models}</span>}
-      {account.balance !== null && (
-        <span data-dim={dim} className={cn('shrink-0 text-sm font-semibold',
-          hasBalanceDetails && 'order-last flex basis-full flex-wrap items-baseline gap-x-3 pl-4.5')}>
-          <Money value={account.balance} />
-          {account.balanceConversion && (
-            <span className="min-w-0 text-xs font-normal wrap-anywhere text-muted-foreground">
-              <BalanceConversionNote conversion={account.balanceConversion} />
+          {problem && !failure && account.site.status === 'active' && (
+            <span
+              translate="no"
+              title={problem}
+              className={cn(
+                'block text-xs',
+                account.hasModelKey === false ? 'whitespace-normal wrap-anywhere' : 'truncate',
+                lamp === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]',
+              )}
+            >
+              {shortReason(problem)}
             </span>
           )}
-          {account.balanceUsed != null && (
-            <span className="block text-xs font-normal text-muted-foreground">累计消费 <Money value={account.balanceUsed} /></span>
+          {hasBalanceDetails && (
+            <span className="cb-faint flex flex-wrap gap-x-3 text-xs wrap-anywhere">
+              {account.balanceConversion && <BalanceConversionNote conversion={account.balanceConversion} />}
+              {account.balanceUsed != null && <span>累计消费 <Money value={account.balanceUsed} /></span>}
+            </span>
           )}
+        </button>
+        {failure && <RowFailure failure={failure} />}
+      </div>
+      {repair || <span data-dim={dim} className="shrink-0">{models}</span>}
+      {account.balance !== null && (
+        <span data-dim={dim} className="shrink-0 text-sm font-semibold">
+          <Money value={account.balance} />
         </span>
       )}
       <span data-quiet className="cb-reveal -mr-1 -ml-1.5 inline-flex">
@@ -139,27 +148,38 @@ function ConnectionLine({
 export function SiteCard({
   site,
   accounts,
+  placed,
   slot,
   control,
   menu,
+  failure,
   connection,
   onOpen,
   onOpenConnection,
+  openConnection,
+  onConnect,
 }: {
   site: ManagementSite;
   accounts: readonly ManagementAccount[];
+  /** 排序用的样子：刚停用的连接还留在原处。 */
+  placed: (account: ManagementAccount) => ManagementAccount;
   slot: TileSlot;
   control: ReactNode;
   menu: RowAction[];
-  /** 每个连接的模型数量、修复按钮和菜单。 */
-  connection: (account: ManagementAccount) => { models: ReactNode; repair: ReactNode; menu: RowAction[] };
+  /** 站点上刚才没做成的事，写在地址的位置。 */
+  failure?: Failure;
+  connection: (account: ManagementAccount) => ConnectionSlots;
   onOpen?: () => void;
   onOpenConnection: (account: ManagementAccount) => void;
+  /** 正在改哪个连接。 */
+  openConnection?: number;
+  /** 给还没有连接的站点添加第一个。 */
+  onConnect: () => void;
 }) {
   const { t } = useI18n();
   const errorText = useErrorText();
   const [expanded, setExpanded] = useState(false);
-  const dim = site.status !== 'active' || undefined;
+  const dim = site.status !== 'active';
   const brand = officialBrand(site.url);
   const balances = accounts.filter((account) => account.balance !== null);
   const proxied = site.hasProxy || site.useSystemProxy;
@@ -173,7 +193,7 @@ export function SiteCard({
   const collapsible = accounts.length > MAX_CONNECTIONS;
   const isMatch = (account: ManagementAccount) =>
     slot.query !== '' && connectionText(account).toLowerCase().includes(slot.query);
-  const rank = (account: ManagementAccount) => (isMatch(account) ? 0 : connectionProblem(account) ? 1 : 2);
+  const rank = (account: ManagementAccount) => (isMatch(account) ? 0 : connectionProblem(placed(account)) ? 1 : 2);
   const kept = Math.max(MAX_CONNECTIONS - 1, accounts.filter(isMatch).length);
   const ordered = collapsible && !expanded ? [...accounts].sort((left, right) => rank(left) - rank(right)) : accounts;
   const hidden = collapsible && !expanded ? ordered.slice(kept) : [];
@@ -184,6 +204,7 @@ export function SiteCard({
       data-expanded={expanded || undefined}
       className="cb-pane flex h-full flex-col p-2"
     >
+      {slot.open && <OpenMark shape="tile" />}
       <div className="cb-line flex items-center gap-3 px-3 pt-2.5 pb-3">
         {/* 名称就是站点的标志，批量选择时前面才出现选择框。 */}
         {slot.picking && slot.picker && <PickSlot picking picker={slot.picker} />}
@@ -192,6 +213,8 @@ export function SiteCard({
             <button
               type="button"
               data-line-main
+              data-record="site"
+              aria-current={slot.open || undefined}
               data-dim={dim}
               disabled={!onOpen}
               onClick={onOpen}
@@ -210,25 +233,29 @@ export function SiteCard({
             </div>
           </div>
           {!onOpen && <p className="cb-muted text-xs">共享站点，仅可单独管理连接</p>}
-          <p data-dim={dim} className="cb-faint flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
-            <span translate="no" title={`${t(platformLabel(site.platform))} ${site.url}`} className="truncate">
-              {shortUrl(site.url)}
-            </span>
-            <span className="flex shrink-0 items-baseline gap-3">
-              {limits.length > 0 && (
-                <span title={proxied ? (site.hasProxy ? '使用单独的代理' : '使用系统代理') : undefined}>
-                  {limits.join('  ')}
-                </span>
-              )}
-              {/* 只有一个余额时，下面那一行已经写了。 */}
-              {balances.length > 1 && (
-                <span className="font-semibold">
-                  <span className="sr-only">余额合计 </span>
-                  <Money value={balances.reduce((sum, account) => sum + (account.balance ?? 0), 0)} />
-                </span>
-              )}
-            </span>
-          </p>
+          {failure ? (
+            <RowFailure failure={failure} />
+          ) : (
+            <p data-dim={dim} className="cb-faint flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
+              <span translate="no" title={`${t(platformLabel(site.platform))} ${site.url}`} className="truncate">
+                {shortUrl(site.url)}
+              </span>
+              <span className="flex shrink-0 items-baseline gap-3">
+                {limits.length > 0 && (
+                  <span title={proxied ? (site.hasProxy ? '使用单独的代理' : '使用系统代理') : undefined}>
+                    {limits.join('  ')}
+                  </span>
+                )}
+                {/* 只有一个余额时，下面那一行已经写了。 */}
+                {balances.length > 1 && (
+                  <span className="font-semibold">
+                    <span className="sr-only">余额合计 </span>
+                    <Money value={balances.reduce((sum, account) => sum + (account.balance ?? 0), 0)} />
+                  </span>
+                )}
+              </span>
+            </p>
+          )}
         </div>
       </div>
       <div data-dim={dim}>
@@ -240,6 +267,7 @@ export function SiteCard({
                 account={account}
                 siteName={site.name}
                 slot={slot}
+                open={account.id === openConnection}
                 onOpen={() => onOpenConnection(account)}
                 {...connection(account)}
               />
@@ -276,13 +304,14 @@ export function SiteCard({
           </button>
         )}
         {accounts.length === 0 && (
-          <Link
-            to={addConnectionPath(site)}
-            className="cb-socket cb-muted flex min-h-12 items-center justify-center gap-1.5 text-control font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          <button
+            type="button"
+            onClick={onConnect}
+            className="cb-socket cb-muted flex min-h-12 w-full cursor-pointer items-center justify-center gap-1.5 text-control font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Plus className="size-3.5" aria-hidden="true" />
             添加连接
-          </Link>
+          </button>
         )}
       </div>
     </article>

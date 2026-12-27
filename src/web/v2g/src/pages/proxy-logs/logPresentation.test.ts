@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { InsightLog } from '../../../../api';
-import { billingOf, failureOf, latencyLevel, logLamp } from './logPresentation';
+import { billingOf, cureOf, failureOf, latencyLevel, logLamp } from './logPresentation';
 
 const log = (value: Partial<InsightLog>) => ({ status: 'failed', terminationReason: 'upstream_error', httpStatus: null, ...value }) as InsightLog;
 
@@ -29,6 +29,16 @@ describe('使用日志的结果说明', () => {
   it('没有选到通道时不说成上游出错', () => {
     expect(failureOf(log({ httpStatus: 503, accountId: null, channelId: null }))?.short).toBe('没有可用的通道');
     expect(failureOf(log({ httpStatus: 503, accountId: 1, channelId: null }))?.short).toBe('上游出错');
+  });
+
+  it('修复入口依据通道和状态码选择，连接已移除时不再跳去编辑它', () => {
+    for (const httpStatus of [401, 402, 403, 429]) {
+      expect(cureOf(log({ accountId: 1, httpStatus }))).toBe('connection');
+    }
+    expect(cureOf(log({ accountId: null, channelId: 1, httpStatus: 401 }))).toBe('retry');
+    expect(cureOf(log({ accountId: null, channelId: null, httpStatus: 503 }))).toBe('route');
+    expect(cureOf(log({ accountId: 1, httpStatus: 404 }))).toBe('route');
+    expect(cureOf(log({ accountId: 1, httpStatus: 503 }))).toBe('retry');
   });
 
   it('超时优先于状态码', () => {

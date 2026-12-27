@@ -48,6 +48,7 @@ beforeEach(() => {
 
 function open(path = '/oauth') {
   server.on({
+    'GET /api/stats/proxy-logs': { items: [] },
     'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts }),
     'GET /api/oauth/connections': ({ query }: { query: URLSearchParams }) => {
       const only = Number(query.get('accountId'));
@@ -141,6 +142,7 @@ describe('添加订阅账号', () => {
     const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
     await editor.findByRole('button', { name: 'Codex' });
     fireEvent.click(editor.getByRole('button', { name: '高级设置' }));
+    fireEvent.click(await editor.findByRole('button', { name: /^代理/ }));
     fireEvent.click(await editor.findByRole('switch', { name: '使用系统代理' }));
     expect(editor.queryByLabelText(/^代理地址/)).toBeNull();
     fireEvent.click(editor.getByRole('button', { name: '开始 OAuth 授权' }));
@@ -283,7 +285,7 @@ describe('已有的订阅账号', () => {
     });
     const page = open('/oauth?focusAccountId=1');
     const editor = within(await screen.findByRole('dialog', { name: '编辑连接' }));
-    fireEvent.click(editor.getByRole('button', { name: '高级设置' }));
+    fireEvent.click(editor.getByRole('button', { name: /^代理/ }));
     const proxy = await editor.findByRole('switch', { name: '使用系统代理', checked: true });
     fireEvent.click(proxy);
     fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
@@ -343,7 +345,7 @@ describe('额度', () => {
     open();
     await wall();
     press('刷新额度');
-    expect((await screen.findByRole('alert')).textContent).toBe('部分操作未完成：第二个: 授权已撤销');
+    expect((await screen.findByRole('alert')).textContent).toBe('部分操作未完成第二个授权已撤销');
     expect(server.requests('POST /api/oauth/connections/quota/refresh-batch')[0]?.body).toEqual({ accountIds: [1, 2] });
   });
 });
@@ -368,7 +370,7 @@ describe('路由单元', () => {
     const editor = within(await screen.findByRole('dialog', { name: '设置路由单元' }));
     fireEvent.change(editor.getByLabelText('路由单元名称'), { target: { value: '主力组' } });
     await chooseOption('使用顺序', '一直用同一个，不可用时再换');
-    fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
+    fireEvent.click(editor.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置路由单元' })).toBeNull());
     expect(server.requests('POST /api/oauth/route-units')[0]?.body).toEqual({
       accountIds: [1, 2], name: '主力组', strategy: 'stick_until_unavailable',

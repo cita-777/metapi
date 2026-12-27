@@ -19,7 +19,7 @@ export function mockRequests(
       }
     }
     const handler = handlers[pathname];
-    if (!handler || (method !== 'GET' && pathname !== '/api/routes/decision/route-wide/batch')) {
+    if (!handler || (method !== 'GET' && !['/api/routes/decision/route-wide/batch', '/api/routes/preview'].includes(pathname))) {
       throw new Error(`未模拟的操作：${method} ${pathname}`);
     }
     return consume(Response.json(handler(searchParams)));

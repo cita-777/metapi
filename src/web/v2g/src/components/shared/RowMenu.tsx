@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Ellipsis } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,8 @@ import {
 export interface RowAction {
   label: string;
   icon?: ReactNode;
+  /** 写在这一项右边的说明，例如延长以后到哪一天。 */
+  note?: ReactNode;
   /** 站内链接。与 onSelect 二选一。 */
   to?: string;
   onSelect?: () => void;
@@ -29,18 +31,33 @@ export interface RowAction {
   confirm?: { title: ReactNode; description: ReactNode; confirmLabel: string };
 }
 
+function Item({ icon, label, note }: RowAction) {
+  return (
+    <>
+      {icon}
+      {label}
+      {note && <span className="cb-faint ml-auto pl-6 text-xs tabular-nums">{note}</span>}
+    </>
+  );
+}
+
 /** 列表行和卡片上的“更多”菜单。 */
 export function RowMenu({
   name,
   items,
   className,
+  trigger,
 }: {
   /** 这一行的名称，用于读屏。 */
   name: string;
   items: RowAction[];
   className?: string;
+  /** 换成别的按钮，例如写着“延长”的。 */
+  trigger?: ReactElement;
 }) {
-  const [confirming, setConfirming] = useState<RowAction | null>(null);
+  // 点过的那一项留着，关上时文字不会先消失。
+  const [asked, setAsked] = useState<RowAction | null>(null);
+  const [asking, setAsking] = useState(false);
   const plain = items.filter((item) => !item.confirm);
   const risky = items.filter((item) => item.confirm);
   if (items.length === 0) return null;
@@ -48,26 +65,26 @@ export function RowMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`更多操作 ${name}`}
-            className={className}
-          >
-            <Ellipsis className="size-4" />
-          </Button>
+          {trigger ?? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`更多操作 ${name}`}
+              className={className}
+            >
+              <Ellipsis className="size-4" />
+            </Button>
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {plain.map((item) =>
             item.to ? (
               <DropdownMenuItem key={item.label} disabled={item.disabled} render={<Link to={item.to} />}>
-                {item.icon}
-                {item.label}
+                <Item {...item} />
               </DropdownMenuItem>
             ) : (
               <DropdownMenuItem key={item.label} disabled={item.disabled} onSelect={item.onSelect}>
-                {item.icon}
-                {item.label}
+                <Item {...item} />
               </DropdownMenuItem>
             ),
           )}
@@ -77,25 +94,27 @@ export function RowMenu({
               key={item.label}
               variant="destructive"
               disabled={item.disabled}
-              onSelect={() => setConfirming(item)}
+              onSelect={() => {
+                setAsked(item);
+                setAsking(true);
+              }}
             >
-              {item.icon}
-              {item.label}
+              <Item {...item} />
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      {confirming?.confirm && (
-        <AlertDialog open onOpenChange={(open) => !open && setConfirming(null)}>
+      {asked?.confirm && (
+        <AlertDialog open={asking} onOpenChange={setAsking}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>{confirming.confirm.title}</AlertDialogTitle>
-              <AlertDialogDescription>{confirming.confirm.description}</AlertDialogDescription>
+              <AlertDialogTitle>{asked.confirm.title}</AlertDialogTitle>
+              <AlertDialogDescription>{asked.confirm.description}</AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>取消</AlertDialogCancel>
-              <AlertDialogAction onClick={confirming.onSelect}>
-                {confirming.confirm.confirmLabel}
+              <AlertDialogAction onClick={asked.onSelect}>
+                {asked.confirm.confirmLabel}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

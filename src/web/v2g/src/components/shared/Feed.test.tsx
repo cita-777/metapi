@@ -52,9 +52,10 @@ it('按天分组，今天和昨天直接写名称', () => {
     { id: 1, at: day(0) },
     { id: 2, at: day(0) },
     { id: 3, at: day(1) },
+    { id: 5, at: day(1) },
     { id: 4, at: null },
   ];
-  renderPage(<Page load={() => ({ rows, total: 4, status: 'ready' })} />);
+  renderPage(<Page load={() => ({ rows, total: rows.length, status: 'ready' })} />);
   expect(within(screen.getByRole('region', { name: '今天' })).getAllByRole('listitem')).toHaveLength(2);
   expect(within(screen.getByRole('region', { name: '昨天' })).getByText('第 3 条')).toBeTruthy();
   expect(within(screen.getByRole('region', { name: '时间未知' })).getByText('第 4 条')).toBeTruthy();
@@ -70,8 +71,8 @@ it('翻页改变请求的位置，换搜索词回到第一页', async () => {
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
   expect(screen.getByText('第 26 条')).toBeTruthy();
   fireEvent.change(screen.getByRole('searchbox', { name: '搜索记录' }), { target: { value: '超时' } });
-  await waitFor(() => expect(load.mock.lastCall![0]).toMatchObject({ q: '超时', offset: 0 }));
-  expect(screen.getByText('第 1 条')).toBeTruthy();
+  expect(await screen.findByText('第 1 条')).toBeTruthy();
+  expect(load.mock.lastCall![0]).toMatchObject({ q: '超时', offset: 0 });
 });
 
 it('记录变少、当前页已经不存在时，跳到最后一页', async () => {

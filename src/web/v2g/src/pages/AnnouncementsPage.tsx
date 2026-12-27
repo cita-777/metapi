@@ -1,28 +1,31 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useEffect } from 'react';
 import { CheckCheck, ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
 import { useDomainResource } from '@/app/domainResources';
+import { Drawers } from '@/components/shared/Drawers';
+import { readId, useDrawerAddress, useFilters } from '@/components/shared/address';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { Feed, useFeedState } from '@/components/shared/Feed';
 import { LampNote, LampStatus, LineLamp, type LampState } from '@/components/shared/Lamps';
 import { Editor, EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
 import { RowMenu } from '@/components/shared/RowMenu';
-import { TimeAgo } from '@/components/shared/TimeAgo';
+import { RowTime } from '@/components/shared/RowTime';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { generatedAnnouncementTitle } from '../../../../shared/generatedAnnouncementTitle.js';
-import { useIsMobile } from '../../../components/useIsMobile';
 import { announcementPreview } from '../../../domain/announcementText';
 import { formatDateTimeMinuteLocal } from '../../../domain/displayFormat';
-import { clearFocusParams, readFocusAnnouncementId } from '../../../domain/navigationFocus';
 import type { AnnouncementItem } from '../../../domain/operationsContracts';
 import { SiteAnnouncementContent } from '../../../domain/siteAnnouncementPresentation';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { useSites } from './management/resourceQueries';
 import { api, markRead, useAnnouncements, useOperationsAction } from './operations/useOperations';
 
-type View = 'all' | 'unread' | 'read';
+const FILTERS = {
+  view: ['all', 'unread', 'read'],
+  site: readId,
+  status: [null, 'active', 'expired', 'dismissed'],
+} as const;
 
 const STATUSES = [
   { key: 'active', label: '有效' },
@@ -65,7 +68,7 @@ function useAnnouncementTitle() {
   return (item: AnnouncementItem) => generatedAnnouncementTitle(item)?.[language] ?? item.title;
 }
 
-/** 收件箱里的一封：灯亮着表示没读过，灯色是公告的级别。 */
+/** 一封公告：标题在前，后面是哪个站点发的、开头几句。没读过的标题加粗，灯亮着，灯色是公告的级别。 */
 function AnnouncementRow({
   item,
   siteName,
@@ -77,78 +80,41 @@ function AnnouncementRow({
   current: boolean;
   onOpen: () => void;
 }) {
-  const time = publishedAt(item);
   const title = useAnnouncementTitle()(item);
   return (
-    <div className="flex items-start gap-3 px-3 py-3.5">
-      <span className="grid h-5 w-2 shrink-0 place-items-center">
-        {!item.readAt && <LineLamp state={announcementLamp(item.level)} />}
-      </span>
-      <button type="button" data-line-main aria-current={current || undefined} onClick={onOpen} className="min-w-0 flex-1">
-        <span className="flex items-baseline justify-between gap-3 text-xs">
-          <span translate="no" className={cn('truncate', item.readAt ? 'cb-muted' : 'font-semibold')}>{siteName}</span>
-          {time && <TimeAgo value={time} className="cb-faint shrink-0" />}
-        </span>
-        <span className={cn('mt-0.5 line-clamp-2 text-sm', item.readAt ? 'font-medium' : 'font-semibold')}>
-          <span translate="no">{title}</span>
-          {!item.readAt && (
-            <>
-              <LampNote state={announcementLamp(item.level)} />
-              <span className="sr-only">，未读</span>
-            </>
-          )}
-        </span>
-        <span translate="no" className="cb-faint mt-0.5 line-clamp-2 text-xs leading-relaxed break-words">
-          {announcementPreview(item.content)}
-        </span>
-      </button>
-    </div>
-  );
-}
-
-/** 宽屏右侧的阅读区。 */
-function AnnouncementReader({ item, siteName, action }: { item: AnnouncementItem; siteName: string; action?: ReactNode }) {
-  const time = publishedAt(item);
-  const title = useAnnouncementTitle()(item);
-  const lamp = announcementLamp(item.level);
-  return (
-    <article
-      aria-label={title}
-      className="cb-pane sticky top-24 max-h-[calc(100dvh-7.5rem)] overflow-y-auto overscroll-contain px-10 py-9"
+    <button
+      type="button"
+      data-line-main
+      data-record="announcement"
+      aria-current={current || undefined}
+      onClick={onOpen}
+      className="cb-event cb-letter"
     >
-      <div className="flex min-h-9 items-center justify-between gap-4">
-        <p className="cb-muted min-w-0 truncate text-control">
-          {lamp === 'on' ? (
-            <span translate="no" className="font-semibold text-[var(--cb-text)]">{siteName}</span>
-          ) : (
-            <LampStatus state={lamp}><span translate="no" className="font-semibold text-[var(--cb-text)]">{siteName}</span></LampStatus>
-          )}
-          {time && <time title={seenTitle(item)} className="cb-faint ml-3 tabular-nums">{formatDateTimeMinuteLocal(time)}</time>}
-        </p>
-        <div className="-mr-3 flex shrink-0 items-center">
-          <SourceLink item={item} />
-          {action}
-        </div>
-      </div>
-      <h2 translate="no" className="mt-3 text-2xl leading-snug font-semibold tracking-[-0.025em] text-balance break-words">
-        {title}
-      </h2>
-      <div translate="no" className="cb-prose mt-6 max-w-[42rem]">
-        <SiteAnnouncementContent content={item.content} />
-      </div>
-    </article>
+      <RowTime value={publishedAt(item)} always className="[grid-area:time]" />
+      <span className="grid justify-items-center [grid-area:mark]"><LineLamp state={item.readAt ? 'off' : announcementLamp(item.level)} /></span>
+      <span className={cn('flex min-w-0 text-sm [grid-area:title]', item.readAt ? 'cb-muted font-medium' : 'font-semibold')}>
+        <span translate="no" title={title} className="truncate">{title}</span>
+        {!item.readAt && (
+          <>
+            <LampNote state={announcementLamp(item.level)} />
+            <span className="sr-only">，未读</span>
+          </>
+        )}
+      </span>
+      <span translate="no" title={siteName} className="cb-muted truncate [grid-area:from]">{siteName}</span>
+      <span translate="no" className="cb-faint truncate [grid-area:note]">{announcementPreview(item.content)}</span>
+    </button>
   );
 }
 
 export default function AnnouncementsPage() {
-  const location = useLocation();
-  const navigate = useNavigate();
   const feed = useFeedState();
-  const [view, setView] = useState<View>('all');
-  const [site, setSite] = useState<string | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
-  const [openedId, setOpenedId] = useState<number | null>(null);
-  const split = !useIsMobile(1279);
+  const filters = useFilters(FILTERS);
+  const { view, site, status } = filters.values;
+  // 通知和搜索的链接用 focusAnnouncementId 指定打开哪一条。
+  const { params, isOpen, open, close } = useDrawerAddress(['detail', 'focusAnnouncementId']);
+  const linkedId = readId(params.get('focusAnnouncementId') ?? '');
+  const openedId = isOpen ? Number(readId(params.get('detail') ?? '') ?? linkedId) || null : null;
   const sites = useSites();
   const resource = useAnnouncements({
     q: feed.q,
@@ -168,22 +134,16 @@ export default function AnnouncementsPage() {
     { resourceKey: openedId ?? 'none', enabled: openedId !== null && data !== null && !listed },
   );
   const opened = listed ?? (detail.data?.id === openedId ? detail.data : undefined);
-  const shown = opened ?? (split && openedId === null ? data?.items[0] : undefined);
   useEffect(() => {
-    const focusedId = readFocusAnnouncementId(location.search);
-    if (!focusedId) return;
-    setOpenedId(focusedId);
-    void markRead('announcements', focusedId);
-    navigate({ pathname: location.pathname, search: clearFocusParams(location.search) }, { replace: true });
-  }, [location.pathname, location.search, navigate]);
+    if (linkedId) void markRead('announcements', Number(linkedId));
+  }, [linkedId]);
   const siteName = (id: number) => sites.data?.find((value) => value.id === id)?.name ?? `#${id}`;
-  const narrow = <T,>(set: (value: T) => void) =>
-    feed.filter<T>((value) => {
-      set(value);
-      setOpenedId(null);
-    });
-  const open = (item: AnnouncementItem) => {
-    setOpenedId(item.id);
+  const narrow = (name: keyof typeof FILTERS) => (value: string | null) => {
+    filters.setter(name)(value);
+    close();
+  };
+  const read = (item: AnnouncementItem) => {
+    open({ detail: item.id, focusAnnouncementId: null });
     if (!item.readAt) void markRead('announcements', item.id);
   };
   const sync = () =>
@@ -194,7 +154,7 @@ export default function AnnouncementsPage() {
     );
   const unread = data?.globalUnread ?? 0;
   const unreadIds = (data?.items ?? []).filter((item) => !item.readAt).map((item) => item.id);
-  const hasRecords = !!data?.total || view !== 'all' || site !== null || status !== null || feed.query !== '';
+  const hasRecords = !!data?.total || filters.narrowed || feed.query !== '';
   const time = opened && publishedAt(opened);
   const titleOf = useAnnouncementTitle();
   return (
@@ -244,7 +204,7 @@ export default function AnnouncementsPage() {
                     icon: <Trash2 />,
                     disabled: action.busy,
                     onSelect: () => {
-                      setOpenedId(null);
+                      close();
                       void action.run(api.clearSiteAnnouncements, ['announcements'], '公告已清空');
                     },
                     confirm: {
@@ -264,102 +224,85 @@ export default function AnnouncementsPage() {
         notice={action.notice}
         retry={() => void resource.reload()}
       />
-      <div className={cn(shown && split && 'grid grid-cols-[minmax(20rem,25rem)_minmax(0,1fr)] items-start gap-5')}>
-        <Feed
-          label="公告"
-          feed={feed}
-          rows={data?.items}
-          total={data?.total}
-          status={listStatus(resource)}
-          selectedId={split ? shown?.id : null}
-          views={{
-            label: '阅读状态',
-            value: view,
-            onChange: narrow(setView),
-            items: [
-              { id: 'all', label: '全部' },
-              { id: 'unread', label: '未读', count: unread },
-              { id: 'read', label: '已读' },
-            ],
-          }}
-          filters={
-            <FacetFilter
-              groups={[
-                {
-                  id: 'site',
-                  label: '站点',
-                  value: site,
-                  onChange: narrow(setSite),
-                  items: (sites.data ?? [])
-                    .filter((item) => item.accountCount > 0)
-                    .map((item) => ({ key: String(item.id), label: item.name, translate: false })),
-                },
-                { id: 'status', label: '状态', value: status, onChange: narrow(setStatus), items: STATUSES },
-              ]}
-            />
-          }
-          narrowed={view !== 'all' || site !== null || status !== null}
-          onClear={() => {
-            setView('all');
-            setSite(null);
-            setStatus(null);
-          }}
-          empty={
-            <EmptyMessage
-              title="还没有公告"
-              state="idle"
-              action={
-                <Button disabled={action.busy} onClick={sync}>
-                  {action.busy ? '同步中…' : '同步公告'}
-                </Button>
-              }
-            />
-          }
-        >
-          {(item) => (
-            <AnnouncementRow
-              item={item}
-              siteName={siteName(item.siteId)}
-              current={split && item.id === shown?.id}
-              onOpen={() => open(item)}
-            />
-          )}
-        </Feed>
-        {split && shown && (
-          <AnnouncementReader
-            key={shown.id}
-            item={shown}
-            siteName={siteName(shown.siteId)}
+      <Feed
+        label="公告"
+        feed={feed}
+        rows={data?.items}
+        total={data?.total}
+        status={listStatus(resource)}
+        dateOf={publishedAt}
+        selectedId={opened?.id}
+        views={{
+          label: '阅读状态',
+          value: view,
+          onChange: narrow('view'),
+          items: [
+            { id: 'all', label: '全部' },
+            { id: 'unread', label: '未读', count: unread },
+            { id: 'read', label: '已读' },
+          ],
+        }}
+        filters={
+          <FacetFilter
+            groups={[
+              {
+                id: 'site',
+                label: '站点',
+                value: site,
+                onChange: narrow('site'),
+                items: (sites.data ?? [])
+                  .filter((item) => item.accountCount > 0)
+                  .map((item) => ({ key: String(item.id), label: item.name, translate: false })),
+              },
+              { id: 'status', label: '状态', value: status, onChange: narrow('status'), items: STATUSES },
+            ]}
+          />
+        }
+        narrowed={filters.narrowed}
+        onClear={filters.clear}
+        empty={
+          <EmptyMessage
+            title="还没有公告"
+            state="idle"
             action={
-              !shown.readAt && (
-                <Button size="sm" variant="ghost" onClick={() => void markRead('announcements', shown.id)}>
-                  标为已读
-                </Button>
-              )
+              <Button disabled={action.busy} onClick={sync}>
+                {action.busy ? '同步中…' : '同步公告'}
+              </Button>
             }
           />
+        }
+      >
+        {(item) => (
+          <AnnouncementRow
+            item={item}
+            siteName={siteName(item.siteId)}
+            current={item.id === opened?.id}
+            onOpen={() => read(item)}
+          />
         )}
-      </div>
+      </Feed>
       {openedId !== null && !opened && (
         <ResourceFeedback loading={detail.loading} error={detail.error} retry={() => void detail.reload()} />
       )}
-      {!split && opened && (
-        <Editor
-          title={titleOf(opened)}
-          description={
-            <>
-              <span translate="no">{siteName(opened.siteId)}</span>
-              {time && <span className="ml-3 tabular-nums">{formatDateTimeMinuteLocal(time)}</span>}
-            </>
-          }
-          footer={<SourceLink item={opened} />}
-          onClose={() => setOpenedId(null)}
-        >
-          <div translate="no" className="cb-prose">
-            <SiteAnnouncementContent content={opened.content} />
-          </div>
-        </Editor>
-      )}
+      <Drawers>
+        {opened && (
+          <Editor
+            title={titleOf(opened)}
+            description={
+              <>
+                <LampStatus state={announcementLamp(opened.level)}><span translate="no">{siteName(opened.siteId)}</span></LampStatus>
+                {time && <time title={seenTitle(opened)} className="ml-3 tabular-nums">{formatDateTimeMinuteLocal(time)}</time>}
+              </>
+            }
+            footer={<SourceLink item={opened} />}
+            onClose={close}
+          >
+            <div translate="no" className="cb-prose">
+              <SiteAnnouncementContent content={opened.content} />
+            </div>
+          </Editor>
+        )}
+      </Drawers>
     </div>
   );
 }

@@ -45,9 +45,10 @@ export function ConnectionPanel({
 }) {
   const { t } = useI18n();
   const errorText = useErrorText();
-  const [active, setActive] = useState<ConnectionLamp | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
   if (accounts.length < MIN_CONNECTIONS) return null;
   const lamps = lampsOf(accounts, errorText, t);
+  const active = lamps.find(({ id }) => id === activeId);
   const known = accounts.filter((account) => account.balance !== null);
   const usable = accounts.filter(isUsable).length;
   const balance = active ? active.account.balance : known.length > 0 ? known.reduce((sum, account) => sum + (account.balance ?? 0), 0) : null;
@@ -85,7 +86,7 @@ export function ConnectionPanel({
       <LampBoard
         label="每个连接的余额和状态"
         items={lamps}
-        onActive={setActive}
+        onActive={(lamp) => setActiveId(lamp?.id ?? null)}
         onOpen={(lamp) => onOpen(lamp.account)}
         className="h-24 @2xl/panel:h-full"
       />

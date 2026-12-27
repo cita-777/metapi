@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useIsPresent } from 'motion/react';
+import { useCallback, useLayoutEffect, useId, useRef, useState } from 'react';
 import { toast } from '@/components/ui/toast';
 import { ApiError, api, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { isRecord } from '../../../../valueHelpers';
-import { commandResult, commandWarnings, coverageRows, waitForCommandTasks } from '../../../../domain/commandResult';
+import { commandFailures, commandResult, commandWarnings, coverageRows, waitForCommandTasks } from '../../../../domain/commandResult';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
+import { inTurn } from '@/components/shared/inTurn';
+import type { FailedItem } from '@/components/shared/useSwitches';
 import type { ManagementAccount } from '../../../../../shared/managementResources';
 
-export { api, commandResult, commandWarnings };
+export { api, commandFailures, commandResult, commandWarnings };
 export type { ManagementAccount, ManagementSite, ManagementToken, ManagementDownstreamKey } from '../../../../../shared/managementResources';
 
 export function useSites(enabled = true) {
@@ -68,6 +71,11 @@ export async function setSiteModelsDisabled(
   return saveSiteDisabledModels(siteId, disabled ? [...rest, ...models] : rest, options, scope);
 }
 
+/** 批量操作里没做成的几条。 */
+export function failedItemsOf(result: Record<string, unknown>): FailedItem[] {
+  return Array.isArray(result.failedItems) ? result.failedItems : [];
+}
+
 /** 本次操作读到的模型数；没有触发模型发现时为 undefined。 */
 export function discoveredModelCount(result: Record<string, unknown>): number | undefined {
   if (isRecord(result.taskResult)) return discoveredModelCount(result.taskResult);
@@ -89,66 +97,99 @@ export async function discoverModels(id: number, identityRevision: number, optio
   }
 }
 
-/** 停用时创建的连接没有读取过模型，启用后不补这一步就不能参与路由。 */
-export async function discoverMissingModels(accounts: readonly ManagementAccount[], options: ApiRequestOptions) {
-  const refresh: unknown[] = [];
-  for (const account of accounts) {
-    if (account.modelCount > 0) continue;
-    const receipt = await discoverModels(account.id, account.identityRevision, options);
-    refresh.push(...receipt.coverageRefresh.refresh);
-  }
-  return refresh.length > 0 ? { coverageRefresh: { refresh, rebuild: null } } : {};
-}
+/** 重新检测一个连接。只有 API Key 的连接没有会话可查，服务器会直接跳过，改成重新读取模型。 */
+export const checkConnection = (
+  { id, identityRevision, capabilities }: Pick<ManagementAccount, 'id' | 'identityRevision' | 'capabilities'>,
+  options: ApiRequestOptions,
+): Promise<unknown> =>
+  capabilities.proxyOnly
+    ? discoverModels(id, identityRevision, options)
+    : api.refreshAccountHealth({ accountId: id, wait: true }, options);
 
 /** 传空字符串时不提示，用于只读取数据的操作。 */
 type CompletedMessage = string | ((completed: Record<string, unknown>) => string);
+
+/** 说明做到哪一步，例如“正在检测 12/45”。能中途停下的传入 stop。 */
+export type Say = (progress: string, stop?: () => void) => void;
 
 function completedMessage(result: Record<string, unknown>, message: CompletedMessage) {
   if (typeof result.message === 'string') return result.message;
   return typeof message === 'string' ? message : message(result);
 }
 
-/** 成功用浮动提示，失败原因留在 `error` 由页面显示；`notice` 只在等待后台任务时有值。 */
-export function useResourceAction() {
+/**
+ * 成功用浮动提示，失败原因留在 `error` 由页面显示；`notice` 只在等待后台任务时有值。
+ * 列表页传 floating：进度、结果和原因都用同一条浮动提示，列表不会被推下去，离开页面也会做完。
+ */
+export function useResourceAction({ floating = false } = {}) {
+  const slot = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
+  const mounted = useRef(false);
+  // 抽屉开始退场就停止等待，不让迟到的任务在动画期间再次刷新列表。
+  const present = useIsPresent();
+  useLayoutEffect(() => {
+    mounted.current = present;
+    return () => {
+      mounted.current = false;
+      if (!floating) pending.current?.abort();
+    };
+  }, [floating, present]);
 
-  const run = async <T,>(action: (options: ApiRequestOptions) => Promise<T>, domains: DomainId[], message: CompletedMessage = '操作已完成'): Promise<T | undefined> => {
+  const run = async <T,>(action: (options: ApiRequestOptions, say: Say) => Promise<T>, domains: DomainId[], message: CompletedMessage = '操作已完成'): Promise<T | undefined> => {
     if (pending.current) return undefined;
     const controller = new AbortController();
     const session = getAuthSession();
     pending.current = controller;
+    let working = false;
+    const say: Say = (progress, stop) => {
+      if (controller.signal.aborted || !isCurrentAuthSession(session)) return;
+      working = true;
+      if (floating) toast.working(progress, { id: slot, stop });
+      else setNotice(progress);
+    };
     setBusy(true);
     setError('');
     setNotice('');
+    if (floating) toast.closeFailed(slot);
     try {
       const signal = AbortSignal.any([controller.signal, session.signal]);
-      const result = await action({ signal });
+      const result = await action({ signal }, say);
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       const record = commandResult(result);
       invalidateDomains(domains, session);
       const jobs = waitForCommandTasks(record, api.getTask, signal);
-      if (jobs) setNotice(record.batch ? '连接已保存，正在初始化，可以先关闭'
+      if (jobs) say(record.batch ? '连接已保存，正在初始化，可以先关闭'
         : typeof record.message === 'string' ? record.message : '任务已开始，正在等待结果…');
       const completion = jobs ? await jobs : null;
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       if (completion) invalidateDomains(domains, session);
       const taskResult = completion?.taskResult;
       const completed = taskResult ?? record;
-      const warnings = commandWarnings(completed);
-      const success = warnings.length > 0 || completion?.batchWarning ? '' : completedMessage(completed, message);
-      if (warnings.length > 0) setError(`部分操作未完成：${warnings.join('；')}`);
+      const failures = commandFailures(completed);
       if (completion?.batchWarning) toast.info(completion.batchWarning);
-      if (success) toast.success(success);
+      const success = failures.length > 0 || completion?.batchWarning ? '' : completedMessage(completed, message);
+      if (failures.length > 0) {
+        if (floating) toast.failed('部分操作未完成', failures, { id: slot });
+        else setError(`部分操作未完成：${commandWarnings(completed).join('；')}`);
+      } else if (success) toast.success(success, floating ? { id: slot } : undefined);
+      else if (floating && working) toast.close(slot);
+      // 已经离开页面，结果说明过就够了，不再接着做页面上的事。
+      if (!mounted.current) return undefined;
       return taskResult ? { ...result, taskResult } : result;
     } catch (failure) {
       if (failure instanceof ApiError && failure.payload && typeof failure.payload === 'object' && 'committed' in failure.payload && failure.payload.committed === true) invalidateDomains(domains, session);
+      if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
+      if (isAbortError(failure)) {
+        if (floating && working) toast.close(slot);
+        return undefined;
+      }
       // 批量操作全部失败时，只有总数没法定位问题，把每一项的原因一起列出来。
-      const details = failure instanceof ApiError && isRecord(failure.payload) ? commandWarnings(failure.payload) : [];
-      if (!controller.signal.aborted && isCurrentAuthSession(session) && !isAbortError(failure)) setError([failure instanceof Error ? failure.message : '操作失败', ...details].join('；'));
+      const details = failure instanceof ApiError && isRecord(failure.payload) ? failure.payload : {};
+      if (floating) toast.failed(failure instanceof Error ? failure : '操作失败', commandFailures(details), { id: slot });
+      else setError([failure instanceof Error ? failure.message : '操作失败', ...commandWarnings(details)].join('；'));
       return undefined;
     } finally {
       pending.current = null;
@@ -160,8 +201,52 @@ export function useResourceAction() {
   return { run, busy, error, notice, clearError };
 }
 
+/** 对选中的几条一起做一件事。没做成的继续选着，写明是哪一条、为什么，并返回它们。 */
+export async function runPicked<T extends { id: number }>(
+  { run }: Pick<ReturnType<typeof useResourceAction>, 'run'>,
+  picked: readonly T[],
+  {
+    nameOf,
+    request,
+    domains,
+    message,
+    drop,
+  }: {
+    nameOf: (row: T) => string;
+    request: (ids: number[], options: ApiRequestOptions) => Promise<unknown>;
+    domains: DomainId[];
+    message: string;
+    /** 从选择里去掉做成了的。 */
+    drop: (ids: readonly string[]) => void;
+  },
+): Promise<T[] | undefined> {
+  const result = await run(
+    (options) =>
+      inTurn(async () => {
+        const failed = failedItemsOf(commandResult(await request(picked.map(({ id }) => id), options)));
+        const reasons = new Map(failed.map((item) => [item.id, item.message]));
+        const left = picked.filter(({ id }) => reasons.has(id));
+        return {
+          success: true,
+          left,
+          failedItems: left.map((row) => ({ name: nameOf(row), message: reasons.get(row.id) })),
+        };
+      }),
+    domains,
+    message,
+  );
+  if (!result) return undefined;
+  drop(picked.filter((row) => !result.left.includes(row)).map(({ id }) => String(id)));
+  return result.left;
+}
+
 export function useTokens(accountId?: number) {
   return useDomainResource(['tokens', 'accounts'], (signal) => api.getManagementAccountTokens(accountId, { signal }), { resourceKey: accountId ?? 'all' });
+}
+
+/** 完整的密钥不放在列表里，用到时才读。 */
+export async function readKeyValue(id: number, options?: ApiRequestOptions): Promise<string> {
+  return (await api.getDownstreamKeyValue(id, options)).key;
 }
 
 export function useDownstreamKeys() {

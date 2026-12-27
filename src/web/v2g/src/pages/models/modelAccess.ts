@@ -5,9 +5,8 @@ import type { ModelConnection } from './useModelsResources';
 export function accessLamp(connection: ModelConnection): Pick<LampItem, 'state' | 'status'> {
   if (connection.expired) return { state: 'error', status: '凭据已失效' };
   if (connection.status !== 'ok') return { state: 'off', status: '已停用' };
-  return connection.available
-    ? { state: 'on', status: '可用' }
-    : { state: 'warn', status: '暂时不可用' };
+  if (connection.available) return { state: 'on', status: '可用' };
+  return { state: 'warn', status: connection.siteOff ? '站点已停用' : '暂时不可用' };
 }
 
 const ORDER = { on: 0, warn: 1, error: 2, off: 3 } as const;

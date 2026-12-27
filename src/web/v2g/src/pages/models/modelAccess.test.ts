@@ -11,6 +11,7 @@ const connection = (value: Partial<ModelConnection>): ModelConnection => ({
   type: '账号',
   status: 'ok',
   expired: false,
+  siteOff: false,
   latency: null,
   balance: null,
   available: true,
@@ -22,6 +23,7 @@ describe('模型的连接', () => {
   it.each([
     [{}, 'on', '可用'],
     [{ available: false }, 'warn', '暂时不可用'],
+    [{ available: false, siteOff: true }, 'warn', '站点已停用'],
     [{ status: 'off' as const, available: false }, 'off', '已停用'],
     [{ status: 'error' as const, expired: true, available: false }, 'error', '凭据已失效'],
   ])('%o 显示为 %s：%s', (value, state, status) => {

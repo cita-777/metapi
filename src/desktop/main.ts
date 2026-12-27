@@ -173,6 +173,9 @@ async function createMainWindow() {
     }
   });
 
+  // 网页还有改动没保存完时会拦下关闭。浏览器这时会先问一声，桌面端没有这个对话框，退出不能被悄悄拦住。
+  mainWindow.webContents.on('will-prevent-unload', (event) => event.preventDefault());
+
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
   });

@@ -1,18 +1,24 @@
 import { OpenRouterKeys, useOpenRouterKeySync, type KeyActionProps } from "../../../components/OpenRouterKeys";
 import { usesManagementKey } from "../../../domain/modelKey";
 import { formatMessage, useI18n } from '../../../i18n';
-import { lazy, Suspense, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Check, Copy, Layers, Pencil, Power, RefreshCw, Trash2, Users } from "lucide-react";
+import { lazy } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Check, Copy, Pencil, Power, RefreshCw, Trash2, Users } from "lucide-react";
 import { Badge } from "@/components/ui/primitives";
 import { Button } from "@/components/ui/button";
 import { Input, Switch } from "@/components/ui/controls";
 import { useSidebar } from "@/components/ui/sidebar";
+import { useDrawerAddress, useFilters } from "@/components/shared/address";
+import { BrandAvatar } from "@/components/shared/BrandAvatar";
+import { Drawers } from "@/components/shared/Drawers";
 import { FacetFilter } from "@/components/shared/FacetFilter";
 import { useSearchable } from "@/components/shared/useSearchable";
+import { copyText } from "@/components/shared/CopyButton";
+import { inTurn } from "@/components/shared/inTurn";
 import { Ledger } from "@/components/shared/Ledger";
 import { Monogram } from "@/components/shared/Monogram";
 import type { RowAction } from "@/components/shared/RowMenu";
+import { flipPicked, useSwitches } from "@/components/shared/useSwitches";
 import {
   Choice,
   Editor,
@@ -22,14 +28,17 @@ import {
   EmptyMessage,
   listStatus,
 } from "@/components/shared/ManagementUi";
+import { toast } from "@/components/ui/toast";
 import { invalidateDomains, type DomainId } from "@/app/domainResources";
-import { copyToClipboard } from "../../../browser";
-import { isRecord } from "../../../valueHelpers";
+import type { ApiRequestOptions } from "../../../api";
 import { resolveConnectionLabel } from "../../../domain/connectionLabel";
+import { connectionNamer } from "./management/connectionNames";
 import {
   api,
   commandResult,
+  failedItemsOf,
   hasSiteTokens,
+  runPicked,
   useAccounts,
   useTokens,
   useResourceAction,
@@ -38,6 +47,7 @@ import {
 import { ResourceFeedback } from "./management/ResourceFeedback";
 import { useEditorParams } from "./management/useEditorParams";
 import { addConnectionPath, editConnectionPath } from './management/siteSetup';
+import { syncTokens } from "./operations/syncTokens";
 const TokenEditor = lazy(() =>
   import("./management/TokenEditor").then((module) => ({
     default: module.TokenEditor,
@@ -52,19 +62,68 @@ function tokenProblem(token: ManagementToken): string {
   return token.valueStatus === "ready" ? "" : "站点只返回了带星号的令牌";
 }
 
-/** 同步完成后的提示：新增和更新了几个，有没有跳过的连接。 */
-function syncMessage(result: Record<string, unknown>): string {
-  if (result.reason === "metadata_only") return "OpenRouter 不返回已有 Key 的完整内容，已跳过同步，保留本地令牌";
-  const summary = isRecord(result.summary) ? result.summary : {};
-  const parts = [
-    { count: result.created, text: (count: number) => `新增 ${count} 个` },
-    { count: result.updated, text: (count: number) => `更新 ${count} 个` },
-    { count: summary.skipped, text: (count: number) => `跳过 ${count} 个连接` },
-  ].flatMap(({ count, text }) => (typeof count === "number" && count > 0 ? [text(count)] : []));
-  return ["令牌同步已完成", ...parts].join("，");
+/** 还没读到数据时用同一个空数组，开关按它换没换来判断有没有读到新的。 */
+const NO_TOKENS: ManagementToken[] = [];
+
+const nameOf = ({ name }: ManagementToken) => name;
+
+const tokenSwitch = {
+  isOn: ({ enabled }: ManagementToken) => enabled === true,
+  turn: (token: ManagementToken, enabled: boolean): ManagementToken => ({ ...token, enabled }),
+  nameOf,
+  blocked: (token: ManagementToken, on: boolean) => (on ? tokenProblem(token) || undefined : undefined),
+  save: async (tokens: readonly ManagementToken[], on: boolean, options: ApiRequestOptions) => {
+    const ids = tokens.map(({ id }) => id);
+    return failedItemsOf(
+      commandResult(await api.batchUpdateAccountTokens({ ids, action: on ? "enable" : "disable" }, options)),
+    );
+  },
+  domains: TOKEN_DOMAINS,
+};
+
+/** 完整的令牌不放在列表里，用到时才读。 */
+async function readToken({ id }: ManagementToken): Promise<string> {
+  const { token } = commandResult(await api.getAccountTokenValue(id));
+  if (typeof token !== "string") throw new Error("服务器未返回完整令牌");
+  return token;
 }
 
-type View = "all" | "attention" | "disabled";
+const FILTERS = {
+  view: ["all", "attention", "disabled"],
+  accountId: null,
+  site: null,
+  group: null,
+} as const;
+type View = (typeof FILTERS.view)[number];
+
+const inView: Record<View, (token: ManagementToken) => boolean> = {
+  all: () => true,
+  attention: (token) => tokenProblem(token) !== "",
+  disabled: (token) => token.enabled !== true && !tokenProblem(token),
+};
+
+/** 令牌能做什么：哪个分组、能用哪些模型。最后是令牌的头尾几位，和站点上的对得上号。 */
+function TokenScope({ token, group }: { token: ManagementToken; group: string }) {
+  const { t } = useI18n();
+  const [first, ...others] = token.modelAllowlist ?? [];
+  return (
+    <span className="cb-faint flex h-10 items-center gap-5 text-xs">
+      <span translate="no" title={group && formatMessage("分组 {0}", { 0: group }, t)} className="cb-muted w-[22%] shrink-0 truncate">
+        {group}
+      </span>
+      {first === undefined ? (
+        <span className="min-w-0 flex-1 truncate">{token.modelAllowlist ? "没有可用的模型" : "全部模型"}</span>
+      ) : (
+        <span title={token.modelAllowlist?.join("\n")} className="cb-muted flex min-w-0 flex-1 items-center gap-2">
+          <BrandAvatar model={first} size={16} />
+          <span translate="no" className="truncate">{first}</span>
+          {others.length > 0 && <span className="shrink-0 tabular-nums">{`另有 ${others.length} 个`}</span>}
+        </span>
+      )}
+      <span translate="no" className="shrink-0 font-mono max-lg:hidden">{token.tokenMasked}</span>
+    </span>
+  );
+}
 
 function KeyAction({ active, danger, ...props }: KeyActionProps) {
   return <Button size="xs" variant={active ? (danger ? 'destructive' : 'default') : 'secondary'}
@@ -75,12 +134,22 @@ export default function TokensPage() {
   const { t } = useI18n();
   const { isNarrow } = useSidebar();
   const navigate = useNavigate();
-  const [search, setSearch] = useSearchParams();
-  const accountId = Number(search.get("accountId")) || undefined;
+  const filters = useFilters(FILTERS);
+  const { view, site, group } = filters.values;
+  const accountId = Number(filters.values.accountId) || undefined;
   const resource = useTokens(accountId);
   const accounts = useAccounts();
-  const action = useResourceAction();
-  const [showKeys, setShowKeys] = useState(false);
+  const action = useResourceAction({ floating: true });
+  // 同步要等站点逐个回应，不挡住删除、换默认这些操作。
+  const slow = useResourceAction({ floating: true });
+  const power = useSwitches<ManagementToken>({
+    ...tokenSwitch,
+    rows: resource.data ?? NO_TOKENS,
+    view: filters.place,
+  });
+  const all = power.rows;
+  const keysDrawer = useDrawerAddress(["upstreamKeys", "edit", "focusTokenId", "create"]);
+  const showKeys = keysDrawer.isOpen && keysDrawer.params.has("upstreamKeys");
   const keySync = useOpenRouterKeySync(() => invalidateDomains(TOKEN_DOMAINS));
   const keyConnections = (accounts.data?.accounts ?? [])
     .filter((account) => (!accountId || account.id === accountId) && usesManagementKey(account.site.platform)
@@ -90,40 +159,26 @@ export default function TokensPage() {
       label: `${resolveConnectionLabel(account).label} @ ${account.site.name}`,
     }));
   const manageKeys = keyConnections.length > 0 && (
-    <Button variant="secondary" size="sm" onClick={() => setShowKeys(true)}>管理上游 Key</Button>
+    <Button variant="secondary" size="sm" onClick={() => keysDrawer.open({ upstreamKeys: 1 })}>管理上游 Key</Button>
   );
-  const { params, removeParams, target, open, close } = useEditorParams(
-    resource.data ?? undefined,
+  const { target, open, create, close } = useEditorParams(
+    resource.data ? all : undefined,
     ["edit", "focusTokenId"],
+    "create",
+    ["upstreamKeys"],
   );
-  const [view, setView] = useState<View>("all");
-  const [site, setSite] = useState<string | null>(null);
-  const [group, setGroup] = useState<string | null>(null);
-  const all = resource.data ?? [];
   const groupOf = (token: ManagementToken) => token.tokenGroup || "default";
   const tokens = all.filter(
     (token) =>
       (site === null || String(token.site.id) === site) &&
       (group === null || groupOf(token) === group),
   );
-  const narrowed = accountId !== undefined || site !== null || group !== null;
-  const searchable = useSearchable(resource.data?.length, narrowed);
-  const chooseAccount = (id: string | null) =>
-    setSearch(
-      (previous) => {
-        const next = new URLSearchParams(previous);
-        if (id) next.set("accountId", id);
-        else next.delete("accountId");
-        return next;
-      },
-      { replace: true },
-    );
-  const views: Record<View, ManagementToken[]> = {
-    all: tokens,
-    attention: tokens.filter((token) => tokenProblem(token)),
-    disabled: tokens.filter((token) => token.enabled !== true && !tokenProblem(token)),
-  };
-  const rows = views[view].map((token) => ({ id: String(token.id), token }));
+  const searchable = useSearchable(resource.data?.length, filters.narrowed);
+  const countOf = (id: View) => tokens.filter((token) => inView[id](token)).length;
+  // 刚拨过的留在原处，换筛选以后才归到别处。
+  const rows = tokens
+    .filter((token) => inView[view](power.placed(token)))
+    .map((token) => ({ id: String(token.id), token }));
   const status = listStatus(resource);
   // 空列表自己带这些按钮，标题旁不重复。
   const empty = status === "ready" && all.length === 0;
@@ -137,60 +192,17 @@ export default function TokensPage() {
   for (const token of all)
     tokensPerAccount.set(token.accountId, (tokensPerAccount.get(token.accountId) ?? 0) + 1);
   const sync = () => {
-    void action.run(
-      (options) =>
-        accountId
-          ? api.syncAccountTokens(accountId, options)
-          : api.syncAllAccountTokens(false, options),
-      TOKEN_DOMAINS,
-      syncMessage,
-    );
-  };
-  const toggle = (token: ManagementToken, enabled: boolean) => {
-    void action.run(
-      (options) =>
-        api.updateManagementAccountToken(
-          token.id,
-          { enabled, expectedRevision: token.revision },
-          options,
-        ),
-      TOKEN_DOMAINS,
-      enabled ? "令牌已启用" : "令牌已停用",
-    );
-  };
-  const makeDefault = (token: ManagementToken) => {
-    void action.run(
-      (options) =>
-        api.updateManagementAccountToken(
-          token.id,
-          { isDefault: true, expectedRevision: token.revision },
-          options,
-        ),
-      TOKEN_DOMAINS,
-      "默认令牌已更换",
-    );
-  };
-  const copy = (token: ManagementToken) => {
-    void action.run(
-      async (options) => {
-        const result = commandResult(
-          await api.getAccountTokenValue(token.id, options),
-        );
-        if (typeof result.token !== "string")
-          throw new Error("服务器未返回完整令牌");
-        await copyToClipboard(result.token);
-        return { success: true };
-      },
-      [],
-      "令牌已复制",
-    );
+    const connections = connectionNamer(accounts.data?.accounts ?? [], t);
+    void slow.run((options, say) => syncTokens(accountId, connections, options, say), TOKEN_DOMAINS);
   };
   const menuOf = (token: ManagementToken): RowAction[] => [
     ...(usesManagementKey(token.site.platform) ? [] : [{
       label: "复制令牌",
       icon: <Copy />,
-      disabled: action.busy || token.valueStatus !== "ready",
-      onSelect: () => copy(token),
+      disabled: token.valueStatus !== "ready",
+      onSelect: () => {
+        void copyText(readToken(token)).then((done) => done && toast.success("令牌已复制"));
+      },
     }]),
     ...(!token.isDefault && token.enabled && !tokenProblem(token) &&
     (tokensPerAccount.get(token.accountId) ?? 0) > 1
@@ -199,7 +211,13 @@ export default function TokensPage() {
             label: "设为默认",
             icon: <Check />,
             disabled: action.busy,
-            onSelect: () => makeDefault(token),
+            onSelect: () => {
+              void action.run(
+                (options) => inTurn(() => api.setDefaultAccountToken(token.id, options)),
+                TOKEN_DOMAINS,
+                "默认令牌已更换",
+              );
+            },
           },
         ]
       : []),
@@ -213,8 +231,7 @@ export default function TokensPage() {
           {
             label: token.enabled ? "停用" : "启用",
             icon: <Power />,
-            disabled: action.busy,
-            onSelect: () => toggle(token, !token.enabled),
+            onSelect: () => void power.set(token, !token.enabled),
           },
         ]
       : []),
@@ -234,7 +251,7 @@ export default function TokensPage() {
       },
       onSelect: () => {
         void action.run(
-          (options) => api.deleteAccountToken(token.id, options),
+          (options) => inTurn(() => api.deleteAccountToken(token.id, options)),
           TOKEN_DOMAINS,
           "令牌已删除",
         );
@@ -252,21 +269,20 @@ export default function TokensPage() {
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={action.busy}
+                disabled={slow.busy}
                 onClick={sync}
               >
                 <RefreshCw />
                 同步上游令牌
               </Button>
               {manageKeys}
-              <CreateButton onClick={() => open(null)}>创建令牌</CreateButton>
+              <CreateButton onClick={() => create()}>创建令牌</CreateButton>
             </>
           )
         }
       />
       <ResourceFeedback
-        error={resource.error ?? action.error}
-        notice={action.notice}
+        error={resource.error}
         retry={() => {
           void resource.reload();
         }}
@@ -274,17 +290,11 @@ export default function TokensPage() {
       <Ledger
         label="令牌"
         rows={rows}
-        twoColumns
-        initialQuery={params.get("q") ?? ""}
+        openId={target?.id}
         status={status}
-        hasFilters={view !== "all" || (narrowed && all.length > 0)}
-        resetKey={[accountId, site, group].join()}
-        onClearFilters={() => {
-          setView("all");
-          setSite(null);
-          setGroup(null);
-          if (accountId !== undefined) chooseAccount(null);
-        }}
+        // 选中的连接一个令牌都没有时，显示它自己的说明，不算筛选无结果。
+        hasFilters={filters.narrowed && all.length > 0}
+        onClearFilters={filters.clear}
         empty={
           <EmptyMessage
             title={accountId ? "这个连接还没有令牌" : "还没有账号令牌"}
@@ -296,11 +306,11 @@ export default function TokensPage() {
                   </Button>
                 ) : (
                   <>
-                    <Button onClick={() => open(null)}>创建令牌</Button>
+                    <Button onClick={() => create()}>创建令牌</Button>
                     {manageKeys}
                     <Button
                       variant="secondary"
-                      disabled={action.busy}
+                      disabled={slow.busy}
                       onClick={sync}
                     >
                       同步上游令牌
@@ -310,7 +320,7 @@ export default function TokensPage() {
                 {accountId !== undefined && (
                   <Button
                     variant="ghost"
-                    onClick={() => removeParams("accountId")}
+                    onClick={filters.clear}
                   >
                     查看全部令牌
                   </Button>
@@ -329,7 +339,7 @@ export default function TokensPage() {
                   id: "account",
                   label: "连接",
                   value: accountId ? String(accountId) : null,
-                  onChange: chooseAccount,
+                  onChange: filters.setter("accountId"),
                   items: (accounts.data?.accounts ?? [])
                     .filter((account) => hasSiteTokens(account) || account.id === accountId)
                     .map((account) => ({ key: String(account.id), ...resolveConnectionLabel(account) })),
@@ -338,7 +348,7 @@ export default function TokensPage() {
                   id: "site",
                   label: "站点",
                   value: site,
-                  onChange: setSite,
+                  onChange: filters.setter("site"),
                   items: [...new Map(all.map((token) => [token.site.id, token.site.name]))].map(
                     ([id, label]) => ({ key: String(id), label, translate: false }),
                   ),
@@ -347,7 +357,7 @@ export default function TokensPage() {
                   id: "group",
                   label: "分组",
                   value: group,
-                  onChange: setGroup,
+                  onChange: filters.setter("group"),
                   items: [...new Set(all.map(groupOf))].sort().map((name) =>
                     name === "default"
                       ? { key: name, label: "默认" }
@@ -361,47 +371,26 @@ export default function TokensPage() {
         views={{
           label: "令牌状态",
           value: view,
-          onChange: setView,
+          onChange: filters.setter("view"),
           items: [
-            { id: "all", label: "全部", count: views.all.length },
-            { id: "attention", label: "需要处理", count: views.attention.length },
-            { id: "disabled", label: "已停用", count: views.disabled.length },
+            { id: "all", label: "全部", count: countOf("all") },
+            { id: "attention", label: "需要处理", count: countOf("attention") },
+            { id: "disabled", label: "已停用", count: countOf("disabled") },
           ],
         }}
         searchText={({ token }) =>
           `${token.name} ${token.tokenMasked} ${token.tokenGroup ?? ""} ${token.account.username ?? ""} ${token.site.name}`
         }
-        batch={(ids) => {
-          const update = (
-            kind: "enable" | "disable" | "delete",
-            message: string,
-          ) => {
-            void action.run(
-              (options) =>
-                api.batchUpdateAccountTokens(
-                  { ids: ids.map(Number), action: kind },
-                  options,
-                ),
-              TOKEN_DOMAINS,
-              message,
-            );
-          };
+        batch={(ids, drop) => {
+          const picked = all.filter((token) => ids.includes(String(token.id)));
+          const setEnabled = (enabled: boolean) =>
+            void flipPicked(power, picked, enabled, (count) => `${count} 个令牌`, drop);
           return (
             <>
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={action.busy}
-                onClick={() => update("enable", "令牌已启用")}
-              >
+              <Button size="xs" variant="ghost" onClick={() => setEnabled(true)}>
                 启用
               </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={action.busy}
-                onClick={() => update("disable", "令牌已停用")}
-              >
+              <Button size="xs" variant="ghost" onClick={() => setEnabled(false)}>
                 停用
               </Button>
               <ConfirmButton
@@ -413,7 +402,16 @@ export default function TokensPage() {
                   ? "OpenRouter 令牌仅从本地移除，其他站点的令牌会同时从上游删除"
                   : "站点上的令牌也会一起删除，使用它们的其他程序会无法调用。删除后不能恢复。"}
                 confirmLabel="删除令牌"
-                onConfirm={() => update("delete", "令牌已删除")}
+                onConfirm={() => {
+                  void runPicked(action, picked, {
+                    nameOf,
+                    request: (chosen, options) =>
+                      api.batchUpdateAccountTokens({ ids: chosen, action: "delete" }, options),
+                    domains: TOKEN_DOMAINS,
+                    message: "令牌已删除",
+                    drop,
+                  });
+                }}
               >
                 删除
               </ConfirmButton>
@@ -444,24 +442,10 @@ export default function TokensPage() {
                 <span className="ml-2">
                   {token.account.username || `${t("连接")} #${token.accountId}`}
                 </span>
-                {group && <span title={formatMessage('分组 {0}', { 0: group }, t)} className="ml-2">{group}</span>}
+                {group && <span className="ml-2 @xl/paper:hidden">{group}</span>}
               </span>
             ),
-            cells: [
-              token.modelAllowlist !== null && {
-                id: "models",
-                className: "max-sm:hidden",
-                content: (
-                  <span
-                    title={`只能使用 ${token.modelAllowlist.length} 个模型`}
-                    className="cb-faint inline-flex items-center gap-1.5 tabular-nums"
-                  >
-                    <Layers className="size-3.5" aria-hidden="true" />
-                    {token.modelAllowlist.length}
-                  </span>
-                ),
-              },
-            ],
+            body: <TokenScope group={group} token={token} />,
             control: (
               <span className="flex justify-end md:w-18">
                 {token.valueStatus !== "ready" ? (
@@ -473,37 +457,48 @@ export default function TokensPage() {
                     size="sm"
                     className="max-md:hidden"
                     aria-label={`启用令牌 ${token.name}`}
-                    checked={token.enabled === true}
-                    disabled={action.busy || token.identityStatus === "quarantined"}
-                    onCheckedChange={(enabled) => toggle(token, enabled)}
+                    disabled={token.identityStatus === "quarantined"}
+                    {...power.propsOf(token)}
                   />
                 )}
               </span>
             ),
             menu: menuOf(token),
+            failure: power.failure(token),
             dim: token.enabled !== true && !problem,
             onOpen: () => open(token),
           };
         }}
       />
-      {showKeys && (
-        <Editor title="管理上游 Key" onClose={() => setShowKeys(false)}>
-          <OpenRouterKeys connections={keyConnections} preferred={accountId} Action={KeyAction} Input={Input}
-            renderChoice={(props) => <Choice {...props} searchable label="所属连接" />}
-            localSync={keySync} />
-        </Editor>
-      )}
-      {target !== undefined && (
-        <Suspense fallback={null}>
+      <Drawers>
+        {showKeys && (
+          <Editor title="管理上游 Key" onClose={keysDrawer.close}>
+            <ResourceFeedback loading={accounts.loading && !accounts.data} error={accounts.error} retry={() => void accounts.reload()} />
+            {keyConnections.length > 0 ? (
+              <OpenRouterKeys
+                connections={keyConnections}
+                preferred={accountId}
+                Action={KeyAction}
+                Input={Input}
+                renderChoice={(props) => <Choice {...props} searchable label="所属连接" />}
+                localSync={keySync}
+              />
+            ) : accounts.data && <p>没有可用的管理 Key 连接</p>}
+          </Editor>
+        )}
+        {!showKeys && target !== undefined && (
           <TokenEditor
             key={target?.id ?? "create"}
             value={target ?? undefined}
+            live={all.find((token) => token.id === target?.id)}
+            problem={target ? tokenProblem(all.find((token) => token.id === target.id) ?? target) : undefined}
+            readToken={target ? () => readToken(target) : undefined}
             connId={accountId ? String(accountId) : undefined}
             onClose={close}
             onCreateConnection={() => navigate(addConnectionPath())}
           />
-        </Suspense>
-      )}
+        )}
+      </Drawers>
     </div>
   );
 }

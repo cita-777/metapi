@@ -1,18 +1,17 @@
 import type { ReactNode } from 'react';
-import { Copy } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { copyText } from './ManagementUi';
+import { BigNumber } from './BigNumber';
+import { CopyButton } from './CopyButton';
 
-/** 抽屉顶部的几块关键数值。没有值的不显示。 */
-export function SpecTiles({ items }: { items: { label: string; value: ReactNode; title?: string }[] }) {
+/** 抽屉顶部的几个关键数值，直接写在纸上。没有值的不显示。 */
+export function SpecFigures({ items }: { items: { label: string; value: string | false | null | undefined; title?: string }[] }) {
   const shown = items.filter((item) => item.value);
   if (shown.length === 0) return null;
   return (
-    <dl className="grid auto-cols-fr grid-flow-col gap-2">
+    <dl className="flex flex-wrap gap-x-10 gap-y-4">
       {shown.map((item) => (
-        <div key={item.label} title={item.title} className="min-w-0 rounded-[18px] bg-[var(--cb-well)] px-4 py-3.5">
-          <dt className="cb-muted truncate text-xs">{item.label}</dt>
-          <dd className="mt-1 truncate text-lg leading-tight font-semibold tracking-[-0.02em] tabular-nums">{item.value}</dd>
+        <div key={item.label} title={item.title} className="min-w-0">
+          <dt className="cb-muted text-xs">{item.label}</dt>
+          <dd className="mt-1.5 text-[1.875rem] leading-none"><BigNumber text={item.value || ''} /></dd>
         </div>
       ))}
     </dl>
@@ -52,16 +51,7 @@ export function RawRecord({ name, value }: { name: string; value: unknown }) {
       <pre translate="no" className="max-h-96 overflow-auto rounded-[18px] bg-[var(--cb-well)] p-4 pt-6 text-xs leading-relaxed">
         {text}
       </pre>
-      <Button
-        size="icon-xs"
-        variant="secondary"
-        className="absolute top-2.5 right-2.5"
-        title="复制"
-        aria-label={`复制${name}`}
-        onClick={() => void copyText(text)}
-      >
-        <Copy />
-      </Button>
+      <CopyButton variant="secondary" className="absolute top-2.5 right-2.5" aria-label={`复制${name}`} value={text} />
     </div>
   );
 }

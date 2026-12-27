@@ -1,14 +1,17 @@
-import { useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { ListChecks, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox, SearchField } from '@/components/ui/controls';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
 import { cn } from '@/lib/utils';
 import { useI18n } from '../../../../i18n';
+import { useAddressQuery, usePaging } from './address';
 import { useSearchable } from './useSearchable';
 import { InkDock } from './InkDock';
+import { OpenMark } from './OpenMark';
 import { EmptyMessage, type ListStatus } from './ManagementUi';
 import { PaginationBar } from './PaginationBar';
+import { RowFailure, type Failure } from './RowFailure';
 import { RowMenu, type RowAction } from './RowMenu';
 
 /** 右侧的一栏。宽度写在 className 里，各行才能对齐。 */
@@ -25,6 +28,8 @@ export interface LedgerLine {
   avatar?: ReactNode;
   title?: ReactNode;
   subtitle?: ReactNode;
+  /** 名称右边的一大块，占满到右侧各栏之前的宽度，例如路由的分流。列表窄时不显示。 */
+  body?: ReactNode;
   cells?: (LedgerCell | false | undefined)[];
   /** 最右侧的数值。 */
   value?: ReactNode;
@@ -33,6 +38,8 @@ export interface LedgerLine {
   menu?: (RowAction | false | undefined)[];
   /** 停用的行变淡。 */
   dim?: boolean;
+  /** 刚才没做成的事，写在副标题的位置。 */
+  failure?: Failure;
   /** 整行可点。 */
   onOpen?: () => void;
 }
@@ -108,10 +115,10 @@ interface CollectionProps<T extends { id: string }, V extends string> {
   searchText: (row: T) => string;
   /** 数据到位前不显示“没有记录”；读取失败的原因由页面上方的 ResourceFeedback 给出。 */
   status?: ListStatus;
-  initialQuery?: string;
   views?: CollectionViews<V>;
   filters?: ReactNode;
-  batch?: (ids: string[], clear: () => void) => ReactNode;
+  /** drop 把做完的从选中的里去掉，没做成的继续选着；一条不剩时退出批量选择。 */
+  batch?: (ids: string[], drop: (ids: readonly string[]) => void) => ReactNode;
   /** 卡片里还能单独选的下一级记录，例如站点里的连接。ID 不能和行的 ID 相同。 */
   itemIds?: (row: T) => readonly string[];
   /** 有的卡片只允许选择里面的记录，不允许整张卡片操作。 */
@@ -120,19 +127,19 @@ interface CollectionProps<T extends { id: string }, V extends string> {
   empty?: ReactNode;
   /** 调用方自己的筛选是否生效，以及如何一并清除。 */
   hasFilters?: boolean;
-  /** 调用方自己的筛选和排序拼成的字符串，变化时回到第一页。 */
-  resetKey?: string;
   onClearFilters?: () => void;
 }
 
-/** 列表和卡片墙共用的搜索、分段、批量选择和翻页。 */
+/** 没有在批量选择。 */
+const NOTHING = { selection: [], picking: false };
+
+/** 列表和卡片墙共用的搜索、分段、批量选择和翻页。搜索词和页码在地址里，后退回来还在原处。 */
 function useCollection<T extends { id: string }, V extends string>(
   {
     rows,
     label,
     searchText,
     status = 'ready',
-    initialQuery = '',
     views,
     filters,
     batch,
@@ -140,30 +147,23 @@ function useCollection<T extends { id: string }, V extends string>(
     canPickRow,
     empty,
     hasFilters = false,
-    resetKey = '',
     onClearFilters,
   }: CollectionProps<T, V>,
   pageSizes: number[],
 ) {
   const top = useRef<HTMLDivElement>(null);
   const pick = useRef<HTMLButtonElement>(null);
-  const [q, setQ] = useState(initialQuery);
-  const query = useDeferredValue(q);
-  const [page, setPage] = useState(1);
-  const [size, setSize] = useState(pageSizes[0]!);
-  const [shownKey, setShownKey] = useState(resetKey);
-  if (shownKey !== resetKey) {
-    setShownKey(resetKey);
-    setPage(1);
-  }
-  const [selection, setSelection] = useState<string[]>([]);
-  const [picking, setPicking] = useState(false);
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return needle ? rows.filter((row) => searchText(row).toLowerCase().includes(needle)) : rows;
-  }, [rows, query, searchText]);
+  const search = useAddressQuery();
+  const { page, size, setPage, setSize } = usePaging(pageSizes);
+  const query = search.needle.trim().toLowerCase();
+  const [{ selection, picking }, setPicked] = useState<{ selection: readonly string[]; picking: boolean }>(NOTHING);
+  const filtered = useMemo(
+    () => (query ? rows.filter((row) => searchText(row).toLowerCase().includes(query)) : rows),
+    [rows, query, searchText],
+  );
   const pageCount = Math.max(1, Math.ceil(filtered.length / size));
-  const current = Math.min(page, pageCount);
+  // 正在输入的搜索词还没写进地址，页码也还没回到第一页。
+  const current = search.ahead ? 1 : Math.min(page, pageCount);
   const visible = filtered.slice((current - 1) * size, current * size);
   const selectable = new Set<string>();
   if (selection.length > 0)
@@ -175,12 +175,15 @@ function useCollection<T extends { id: string }, V extends string>(
     }
   const visibleIds = visible.flatMap((row) => canPickRow?.(row) === false ? itemIds?.(row) ?? [] : [row.id]);
   const ids = selection.filter((id) => selectable.has(id));
-  const narrowed = q !== '' || hasFilters;
+  const narrowed = search.text !== '' || hasFilters;
   const searchable = useSearchable(status === 'ready' ? rows.length : undefined, narrowed);
-  const clear = () => {
-    setSelection([]);
-    setPicking(false);
-  };
+  const setSelection = (change: (selection: readonly string[]) => readonly string[]) =>
+    setPicked((prev) => ({ ...prev, selection: change(prev.selection) }));
+  const drop = (done: readonly string[]) =>
+    setPicked((prev) => {
+      const rest = prev.selection.filter((id) => !done.includes(id));
+      return { selection: rest, picking: prev.picking && rest.length > 0 };
+    });
 
   const pickButton = (compact: boolean) => batch && visibleIds.length > 1 && (
     <Button
@@ -190,7 +193,7 @@ function useCollection<T extends { id: string }, V extends string>(
       title={compact ? '批量选择' : undefined}
       aria-label="批量选择"
       aria-pressed={picking}
-      onClick={() => (picking ? clear() : setPicking(true))}
+      onClick={() => setPicked(picking ? NOTHING : { selection, picking: true })}
       className={compact || picking ? undefined : 'text-[var(--cb-muted)]'}
     >
       <ListChecks />
@@ -200,19 +203,10 @@ function useCollection<T extends { id: string }, V extends string>(
   const toolbar = (searchable || filters) && (
     <CollectionToolbar
       label={label}
-      query={q}
-      onQueryChange={(value) => {
-        setQ(value);
-        setPage(1);
-      }}
+      query={search.text}
+      onQueryChange={search.setText}
       searchable={searchable}
-      views={views && {
-        ...views,
-        onChange: (value) => {
-          views.onChange(value);
-          setPage(1);
-        },
-      }}
+      views={views}
       filters={filters}
       actions={pickButton(true)}
     />
@@ -222,7 +216,7 @@ function useCollection<T extends { id: string }, V extends string>(
     top,
     toolbar,
     visible,
-    query: query.trim().toLowerCase(),
+    query,
     /** 一条数据都没有时，搜索框用不上，只留说明和下一步。 */
     blank: rows.length === 0 && status === 'ready' && !narrowed ? empty : undefined,
     failed: rows.length === 0 && status === 'error',
@@ -250,8 +244,7 @@ function useCollection<T extends { id: string }, V extends string>(
               size="sm"
               variant="secondary"
               onClick={() => {
-                setQ('');
-                setPage(1);
+                search.setText('');
                 onClearFilters?.();
               }}
             >
@@ -275,26 +268,20 @@ function useCollection<T extends { id: string }, V extends string>(
           setPage(next);
           top.current?.scrollIntoView?.({ block: 'start' });
         }}
-        onPageSizeChange={(value) => {
-          setSize(value);
-          setPage(1);
-        }}
+        onPageSizeChange={setSize}
       />
     ),
     batchBar: batch && ids.length > 0 && (
       <InkDock
         label="批量操作"
+        returnTo={pick}
         start={`已选 ${ids.length}`}
         end={
           <Button
             size="icon-xs"
             variant="ghost"
             aria-label="取消选择"
-            onClick={() => {
-              clear();
-              // 操作条随即收起，焦点回到打开它的按钮。
-              pick.current?.focus();
-            }}
+            onClick={() => setPicked(NOTHING)}
             className="shrink-0"
           >
             <X />
@@ -310,7 +297,7 @@ function useCollection<T extends { id: string }, V extends string>(
             全选本页
           </Button>
         )}
-        {batch(ids, clear)}
+        {batch(ids, drop)}
       </InkDock>
     ),
   };
@@ -356,7 +343,7 @@ export function PickSlot({
       data-picking={(picker && picking) || undefined}
       className="cb-pick relative inline-grid size-8 shrink-0 place-items-center"
     >
-      <span data-dim={dim || undefined} className="cb-pick-face inline-flex">
+      <span data-dim={Boolean(dim)} className="cb-pick-face inline-flex">
         {children}
       </span>
       {picker && <span className="cb-pick-box absolute -inset-1 z-[1] grid">{picker}</span>}
@@ -368,14 +355,20 @@ export function LedgerRow({
   line,
   picker,
   picking,
+  record = '',
+  open = false,
 }: {
   line: LedgerLine;
   picker?: ReactNode;
   picking?: boolean;
+  /** 同一个列表里的记录写一样的值，上下键在它们之间走。 */
+  record?: string;
+  /** 详情正开着。 */
+  open?: boolean;
 }) {
   const cells = (line.cells ?? []).filter((cell) => cell !== false && cell !== undefined);
   const menu = (line.menu ?? []).filter((item) => item !== false && item !== undefined);
-  const dim = line.dim || undefined;
+  const dim = Boolean(line.dim);
   const heading = (
     <>
       <span data-dim={dim} className="flex min-w-0 items-center gap-2 text-sm font-semibold">
@@ -385,28 +378,43 @@ export function LedgerRow({
           </span>
         )}
       </span>
-      {line.subtitle && (
+      {line.subtitle && !line.failure && (
         <span data-dim={dim} className="cb-faint mt-0.5 block min-w-0 truncate text-xs leading-relaxed">{line.subtitle}</span>
       )}
     </>
   );
   return (
     <div className="flex min-h-16 items-center gap-3.5 px-3 py-2.5 max-sm:gap-3">
+      {open && <OpenMark />}
       <PickSlot picker={picker} picking={picking} dim={line.dim}>
         {line.avatar}
       </PickSlot>
-      {line.onOpen ? (
-        <button
-          type="button"
-          data-line-main
-          onClick={line.onOpen}
-          className="min-w-0 flex-1"
-        >
-          {heading}
-        </button>
-      ) : (
-        <div className="min-w-0 flex-1">{heading}</div>
-      )}
+      <div className="min-w-0 flex-1">
+        {line.onOpen ? (
+          <button
+            type="button"
+            data-line-main
+            data-record={record}
+            aria-current={open || undefined}
+            onClick={line.onOpen}
+            className={cn('w-full', line.body ? 'flex items-start gap-6' : 'block')}
+          >
+            {line.body ? (
+              <>
+                <span className="block min-w-0 flex-1 @xl/paper:w-[32%] @xl/paper:max-w-64 @xl/paper:flex-none @6xl/paper:max-w-80">{heading}</span>
+                <span data-dim={dim} className="hidden min-w-0 flex-1 @xl/paper:block">
+                  {!line.failure && line.body}
+                </span>
+              </>
+            ) : (
+              heading
+            )}
+          </button>
+        ) : (
+          heading
+        )}
+        {line.failure && <RowFailure failure={line.failure} className="mt-0.5 leading-relaxed" />}
+      </div>
       {cells.map((cell) => (
         <div
           key={cell.id}
@@ -457,31 +465,34 @@ export function LedgerSkeleton({ rows = 6 }: { rows?: number }) {
 /** 管理列表：一块纸面，一行一条记录。没有表头，每一栏的内容自己说明自己。 */
 export function Ledger<T extends { id: string }, V extends string = string>({
   line,
-  twoColumns = false,
+  openId,
   pageSizes = [20, 50, 100],
   ...props
 }: CollectionProps<T, V> & {
   line: (row: T) => LedgerLine;
+  /** 详情正开着的那一条。 */
+  openId?: string | number | null;
   pageSizes?: number[];
-  /** 每行内容不多时，宽屏分成两列，名称和数值不会隔得太远。 */
-  twoColumns?: boolean;
 }) {
   const list = useCollection(props, pageSizes);
   if (list.failed) return null;
   if (list.blank) return <div className="cb-pane">{list.blank}</div>;
   return (
-    <div ref={list.top} className="min-w-0 scroll-mt-24">
+    <div ref={list.top} className="min-w-0 scroll-mt-(--shell-top)">
       <Paper toolbar={list.toolbar} footer={list.footer}>
         {list.visible.length > 0 && (
-          <ul
-            aria-label={props.label}
-            className={cn(twoColumns && '@5xl/paper:grid @5xl/paper:grid-cols-2 @5xl/paper:gap-x-5')}
-          >
+          <ul aria-label={props.label}>
             {list.visible.map((row) => {
               const content = line(row);
               return (
                 <li key={row.id} data-selected={list.isPicked(row.id) || undefined} className="cb-line min-w-0">
-                  <LedgerRow line={content} picking={list.picking} picker={list.picker(row.id, content.name)} />
+                  <LedgerRow
+                    line={content}
+                    picking={list.picking}
+                    picker={list.picker(row.id, content.name)}
+                    record={props.label}
+                    open={row.id === String(openId)}
+                  />
                 </li>
               );
             })}
@@ -498,6 +509,8 @@ export interface TileSlot {
   picker: ReactNode;
   picking: boolean;
   picked: boolean;
+  /** 详情正开着。 */
+  open: boolean;
   /** 当前的搜索词，小写，没有搜索时为空。 */
   query: string;
   /** 卡片里下一级记录的选择框。 */
@@ -509,12 +522,15 @@ export interface TileSlot {
 export function TileWall<T extends { id: string }, V extends string = string>({
   tile,
   nameOf,
+  openId,
   className,
   pageSizes = [24, 48, 96],
   ...props
 }: CollectionProps<T, V> & {
   tile: (row: T, slot: TileSlot) => ReactNode;
   nameOf: (row: T) => string;
+  /** 详情正开着的那一条。 */
+  openId?: string | number | null;
   /** 网格的列数，按卡片墙自身的宽度（@container/wall）断点。 */
   className?: string;
   pageSizes?: number[];
@@ -523,7 +539,7 @@ export function TileWall<T extends { id: string }, V extends string = string>({
   if (list.failed) return null;
   if (list.blank) return <div className="cb-pane">{list.blank}</div>;
   return (
-    <div ref={list.top} className="@container/wall min-w-0 scroll-mt-24">
+    <div ref={list.top} className="@container/wall min-w-0 scroll-mt-(--shell-top)">
       {list.toolbar && <div className={cn(TOOLBAR, 'mb-4')}>{list.toolbar}</div>}
       {list.visible.length > 0 && (
         <ul aria-label={props.label} className={cn('grid gap-3.5', className ?? '@xl/wall:grid-cols-2 @4xl/wall:grid-cols-3')}>
@@ -533,6 +549,7 @@ export function TileWall<T extends { id: string }, V extends string = string>({
                 picker: props.canPickRow?.(row) === false ? null : list.picker(row.id, nameOf(row)),
                 picking: list.picking,
                 picked: list.isPicked(row.id),
+                open: row.id === String(openId),
                 query: list.query,
                 itemPicker: list.picker,
                 isItemPicked: list.isPicked,

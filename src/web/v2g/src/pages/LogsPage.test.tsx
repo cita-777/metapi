@@ -176,7 +176,7 @@ describe('使用日志', () => {
     );
     renderPage(<LogsPage />);
     const items = await screen.findAllByRole('listitem');
-    expect(within(items[0]!).getByText('命令行')).toBeTruthy();
+    expect(within(items[0]!).getByRole('button').textContent).toContain('命令行');
     expect(within(items[1]!).queryByText('命令行')).toBeNull();
   });
 
@@ -197,12 +197,26 @@ describe('使用日志', () => {
     expect(screen.queryByText('未转换')).toBeNull();
     fireEvent.click(screen.getByText('已转换'));
     const drawer = within(await screen.findByRole('dialog', { name: model }));
+    fireEvent.click(drawer.getByRole('button', { name: '协议' }));
     expect(drawer.getByText('Messages → Responses')).toBeTruthy();
     expect(drawer.getByText('WebSocket → SSE')).toBeTruthy();
     expect(drawer.getByText('刷新凭据')).toBeTruthy();
     expect(drawer.getAllByText('已处理（账户凭据）')).toHaveLength(2);
     expect(drawer.queryByText('已处理（兼容重发）')).toBeNull();
     expect(drawer.getByText('发送次数')).toBeTruthy();
+  });
+
+  it('只发送一次且没有转换时用客户端协议名作摘要', async () => {
+    const entry = log({ protocol: parseProxyLogMetadata('[wire:1|chat|http||/v1/chat/completions,http,]').protocol });
+    serve(page([entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />, { path: '/logs?detail=' + entry.id });
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(await drawer.findByText('Chat Completions')).toBeTruthy();
+    expect(drawer.queryByText('未转换')).toBeNull();
+    fireEvent.click(drawer.getByRole('button', { name: '协议' }));
+    expect(drawer.getByText('未转换')).toBeTruthy();
+    expect(drawer.getByText('/v1/chat/completions')).toBeTruthy();
   });
 
   it('从链接打开一条失败记录：先说原因，再列调用信息和计费明细；关闭后地址复原', async () => {
@@ -227,12 +241,12 @@ describe('使用日志', () => {
     expect(within(drawer).getByText('账户余额或额度不足，请检查站点余额')).toBeTruthy();
     expect((await within(drawer).findByText('命令行')).closest('a')?.getAttribute('href')).toBe('/downstream-keys?edit=1');
     expect(within(drawer).getByText('Codex')).toBeTruthy();
-    expect(within(drawer).getByText('流式')).toBeTruthy();
-    expect(within(drawer).getByText('60 Token')).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole('button', { name: '计费明细' }));
+    expect(within(drawer).getByText('HTTP 429')).toBeTruthy();
+    expect(within(within(drawer).getByText('缓存读取').parentElement!).getByText('60')).toBeTruthy();
+    expect(within(drawer).queryByRole('button', { name: '协议' })).toBeNull();
     expect(await within(drawer).findByText('分组倍率')).toBeTruthy();
     expect(within(drawer).getByText('$0.000252')).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭gpt-test' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(view.address()).toBe('/logs');
   });
@@ -242,6 +256,9 @@ describe('使用日志', () => {
     server.on({ 'GET /api/stats/proxy-logs/:id': log({ id: 2, modelRequested: 'a/b' }) });
     renderPage(<LogsPage />, { path: '/logs?detail=2' });
     const drawer = await screen.findByRole('dialog', { name: 'a/b' });
+    const trip = within(within(drawer).getByRole('list', { name: '这次请求经过的路' }));
+    expect(trip.getByText('首字').parentElement?.textContent).toContain('300 ms');
+    expect(trip.getByText('流式输出').parentElement?.textContent).toContain('900 ms');
     expect(within(drawer).getByText('检查路由').closest('a')?.getAttribute('href')).toBe('/routes?model=a%2Fb');
     expect(within(drawer).getByText('在操练场重试').closest('a')?.getAttribute('href')).toBe('/playground?model=a%2Fb&fromLog=2');
   });

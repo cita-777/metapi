@@ -38,13 +38,13 @@ describe('编辑抽屉', () => {
     fireEvent.change(name(), { target: { value: '新的' } });
     pressEscape();
     const dialog = within(await screen.findByRole('alertdialog'));
-    expect(dialog.getByText('放弃未保存的更改？')).toBeTruthy();
+    expect(dialog.getByText('更改还没保存')).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('button', { name: '继续编辑' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(name().value).toBe('新的');
     fireEvent.click(screen.getByRole('button', { name: '关闭连接' }));
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '放弃更改' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '不保存' }));
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -91,7 +91,7 @@ describe('编辑抽屉', () => {
     expect(screen.getByRole('alert').textContent).toBe('名称重复');
     expect(screen.getByText('还差一步')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
-    expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '关闭详情' })).toBeTruthy();
   });
 });
 

@@ -23,6 +23,16 @@ describe('统一展示格式', () => {
     expect(formatUsd(null)).toBe('未知');
   });
 
+  it('固定小数位保留负号和尾零，完整金额和大额缩写优先，未知值保持未知', () => {
+    expect(formatUsd(-0.001, { decimals: 4 })).toBe('-$0.0010');
+    expect(formatUsd(1.23456, { decimals: 3 })).toBe('$1.235');
+    expect(formatUsd(-0, { decimals: 0 })).toBe('$0');
+    expect(formatUsd(1200, { decimals: 4, compact: true })).toBe('$1.20K');
+    expect(formatUsd(0.00123, { decimals: 2, exact: true })).toBe('$0.00123');
+    expect(formatUsd(null, { decimals: 2 })).toBe('未知');
+    expect(formatUsd(Number.NaN, { decimals: 2 })).toBe('未知');
+  });
+
   it('完整金额保留非缩写数值，移除浮点尾数和尾随零，极小费用保持非零', () => {
     expect(formatUsd(1504667.0355160001, { exact: true })).toBe('$1,504,667.035516');
     expect(formatUsd(317408.67944591976, { exact: true })).toBe('$317,408.679446');
@@ -73,12 +83,12 @@ describe('统一展示格式', () => {
   it.each([
     ['2026-12-09T03:59:30Z', '刚刚'],
     ['2026-12-09T04:00:30Z', '刚刚'],
-    ['2026-12-09 03:55:01', '4分钟前'],
-    ['2026-12-09T02:01:00Z', '1小时前'],
-    ['2026-12-08T03:00:00Z', '1天前'],
-    ['2026-12-05T03:00:00Z', '4天前'],
-    ['2026-10-01T00:00:00Z', '2个月前'],
-    ['2026-12-09T06:30:00Z', '2小时后'],
+    ['2026-12-09 03:55:01', '4 分钟前'],
+    ['2026-12-09T02:01:00Z', '1 小时前'],
+    ['2026-12-08T03:00:00Z', '1 天前'],
+    ['2026-12-05T03:00:00Z', '4 天前'],
+    ['2026-10-01T00:00:00Z', '2 个月前'],
+    ['2026-12-09T06:30:00Z', '2 小时后'],
     ['invalid', 'invalid'],
     [null, '-'],
   ])('相对时间 %s 是“%s”', (value, expected) => {
@@ -90,8 +100,8 @@ describe('统一展示格式', () => {
     const at = (...parts: [number, number, number, number, number]) => new Date(...parts).toISOString();
     expect(formatDayLabel(at(2026, 11, 9, 0, 1), 'zh', now)).toBe('今天');
     expect(formatDayLabel(at(2026, 11, 8, 23, 59), 'zh', now)).toBe('昨天');
-    expect(formatDayLabel(at(2026, 11, 7, 12, 0), 'zh', now)).toBe('12月7日周一');
-    expect(formatDayLabel(at(2025, 11, 31, 12, 0), 'zh', now)).toBe('2025年12月31日周三');
+    expect(formatDayLabel(at(2026, 11, 7, 12, 0), 'zh', now)).toBe('12月7日 周一');
+    expect(formatDayLabel(at(2025, 11, 31, 12, 0), 'zh', now)).toBe('2025年12月31日 周三');
     expect(formatDayLabel(at(2026, 11, 8, 12, 0), 'en', now)).toBe('yesterday');
     expect(formatDayLabel(null, 'zh', now)).toBe('时间未知');
   });

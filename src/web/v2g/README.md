@@ -32,9 +32,20 @@ npm run repo:drift-check
 
 - 导航和页面标题只在 `components/shared/navigation.ts` 登记。合并或移走页面时，在 `app/routing.ts` 把旧地址和参数转换到新地址；`/accounts` 就是这样转到 `/sites` 或 `/tokens`。
 - 页面从上到下是 `PageHeading`、`ResourceFeedback`、最多一块墨色总览（`cb-ink`）、纸面上的列表（`cb-pane`）。墨色总览只放在能帮人一眼看出问题的页面。
-- 列表没有表头和分割线，点一行或一张卡片打开详情或编辑抽屉。常用操作直接显示，少用的放进 `RowMenu`、批量操作条或表单的 `FormSection`。
+- 列表没有表头和分割线。东西（连接、密钥、路由）占两行：名称，下面是几项事实。发生过的事（日志、事件、签到）占一行，依次是时间、图标、名称、来源、说明和结果。
+- 点一行或一张卡片只有一个结果：在右边打开它的面板。常用操作直接显示，少用的放进 `RowMenu`、批量操作条或表单的 `FormSection`。
+- 仪表盘的“需要处理”只收修好或停用以后就会消失的问题，一样东西一行，同一行给出能修好它的操作。变慢和偶尔失败不进来，也不做“忽略”。
 - 图标不垫底框。灯的颜色固定：亮是可用，琥珀是变慢、冷却或警告，红是失败，暗是停用。正常状态不另写文字，但读屏名称或 `title` 里要有。
-- 记录的编辑器优先用 `useEditorParams` 从地址打开，关闭时清掉参数。其他页面用链接跳到对应记录，不复制一份编辑器。
+- 图标的意思也固定：`ExternalLink` 离开应用，`ArrowRight` 去另一页，`ChevronRight` 和 `ChevronLeft` 进出面板的第二层，`ChevronDown` 在原处展开。
+- 记录的编辑器用 `useEditorParams` 从地址打开，筛选、搜索和页码用 `address.ts` 里的 hook，刷新、分享和后退时都保持原样。其他页面用链接跳到对应记录，不复制一份编辑器。
+
+## 右边的面板
+
+- 宽屏上面板停在列表旁边，页面给它让出位置，刚才点的那一行留在原处；放不下时盖在页面上。面板写在 `Drawers` 里，换到另一条时外壳不动，只换内容。
+- 正在看的那一行放 `OpenMark`，主按钮写 `data-record` 和 `aria-current`。方向键、`RecordSteps` 的上一条和下一条都靠这两个属性找到记录。
+- 名称在抬头里原地改，用 `Editor` 的 `name`，不在表单里再放一个名称框。
+- 内容再多也只有两层：第一层用 `SectionLink` 进去，第二层用 `InnerHeading` 回来。
+- 收起的 `FormSection` 用 `summary` 写出已经设置了什么，没有设置时写 `plain`。
 
 ## 共享组件
 
@@ -44,19 +55,21 @@ npm run repo:drift-check
 | 服务器分页的记录 | `Feed` 配合 `useFeedState`，可按天分组 |
 | 筛选和排序 | `FacetFilter`：收在一个按钮里，生效的条件显示为可清除的标签 |
 | 一条记录的更多操作 | `RowMenu`：带 `confirm` 的操作先确认，排在最后 |
+| 列表里的开关 | `useSwitches`：先显示结果再保存，没保存上的弹回去，原因由 `RowFailure` 写在这一行 |
 | 底部操作条 | `InkDock`：批量操作、未保存的设置 |
 | 状态和总览 | `Lamps` 里的 `LampPanel`、`LampBoard`、`LampMatrix`、`LampMeter`、`LineLamp` |
-| 详情抽屉里的数值和原始记录 | `Specs` 里的 `SpecTiles`、`FactList`、`RawRecord` |
-| 金额、相对时间 | `Money`、`TimeAgo`，完整值在 `title` |
-| 编辑抽屉 | `Editor`：传入 `draft` 后，内容有改动时点遮罩、按 Esc 或点右上角关闭前会确认是否放弃更改 |
+| 面板里的数值和原始记录 | `Specs` 里的 `SpecFigures`、`FactList`、`RawRecord` |
+| 金额、时间 | `Money`、`TimeAgo`，一行一条的记录用 `RowTime`；完整值在 `title` |
+| 复制 | `CopyButton`、`copyText` |
+| 编辑面板 | `Editor`：传入 `draft` 后，有改动才出现保存按钮，没保存就离开时在原处问要不要保存 |
 | 表单项 | `Field`、`Choice`、`Toggle`、`TagPicker`、`ModelPicker`；少用的放进 `FormSection` |
 
 `Field` 默认是 `label` 元素，只包一个输入控件。里面是一组按钮时加 `group`，标签旁的小操作用 `action` 传入，否则点标签文字会触发按钮。`Editor`、`Field` 等表单组件在 `ManagementUi.tsx`。
 
 ## 生效方式
 
-- 列表和卡片上的开关立即生效，成功或失败由 `ResourceFeedback` 或提示说明。
-- 编辑抽屉里的改动，包括其中的开关和通道档位，点保存才生效。
+- 列表和卡片上的开关立即生效，不弹成功提示。批量启停完成后可以撤销。
+- 编辑面板里的改动，包括其中的开关和通道档位，点保存才生效。
 - 系统设置的各个分区共用一份草稿，改动后底部出现保存条。新增设置项写进 `pages/operations/settingsCatalog.ts`，不在页面里单独保存。
 
 ## 文案

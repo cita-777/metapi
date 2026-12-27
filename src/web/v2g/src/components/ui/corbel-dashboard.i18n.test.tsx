@@ -1,3 +1,4 @@
+import { screen } from '@testing-library/react';
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -31,15 +32,15 @@ describe('逐字动画标题的语言切换', () => {
   });
   it('整句翻译后拆字，DOM 翻译器不再改写动画字符', async () => {
     await act(async () => root.render(<I18nProvider><Harness /></I18nProvider>));
-    expect(host.querySelector('h1')?.textContent).toBe('AboutMetapi');
-    expect(host.querySelector('h1')?.getAttribute('aria-label')).toBe('About Metapi');
+    expect(host.querySelector('h1 [aria-hidden=true]')?.textContent).toBe('AboutMetapi');
+    expect(screen.getByRole('heading', { name: 'About Metapi' })).toBeTruthy();
     await act(async () => host.querySelector('button')!.click());
-    expect(host.querySelector('h1')?.textContent).toBe('关于Metapi');
-    expect(host.querySelector('h1')?.getAttribute('aria-label')).toBe('关于 Metapi');
+    expect(host.querySelector('h1 [aria-hidden=true]')?.textContent).toBe('关于Metapi');
+    expect(screen.getByRole('heading', { name: '关于 Metapi' })).toBeTruthy();
     expect(host.querySelector('[data-testid=split-label]')?.textContent).toBe('重试失败项（0）');
     expect(host.querySelector('[data-testid=split-label]')?.getAttribute('title')).toBe('重试失败项（0）');
     await act(async () => host.querySelector('button')!.click());
-    expect(host.querySelector('h1')?.textContent).toBe('AboutMetapi');
+    expect(host.querySelector('h1 [aria-hidden=true]')?.textContent).toBe('AboutMetapi');
     expect(host.textContent).not.toContain('Untranslated');
     expect(host.querySelector('[data-testid=split-label]')?.textContent).toBe('Retry failed accounts (0)');
   });

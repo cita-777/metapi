@@ -1,10 +1,9 @@
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearAuthSession, persistAuthSession } from "../../../../authSession";
+// @vitest-environment jsdom
+import { act, fireEvent, screen } from '@testing-library/react';
+import { chooseOption, renderPage, setupPageTests } from '@/testing/page';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from "../../../../api";
 import { ConnectionEditor } from "./ConnectionEditor";
-import { Editor, Field } from "@/components/shared/ManagementUi";
 import type { ManagementAccount, ManagementSite } from "./resourceQueries";
 import type { OAuthAuthorizationResult } from "./OAuthAuthorization";
 
@@ -16,7 +15,7 @@ vi.mock("@/app/domainResources", () => ({
   invalidateDomains: vi.fn(),
   useDomainResource: (domains: string[]) => ({
     data:
-      domains[0] === "sites"
+      domains[0] === "usage" ? [] : domains[0] === "sites"
         ? state.sites
         : { providers: [{ provider: "codex", label: "Codex", enabled: true }] },
     loading: false,
@@ -24,13 +23,6 @@ vi.mock("@/app/domainResources", () => ({
     reload: vi.fn(),
   }),
 }));
-vi.mock("@/components/ui/toast", () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
-}));
-vi.mock("@/components/ui/controls", () => ({ Input: "input" }));
-vi.mock("@/components/ui/primitives", () => ({ Textarea: "textarea" }));
-vi.mock("@/components/ui/button", () => ({ Button: "button" }));
-vi.mock("./ResourceFeedback", () => ({ ResourceFeedback: () => null }));
 vi.mock("./ModelScope", () => ({
   ModelScope: ({ onChange }: { onChange(values: string[]): void }) => (
     <input
@@ -46,6 +38,7 @@ vi.mock("./OAuthAuthorization", () => ({
     onAuthorized(result: OAuthAuthorizationResult): void;
   }) => (
     <button
+      type="button"
       aria-label="complete authorization"
       onClick={() => {
         if (state.authorization) onAuthorized(state.authorization);
@@ -55,29 +48,9 @@ vi.mock("./OAuthAuthorization", () => ({
     </button>
   ),
 }));
-vi.mock("@/components/shared/ManagementUi", () => ({
-  Editor: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Field: ({ children }: { children: ReactNode }) => <label>{children}</label>,
-  FormSection: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Choice: ({
-    label,
-    value,
-    onChange,
-  }: {
-    label: string;
-    value: string;
-    onChange(value: string): void;
-  }) => (
-    <select
-      aria-label={label}
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-    />
-  ),
-  Toggle: () => null,
-}));
 
-let root: ReactTestRenderer | undefined;
+setupPageTests();
+
 const site = (id: number): ManagementSite => ({
   id,
   name: `Site ${id}`,
@@ -132,58 +105,25 @@ const saved = (revision = 4, id = 7) => ({
   id,
   identityRevision: revision,
 });
-async function field(label: string, value: string) {
-  await act(async () =>
-    root!.root
-      .findAllByType(Field)
-      .find((node) => node.props.label === label)!
-      .findByType("input")
-      .props.onChange({ target: { value } }),
-  );
+
+function field(label: string | RegExp, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
-async function credential(value: string) {
-  await act(async () =>
-    root!.root
-      .findAllByType(Field)
-      .find(
-        (node) =>
-          node.props.label === "API Key" ||
-          node.props.label === "站点级访问令牌",
-      )!
-      .findByType("textarea")
-      .props.onChange({ target: { value } }),
-  );
+
+function press(name: string | RegExp) {
+  fireEvent.click(screen.getByRole("button", { name }));
 }
-async function choice(label: string, value: string) {
-  await act(async () =>
-    root!.root
-      .findByProps({ "aria-label": label })
-      .props.onChange({ target: { value } }),
-  );
-}
+
 async function save() {
-  await act(async () => {
-    root!.root.findByType(Editor).props.onSave();
-  });
+  await act(async () => press(/^(保存更改|添加连接|创建令牌)$/));
 }
-async function authorize(result: OAuthAuthorizationResult) {
+
+function authorize(result: OAuthAuthorizationResult) {
   state.authorization = result;
-  await act(async () =>
-    root!.root
-      .findByProps({ "aria-label": "complete authorization" })
-      .props.onClick(),
-  );
+  press("complete authorization");
 }
 
 beforeEach(() => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const storage = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  });
-  persistAuthSession(undefined, "editor-admin");
   state.sites = [site(1), site(2), site(3)];
   state.authorization = null;
   // 身份变更后连接已启用，编辑器会接着读取模型。
@@ -191,13 +131,6 @@ beforeEach(() => {
     success: true,
     result: { accountId: 7, status: "success", modelCount: 3 },
   });
-});
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
-  clearAuthSession();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe("connection editor committed generations", () => {
@@ -207,11 +140,10 @@ describe("connection editor committed generations", () => {
       .mockResolvedValue(saved());
     const verify = vi.spyOn(api, "verifyToken");
     const close = vi.fn();
-    await act(async () => {
-      root = create(<ConnectionEditor value={account()} onClose={close} />);
-    });
-    await field("连接名称", "Edited");
-    await credential("replacement");
+    renderPage(<ConnectionEditor value={account()} onClose={close} />);
+    press("站点和凭据");
+    field("连接名称", "Edited");
+    field(/^(站点级访问令牌|API Key)/, "replacement");
     await save();
     expect(update).toHaveBeenCalledOnce();
     expect(update).toHaveBeenCalledWith(
@@ -232,11 +164,10 @@ describe("connection editor committed generations", () => {
     const update = vi
       .spyOn(api, "updateManagementAccount")
       .mockResolvedValue(saved());
-    await act(async () => {
-      root = create(<ConnectionEditor value={account()} onClose={vi.fn()} />);
-    });
-    await field("刷新令牌（可选）", "new-refresh");
-    await field("Token 到期时间戳", "1900000000000");
+    renderPage(<ConnectionEditor value={account()} onClose={vi.fn()} />);
+    press("站点和凭据");
+    field("刷新令牌（可选）", "new-refresh");
+    field("Token 到期时间戳", "1900000000000");
     await save();
     expect(update).toHaveBeenCalledWith(
       7,
@@ -248,7 +179,7 @@ describe("connection editor committed generations", () => {
       expect.any(Object),
     );
     expect(update.mock.calls[0][1]).not.toHaveProperty("accessToken");
-    await field("连接名称", "Metadata only");
+    field("连接名称", "Metadata only");
     await save();
     expect(update.mock.calls[1][1].expectedIdentityRevision).toBe(4);
     expect(update.mock.calls[1][1]).not.toHaveProperty("refreshToken");
@@ -263,11 +194,10 @@ describe("connection editor committed generations", () => {
       .mockRejectedValueOnce(new Error("metadata failed"))
       .mockResolvedValue(saved());
     const close = vi.fn();
-    await act(async () => {
-      root = create(<ConnectionEditor value={account()} onClose={close} />);
-    });
-    await choice("所属站点", "2");
-    await credential("target-session");
+    renderPage(<ConnectionEditor value={account()} onClose={close} />);
+    press("站点和凭据");
+    await chooseOption("所属站点", "Site 2");
+    field(/^(站点级访问令牌|API Key)/, "target-session");
     await save();
     expect(close).not.toHaveBeenCalled();
     await save();
@@ -294,19 +224,15 @@ describe("connection editor committed generations", () => {
       .mockRejectedValueOnce(new Error("models failed"))
       .mockResolvedValue({ success: true });
     const close = vi.fn();
-    await act(async () => {
-      root = create(<ConnectionEditor siteId="1" onClose={close} />);
-    });
-    await field("连接名称", "Created");
-    await credential("first-key");
-    await act(async () =>
-      root!.root
-        .findByProps({ "aria-label": "manual models" })
-        .props.onChange({ target: { value: "model-one" } }),
-    );
+    renderPage(<ConnectionEditor siteId="1" onClose={close} />);
+    press("高级设置");
+    field("连接名称", "Created");
+    field(/^(站点级访问令牌|API Key)/, "first-key");
+    press("补充模型");
+    field("manual models", "model-one");
     await save();
     expect(close).not.toHaveBeenCalled();
-    await credential("second-key");
+    field(/^(站点级访问令牌|API Key)/, "second-key");
     await save();
     expect(add).toHaveBeenCalledOnce();
     expect(update).toHaveBeenCalledWith(
@@ -328,14 +254,13 @@ describe("connection editor committed generations", () => {
     vi.spyOn(api, "updateManagementAccount")
       .mockRejectedValueOnce(new Error("metadata failed"))
       .mockResolvedValue(saved(5));
-    await act(async () => {
-      root = create(<ConnectionEditor value={account()} onClose={vi.fn()} />);
-    });
-    await choice("所属站点", "2");
-    await credential("second-site");
+    renderPage(<ConnectionEditor value={account()} onClose={vi.fn()} />);
+    press("站点和凭据");
+    await chooseOption("所属站点", "Site 2");
+    field(/^(站点级访问令牌|API Key)/, "second-site");
     await save();
-    await choice("所属站点", "3");
-    await credential("third-site");
+    await chooseOption("所属站点", "Site 3");
+    field(/^(站点级访问令牌|API Key)/, "third-site");
     await save();
     expect(commit).toHaveBeenNthCalledWith(
       2,
@@ -358,11 +283,10 @@ describe("connection editor committed generations", () => {
       .mockRejectedValueOnce(new Error("metadata failed"))
       .mockResolvedValue(saved(6));
     state.sites[1] = { ...site(2), platform: "codex", oauthProvider: "codex", connectionModes: [] };
-    await act(async () => {
-      root = create(<ConnectionEditor oauth value={account("claude")} onClose={vi.fn()} />);
-    });
-    await choice("授权提供商", "codex");
-    await authorize({ accountId: 7, state: "prepared-a", prepared: true });
+    renderPage(<ConnectionEditor oauth value={account("claude")} onClose={vi.fn()} />);
+    press("重新授权");
+    press("Codex");
+    authorize({ accountId: 7, state: "prepared-a", prepared: true });
     await save();
     await save();
     expect(commit).toHaveBeenCalledOnce();
@@ -378,19 +302,17 @@ describe("connection editor committed generations", () => {
       if (partial) update.mockRejectedValueOnce(new Error("metadata failed"));
       if (!partial) update.mockResolvedValueOnce(saved(4));
       update.mockResolvedValue(saved(5));
-      await act(async () => {
-        root = create(
-          <ConnectionEditor value={account("codex")} onClose={vi.fn()} />,
-        );
-      });
-      await authorize({
+      renderPage(<ConnectionEditor value={account("codex")} onClose={vi.fn()} />);
+      field("连接名称", "Edited");
+      press("重新授权");
+      authorize({
         accountId: 7,
         state: "authorization-a",
         prepared: false,
         identityRevision: 4,
       });
       await save();
-      await authorize({
+      authorize({
         accountId: 7,
         state: "authorization-b",
         prepared: false,
@@ -418,11 +340,10 @@ describe("connection editor committed generations", () => {
         task: { status: "succeeded", result: { success: true } },
       });
     const close = vi.fn();
-    await act(async () => {
-      root = create(<ConnectionEditor siteId="1" onClose={close} />);
-    });
-    await field("连接名称", "Created");
-    await credential("key");
+    renderPage(<ConnectionEditor siteId="1" onClose={close} />);
+    press("高级设置");
+    field("连接名称", "Created");
+    field(/^(站点级访问令牌|API Key)/, "key");
     await save();
     expect(close).not.toHaveBeenCalled();
     await save();
@@ -446,24 +367,19 @@ describe("connection editor committed generations", () => {
         task: { status: "failed", error: "initialization failed" },
       });
     const close = vi.fn();
-    await act(async () => {
-      root = create(<ConnectionEditor siteId="1" onClose={close} />);
-    });
-    await field("连接名称", "Created");
-    await credential("key");
-    await act(async () =>
-      root!.root
-        .findByProps({ "aria-label": "manual models" })
-        .props.onChange({ target: { value: "model-one" } }),
-    );
+    renderPage(<ConnectionEditor siteId="1" onClose={close} />);
+    press("高级设置");
+    field("连接名称", "Created");
+    field(/^(站点级访问令牌|API Key)/, "key");
+    press("补充模型");
+    field("manual models", "model-one");
     await save();
     await save();
     expect(add).toHaveBeenCalledOnce();
     expect(update).not.toHaveBeenCalled();
     expect(task).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
-    expect(root!.root.findByType(Editor).props.error).toBe(
-      "initialization failed",
-    );
+    press("查看原文");
+    expect(screen.getByText("initialization failed")).toBeTruthy();
   });
 });

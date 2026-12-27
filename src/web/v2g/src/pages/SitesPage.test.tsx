@@ -40,10 +40,37 @@ const ACCOUNTS = [
   connection({ id: 61, siteId: 6, displayName: '云雀账号', status: 'expired', balance: 20, ...loggedIn }),
 ];
 
+/** 服务端保存着的站点和连接。 */
+let stored: { sites: ManagementSite[]; accounts: ManagementAccount[] };
+/** 会记住启停的接口。站点启停时，它的连接也一起改。 */
+const switching = {
+  'POST /api/sites/batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
+    const on = action === 'enable';
+    const status = on ? 'active' : 'disabled';
+    stored = {
+      sites: stored.sites.map((item) => (ids.includes(item.id) ? { ...item, status } : item)),
+      accounts: stored.accounts.map((item) =>
+        ids.includes(item.siteId)
+          ? { ...item, site: { ...item.site, status }, status: on && item.status !== 'disabled' ? item.status : status }
+          : item,
+      ),
+    };
+    return { success: true, successIds: ids, failedItems: [] };
+  },
+  'PUT /api/accounts/:id': ({ params, body }: { params: { id: string }; body: { status: string } }) => {
+    const id = Number(params.id);
+    stored.accounts = stored.accounts.map((item) => (item.id === id ? { ...item, ...body } : item));
+    return { success: true, id, identityRevision: 1 };
+  },
+  'POST /api/routes/rebuild': { success: true },
+};
+
 function open(path = '/sites', { sites = SITES, accounts = ACCOUNTS, width }: { sites?: ManagementSite[]; accounts?: ManagementAccount[]; width?: number } = {}) {
+  stored = { sites, accounts };
   server.on({
-    'GET /api/sites': sites,
-    'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts },
+    'GET /api/stats/proxy-logs': { items: [] },
+    'GET /api/sites': () => stored.sites,
+    'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts: stored.accounts }),
   });
   return renderPage(<SitesPage />, { path, width });
 }
@@ -60,6 +87,16 @@ const pick = (...targets: string[]) => {
 const batch = (name: string) =>
   fireEvent.click(within(screen.getByRole('toolbar', { name: '批量操作' })).getByRole('button', { name }));
 const alertText = async () => (await screen.findByRole('alert')).textContent;
+/** 卡片里一个连接的状态。 */
+const line = (name: string) =>
+  within(screen.getByRole('list', { name: '站点' }))
+    .getByRole('button', { name: new RegExp(`^${name}，`) })
+    .getAttribute('aria-label')!
+    .replace(`${name}，`, '');
+/** 启停保存好，并且重新读取过。 */
+const reread = () => waitFor(() => expect(server.requests('GET /api/accounts').length).toBeGreaterThan(1));
+const powered = (name: string) =>
+  screen.getByRole('switch', { name: `启用站点 ${name}` }).getAttribute('aria-checked') === 'true';
 
 describe('查找站点', () => {
   it('没有连接的站点排在后面，搜索连接的名称和备注能找到它的站点', async () => {
@@ -110,11 +147,11 @@ describe('从地址打开', () => {
     ['/sites?focusSiteId=2', '编辑站点', '站点名称', '远山'],
     ['/sites?connection=21', '编辑连接', '连接名称', '远山账号'],
   ])('%s 打开“%s”，关闭后移除参数', async (path, title, field, value) => {
-    server.on({ 'GET /api/sites/checkin-presets': [] });
+    server.on({ 'GET /api/sites/checkin-presets': [], 'GET /api/sites/:id/disabled-models': { models: [] } });
     const page = open(path);
     const editor = await screen.findByRole('dialog', { name: title });
     expect(within(editor).getByLabelText<HTMLInputElement>(field).value).toBe(value);
-    fireEvent.click(within(editor).getByRole('button', { name: '取消' }));
+    fireEvent.click(within(editor).getByRole('button', { name: '关闭' + title }));
     await waitFor(() => expect(page.address()).toBe('/sites'));
   });
 
@@ -195,16 +232,15 @@ it('重复添加已存在的站点时，直接打开该站点的添加连接', a
   );
 });
 
-it('打开编辑抽屉时清除页面顶部的操作错误横幅', async () => {
-  server.on({
-    'POST /api/accounts/health/refresh': reply(500, { message: '检测超时' }),
-  });
+it('操作没做成时用提示说明原因，再做一次就换成新的结果', async () => {
+  server.on({ 'POST /api/accounts/health/refresh': reply(500, { message: '检测超时' }) });
   open();
   await wall();
   await chooseFromMenu('远山账号', '检测状态');
   expect(await alertText()).toBe('检测超时');
-  await chooseFromMenu('远山账号', '编辑');
-  await screen.findByRole('dialog', { name: '编辑连接' });
+  server.on({ 'POST /api/accounts/health/refresh': { success: true } });
+  await chooseFromMenu('远山账号', '检测状态');
+  expect(await screen.findByText('状态检测已完成')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
@@ -287,8 +323,8 @@ describe('普通接入和订阅授权分开管理', () => {
     expect(server.writes()).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: /^普通密钥，/ }));
     const dialog = within(await screen.findByRole('dialog', { name: '编辑连接' }));
-    expect(dialog.queryByText(/OAuth/)).toBeNull();
-    fireEvent.click(dialog.getByRole('button', { name: '取消' }));
+    expect(dialog.queryByRole('button', { name: /OAuth/ })).toBeNull();
+    fireEvent.click(dialog.getByRole('button', { name: '关闭编辑连接' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     pick('晨星');
     expect(screen.queryByRole('checkbox', { name: '选择 Anthropic Claude' })).toBeNull();
@@ -351,27 +387,55 @@ describe('批量操作', () => {
     expect(server.requests('PUT /api/accounts/:id')[0]).toMatchObject({ params: { id: '11' }, body: { status: 'disabled' } });
   });
 
-  it('有没成功的就保留选择，并写明是哪一个、为什么', async () => {
+  it('没成功的继续选着，并写明是哪一个、为什么', async () => {
     server.on({
-      'POST /api/sites/batch': { success: true, successIds: [2], failedItems: [{ id: 6, message: '站点已被删除' }] },
-      'PUT /api/accounts/:id': reply(500, { message: '不应该请求' }),
+      'POST /api/sites/batch': () => {
+        switching['POST /api/sites/batch']({ body: { ids: [2], action: 'disable' } });
+        return { success: true, successIds: [2], failedItems: [{ id: 6, message: '站点已被删除' }] };
+      },
     });
     open();
     await wall();
     pick('远山', '云雀');
-    batch('启用');
-    expect(await alertText()).toBe('部分操作未完成：云雀: 站点已被删除');
-    expect(screen.getByRole('toolbar', { name: '批量操作' }).textContent).toContain('已选 2');
+    batch('停用');
+    expect(await alertText()).toBe('1 个站点没有停用云雀站点已被删除');
+    await reread();
+    expect(screen.getByRole('toolbar', { name: '批量操作' }).textContent).toContain('已选 1');
+    expect(screen.getByRole('checkbox', { name: '选择 云雀' }).getAttribute('aria-checked')).toBe('true');
+    expect([powered('远山'), powered('云雀')]).toEqual([false, true]);
   });
 
-  it('凭据失效的连接不能启用，跳过并说明', async () => {
-    server.on({ 'PUT /api/accounts/:id': { success: true, id: 21, identityRevision: 1 } });
-    open();
+  it('已经是要的状态的不再保存，凭据失效的连接不能启用，跳过并说明', async () => {
+    server.on(switching);
+    open('/sites', { accounts: ACCOUNTS.map((item) => (item.id === 21 ? { ...item, status: 'disabled' } : item)) });
     await wall();
-    pick('远山账号', '云雀账号');
+    pick('主力', '远山账号', '云雀账号');
     batch('启用');
-    expect(await alertText()).toBe('部分操作未完成：云雀账号: 凭据已失效，请先更新凭据');
+    expect(await alertText()).toBe('1 个连接没有启用云雀账号凭据已失效，请先更新凭据');
+    expect(await screen.findByText('已启用 2 个连接')).toBeTruthy();
     expect(server.writes()).toEqual(['PUT /api/accounts/21']);
+  });
+
+  it('停用以后可以撤销，原来单独停用的连接仍然停用', async () => {
+    server.on(switching);
+    open('/sites', { accounts: ACCOUNTS.map((item) => (item.id === 12 ? { ...item, status: 'disabled' } : item)) });
+    await wall();
+    pick('晨星');
+    batch('停用');
+    await screen.findByText('已停用 1 个站点');
+    expect([line('主力'), line('备用')]).toEqual(['已停用', '已停用']);
+    press('撤销');
+    await waitFor(() =>
+      expect(server.writes()).toEqual([
+        'POST /api/sites/batch',
+        'POST /api/sites/batch',
+        'PUT /api/accounts/12',
+        'POST /api/routes/rebuild',
+      ]),
+    );
+    expect([powered('晨星'), line('主力'), line('备用')]).toEqual([true, '可用', '已停用']);
+    // 服务器上也回到了原来的样子。
+    expect(stored.accounts.filter(({ siteId }) => siteId === 1).map(({ status }) => status)).toEqual(['active', 'disabled']);
   });
 
   it('批量使用系统代理只作用于站点', async () => {
@@ -393,8 +457,23 @@ describe('批量操作', () => {
     await wall();
     pick('晨星', '远山', '云雀');
     batch('刷新余额');
-    expect(await alertText()).toBe('部分操作未完成：云雀账号: 登录已过期');
+    expect(await alertText()).toBe('部分操作未完成云雀账号登录已过期');
     expect(server.writes()).toEqual(['POST /api/accounts/21/balance', 'POST /api/accounts/61/balance']);
+  });
+
+  it('检测很多连接时写明进行到第几个，可以中途停下', async () => {
+    server.on({
+      'POST /api/accounts/:id/coverage': ({ params }: { params: { id: string } }) =>
+        params.id === '11' ? { success: true, result: { status: 'success', modelCount: 1 } } : new Promise(() => {}),
+    });
+    open();
+    await wall();
+    press('检测状态');
+    expect(await screen.findByText('正在检测 2/4')).toBeTruthy();
+    press('停止');
+    expect(await screen.findByText('已停止，检测了 1 个')).toBeTruthy();
+    expect(server.writes()).toEqual(['POST /api/accounts/11/coverage', 'POST /api/accounts/12/coverage']);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '检测状态' }).disabled).toBe(false);
   });
 
   it('删除前要确认', async () => {
@@ -406,6 +485,92 @@ describe('批量操作', () => {
     expect(server.writes()).toEqual([]);
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '删除' }));
     await waitFor(() => expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [3], action: 'delete' }));
+  });
+});
+
+describe('启用和停用', () => {
+  it('一拨就显示结果，没保存上的弹回来写明原因，重试成功后消失', async () => {
+    let busy = true;
+    server.on({
+      'POST /api/sites/batch': (request: Parameters<(typeof switching)['POST /api/sites/batch']>[0]) =>
+        busy ? reply(500, { message: '数据库忙' }) : switching['POST /api/sites/batch'](request),
+    });
+    open();
+    await wall();
+    fireEvent.click(screen.getByRole('switch', { name: '启用站点 远山' }));
+    expect([powered('远山'), line('远山账号'), line('主力')]).toEqual([false, '已停用', '可用']);
+    expect(await alertText()).toContain('没有停用：数据库忙');
+    expect([powered('远山'), line('远山账号')]).toEqual([true, '可用']);
+    busy = false;
+    press('重试');
+    expect(powered('远山')).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(stored.sites.find(({ id }) => id === 2)?.status).toBe('disabled'));
+    expect(powered('远山')).toBe(false);
+  });
+
+  it('连着拨几次只保存最后一次', async () => {
+    const saved: unknown[] = [];
+    let finish: () => void = () => {};
+    server.on({
+      'POST /api/sites/batch': async ({ body }: { body: { ids: number[] } }) => {
+        saved.push(body);
+        if (saved.length === 1) await new Promise<void>((resolve) => (finish = resolve));
+        return { success: true, successIds: body.ids, failedItems: [] };
+      },
+      'POST /api/routes/rebuild': { success: true },
+    });
+    open();
+    await wall();
+    const press = (name: string) => fireEvent.click(screen.getByRole('switch', { name: `启用站点 ${name}` }));
+    press('晨星');
+    await waitFor(() => expect(saved).toHaveLength(1));
+    for (let times = 0; times < 4; times += 1) press('远山');
+    press('云雀');
+    expect([powered('晨星'), powered('远山'), powered('云雀')]).toEqual([false, true, false]);
+    finish();
+    await waitFor(() => expect(saved).toHaveLength(2));
+    // 远山拨了四次又回到原样，不用保存。
+    expect(saved).toEqual([
+      { ids: [1], action: 'disable' },
+      { ids: [6], action: 'disable' },
+    ]);
+  });
+
+  it('在筛选里停用一个连接，它留在原处，换筛选以后才归到别处', async () => {
+    server.on(switching);
+    open('/sites?view=attention');
+    expect(await names()).toEqual(['晨星', '云雀']);
+    await chooseFromMenu('备用', '停用');
+    await waitFor(() => expect(line('备用')).toBe('已停用'));
+    await reread();
+    expect(await names()).toEqual(['晨星', '云雀']);
+    expect(screen.getByRole('button', { name: /^需要处理/ }).textContent).toBe('需要处理1');
+    press(/^全部/);
+    await waitFor(async () => expect(await names()).toHaveLength(6));
+    press(/^需要处理/);
+    await waitFor(async () => expect(await names()).toEqual(['云雀']));
+  });
+
+  it('启用还没有模型的连接后接着读取，没读到就写在这一行，可以重试', async () => {
+    const waiting = connection({ id: 13, siteId: 1, displayName: '新连接', status: 'disabled', modelCount: 0 });
+    let result: object = { status: 'failed', errorMessage: '站点没有响应' };
+    server.on({ ...switching, 'POST /api/accounts/:id/coverage': () => ({ success: true, result }) });
+    open('/sites', { accounts: [...ACCOUNTS, waiting] });
+    await wall();
+    await chooseFromMenu('新连接', '启用');
+    expect(await screen.findByText('正在读取模型')).toBeTruthy();
+    expect(await alertText()).toContain('没有读到模型：站点没有响应');
+    result = { status: 'success', modelCount: 5 };
+    stored.accounts = stored.accounts.map((item) => (item.id === 13 ? { ...item, modelCount: 5 } : item));
+    press('重试');
+    expect(await screen.findByTitle('5 个模型')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(server.writes()).toEqual([
+      'PUT /api/accounts/13',
+      'POST /api/accounts/13/coverage',
+      'POST /api/accounts/13/coverage',
+    ]);
   });
 });
 
@@ -430,7 +595,6 @@ describe('连接的更多操作', () => {
     ['刷新余额', 'POST /api/accounts/:id/balance', 'POST /api/accounts/21/balance', { success: true }, '余额已刷新'],
     ['签到', 'POST /api/checkin/trigger/:id', 'POST /api/checkin/trigger/21', { success: true }, '签到已完成'],
     ['检测状态', 'POST /api/accounts/health/refresh', 'POST /api/accounts/health/refresh', { success: true }, '状态检测已完成'],
-    ['停用', 'PUT /api/accounts/:id', 'PUT /api/accounts/21', { success: true, id: 21, identityRevision: 1 }, '连接已停用'],
     ['置顶', 'PUT /api/accounts/:id', 'PUT /api/accounts/21', { success: true, id: 21, identityRevision: 1 }, '已置顶'],
   ])('%s', async (item, route, write, response, message) => {
     server.on({ [route]: response });
@@ -472,7 +636,7 @@ describe('连接的更多操作', () => {
     await waitFor(() => expect(server.writes()).toEqual(['DELETE /api/accounts/21']));
     await chooseFromMenu('主力', '编辑');
     const editor = await screen.findByRole('dialog', { name: '编辑连接' });
-    fireEvent.click(within(editor).getByRole('button', { name: '取消' }));
+    fireEvent.click(within(editor).getByRole('button', { name: '关闭编辑连接' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑连接' })).toBeNull());
     await chooseFromMenu('远山账号', '管理令牌');
     await waitFor(() => expect(page.address()).toBe('/tokens?accountId=21'));
@@ -625,11 +789,14 @@ describe('站点的更多操作', () => {
   });
 
   it('手机上没有开关，停用放在菜单里', async () => {
-    server.on({ 'POST /api/sites/batch': { success: true, successIds: [1], failedItems: [] } });
+    server.on(switching);
     open('/sites', { width: 390 });
     await wall();
     await chooseFromMenu('晨星', '停用');
-    expect(await screen.findByText('站点已停用')).toBeTruthy();
+    await waitFor(() => expect(line('主力')).toBe('已停用'));
     expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [1], action: 'disable' });
+    await reread();
+    press('更多操作 晨星');
+    expect(await screen.findByRole('menuitem', { name: '启用' })).toBeTruthy();
   });
 });

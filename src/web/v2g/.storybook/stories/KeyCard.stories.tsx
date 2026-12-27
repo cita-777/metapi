@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Pencil } from 'lucide-react';
+import { MemoryRouter } from 'react-router-dom';
 import { TileWall } from '@/components/shared/Ledger';
 import { Switch } from '@/components/ui/controls';
 import { KeyCard } from '@/pages/management/KeyCard';
@@ -10,6 +11,7 @@ const meta = {
   title: 'v2g/密钥卡片',
   component: KeyWall,
   argTypes: { scenario: { control: false } },
+  decorators: [(Story) => <MemoryRouter><Story /></MemoryRouter>],
 } satisfies Meta<typeof KeyWall>;
 
 export default meta;
@@ -26,11 +28,10 @@ function KeyWall({ scenario }: { scenario: Scenario }) {
         <KeyCard
           value={key}
           slot={slot}
-          busy={false}
           menu={[{ label: '编辑', icon: <Pencil />, onSelect: () => {} }]}
           control={<Switch size="sm" className="max-md:hidden" aria-label={`启用密钥 ${key.name}`} checked={key.enabled} />}
+          readKey={async () => 'sk-synthetic'}
           onOpen={() => {}}
-          onCopy={() => {}}
           onUsage={() => {}}
         />
       )}

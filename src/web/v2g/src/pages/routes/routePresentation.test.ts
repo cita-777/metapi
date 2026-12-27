@@ -14,6 +14,7 @@ import {
   moveChannelToTier,
   routeKind,
   routePayload,
+  standingOf,
   validateRoute,
   type RouteChannel,
   type RouteConnection,
@@ -119,23 +120,53 @@ describe('通道状态', () => {
     expect(channelStatus(route, item!, ok)).toEqual({ state: 'warn', status: '冷却中' });
   });
 
+  it('会话凭据失效时，指定了令牌的通道照常能用', () => {
+    const expired = { status: 'error', expired: true } as const;
+    const connections = new Map([['channel:1', expired as RouteConnection]]);
+    const withToken = { ...decided(candidate(1)), channels: [channel('1', 0, { tokenId: 3 })] };
+    expect(channelStatus(withToken, withToken.channels[0]!, expired)).toEqual({ state: 'on', status: '可用' });
+    expect(channelStatus(withToken, { ...withToken.channels[0]!, on: false }, expired).status).toBe('已停用');
+    expect(eligibleChannels({ ...withToken, decision: undefined }, connections)).toHaveLength(1);
+    expect(eligibleChannels(routeOf(), connections)).toEqual([]);
+  });
+
   it('最近失败过的通道仍可用，但要提醒', () => {
     const route = decided(candidate(1, { recentlyFailed: true }));
     expect(channelStatus(route, route.channels[0]!, ok)).toEqual({ state: 'warn', status: '最近失败过' });
-    expect(eligibleChannels(route)).toHaveLength(1);
+    expect(eligibleChannels(route, new Map())).toHaveLength(1);
+  });
+
+  it('刚启用连接或通道时，不再按启用之前的判断显示', () => {
+    const connections = new Map([['channel:1', ok as RouteConnection]]);
+    for (const reason of ['账号状态=disabled', '通道禁用', '通道禁用、账号状态=disabled']) {
+      const route = decided(candidate(1, { eligible: false, reason }));
+      expect(channelStatus(route, route.channels[0]!, ok).state).toBe('on');
+      expect(eligibleChannels(route, connections)).toHaveLength(1);
+    }
+    const cooling = decided(candidate(1, { eligible: false, reason: '账号状态=disabled、冷却中' }));
+    expect(channelStatus(cooling, cooling.channels[0]!, ok).status).toBe('冷却中');
+    expect(eligibleChannels(cooling, connections)).toEqual([]);
   });
 
   it('草稿里的通道按预览编号找到对应的判断', () => {
     const route: RouteItem = {
-      ...decided(candidate(-1, { eligible: false, reason: '通道禁用' })),
+      ...decided(candidate(-1, { eligible: false, reason: '站点状态=disabled' })),
       channels: [channel('7', 0, { id: 'draft-a' })],
       previewChannelIds: { [-1]: 'draft-a' },
     };
-    expect(channelStatus(route, route.channels[0]!, ok).status).toBe('通道已停用');
+    expect(channelStatus(route, route.channels[0]!, ok).status).toBe('站点已停用');
   });
 
   it('停用的路由没有可用通道', () => {
-    expect(eligibleChannels({ ...decided(candidate(1)), enabled: false })).toEqual([]);
+    expect(eligibleChannels({ ...decided(candidate(1)), enabled: false }, new Map())).toEqual([]);
+    expect(standingOf({ ...decided(candidate(1)), enabled: false })).toEqual({ eligibleCount: 0, availability: 'disabled' });
+  });
+
+  it('连接刚启用时已经能用，归类还按启用之前算', () => {
+    const route = decided(candidate(1, { eligible: false, reason: '账号状态=disabled' }));
+    const connections = new Map([['channel:1', ok as RouteConnection]]);
+    expect(standingOf(route, connections)).toEqual({ eligibleCount: 1, availability: 'ready' });
+    expect(standingOf(route)).toEqual({ eligibleCount: 0, availability: 'blocked' });
   });
 
   it.each([
@@ -184,9 +215,10 @@ describe('路由内容', () => {
     expect(routeKind({ routeMode: 'explicit_group', modelId: 'any' })).toBe('group');
   });
 
-  it('来源模型和路由不同时才写在连接名后面', () => {
+  it('有令牌时写令牌名，来源模型和路由不同时才写模型', () => {
     expect(channelName({ modelId: 'model-a' }, { name: '连接', sourceModel: 'model-a' })).toBe('连接');
-    expect(channelName({ modelId: 'fast' }, { name: '连接', sourceModel: 'model-a' })).toContain('model-a');
+    expect(channelName({ modelId: 'model-a' }, { name: '连接', token: '令牌', sourceModel: 'model-a' })).toBe('连接 令牌');
+    expect(channelName({ modelId: 'fast' }, { name: '连接', token: null, sourceModel: 'model-a' })).toBe('连接 model-a');
   });
 
   it('缺少必填内容时说明缺什么', () => {

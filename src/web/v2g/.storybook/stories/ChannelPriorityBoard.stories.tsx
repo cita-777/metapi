@@ -1,8 +1,9 @@
+import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { MemoryRouter } from 'react-router-dom';
-import { ChannelPriorityBoard } from '@/pages/routes/ChannelPriorityBoard';
-import { ChannelRow } from '@/pages/routes/ChannelRow';
-import { channelName } from '@/pages/routes/routePresentation';
+import { connectionNamer } from '@/pages/management/connectionNames';
+import { RouteChannels } from '@/pages/routes/RouteChannels';
+import { sharesOf } from '@/pages/routes/weights';
 import { projectRoutesResources } from '@/pages/routes/useRoutesResources';
 import { marketplace, routeFixture } from '@/demo/fixtures/routes';
 import { sample } from '@/demo/fixtures/scenarios';
@@ -30,44 +31,36 @@ function board(scenario: Scenario) {
       status: index === 1 ? 'expired' : index === 2 ? 'disabled' : 'active',
     },
   }));
-  const view = projectRoutesResources({
-    routes: [{ ...record, channels }],
-    decisions: {},
-    models: marketplace([catalogModel]).models,
-  });
-  return { route: view.state.routes[0]!, connections: view.connById };
+  const view = projectRoutesResources(
+    { routes: [{ ...record, channels }], decisions: {}, models: marketplace([catalogModel]).models },
+    connectionNamer([]),
+  );
+  return { route: view.routes[0]!, connections: view.connById };
 }
 
 function Channels({ scenario }: { scenario: Scenario }) {
-  const { route, connections } = board(scenario);
-  const noop = () => {};
+  return <EditableChannels key={scenario} {...board(scenario)} />;
+}
+
+function EditableChannels({ route, connections }: ReturnType<typeof board>) {
+  const [channels, setChannels] = useState(route.channels);
+  const current = { ...route, channels };
+  const rates = new Map<string, number>();
   return (
-    // 和编辑路由的抽屉内容区一样宽。
-    <div className="mx-auto" style={{ maxWidth: 520 }}>
-      <ChannelPriorityBoard
-        channels={route.channels}
-        strategy={route.strategy}
-        nameOf={(channel) => channelName(route, connections.get(channel.connId)!)}
-        onReorder={noop}
-        renderChannel={({ channel, bucketIndex, bucketCount, isDragging }) => (
-          <ChannelRow
-            route={route}
-            channel={channel}
-            connection={connections.get(channel.connId)}
-            share={bucketIndex === 0 ? 0.4 : 50}
-            weighted
-            tier={bucketIndex}
-            tiers={bucketCount + 1}
-            extensible
-            locked={false}
-            dragging={isDragging}
-            tokens={[]}
-            onPatch={noop}
-            onTierChange={noop}
-            onRemove={noop}
-            onEnableConnection={noop}
-          />
-        )}
+    <div className="mx-auto max-w-[520px]">
+      <RouteChannels
+        route={current}
+        preview={{
+          route: current, rates, mixOf: (serving) => sharesOf(serving, rates),
+          guessing: false, unavailable: false, error: undefined, retry: () => {},
+        }}
+        locked={false}
+        connectionOf={(channel) => connections.get(channel.connId)}
+        failureOf={() => undefined}
+        onChange={setChannels}
+        onEnableConnection={() => {}}
+        tokensFor={() => []}
+        excludeActionFor={() => undefined}
       />
     </div>
   );

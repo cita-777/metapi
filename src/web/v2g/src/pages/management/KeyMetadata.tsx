@@ -3,23 +3,27 @@ import { Choice, Editor, Field } from "@/components/shared/ManagementUi";
 import { TagPicker } from "@/components/shared/TagPicker";
 import { Combobox } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/controls";
-import { api, useResourceAction } from "./resourceQueries";
+import { api, runPicked, useResourceAction, type ManagementDownstreamKey } from "./resourceQueries";
 
 type GroupOperation = "keep" | "set" | "clear";
 
 /** 给选中的几把密钥统一设置分组、追加标签。 */
 export function KeyMetadata({
-  ids,
+  keys,
   groups,
   tags,
+  drop,
   onClose,
-  onSaved,
+  onLeft,
 }: {
-  ids: number[];
+  keys: readonly ManagementDownstreamKey[];
   groups: readonly string[];
   tags: readonly string[];
+  /** 从选择里去掉改好了的。 */
+  drop: (ids: readonly string[]) => void;
   onClose: () => void;
-  onSaved: () => void;
+  /** 有几把没改成。留在这里写明原因，再保存一次只改它们。 */
+  onLeft: (keys: readonly ManagementDownstreamKey[]) => void;
 }) {
   const [draft, setDraft] = useState({ operation: "keep" as GroupOperation, group: "", tags: [] as string[] });
   const action = useResourceAction();
@@ -29,7 +33,7 @@ export function KeyMetadata({
   return (
     <Editor
       title="分组和标签"
-      description={`${ids.length} 把密钥`}
+      description={`${keys.length} 把密钥`}
       draft={draft}
       saving={action.busy}
       error={missing && !group ? "请填写分组名称" : action.error}
@@ -43,26 +47,27 @@ export function KeyMetadata({
           setMissing(true);
           return;
         }
-        void action
-          .run(
-            (options) =>
-              api.batchDownstreamApiKeys(
-                {
-                  ids,
-                  action: "updateMetadata",
-                  groupOperation: draft.operation,
-                  ...(draft.operation === "set" ? { groupName: group } : {}),
-                  tagOperation: draft.tags.length > 0 ? "append" : "keep",
-                  tags: draft.tags,
-                },
-                options,
-              ),
-            ["downstreamKeys"],
-            "分组和标签已更新",
-          )
-          .then((result) => {
-            if (result) onSaved();
-          });
+        void runPicked(action, keys, {
+          nameOf: ({ name }) => name,
+          request: (ids, options) =>
+            api.batchDownstreamApiKeys(
+              {
+                ids,
+                action: "updateMetadata",
+                groupOperation: draft.operation,
+                ...(draft.operation === "set" ? { groupName: group } : {}),
+                tagOperation: draft.tags.length > 0 ? "append" : "keep",
+                tags: draft.tags,
+              },
+              options,
+            ),
+          domains: ["downstreamKeys"],
+          message: "分组和标签已更新",
+          drop,
+        }).then((left) => {
+          if (left?.length === 0) onClose();
+          else if (left) onLeft(left);
+        });
       }}
     >
       <Field group label="分组">

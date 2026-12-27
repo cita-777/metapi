@@ -1,0 +1,232 @@
+import { useEffect, useRef, useState } from 'react';
+import { useIsPresent } from 'motion/react';
+import { api, type RouteDraftPreview } from '../../../../api';
+import { isAbortError } from '../../../../components/useAsyncResource';
+import {
+  buildChannelPriorityBuckets,
+  candidateOf,
+  routeKind,
+  routePayload,
+  type RouteChannel,
+  type RouteConnection,
+  type RouteItem,
+} from './routePresentation';
+import { ratesOf, sharesOf, type Rates } from './weights';
+
+/** 轮询和稳定优先没有固定的概率，看这么多次请求各分到几次。 */
+const REQUESTS = 100;
+/** 连续改动时，停下来再算。 */
+const SETTLE = 250;
+
+type Basis = Pick<RouteItem, 'decision' | 'previewChannelIds'>;
+
+interface Answer {
+  /** 按什么算出来的，和现在的不同就是旧的。 */
+  key: string | null;
+  /** 除了权重还按什么算。只改了权重时，比例自己就能算准。 */
+  shape: string | null;
+  /** 每条通道分到百分之几，没有算出来的不在里面。 */
+  shares: ReadonlyMap<string, number>;
+  /** 同样的权重在每条通道上值多少。 */
+  rates: Rates;
+  basis?: Basis;
+  error?: string | Error;
+}
+
+function requestOf(
+  route: RouteItem,
+  model: string,
+  connById: ReadonlyMap<string, RouteConnection>,
+): RouteDraftPreview {
+  // 图标不影响选路，这个接口不接受。
+  const { displayIcon: _icon, ...payload } = routePayload(route);
+  const id = Number(route.id);
+  return {
+    model,
+    iterations: route.strategy === 'weighted' ? 1 : REQUESTS,
+    seed: 1,
+    route: {
+      ...payload,
+      ...(Number.isSafeInteger(id) && id > 0 ? { id } : {}),
+      modelPattern: route.modelId || route.name || '',
+      // 停用的路由也能先看看启用后怎么分配。
+      enabled: true,
+      // 合并路由的通道由服务器从来源路由读取。
+      channels:
+        route.routeMode === 'explicit_group'
+          ? []
+          : route.channels.map((channel, sortOrder) => ({
+              // 编辑期间在服务器上已经没有了的，当作新加的通道。
+              id: /^\d+$/.test(channel.id) && connById.has(channel.connId) ? Number(channel.id) : channel.id,
+              accountId: channel.accountId,
+              tokenId: channel.tokenId,
+              oauthRouteUnitId: channel.oauthRouteUnitId,
+              sourceModel: channel.sourceModel,
+              priority: channel.priority,
+              weight: channel.weight,
+              enabled: channel.on,
+              sortOrder,
+            })),
+    },
+  };
+}
+
+function drawnOf(route: RouteItem, basis: Basis, counts?: Record<string, number>): Map<string, number> {
+  const shares = new Map<string, number>();
+  for (const channel of route.channels) {
+    const candidate = candidateOf({ ...route, ...basis }, channel);
+    if (candidate)
+      shares.set(channel.id, counts ? ((counts[channel.id] ?? 0) / REQUESTS) * 100 : candidate.probability);
+  }
+  return shares;
+}
+
+/** 服务端只在最优先的一档里分。要知道后面的一档会怎么分，就把它前面的都当作停用再问一次。 */
+function standbyOf(route: RouteItem): RouteItem[] {
+  if (route.strategy !== 'weighted' || route.routeMode === 'explicit_group') return [];
+  return buildChannelPriorityBuckets(route.channels)
+    .slice(1)
+    .filter(({ channels }) => channels.filter(({ on }) => on).length > 1)
+    .map(({ priority }) => ({
+      ...route,
+      channels: route.channels.map((channel) =>
+        channel.priority < priority ? { ...channel, on: false } : channel,
+      ),
+    }));
+}
+
+/**
+ * 正在编辑的路由会怎么分配请求。只改权重时当场就能算出来；其余的改动先估计，再按服务端算的为准。
+ * 只计算，不会发出请求，也不会保存。
+ */
+export function useRoutePreview({
+  route,
+  model,
+  connById,
+  data,
+  settled,
+}: {
+  route: RouteItem;
+  /** 按请求哪个模型来算，还不知道时是空的。 */
+  model: string;
+  connById: ReadonlyMap<string, RouteConnection>;
+  /** 读到的数据。重新读取以后冷却、余额可能变了，再算一次。 */
+  data: unknown;
+  /** 等刚拨过的开关保存完，服务器按保存好的状态计算。 */
+  settled: () => Promise<unknown>;
+}) {
+  const request = model && route.channels.length > 0 ? requestOf(route, model, connById) : null;
+  const signature = (weighed: boolean) =>
+    request &&
+    JSON.stringify([
+      {
+        ...request,
+        route: {
+          ...request.route,
+          // 名称不影响结果，改名时不用重新计算。
+          displayName: undefined,
+          channels: weighed ? request.route.channels : request.route.channels.map((item) => ({ ...item, weight: 0 })),
+        },
+      },
+      route.channels.map(({ connId }) => connById.get(connId)?.status),
+    ]);
+  const key = signature(true);
+  const shape = signature(false);
+  /** 抽屉开始关上就不用再算了，不等退场播完。 */
+  const open = useIsPresent();
+  // 列表已经算过的先用着。匹配规则在列表里算的是所有模型，和单个模型的不同。
+  const [first] = useState(() => {
+    const listed = routeKind(route) !== 'rule' && route.decision;
+    const shares = listed ? drawnOf(route, { decision: listed }) : new Map<string, number>();
+    return { shape, shares, rates: route.strategy === 'weighted' ? ratesOf(route.channels, shares) : new Map<string, number>() };
+  });
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  /** 备用的几档按什么问过。只改权重时不用再问。 */
+  const asked = useRef<{ shape: string | null; data: unknown } | null>(null);
+
+  useEffect(() => {
+    if (!request || !open) return;
+    const controller = new AbortController();
+    const ask = async () => {
+      const again = asked.current?.shape !== shape || asked.current.data !== data;
+      const plans = [route, ...(again ? standbyOf(route) : [])];
+      try {
+        await settled();
+        if (controller.signal.aborted) return;
+        const results = await Promise.allSettled(
+          plans.map((plan) => api.previewRoute(requestOf(plan, model, connById), { signal: controller.signal })),
+        );
+        if (controller.signal.aborted) return;
+        const [main, ...standby] = results;
+        if (main!.status === 'rejected') throw main!.reason;
+        // 备用的没有算出来就先按权重估计，不算出错。
+        if (standby.every(({ status }) => status === 'fulfilled')) asked.current = { shape, data };
+        const { decision, channelIds, counts } = main!.value;
+        const basis = { decision, previewChannelIds: channelIds };
+        const weighted = route.strategy === 'weighted';
+        const shares = drawnOf(route, basis, weighted ? undefined : counts);
+        const rates = weighted
+          ? results.flatMap((result, index) =>
+              result.status === 'fulfilled'
+                ? [
+                    ...ratesOf(
+                      route.channels,
+                      drawnOf(plans[index]!, {
+                        decision: result.value.decision,
+                        previewChannelIds: result.value.channelIds,
+                      }),
+                    ),
+                  ]
+                : [],
+            )
+          : [];
+        setAnswer((previous) => ({
+          key,
+          shape,
+          basis,
+          shares,
+          rates: new Map([...(previous ?? first).rates, ...rates]),
+        }));
+      } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) return;
+        setAnswer((previous) => ({
+          key,
+          shape,
+          basis: previous?.basis,
+          shares: (previous ?? first).shares,
+          rates: (previous ?? first).rates,
+          error: error instanceof Error ? error : '操作失败',
+        }));
+      }
+    };
+    const timer = setTimeout(() => void ask(), answer ? SETTLE : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+    // key 里已经有影响结果的全部内容。
+  }, [key, data, attempt, settled, open]);
+
+  const { rates, shares } = answer ?? first;
+  const stale = answer !== null && answer.key !== key;
+  return {
+    /** 带着最近一次结果的路由，通道的状态和原因按它显示。 */
+    route: { ...route, ...answer?.basis },
+    rates,
+    /** 一档里能用的几条通道各分到百分之几。还不知道时是 null。 */
+    mixOf: (channels: readonly RouteChannel[]): ReadonlyMap<string, number> | null => {
+      if (route.strategy === 'round_robin') return new Map(channels.map(({ id }) => [id, 100 / channels.length]));
+      if (route.strategy === 'weighted') return sharesOf(channels, rates);
+      const total = channels.reduce((sum, { id }) => sum + (shares.get(id) ?? 0), 0);
+      return total > 0 ? new Map(channels.map(({ id }) => [id, ((shares.get(id) ?? 0) / total) * 100])) : null;
+    },
+    /** 现在的比例是估计的，正在重新计算。 */
+    guessing: (answer ?? first).shape !== shape,
+    /** 算出来一条能用的都没有。 */
+    unavailable:
+      !stale && !answer?.error && answer?.basis?.decision?.candidates.some(({ eligible }) => eligible) === false,
+    error: stale ? undefined : answer?.error,
+    retry: () => setAttempt((count) => count + 1),
+  };
+}

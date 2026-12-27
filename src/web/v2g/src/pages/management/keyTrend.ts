@@ -1,6 +1,5 @@
 import type { DownstreamApiKeyTrendBucket } from "../../../../api";
 import type { LampItem, LampState } from "@/components/shared/Lamps";
-import { formatDateTimeMinuteLocal } from "../../../../domain/displayFormat";
 
 export type TrendRange = "24h" | "7d" | "all";
 
@@ -13,8 +12,9 @@ export interface TrendTotals {
 }
 
 export interface TrendSlot extends LampItem, TrendTotals {
-  /** 这一格从什么时候开始。 */
+  /** 这一格从什么时候开始，到什么时候为止（不含）。 */
   start: number;
+  end: number;
 }
 
 const HOUR = 3_600_000;
@@ -45,9 +45,28 @@ function slotState({ requests, failed }: TrendTotals): LampState {
   return failed > 0 ? "warn" : "on";
 }
 
-function dayLabel(at: number): string {
+const two = (value: number) => String(value).padStart(2, "0");
+
+/** 几号几点到几点，例如“12/27 09:00–15:00”。隔天的后面也写日期，正好到零点写 24:00。 */
+function hoursLabel(start: number, end: number): string {
+  const from = new Date(start);
+  const to = new Date(end);
+  const day = (date: Date) => `${date.getMonth() + 1}/${date.getDate()}`;
+  const time = (date: Date) => `${two(date.getHours())}:${two(date.getMinutes())}`;
+  const midnight = day(new Date(end - 1)) === day(from) && time(to) === "00:00";
+  const until = midnight ? "24:00" : day(to) === day(from) ? time(to) : `${day(to)} ${time(to)}`;
+  return `${day(from)} ${time(from)}–${until}`;
+}
+
+/** 哪一天，或者从哪天到哪天。跨年的两头都写年份。 */
+function daysLabel(start: number, days: number): string {
   // 加两小时再取日期，夏令时切换后也不会写成前一天。
-  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" }).format(at + 2 * HOUR);
+  const from = new Date(start + 2 * HOUR);
+  const to = new Date(start + (days - 1) * DAY + 2 * HOUR);
+  const day = (date: Date) => `${date.getMonth() + 1}/${date.getDate()}`;
+  const full = (date: Date) => `${date.getFullYear()}/${day(date)}`;
+  if (days === 1) return full(from);
+  return `${full(from)}–${from.getFullYear() === to.getFullYear() ? day(to) : full(to)}`;
 }
 
 /** 服务器不返回没有调用的时段，这里补齐，让灯柱的位置对应时间。 */
@@ -89,7 +108,8 @@ export function trendSlots(
       ...slot,
       id: String(at),
       start: at,
-      name: daily ? dayLabel(at) : formatDateTimeMinuteLocal(new Date(at).toISOString()),
+      end: at + width,
+      name: daily ? daysLabel(at, Math.round(width / DAY)) : hoursLabel(at, at + width),
       state: slotState(slot),
       status: slot.requests === 0 ? "没有调用" : `${slot.requests} 次请求${slot.failed > 0 ? `，${slot.failed} 次失败` : ""}`,
       level: peak > 0 ? slot.requests / peak : 0,

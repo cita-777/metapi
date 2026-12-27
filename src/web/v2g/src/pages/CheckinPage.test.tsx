@@ -68,7 +68,7 @@ const lastQuery = () => Object.fromEntries(server.requests(LIST).at(-1)!.query);
 
 describe('签到记录', () => {
   it.each([
-    [{ checkinScheduleMode: 'cron', checkinCron: '0 8 * * *' }, '每天 08:00自动签到'],
+    [{ checkinScheduleMode: 'cron', checkinCron: '0 8 * * *' }, '每天 08:00 自动签到'],
     [{ checkinScheduleMode: 'interval', checkinIntervalHours: 6 }, '每 6 小时自动签到'],
     [{ checkinScheduleMode: 'cron', checkinCron: '0 8 * * 1-5' }, '按自定义时间自动签到'],
     [{ checkinEnabled: false }, '自动签到已关闭'],
@@ -117,17 +117,19 @@ describe('签到记录', () => {
     expect(server.requests('POST /api/checkin/trigger')[0]!.body).toEqual({ accountIds: [1, 2] });
   });
 
-  it('点一盏灯只看这个连接，这时主按钮只签到它；再点一次恢复', async () => {
+  it('点打卡表只看这个连接，这时主按钮只签到它；再点一次恢复', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const ids = [1, 2, 3, 4, 5, 6];
-    serve(ids.map((id) => record({ id })), { accounts: ids.map(member) });
+    serve(ids.map((id) => record({ id, createdAt: new Date().toISOString() })), { accounts: ids.map(member) });
     server.on({ 'POST /api/checkin/trigger/:id': { success: true } });
     renderPage(<CheckinPage />);
-    fireEvent.click(await screen.findByRole('button', { name: '账号 3，已签到' }));
+    expect(await screen.findByRole('button', { name: '账号 3，已签到' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^账号 3/, pressed: false }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ accountId: '3' }));
     fireEvent.click(screen.getByRole('button', { name: '签到这个连接' }));
     expect(await screen.findByText('签到已完成')).toBeTruthy();
     expect(server.writes()).toEqual(['POST /api/checkin/trigger/3']);
-    fireEvent.click(screen.getByRole('button', { name: '账号 3，已签到' }));
+    fireEvent.click(screen.getByRole('button', { name: /^账号 3/, pressed: true }));
     expect(await screen.findByRole('button', { name: '全部签到' })).toBeTruthy();
   });
 
@@ -158,7 +160,6 @@ describe('签到记录', () => {
 
   it('500 条已解除关联的记录只占历史分页，今日签到仍显示有效账号', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date(2026, 0, 2, 12));
     const createdAt = new Date().toISOString();
     const detached = Array.from({ length: 500 }, (_, index) =>
       record({ id: 501 - index, accountId: null, accountName: '已移除的旧记录', canRetry: false, createdAt }),
@@ -170,7 +171,9 @@ describe('签到记录', () => {
     expect(await screen.findByRole('button', { name: '账号 1，已签到' })).toBeTruthy();
     expect(screen.getAllByText('已移除的旧记录').length).toBeGreaterThan(0);
     const queries = server.requests(LIST).map(({ query }) => query);
-    expect(queries.filter((query) => query.has('from')).map((query) => query.get('includeDetached'))).toEqual(['0']);
+    const card = queries.filter((query) => query.has('from'));
+    expect(card.map((query) => query.get('includeDetached'))).toEqual(['0', '0']);
+    expect(card.find((query) => query.has('to'))?.get('to')).toBe(card.find((query) => !query.has('to'))?.get('from'));
     expect(queries.find((query) => !query.has('from'))?.get('includeDetached')).toBe('1');
   });
 

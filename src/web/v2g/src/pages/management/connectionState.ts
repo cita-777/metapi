@@ -71,6 +71,7 @@ export function needsCredentialRepair(account: Health): boolean {
   if (account.status === 'expired') return true;
   return (
     account.status === 'active' &&
+    account.hasModelKey !== false &&
     account.runtimeHealth.state === 'unhealthy' &&
     /API Key\s*已?无效|凭据已失效/i.test(account.runtimeHealth.reason)
   );

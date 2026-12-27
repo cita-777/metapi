@@ -1,5 +1,4 @@
 import { Link } from "react-router-dom";
-import { Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -9,17 +8,25 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/overlays";
-import { copyText } from "@/components/shared/ManagementUi";
+import { Leave, useShell } from "@/components/shared/Drawers";
+import { CopyButton } from "@/components/shared/CopyButton";
+import { RowFailure } from "@/components/shared/RowFailure";
+import { useDomainResource } from "@/app/domainResources";
 import { SITE_DOCS_URL } from "../../../../docsLink";
 import { formatMessage, useI18n } from "../../../../i18n";
+import { maskedKey } from "./KeyCard";
+import { readKeyValue, type ManagementDownstreamKey } from "./resourceQueries";
 
 export type KeyUsageTarget = {
   name: string;
-  apiKey: string;
   title: string;
+  /** 刚新建、替换或读到的，手里就有完整的密钥。 */
+  apiKey?: string;
+  /** 从列表打开的先显示带星号的，读到完整的再换上。 */
+  saved?: ManagementDownstreamKey;
 };
 
-function CopyRow({ label, value }: { label: string; value: string }) {
+function CopyRow({ label, value, copy = value }: { label: string; value: string; copy?: string | (() => Promise<string>) }) {
   const { t } = useI18n();
   return (
     <div className="grid gap-2">
@@ -28,14 +35,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
         <code className="min-w-0 flex-1 self-center py-1.5 font-mono text-control leading-relaxed break-all">
           {value}
         </code>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={formatMessage("复制 {label}", { label: t(label) }, t)}
-          onClick={() => void copyText(value)}
-        >
-          <Copy />
-        </Button>
+        <CopyButton aria-label={formatMessage("复制 {label}", { label: t(label) }, t)} value={copy} />
       </div>
     </div>
   );
@@ -44,15 +44,21 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 /** 应用里要填的地址和密钥。管理端与代理接口同源，直接用当前访问地址。 */
 export function KeyUsage({
   name,
-  apiKey,
   title,
+  apiKey,
+  saved,
   onClose,
 }: KeyUsageTarget & { onClose: () => void }) {
   const { language } = useI18n();
+  const id = saved?.id ?? 0;
+  const full = useDomainResource([], (signal) => readKeyValue(id, { signal }), { enabled: !apiKey, resourceKey: id });
+  const key = apiKey ?? full.data;
   const { origin } = window.location;
+  const { present, remove } = useShell("dialog");
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open={present} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="sm:max-w-xl">
+        <Leave then={remove} />
         <DialogHeader>
           <DialogTitle>
             {title}
@@ -62,7 +68,17 @@ export function KeyUsage({
           </DialogTitle>
         </DialogHeader>
         <DialogBody className="my-0 space-y-5">
-          <CopyRow label="API Key" value={apiKey} />
+          <CopyRow
+            label="API Key"
+            value={key ?? (saved ? maskedKey(saved) : "")}
+            copy={key ?? (() => readKeyValue(id))}
+          />
+          {full.error && (
+            <RowFailure
+              className="-mt-3"
+              failure={{ what: "没有读到完整的密钥", error: full.error, retry: () => void full.reload() }}
+            />
+          )}
           <CopyRow label="API 地址" value={`${origin}/v1`} />
           <CopyRow label="API 地址（Claude Code）" value={origin} />
         </DialogBody>

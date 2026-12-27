@@ -1,9 +1,8 @@
 import { memo } from 'react';
-import { Copy } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { CopyButton } from '@/components/shared/CopyButton';
 import { LampRow } from '@/components/shared/Lamps';
-import { copyText } from '@/components/shared/ManagementUi';
+import { OpenMark } from '@/components/shared/OpenMark';
 import { formatPrice } from '@/lib/modelPresentation';
 import { formatCompactNumber, formatInteger } from '../../../../domain/displayFormat';
 import { accessLamps, splitModelName } from './modelAccess';
@@ -15,10 +14,12 @@ const NO_CONNECTIONS: readonly ModelConnection[] = [];
 export const ModelTile = memo(function ModelTile({
   model,
   connections = NO_CONNECTIONS,
+  open = false,
   onOpen,
 }: {
   model: ModelView;
   connections?: readonly ModelConnection[];
+  open?: boolean;
   onOpen: (id: string) => void;
 }) {
   const [prefix, name] = splitModelName(model.id);
@@ -27,25 +28,20 @@ export const ModelTile = memo(function ModelTile({
   const context = model.detail.contextLength;
   return (
     <article className="cb-pane cb-card flex h-full flex-col p-4 max-sm:p-3.5">
+      {open && <OpenMark shape="tile" />}
       <div className="flex items-start justify-between gap-2">
-        <span data-dim={usable === 0 || undefined} className="inline-flex">
+        <span data-dim={usable === 0} className="inline-flex">
           <BrandAvatar model={model.id} size={32} />
         </span>
         <span className="cb-reveal -mt-1 -mr-1.5 inline-flex">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            title="复制模型名"
-            aria-label={`复制 ${model.id}`}
-            onClick={() => void copyText(model.id)}
-          >
-            <Copy />
-          </Button>
+          <CopyButton title="复制模型名" aria-label={`复制 ${model.id}`} value={model.id} />
         </span>
       </div>
       <button
         type="button"
         data-line-main
+        data-record="model"
+        aria-current={open || undefined}
         title={model.id}
         translate="no"
         onClick={() => onOpen(model.id)}

@@ -11,17 +11,42 @@ setupPageTests();
 
 const owner = (id: number, displayName: string) => account({ id, displayName, credentialMode: 'session' });
 
-function serve(tokens: ManagementToken[], accounts = [owner(1, '主账号'), owner(2, '备用账号')]) {
+/** 会记住启停和删除的服务端。refused 里的令牌改不了，写着原因。 */
+function serve(initial: ManagementToken[], refused: Record<number, string> = {}) {
+  let stored = initial;
   server.on({
     'GET /api/account-tokens': ({ query }: { query: URLSearchParams }) => {
       const id = Number(query.get('accountId'));
-      return id ? tokens.filter((item) => item.accountId === id) : tokens;
+      return id ? stored.filter((item) => item.accountId === id) : stored;
     },
-    'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00.000Z', accounts },
+    'GET /api/accounts': {
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      accounts: [owner(1, '主账号'), owner(2, '备用账号')],
+    },
+    'POST /api/account-tokens/batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
+      const failedItems = ids.flatMap((id) => (refused[id] ? [{ id, message: refused[id] }] : []));
+      const successIds = ids.filter((id) => !refused[id]);
+      stored = stored.flatMap((item) => {
+        if (!successIds.includes(item.id)) return [item];
+        return action === 'delete' ? [] : [{ ...item, enabled: action === 'enable', tokenGroup: '重新读到' }];
+      });
+      return { success: true, successIds, failedItems };
+    },
   });
 }
 
 const rows = async () => within(await screen.findByRole('list', { name: '令牌' })).getAllByRole('listitem');
+const power = (name: string) => screen.getByRole('switch', { name: `启用令牌 ${name}` });
+const isOn = (name: string) => power(name).getAttribute('aria-checked') === 'true';
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const alertText = async () => (await screen.findByRole('alert')).textContent;
+const pick = (...targets: string[]) => {
+  press('批量选择');
+  for (const name of targets) fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${name}` }));
+};
+const toolbar = () => screen.getByRole('toolbar', { name: '批量操作' });
+const batch = (name: string) => fireEvent.click(within(toolbar()).getByRole('button', { name }));
+const batches = () => server.requests('POST /api/account-tokens/batch').map(({ body }) => body);
 const many = Array.from({ length: 6 }, (_, index) =>
   token({ id: index + 1, name: `工作 ${index + 1}`, accountId: index < 4 ? 1 : 2, tokenGroup: index === 0 ? 'vip' : null }));
 
@@ -41,22 +66,45 @@ describe('账号令牌', () => {
     expect((await screen.findByTitle('Group 默认')).textContent).toBe('默认');
   });
 
-  it('停用时带上读到的版本号；版本冲突时说明原因', async () => {
-    serve([token({ id: 3, name: '工作', revision: 7 })]);
-    server.on({ 'PUT /api/account-tokens/:id': reply(409, { message: '令牌已被修改' }) });
+  it('一拨就显示结果，没保存上的弹回来写明原因，重试成功后消失', async () => {
+    serve([token({ id: 3, name: '工作' })], { 3: '令牌已被修改' });
     renderPage(<TokensPage />);
-    fireEvent.click(await screen.findByRole('switch', { name: '启用令牌 工作' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('令牌已被修改');
-    expect(server.requests('PUT /api/account-tokens/:id')[0]!.body).toEqual({ enabled: false, expectedRevision: 7 });
+    await rows();
+    fireEvent.click(power('工作'));
+    expect(isOn('工作')).toBe(false);
+    expect(await alertText()).toContain('没有停用：令牌已被修改');
+    expect(isOn('工作')).toBe(true);
+    serve([token({ id: 3, name: '工作' })]);
+    press('重试');
+    expect(isOn('工作')).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(await screen.findByTitle('分组 重新读到')).toBeTruthy();
+    expect(isOn('工作')).toBe(false);
+    expect(batches()).toEqual([
+      { ids: [3], action: 'disable' },
+      { ids: [3], action: 'disable' },
+    ]);
+  });
+
+  it('在“已停用”里刚启用的留在原处，换了筛选才归位', async () => {
+    serve(many.map((item) => (item.id === 5 ? { ...item, enabled: false } : item)));
+    renderPage(<TokensPage />, { path: '/tokens?view=disabled' });
+    expect(await rows()).toHaveLength(1);
+    fireEvent.click(power('工作 5'));
+    expect(await screen.findByTitle('分组 重新读到')).toBeTruthy();
+    expect(await rows()).toHaveLength(1);
+    expect(isOn('工作 5')).toBe(true);
+    press(/^全部/);
+    await waitFor(async () => expect(await rows()).toHaveLength(6));
   });
 
   it('同一个连接有多个令牌时，可以在菜单里换默认令牌', async () => {
     serve([
       token({ id: 1, name: '日常', isDefault: true }),
-      token({ id: 2, name: '低价', revision: 4 }),
+      token({ id: 2, name: '低价' }),
       token({ id: 3, name: '独立', accountId: 2 }),
     ]);
-    server.on({ 'PUT /api/account-tokens/:id': { success: true } });
+    server.on({ 'POST /api/account-tokens/:id/default': { success: true } });
     renderPage(<TokensPage />);
     await rows();
     // 只有一个令牌的连接不需要这一项。
@@ -67,9 +115,7 @@ describe('账号令牌', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     await chooseFromMenu('低价', '设为默认');
     expect(await screen.findByText('默认令牌已更换')).toBeTruthy();
-    const [request] = server.requests('PUT /api/account-tokens/:id');
-    expect(request!.params).toEqual({ id: '2' });
-    expect(request!.body).toEqual({ isDefault: true, expectedRevision: 4 });
+    expect(server.writes()).toEqual(['POST /api/account-tokens/2/default']);
   });
 
   it('复制令牌时读取完整内容', async () => {
@@ -78,47 +124,119 @@ describe('账号令牌', () => {
     renderPage(<TokensPage />);
     await rows();
     await chooseFromMenu('日常', '复制令牌');
-    await waitFor(() => expect(copied()).toEqual(['sk-full-value']));
+    expect(await screen.findByText('令牌已复制')).toBeTruthy();
+    expect(copied()).toEqual(['sk-full-value']);
   });
 
-  it('批量停用只发送选中的令牌', async () => {
-    serve(many);
-    server.on({ 'POST /api/account-tokens/batch': { success: true, successIds: [2, 3], failedItems: [] } });
+  it('批量停用可以撤销，原来就停用的不受影响', async () => {
+    serve(many.map((item) => (item.id === 4 ? { ...item, enabled: false } : item)));
     renderPage(<TokensPage />);
     await rows();
-    fireEvent.click(screen.getByRole('button', { name: '批量选择' }));
-    fireEvent.click(await screen.findByRole('checkbox', { name: '选择 工作 2' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择 工作 3' }));
-    fireEvent.click(screen.getByRole('button', { name: '停用' }));
-    expect(await screen.findByText('令牌已停用')).toBeTruthy();
-    expect(server.requests('POST /api/account-tokens/batch')[0]!.body).toEqual({ ids: [2, 3], action: 'disable' });
+    pick('工作 2', '工作 3', '工作 4');
+    batch('停用');
+    expect(await screen.findByText('已停用 3 个令牌')).toBeTruthy();
+    expect(['工作 1', '工作 2', '工作 3', '工作 4'].map(isOn)).toEqual([true, false, false, false]);
+    press('撤销');
+    expect(await screen.findByText('已撤销')).toBeTruthy();
+    expect(['工作 1', '工作 2', '工作 3', '工作 4'].map(isOn)).toEqual([true, true, true, false]);
+    expect(batches()).toEqual([
+      { ids: [2, 3], action: 'disable' },
+      { ids: [2, 3], action: 'enable' },
+    ]);
   });
 
-  it('批量删除要先确认，失败的一项写明原因', async () => {
-    serve(many);
-    server.on({
-      'POST /api/account-tokens/batch': { success: true, successIds: [2], failedItems: [{ id: 3, message: '站点拒绝删除' }] },
-    });
+  it('批量启用跳过不完整的令牌，写明原因并继续选着', async () => {
+    serve([
+      token({ id: 1, name: '旧令牌', enabled: false, valueStatus: 'masked_pending' }),
+      token({ id: 2, name: '工作', enabled: false }),
+    ]);
     renderPage(<TokensPage />);
     await rows();
-    fireEvent.click(screen.getByRole('button', { name: '批量选择' }));
-    fireEvent.click(await screen.findByRole('checkbox', { name: '选择 工作 2' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择 工作 3' }));
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    pick('旧令牌', '工作');
+    batch('启用');
+    expect(await alertText()).toBe('1 个令牌没有启用旧令牌站点只返回了带星号的令牌');
+    expect(await screen.findByText('已启用 1 个令牌')).toBeTruthy();
+    expect(batches()).toEqual([{ ids: [2], action: 'enable' }]);
+    expect(screen.getByRole('checkbox', { name: '选择 旧令牌' }).getAttribute('aria-checked')).toBe('true');
+    expect(toolbar().textContent).toContain('已选 1');
+  });
+
+  it('批量删除要先确认，没删掉的继续选着并写明原因', async () => {
+    serve(many, { 3: '站点拒绝删除' });
+    renderPage(<TokensPage />);
+    await rows();
+    pick('工作 2', '工作 3');
+    batch('删除');
+    const confirm = await screen.findByRole('button', { name: '删除令牌' });
     expect(server.writes()).toEqual([]);
-    fireEvent.click(await screen.findByRole('button', { name: '删除令牌' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('#3: 站点拒绝删除');
+    fireEvent.click(confirm);
+    expect(await alertText()).toBe('部分操作未完成工作 3站点拒绝删除');
+    await waitFor(async () => expect(await rows()).toHaveLength(5));
+    expect(toolbar().textContent).toContain('已选 1');
+    expect(screen.getByRole('checkbox', { name: '选择 工作 3' }).getAttribute('aria-checked')).toBe('true');
   });
 
-  it('同步全部连接后写明新增和更新的数量', async () => {
-    serve(many);
+  /** 同步全部是后台任务，结果写在任务里。 */
+  const serveSync = (results: object[], summary: object) =>
     server.on({
-      'POST /api/account-tokens/sync-all': { success: true, created: 2, updated: 1, summary: { skipped: 3 } },
+      'POST /api/account-tokens/sync-all': reply(202, {
+        success: true,
+        queued: true,
+        jobId: 'sync-1',
+        message: '已开始全部账号令牌同步，请稍后查看程序日志',
+      }),
+      'GET /api/tasks/:id': {
+        success: true,
+        task: {
+          id: 'sync-1',
+          status: 'succeeded',
+          result: { summary, results, coverageRefresh: { refresh: [], rebuild: null } },
+        },
+      },
     });
+
+  it('同步全部连接后写明新增、更新和跳过的数量，不算没有令牌的 API Key 连接', async () => {
+    serve(many);
+    serveSync(
+      [
+        { accountId: 1, status: 'synced' },
+        { accountId: 2, status: 'skipped', reason: 'site_disabled', message: '站点已禁用' },
+        { accountId: 3, status: 'skipped', reason: 'apikey_connection', message: 'API Key 连接不支持账号令牌' },
+      ],
+      { created: 2, updated: 1, skipped: 2, failed: 0 },
+    );
     renderPage(<TokensPage />);
     await rows();
-    fireEvent.click(screen.getByRole('button', { name: '同步上游令牌' }));
-    expect(await screen.findByText('令牌同步已完成，新增 2 个，更新 1 个，跳过 3 个连接')).toBeTruthy();
+    press('同步上游令牌');
+    expect(await screen.findByText('令牌同步已完成，新增 2 个，更新 1 个，跳过 1 个连接')).toBeTruthy();
+    expect(server.requests('GET /api/tasks/:id')[0]!.params).toEqual({ id: 'sync-1' });
+  });
+
+  it('有连接没同步成时，写明是哪个连接、为什么', async () => {
+    serve(many);
+    serveSync(
+      [
+        { accountId: 1, status: 'synced' },
+        { accountId: 2, status: 'failed', message: '登录已过期' },
+      ],
+      { created: 1, updated: 0, skipped: 0, failed: 1 },
+    );
+    renderPage(<TokensPage />);
+    await rows();
+    press('同步上游令牌');
+    expect(await alertText()).toBe('部分操作未完成备用账号登录已过期');
+  });
+
+  it('只同步一个连接却被跳过时，说明原因，不说已完成', async () => {
+    serve(many);
+    server.on({
+      'POST /api/account-tokens/sync/:id': { success: true, status: 'skipped', reason: 'site_disabled', message: '站点已禁用', created: 0, updated: 0 },
+    });
+    renderPage(<TokensPage />, { path: '/tokens?accountId=2' });
+    await rows();
+    press('同步上游令牌');
+    expect(await alertText()).toContain('站点已禁用');
+    expect(screen.queryByText('令牌同步已完成')).toBeNull();
   });
 
   it('从连接跳来时只显示和同步这个连接，清除后看到全部', async () => {

@@ -43,7 +43,7 @@ describe('连接模型列表', () => {
   it('触屏上禁用前先弹确认并写明影响整个站点，取消不提交，恢复不用确认', async () => {
     mockCoarsePointer();
     serveModels();
-    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onClose={() => {}} />, { width: 390 });
+    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onBack={() => {}} />, { width: 390 });
 
     fireEvent.click(await screen.findByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
     const dialog = await screen.findByRole('alertdialog');
@@ -73,7 +73,7 @@ describe('连接模型列表', () => {
 
   it('桌面端禁用模型不弹确认，直接提交', async () => {
     serveModels();
-    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onClose={() => {}} />);
+    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onBack={() => {}} />);
 
     fireEvent.click(await screen.findByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();

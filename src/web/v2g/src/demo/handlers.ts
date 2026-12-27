@@ -4,6 +4,7 @@ import {
   matchesTokenRouteModelPattern,
   parseTokenRouteRegexPattern,
 } from '../../../../shared/tokenRoutePatterns.js';
+import type { RouteDraftPreview } from '../../../api';
 import { toPositiveInteger } from '../../../numberFormat';
 import { isRecord } from '../../../valueHelpers';
 import { countUnread, listAnnouncements, listCheckins, listEvents } from './activity';
@@ -11,9 +12,11 @@ import { listOauthConnections, oauthProviders, placeholderToken, tokenGroups } f
 import type { DemoDataset, DemoScope } from './dataset';
 import { marketplace } from './fixtures/routes';
 import { listUsageLogs } from './fixtures/usage';
+import { previewRoute } from './routing';
 import {
   checkinPresets, clientOptions, databaseState, demoSettings, health, listTraces, monitorConfig, updateCenterStatus, webdavState,
 } from './system';
+import { demoBilling } from './traffic';
 import { downstreamKeyValue, keyOverview, keySummary, keyTrend, siteTrend } from './usageStats';
 
 export const DEMO_TOKEN = 'metapi-demo-session';
@@ -33,7 +36,9 @@ const idOf = (value: unknown) => toPositiveInteger(Number(value)) ?? 0;
 const notFound = (message: string) => HttpResponse.json({ message }, { status: 404 });
 
 // 所有接口都只读合成数据；非 GET 请求统一拒绝，避免演示页面看起来保存成功。
-export function createDemoHandlers(dataset: DemoDataset, origin: string) {
+export function createDemoHandlers(dataset: DemoDataset, origin: string, { live = false } = {}) {
+  /** 演示页面里不断有新的调用。总数和图表仍按打开页面时的数据算。 */
+  const recentLogs = () => (live ? [...dataset.arrivals(Date.now()), ...dataset.logs()] : dataset.logs());
   const at = (path: string) => `${origin}${path}`;
   const { clock } = dataset;
   const generatedAt = clock.iso(dataset.now);
@@ -138,13 +143,13 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
       const params = paramsOf(request);
       // 筛选项单独读取。
       if (params.get('view') === 'meta') return HttpResponse.json({ clientOptions, sites: [] });
-      return HttpResponse.json(listUsageLogs(dataset.logs(), params, generatedAt));
+      return HttpResponse.json(listUsageLogs(recentLogs(), params, generatedAt));
     }),
     // 只接管数字 id；导出等其他子路径落到下方的未提供接口。
     http.get(at('/api/stats/proxy-logs/:id'), ({ params }) => {
       if (!/^\d+$/.test(String(params.id))) return undefined;
-      const row = dataset.logs().find(log => log.id === Number(params.id));
-      return row ? HttpResponse.json(row) : notFound('日志不存在');
+      const row = recentLogs().find(log => log.id === Number(params.id));
+      return row ? HttpResponse.json({ ...row, billingDetails: demoBilling(row) }) : notFound('日志不存在');
     }),
     http.get(at('/api/stats/proxy-debug/traces'), ({ request }) => HttpResponse.json(listTraces(dataset.traces(), paramsOf(request)))),
     http.get(at('/api/stats/proxy-debug/traces/:id'), ({ params }) => {
@@ -169,7 +174,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
       const route = dataset.routes.find(item => item.id === Number(params.id));
       return route ? HttpResponse.json(route.channels) : notFound('路由不存在');
     }),
-    // 决策预览只计算不落库，是演示模式唯一放行的 POST。
+    // 下面两个选路计算不会保存任何内容，演示模式只放行这两个 POST。
     http.post(at('/api/routes/decision/route-wide/batch'), async ({ request }) => {
       const body: unknown = await request.json().catch(() => null);
       const ids = isRecord(body) && Array.isArray(body.routeIds) ? body.routeIds : [];
@@ -177,6 +182,8 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
         dataset.decisions[String(id)] ? [[String(id), dataset.decisions[String(id)]]] : []));
       return HttpResponse.json({ success: true, decisions });
     }),
+    http.post(at('/api/routes/preview'), async ({ request }) =>
+      HttpResponse.json(previewRoute(dataset, await request.json() as RouteDraftPreview))),
     http.get(at('/api/models/marketplace'), ({ request }) => {
       const query = paramsOf(request);
       const response = marketplace(dataset.models);

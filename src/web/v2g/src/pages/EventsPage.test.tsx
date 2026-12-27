@@ -139,11 +139,11 @@ describe('程序日志', () => {
     ]);
     renderPage(<EventsPage />);
     const row = await screen.findByRole('button', { name: /签到成功/ });
-    expect(row.textContent).toContain('alice @ demo: Check-in successful');
+    expect(row.closest('li')!.textContent).toContain('alice @ demo: Check-in successful');
     fireEvent.click(row);
     expect(screen.getByText('alice @ demo: Check-in successful')).toBeTruthy();
     for (const name of [/签到失败/, /跳过签到/]) {
-      expect(screen.getByRole('button', { name }).textContent).toContain('网络连接失败');
+      expect(screen.getByRole('button', { name }).closest('li')!.textContent).toContain('网络连接失败');
     }
   });
 });
