@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -94,6 +95,21 @@ describe('accounts health refresh runtime state', () => {
     });
   });
 
+  it('余额已刷新但读取健康状态前换绑，不将新连接的状态报为检查结果', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: '测试站', url: 'https://panel.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture-session' }).returning().get();
+    refreshBalanceMock.mockImplementationOnce(async () => {
+      await db.update(schema.accounts).set({ identityRevision: account.identityRevision + 1, status: 'expired' }).run();
+      return { balance: 8, used: 0, quota: 8 };
+    });
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+    });
+    expect(response.json().results).toMatchObject([{ status: 'skipped', state: 'unknown', reason: 'identity_changed' }]);
+  });
+
   it('健康检查捕获余额异常时不把上游正文重新写回健康原因', async () => {
     const site = await db.insert(schema.sites).values({
       name: '测试站', url: 'https://panel.example.test', platform: 'new-api',
@@ -176,6 +192,80 @@ describe('accounts health refresh runtime state', () => {
     }
 
     throw new Error('expected a background task event to be recorded');
+  });
+
+  it.each(['超时', '失败'])('健康检查期间变更站点，%s后跳过且保留原健康记录', async (failure) => {
+    vi.useFakeTimers();
+    try {
+      const site = await db.insert(schema.sites).values({
+        name: '面板', url: 'https://panel.example.test', platform: 'new-api',
+      }).returning().get();
+      const account = await db.insert(schema.accounts).values({
+        siteId: site.id, accessToken: 'fixture-session', balance: 9,
+        extraConfig: JSON.stringify({ runtimeHealth: { state: 'degraded', reason: '原状态' } }),
+      }).returning().get();
+      const pending = Promise.withResolvers<{ balance: number }>();
+      refreshBalanceMock.mockReturnValueOnce(pending.promise);
+      const request = app.inject({
+        method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refreshBalanceMock).toHaveBeenCalledOnce();
+      if (failure === '超时') {
+        await db.update(schema.sites).set({ url: 'https://changed.example.test' }).run();
+        await vi.advanceTimersByTimeAsync(10_001);
+      } else {
+        await db.update(schema.sites).set({ platform: 'openai' }).run();
+        pending.reject(new Error('HTTP 503'));
+      }
+      const response = await request;
+      pending.resolve({ balance: 10 });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        summary: { skipped: 1, success: 0, failed: 0, unknown: 1 },
+        results: [{
+          status: 'skipped', state: 'unknown', reason: 'identity_changed', message: '连接或站点设置已变更，请重新刷新',
+        }],
+      });
+      expect(await db.select().from(schema.accounts).get()).toEqual(account);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['身份变更', '账号删除', '写入异常', '同代次写入未命中'])('健康检查失败时%s，仅连接变更计为跳过', async (change) => {
+    const site = await db.insert(schema.sites).values({
+      name: '面板', url: 'https://panel.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture-session' }).returning().get();
+    refreshBalanceMock.mockImplementationOnce(async () => {
+      if (change === '身份变更') await db.update(schema.accounts).set({ identityRevision: account.identityRevision + 1 }).run();
+      if (change === '账号删除') await db.delete(schema.accounts).run();
+      if (change === '写入异常') await db.run(sql`CREATE TRIGGER reject_health BEFORE UPDATE OF extra_config ON accounts
+        BEGIN SELECT RAISE(ABORT, 'health write failed'); END`);
+      if (change === '同代次写入未命中') await db.run(sql`CREATE TRIGGER reject_health BEFORE UPDATE OF extra_config ON accounts
+        BEGIN SELECT RAISE(IGNORE); END`);
+      throw new Error('HTTP 503');
+    });
+    try {
+      const response = await app.inject({
+        method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+      });
+      if (change === '写入异常' || change === '同代次写入未命中') {
+        expect(response.statusCode).toBe(500);
+      } else {
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({
+          summary: { skipped: 1, failed: 0, unhealthy: 0, unknown: 1 },
+          results: [{ status: 'skipped', state: 'unknown', reason: 'identity_changed' }],
+        });
+      }
+      const saved = await db.select().from(schema.accounts).get();
+      if (change === '账号删除') expect(saved).toBeUndefined();
+      else expect(saved.extraConfig).toBe(account.extraConfig);
+    } finally {
+      await db.run(sql`DROP TRIGGER IF EXISTS reject_health`);
+    }
   });
 
   it('fails a single-account health refresh after 10 seconds when the site never responds', async () => {

@@ -58,6 +58,14 @@ New API 站点级访问令牌由 `usesNewApiAccessToken(platform, token)` 按归
 
 单连接手动签到可在自动签到已关闭时发起，批量任务只处理启用的连接。读取期间由开转关时两者都不提交。`scheduleMode` 控制已签到时的时间记录，触发来源优先取 `trigger`。旧调用只传 `scheduleMode` 时仍视作定时任务。
 
+签到记录和事件归属发起时的身份。上游已确认领取或今日已签到时，连接变更不影响成功回执和原奖励。预设引擎确认余额增加后保留 `verified`，余额奖励大于零但未能确认到账时保留 `unverified`，已签到且没有本次奖励时不补核验标记。领取前发生续期冲突或结果未确认时记失败，不重新提交。
+
+健康、过期事件和账号更新在 `withUnchangedSite` 事务内先锁站点再核对账号身份，提交后才发送通知和刷新余额。站点地址、平台或身份变更时跳过这些操作，不用新站点的余额推算旧奖励。仅停用站点时保留原有签到时间规则。状态事务因其他错误回滚时，记录账号编号和脱敏错误类别，仍独立保存签到记录和事件，批量任务沿用汇总事件并继续处理其他账号。签到记录写入失败仍向上抛出。
+
+续期返回后先核对连接身份与凭据，已被替换时按 `AccountUpdateConflictError` 处理，即使上游续期失败也不标记新连接异常。健康检查按判断能力时的身份代次和站点快照查询余额。查询前连接或站点已变更时不发请求，连接删除或换绑时不读取新连接的健康状态，均计为 `skipped`（`identity_changed`）。健康检查失败后写入健康状态遇到其他数据库错误时向上抛出。
+
+初始化时余额刷新因 `site_disabled` 或 `identity_changed` 跳过，保留已保存的连接，在任务和事件中提示原因，按原计划继续模型发现与路由重建。`proxy_only` 不提示。余额提交后，提醒处理失败只记录错误类别，仍返回已保存的余额。
+
 过期不等于停用。V2g 编辑 `expired` 连接（含 OAuth）时默认开启，未操作开关则省略 `status`，操作后按当前值提交，重试也一样。除非明确停用，`PUT /api/accounts/:id` 更换 API Key 后在模型发现成功时恢复；新 Session Token 通过验证后恢复并在本次保存中发现模型。空白 `status` 视为未提交。`commitVerifiedAccountIdentity` 未收到 `status` 时只将 `expired` 改为 `active`，保留原有启停选择，模型覆盖仍待刷新。
 
 已有 ready 令牌的 `enabled` 是本地选择，普通同步保留该选择。当前身份原本启用的令牌被上游明确标为 `expired` 或 `quota_exhausted` 时，服务端记录 `source=sync_unavailable` 并暂停使用。后续同步明确确认同一令牌可用才恢复。接口默认值、单 Key 回退、打码匹配不唯一和未声明状态都不能确认恢复。原本停用、用户主动停用、首次读取即失效、已隔离或已换身份的令牌没有恢复资格。手动停用、替换凭据须清除旧资格，外部提交和备份不能自行赋予资格。保留其他仍可用的默认令牌。
@@ -78,7 +86,7 @@ New API 站点级访问令牌由 `usesNewApiAccessToken(platform, token)` 按归
 
 路由缓存只保存尚未按协议分档的数据。读取缓存后再按本次请求的策略筛选，粘性绑定和上轮通道也要重新校验。模型详情按全部协议统计能力，切换策略不改变统计口径。未指定协议的解释和快照继续使用通用结果。指定协议时按请求开始时的策略即时计算，模拟的每一轮复用该策略，不能写入通用快照。候选的 `protocolDisposition` 仅在协议导致排除（`excluded`）或后移（`deferred`）时出现，同时返回可展示的 `reason`。
 
-`prefer` 只把当前最高可用档交给原路由策略，档次依次是支持、未知、不支持。换通道重新计算，沿用请求尝试上限。首选或粘性通道低于当前档时重新选择，成功后按原规则更新绑定。`strict` 只允许已确认支持的候选。回归见 `tokenRouter.downstream-policy.test.ts` 与 `tokenRouter.oauth-route-units.test.ts`。
+`prefer` 只把当前最高可用档交给原路由策略，档次依次是支持、未知、不支持。换通道重新计算，沿用请求尝试上限。首选或粘性通道低于当前档时重新选择，成功后按原规则更新绑定。模型测试指定通道时只在该通道内分档。选路预览不记录通道或成员的选择，也不写入粘性绑定。`strict` 只允许已确认支持的候选。回归见 `tokenRouter.downstream-policy.test.ts` 与 `tokenRouter.oauth-route-units.test.ts`。
 
 Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的默认版本和 User-Agent。升级时核对官方稳定 Release，保留显式下游版本；HTTP、重试及多轮请求均必须保留 `store=false`。
 
@@ -119,6 +127,8 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 - `accounts.proxyUrl.test.ts`：代理实际 dispatcher URL、验证/登录/创建/后台初始化/诊断、空值继承与非法值拒绝。
 - `newApi.test.ts`、`accounts.rebind-session.test.ts`：认证 ID 从 adapter 到持久化。
 - `platforms/newApiCheckin.test.ts`、`checkinService.autoRelogin.test.ts`、`manualCheckinReminderService.test.ts` 检查两种签到状态、旧协议、读写次数、凭据和 ID、奖励、人工验证与历史记录。
+- `sessionRefresh.siteChange.test.ts`、`checkinService.detection.test.ts`、`checkinService.presets.test.ts` 覆盖续期冲突、签到状态回滚后的回执归属和奖励核验。
+- `accounts.healthRefreshRuntimeState.test.ts`、`accountMutationWorkflow.test.ts` 和 `routes/api/officialBalance.test.ts` 覆盖健康检查绑定的连接、初始化提示和余额提醒的事务边界。
 - `accounts.newApiAccessToken.test.ts`、`newApi.boundProfile.test.ts`、`checkinService.newApiAccessToken.test.ts` 覆盖验证次数、换绑、Key 和模型读取、单次提交与奖励落库。
 - `accountCredentialUpdateService.test.ts`、`accounts.newApiAccessToken.test.ts` 验证单页 10 条可确认缺失、两页合计 101 条未命中仍保留原 Key。`accounts.apiSite.test.ts`、`accountTokens.upstream.test.ts` 核对 422、端点切换与原数据不变。
 - `accountTokens.sync.test.ts`：完整与掩码匹配路径都保留本地开关，默认维护保留名称和分组。

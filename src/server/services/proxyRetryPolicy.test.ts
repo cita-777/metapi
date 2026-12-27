@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { shouldAbortSameSiteEndpointFallback, shouldRetryProxyRequest } from './proxyRetryPolicy.js';
+import { isProxyRequestParameterError, shouldAbortSameSiteEndpointFallback, shouldRetryProxyRequest } from './proxyRetryPolicy.js';
 
 describe('proxyRetryPolicy', () => {
+  it('按结构化状态区分前置条件与参数错误，保留对话重试规则', () => {
+    const body = JSON.stringify({ error: { status: 'FAILED_PRECONDITION' } });
+    expect(shouldRetryProxyRequest(400, body)).toBe(false);
+    expect(isProxyRequestParameterError(400, body)).toBe(false);
+    expect(isProxyRequestParameterError(400, 'FAILED_PRECONDITION')).toBe(true);
+    expect(isProxyRequestParameterError(400, '{"error":{"message":"FAILED_PRECONDITION"}}')).toBe(true);
+  });
+
   it('retries on rate limit and server errors', () => {
     expect(shouldRetryProxyRequest(429, 'rate limit')).toBe(true);
     expect(shouldRetryProxyRequest(500, 'internal error')).toBe(true);

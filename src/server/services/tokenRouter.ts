@@ -59,6 +59,7 @@ import {
 
 interface RouteMatch {
   route: RouteRow;
+  configuredSourceModels?: string[];
   channels: Array<{
     channel: typeof schema.routeChannels.$inferSelect;
     account: typeof schema.accounts.$inferSelect;
@@ -75,6 +76,12 @@ interface RouteMatch {
 }
 
 type RouteChannelCandidate = RouteMatch['channels'][number] & { protocolSupport?: ProtocolSupport };
+
+type PreferredChannelOptions = {
+  forced?: boolean;
+  preview?: boolean;
+  pinnedAccountId?: number;
+};
 
 function protocolEvidence({ site, account }: Pick<RouteChannelCandidate, 'site' | 'account'>, modelName: string) {
   return {
@@ -1110,16 +1117,15 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
   return routes;
 }
 
-async function loadRouteMatch(route: RouteRow, nowMs = Date.now()): Promise<RouteMatch> {
-  return (await loadRouteMatches([route], await loadEnabledRoutes(nowMs), nowMs)).get(route.id)!;
-}
-
 /** 一次读取整个批次的通道、令牌与 OAuth 成员，避免每条路由往返数据库。 */
-async function loadRouteMatches(routes: RouteRow[], enabledRoutes: RouteRow[], nowMs = Date.now()): Promise<Map<number, RouteMatch>> {
+async function loadRouteMatches(
+  routes: RouteRow[], enabledRoutes: RouteRow[], reloadChannels = false,
+): Promise<Map<number, RouteMatch>> {
+  const nowMs = Date.now();
   const matches = new Map<number, RouteMatch>();
   const pending = routes.filter((route) => {
     const cached = routeMatchCache.get(route.id);
-    if (cached && isCacheFresh(cached.loadedAt, nowMs)) {
+    if (!reloadChannels && cached && isCacheFresh(cached.loadedAt, nowMs)) {
       matches.set(route.id, cached.match);
       return false;
     }
@@ -1211,7 +1217,10 @@ async function loadRouteMatches(routes: RouteRow[], enabledRoutes: RouteRow[], n
         : [],
     }));
 
-    const match = { route, channels: mapped };
+    // 保留显式配置，避免把精确路由给派发回填的模型名额外公开给列表。
+    const configuredSourceModels = channelRows.flatMap(({ route_channels: channel }) =>
+      channel.enabled && channel.sourceModel ? [normalizeChannelSourceModel(channel.sourceModel)] : []);
+    const match = { route, channels: mapped, configuredSourceModels };
     routeMatchCache.set(route.id, { loadedAt: nowMs, match });
     matches.set(route.id, match);
   }
@@ -1351,8 +1360,10 @@ function isRouteDisplayNameMatch(model: string, displayName: string | null | und
   return !!alias && alias === model;
 }
 
-function getExposedModelNameForRoute(route: RouteRow): string {
-  return normalizeRouteDisplayName(route.displayName) || route.modelPattern;
+function getExposedModelNameForRoute(route: RouteRow, policy?: DownstreamRoutingPolicy): string {
+  const name = normalizeRouteDisplayName(route.displayName) || route.modelPattern.trim();
+  // 密钥可能只允许真实模型名，别名不匹配时让列表入口按实际路由继续验权。
+  return policy && !isModelAllowedByDownstreamPolicy(name, policy) ? route.modelPattern.trim() : name;
 }
 
 function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayName'>): boolean {
@@ -1361,7 +1372,10 @@ function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayNam
   return !!displayName && displayName !== modelPattern;
 }
 
-function buildVisibleEnabledRoutes(routes: RouteRow[]): RouteRow[] {
+function buildVisibleEnabledRoutes(routes: RouteRow[], requested?: ReadonlySet<string>): RouteRow[] {
+  const candidates = requested ? routes.filter((route) => requested.has(route.modelPattern.trim())
+    || requested.has(normalizeRouteDisplayName(route.displayName))) : routes;
+  if (!candidates.length) return [];
   const exactModelNames = new Set(
     routes
       .filter((route) => (
@@ -1380,9 +1394,9 @@ function buildVisibleEnabledRoutes(routes: RouteRow[]): RouteRow[] {
     )
   ));
 
-  if (coveringGroups.length === 0) return routes;
+  if (coveringGroups.length === 0) return candidates;
 
-  return routes.filter((route) => {
+  return candidates.filter((route) => {
     if (isExplicitGroupRoute(route)) {
       return normalizeRouteDisplayName(route.displayName).length > 0;
     }
@@ -1982,31 +1996,28 @@ export class TokenRouter {
     return await this.selectFromMatch(match, requestedModel, downstreamPolicy, excludeChannelIds);
   }
 
+  /** 复用已选账号时重新核对成员与凭据，不推进通道或路由单元的选择状态。 */
   async selectPreferredChannel(
     requestedModel: string,
     preferredChannelId: number,
     downstreamPolicy: DownstreamRoutingPolicy = DEFAULT_DOWNSTREAM_POLICY,
     excludeChannelIds: number[] = [],
-    options: { forced?: boolean; preview?: boolean } = {},
+    options: PreferredChannelOptions = {},
   ): Promise<SelectedChannel | null> {
     if (!isModelAllowedByDownstreamPolicy(requestedModel, downstreamPolicy)) return null;
     const normalizedPreferredChannelId = Math.trunc(preferredChannelId);
     if (normalizedPreferredChannelId <= 0) return null;
     await ensureSiteRuntimeHealthStateLoaded();
 
-    const match = await this.findRoute(requestedModel, downstreamPolicy);
+    const match = await this.findRoute(requestedModel, downstreamPolicy, options.pinnedAccountId !== undefined);
     if (!match) return null;
-    // 固定通道只在自身及其池成员内分档，粘性首选仍须与整条路由比较。
-    const candidates = options.forced && downstreamPolicy.protocolRouting?.mode === 'prefer'
-      ? { ...match, channels: match.channels.filter(({ channel }) => channel.id === normalizedPreferredChannelId) }
-      : match;
     return await this.selectPreferredFromMatch(
-      candidates,
+      match,
       requestedModel,
       normalizedPreferredChannelId,
       downstreamPolicy,
       excludeChannelIds,
-      !options.preview,
+      options,
     );
   }
 
@@ -3085,20 +3096,57 @@ export class TokenRouter {
     };
   }
 
-  /**
-   * Get all available models (aggregated from all routes).
-   */
-  async getAvailableModels(downstreamPolicy?: DownstreamRoutingPolicy): Promise<string[]> {
+  /** 只查本页名称是否仍有显式配置。通配路由能匹配某个名称，并不代表它仍在目录中。 */
+  async getConfiguredModelNames(models: string[], policy: DownstreamRoutingPolicy): Promise<Set<string>> {
+    const routes = await loadEnabledRoutes();
+    const requested = new Set(models);
+    const names = new Set(buildVisibleEnabledRoutes(routes, requested)
+      .map((route) => getExposedModelNameForRoute(route, policy))
+      .filter((name) => requested.has(name)));
+    const remaining = models.filter((name) => !names.has(name));
+    if (!remaining.length) return names;
+
+    const sources: Array<{ routeId: number; sourceModel: string | null }> = await db.select({
+      routeId: schema.routeChannels.routeId, sourceModel: schema.routeChannels.sourceModel,
+    }).from(schema.routeChannels).where(and(
+      eq(schema.routeChannels.enabled, true), inArray(schema.routeChannels.sourceModel, remaining),
+    )).all();
+    const enabled = new Set(routes.filter((route) => !isExplicitGroupRoute(route)).map((route) => route.id));
+    for (const source of sources) {
+      if (enabled.has(source.routeId)) names.add(normalizeChannelSourceModel(source.sourceModel));
+    }
+    return names;
+  }
+
+  /** 默认只返回路由对外名称。需要具体模型的列表可以补充可直接请求的通道来源名。 */
+  async getAvailableModels(
+    downstreamPolicy?: DownstreamRoutingPolicy,
+    options?: { includeChannelSourceModels?: boolean },
+  ): Promise<string[]> {
     const routes = await loadEnabledRoutes();
     const exposed = buildVisibleEnabledRoutes(routes)
-      .map((route) => {
-        const name = getExposedModelNameForRoute(route).trim();
-        // 密钥可能只允许真实模型名，别名不匹配时让列表入口按实际路由继续验权。
-        return downstreamPolicy && !isModelAllowedByDownstreamPolicy(name, downstreamPolicy)
-          ? route.modelPattern.trim() : name;
-      })
+      .map((route) => getExposedModelNameForRoute(route, downstreamPolicy))
       .filter((name) => name.length > 0);
-    return Array.from(new Set(exposed));
+    const names = new Set(exposed);
+    if (!options?.includeChannelSourceModels) return [...names];
+
+    const policy = downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY;
+    const matches = await loadRouteMatches(routes, routes);
+    const sources = new Set(routes.flatMap((route) => matches.get(route.id)?.configuredSourceModels ?? []));
+
+    // 来源名可能只能通过别名或映射访问。按下游名称重新匹配，仅读取资格，不推进轮询或抽取权重。
+    for (const model of sources) {
+      if (names.has(model) || !isExactTokenRouteModelPattern(model) || !isModelAllowedByDownstreamPolicy(model, policy)) continue;
+      const route = matchEnabledRoute(routes, model, policy);
+      const match = route && matches.get(route.id);
+      if (!match) continue;
+      const available = this.getAvailableCandidates(match, resolveMappedModel(model, match.route.modelMapping), {
+        requestedModel: model, bypassSourceModelCheck: isRouteDisplayNameMatch(model, match.route.displayName),
+        downstreamPolicy: policy,
+      });
+      if (available.length) names.add(model);
+    }
+    return [...names];
   }
 
   // --- Private methods ---
@@ -3303,9 +3351,25 @@ export class TokenRouter {
     requestedModel: string,
     preferredChannelId: number,
     downstreamPolicy: DownstreamRoutingPolicy,
-    excludeChannelIds: number[] = [],
-    recordSelection = true,
+    excludeChannelIds: number[],
+    { forced, preview, pinnedAccountId }: PreferredChannelOptions,
   ): Promise<SelectedChannel | null> {
+    // 指定通道和翻页先限定来源，再校验资格与协议。粘性首选仍与整条路由比较。
+    let candidates = match;
+    if (forced || pinnedAccountId !== undefined) {
+      let pinned = match.channels.find(({ channel }) => channel.id === preferredChannelId);
+      if (!pinned) return null;
+      if (pinnedAccountId !== undefined) {
+        if (isOauthRouteUnitCandidate(pinned)) {
+          if (!pinned.routeUnit?.enabled) return null;
+          pinned = {
+            ...pinned,
+            routeUnitMembers: pinned.routeUnitMembers.filter(({ account }) => account.id === pinnedAccountId),
+          };
+        } else if (pinned.account.id !== pinnedAccountId) return null;
+      }
+      candidates = { ...match, channels: [pinned] };
+    }
     const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
     const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
     const bypassSourceModelCheck = requestedByDisplayName;
@@ -3316,7 +3380,7 @@ export class TokenRouter {
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = this.getAvailableCandidates(match, mappedModel, {
+    const available = this.getAvailableCandidates(candidates, mappedModel, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
     });
 
@@ -3331,6 +3395,7 @@ export class TokenRouter {
     if (!isOauthRouteUnitCandidate(selected) && routeStrategy !== 'round_robin' && isChannelRecentlyFailed(selected.channel, nowMs)) {
       return null;
     }
+    const recordSelection = !preview && pinnedAccountId === undefined;
     return await this.finalizeSelectedCandidateForDispatch(
       selected,
       match,
@@ -3347,11 +3412,12 @@ export class TokenRouter {
     );
   }
 
-  private async findRoute(model: string, downstreamPolicy: DownstreamRoutingPolicy): Promise<RouteMatch | null> {
-    const matchedRoute = matchEnabledRoute(await loadEnabledRoutes(), model, downstreamPolicy);
+  private async findRoute(model: string, downstreamPolicy: DownstreamRoutingPolicy, reloadChannels = false): Promise<RouteMatch | null> {
+    const enabled = await loadEnabledRoutes();
+    const matchedRoute = matchEnabledRoute(enabled, model, downstreamPolicy);
     if (!matchedRoute) return null;
 
-    return await this.loadRouteMatch(matchedRoute);
+    return this.loadRouteMatch(matchedRoute, enabled, reloadChannels);
   }
 
   private async findRouteById(routeId: number, downstreamPolicy: DownstreamRoutingPolicy): Promise<RouteMatch | null> {
@@ -3359,14 +3425,15 @@ export class TokenRouter {
       return null;
     }
 
-    const route = (await loadEnabledRoutes()).find((item) => item.id === routeId);
+    const enabled = await loadEnabledRoutes();
+    const route = enabled.find((item) => item.id === routeId);
     if (!route) return null;
 
-    return await this.loadRouteMatch(route);
+    return this.loadRouteMatch(route, enabled);
   }
 
-  private async loadRouteMatch(route: RouteRow): Promise<RouteMatch> {
-    return await loadRouteMatch(route);
+  private async loadRouteMatch(route: RouteRow, enabled: RouteRow[], reloadChannels = false): Promise<RouteMatch> {
+    return (await loadRouteMatches([route], enabled, reloadChannels)).get(route.id)!;
   }
 
   private resolveRouteUnitMemberTokenValue(candidate: {

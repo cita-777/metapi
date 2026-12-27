@@ -1,5 +1,5 @@
 import { errorMessage } from '../shared/errors.js';
-import { initialBalanceWarning } from './failureReasonService.js';
+import { balanceSkipMessages, initialBalanceWarning } from './failureReasonService.js';
 import { refreshBalance } from './balanceService.js';
 import {
   ensureDefaultTokenForAccount,
@@ -118,6 +118,8 @@ export async function convergeAccountMutation(input: {
       if (balanceResult.skipped) {
         if (input.initializing && balanceResult.reason === 'site_disabled') {
           balanceWarning = '连接已保存，站点已禁用，未刷新余额';
+        } else if (input.initializing && balanceResult.reason === 'identity_changed') {
+          balanceWarning = `连接已保存，余额未刷新。${balanceSkipMessages.identity_changed}`;
         }
       } else {
         result.refreshedBalance = true;

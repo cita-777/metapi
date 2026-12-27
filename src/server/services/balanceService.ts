@@ -1,10 +1,10 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { fetch } from 'undici';
-import { errorMessage } from '../shared/errors.js';
+import { backgroundErrorSummary, errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
 import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
-import { withUnchangedSite } from './siteWriteScope.js';
+import { matchesSiteSnapshot, withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
@@ -205,7 +205,11 @@ type BalanceRefreshResult =
   | (BalanceInfo & { skipped?: false })
   | { skipped: true; reason: BalanceSkipReason; balance: number; used: number; quota: number };
 
-export async function refreshBalance(accountId: number, expectedIdentityRevision?: number): Promise<BalanceRefreshResult | null> {
+export async function refreshBalance(
+  accountId: number,
+  expectedIdentityRevision?: number,
+  expectedSite?: SiteSnapshot,
+): Promise<BalanceRefreshResult | null> {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -217,7 +221,6 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
 
   const account = rows[0].accounts;
   const site = rows[0].sites;
-  if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) return null;
 
   const skipped = (reason: BalanceSkipReason) => ({
     balance: account.balance ?? 0,
@@ -227,6 +230,10 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     reason,
   });
 
+  if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) {
+    return skipped('identity_changed');
+  }
+  if (expectedSite && !matchesSiteSnapshot(site, expectedSite)) return skipped('identity_changed');
   if (isSiteDisabled(site.status)) {
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,
@@ -271,6 +278,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         activeAccessToken = refreshed.accessToken;
         activeExtraConfig = refreshed.extraConfig;
       } catch (error) {
+        if (error instanceof AccountUpdateConflictError) return skipped('identity_changed');
         console.warn(`[Balance] 账号 #${accountId} 的会话预刷新失败`, error instanceof Error ? error.name : typeof error);
       }
     }
@@ -291,6 +299,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       throw error;
     });
   const handleBalanceError = async (err: unknown) => {
+    if (err instanceof AccountUpdateConflictError) return skipped('identity_changed');
     const message = appendSessionTokenRebindHint(errorMessage(err, '未知错误'));
     const notify = await commitBalanceResult(async (database) => {
       if (apiKeyBalance) throw err;
@@ -341,7 +350,13 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         return handleBalanceError(retryErr);
       }
     } else if (shouldAttemptAutoRelogin(message)) {
-      const relogin = await tryAutoRelogin(account, site);
+      let relogin;
+      try {
+        relogin = await tryAutoRelogin(account, site);
+      } catch (error) {
+        if (error instanceof AccountUpdateConflictError) return skipped('identity_changed');
+        throw error;
+      }
       if (relogin) {
         activeAccessToken = relogin.accessToken;
         // 重试使用上游刚确认的用户 ID；余额落库时另读最新配置。
@@ -417,7 +432,11 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     return { ...latest, extraConfig };
   });
   if (!saved) return skipped('identity_changed');
-  await observeAccountBalance(saved, site.name, observedBalance);
+  try {
+    await observeAccountBalance(saved, site.name, observedBalance);
+  } catch (error) {
+    console.warn('[Balance] 低余额提醒处理失败', backgroundErrorSummary(error));
+  }
 
   return balanceInfo;
 }

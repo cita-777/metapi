@@ -1,6 +1,7 @@
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
 import type { schema } from '../db/index.js';
+import { isApiKeyRejectionResponse } from '../proxy-core/orchestration/failureVocabulary.js';
 import { resolveVersionedModelsUrl } from './platforms/standardApiProvider.js';
 import { requireSiteApiBaseUrl } from './siteApiEndpointService.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
@@ -39,7 +40,7 @@ export async function isApiKeyRejected(site: typeof schema.sites.$inferSelect, a
     }));
     const body = await response.text();
     if ((response.headers?.get('content-type') ?? '').toLowerCase().includes('text/html')) return false;
-    return response.status === 401 || response.status === 403 || (response.status === 400 && body.includes('API_KEY_INVALID'));
+    return isApiKeyRejectionResponse(response.status, body);
   } catch {
     return false;
   }

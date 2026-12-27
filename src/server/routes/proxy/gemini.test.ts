@@ -92,6 +92,7 @@ vi.mock('../../services/tokenRouter.js', () => ({
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
   authorizeDownstreamToken: (...args: unknown[]) => authorizeDownstreamTokenMock(...args),
   consumeManagedKeyRequest: (...args: unknown[]) => consumeManagedKeyRequestMock(...args),
+  createModelPermissionChecker: (policy: unknown) => (model: string) => isModelAllowedByPolicyOrAllowedRoutesMock(model, policy),
   isModelAllowedByPolicyOrAllowedRoutes: (...args: unknown[]) => isModelAllowedByPolicyOrAllowedRoutesMock(...args),
 }));
 
@@ -383,6 +384,7 @@ describe('gemini native proxy routes', () => {
       77,
       expect.anything(),
       expect.any(Array),
+      { forced: true },
     );
     expect(selectPreferredChannelMock).toHaveBeenNthCalledWith(
       2,
@@ -390,6 +392,7 @@ describe('gemini native proxy routes', () => {
       77,
       expect.anything(),
       expect.any(Array),
+      { forced: true },
     );
     const [targetUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(targetUrl).toContain('key=forced-gemini-key');
@@ -437,6 +440,29 @@ describe('gemini native proxy routes', () => {
         },
       ],
     });
+  });
+
+  it.each([true, false])('非原生来源的本地列表为空时仅刷新一次，刷新后可用=%s', async (recovered) => {
+    selectChannelMock.mockReturnValue({
+      channel: { id: 41, routeId: 22 }, site: { id: 77, platform: 'openai' }, account: { id: 37 },
+    });
+    getAvailableModelsMock.mockResolvedValue(['old-model']);
+    explainSelectionMock.mockResolvedValue({});
+    refreshModelsAndRebuildRoutesMock.mockImplementationOnce(async () => {
+      getAvailableModelsMock.mockResolvedValue(['new-model', 'denied-model']);
+      if (recovered) explainSelectionMock.mockResolvedValue({ selectedChannelId: 41 });
+    });
+    isModelAllowedByPolicyOrAllowedRoutesMock.mockImplementation(async (model: string) => model !== 'denied-model');
+    const response = await app.inject({
+      method: 'GET', url: '/v1beta/models', headers: { 'x-goog-api-key': 'fixture-key' },
+    });
+    expect(refreshModelsAndRebuildRoutesMock).toHaveBeenCalledTimes(1);
+    expect(response.statusCode).toBe(recovered ? 200 : 503);
+    if (recovered) {
+      expect(response.json()).toEqual({ models: [{ name: 'models/new-model', displayName: 'new-model' }] });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(recordFailureMock).not.toHaveBeenCalled();
   });
 
   it('forwards native generateContent requests through the gemini route group', async () => {

@@ -37,6 +37,21 @@ describe('automatic and manual notifications',()=>{
     await observer.observeAccountBalance(row,'site',{currency:'USD',balance:2,used:0,quota:2});await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0.2,used:0,quota:2});expect(received).toHaveLength(2);
     await database.db.update(database.schema.accounts).set({identityRevision:2}).where(eq(database.schema.accounts.id,1)).run();config.notifyBalanceThresholdUsd=3;await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0,used:0,quota:0});expect(received).toHaveLength(2);
   });
+  it('timestamps a low-balance event at observation even if the transaction finishes later', async ({ onTestFinished }) => {
+    config.notifyEnabled = false;
+    const row = await account();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2012-03-04T05:06:07.890Z') });
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    const observation = observer.observeAccountBalance(row, 'site', { currency: 'USD', balance: 0.5, used: 0, quota: 1 });
+    vi.setSystemTime(new Date('2012-03-04T05:06:10Z'));
+    await observation;
+
+    expect(await database.db.select().from(database.schema.events).all()).toMatchObject([
+      { title: '账号余额不足', createdAt: '2012-03-04 05:06:07' },
+    ]);
+  });
+
   it('preserves low-balance events when notifications are off and notifies after enabling',async()=>{
     config.notifyEnabled=false;const row=await account();await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0.5,used:0,quota:1});expect(received).toHaveLength(0);expect(await database.db.select().from(database.schema.events).all()).toHaveLength(1);
     config.notifyEnabled=true;await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0.5,used:0,quota:1});expect(received).toHaveLength(1);

@@ -197,7 +197,34 @@ it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能�
   expect((await batch({ protocol: 'invalid' })).status).toBe(400);
   const [stored] = await db.select().from(schema.tokenRoutes).all();
   expect(JSON.parse(stored.decisionSnapshot!)).toEqual(generic);
+  expect(await db.select().from(schema.routeChannels).all()).toEqual(channels);
   expect(upstream.requests).toEqual([]);
+});
+
+it('WebSocket 指定通道预热只预览，不推进轮询或写入粘性绑定', async () => {
+  withConfig({ protocolRoutingMode: 'prefer', proxyStickySessionEnabled: true });
+  const { db, schema } = await import('../../db/index.js');
+  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const { model, key, channelIds, logs } = await setup('responses', 'mixed');
+  await db.update(schema.tokenRoutes).set({ routingStrategy: 'round_robin' }).run();
+  const bind = vi.spyOn(proxyChannelCoordinator, 'bindStickyChannel');
+  onTestFinished(() => bind.mockRestore());
+  const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+    headers: { authorization: 'Bearer ' + key.key, 'session-id': 'preview', ...forcedHeaders(channelIds[0]) },
+  });
+  try {
+    const events: string[] = [];
+    socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
+    await once(socket, 'open');
+    socket.send(JSON.stringify({ type: 'response.create', model, generate: false, input: [] }));
+    await vi.waitFor(() => expect(events).toEqual(['response.created', 'response.completed']));
+    expect(await db.select().from(schema.routeChannels).all()).toMatchObject([
+      { lastSelectedAt: null, lastUsedAt: null }, { lastSelectedAt: null, lastUsedAt: null },
+    ]);
+    expect(bind).not.toHaveBeenCalled();
+    expect(await logs()).toEqual([]);
+    expect(upstream.requests).toEqual([]);
+  } finally { socket.close(); }
 });
 
 it.each([false, true])('WebSocket 转 HTTP 和下一轮按当轮策略校验通道，指定通道=%s', async (forced) => {
@@ -230,6 +257,31 @@ async function setupPreservation(model: string, preserveOriginalContent: boolean
   ], model);
   return { ...fixture, native, nativeBodies };
 }
+
+it.each(['default', 'prefer', 'strict'] as const)('%s 开启保留原文时只对同协议请求保留字节', async (mode) => {
+  await saveMode(mode);
+  const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('native', true);
+  const body = ' \n{ "model": "native", "messages": [{ "role": "user", "content": "ping" }], "max_tokens": 32 }\n';
+  const send = (id: number) => fetch(harness.address + '/v1/chat/completions', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key, ...forcedHeaders(id) }, body,
+  });
+  const sameProtocol = await send(channelIds[1]);
+  expect(sameProtocol.status, await sameProtocol.text()).toBe(200);
+  const converted = await send(channelIds[0]);
+  expect(converted.status, await converted.text()).toBe(mode === 'strict' ? 503 : 200);
+  expect(native.requests).toMatchObject([{ path: paths.chat }]);
+  expect(nativeBodies).toEqual([body]);
+  if (mode === 'strict') {
+    expect(upstream.requests).toEqual([]);
+  } else {
+    expect(upstream.requests).toMatchObject([{ path: paths.messages }]);
+    expect(JSON.parse(bodies[0])).toMatchObject({
+      model: 'backup', messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+    });
+  }
+  expect((await logs()).map((entry) => parseProxyLogMetadata(entry.errorMessage!).protocol?.dispatches?.[0]?.requestBody))
+    .toEqual(mode === 'strict' ? ['original'] : ['original', 'protocol']);
+});
 
 it.each([
   ['prefer', false], ['prefer', true], ['strict', false], ['strict', true],
@@ -573,6 +625,28 @@ describe('Gemini 混合列表', () => {
     const second = await (await list('?pageSize=1&pageToken=' + first.nextPageToken)).json();
     expect(second).toEqual({ models: [{ name: 'models/gpt-first', displayName: 'gpt-first' }] });
     expect(seen).toEqual([]);
+  });
+
+  it.each(['default', 'prefer', 'strict'] as const)('%s 列表只用指定通道，失败也不换到同路由的其他通道', async (mode) => {
+    withConfig({ protocolRoutingMode: mode });
+    const { list, seen, item, channelIds, selectedIds } = await mixedList({ shared: true, spare: true, failFirst: true });
+    const compat = await list('', forcedHeaders(channelIds[0]));
+    if (mode === 'strict') {
+      expect(compat.status).toBe(503);
+      expect((await compat.json()).error.message).toBe(strictChannelError(channelIds[0], 'gemini'));
+      expect(await selectedIds()).toEqual([]);
+    } else {
+      expect(compat.status).toBe(200);
+      expect(await compat.json()).toEqual({ models: [{ name: 'models/shared-model', displayName: 'shared-model' }] });
+      expect(await selectedIds()).toEqual([channelIds[0]]);
+    }
+    expect(seen).toEqual([]);
+    const failed = await list('', forcedHeaders(channelIds[1]));
+    expect(failed.status).toBe(503);
+    expect(seen).toEqual(['native']);
+    const accepted = await list('', forcedHeaders(channelIds[2]));
+    expect(await accepted.json()).toEqual({ models: [item] });
+    expect(seen).toEqual(['native', 'spare']);
   });
 });
 
