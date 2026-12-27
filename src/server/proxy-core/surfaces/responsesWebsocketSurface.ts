@@ -1,3 +1,4 @@
+import { buildForcedChannelUnavailableMessage, withConversationProtocol } from '../channelSelection.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
@@ -28,7 +29,7 @@ import { awaitRequestOperation, createLogicalRequestLifecycle, getCurrentRequest
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { runProxyBestEffort } from '../proxyAccounting.js';
-import { recordMeteredSurfaceOutcome } from './sharedSurface.js';
+import { recordMeteredSurfaceOutcome, writeNoChannelProxyLog } from './sharedSurface.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
 
 const RESPONSES_WEBSOCKET_MODE_HEADER = 'x-metapi-responses-websocket-mode';
@@ -423,18 +424,6 @@ function buildInjectHeaders(source: IncomingMessage['headers']): Record<string, 
   return headers;
 }
 
-async function supportsResponsesWebsocketIncrementalInput(
-  requestModel: string,
-  authContext: ResponsesWebsocketAuthContext,
-): Promise<boolean> {
-  try {
-    const selected = await tokenRouter.previewSelectedChannel(requestModel, authContext.policy);
-    return selectedChannelSupportsIncrementalInput(selected, requestModel);
-  } catch {
-    return false;
-  }
-}
-
 type ResponsesRuntime = ReturnType<typeof createCodexWebsocketRuntime>;
 
 /** null 表示升级尚未产生输出，可由同一个逻辑请求走 HTTP fallback。 */
@@ -630,14 +619,31 @@ export async function handleResponsesWebsocketConnection(
         await consumeManagedKeyRequest(currentAuth.key.id);
       }
 
-      if (!lastRequest && parsed.generate === false && !await supportsResponsesWebsocketIncrementalInput(requestModel, currentAuth)) {
-        const normalized = normalizeResponsesWebsocketRequest(parsed, null, [], false);
-        lastRequest = normalized.nextRequestSnapshot;
-        lastResponseOutput = [];
-        for (const payload of synthesizePrewarmResponsePayloads(normalized.request)) {
-          await awaitRequestOperation(() => sendFrame(socket, payload));
+      const policy = withConversationProtocol(currentAuth.policy, 'responses');
+      if (!lastRequest && parsed.generate === false) {
+        const requestStartedAtMs = Date.now();
+        const preview = await tokenRouter.previewSelectedChannel(requestModel, policy).catch(() => null);
+        if (!preview && policy.protocolRouting?.mode === 'strict') {
+          const message = buildForcedChannelUnavailableMessage(null, policy.protocolRouting);
+          const downstreamPath = '/v1/responses';
+          await writeNoChannelProxyLog({
+            warningScope: 'responses', downstreamPath, downstreamTransport: 'websocket',
+            modelRequested: requestModel, retryCount: 0, requestStartedAtMs, errorMessage: message,
+            isStream: true, downstreamApiKeyId: currentAuth.key?.id ?? null,
+            clientContext: detectDownstreamClientContext({ downstreamPath, headers, body: parsed }),
+          });
+          await writeResponsesWebsocketError(socket, 503, message);
+          return;
         }
-        return;
+        if (!selectedChannelSupportsIncrementalInput(preview, requestModel)) {
+          const normalized = normalizeResponsesWebsocketRequest(parsed, null, [], false);
+          lastRequest = normalized.nextRequestSnapshot;
+          lastResponseOutput = [];
+          for (const payload of synthesizePrewarmResponsePayloads(normalized.request)) {
+            await awaitRequestOperation(() => sendFrame(socket, payload));
+          }
+          return;
+        }
       }
 
       if (socket.readyState !== WebSocket.OPEN) return;
@@ -646,7 +652,7 @@ export async function handleResponsesWebsocketConnection(
         source: currentAuth.source,
         keyId: currentAuth.key?.id ?? null,
         keyName: currentAuth.key?.name ?? 'global',
-        policy: currentAuth.policy,
+        policy,
       }, new ProxyDispatchTrace());
       if (!lifecycle.admitted) {
         lifecycle.release();
@@ -665,9 +671,9 @@ export async function handleResponsesWebsocketConnection(
         await runWithLogicalRequest(lifecycle, async () => {
           // 每个 turn 重新校验可用渠道与凭据，同时优先保留可用的上一个会话渠道。
           const preferred = selectedChannel && selectedChannelModelMatches(selectedChannel, requestModel)
-            ? await tokenRouter.selectPreferredChannel(requestModel, selectedChannel.channel.id, currentAuth.policy)
+            ? await tokenRouter.selectPreferredChannel(requestModel, selectedChannel.channel.id, policy)
             : null;
-          selectedChannel = preferred ?? (requestModel ? await tokenRouter.selectChannel(requestModel, currentAuth.policy) : null);
+          selectedChannel = preferred ?? (requestModel ? await tokenRouter.selectChannel(requestModel, policy) : null);
           throwIfRequestTerminated();
 
           const supportsIncrementalInput = selectedChannelSupportsIncrementalInput(selectedChannel, requestModel);

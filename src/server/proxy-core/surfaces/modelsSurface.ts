@@ -3,7 +3,7 @@ import {
   getModelContextLength,
 } from '../../services/modelContextLengthCache.js';
 
-function isSearchPseudoModel(modelName: string): boolean {
+export function isSearchPseudoModel(modelName: string): boolean {
   const normalized = modelName.trim().toLowerCase();
   return normalized === '__search' || /^__.+_search$/.test(normalized);
 }

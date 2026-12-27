@@ -103,6 +103,7 @@ import {
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import {
   buildForcedChannelUnavailableMessage,
+  withConversationProtocol,
   canRetryChannelSelection,
   getTesterForcedChannelId,
 } from '../channelSelection.js';
@@ -258,8 +259,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
       if (handledSearch) return;
     }
     if (!await ensureModelAllowedForDownstreamKey(request, reply, requestedModel)) return;
-    const downstreamPolicy = getDownstreamRoutingPolicy(request);
-    const forcedChannelId = getTesterForcedChannelId({
+    const downstreamPolicy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'responses');
+    let forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
@@ -323,7 +324,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           );
           return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
         }
-        const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+        const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId, downstreamPolicy.protocolRouting);
         await writeNoChannelProxyLog({
           warningScope: 'responses',
           modelRequested: requestedModel,
@@ -348,6 +349,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         });
       }
 
+      if (forcedChannelId !== selected.channel.id) forcedChannelId = null;
       excludeChannelIds.push(selected.channel.id);
       await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
         stickySessionKey,
@@ -443,6 +445,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
           {
             requestKind: 'responses-compact',
             requiresNativeResponsesFileUrl,
+            protocolRouting: downstreamPolicy.protocolRouting,
+            protocolSupport: selected.protocolSupport,
           },
         )
         : await resolveUpstreamEndpointCandidates(
@@ -460,6 +464,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
           },
           {
             requiresNativeResponsesFileUrl,
+            protocolRouting: downstreamPolicy.protocolRouting,
+            protocolSupport: selected.protocolSupport,
           },
         );
       const endpointRuntimeContext = {

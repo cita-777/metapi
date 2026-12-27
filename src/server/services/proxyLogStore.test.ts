@@ -123,6 +123,20 @@ describe('proxyLogStore', () => {
     });
   });
 
+  it('uses the current UTC time only when a proxy log has no timestamp', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2012-03-04T05:06:07.890Z') });
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    await insertProxyLog({});
+    await insertProxyLog({ createdAt: null });
+    await insertProxyLog({ createdAt: '' });
+    await insertProxyLog({ createdAt: '2011-02-03 04:05:06' });
+
+    expect(dbInsertValuesMock.mock.calls.map(([row]) => row.createdAt)).toEqual([
+      '2012-03-04 05:06:07', '2012-03-04 05:06:07', '2012-03-04 05:06:07', '2011-02-03 04:05:06',
+    ]);
+  });
+
   it('retries proxy log inserts without billing details when the column is missing', async () => {
     hasProxyLogBillingDetailsColumnMock.mockResolvedValue(true);
     dbInsertRunMock

@@ -2,7 +2,6 @@
   "noImplicitAny": {
     "src/server/proxy-core/runtime/codexWebsocketRuntime.ts": 2,
     "src/server/proxy-core/runtime/types.ts": 1,
-    "src/server/proxy-core/surfaces/geminiSurface.ts": 2,
     "src/server/proxy-core/surfaces/responsesWebsocketSurface.ts": 2,
     "src/server/routes/api/accountTokens.ts": 1,
     "src/server/routes/api/accounts.ts": 8,
@@ -29,7 +28,7 @@
     "src/server/services/dashboardResourceSummary.ts": 14,
     "src/server/services/dashboardSnapshotService.ts": 13,
     "src/server/services/defaultSiteSeedService.ts": 1,
-    "src/server/services/downstreamApiKeyService.ts": 4,
+    "src/server/services/downstreamApiKeyService.ts": 3,
     "src/server/services/modelAvailabilityProbeService.ts": 1,
     "src/server/services/modelService.ts": 10,
     "src/server/services/oauth/routeUnitService.ts": 5,

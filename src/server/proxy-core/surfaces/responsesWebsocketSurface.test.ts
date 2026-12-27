@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withConfig } from '../../test-fixtures/withConfig.js';
+import * as protocolSupport from '../../services/channelProtocolSupport.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 import { createCodexWebsocketRuntime } from '../runtime/codexWebsocketRuntime.js';
 import type { CodexWebsocketSession } from '../runtime/types.js';
@@ -115,6 +116,32 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>, head
 
 describe('Responses WebSocket 调度与背压', () => {
   afterEach(() => vi.clearAllMocks());
+
+  it('Codex 预热、直连和下一轮首选通道共用每轮的 Responses 策略', async () => {
+    const read = vi.spyOn(protocolSupport, 'readProtocolRoutingMode').mockReturnValue('strict');
+    const { downstream, upstream, httpTurns, close } = await setup();
+    try {
+      downstream.receive({ ...turn, generate: false });
+      await vi.waitFor(() => expect(upstream.sent).toHaveLength(1));
+      upstream.receive({ type: 'response.completed', response: { id: 'prewarm', output: [] } });
+      await vi.waitFor(() => expect(downstream.sent.at(-1)?.type).toBe('response.completed'));
+      read.mockReturnValue('prefer');
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(upstream.sent).toHaveLength(2));
+      upstream.receive({ type: 'response.completed', response: { id: 'second', output: [], usage } });
+      await vi.waitFor(() => expect(downstream.sent).toHaveLength(2));
+      const strict = expect.objectContaining({ protocolRouting: { protocol: 'responses', mode: 'strict' } });
+      expect(mocks.select).toHaveBeenNthCalledWith(1, 'test-model', strict);
+      expect(mocks.select).toHaveBeenNthCalledWith(2, 'test-model', strict);
+      expect(mocks.select).toHaveBeenNthCalledWith(3, 'test-model', 10,
+        expect.objectContaining({ protocolRouting: { protocol: 'responses', mode: 'prefer' } }));
+      expect(httpTurns()).toBe(0);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      read.mockRestore();
+      await close();
+    }
+  });
 
   it('WebSocket 转 HTTP 时只注入当前轮验证的身份', async () => {
     const { downstream, httpHeaders, close } = await setup('openai', undefined, {
