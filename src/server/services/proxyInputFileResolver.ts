@@ -1,6 +1,7 @@
 import { asTrimmedString, isRecord, cloneJsonValue } from '../shared/values.js';
 import type { ProxyResourceOwner } from '../middleware/auth.js';
 import { getProxyFileByPublicIdForOwner, LOCAL_PROXY_FILE_ID_PREFIX } from './proxyFileStore.js';
+import { toChatImage } from '../transformers/canonical/images.js';
 import { ensureBase64DataUrl } from '../transformers/shared/inputFile.js';
 import {
   isSupportedConversationFileMimeType,
@@ -133,10 +134,7 @@ function shouldResolveInlineFileLike(fileLike: InputFileLike): boolean {
 
 function toOpenAiResolvedBlock(file: { fileId?: string; filename: string; fileData: string; mimeType: string }): Record<string, unknown> {
   if (file.mimeType.startsWith('image/')) {
-    return {
-      type: 'image_url',
-      image_url: `data:${file.mimeType};base64,${file.fileData}`,
-    };
+    return toChatImage({ type: 'image', url: ensureBase64DataUrl(file.fileData, file.mimeType) });
   }
   if (file.mimeType.startsWith('audio/')) {
     return {

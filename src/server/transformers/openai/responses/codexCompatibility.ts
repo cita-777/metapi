@@ -30,8 +30,7 @@ function splitExtractedSystemContent(content: unknown): {
   remainingContent?: unknown;
 } {
   if (typeof content === 'string') {
-    const trimmed = content.trim();
-    return trimmed ? { extractedTexts: [trimmed] } : { extractedTexts: [] };
+    return content.trim() ? { extractedTexts: [content] } : { extractedTexts: [] };
   }
 
   if (Array.isArray(content)) {
@@ -40,9 +39,7 @@ function splitExtractedSystemContent(content: unknown): {
 
     for (const item of content) {
       if (typeof item === 'string') {
-        const trimmed = item.trim();
-        if (trimmed) extractedTexts.push(trimmed);
-        else remainingItems.push(item);
+        extractedTexts.push(item);
         continue;
       }
 
@@ -51,7 +48,7 @@ function splitExtractedSystemContent(content: unknown): {
         continue;
       }
 
-      const textValue = extractTextValue(item).trim();
+      const textValue = extractTextValue(item);
       if (textValue && isTextOnlyContentRecord(item)) {
         extractedTexts.push(textValue);
         continue;
@@ -61,15 +58,15 @@ function splitExtractedSystemContent(content: unknown): {
     }
 
     return {
-      extractedTexts,
+      extractedTexts: extractedTexts.some((text) => text.trim()) ? extractedTexts : [],
       ...(remainingItems.length > 0 ? { remainingContent: remainingItems } : {}),
     };
   }
 
   if (!isNonNullObject(content)) return { extractedTexts: [] };
 
-  const textValue = extractTextValue(content).trim();
-  if (textValue && isTextOnlyContentRecord(content)) {
+  const textValue = extractTextValue(content);
+  if (textValue.trim() && isTextOnlyContentRecord(content)) {
     return { extractedTexts: [textValue] };
   }
 
@@ -103,7 +100,7 @@ function extractSystemMessagesToInstructions(
 
     const { extractedTexts, remainingContent } = splitExtractedSystemContent(item.content);
     if (extractedTexts.length > 0) {
-      extractedSystemTexts.push(extractedTexts.join('\n'));
+      extractedSystemTexts.push(extractedTexts.join(''));
       if (remainingContent !== undefined) {
         remainingInput.push({
           ...item,

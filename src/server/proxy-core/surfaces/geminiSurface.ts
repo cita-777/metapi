@@ -411,6 +411,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       const normalizedBody = isCountTokensAction
         ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
         : geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, isDirectGeminiFamily ? 'gemini' : 'compatible');
+      if (!isCountTokensAction) {
+        const error = geminiGenerateContentTransformer.inbound.validateOutputFormat(normalizedBody, isDirectGeminiFamily);
+        if (error) {
+          await finalizeDebugFailure(error.statusCode, error.payload, null);
+          return reply.code(error.statusCode).send(error.payload);
+        }
+      }
       let oauth = getOauthInfoFromAccount(selected.account);
       const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
       let upstreamPath = '';

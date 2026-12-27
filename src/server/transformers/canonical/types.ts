@@ -32,6 +32,7 @@ export type CanonicalTextPart = {
 
 export type CanonicalImagePart = {
   type: 'image';
+  detail?: string;
   dataUrl?: string;
   url?: string;
   mimeType?: string | null;
@@ -55,6 +56,7 @@ export type CanonicalToolCallPart = {
 
 export type CanonicalToolResultPart = {
   type: 'tool_result';
+  isError?: boolean;
   toolCallId: string;
   resultText?: string;
   resultJson?: unknown;
@@ -96,6 +98,17 @@ export type CanonicalContinuation = {
   turnState?: string;
 };
 
+export type CanonicalOutputFormat =
+  | { type: 'text' }
+  | { type: 'json_object' }
+  | {
+    type: 'json_schema';
+    name: string;
+    schema: Record<string, unknown>;
+    description?: string;
+    strict?: boolean | null;
+  };
+
 export type CanonicalRequestEnvelope = {
   operation: CanonicalOperation;
   surface: CanonicalSurface;
@@ -104,6 +117,7 @@ export type CanonicalRequestEnvelope = {
   stream: boolean;
   messages: CanonicalMessage[];
   reasoning?: CanonicalReasoningRequest;
+  outputFormat?: CanonicalOutputFormat;
   tools?: CanonicalTool[];
   toolChoice?: CanonicalToolChoice;
   continuation?: CanonicalContinuation;

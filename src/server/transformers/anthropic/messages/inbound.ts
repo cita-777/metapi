@@ -1,7 +1,9 @@
 import { truncateNonNegativeInteger } from '../../../shared/numbers.js';
 import { invalidRequest } from '../../canonical/envelope.js';
+import { readMessagesFormat, toChatFormat } from '../../canonical/outputFormat.js';
 import type { ProtocolParseResult } from '../../contracts.js';
 import { asTrimmedString, isRecord } from '../../../shared/values.js';
+import { readRawMessageText } from '../../shared/messageText.js';
 import { parseDownstreamChatRequest, type ParsedDownstreamChatRequest } from '../../shared/normalized.js';
 import { createProtocolRequestEnvelope, type ProtocolRequestEnvelope } from '../../shared/protocolModel.js';
 import { validateAnthropicMessagesBody } from './conversion.js';
@@ -54,12 +56,20 @@ export const anthropicMessagesInbound = {
       return { error: inboundValidation.error };
     }
 
-    const effectiveBody = inboundValidation?.sanitizedBody ?? body;
-    const parsed = parseDownstreamChatRequest(effectiveBody, 'claude');
+    const effectiveBody = inboundValidation?.sanitizedBody;
+    const parsed = parseDownstreamChatRequest(
+      Array.isArray(effectiveBody?.system)
+        ? { ...effectiveBody, system: readRawMessageText(effectiveBody.system).content }
+        : effectiveBody ?? body,
+      'claude',
+    );
     if (parsed.error) {
       return { error: parsed.error };
     }
     if (inboundValidation?.sanitizedBody) {
+      const format = readMessagesFormat(inboundValidation.sanitizedBody.output_config);
+      if (format === null) return { error: invalidRequest('Invalid or unsupported output_config.format') };
+      if (format) parsed.value.upstreamBody.response_format = toChatFormat(format);
       parsed.value.claudeOriginalBody = inboundValidation.sanitizedBody;
     }
 

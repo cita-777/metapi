@@ -1,4 +1,6 @@
 import { isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { invalidRequest } from '../../canonical/envelope.js';
+import { readGeminiFormat } from '../../canonical/outputFormat.js';
 import { geminiThinkingConfigToReasoning, resolveGeminiThinkingConfigFromRequest } from './convert.js';
 
 type GeminiRecord = Record<string, unknown>;
@@ -67,6 +69,14 @@ function selectTools(tools: unknown[], target: Target): GeminiRecord[] {
   }).filter((item) => target === 'gemini' || Object.keys(item).length > 0);
 }
 
+function selectMediaFields(part: GeminiRecord, target: Target) {
+  for (const name of ['inlineData', 'fileData']) {
+    const key = fieldName(part, name);
+    const file = part[key];
+    if (isRecord(file)) part[key] = selectFields(file, ['mimeType', 'fileUri', 'displayName'], target, true);
+  }
+}
+
 function selectContent(content: unknown, target: Target): unknown {
   if (!isRecord(content) || !Array.isArray(content.parts)) return content;
   const parts = content.parts.map((part) => {
@@ -75,10 +85,17 @@ function selectContent(content: unknown, target: Target): unknown {
       'functionCall', 'functionResponse', 'inlineData', 'fileData', 'thoughtSignature',
       'executableCode', 'codeExecutionResult', 'videoMetadata', 'mediaResolution',
     ], target, true);
-    for (const name of ['inlineData', 'fileData']) {
-      const key = fieldName(next, name);
-      const file = next[key];
-      if (isRecord(file)) next[key] = selectFields(file, ['mimeType', 'fileUri', 'displayName'], target, true);
+    selectMediaFields(next, target);
+    if (target === 'compatible' && isRecord(next.functionResponse) && Array.isArray(next.functionResponse.parts)) {
+      next.functionResponse = {
+        ...next.functionResponse,
+        parts: next.functionResponse.parts.map((entry) => {
+          if (!isRecord(entry)) return entry;
+          const media = selectFields(entry, ['inlineData', 'fileData'], target, true);
+          selectMediaFields(media, target);
+          return media;
+        }),
+      };
     }
     return next;
   });
@@ -165,4 +182,15 @@ function normalizeCountTokensRequest(body: unknown, actualModel: string, interna
   return nested && !internalUpstream ? { [key]: request } : request;
 }
 
-export const geminiGenerateContentInbound = { normalizeRequest, normalizeCountTokensRequest, countTokensModelName, fieldName, snakeName };
+function validateOutputFormat(body: GeminiRecord, native: boolean) {
+  const generation = body[fieldName(body, 'generationConfig')];
+  if (!isRecord(generation)) return;
+  const config = selectFields(generation, GENERATION_FIELDS, 'compatible');
+  // 原生端点能直接接收非 JSON 的输出类型，兼容端点没有等价映射。
+  if (native && config.responseJsonSchema === undefined) return;
+  if (readGeminiFormat(config) === null) {
+    return invalidRequest('Invalid or unsupported generationConfig response format');
+  }
+}
+
+export const geminiGenerateContentInbound = { validateOutputFormat, normalizeRequest, normalizeCountTokensRequest, countTokensModelName, fieldName, snakeName };

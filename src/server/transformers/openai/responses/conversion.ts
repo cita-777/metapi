@@ -1,4 +1,6 @@
-import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
+import { asTrimmedString, isNonEmptyString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
+import { readOpenAiImage, toChatImage } from '../../canonical/images.js';
+import { readOpenAiFormat, toChatFormat } from '../../canonical/outputFormat.js';
 import { hasExplicitInclude } from '../../canonical/reasoning.js';
 import { asFiniteNumber } from '../../../shared/numbers.js';
 import {
@@ -186,21 +188,18 @@ export function extractTextContent(value: unknown): string {
   if (Array.isArray(value)) {
     return value
       .map((item) => extractTextContent(item))
-      .filter((item) => item.length > 0)
-      .join('\n');
+      .join('');
   }
   if (!isNonNullObject(value)) return '';
 
-  const direct = asTrimmedString(
-    value.text
+  const direct = value.text
     ?? value.content
     ?? value.input_text
     ?? value.output_text
     ?? value.reasoning
     ?? value.reasoning_content
-    ?? value.thinking,
-  );
-  if (direct) return direct;
+    ?? value.thinking;
+  if (typeof direct === 'string' && direct) return direct;
 
   if (Array.isArray(value.parts)) return extractTextContent(value.parts);
   if (Array.isArray(value.content)) return extractTextContent(value.content);
@@ -491,12 +490,14 @@ export function sanitizeResponsesBodyForProxy(
 
   if (normalized.input === undefined) {
     if (Array.isArray((normalized as Record<string, unknown>).messages)) {
-      normalized = normalizeResponsesBodyForCompatibility(
-        convertOpenAiBodyToResponsesBody(normalized, modelName, stream),
-      );
+      const converted = convertOpenAiBodyToResponsesBody(normalized, modelName, stream);
+      if (isNonNullObject(normalized.text)) {
+        converted.text = { ...cloneRecord(converted.text), ...normalized.text };
+      }
+      normalized = normalizeResponsesBodyForCompatibility(converted);
     } else {
-      const prompt = asTrimmedString((normalized as Record<string, unknown>).prompt);
-      if (prompt) {
+      const prompt = normalized.prompt;
+      if (isNonEmptyString(prompt)) {
         normalized = {
           ...normalized,
           input: [toResponsesInputMessageFromText(prompt)],
@@ -511,6 +512,10 @@ export function sanitizeResponsesBodyForProxy(
   });
 
   const sanitized: Record<string, unknown> = { ...normalized };
+  const legacyFormat = readOpenAiFormat(normalized.response_format, 'chat');
+  if (legacyFormat && legacyFormat.type !== 'text') {
+    sanitized.text = { ...cloneRecord(normalized.text), format: legacyFormat };
+  }
   for (const key of RESPONSES_COMPATIBILITY_FILTER_FIELDS) {
     delete sanitized[key];
   }
@@ -545,8 +550,8 @@ export function convertOpenAiBodyToResponsesBody(
     const role = asTrimmedString(item.role).toLowerCase() || 'user';
 
     if (role === 'system' || role === 'developer') {
-      const content = extractTextContent(item.content).trim();
-      if (content) systemContents.push(content);
+      const content = extractTextContent(item.content);
+      if (content.trim()) systemContents.push(content);
       continue;
     }
 
@@ -555,12 +560,12 @@ export function convertOpenAiBodyToResponsesBody(
         item.reasoning_content
         ?? item.reasoning
         ?? item.thinking,
-      ).trim();
+      );
       const reasoningSignature = asTrimmedString(item.reasoning_signature);
-      if (reasoningContent || reasoningSignature) {
+      if (reasoningContent.trim() || reasoningSignature) {
         inputItems.push({
           type: 'reasoning',
-          summary: reasoningContent ? [{ type: 'summary_text', text: reasoningContent }] : [],
+          summary: reasoningContent.trim() ? [{ type: 'summary_text', text: reasoningContent }] : [],
           ...(reasoningSignature ? { encrypted_content: reasoningSignature } : {}),
         });
       }
@@ -705,11 +710,8 @@ export function convertOpenAiBodyToResponsesBody(
   if (openaiBody.service_tier !== undefined) body.service_tier = openaiBody.service_tier;
   if (openaiBody.top_logprobs !== undefined) body.top_logprobs = openaiBody.top_logprobs;
   if (openaiBody.stream_options !== undefined) body.stream_options = openaiBody.stream_options;
-  if (openaiBody.response_format !== undefined) {
-    const existingTextConfig = cloneRecord(body.text) || {};
-    existingTextConfig.format = cloneJsonValue(openaiBody.response_format);
-    body.text = existingTextConfig;
-  }
+  const format = readOpenAiFormat(openaiBody.response_format, 'chat');
+  if (format) body.text = { format };
 
   const textConfig = normalizeTextConfig(body.text, openaiBody.verbosity);
   if (textConfig) {
@@ -760,7 +762,7 @@ function toOpenAiToolCall(item: Record<string, unknown>, fallbackIndex: number):
 function normalizeOpenAiContentBlock(item: Record<string, unknown>): string | Record<string, unknown> | null {
   const type = asTrimmedString(item.type).toLowerCase();
   if (!type) {
-    const text = extractTextContent(item).trim();
+    const text = extractTextContent(item);
     return text ? { type: 'text', text } : null;
   }
 
@@ -771,17 +773,13 @@ function normalizeOpenAiContentBlock(item: Record<string, unknown>): string | Re
     || type === 'summary_text'
     || type === 'reasoning_text'
   ) {
-    const text = extractTextContent(item).trim();
+    const text = extractTextContent(item);
     return text ? { type: 'text', text } : null;
   }
 
-  if (type === 'input_image') {
-    const imageUrl = item.image_url ?? item.url;
-    if (imageUrl === undefined) return null;
-    return {
-      type: 'image_url',
-      image_url: imageUrl,
-    };
+  if (type === 'input_image' || type === 'image_url') {
+    const image = readOpenAiImage(item);
+    return image ? toChatImage(image) : null;
   }
 
   if (type === 'input_audio' && item.input_audio !== undefined) {
@@ -797,7 +795,7 @@ function normalizeOpenAiContentBlock(item: Record<string, unknown>): string | Re
   }
 
   if (type === 'reasoning' || type === 'thinking' || type === 'redacted_reasoning') {
-    const text = extractTextContent(item).trim();
+    const text = extractTextContent(item);
     return text ? { type: 'text', text } : null;
   }
 
@@ -936,8 +934,7 @@ export function convertResponsesBodyToOpenAiBody(
   const processInputItem = (item: unknown) => {
     if (typeof item === 'string') {
       flushPendingToolCalls();
-      const text = item.trim();
-      if (text) messages.push({ role: 'user', content: text });
+      if (item.trim()) messages.push({ role: 'user', content: item });
       return;
     }
 
@@ -1017,8 +1014,7 @@ export function convertResponsesBodyToOpenAiBody(
   };
 
   if (typeof input === 'string') {
-    const text = input.trim();
-    if (text) messages.push({ role: 'user', content: text });
+    if (input.trim()) messages.push({ role: 'user', content: input });
   } else if (Array.isArray(input)) {
     for (const item of input) processInputItem(item);
   } else if (isNonNullObject(input)) {
@@ -1026,8 +1022,8 @@ export function convertResponsesBodyToOpenAiBody(
   }
   flushPendingToolCalls();
 
-  const instructions = asTrimmedString(normalizedBody.instructions);
-  if (instructions) {
+  const instructions = normalizedBody.instructions;
+  if (isNonEmptyString(instructions)) {
     messages.unshift({ role: 'system', content: instructions });
   }
 
@@ -1069,7 +1065,8 @@ export function convertResponsesBodyToOpenAiBody(
   if (normalizedBody.top_logprobs !== undefined) payload.top_logprobs = normalizedBody.top_logprobs;
   if (normalizedBody.stream_options !== undefined) payload.stream_options = normalizedBody.stream_options;
   if (isNonNullObject(normalizedBody.text) && normalizedBody.text.format !== undefined) {
-    payload.response_format = cloneJsonValue(normalizedBody.text.format);
+    const format = readOpenAiFormat(normalizedBody.text.format, 'responses');
+    if (format) payload.response_format = toChatFormat(format);
   }
   if (isNonNullObject(normalizedBody.text) && asTrimmedString(normalizedBody.text.verbosity)) {
     payload.verbosity = asTrimmedString(normalizedBody.text.verbosity);
