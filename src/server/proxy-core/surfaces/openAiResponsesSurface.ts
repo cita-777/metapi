@@ -558,6 +558,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             openaiBody: openAiBody,
             downstreamFormat: 'responses',
             responsesOriginalBody,
+            responsesPromptTemplate: websocketTurn?.promptTemplate,
             downstreamHeaders,
             providerHeaders: buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
             codexExplicitSessionId: codexSessionId || null,

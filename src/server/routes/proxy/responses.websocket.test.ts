@@ -2418,8 +2418,23 @@ describe('responses websocket transport', () => {
           });
         });
 
-        it.each([{}, 42, null, false, undefined])('拒绝无效 input %j，首轮和后续均不派发', async (input) => {
-          const invalid = { type: 'error', status: 400, error: { type: 'invalid_request_error', message: expect.stringContaining('input') } };
+        it.each(['WebSocket', '非增量 HTTP'] as const)('%s 首轮省略 input 时以空数组转发并保留 prompt 模板', async (path) => {
+          const prompt = { id: 'pmpt_example', version: '2', variables: { name: 'Alice' } };
+          const first = await exchange(path, 11, { prompt });
+          expect(first.terminal.type).toBe('response.completed');
+          expect(first.sent).toMatchObject([{ input: [], prompt }]);
+        });
+
+        const invalid = { type: 'error', status: 400, error: { type: 'invalid_request_error', message: expect.stringContaining('input') } };
+        it('首轮 generate=true 可以省略 input，后续轮次仍需提供', async () => {
+          const first = await exchange('WebSocket', 11, { generate: true });
+          expect(first.sent).toMatchObject([{ input: [] }]);
+          const next = await exchange('WebSocket', 11, {});
+          expect(next.terminal).toMatchObject(invalid);
+          expect(next.sent).toHaveLength(0);
+        });
+
+        it.each([{}, 42, null, false])('拒绝无效 input %j，首轮和后续均不派发', async (input) => {
           const first = await exchange('WebSocket', 11, { input });
           expect(first.terminal).toMatchObject(invalid);
           expect(first.sent).toHaveLength(0);

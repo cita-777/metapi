@@ -160,7 +160,7 @@ function validateTurn(parsed: Record<string, unknown>, history: ConversationHist
   if (isFirstWebsocketTurn(history)) {
     if (type !== 'response.create') return 'websocket request received before response.create';
     if (!asTrimmedString(parsed.model) && !asTrimmedString(history?.model)) return 'missing model in response.create request';
-    if (parsed.generate === false && parsed.input === undefined) return null;
+    if (parsed.input === undefined) return null;
   }
   if (typeof parsed.input !== 'string' && !Array.isArray(parsed.input)) {
     return 'websocket request input must be a string or an array';
@@ -485,6 +485,7 @@ async function forwardCodexWebsocketTurn(input: {
         siteId: selected.site.id,
         sitePlatform: selected.site.platform, siteUrl: target.baseUrl, openaiBody: body,
         downstreamFormat: 'responses', responsesOriginalBody: body, downstreamHeaders,
+        responsesPromptTemplate: input.turn.promptTemplate,
         providerHeaders, codexExplicitSessionId: input.sessionId,
       });
       const prepared = prepare(input.body);

@@ -424,6 +424,7 @@ export function buildUpstreamEndpointRequest(input: {
   claudeOriginalBody?: Record<string, unknown>;
   forceNormalizeClaudeBody?: boolean;
   responsesOriginalBody?: Record<string, unknown>;
+  responsesPromptTemplate?: Record<string, unknown>;
   downstreamHeaders?: Record<string, unknown>;
   providerHeaders?: Record<string, string>;
   codexSessionCacheKey?: string | null;
@@ -696,6 +697,8 @@ export function buildUpstreamEndpointRequest(input: {
         : convertOpenAiBodyToResponsesBodyViaTransformer(openaiBody, input.modelName, input.stream)
     );
     const sanitizedResponsesBody = sanitizeResponsesBodyForProxyViaTransformer(rawBody, input.modelName, input.stream);
+    // 兼容转换会移除旧版文本 prompt。首轮只用模板时，需在应用请求规则前保留模板对象。
+    if (input.responsesPromptTemplate) sanitizedResponsesBody.prompt = input.responsesPromptTemplate;
     if (preserveWebsocketIncrementalMode && rawBody.generate === false) {
       sanitizedResponsesBody.generate = false;
     }
