@@ -45,10 +45,17 @@ it.each([
   ['{"model":"a","mo\\u0064el":"b"}', 'top'],
   ['{"model":1}', 'top'],
   ['{"nested":{"model":"a"}}', 'top'],
+  ['{"generateContentRequest":{"contents":[]}}', 'count'],
+  ['{"generate_content_request":{"contents":[]}}', 'count'],
   ['{"generateContentRequest":{"model":"a","model":"b"}}', 'count'],
   ['{"generateContentRequest":{},"generateContentRequest":{"model":"b"}}', 'count'],
 ] as const)('模型位置不唯一或不可替换时放弃字节 %s', (text, kind) => {
   expect(patchOriginalModel(text, JSON.parse(text), 'x', kind)).toBeNull();
+});
+
+it('Gemini 计数没有嵌套生成请求时只映射路径，保留正文', () => {
+  const text = ' { "contents": [] } ';
+  expect(patchOriginalModel(text, JSON.parse(text), 'mapped', 'count')?.text).toBe(text);
 });
 
 it('不保留未开启的正文，复用解析与校验，并在发送或响应结束后释放', async () => {
