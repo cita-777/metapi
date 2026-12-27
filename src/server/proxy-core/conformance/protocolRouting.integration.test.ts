@@ -216,6 +216,63 @@ it('WebSocket 下一轮按新策略校验上轮通道', async () => {
   } finally { socket.close(); }
 });
 
+async function setupPreservation(model: string, preserveOriginalContent: boolean) {
+  const nativeBodies: string[] = [];
+  const native = await startMockUpstream({ onJsonBody(text: string) { nativeBodies.push(text); } });
+  onTestFinished(() => native.close());
+  const fixture = await harness.fixture('claude', [
+    { sourceModel: 'backup', url: upstream.url, preserveOriginalContent: true },
+    { sourceModel: model, url: native.url, platform: 'gemini', preserveOriginalContent },
+  ], model);
+  return { ...fixture, native, nativeBodies };
+}
+
+it.each([
+  ['prefer', false], ['prefer', true], ['strict', false], ['strict', true],
+] as const)('%s 选中 Gemini 原生通道后按站点开关转发请求（保留原文=%s）', async (mode, preserveOriginalContent) => {
+  await saveMode(mode);
+  const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('native', preserveOriginalContent);
+  const contents = [{ role: 'user', parts: [{ text: '测试' }] }];
+  const body = ' \n{ "extension": 1e0, "contents": ' + JSON.stringify(contents) + ' }\n';
+  const response = await fetch(harness.address + paths.gemini, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key.key }, body,
+  });
+  expect(response.status, await response.text()).toBe(200);
+  expect(upstream.requests).toEqual([]);
+  expect(native.requests).toMatchObject([{ path: paths.gemini }]);
+  expect(nativeBodies).toEqual([preserveOriginalContent ? body : JSON.stringify({ contents })]);
+  const entries = await logs();
+  expect(entries).toMatchObject([{ channelId: channelIds[1], status: 'success' }]);
+  expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol?.dispatches).toEqual([{
+    endpoint: ':generateContent', transport: 'http', ...(preserveOriginalContent ? { requestBody: 'original' } : {}),
+  }]);
+});
+
+it('优先同协议时首站原样发送，换到异协议通道后转换正文并分别记录', async () => {
+  await saveMode('prefer');
+  withConfig({ disableCrossProtocolFallback: true });
+  const { key, channelIds, logs, native, nativeBodies } = await setupPreservation('mock-500', true);
+  const body = ' \n{ "model": "mock-500", "messages": [{ "role": "user", "content": "ping" }], "max_tokens": 32 }\n';
+  const response = await fetch(harness.address + '/v1/chat/completions', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key.key }, body,
+  });
+  expect(response.status, await response.text()).toBe(200);
+  expect(native.requests).toMatchObject([{ path: paths.chat, status: 500 }]);
+  expect(nativeBodies).toEqual([body]);
+  expect(upstream.requests).toMatchObject([{ path: paths.messages, status: 200 }]);
+  expect(JSON.parse(bodies[0])).toMatchObject({
+    model: 'backup', messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
+  });
+  const entries = await logs();
+  expect(entries).toMatchObject([
+    { channelId: channelIds[1], status: 'failed' }, { channelId: channelIds[0], status: 'success' },
+  ]);
+  expect(entries.map((entry) => parseProxyLogMetadata(entry.errorMessage!).protocol)).toMatchObject([
+    { upstreamProtocol: 'chat', dispatchCount: 1, dispatches: [{ endpoint: paths.chat, requestBody: 'original' }] },
+    { upstreamProtocol: 'messages', dispatchCount: 1, dispatches: [{ endpoint: paths.messages, requestBody: 'protocol' }] },
+  ]);
+});
+
 it('优先模式在换通道时逐档耗尽，禁跨协议回退仍可选异协议首端点', async () => {
   withConfig({ protocolRoutingMode: 'prefer', proxyMaxChannelAttempts: 4, disableCrossProtocolFallback: true });
   const { model, key } = await harness.fixture('claude', [

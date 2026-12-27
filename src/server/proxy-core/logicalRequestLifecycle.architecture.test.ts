@@ -29,6 +29,12 @@ describe('代理入口生命周期覆盖', () => {
     const router = readFileSync(join(serverRoot, 'routes/proxy/router.ts'), 'utf8');
     expect(router).toContain('registerLogicalRequestLifecycle(app, getProxyAuthContext)');
     expect(router).toContain('registerProxyRequestDecompression(app, consumeDeferredProxyRequest)');
+    expect(router).toContain('registerOriginalRequestCapture(conversations)');
+    expect([...router.matchAll(/conversations\.register\((\w+)\)/g)].map((match) => match[1])).toEqual([
+      'chatProxyRoute', 'claudeMessagesProxyRoute', 'responsesProxyRoute', 'geminiProxyRoute',
+    ]);
+    expect(readFileSync(join(serverRoot, 'proxy-core/surfaces/sharedSurface.ts'), 'utf8'))
+      .toContain('serializeProxyRequest(');
     expect(readFileSync(join(serverRoot, 'index.ts'), 'utf8')).not.toContain('registerProxyRequestDecompression');
     expect(readFileSync(join(serverRoot, 'routes/proxy/responsesWebsocket.ts'), 'utf8'))
       .toContain('handleResponsesWebsocketConnection(app, client, request, authResult');

@@ -31,6 +31,10 @@ export function commandWarnings(result: Record<string, unknown>, options?: { exc
   const failed = rows.flatMap((row: unknown) => {
     if (!row || typeof row !== 'object') return [];
     const item = row as Record<string, unknown>;
+    // 健康检查期间连接变更需要重试，禁用或不支持检测的连接仍按预期跳过。
+    if (item.status === 'skipped' && item.reason === 'identity_changed' && typeof item.message === 'string') {
+      return [item.message];
+    }
     if (item.status !== 'failed' && item.success !== false && !Array.isArray(result.failedItems)) return [];
     const id = item.id ?? item.accountId;
     // 批量添加 API Key 失败时没有连接 ID，按用户填写的行号从 1 起指出是哪一个。

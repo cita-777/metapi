@@ -115,7 +115,7 @@ export async function convergeAccountMutation(input: {
       input.initializing ? (error) => { balanceWarning = initialBalanceWarning(error); } : undefined);
     if (balanceResult) {
       result.balanceResult = balanceResult;
-      if ('skipped' in balanceResult && balanceResult.skipped) {
+      if (balanceResult.skipped) {
         if (input.initializing && balanceResult.reason === 'site_disabled') {
           balanceWarning = '连接已保存，站点已禁用，未刷新余额';
         }

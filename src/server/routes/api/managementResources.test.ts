@@ -64,7 +64,7 @@ describe('management resource projections', () => {
     }).returning().get();
     const sites = await app.inject({ url: '/api/sites?view=management', headers });
     const accounts = await app.inject({ url: '/api/accounts?view=management', headers });
-    expect(sites.json()).toMatchObject([{ id: site.id, oauthAccountCount: 1 }]);
+    expect(sites.json()).toMatchObject([{ id: site.id, oauthAccountCount: 1, preserveOriginalContent: false }]);
     expect(accounts.json()).toMatchObject({ accounts: [{ id: account.id, oauthProvider: 'claude' }] });
     expect(accounts.body).not.toContain('fixture-secret');
   });
@@ -72,17 +72,23 @@ describe('management resource projections', () => {
   it('persists probe and endpoint controls on creation and exposes editable non-secret settings', async () => {
     const response = await app.inject({ method: 'POST', url: '/api/sites?view=management', headers, payload: {
       name: 'Configured site', platform: 'new-api', url: 'https://configured.example.test',
-      customHeadersOverrideRequestHeaders: true, postRefreshProbeEnabled: true,
+      customHeadersOverrideRequestHeaders: true, preserveOriginalContent: true, postRefreshProbeEnabled: true,
       postRefreshProbeModel: 'gpt-real', postRefreshProbeScope: 'all', postRefreshProbeLatencyThresholdMs: 1200,
       apiEndpoints: [{ url: 'https://fallback.example.test', enabled: false, sortOrder: 0 }],
     } });
     expect(response.statusCode, response.body).toBe(200);
     const sites = await app.inject({ url: '/api/sites?view=management', headers });
     expect(sites.json()).toMatchObject([{
-      id: response.json().id, customHeadersOverrideRequestHeaders: true, postRefreshProbeEnabled: true,
+      id: response.json().id, customHeadersOverrideRequestHeaders: true, preserveOriginalContent: true, postRefreshProbeEnabled: true,
       postRefreshProbeModel: 'gpt-real', postRefreshProbeScope: 'all', postRefreshProbeLatencyThresholdMs: 1200,
       checkinDetection: null, apiEndpoints: [{ url: 'https://fallback.example.test', enabled: false }],
     }]);
+    const url = '/api/sites/' + response.json().id;
+    const invalid = await app.inject({ method: 'PUT', url, headers, payload: { preserveOriginalContent: 'true' } });
+    expect(invalid.statusCode).toBe(400);
+    const updated = await app.inject({ method: 'PUT', url, headers, payload: { preserveOriginalContent: false } });
+    expect(updated.statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/sites', headers })).json()).toMatchObject([{ preserveOriginalContent: false }]);
   });
 
   it('lists safe site and account fields without credentials, and keeps notes independent of upstream username', async () => {

@@ -19,6 +19,7 @@ ALTER TABLE `route_channels` ADD COLUMN `sort_order` INT NOT NULL DEFAULT 0;
 ALTER TABLE `route_channels` MODIFY COLUMN `total_latency_ms` BIGINT DEFAULT 0;
 ALTER TABLE `site_day_usage` MODIFY COLUMN `total_tokens` BIGINT NOT NULL DEFAULT 0, MODIFY COLUMN `total_latency_ms` BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE `site_hour_usage` MODIFY COLUMN `total_tokens` BIGINT NOT NULL DEFAULT 0, MODIFY COLUMN `total_latency_ms` BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE `sites` ADD COLUMN `preserve_original_content` BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE `token_routes` ADD COLUMN `routing_config` JSON;
 CREATE UNIQUE INDEX `insight_day_usage_dimensions_unique` ON `insight_day_usage` (`local_day`(191), `site_id_snapshot`, `platform_snapshot`(191), `access_type`(191), `model`(191));
 CREATE INDEX `insight_day_usage_day_access_idx` ON `insight_day_usage` (`local_day`(191), `access_type`(191));

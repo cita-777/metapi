@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MemoryRouter } from 'react-router-dom';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/Toast.js';
 import { persistAuthSession } from '../authSession.js';
@@ -9,12 +9,15 @@ import Accounts from './Accounts.js';
 import Settings from './Settings.js';
 
 const api = vi.hoisted(() => ({
-  addAccount: vi.fn(), getTask: vi.fn(), verifyToken: vi.fn(),
+  addAccount: vi.fn(), getTask: vi.fn(), verifyToken: vi.fn(), batchUpdateAccounts: vi.fn(),
   getAccountsSnapshot: vi.fn(), getAuthInfo: async () => ({}), getRuntimeSettings: vi.fn().mockResolvedValue({}),
   getRuntimeDatabaseConfig: async () => ({}), getBrandList: async () => ({}), getModelTokenCandidates: async () => ({}),
   updateRuntimeSettings: vi.fn().mockResolvedValue({ success: true }),
 }));
-vi.mock('../api.js', () => ({ api }));
+vi.mock('../api.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../api.js')>();
+  return { api: { ...api, refreshBalance: original.api.refreshBalance } };
+});
 
 afterEach(() => {
   cleanup();
@@ -28,6 +31,16 @@ const snapshot = (balance?: number) => ({ sites: [vendor], accounts: balance ===
   capabilities: { canRefreshBalance: true, canCheckin: false, proxyOnly: false },
   lastBalanceRefresh: '2026-01-01T00:00:00Z', balance, balanceUsed: null,
 }] });
+
+function signIn() {
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  persistAuthSession(undefined, 'example-session');
+}
 
 async function addKeys(...keys: string[]) {
   const view = render(<MemoryRouter initialEntries={['/accounts?segment=apikey&siteId=1&create=1']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
@@ -54,6 +67,37 @@ it.each([375, 1440])('原版 %i 宽度显示折算说明和原币金额，不虚
   expect(screen.queryByText('$0.00')).toBeNull();
   if (width === 375) fireEvent.click(screen.getByRole('button', { name: '详情' }));
   expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy();
+});
+
+it('原版手动刷新收到 409 后提示重新刷新，不显示余额已刷新', async () => {
+  signIn();
+  const message = '连接或站点设置已变更，请重新刷新';
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ message }, { status: 409 }));
+  vi.stubGlobal('fetch', fetch);
+  api.getAccountsSnapshot.mockResolvedValue(snapshot(9));
+  render(<MemoryRouter initialEntries={['/accounts?segment=apikey']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '刷新' }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('余额已刷新')).toBeNull();
+  expect(fetch).toHaveBeenCalledWith('/api/accounts/2/balance', expect.objectContaining({ method: 'POST' }));
+});
+
+it('原版批量刷新后只保留跳过的连接供重试', async () => {
+  const list = snapshot(9);
+  list.accounts.push({ ...list.accounts[0]!, id: 3, username: '备用' });
+  api.getAccountsSnapshot.mockResolvedValue(list);
+  api.batchUpdateAccounts.mockResolvedValueOnce({
+    success: true, successIds: [2], failedItems: [{ id: 3, message: '连接或站点设置已变更，请重新刷新' }],
+  }).mockResolvedValueOnce({ success: true, successIds: [3], failedItems: [] });
+  render(<MemoryRouter initialEntries={['/accounts?segment=apikey']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+  fireEvent.click(within(await screen.findByRole('row', { name: /连接名称/ })).getByRole('checkbox'));
+  const refresh = () => fireEvent.click(screen.getByRole('button', { name: '批量刷新余额' }));
+  refresh();
+  await screen.findByText('批量操作完成：成功 1，失败 1');
+  expect(screen.getByText('已选 1 项')).toBeTruthy();
+  refresh();
+  await screen.findByText('批量操作完成：成功 1');
+  expect(api.batchUpdateAccounts).toHaveBeenLastCalledWith({ ids: [3], action: 'refreshBalance' });
 });
 
 it.each([7.25, 0])('原版保存其他定时设置时不校验、不回写未修改的汇率 %s', async (balanceCnyPerUsd) => {
@@ -212,13 +256,7 @@ it('原版批量提示列出两项余额失败后，只再列一项任务读取�
 
 it.each(['卸载', '切换会话'])('原版批量等待在%s时取消，迟到结果不刷新列表', async (action) => {
   const pending = deferred<unknown>();
-  const storage = new Map<string, string>();
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  });
-  persistAuthSession(undefined, 'example-session');
+  signIn();
   api.getAccountsSnapshot.mockResolvedValue(snapshot());
   api.addAccount.mockResolvedValue(batch);
   api.getTask.mockReturnValue(pending.promise);

@@ -73,6 +73,7 @@ type SiteRow = {
   proxyUrl?: string | null;
   useSystemProxy?: boolean;
   customHeaders?: string | null;
+  preserveOriginalContent?: boolean;
   customHeadersOverrideRequestHeaders?: boolean | null;
   globalWeight?: number;
   maxConcurrency?: number;
@@ -860,6 +861,7 @@ export default function Sites() {
       useSystemProxy: !!form.useSystemProxy,
       apiEndpoints: serializedApiEndpoints.apiEndpoints,
       customHeaders: serializedCustomHeaders.customHeaders,
+      preserveOriginalContent: form.preserveOriginalContent,
       customHeadersOverrideRequestHeaders: !!form.customHeadersOverrideRequestHeaders,
       globalWeight: Number(parsedGlobalWeight.toFixed(3)),
       maxConcurrency: parsedMaxConcurrency,
@@ -1644,6 +1646,17 @@ export default function Sites() {
               </div>
             ))}
           </div>
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={form.preserveOriginalContent}
+              onChange={(event) => setForm((prev) => ({ ...prev, preserveOriginalContent: event.target.checked }))}
+            />
+            <span>
+              <span className="field-label">同协议时保留原始内容</span>
+              <span className="help-text" style={{ display: 'block' }}>仅普通 API Key 且上下游协议相同时生效，目前只保留请求。模型映射只改模型名。命中改写规则或需要兼容处理时自动按原方式转发。原样转发不补用量参数，可能缺少用量和费用</span>
+            </span>
+          </label>
           <div
             style={{
               display: 'flex',

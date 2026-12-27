@@ -12,6 +12,8 @@ const protocols = new Set(endpoints.values());
 const transports = new Set(['http', 'sse', 'websocket']);
 const retryReasons = new Set(['body', 'headers', 'media_type', 'oauth_refresh', 'previous_response',
   'compact', 'transport', 'endpoint', 'address', 'capacity']);
+const bodyModes = new Set(['original', 'model', 'credentials', 'protocol', 'stream', 'session',
+  'policy', 'files', 'source', 'modified', 'retry']);
 const streamEndReasons = new Set(['completed', 'upstream_error', 'client_abort', 'timeout']);
 
 // 展示与数据库搜索共用同一条规则。只识别开头的一段完整记录，正文里的方括号不参与匹配。
@@ -19,7 +21,7 @@ function alternatives(values) {
   return `(?:${Array.from(values, (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`;
 }
 const transportPattern = alternatives(transports);
-const dispatchPattern = `${alternatives(endpoints.keys())},${transportPattern},${alternatives(retryReasons)}?`;
+const dispatchPattern = `${alternatives(endpoints.keys())},${transportPattern},${alternatives(retryReasons)}?(?:,${alternatives(bodyModes)})?`;
 export const proxyProtocolPrefix = new RegExp(
   String.raw`^\s*\[wire:(1\|${alternatives(protocols)}\|${transportPattern}\|${alternatives(streamEndReasons)}?(?:\|${dispatchPattern})*)\]\s*`,
 );
@@ -36,9 +38,10 @@ export function serializeProxyProtocol({ downstreamProtocol, downstreamTransport
   const fields = ['1', downstreamProtocol, downstreamTransport, streamEndReason ?? ''];
   if (!protocols.has(downstreamProtocol) || !transports.has(downstreamTransport)
     || (streamEndReason != null && !streamEndReasons.has(streamEndReason))) return '';
-  for (const { endpoint, transport, retryReason } of dispatches) {
+  for (const { endpoint, transport, retryReason, requestBody } of dispatches) {
     if (!endpoints.has(endpoint) || !transports.has(transport) || (retryReason && !retryReasons.has(retryReason))) return '';
-    fields.push([endpoint, transport, retryReason ?? ''].join(','));
+    if (requestBody && !bodyModes.has(requestBody)) return '';
+    fields.push([endpoint, transport, retryReason ?? '', ...(requestBody ? [requestBody] : [])].join(','));
   }
   return `[wire:${fields.join('|')}]`;
 }
@@ -48,8 +51,8 @@ function parseProxyProtocol(raw) {
   const dispatches = [];
   const reasons = new Set();
   for (const entry of entries) {
-    const [endpoint, transport, retryReason] = entry.split(',');
-    dispatches.push({ endpoint, transport, ...(retryReason ? { retryReason } : {}) });
+    const [endpoint, transport, retryReason, requestBody] = entry.split(',');
+    dispatches.push({ endpoint, transport, ...(retryReason ? { retryReason } : {}), ...(requestBody ? { requestBody } : {}) });
     if (retryReason) reasons.add(retryReason);
   }
   const last = dispatches.at(-1);

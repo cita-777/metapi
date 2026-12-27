@@ -12,7 +12,7 @@ import { usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import { eq } from 'drizzle-orm';
 import { appendSessionTokenRebindHint, isTokenExpiredError, NEW_API_INVALID_PROFILE } from './alertRules.js';
 import { recordTokenExpired } from './alertService.js';
-import { balanceFailureMessage } from './failureReasonService.js';
+import { balanceFailureMessage, type BalanceSkipReason } from './failureReasonService.js';
 import {
   buildStoredSub2ApiSubscriptionSummary,
   getSub2ApiAuthFromExtraConfig,
@@ -200,7 +200,12 @@ async function fetchTodayIncomeFromLogs(params: {
   return Math.round(totalIncome * 1_000_000) / 1_000_000;
 }
 
-export async function refreshBalance(accountId: number, expectedIdentityRevision?: number) {
+// 跳过时保留旧金额供单个查询兼容使用，不能用它推算奖励或报告刷新成功。
+type BalanceRefreshResult =
+  | (BalanceInfo & { skipped?: false })
+  | { skipped: true; reason: BalanceSkipReason; balance: number; used: number; quota: number };
+
+export async function refreshBalance(accountId: number, expectedIdentityRevision?: number): Promise<BalanceRefreshResult | null> {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -214,7 +219,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   const site = rows[0].sites;
   if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) return null;
 
-  const skipped = (reason: 'site_disabled' | 'proxy_only' | 'identity_changed') => ({
+  const skipped = (reason: BalanceSkipReason) => ({
     balance: account.balance ?? 0,
     used: account.balanceUsed ?? 0,
     quota: account.quota ?? 0,
@@ -430,7 +435,7 @@ export async function refreshAllBalances() {
     rows.map(async (account) => {
       try {
         const info = await refreshBalance(account.id);
-        results.push({ accountId: account.id, balance: info?.balance ?? null });
+        results.push({ accountId: account.id, balance: info && !info.skipped ? info.balance : null });
       } catch (error) {
         console.warn(`[Balance] 批量刷新账号 #${account.id} 的余额失败`, error instanceof Error ? error.name : typeof error);
         results.push({ accountId: account.id, balance: null });

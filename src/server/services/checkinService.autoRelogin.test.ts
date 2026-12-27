@@ -472,9 +472,12 @@ describe('checkinService auto relogin', () => {
   });
 
   it.each([
-    [new Date().toISOString(), 2.5],
-    ['2000-01-01T00:00:00.000Z', undefined],
-  ])('uses only a fresh balance snapshot for an inferred reward (%s)', async (lastBalanceRefresh, expectedReward) => {
+    [new Date().toISOString(), undefined, 2.5],
+    ['2000-01-01T00:00:00.000Z', undefined, undefined],
+    [new Date().toISOString(), 'identity_changed', undefined],
+    [new Date().toISOString(), 'site_disabled', undefined],
+    [new Date().toISOString(), 'proxy_only', undefined],
+  ] as const)('签到仅在基准余额新鲜且本次刷新未跳过时推算奖励（%s，%s）', async (lastBalanceRefresh, skipReason, expectedReward) => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -496,11 +499,14 @@ describe('checkinService auto relogin', () => {
     ]);
 
     adapterMock.checkin.mockResolvedValue({ success: true, message: 'checkin success' });
-    refreshBalanceMock.mockResolvedValue({ balance: 12.5, used: 0, quota: 12.5 });
+    refreshBalanceMock.mockResolvedValue({
+      balance: 12.5, used: 0, quota: 12.5, ...(skipReason && { skipped: true, reason: skipReason }),
+    });
 
     const { checkinAccount } = await import('./checkinService.js');
     await checkinAccount(13);
 
+    expect(refreshBalanceMock).toHaveBeenCalledOnce();
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.reward).toBe(expectedReward === undefined ? undefined : String(expectedReward));
   });

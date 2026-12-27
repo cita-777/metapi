@@ -10,6 +10,14 @@
 | 调整响应体读取 | `withApiResponse` 在结束时清理上下文。文件请求收到响应头后仍要覆盖正文读取超时（`src/web/apiTransport.ts:188`、`src/web/apiTransport.ts:198`、`src/web/api.test.ts:414`）。 |
 | 切换会话 | 校验 `isCurrentAuthSession`，阻止旧请求继续提交事件或影响新会话。覆盖退出、事件间切换和延迟失败（`src/web/api.ts:80`、`src/web/api.test.ts:382`、`src/web/api.test.ts:473`、`src/web/api.test.ts:494`）。 |
 
+## 站点原始内容开关
+
+两个站点编辑器共用布尔字段 `preserveOriginalContent`，展示「同协议时保留原始内容」。新版入口位于「代理和请求头」。说明须写明仅普通 API Key、同协议、当前只保留请求、模型映射只改模型、改写或必要兼容时回退，以及不补用量参数可能使费用缺失。详见[代理运行规范](../backend/proxy-runtime.md#同协议保留原始请求)。
+
+- `POST /api/sites` 可选，`PUT /api/sites/:id` 省略保留旧值。普通站点接口与 `?view=management` 投影读回同一字段。启用传 `{"preserveOriginalContent":true}`，关闭要显式传 `false`。字符串 `"true"`、数字和 null 返回 400。
+- `sites.preserve_original_content` 非空，默认 false。旧库升级和旧备份缺项均为关闭。新备份保留显式布尔值，演示记录和新增表单默认关闭。沿用普通站点写权限，不能通过 OAuth 专用写入修改。
+- `managementResources.test.ts` 与 `backupService.test.ts` 验证读写、无效类型和新旧备份。原版 `sites.ordinary-writes.test.tsx` 与新版 `resources.test.tsx` 验证控件、提交与回显。两个界面共用英文词条。
+
 ## V2g 资源刷新
 
 用 `useDomainResource` 绑定资源与所属领域。加载函数向 API 传递取消信号，变更后用 `invalidateDomains` 指明刷新范围（`src/web/v2g/src/app/domainResources.ts:40`、`src/web/v2g/src/app/domainResources.ts:72`、`src/web/v2g/src/pages/management/resourceQueries.ts:12`）。

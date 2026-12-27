@@ -19,6 +19,7 @@ ALTER TABLE "route_channels" ADD COLUMN "sort_order" INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE "route_channels" ALTER COLUMN "total_latency_ms" TYPE BIGINT;
 ALTER TABLE "site_day_usage" ALTER COLUMN "total_tokens" TYPE BIGINT, ALTER COLUMN "total_latency_ms" TYPE BIGINT;
 ALTER TABLE "site_hour_usage" ALTER COLUMN "total_tokens" TYPE BIGINT, ALTER COLUMN "total_latency_ms" TYPE BIGINT;
+ALTER TABLE "sites" ADD COLUMN "preserve_original_content" BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE "token_routes" ADD COLUMN "routing_config" JSONB;
 CREATE UNIQUE INDEX "insight_day_usage_dimensions_unique" ON "insight_day_usage" ("local_day", "site_id_snapshot", "platform_snapshot", "access_type", "model");
 CREATE INDEX "insight_day_usage_day_access_idx" ON "insight_day_usage" ("local_day", "access_type");

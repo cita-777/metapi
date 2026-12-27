@@ -1,3 +1,4 @@
+import { prepareOriginalRequest, serializeProxyRequest, type ProxyPost } from '../originalRequest.js';
 import { isDirectGeminiFamilyPlatform, supportsPublicGeminiModelList } from '../../services/channelProtocolSupport.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
@@ -12,7 +13,7 @@ import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../se
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
-import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
+import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
 import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
@@ -52,6 +53,7 @@ import {
   startSurfaceProxyDebugTrace,
 } from '../../services/proxyDebugTraceRuntime.js';
 import {
+  buildSurfacePostInit,
   getSurfaceRequestFailure,
   handleSurfaceStreamReadError,
   recordMeteredSurfaceOutcome,
@@ -484,7 +486,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           if (isGeminiCliDownstream && isStreamAction) query.set('alt', 'sse');
           const channelProxyUrl = resolveChannelProxyUrl(selected.site, selected.account.extraConfig);
           const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url, retryReason?: 'oauth_refresh') => {
-            const requestBody = isInternalGemini
+            const processedBody = isInternalGemini
               ? (
                 isCountTokensAction
                   ? { request: normalizedBody }
@@ -495,7 +497,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                   })
               )
               : normalizedBody;
-            const requestHeaders = isInternalGemini
+            const processedHeaders: Record<string, string> = isInternalGemini
               ? {
                 'Content-Type': 'application/json',
                 ...(internalGeminiAction === 'streamGenerateContent' ? { Accept: 'text/event-stream' } : {}),
@@ -505,15 +507,34 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               : {
                 'Content-Type': 'application/json',
               };
-            const targetUrl = isInternalGemini
+            const outgoing = prepareOriginalRequest<ProxyPost>({
+              path: upstreamPath, headers: processedHeaders, body: processedBody, retryReason,
+            }, {
+              request, selected, downstreamPath, requestedModel, model: actualModel,
+              session: isInternalGemini || isGeminiCliDownstream,
+            });
+            const { body: requestBody, headers: requestHeaders } = outgoing;
+            const preserve = outgoing.requestBody === 'original' || outgoing.requestBody === 'model';
+            let targetUrl = isInternalGemini
               ? `${siteApiBaseUrl}${upstreamPath}`
               : geminiGenerateContentTransformer.resolveActionUrl(
                 siteApiBaseUrl,
                 apiVersion,
                 actualModelAction,
                 selected.tokenValue,
-                query.toString(),
+                preserve ? '' : query.toString(),
               );
+            if (preserve) {
+              const target = new URL(targetUrl);
+              const params = request.query as Record<string, string | string[]>;
+              for (const name of ['alt', 'fields', 'prettyPrint', '$.xgafv']) {
+                const values = params[name];
+                if (values === undefined) continue;
+                target.searchParams.delete(name);
+                for (const value of Array.isArray(values) ? values : [values]) target.searchParams.append(name, value);
+              }
+              targetUrl = target.href;
+            }
             const runtimeExecutor = isInternalGemini ? 'antigravity' : 'default';
 
             return {
@@ -529,11 +550,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                     targetUrl,
                     signal,
                     request: {
-                      retryReason,
+                      ...outgoing,
                       endpoint: 'chat',
-                      path: upstreamPath,
-                      headers: requestHeaders,
-                      body: requestBody as Record<string, unknown>,
                       runtime: {
                         executor: 'antigravity',
                         geminiEnvelope: 'gemini-cli',
@@ -543,23 +561,19 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                         action: internalGeminiAction,
                       },
                     },
-                    buildInit: async (_requestUrl, requestForFetch) => withSiteRecordProxyRequestInit(selected.site, {
-                      method: 'POST',
-                      headers: requestForFetch.headers,
-                      body: JSON.stringify(requestForFetch.body),
-                    }, channelProxyUrl),
+                    buildInit: (_requestUrl, requestForFetch) => buildSurfacePostInit(selected.site, requestForFetch, channelProxyUrl),
                   })
                   : dispatchTrace.fetch(upstreamPath, targetUrl, {
-                    method: 'POST',
-                    headers: requestHeaders,
-                    body: JSON.stringify(requestBody),
+                    ...(preserve
+                      ? buildSurfacePostInit(selected.site, outgoing, channelProxyUrl)
+                      : { method: 'POST', headers: requestHeaders, body: serializeProxyRequest(outgoing) }),
                     signal,
-                  }, retryReason)
+                  }, retryReason, outgoing.requestBody)
               ),
             };
           };
 
-          let directDispatchState = buildDirectDispatchState();
+          let directDispatchState!: ReturnType<typeof buildDirectDispatchState>;
           const dispatchWithObservedFirstByte = async () => fetchWithObservedFirstByte(
             (signal) => directDispatchState.dispatch(signal),
             {
@@ -818,11 +832,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             signal,
             dispatchTrace,
             request: compatibilityRequest,
-            buildInit: async (_requestUrl, requestForFetch) => withSiteRecordProxyRequestInit(selected.site, {
-              method: 'POST',
-              headers: requestForFetch.headers,
-              body: JSON.stringify(requestForFetch.body),
-            }, channelProxyUrl),
+            buildInit: (_requestUrl, requestForFetch) => buildSurfacePostInit(selected.site, requestForFetch, channelProxyUrl),
           })
         );
         const endpointStrategy = createChatEndpointStrategy({
@@ -845,6 +855,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           firstByteTimeoutMs,
           endpointCandidates,
           buildRequest: (endpoint) => buildEndpointRequest(endpoint),
+          prepareRequest: (built) => prepareOriginalRequest(built, {
+            request, selected, downstreamPath, requestedModel, model: actualModel, session: isGeminiCliDownstream,
+          }),
           dispatchRequest,
           tryRecover: endpointStrategy.tryRecover,
           shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(

@@ -37,6 +37,8 @@ New API 系只在响应缺少用量时查 `/api/log/self`，保留原来的耗�
 
 ## 协议与实际发送次数
 
+- 每次派发的 `端点,传输方式,重试原因` 后可选第 4 项 `requestBody`。站点关闭时省略。例子 `[wire:1|messages|http||/v1/messages,http,,original|/v1/messages,http,body,retry]` 记录首发原样、第二次按兼容规则重发。仅改模型记 `model`，其余使用固定处理原因，禁止写入参数值。两代详情共用 `protocolFacts`，历史记录缺项时不显示正文处理信息。更新枚举时同步验证跨库搜索、详情和旧前缀。
+
 - 日志仍按原有尝试边界写入。协议观测使用 `errorMessage` 中版本化的 `[wire:…]` 元信息，跨端解析由 `src/shared/proxyLogMeta.js` 负责。两代日志接口通过 `projectProxyLogMessage` 将协议数据单独返回，保留原消息格式。没有元信息的历史记录不推算协议、转换或次数。已有尝试但没有发出模型请求时为 0 次，上游字段为空。
 - 为兼容跨库恢复，所有数据库都按 MySQL `TEXT` 的 65,535 字节上限检查含协议前缀的完整 UTF-8 消息。超限时只省略协议前缀，不截断原有消息。原消息本身超限时沿用数据库原有行为。
 - `composeProxyLogMessage` 只用 `parseProxyLogFields` 提取客户端、会话、路径和用量来源等旧标签。原始报错即使以合法的 `[wire:1|…]` 开头也要保留。只有读取已存储的日志时才由 `parseProxyLogMetadata` 解析最前面一段有效协议记录。展示与三种数据库搜索共用 `proxyProtocolPrefix`，列表、汇总与 CSV 共用 `buildInsightLogFilter`，在分页前过滤。备份仍保留存储原文。

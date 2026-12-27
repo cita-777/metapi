@@ -46,6 +46,7 @@ type SiteProxyQueryRow = {
   useSystemProxy: boolean | null;
   customHeaders: unknown;
   customHeadersOverrideRequestHeaders: boolean | null;
+  preserveOriginalContent: boolean;
 };
 
 type ParsedSiteProxyInput = {
@@ -65,6 +66,7 @@ let siteProxyCache: {
   loadedAt: number;
   rows: SiteProxyRow[];
   systemProxyUrl: string | null;
+  hasOriginalContent?: boolean;
 } = {
   loadedAt: 0,
   rows: [],
@@ -131,6 +133,7 @@ async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxyRow[
           proxyUrl: schema.sites.proxyUrl,
           useSystemProxy: schema.sites.useSystemProxy,
           customHeaders: schema.sites.customHeaders,
+          preserveOriginalContent: schema.sites.preserveOriginalContent,
           customHeadersOverrideRequestHeaders: schema.sites.customHeadersOverrideRequestHeaders,
         })
         .from(schema.sites)
@@ -161,6 +164,7 @@ async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxyRow[
         customHeaders: row.customHeaders ?? null,
         customHeadersOverrideRequestHeaders: !!row.customHeadersOverrideRequestHeaders,
       })),
+      hasOriginalContent: rows.some((row) => row.preserveOriginalContent === true),
       systemProxyUrl: parsedSystemProxyUrl,
     };
   } catch {
@@ -361,6 +365,12 @@ export function parseSiteProxyUrlInput(input: unknown): ParsedSiteProxyInput {
     valid: true,
     proxyUrl: normalized,
   };
+}
+
+// 解析请求时尚未选路。只用于决定是否延长正文的生命周期，发送时仍检查实际站点。
+export async function hasOriginalContentSite(): Promise<boolean> {
+  await getCachedSiteProxyRows();
+  return siteProxyCache.hasOriginalContent === true;
 }
 
 export function invalidateSiteProxyCache(): void {

@@ -267,6 +267,13 @@
       "when": 1798282446524,
       "tag": "0037_usage_counter_range",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1798334977127,
+      "tag": "0038_preserve_original_content",
+      "breakpoints": true
     }
   ]
 }

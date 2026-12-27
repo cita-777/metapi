@@ -11,6 +11,7 @@ export function managementSite(scenario: Scenario, index: number): ManagementSit
     isPinned: false, sortOrder: index, globalWeight: 1,
     maxConcurrency: scenario === 'ExtremeNumbers' ? 999999999 : 0, useSystemProxy: false,
     externalCheckinUrl: null, checkinPreset: 'auto', checkinDetection: null,
+    preserveOriginalContent: false,
     customHeadersOverrideRequestHeaders: false, postRefreshProbeEnabled: false,
     postRefreshProbeModel: '', postRefreshProbeScope: 'single', postRefreshProbeLatencyThresholdMs: 0,
     apiEndpoints: [], accountCount: 1, totalBalance: item.amount, hasProxy: false, hasCustomHeaders: false,

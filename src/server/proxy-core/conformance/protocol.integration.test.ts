@@ -317,7 +317,7 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
   });
   const url = await upstream.listen({ host: '127.0.0.1', port: 0 });
   const other = await harness.fixture('openai', [{ url, sourceModel }]);
-  const current = await harness.fixture('openai', [{ url, sourceModel }]);
+  const current = await harness.fixture('openai', [{ url, sourceModel, preserveOriginalContent: true }]);
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
     headers: {
       authorization: 'Bearer ' + current.key.key, 'x-api-key': other.key.key, 'x-goog-api-key': other.key.key,
@@ -343,7 +343,9 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
       supportedModels: [other.model], usedRequests: 0, usedCost: 0,
     });
     const detail = await completedTrace(current.model);
-    const logs = JSON.stringify([await current.logs(), detail]);
+    const currentLogs = await current.logs();
+    expect(parseProxyLogMetadata(currentLogs[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: 'session' }]);
+    const logs = JSON.stringify([currentLogs, detail]);
     const recorded = JSON.parse(detail.trace.requestHeadersJson!);
     expect(recorded).toHaveProperty('thread-id', 'ws-thread');
     expect(recorded).not.toHaveProperty('content-encoding');

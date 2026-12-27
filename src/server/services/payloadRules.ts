@@ -402,20 +402,21 @@ export function parsePayloadRulesConfigInput(value: unknown): PayloadRulesParseR
   };
 }
 
-export function applyPayloadRules(input: {
+type PayloadRuleContext = {
   rules: PayloadRulesConfig;
-  payload: Record<string, unknown>;
   modelName?: string;
   requestedModel?: string;
   protocol?: string;
   siteId?: number;
-}): Record<string, unknown> {
+};
+
+function payloadRuleMatcher(input: PayloadRuleContext) {
   const candidates = Array.from(new Set(
     [input.modelName, input.requestedModel]
       .map((value) => value?.trim() ?? '')
       .filter((value) => value.length > 0),
   ));
-  if (candidates.length <= 0) return input.payload;
+  if (candidates.length <= 0) return null;
 
   const rules = input.rules;
   const hasAnyRules = rules.default.length > 0
@@ -423,14 +424,26 @@ export function applyPayloadRules(input: {
     || rules.override.length > 0
     || rules.overrideRaw.length > 0
     || rules.filter.length > 0;
-  if (!hasAnyRules) return input.payload;
+  if (!hasAnyRules) return null;
 
   const raw = input.protocol?.trim().toLowerCase() ?? '';
   const protocols = [raw, normalizePlatformAlias(raw)];
   if (input.siteId && hasLegacyPayloadProtocol({ id: input.siteId, platform: raw })) {
     protocols.push(LEGACY_PAYLOAD_PROTOCOL);
   }
-  const matches = (models: PayloadRuleModel[]) => models.some((rule) => modelRuleMatches(rule, protocols, candidates));
+  return (models: PayloadRuleModel[]) => models.some((rule) => modelRuleMatches(rule, protocols, candidates));
+}
+
+export function matchesPayloadRules(input: PayloadRuleContext): boolean {
+  const matches = payloadRuleMatcher(input);
+  return !!matches && Object.values(input.rules).some((group) =>
+    group.some((rule: PayloadValueRule | PayloadFilterRule) => matches(rule.models)));
+}
+
+export function applyPayloadRules(input: PayloadRuleContext & { payload: Record<string, unknown> }): Record<string, unknown> {
+  const matches = payloadRuleMatcher(input);
+  if (!matches) return input.payload;
+  const { rules } = input;
   const original = cloneJsonValue(input.payload);
   const output = cloneJsonValue(input.payload);
   const appliedDefaults = new Set<string>();

@@ -1,7 +1,8 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import type { ProxyProtocol } from '../../shared/proxyLogMeta.js';
 import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
 import { asTrimmedString, isNonNullObject } from '../shared/values.js';
-import { headerValueToString, getInputHeader, isCredentialHeader, withoutConnectionHeaders } from '../shared/headers.js';
+import { headerValueToString, getInputHeader, isCredentialHeader, isHopByHopHeader, withoutConnectionHeaders } from '../shared/headers.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { resolveProviderProfile } from '../proxy-core/providers/registry.js';
 import { config } from '../config.js';
@@ -38,17 +39,6 @@ function resolveRequestedModelForPayloadRules(input: {
   );
 }
 
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
-
 const BLOCKED_PASSTHROUGH_HEADERS = new Set([
   'host',
   'content-type',
@@ -62,16 +52,15 @@ const BLOCKED_PASSTHROUGH_HEADERS = new Set([
   'sec-websocket-version',
   'sec-websocket-extensions',
 ]);
+const COMMON_CLIENT_HEADERS = new Set(['accept', 'accept-language', 'user-agent']);
 const GENERIC_PASSTHROUGH_ALLOWED_HEADERS = new Set([
-  'accept',
-  'accept-language',
+  ...COMMON_CLIENT_HEADERS,
   'conversation-id',
   'conversation_id',
   'openai-beta',
   'originator',
   'session-id',
   'session_id',
-  'user-agent',
   'x-codex-beta-features',
   'x-codex-turn-metadata',
   'x-codex-turn-state',
@@ -87,23 +76,23 @@ function isPrivateProtocolHeader(key: string) {
   return isCredentialHeader(key) || /-(?:forwarded(?:-for)?|real-ip|connecting-ip)$/.test(key);
 }
 
-function shouldSkipPassthroughHeader(key: string): boolean {
-  if (HOP_BY_HOP_HEADERS.has(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
+function shouldSkipPassthroughHeader(key: string, allowed: ReadonlySet<string>): boolean {
+  if (isHopByHopHeader(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
   if (METAPI_INTERNAL_HEADER_BLOCKLIST.has(key)) return true;
   if (key.startsWith('x-metapi-')) return true;
-  if (!GENERIC_PASSTHROUGH_ALLOWED_HEADERS.has(key)) return true;
-  return false;
+  return !allowed.has(key);
 }
 
 function extractSafePassthroughHeaders(
   headers?: Record<string, unknown>,
+  allowed = GENERIC_PASSTHROUGH_ALLOWED_HEADERS,
 ): Record<string, string> {
   if (!headers) return {};
 
   const forwarded: Record<string, string> = {};
   for (const [rawKey, rawValue] of Object.entries(headers)) {
     const key = rawKey.toLowerCase();
-    if (!key || shouldSkipPassthroughHeader(key)) continue;
+    if (!key || shouldSkipPassthroughHeader(key, allowed)) continue;
 
     const value = headerValueToString(rawValue);
     if (!value) continue;
@@ -115,18 +104,18 @@ function extractSafePassthroughHeaders(
 
 function extractClaudePassthroughHeaders(
   headers?: Record<string, unknown>,
-  includeProtocolHeaders = true,
+  mode: 'messages' | 'converted' | 'original' = 'messages',
 ): Record<string, string> {
   if (!headers) return {};
 
   const forwarded: Record<string, string> = {};
   const userAgent = getInputHeader(headers, 'user-agent');
-  if (userAgent?.toLowerCase().startsWith('claude-cli/')) {
-    forwarded['user-agent'] = userAgent;
+  if (mode === 'original' || userAgent?.toLowerCase().startsWith('claude-cli/')) {
+    if (userAgent) forwarded['user-agent'] = userAgent;
     const app = getInputHeader(headers, 'x-app');
     if (app) forwarded['x-app'] = app;
   }
-  if (!includeProtocolHeaders) return forwarded;
+  if (mode === 'converted') return forwarded;
   for (const [rawKey, rawValue] of Object.entries(headers)) {
     const key = rawKey.toLowerCase();
     const shouldForward = (
@@ -171,6 +160,7 @@ function extractResponsesPassthroughHeaders(
 
 function extractCodexPassthroughHeaders(
   headers?: Record<string, unknown>,
+  includeExclusions = false,
 ): Record<string, string> {
   if (!headers) return {};
 
@@ -180,6 +170,7 @@ function extractCodexPassthroughHeaders(
     const shouldForward = (
       key === 'version'
       || key === 'x-responsesapi-include-timing-metrics'
+      || (includeExclusions && (key === 'x-codex-exclude' || key === 'x-codex-exclude-stream-fields'))
     );
     if (!shouldForward) continue;
 
@@ -189,6 +180,39 @@ function extractCodexPassthroughHeaders(
   }
 
   return forwarded;
+}
+
+// 复用常规流程的客户端标识提取规则，不引入提供方生成的默认身份。
+export function buildOriginalRequestHeaders(
+  source: Record<string, unknown>,
+  protocol: ProxyProtocol,
+  tokenValue: string,
+): Record<string, string> {
+  const safe = withoutConnectionHeaders(source);
+  const result = extractSafePassthroughHeaders(
+    safe,
+    protocol === 'chat' || protocol === 'responses' ? GENERIC_PASSTHROUGH_ALLOWED_HEADERS : COMMON_CLIENT_HEADERS,
+  );
+  result['content-type'] = 'application/json';
+  if (protocol === 'messages') {
+    Object.assign(result, extractClaudePassthroughHeaders(safe, 'original'));
+    result['anthropic-version'] ??= '2023-06-01';
+    result['x-api-key'] = tokenValue;
+  } else if (protocol === 'gemini') {
+    const client = getInputHeader(safe, 'x-goog-api-client');
+    if (client) result['x-goog-api-client'] = client;
+  } else {
+    if (protocol === 'responses') {
+      Object.assign(
+        result,
+        extractResponsesPassthroughHeaders(safe),
+        extractCodexResponsesIdentity(safe),
+        extractCodexPassthroughHeaders(safe, true),
+      );
+    }
+    result.authorization = `Bearer ${tokenValue}`;
+  }
+  return result;
 }
 
 function extractClaudeBetasFromBody(body: Record<string, unknown>): {
@@ -602,7 +626,10 @@ export function buildUpstreamEndpointRequest(input: {
   }
 
   if (input.endpoint === 'messages') {
-    const claudeHeaders = extractClaudePassthroughHeaders(downstreamHeaders, input.downstreamFormat === 'claude');
+    const claudeHeaders = extractClaudePassthroughHeaders(
+      downstreamHeaders,
+      input.downstreamFormat === 'claude' ? 'messages' : 'converted',
+    );
     const anthropicVersion = (
       claudeHeaders['anthropic-version']
       || '2023-06-01'

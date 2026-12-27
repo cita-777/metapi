@@ -92,6 +92,7 @@ const site = (id: number): ManagementSite => ({
   externalCheckinUrl: null,
   checkinPreset: "none",
   checkinDetection: null,
+  preserveOriginalContent: false,
   customHeadersOverrideRequestHeaders: false,
   postRefreshProbeEnabled: false,
   postRefreshProbeModel: "",

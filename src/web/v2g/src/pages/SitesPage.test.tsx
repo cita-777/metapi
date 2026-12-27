@@ -410,6 +410,22 @@ describe('批量操作', () => {
 });
 
 describe('连接的更多操作', () => {
+  it.each(['刷新余额', '检测状态'])('连接或站点设置变更时，%s提示重试而不显示成功', async (item) => {
+    const message = '连接或站点设置已变更，请重新刷新';
+    server.on({
+      'POST /api/accounts/:id/balance': reply(409, { message }),
+      'POST /api/accounts/health/refresh': {
+        success: true, summary: { skipped: 1, success: 0, failed: 0 },
+        results: [{ accountId: 21, status: 'skipped', state: 'unknown', reason: 'identity_changed', message }],
+      },
+    });
+    open();
+    await wall();
+    await chooseFromMenu('远山账号', item);
+    expect(await alertText()).toContain(message);
+    expect(screen.queryByText(/余额已刷新|状态检测已完成/)).toBeNull();
+  });
+
   it.each<[string, string, string, unknown, string]>([
     ['刷新余额', 'POST /api/accounts/:id/balance', 'POST /api/accounts/21/balance', { success: true }, '余额已刷新'],
     ['签到', 'POST /api/checkin/trigger/:id', 'POST /api/checkin/trigger/21', { success: true }, '签到已完成'],
