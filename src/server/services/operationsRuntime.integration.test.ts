@@ -25,6 +25,27 @@ beforeEach(async()=>{
 afterAll(()=>{if(originalDataDir===undefined){delete process.env.DATA_DIR;return;}process.env.DATA_DIR=originalDataDir;});
 
 describe('operations runtime persistence',()=>{
+  it('按每美元人民币设置折算汇率，偏好备份往返，旧偏好恢复默认值', async () => {
+    expect(config.balanceCnyPerUsd).toBe(7);
+    for (const value of [0, -1, 0.99, 100.01, Infinity, NaN, null, '7']) {
+      await expect(runtime.saveRuntimeSettings({ balanceCnyPerUsd: value }, '')).rejects.toThrow();
+    }
+    for (const value of [1, 100, 7.25]) {
+      expect(await runtime.saveRuntimeSettings({ balanceCnyPerUsd: value }, '')).toMatchObject({ balanceCnyPerUsd: value });
+    }
+    const saved = await backup.exportBackup('preferences');
+    if (!('preferences' in saved)) throw new Error('缺少偏好备份');
+    expect(saved.preferences.settings).toContainEqual({ key: 'balance_cny_per_usd', value: 7.25 });
+    const restore = async (settings: typeof saved.preferences.settings) => backup.importBackup({ ...saved, preferences: { settings } });
+    await expect(restore([{ key: 'balance_cny_per_usd', value: 0 }])).rejects.toThrow('每 1 美元兑换人民币');
+    expect(config.balanceCnyPerUsd).toBe(7.25);
+    await restore([]);
+    expect(config.balanceCnyPerUsd).toBe(7);
+    expect((await runtime.readRuntimeSettings()).persistedValues.balanceCnyPerUsd).toBe(7);
+    await restore(saved.preferences.settings);
+    expect(config.balanceCnyPerUsd).toBe(7.25);
+  });
+
   it('records the UTC time of the runtime settings update', async ({ onTestFinished }) => {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2012-03-04T05:06:07.890Z') });
     onTestFinished(() => { vi.useRealTimers(); });
@@ -53,7 +74,7 @@ describe('operations runtime persistence',()=>{
     expect((await runtime.retryPendingRuntimeSettings()).pendingFields).toEqual([]);
   });
   it('hydrates all new fields from persisted values and applies the same values from a backup',async()=>{
-    const fields={workspaceName:'science',checkinEnabled:false,notifyEnabled:false,notifyErrors:false,notifyBalance:true,notifyBalanceThresholdUsd:2.5,proxyRequestTimeoutSec:30,proxyGlobalConcurrencyLimit:3,proxyMaxChannelAttempts:1,defaultRoutePreset:'cost'};
+    const fields={workspaceName:'science',balanceCnyPerUsd:7.35,checkinEnabled:false,notifyEnabled:false,notifyErrors:false,notifyBalance:true,notifyBalanceThresholdUsd:2.5,proxyRequestTimeoutSec:30,proxyGlobalConcurrencyLimit:3,proxyMaxChannelAttempts:1,defaultRoutePreset:'cost'};
     await runtime.saveRuntimeSettings(fields,'127.0.0.1');const saved=await backup.exportBackup('preferences');
     Object.assign(config,structuredClone(baseline.config));const hydration=await import('../runtimeSettingsHydration.js');
     const rows:Array<{key:string;value:string}>=await database.db.select().from(database.schema.settings).all();hydration.applyRuntimeSettings(new Map(rows.map((row)=>[row.key,row.value])));expect(config).toMatchObject(fields);

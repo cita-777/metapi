@@ -9,6 +9,13 @@ export function summarizeError(error: unknown, fallback: string): string {
   return String(error || fallback);
 }
 
+export function parseStatusFromFailureMessage(message: string): number | null {
+  const matched = message.match(/\bHTTP\s+(\d{3})\b/i);
+  if (!matched) return null;
+  const status = Number.parseInt(matched[1] || '', 10);
+  return Number.isFinite(status) ? status : null;
+}
+
 export function summarizeTaskError(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   if (typeof error === 'string' && error.trim()) return error.trim();

@@ -4,7 +4,7 @@ import { ApiError, api, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { isRecord } from '../../../../valueHelpers';
-import { commandResult, commandWarnings, coverageRows, waitForTask } from '../../../../domain/commandResult';
+import { commandResult, commandWarnings, coverageRows, waitForCommandTasks } from '../../../../domain/commandResult';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
 import type { ManagementAccount } from '../../../../../shared/managementResources';
 
@@ -130,15 +130,18 @@ export function useResourceAction() {
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       const record = commandResult(result);
       invalidateDomains(domains, session);
-      const { jobId } = record;
-      if (typeof jobId === 'string') setNotice(typeof record.message === 'string' ? record.message : '任务已开始，正在等待结果…');
-      const taskResult = typeof jobId === 'string' ? await waitForTask(() => api.getTask(jobId, { signal }), signal) : null;
+      const jobs = waitForCommandTasks(record, api.getTask, signal);
+      if (jobs) setNotice(record.batch ? '连接已保存，正在初始化，可以先关闭'
+        : typeof record.message === 'string' ? record.message : '任务已开始，正在等待结果…');
+      const completion = jobs ? await jobs : null;
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
-      if (taskResult) invalidateDomains(domains, session);
+      if (completion) invalidateDomains(domains, session);
+      const taskResult = completion?.taskResult;
       const completed = taskResult ?? record;
       const warnings = commandWarnings(completed);
-      const success = warnings.length > 0 ? '' : completedMessage(completed, message);
+      const success = warnings.length > 0 || completion?.batchWarning ? '' : completedMessage(completed, message);
       if (warnings.length > 0) setError(`部分操作未完成：${warnings.join('；')}`);
+      if (completion?.batchWarning) toast.info(completion.batchWarning);
       if (success) toast.success(success);
       return taskResult ? { ...result, taskResult } : result;
     } catch (failure) {
@@ -149,7 +152,8 @@ export function useResourceAction() {
       return undefined;
     } finally {
       pending.current = null;
-      if (!controller.signal.aborted && isCurrentAuthSession(session)) { setBusy(false); setNotice(''); }
+      // 会话切换后丢弃结果，但仍需结束当前操作的等待状态。
+      if (!controller.signal.aborted) { setBusy(false); setNotice(''); }
     }
   };
   const clearError = useCallback(() => setError(''), []);

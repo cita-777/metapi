@@ -1,4 +1,5 @@
 import { errorMessage } from '../shared/errors.js';
+import { balanceSkipMessages, initialBalanceWarning } from './failureReasonService.js';
 import { refreshBalance } from './balanceService.js';
 import {
   ensureDefaultTokenForAccount,
@@ -34,6 +35,7 @@ export async function convergeAccountMutation(input: {
   ensurePreferredTokenBeforeSync?: boolean;
   upstreamTokens?: UpstreamApiToken[];
   refreshBalance?: boolean;
+  initializing?: boolean;
   refreshModels?: boolean;
   allowInactiveModelRefresh?: boolean;
   rebuildRoutes?: boolean;
@@ -42,6 +44,7 @@ export async function convergeAccountMutation(input: {
   defaultTokenId: number | null;
   tokenSync: Awaited<ReturnType<typeof syncTokensFromUpstream>> | null;
   refreshedBalance: boolean;
+  balanceWarning?: string;
   refreshedModels: boolean;
   rebuiltRoutes: boolean;
   balanceResult: Awaited<ReturnType<typeof refreshBalance>> | null;
@@ -61,12 +64,14 @@ export async function convergeAccountMutation(input: {
 
   const { preferredApiToken, upstreamTokens, expectedIdentityRevision } = input;
   const defaultTokenOptions = { name: 'default', source: input.defaultTokenSource || 'manual', expectedIdentityRevision, ...(input.preferredApiTokenChosenByUser ? { chosenByUser: true } : {}) };
-  const runStep = async <T>(step: string, fn: () => Promise<T>): Promise<T | null> => {
+  let balanceWarning: string | undefined;
+  const runStep = async <T>(step: string, fn: () => Promise<T>, onFailure?: (error: unknown) => void): Promise<T | null> => {
     if (!input.continueOnError) return fn();
     try {
       return await fn();
     } catch (error) {
-      console.warn(`[AccountMutation] 账号 #${input.accountId} 的 ${step} 失败`, error instanceof Error ? error.name : typeof error);
+      if (onFailure) onFailure(error);
+      else console.warn(`[AccountMutation] 账号 #${input.accountId} 的 ${step} 失败`, error instanceof Error ? error.name : typeof error);
       return null;
     }
   };
@@ -103,12 +108,22 @@ export async function convergeAccountMutation(input: {
   }
 
   if (input.refreshBalance) {
-    const balanceResult = await runStep('refreshBalance', () => expectedIdentityRevision === undefined
-      ? refreshBalance(input.accountId)
-      : refreshBalance(input.accountId, expectedIdentityRevision));
+    const balanceResult = await runStep('refreshBalance', () =>
+      expectedIdentityRevision === undefined
+        ? refreshBalance(input.accountId)
+        : refreshBalance(input.accountId, expectedIdentityRevision),
+      input.initializing ? (error) => { balanceWarning = initialBalanceWarning(error); } : undefined);
     if (balanceResult) {
       result.balanceResult = balanceResult;
-      result.refreshedBalance = true;
+      if (balanceResult.skipped) {
+        if (input.initializing && balanceResult.reason === 'site_disabled') {
+          balanceWarning = '连接已保存，站点已禁用，未刷新余额';
+        } else if (input.initializing && balanceResult.reason === 'identity_changed') {
+          balanceWarning = `连接已保存，余额未刷新。${balanceSkipMessages.identity_changed}`;
+        }
+      } else {
+        result.refreshedBalance = true;
+      }
     }
   }
 
@@ -132,7 +147,7 @@ export async function convergeAccountMutation(input: {
     }
   }
 
-  return result;
+  return balanceWarning ? { ...result, balanceWarning } : result;
 }
 
 export async function refreshAccountCoverageBatch<TFailure>(input: {

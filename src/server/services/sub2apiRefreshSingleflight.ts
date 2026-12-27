@@ -11,7 +11,8 @@ type RefreshParams = {
 const refreshInFlight = new Map<string, Promise<Awaited<ReturnType<typeof refreshSub2ApiManagedSession>>>>();
 
 export async function refreshSub2ApiManagedSessionSingleflight(params: RefreshParams) {
-  const key = `${params.account.id}:${params.account.identityRevision}`;
+  const { account, site } = params;
+  const key = JSON.stringify([account.id, account.identityRevision, site.id, site.platform, site.url]);
   const existing = refreshInFlight.get(key);
   if (existing) {
     return existing;
