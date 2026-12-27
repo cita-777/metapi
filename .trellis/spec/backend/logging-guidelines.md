@@ -39,9 +39,25 @@ New API 系只在响应缺少用量时查 `/api/log/self`，保留原来的耗�
 
 - 日志仍按原有尝试边界写入。协议观测使用 `errorMessage` 中版本化的 `[wire:…]` 元信息，跨端解析由 `src/shared/proxyLogMeta.js` 负责。两代日志接口通过 `projectProxyLogMessage` 将协议数据单独返回，保留原消息格式。没有元信息的历史记录不推算协议、转换或次数。已有尝试但没有发出模型请求时为 0 次，上游字段为空。
 - 为兼容跨库恢复，所有数据库都按 MySQL `TEXT` 的 65,535 字节上限检查含协议前缀的完整 UTF-8 消息。超限时只省略协议前缀，不截断原有消息。原消息本身超限时沿用数据库原有行为。
-- 日志搜索只跳过开头第一段有效的协议元信息。保留旧前缀、正文中的同形文本和无法解析的记录。展示与三种数据库共用 `proxyProtocolPrefix`，列表、汇总与 CSV 共用 `buildInsightLogFilter`，在分页前过滤。备份仍保留存储原文。
+- `composeProxyLogMessage` 只用 `parseProxyLogFields` 提取客户端、会话、路径和用量来源等旧标签。原始报错即使以合法的 `[wire:1|…]` 开头也要保留。只有读取已存储的日志时才由 `parseProxyLogMetadata` 解析最前面一段有效协议记录。展示与三种数据库搜索共用 `proxyProtocolPrefix`，列表、汇总与 CSV 共用 `buildInsightLogFilter`，在分页前过滤。备份仍保留存储原文。
 - `ProxyDispatchTrace` 在模型 HTTP 请求与 WebSocket 请求帧发送时记录固定类别。禁止写入目标 URL、查询参数、动态模型路径、头值和正文。模型发现、定价、用量查询、刷新凭据和握手均不计数。传输方式变化与协议转换分别记录。
-- WebSocket 回退到 HTTP 时，仅在通道和实际账户都相同时合并发送次数。换通道或账户时只保留本次 HTTP 尝试的发送，不另补一行。重试原因由触发本次重发的分支决定。Gemini 按实际写回的响应区分 HTTP 与 SSE，保留原来的流式请求标记。
+- Codex WebSocket 已发送请求帧、尚未输出就回退到 HTTP 时，仅在通道和实际账户都相同时合并发送次数。如果改用其他通道或账户，或没有可用通道，先前的 WebSocket 发送不会单独写日志，也不计入 HTTP 日志。因此按日志累计的发送次数可能少算。重试原因由触发本次重发的分支决定。
 - `protocol.dispatches` 按实际发送顺序保留端点、传输方式和重试原因。面向客户端的上游摘要取最后一次发送。若一个日志包含多个端点，按端点分组即可核对每个端点的次数。流结束原因复用日志的终止判定。观测不能改变 `retryCount`、选路、计费、健康或用量累计。
 - `TokenRouter.countModelProtocolChannels` 批量匹配启用路由，复用实际模型映射、通道资格和下游策略。每个 OAuth 池只算一条通道。能力判断只读当前账户的有效端点记忆、明确的接口声明和提供方约束。排序偏好与错误中的建议不能证明支持。统计不触发上游请求。
 - 展示证据按站点、账户、派发时的 `identityRevision`、实际模型和实际端点隔离，跨客户端协议复用。成功结果保留 24 小时，明确不兼容的结果保留 6 小时，最多保留最近写入的 512 项。选路偏好仍按客户端协议与请求能力分区，Responses 回退到其他端点成功只更新展示证据。
+
+### 客户端传输与端点证据
+
+`writeSurfaceProxyLog` 默认记录 HTTP。Chat、Messages、Responses 和 Completions 通过 `sharedSurface` 核对是否已发出 SSE 响应头。保留请求标志 `isStream`，直接按它推断传输方式会把无通道的 JSON 错误误记为 SSE。WebSocket 生命周期仍覆盖内部 HTTP 请求的传输方式，Gemini 沿用实际返回的封装。
+
+| 场景 | 记录结果 |
+| --- | --- |
+| 请求流式输出，但没有可用通道，或开始输出前返回 JSON 错误 | `downstreamTransport=http`，`streamEndReason=null`。即使上游已经返回 SSE 也保留这两项 |
+| 已发出 SSE 响应头 | `downstreamTransport=sse`，正常结束记 `completed`，中途失败保留实际终止原因 |
+| 成功聚合上游 SSE 后返回 JSON | 上游为 SSE，客户端为 HTTP，保留上游流的 `completed` |
+| 工具参数错误、模型不存在、内容类型不符、原因不明的 404 或 415 | 保留原有证据，没有证据时仍为未知 |
+| 明确拒绝当前端点、要求改用其他端点、明确的路径 404、405 或 501 | 当前端点记为不支持。推荐的其他端点仍需独立证据 |
+
+`recordUpstreamEndpointFailure` 分开判断展示证据和选路屏蔽，不能把 `shouldBlockEndpointByError` 的结果直接写成不支持。`getCachedModelEndpointTypes` 只读取获取目录时与当前账户 `identityRevision` 相同且未满 10 分钟的声明。缺少代次或代次不同视为没有声明。旧请求晚到不能覆盖新代次的声明。价格和路由参考价仍按站点和账户缓存。
+
+回归用 `protocol.integration.test.ts` 对照客户端响应与落库日志，用 `stats.marketplace.test.ts` 核对协议通道数，用 `modelPricingService.test.ts` 让两代目录逆序返回。用 `routingInsightsService.test.ts` 和 `schemaParity.live.test.ts` 在隔离的 SQLite、MySQL、PostgreSQL 验证搜索能匹配原始报错中的协议文本。

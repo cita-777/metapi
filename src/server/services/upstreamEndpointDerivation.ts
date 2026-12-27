@@ -213,6 +213,7 @@ export async function resolveUpstreamEndpointCandidates(
     },
     account: {
       id: context.account.id,
+      identityRevision: context.account.identityRevision,
       accessToken: context.account.accessToken ?? null,
       apiToken: context.account.apiToken ?? null,
       extraConfig: context.account.extraConfig,

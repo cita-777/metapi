@@ -1,3 +1,4 @@
+import type { ServerResponse } from 'node:http';
 import type { ProxyTransport, StreamEndReason } from '../../shared/proxyLogMeta.js';
 import { ProxyDispatchTrace } from './proxyDispatchTrace.js';
 import type { ProxySourceSnapshot } from '../services/proxySourceSnapshot.js';
@@ -15,6 +16,7 @@ import type { DownstreamClientContext } from './downstreamClientContext.js';
 export type SurfaceProxyLog = {
   dispatchTrace?: ProxyDispatchTrace;
   downstreamTransport?: ProxyTransport;
+  downstreamResponse?: Pick<ServerResponse, 'headersSent' | 'getHeader'>;
   warningScope: string;
   selected: {
     sourceSnapshot?: ProxySourceSnapshot;
@@ -54,9 +56,13 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
     const terminationReason: StreamEndReason = stopped ? termination
       : input.attemptTimedOut ? 'timeout' : input.status === 'success' ? 'completed' : 'upstream_error';
     const trace = input.dispatchTrace ?? lifecycle?.websocketTrace ?? new ProxyDispatchTrace();
-    const transport = lifecycle?.websocketTrace ? 'websocket' : input.downstreamTransport ?? (input.isStream ? 'sse' : 'http');
+    // isStream 表示请求意图。仅预设 SSE 响应头时仍可能在开始输出前改为 JSON 错误。
+    const response = input.downstreamResponse;
+    const sseStarted = response?.headersSent && String(response.getHeader('content-type')).startsWith('text/event-stream');
+    const transport = lifecycle?.websocketTrace ? 'websocket' : input.downstreamTransport ?? (sseStarted ? 'sse' : 'http');
+    const failedBeforeStream = response && transport === 'http' && terminationReason !== 'completed';
     const normalizedErrorMessage = composeProxyLogMessage({
-      protocol: trace.take(input.downstreamPath, transport, terminationReason),
+      protocol: trace.take(input.downstreamPath, transport, failedBeforeStream ? null : terminationReason),
       clientKind: input.clientContext?.clientKind && input.clientContext.clientKind !== 'generic'
         ? input.clientContext.clientKind
         : null,

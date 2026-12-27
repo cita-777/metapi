@@ -2013,7 +2013,7 @@ describe('gemini native proxy routes', () => {
     expect(response.statusCode).toBe(400);
     expect(response.headers['content-type']).toContain('application/json');
     expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
-      .toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'sse' });
+      .toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'sse', streamEndReason: 'upstream_error' });
   });
 
   it('records HTTP for an unavailable channel even when Gemini requests a stream', async () => {

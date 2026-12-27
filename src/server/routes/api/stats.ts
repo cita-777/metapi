@@ -1046,6 +1046,7 @@ export async function statsRoutes(app: FastifyInstance) {
               },
               account: {
                 id: row.accounts.id,
+                identityRevision: row.accounts.identityRevision,
                 accessToken: row.accounts.accessToken,
                 apiToken: row.accounts.apiToken,
                 extraConfig: row.accounts.extraConfig,
@@ -1498,6 +1499,7 @@ export async function statsRoutes(app: FastifyInstance) {
                   },
                   account: {
                     id: row.accounts.id,
+                    identityRevision: row.accounts.identityRevision,
                     accessToken: row.accounts.accessToken,
                     apiToken: row.accounts.apiToken,
                     extraConfig: row.accounts.extraConfig,
