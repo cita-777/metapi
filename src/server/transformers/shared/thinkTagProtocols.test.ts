@@ -34,10 +34,14 @@ const usage = {
 };
 const example = '示例\n```html\n<think>示例</think>\n```';
 const missingOpen = '思考文字\n</think>\n\n回答';
-const reasoning_details = [{ text: '思' }, { text: ' 考 ' }];
+const reasoning_details = [
+  { type: 'reasoning.text', text: '思', signature: 'test-signature', id: 'part-1', index: 0 },
+  { type: 'reasoning.encrypted', data: 'ZW5jcnlwdGVk', id: 'part-2', index: 1 },
+  { text: ' 考 ' },
+];
 
-function final(protocol: Protocol, message: object, modelName: string) {
-  const payload = { model: modelName, choices: [{ message, finish_reason: 'stop' }] };
+function final(protocol: Protocol, message: object) {
+  const payload = { model, choices: [{ message, finish_reason: 'stop' }] };
   const raw = JSON.stringify(payload);
   if (protocol === 'Chat') {
     const bridge = openAiChatResponseBridge;
@@ -60,7 +64,9 @@ function parseFrames(lines: string[]): Frame[] {
     .map(({ data }) => JSON.parse(data));
 }
 
-async function stream(protocol: Protocol, frames: object[], ending = 'finish'): Promise<Frame[]> {
+async function stream(
+  protocol: Protocol, frames: object[], ending = 'finish', successfulUpstreamPath = '/v1/chat/completions',
+): Promise<Frame[]> {
   const lines: string[] = [];
   const sse = frames.map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n').join('')
     + (ending === 'done' ? 'data: [DONE]\n\n' : '');
@@ -74,7 +80,7 @@ async function stream(protocol: Protocol, frames: object[], ending = 'finish'): 
     };
   }
   const input = {
-    modelName: 'alias', successfulUpstreamPath: '/v1/chat/completions',
+    modelName: 'alias', successfulUpstreamPath,
     writeLines: (next: string[]) => lines.push(...next), writeRaw: (line: string) => lines.push(line),
   };
   if (protocol === 'Gemini') {
@@ -103,7 +109,6 @@ function collect(protocol: Protocol, frames: Frame[], streaming: boolean) {
   for (const frame of frames) {
     if (protocol === 'Chat') {
       const fields = frame.choices?.[0]?.[streaming ? 'delta' : 'message'];
-      expect(fields?.reasoning_details).toBeUndefined();
       content += fields?.content ?? '';
       reasoning += fields?.reasoning_content ?? '';
     } else if (protocol === 'Messages') {
@@ -130,33 +135,76 @@ function collect(protocol: Protocol, frames: Frame[], streaming: boolean) {
   return { content, reasoning };
 }
 
+const sources = [
+  {
+    upstream: 'Chat', path: '/v1/chat/completions',
+    frame: (content: string) => ({ choices: [{ delta: { content } }] }),
+    end: { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  },
+  {
+    upstream: 'Messages', path: '/v1/messages',
+    frame: (text: string) => ({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }),
+    end: { type: 'message_stop' },
+  },
+  {
+    upstream: 'Responses', path: '/v1/responses',
+    frame: (delta: string) => ({ type: 'response.output_text.delta', output_index: 0, delta }),
+    end: { type: 'response.completed', response: { status: 'completed' } },
+  },
+  {
+    upstream: 'Gemini', path: '/v1beta/models/test:streamGenerateContent',
+    frame: (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] }),
+    end: { candidates: [{ finishReason: 'STOP' }] },
+  },
+];
+
+describe.each(protocols)('%s 下游的独立开始标签', (protocol) => {
+  it.each(sources.flatMap((source) => [
+    { ...source, name: '无前导帧', prefix: '' },
+    { ...source, name: '前置空白帧', prefix: ' \n' },
+  ]))('$upstream 上游，$name', async ({ upstream, path, frame, end, prefix }) => {
+    const chunks = [prefix, '<think>', '计划\n', '</think>回答'].filter(Boolean);
+    const output = await stream(protocol, [...chunks.map((text) => frame(text)), end], 'finish', path);
+    // 原生 Messages 和 Responses 直通，Gemini 在这里走兼容转换。
+    const passthrough = upstream === protocol && (protocol === 'Messages' || protocol === 'Responses');
+    expect(collect(protocol, output, true)).toEqual(passthrough
+      ? { content: chunks.join(''), reasoning: '' }
+      : { content: prefix + '回答', reasoning: '计划\n' });
+  });
+});
+
 describe.each(protocols)('%s 下游的 Chat 思考内容', (protocol) => {
   const cases = [
-    { name: '独立开始标签', chunks: ['<think>', '计划\n', '</think>回答'], content: '回答', reasoning: '计划\n' },
+    { name: '开头思考块', chunks: ['<think>计划\n</think>回答'], content: '回答', reasoning: '计划\n' },
     { name: '混合大小写的跨帧标签', chunks: ['<Th', 'INK>计', '划</THi', 'Nk>回答'], content: '回答', reasoning: '计划' },
     { name: '代码示例', chunks: example.split(''), content: example, reasoning: '' },
     { name: '推理后再次引用标签', chunks: ['<think>计划</think>', example], content: example, reasoning: '计划' },
     { name: '空思考块', chunks: ['<think>', '</think>'], content: '', reasoning: '' },
     { name: '残缺开头', chunks: ['<th'], content: '<th', reasoning: '' },
     { name: '残缺结尾', chunks: ['<think>计划</thi'], content: '', reasoning: '计划</thi' },
-    { name: '只有结束标签', chunks: missingOpen.split(''), content: '\n\n回答', reasoning: '思考文字\n', model },
-    { name: '其他模型保留结束标签', chunks: [missingOpen], content: missingOpen, reasoning: '' },
-    { name: '分离推理', chunks: ['回答'], fields: { reasoning_details }, content: '回答', reasoning: '思 考 ', model },
-    { name: '直接推理优先', chunks: ['回答'], fields: { reasoning_details, reasoning_content: '计划' }, content: '回答', reasoning: '计划', model },
+    { name: '只有结束标签时保留正文', chunks: missingOpen.split(''), content: missingOpen, reasoning: '' },
+    { name: '分离推理', chunks: ['回答'], fields: { reasoning_details }, content: '回答', reasoning: '思 考 ' },
+    { name: '直接推理优先', chunks: ['回答'], fields: { reasoning_details, reasoning_content: '计划' }, content: '回答', reasoning: '计划' },
     { name: '推理与正文相同', chunks: ['<think>好</think>好'], content: '好', reasoning: '好' },
     { name: '相邻增量有相同字符', chunks: ['<think>想', '想法</think>答', '答案'], content: '答答案', reasoning: '想想法' },
   ];
-  it.each(cases)('整包 $name', ({ chunks, content, reasoning, fields, model }) => {
-    const payload = final(protocol, { content: chunks.join(''), ...fields }, model ?? 'test');
+  it.each(cases)('整包 $name', ({ chunks, content, reasoning, fields }) => {
+    const payload: Frame = final(protocol, { content: chunks.join(''), ...fields });
+    if (protocol === 'Chat' && fields) {
+      expect(payload.choices?.[0].message?.reasoning_details).toStrictEqual(fields.reasoning_details);
+    }
     expect(collect(protocol, [payload], false)).toEqual({ content, reasoning });
   });
-  it.each(cases)('流式 $name', async ({ chunks, content, reasoning, fields, model }) => {
+  it.each(cases)('流式 $name', async ({ chunks, content, reasoning, fields }) => {
     const frames: object[] = chunks.map((text, i) => ({
-      ...(i === 0 ? { model: model ?? 'test' } : {}),
+      ...(i === 0 ? { model } : {}),
       choices: [{ delta: { content: text, ...fields } }],
     }));
     frames.push({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { total_tokens: 8 } });
     const output = await stream(protocol, frames);
+    if (protocol === 'Chat' && fields) {
+      expect(output[0].choices?.[0].delta?.reasoning_details).toStrictEqual(fields.reasoning_details);
+    }
     expect(collect(protocol, output, true)).toEqual({ content, reasoning });
     if (protocol === 'Responses') {
       const response = output.at(-1)!.response!;
@@ -167,17 +215,20 @@ describe.each(protocols)('%s 下游的 Chat 思考内容', (protocol) => {
 
   it('整包的分段文本只在回答开头识别一次', () => {
     const content = ['<th', 'ink>计划', '</think>', '<think>示例</think>'].map((text) => ({ type: 'text', text }));
-    expect(collect(protocol, [final(protocol, { content }, 'test')], false)).toEqual({
+    expect(collect(protocol, [final(protocol, { content })], false)).toEqual({
       content: '<think>示例</think>', reasoning: '计划',
     });
   });
 
-  it('独立推理片段不参与标签解析，后续正文不再推测缺少开头标签', async () => {
-    const output = await stream(protocol, [
-      { model, choices: [{ delta: { reasoning_details: [{ text: '<thi' }, { text: 'nk>' }] } }] },
-      { choices: [{ delta: { content: missingOpen }, finish_reason: 'stop' }] },
-    ]);
-    expect(collect(protocol, output, true)).toEqual({ content: missingOpen, reasoning: '<think>' });
+  it('整包正文与独立推理字段相同时两者都保留', () => {
+    const payload = final(protocol, { content: '好', reasoning_content: '好' });
+    expect(collect(protocol, [payload], false)).toEqual({ content: '好', reasoning: '好' });
+  });
+
+  it('流式增量继续过滤独立推理字段的回显', async () => {
+    const delta = { content: '好', reasoning_content: '好' };
+    const output = await stream(protocol, [{ choices: [{ delta, finish_reason: 'stop' }] }]);
+    expect(collect(protocol, output, true)).toEqual({ content: '', reasoning: '好' });
   });
 
   it.each(['same', 'done', 'eof', 'error', 'readError'])('没有独立结束帧时交付暂存字符一次 %s', async (ending) => {

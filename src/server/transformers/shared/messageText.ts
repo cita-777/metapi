@@ -44,11 +44,10 @@ export function extractTextAndReasoning(
   value: unknown,
   format: MessageTextFormat = 'mixed',
   stream?: ThinkTagParserState,
-  model = '',
 ): { content: string; reasoning: string } {
-  if (typeof value === 'string' && !stream) return extractInlineThinkTags(value, model);
+  if (typeof value === 'string' && !stream) return extractInlineThinkTags(value);
   const state = stream ?? createThinkTagParserState();
-  const parsed = extractParts(value, format, (text) => consumeThinkTaggedText(state, text, model));
+  const parsed = extractParts(value, format, (text) => consumeThinkTaggedText(state, text));
   if (stream) return parsed;
   const tail = flushThinkTaggedText(state);
   return { content: parsed.content + tail.content, reasoning: parsed.reasoning + tail.reasoning };

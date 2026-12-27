@@ -13,24 +13,7 @@ export function createThinkTagParserState(): ThinkTagParserState {
   return { mode: 'start', pending: '', leading: '' };
 }
 
-// 仅兼容已知模型的短首行、独占一行的结束标签和紧随的空行。超过窗口或出现标记
-// 就立即放行，之后绝不把已经交付的正文重新解释成推理。
-function missingOpenIndex(text: string): number | 'pending' | undefined {
-  const limit = 128;
-  const boundary = text.slice(0, limit + 1).search(/[\r\n<>`~]/);
-  if (boundary === -1) return text.length <= limit ? 'pending' : undefined;
-  const newline = text[boundary] === '\r' ? '\r\n' : '\n';
-  const delimiter = newline + CLOSE_TAG + newline + newline;
-  const suffix = text.slice(boundary, boundary + delimiter.length).toLowerCase();
-  if (suffix === delimiter) return boundary + newline.length;
-  return delimiter.startsWith(suffix) ? 'pending' : undefined;
-}
-
-export function consumeThinkTaggedText(
-  state: ThinkTagParserState,
-  chunk: string,
-  model = '',
-): SplitText {
+export function consumeThinkTaggedText(state: ThinkTagParserState, chunk: string): SplitText {
   if (!chunk || state.mode === 'content') return { content: chunk, reasoning: '' };
   let text = state.pending + chunk;
   state.pending = '';
@@ -48,17 +31,10 @@ export function consumeThinkTaggedText(
       state.pending = text;
       return { content: '', reasoning: '' };
     } else {
-      const close = /(?:^|\/)minimax-m2\.7$/i.test(model) ? missingOpenIndex(text) : undefined;
-      if (close === 'pending') {
-        state.pending = text;
-        return { content: '', reasoning: '' };
-      }
       state.mode = 'content';
-      const leading = state.leading;
+      const content = state.leading + text;
       state.leading = '';
-      return close === undefined
-        ? { content: leading + text, reasoning: '' }
-        : { content: leading + text.slice(close + CLOSE_TAG.length), reasoning: text.slice(0, close) };
+      return { content, reasoning: '' };
     }
   }
 
@@ -97,9 +73,9 @@ export function flushThinkTagDelta(
   return !!(tail.content || tail.reasoning);
 }
 
-export function extractInlineThinkTags(text: string, model = ''): SplitText {
+export function extractInlineThinkTags(text: string): SplitText {
   const state = createThinkTagParserState();
-  const consumed = consumeThinkTaggedText(state, text, model);
+  const consumed = consumeThinkTaggedText(state, text);
   const flushed = flushThinkTaggedText(state);
   return {
     content: consumed.content + flushed.content,

@@ -26,7 +26,7 @@ export function normalizeOpenAiChatFinalToNormalized(
   modelName: string,
   fallbackText = '',
 ): OpenAiChatNormalizedFinalResponse {
-  const choices = extractChatChoices(payload, modelName);
+  const choices = extractChatChoices(payload);
   const primaryChoice = choices.at(0);
   return {
     ...normalizeUpstreamFinalResponse(payload, modelName, fallbackText),

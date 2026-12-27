@@ -43,7 +43,6 @@ export type StreamTransformContext = {
   responsesReasoningByIndex: Record<number, string>;
   thinkTagParser: ThinkTagParserState;
   chatChoiceIndex?: number;
-  hasChatReasoning?: boolean;
 };
 
 export type ClaudeDownstreamContext = {
@@ -208,19 +207,17 @@ export function createClaudeDownstreamContext(): ClaudeDownstreamContext {
 
 export function extractChatChoiceText(
   choice: Record<string, unknown>,
-  model: string,
-  format: MessageTextFormat,
-  stream?: StreamTransformContext,
+  format: MessageTextFormat = 'mixed',
+  stream?: ThinkTagParserState,
 ) {
   const primary = stream ? choice.delta : choice.message;
   const secondary = stream ? choice.message : choice.delta;
   const direct = readChatReasoning(primary) || readChatReasoning(secondary) || readChatReasoning(choice);
-  if (stream && direct) stream.hasChatReasoning = true;
   const text = getChatMessageContent(primary) || getChatMessageContent(secondary)
     || choice.content || choice.text || choice.completion || choice.output_text;
-  // 只有独立推理字段才可能是上游回显。标签两侧即使恰好相同也都是有效文本。
-  if (direct && text === direct) return { content: '', reasoning: direct, hasText: true };
-  const parsed = extractTextAndReasoning(text, format, stream?.thinkTagParser, direct || stream?.hasChatReasoning ? '' : model);
+  // 部分上游在同一增量里把推理回显到正文。整包回答即使与推理相同也要保留。
+  if (stream && direct && text === direct) return { content: '', reasoning: direct, hasText: true };
+  const parsed = extractTextAndReasoning(text, format, stream);
   return { content: parsed.content, reasoning: direct || parsed.reasoning, hasText: !!text };
 }
 
@@ -1164,15 +1161,14 @@ export function normalizeUpstreamFinalResponse(
 
   if (isNonNullObject(payload) && Array.isArray(payload.choices)) {
     const choice = payload.choices[0] ?? {};
-    const model = isNonEmptyString(payload.model) ? payload.model : fallbackModel;
-    const parsed = extractChatChoiceText(choice, model, 'mixed');
-    const fallback = extractChatChoiceText(payload, model, 'mixed');
+    const parsed = extractChatChoiceText(choice);
+    const fallback = extractChatChoiceText(payload);
     const content = parsed.content || fallback.content;
     const reasoning = parsed.reasoning || fallback.reasoning;
     const toolCalls = collectToolCallsFromOpenAiChoice(choice);
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
-      model,
+      model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: ensureIntegerTimestamp(payload.created, now),
       content: content || (parsed.hasText || fallback.hasText || reasoning || toolCalls.length > 0 ? '' : fallbackText),
       reasoningContent: reasoning,
@@ -1259,7 +1255,7 @@ export function normalizeChatStreamChoice(
   if (isNonNullObject(choice)) {
     const delta = isNonNullObject(choice.delta) ? choice.delta : {};
     const nativeChat = chatFormat === 'openai-chat';
-    const parsed = extractChatChoiceText(choice, context.model, chatFormat, context);
+    const parsed = extractChatChoiceText(choice, chatFormat, context.thinkTagParser);
     const reasoningSignature = isNonEmptyString(delta.reasoning_signature) ? delta.reasoning_signature : undefined;
     const rawToolCalls: unknown[] = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
     const toolCallDeltas = rawToolCalls

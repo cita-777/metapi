@@ -69,11 +69,9 @@ export const openAiChatStream = {
 
     // 空 choices 也能提供流标识。标签和工具调用仍由各 choice 独立维护。
     updateChatStreamIdentity(payload, context);
-    const choiceEvents = extractChatChoiceEvents(payload, (choice, index) => {
-      const current = choiceContext(context, index);
-      current.model = context.model;
-      return normalizeChatStreamChoice(choice, current, 'openai-chat');
-    });
+    const choiceEvents = extractChatChoiceEvents(payload, (choice, index) => (
+      normalizeChatStreamChoice(choice, choiceContext(context, index), 'openai-chat')
+    ));
     flushFinishingChoices(choiceEvents, context);
     const { index: choiceIndex, source: _source, ...primary } = choiceEvents[0] ?? {};
     return { ...primary, choiceIndex, choiceEvents, ...extras, chatPayload: payload };

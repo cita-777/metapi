@@ -1,4 +1,4 @@
-import { asRecord, isNonEmptyString, isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { asRecord, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { parseFiniteNumber } from '../../../shared/numbers.js';
 import { extractChatChoiceText, type NormalizedStreamEvent } from '../../shared/normalized.js';
 import type {
@@ -177,33 +177,23 @@ export function mergeChatMessageFields(source: unknown, normalized: Record<strin
   const message: Record<string, unknown> = { ...fields, ...normalized };
   if (!normalized.content && (content === null || content === '')) message.content = content;
   if (normalized.content === '' && content === undefined) delete message.content;
-  if (Array.isArray(message.reasoning_details)) {
-    const details = message.reasoning_details.flatMap((part) => {
-      if (!isRecord(part) || typeof part.text !== 'string') return [part];
-      const { text: _text, ...meta } = part;
-      return Object.keys(meta).length ? [meta] : [];
-    });
-    if (details.length) message.reasoning_details = details;
-    else delete message.reasoning_details;
-  }
   if (reasoning_content === null && !normalized.reasoning_content) message.reasoning_content = null;
   if (reasoning !== undefined && typeof reasoning !== 'string') message.reasoning = reasoning;
   return message;
 }
 
-export function extractChatChoices(payload: unknown, fallbackModel: string): OpenAiChatChoice[] {
+export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
   const record = asRecord(payload);
   if (!record || !Array.isArray(record.choices)) return [];
 
   const sharedCitations = dedupeCitations(record.citations);
   const choices: OpenAiChatChoice[] = [];
-  const model = isNonEmptyString(record.model) ? record.model : fallbackModel;
 
   for (const [index, choice] of record.choices.entries()) {
     const choiceRecord = asRecord(choice);
     if (!choiceRecord) continue;
     const message = asRecord(choiceRecord.message) ?? asRecord(choiceRecord.delta) ?? {};
-    const parsed = extractChatChoiceText(choiceRecord, model, 'openai-chat');
+    const parsed = extractChatChoiceText(choiceRecord, 'openai-chat');
     const toolCalls = collectToolCalls(message.tool_calls);
     const annotations = extractChoiceAnnotations(choiceRecord);
     const citations = extractChoiceCitations(choiceRecord, sharedCitations);
