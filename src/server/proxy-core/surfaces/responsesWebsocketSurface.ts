@@ -549,7 +549,9 @@ export async function handleResponsesWebsocketConnection(
   codexWebsocketRuntime: ResponsesRuntime,
 ) {
   const headers = { ...withoutConnectionHeaders(request.headers) };
-  const forcedChannelId = getTesterForcedChannelId({ headers, clientIp: request.socket.remoteAddress });
+  const forcedChannelId = getTesterForcedChannelId({
+    headers, originalHeaders: request.headers, clientIp: request.socket.remoteAddress,
+  });
   // 内部 HTTP 请求来自回环地址，测试头只能按原握手来源校验。
   if (forcedChannelId === null) {
     delete headers[TESTER_REQUEST_HEADER];

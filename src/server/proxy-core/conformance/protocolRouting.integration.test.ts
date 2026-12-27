@@ -4,7 +4,7 @@ import {
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { once } from 'node:events';
-import type { ServerResponse } from 'node:http';
+import type { ClientRequest, IncomingHttpHeaders, ServerResponse } from 'node:http';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -17,18 +17,25 @@ const harness = useProxyConformance();
 let upstream: Awaited<ReturnType<typeof startMockUpstream>>;
 let adminUrl: string;
 const bodies: string[] = [];
+const upstreamTesterHeaders: string[] = [];
 beforeAll(async () => {
   const { settingsRoutes } = await import('../../routes/api/settings.js');
   const { statsRoutes } = await import('../../routes/api/stats.js');
   const { tokensRoutes } = await import('../../routes/api/tokens.js');
   const admin = await createRouteApp(settingsRoutes, statsRoutes, tokensRoutes);
   adminUrl = await admin.listen({ host: '127.0.0.1', port: 0 });
-  upstream = await startMockUpstream({ onJsonBody(text: string) { bodies.push(text); } });
+  upstream = await startMockUpstream({
+    onJsonBody(text: string, headers: IncomingHttpHeaders) {
+      bodies.push(text);
+      upstreamTesterHeaders.push(...Object.keys(headers).filter((name) => name.startsWith('x-metapi-tester-')));
+    },
+  });
 });
 afterAll(() => upstream.close());
 beforeEach(() => {
   upstream.requests.length = 0;
   bodies.length = 0;
+  upstreamTesterHeaders.length = 0;
   withConfig({ protocolRoutingMode: 'default' });
 });
 
@@ -402,6 +409,39 @@ it.each(['首段前断流', '首段后断流', '缺少结束标记'])('Gemini �
 function forcedHeaders(channelId: number) {
   return { 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelId) };
 }
+
+it.each(['HTTP', 'WebSocket'])('%s 仅本机直连测试可指定通道，带转发头时正常选路', async (transport) => {
+  withConfig({ protocolRoutingMode: 'prefer' });
+  const { model, key, channelIds } = await setup('responses', 'mixed');
+  for (const forwarded of [false, true]) {
+    const headers: Record<string, string> = forcedHeaders(channelIds[0]);
+    if (forwarded) headers['X-Forwarded-For'] = '203.0.113.10';
+    if (transport === 'HTTP') {
+      const response = await harness.send('responses', model, key.key, false, { headers });
+      expect(response.status, await response.text()).toBe(200);
+      continue;
+    }
+    const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
+      headers: { authorization: 'Bearer ' + key.key, ...headers },
+      finishRequest(request: ClientRequest) {
+        // 即使转发头在本跳结束，判断请求来源时仍须看原始握手。
+        if (forwarded) request.setHeader('Connection', 'Upgrade, X-Forwarded-For');
+        request.end();
+      },
+    });
+    try {
+      const events: string[] = [];
+      socket.on('message', (data: Buffer) => events.push(JSON.parse(data.toString()).type));
+      await once(socket, 'open');
+      socket.send(JSON.stringify({ type: 'response.create', model, input: [{ role: 'user', content: 'ping' }] }));
+      await vi.waitFor(() => expect(events.at(-1)).toBe('response.completed'));
+    } finally { socket.close(); }
+  }
+  expect(upstream.requests).toMatchObject([
+    { path: paths.messages, model: 'first' }, { path: paths.responses, model: 'native' },
+  ]);
+  expect(upstreamTesterHeaders).toEqual([]);
+});
 
 function strictChannelError(channelId: number, protocol: DownstreamFormat) {
   return `指定通道 #${channelId} 当前不可用或未确认支持 ${protocol} 协议，固定通道模式不会自动切换其他通道`;

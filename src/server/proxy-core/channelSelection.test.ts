@@ -20,6 +20,17 @@ describe('normalizeForcedChannelId', () => {
 });
 
 describe('getTesterForcedChannelId', () => {
+  it.each(['X-Forwarded-For', 'x-real-IP', 'Forwarded'])('ignores loopback tester headers when %s is present', (name) => {
+    expect(getTesterForcedChannelId({
+      clientIp: '127.0.0.1',
+      headers: {
+        [TESTER_REQUEST_HEADER]: '1',
+        [TESTER_FORCED_CHANNEL_HEADER]: '77',
+        [name]: '',
+      },
+    })).toBeNull();
+  });
+
   it('ignores forged forced-channel headers without the trusted tester bridge marker', () => {
     expect(getTesterForcedChannelId({
       headers: {
