@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import type { ProtocolParseResult } from '../contracts.js';
-import { extractTextAndReasoning, joinNonEmpty, readChatReasoning, readRawMessageText } from './messageText.js';
+import { extractTextAndReasoning, joinNonEmpty, readChatReasoning, readChatStreamContent, readRawMessageText } from './messageText.js';
 import {
   asTrimmedString, isNonEmptyString, isNonNullObject, isRecord, parseJsonOrValue, parseJsonSafe,
 } from '../../shared/values.js';
@@ -216,9 +216,7 @@ export function extractChatChoiceText(
   const text = getChatMessageContent(primary) || getChatMessageContent(secondary)
     || choice.content || choice.text || choice.completion || choice.output_text;
   // 在解析标签前过滤同一增量里的推理回显，避免回显的标签前缀影响下一片。整包回答仍保留原文。
-  const content = stream && direct && Array.isArray(text)
-    ? readRawMessageText(text.filter((part) => part?.type !== 'reasoning' && part?.type !== 'thinking'), format).content
-    : text;
+  const content = stream && direct ? readChatStreamContent(text, format) : text;
   if (stream && direct && content === direct) return { content: '', reasoning: direct, hasText: true };
   const parsed = extractTextAndReasoning(content, format, stream);
   return { content: parsed.content, reasoning: direct || parsed.reasoning, hasText: !!text };
