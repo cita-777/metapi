@@ -22,7 +22,7 @@ type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
 type Token = typeof schema.accountTokens.$inferSelect;
 type Owner = { account: Account; site: Site; adapter: OpenRouterAdapter; scope: string };
-type Target = Pick<RemoteKey, 'hash' | 'workspace' | 'name'>;
+type Target = Pick<RemoteKey, 'hash' | 'workspace' | 'name' | 'nameFingerprint'>;
 type Command = OpenRouterKeyScope & OpenRouterKeyAction;
 type CheckedKeys = Map<string, RemoteKey | null | undefined>;
 
@@ -41,7 +41,7 @@ function remember(scope: string, keys: RemoteKey[]) {
   const id = randomUUID();
   snapshots.set(id, {
     expires: now + 15 * 60_000, scope,
-    targets: keys.map(({ hash, name, workspace }) => ({ hash, name, workspace })),
+    targets: keys.map(({ hash, name, workspace, nameFingerprint }) => ({ hash, name, workspace, nameFingerprint })),
   });
   return id;
 }
@@ -77,7 +77,7 @@ function expiredAt(key: RemoteKey, now: number) {
 }
 
 function project(key: RemoteKey, ref: string, local: OpenRouterKey['local'], checkedAt: number): OpenRouterKey {
-  const { hash: _, workspace: __, ...fields } = key;
+  const { hash: _hash, workspace: _workspace, nameFingerprint: _nameFingerprint, ...fields } = key;
   return { ...fields, ref, local, expired: expiredAt(key, checkedAt) };
 }
 
@@ -172,7 +172,7 @@ async function execute(owner: Owner, input: Command): Promise<OpenRouterKeyResul
   }
 
   const { ref } = input;
-  const { hash, workspace, name } = resolveTarget(scope, ref);
+  const { hash, workspace, name, nameFingerprint } = resolveTarget(scope, ref);
   if (hash === openRouterKeyHash(management)) throw protectedKey();
   if (input.action === 'use' && openRouterKeyHash(input.token) !== hash) {
     throw new ResourceIdentityError(400, '完整模型 Key 与所选上游 Key 不匹配');
@@ -181,7 +181,7 @@ async function execute(owner: Owner, input: Command): Promise<OpenRouterKeyResul
   const selected = await adapter.managedKey(site.url, management, hash, 'GET');
   let key: RemoteKey | null | undefined;
   if (selected) {
-    if (selected.workspace !== workspace || (input.action === 'delete' && selected.name !== name)) throw stale();
+    if (selected.workspace !== workspace || (input.action === 'delete' && selected.nameFingerprint !== nameFingerprint)) throw stale();
     if (input.action === 'use') {
       if (selected.disabled || expiredAt(selected, Date.now())) throw new ResourceIdentityError(400, '上游 Key 已停用或过期');
       try {

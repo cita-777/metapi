@@ -51,10 +51,12 @@
 
 - 管理端调用 `POST /api/account-tokens/openrouter`，必填 `siteId`、`accountId`、`expectedIdentityRevision`。服务端按连接串行核对身份、站点、管理凭据和工作区。所有上游请求走连接代理与适配器的 HTTPS、重定向和超时规则。
 - `action: "list"` 按需请求 `GET /keys`，同时设置 `include_disabled=true`、`include_expired=true`，按实际条数推进 `offset` 到空页。重复或中途失败不发布部分清单。返回 `items`，每行携带短期 `ref`。每进程至多保留 64 份清单，15 分钟过期。管理 Key 和 hash 均不下发。
-- `update`、`delete`、`use` 必须携带本次列表的 `ref`，提交前读取 `GET /keys/{hash}` 复核归属。仅接受 `changes: { disabled: boolean }` 或 `changes: { limit: number | null }`，原样单字段 PATCH。DELETE 还要求 `confirm: true` 且名称未变。返回上游最新的 `item`，删除后为 `null`。
+- `update`、`delete`、`use` 必须携带本次列表的 `ref`，提交前读取 `GET /keys/{hash}` 复核归属。仅接受 `changes: { disabled: boolean }` 或 `changes: { limit: number | null }`，原样单字段 PATCH。返回上游最新的 `item`，删除后为 `null`。
+- DELETE 还要求 `confirm: true` 且上游原始名称未变。服务端在去除首尾空白和打码前计算名称指纹，保存在短期快照中。即使显示名相同，指纹有变化也返回 409，不发送 DELETE。被打码的原始名称和指纹不得进入响应、错误或日志。
 - `use` 另外提交完整 `token`。按[官方说明](https://openrouter.ai/docs/guides/overview/auth/oauth#deep-link-to-the-users-key)将完整值的 SHA-256 小写十六进制与目标 hash 精确比对，再经 `GET /key` 验证类型。使用相同摘要保护当前管理 Key。复用 `resourceIdentityOperations` 的创建登记，已粘贴且确认匹配的令牌补记 `model-key`。备份恢复后始终重算当前身份完整值，已换值、隔离或已删除的令牌不能凭旧编号恢复关联。
 - 分页未命中时，对仍有关联的已启用令牌再查单条。全部读取完成并锁定本地身份后，以同一个时间点核对所有 `expiresAt` 并计算回执的 `expired`。读到停用、过期或确认删除时，事务内关闭匹配令牌、修复默认项及 `apiToken`，提交后清除选路缓存。
 - 恢复上游保留本地开关。单条和批量恢复 OpenRouter 本地令牌时，`restoreOpenRouterToken` 在同一次 `withAccountTokenSyncLock` 中核对关联 Key 并写入本地，与上游启停、删除串行。等锁超时单条返回 409，批量写入对应的 `failedItems`，不补跑。普通编辑和其他平台不进入该队列。
+- 上游停用已确认但本地写入失败时，收到“本地状态未同步”后应先刷新列表，确认本地已停用，再到 OpenRouter 恢复 Key。对账只读取上游当前状态，不持久化未同步的停用操作。若先恢复上游再刷新，原本启用的本地令牌仍会保持启用，无需再次启用。
 
 ## 4. 错误与处理
 

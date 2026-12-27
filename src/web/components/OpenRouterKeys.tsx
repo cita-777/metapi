@@ -43,6 +43,9 @@ export function useOpenRouterKeySync(reload: () => void) {
       if (failed) pending.current.add(identity);
       reload();
     },
+    readInterrupted(identity: string) {
+      pending.current.add(identity);
+    },
     afterRead(identity: string, localChanged: boolean) {
       const recovered = pending.current.delete(identity);
       if (recovered || localChanged) reload();
@@ -85,13 +88,23 @@ function KeyList({ scope, saving, setSaving, Action, Input, localSync }: Control
   const activeWrite = useRef(false);
   useEffect(() => () => { activeWrite.current = false; }, []);
   const list = useAsyncResource(async (signal) => {
-    const result = await api.manageOpenRouterKeys({ ...scope, action: 'list' }, { signal });
-    if (!('items' in result)) throw new Error('OpenRouter 返回的数据格式无效');
-    if (!signal.aborted) {
-      localSync.afterRead(identity, result.localChanged);
-      setError(null);
+    // 服务端可能已经停用本地令牌。取消时立即标记，迟到的回执不能影响下一次读取。
+    const interrupted = () => localSync.readInterrupted(identity);
+    signal.addEventListener('abort', interrupted, { once: true });
+    try {
+      const result = await api.manageOpenRouterKeys({ ...scope, action: 'list' }, { signal });
+      if (!('items' in result)) throw new Error('OpenRouter 返回的数据格式无效');
+      if (!signal.aborted) {
+        localSync.afterRead(identity, result.localChanged);
+        setError(null);
+      }
+      return result.items;
+    } catch (cause) {
+      if (!signal.aborted) interrupted();
+      throw cause;
+    } finally {
+      signal.removeEventListener('abort', interrupted);
     }
-    return result.items;
   });
   const keys = changed ?? list.data ?? [];
   const filtered = keys.filter((item) => (item.name + ' ' + item.label).toLowerCase().includes(query.trim().toLowerCase()));

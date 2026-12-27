@@ -99,6 +99,7 @@ const list = async () => {
   expect(result.body).not.toContain(management);
   expect(result.body).not.toContain(modelKey);
   expect(result.body).not.toContain(keys[0].hash);
+  expect(result.body).not.toContain('"nameFingerprint"');
   return result.json().items;
 };
 const update = (ref: string, changes: Record<string, unknown>) => post({ action: 'update', ref, changes });
@@ -160,13 +161,45 @@ it('核对单条期间站点变动则拒绝发送；提交后换绑也不修改�
   expect(await local()).toMatchObject([{ enabled: true }]);
 });
 
-it('不对列表读取后改名的 Key 执行旧名称确认，也不接受工作区变更', async () => {
+it.each(['新名称', ' 测试 Key '])('列表读取后原始名称改为「%s」时拒绝旧删除确认，也不接受工作区变更', async (name) => {
   const [{ ref }] = await list();
-  keys[0].name = '新名称';
+  keys[0].name = name;
   expect((await remove(ref)).statusCode).toBe(409);
   Object.assign(keys[0], { workspace_id: 'changed' });
   expect((await update(ref, { disabled: true })).statusCode).toBe(409);
   expect(writes).toHaveLength(0);
+});
+
+it('打码后的显示名相同也要拒绝旧删除确认，回执不包含原始名称和指纹', async () => {
+  const original = 'sk-or-team-a';
+  const renamed = 'sk-or-team-b';
+  keys[0].name = original;
+  const [item] = await list();
+  expect(item.name).toBe('••••');
+  keys[0].name = renamed;
+  const conflict = await remove(item.ref);
+  expect(conflict.statusCode).toBe(409);
+  expect(writes).toHaveLength(0);
+  const [current] = await list();
+  expect(current.name).toBe(item.name);
+  const responses = JSON.stringify([item, conflict.json(), current]);
+  expect(responses).not.toContain(original);
+  expect(responses).not.toContain(renamed);
+  expect(responses).not.toMatch(/[a-f0-9]{64}/);
+  expect((await remove(current.ref)).statusCode).toBe(200);
+  expect(writes.map(({ method }) => method)).toEqual(['DELETE']);
+});
+
+it('上游标识包含被打码的原始名称时，列表和修改回执均不回显', async () => {
+  keys[0].name = 'sk-or-team-label';
+  keys[0].label = keys[0].name + '...001';
+  const [item] = await list();
+  const updated = await update(item.ref, { limit: 8 });
+  expect(updated.statusCode).toBe(200);
+  for (const row of [item, updated.json().item]) {
+    expect(row).toMatchObject({ name: '••••', label: '••••' });
+    expect(row).not.toHaveProperty('nameFingerprint');
+  }
 });
 
 it.each(['delete', 'disable', 'limit'])('%s 连接断开只写一次，提示核对，不回显上游错误或凭据', async (action) => {

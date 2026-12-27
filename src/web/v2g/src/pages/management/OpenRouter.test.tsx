@@ -479,12 +479,14 @@ it('V2g 在上游写入期间关闭抽屉仍会完成请求并刷新父页面', 
   expect(server.requests(keyEndpoint)).toHaveLength(2);
 });
 
-it('写入回执丢失后关闭再打开也要恢复父页面，之后普通打开不重复刷新', async () => {
+it.each(['写入回执丢失', '列表读取失败'])('%s后关闭再打开也要恢复父页面，之后普通打开不重复刷新', async (outcome) => {
   const panel = await openUpstreamKeys();
-  server.on({ [keyEndpoint]: reply(502) });
-  fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
-  await panel.findByText('结果未确认，请刷新列表核对');
-  await waitFor(() => expect(server.requests(tokenEndpoint)).toHaveLength(2));
+  const writing = outcome === '写入回执丢失';
+  server.on({ [keyEndpoint]: writing ? reply(502) : reply(502, { message: '读取失败' }) });
+  fireEvent.click(panel.getByRole('button', { name: writing ? '停用上游' : '刷新列表' }));
+  await panel.findByText(writing ? '结果未确认，请刷新列表核对' : '读取失败');
+  const beforeReopen = writing ? 2 : 1;
+  await waitFor(() => expect(server.requests(tokenEndpoint)).toHaveLength(beforeReopen));
   fireEvent.click(panel.getByRole('button', { name: '关闭' }));
   server.on({
     [keyEndpoint]: { items: [{ ...upstreamKey, disabled: true }], localChanged: false },
@@ -496,6 +498,6 @@ it('写入回执丢失后关闭再打开也要恢复父页面，之后普通打�
     await reopened.findByRole('button', { name: '启用上游' });
     fireEvent.click(reopened.getByRole('button', { name: '关闭' }));
     expect(await screen.findByText('重开后读取的令牌')).toBeTruthy();
-    expect(server.requests(tokenEndpoint)).toHaveLength(3);
+    expect(server.requests(tokenEndpoint)).toHaveLength(beforeReopen + 1);
   }
 });

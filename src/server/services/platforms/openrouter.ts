@@ -28,7 +28,9 @@ export function openRouterKeyHash(value: string) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export type RemoteKey = Omit<OpenRouterKey, 'ref' | 'local' | 'expired'> & { hash: string; workspace: string | null };
+export type RemoteKey = Omit<OpenRouterKey, 'ref' | 'local' | 'expired'> & {
+  hash: string; workspace: string | null; nameFingerprint: string;
+};
 
 // 只接收管理页需要的字段。既不转发原始响应，也不把未打码的 Key 当标签展示。
 function readRemoteKey(raw: unknown, management: string): RemoteKey {
@@ -44,11 +46,15 @@ function readRemoteKey(raw: unknown, management: string): RemoteKey {
     || (expiresAt && !Number.isFinite(Date.parse(expiresAt)))) throw invalid;
   const name = asTrimmedString(raw.name);
   const label = asTrimmedString(raw.label);
+  const hideName = name.includes(management) || name.includes(hash) || /sk-or-/i.test(name);
+  const hideLabel = label.includes(management) || label.includes(hash) || (hideName && label.includes(name));
   const reset = asTrimmedString(raw.limit_reset);
   return {
     hash, workspace: asTrimmedString(raw.workspace_id) || null,
-    name: !name || name.includes(management) || name.includes(hash) || /sk-or-/i.test(name) ? '••••' : name,
-    label: !label.includes(management) && !label.includes(hash) && /(?:\.{3}|[…*•])/.test(label) ? label : '••••',
+    // 删除确认须区分打码或去除首尾空白后相同的名称。缺失、null 和空字符串也分别处理。
+    nameFingerprint: openRouterKeyHash(JSON.stringify(raw.name) ?? ''),
+    name: !name || hideName ? '••••' : name,
+    label: !hideLabel && /(?:\.{3}|[…*•])/.test(label) ? label : '••••',
     disabled: raw.disabled, expiresAt,
     limit, remaining, usage, reset: ['daily', 'weekly', 'monthly'].includes(reset) ? reset : null,
     currentManagement: hash === openRouterKeyHash(management),
