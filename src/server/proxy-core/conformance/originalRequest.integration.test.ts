@@ -14,6 +14,10 @@ const sent: Array<{ url: string; headers: Record<string, unknown>; bytes: Buffer
 let url: string;
 let firstError: { status: number; message: string } | undefined;
 const model = 'fixture-model';
+const partialGeminiStream = 'data: ' + JSON.stringify({
+  candidates: [{ content: { parts: [{ text: '首段' }] } }],
+  usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 },
+}) + '\n\n';
 const platforms = { chat: 'new-api', messages: 'claude', responses: 'openai', gemini: 'gemini' };
 const hash = (body: Buffer | string) => createHash('sha256').update(body).digest('hex');
 
@@ -26,6 +30,7 @@ beforeAll(async () => {
     if (sent.length === 1 && firstError) return reply.code(firstError.status).send({ error: { message: firstError.message } });
     if (request.url.includes('count_tokens')) return { input_tokens: 9 };
     if (request.url.includes('countTokens')) return { totalTokens: 9 };
+    if (request.url.includes(':streamGenerateContent')) return reply.type('text/event-stream').send(partialGeminiStream);
     if (request.url.includes(':generateContent')) return { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
     if (request.url.includes('/messages')) return { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
     if (request.url.includes('/responses')) return { id: 'resp_test', object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] };
@@ -88,7 +93,9 @@ async function post(key: string, path: string, text: string, encoding = '', extr
     },
     body: encoding === 'gzip' ? gzipSync(text) : encoding === 'zstd' ? zstdCompressSync(text) : text,
   });
-  expect(response.status, await response.text()).toBe(200);
+  const raw = await response.text();
+  expect(response.status, raw).toBe(200);
+  return raw;
 }
 
 it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
@@ -217,6 +224,29 @@ it.each(formats)('%s 流式请求保留客户端提交的用量选项和其他�
   } finally {
     await mock.close();
   }
+});
+
+it.each([
+  [model, 'original'],
+  ['upstream-model', 'model'],
+] as const)('Gemini 流缺少 finishReason 时记失败，模型 %s 保留请求处理方式 %s', async (target, requestBody) => {
+  const { key, logs } = await fixture('gemini', true, target);
+  const text = sample('gemini');
+  const raw = await post(key.key, downstreamPath('gemini', model, true), text);
+  expect(raw).toBe(partialGeminiStream);
+  expect(sent).toHaveLength(1);
+  expect(new URL(sent[0].url, url).pathname).toBe('/v1beta/models/' + target + ':streamGenerateContent');
+  expect(hash(sent[0].bytes)).toBe(hash(text));
+  await vi.waitFor(async () => expect(await logs()).toHaveLength(1));
+  const [log] = await logs();
+  expect(log).toMatchObject({
+    status: 'failed', httpStatus: 502, terminationReason: 'upstream_error', isStream: true, retryCount: 0, totalTokens: 4,
+  });
+  expect(log.errorMessage).toContain('finishReason');
+  expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({
+    upstreamTransport: 'sse', downstreamTransport: 'sse', streamEndReason: 'upstream_error',
+    dispatchCount: 1, dispatches: [{ endpoint: ':streamGenerateContent', requestBody }],
+  });
 });
 
 it('Chat 流没有用量时不补参数，不增加计费', async () => {

@@ -70,6 +70,7 @@ interface PricingCacheEntry {
   fetchedAt: number;
   ttlMs: number;
   data: PricingData | null;
+  endpointCatalog?: { identityRevision: number; expiresAt: number; data: PricingData | null };
   failedKeyUntil?: Map<string, number>;
 }
 
@@ -88,6 +89,7 @@ export interface EstimateProxyCostInput {
   };
   account: {
     id: number;
+    identityRevision?: number;
     accessToken?: string | null;
     apiToken?: string | null;
     extraConfig: string | null;
@@ -420,6 +422,7 @@ function getPricingCredential(input: EstimateProxyCostInput) {
 
 async function getPricingDataCached(input: EstimateProxyCostInput, refresh = false): Promise<PricingData | null> {
   const key = getCacheKey(input);
+  const { identityRevision } = input.account;
   // 同一目录只保留一个进行中的请求。其他等待者可能先发起了补查，醒来后仍需复核。
   let credential: ReturnType<typeof getPricingCredential> | undefined;
   let pending = pendingModelCatalogs.get(key);
@@ -447,7 +450,12 @@ async function getPricingDataCached(input: EstimateProxyCostInput, refresh = fal
 
   const store = (data: PricingData | null, fetchedAt: number, failedKeyUntil?: Map<string, number>) => {
     const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
-    pricingCache.set(key, { fetchedAt, ttlMs, data, failedKeyUntil });
+    // 价格与参考价沿用原缓存。端点声明绑定发起查询时的身份，旧查询晚到不能覆盖新身份的声明。
+    const current = pricingCache.get(key)?.endpointCatalog;
+    const endpointCatalog = identityRevision != null && (!current || identityRevision >= current.identityRevision)
+      ? { identityRevision, expiresAt: fetchedAt + ttlMs, data }
+      : current;
+    pricingCache.set(key, { fetchedAt, ttlMs, data, endpointCatalog, failedKeyUntil });
     syncRoutingReferenceCostCache(key, fetchedAt, ttlMs, data);
     return data;
   };
@@ -679,8 +687,19 @@ export function calculateModelUsageCost(
   return details.breakdown.totalCost;
 }
 
-function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricingCatalog {
+function getEndpointCatalog(input: Pick<EstimateProxyCostInput, 'site' | 'account'>) {
+  const catalog = pricingCache.get(getCacheKey(input))?.endpointCatalog;
+  if (!catalog || catalog.identityRevision !== input.account.identityRevision || Date.now() >= catalog.expiresAt) return;
+  return catalog.data;
+}
+
+function compareCatalogModels(a: { modelName: string }, b: { modelName: string }) {
+  return a.modelName.localeCompare(b.modelName);
+}
+
+function buildModelPricingCatalogFromData(pricingData: PricingData, input: EstimateProxyCostInput): ModelPricingCatalog {
   const groups = Array.from(new Set([DEFAULT_GROUP, ...Object.keys(pricingData.groupRatio)]));
+  const endpoints = getEndpointCatalog(input);
 
   const models: ModelPricingCatalogEntry[] = Array.from(pricingData.models.values())
     .map((model) => {
@@ -712,13 +731,13 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
         quotaType: model.quotaType,
         modelDescription: model.modelDescription || null,
         tags: model.tags || [],
-        supportedEndpointTypes: model.supportedEndpointTypes || [],
+        supportedEndpointTypes: endpoints?.models.get(model.modelName)?.supportedEndpointTypes ?? [],
         ownerBy: model.ownerBy || null,
         enableGroups: model.enableGroups,
         groupPricing,
       };
     })
-    .sort((a, b) => a.modelName.localeCompare(b.modelName));
+    .sort(compareCatalogModels);
 
   return {
     models,
@@ -728,27 +747,36 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
 
 export function getCachedModelEndpointTypes(
   input: Pick<EstimateProxyCostInput, 'site' | 'account' | 'modelName'>,
+  match: 'exact-first' | 'catalog-order' = 'exact-first',
 ): readonly string[] | undefined {
-  const entry = pricingCache.get(getCacheKey(input));
-  if (!entry?.data || Date.now() - entry.fetchedAt >= entry.ttlMs) return;
-  return resolveModel(input.modelName, entry.data)?.supportedEndpointTypes;
+  const catalog = getEndpointCatalog(input);
+  if (!catalog) return;
+  if (match === 'exact-first') return resolveModel(input.modelName, catalog)?.supportedEndpointTypes;
+  // 端点推导沿用价格目录的顺序。仅大小写不同的同名模型可能与精确匹配的结果不同。
+  const lower = input.modelName.toLowerCase();
+  let first: PricingModel | undefined;
+  for (const model of catalog.models.values()) {
+    if (model.modelName.toLowerCase() !== lower) continue;
+    if (!first || compareCatalogModels(model, first) < 0) first = model;
+  }
+  return first?.supportedEndpointTypes;
 }
 
 export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): ModelPricingCatalog | null {
   const data = pricingCache.get(getCacheKey(input))?.data;
-  return data ? buildModelPricingCatalogFromData(data) : null;
+  return data ? buildModelPricingCatalogFromData(data, input) : null;
 }
 
 export async function fetchModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
   const pricingData = await getPricingDataCached(input);
   if (!pricingData) return null;
-  return buildModelPricingCatalogFromData(pricingData);
+  return buildModelPricingCatalogFromData(pricingData, input);
 }
 
 export async function refreshModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
   const pricingData = await getPricingDataCached(input, true);
   if (!pricingData) return null;
-  return buildModelPricingCatalogFromData(pricingData);
+  return buildModelPricingCatalogFromData(pricingData, input);
 }
 
 export function fallbackTokenCost(totalTokens: number): number {

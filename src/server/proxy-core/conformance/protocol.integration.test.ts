@@ -155,6 +155,22 @@ it('OpenRouter 只有管理 Key 时不会回退到账号凭据', async () => {
 
 it.each(gateways)('routes chat through $platform to $upstream', (row) => checkSuccess(row, false));
 
+describe.each(['chat', 'messages', 'responses'] as const)('%s 请求流式响应', (format) => {
+  it.each([429, 500])('上游在输出前返回 HTTP %i 时，客户端和日志均为 HTTP', async (status) => {
+    withConfig({ proxyMaxChannelAttempts: 1 });
+    const { model, key, logs } = await fixture('claude', 'mock-' + status);
+    const response = await send(format, model, key.key, true);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(await response.json()).toHaveProperty('error');
+    const entries = await logs();
+    expect(entries).toMatchObject([{ status: 'failed', httpStatus: status, isStream: true }]);
+    expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol).toMatchObject({
+      downstreamProtocol: format, downstreamTransport: 'http', upstreamTransport: 'http', streamEndReason: null,
+    });
+  });
+});
+
 it('通过 /v1/messages 接收 Responses 完整工具事件序列时只输出一份参数并计费一次', async () => {
   const created = await fixture('openai', 'mock-skill');
   const response = await send('messages', created.model, created.key.key, true, {
@@ -262,7 +278,9 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     await vi.waitFor(async () => {
       const entries = await logs();
       expect(entries).toMatchObject([{ status: 'failed', terminationReason: 'upstream_error' }]);
-      expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol?.streamEndReason).toBe('upstream_error');
+      expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol).toMatchObject({
+        downstreamTransport: 'sse', streamEndReason: 'upstream_error',
+      });
     }, { interval: 10 });
   });
 
@@ -523,6 +541,25 @@ describe('端点回退保留主端点真实错误', () => {
 });
 
 describe('Chat 流式用量', () => {
+  it('上游 SSE 只有空增量时，保留上游传输方式，客户端的 JSON 错误没有流结束原因', async () => {
+    withConfig({ proxyEmptyContentFailEnabled: true });
+    const sourceModel = 'matrix-answer';
+    const upstream = await startMockUpstream({ replay: [{
+      request: { method: 'POST', path: '/v1/chat/completions', body: { model: sourceModel, stream: true, messages: [{ role: 'user' }] } },
+      response: { status: 200, stream: [{ t: 0, data: { choices: [{ delta: {} }] } }, { t: 0, data: '[DONE]' }] },
+    }] });
+    try {
+      const { model, key, logs } = await harness.fixture('new-api', [{ url: upstream.url, sourceModel }]);
+      const response = await send('chat', model, key.key, true);
+      expect(response.status).toBe(502);
+      expect(await response.json()).toHaveProperty('error.type', 'upstream_error');
+      const [log] = await logs();
+      expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({
+        upstreamTransport: 'sse', downstreamTransport: 'http', streamEndReason: null,
+      });
+    } finally { await upstream.close(); }
+  });
+
   it('未完成的 Responses 整包不补发 Chat 用量，仍按已收到的用量结算', async () => {
     const sourceModel = 'matrix-answer';
     const upstream = await startMockUpstream({ replay: [{

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { ProxySourceSnapshot } from './proxySourceSnapshot.js';
+import { composeProxyLogMessage } from './proxyLogMessage.js';
 
 type Database = typeof import('../db/index.js');
 describe('routing insights persisted facts', () => {
@@ -115,6 +116,20 @@ describe('routing insights persisted facts', () => {
       expect(rows).toHaveLength(count + 1);
       if (count) expect(rows.slice(1).map((row) => row.split(',')[2])).toEqual(['"beta"', '"gamma"']);
     }
+  });
+
+  it('SQLite 搜索与读取都只去掉写入方的首段协议记录', async () => {
+    const body = '[wire:1|responses|sse|completed|/v1/responses,sse,oauth_refresh] bad request';
+    const errorMessage = composeProxyLogMessage({
+      protocol: { downstreamProtocol: 'chat', downstreamTransport: 'http', streamEndReason: null, dispatches: [] },
+      downstreamPath: '/v1/chat/completions', errorMessage: body,
+    });
+    await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage }).run();
+    expect(await query.queryInsightLogs({ search: 'oauth_refresh' })).toMatchObject({
+      items: [{ protocol: { downstreamProtocol: 'chat' }, errorMessage: `[downstream:/v1/chat/completions] ${body}` }],
+      total: 1, summary: { totalCount: 1 },
+    });
+    expect((await query.queryInsightLogs({ search: 'wire:1|chat' })).total).toBe(0);
   });
 
   it('格式错误、版本未知、出现在正文中的 wire 文本保持可搜索', async () => {

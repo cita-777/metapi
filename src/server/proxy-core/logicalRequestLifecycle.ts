@@ -133,12 +133,16 @@ export async function awaitRequestOperation<T>(operation: () => Promise<T>, sign
   });
 }
 
+function isGeminiRoute(request: FastifyRequest) {
+  return /^\/(?:v1beta|gemini|v1internal)/.test(request.routeOptions.url ?? '');
+}
+
 export function proxyErrorPayload(request: FastifyRequest, error: {
   statusCode: number; message: string; type: string; code: string; geminiStatus: string;
 }) {
   const path = request.routeOptions.url ?? '';
   if (path.startsWith('/v1/messages')) return { type: 'error', error: { type: error.type, message: error.message } };
-  if (/^\/(?:v1beta|gemini|v1internal)/.test(path)) {
+  if (isGeminiRoute(request)) {
     return { error: { code: error.statusCode, message: error.message, status: error.geminiStatus } };
   }
   return { error: { type: error.type, code: error.code, message: error.message } };
@@ -154,6 +158,11 @@ function endAbortedResponse(request: FastifyRequest, reply: FastifyReply, error:
   if (!reply.raw.headersSent) {
     if (request.raw.complete === false) reply.header('connection', 'close');
     void reply.code(error.statusCode).send(payload);
+    return;
+  }
+  // 已经输出的 Gemini 帧不能再拼接代理生成的错误事件。
+  if (isGeminiRoute(request)) {
+    reply.raw.destroy();
     return;
   }
   const contentType = String(reply.raw.getHeader('content-type') ?? '');

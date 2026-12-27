@@ -11,6 +11,7 @@ export type ParsedProxyLogMetadata = {
 };
 
 export declare function parseProxyLogMetadata(rawMessage: string): ParsedProxyLogMetadata;
+export declare function parseProxyLogFields(rawMessage: string): Omit<ParsedProxyLogMetadata, 'protocol'>;
 export declare const proxyProtocolPrefix: RegExp;
 
 export type ConversationProtocol = 'chat' | 'messages' | 'responses' | 'gemini';

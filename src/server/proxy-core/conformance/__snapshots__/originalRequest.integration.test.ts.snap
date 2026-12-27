@@ -8,7 +8,7 @@ exports[`chat 关闭时沿用既有序列化结果 1`] = `
 
 exports[`gemini 关闭时沿用既有序列化结果 1`] = `
 [
-  "cb9386a9f2e47a2c46d12713e3eec6aae0ab757def4a2fa5b671a90d7d262966",
+  "12273ed8b56fb7bb0429c7e54299be03335d2f0a6ef6d295601a45052be32cd0",
 ]
 `;
 

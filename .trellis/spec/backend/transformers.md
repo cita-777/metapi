@@ -71,3 +71,54 @@ Chat 尾部用量通常紧邻结束帧，允许最多 250 毫秒接收下一次�
 | 只有用量或元数据、缺失结束块、错误事件 | 附加字段不触发首个有效输出。开启空响应失败时仍能返回 HTTP 错误。正常流仅为未结束的下标补发结束原因，失败流不补成功结束块。 | `openai/chat/proxyStream.test.ts` 检查写入顺序、空响应和失败状态。 |
 
 补发用量时，Responses 整包读取对象或其 `response` 中的 `status`，仅 `completed` 表示完成。缺少状态时，只有明确的 `response.completed` 事件能补足状态，显式的未完成状态优先。Messages 流以 `message_stop` 为准，整包检查 `stop_reason`。Gemini 检查 `finishReason`，适配为 Chat 后检查 `finish_reason`。序列化补出的 `stop` 不能作为完成依据。
+
+## Gemini 原生生成与计数
+
+公开和内部入口共用 `transformers/gemini/generate-content/`。路由解析模型和选择通道后，转换器接收实际模型与两端封装信息。新增请求字段须核对 [GenerateContent 请求和 Tool 定义](https://aistudio.google.com/api-reference/generate-content/generate-content)，在 `inbound.ts` 维护名单，生成配置和工具的元数据提取共用该名单。
+
+按 [ProtoJSON 的字段命名规则](https://protobuf.dev/programming-guides/json/#field-names)从小驼峰名单推导下划线写法。原生转发保留输入写法，兼容转换和请求元数据按小驼峰读取。同一层两种写法并存时取小驼峰的完整值，显式的 `false`、`0` 和 `null` 也优先。只在协议定义的层级处理别名，禁止递归改写 schema、`args` 和 `response`。
+
+名单外的顶层字段继续过滤。工具对象或生成配置未命中原有字段时，原生转发保留整个对象，扩充名单不能丢掉原有扩展。命中原有字段时只取已知字段。元数据始终只提取已知字段。
+
+`antigravityExecutor.ts` 对公开入口、内部封装和跨协议转换发来的生成请求统一适配，两种字段写法遵循同一规则。只在函数声明层将 `parametersJsonSchema` 改为 `parameters`，并移除请求的 `safetySettings`。模型名含 `claude` 时保留输出上限，将 `toolConfig.functionCallingConfig` 设为 `{ mode: 'VALIDATED' }`。写入的字段跟随外层工具配置的写法，缺少外层时使用小驼峰。其他模型移除 `generationConfig.maxOutputTokens`。普通 API Key 上游和 `countTokens` 均不做这些适配。`geminiEnvelope` 标识由原生入口读取和拆装账户响应。回归见 `inbound.test.ts` 和 `proxy-core/conformance/gemini.integration.test.ts`。
+
+| 入口和输入 | 处理约定 | 验证与边界 |
+| --- | --- | --- |
+| `normalizeRequest(body, modelName, target)` | 原生目标保留显式 `thinkingLevel` 和 `thinkingBudget`。跨协议按现有等级映射处理，动态预算 `-1` 视作未指定。 | `MINIMAL` 在原生请求保持原值，转兼容请求时映射为 `low`。只有明确的零预算表示关闭。 |
+| `normalizeCountTokensRequest(body, actualModel, internalUpstream)` | 直接 `contents` 保持结构。按 [countTokens 定义](https://aistudio.google.com/api-reference/tokens/count-tokens)，有 `generateContentRequest` 时忽略外层 `contents`，公开上游保留该层，账户上游展开到 `request`。 | 按路径或内部外层 `model` 鉴权和选路。只有内层模型的内部请求返回 400。嵌套模型冲突时覆盖为映射结果，例如 `models/alias` 改为 `models/actual`，不改变已有授权范围。 |
+| `serializeUpstreamJsonPayload` 与 `consumeUpstreamSseBuffer` | 完整 JSON 保留对象和数组，只按需拆装 `response`。从各帧 `usageMetadata` 更新计费统计，计数结果的 `totalTokens` 不计入生成用量。 | 只有 `promptFeedback` 时原样返回。重建为 `candidates: [{ finishReason: "STOP" }]` 会误报成功生成。 |
+| `resolveUpstreamBody` 与 `readUpstreamSse` | 账户强制请求流并合成 JSON 时按候选索引拼接。只合并相邻且除 `text` 外属性相同的文本。有效用量不被后续空值或负数覆盖。 | 文本、签名工具调用、文本保持三段。整包 JSON 对象保留原有候选和缺省字段。账户实际返回 SSE 或 JSON 数组时先验证流是否结束。 |
+
+### 工具调用历史
+
+兼容转换在 `compatibility.ts` 中按整段请求分配工具调用 ID。按 [Gemini 的函数调用与结果定义](https://aistudio.google.com/api-reference/generate-content#Resource:Content)，先预留客户端给出的调用和结果 ID。显式结果按 ID 关联，缺少 ID 的结果按函数名和出现顺序匹配此前尚未配对的调用。自动编号在同一段历史中唯一且可重复生成。孤立结果保留显式 ID 或函数名，缺名或冲突时使用未占用的 `tool_N`。先发送同条消息中的全部结果，再按顺序发送其余图文。
+
+Chat 和规范请求转回 Gemini 时，`requestBridge.ts` 共用已输出调用的 ID 到函数名映射，在调用和结果中保留配对 ID。Gemini 原生直通不补 ID。回归见 `compatibility.test.ts`、`inbound.test.ts`、`requestBridge.test.ts` 和两轮 HTTP 用例。
+
+### 强制流式回复的候选详情
+
+按 [Gemini 的候选与解码位置定义](https://aistudio.google.com/api-reference/generate-content#Resource:Candidate)，每个候选分别按帧追加 `logprobsResult.chosenCandidates` 和 `topCandidates`，保留内容相同的不同位置。候选的 `avgLogprobs` 和全部 token 的 `logProbabilitySum` 取上游最近报告的有效数值，不跨帧相加或推算。候选和 `promptFeedback` 各自按类别保留最新一条完整的 `safetyRatings` 记录。引用和来源元数据仍沿用原有合并规则。
+
+纯函数回归见 `index.test.ts`、`streamBridge.test.ts` 和 `aggregator-outbound-usage.test.ts`。HTTP 回归见 `src/server/proxy-core/conformance/gemini.integration.test.ts`，核对上游路径、请求正文、回复、日志用量和下游密钥扣费次数。
+
+### Gemini 生成流的结束判定
+
+`streamBridge.ts` 对公开入口、版本别名和内部入口共用 `createStreamState` 与 `getStreamFailure`。按上游封装读取内层对象。同封装 SSE 保留原始分隔符，只在两端封装不同时拆装 `response`。原生转发只保存候选结束标记和用量。强制聚合才累积正文。
+
+| 上游或请求事件 | 下游处理 | 尝试日志及通道健康 |
+| --- | --- | --- |
+| 每个出现过的候选都给出非空 `finishReason`，随后正常 EOF | 保留所有事件，包括结束原因后到达的用量、注释和心跳 | `success / completed`，记通道成功 |
+| 从未出现候选，且 `promptFeedback` 有非空 `blockReason`、`blockReasonMessage` 或明确的 `safetyRatings[].blocked: true` | 保留反馈，不补候选 | `success / completed`，记通道成功 |
+| 上游流内错误 | 仅转发一次上游错误。强制聚合返回 502 | `failed / upstream_error`，记 502 和通道失败 |
+| 正常 EOF，缺少某个候选的结束原因，或没有候选和有效反馈 | 已写出则保留内容并正常关闭，未写出或强制聚合则返回 502 | `failed / upstream_error`，记 502、缺少 `finishReason` 和通道失败 |
+| 传输读取异常 | 首段前由 `handleSurfaceStreamReadError` 交回现有通道重试流程。首段后中断下游传输，禁止补写事件或拼接重试正文 | `failed / upstream_error`，记 502 和通道失败 |
+| 客户端先取消，或逻辑请求先超时 | 取消上游读取。超时在发送前返回 504，发送后中断传输 | 分别记 `failed / client_abort`（499）和 `failed / timeout`（504），不计通道成败 |
+| 单次尝试首字节超时 | 沿用首字节超时的通道重试规则 | `failed / timeout`（408），按上游尝试失败处理 |
+
+聚合和结束判定共用 `indexedGeminiCandidates`。每帧先预留显式 `index`，缺少下标的候选按本帧数组位置归属。位置已被占用时取最小的未用下标。因此每帧只有一个无下标候选时都续写第 0 项，同帧的多个无下标候选分别聚合、分别等待结束。原生直通不向上游事件补写下标。
+
+只要结束原因是非空字符串就接受，包括 `MAX_TOKENS`、`SAFETY` 和未知新值。出现候选后，提示反馈不能替代其结束原因。单独的 `usageMetadata`、注释、心跳、半截 JSON 或原生流里的 `[DONE]` 都不能证明完成。按 UTF-8 增量解码，兼容 CRLF、多行 `data` 和末帧无空行。兼容 Chat 的单个 choice 沿用 `[DONE]` 结束约定，多个 choice 逐个检查。Messages 以 `message_stop` 为准。
+
+每次尝试用 `recordMeteredSurfaceOutcome` 结算一次。失败、取消和超时也保留本次收到的有效用量，缺少用量的失败不计费。代理主动断开下游前先固定终止原因，连接关闭回调不能覆盖先发生的结果。当前 Gemini 客户端识别不提供会话 ID，不生成粘性绑定。协议日志沿用 `streamEndReason`，只有实际使用流式传输时才填写。
+
+非流式生成收到非法 JSON 时返回通用 502。整包合法 JSON 没有候选和阻止反馈时原样交付，沿用 `proxyEmptyContentFailEnabled` 和输出用量判断日志成败。计数请求不参与生成结束判定。真实 HTTP 回归见 `proxy-core/conformance/geminiTermination.integration.test.ts`。

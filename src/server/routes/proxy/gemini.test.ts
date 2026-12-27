@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
+import { SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
 
 const fetchModelPricingCatalogMock = vi.fn();
@@ -55,6 +56,7 @@ function createDbSelectChain() {
 
 vi.mock('../../services/modelPricingService.js', () => ({
   fetchModelPricingCatalog: (...args: unknown[]) => fetchModelPricingCatalogMock(...args),
+  getCachedModelEndpointTypes: () => undefined,
   estimateProxyCost: async () => 0,
   buildProxyBillingDetails: async () => null,
 }));
@@ -475,11 +477,8 @@ describe('gemini native proxy routes', () => {
       ],
     });
     expect(response.json()).toEqual({
-      responseId: '',
-      modelVersion: '',
       candidates: [
         {
-          index: 0,
           content: {
             parts: [{ text: 'hello from gemini' }],
             role: 'model',
@@ -591,11 +590,8 @@ describe('gemini native proxy routes', () => {
       },
     });
     expect(response.json()).toEqual({
-      responseId: '',
-      modelVersion: '',
       candidates: [
         {
-          index: 0,
           content: {
             parts: [{ text: 'hello after refresh' }],
             role: 'model',
@@ -1011,6 +1007,8 @@ describe('gemini native proxy routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
+    expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
+      .toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'sse', streamEndReason: 'completed' });
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(targetUrl).toBe('https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse');
     expect(requestInit.headers).toMatchObject({
@@ -1161,6 +1159,8 @@ describe('gemini native proxy routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
+    expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
+      .toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'http', streamEndReason: null });
     const [targetUrl, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(new URL(targetUrl).pathname).toBe('/v1beta/models/gemini-2.5-flash:countTokens');
     expect(JSON.parse(String(requestInit.body))).toEqual({
@@ -1323,11 +1323,8 @@ describe('gemini native proxy routes', () => {
     expect(selectNextChannelMock).not.toHaveBeenCalled();
     expect(recordFailureMock).not.toHaveBeenCalled();
     expect(response.json()).toEqual({
-      responseId: '',
-      modelVersion: '',
       candidates: [
         {
-          index: 0,
           content: {
             parts: [{ text: 'hello despite bookkeeping failure' }],
             role: 'model',
@@ -1977,13 +1974,15 @@ describe('gemini native proxy routes', () => {
   });
 
   it.each([
-    { query: '', status: 200, type: 'text/event-stream', body: 'data: {"candidates":[]}\n\n', transport: 'sse' },
-    { query: '', status: 200, type: 'text/event-stream', body: null, transport: 'sse' },
-    { query: '?alt=sse', status: 200, type: 'application/json', body: '{"candidates":[]}', transport: 'http' },
-    { query: '?alt=sse', status: 400, type: 'application/json', body: '{"error":{"message":"bad"}}', transport: 'http' },
-    { query: '', status: 503, type: 'text/event-stream', body: 'data: unavailable\n\n', transport: 'sse' },
-    { query: '', status: 503, type: 'text/event-stream', body: '{"error":{"message":"busy"}}', transport: 'sse' },
-  ])('records the native Gemini reply transport for $status $type $query $body', async ({ query, status, type, body, transport }) => {
+    { query: '', status: 200, type: 'text/event-stream', body: 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n',
+      transport: 'sse', streamEndReason: 'completed' },
+    { query: '', status: 200, type: 'text/event-stream', body: 'data: {"candidates":[]}\n\n',
+      transport: 'sse', streamEndReason: 'upstream_error' },
+    { query: '?alt=sse', status: 200, type: 'application/json', body: '{"candidates":[]}', transport: 'http', streamEndReason: null },
+    { query: '?alt=sse', status: 400, type: 'application/json', body: '{"error":{"message":"bad"}}', transport: 'http', streamEndReason: null },
+    { query: '', status: 503, type: 'text/event-stream', body: 'data: unavailable\n\n', transport: 'sse', streamEndReason: 'upstream_error' },
+    { query: '', status: 503, type: 'text/event-stream', body: '{"error":{"message":"busy"}}', transport: 'sse', streamEndReason: 'upstream_error' },
+  ])('records the native Gemini reply transport for $status $type $query $body', async ({ query, status, type, body, transport, streamEndReason }) => {
     fetchMock.mockResolvedValueOnce(new Response(body, { status, headers: { 'content-type': type } }));
     const response = await app.inject({
       method: 'POST',
@@ -1995,13 +1994,46 @@ describe('gemini native proxy routes', () => {
     expect(response.headers['content-type']).toContain(type);
     expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
     expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
-      .toMatchObject({ downstreamTransport: transport, upstreamTransport: transport, dispatchCount: 1 });
+      .toMatchObject({
+        downstreamTransport: transport, upstreamTransport: transport, dispatchCount: 1, streamEndReason,
+      });
   });
 
-  it('records an HTTP error when a direct upstream labels a JSON error as an event stream', async () => {
-    selectPreferredChannelMock.mockReturnValue(selectChannelMock());
-    fetchMock.mockResolvedValueOnce(new Response('{"error":{"message":"bad"}}', {
-      status: 400, headers: { 'content-type': 'text/event-stream' },
+  it('上游没有 SSE 正文时用 HTTP 502 返回错误，保留两端传输方式', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { headers: { 'content-type': 'text/event-stream' } }));
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+      headers: { 'x-goog-api-key': 'synthetic' },
+      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+    });
+    expect(response.statusCode).toBe(502);
+    expect(response.headers['content-type']).toContain('application/json');
+    expect(dbInsertValuesMock).toHaveBeenCalledTimes(1);
+    const [log] = dbInsertValuesMock.mock.calls[0];
+    expect(log).toMatchObject({ status: 'failed', httpStatus: 502, terminationReason: 'upstream_error' });
+    expect(parseProxyLogMetadata(log.errorMessage).protocol)
+      .toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'sse', dispatchCount: 1, streamEndReason: null });
+  });
+
+  it.each([
+    { failure: '原生接口把 JSON 错误标为 SSE', upstream: 'gemini', status: 400, reason: 'upstream_error' },
+    { failure: '兼容端点失败', upstream: 'responses', status: 429, reason: 'upstream_error' },
+    { failure: '读取首字节抛出超时异常', upstream: 'gemini', status: 408, reason: 'timeout' },
+  ])('Gemini 输出前发生 $failure，客户端收到 JSON，日志不记流结束原因', async ({ upstream, status, reason }) => {
+    const selected = selectChannelMock();
+    selectPreferredChannelMock.mockReturnValue(upstream === 'gemini' ? selected : {
+      ...selected, site: { ...selected.site, platform: 'openai', url: 'https://example.test' }, actualModel: 'gpt-4.1',
+    });
+    const body = reason === 'timeout'
+      ? new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new SiteApiEndpointRequestError('first byte timeout', { status, attemptTimedOut: true }));
+        },
+      })
+      : '{"error":{"message":"bad"}}';
+    fetchMock.mockResolvedValueOnce(new Response(body, {
+      status: reason === 'timeout' ? 200 : status, headers: { 'content-type': 'text/event-stream' },
     }));
     const response = await app.inject({
       method: 'POST',
@@ -2010,10 +2042,33 @@ describe('gemini native proxy routes', () => {
       headers: { 'x-goog-api-key': 'synthetic', 'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': '11' },
       payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
     });
-    expect(response.statusCode).toBe(400);
+    expect(response.statusCode).toBe(status);
     expect(response.headers['content-type']).toContain('application/json');
-    expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
-      .toMatchObject({ downstreamTransport: 'http', upstreamTransport: 'sse' });
+    expect(response.json().error.message).toContain(reason === 'timeout' ? 'first byte timeout' : 'bad');
+    expect(dbInsertValuesMock).toHaveBeenCalledOnce();
+    const [log] = dbInsertValuesMock.mock.calls[0];
+    expect(log).toMatchObject({ status: 'failed', httpStatus: status, terminationReason: reason });
+    expect(parseProxyLogMetadata(log.errorMessage).protocol).toMatchObject({
+      downstreamTransport: 'http', upstreamProtocol: upstream, upstreamTransport: 'sse', streamEndReason: null,
+    });
+  });
+
+  it('Gemini 已输出 SSE 后收到错误帧，记录流中断原因', async () => {
+    const body = 'data: {"candidates":[]}\n\ndata: {"error":{"code":502,"message":"upstream broke"}}\n\n';
+    fetchMock.mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+      headers: { 'x-goog-api-key': 'synthetic' },
+      payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toContain('text/event-stream');
+    expect(response.body).toBe(body);
+    const [log] = dbInsertValuesMock.mock.calls[0];
+    expect(log).toMatchObject({ status: 'failed', terminationReason: 'upstream_error' });
+    expect(parseProxyLogMetadata(log.errorMessage).protocol)
+      .toMatchObject({ downstreamTransport: 'sse', upstreamTransport: 'sse', streamEndReason: 'upstream_error' });
   });
 
   it('records HTTP for an unavailable channel even when Gemini requests a stream', async () => {
@@ -2026,7 +2081,7 @@ describe('gemini native proxy routes', () => {
     });
     expect(response.statusCode).toBe(503);
     expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol)
-      .toMatchObject({ downstreamTransport: 'http', dispatchCount: 0 });
+      .toMatchObject({ downstreamTransport: 'http', dispatchCount: 0, streamEndReason: null });
   });
 
   it('writes failed and successful proxy log rows for Gemini-native stream retries', async () => {

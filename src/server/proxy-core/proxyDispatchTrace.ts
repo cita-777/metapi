@@ -64,7 +64,7 @@ export class ProxyDispatchTrace {
     this.append(path, 'websocket', reason);
   }
 
-  take(path: string, transport: ProxyTransport, end: StreamEndReason): ProxyProtocolObservation | undefined {
+  take(path: string, transport: ProxyTransport, end: StreamEndReason | null): ProxyProtocolObservation | undefined {
     const dispatches = this.dispatches;
     this.dispatches = [];
     const downstreamProtocol = classifyProxyEndpoint(path)?.protocol;

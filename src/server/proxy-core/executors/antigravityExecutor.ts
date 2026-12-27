@@ -59,27 +59,36 @@ function generateStableAntigravitySessionId(payload: Record<string, unknown>): s
   return `-${bigint.toString()}`;
 }
 
-function renameParametersJsonSchema(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => renameParametersJsonSchema(item));
+function adaptAntigravityGenerationRequest(request: Record<string, unknown>, modelName: string): void {
+  const { fieldName, snakeName } = geminiGenerateContentTransformer.inbound;
+  // 只转换函数声明的协议字段，schema、调用参数和工具结果可能包含同名用户键。
+  for (const tool of Array.isArray(request.tools) ? request.tools : []) {
+    if (!isRecord(tool)) continue;
+    const declarations = tool[fieldName(tool, 'functionDeclarations')];
+    if (!Array.isArray(declarations)) continue;
+    for (const [index, declaration] of declarations.entries()) {
+      if (!isRecord(declaration)) continue;
+      const schemaKey = fieldName(declaration, 'parametersJsonSchema');
+      if (declaration[schemaKey] === undefined) continue;
+      // 同时提供 parameters 时，沿用改名后同名字段由后者覆盖的顺序。
+      declarations[index] = Object.fromEntries(Object.entries(declaration).map(([key, value]) =>
+        [key === schemaKey ? 'parameters' : key, value]));
+    }
   }
-  if (!value || typeof value !== 'object') return value;
-
-  const input = value as Record<string, unknown>;
-  const output: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(input)) {
-    const nextKey = key === 'parametersJsonSchema' ? 'parameters' : key;
-    output[nextKey] = renameParametersJsonSchema(entry);
+  delete request[fieldName(request, 'safetySettings')];
+  if (modelName.includes('claude')) {
+    const configKey = fieldName(request, 'toolConfig');
+    const config = request[configKey];
+    const toolConfig = isRecord(config) ? config : {};
+    // 新写入的字段跟随工具配置的写法，原有的另一种写法不能同时发出。
+    const callingKey = configKey === 'toolConfig' ? 'functionCallingConfig' : snakeName('functionCallingConfig');
+    delete toolConfig[fieldName(toolConfig, 'functionCallingConfig')];
+    toolConfig[callingKey] = { mode: 'VALIDATED' };
+    request[configKey] = toolConfig;
+  } else {
+    const config = request[fieldName(request, 'generationConfig')];
+    if (isRecord(config)) delete config[fieldName(config, 'maxOutputTokens')];
   }
-  return output;
-}
-
-function deleteNestedMaxOutputTokens(payload: Record<string, unknown>): void {
-  const request = payload.request;
-  if (!request || typeof request !== 'object' || Array.isArray(request)) return;
-  const generationConfig = (request as Record<string, unknown>).generationConfig;
-  if (!generationConfig || typeof generationConfig !== 'object' || Array.isArray(generationConfig)) return;
-  delete (generationConfig as Record<string, unknown>).maxOutputTokens;
 }
 
 function buildAntigravityRuntimeBody(
@@ -87,7 +96,7 @@ function buildAntigravityRuntimeBody(
   modelName: string,
   action?: NonNullable<RuntimeDispatchInput['request']['runtime']>['action'],
 ): Record<string, unknown> {
-  const payload = renameParametersJsonSchema(structuredClone(originalBody)) as Record<string, unknown>;
+  const payload = structuredClone(originalBody);
   if (action === 'countTokens') {
     return payload;
   }
@@ -103,22 +112,10 @@ function buildAntigravityRuntimeBody(
     : `agent-${randomUUID()}`;
 
   const request = payload.request;
-  if (request && typeof request === 'object' && !Array.isArray(request)) {
-    delete (request as Record<string, unknown>).safetySettings;
+  if (isRecord(request)) {
+    adaptAntigravityGenerationRequest(request, modelName);
     if (requestType !== 'image_gen') {
-      (request as Record<string, unknown>).sessionId = generateStableAntigravitySessionId(payload);
-    }
-    if (modelName.includes('claude')) {
-      const toolConfig = (
-        (request as Record<string, unknown>).toolConfig
-        && typeof (request as Record<string, unknown>).toolConfig === 'object'
-        && !Array.isArray((request as Record<string, unknown>).toolConfig)
-      )
-        ? (request as Record<string, unknown>).toolConfig as Record<string, unknown>
-        : (((request as Record<string, unknown>).toolConfig = {}) as Record<string, unknown>);
-      toolConfig.functionCallingConfig = { mode: 'VALIDATED' };
-    } else {
-      deleteNestedMaxOutputTokens(payload);
+      request.sessionId = generateStableAntigravitySessionId(payload);
     }
   }
 
@@ -136,11 +133,6 @@ function antigravityNoCapacityRetryDelay(attempt: number): number {
   return Math.min((attempt + 1) * 250, 2000);
 }
 
-function unwrapAntigravityAggregatePayload(payload: unknown): unknown {
-  if (!isRecord(payload)) return payload;
-  return payload.response !== undefined ? payload.response : payload;
-}
-
 function antigravityUsesStreamEndpoint(request: RuntimeDispatchInput['request']): boolean {
   return request.runtime?.action === 'streamGenerateContent'
     || request.path.includes(':streamGenerateContent');
@@ -152,41 +144,31 @@ function antigravityShouldAggregateStreamResponse(request: RuntimeDispatchInput[
 
 async function materializeAntigravitySuccessResponse(
   response: RuntimeResponse,
-  aggregateStreamResponse: boolean,
+  request: RuntimeDispatchInput['request'],
 ): Promise<RuntimeResponse> {
-  if (!aggregateStreamResponse) return response;
+  if (!antigravityShouldAggregateStreamResponse(request)) return response;
+  // Gemini 入口在首字节观测之后自行聚合，读取中断时也能保留已收到的用量。
+  if (request.runtime?.geminiEnvelope === 'gemini-cli') return response;
 
-  const rawText = await readRuntimeResponseText(response);
+  const rawText = await readRuntimeResponseText(response, { strict: true });
   const contentType = response.headers.get('content-type');
-  const parsed = geminiGenerateContentTransformer.stream.parseGeminiStreamPayload(rawText, contentType);
-  const aggregateState = geminiGenerateContentTransformer.stream.createAggregateState();
-
-  for (const event of parsed.events) {
-    geminiGenerateContentTransformer.stream.applyAggregate(
-      aggregateState,
-      unwrapAntigravityAggregatePayload(event),
-    );
-  }
-  if (parsed.rest.trim()) {
-    const trailingPayload = geminiGenerateContentTransformer.stream.parseGeminiStreamPayload(
-      `${parsed.rest}\n\n`,
-      'text/event-stream',
-    );
-    for (const event of trailingPayload.events) {
-      geminiGenerateContentTransformer.stream.applyAggregate(
-        aggregateState,
-        unwrapAntigravityAggregatePayload(event),
-      );
-    }
-  }
-
   const headers = new Headers(response.headers);
   headers.set('content-type', 'application/json; charset=utf-8');
   headers.delete('content-encoding');
   headers.delete('content-length');
 
+  const stream = geminiGenerateContentTransformer.stream;
+  const { payload, failure } = stream.resolveUpstreamBody({
+    raw: rawText, contentType, aggregate: true, state: stream.createStreamState(),
+    envelope: { upstream: true, downstream: false },
+  });
+  if (failure) {
+    return new Response(JSON.stringify({ error: { code: 502, message: 'Incomplete Gemini upstream stream' } }), {
+      status: 502, headers,
+    });
+  }
   return new Response(
-    JSON.stringify(geminiGenerateContentTransformer.stream.serializeAggregateJsonPayload(aggregateState)),
+    JSON.stringify(payload),
     {
       status: response.status,
       headers,
@@ -209,7 +191,6 @@ export const antigravityExecutor: RuntimeExecutor = {
     );
     const baseAttempts = 3;
     const useStreamEndpoint = antigravityUsesStreamEndpoint(input.request);
-    const aggregateStreamResponse = antigravityShouldAggregateStreamResponse(input.request);
     let lastResponse: RuntimeResponse | null = null;
     let retryReason = input.request.retryReason;
 
@@ -241,7 +222,7 @@ export const antigravityExecutor: RuntimeExecutor = {
           throw error;
         }
         if (response.ok) {
-          return materializeAntigravitySuccessResponse(response, aggregateStreamResponse);
+          return materializeAntigravitySuccessResponse(response, input.request);
         }
 
         const errorResponse = await materializeErrorResponse(response);
