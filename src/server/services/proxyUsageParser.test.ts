@@ -46,24 +46,75 @@ describe('proxyUsageParser', () => {
     });
   });
 
-  it('parses Gemini usageMetadata shape', () => {
-    const usage = parseProxyUsage({
-      usageMetadata: {
-        promptTokenCount: 12,
-        candidatesTokenCount: 34,
-        totalTokenCount: 46,
-      },
+  it.each([
+    [{ promptTokenCount: 12, candidatesTokenCount: 34 }, 12, 34, 46, undefined],
+    [{ promptTokenCount: 19, thoughtsTokenCount: 3, totalTokenCount: 22 }, 19, 3, 22, undefined],
+    [{ thoughtsTokenCount: 3 }, 0, 3, 3, undefined],
+    [{ toolUsePromptTokenCount: 7 }, 7, 0, 7, undefined],
+    [{ cachedContentTokenCount: 5 }, 0, 0, 0, 5],
+    [{ promptTokenCount: 19, candidatesTokenCount: 6, cachedContentTokenCount: 0, totalTokenCount: 28 }, 19, 6, 28, 0],
+    [{ promptTokenCount: 19, totalTokenCount: 28 }, 19, 0, 28, undefined],
+    [{ thoughtsTokenCount: 0, thoughts_token_count: 4, cachedContentTokenCount: 0 }, 0, 0, 0, 0],
+  ] as const)('Gemini 只采用实报分项 %j', (usageMetadata, promptTokens, completionTokens, totalTokens, read) => {
+    const payload = { usageMetadata };
+    expect(hasProxyUsagePayload(payload)).toBe(true);
+    const usage = parseProxyUsage(payload);
+    expect(usage).toMatchObject({
+      promptTokens, completionTokens, totalTokens, cacheReadTokens: read ?? 0,
+      cacheCreationTokens: 0, promptTokensIncludeCache: true,
     });
+    expect(usage.reportedCache).toEqual(read == null ? {} : { read });
+  });
 
-    expect(usage).toEqual({
-      promptTokens: 12,
-      completionTokens: 34,
-      totalTokens: 46,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
-      reportedCache: {},
-      promptTokensIncludeCache: null,
-    });
+  it.each([
+    [{ candidatesTokenCount: 6 }, 19, 6, 25, 0],
+    [{ thoughtsTokenCount: 3 }, 19, 5, 24, 0],
+    [{ toolUsePromptTokenCount: 2 }, 21, 2, 23, 0],
+    [{ cachedContentTokenCount: 5 }, 19, 2, 21, 5],
+  ] as const)('Gemini 后续帧只更新 %j 时，总数至少覆盖输入和输出', (usageMetadata, promptTokens, completionTokens, totalTokens, cacheReadTokens) => {
+    const frames = [
+      { usageMetadata: { promptTokenCount: 19, candidatesTokenCount: 2, totalTokenCount: 21 } },
+      { usageMetadata },
+    ];
+    const expected = { promptTokens, completionTokens, totalTokens, cacheReadTokens };
+    expect(frames.map(parseProxyUsage).reduce(mergeProxyUsage)).toMatchObject(expected);
+    expect(parseProxyUsage(frames)).toMatchObject(expected);
+  });
+
+  it('Gemini 和封装的下划线用量按独立分项合并，重复快照、空占位和尾帧不重复计费', () => {
+    const first = { usageMetadata: { promptTokenCount: 19, cachedContentTokenCount: 5, thoughtsTokenCount: 3 } };
+    const next = { response: { usage_metadata: {
+      prompt_token_count: null, tool_use_prompt_token_count: 2, candidates_token_count: 4,
+    } } };
+    const last = { response: { usage_metadata: { candidates_token_count: 6, total_token_count: 30 } } };
+    const frames = [first, next, next, {}, last];
+    const expected = {
+      promptTokens: 21, completionTokens: 9, totalTokens: 30, cacheReadTokens: 5,
+      promptTokensIncludeCache: true, reportedCache: { read: 5 },
+    };
+    expect(frames.map(parseProxyUsage).reduce(mergeProxyUsage)).toMatchObject(expected);
+    expect(parseProxyUsage(frames)).toMatchObject(expected);
+  });
+
+  it('Gemini 缺失与明确上报零分开处理，不从候选的工具参数取用量', () => {
+    for (const key of ['thoughts_token_count', 'cached_content_token_count', 'tool_use_prompt_token_count']) {
+      expect(hasProxyUsagePayload({ response: { usage_metadata: { [key]: 0 } } })).toBe(true);
+      expect(hasProxyUsagePayload({ usage_metadata: { [key]: null } })).toBe(false);
+    }
+    const args = { usageMetadata: { thoughtsTokenCount: 100, candidatesTokenCount: 100 } };
+    const payload = { candidates: [{ content: { parts: [{ functionCall: { args } }] } }] };
+    expect(hasProxyUsagePayload(payload)).toBe(false);
+    expect(parseProxyUsage({ ...payload, usageMetadata: { thoughtsTokenCount: 3 } }).completionTokens).toBe(3);
+  });
+
+  it('OpenAI 输出已含推理，不叠加同名扩展字段', () => {
+    const usage = {
+      input_tokens: 19, output_tokens: 9, output_tokens_details: { reasoning_tokens: 3 },
+      thoughtsTokenCount: 3, cachedContentTokenCount: 5,
+    };
+    expect(parseProxyUsage({ usage })).toMatchObject({ promptTokens: 19, completionTokens: 9, cacheReadTokens: 0 });
+    expect(parseProxyUsage({ usage_metadata: { input_tokens: 19, output_tokens: 9, total_tokens: 28 } }))
+      .toMatchObject({ promptTokens: 19, completionTokens: 9, promptTokensIncludeCache: null });
   });
 
   it('parses deeply nested usage payloads', () => {

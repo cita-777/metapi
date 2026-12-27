@@ -1,8 +1,6 @@
 type StartupSummaryInput = {
   port: number;
   host: string;
-  authToken: string;
-  proxyToken: string;
 };
 
 type StartupEndpoints = {
@@ -32,8 +30,8 @@ export function buildStartupEndpoints(input: StartupSummaryInput): StartupEndpoi
     adminDashboardUrl: baseUrl,
     adminApiExample,
     proxyApiExample,
-    adminApiCurl: `curl '${adminApiExample}' -H 'Authorization: Bearer ${input.authToken}'`,
-    proxyApiCurl: `curl '${proxyApiExample}' -H 'Authorization: Bearer ${input.proxyToken}' -H 'Content-Type: application/json' -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}]}'`,
+    adminApiCurl: `curl '${adminApiExample}' -H "Authorization: Bearer $AUTH_TOKEN"`,
+    proxyApiCurl: `curl '${proxyApiExample}' -H "Authorization: Bearer $PROXY_TOKEN" -H 'Content-Type: application/json' -d '{"model":"<your-model>","messages":[{"role":"user","content":"ping"}]}'`,
   };
 }
 

@@ -250,14 +250,14 @@ describe('Sites create redirect', () => {
       const platformSelect = selects.at(-1);
       expect(platformSelect?.props.options).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ label: '阿里云 CodingPlan / OpenAI' }),
-          expect.objectContaining({ label: '阿里云 CodingPlan / Claude' }),
+          expect.objectContaining({ label: '阿里云 Coding Plan / OpenAI' }),
+          expect.objectContaining({ label: '阿里云 Coding Plan / Claude' }),
           expect.objectContaining({ label: '智谱 Coding Plan / OpenAI' }),
           expect.objectContaining({ label: '智谱 Coding Plan / Claude' }),
           expect.objectContaining({ label: 'DeepSeek / OpenAI' }),
           expect.objectContaining({ label: 'DeepSeek / Claude' }),
-          expect.objectContaining({ label: 'Moonshot(Kimi) / OpenAI' }),
-          expect.objectContaining({ label: 'Moonshot(Kimi) / Claude' }),
+          expect.objectContaining({ label: 'Kimi 国内站 / OpenAI' }),
+          expect.objectContaining({ label: 'Kimi 国内站 / Claude' }),
           expect.objectContaining({ label: 'MiniMax / OpenAI' }),
           expect.objectContaining({ label: 'MiniMax / Claude' }),
           expect.objectContaining({ label: 'ModelScope / OpenAI' }),

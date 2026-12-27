@@ -125,7 +125,7 @@ function serializeTraceHeaders(value: HeadersLike, maxBytes: number): string | n
 }
 
 function traceUrl(url: string) {
-  // Gemini 的 key 位于查询串。只清空值，保留其他参数的顺序与编码。
+  // 下游仍可用 key 查询参数鉴权。只清空值，保留其他参数的顺序与编码。
   return url.replace(/\?([^#]*)/, (_search, query: string) => {
     const fields = query.split('&').map((field) => {
       const separator = field.indexOf('=');

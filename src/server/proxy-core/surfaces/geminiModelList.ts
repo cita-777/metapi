@@ -1,15 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
+import { Headers, type RequestInit } from 'undici';
 import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
 import { db, schema } from '../../db/index.js';
 import { supportsPublicGeminiModelList } from '../../services/channelProtocolSupport.js';
 import { createModelPermissionChecker, isModelAllowedByPolicyOrAllowedRoutes } from '../../services/downstreamApiKeyService.js';
 import type { DownstreamRoutingPolicy } from '../../services/downstreamPolicyTypes.js';
+import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { isRecord } from '../../shared/values.js';
 import { isSearchPseudoModel } from './modelsSurface.js';
 
 type Selected = NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>;
+type ListSource = { model: string; selected: Selected; init?: RequestInit; identity: string };
 type LocalPage = { names: readonly string[]; offset: number };
 type NextPage = { baseUrl: string; upstreamToken: string } | LocalPage;
 type Page = {
@@ -22,12 +25,19 @@ type Page = {
   expiresAt: number;
 } & NextPage;
 
-function sourceIdentity(selected: Selected) {
-  // OAuth 刷新可只替换访问凭据，游标中不保留凭据原文。
-  return createHash('sha256').update(JSON.stringify([
+function prepareListSource(model: string, selected: Selected): ListSource {
+  const init = supportsPublicGeminiModelList(selected.site.platform)
+    ? withSiteRecordProxyRequestInit(selected.site, {
+      method: 'GET', headers: { 'x-goog-api-key': selected.tokenValue },
+    }, resolveChannelProxyUrl(selected.site, selected.account.extraConfig))
+    : undefined;
+  // 站点可覆盖所选凭据。复核和发送共用最终请求头，游标只保留来源摘要。
+  const identity = createHash('sha256').update(JSON.stringify([
     selected.site.id, selected.site.platform, selected.channel.oauthRouteUnitId, selected.account.id, selected.account.identityRevision,
     selected.token?.id, selected.token?.revision, selected.tokenValue,
+    ...(init ? [new Headers(init.headers).get('x-goog-api-key')] : []),
   ])).digest('hex');
+  return { model, selected, init, identity };
 }
 
 /** 只向客户端暴露随机游标。上游 token 受下游密钥、账号身份、通道和实际 API 地址约束。 */
@@ -39,13 +49,13 @@ export function createGeminiModelPages() {
       if (page && page.expiresAt > Date.now() && page.apiVersion === apiVersion && page.keyId === keyId) return page;
     },
     save(
-      apiVersion: string, keyId: number | null, model: string, selected: Selected,
+      apiVersion: string, keyId: number | null, { model, selected, identity }: ListSource,
       next: NextPage,
     ) {
       const token = randomUUID();
       if (pages.size >= 1024) pages.delete(pages.keys().next().value!);
       pages.set(token, {
-        apiVersion, keyId, model, channelId: selected.channel.id, accountId: selected.account.id, source: sourceIdentity(selected),
+        apiVersion, keyId, model, channelId: selected.channel.id, accountId: selected.account.id, source: identity,
         expiresAt: Date.now() + 10 * 60_000, ...next,
       });
       return token;
@@ -87,22 +97,25 @@ export async function geminiListCandidates(policy: DownstreamRoutingPolicy) {
 export async function selectGeminiListSource(
   candidates: string[], policy: DownstreamRoutingPolicy, excludeChannelIds: number[],
   forcedChannelId: number | null, page?: Page,
-): Promise<{ model: string; selected: Selected } | null> {
+): Promise<ListSource | null> {
   if (page) {
     if (forcedChannelId !== null && page.channelId !== forcedChannelId) return null;
     if (!await isModelAllowedByPolicyOrAllowedRoutes(page.model, policy)) return null;
     const selected = await tokenRouter.selectPreferredChannel(
       page.model, page.channelId, policy, excludeChannelIds, { pinnedAccountId: page.accountId },
     );
-    return selected && sourceIdentity(selected) === page.source ? { model: page.model, selected } : null;
+    if (!selected) return null;
+    const source = prepareListSource(page.model, selected);
+    return source.identity === page.source ? source : null;
   }
   if (forcedChannelId === null) {
     if (!candidates.length) return null;
-    return tokenRouter.selectModelListSource(candidates, policy, excludeChannelIds, supportsPublicGeminiModelList);
+    const source = await tokenRouter.selectModelListSource(candidates, policy, excludeChannelIds, supportsPublicGeminiModelList);
+    return source && prepareListSource(source.model, source.selected);
   }
   for (const model of candidates) {
     const selected = await tokenRouter.selectPreferredChannel(model, forcedChannelId, policy, excludeChannelIds, { forced: true });
-    if (selected) return { model, selected };
+    if (selected) return prepareListSource(model, selected);
   }
   return null;
 }

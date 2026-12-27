@@ -1,5 +1,6 @@
 import { isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { selectGeminiRequestFields } from './inbound.js';
+import { normalizeGeminiUsage } from './usage.js';
 import {
   applyGeminiGenerateContentAggregate,
   createGeminiGenerateContentAggregateState,
@@ -34,7 +35,12 @@ function ensureAggregateState(payload: unknown): GeminiGenerateContentAggregateS
 
 function buildUsageMetadata(state: GeminiGenerateContentAggregateState): GeminiRecord | undefined {
   if (!state.usageMetadata && !Object.keys(state.usage).length) return undefined;
-  return { ...cloneJsonValue(state.usageMetadata), ...state.usage };
+  const metadata = { ...cloneJsonValue(state.usageMetadata), ...state.usage };
+  // 后续帧可能只更新分项。只在合成整包时补齐旧总数，保留上游原始快照。
+  if (state.hasMergedUsage && state.usage.totalTokenCount !== undefined) {
+    metadata.totalTokenCount = normalizeGeminiUsage(state.usage).totalTokens;
+  }
+  return metadata;
 }
 
 function buildCandidates(state: GeminiGenerateContentAggregateState): GeminiRecord[] {

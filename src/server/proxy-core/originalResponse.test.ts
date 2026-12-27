@@ -84,12 +84,16 @@ it('原生 Messages 未闭合的工具输入沿用转换器的结束判断', () 
   expect(observer.finish().failure).toContain('Incomplete upstream tool input');
 });
 
-it('Gemini 数组按字节切分，最后一帧报告的用量可以小于先前值', () => {
+it('Gemini 数组按字节切分，末帧下调输入时保留此前的思考、工具提示和缓存用量', () => {
   const observer = createOriginalStreamObserver('gemini', true);
-  const raw = ' [ {"usageMetadata":{"promptTokenCount":8}},\n{"candidates":[{"finishReason":"STOP"}],'
+  const raw = ' [ {"usageMetadata":{"promptTokenCount":8,"toolUsePromptTokenCount":1,"thoughtsTokenCount":2,'
+    + '"cachedContentTokenCount":2}},\n{"candidates":[{"finishReason":"STOP"}],'
     + '"text":"a]雪,\\\"[b","usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}} ] ';
   for (const byte of Buffer.from(raw)) observer.push(Buffer.of(byte));
-  expect(observer.finish()).toMatchObject({ failure: undefined, parsedUsage: { totalTokens: 4, promptTokens: 3 } });
+  expect(observer.finish()).toMatchObject({
+    failure: undefined, upstreamUsagePresent: true,
+    parsedUsage: { promptTokens: 4, completionTokens: 3, totalTokens: 7, cacheReadTokens: 2, promptTokensIncludeCache: true },
+  });
 });
 
 it('Responses 使用终止事件的用量，忽略非终止事件同名字段', () => {

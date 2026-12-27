@@ -11,7 +11,7 @@ describe('upstreamRequestBuilder', () => {
     ['chat', { authorization: 'Bearer fixture' }],
     ['responses', { authorization: 'Bearer fixture' }],
     ['messages', { 'x-api-key': 'fixture', 'anthropic-version': '2023-06-01' }],
-    ['gemini', {}],
+    ['gemini', { 'x-goog-api-key': 'fixture' }],
   ] as const)('%s 原样模式不补造客户端身份，也不恢复 Connection 指名的字段', (protocol, required) => {
     const nominated = {
       'User-Agent': 'client', Accept: 'application/json', 'OpenAI-Beta': 'beta', 'X-App': 'app',
@@ -163,17 +163,18 @@ describe('upstreamRequestBuilder', () => {
     if (sitePlatform === 'codex') expect(headers.Session_id).toBe('session');
   });
 
-  it('routes Gemini official chat tool history through native generateContent with signed functionCall parts', () => {
+  it.each([true, false])('Gemini 工具历史回退到原生接口时只用上游 Key，并保留函数签名 (stream=%s)', (stream) => {
     const request = buildUpstreamEndpointRequest({
       endpoint: 'chat',
       modelName: 'gemini-3.5-flash',
-      stream: true,
+      stream,
       tokenValue: 'sk-test',
       sitePlatform: 'gemini',
       siteUrl: 'https://generativelanguage.googleapis.com',
+      downstreamHeaders: privateHeaders,
       openaiBody: {
         model: 'gemini-3.5-flash',
-        stream: true,
+        stream,
         messages: [
           { role: 'system', content: 'You are concise.' },
           { role: 'user', content: 'List files.' },
@@ -206,13 +207,18 @@ describe('upstreamRequestBuilder', () => {
       downstreamFormat: 'openai',
     });
 
-    expect(request.path).toBe('/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse&key=sk-test');
-    expect(request.headers.Authorization).toBeUndefined();
+    const action = stream ? 'streamGenerateContent' : 'generateContent';
+    expect(request.path).toBe(`/v1beta/models/gemini-3.5-flash:${action}${stream ? '?alt=sse' : ''}`);
+    const headers = new Headers(request.headers);
+    expect(headers.get('x-goog-api-key')).toBe('sk-test');
+    expect(headers.has('authorization')).toBe(false);
+    expect(headers.has('x-api-key')).toBe(false);
+    expect(Object.values(request.headers).join(' ')).not.toContain('downstream-only');
     expect(request.runtime).toMatchObject({
       executor: 'gemini-native',
-      action: 'streamGenerateContent',
+      action,
       modelName: 'gemini-3.5-flash',
-      stream: true,
+      stream,
     });
     expect(request.body).toHaveProperty('contents');
     expect(request.body).not.toHaveProperty('messages');
@@ -253,7 +259,19 @@ describe('upstreamRequestBuilder', () => {
     expect(request.body.store).toBe(false);
   });
 
-  it('rejects insecure URLs before embedding a Gemini API key in a native path', () => {
+  it('Gemini 的 OpenAI 兼容接口仍只使用 Bearer', () => {
+    const request = buildUpstreamEndpointRequest({
+      endpoint: 'chat', modelName: 'gemini-test', stream: false, tokenValue: 'fixture',
+      sitePlatform: 'gemini', siteUrl: 'https://example.com/v1beta/openai',
+      openaiBody: { messages: [] }, downstreamFormat: 'openai', downstreamHeaders: privateHeaders,
+    });
+    expect(request.path).toBe('/chat/completions');
+    const headers = new Headers(request.headers);
+    expect(headers.get('authorization')).toBe('Bearer fixture');
+    expect(headers.has('x-goog-api-key')).toBe(false);
+  });
+
+  it('rejects insecure URLs for native Gemini fallback', () => {
     expect(() => buildUpstreamEndpointRequest({
       endpoint: 'chat',
       modelName: 'gemini-3.5-flash',

@@ -187,15 +187,18 @@ describe('更新账号连接的凭据', () => {
     expect(closed).not.toHaveBeenCalled();
   });
 
-  it('编辑无模型列表接口的预设站点更换 Key 时跳过验证直接保存', async () => {
+  it.each([
+    'https://api.deepseek.com/v1', 'https://api.minimaxi.com', 'https://api.moonshot.ai',
+  ])('已有连接 %s 更换 Key 时沿用原先跳过验证的默认值', async (url) => {
+    const vendor = site({ id: 1, name: '自定站点', url, platform: 'openai' });
     server.on({
-      'GET /api/sites': [site({ id: 1, name: 'DeepSeek', url: 'https://api.deepseek.com/v1', platform: 'openai' })],
+      'GET /api/sites': [vendor],
       'PUT /api/accounts/:id': saved,
     });
     const closed = vi.fn();
     renderPage(
       <ConnectionEditor
-        value={account({ id: 7, identityRevision: 3, displayName: 'DeepSeek', site: site({ id: 1, name: 'DeepSeek', url: 'https://api.deepseek.com/v1', platform: 'openai' }) })}
+        value={account({ id: 7, identityRevision: 3, displayName: '自定名称', site: vendor })}
         onClose={closed}
       />,
     );

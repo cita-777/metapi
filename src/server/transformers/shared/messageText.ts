@@ -20,6 +20,10 @@ export function hasChatRefusalOrAudio(message: unknown): boolean {
 
 export type MessageTextFormat = 'mixed' | 'openai-chat';
 
+function isMixedThought(item: Record<string, unknown>): boolean {
+  return item.type === 'thinking_delta' || item.thought === true;
+}
+
 function reasoningPart(item: Record<string, unknown>, format: MessageTextFormat): string | undefined {
   if (format === 'openai-chat') {
     if (item.type !== 'reasoning' && item.type !== 'thinking') return undefined;
@@ -27,7 +31,7 @@ function reasoningPart(item: Record<string, unknown>, format: MessageTextFormat)
     return typeof item.reasoning === 'string' ? item.reasoning : undefined;
   }
   if (item.type === 'thinking' && typeof item.thinking === 'string') return item.thinking;
-  if ((item.type === 'thinking_delta' || item.thought === true) && typeof item.text === 'string') return item.text;
+  if (isMixedThought(item) && typeof item.text === 'string') return item.text;
   return undefined;
 }
 
@@ -53,14 +57,29 @@ export function extractTextAndReasoning(
   return { content: parsed.content + tail.content, reasoning: parsed.reasoning + tail.reasoning };
 }
 
+function rawText(content: string) {
+  return { content, reasoning: '' };
+}
+
 export function readRawMessageText(value: unknown, format: MessageTextFormat = 'mixed') {
-  return extractParts(value, format, (content) => ({ content, reasoning: '' }));
+  return extractParts(value, format, rawText);
+}
+
+// 分片已有独立推理字段时，只比较正文。嵌套的推理段也不能进入标签解析器。
+export function readChatStreamContent(value: unknown, format: MessageTextFormat): string {
+  if (typeof value === 'string') return value;
+  return extractParts(value, format, rawText, true).content;
+}
+
+function isReasoningPart(part: Record<string, unknown>, format: MessageTextFormat): boolean {
+  return part.type === 'reasoning' || part.type === 'thinking' || (format === 'mixed' && isMixedThought(part));
 }
 
 function extractParts(
   value: unknown,
   format: MessageTextFormat,
   parseText: (text: string) => { content: string; reasoning: string },
+  contentOnly = false,
 ): { content: string; reasoning: string } {
   if (typeof value === 'string') return parseText(value);
   const acceptsPart = format === 'openai-chat' ? isRecord : isNonNullObject;
@@ -78,16 +97,18 @@ function extractParts(
       } else if (typeof item !== 'string') {
         continue;
       }
-      const parsed = parseText(typeof item === 'string' ? item : readText(item));
+      const parsed = parseText(typeof item === 'string' ? item : readText(item, contentOnly));
       if (parsed.content) content.push(parsed.content);
       if (parsed.reasoning) reasoning.push(parsed.reasoning);
     }
     return { content: content.join(''), reasoning: reasoning.join('') };
   }
-  if (!acceptsPart(value)) return { content: '', reasoning: '' };
-  if (format === 'mixed' && Array.isArray(value.parts)) return extractParts(value.parts, format, parseText);
-  const parsed = parseText(readText(format === 'openai-chat' ? value.content ?? value : value));
-  if (!value.reasoning_content && !value.reasoning && !value.thinking) return parsed;
+  if (!acceptsPart(value) || (contentOnly && isReasoningPart(value, format))) return { content: '', reasoning: '' };
+  if (format === 'mixed' && Array.isArray(value.parts)) return extractParts(value.parts, format, parseText, contentOnly);
+  const body = format === 'openai-chat' ? value.content ?? value : value;
+  if (contentOnly && Array.isArray(body)) return extractParts(body, format, parseText, contentOnly);
+  const parsed = parseText(readText(body, contentOnly));
+  if (contentOnly || (!value.reasoning_content && !value.reasoning && !value.thinking)) return parsed;
   return {
     content: parsed.content,
     reasoning: joinNonEmpty([
@@ -99,9 +120,9 @@ function extractParts(
   };
 }
 
-function readMixedPartText(part: unknown): string {
+function readMixedPartText(part: unknown, contentOnly: boolean): string {
   if (typeof part === 'string') return part;
-  if (!isNonNullObject(part)) return '';
+  if (!isNonNullObject(part) || (contentOnly && isReasoningPart(part, 'mixed'))) return '';
 
   if (typeof part.text === 'string') return part.text;
   if (typeof part.content === 'string') return part.content;
@@ -110,20 +131,20 @@ function readMixedPartText(part: unknown): string {
   if (typeof part.partial_json === 'string') return part.partial_json;
 
   if (Array.isArray(part.content)) {
-    return part.content.map((item) => readMixedPartText(item)).join('');
+    return part.content.map((item) => readMixedPartText(item, contentOnly)).join('');
   }
 
   if (isNonNullObject(part.delta)) {
-    const fromDelta = readMixedPartText(part.delta);
+    const fromDelta = readMixedPartText(part.delta, contentOnly);
     if (fromDelta) return fromDelta;
   }
 
   return '';
 }
 
-function readChatPartText(value: unknown): string {
+function readChatPartText(value: unknown, contentOnly: boolean): string {
   if (typeof value === 'string') return value;
-  if (!isRecord(value)) return '';
+  if (!isRecord(value) || (contentOnly && isReasoningPart(value, 'openai-chat'))) return '';
 
   if (typeof value.text === 'string') return value.text;
   if (typeof value.output_text === 'string') return value.output_text;
@@ -132,11 +153,11 @@ function readChatPartText(value: unknown): string {
   if (typeof value.reasoning === 'string') return value.reasoning;
 
   if (Array.isArray(value.content)) {
-    return value.content.map((item) => readChatPartText(item)).join('');
+    return value.content.map((item) => readChatPartText(item, contentOnly)).join('');
   }
 
   if (Array.isArray(value.parts)) {
-    return value.parts.map((item) => readChatPartText(item)).join('');
+    return value.parts.map((item) => readChatPartText(item, contentOnly)).join('');
   }
 
   return '';

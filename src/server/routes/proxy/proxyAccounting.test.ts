@@ -81,7 +81,10 @@ const successBody = {
 };
 const geminiBody = {
   candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] } }],
-  usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 },
+  usageMetadata: {
+    promptTokenCount: 3, toolUsePromptTokenCount: 1, cachedContentTokenCount: 1,
+    candidatesTokenCount: 1, thoughtsTokenCount: 1, totalTokenCount: 6,
+  },
 };
 
 function inject(path: string, stream = false) {
@@ -112,15 +115,19 @@ describe('代理接口的日志、用量与路由记账', () => {
     expect(mocks.failure).not.toHaveBeenCalled();
     const usesBilling = scope === 'completions' || scope === 'embeddings' || scope === 'gemini';
     if (usesBilling) {
+      const expectedUsage = scope === 'gemini' ? {
+        ...parsed, cacheReadTokens: 1, promptTokensIncludeCache: true,
+        reportedCache: { read: 1 }, geminiUsage: geminiBody.usageMetadata,
+      } : parsed;
       expect(mocks.resolveUsage).toHaveBeenCalledExactlyOnceWith({
         site: selected.site, account: selected.account, tokenValue: selected.tokenValue, tokenName: selected.tokenName,
         modelName: 'mapped', requestStartedAtMs: expect.any(Number), requestEndedAtMs: expect.any(Number),
-        localLatencyMs: mocks.success.mock.calls[0][1], usage: parsed,
+        localLatencyMs: mocks.success.mock.calls[0][1], usage: expectedUsage,
         upstreamUsagePresent: true,
       });
       expect(mocks.bill).toHaveBeenCalledExactlyOnceWith({
         site: selected.site, account: selected.account, tokenValue: selected.tokenValue, modelName: 'mapped',
-        parsedUsage: expect.objectContaining(parsed), resolvedUsage: { ...resolved, usageSource: 'self-log' },
+        parsedUsage: expect.objectContaining(expectedUsage), resolvedUsage: { ...resolved, usageSource: 'self-log' },
       });
     } else {
       expect(mocks.resolveUsage).not.toHaveBeenCalled();

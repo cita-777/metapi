@@ -1,4 +1,5 @@
 import { asRecord, isRecord } from '../../../shared/values.js';
+import { geminiUsageDetails } from '../usage.js';
 import {
   buildSyntheticOpenAiChunks,
   mergeOpenAiToolCall,
@@ -111,7 +112,7 @@ export function buildNormalizedFinalToOpenAiChatPayload(
     // 没有解析后的计数时，沿用上游值或缺省状态，避免默认零值覆盖原始用量。
     delete payload.usage;
   } else {
-    payload.usage = mergeUsagePayload(payload.usage, chatNormalized);
+    payload.usage = mergeUsagePayload({ ...asRecord(payload.usage), ...geminiUsageDetails(usage, 'chat') }, chatNormalized);
   }
 
   return { ...chatNormalized.chatPayload, ...payload };

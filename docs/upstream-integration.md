@@ -10,12 +10,12 @@ Metapi 当前支持三类上游接入方式：
 
 1. **中转聚合平台** — New API / AnyRouter / Sub2API / CPA 等
 2. **官方 API 端点** — OpenAI / Claude (Anthropic) / Gemini (Google) 直连
-3. **官方预设与 OAuth 连接** — Coding Plan / DeepSeek / Moonshot / MiniMax / ModelScope / 无限星河等兼容入口，以及 provider 账号授权
+3. **官方预设与 OAuth 连接** — Coding Plan / DeepSeek / Kimi / MiniMax / ModelScope / 无限星河等兼容入口，以及提供方允许的账号授权
 
 其中：
 
 - **平台类型** 决定协议适配和管理能力
-- **官方预设** 还是落在 `openai` / `claude` 这类平台上，但会自动带出官方地址和推荐模型
+- **官方预设** 会填入站点地址和平台类型。新建连接时，有的预设读取上游模型列表，有的预填推荐模型
 
 每种接入方式略有不同，本文档按类型分别说明。
 
@@ -29,8 +29,8 @@ Metapi 当前支持三类上游接入方式：
 2. **打开站点列表** — 2.x 选择「站点与连接」，1.x 选择「站点管理」
 3. **添加站点** — 点击「添加站点」按钮
 4. **填写站点信息** — 根据站点类型填写对应字段；如果是官方入口，也可以直接选择预设
-5. **添加连接** — 2.x 在站点中选择「添加连接」。1.x 在「连接管理」中添加面板账号，或在已有站点上选择「添加 Key」。订阅账号可直接到「OAuth 管理」授权
-6. **验证连接** — 系统自动验证账号可用性并获取模型列表
+5. **添加连接** — 2.x 在站点中选择「添加连接」。1.x 在「连接管理」中添加面板账号，或在已有站点上选择「添加 Key」。订阅账号请先核对[提供方的授权范围](./oauth.md#当前支持的-provider)
+6. **验证连接** — 检查发现的模型，或在跳过模型列表验证时核对手动填写的模型
 
 ### 一句话判断该走哪条路
 
@@ -38,8 +38,8 @@ Metapi 当前支持三类上游接入方式：
 |------|------|------|
 | 有后台面板的聚合站 | 站点与连接（2.x）或站点管理（1.x） | 先加站点，再加账号 / Session |
 | 只有 Base URL + API Key 的兼容接口 | 站点与连接（2.x）或站点管理（1.x） | 先加站点，再加 API Key |
-| 官方 Coding / API 兼容入口 | 站点与连接（2.x）或站点管理（1.x） | 直接选择官方预设 |
-| Provider 账号 | [OAuth 管理](./oauth.md) | 浏览器授权 |
+| 官方 Coding / API 兼容入口 | 站点与连接（2.x）或站点管理（1.x） | 先核对使用范围，再选择[对应预设](#当前内置预设) |
+| Provider 账号 | [OAuth 管理](./oauth.md) | 确认使用方式获准后再授权 |
 
 ---
 
@@ -168,7 +168,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 |------|----------|
 | 模型列表获取 | ✅ 支持（`/v1/models`） |
 | 代理调用 | ✅ 支持 |
-| 余额查询 | ❌ 不支持（OpenAI 无公开接口） |
+| 余额查询 | Metapi 暂未接入余额查询 |
 | 自动签到 | ❌ 不适用 |
 | 账号令牌管理 | ❌ 不适用 |
 
@@ -191,7 +191,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 - 普通同步会跳过 OpenRouter。令牌列表里的启停、移除和批量操作只影响本地记录。
 - 余额为账户总额度减累计消费，单位为 USD，可能为负。受限赠送额度单独计算，不计入该余额。组织账号如提示无余额权限，可改用管理 Key 查询。查询失败会保留上次余额，转发状态不受影响。
 - 仪表盘按连接合计余额。同一钱包的多个 Key 建议放在同一个管理连接下，分别添加为连接会重复计入余额。
-- 通过 `/models/user` 读取用户可用的文本对话模型，保留完整模型名和上下文长度。转发支持 Chat、Messages 和 Responses。固定的输入和输出价格按每百万 token 展示，浮动价格、无法换算的价格和额外按次收费不作固定报价。未取得单价时，使用日志仍沿用网关的通用用量估算，实际扣费以 OpenRouter 为准。
+- 通过 `GET /api/v1/models/user` 读取当前模型 Key 可用的文本对话模型，保留完整模型名和上下文长度。转发支持 Chat、Messages 和 Responses。固定的输入和输出价格按每百万 token 展示，浮动价格、无法换算的价格和额外按次收费不作固定报价。未取得单价时，使用日志仍沿用网关的通用用量估算，实际扣费以 OpenRouter 为准。
 
 #### 管理已有 Key
 
@@ -211,14 +211,14 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ### OrcaRouter
 
-**适用平台：** [OrcaRouter](https://www.orcarouter.ai) 官方 OpenAI 兼容网关
+**适用平台：** [OrcaRouter](https://docs.orcarouter.ai/integrations/overview) 官方 OpenAI 兼容网关
 
 #### 站点配置
 
 | 字段 | 说明 | 示例 |
 |------|------|------|
 | **站点名称** | 自定义名称 | `OrcaRouter 网关` |
-| **站点 URL** | OrcaRouter API 端点（**不含** `/v1` 后缀） | `https://api.orcarouter.ai` |
+| **站点 URL** | OrcaRouter API 端点（也可使用预设中的 `/v1` 地址） | `https://api.orcarouter.ai` |
 | **平台类型** | 选择 `orcarouter` | - |
 
 #### 账号凭证
@@ -234,7 +234,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 |------|----------|
 | 模型列表获取 | ✅ 支持（`/v1/models`） |
 | 代理调用 | ✅ 支持 |
-| 余额查询 | ❌ 不支持（OrcaRouter 无公开接口） |
+| 余额查询 | Metapi 暂未接入余额查询 |
 | 自动签到 | ❌ 不适用 |
 | 账号令牌管理 | ❌ 不适用 |
 
@@ -249,7 +249,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 | 字段 | 说明 | 示例 |
 |------|------|------|
 | **站点名称** | 自定义名称 | `Cheaper Inference 网关` |
-| **站点 URL** | Cheaper Inference API 端点（**不含** `/v1` 后缀） | `https://api.cheaperinference.com` |
+| **站点 URL** | Cheaper Inference API 端点（也可使用预设中的 `/v1` 地址） | `https://api.cheaperinference.com` |
 | **平台类型** | 选择 `cheaperinference` | - |
 
 #### 账号凭证
@@ -265,7 +265,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 |------|----------|
 | 模型列表获取 | ✅ 支持（`/v1/models`） |
 | 代理调用 | ✅ 支持 |
-| 余额查询 | ❌ 不支持（Cheaper Inference 无公开接口） |
+| 余额查询 | Metapi 暂未接入余额查询 |
 | 自动签到 | ❌ 不适用 |
 | 账号令牌管理 | ❌ 不适用 |
 
@@ -273,14 +273,14 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ### Nodecode
 
-**适用平台：** [Nodecode](https://nodecode.ai/abliterated) 官方 OpenAI 兼容网关
+**适用平台：** [Nodecode](https://nodecode.ai/docs/cyber-litellm) 官方 OpenAI 兼容网关
 
 #### 站点配置
 
 | 字段 | 说明 | 示例 |
 |------|------|------|
 | **站点名称** | 自定义名称 | `Nodecode 网关` |
-| **站点 URL** | Nodecode API 端点（**不含** `/v1` 后缀） | `https://api.nodecode.ai` |
+| **站点 URL** | Nodecode API 端点（也可使用预设中的 `/v1` 地址） | `https://api.nodecode.ai` |
 | **平台类型** | 选择 `nodecode` | - |
 
 #### 账号凭证
@@ -296,7 +296,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 |------|----------|
 | 模型列表获取 | ✅ 支持（`/v1/models`） |
 | 代理调用 | ✅ 支持 |
-| 余额查询 | ❌ 不支持（Nodecode 无公开接口） |
+| 余额查询 | Metapi 暂未接入余额查询 |
 | 自动签到 | ❌ 不适用 |
 | 账号令牌管理 | ❌ 不适用 |
 
@@ -324,7 +324,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 | 功能 | 支持情况 |
 |------|----------|
-| 模型列表获取 | ✅ 支持（内置模型目录） |
+| 模型列表获取 | ✅ 支持（`/v1/models`） |
 | 代理调用 | ✅ 支持（自动转换 OpenAI ⇄ Claude 格式） |
 | 余额查询 | ❌ 不支持 |
 | 自动签到 | ❌ 不适用 |
@@ -366,41 +366,50 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ---
 
-## 🧩 官方兼容预设（推荐）
+## 🧩 官方兼容预设
 
-除了手动选择 `openai` / `claude` 平台，现在站点编辑器里还内置了一批**官方预设**。这类预设更适合：
+在 2.x 的「添加站点」中选择「常用服务」，核对自动填写的地址和平台类型。添加 API Key 连接时，**读取列表**会向上游查询模型，**预填推荐**会跳过列表验证，可在「高级设置」里修改模型。实际能用的模型和协议取决于上游授权。目录里有某个模型不代表当前套餐包含它。
 
-- 直接接官方兼容入口
-- 自动填入官方推荐 URL
-- 先用 API Key 初始化，再补推荐模型
-- 保留接入语义，后续创建完站点后更容易知道下一步怎么配
+编程套餐有使用范围限制，添加预设不会扩大授权。自建应用请使用厂商允许的 API 服务。
+
+- [阿里云 Coding Plan](https://help.aliyun.com/zh/model-studio/coding-plan) 仅供订阅者本人在支持的编程工具中交互使用，禁止共享、自动化脚本和自建应用后端。请核对套餐专用 Key 和地址，误用通用 API 可能产生按量费用。
+- [智谱 GLM Coding Plan](https://docs.bigmodel.cn/cn/coding-plan/usage-notes) 仅供订阅者本人在指定工具中使用，禁止共享。[个人版、团队版与标准 API 的 Key 不通用](https://docs.bigmodel.cn/cn/coding-plan/quick-start)。
+- [火山方舟 Coding Plan 个人版](https://docs.volcengine.com/docs/ark/coding-plan-personal-faq?lang=zh) 的套餐额度仅在支持的工具中生效。[使用条款](https://docs.volcengine.com/docs/ark/subscription-package-service-terms-conditions?lang=zh)限定本人交互使用，禁止向未授权用户共享或转发。使用 `ark-code-latest` 时可在[方舟控制台选模型](https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh)。
 
 ### 当前内置预设
 
-| 预设 | 底层平台 | 默认地址 | 推荐说明 |
+| 预设 | 底层平台 | 默认地址 | 新建连接时 |
 |------|------|------|------|
-| 阿里云 CodingPlan / OpenAI | `openai` | `https://coding.dashscope.aliyuncs.com/v1` | 推荐先加 API Key，再补编程模型 |
-| 阿里云 CodingPlan / Claude | `claude` | `https://coding.dashscope.aliyuncs.com/apps/anthropic` | 适合 Claude Code 一类工具直连 |
-| 智谱 Coding Plan / OpenAI | `openai` | `https://open.bigmodel.cn/api/coding/paas/v4` | 推荐先加 API Key，再补 GLM 编程模型 |
-| 智谱 Coding Plan / Claude | `claude` | `https://open.bigmodel.cn/api/anthropic` | 当前更适合手动选择预设 |
-| DeepSeek / OpenAI | `openai` | `https://api.deepseek.com/v1` | 适合直接接 DeepSeek 官方兼容入口 |
-| DeepSeek / Claude | `claude` | `https://api.deepseek.com/anthropic` | 适合 Claude 兼容用法 |
-| Moonshot(Kimi) / OpenAI | `openai` | `https://api.moonshot.cn/v1` | 适合 Kimi 官方 OpenAI 兼容入口 |
-| Moonshot(Kimi) / Claude | `claude` | `https://api.moonshot.cn/anthropic` | 适合 Claude 兼容用法 |
-| Kimi 国际站 / OpenAI | `openai` | `https://api.moonshot.ai/v1` | 使用国际站 API Key，余额以美元计 |
-| Kimi 国际站 / Claude | `claude` | `https://api.moonshot.ai/anthropic` | 使用国际站 API Key 接入 Claude Code |
-| MiniMax / OpenAI | `openai` | `https://api.minimaxi.com/v1` | 推荐先加 API Key |
-| MiniMax / Claude | `claude` | `https://api.minimaxi.com/anthropic` | 适合 Claude Code 兼容入口 |
-| ModelScope / OpenAI | `openai` | `https://api-inference.modelscope.cn/v1` | 适合开源编程模型兼容接入 |
-| ModelScope / Claude | `claude` | `https://api-inference.modelscope.cn` | 适合 Claude 兼容接入 |
-| 豆包 Coding Plan / OpenAI | `openai` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 适合火山方舟 Coding Plan |
-| 无限星河 | `openai` | `https://infistar.cc/v1` | OpenAI 兼容入口；模型以当前 API Key 的实时模型列表为准 |
+| 阿里云 Coding Plan / OpenAI | `openai` | `https://coding.dashscope.aliyuncs.com/v1` | 预填推荐 |
+| 阿里云 Coding Plan / Claude | `claude` | `https://coding.dashscope.aliyuncs.com/apps/anthropic` | 预填推荐 |
+| 智谱 Coding Plan / OpenAI | `openai` | `https://open.bigmodel.cn/api/coding/paas/v4` | 预填推荐 |
+| 智谱 Coding Plan / Claude | `claude` | `https://open.bigmodel.cn/api/anthropic` | 预填推荐 |
+| DeepSeek / OpenAI | `openai` | `https://api.deepseek.com/v1` | 预填推荐 |
+| DeepSeek / Claude | `claude` | `https://api.deepseek.com/anthropic` | 预填推荐 |
+| Kimi 国内站 / OpenAI | `openai` | `https://api.moonshot.cn/v1` | 读取列表 |
+| Kimi 国内站 / Claude | `claude` | `https://api.moonshot.cn/anthropic` | 预填推荐 |
+| Kimi 国际站 / OpenAI | `openai` | `https://api.moonshot.ai/v1` | 读取列表 |
+| Kimi 国际站 / Claude | `claude` | `https://api.moonshot.ai/anthropic` | 预填推荐 |
+| MiniMax / OpenAI | `openai` | `https://api.minimax.cn/v1` | 读取列表 |
+| MiniMax / Claude | `claude` | `https://api.minimax.cn/anthropic` | 读取列表 |
+| ModelScope / OpenAI | `openai` | `https://api-inference.modelscope.cn/v1` | 读取列表 |
+| ModelScope / Claude | `claude` | `https://api-inference.modelscope.cn` | 预填推荐 |
+| 豆包 Coding Plan / OpenAI | `openai` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 预填推荐 |
+| OpenRouter | `openrouter` | `https://openrouter.ai/api/v1` | 读取列表 |
+| OrcaRouter / OpenAI | `orcarouter` | `https://api.orcarouter.ai/v1` | 读取列表 |
+| 无限星河 | `openai` | `https://infistar.cc/v1` | 读取列表 |
+| Cheaper Inference / OpenAI | `cheaperinference` | `https://api.cheaperinference.com/v1` | 读取列表 |
+| Nodecode / OpenAI | `nodecode` | `https://api.nodecode.ai/v1` | 读取列表 |
+
+MiniMax 新站点默认使用 `api.minimax.cn`，原有 `api.minimaxi.com` 地址仍能识别，不会被改写。[OrcaRouter](https://docs.orcarouter.ai/integrations/overview) 可用 `orcarouter/auto` 自动选模型。[ModelScope](https://github.com/modelscope/hermes-modelscope-api) 的静态候选只供参考，使用 Claude 兼容入口前请确认模型支持该协议。
 
 #### DeepSeek 与 Kimi 余额
 
 在官方 HTTPS 站点添加 API Key 后，连接会自动查询余额。已有连接可直接点「刷新余额」或等待定时任务。Kimi 国内站和国际站的 Key 不互通，请按开通区域选择预设。自建兼容站点不会向这几家厂商查询余额。
 
-两代管理端都在「系统设置 → 定时任务」提供「每 1 美元兑换人民币」，默认 7，允许 1 到 100 之间的小数，修改后在下次成功刷新余额时生效。Kimi 国内站的可用余额和 DeepSeek 的人民币余额按该汇率折算，连接旁显示原币金额和本次计算。DeepSeek 同时返回美元和人民币时，只折算人民币部分。例如 14 元和 3 美元按默认汇率合计 5 美元。
+Kimi 国内站的可用余额和 DeepSeek 的人民币余额会按设置的汇率折算成美元显示。连接旁可查看原币金额和折算明细。DeepSeek 同时返回人民币和美元余额时，美元部分直接计入总额。例如，按默认汇率，14 元人民币和 3 美元合计显示为 5 美元。
+
+两代管理端都在「系统设置 → 定时任务」提供「每 1 美元兑换人民币」，默认 7，允许 1 到 100 之间的小数，修改后在下次成功刷新余额时生效。
 
 总余额与低余额提醒均使用美元。汇总按连接计，同一账户的多把 Key 分别添加为连接时会重复计入。两家接口都不提供累计消费。查询失败会保留上次成功的余额，连接仍按原状态转发。
 
@@ -418,7 +427,7 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ## 🔐 OAuth 连接接入
 
-支持的 provider、凭证选择和授权步骤见 [OAuth 管理](./oauth.md)。
+各提供方的授权范围、凭证选择和操作步骤见 [OAuth 管理](./oauth.md)。
 
 ---
 
@@ -518,19 +527,25 @@ Metapi 支持自动识别站点类型，当前检测优先级如下：
 | `coding.dashscope.aliyuncs.com/v1` | `codingplan-openai` |
 | `coding.dashscope.aliyuncs.com/apps/anthropic` | `codingplan-claude` |
 | `open.bigmodel.cn/api/coding/paas/v4` | `zhipu-coding-plan-openai` |
-| `api.deepseek.com/v1` | `deepseek-openai` |
+| `api.deepseek.com` 或 `api.deepseek.com/v1` | `deepseek-openai` |
 | `api.deepseek.com/anthropic` | `deepseek-claude` |
-| `api.moonshot.cn/v1` | `moonshot-openai` |
+| `api.moonshot.cn` 或 `api.moonshot.cn/v1` | `moonshot-openai` |
 | `api.moonshot.cn/anthropic` | `moonshot-claude` |
-| `api.minimaxi.com/v1` | `minimax-openai` |
-| `api.minimaxi.com/anthropic` | `minimax-claude` |
+| `api.moonshot.ai` 或 `api.moonshot.ai/v1` | `moonshot-intl-openai` |
+| `api.moonshot.ai/anthropic` | `moonshot-intl-claude` |
+| `api.minimax.cn` 或 `api.minimax.cn/v1`，旧地址 `api.minimaxi.com` 和 `api.minimaxi.com/v1` 也可识别 | `minimax-openai` |
+| `api.minimax.cn/anthropic` 或 `api.minimaxi.com/anthropic` | `minimax-claude` |
 | `api-inference.modelscope.cn/v1` | `modelscope-openai` |
 | `api-inference.modelscope.cn` | `modelscope-claude` |
 | `ark.cn-beijing.volces.com/api/coding/v3` | `doubao-coding-openai` |
+| `openrouter.ai` | `openrouter` |
+| `api.orcarouter.ai` 或 `api.orcarouter.ai/v1` | `orcarouter-openai` |
 | `infistar.cc` 或 `infistar.cc/v1` | `infistar-openai` |
+| `api.cheaperinference.com` 或 `api.cheaperinference.com/v1` | `cheaperinference-openai` |
+| `api.nodecode.ai` 或 `api.nodecode.ai/v1` | `nodecode-openai` |
 
 > [!NOTE]
-> 智谱 Coding Plan 的 Claude 兼容入口当前不会按 URL 强制自动识别，更适合手动选预设。
+> DeepSeek 和 Kimi 的官方预设要求 HTTPS。智谱的 `open.bigmodel.cn/api/anthropic` 也用于标准 API，仅凭地址不会判定为编程套餐。手动选定 `claude` 平台后，该地址能匹配 `zhipu-coding-plan-claude` 预设。
 
 ### 2. URL 特征检测
 

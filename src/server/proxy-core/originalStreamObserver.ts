@@ -1,6 +1,6 @@
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
 import { config } from '../config.js';
-import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../services/proxyUsageParser.js';
+import { captureGeminiUsage, hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../services/proxyUsageParser.js';
 import { isRecord, parseJsonSafe } from '../shared/values.js';
 import { consumeAnthropicSseEvent } from '../transformers/anthropic/messages/streamBridge.js';
 import { geminiGenerateContentStream as gemini } from '../transformers/gemini/generate-content/streamBridge.js';
@@ -265,8 +265,7 @@ export function createOriginalStreamObserver(
     if (protocol === 'gemini') {
       if (array) gemini.serializeUpstreamJsonPayload(geminiState, JSON.parse(text), true);
       else gemini.consumeUpstreamSseBuffer(geminiState, text, undefined, true);
-      parsedUsage = parseProxyUsage(geminiState);
-      upstreamUsagePresent = hasProxyUsagePayload(geminiState);
+      ({ parsedUsage, upstreamUsagePresent } = captureGeminiUsage(geminiState.usage));
       if (geminiState.completion.candidates.size > 1024) {
         geminiState.completion.candidates.clear();
         gap = '候选数量超过观察上限';

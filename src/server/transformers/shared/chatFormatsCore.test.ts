@@ -27,6 +27,9 @@ describe('chatFormatsCore inline think parsing', () => {
   describe.each(['openai-chat', 'mixed'] as const)('Chat 流式分段正文 %s', (format) => {
     const text = (text: string) => ({ type: 'text', text });
     const nested = format === 'openai-chat' ? { parts: [text('划')] } : { completion: '划' };
+    const nestedReasoning = format === 'openai-chat'
+      ? { parts: [{ type: 'reasoning', reasoning: '思' }, { output_text: '计' }] }
+      : { delta: { content: [{ thought: true, text: '思' }, { type: 'thinking_delta', text: '考' }, { partial_json: '计' }] } };
     it.each([
       { name: '与 reasoning_content 相同', content: [text('计划')], field: 'reasoning_content', expected: undefined },
       { name: '与 reasoning 相同', content: [text('计'), nested], field: 'reasoning', expected: undefined },
@@ -36,6 +39,31 @@ describe('chatFormatsCore inline think parsing', () => {
         field: 'reasoning_content', expected: undefined,
       },
       { name: '仅空白不同也保留', content: [text('计划'), text(' ')], field: 'reasoning', expected: '计划 ' },
+      { name: 'text 对象', content: text('计划'), field: 'reasoning_content', expected: undefined },
+      { name: 'output_text 对象', content: { output_text: '计划' }, field: 'reasoning', expected: undefined },
+      { name: 'content 字符串', content: { content: '计划' }, field: 'reasoning_content', expected: undefined },
+      {
+        name: 'parts 内的多层推理段不计入正文',
+        content: { parts: [{ type: 'reasoning', text: '思' }, { content: ['计', { type: 'thinking', text: '考' }] }, nested] },
+        field: 'reasoning', expected: undefined,
+      },
+      {
+        name: 'content 数组按格式跳过嵌套推理段',
+        content: { content: [nestedReasoning, '划'] },
+        field: 'reasoning_content', expected: undefined,
+      },
+      {
+        name: '去掉推理段后不同的正文逐字保留',
+        content: { content: [text('回'), { type: 'thinking', text: '思' }, '答 '] },
+        field: 'reasoning', expected: '回答 ',
+      },
+      {
+        name: '按格式读取对象内的文本字段',
+        content: format === 'openai-chat'
+          ? { content: { parts: [{ reasoning_content: '计' }, { reasoning: '划' }] } }
+          : { delta: { completion: '计划' } },
+        field: 'reasoning_content', expected: undefined,
+      },
     ])('$name', ({ content, field, expected }) => {
       const delta = { content, [field]: '计划' };
       const event = normalizeUpstreamStreamEvent({ choices: [{ delta }] }, createStreamTransformContext('test'), 'test', format);
@@ -43,10 +71,13 @@ describe('chatFormatsCore inline think parsing', () => {
       expect(event.reasoningDelta).toBe('计划');
     });
 
-    it('去重的标签前缀不影响下一分片的正文', () => {
+    it.each([
+      { name: '分段数组', content: [text('<th')] },
+      { name: '对象', content: { parts: ['<', text('th')] } },
+    ])('$name 去重的标签前缀不影响下一分片的正文', ({ content }) => {
       const context = createStreamTransformContext('test');
       const send = (delta: object) => normalizeUpstreamStreamEvent({ choices: [{ delta }] }, context, 'test', format);
-      expect(send({ content: [text('<th')], reasoning_content: '<th' }))
+      expect(send({ content, reasoning_content: '<th' }))
         .toMatchObject({ contentDelta: undefined, reasoningDelta: '<th' });
       expect(send({ content: '回答' })).toMatchObject({ contentDelta: '回答', reasoningDelta: undefined });
     });
