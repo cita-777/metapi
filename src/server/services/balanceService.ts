@@ -11,6 +11,7 @@ import { NEW_API_INVALID_PROFILE, usesNewApiAccessToken } from './platforms/newA
 import { eq } from 'drizzle-orm';
 import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
+import { balanceFailureMessage } from './failureReasonService.js';
 import {
   buildStoredSub2ApiSubscriptionSummary,
   getSub2ApiAuthFromExtraConfig,
@@ -198,7 +199,7 @@ async function fetchTodayIncomeFromLogs(params: {
   return Math.round(totalIncome * 1_000_000) / 1_000_000;
 }
 
-export async function refreshBalance(accountId: number, expectedIdentityRevision?: number, options?: { initializing: boolean }) {
+export async function refreshBalance(accountId: number, expectedIdentityRevision?: number) {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -277,13 +278,13 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       ? adapter.getBalance(site.url, token, platformUserId, site)
       : adapter.getBalance(site.url, token, platformUserId));
   const handleBalanceError = async (err: unknown) => {
-    // 创建时已经验证过凭据。首次查余额失败由初始化任务报告，不能据此改写连接健康或过期状态。
-    if (options?.initializing) throw err;
     const message = appendSessionTokenRebindHint(errorMessage(err, '未知错误'));
+    // 过期判定需要完整的上游语义，健康记录、事件和通知只用受控原因。
+    const detail = message === NEW_API_INVALID_PROFILE ? message : balanceFailureMessage(err);
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,
       state: 'unhealthy',
-      reason: message,
+      reason: detail,
       source: 'balance',
     });
     if (shouldReportExpired(message)) {
@@ -292,7 +293,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         expectedIdentityRevision: account.identityRevision,
         username: account.username,
         siteName: site.name,
-        detail: message,
+        detail,
       });
     }
     throw new Error(message);

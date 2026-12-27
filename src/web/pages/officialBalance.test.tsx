@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { MemoryRouter } from 'react-router-dom';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/Toast.js';
+import { persistAuthSession } from '../authSession.js';
+import { deferred } from '../test-utils/deferred.js';
 import Accounts from './Accounts.js';
 import Settings from './Settings.js';
 
 const api = vi.hoisted(() => ({
-  addAccount: vi.fn(), getTask: vi.fn(),
+  addAccount: vi.fn(), getTask: vi.fn(), verifyToken: vi.fn(),
   getAccountsSnapshot: vi.fn(), getAuthInfo: async () => ({}), getRuntimeSettings: async () => ({}),
   getRuntimeDatabaseConfig: async () => ({}), getBrandList: async () => ({}), getModelTokenCandidates: async () => ({}),
   updateRuntimeSettings: vi.fn().mockResolvedValue({ success: true }),
@@ -16,8 +18,25 @@ vi.mock('../api.js', () => ({ api }));
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
+
+const vendor = { id: 1, name: 'DeepSeek', platform: 'openai', url: 'https://api.deepseek.com', status: 'active' };
+const snapshot = (balance?: number) => ({ sites: [vendor], accounts: balance === undefined ? [] : [{
+  id: 2, siteId: 1, site: vendor, username: '测试', credentialMode: 'apikey', status: 'active',
+  capabilities: { canRefreshBalance: true, canCheckin: false, proxyOnly: false },
+  lastBalanceRefresh: '2026-01-01T00:00:00Z', balance, balanceUsed: null,
+}] });
+
+async function addKeys(...keys: string[]) {
+  const view = render(<MemoryRouter initialEntries={['/accounts?segment=apikey&siteId=1&create=1']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+  fireEvent.change(await screen.findByPlaceholderText('粘贴 API Key'), { target: { value: keys.join('\n') } });
+  const skip = screen.getByRole<HTMLInputElement>('checkbox', { name: /跳过模型验证/ });
+  if (!skip.checked) fireEvent.click(skip);
+  fireEvent.click(screen.getByRole('button', { name: keys.length > 1 ? '批量添加连接' : '添加连接' }));
+  return view;
+}
 
 it.each([375, 1440])('原版 %i 宽度显示折算说明和原币金额，不虚构已用金额', async (width) => {
   vi.stubGlobal('innerWidth', width);
@@ -52,19 +71,100 @@ it('原版设置显示汇率默认值、校验范围并保存小数', async () =
 });
 
 it('原版添加官方 API Key 后显示后台任务的余额失败原因', async () => {
-  const site = { id: 1, name: 'DeepSeek', platform: 'openai', url: 'https://api.deepseek.com', status: 'active' };
   const warning = '连接已保存，余额刷新失败（HTTP 401），请检查余额查询权限';
-  api.getAccountsSnapshot.mockResolvedValue({ sites: [site], accounts: [] });
+  api.getAccountsSnapshot.mockResolvedValue(snapshot());
   api.addAccount.mockResolvedValue({ id: 2, queued: true, jobId: 'init-2', capabilities: { canRefreshBalance: true } });
   api.getTask.mockResolvedValue({ task: { status: 'succeeded', result: {
     refreshedBalance: false, coverageRefresh: { refresh: [], rebuild: null, balance: { success: false, error: warning } },
   } } });
-  render(<MemoryRouter initialEntries={['/accounts?segment=apikey&siteId=1&create=1']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
-  fireEvent.change(await screen.findByPlaceholderText('粘贴 API Key'), { target: { value: 'example-key' } });
-  const skip = screen.getByRole<HTMLInputElement>('checkbox', { name: /跳过模型验证/ });
-  if (!skip.checked) fireEvent.click(skip);
-  fireEvent.click(screen.getByRole('button', { name: '添加连接' }));
+  await addKeys('example-key');
   await screen.findByText(warning);
   expect(screen.queryByText(/模型或路由刷新未完成/)).toBeNull();
   expect(api.addAccount).toHaveBeenCalledOnce();
+});
+
+it.each(['success', 'error'])('原版任务完成后的余额不受较早列表请求的迟到结果影响（%s）', async (response) => {
+  const older = deferred<ReturnType<typeof snapshot>>();
+  api.getAccountsSnapshot.mockResolvedValueOnce(snapshot()).mockReturnValueOnce(older.promise).mockResolvedValue(snapshot(12.5));
+  api.addAccount.mockResolvedValue({ id: 2, queued: true, jobId: 'init-2', capabilities: { canRefreshBalance: true } });
+  api.getTask.mockResolvedValue({ task: { status: 'succeeded', result: { refreshedBalance: true } } });
+  await addKeys('example-key');
+  await screen.findByText('$12.50');
+  await act(async () => {
+    if (response === 'success') older.resolve(snapshot(1.25));
+    else older.reject(new Error('旧请求失败'));
+  });
+  expect(screen.queryByText('旧请求失败')).toBeNull();
+  expect(screen.getByText('$12.50')).toBeTruthy();
+  expect(screen.queryByText('$1.25')).toBeNull();
+});
+
+it('原版会话首次余额失败后重新读取任务更新的凭据状态', async () => {
+  const site = { id: 1, name: '面板', platform: 'new-api', status: 'active' };
+  const session = { id: 2, siteId: 1, site, username: '测试账号', credentialMode: 'session', status: 'active' };
+  const pending = deferred<unknown>();
+  api.getAccountsSnapshot.mockResolvedValueOnce({ sites: [site], accounts: [] })
+    .mockResolvedValueOnce({ sites: [site], accounts: [session] })
+    .mockResolvedValue({ sites: [site], accounts: [{ ...session, status: 'expired' }] });
+  api.verifyToken.mockResolvedValue({ success: true, tokenType: 'session' });
+  api.addAccount.mockResolvedValue({ id: 2, queued: true, jobId: 'init-2', capabilities: { canRefreshBalance: true } });
+  api.getTask.mockReturnValue(pending.promise);
+  render(<MemoryRouter initialEntries={['/accounts?siteId=1&create=1']}><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+  fireEvent.change(await screen.findByPlaceholderText(/粘贴 Session Access Token/), { target: { value: 'example-session' } });
+  fireEvent.click(screen.getByRole('button', { name: '验证 Token' }));
+  await screen.findByText(/Session 验证成功/);
+  fireEvent.click(screen.getByRole('button', { name: '添加连接' }));
+  await screen.findByText('测试账号');
+  pending.resolve({ task: { status: 'succeeded', result: { coverageRefresh: {
+    balance: { success: false, error: '连接已保存，余额刷新失败（HTTP 401），请检查余额查询权限' },
+  } } } });
+  await screen.findByText(/余额刷新失败.*HTTP 401/);
+  expect(await screen.findByText('已过期')).toBeTruthy();
+});
+
+const batch = {
+  batch: true, createdCount: 3, failedCount: 1,
+  items: [
+    { status: 'created', id: 2, username: '甲', jobId: 'first' },
+    { status: 'created', id: 3, username: '乙', jobId: 'second' },
+    { status: 'created', id: 4, username: '丙', jobId: 'third' },
+    { status: 'failed', index: 3, message: '没有通过校验' },
+  ],
+};
+
+it('原版批量添加保留创建失败提示，已保存的连接合并提示余额失败并更新成功余额', async () => {
+  api.getAccountsSnapshot.mockResolvedValueOnce(snapshot()).mockResolvedValueOnce(snapshot()).mockResolvedValue(snapshot(12.5));
+  api.addAccount.mockResolvedValue(batch);
+  api.getTask.mockImplementation(async (id: string) => ({ task: { status: 'succeeded', result: id === 'first'
+    ? { refreshedBalance: true }
+    : { coverageRefresh: { balance: { success: false, error: `连接已保存，余额刷新失败（HTTP ${id === 'second' ? 401 : 429}）` } } },
+  } }));
+  await addKeys('example-a', 'example-b', 'example-c', 'example-d');
+  await screen.findByText(/没有通过校验/);
+  await screen.findByText(/2 个连接余额刷新失败.*乙.*HTTP 401.*丙.*HTTP 429/);
+  expect(await screen.findByText('$12.50')).toBeTruthy();
+  expect(api.getTask).toHaveBeenCalledTimes(3);
+  expect(api.addAccount).toHaveBeenCalledOnce();
+});
+
+it.each(['卸载', '切换会话'])('原版批量等待在%s时取消，迟到结果不刷新列表', async (action) => {
+  const pending = deferred<unknown>();
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  });
+  persistAuthSession(undefined, 'example-session');
+  api.getAccountsSnapshot.mockResolvedValue(snapshot());
+  api.addAccount.mockResolvedValue(batch);
+  api.getTask.mockReturnValue(pending.promise);
+  const view = await addKeys('example-a', 'example-b', 'example-c', 'example-d');
+  await screen.findByText(/没有通过校验/);
+  expect(api.getTask).toHaveBeenCalled();
+  if (action === '卸载') view.unmount();
+  else persistAuthSession(undefined, 'example-new-session');
+  expect(api.getTask.mock.calls.every(([, options]) => options.signal.aborted)).toBe(true);
+  await act(async () => pending.resolve({ task: { status: 'succeeded', result: { refreshedBalance: true } } }));
+  expect(api.getAccountsSnapshot).toHaveBeenCalledTimes(2);
 });

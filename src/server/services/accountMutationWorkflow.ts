@@ -108,12 +108,11 @@ export async function convergeAccountMutation(input: {
   }
 
   if (input.refreshBalance) {
-    const balanceResult = await runStep('refreshBalance', () => {
-      if (input.initializing) return refreshBalance(input.accountId, expectedIdentityRevision, { initializing: true });
-      return expectedIdentityRevision === undefined
+    const balanceResult = await runStep('refreshBalance', () =>
+      expectedIdentityRevision === undefined
         ? refreshBalance(input.accountId)
-        : refreshBalance(input.accountId, expectedIdentityRevision);
-    }, input.initializing ? (error) => { balanceWarning = initialBalanceWarning(error); } : undefined);
+        : refreshBalance(input.accountId, expectedIdentityRevision),
+      input.initializing ? (error) => { balanceWarning = initialBalanceWarning(error); } : undefined);
     if (balanceResult) {
       result.balanceResult = balanceResult;
       result.refreshedBalance = true;

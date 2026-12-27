@@ -34,7 +34,8 @@
 
 - `resolveApiKeyBalanceSource(adapter, baseUrl)` 返回 `platform`、`official` 或 `null`。兼容平台 `openai` 和 `claude` 按 `src/shared/officialBalance.js` 的 HTTPS 来源声明匹配，与预设共用。仅普通 API Key 使用此能力，连接初始化、手动和定时刷新、列表和操作按钮遵循同一规则。不要把通用适配器标为整个平台可查。
 - `POST /api/accounts/:id/balance` 使用主站点记录选择代理，账号代理优先。余额请求以 `apiToken` 发起，固定向登记的官方地址 GET，超时 10 秒，禁止重定向。端点池、站点自定义请求头、推理地址中的路径均不参与余额请求。健康检查不使用余额权限。
-- 手动新建连接的 `account-init` 任务中，API Key 和会话连接首次查余额失败时，连接已保存，任务仍为 `succeeded`。回执的 `coverageRefresh.balance` 只在失败时提供 `{ success: false, error }`，仅用受控的原因和状态码。完成事件为 `warning` 并标明部分完成。模型发现、路由重建独立执行，只有余额失败时无需再次提交凭据。其他刷新入口保留原有的健康和凭据处理。
+- 手动新建连接的 `account-init` 任务中，首次查余额失败时连接已保存，任务仍为 `succeeded`。回执的 `coverageRefresh.balance` 只在失败时提供 `{ success: false, error }`，完成事件为 `warning` 并标明部分完成。模型发现、路由重建独立执行。批量添加时，已创建且排队的每一项都返回其 `jobId`。
+- `convergeAccountMutation` 的 `initializing` 仅收集提示。官方 API Key 查询失败不改健康和启用状态。会话连接首次查询沿用普通刷新路径，记录运行健康，按原始错误判断是否过期。任务、健康原因、过期事件和通知仅使用受控的原因和状态码，不保留上游响应正文和凭据。
 - DeepSeek 逐币种读取 `total_balance`，Kimi 读取 `available_balance`。前者已包含赠金，后者在现金为负时也不能用现金和代金券相加推算。美元部分加上人民币部分除以 `balanceCnyPerUsd`，写入 `accounts.balance` 并交给美元提醒。保留负数，未报告的 `used`、`quota` 为 `null`。
 - `PUT /api/settings/runtime` 接受 1 至 100 之间的有限数值，含两端。偏好备份键 `balance_cny_per_usd` 缺失时恢复为 7。改动仅在下次成功刷新时用于折算。当次 `balanceConversion: { cny, usd?, cnyPerUsd }` 随余额在同一身份代次事务合入 `extraConfig`，纯美元结果清除旧折算信息。两代管理视图仅用该次快照解释原币金额。
 

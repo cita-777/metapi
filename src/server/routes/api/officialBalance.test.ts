@@ -152,27 +152,64 @@ it('余额 429 时仍发现模型并重建路由，任务同时报告两个步�
   expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.accountId, id)).get()).toBeTruthy();
 });
 
-it('会话连接初始化余额失败时只报告受控原因，保留启用状态且不回显凭据或响应正文', async () => {
+it.each([
+  [401, 'invalid token', 'expired', 'auth'],
+  [503, 'unavailable', 'active', 'balance'],
+  [401, 'invalid_request_error', 'active', 'balance'],
+] as const)('会话连接首次余额 %i %s 按原规则记健康和过期，提示、事件与通知不回显凭据或响应正文', async (status, reason, accountStatus, healthSource) => {
   const { db, schema } = database;
   const session = 'example-session-credential';
   await db.insert(schema.sites).values({ id: 2, name: '面板', platform: 'new-api', url: 'https://panel.example.test' }).run();
   const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
   vi.spyOn(adapter, 'verifyToken').mockResolvedValue({ tokenType: 'session', userInfo: { username: 'demo' }, apiToken: apiKey });
   vi.spyOn(adapter, 'getApiTokens').mockResolvedValue([]);
-  vi.spyOn(adapter, 'getBalance').mockRejectedValue(new Error(`HTTP 401: invalid token ${session} ${apiKey} private-body`));
+  vi.spyOn(adapter, 'getBalance').mockRejectedValue(new Error(`HTTP ${status}: ${reason} ${session} ${apiKey} private-body`));
   try {
     const response = await post('/api/accounts', { siteId: 2, credentialMode: 'session', accessToken: session, skipModelFetch: true });
     expect(response.statusCode).toBe(200);
     const { id, jobId } = response.json();
     const { task, event } = await completedInitialization(jobId);
-    expect(task.message).toMatch(/余额刷新失败.*HTTP 401/);
+    expect(task.message).toContain(`连接已保存，余额刷新失败（HTTP ${status}）`);
     expect(event).toMatchObject({ level: 'warning', message: task.message });
     const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get();
-    expect(saved.status).toBe('active');
-    const messages = JSON.stringify([task, await db.select().from(schema.events).all(), saved.extraConfig, mocks.send.mock.calls]);
+    expect(saved).toMatchObject({ status: accountStatus, accessToken: session });
+    expect(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({
+      state: 'unhealthy', source: healthSource, reason: expect.stringContaining(`HTTP ${status}`),
+    });
+    const events = await db.select().from(schema.events).all();
+    const expired = events.filter((row) => row.type === 'token');
+    if (accountStatus === 'expired') {
+      expect(expired).toMatchObject([{ relatedId: id, title: 'Token 已失效', message: expect.stringContaining('HTTP 401') }]);
+      expect(mocks.send).toHaveBeenCalledExactlyOnceWith('Token 已失效', expired[0].message, 'error');
+    } else {
+      expect(expired).toHaveLength(0);
+      expect(mocks.send).not.toHaveBeenCalled();
+    }
+    const messages = JSON.stringify([task, events, saved.extraConfig, mocks.send.mock.calls]);
     for (const text of [apiKey, session, 'private-body']) expect(messages).not.toContain(text);
   } finally {
     vi.restoreAllMocks();
+  }
+});
+
+it.each(['', '?view=management'])('批量添加官方 Key 时每个回执都能查到对应连接的余额任务 %s', async (view) => {
+  const keys = ['example-first', 'example-second'];
+  mocks.fetch.mockImplementation(async (_url, options) =>
+    new Headers(options.headers).get('authorization') === 'Bearer ' + keys[0]
+      ? Response.json({ error: keys[0] }, { status: 429 })
+      : Response.json(kimi));
+  const response = await post('/api/accounts' + view, { siteId: 1, accessTokens: keys, username: '测试', skipModelFetch: true });
+  expect(response.statusCode).toBe(200);
+  const { items } = response.json();
+  expect(items).toMatchObject(keys.map((_, index) => ({
+    status: 'created', username: `测试 #${index + 1}`, queued: true, jobId: expect.any(String),
+  })));
+  for (const [index, item] of items.entries()) {
+    await vi.waitFor(() => expect(tasks.getBackgroundTask(item.jobId)?.status).toBe('succeeded'));
+    const { task } = (await app.inject({ url: '/api/tasks/' + item.jobId })).json();
+    expect(task.result).toMatchObject({ accountId: item.id, refreshedBalance: index === 1 });
+    if (!index) expect(task.result.coverageRefresh.balance.error).toContain('HTTP 429');
+    for (const key of keys) expect(JSON.stringify([items, task])).not.toContain(key);
   }
 });
 

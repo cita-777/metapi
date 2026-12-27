@@ -1,6 +1,7 @@
 import { AccountAmount } from './accounts/AccountAmount.js';
 import { modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
-import { balanceRefreshWarning, waitForTask } from '../domain/commandResult.js';
+import { balanceRefreshWarning, waitForCommandTasks } from '../domain/commandResult.js';
+import { useAsyncResource } from '../components/useAsyncResource.js';
 import { getAuthSession } from '../authSession.js';
 import { ModelKeyFields } from './accounts/ModelKeyFields.js';
 import { formInputStyle } from '../components/formStyles.js';
@@ -87,6 +88,7 @@ const ACCOUNT_SEGMENTS: Array<{
 ];
 
 const SITE_SELECT_SEARCH_PLACEHOLDER = "筛选站点（名称 / 平台 / URL）";
+const emptySnapshot = { accounts: [], sites: [] };
 
 function createLoginForm() {
   return { siteId: 0, username: "", password: "", proxyUrl: "" };
@@ -130,9 +132,6 @@ export default function Accounts() {
     () => resolveConnectionsSegment(location.search),
     [location.search],
   );
-  const [accounts, setAccounts] = useState<any[]>([]);
-  const [sites, setSites] = useState<any[]>([]);
-  const [loaded, setLoaded] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>("custom");
   const [enabledOnly, setEnabledOnly] = useStoredBoolean(ACCOUNTS_ENABLED_ONLY_STORAGE_KEY);
   const [highlightAccountId, setHighlightAccountId] = useState<number | null>(
@@ -242,30 +241,13 @@ export default function Accounts() {
   const isRebindSub2Api =
     (activeRebindTarget?.site?.platform || "").toLowerCase() === "sub2api";
 
-  const load = async (forceRefresh = false) => {
-    try {
-      const snapshot = await api.getAccountsSnapshot({
-        refresh: forceRefresh,
-        includeOauth: false,
-      });
-      const nextAccounts = snapshot.accounts;
-      const nextSites = snapshot.sites;
-      setAccounts(nextAccounts);
-      setSites(nextSites);
-      setSelectedAccountIds((current) =>
-        current.filter((id) =>
-          nextAccounts.some((account: any) => account.id === id),
-        ),
-      );
-    } catch (error: any) {
-      toast.error(error?.message || "加载账号列表失败");
-    } finally {
-      setLoaded(true);
-    }
-  };
-  useEffect(() => {
-    void load();
-  }, []);
+  const snapshot = useAsyncResource(
+    (signal, { forceRefresh }) => api.getAccountsSnapshot({ refresh: forceRefresh, includeOauth: false }, { signal }),
+    { onError: (error) => toast.error(error.message || "加载账号列表失败") },
+  );
+  const { accounts, sites } = snapshot.data ?? emptySnapshot;
+  const loaded = snapshot.data !== null || snapshot.error !== null;
+  const load = (forceRefresh = false) => snapshot.reload({ forceRefresh, silent: true });
 
   useEffect(() => {
     tokenVerificationRequestRef.current += 1;
@@ -366,9 +348,8 @@ export default function Accounts() {
     );
   }, [activeSegment, sortedAccounts, enabledOnly]);
   useEffect(() => {
-    if (!enabledOnly) return;
     setSelectedAccountIds((current) => current.filter((id) => accounts.some((account) => account.id === id
-      && account.status !== "disabled" && account.site?.status !== "disabled")));
+      && (!enabledOnly || (account.status !== "disabled" && account.site?.status !== "disabled")))));
   }, [accounts, enabledOnly]);
   const hasManagementSite = sites.some((site) => usesManagementKey(site.platform));
   const hasApiKeyBalance = accounts.some((account) =>
@@ -543,6 +524,24 @@ export default function Accounts() {
     }
   };
 
+  const followInitialization = async (result: Record<string, unknown>, signal: AbortSignal, createdModelKey = false) => {
+    try {
+      const completed = await waitForCommandTasks(result, api.getTask, signal);
+      if (!completed || signal.aborted) return;
+      const { taskResult, batchWarning, refreshedBalance } = completed;
+      const warning = taskResult ? balanceRefreshWarning(taskResult) : batchWarning;
+      if (warning) toast.info(warning);
+      const modelWarning = createdModelKey && taskResult && modelKeyRefreshWarning(taskResult);
+      if (modelWarning) toast.info(modelWarning);
+      // 会话余额查询失败也可能更新健康状态或标记凭据过期。
+      if (refreshedBalance || (warning && activeSegment === "session")) void load(true);
+    } catch {
+      if (!signal.aborted) toast.info(createdModelKey
+        ? "模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由"
+        : "连接已保存，暂时无法确认余额刷新结果，请稍后查看");
+    }
+  };
+
   const handleTokenAdd = async () => {
     if (!tokenForm.siteId || !tokenForm.accessToken) return;
     if (
@@ -555,6 +554,8 @@ export default function Accounts() {
     }
     const credentialMode = activeSegment === "apikey" ? "apikey" : "session";
     const initializationPreset = createIntentPreset;
+    if (!initializationRef.current) return;
+    const signal = AbortSignal.any([initializationRef.current.signal, getAuthSession().signal]);
     setSaving(true);
     try {
       const result = await api.addAccount({
@@ -581,6 +582,7 @@ export default function Accounts() {
         skipModelFetch: !managed && tokenForm.skipModelFetch,
         proxyUrl: tokenForm.proxyUrl.trim() || undefined,
       });
+      if (signal.aborted) return;
       if (result?.batch) {
         closeAddPanel();
         const createdCount = Number(result.createdCount) || 0;
@@ -598,6 +600,7 @@ export default function Accounts() {
           toast.error(`失败 ${failedItems.length} 条：${firstMessage}`);
         }
         load(true);
+        void followInitialization(result, signal);
         return;
       }
       let seededRecommendedModels = false;
@@ -627,21 +630,8 @@ export default function Accounts() {
         toast.info(warning);
       } else if (result.queued) {
         toast.info(result.message || "账号已添加，后台正在同步初始化信息。");
-        const { jobId } = result;
-        if ((createdModelKey || result.capabilities?.canRefreshBalance) && typeof jobId === "string" && initializationRef.current) {
-          const signal = AbortSignal.any([initializationRef.current.signal, getAuthSession().signal]);
-          void waitForTask(() => api.getTask(jobId, { signal }), signal).then((task) => {
-            if (signal.aborted) return;
-            const balanceWarning = balanceRefreshWarning(task);
-            if (balanceWarning) toast.info(balanceWarning);
-            const taskWarning = createdModelKey && modelKeyRefreshWarning(task);
-            if (taskWarning) toast.info(taskWarning);
-            if (task.refreshedBalance === true) void load(true);
-          }).catch(() => {
-            if (!signal.aborted) toast.info(createdModelKey
-              ? "模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由"
-              : "连接已保存，暂时无法确认余额刷新结果，请稍后查看");
-          });
+        if (createdModelKey || result.capabilities?.canRefreshBalance) {
+          void followInitialization(result, signal, createdModelKey);
         }
       } else if (result.tokenType === "apikey") {
         toast.success("已添加为 API Key 账号（可用于代理转发）");

@@ -9,6 +9,7 @@ import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
 import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
+import { balanceFailureMessage } from "../../services/failureReasonService.js";
 import { getAdapter } from "../../services/platforms/index.js";
 import {
   rebuildRoutesBestEffort,
@@ -236,12 +237,9 @@ async function refreshRuntimeHealthForRow(
     };
   }
 
+  const timeoutMessage = `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`;
   try {
-    await withTimeout(
-      () => refreshBalance(accountId),
-      ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS,
-      `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`,
-    );
+    await withTimeout(() => refreshBalance(accountId), ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS, timeoutMessage);
     const refreshedAccount = await db
       .select()
       .from(schema.accounts)
@@ -262,9 +260,9 @@ async function refreshRuntimeHealthForRow(
       state: runtimeHealth.state,
       message: runtimeHealth.reason,
     };
-  } catch (error: any) {
-    const message = String(error?.message || "健康检查失败");
-    setAccountRuntimeHealth(accountId, {
+  } catch (error) {
+    const message = error instanceof Error && error.message === timeoutMessage ? timeoutMessage : balanceFailureMessage(error);
+    await setAccountRuntimeHealth(accountId, {
       expectedIdentityRevision: row.accounts.identityRevision,
       state: "unhealthy",
       reason: message,
@@ -758,6 +756,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             identityRevision: created.account.identityRevision,
             username: created.account.username || null,
             queued: created.queued === true,
+            jobId: created.jobId,
             message: created.message || null,
             modelCount: created.modelCount || 0,
           });

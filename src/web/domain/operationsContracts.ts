@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 const str = z.string();
 const num = z.number().finite();
 const flag = z.boolean();
-export const runtimeSettingsSchema = z.object({
+const runtimeSettingsFields = z.object({
   workspaceName: str, checkinEnabled: flag, defaultRoutePreset: z.enum(['balanced', 'stable', 'cost']),
   proxyRequestTimeoutSec: num, proxyMaxChannelAttempts: num, proxyGlobalConcurrencyLimit: num,
   notifyEnabled: flag, notifyErrors: flag, notifyBalance: flag, notifyBalanceThresholdUsd: num,
@@ -21,6 +22,10 @@ export const runtimeSettingsSchema = z.object({
   proxyErrorKeywords: z.array(str), proxyEmptyContentFailEnabled: flag, proxyTokenMasked: str, globalBlockedBrands: z.array(str), globalAllowedModels: z.array(str),
   pendingFields: z.array(str).default([]), restartRequired: flag.default(false),
 });
+// 仅在读取旧服务端设置时补默认值，局部保存不能附带未编辑的汇率。
+export const runtimeSettingsSchema = runtimeSettingsFields.extend({
+  balanceCnyPerUsd: runtimeSettingsFields.shape.balanceCnyPerUsd.default(BALANCE_CNY_PER_USD.default),
+});
 export type RuntimeSettingsView = z.infer<typeof runtimeSettingsSchema>;
 export const checkinItemSchema = z.object({ id: num, accountId: num.nullable(), accountName: str.nullable(), siteId: num.nullable(), siteName: str.nullable(), identityRevision: num.nullable(), status: str, message: str.nullable(), reward: str.nullable(), createdAt: str.nullable(), presetId: str.nullable(), rewardKind: str.nullable(), verificationState: str.nullable(), canRetry: flag });
 export const checkinQuerySchema = z.object({ items: z.array(checkinItemSchema), total: num, limit: num, offset: num, summary: z.object({ success: num, failed: num, skipped: num }), retryAccountIds: z.array(num), retryLimitReached: flag.default(false) });
@@ -36,7 +41,7 @@ export const webdavSchema = z.object({ success: flag, config: z.object({ enabled
 export const importResultSchema = z.object({ success: flag, allImported: flag.optional(), outcome: z.enum(['complete', 'partial', 'failed']), message: str, committedSections: z.array(str), sectionResults: z.record(str, z.enum(['notRequested', 'committed', 'failed', 'notStarted'])), application: z.object({ state: z.enum(['applied', 'pending', 'failed']), pendingFields: z.array(str), appliedFields: z.array(str), restartRequired: flag }), warnings: z.array(str).optional(), summary: z.object({ importedSites: num, importedAccounts: num, importedProfiles: num, skippedAccounts: num, ignoredSections: z.array(str) }).optional() });
 export type ImportResult = z.infer<typeof importResultSchema>;
 export const notificationResultSchema = z.object({ success: flag, message: str, attempted: num, succeeded: num, failed: num, channels: z.array(z.object({ channel: str, attempted: flag, succeeded: flag, error: str.nullable() })) });
-export const runtimeSettingsPatchSchema = runtimeSettingsSchema.omit({ serverChanKeyMasked: true, telegramBotTokenMasked: true, smtpPassMasked: true, proxyTokenMasked: true, currentAdminIp: true, serverTimeZone: true, pendingFields: true, restartRequired: true }).partial().extend({ serverChanKey: str.optional(), telegramBotToken: str.optional(), smtpPass: str.optional(), proxyToken: str.optional(), clearSecrets: z.array(str).optional() });
+export const runtimeSettingsPatchSchema = runtimeSettingsFields.omit({ serverChanKeyMasked: true, telegramBotTokenMasked: true, smtpPassMasked: true, proxyTokenMasked: true, currentAdminIp: true, serverTimeZone: true, pendingFields: true, restartRequired: true }).partial().extend({ serverChanKey: str.optional(), telegramBotToken: str.optional(), smtpPass: str.optional(), proxyToken: str.optional(), clearSecrets: z.array(str).optional() });
 
 /** 校验契约失败时抛出可读中文错误，避免把 Zod 默认英文 JSON 暴露到界面。 */
 export function parseContract<T>(schema: z.ZodType<T>, value: unknown, message: string): T {

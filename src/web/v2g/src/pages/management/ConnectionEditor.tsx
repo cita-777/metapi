@@ -769,17 +769,17 @@ export function ConnectionEditor({
       saving={action.busy}
       saveLabel={value || saved ? undefined : "添加连接"}
       savingLabel={
-        value ? undefined : saved ? "正在读取模型…" : "正在验证并添加…"
+        value ? undefined : saved ? "正在读取模型…" : action.notice ? "正在初始化…" : "正在验证并添加…"
       }
       notice={
         saved && action.busy
           ? "连接已保存，正在读取模型，可以先关闭"
           : saved && action.error
             ? "连接已保存，再次保存会继续未完成的步骤"
-            : undefined
+            : action.notice
       }
       error={action.error}
-      draft={saved ? undefined : { draft, editedModels }}
+      draft={saved || (action.notice && !draft.accessToken) ? undefined : { draft, editedModels }}
       onSave={awaitingAuthorization || (!oauthMode && !selectedSite) ? undefined : submit}
     >
       <ResourceFeedback
