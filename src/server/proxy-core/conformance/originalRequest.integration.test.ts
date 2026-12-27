@@ -97,6 +97,70 @@ it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
   expect(sent.map(({ bytes }) => hash(bytes))).toMatchSnapshot();
 });
 
+it.each([
+  ['chat', '/v1/chat/completions'],
+  ['messages', '/v1/messages'],
+  ['messages', '/v1/messages/count_tokens'],
+  ['responses', '/v1/responses'],
+  ['responses', '/v1/responses/compact'],
+  ['gemini', '/v1beta/models/fixture-model:generateContent'],
+  ['gemini', '/v1beta/models/fixture-model:countTokens'],
+] as const)('%s 的 %s 原样转发保留常规客户端标识，并按协议隔离请求头', async (format, path) => {
+  const common = { 'user-agent': 'claude-cli/9.9.9', accept: 'application/json', 'accept-language': 'zh-CN' };
+  const chat = {
+    'openai-beta': 'client-beta', originator: 'client', 'conversation-id': 'conversation', conversation_id: 'conversation-2',
+    'session-id': 'session', session_id: 'session-2', 'x-codex-beta-features': 'features',
+    'x-codex-turn-metadata': 'metadata', 'x-codex-turn-state': 'state',
+  };
+  const messages = {
+    'x-app': 'fixture-cli', 'anthropic-version': '2024-01-01', 'anthropic-client-platform': 'client-platform',
+    'x-claude-remote-session-id': 'remote-session', 'x-claude-code-session-id': 'code-session',
+  };
+  const responses = {
+    'openai-organization': 'org', 'openai-project': 'project', 'openai-client-feature': 'feature',
+    'x-openai-client-version': 'client-version', 'chatgpt-client-platform': 'platform',
+    'thread-id': 'thread', 'x-client-request-id': 'request', 'x-codex-window-id': 'window',
+    'x-codex-parent-thread-id': 'parent', 'x-openai-subagent': 'review',
+  };
+  const codex = {
+    version: '9.9.9', 'x-responsesapi-include-timing-metrics': 'true',
+    'x-codex-exclude': 'exclude', 'x-codex-exclude-stream-fields': 'fields',
+  };
+  const sdk = { 'x-stainless-lang': 'typescript', 'x-stainless-client-platform': 'sdk-platform' };
+  const gemini = { 'x-goog-api-client': 'fixture-sdk/9' };
+  const client = {
+    ...common, ...chat, ...messages, ...responses, ...codex, ...sdk, ...gemini, 'anthropic-beta': 'fixture-beta',
+    'x-goog-user-project': 'private-billing', 'x-codex-unlisted': 'private-unlisted',
+    'x-claude-auth-token': 'private-credential', 'anthropic-forwarded-for': 'private-source',
+    'openai-api-key': 'private-credential', 'x-openai-real-ip': 'private-source',
+    'chatgpt-connecting-ip': 'private-source', 'x-stainless-forwarded': 'private-source',
+  };
+  const text = sample(format);
+  for (const enabled of [false, true]) {
+    const { key } = await fixture(format, enabled, model, format === 'gemini' ? 'gemini' : 'new-api');
+    await post(key.key, path, text, '', client);
+  }
+  expect(sent.map((item) => new URL(item.url, url).pathname)).toEqual([path, path]);
+  const [regular, original] = sent;
+  expect(hash(original.bytes)).toBe(hash(text));
+
+  const expected = {
+    chat: { ...common, ...chat },
+    messages: { ...common, ...messages, ...sdk, 'anthropic-beta': 'fixture-beta' },
+    responses: { ...common, ...chat, ...responses, ...sdk, ...codex },
+    gemini: { ...common, ...gemini },
+  }[format];
+  const clientFields = (headers: Record<string, unknown>) => Object.fromEntries(
+    Object.entries(headers).filter(([name]) => Object.hasOwn(client, name)),
+  );
+  if (format === 'chat') expect(clientFields(regular.headers)).toEqual(expected);
+  if (format === 'messages') expect(regular.headers).toMatchObject({ ...messages, 'x-stainless-lang': sdk['x-stainless-lang'] });
+  if (format === 'responses') expect(regular.headers).toMatchObject({ ...responses, ...sdk, ...chat });
+  if (format === 'gemini') expect(regular.headers).not.toHaveProperty('x-goog-api-client');
+  expect(clientFields(original.headers)).toEqual(expected);
+  expect(JSON.stringify(sent.map((item) => [item.url, item.headers]))).not.toMatch(/fixture-matrix-|private-/);
+});
+
 it.each(formats)('%s 两轮对话、gzip 和 zstd 到达上游的解压正文逐字节相同', async (format) => {
   const { key, logs } = await fixture(format);
   const path = downstreamPath(format, model, false) + (format === 'messages' ? '?beta=true' : format === 'gemini' ? '?key=' + key.key : '');
@@ -109,8 +173,9 @@ it.each(formats)('%s 两轮对话、gzip 和 zstd 到达上游的解压正文逐
       await post(key.key, path, text, encoding, extra);
       const { bytes, headers, url: target } = sent.at(-1)!;
       expect(hash(bytes)).toBe(hash(text));
-      expect(headers).toMatchObject({ ...extra, 'user-agent': 'test-client', 'x-stainless-lang': 'js',
+      expect(headers).toMatchObject({ ...extra, 'user-agent': 'test-client',
         accept: 'application/json', 'content-length': String(Buffer.byteLength(text)) });
+      expect(headers['x-stainless-lang']).toBe(format === 'messages' || format === 'responses' ? 'js' : undefined);
       expect(headers['content-encoding']).toBeUndefined();
       expect(JSON.stringify([target, headers, bytes.toString()])).not.toMatch(/fixture-matrix-|private-/);
       if (format === 'messages') {

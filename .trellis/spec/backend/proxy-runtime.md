@@ -92,7 +92,18 @@
 
 ### 请求头与查询
 
-从客户端显式标识中选取 User-Agent、Accept、SDK、版本、beta 和协议标识，去掉下游鉴权、Cookie、内部头、逐跳头与 Connection 指名字段。用上游凭据重建 Bearer、x-api-key 或 Gemini key。默认 JSON 内容类型，Messages 缺少版本时用 `2023-06-01`。保留 Messages 的布尔 beta 及公开 Gemini 的 alt、fields、prettyPrint、$.xgafv。站点自定义头保持原优先级，长度、编码和连接由实际发送层生成。
+`buildOriginalRequestHeaders` 先用 `withoutConnectionHeaders` 排除连接指名字段，再按实际协议复用常规流程的提取函数。只采纳客户端显式传入的标识，不复制提供方补出的默认身份。四种协议都接受 `User-Agent`、`Accept`、`Accept-Language`。
+
+| 原样请求 | 通用头之外的客户端字段 |
+| --- | --- |
+| Chat | 沿用常规 Chat 的 `extractSafePassthroughHeaders`，包括 `conversation-id`、`conversation_id`、`session-id`、`session_id`、`openai-beta`、`originator`、`x-codex-beta-features`、`x-codex-turn-metadata` 和 `x-codex-turn-state`。不扩展到组织、项目或整个 SDK 前缀 |
+| Responses 与 compact | 在 Chat 范围上复用 `extractResponsesPassthroughHeaders` 的 `openai-*`（含组织与项目）、`x-openai-*`、`chatgpt-*` 和 `x-stainless-*`。复用 `extractCodexResponsesIdentity` 和 `extractCodexPassthroughHeaders` 保留线程、请求、窗口、父线程、子任务、版本、计时与两个 exclude 字段 |
+| Messages 与 count_tokens | `extractClaudePassthroughHeaders` 提取 `anthropic-*`、`x-claude-*`、`x-stainless-*` 和显式 `x-app`。原样模式不合并默认 beta，不导入 OpenAI 或 Codex 会话字段 |
+| 公开 Gemini 与 countTokens | 仅补充客户端提供的 `x-goog-api-client`。不能把客户端计费项目 `x-goog-user-project` 交给站点凭据使用 |
+
+协议前缀须经 `isPrivateProtocolHeader` 排除凭据和来源地址。去掉下游鉴权、Cookie、内部头及逐跳头，用上游凭据重建 Bearer、x-api-key 或 Gemini key。默认 JSON 内容类型，Messages 缺少版本时用 `2023-06-01`。保留 Messages 的布尔 beta 及公开 Gemini 的 alt、fields、prettyPrint、$.xgafv。站点自定义头保持原优先级，长度、编码和连接由实际发送层生成。
+
+用 `conformance/originalRequest.integration.test.ts` 对四个主入口和三个附属动作各发送一对开关对照请求，核对真实上游收到的同协议标识及值，检查其他协议字段、计费项目和私有字段未透传。用 `services/upstreamRequestBuilder.test.ts` 检查无标识和混合大小写的 Connection 指名字段。
 
 ### 示例与回归
 

@@ -2,10 +2,29 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildClaudeCountTokensUpstreamRequest,
+  buildOriginalRequestHeaders,
   buildUpstreamEndpointRequest,
 } from './upstreamRequestBuilder.js';
 
 describe('upstreamRequestBuilder', () => {
+  it.each([
+    ['chat', { authorization: 'Bearer fixture' }],
+    ['responses', { authorization: 'Bearer fixture' }],
+    ['messages', { 'x-api-key': 'fixture', 'anthropic-version': '2023-06-01' }],
+    ['gemini', {}],
+  ] as const)('%s 原样模式不补造客户端身份，也不恢复 Connection 指名的字段', (protocol, required) => {
+    const nominated = {
+      'User-Agent': 'client', Accept: 'application/json', 'OpenAI-Beta': 'beta', 'X-App': 'app',
+      'Anthropic-Version': 'client-version', 'X-Claude-Remote-Session-Id': 'session', 'X-Stainless-Os': 'os',
+      'X-OpenAI-Client-Version': 'version', 'ChatGPT-Client-Platform': 'platform', 'OpenAI-Project': 'project',
+      'X-Codex-Exclude': 'field', Version: '1.2.3', 'Thread-Id': 'thread', 'X-Goog-Api-Client': 'sdk',
+    };
+    const source = { ...nominated, Connection: Object.keys(nominated).join(', ').toLowerCase() };
+    const expected = { 'content-type': 'application/json', ...required };
+    expect(buildOriginalRequestHeaders({}, protocol, 'fixture')).toEqual(expected);
+    expect(buildOriginalRequestHeaders(source, protocol, 'fixture')).toEqual(expected);
+  });
+
   it.each(['openai', 'codex'])('Responses 在 %s 过滤 Connection 指定的所有下游头，保留上游生成值', (sitePlatform) => {
     const downstreamHeaders = {
       CoNnEcTion: [' keep-alive, Thread-ID, version , SESSION-id, ', 'x-codex-turn-state, X-OpenAI-Subagent, OpenAI-Beta'],

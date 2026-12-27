@@ -404,6 +404,8 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 目前只对普通 API Key 的请求生效。Chat、Responses、Messages 和公开 Gemini 在实际调用相同协议时，保留解压后的原始 JSON，包括空白和未知字段。也支持 Responses compact、Messages 和 Gemini 计数请求。映射模型时只改模型名，Gemini 优先改路径。响应仍由原流程处理。
 
+原样转发会保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language` 和当前协议支持的客户端标识。Messages 保留 Anthropic、Claude 和 SDK 标识，Responses 保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随 Responses（含 compact）转发。Chat 沿用常规 Chat 的会话、轮次和 beta 字段。公开 Gemini 保留 `x-goog-api-client`，不会把客户端的 `x-goog-user-project` 计费项目转给上游。上游鉴权由站点凭据重建。
+
 命中改写规则、需要解析文件、续接会话、转换协议或改变流式形态时，自动使用常规处理。上游拒绝请求后，已有兼容规则仍可重发。在使用日志的详情中可按发送顺序查看处理方式和重试原因。
 
 原样转发不会代填用量参数。如果需要 Chat 流式用量，请让客户端显式发送 `"stream_options":{"include_usage":true}`。上游没有报告且无法补查时，日志中的用量与费用会留空。
