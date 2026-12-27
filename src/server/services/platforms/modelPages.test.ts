@@ -7,6 +7,7 @@ import { NewApiAdapter } from './newApi.js';
 import { Sub2ApiAdapter } from './sub2api.js';
 import { OpenAiAdapter } from './openai.js';
 import { GeminiAdapter } from './gemini.js';
+import { CODEX_CLIENT_VERSION } from '../../shared/codexClientIdentity.js';
 import { CodexAdapter, extractCodexModelIds } from './codex.js';
 import { extractAntigravityModelIds } from './antigravity.js';
 import { collectModelPages } from './modelPages.js';
@@ -179,5 +180,7 @@ describe('模型列表分页', () => {
     expect(await adapter.getModels(base + '/backend-api/codex', 'fixture')).toEqual(['m1']);
     expect(await adapter.getModels('https://chatgpt.com/backend-api/codex', 'fixture')).toEqual([]);
     expect(calls.map((url) => url.pathname)).toEqual(['/v1/models', '/backend-api/codex/models']);
+    expect(calls[0].search).toBe('');
+    expect(calls[1].searchParams.getAll('client_version')).toEqual([CODEX_CLIENT_VERSION]);
   });
 });

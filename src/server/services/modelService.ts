@@ -248,7 +248,7 @@ async function updateOauthModelDiscoveryState(input: {
         modelDiscoveryStatus: input.status,
         lastModelSyncAt: input.checkedAt,
         lastModelSyncError: input.lastModelSyncError,
-        lastDiscoveredModels: input.lastDiscoveredModels ?? [],
+        lastDiscoveredModels: input.lastDiscoveredModels ?? oauth.lastDiscoveredModels,
       }),
     });
     await database.update(schema.accounts).set({ ...buildOauthIdentityBackfillPatch(latest), extraConfig, updatedAt: new Date().toISOString() })
@@ -342,6 +342,7 @@ function shouldRetryModelDiscoveryWithOauthRefresh(error: unknown): boolean {
 
 async function retryOauthModelDiscoveryWithRefresh<T>(input: {
   account: ModelDiscoveryAccountRow;
+  skipRefresh?: boolean;
   attempt: (account: ModelDiscoveryAccountRow) => Promise<T>;
 }): Promise<{ result: T; account: ModelDiscoveryAccountRow }> {
   let discoveryAccount = input.account;
@@ -352,11 +353,17 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
       account: discoveryAccount,
     };
   } catch (error) {
-    if (!shouldRetryModelDiscoveryWithOauthRefresh(error)) {
+    if (input.skipRefresh || !shouldRetryModelDiscoveryWithOauthRefresh(error)) {
       throw error;
     }
 
-    await refreshOauthAccessTokenSingleflight(discoveryAccount.id, discoveryAccount.identityRevision);
+    try {
+      await refreshOauthAccessTokenSingleflight(discoveryAccount.id, discoveryAccount.identityRevision);
+    } catch (refreshError) {
+      // 保留目录拒绝访问的原因，不把刷新令牌接口的响应变成目录错误。
+      if (getOauthInfoFromAccount(discoveryAccount)?.provider === 'codex') throw error;
+      throw refreshError;
+    }
     const refreshedAccount = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, discoveryAccount.id))
       .get();
@@ -600,9 +607,15 @@ async function runPostRefreshProbeIfEnabled(params: {
 
 const pendingAccountModelRefreshes = new Map<number, Promise<ModelRefreshResult>>();
 
+type ModelRefreshOptions = {
+  allowInactive?: boolean;
+  expectedIdentityRevision?: number;
+  skipOauthRefresh?: boolean;
+};
+
 export async function refreshModelsForAccount(
   accountId: number,
-  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
+  options?: ModelRefreshOptions,
 ): Promise<ModelRefreshResult> {
   const previous = pendingAccountModelRefreshes.get(accountId);
   const current = (async () => {
@@ -636,7 +649,7 @@ export async function refreshModelsForAccount(
 
 async function refreshAccountModelAvailability(
   accountId: number,
-  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
+  options?: ModelRefreshOptions,
 ): Promise<ModelRefreshResult> {
   const row = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -660,7 +673,9 @@ async function refreshAccountModelAvailability(
   const withAvailabilityWrite = <T>(operation: (database: typeof db) => Promise<T>): Promise<T> =>
     withAccountIdentityTransaction(accountId, account.identityRevision, operation);
 
-  const restoreAvailabilityOnFailure = options?.allowInactive === true;
+  // Codex 目录可能在授权后才超时。拿到可用目录再在同一个事务里替换，等待期间也保留旧模型。
+  const replaceOnSuccess = oauth?.provider === 'codex';
+  const restoreAvailabilityOnFailure = !replaceOnSuccess && options?.allowInactive === true;
   const previousModelContextLengths = restoreAvailabilityOnFailure
     ? new Map(getAllModelContextLengths(modelContextScope))
     : null;
@@ -676,7 +691,7 @@ async function refreshAccountModelAvailability(
     return locked.changes === 1;
   };
 
-  const previous = await withAvailabilityWrite(async (database) => {
+  const clearAvailability = async (database: typeof db) => {
     const accountRows: Array<typeof schema.modelAvailability.$inferSelect> = restoreAvailabilityOnFailure
       ? await database.select().from(schema.modelAvailability).where(automaticModels).all() : [];
     await database.delete(schema.modelAvailability).where(automaticModels).run();
@@ -695,10 +710,11 @@ async function refreshAccountModelAvailability(
       await database.delete(schema.tokenModelAvailability).where(tokenRows).run();
     }
     return { accountRows, tokenSnapshots };
-  });
+  };
+  const previous = replaceOnSuccess ? null : await withAvailabilityWrite(clearAvailability);
 
   const restorePreviousAvailability = async () => {
-    if (!restoreAvailabilityOnFailure) return;
+    if (!restoreAvailabilityOnFailure || !previous) return;
     await withAvailabilityWrite(async (database) => {
       await database.delete(schema.modelAvailability).where(automaticModels).run();
       if (previous.accountRows.length) {
@@ -719,6 +735,7 @@ async function refreshAccountModelAvailability(
   const saveDiscoveredModels = (
     models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
   ) => withAvailabilityWrite(async (database) => {
+    if (replaceOnSuccess) await clearAvailability(database);
     const manualRows: Array<{ id: number; modelName: string }> = await database.select({
       id: schema.modelAvailability.id, modelName: schema.modelAvailability.modelName,
     }).from(schema.modelAvailability)
@@ -752,16 +769,20 @@ async function refreshAccountModelAvailability(
     try {
       const { result: codexModels, account: refreshedAccount } = await retryOauthModelDiscoveryWithRefresh({
         account,
-        attempt: async (candidateAccount) => withTimeout(
-          () => withAccountProxyOverride(accountProxyUrl,
-            () => discoverCodexModelsFromCloud({ site, account: candidateAccount })),
-          MODEL_DISCOVERY_TIMEOUT_MS,
-          `Codex 模型发现超时（${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s）`,
-        ),
+        skipRefresh: options?.skipOauthRefresh,
+        attempt: async (candidateAccount) => {
+          const controller = new AbortController();
+          return withTimeout(
+            () => withAccountProxyOverride(accountProxyUrl,
+              () => discoverCodexModelsFromCloud({ site, account: candidateAccount, signal: controller.signal })),
+            MODEL_DISCOVERY_TIMEOUT_MS,
+            '请求超时',
+          ).finally(() => controller.abort());
+        },
       });
       discoveryAccount = refreshedAccount;
       if (codexModels.length === 0) {
-        throw new Error('未获取到可用模型');
+        throw new Error('Codex 模型目录未返回可用模型，请稍后重试');
       }
 
       await saveDiscoveredModels(codexModels, checkedAt, () => Date.now() - startedAt);
@@ -794,15 +815,16 @@ async function refreshAccountModelAvailability(
       });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
-      const rawMessage = getErrorMessage(err, 'Codex 模型发现失败');
+      const rawMessage = getErrorMessage(err, 'Codex 模型目录返回异常，请稍后重试');
       const errorCode = classifyModelDiscoveryError(rawMessage);
-      const errorMessage = `Codex 模型获取失败（${rawMessage}）`;
+      const errorMessage = errorCode === 'timeout'
+        ? `Codex 授权已完成，读取模型超时（${MODEL_DISCOVERY_TIMEOUT_MS / 1000} 秒），请检查此连接使用的代理`
+        : rawMessage;
       await updateOauthModelDiscoveryState({
         account: discoveryAccount,
         checkedAt,
         status: 'abnormal',
         lastModelSyncError: errorMessage,
-        lastDiscoveredModels: [],
       });
       await setAccountRuntimeHealth(account.id, {
         expectedIdentityRevision: account.identityRevision,
@@ -811,7 +833,6 @@ async function refreshAccountModelAvailability(
         source: 'model-discovery',
         checkedAt,
       });
-      await restorePreviousAvailability();
       return buildFailedRefreshResult({
         accountId,
         errorCode,

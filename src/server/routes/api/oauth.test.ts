@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { CODEX_CLIENT_VERSION } from '../../shared/codexClientIdentity.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
@@ -31,21 +32,13 @@ function buildJwt(payload: Record<string, unknown>) {
   return `${encode({ alg: 'none', typ: 'JWT' })}.${encode(payload)}.signature`;
 }
 
-function buildCodexQuotaProbeResponse(input: {
-  status?: number;
-  headers?: Record<string, string>;
-  text?: string;
-}) {
-  const status = input.status ?? 200;
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    headers: new Headers(input.headers || {}),
-    text: async () => input.text || '',
-    body: {
-      cancel: async () => undefined,
+function codexUsage(weekly: number, hourly: number) {
+  return Response.json({
+    rate_limit: {
+      primary_window: { used_percent: weekly, limit_window_seconds: 604800 },
+      secondary_window: { used_percent: hourly, limit_window_seconds: 18000 },
     },
-  };
+  });
 }
 
 function createDeferred<T>() {
@@ -1160,33 +1153,29 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
   });
 
-  it('marks oauth session as error and avoids creating a connection when manual codex callback model discovery fails', async () => {
-    const jwt = buildJwt({
-      email: 'codex-fail@example.com',
-      'https://api.openai.com/auth': {
-        chatgpt_account_id: 'chatgpt-account-fail',
-        chatgpt_plan_type: 'team',
-      },
-    });
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          access_token: 'oauth-access-token',
-          refresh_token: 'oauth-refresh-token',
-          id_token: jwt,
-          expires_in: 3600,
-          token_type: 'Bearer',
-        }),
-        text: async () => JSON.stringify({ ok: true }),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        json: async () => ({ error: 'forbidden' }),
-        text: async () => 'forbidden',
+  it.each([
+    ['令牌交换', 400, 'Codex 令牌交换失败（HTTP 400）'],
+    ['模型目录', 401, 'Codex 模型目录鉴权失败（HTTP 401），请重新授权'],
+    ['模型目录', 403, 'Codex 模型目录鉴权失败（HTTP 403），请检查账号权限'],
+    ['模型目录', 200, 'Codex 模型目录返回异常，请稍后重试'],
+    ['模型目录', 503, 'Codex 模型目录返回异常（HTTP 503），请稍后重试'],
+    ['模型目录', 'timeout', 'Codex 授权已完成，读取模型超时（12 秒），请检查此连接使用的代理'],
+  ] as const)('%s 失败（%s）时回填和会话说明同一原因，首次授权不留下连接', async (stage, status, message) => {
+    const requestStarted = createDeferred<void>();
+    const jwt = buildJwt({ 'https://api.openai.com/auth': { chatgpt_account_id: 'chatgpt-account-fail' } });
+    if (stage === '模型目录') {
+      fetchMock.mockResolvedValueOnce(Response.json({
+        access_token: 'fixture', refresh_token: 'refresh', id_token: jwt, expires_in: 3600,
+      }));
+    }
+    if (status === 'timeout') {
+      fetchMock.mockImplementationOnce(() => {
+        requestStarted.resolve();
+        return new Promise(() => {});
       });
+    } else {
+      fetchMock.mockResolvedValueOnce(new Response('private-upstream-body', { status }));
+    }
 
     const startResponse = await app.inject({
       method: 'POST',
@@ -1198,17 +1187,24 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     const startBody = startResponse.json() as { state: string };
 
-    const callbackResponse = await app.inject({
-      method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
-      payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-456`,
-      },
-    });
-    expect(callbackResponse.statusCode).toBe(500);
-    expect(callbackResponse.json()).toMatchObject({
-      message: expect.stringContaining('HTTP 403'),
-    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const callback = app.inject({
+        method: 'POST',
+        url: `/api/oauth/sessions/${startBody.state}/manual-callback`,
+        payload: { callbackUrl: `http://localhost:1455/auth/callback?state=${startBody.state}&code=fixture` },
+      }).then((response) => response);
+      if (status === 'timeout') {
+        await requestStarted.promise;
+        await vi.advanceTimersByTimeAsync(12_000);
+      }
+      const response = await callback;
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toEqual({ message });
+      expect(fetchMock).toHaveBeenCalledTimes(stage === '模型目录' ? 2 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
 
     const sessionResponse = await app.inject({
       method: 'GET',
@@ -1218,7 +1214,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(sessionResponse.json()).toMatchObject({
       provider: 'codex',
       status: 'error',
-      error: expect.stringContaining('HTTP 403'),
+      error: message,
     });
 
     const accounts = await db.select().from(schema.accounts).all();
@@ -1272,6 +1268,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         },
       }),
     }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: existing.id, modelName: 'existing', available: true }).run();
     const reboundJwt = buildJwt({
       email: 'codex-existing@example.com',
       'https://api.openai.com/auth': {
@@ -1336,6 +1333,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       },
     });
 
+    expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([
+      { accountId: existing.id, modelName: 'existing', available: true },
+    ]);
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toHaveLength(1);
     expect(accounts[0]?.oauthAccountKey).toBe('chatgpt-account-existing');
@@ -1835,16 +1835,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       }),
     }).returning().get();
 
-    fetchMock.mockResolvedValueOnce(buildCodexQuotaProbeResponse({
-      headers: {
-        'x-codex-primary-used-percent': '62',
-        'x-codex-primary-reset-after-seconds': '604800',
-        'x-codex-primary-window-minutes': '10080',
-        'x-codex-secondary-used-percent': '14',
-        'x-codex-secondary-reset-after-seconds': '7200',
-        'x-codex-secondary-window-minutes': '300',
-      },
-    }));
+    fetchMock.mockResolvedValueOnce(codexUsage(62, 14));
 
     const codexRefresh = await app.inject({
       method: 'POST',
@@ -1855,7 +1846,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       success: true,
       quota: expect.objectContaining({
         status: 'supported',
-        providerMessage: 'Codex 用量窗口已从限流响应头推断',
+        source: 'official',
+        providerMessage: '额度来自 Codex 用量接口',
         subscription: expect.objectContaining({
           planType: 'plus',
           activeStart: '2026-03-01T00:00:00.000Z',
@@ -1877,10 +1869,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         },
       }),
     });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://chatgpt.com/backend-api/codex/responses',
+      'https://chatgpt.com/backend-api/wham/usage',
       expect.objectContaining({
-        method: 'POST',
+        method: 'GET',
         signal: expect.any(AbortSignal),
         headers: expect.objectContaining({
           Authorization: 'Bearer oauth-access-token',
@@ -1963,26 +1956,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }).returning().get();
 
     fetchMock
-      .mockResolvedValueOnce(buildCodexQuotaProbeResponse({
-        headers: {
-          'x-codex-primary-used-percent': '41',
-          'x-codex-primary-reset-after-seconds': '86400',
-          'x-codex-primary-window-minutes': '10080',
-          'x-codex-secondary-used-percent': '9',
-          'x-codex-secondary-reset-after-seconds': '1800',
-          'x-codex-secondary-window-minutes': '300',
-        },
-      }))
-      .mockResolvedValueOnce(buildCodexQuotaProbeResponse({
-        headers: {
-          'x-codex-primary-used-percent': '88',
-          'x-codex-primary-reset-after-seconds': '43200',
-          'x-codex-primary-window-minutes': '10080',
-          'x-codex-secondary-used-percent': '27',
-          'x-codex-secondary-reset-after-seconds': '900',
-          'x-codex-secondary-window-minutes': '300',
-        },
-      }));
+      .mockResolvedValueOnce(codexUsage(41, 9))
+      .mockResolvedValueOnce(codexUsage(88, 27));
 
     const batchRefresh = await app.inject({
       method: 'POST',
@@ -2047,6 +2022,23 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
   });
 
+  it('额度查询失败时批量结果按失败统计，不返回上游正文', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: 'https://chatgpt.com/backend-api/codex', platform: 'codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: 'codex', oauthAccountKey: 'fixture',
+    }).returning().get();
+    fetchMock.mockResolvedValueOnce(new Response('private-upstream-body', { status: 403 }));
+    const response = await app.inject({
+      method: 'POST', url: '/api/oauth/connections/quota/refresh-batch', payload: { accountIds: [account.id] },
+    });
+    expect(response.json()).toMatchObject({
+      success: false, refreshed: 0, failed: 1, items: [{ success: false, error: expect.stringContaining('HTTP 403') }],
+    });
+    expect(response.body).not.toContain('private-upstream-body');
+  });
+
   it('rejects oversized oauth quota refresh batches before dispatching upstream work', async () => {
     const response = await app.inject({
       method: 'POST',
@@ -2063,7 +2055,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('runs batch quota refresh probes with bounded concurrency instead of fully serializing them', async () => {
+  it('runs batch quota reads with bounded concurrency instead of fully serializing them', async () => {
     const codexSite = await db.insert(schema.sites).values({
       name: 'ChatGPT Codex OAuth',
       url: 'https://chatgpt.com/backend-api/codex',
@@ -2107,11 +2099,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       }),
     }).returning().get();
 
-    const firstProbe = createDeferred<ReturnType<typeof buildCodexQuotaProbeResponse>>();
-    const secondProbe = createDeferred<ReturnType<typeof buildCodexQuotaProbeResponse>>();
+    const firstRead = createDeferred<Response>();
+    const secondRead = createDeferred<Response>();
     fetchMock
-      .mockImplementationOnce(() => firstProbe.promise)
-      .mockImplementationOnce(() => secondProbe.promise);
+      .mockImplementationOnce(() => firstRead.promise)
+      .mockImplementationOnce(() => secondRead.promise);
 
     const batchRefreshPromise = app.inject({
       method: 'POST',
@@ -2125,26 +2117,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
-    firstProbe.resolve(buildCodexQuotaProbeResponse({
-      headers: {
-        'x-codex-primary-used-percent': '51',
-        'x-codex-primary-reset-after-seconds': '3600',
-        'x-codex-primary-window-minutes': '10080',
-        'x-codex-secondary-used-percent': '11',
-        'x-codex-secondary-reset-after-seconds': '900',
-        'x-codex-secondary-window-minutes': '300',
-      },
-    }));
-    secondProbe.resolve(buildCodexQuotaProbeResponse({
-      headers: {
-        'x-codex-primary-used-percent': '61',
-        'x-codex-primary-reset-after-seconds': '7200',
-        'x-codex-primary-window-minutes': '10080',
-        'x-codex-secondary-used-percent': '19',
-        'x-codex-secondary-reset-after-seconds': '1200',
-        'x-codex-secondary-window-minutes': '300',
-      },
-    }));
+    firstRead.resolve(codexUsage(51, 11));
+    secondRead.resolve(codexUsage(61, 19));
 
     const batchRefresh = await batchRefreshPromise;
     expect(batchRefresh.statusCode).toBe(200);
@@ -2224,7 +2198,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     expect(parsedExtra.oauth?.tokenExpiresAt).toBe(Date.parse('2026-04-12T11:26:13+08:00'));
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://chatgpt.com/backend-api/codex/models?client_version=1.0.0',
+      `https://chatgpt.com/backend-api/codex/models?client_version=${CODEX_CLIENT_VERSION}`,
       expect.objectContaining({
         method: 'GET',
         headers: expect.objectContaining({
@@ -2531,7 +2505,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(500);
     expect(response.json()).toMatchObject({
-      message: 'Codex 模型获取失败（HTTP 503: unavailable）',
+      message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试',
     });
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
     expect(await db.select().from(schema.modelAvailability).all()).toHaveLength(0);
@@ -2600,7 +2574,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         expect.objectContaining({
           name: 'batch-failed@example.com',
           status: 'failed',
-          message: 'Codex 模型获取失败（HTTP 503: unavailable）',
+          message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试',
         }),
       ],
     });

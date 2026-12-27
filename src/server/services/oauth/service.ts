@@ -467,7 +467,12 @@ async function activatePersistedOauthAccount(input: {
   if (shouldRefreshModels) {
     const refreshResult = await refreshModelsForAccount(
       persisted.account.id,
-      { allowInactive: !!persisted.previousAccount, expectedIdentityRevision: persisted.identityRevision },
+      {
+        allowInactive: !!persisted.previousAccount,
+        expectedIdentityRevision: persisted.identityRevision,
+        // 激活失败要用本次凭据核对并回滚。此时不能再换一次令牌。
+        skipOauthRefresh: input.definition.metadata.provider === 'codex',
+      },
     );
     if (refreshResult.status !== 'success') {
       await revertPersistedOauthAccount({
@@ -1077,11 +1082,8 @@ export async function refreshOauthConnectionQuotaBatch(accountIds: number[]) {
   const items = await mapWithConcurrency(uniqueIds, OAUTH_QUOTA_BATCH_REFRESH_CONCURRENCY, async (accountId) => {
     try {
       const { quota } = await refreshOauthConnectionQuota(accountId);
-      return {
-        accountId,
-        success: true,
-        quota,
-      };
+      if (quota.lastError) return { accountId, success: false, error: quota.lastError, quota };
+      return { accountId, success: true, quota };
     } catch (error: any) {
       return {
         accountId,

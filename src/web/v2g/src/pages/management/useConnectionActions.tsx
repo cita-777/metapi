@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import type { ApiRequestOptions } from '../../../../api';
 import { formatInteger } from '../../../../domain/displayFormat';
-import type { DomainId } from '@/app/domainResources';
+import { invalidateDomains, type DomainId } from '@/app/domainResources';
+import { useErrorText } from '@/components/shared/ErrorText';
 import type { RowAction } from '@/components/shared/RowMenu';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/controls';
@@ -87,6 +88,7 @@ export function useConnectionActions({
   onEdit: (account: ManagementAccount) => void;
 }) {
   const action = useResourceAction();
+  const errorText = useErrorText();
   const [progress, setProgress] = useState('');
   const [models, setModels] = useState<ManagementAccount | null>(null);
 
@@ -118,10 +120,13 @@ export function useConnectionActions({
       .filter((item) => !item.success)
       .map((item) => ({
         name: accounts.find(({ id }) => id === item.accountId)?.displayName ?? `#${item.accountId}`,
-        message: item.error ?? '额度查询失败',
+        message: errorText(item.error ?? '额度查询失败'),
       }));
     const [failure] = failedItems;
-    if (failure && accounts.length === 1) throw new Error(failure.message);
+    if (failure && accounts.length === 1) {
+      if (result.items[0]?.quota && !options.signal?.aborted) invalidateDomains(['oauth']);
+      throw new Error(failure.message);
+    }
     return { success: true, failedItems };
   };
 

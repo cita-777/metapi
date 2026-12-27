@@ -321,6 +321,28 @@ describe('已有的订阅账号', () => {
 });
 
 describe('额度', () => {
+  it('刷新失败时保留上次读到的剩余额度，同时显示时间和原因', async () => {
+    const quota = {
+      status: 'supported', lastSyncAt: '2026-03-18T01:00:00.000Z',
+      windows: { fiveHour: { supported: true, remaining: 62 }, sevenDay: { supported: false } },
+    };
+    connections = [connection(1, { quota })];
+    server.on({
+      'POST /api/oauth/connections/quota/refresh-batch': () => {
+        const failed = { ...quota, status: 'error', lastError: '读取 Codex 额度超时' };
+        connections = [connection(1, { quota: failed })];
+        return { success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: failed.lastError, quota: failed }] };
+      },
+    });
+    open();
+    await wall();
+    await chooseFromMenu('第一个', '刷新额度');
+    expect(await screen.findByText(/上次读取于/)).toBeTruthy();
+    const card = within(screen.getByRole('article'));
+    expect(card.getByRole('img', { name: '5 小时额度剩余 62%' })).toBeTruthy();
+    expect(card.getByText('读取 Codex 额度超时')).toBeTruthy();
+  });
+
   it('刷新一个账号失败时直接写原因', async () => {
     server.on({
       'POST /api/oauth/connections/quota/refresh-batch': {
@@ -333,17 +355,22 @@ describe('额度', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('授权已撤销');
   });
 
-  it('批量刷新时写明失败的是哪个账号', async () => {
+  it.each([
+    ['zh', '刷新额度', '部分操作未完成：Second: Codex 用量接口暂时不可用（HTTP 503），请稍后重试'],
+    ['en', 'Refresh quota', 'Some operations failed: Second: Codex usage is temporarily unavailable (HTTP 503). Try again later'],
+  ])('批量刷新时写明失败的是哪个账号和原因（%s）', async (language, button, warning) => {
+    localStorage.setItem('app_language', language);
+    accounts[1] = subscription(2, 'Second');
     server.on({
       'POST /api/oauth/connections/quota/refresh-batch': {
         success: false, refreshed: 1, failed: 1,
-        items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error: '授权已撤销' }],
+        items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error: 'Codex 用量接口暂时不可用（HTTP 503），请稍后重试' }],
       },
     });
     open();
-    await wall();
-    press('刷新额度');
-    expect((await screen.findByRole('alert')).textContent).toBe('部分操作未完成：第二个: 授权已撤销');
+    await screen.findByText('Second');
+    press(button);
+    expect((await screen.findByRole('alert')).textContent).toBe(warning);
     expect(server.requests('POST /api/oauth/connections/quota/refresh-batch')[0]?.body).toEqual({ accountIds: [1, 2] });
   });
 });

@@ -95,12 +95,14 @@ async function exchangeCodexToken(
       Accept: 'application/json',
     },
     body: form.toString(),
-  }));
+  })).catch(() => {
+    throw new Error('Codex 令牌交换失败，请检查此连接使用的代理');
+  });
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(text || `Codex 令牌交换失败（HTTP ${response.status}）`);
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`Codex 令牌交换失败（HTTP ${response.status}）`);
   }
-  return parseTokenResponsePayload(await response.json());
+  return parseTokenResponsePayload(await response.json().catch(() => null));
 }
 
 export async function exchangeCodexAuthorizationCode(input: {

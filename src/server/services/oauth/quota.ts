@@ -1,14 +1,14 @@
 import { getResponseHeader, type HeaderSource } from '../../shared/headers.js';
-import { parseFloatPrefix, parseIntegerPrefix, roundPercent } from '../../shared/numbers.js';
+import { asFiniteNumber, parseFloatPrefix, parseIntegerPrefix, roundPercent } from '../../shared/numbers.js';
 import { asIsoDateTime } from '../../shared/dateTime.js';
-import { asNonEmptyString } from '../../shared/values.js';
-import { randomUUID } from 'node:crypto';
+import { asNonEmptyString, asRecord, parseJsonSafe } from '../../shared/values.js';
+import { getRuntimeResponseReader } from '../../proxy-core/executors/types.js';
 import { eq } from 'drizzle-orm';
 import { fetch } from 'undici';
 import { db, schema } from '../../db/index.js';
 import { withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { mergeAccountExtraConfig } from '../accountExtraConfig.js';
-import { runWithSiteApiEndpointPool } from '../siteApiEndpointService.js';
+import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../siteApiEndpointService.js';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { decodeOauthJwtClaims } from './providerPayload.js';
@@ -22,33 +22,16 @@ import { resolveOauthAccountProxyUrl } from './requestProxy.js';
 import type { OauthQuotaSnapshot, OauthQuotaWindowSnapshot } from './quotaTypes.js';
 import { CODEX_CLIENT_VERSION, CODEX_DEFAULT_USER_AGENT } from '../../shared/codexClientIdentity.js';
 
-type CodexQuotaHeaderSnapshot = {
-  primaryUsedPercent?: number;
-  primaryResetAfterSeconds?: number;
-  primaryWindowMinutes?: number;
-  secondaryUsedPercent?: number;
-  secondaryResetAfterSeconds?: number;
-  secondaryWindowMinutes?: number;
-  capturedAt: string;
+type CodexWindow = {
+  usedPercent?: number;
+  resetAfterSeconds?: number;
+  resetAt?: string;
+  windowMinutes?: number;
 };
 
-type NormalizedCodexQuotaHeaders = {
-  fiveHour?: {
-    usedPercent?: number;
-    resetAfterSeconds?: number;
-    windowMinutes?: number;
-  };
-  sevenDay?: {
-    usedPercent?: number;
-    resetAfterSeconds?: number;
-    windowMinutes?: number;
-  };
-};
-
-const CODEX_QUOTA_PROBE_MODEL = 'gpt-5.4';
-const CODEX_QUOTA_PROBE_BETA = 'responses-2025-03-11';
-const CODEX_QUOTA_PROBE_INSTRUCTIONS = 'You are a helpful assistant.';
-const CODEX_QUOTA_PROBE_TIMEOUT_MS = 10_000;
+const CODEX_USAGE_TIMEOUT_MS = 10_000;
+const CODEX_USAGE_MAX_BYTES = 256 * 1024;
+const CODEX_USAGE_UNSUPPORTED = '此站点暂不支持读取 Codex 额度';
 const QUOTA_HEADER_SNAPSHOT_DEDUPE_WINDOW_MS = 30_000;
 const recentQuotaHeaderSnapshotByAccount = new Map<number, {
   fingerprint: string;
@@ -63,8 +46,8 @@ function buildUnsupportedWindow(message: string): OauthQuotaWindowSnapshot {
 
 function buildCodexUnsupportedWindows(): OauthQuotaSnapshot['windows'] {
   return {
-    fiveHour: buildUnsupportedWindow('当前 Codex OAuth 未提供官方 5h 额度窗口'),
-    sevenDay: buildUnsupportedWindow('当前 Codex OAuth 未提供官方 7d 额度窗口'),
+    fiveHour: buildUnsupportedWindow('尚未获取 Codex 5 小时额度'),
+    sevenDay: buildUnsupportedWindow('尚未获取 Codex 7 天额度'),
   };
 }
 
@@ -80,136 +63,67 @@ function buildProviderUnsupportedSnapshot(provider: string): OauthQuotaSnapshot 
   };
 }
 
-function addSecondsToIso(baseIso: string, seconds?: number): string | undefined {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return undefined;
-  const parsed = Date.parse(baseIso);
-  if (Number.isNaN(parsed)) return undefined;
-  const clampedSeconds = Math.max(0, Math.trunc(seconds));
-  return new Date(parsed + clampedSeconds * 1000).toISOString();
-}
-
-function parseCodexQuotaHeaders(
-  headers: HeaderSource,
-  capturedAt = new Date().toISOString(),
-): CodexQuotaHeaderSnapshot | null {
-  const snapshot: CodexQuotaHeaderSnapshot = { capturedAt };
-  let hasAnyValue = false;
-
-  const assignField = (
-    field: keyof Omit<CodexQuotaHeaderSnapshot, 'capturedAt'>,
-    value: number | undefined,
-  ) => {
-    if (value === undefined) return;
-    snapshot[field] = value;
-    hasAnyValue = true;
+function readHeaderWindow(headers: HeaderSource, key: 'primary' | 'secondary'): CodexWindow {
+  const prefix = `x-codex-${key}-`;
+  return {
+    usedPercent: parseFloatPrefix(getResponseHeader(headers, prefix + 'used-percent')),
+    resetAfterSeconds: parseIntegerPrefix(getResponseHeader(headers, prefix + 'reset-after-seconds')),
+    windowMinutes: parseIntegerPrefix(getResponseHeader(headers, prefix + 'window-minutes')),
   };
-
-  assignField('primaryUsedPercent', parseFloatPrefix(getResponseHeader(headers, 'x-codex-primary-used-percent')));
-  assignField('primaryResetAfterSeconds', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-primary-reset-after-seconds')));
-  assignField('primaryWindowMinutes', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-primary-window-minutes')));
-  assignField('secondaryUsedPercent', parseFloatPrefix(getResponseHeader(headers, 'x-codex-secondary-used-percent')));
-  assignField('secondaryResetAfterSeconds', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-secondary-reset-after-seconds')));
-  assignField('secondaryWindowMinutes', parseIntegerPrefix(getResponseHeader(headers, 'x-codex-secondary-window-minutes')));
-
-  return hasAnyValue ? snapshot : null;
 }
 
-function normalizeCodexQuotaHeaders(snapshot: CodexQuotaHeaderSnapshot): NormalizedCodexQuotaHeaders | null {
-  const primaryWindow = snapshot.primaryWindowMinutes;
-  const secondaryWindow = snapshot.secondaryWindowMinutes;
+function readUsageWindow(value: unknown): CodexWindow {
+  const window = asRecord(value);
+  const seconds = asFiniteNumber(window?.limit_window_seconds);
+  if (seconds === undefined || seconds <= 0) return {};
+  const used = asFiniteNumber(window?.used_percent);
+  const reset = asFiniteNumber(window?.reset_at);
+  const absolute = reset !== undefined && reset > 0 ? new Date(reset * 1000) : undefined;
+  const after = asFiniteNumber(window?.reset_after_seconds);
+  return {
+    windowMinutes: seconds / 60,
+    usedPercent: used === undefined ? undefined : Math.min(100, Math.max(0, used)),
+    resetAt: absolute && Number.isFinite(absolute.getTime()) ? absolute.toISOString() : undefined,
+    resetAfterSeconds: after !== undefined && after >= 0 ? after : undefined,
+  };
+}
 
-  let fiveHourSource: 'primary' | 'secondary' | null = null;
-  let sevenDaySource: 'primary' | 'secondary' | null = null;
-
-  if (primaryWindow !== undefined && secondaryWindow !== undefined) {
-    if (primaryWindow < secondaryWindow) {
-      fiveHourSource = 'primary';
-      sevenDaySource = 'secondary';
-    } else {
-      fiveHourSource = 'secondary';
-      sevenDaySource = 'primary';
-    }
-  } else if (primaryWindow !== undefined) {
-    if (primaryWindow <= 360) {
-      fiveHourSource = 'primary';
-    } else {
-      sevenDaySource = 'primary';
-    }
-  } else if (secondaryWindow !== undefined) {
-    if (secondaryWindow <= 360) {
-      fiveHourSource = 'secondary';
-    } else {
-      sevenDaySource = 'secondary';
-    }
-  } else {
-    sevenDaySource = 'primary';
-    fiveHourSource = 'secondary';
+function classifyCodexWindows(primary: CodexWindow, secondary: CodexWindow) {
+  const minutes = primary.windowMinutes ?? secondary.windowMinutes;
+  if (primary.windowMinutes !== undefined && secondary.windowMinutes !== undefined) {
+    return primary.windowMinutes < secondary.windowMinutes
+      ? { fiveHour: primary, sevenDay: secondary }
+      : { fiveHour: secondary, sevenDay: primary };
   }
-
-  const pickSource = (source: 'primary' | 'secondary' | null) => {
-    if (!source) return undefined;
-    if (source === 'primary') {
-      return {
-        usedPercent: snapshot.primaryUsedPercent,
-        resetAfterSeconds: snapshot.primaryResetAfterSeconds,
-        windowMinutes: snapshot.primaryWindowMinutes,
-      };
-    }
-    return {
-      usedPercent: snapshot.secondaryUsedPercent,
-      resetAfterSeconds: snapshot.secondaryResetAfterSeconds,
-      windowMinutes: snapshot.secondaryWindowMinutes,
-    };
-  };
-
-  const normalized: NormalizedCodexQuotaHeaders = {
-    fiveHour: pickSource(fiveHourSource),
-    sevenDay: pickSource(sevenDaySource),
-  };
-
-  const hasData = !!(
-    normalized.fiveHour?.usedPercent !== undefined
-    || normalized.fiveHour?.resetAfterSeconds !== undefined
-    || normalized.sevenDay?.usedPercent !== undefined
-    || normalized.sevenDay?.resetAfterSeconds !== undefined
-  );
-  return hasData ? normalized : null;
-}
-
-function buildCodexQuotaHeadersFingerprint(headers: HeaderSource): string | null {
-  const parsed = parseCodexQuotaHeaders(headers, 'fingerprint');
-  if (!parsed) return null;
-  const { capturedAt: _capturedAt, ...stableFields } = parsed;
-  return JSON.stringify(stableFields);
-}
-
-function buildCodexWindowFromNormalized(input: {
-  usedPercent?: number;
-  resetAfterSeconds?: number;
-  windowMinutes?: number;
-  capturedAt: string;
-}): OauthQuotaWindowSnapshot | null {
-  const usedPercent = typeof input.usedPercent === 'number' && Number.isFinite(input.usedPercent)
-    ? roundPercent(input.usedPercent, 2)
-    : undefined;
-  const resetAt = addSecondsToIso(input.capturedAt, input.resetAfterSeconds);
-  if (usedPercent === undefined && !resetAt) {
-    return null;
+  if (minutes !== undefined) {
+    const single = primary.windowMinutes !== undefined ? primary : secondary;
+    return minutes <= 360 ? { fiveHour: single } : { sevenDay: single };
   }
+  // 旧响应头可能没有窗口长度，保留原先的顺序。用量接口缺少长度时不猜窗口。
+  return { fiveHour: secondary, sevenDay: primary };
+}
 
+function buildCodexWindow(
+  input: CodexWindow | undefined,
+  capturedAt: string,
+  source: OauthQuotaSnapshot['source'],
+): OauthQuotaWindowSnapshot | undefined {
+  if (!input) return undefined;
+  const used = input.usedPercent === undefined ? undefined : roundPercent(input.usedPercent, 2);
+  let resetAt = input.resetAt;
+  if (!resetAt && input.resetAfterSeconds !== undefined) {
+    const date = new Date(Date.parse(capturedAt) + Math.max(0, Math.trunc(input.resetAfterSeconds)) * 1000);
+    if (Number.isFinite(date.getTime())) resetAt = date.toISOString();
+  }
+  if (used === undefined && !resetAt) return undefined;
   return {
     supported: true,
-    ...(usedPercent !== undefined
-      ? {
-        used: usedPercent,
-        limit: 100,
-        remaining: roundPercent(Math.max(0, 100 - usedPercent), 2),
-      }
-      : {}),
+    ...(used !== undefined ? { used, limit: 100, remaining: roundPercent(Math.max(0, 100 - used), 2) } : {}),
     ...(resetAt ? { resetAt } : {}),
-    message: typeof input.windowMinutes === 'number' && Number.isFinite(input.windowMinutes)
-      ? `Codex ${Math.max(0, Math.trunc(input.windowMinutes))} 分钟窗口已从限流响应头推断`
-      : 'Codex 额度窗口已从限流响应头推断',
+    message: source === 'official' ? '额度来自 Codex 用量接口'
+      : input.windowMinutes !== undefined
+        ? `Codex ${Math.max(0, Math.trunc(input.windowMinutes))} 分钟窗口已从限流响应头推断`
+        : 'Codex 额度窗口已从限流响应头推断',
   };
 }
 
@@ -279,22 +193,34 @@ function normalizeStoredQuotaSnapshot(value: unknown): OauthQuotaSnapshot | unde
   };
 }
 
-function buildQuotaErrorSnapshot(input: {
-  oauth: Pick<OauthInfo, 'provider' | 'planType' | 'idToken' | 'quota'>;
-  message: string;
-  syncedAt: string;
-  lastLimitResetAt?: string;
-}): OauthQuotaSnapshot {
-  const baseSnapshot = buildQuotaSnapshotFromOauthInfo(input.oauth);
+function buildCodexSnapshot(
+  oauth: Pick<OauthInfo, 'provider' | 'planType' | 'idToken' | 'quota'>,
+  input: {
+    primary: CodexWindow;
+    secondary: CodexWindow;
+    source: OauthQuotaSnapshot['source'];
+    capturedAt: string;
+    planType?: string;
+  },
+): OauthQuotaSnapshot | null {
+  const { source, capturedAt, planType } = input;
+  const windows = classifyCodexWindows(input.primary, input.secondary);
+  const fiveHour = buildCodexWindow(windows.fiveHour, capturedAt, source);
+  const sevenDay = buildCodexWindow(windows.sevenDay, capturedAt, source);
+  if (!fiveHour && !sevenDay) return null;
+
+  const base = buildStoredCodexSnapshot(oauth);
+  const fallback = source === 'official' ? buildCodexUnsupportedWindows() : base.windows;
   return {
-    ...baseSnapshot,
-    status: 'error',
-    lastSyncAt: input.syncedAt,
-    lastError: input.message,
-    providerMessage: input.message,
-    ...(input.lastLimitResetAt
-      ? { lastLimitResetAt: input.lastLimitResetAt }
-      : (baseSnapshot.lastLimitResetAt ? { lastLimitResetAt: baseSnapshot.lastLimitResetAt } : {})),
+    ...base,
+    status: 'supported',
+    source,
+    lastSyncAt: capturedAt,
+    lastError: undefined,
+    providerMessage: source === 'official' ? '额度来自 Codex 用量接口' : 'Codex 用量窗口已从限流响应头推断',
+    ...(planType ? { subscription: { ...base.subscription, planType } } : {}),
+    windows: { fiveHour: fiveHour ?? fallback.fiveHour, sevenDay: sevenDay ?? fallback.sevenDay },
+    lastLimitResetAt: fiveHour?.resetAt || sevenDay?.resetAt || base.lastLimitResetAt,
   };
 }
 
@@ -304,41 +230,12 @@ export function buildCodexQuotaSnapshotFromHeaders(
   capturedAt = new Date().toISOString(),
 ): OauthQuotaSnapshot | null {
   if (oauth.provider !== 'codex') return null;
-  const parsedHeaders = parseCodexQuotaHeaders(headers, capturedAt);
-  if (!parsedHeaders) return null;
-  const normalizedHeaders = normalizeCodexQuotaHeaders(parsedHeaders);
-  if (!normalizedHeaders) return null;
-
-  const baseSnapshot = buildQuotaSnapshotFromOauthInfo(oauth);
-  const fiveHour = normalizedHeaders.fiveHour
-    ? buildCodexWindowFromNormalized({
-      ...normalizedHeaders.fiveHour,
-      capturedAt: parsedHeaders.capturedAt,
-    })
-    : null;
-  const sevenDay = normalizedHeaders.sevenDay
-    ? buildCodexWindowFromNormalized({
-      ...normalizedHeaders.sevenDay,
-      capturedAt: parsedHeaders.capturedAt,
-    })
-    : null;
-  if (!fiveHour && !sevenDay) return null;
-
-  const lastLimitResetAt = fiveHour?.resetAt || sevenDay?.resetAt || baseSnapshot.lastLimitResetAt;
-
-  return {
-    ...baseSnapshot,
-    status: 'supported',
+  return buildCodexSnapshot(oauth, {
+    primary: readHeaderWindow(headers, 'primary'),
+    secondary: readHeaderWindow(headers, 'secondary'),
     source: 'reverse_engineered',
-    lastSyncAt: parsedHeaders.capturedAt,
-    lastError: undefined,
-    providerMessage: 'Codex 用量窗口已从限流响应头推断',
-    windows: {
-      fiveHour: fiveHour || baseSnapshot.windows.fiveHour,
-      sevenDay: sevenDay || baseSnapshot.windows.sevenDay,
-    },
-    ...(lastLimitResetAt ? { lastLimitResetAt } : {}),
-  };
+    capturedAt,
+  });
 }
 
 function buildStoredCodexSnapshot(oauth: Pick<OauthInfo, 'planType' | 'idToken' | 'quota'>): OauthQuotaSnapshot {
@@ -346,17 +243,17 @@ function buildStoredCodexSnapshot(oauth: Pick<OauthInfo, 'planType' | 'idToken' 
   const authClaims = claims?.['https://api.openai.com/auth'];
   const storedQuota = normalizeStoredQuotaSnapshot(oauth.quota);
   const subscription = {
-    planType: asNonEmptyString(authClaims?.chatgpt_plan_type) || oauth.planType,
+    planType: storedQuota?.subscription?.planType || asNonEmptyString(authClaims?.chatgpt_plan_type) || oauth.planType,
     activeStart: asIsoDateTime(authClaims?.chatgpt_subscription_active_start),
     activeUntil: asIsoDateTime(authClaims?.chatgpt_subscription_active_until),
   };
 
   return {
     status: storedQuota?.status || 'supported',
-    source: storedQuota?.source || 'reverse_engineered',
+    source: storedQuota?.source || 'official',
     ...(storedQuota?.lastSyncAt ? { lastSyncAt: storedQuota.lastSyncAt } : {}),
     ...(storedQuota?.lastError ? { lastError: storedQuota.lastError } : {}),
-    providerMessage: storedQuota?.providerMessage || '当前 Codex OAuth 未提供稳定的 5h/7d 剩余额度',
+    providerMessage: storedQuota?.providerMessage || '尚未读取 Codex 额度',
     ...((subscription.planType || subscription.activeStart || subscription.activeUntil) ? { subscription } : {}),
     windows: storedQuota?.windows || buildCodexUnsupportedWindows(),
     ...(storedQuota?.lastLimitResetAt ? { lastLimitResetAt: storedQuota.lastLimitResetAt } : {}),
@@ -400,9 +297,15 @@ export function parseCodexQuotaResetHint(
   return null;
 }
 
-async function persistQuotaSnapshot(accountId: number, snapshot: OauthQuotaSnapshot, expectedIdentityRevision: number) {
+async function persistQuotaSnapshot(
+  accountId: number,
+  expectedIdentityRevision: number,
+  build: (latest: OauthInfo) => OauthQuotaSnapshot,
+) {
   return withAccountIdentityTransaction(accountId, expectedIdentityRevision, async (database, account) => {
-    if (!getOauthInfoFromAccount(account)) throw new Error('该连接不是 OAuth 管理账号');
+    const oauth = getOauthInfoFromAccount(account);
+    if (!oauth) throw new Error('该连接不是 OAuth 管理账号');
+    const snapshot = build(oauth);
     const extraConfig = mergeAccountExtraConfig(account.extraConfig, {
       oauth: buildStoredOauthStateFromAccount(account, { quota: snapshot }),
     });
@@ -425,8 +328,11 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth || oauth.provider !== 'codex') return null;
 
-  const fingerprint = buildCodexQuotaHeadersFingerprint(input.headers);
-  if (!fingerprint) return null;
+  const primary = readHeaderWindow(input.headers, 'primary');
+  const secondary = readHeaderWindow(input.headers, 'secondary');
+  if (primary.usedPercent === undefined && primary.resetAfterSeconds === undefined
+    && secondary.usedPercent === undefined && secondary.resetAfterSeconds === undefined) return null;
+  const fingerprint = JSON.stringify([primary, secondary]);
   const nowMs = Date.now();
   const lastRecorded = recentQuotaHeaderSnapshotByAccount.get(input.accountId);
   if (
@@ -442,11 +348,11 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
     return buildQuotaSnapshotFromOauthInfo(oauth);
   }
 
-  const snapshot = buildCodexQuotaSnapshotFromHeaders(oauth, input.headers);
+  const snapshot = buildCodexQuotaSnapshotFromHeaders(oauth, input.headers, new Date(nowMs).toISOString());
   if (!snapshot) return null;
   pendingQuotaHeaderSnapshotKeys.add(pendingKey);
   try {
-    const persisted = await persistQuotaSnapshot(input.accountId, snapshot, account.identityRevision);
+    const persisted = await persistQuotaSnapshot(input.accountId, account.identityRevision, () => snapshot);
     recentQuotaHeaderSnapshotByAccount.set(input.accountId, {
       fingerprint,
       identityRevision: account.identityRevision,
@@ -458,156 +364,140 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
   }
 }
 
-function buildCodexQuotaProbePayload(): Record<string, unknown> {
-  return {
-    model: CODEX_QUOTA_PROBE_MODEL,
-    input: [
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'input_text',
-            text: 'hi',
-          },
-        ],
-      },
-    ],
-    stream: true,
-    store: false,
-    instructions: CODEX_QUOTA_PROBE_INSTRUCTIONS,
-  };
-}
-
-function buildCodexQuotaProbeUrl(baseUrl: string): string {
-  return `${stripTrailingSlashes(baseUrl)}/responses`;
-}
-
-function buildCodexQuotaProbeHeaders(input: {
-  accessToken: string;
-  accountId?: string;
-}): Record<string, string> {
-  return {
-    Authorization: `Bearer ${input.accessToken.trim()}`,
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream',
-    Connection: 'Keep-Alive',
-    Originator: 'codex_cli_rs',
-    Version: CODEX_CLIENT_VERSION,
-    'User-Agent': CODEX_DEFAULT_USER_AGENT,
-    'OpenAI-Beta': CODEX_QUOTA_PROBE_BETA,
-    Session_id: randomUUID(),
-    ...(input.accountId ? { 'Chatgpt-Account-Id': input.accountId } : {}),
-  };
-}
-
-async function probeCodexQuotaSnapshot(input: {
-  account: typeof schema.accounts.$inferSelect;
-  oauth: OauthInfo;
-  syncedAt: string;
-}): Promise<OauthQuotaSnapshot> {
-  const site = await db.select().from(schema.sites).where(eq(schema.sites.id, input.account.siteId)).get();
-  if (!site) {
-    throw new Error('没有找到对应的 OAuth 站点');
+// 用量接口不参与推理端点的故障判断，读取失败不能让可用端点进入冷却。
+class CodexUsageError extends SiteApiEndpointRequestError {
+  constructor(message: string, readonly resetAt?: string) {
+    super(message, { addressIndependent: true });
   }
-  const accessToken = input.account.accessToken.trim();
-  if (!accessToken) {
-    throw new Error('Codex OAuth 缺少访问令牌，请重新授权');
+}
+
+function codexUsageUrl(base: string): string | null {
+  const url = URL.parse(base);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+  const path = stripTrailingSlashes(url.pathname);
+  if (/\/backend-api(?:\/codex)?$/.test(path)) {
+    return url.origin + path.replace(/\/codex$/, '') + '/wham/usage';
   }
-  const proxyUrl = await resolveOauthAccountProxyUrl({
-    siteId: input.account.siteId,
-    extraConfig: input.account.extraConfig,
-  });
-  const requestBody = JSON.stringify(buildCodexQuotaProbePayload());
+  if (path.endsWith('/api/codex')) return url.origin + path + '/usage';
+  if (path) return null;
+  if (url.origin === 'https://chatgpt.com' || url.origin === 'https://chat.openai.com') {
+    return url.origin + '/backend-api/wham/usage';
+  }
+  return url.origin + '/api/codex/usage';
+}
+
+async function readUsageText(response: Awaited<ReturnType<typeof fetch>>) {
+  const reader = getRuntimeResponseReader(response);
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) return Buffer.concat(chunks, length).toString('utf8');
+    length += value.byteLength;
+    if (length > CODEX_USAGE_MAX_BYTES) {
+      void reader.cancel().catch(() => {});
+      throw new CodexUsageError('Codex 用量接口响应过大');
+    }
+    chunks.push(value);
+  }
+}
+
+function codexUsageFailure(status: number): string {
+  if (status === 401) return 'Codex 登录失效（HTTP 401），请重新授权';
+  if (status === 403) return '没有读取 Codex 额度的权限（HTTP 403）';
+  if (status === 404) return '未找到 Codex 用量接口（HTTP 404）';
+  if (status === 429) return '读取 Codex 额度过于频繁（HTTP 429），请稍后重试';
+  if (status >= 500) return `Codex 用量接口暂时不可用（HTTP ${status}），请稍后重试`;
+  return `读取 Codex 额度失败（HTTP ${status}）`;
+}
+
+async function readCodexQuota(account: typeof schema.accounts.$inferSelect, oauth: OauthInfo) {
+  const site = await db.select().from(schema.sites).where(eq(schema.sites.id, account.siteId)).get();
+  if (!site) throw new CodexUsageError('没有找到对应的 OAuth 站点');
+  const accessToken = account.accessToken.trim();
+  if (!accessToken) throw new CodexUsageError('Codex OAuth 缺少访问令牌，请重新授权');
+  const proxyUrl = await resolveOauthAccountProxyUrl(account);
+  const accountId = oauth.accountId || oauth.accountKey;
 
   return runWithSiteApiEndpointPool(site, async (target) => {
+    const url = codexUsageUrl(target.baseUrl);
+    if (!url) throw new CodexUsageError(CODEX_USAGE_UNSUPPORTED);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), CODEX_QUOTA_PROBE_TIMEOUT_MS);
-    let response: Awaited<ReturnType<typeof fetch>>;
+    const timeout = setTimeout(() => controller.abort(), CODEX_USAGE_TIMEOUT_MS);
     try {
-      response = await fetch(
-        buildCodexQuotaProbeUrl(target.baseUrl),
-        withExplicitProxyRequestInit(proxyUrl, {
-          method: 'POST',
-          headers: buildCodexQuotaProbeHeaders({
-            accessToken,
-            accountId: input.oauth.accountId || input.oauth.accountKey,
-          }),
-          body: requestBody,
-          signal: controller.signal,
-        }),
-      );
-    } catch (error) {
-      if (controller.signal.aborted) {
-        throw new Error(`Codex 额度探测超时（${Math.round(CODEX_QUOTA_PROBE_TIMEOUT_MS / 1000)}s）`);
+      const response = await fetch(url, withExplicitProxyRequestInit(proxyUrl, {
+        method: 'GET',
+        redirect: 'error',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+          Originator: 'codex_cli_rs',
+          Version: CODEX_CLIENT_VERSION,
+          'User-Agent': CODEX_DEFAULT_USER_AGENT,
+          ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}),
+        },
+      }));
+      if (!response.ok) {
+        if (response.status === 429) {
+          const hint = parseCodexQuotaResetHint(429, await readUsageText(response).catch(() => ''));
+          throw new CodexUsageError(codexUsageFailure(429), hint?.resetAt);
+        }
+        void response.body?.cancel().catch(() => {});
+        throw new CodexUsageError(codexUsageFailure(response.status));
       }
-      throw error;
+      const body = parseJsonSafe<unknown>(await readUsageText(response));
+      if (body === null) throw new CodexUsageError('Codex 用量接口未返回有效的 JSON');
+      const payload = asRecord(body);
+      const limits = asRecord(payload?.rate_limit);
+      const plan = asNonEmptyString(payload?.plan_type);
+      const snapshot = buildCodexSnapshot(oauth, {
+        primary: readUsageWindow(limits?.primary_window),
+        secondary: readUsageWindow(limits?.secondary_window),
+        source: 'official',
+        capturedAt: new Date().toISOString(),
+        planType: plan && /^[a-z0-9_-]{1,64}$/i.test(plan) ? plan : undefined,
+      });
+      if (!snapshot) throw new CodexUsageError('Codex 用量接口未返回可用的额度窗口');
+      return snapshot;
+    } catch (error) {
+      if (controller.signal.aborted) throw new CodexUsageError('读取 Codex 额度超时');
+      if (error instanceof CodexUsageError) throw error;
+      throw new CodexUsageError('无法连接 Codex 用量接口，请检查此连接使用的代理');
     } finally {
       clearTimeout(timeout);
     }
-
-    const snapshot = buildCodexQuotaSnapshotFromHeaders(input.oauth, response.headers, input.syncedAt);
-    if (snapshot) {
-      void response.body?.cancel().catch((error) => {
-        console.warn(`[oauth] 账号 ${input.account.id} 的配额已读取，取消剩余响应流失败`, error);
-      });
-      return snapshot;
-    }
-
-    const errorText = await response.text().catch(() => '');
-    if (!response.ok) {
-      const resetHint = parseCodexQuotaResetHint(response.status, errorText, Date.now());
-      return buildQuotaErrorSnapshot({
-        oauth: input.oauth,
-        message: errorText || `Codex 额度探测失败（HTTP ${response.status}）`,
-        syncedAt: input.syncedAt,
-        ...(resetHint ? { lastLimitResetAt: resetHint.resetAt } : {}),
-      });
-    }
-
-    return buildQuotaErrorSnapshot({
-      oauth: input.oauth,
-      message: 'Codex 额度探测响应未返回 x-codex 限流头',
-      syncedAt: input.syncedAt,
-    });
   });
 }
 
 export async function refreshOauthQuotaSnapshot(accountId: number): Promise<OauthQuotaSnapshot> {
   const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
-  if (!account) {
-    throw new Error('没有找到这个 OAuth 连接，请刷新页面');
-  }
+  if (!account) throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   const oauth = getOauthInfoFromAccount(account);
-  if (!oauth) {
-    throw new Error('该连接不是 OAuth 管理账号');
+  if (!oauth) throw new Error('该连接不是 OAuth 管理账号');
+  if (oauth.provider !== 'codex') {
+    return persistQuotaSnapshot(accountId, account.identityRevision, (latest) => ({
+      ...buildQuotaSnapshotFromOauthInfo(latest), lastSyncAt: new Date().toISOString(),
+    }));
   }
-  if (oauth.provider === 'codex') {
-    const syncedAt = new Date().toISOString();
-    try {
-      const snapshot = await probeCodexQuotaSnapshot({
-        account,
-        oauth,
-        syncedAt,
-      });
-      return persistQuotaSnapshot(accountId, snapshot, account.identityRevision);
-    } catch (error) {
-      const message = error instanceof Error
-        ? (error.message || error.name)
-        : String(error || 'Codex 额度探测失败');
-      return persistQuotaSnapshot(accountId, buildQuotaErrorSnapshot({
-        oauth,
-        message,
-        syncedAt,
-      }), account.identityRevision);
-    }
+  try {
+    const snapshot = await readCodexQuota(account, oauth);
+    return persistQuotaSnapshot(accountId, account.identityRevision, () => snapshot);
+  } catch (error) {
+    const message = error instanceof CodexUsageError ? error.message : '读取 Codex 额度失败，请稍后重试';
+    return persistQuotaSnapshot(accountId, account.identityRevision, (latest) => {
+      // 请求期间真实调用可能刚更新了窗口。失败只记录原因，不改上次成功的时间和读数。
+      const previous = buildStoredCodexSnapshot(latest);
+      return {
+        ...previous,
+        status: message === CODEX_USAGE_UNSUPPORTED ? 'unsupported' : 'error',
+        lastError: message,
+        providerMessage: previous.lastSyncAt ? previous.providerMessage : message,
+        ...(error instanceof CodexUsageError && error.resetAt ? { lastLimitResetAt: error.resetAt } : {}),
+      };
+    });
   }
-  const baseSnapshot = buildQuotaSnapshotFromOauthInfo(oauth);
-  const snapshot: OauthQuotaSnapshot = {
-    ...baseSnapshot,
-    lastSyncAt: new Date().toISOString(),
-    ...(baseSnapshot.status === 'error' ? {} : { lastError: undefined }),
-  };
-  return persistQuotaSnapshot(accountId, snapshot, account.identityRevision);
 }
 
 export async function recordOauthQuotaResetHint(input: {
@@ -624,21 +514,9 @@ export async function recordOauthQuotaResetHint(input: {
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth || oauth.provider !== 'codex') return null;
 
-  const baseSnapshot = buildQuotaSnapshotFromOauthInfo({
-    ...oauth,
-    quota: {
-      ...normalizeStoredQuotaSnapshot(oauth.quota),
-      status: 'supported',
-      source: 'reverse_engineered',
-      lastLimitResetAt: resetHint.resetAt,
-      providerMessage: '当前 Codex OAuth 未提供稳定的 5h/7d 剩余额度',
-      windows: normalizeStoredQuotaSnapshot(oauth.quota)?.windows || buildCodexUnsupportedWindows(),
-    },
-  });
-
-  return persistQuotaSnapshot(input.accountId, {
-    ...baseSnapshot,
-    lastSyncAt: new Date().toISOString(),
+  return persistQuotaSnapshot(input.accountId, account.identityRevision, (latest) => ({
+    ...buildStoredCodexSnapshot(latest),
+    ...(!latest.quota && { source: 'reverse_engineered' as const, providerMessage: resetHint.message }),
     lastLimitResetAt: resetHint.resetAt,
-  }, account.identityRevision);
+  }));
 }
