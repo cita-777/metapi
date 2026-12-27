@@ -125,7 +125,9 @@ docker compose up -d
 
 ### Q: 非流式正常，但流式输出异常（卡住、乱码、截断）
 
-**A:** 几乎都是反向代理配置问题。请确认：
+**A:** 先检查请求日志。使用 `/v1/messages` 时，HTTP 200 表示流已开始，仍可能中途断开。若日志显示 `stream closed before message_stop`，说明上游在发出消息结束标记前就关闭了连接。Metapi 会保留已收到的用量并记录失败，已经发出的内容不会自动重试。
+
+再检查反向代理配置。
 
 1. Nginx：添加 `proxy_buffering off;`
 2. 未改写 `text/event-stream` Content-Type

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createChatProxyStreamSession } from './proxyStream.js';
 import { config } from '../../../config.js';
@@ -164,6 +164,192 @@ function nativeBlock(index: number, content_block: Record<string, unknown>, delt
   ].join('');
 }
 
+describe('Messages 流结束判定', () => {
+  const text = chatFrame({ content: 'partial' });
+  const done = 'data: [DONE]\n\n';
+  const finish = chatFrame({}, 'stop');
+  const messageDelta = namedFrame('message_delta', { delta: { stop_reason: 'end_turn' } });
+  const responseText = frame('response.output_text.delta', { delta: 'partial' });
+
+  it.each([
+    ['/v1/messages', frame('message_start', { message: {} }) + messageDelta],
+    ['/v1/messages', messageDelta + done],
+    ['/v1/chat/completions', text],
+    ['/v1/chat/completions', text + messageDelta],
+    ['/v1/responses', responseText + done],
+    ['/v1/responses', responseText + frame('response.output_text.done', { text: 'partial' })],
+  ])('缺少正常结束帧时保留前缀并记失败 %s %#', async (path, prefix) => {
+    const { result, text: output } = await streamToClaude(prefix, path);
+    expect(result).toEqual({ status: 'failed', errorMessage: expect.stringMatching(/stream closed before/i) });
+    expect(output).not.toContain('event: message_stop');
+    if (prefix.includes('partial')) expect(output).toContain('partial');
+  });
+
+  it.each([
+    ['/v1/messages', messageDelta + namedFrame('message_stop', {})],
+    ['/v1/chat/completions', text + finish],
+    ['/v1/chat/completions', text + finish + done],
+    ['/v1/responses', responseText + frame('response.completed', { response: { status: 'completed' } })],
+    ['/v1/responses', responseText + namedFrame('response.completed', { response: {} })],
+  ])('按上游结束帧完成一次 %s %#', async (path, sse) => {
+    const { result, text: output } = await streamToClaude(sse, path);
+    expect(result).toEqual({ status: 'completed', errorMessage: null });
+    expect(output.match(/event: message_stop/g)).toHaveLength(1);
+  });
+
+  it('兼容 Chat 只给 DONE 的结算，不合成工具和消息结束原因', async () => {
+    const { result, text: output } = await streamToClaude(text + done, '/v1/chat/completions');
+    expect(result.status).toBe('completed');
+    expect(output).not.toMatch(/message_delta|message_stop/);
+  });
+
+  it.each([
+    frame('response.incomplete', { response: { status: 'incomplete' } }),
+    frame('response.completed', { response: { status: 'incomplete' } }),
+    namedFrame('response.failed', { response: { error: { message: 'failed' } } }),
+  ])('未完成的 Responses 不可宣告消息完成 %#', async (end) => {
+    const { result, text: output } = await streamToClaude(responseText + end, '/v1/responses');
+    expect(result.status).toBe('failed');
+    expect(output).not.toMatch(/message_delta|message_stop/);
+  });
+
+  it('终帧携带明确错误时优先保留错误，不发送成功标记', async () => {
+    const { result, text: output } = await streamToClaude(
+      frame('message_stop', { error: { message: 'failed at stop' } }), '/v1/messages',
+    );
+    expect(result).toEqual({ status: 'failed', errorMessage: 'failed at stop' });
+    expect(output).toContain('event: error');
+    expect(output).not.toContain('event: message_stop');
+  });
+
+  it('事件名已标明错误时不把非 JSON 错误正文当作正常内容', async () => {
+    const { result, text: output } = await streamToClaude(
+      frame('message_start', { message: {} }) + 'event: error\ndata: unavailable\n\n' + frame('message_stop', {}),
+      '/v1/messages',
+    );
+    expect(result.status).toBe('failed');
+    expect(output).toContain('event: error');
+    expect(output).not.toMatch(/content_block_delta|message_stop/);
+  });
+
+  it('Chat 只有 DONE 时也不能让占位的原生工具被记成成功', async () => {
+    const unfinished = frame('content_block_start', {
+      index: 7, content_block: { type: 'tool_use', id: 'empty', name: 'Run', input: {} },
+    });
+    const { result, text: output } = await streamToClaude(text + unfinished + done, '/v1/chat/completions');
+    expect(result.status).toBe('failed');
+    expect(output).not.toContain(frame('content_block_stop', { index: 1 }));
+    expect(output).not.toContain('event: message_stop');
+  });
+
+  it('Chat 单独的 DONE 不会使残缺的参数变完整', async () => {
+    const { result, text: output } = await streamToClaude(
+      chatFrame({ tool_calls: [tool(0, '{"a":')] }) + done, '/v1/chat/completions',
+    );
+    expect(result.status).toBe('failed');
+    expect(output).not.toMatch(/content_block_stop|message_stop/);
+  });
+
+  const usage = { choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } };
+  const usageFrame = 'data: ' + JSON.stringify(usage) + '\n\n';
+  function collectTail() {
+    const writes: string[] = [];
+    const parsed: unknown[] = [];
+    const session = createChatProxyStreamSession({
+      downstreamFormat: 'claude', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+      onParsedPayload: (payload) => parsed.push(payload),
+      writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
+    });
+    const stopped = Promise.withResolvers<void>();
+    const end = vi.fn(stopped.resolve);
+    const cancel = vi.fn();
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const reader = new ReadableStream<Uint8Array>({ start(controller) { source = controller; }, cancel }).getReader();
+    const run = session.run(reader, { end });
+    const send = (data: string) => source.enqueue(new TextEncoder().encode(data));
+    return { run, reader, writes, parsed, send, end, cancel, source, stopped: stopped.promise };
+  }
+
+  it.each([true, false])('Chat 先结束消息，再收首个用量帧，合帧 %s', async (batched) => {
+    const { run, writes, parsed, send, end, cancel, stopped } = collectTail();
+    const tail = usageFrame + usageFrame + done;
+    if (batched) send(text + finish + tail);
+    else {
+      send(text + finish);
+      await stopped;
+      expect(writes.join('')).toContain('event: message_stop');
+      send(tail.slice(0, 10));
+      send(tail.slice(10));
+    }
+    expect(await run).toEqual({ status: 'completed', errorMessage: null });
+    expect(parsed.slice(2)).toEqual([usage]);
+    expect(writes.join('').match(/event: message_stop/g)).toHaveLength(1);
+    expect(writes.join('')).not.toContain('prompt_tokens');
+    expect(end).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('允许结束帧的空用量占位，跳过心跳，不向下游写入额外内容', async () => {
+    const { run, parsed, send, writes } = collectTail();
+    send(text + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{}}\n\n'
+      + frame('ping', {}) + chatFrame({ content: 'late' }) + usageFrame);
+    expect((await run).status).toBe('completed');
+    expect(parsed.slice(2)).toEqual([usage]);
+    expect(writes.join('')).not.toMatch(/late|ping/);
+  });
+
+  it('尾部读取没有随取消返回时也按时释放锁并完成结算', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = Promise.withResolvers<{ done: boolean }>();
+      const releaseLock = vi.fn();
+      const cancel = vi.fn(async () => {});
+      const end = vi.fn();
+      const result = vi.fn();
+      const session = createChatProxyStreamSession({
+        downstreamFormat: 'claude', modelName: 'test', successfulUpstreamPath: '/v1/chat/completions',
+        writeLines() {}, writeRaw() {},
+      });
+      const read = vi.fn().mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(text + finish) })
+        .mockReturnValue(stalled.promise);
+      const run = session.run({ read, cancel, releaseLock }, { end }).then(result);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(result).toHaveBeenCalledWith({ status: 'completed', errorMessage: null });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(releaseLock).toHaveBeenCalledOnce();
+      expect(end).toHaveBeenCalledOnce();
+      stalled.resolve({ done: true });
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['error', 'read', 'done', 'timeout'])('等待尾部用量遇到 %s 不改成功，也不重复关闭', async (mode) => {
+    vi.useFakeTimers();
+    try {
+      const { run, reader, writes, parsed, send, end, cancel, source } = collectTail();
+      send(text + finish);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writes.join('')).toContain('event: message_stop');
+      expect(cancel).not.toHaveBeenCalled();
+      if (mode === 'read') source.error(new Error('late read error'));
+      if (mode === 'error') send(frame('error', { error: { message: 'late error' } }) + usageFrame);
+      if (mode === 'done') send(done + usageFrame);
+      if (mode === 'timeout') await vi.advanceTimersByTimeAsync(500);
+      expect(await run).toEqual({ status: 'completed', errorMessage: null });
+      expect(parsed).toHaveLength(2);
+      expect(writes.join('')).not.toContain('late');
+      expect(end).toHaveBeenCalledOnce();
+      if (mode !== 'read') expect(cancel).toHaveBeenCalledOnce();
+      await expect(reader.read()).rejects.toThrow(TypeError);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Chat 与原生 Messages 内容块混合', () => {
   const serverTool = { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: {} };
   const toolDeltas = ['{"query":', '"demo"}'].map((partial_json) => ({ type: 'input_json_delta', partial_json }));
@@ -204,7 +390,7 @@ describe('Chat 与原生 Messages 内容块混合', () => {
     { block: { type: 'text', text: '' }, deltas: [{ type: 'text_delta', text: 'body' }] },
     { block: { type: 'thinking', thinking: '' }, deltas: [{ type: 'thinking_delta', thinking: 'plan' }] },
     { block: serverTool, deltas: toolDeltas },
-    { block: { type: 'tool_use', id: 'empty', name: 'Run', input: {} }, deltas: [] },
+    { block: serverTool, deltas: [{ type: 'input_json_delta', partial_json: '{}' }] },
     { block: { type: 'mcp_tool_use', id: 'from_start', name: 'Run', input: { value: 1 } }, deltas: [] },
   ])('正常结束时补齐原生 $block.type 的 stop，按序交付尾部内容', async ({ block, deltas }) => {
     const { text } = await streamToClaude([
@@ -216,6 +402,23 @@ describe('Chat 与原生 Messages 内容块混合', () => {
     expect(readBlocks(text).map((b) => b.value)).toEqual(['before', expect.any(String), 'after']);
     expect(text.match(/event: message_stop/g)).toHaveLength(1);
     expect(text.lastIndexOf('event: content_block_stop')).toBeLessThan(text.indexOf('event: message_delta'));
+  });
+
+  it.each([false, true])('原生工具只有占位输入时，缺少停止帧不宣告完成，混合流 %s', async (mixed) => {
+    const prefix = mixed ? chatFrame({ content: 'before' }) : frame('message_start', { message: {} });
+    const block = { type: 'tool_use', id: 'empty', name: 'Run', input: {} };
+    const start = frame('content_block_start', { index: 7, content_block: block });
+    const end = mixed ? finish : frame('message_stop', {});
+    const path = mixed ? '/v1/chat/completions' : '/v1/messages';
+    const { result, text } = await streamToClaude(prefix + start + end, path);
+    expect(text).toContain('empty');
+    expect(text).not.toContain(frame('content_block_stop', { index: mixed ? 1 : 7 }));
+    expect(text).not.toMatch(/message_delta|message_stop/);
+    expect(result).toEqual({ status: 'failed', errorMessage: expect.stringMatching(/incomplete.*tool/i) });
+    const explicit = await streamToClaude(prefix + nativeBlock(7, block) + end, path);
+    expect(explicit.text).toContain(nativeBlock(mixed ? 1 : 7, block));
+    expect(explicit.text).toContain('event: message_stop');
+    expect(explicit.result.status).toBe('completed');
   });
 
   it('原生工具缺少初始输入且只发空分片时不补停止帧', async () => {

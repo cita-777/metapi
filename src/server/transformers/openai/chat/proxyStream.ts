@@ -1,4 +1,5 @@
-import { asRecord, asTrimmedString, isRecord } from '../../../shared/values.js';
+import { withTimeout } from '../../../shared/async.js';
+import { asRecord, asTrimmedString, isRecord, parseJsonSafe } from '../../../shared/values.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
@@ -36,6 +37,13 @@ type ChatProxyStreamResult = {
   errorMessage: string | null;
 };
 
+// Chat 的 usage 通常紧跟 finish_reason。只给相邻帧留出短暂的传输时间，避免长连接占住通道。
+const CHAT_USAGE_TAIL_MS = 250;
+
+function hasChatUsage(payload: Record<string, unknown>): boolean {
+  return isRecord(payload.usage) && Object.keys(payload.usage).length > 0;
+}
+
 // 只看上游的结束信号，不能用转换时补出的 stop 判断是否可以发送最终用量。
 function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: string): boolean {
   const type = asTrimmedString(payload.type) || sseEvent || '';
@@ -60,7 +68,8 @@ function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: stri
 
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {
   const nativeChat = input.successfulUpstreamPath.endsWith('/chat/completions');
-  const downstreamTransformer = input.downstreamFormat === 'claude'
+  const messages = input.downstreamFormat === 'claude';
+  const downstreamTransformer = messages
     ? anthropicMessagesTransformer
     : {
       createStreamContext: openAiChatStream.createContext,
@@ -77,10 +86,12 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     : null;
   let finalized = false;
   let upstreamCompleted = false;
-  let terminalResult: ChatProxyStreamResult = {
-    status: 'completed',
-    errorMessage: null,
-  };
+  const completed: ChatProxyStreamResult = { status: 'completed', errorMessage: null };
+  const expectedEnd = nativeChat ? 'finish_reason or [DONE]'
+    : input.successfulUpstreamPath.endsWith('/responses') ? 'response.completed' : 'message_stop';
+  let terminalResult: ChatProxyStreamResult = messages
+    ? { status: 'failed', errorMessage: `upstream stream closed before ${expectedEnd}` }
+    : completed;
   let terminalNormalizedFinal: ReturnType<typeof normalizeOpenAiChatFinalToNormalized> | null = null;
   let forwardedDownstreamOutput = false;
   const pendingWrites: string[] = [];
@@ -117,7 +128,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       if (choice.content.length > 0) return true;
       if (choice.reasoning.length > 0) return true;
       if (choice.hasRefusalOrAudio) return true;
-      if (choice.toolCalls.some((item) => item.id || item.name || item.arguments)) return true;
+      if (choice.toolCalls.size > 0) return true;
     }
     return false;
   };
@@ -203,7 +214,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
   };
 
   const flushInterruptedClaude = () => {
-    if (input.downstreamFormat !== 'claude' || claudeContext.doneSent) return;
+    if (!messages || claudeContext.doneSent) return;
     const lines = anthropicMessagesTransformer.stream.flushInterrupted(streamContext, claudeContext);
     if (lines.length) input.writeLines(lines);
   };
@@ -235,7 +246,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     }
 
     // 中途结束时由 Messages 转换器确认工具输入是否完整，不补正常结束帧。
-    if (input.downstreamFormat === 'claude' && !claudeContext.doneSent) {
+    if (messages && !claudeContext.doneSent) {
       flushInterruptedClaude();
       return;
     }
@@ -260,14 +271,28 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     emitLines(downstreamTransformer.serializeDone(streamContext, claudeContext), { meaningful: true });
   };
 
-  const handleEventBlock = async (eventBlock: ParsedSseEvent): Promise<boolean> => {
-    if (eventBlock.data === '[DONE]') {
+  const finishMessages = (chatDoneOnly = false) => {
+    if (claudeContext.doneSent
+      || (chatDoneOnly && !anthropicMessagesTransformer.stream.hasUnfinishedTool(streamContext, claudeContext))) {
+      terminalResult = completed;
+      finalized = true;
+      return;
+    }
+    markFailed(null, 'Incomplete upstream tool input');
+    finalize();
+  };
+
+  const handleEventBlock = (eventBlock: ParsedSseEvent): boolean | 'usage' => {
+    const errorEvent = eventBlock.event === 'error' || (messages && eventBlock.event === 'response.failed');
+    if (eventBlock.data === '[DONE]' && !(messages && errorEvent)) {
+      // 只有 Chat 允许单独用 [DONE] 结束。保持原有的中断收尾，不虚构 stop_reason。
       finalize();
+      if (messages && nativeChat) finishMessages(true);
       return true;
     }
 
     let parsedPayload: unknown = null;
-    if (input.downstreamFormat === 'claude') {
+    if (messages) {
       const consumed = anthropicMessagesTransformer.consumeSseEventBlock(
         eventBlock,
         streamContext,
@@ -285,15 +310,13 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           input.writeLines(consumed.lines);
           return true;
         }
-        input.writeLines(consumed.lines);
+        if (consumed.lines.length) input.writeLines(consumed.lines);
+        if (consumed.done) finishMessages();
         return consumed.done;
       }
+      if (errorEvent && !isRecord(parsedPayload)) parsedPayload = { type: 'error' };
     } else {
-      try {
-        parsedPayload = JSON.parse(eventBlock.data);
-      } catch {
-        parsedPayload = null;
-      }
+      parsedPayload = parseJsonSafe(eventBlock.data);
       if (parsedPayload && typeof parsedPayload === 'object') {
         input.onParsedPayload?.(parsedPayload);
       }
@@ -301,21 +324,26 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
     if (parsedPayload && typeof parsedPayload === 'object') {
       const record = parsedPayload as Record<string, unknown>;
+      const type = asTrimmedString(record.type) || eventBlock.event;
+      const incompleteResponse = messages && (type === 'response.incomplete'
+        || (type === 'response.completed' && !hasUpstreamCompletion(record, eventBlock.event)));
       // Chat-compatible gateways may omit the type and emit just { error: { message } }.
-      const isFailurePayload = record.type === 'response.failed' || record.type === 'error'
-        || eventBlock.event === 'error' || isRecord(record.error);
+      const isFailurePayload = errorEvent || incompleteResponse || record.type === 'response.failed'
+        || record.type === 'error' || isRecord(record.error);
       if (isFailurePayload) {
-        markFailed(parsedPayload);
-        if (input.downstreamFormat === 'claude') {
+        markFailed(parsedPayload, incompleteResponse ? 'Incomplete upstream response' : undefined);
+        if (messages) {
           finalize();
           const error = { type: 'api_error', message: terminalResult.errorMessage };
           input.writeLines([`event: error\ndata: ${JSON.stringify({ type: 'error', error })}\n\n`]);
           return true;
         }
       }
+      if (messages && !record.type && type.startsWith('response.')) parsedPayload = { ...record, type };
       const normalizedEvent = isFailurePayload
         ? { finishReason: 'error', done: true }
         : downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
+      if (messages && type === 'response.completed') normalizedEvent.done = true;
       const isTerminalErrorFinish = isFailurePayload || normalizedEvent.finishReason === 'error';
       if (!isFailurePayload && normalizedEvent.finishReason === 'error') {
         markFailed(parsedPayload);
@@ -335,7 +363,14 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         finalize();
         return true;
       }
-      return input.downstreamFormat === 'claude' && claudeContext.doneSent;
+      if (messages && (normalizedEvent.done || normalizedEvent.finishReason)) {
+        finishMessages();
+        if (nativeChat && claudeContext.doneSent && Array.isArray(record.choices) && !hasChatUsage(record)) {
+          return 'usage';
+        }
+        return true;
+      }
+      return false;
     }
 
     if (input.downstreamFormat === 'openai') {
@@ -351,6 +386,8 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
   return {
     consumeUpstreamFinalPayload(payload: unknown, fallbackText: string, response?: ResponseSink): ChatProxyStreamResult {
+      // 整包回退有独立的完成语义，不要求 SSE 结束帧。
+      terminalResult = completed;
       if (payload && typeof payload === 'object') {
         input.onParsedPayload?.(payload);
       }
@@ -389,15 +426,48 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       return terminalResult;
     },
     async run(reader: StreamReader | null | undefined, response: ResponseSink): Promise<ChatProxyStreamResult> {
+      let usageDeadline = 0;
+      // 读取和取消共用一个截止时间。不能假设取消操作一定能唤醒在途的 read。
+      const bounded = <T>(operation: () => Promise<T>) => usageDeadline
+        ? withTimeout(operation, Math.max(0, usageDeadline - Date.now()), 'Chat usage tail timeout')
+        : operation();
       const lifecycle = createProxyStreamLifecycle<ParsedSseEvent>({
-        reader,
-        response,
+        reader: reader && messages && nativeChat ? {
+          read: () => bounded(() => {
+            if (usageDeadline && Date.now() >= usageDeadline) throw new Error('Chat usage tail timeout');
+            return reader.read();
+          }),
+          cancel: (reason) => bounded(() => reader.cancel(reason)),
+          releaseLock: () => reader.releaseLock(),
+        } : reader,
+        response: { end() { if (!usageDeadline) response.end(); } },
         pullEvents: (buffer) => downstreamTransformer.pullSseEvents(buffer),
-        handleEvent: handleEventBlock,
+        handleEvent(event) {
+          if (usageDeadline) {
+            if (Date.now() >= usageDeadline || event.data === '[DONE]'
+              || event.event === 'error' || event.event === 'response.failed') return true;
+            const payload = parseJsonSafe<unknown>(event.data);
+            if (!isRecord(payload)) return false;
+            if (payload.error || payload.type === 'error' || payload.type === 'response.failed') return true;
+            if (!hasChatUsage(payload)) return false;
+            input.onParsedPayload?.(payload);
+            return true;
+          }
+          const result = handleEventBlock(event);
+          if (result !== 'usage') return result;
+          // message_stop 已发送，立即结束下游响应。后续只采集用量，不能改写成功结果。
+          response.end();
+          usageDeadline = Date.now() + CHAT_USAGE_TAIL_MS;
+          return false;
+        },
         onEof: finalize,
-        onReadError: input.downstreamFormat === 'claude' ? flushInterruptedClaude : undefined,
+        onReadError: messages ? flushInterruptedClaude : undefined,
       });
-      await lifecycle.run();
+      try {
+        await lifecycle.run();
+      } catch (error) {
+        if (!usageDeadline) throw error;
+      }
       return terminalResult;
     },
   };
