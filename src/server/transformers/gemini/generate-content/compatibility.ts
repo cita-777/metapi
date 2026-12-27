@@ -473,8 +473,8 @@ export async function streamCompatibleGemini(input: {
       input.onPayload(payload);
       if (event === 'error' || payload.type === 'error' || payload.type === 'response.failed' || payload.error) {
         const message = payload.response?.error?.message || payload.error?.message || 'Upstream stream failed';
-        input.onUpstreamError?.(message);
         flushPending();
+        input.onUpstreamError?.(message);
         throw new Error(message);
       }
       if (Array.isArray(payload.choices)) {

@@ -19,6 +19,7 @@ type ChatText = { content?: string; reasoning_content?: string; reasoning_detail
 type Part = { text?: string; thought?: boolean; thinking?: string };
 type Frame = {
   type?: string;
+  error?: { message: string };
   choices?: { delta?: ChatText; message?: ChatText; finish_reason?: string }[];
   candidates?: { content: { parts: Part[] }; finishReason?: string }[];
   content?: Part[];
@@ -87,6 +88,7 @@ async function stream(
     const output: Frame[] = [];
     const result = streamCompatibleGemini({
       model: input.modelName, reader, onPayload() {}, usage: () => usage, write: (payload) => output.push(payload),
+      onUpstreamError: (message) => output.push({ error: { message } }),
     });
     if (['error', 'eof', 'readError'].includes(ending)) {
       await expect(result).rejects.toThrow(ending === 'eof' ? 'Incomplete upstream stream' : 'interrupted');
@@ -250,6 +252,26 @@ it.each(['Responses', 'Messages', 'Gemini'] as const)('%s 只组装首个 choice
     { choices: [{ index: 0, delta: { content: 'nk>思考</think>回答' }, finish_reason: 'stop' }] },
   ]);
   expect(collect(protocol, output, true)).toEqual({ content: '回答', reasoning: '思考' });
+});
+
+it('Gemini 在上游错误帧前交付暂存的正文', async () => {
+  const output = await stream('Gemini', [
+    { choices: [{ delta: { content: '<th' } }] },
+    { type: 'error', error: { message: 'interrupted' } },
+  ], 'error');
+  expect(output).toMatchObject([
+    { candidates: [{ content: { parts: [{ text: '<th' }] } }] },
+    { error: { message: 'interrupted' } },
+  ]);
+});
+
+it('Messages 转 Responses 时保留暂存结束标签前重复的字符', async () => {
+  const { frame, path } = sources.find(({ upstream }) => upstream === 'Messages')!;
+  const output = await stream('Responses', [frame('<think>'), frame('<</thi')], 'eof', path);
+  const expected = { content: '', reasoning: '<</thi' };
+  expect(output.at(-1)?.type).toBe('response.completed');
+  expect.soft(collect('Responses', output, true)).toEqual(expected);
+  expect(collect('Responses', [output.at(-1)!.response!], false)).toEqual(expected);
 });
 
 it('原生 Responses 中断时不重复已直通的残缺标签', async () => {

@@ -1,4 +1,4 @@
-import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
+import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
 import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
@@ -1268,13 +1268,15 @@ export function serializeConvertedResponsesEvents(input: {
 export function flushPendingResponsesText(
   state: OpenAiResponsesAggregateState,
   streamContext: StreamTransformContext,
-  usage: ResponsesUsageSummary,
+  _usage: ResponsesUsageSummary,
 ): string[] {
   // 原生增量已原样交付，不能从归一化副本再补一遍。
   if (state.nativeResponses) return [];
-  const event: OpenAiResponsesStreamEvent = {};
-  return flushThinkTagDelta(streamContext.thinkTagParser, event)
-    ? serializeConvertedResponsesEvents({ state, streamContext, event, usage }) : [];
+  // 暂存字符都还没发出，即使与上一段重叠也要完整追加。
+  const { reasoning, content } = flushThinkTaggedText(streamContext.thinkTagParser);
+  const lines = buildSyntheticReasoningEvents(state, true, reasoning);
+  if (content) lines.push(...buildSyntheticMessageEvents(state, content, true));
+  return lines;
 }
 
 export function completeResponsesStream(
