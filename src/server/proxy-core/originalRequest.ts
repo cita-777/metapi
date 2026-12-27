@@ -80,7 +80,7 @@ const prepared = new WeakMap<ProxyPost, {
 export function prepareOriginalRequest<T extends ProxyPost>(normal: T, input: OriginalContext): T {
   const { selected, request, downstreamPath, model, requestedModel } = input;
   const { site } = selected;
-  if (!site.preserveOriginalContent) return normal;
+  if (!site.preserveOriginalContent || normal.retryReason === 'oauth_refresh') return normal;
   const decision = decideOriginalRequest({
     enabled: site.preserveOriginalContent,
     apiKey: usesPlainApiKey(selected),

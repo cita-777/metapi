@@ -75,6 +75,7 @@ describe('translateText', () => {
   it('uses concrete english translations instead of fallback for common runtime text', () => {
     expect(translateText('切换到中文', 'en')).toBe('Switch to Chinese');
     expect(translateText('中', 'en')).toBe('ZH');
+    expect(translateText('已处理（流式转换）', 'en')).toBe('Processed for streaming conversion');
 
     const samples = [
       '站点已禁用',

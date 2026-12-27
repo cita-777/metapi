@@ -1,13 +1,13 @@
 ---
 name: trellis-before-dev
-description: "Discovers and injects project-specific coding guidelines from .trellis/spec/ before implementation begins. Reads spec indexes, pre-development checklists, and shared thinking guides for the target package. Use when starting a new coding task, before writing any code, switching to a different package, or needing to refresh project conventions and standards."
+description: "Discovers and injects project-specific coding guidelines from .trellis/spec/ before implementation begins. Reads spec indexes, pre-development checklists, and shared thinking guides for the target package. Use before implementing a Trellis task, or when changing an area whose constraints you do not know yet. Small changes in a familiar area do not need it."
 ---
 
 Read the relevant development guidelines before starting your task.
 
 Execute these steps:
 
-1. **Read current task artifacts**:
+1. **Read the task artifacts** if a Trellis task is active, otherwise skip this step:
    - `prd.md` for requirements and acceptance criteria
    - `design.md` if present for technical design
    - `implement.md` if present for execution order and validation plan
@@ -28,9 +28,9 @@ Execute these steps:
    ```
    Follow the **"Pre-Development Checklist"** section in the index.
 
-5. **Read the specific guideline files** listed in the Pre-Development Checklist that are relevant to your task. The index is NOT the goal — it points you to the actual guideline files (e.g., `error-handling.md`, `conventions.md`, `mock-strategies.md`). Read those files to understand the coding standards and patterns.
+5. **Read the documents that cover the area you are changing.** Skip the rest.
 
-6. **Always read shared guides**:
+6. **Read the shared guide** when you touch shared helpers or fields that cross layers:
    ```bash
    cat .trellis/spec/guides/index.md
    ```
@@ -46,6 +46,4 @@ Execute these steps:
 
    If the real scope turns out to be clearly larger than this, say so and why before continuing. Do not widen the change on your own.
 
-8. Understand the coding standards and patterns you need to follow, then proceed with your development plan.
-
-This step is **mandatory** before writing any code.
+8. Proceed with the change. A small change in a familiar area can go straight to the code.

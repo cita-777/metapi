@@ -3,6 +3,21 @@ import { describe, expect, it } from 'vitest';
 import { applyOpenAiServiceTierPolicy } from './serviceTierPolicy.js';
 
 describe('applyOpenAiServiceTierPolicy', () => {
+  it.each([
+    [{}, false],
+    [{ service_tier: null }, false],
+    [{ service_tier: 'flex' }, false],
+    [{ service_tier: 'priority' }, true],
+    [{ service_tier: 'fast' }, true],
+    [{ service_tier: ' FLEX ' }, true],
+    [{ service_tier: 'unknown' }, true],
+    [{ service_tier: 123 }, true],
+  ] as const)('按匹配规则或值变更判断是否需要处理后的正文 %o', (body, requiresProcessedBody) => {
+    expect(applyOpenAiServiceTierPolicy({
+      body, rules: [{ action: 'pass', tiers: ['priority'] }],
+    })).toMatchObject({ ok: true, requiresProcessedBody });
+  });
+
   it('normalizes fast to priority, leaves absent tiers alone, and drops unknown or non-string tiers', () => {
     expect(applyOpenAiServiceTierPolicy({
       body: { model: 'gpt-5' },

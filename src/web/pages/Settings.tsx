@@ -3,8 +3,6 @@ import { formInputStyle } from '../components/formStyles.js';
 import { showOperationResult } from './helpers/operationFeedback.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import type { ProtocolRoutingMode } from '../../shared/tokenRouteContract.js';
-import { crossProtocolFallbackHint, protocolRoutingOptions } from '../domain/protocolRouting.js';
 import { useToast } from '../components/Toast.js';
 import { useIsMobile } from '../components/useIsMobile.js';
 import ChangeKeyModal from '../components/ChangeKeyModal.js';
@@ -75,7 +73,6 @@ type RuntimeSettings = {
   modelAvailabilityProbeEnabled: boolean;
   codexUpstreamWebsocketEnabled: boolean;
   responsesCompactFallbackToResponsesEnabled: boolean;
-  protocolRoutingMode: ProtocolRoutingMode;
   disableCrossProtocolFallback: boolean;
   proxySessionChannelConcurrencyLimit: number;
   proxySessionChannelQueueWaitMs: number;
@@ -359,7 +356,6 @@ export default function Settings() {
     modelAvailabilityProbeEnabled: false,
     codexUpstreamWebsocketEnabled: false,
     responsesCompactFallbackToResponsesEnabled: false,
-    protocolRoutingMode: 'default',
     disableCrossProtocolFallback: false,
     proxySessionChannelConcurrencyLimit: 2,
     proxySessionChannelQueueWaitMs: 1500,
@@ -377,7 +373,6 @@ export default function Settings() {
   const [maskedToken, setMaskedToken] = useState('');
   const [loading, setLoading] = useState(true);
   const savedBalanceCnyPerUsd = useRef<number>(BALANCE_CNY_PER_USD.default);
-  const savedProtocolRoutingMode = useRef(runtime.protocolRoutingMode);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [testingCheckin, setTestingCheckin] = useState(false);
   const [savingToken, setSavingToken] = useState(false);
@@ -540,7 +535,6 @@ export default function Settings() {
     };
   };
 
-  const { protocolRoutingMode } = runtime;
   const proxyTransportModeLabel = runtime.codexUpstreamWebsocketEnabled ? '上游 WebSocket 已启用' : 'HTTP 优先';
   const proxyTransportQueueLabel = `会话池 ${runtime.proxySessionChannelConcurrencyLimit} 并发 / ${runtime.proxySessionChannelQueueWaitMs}ms`;
   const modelAvailabilityProbeDirty = runtime.modelAvailabilityProbeEnabled !== savedModelAvailabilityProbeEnabled;
@@ -590,7 +584,6 @@ export default function Settings() {
       setMaskedToken(authInfo.masked || '****');
       const routeCooldownInput = resolveRouteCooldownInput(runtimeInfo.tokenRouterFailureCooldownMaxSec);
       savedBalanceCnyPerUsd.current = Number(runtimeInfo.balanceCnyPerUsd ?? BALANCE_CNY_PER_USD.default);
-      savedProtocolRoutingMode.current = runtimeInfo.protocolRoutingMode ?? 'default';
       setRuntime({
         checkinCron: runtimeInfo.checkinCron || '0 8 * * *',
         checkinScheduleMode: runtimeInfo.checkinScheduleMode === 'interval' ? 'interval' : 'cron',
@@ -608,7 +601,6 @@ export default function Settings() {
         modelAvailabilityProbeEnabled: !!runtimeInfo.modelAvailabilityProbeEnabled,
         codexUpstreamWebsocketEnabled: !!runtimeInfo.codexUpstreamWebsocketEnabled,
         responsesCompactFallbackToResponsesEnabled: !!runtimeInfo.responsesCompactFallbackToResponsesEnabled,
-        protocolRoutingMode: savedProtocolRoutingMode.current,
         disableCrossProtocolFallback: !!runtimeInfo.disableCrossProtocolFallback,
         proxySessionChannelConcurrencyLimit: Number(runtimeInfo.proxySessionChannelConcurrencyLimit) >= 0
           ? Math.trunc(Number(runtimeInfo.proxySessionChannelConcurrencyLimit))
@@ -986,7 +978,6 @@ export default function Settings() {
   };
 
   const saveRouting = async () => {
-    const modeChanged = protocolRoutingMode !== savedProtocolRoutingMode.current;
     setSavingRouting(true);
     try {
       const result = await api.updateRuntimeSettings({
@@ -999,11 +990,9 @@ export default function Settings() {
           runtime.routeFailureCooldownMaxValue,
           runtime.routeFailureCooldownMaxUnit,
         ),
-        ...(modeChanged && { protocolRoutingMode }),
         disableCrossProtocolFallback: runtime.disableCrossProtocolFallback,
       });
-      if (result.success && modeChanged) savedProtocolRoutingMode.current = protocolRoutingMode;
-      showOperationResult(toast, result, '路由策略已保存');
+      showOperationResult(toast, result, 'Routing weights saved');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
     } finally {
@@ -2080,21 +2069,6 @@ export default function Settings() {
             </button>
           </div>
 
-          <div style={{ marginBottom: 12 }}>
-            <label className="field-label" htmlFor="protocol-routing">协议选路</label>
-            <ModernSelect
-              id="protocol-routing"
-              aria-label="协议选路"
-              aria-describedby="protocol-routing-hint"
-              value={protocolRoutingMode}
-              options={protocolRoutingOptions}
-              disabled={savingRouting}
-              onChange={(value) => setRuntime((prev) => ({ ...prev, protocolRoutingMode: value as ProtocolRoutingMode }))}
-            />
-            <div className="help-text" id="protocol-routing-hint">
-              {protocolRoutingOptions.find(({ value }) => value === protocolRoutingMode)?.hint}
-            </div>
-          </div>
           <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 12, cursor: 'pointer' }}>
             <input
               type="checkbox"
@@ -2110,7 +2084,7 @@ export default function Settings() {
                 失败时不尝试其他协议
               </span>
               <span style={{ display: 'block', fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                {crossProtocolFallbackHint}。同协议兼容重试、OAuth 刷新和通道级重试不受影响
+                仅影响 chat / messages / responses 之间的协议切换；不会关闭同协议兼容重试、OAuth 刷新或通道级重试。
               </span>
             </span>
           </label>

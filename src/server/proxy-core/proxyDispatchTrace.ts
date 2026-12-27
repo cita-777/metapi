@@ -30,7 +30,9 @@ export class ProxyDispatchTrace {
       previous.transport === 'websocket' && transport !== 'websocket' ? 'transport'
         : previous.endpoint !== endpoint ? 'endpoint' : 'address'
     ));
-    const mode = reason && (requestBody || previous?.requestBody) ? 'retry' : requestBody;
+    const mode = reason === 'oauth_refresh'
+      ? requestBody ?? previous?.requestBody
+      : reason && (requestBody || previous?.requestBody) ? 'retry' : requestBody;
     const entry = { endpoint, transport, retryReason, ...(mode ? { requestBody: mode } : {}) };
     this.dispatches.push(entry);
     return entry;

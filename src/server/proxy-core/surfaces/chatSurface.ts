@@ -1,3 +1,4 @@
+import { usesPlainApiKey } from '../originalContent.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
@@ -436,6 +437,18 @@ export async function handleChatSurfaceRequest(
 
     const modelName = selected.actualModel || requestedModel;
     const oauth = getOauthInfoFromAccount(selected.account);
+    const preserveChat = downstreamFormat === 'openai' && selected.site.preserveOriginalContent
+      && usesPlainApiKey(selected);
+    const serviceTierPolicy = resolvedOpenAiBody.service_tier === undefined ? undefined : applyOpenAiServiceTierPolicy({
+      body: resolvedOpenAiBody,
+      context: {
+        requestedModel,
+        actualModel: modelName,
+        sitePlatform: selected.site.platform,
+        accountType: oauth?.planType,
+      },
+      rules: config.openAiServiceTierRules,
+    });
     const isCodexSite = selected.site.platform.trim().toLowerCase() === 'codex';
     let endpointCandidates = [
       ...await resolveUpstreamEndpointCandidates(
@@ -496,29 +509,15 @@ export async function handleChatSurfaceRequest(
         options: { forceNormalizeClaudeBody?: boolean } = {},
       ) => {
         const upstreamStream = isStream || (forceResponsesUpstreamStream && endpoint === 'responses');
-        const bodyForEndpoint = endpoint === 'responses'
-          ? (() => {
-            const policyResult = applyOpenAiServiceTierPolicy({
-              body: resolvedOpenAiBody,
-              context: {
-                requestedModel,
-                actualModel: modelName,
-                sitePlatform: selected.site.platform,
-                accountType: oauth?.planType,
-              },
-              rules: config.openAiServiceTierRules,
-            });
-            if (!policyResult.ok) {
-              const error = new SiteApiEndpointRequestError(policyResult.payload.error.message, {
-                status: policyResult.statusCode,
-                rawErrText: JSON.stringify(policyResult.payload),
-              });
-              (error as SiteApiEndpointRequestError & { serviceTierBlocked?: boolean }).serviceTierBlocked = true;
-              throw error;
-            }
-            return policyResult.body;
-          })()
-          : resolvedOpenAiBody;
+        const policy = endpoint === 'responses' || (endpoint === 'chat' && preserveChat) ? serviceTierPolicy : undefined;
+        if (policy && !policy.ok) {
+          const error = new SiteApiEndpointRequestError(policy.payload.error.message, {
+            status: policy.statusCode,
+            rawErrText: JSON.stringify(policy.payload),
+          });
+          (error as SiteApiEndpointRequestError & { serviceTierBlocked?: boolean }).serviceTierBlocked = true;
+          throw error;
+        }
         const endpointRequest = buildUpstreamEndpointRequest({
           endpoint,
           modelName,
@@ -529,7 +528,7 @@ export async function handleChatSurfaceRequest(
           siteId: selected.site.id,
           sitePlatform: selected.site.platform,
           siteUrl: siteApiBaseUrl,
-          openaiBody: bodyForEndpoint,
+          openaiBody: policy?.body ?? resolvedOpenAiBody,
           downstreamFormat,
           claudeOriginalBody,
           forceNormalizeClaudeBody: options.forceNormalizeClaudeBody,
@@ -588,6 +587,7 @@ export async function handleChatSurfaceRequest(
         buildRequest: (endpoint) => buildEndpointRequest(endpoint),
         prepareRequest: (built) => prepareOriginalRequest(built, {
           request, downstreamPath, requestedModel, model: modelName, selected,
+          policy: preserveChat && serviceTierPolicy?.ok && serviceTierPolicy.requiresProcessedBody,
           streamChanged: built.runtime?.stream !== isStream,
           files: selected.site.preserveOriginalContent && !isDeepStrictEqual(upstreamBody, resolvedOpenAiBody),
         }),

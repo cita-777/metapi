@@ -184,7 +184,7 @@ describe('使用日志', () => {
     const model = 'long-model-name-for-protocol-observations-2026-12-25';
     const entry = log({
       modelRequested: model,
-      protocol: parseProxyLogMetadata('[wire:1|messages|websocket|completed|/v1/responses,sse,,credentials|/v1/responses,sse,oauth_refresh,retry]').protocol,
+      protocol: parseProxyLogMetadata('[wire:1|messages|websocket|completed|/v1/responses,sse,,credentials|/v1/responses,sse,oauth_refresh,credentials]').protocol,
     });
     serve(page([entry, log({ id: 2 }), log({
       id: 3, protocol: parseProxyLogMetadata('[wire:1|chat|http||/v1/chat/completions,http,]').protocol,
@@ -200,8 +200,8 @@ describe('使用日志', () => {
     expect(drawer.getByText('Messages → Responses')).toBeTruthy();
     expect(drawer.getByText('WebSocket → SSE')).toBeTruthy();
     expect(drawer.getByText('刷新凭据')).toBeTruthy();
-    expect(drawer.getByText('已处理（账户凭据）')).toBeTruthy();
-    expect(drawer.getByText('已处理（兼容重发）')).toBeTruthy();
+    expect(drawer.getAllByText('已处理（账户凭据）')).toHaveLength(2);
+    expect(drawer.queryByText('已处理（兼容重发）')).toBeNull();
     expect(drawer.getByText('发送次数')).toBeTruthy();
   });
 

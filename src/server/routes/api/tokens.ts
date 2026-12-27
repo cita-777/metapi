@@ -12,7 +12,7 @@ import { FastifyInstance, type FastifyReply } from 'fastify';
 import { getKnownModelsMarketplace } from '../../services/knownModelsMarketplaceService.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 import { withConversationProtocol } from '../../proxy-core/channelSelection.js';
-import { previewProtocolSchema, routePreviewPayloadSchema } from '../../contracts/routePreviewPayload.js';
+import { routePreviewPayloadSchema } from '../../contracts/routePreviewPayload.js';
 import { copyTokenRoute } from '../../services/routeCopyService.js';
 import { resolveNewRouteRouting, resolveUpdatedRouteRouting } from '../../services/routeRoutingPreset.js';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -274,7 +274,6 @@ type BatchRouteDecisionRouteModels = {
 };
 
 type BatchRouteWideDecisionRouteIds = {
-  protocol?: unknown;
   routeIds: number[];
   refreshPricingCatalog?: boolean;
   persistSnapshots?: boolean;
@@ -867,18 +866,13 @@ export async function tokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: parsed.message });
     }
 
-    const protocol = previewProtocolSchema.safeParse(request.body.protocol);
-    if (!protocol.success || (protocol.data && parsed.persistSnapshots)) {
-      return reply.code(400).send({ success: false, message: '请求协议无效或尝试将协议预览保存为通用快照' });
-    }
-    const policy = protocol.data && withConversationProtocol(EMPTY_DOWNSTREAM_ROUTING_POLICY, protocol.data);
     const refreshedKeys = parsed.refreshPricingCatalog ? new Set<string>() : undefined;
     if (parsed.refreshPricingCatalog) {
       for (const routeId of parsed.routeIds) {
         await tokenRouter.refreshRouteWidePricingReferenceCosts(routeId, { refreshedKeys });
       }
     }
-    const decisions = await tokenRouter.explainSelectionRouteWideBatch(parsed.routeIds, policy);
+    const decisions = await tokenRouter.explainSelectionRouteWideBatch(parsed.routeIds);
 
     if (parsed.persistSnapshots) {
       await saveRouteDecisionSnapshots(parsed.routeIds.map((routeId) => ({

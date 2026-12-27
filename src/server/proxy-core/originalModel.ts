@@ -1,4 +1,5 @@
 import { isRecord } from '../shared/values.js';
+import { geminiGenerateContentInbound } from '../transformers/gemini/generate-content/inbound.js';
 
 // 仅在 Fastify 已接受的 JSON 上定位字段。跳过完整的字符串和子树，不解析、重排无关的值。
 function stringEnd(text: string, start: number) {
@@ -68,16 +69,20 @@ export function patchOriginalModel(
   if (kind === 'path') return original;
   let start: number | null | undefined = top;
   let target = body;
+  let nestedKey: string | undefined;
   if (kind === 'count') {
-    const nested = fieldStart(text, 0, 'generateContentRequest');
-    if (nested === undefined) return original;
-    if (nested === null || !isRecord(body.generateContentRequest)) return null;
-    target = body.generateContentRequest;
+    const { fieldName, snakeName, countTokensModelName } = geminiGenerateContentInbound;
+    const name = 'generateContentRequest';
+    if (body[name] !== undefined && body[snakeName(name)] !== undefined) return null;
+    nestedKey = fieldName(body, name);
+    const nested = fieldStart(text, 0, nestedKey);
+    const value = body[nestedKey];
+    if (nested === undefined) return value === undefined ? original : null;
+    if (nested === null || !isRecord(value)) return null;
+    target = value;
     start = fieldStart(text, nested, 'model');
-    if (start === undefined) return original;
-    if (typeof target.model === 'string' && target.model.startsWith('models/') && !model.startsWith('models/')) {
-      model = 'models/' + model;
-    }
+    if (start === undefined) return target.model === undefined ? original : null;
+    model = countTokensModelName(target.model, model);
   }
   if (start == null || text[start] !== '"' || typeof target.model !== 'string') return null;
   const end = stringEnd(text, start);
@@ -86,6 +91,6 @@ export function patchOriginalModel(
   const updated = { ...target, model };
   return {
     text: text.slice(0, start) + JSON.stringify(model) + text.slice(end),
-    body: kind === 'top' ? updated : { ...body, generateContentRequest: updated },
+    body: nestedKey ? { ...body, [nestedKey]: updated } : updated,
   };
 }

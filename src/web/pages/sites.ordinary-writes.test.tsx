@@ -91,20 +91,6 @@ it('仅授权站点虽不显示，排序也不得跨越无法保留的固定位�
   expect(requests.filter((r) => r.method === 'PUT')).toEqual([]);
 });
 
-it('旧站点默认关闭原始内容保留，勾选并保存后才提交', async () => {
-  await resizeViewport(375);
-  const page = within(await renderPage(<Sites />, '/sites'));
-  await act(async () => page.getAllByRole('button', { name: '编辑' })[1].click());
-  const modal = within(document.body);
-  const toggle = modal.getByRole<HTMLInputElement>('checkbox', { name: /同协议时保留原始内容/ });
-  expect(modal.getByText(/请求和响应.*上游模型名.*不补.*结束标记/)).toBeTruthy();
-  expect(toggle.checked).toBe(false);
-  await act(async () => toggle.click());
-  expect(requests.some((r) => r.method === 'PUT')).toBe(false);
-  await act(async () => modal.getByRole('button', { name: '保存修改' }).click());
-  expect(requests.find((r) => r.method === 'PUT')?.body).toMatchObject({ preserveOriginalContent: true });
-});
-
 it('普通站点的探测保留模型范围并携带独立的站点范围', async () => {
   await resizeViewport(1440);
   const page = within(await renderPage(<Sites />, '/sites'));

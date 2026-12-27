@@ -1,4 +1,4 @@
-import type { ConversationProtocol, ProxyProtocolLog } from '../shared/proxyLogMeta.js';
+import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, parseContract, type RecordQuery } from './domain/operationsContracts';
@@ -1271,7 +1271,7 @@ export const api = {
     }),
   getRouteWideDecisionsBatch: (
     routeIds: number[],
-    options?: { protocol?: ConversationProtocol; refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
+    options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
     requestOptions: ApiRequestOptions = {},
   ) =>
     request<{ success: boolean; decisions: Record<string, RouteDecision> }>("/api/routes/decision/route-wide/batch", {
@@ -1279,7 +1279,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({
         routeIds,
-        protocol: options?.protocol,
         ...(options?.refreshPricingCatalog
           ? { refreshPricingCatalog: true }
           : {}),

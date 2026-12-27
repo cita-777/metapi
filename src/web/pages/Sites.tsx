@@ -30,7 +30,7 @@ import { clearFocusParams, readFocusSiteId } from './helpers/navigationFocus.js'
 import { formatMessage, tr } from '../i18n.js';
 import { buildCustomReorderUpdates, sortItemsForDisplay, type SortMode } from './helpers/listSorting.js';
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
-import { ordinarySiteName, originalContentHint, requiresOAuth, sitePlatformFields, siteProvider } from '../domain/siteConnection.js';
+import { ordinarySiteName, requiresOAuth, sitePlatformFields, siteProvider } from '../domain/siteConnection.js';
 import { resolveInitialConnectionSegment } from './helpers/defaultConnectionSegment.js';
 import {
   buildSiteSaveAction,
@@ -73,7 +73,6 @@ type SiteRow = {
   proxyUrl?: string | null;
   useSystemProxy?: boolean;
   customHeaders?: string | null;
-  preserveOriginalContent?: boolean;
   customHeadersOverrideRequestHeaders?: boolean | null;
   globalWeight?: number;
   maxConcurrency?: number;
@@ -861,7 +860,6 @@ export default function Sites() {
       useSystemProxy: !!form.useSystemProxy,
       apiEndpoints: serializedApiEndpoints.apiEndpoints,
       customHeaders: serializedCustomHeaders.customHeaders,
-      preserveOriginalContent: form.preserveOriginalContent,
       customHeadersOverrideRequestHeaders: !!form.customHeadersOverrideRequestHeaders,
       globalWeight: Number(parsedGlobalWeight.toFixed(3)),
       maxConcurrency: parsedMaxConcurrency,
@@ -1646,17 +1644,6 @@ export default function Sites() {
               </div>
             ))}
           </div>
-          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 13 }}>
-            <input
-              type="checkbox"
-              checked={form.preserveOriginalContent}
-              onChange={(event) => setForm((prev) => ({ ...prev, preserveOriginalContent: event.target.checked }))}
-            />
-            <span>
-              <span className="field-label">同协议时保留原始内容</span>
-              <span className="help-text" style={{ display: 'block' }}>{originalContentHint}</span>
-            </span>
-          </label>
           <div
             style={{
               display: 'flex',

@@ -49,6 +49,22 @@ describe('model dispatch observations', () => {
       .toEqual([undefined, 'capacity', 'address']);
   });
 
+  it('刷新凭据沿用自身或上次的正文处理方式，其他兼容重发仍标记为 retry', async () => {
+    const trace = new ProxyDispatchTrace();
+    const path = '/v1/responses';
+    const send = async () => Response.json({});
+    await trace.http(path, send, undefined, 'credentials');
+    await trace.http(path, send, 'oauth_refresh');
+    await trace.http(path, send, 'oauth_refresh', 'policy');
+    await trace.http(path, send, 'body', 'policy');
+    expect(trace.take(path, 'http', 'completed')?.dispatches).toMatchObject([
+      { requestBody: 'credentials' },
+      { retryReason: 'oauth_refresh', requestBody: 'credentials' },
+      { retryReason: 'oauth_refresh', requestBody: 'policy' },
+      { retryReason: 'body', requestBody: 'retry' },
+    ]);
+  });
+
   it('tracks a websocket turn, its retry and fallback without recording the handshake', async () => {
     const trace = new ProxyDispatchTrace();
     trace.websocket('/responses');

@@ -242,7 +242,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites/detect" \
 | `initializationPresetId` | `string` | 否 | 官方预设 ID；用于保留预设语义、初始化建议和后续跳转 |
 | `proxyUrl` | `string \| null` | 否 | 站点专用代理地址，支持 `http(s)` / `socks` |
 | `useSystemProxy` | `boolean` | 否 | 是否使用全局 `SYSTEM_PROXY_URL` |
-| `preserveOriginalContent` | `boolean` | 否 | [同协议时保留原始内容](./upstream-integration.md#同协议时保留原始内容)。默认关闭。普通 API Key 同协议时分别判断是否保留请求与响应。响应可见上游模型名，不补流结束标记。更新站点时省略则保持原值 |
+| `preserveOriginalContent` | `boolean` | 否 | [同协议时保留原始内容](./upstream-integration.md#同协议时保留原始内容)，默认关闭。普通 API Key 使用相同协议时，分别判断能否保留请求和响应。仅 V2g 提供开关。更新时省略此字段会保留原值，1.x 保存站点时也会保留 |
 | `customHeaders` | `string \| null` | 否 | 自定义请求头，注意这里传的是 **JSON 字符串** |
 | `externalCheckinUrl` | `string \| null` | 否 | 外部签到地址，需为 `http(s)` |
 | `checkinPreset` | `string` | 否 | `auto`（默认）、`none` 或与站点平台匹配的签到预设 ID |

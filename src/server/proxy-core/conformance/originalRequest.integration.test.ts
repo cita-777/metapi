@@ -13,6 +13,7 @@ const upstream = Fastify({ forceCloseConnections: true });
 const sent: Array<{ url: string; headers: Record<string, unknown>; bytes: Buffer }> = [];
 let url: string;
 let firstError: { status: number; message: string } | undefined;
+let rejectedFields: string[] = [];
 const model = 'fixture-model';
 const partialGeminiStream = 'data: ' + JSON.stringify({
   candidates: [{ content: { parts: [{ text: '首段' }] } }],
@@ -24,21 +25,33 @@ const hash = (body: Buffer | string) => createHash('sha256').update(body).digest
 beforeAll(async () => {
   upstream.removeContentTypeParser('application/json');
   upstream.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
+  upstream.get('/api/pricing', async () => ({
+    data: [model, 'target'].map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })),
+  }));
   upstream.get('/*', async () => ({ data: [] }));
   upstream.post('/*', (request, reply) => {
     sent.push({ url: request.url, headers: request.headers, bytes: request.body as Buffer });
     if (sent.length === 1 && firstError) return reply.code(firstError.status).send({ error: { message: firstError.message } });
+    if (rejectedFields.length) {
+      const body = JSON.parse((request.body as Buffer).toString());
+      const field = rejectedFields.find((name) => Object.hasOwn(body, name));
+      if (field) return reply.code(400).send({ error: { message: 'Unsupported parameter: ' + field } });
+    }
     if (request.url.includes('count_tokens')) return { input_tokens: 9 };
     if (request.url.includes('countTokens')) return { totalTokens: 9 };
     if (request.url.includes(':streamGenerateContent')) return reply.type('text/event-stream').send(partialGeminiStream);
     if (request.url.includes(':generateContent')) return { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
     if (request.url.includes('/messages')) return { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
-    if (request.url.includes('/responses')) return { id: 'resp_test', object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] };
+    if (request.url.includes('/responses')) return {
+      id: 'resp_test', object: 'response', status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+    };
     return { choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] };
   });
   url = await upstream.listen({ host: '127.0.0.1', port: 0 });
 });
-beforeEach(() => { sent.length = 0; firstError = undefined; });
+beforeEach(() => { sent.length = 0; firstError = undefined; rejectedFields = []; });
 afterAll(() => upstream.close());
 
 function sample(format: DownstreamFormat, followUp = false) {
@@ -325,16 +338,93 @@ it.each([
   expect(sent.map((item) => [item.url, hash(item.bytes)])).toEqual([[path, hash(text)]]);
 });
 
-it('Gemini 计数只替换嵌套模型，保留重复的业务参数并重建 key', async () => {
-  const { key } = await fixture('gemini', true, 'target');
-  const text = ' { "generateContentRequest": { "mo\\u0064el": "models/fixture-model", "contents": [], "x":1e0 } }\n';
+it.each([
+  ['generateContentRequest', 'models/', 'target'],
+  ['generate_content_request', 'models/', 'target'],
+  ['generate_content_request', '', 'models/target'],
+] as const)('Gemini 计数只替换 %s 的嵌套模型，保留前缀 "%s" 和重复的业务参数', async (field, prefix, mapped) => {
+  const text = ' { "' + field + '": { "mo\\u0064el": "' + prefix + 'fixture-model", "contents": [], "x":1e0 } }\n';
+  const regular = await fixture('gemini', false, mapped);
+  await post(regular.key.key, '/gemini/v1beta/models/fixture-model:countTokens', text);
+  const { key } = await fixture('gemini', true, mapped);
   await post(key.key, '/gemini/v1beta/models/fixture-model:countTokens?fields=a&fields=b&key=' + key.key + '&token=private', text);
-  const target = new URL(sent[0].url, url);
-  expect(target.pathname).toBe('/v1beta/models/target:countTokens');
+  expect(sent.map((item) => new URL(item.url, url).pathname)).toEqual(Array(2).fill('/v1beta/models/target:countTokens'));
+  expect(JSON.parse(sent[0].bytes.toString())).toEqual({ [field]: { model: prefix + 'target', contents: [] } });
+  const target = new URL(sent[1].url, url);
   expect(target.searchParams.getAll('fields')).toEqual(['a', 'b']);
   expect(target.searchParams.getAll('key')).toEqual(['fake']);
   expect(target.searchParams.has('token')).toBe(false);
-  expect(hash(sent[0].bytes)).toBe(hash(text.replace('models/fixture-model', 'models/target')));
+  expect(hash(sent[1].bytes)).toBe(hash(text.replace('fixture-model', 'target')));
+});
+
+it.each([
+  '{"generate_content_request":{"model":"old"},"generateContentRequest":{"model":"fixture-model"}}',
+  '{"generate_content_request":{},"generate_content_requ\\u0065st":{"model":"fixture-model"}}',
+  '{"generate_content_request":{"model":"old","mo\\u0064el":"fixture-model"}}',
+  '{"generate_content_request":{"model":123}}',
+])('Gemini 计数模型无法唯一定位时使用处理后的正文 %s', async (text) => {
+  for (const enabled of [false, true]) {
+    const { key } = await fixture('gemini', enabled, 'target');
+    await post(key.key, '/v1beta/models/fixture-model:countTokens', text);
+  }
+  expect(sent.map((item) => new URL(item.url, url).pathname)).toEqual(Array(2).fill('/v1beta/models/target:countTokens'));
+  expect(sent[0].bytes.toString()).toContain('target');
+  expect(hash(sent[1].bytes)).toBe(hash(sent[0].bytes));
+});
+
+it.each([model, 'target'])('compact 原文被拒时先重发已清理的正文，模型为 %s，成功只结算一次', async (target) => {
+  const path = '/v1/responses/compact';
+  const text = ' { "model":"fixture-model", "input":[], "response_format":{"type":"text"} } ';
+  rejectedFields = ['response_format', 'stream'];
+  const regular = await fixture('responses', false, target);
+  await post(regular.key.key, path, text);
+  const normal = JSON.stringify({ model: target, input: [], include: ['reasoning.encrypted_content'] });
+  expect(sent.map((item) => [item.url, item.bytes.toString()])).toEqual([[path, normal]]);
+
+  const current = await fixture('responses', true, target);
+  await post(current.key.key, path, text);
+  expect(sent.slice(1).map((item) => [item.url, item.bytes.toString()])).toEqual([
+    [path, text.replace(model, target)], [path, normal],
+  ]);
+  await harness.expectBilledOnce(current, {
+    channelId: current.channelIds[0], stream: false, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+  });
+  expect(parseProxyLogMetadata((await current.logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([
+    { requestBody: target === model ? 'original' : 'model' }, { retryReason: 'body', requestBody: 'retry' },
+  ]);
+});
+
+it.each([
+  ['/v1/responses/compact', true],
+  ['/v1/responses/compact', false],
+  ['/v1/responses', true],
+] as const)('%s 按既有候选恢复，仅 compact 原文有差异时先发处理后的正文，含额外字段 %s', async (path, extra) => {
+  rejectedFields = ['metadata', 'response_format'];
+  const compact = path.endsWith('/compact');
+  const base = { model, input: [], ...(!compact && { stream: false }), include: ['reasoning.encrypted_content'] };
+  const body = { ...base, metadata: { test: '1' } };
+  const text = JSON.stringify({ ...body, ...(extra && { response_format: { type: 'text' } }) }, null, 2);
+  const normal = JSON.stringify(body);
+  const candidate = JSON.stringify(base);
+  for (const enabled of [false, true]) {
+    sent.length = 0;
+    const { key } = await fixture('responses', enabled);
+    await post(key.key, path, text);
+    const expected = enabled ? [text, ...(compact && extra ? [normal] : []), candidate] : [normal, candidate];
+    expect(sent.map((item) => [item.url, item.bytes.toString()])).toEqual(expected.map((bytes) => [path, bytes]));
+  }
+});
+
+it('compact 原文收到不符合兼容重发条件的 400 时不重发', async () => {
+  const { key } = await fixture('responses');
+  const path = '/v1/responses/compact';
+  const text = ' { "model":"fixture-model", "input":[], "response_format":{"type":"text"} } ';
+  firstError = { status: 400, message: 'authentication failed' };
+  const response = await fetch(harness.address + path, {
+    method: 'POST', headers: { authorization: 'Bearer ' + key.key, 'content-type': 'application/json' }, body: text,
+  });
+  expect(response.status, await response.text()).toBe(400);
+  expect(sent.map((item) => [item.url, item.bytes.toString()])).toEqual([[path, text]]);
 });
 
 it('原样请求 400 后按原规则规范化重发，记录两种处理方式', async () => {
@@ -379,6 +469,61 @@ it.each([true, false])('切换通道时重新判断站点开关和模型，首�
     hash(enabled ? text : normal(model)),
     hash(enabled ? normal('secondary') : text.replace(' : "fixture-model" ,', ' : "secondary" ,')),
   ]);
+});
+
+it.each([
+  ['chat', '/v1/chat/completions'],
+  ['responses', '/v1/responses'],
+  ['responses', '/v1/responses/compact'],
+] as const)('%s 在 %s 规范化或过滤服务等级时走改写规则，未改变时保留原文', async (format, path) => {
+  const cases = [
+    { value: 'fast', expected: 'priority', mode: 'policy' },
+    { value: 'unknown', expected: undefined, mode: 'policy' },
+    { value: ' priority ', expected: 'priority', mode: 'policy' },
+    { value: 'flex', expected: 'flex', mode: 'original' },
+    { value: null, expected: null, mode: 'original' },
+    { value: undefined, expected: undefined, mode: 'original' },
+  ];
+  const textFor = (value: unknown) => ' ' + JSON.stringify({
+    model, ...(format === 'chat' ? { messages: [{ role: 'user', content: '问' }] } : { input: [] }), service_tier: value,
+  }) + '\n';
+  const texts = cases.map(({ value }) => textFor(value));
+  withConfig({ openAiServiceTierRules: [] });
+  for (const enabled of [false, true]) {
+    sent.length = 0;
+    const { key, logs } = await fixture(format, enabled);
+    for (const text of texts) await post(key.key, path, text);
+    expect(sent.map((item) => item.url)).toEqual(texts.map(() => path));
+    for (const [index, { value, expected, mode }] of cases.entries()) {
+      const regular = format === 'chat' ? value : expected ?? undefined;
+      const { bytes } = sent[index];
+      expect(JSON.parse(bytes.toString()).service_tier).toBe(enabled ? expected : regular);
+      expect(hash(bytes) === hash(texts[index])).toBe(enabled && mode === 'original');
+    }
+    if (enabled) {
+      expect((await logs()).map((log) => parseProxyLogMetadata(log.errorMessage!).protocol?.dispatches[0].requestBody))
+        .toEqual(cases.map(({ mode }) => mode));
+    }
+  }
+
+  sent.length = 0;
+  withConfig({ openAiServiceTierRules: [{ action: 'filter', tiers: ['*'] }] });
+  const { key, logs } = await fixture(format);
+  await post(key.key, path, textFor('unknown'));
+  await post(key.key, path, textFor('flex'));
+  expect(sent.map((item) => item.url)).toEqual([path, path]);
+  for (const item of sent) expect(JSON.parse(item.bytes.toString())).not.toHaveProperty('service_tier');
+  expect((await logs()).map((log) => parseProxyLogMetadata(log.errorMessage!).protocol?.dispatches[0].requestBody))
+    .toEqual(['policy', 'policy']);
+});
+
+it.each(['chat', 'responses'] as const)('%s 命中服务等级阻止规则时返回 400 且不派发', async (format) => {
+  withConfig({ openAiServiceTierRules: [{ action: 'block', tiers: ['priority'] }] });
+  const { key } = await fixture(format);
+  const response = await harness.send(format, model, key.key, false, { body: { service_tier: 'fast' } });
+  expect(await response.text()).toContain("service_tier 'priority'");
+  expect(response.status).toBe(400);
+  expect(sent).toHaveLength(0);
 });
 
 it('命中字段改写或服务等级策略时按配置发送，未命中仍原样', async () => {
