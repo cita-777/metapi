@@ -90,7 +90,12 @@ async function run() {
       validateMessages(messages, result);
       translated = JSON.stringify(result, null, 2) + '\n';
     } else {
-      const result = await translateMarkdown(md, content, (source, existing) => translateText(config, source, existing), previous);
+      const result = await translateMarkdown(
+        md,
+        content,
+        (chunk, existing, feedback) => translateText(config, chunk, existing, undefined, feedback),
+        previous,
+      );
       translated = result;
     }
     await write(target, translated);

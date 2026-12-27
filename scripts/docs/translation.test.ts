@@ -127,6 +127,55 @@ describe('Translation output contracts', () => {
     expect(output).toContain('## Repeated {#重复-1}');
     expect(translate.mock.calls.filter(([chunk]) => chunk === translate.mock.calls[0][0])).toHaveLength(2);
   });
+  it('protects Markdown link and image destinations including Chinese anchors, parentheses and titles', async () => {
+    const source = [
+      '详见 [配置说明 → 概述](/configuration#概述) 和 [文档](./guide.md#锚点 "中文标题")。',
+      '参考 [词条](https://en.wikipedia.org/wiki/Foo_(bar)) 与 [空格路径](<./my doc.md#节>)。',
+      '![站点管理](./screenshots/site-management.png)',
+    ].join('\n\n');
+    const translate = vi.fn(async (chunk: string) => chunk
+      .replace('详见', 'See')
+      .replace('配置说明 → 概述', 'Configuration → Overview')
+      .replace('和', 'and')
+      .replace('文档', 'guide')
+      .replace('中文标题', 'English title')
+      .replace('参考', 'Check')
+      .replace('词条', 'article')
+      .replace('与', 'and')
+      .replace('空格路径', 'spaced path')
+      .replace('站点管理', 'Site management')
+      .replaceAll('。', '.'));
+    const output = await translateMarkdown(md, source, translate);
+    const sent = translate.mock.calls[0][0];
+    expect(sent).not.toContain('/configuration#概述');
+    expect(sent).not.toContain('./guide.md#锚点');
+    expect(sent).not.toContain('Foo_(bar)');
+    expect(sent).not.toContain('./my doc.md#节');
+    expect(sent).not.toContain('./screenshots/site-management.png');
+    expect(sent).toContain('"中文标题"');
+    expect(output).toContain('[Configuration → Overview](/configuration#概述)');
+    expect(output).toContain('[guide](./guide.md#锚点 "English title")');
+    expect(output).toContain('[article](https://en.wikipedia.org/wiki/Foo_(bar))');
+    expect(output).toContain('[spaced path](<./my doc.md#节>)');
+    expect(output).toContain('![Site management](./screenshots/site-management.png)');
+  });
+  it('reports specific validation failures and passes feedback on retry', async () => {
+    const source = '可选预设（轻享 AI）。';
+    const feedbacks: Array<string | undefined> = [];
+    const translate = vi.fn(async (_chunk: string, _existing?: string, feedback?: string) => {
+      feedbacks.push(feedback);
+      if (feedbacks.length === 1) return 'Optional preset (轻享 AI).';
+      if (feedbacks.length === 2) return 'Optional preset (仍未翻译).';
+      return 'Optional preset (Qingxiang AI).';
+    });
+    const output = await translateMarkdown(md, source, translate);
+    expect(output).toBe('Optional preset (Qingxiang AI).\n');
+    expect(feedbacks[0]).toBeUndefined();
+    expect(feedbacks[1]).toContain('Translation still contains Chinese prose');
+    expect(feedbacks[1]).toContain('轻享');
+    expect(feedbacks[2]).toContain('仍未翻译');
+    expect(() => validateMarkdown(md, '见 [概述](/configuration#概述)。', 'See [Overview](/configuration#overview).')).toThrow('/configuration#概述');
+  });
 });
 
 type ResponseRequest = { type: string; model: string; instructions: string; store: boolean; input: Array<{ content: Array<{ text: string }> }> };
@@ -178,6 +227,15 @@ describe('Responses WebSocket transport', () => {
     const texts = requests[0].input.map(item => item.content[0].text);
     expect(texts[0]).toContain('{"title":"Begin"}');
     expect(texts.at(-1)).toBe('{"title":"开始"}');
+  });
+  it('includes validation feedback in retry requests', async () => {
+    const requests: ResponseRequest[] = [];
+    onRequest = (socket, request) => { requests.push(request); complete('Optional preset (Qingxiang AI).')(socket); };
+    await translateText(config, '可选预设（轻享 AI）。', '', undefined, 'Translation still contains Chinese prose: 轻享');
+    const texts = requests[0].input.map(item => item.content[0].text);
+    expect(texts).toHaveLength(2);
+    expect(texts[0]).toContain('Translation still contains Chinese prose: 轻享');
+    expect(texts[1]).toBe('可选预设（轻享 AI）。');
   });
   it('gives the model only the interface labels quoted in the section', async () => {
     let instructions = '';
