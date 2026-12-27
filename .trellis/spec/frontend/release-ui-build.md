@@ -1,6 +1,6 @@
 # 管理前端的发行选择
 
-1.x 和 2.x 从同一个仓库发布，共用服务端和数据库迁移。界面由根 `package.json` 的主版本决定，解析逻辑在 [web-release.mjs](../../../scripts/release/web-release.mjs)，开发服务、构建和发布校验都用它。
+1.x 和 2.x 从同一个仓库发布，共用服务端和数据库迁移。界面由根 `package.json` 的主版本决定，解析逻辑在 [web-release.mjs](../../../scripts/release/web-release.mjs)，开发服务、构建和发布校验都用它。演示模式是例外，固定构建 V2g，输出到 `dist/web-demo`。
 
 | 根包主版本 | 入口 | 产物 |
 | --- | --- | --- |

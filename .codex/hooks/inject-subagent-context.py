@@ -706,14 +706,13 @@ All check specs and dev specs you need:
 
 1. **Get changes** - Run `git diff --name-only` and `git diff` to get code changes
 2. **Check against specs** - Check item by item against specs above
-3. **Self-fix** - Fix issues directly, don't just report
-4. **Run verification** - Run project's lint and typecheck commands
+3. **Self-fix** - Fix mechanical, local issues directly; report design or judgment calls
+4. **Run verification** - Run the checks in the “验证” section of the root AGENTS.md that cover the change
 
 ## Important Constraints
 
-- Fix issues yourself, don't just report
-- Must execute complete checklist in check specs
-- Pay special attention to impact radius analysis (L1-L5)"""
+- Skip checklist items that the change does not touch
+- Look for other entry points that share the changed behavior"""
 
 
 def build_finish_prompt(original_prompt: str, context: str) -> str:
@@ -745,7 +744,7 @@ Finish checklist and requirements:
    - If a change made an existing spec statement wrong: rewrite or remove that statement
    - If it settled a decision or pitfall that cannot be recovered from the code: record it with the trellis-update-spec skill
    - Otherwise: skip this step
-4. **Run final checks** - Execute lint and typecheck
+4. **Run final checks** - Run the checks in the “验证” section of the root AGENTS.md that cover the change
 5. **Confirm ready** - Ensure code is ready for PR
 
 ## Important Constraints

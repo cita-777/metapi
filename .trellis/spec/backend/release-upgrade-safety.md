@@ -1,16 +1,16 @@
 # 发版安全
 
-打 tag 之前要回答两个问题：这次改动有没有触发需要额外验证的风险，以及老用户能不能安全升级上来。`npm run release:preflight` 按上一个 tag 以来的改动路径列出必须做的检查，人负责执行并下结论。操作顺序见 [metapi-release](../../../.agents/skills/metapi-release/SKILL.md)，片段写法见 [changelog.d](../../../changelog.d/README.md)。
+打 tag 之前要回答两个问题：这次改动有没有触发需要额外验证的风险，以及老用户能不能安全升级上来。`npm run release:preflight` 选一个更低版本的 tag 作基线（正式版只和正式版比），按之后的改动路径列出必须做的检查，人负责执行并下结论。下文的“基线 tag”就是它打印出来的那一个。操作顺序见 [metapi-release](../../../.agents/skills/metapi-release/SKILL.md)，片段写法见 [changelog.d](../../../changelog.d/README.md)。
 
 ## 不能破坏的约定
 
 - 已公开的 tag、Release 资产和迁移 SQL 不改写。有问题就发新版本。
 - 预检有 `stop` 时不打 tag。`needs a human` 逐项确认，不能当作通过。
-- 预检只读，不创建 tag，不改 GitHub 状态，也不发真实请求。
+- 预检只读：会查询 `origin` 和 GitHub Actions 的结果，不改动它们，也不请求模型。它检查的是候选提交，所以要先合成说明、同步版本并合入发版分支，再运行预检。
 - 发布说明由片段合成。正式版合成后删除片段；开发版保留，因为同一批片段还要进入之后的正式版。
 - 版本号用 `release:prepare` 同步，不用 `npm version`，后者会自己创建提交和 tag。
 - `docs/releases/<tag>.md` 是写给用户的说明，GitHub 自动生成的 PR 列表接在后面作附录，不互相替代。
-- 镜像的 `latest` 和 GitHub Latest 只指向最高的正式版。Release 已公开但后续推广失败时，先重跑任务，仍失败就在 `main` 修好流程，再手动运行 `Promote release`，不重新构建资产。
+- 镜像的 `latest` 和 GitHub Latest 只指向最高的正式版。Release 已公开但后续失败时，先重跑失败的任务，直到两种架构的镜像都已发布。流程本身有问题时才在 `main` 修好，再手动运行 `Promote release`。已公开的资产保持不变。
 - `drizzle/0005_proxy_log_billing_details.sql` 没有登记进 journal，是唯一的已知例外，由启动时的兼容逻辑补齐。不要再新增。
 
 ## 按路径触发的检查
@@ -30,18 +30,18 @@
 
 #### `database` 数据库迁移
 
-只用一次性数据库。`db-smoke` 会把连接串打印到输出，不要连接生产库或它的副本。
+只用一次性数据库：升级测试会删表，`db-smoke` 会把连接串打印到输出。只设 `DATA_DIR` 隔离不了 SQLite 冒烟，`.env` 里的 `DB_URL` 优先，所以要显式传 `--db-url`。
 
 ```bash
-DATA_DIR="$(mktemp -d)" npm run smoke:db:sqlite
+d="$(mktemp -d)" && DATA_DIR="$d" npm run smoke:db:sqlite -- --db-url "$d/hub.db"
 npm run smoke:db:mysql -- --db-url <一次性 MySQL 连接串>
 npm run smoke:db:postgres -- --db-url <一次性 Postgres 连接串>
-npm run test:schema:upgrade
-DB_PARITY_SQLITE=false DB_PARITY_MYSQL_URL=<一次性 MySQL 连接串> npm run test:schema:upgrade
-DB_PARITY_SQLITE=false DB_PARITY_POSTGRES_URL=<一次性 Postgres 连接串> npm run test:schema:upgrade
+DB_PARITY_MYSQL_URL= DB_PARITY_POSTGRES_URL= npm run test:schema:upgrade
+DB_PARITY_SQLITE=false DB_PARITY_POSTGRES_URL= DB_PARITY_MYSQL_URL=<一次性 MySQL 连接串> npm run test:schema:upgrade
+DB_PARITY_SQLITE=false DB_PARITY_MYSQL_URL= DB_PARITY_POSTGRES_URL=<一次性 Postgres 连接串> npm run test:schema:upgrade
 ```
 
-三种方言的冒烟和升级都通过，预检的“迁移登记”和“已发布迁移”也通过，才算通过。候选提交在 `main` 上时，CI 的三个 `Schema Check` 可以作为升级测试的证据。已发布的迁移被改写、删除或重排时必须停下，已安装的实例会因此无法升级或回滚。
+没有连接串的方言会跳过，命令仍然成功，要确认目标用例真的执行了。三种方言的冒烟和升级都通过，预检的“迁移登记”和“已发布迁移”也通过，才算通过。候选提交在 `main` 上时，CI 的三个 `Schema Check` 可以作为升级测试的证据。已发布的迁移被改写、删除或重排时必须停下，已安装的实例会因此无法升级或回滚。
 
 #### `update-center` 更新中心
 
@@ -69,10 +69,10 @@ Linux、Windows、macOS ARM64 和 macOS x64 都要构建成功，并通过安装
 #### `auth-boundary` 鉴权边界
 
 ```bash
-node test/scripts/ci/auth-boundary-guard.mjs --base <上一个 tag>
+node test/scripts/ci/auth-boundary-guard.mjs --base <基线 tag>
 ```
 
-输出 `auth boundary: matches <上一个 tag>` 才是通过。有差异时，逐项确认每一处都来自审查过的改动并有测试。`test/ci/auth-boundary-allow.txt` 里的理由只针对单个 PR，不能代表整个版本。
+输出 `matches` 就是通过。输出 `differs` 时，即使命令成功退出，也要逐项确认每处差异都来自审查过的改动并有测试，确认完才算通过，否则停下。`test/ci/auth-boundary-allow.txt` 里的理由只针对单个 PR，不能代表整个版本。
 
 #### `live-e2e` 本地 Live E2E
 
@@ -86,4 +86,4 @@ node test/scripts/ci/auth-boundary-guard.mjs --base <上一个 tag>
 
 ## CI 的信任边界
 
-标签工作流通过 `workflow_run` 在默认分支上运行，不检出 PR 代码，也不下载 PR 产物；改标签前重新核对 PR 仍然打开、head 提交和目标仓库都没变。遇到权限限制时，不能靠放开仓库安全策略绕过。
+自动打标签的 `labeler.yml` 通过 `workflow_run` 在默认分支上运行，不检出 PR 代码，也不下载 PR 产物；只有唯一对应、仍然打开、head 提交和目标仓库都没变的 PR 才改标签。遇到权限限制时，不能靠放开仓库安全策略绕过。

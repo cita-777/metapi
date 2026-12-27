@@ -1,6 +1,6 @@
 ---
 name: trellis-break-loop
-description: "Deep bug analysis to break the fix-forget-repeat cycle. Analyzes root cause category, why fixes failed, prevention mechanisms, and captures knowledge into specs. Use after fixing a bug to prevent the same class of bugs."
+description: "Deep bug analysis to break the fix-forget-repeat cycle. Analyzes root cause category, why fixes failed, prevention mechanisms, and how to keep it from coming back. Use when the same bug has been fixed more than once, or when the user asks for a retrospective."
 ---
 
 # Break the Loop - Deep Bug Analysis
@@ -58,13 +58,11 @@ What broader problems does this bug reveal?
 
 ### 5. Knowledge Capture
 
-Solidify insights into the system:
+Keep only what will change someone's next decision:
 
-- [ ] Update `.trellis/spec/guides/` thinking guides
-- [ ] Update relevant `.trellis/spec/` docs
-- [ ] Create issue record (if applicable)
-- [ ] Create feature ticket for root fix
-- [ ] Update check guidelines if needed
+- [ ] A type, a drift rule or a test that catches the regression, when one is possible
+- [ ] A spec entry, only when the lesson cannot be enforced that way and the code does not show it
+- [ ] An issue for a root fix that is out of scope here
 
 ---
 

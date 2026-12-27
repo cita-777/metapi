@@ -1,52 +1,39 @@
 ---
 name: metapi-release
-description: "执行 Metapi 发版前预检、路径触发的安全 gate、正式版本地 Live E2E 与 release:prepare 准备流程；在准备发版、打 release tag 或核对发布安全清单时触发。"
+description: "准备 Metapi 发版：合成发布说明、同步版本、运行预检和按路径触发的检查，打 tag 前停下来确认。在准备发版、打 release tag 或核对发布安全清单时使用。"
 ---
 
 # Metapi 发版流程
 
-按 `.trellis/spec/backend/release-upgrade-safety.md` 与 `CONTRIBUTING.md`（`版本与发布维护` 一节）执行发版准备，本 skill 只编排顺序与停机门禁，不重复规范细则。
+每项检查怎么做、怎样算通过，见[发版安全](../../../.trellis/spec/backend/release-upgrade-safety.md)；版本和渠道规则见 [CONTRIBUTING.md](../../../CONTRIBUTING.md#版本与发布维护)。这里只写顺序和停下来的位置。
 
-## 前置确认
+开始前确认 Node.js 主版本和 `.nvmrc` 一致、工作区干净，并明确目标版本（正式版如 `1.4.0`，开发版如 `1.4.1-dev.1`）和发版分支。
 
-- 确认当前 Node.js 主版本与 `.nvmrc` 一致，且工作区干净。
-- 明确本次目标版本号（正式版如 `1.4.0`，开发版如 `1.4.1-dev.1`）及发版分支。
+1. **合成说明，同步版本。** `changelog.d/` 有片段时先预演，确认范围后再正式运行：
 
-## 执行步骤
+   ```bash
+   npm run release:prepare -- <版本号> --dry-run
+   npm run release:prepare -- <版本号>
+   ```
 
-1. **运行只读预检**：
+   它生成 `docs/releases/v<版本号>.md`，并同步 `package.json` 和 `package-lock.json`。正式版会删除已合成的片段，开发版保留。没有片段时，手写同名说明，再手动同步这两个文件的版本。
+
+2. **合入发版分支。** 把这次改动交给维护者审查和合入。预检只接受已经和 `origin` 一致的候选提交，在此之前运行一定会停下。
+
+3. **在候选提交上运行预检。**
 
    ```bash
    npm run release:preflight -- <版本号> [--branch <发版分支>]
    ```
 
-2. **按预检结论判定去留**：
-   - 出现 `stop`（命令以 1 退出）：**立即停止**，列出全部阻断项，待修复后重跑 `release:preflight`。
-   - 出现 `needs a human`：逐项列出需要维护者人工确认的事项，不得自行忽略或代为放行。
+   出现 `stop` 就停止，列出原因，修复并合入后重新运行。`needs a human` 逐项列给维护者，不能自行放行。
 
-3. **执行路径触发的安全 gate**：
-   - 对照 `.trellis/spec/backend/release-upgrade-safety.md` 中的「按路径触发的检查」表格，按本次发版改动路径逐项运行触发的 gate（`database`、`update-center`、`desktop`、`docker`、`auth-boundary`、`live-e2e`）。
+4. **执行被触发的检查。** 预检会列出这次改动触发了哪些。正式版还要按 [Live E2E 说明](../../../docs/engineering/live-e2e.md)运行 `npm run e2e:live`：先用回环自测确认脚本正常，再使用专用限额账号，报告只留在本机。
 
-4. **正式版执行本地 Live E2E**：
-   - 若本次为正式版（非 `-dev.N` 预发布），按 `docs/engineering/live-e2e.md` 运行本地 `npm run e2e:live`（先以回环自测确认脚本正常，再使用独立小额测试配置运行，报告只存本地临时目录）。
+5. **停下来等维护者确认。** 汇总预检结论、每项检查的结果、没有验证的部分，以及发布说明的路径。
 
-5. **准备发布说明与版本号**：
-   - 先预演确认变更范围：
+## 边界
 
-     ```bash
-     npm run release:prepare -- <版本号> --dry-run
-     ```
-
-   - 确认无误后正式生成 `docs/releases/v<版本号>.md`、移除已合入的 `changelog.d/` 片段并同步 `package.json` 与 `package-lock.json` 版本号：
-
-     ```bash
-     npm run release:prepare -- <版本号>
-     ```
-
-6. **打 tag 前停下来交由维护者确认**：
-   - 汇总 `release:preflight` 结论、已执行的 gate 与结果、生成的 `docs/releases/v<版本号>.md` 路径，以及版本号变更 diff，等待维护者确认下一步。
-
-## 硬性边界
-
-- 本 skill **不得**执行 `git push`、`git tag`、推送 tag 或创建 GitHub Release。所有对外发布动作必须由维护者显式确认后执行。
-- 不得跳过 `release:preflight` 的 `stop` 结论，也不得在仓库、提交或发布说明中写入私有部署地址、密钥或真实用户数据。
+- 不执行 `git push`、`git tag`，也不创建 GitHub Release。对外的发布动作由维护者确认后执行。
+- 候选提交变了，预检和受影响的检查都要重做。
+- 仓库、提交和发布说明里不写部署地址、密钥或真实用户数据。

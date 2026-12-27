@@ -1,6 +1,6 @@
 ---
 name: trellis-start
-description: "Initializes an AI development session by reading workflow guides, developer identity, git status, active tasks, and project guidelines from .trellis/. Classifies incoming tasks and routes to brainstorm, direct edit, or task workflow. Use when beginning a new coding session, resuming work, starting a new task, or re-establishing project context."
+description: "Initializes an AI development session by reading workflow guides, developer identity, git status, active tasks, and project guidelines from .trellis/. Use when the user asks to work with Trellis, or when resuming an active Trellis task without its context. Ordinary requests do not need it."
 ---
 
 # Start Session
@@ -55,10 +55,10 @@ From Step 1 you know the current task and status. Check the task directory:
 
 | User intent | Skill |
 |---|---|
-| New feature / unclear requirements | `trellis-brainstorm` |
-| About to write code | `trellis-before-dev` |
+| Planning a Trellis task the user agreed to | `trellis-brainstorm` |
+| About to implement a task, or changing an unfamiliar area | `trellis-before-dev` |
 | Done coding / quality check | `trellis-check` |
 | Stuck / fixed same bug multiple times | `trellis-break-loop` |
 | A spec became wrong, or a non-obvious decision was made | `trellis-update-spec` |
 
-Full rules + anti-rationalization table in `.trellis/workflow.md`.
+Full rules in `.trellis/workflow.md`.

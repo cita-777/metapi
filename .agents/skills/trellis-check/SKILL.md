@@ -1,6 +1,6 @@
 ---
 name: trellis-check
-description: "Comprehensive quality verification: spec compliance, lint, type-check, tests, cross-layer data flow, code reuse, and consistency checks. Use when code is written and needs quality verification, before committing changes, or to catch context drift during long sessions."
+description: "Reviews a finished change: spec compliance, project checks, cross-layer data flow, code reuse and consistency. Use for the quality check step of a Trellis task, or when the user asks for a review of a change that crosses layers."
 ---
 
 # Code Quality Check
@@ -18,7 +18,7 @@ git status
 
 ## Step 2: Read Task Artifacts and Applicable Specs
 
-Read the current task artifacts in order:
+If a Trellis task is active, read its artifacts in order:
 
 - `prd.md`
 - `design.md` if present
@@ -55,7 +55,8 @@ Run the checks that cover the change, as described in the “验证” section o
 
 ### Spec Sync
 
-- [ ] Did the change make a statement in `.trellis/spec/` wrong? Rewrite or remove that statement. Otherwise leave the specs alone.
+- [ ] Did the change make a statement in `.trellis/spec/` wrong? Rewrite or remove that statement.
+- [ ] Did it settle a decision or hit a pitfall that the code cannot show? Record it. Otherwise leave the specs alone.
 
 ### Scope Discipline
 
