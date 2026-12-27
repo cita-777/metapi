@@ -480,7 +480,9 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it.each(['已签到', '核验成功', '结果未知'])('提交后平台变更且%s，不重发领取或更新连接', async (state) => {
+  it.each([
+    ['已签到', null], ['核验成功', 'verified'], ['核验未完成', 'unverified'], ['结果未知', null],
+  ] as const)('提交后平台变更且%s，不重发领取或更新连接', async (state, verificationState) => {
     const { db, schema } = database;
     const { site, account } = await seed(proId);
     const pending = Promise.withResolvers<ServerResponse>();
@@ -499,14 +501,14 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const response = await pending.promise;
     await db.update(schema.sites).set({ platform: 'openai' }).where(eq(schema.sites.id, site.id)).run();
     if (state === '已签到') json(response, { code: 409, reason: 'DAILY_CHECKIN_ALREADY_DONE' }, 409);
+    else if (state === '核验未完成') json(response, {}, 503);
     else json(response, state === '结果未知' ? proStatus : { code: 0, data: { balance: 12 } });
     const status = state === '结果未知' ? 'failed' : 'success';
     expect(await checking).toMatchObject({ status });
     expect(requests.filter(({ method }) => method === 'POST')).toHaveLength(1);
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).toEqual(account);
     expect(await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get())
-      .toMatchObject({ status, presetId: proId, rewardKind: 'balance', reward: state === '核验成功' ? '2' : null,
-        verificationState: state === '结果未知' ? null : 'unverified' });
+      .toMatchObject({ status, presetId: proId, rewardKind: 'balance', reward: verificationState ? '2' : null, verificationState });
     expect(notify).not.toHaveBeenCalled();
   });
 

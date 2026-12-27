@@ -95,6 +95,21 @@ describe('accounts health refresh runtime state', () => {
     });
   });
 
+  it('余额已刷新但读取健康状态前换绑，不将新连接的状态报为检查结果', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: '测试站', url: 'https://panel.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture-session' }).returning().get();
+    refreshBalanceMock.mockImplementationOnce(async () => {
+      await db.update(schema.accounts).set({ identityRevision: account.identityRevision + 1, status: 'expired' }).run();
+      return { balance: 8, used: 0, quota: 8 };
+    });
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+    });
+    expect(response.json().results).toMatchObject([{ status: 'skipped', state: 'unknown', reason: 'identity_changed' }]);
+  });
+
   it('健康检查捕获余额异常时不把上游正文重新写回健康原因', async () => {
     const site = await db.insert(schema.sites).values({
       name: '测试站', url: 'https://panel.example.test', platform: 'new-api',

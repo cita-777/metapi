@@ -138,7 +138,8 @@ describe('accountMutationWorkflow', () => {
     ['site_disabled', true, '连接已保存，站点已禁用，未刷新余额'],
     ['site_disabled', false, undefined],
     ['proxy_only', true, undefined],
-    ['identity_changed', true, undefined],
+    ['identity_changed', true, '连接已保存，余额未刷新。连接或站点设置已变更，请重新刷新'],
+    ['identity_changed', false, undefined],
   ] as const)('跳过余额查询时保留原回执并按需提示（%s，初始化 %s）', async (reason, initializing, warning) => {
     const skipped = { skipped: true, reason, balance: 9, used: 1, quota: 10 };
     refreshBalanceMock.mockResolvedValue(skipped);

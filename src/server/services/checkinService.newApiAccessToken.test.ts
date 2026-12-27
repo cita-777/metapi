@@ -1,6 +1,6 @@
 import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MANUAL_CHECKIN_MESSAGES } from './alertRules.js';
 
@@ -117,6 +117,37 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(submitted()).toHaveLength(checked ? 0 : 1);
     expect(await account.logs()).toMatchObject([{ status: 'success', reward }]);
     expect(await account.current()).toMatchObject({ balance: 8, lastCheckinAt: claim?.success ? expect.any(String) : null });
+  });
+
+  it.each(['cron', 'interval'] as const)('%s 批次首个账号写入失败后不再查余额，同站下个账号照常完成', async (scheduleMode) => {
+    const { db, schema } = database;
+    const account = await fixture();
+    const before = await account.current();
+    const other = await account.addConnection();
+    readyToClaim();
+    ok({ reward: 2 });
+    ok(profile);
+    ok({ checked_in: true });
+    ok(profile);
+    await db.run(sql`CREATE TRIGGER reject_first BEFORE UPDATE OF last_checkin_at ON accounts
+      WHEN OLD.username = 'test_123' BEGIN SELECT RAISE(ABORT, 'time failure'); END`);
+    try {
+      const results = await checkinAll({ scheduleMode });
+      expect(results).toMatchObject([
+        { accountId: account.id, result: { status: 'success', reward: '2' } },
+        { accountId: other.id, result: { status: 'success', reward: '0' } },
+      ]);
+      expect(submitted()).toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+      expect(await account.current()).toEqual(before);
+      expect(await account.logs()).toMatchObject([{ status: 'success', reward: '2' }]);
+      expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)).get()).toMatchObject({ balance: 8 });
+      expect(await db.select().from(schema.events).all()).toMatchObject([
+        { type: 'checkin', title: '签到汇总', message: expect.stringContaining('成功 2') },
+      ]);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_first`);
+    }
   });
 
   it.each(['cron', 'interval'] as const)('%s 模式下，关闭自动签到的连接可以手动签到，批量任务仍跳过', async (scheduleMode) => {

@@ -220,16 +220,26 @@ it('记录签到时间后换址，不向新站点查询余额或推算奖励', a
   }
 });
 
-it.each(['健康状态', '过期事件'])('签到写入%s失败时抛出错误，回滚连接变更且不通知', async (stage) => {
-  const { db } = database;
-  const { adapter, account, current } = await fixture('new-api', false, 'active');
-  vi.spyOn(adapter, 'checkin').mockResolvedValueOnce({ success: false, claimState: 'rejected', message: 'token expired' });
+it.each(['健康状态', '过期事件'])('签到写入%s失败时告警，回滚连接变更并保留失败回执，不通知', async (stage) => {
+  const { db, schema } = database;
+  const { adapter, balance, account, current } = await fixture('new-api', false, 'active');
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const checkin = vi.spyOn(adapter, 'checkin').mockResolvedValueOnce({ success: false, claimState: 'rejected', message: 'token expired' });
   await db.run(stage === '健康状态'
     ? sql`CREATE TRIGGER reject_checkin BEFORE UPDATE OF extra_config ON accounts BEGIN SELECT RAISE(ABORT, 'health failure'); END`
     : sql`CREATE TRIGGER reject_checkin BEFORE INSERT ON events WHEN NEW.type = 'token' BEGIN SELECT RAISE(ABORT, 'event failure'); END`);
   try {
-    await expect(checkinAccount(account.id)).rejects.toThrow();
+    expect(await checkinAccount(account.id)).toMatchObject({ success: false, status: 'failed', message: 'token expired' });
+    expect(checkin).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('签到状态保存失败'), 'SQLITE_CONSTRAINT_TRIGGER');
+    expect(await db.select().from(schema.checkinLogs).all()).toMatchObject([
+      { accountId: account.id, status: 'failed', message: 'token expired', reward: null },
+    ]);
+    expect(await db.select().from(schema.events).all()).toMatchObject([
+      { relatedId: account.id, type: 'checkin', title: '签到失败', level: 'error' },
+    ]);
     expect(await current()).toEqual(account);
+    expect(balance).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
   } finally {
     await db.run(sql`DROP TRIGGER reject_checkin`);

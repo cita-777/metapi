@@ -1,5 +1,6 @@
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
+import { backgroundErrorSummary } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { db, schema } from '../db/index.js';
 import { matchesSiteSnapshot, withUnchangedSite } from './siteWriteScope.js';
@@ -466,7 +467,7 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   return task;
 }
 
-/** 先锁站点，再由健康写入锁定原身份。冲突返回 null，过期通知留到提交后发送。 */
+/** 先锁站点，再由健康写入锁定原身份。未提交返回 null，回执仍由调用方独立保存。 */
 async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinSiteRecord, outcome: CheckinOutcome) {
   if (outcome.kind === 'session_changed') return null;
   return withUnchangedSite(site, async (tx) => {
@@ -509,8 +510,10 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
       await tx.update(schema.accounts).set(updates).where(eq(schema.accounts.id, account.id)).run();
     }
   }).catch((error: unknown) => {
-    if (error instanceof AccountUpdateConflictError) return null;
-    throw error;
+    if (!(error instanceof AccountUpdateConflictError)) {
+      console.warn(`[checkin] 账号 #${account.id} 的签到状态保存失败`, backgroundErrorSummary(error));
+    }
+    return null;
   });
 }
 
@@ -599,7 +602,6 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     message: logMessage,
     reward: logReward,
     ...outcome.presetLog,
-    ...(!applied && status === 'success' && outcome.presetLog?.rewardKind === 'balance' ? { verificationState: 'unverified' } : {}),
     createdAt,
   }).run();
 

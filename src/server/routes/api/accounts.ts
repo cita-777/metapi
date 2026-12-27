@@ -250,17 +250,27 @@ async function refreshRuntimeHealthForRow(
   });
   const timeoutMessage = `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`;
   try {
-    const balance = await withTimeout(() => refreshBalance(accountId), ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS, timeoutMessage);
-    if (balance?.skipped) return skipped(balance.reason);
+    const balance = await withTimeout(
+      () => refreshBalance(accountId, row.accounts.identityRevision, row.sites),
+      ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS,
+      timeoutMessage,
+    );
+    if (!balance) return skipped("identity_changed");
+    if (balance.skipped) return skipped(balance.reason);
     const refreshedAccount = await db
       .select()
       .from(schema.accounts)
-      .where(eq(schema.accounts.id, accountId))
+      .where(and(
+        eq(schema.accounts.id, accountId),
+        eq(schema.accounts.identityRevision, row.accounts.identityRevision),
+        eq(schema.accounts.siteId, row.sites.id),
+      ))
       .get();
+    if (!refreshedAccount) return skipped("identity_changed");
     const runtimeHealth = buildRuntimeHealthForAccount({
-      accountStatus: refreshedAccount?.status || row.accounts.status,
+      accountStatus: refreshedAccount.status,
       siteStatus: row.sites.status,
-      extraConfig: refreshedAccount?.extraConfig ?? row.accounts.extraConfig,
+      extraConfig: refreshedAccount.extraConfig,
       sessionCapable: capabilities.canCheckin,
     });
 

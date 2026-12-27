@@ -3,6 +3,7 @@ export const serverTranslations: Record<string, string> = {
   // 官方 API Key 余额
   '连接已保存，{0}': 'Connection saved. {0}',
   '连接已保存，站点已禁用，未刷新余额': 'Connection saved. The balance was not refreshed because the site is disabled.',
+  '连接已保存，余额未刷新。{0}': 'Connection saved. The balance was not refreshed. {0}',
   '站点已禁用未刷新余额': 'The site is disabled. The balance was not refreshed',
   '连接或站点设置已变更，请重新刷新': 'Connection or site settings changed. Please refresh again',
   '保存连接健康状态失败': 'Failed to save connection health',

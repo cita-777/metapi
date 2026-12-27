@@ -188,10 +188,16 @@ it('跳过模型发现时余额 401 仍保留已保存的连接和余额，任�
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
-it('余额 429 时仍发现模型并重建路由，任务同时报告两个步骤的结果', async () => {
-  mocks.fetch.mockImplementation(async (url: string) => url.endsWith('/users/me/balance')
-    ? Response.json({ error: apiKey }, { status: 429 })
-    : Response.json({ data: [{ id: 'kimi-test' }] }));
+it.each(['余额 429', '余额查询期间更换平台'])('初始化时%s，保留连接、提示原因并继续发现模型和重建路由', async (scenario) => {
+  const { db, schema } = database;
+  const warning = scenario === '余额 429' ? expect.stringMatching(/余额刷新失败.*HTTP 429/)
+    : '连接已保存，余额未刷新。连接或站点设置已变更，请重新刷新';
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (!url.endsWith('/users/me/balance')) return Response.json({ data: [{ id: 'kimi-test' }] });
+    if (scenario === '余额 429') return Response.json({ error: apiKey }, { status: 429 });
+    await db.update(schema.sites).set({ platform: 'openai' }).where(eq(schema.sites.id, 1)).run();
+    return Response.json(kimi);
+  });
   const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey });
   expect(response.statusCode).toBe(200);
   const { id, jobId } = response.json();
@@ -200,12 +206,14 @@ it('余额 429 时仍发现模型并重建路由，任务同时报告两个步�
     refreshedBalance: false, refreshedModels: true, rebuiltRoutes: true,
     coverageRefresh: {
       refresh: [{ accountId: id, status: 'success', modelCount: 1 }], rebuild: null,
-      balance: { success: false, error: expect.stringMatching(/余额刷新失败.*HTTP 429/) },
+      balance: { success: false, error: warning },
     },
   });
-  expect(event).toMatchObject({ level: 'warning', message: expect.stringMatching(/余额刷新失败.*HTTP 429/) });
+  expect(task.message).toEqual(warning);
+  expect(event).toMatchObject({ level: 'warning', message: warning });
   expect(JSON.stringify({ task, event })).not.toContain(apiKey);
-  const { db, schema } = database;
+  expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get())
+    .toMatchObject({ status: 'active', apiToken: apiKey, lastBalanceRefresh: null });
   expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.accountId, id)).get()).toBeTruthy();
 });
 
@@ -394,6 +402,48 @@ it('健康检查期间换址，跳过旧请求，不把已有的降级状态当�
     summary: { total: 1, success: 0, failed: 0, skipped: 1, unknown: 1, degraded: 0 },
     results: [{ accountId: 1, status: 'skipped', state: 'unknown', reason: 'identity_changed', message: changedMessage }],
   });
+});
+
+it.each(['换成 API Key', '站点换址', '删除账号'])('批量健康检查中途%s，不对后续连接发起余额查询', async (change) => {
+  const { db, schema } = database;
+  await db.insert(schema.sites).values([
+    { id: 2, name: '首站', platform: 'new-api', url: 'https://first.example.test' },
+    { id: 3, name: '次站', platform: 'new-api', url: 'https://second.example.test' },
+  ]).run();
+  await db.insert(schema.accounts).values([
+    { id: 1, siteId: 2, accessToken: 'first' }, { id: 2, siteId: 3, accessToken: 'second', balance: 9 },
+  ]).run();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof adapter.getBalance>>>();
+  const read = vi.spyOn(adapter, 'getBalance').mockReturnValue(pending.promise);
+  const current = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, 2)).get();
+  try {
+    const checking = post('/api/accounts/health/refresh', { wait: true });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    if (change === '换成 API Key') {
+      await db.update(schema.accounts).set({
+        ...source, identityRevision: 2, balance: 17,
+        extraConfig: JSON.stringify({ credentialMode: 'apikey', runtimeHealth: { state: 'degraded', reason: '保留原状态' } }),
+      }).where(eq(schema.accounts.id, 2)).run();
+    } else if (change === '站点换址') {
+      await db.update(schema.sites).set({ url: 'https://changed.example.test' }).where(eq(schema.sites.id, 3)).run();
+    } else await db.delete(schema.accounts).where(eq(schema.accounts.id, 2)).run();
+    const before = await current();
+    pending.resolve({ balance: 8, used: 0, quota: 8, currency: 'USD', todayIncome: 1 });
+    const response = await checking;
+    expect(read).toHaveBeenCalledOnce();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(await current()).toEqual(before);
+    expect(response.json()).toMatchObject({
+      summary: { total: 2, success: 1, failed: 0, skipped: 1 },
+      results: [
+        { accountId: 1, status: 'success' },
+        { accountId: 2, status: 'skipped', state: 'unknown', reason: 'identity_changed', message: changedMessage },
+      ],
+    });
+  } finally {
+    read.mockRestore();
+  }
 });
 
 it('站点已禁用、仅代理的连接在批量刷新时列出原因，单独刷新仍返回 200 和跳过回执', async () => {
