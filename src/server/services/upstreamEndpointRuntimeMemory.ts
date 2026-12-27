@@ -2,6 +2,7 @@ import { isClaudeFamilyModel } from '../shared/modelBrand.js';
 import { classifyProxyEndpoint } from '../../shared/proxyLogMeta.js';
 import { createHash } from 'node:crypto';
 import type { ConversationFileInputSummary } from '../proxy-core/capabilities/conversationFileCapabilities.js';
+import { isModelUnsupportedErrorMessage, isProtocolEndpointFailureMessage } from '../proxy-core/orchestration/failureVocabulary.js';
 import type { DownstreamFormat } from '../transformers/shared/normalized.js';
 import {
   inferSuggestedEndpointFromUpstreamError,
@@ -9,6 +10,7 @@ import {
   isEndpointDispatchDeniedError,
   isEndpointDowngradeError,
   isUnsupportedMediaTypeError,
+  parseEndpointErrorShape,
 } from '../transformers/shared/endpointCompatibility.js';
 
 export type UpstreamEndpointRuntimeEndpoint = 'chat' | 'messages' | 'responses';
@@ -227,6 +229,34 @@ function shouldBlockEndpointByError(
   return isEndpointDowngradeError(status, errorText);
 }
 
+// 选路可因请求格式而暂避某个端点，展示“不支持”则需要端点本身被拒绝的依据。
+function isEndpointRejection(endpoint: UpstreamEndpointRuntimeEndpoint, status: number, errorText?: string | null) {
+  if (![400, 403, 404, 405, 415, 422, 501].includes(status)) return false;
+  if (isModelUnsupportedErrorMessage(errorText)) return false;
+  if (status === 405 || status === 501) return true;
+  if (status === 403) return isEndpointDispatchDeniedError(status, errorText);
+
+  const { code, type, message, text } = parseEndpointErrorShape(errorText);
+  const reason = message || text.trim();
+  const target = reason.match(
+    /(?:^use|\bplease use|\bmust use|\bswitch to|\bonly supports?)\s+(?:the\s+)?(\/[\w/-]+|\w+(?: completions)? (?:endpoint|api)\b)/,
+  );
+  if (target) {
+    const required = target[1].startsWith('/')
+      ? classifyProxyEndpoint(target[1])?.protocol
+      : inferSuggestedEndpointFromUpstreamError(target[1]);
+    return !!required && required !== endpoint;
+  }
+  const codes = ['endpoint_not_found', 'unknown_endpoint', 'unsupported_endpoint', 'unsupported_path'];
+  if (codes.includes(code) || codes.includes(type)) return true;
+  if (isProtocolEndpointFailureMessage(reason)) return true;
+  const rejected = reason.match(
+    /(\bendpoint|\/[\w/-]{1,64})\s+(?:(?:is|was)\s+)?(?:not supported|unsupported|not implemented|not found|does not exist)\b/,
+  );
+  if (rejected) return rejected[1] === 'endpoint' || classifyProxyEndpoint(rejected[1])?.protocol === endpoint;
+  return status === 404 && /404 page not found|cannot post \/|invalid url \(post \/|(?:path|route) not found/.test(reason);
+}
+
 function shouldRememberSuccessfulEndpoint(input: {
   endpoint: UpstreamEndpointRuntimeEndpoint;
   downstreamFormat: UpstreamEndpointRuntimePreference;
@@ -429,16 +459,18 @@ export function recordUpstreamEndpointFailure(input: EndpointObservation & {
     requestCapabilities: input.requestCapabilities,
   });
   if (!shouldUseEndpointRuntimeMemory(capabilityProfile)) return null;
+  const nowMs = Date.now();
+  if (isEndpointRejection(input.endpoint, input.status, input.errorText)) {
+    recordAccountEvidence(input, capabilityProfile.modelKey, 'unsupported', nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS);
+  }
   if (!shouldBlockEndpointByError(input.endpoint, input.status, input.errorText)) return null;
 
-  const nowMs = Date.now();
   const key = buildEndpointRuntimeStateKey({
     siteId: input.siteId,
     downstreamFormat: input.downstreamFormat,
     capabilityProfile,
   });
   const state = getOrCreateEndpointRuntimeState(key, nowMs);
-  recordAccountEvidence(input, capabilityProfile.modelKey, 'unsupported', nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS);
   state.blockedUntilMsByEndpoint[input.endpoint] = nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS;
 
   const suggestedEndpoint = inferSuggestedEndpointFromError(input.endpoint, input.errorText);

@@ -98,6 +98,46 @@ describe('/api/models/marketplace', () => {
     });
   });
 
+  it('模型详情保留成功通道的协议证据，参数错误不计为不支持', async () => {
+    const { recordUpstreamEndpointFailure, recordUpstreamEndpointSuccess, resetUpstreamEndpointRuntimeState } =
+      await import('../../services/upstreamEndpointRuntimeMemory.js');
+    const { invalidateTokenRouterCache } = await import('../../services/tokenRouter.js');
+    const modelName = 'catalog-text';
+    const site = await db.insert(schema.sites).values({
+      name: 'gateway', url: 'https://gateway.example', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: '', apiToken: 'synthetic', extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName, available: true }).run();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: modelName }).returning().get();
+    await db.insert(schema.routeChannels).values({ routeId: route.id, accountId: account.id }).run();
+    invalidateTokenRouterCache();
+    const context = {
+      siteId: site.id, accountId: account.id, identityRevision: account.identityRevision, modelName,
+      downstreamFormat: 'responses', endpoint: 'responses', requestPath: '/v1/responses',
+    } as const;
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const counts = async () => {
+      const response = await fetch(address + '/api/models/marketplace?scope=known');
+      expect(response.status).toBe(200);
+      const body = await response.json() as { models: { protocolCounts: { responses: unknown } }[] };
+      return body.models[0].protocolCounts.responses;
+    };
+    try {
+      recordUpstreamEndpointSuccess(context);
+      recordUpstreamEndpointFailure({
+        ...context, status: 400, errorText: '{"error":{"type":"invalid_request_error","message":"Invalid tool schema"}}',
+      });
+      expect(await counts()).toEqual({ supported: 1, unknown: 0, unsupported: 0 });
+      recordUpstreamEndpointFailure({ ...context, status: 404, errorText: 'Unknown endpoint /v1/responses' });
+      expect(await counts()).toEqual({ supported: 0, unknown: 0, unsupported: 1 });
+    } finally {
+      resetUpstreamEndpointRuntimeState();
+      invalidateTokenRouterCache();
+    }
+  });
+
   it('keeps disabled known models and computes route associations with server pattern semantics', async () => {
     const site = await db.insert(schema.sites).values({ name: 'known', url: 'https://known.example', platform: 'new-api' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'disabled', accessToken: '', apiToken: 'secret', status: 'disabled', extraConfig: JSON.stringify({ credentialMode: 'apikey' }) }).returning().get();

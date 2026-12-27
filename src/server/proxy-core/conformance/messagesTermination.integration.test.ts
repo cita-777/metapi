@@ -63,7 +63,12 @@ async function fixture(platform: keyof typeof pathsByPlatform, onRequest: (respo
   });
   const controller = new AbortController();
   const send = () => harness.send('messages', created.model, created.key.key, true, { body, signal: controller.signal });
-  const check = async (reason: StreamEndReason, failCount: number, httpStatus = 200) => {
+  const check = async (
+    reason: StreamEndReason,
+    failCount: number,
+    expected: { httpStatus: number; downstreamTransport: 'sse' | 'http' } = { httpStatus: 200, downstreamTransport: 'sse' },
+  ) => {
+    const { httpStatus, downstreamTransport } = expected;
     const success = reason === 'completed';
     const { db, schema } = await import('../../db/index.js');
     await vi.waitFor(async () => {
@@ -77,7 +82,8 @@ async function fixture(platform: keyof typeof pathsByPlatform, onRequest: (respo
     });
     const meta = parseProxyLogMetadata(log.errorMessage ?? '');
     expect(meta.protocol).toMatchObject({
-      downstreamProtocol: 'messages', downstreamTransport: 'sse', dispatchCount: 1, streamEndReason: reason,
+      downstreamProtocol: 'messages', downstreamTransport, dispatchCount: 1,
+      streamEndReason: downstreamTransport === 'sse' ? reason : null,
     });
     if (httpStatus === 200) {
       expect(meta.usageSource).toBe('upstream');
@@ -121,12 +127,15 @@ it.each(['stop', 'error', 'eof', 'read', 'abort', 'deadline', 'first-byte'])(
       vi.useRealTimers();
       const response = await pending;
       expect(response.status).toBe(408);
-      expect(await response.text()).toMatch(/first byte timeout/i);
-      expect((await test.check('timeout', 1, 408)).errorMessage).toMatch(/first byte timeout/i);
+      expect(response.headers.get('content-type')?.split(';')[0]).toBe('application/json');
+      expect(await response.json()).toMatchObject({ error: { message: expect.stringMatching(/first byte timeout/i) } });
+      const log = await test.check('timeout', 1, { httpStatus: 408, downstreamTransport: 'http' });
+      expect(log.errorMessage).toMatch(/first byte timeout/i);
       return;
     }
     const response = await pending;
     expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')?.split(';')[0]).toBe('text/event-stream');
     const reader = response.body!.getReader();
     let raw = await readUntil(reader, prefix);
     if (mode === 'abort') {

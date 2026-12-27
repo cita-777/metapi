@@ -259,6 +259,9 @@ describe('代理接口的日志、用量与路由记账', () => {
     await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       ...resolved, status: 'failed', terminationReason: 'upstream_error', isStream: true, httpStatus: 200, estimatedCost: 0.75,
     })));
+    expect(parseProxyLogMetadata(mocks.log.mock.calls[0][0].errorMessage).protocol).toMatchObject({
+      downstreamTransport: 'sse', streamEndReason: 'upstream_error',
+    });
     expect(mocks.success).not.toHaveBeenCalled();
     expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: '/v1/completions' }), 0.75);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -272,6 +275,9 @@ describe('代理接口的日志、用量与路由记账', () => {
     await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       ...resolved, httpStatus: 200, isStream: true, firstByteLatencyMs: expect.any(Number), estimatedCost: 0.75,
     })));
+    expect(parseProxyLogMetadata(mocks.log.mock.calls[0][0].errorMessage).protocol).toMatchObject({
+      downstreamTransport: 'sse', streamEndReason: 'completed',
+    });
     expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({ usage: parsed, upstreamUsagePresent: true }));
   });
 

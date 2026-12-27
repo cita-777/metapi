@@ -6,7 +6,7 @@ import {
 } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { getAdapter } from './platforms/index.js';
-import { fetchModelPricingCatalog, type EstimateProxyCostInput } from './modelPricingService.js';
+import { fetchModelPricingCatalog, getCachedModelEndpointTypes, type EstimateProxyCostInput } from './modelPricingService.js';
 import {
   applyUpstreamEndpointRuntimePreference,
   buildEndpointCapabilityProfile,
@@ -205,7 +205,7 @@ export async function resolveUpstreamEndpointCandidates(
 
   if (prefersNativeEndpoints) return finalizeCandidates(prioritizedPreferredEndpoints);
 
-  const catalog = await fetchModelPricingCatalog({
+  await fetchModelPricingCatalog({
     site: {
       id: context.site.id,
       url: context.site.url,
@@ -213,6 +213,7 @@ export async function resolveUpstreamEndpointCandidates(
     },
     account: {
       id: context.account.id,
+      identityRevision: context.account.identityRevision,
       accessToken: context.account.accessToken ?? null,
       apiToken: context.account.apiToken ?? null,
       extraConfig: context.account.extraConfig,
@@ -221,17 +222,10 @@ export async function resolveUpstreamEndpointCandidates(
     totalTokens: 0,
   }).catch((error) => {
     console.warn('[upstream-endpoint] 查询定价目录失败', error);
-    return null;
   });
-
-  if (!catalog) {
-    return finalizeCandidates(prioritizedPreferredEndpoints);
-  }
-
-  const matched = catalog.models.find((item) =>
-    item.modelName.toLowerCase() === modelName.toLowerCase(),
-  );
-  if (!matched) return finalizeCandidates(prioritizedPreferredEndpoints);
+  // 旧身份的价格结果可能晚到。查询结束后按当前身份取声明，不依赖价格目录里的模型列表。
+  const supportedRaw = getCachedModelEndpointTypes({ ...context, modelName }, 'catalog-order');
+  if (!supportedRaw?.length) return finalizeCandidates(prioritizedPreferredEndpoints);
 
   const shouldIgnoreCatalogOrderingForClaudeMessages = (
     preferMessagesForClaudeModel
@@ -241,7 +235,6 @@ export async function resolveUpstreamEndpointCandidates(
     return finalizeCandidates(prioritizedPreferredEndpoints);
   }
 
-  const supportedRaw = matched.supportedEndpointTypes;
   const hasConcreteEndpointHint = supportedRaw.some((raw) => concreteEndpoint(raw) !== undefined);
   if (forceMessagesFirstForClaudeModel && !hasConcreteEndpointHint) {
     return finalizeCandidates(prioritizedPreferredEndpoints);

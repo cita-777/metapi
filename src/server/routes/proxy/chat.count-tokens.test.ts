@@ -51,6 +51,7 @@ vi.mock('../../services/modelPricingService.js', () => ({
   estimateProxyCost: async () => 0,
   buildProxyBillingDetails: async () => null,
   fetchModelPricingCatalog: async () => null,
+  getCachedModelEndpointTypes: () => undefined,
 }));
 
 vi.mock('../../services/proxyRetryPolicy.js', () => ({

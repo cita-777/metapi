@@ -327,7 +327,7 @@ export async function handleChatSurfaceRequest(
   const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
   const maxRetries = getProxyMaxChannelRetries();
   const failureToolkit = createSurfaceFailureToolkit({
-    isStream,
+    downstreamResponse: reply.raw,
     warningScope: 'chat',
     downstreamPath,
     maxRetries,

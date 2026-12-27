@@ -63,19 +63,26 @@ function parseProxyProtocol(raw) {
 
 export function parseProxyLogMetadata(rawMessage) {
   const prefix = rawMessage.match(proxyProtocolPrefix);
-  const protocol = prefix && parseProxyProtocol(prefix[1]);
+  if (!prefix) return parseProxyLogFields(rawMessage);
+  return {
+    protocol: parseProxyProtocol(prefix[1]),
+    ...parseProxyLogFields(rawMessage.slice(prefix[0].length)),
+  };
+}
+
+// 上游原文只能复用旧标签。只有读取已存储的日志时才解析首段协议记录。
+export function parseProxyLogFields(rawMessage) {
   const clientMatch = rawMessage.match(/\[client:([^\]]+)\]/i);
   const sessionMatch = rawMessage.match(/\[session:([^\]]+)\]/i);
   const downstreamMatch = rawMessage.match(/\[downstream:([^\]]+)\]/i);
   const upstreamMatch = rawMessage.match(/\[upstream:([^\]]+)\]/i);
   const usageMatch = rawMessage.match(/\[usage:([^\]]+)\]/i);
-  const messageText = rawMessage.slice(prefix?.[0].length ?? 0).replace(
+  const messageText = rawMessage.replace(
     /^\s*(?:\[(?:client|session|downstream|upstream|usage):[^\]]+\]\s*)+/i,
     '',
   ).trim();
 
   return {
-    ...(protocol ? { protocol } : {}),
     clientKind: clientMatch?.[1]?.trim() || null,
     sessionId: sessionMatch?.[1]?.trim() || null,
     downstreamPath: downstreamMatch?.[1]?.trim() || null,
