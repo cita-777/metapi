@@ -12,6 +12,62 @@ import {
 import { extractGeminiUsage } from './usage.js';
 
 describe('Gemini aggregate/outbound/usage', () => {
+  it('逐候选追加每个解码位置的概率，重复 token 和重复候选列表都保留', () => {
+    const a = { token: 'a', tokenId: 1, logProbability: -0.25 };
+    const b = { token: 'b', tokenId: 2, logProbability: -0.75 };
+    const topA = { candidates: [a] };
+    const topB = { candidates: [b] };
+    const topBoth = { candidates: [a, b] };
+    const first = { candidates: [
+      { index: 0, avgLogprobs: -0.25, logprobsResult: { chosenCandidates: [a], topCandidates: [topA], logProbabilitySum: -0.25 } },
+      { index: 1, logprobsResult: { chosenCandidates: [b], topCandidates: [topB] } },
+    ] };
+    const second = { candidates: [
+      { index: 1, logprobsResult: { chosenCandidates: [b], topCandidates: [topB] } },
+      { index: 0, avgLogprobs: -0.375, logprobsResult: {
+        chosenCandidates: [a, a, b], topCandidates: [topA, topBoth, topB], logProbabilitySum: -1.5,
+      } },
+    ] };
+    const original = structuredClone([first, second]);
+    const state = createGeminiGenerateContentAggregateState();
+    applyGeminiGenerateContentAggregate(state, first);
+    applyGeminiGenerateContentAggregate(state, second);
+    expect(serializeGeminiGenerateContentAggregateResponse(state)).toEqual({ candidates: [
+      { index: 0, avgLogprobs: -0.375, logprobsResult: {
+        chosenCandidates: [a, a, a, b], topCandidates: [topA, topA, topBoth, topB], logProbabilitySum: -1.5,
+      } },
+      { index: 1, logprobsResult: { chosenCandidates: [b, b], topCandidates: [topB, topB] } },
+    ] });
+    expect([first, second]).toEqual(original);
+  });
+
+  it('概率汇总只取上游最近提供的数值，后续空值不覆盖零值', () => {
+    const chosenCandidates = [{ token: 'z', logProbability: 0 }];
+    const result = serializeGeminiGenerateContentAggregateResponse([
+      { candidates: [{ index: 0, avgLogprobs: -1, logprobsResult: { logProbabilitySum: -2 } }] },
+      { candidates: [{ index: 0, avgLogprobs: 0, logprobsResult: { logProbabilitySum: 0, chosenCandidates } }] },
+      { candidates: [{ index: 0, avgLogprobs: null, logprobsResult: { logProbabilitySum: null, chosenCandidates: null } }] },
+      { candidates: [{ index: 0, logprobsResult: null }] },
+    ]);
+    expect(result.candidates).toEqual([{ index: 0, avgLogprobs: 0, logprobsResult: { logProbabilitySum: 0, chosenCandidates } }]);
+  });
+
+  it('同一类别的安全评级取最新整条记录，提示反馈和各个候选独立合并', () => {
+    const early = { category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH', blocked: true };
+    const latest = { category: early.category, probability: 'LOW' };
+    const other = { category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'NEGLIGIBLE' };
+    const payload = serializeGeminiGenerateContentAggregateResponse([
+      { promptFeedback: { safetyRatings: [early, other] }, candidates: [
+        { index: 0, safetyRatings: [early, other] }, { index: 1, safetyRatings: [early] },
+      ] },
+      { promptFeedback: { safetyRatings: [latest] }, candidates: [{ index: 0, safetyRatings: [latest] }] },
+    ]);
+    expect(payload).toEqual({
+      promptFeedback: { safetyRatings: [latest, other] },
+      candidates: [{ index: 0, safetyRatings: [latest, other] }, { index: 1, safetyRatings: [early] }],
+    });
+  });
+
   it('只合并同一候选中相邻且属性相同的文本，保留其他片段的原始顺序', () => {
     const call = { functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'call' };
     const parts = [

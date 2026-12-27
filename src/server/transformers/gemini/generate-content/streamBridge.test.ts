@@ -401,6 +401,53 @@ describe('gemini generate-content stream bridge', () => {
 
 describe('Gemini 流的结束依据', () => {
   const stream = geminiGenerateContentStream;
+
+  it('连续的单候选帧都缺少 index 时合成第 0 个候选', () => {
+    const result = stream.resolveUpstreamBody({
+      raw: 'data: {"candidates":[{"content":{"parts":[{"text":"甲"}]}}]}\n\n'
+        + 'data: {"candidates":[{"content":{"parts":[{"text":"乙"}]},"finishReason":"STOP"}]}',
+      contentType: 'text/event-stream', state: stream.createStreamState(),
+      envelope: { upstream: false, downstream: false }, aggregate: true,
+    });
+    expect(result.failure).toBeUndefined();
+    expect(result.payload).toEqual({ candidates: [
+      { index: 0, content: { role: 'model', parts: [{ text: '甲乙' }] }, finishReason: 'STOP' },
+    ] });
+  });
+
+  it('同帧缺少 index 的多个候选分别等待结束，单候选帧只续写第 0 项', () => {
+    const first = { candidates: [
+      { content: { parts: [{ text: '甲' }] } },
+      { content: { parts: [{ text: '乙' }] } },
+    ] };
+    const next = { candidates: [{ content: { parts: [{ text: '续' }] }, finishReason: 'STOP' }] };
+    const resolve = (events: unknown[]) => stream.resolveUpstreamBody({
+      raw: JSON.stringify(events), contentType: 'application/json',
+      state: stream.createStreamState(), envelope: { upstream: false, downstream: false }, aggregate: true,
+    });
+    expect(resolve([first, next]).failure).toContain('finishReason');
+    const result = resolve([first, next, { candidates: [{ index: 1, finishReason: 'MAX_TOKENS' }] }]);
+    expect(result.failure).toBeUndefined();
+    expect(result.payload).toEqual({ candidates: [
+      { index: 0, content: { role: 'model', parts: [{ text: '甲续' }] }, finishReason: 'STOP' },
+      { index: 1, content: { role: 'model', parts: [{ text: '乙' }] }, finishReason: 'MAX_TOKENS' },
+    ] });
+  });
+
+  it('缺省位置遇到同帧显式 index 时避开已占用的下标，与候选出现顺序无关', () => {
+    const implicit = { content: { parts: [{ text: '无下标' }] } };
+    const explicit = { index: 0, finishReason: 'STOP', content: { parts: [{ text: '有下标' }] } };
+    for (const candidates of [[explicit, implicit], [implicit, explicit]]) {
+      const state = stream.createStreamState();
+      consumeUpstreamSseBuffer(state, `data: ${JSON.stringify({ candidates })}\n\n`);
+      expect(stream.getStreamFailure(state)).toContain('finishReason');
+      expect(serializeGeminiGenerateContentAggregateResponse({ candidates }).candidates).toMatchObject([
+        { index: 0, content: { parts: [{ text: '有下标' }] } },
+        { index: 1, content: { parts: [{ text: '无下标' }] } },
+      ]);
+    }
+  });
+
   it.each(['STOP', 'MAX_TOKENS', 'SAFETY', 'FUTURE_REASON'])('按索引等待所有候选结束，接受 %s', (finishReason) => {
     const state = stream.createStreamState();
     const feed = (candidates: unknown[]) => consumeUpstreamSseBuffer(state, `data: ${JSON.stringify({ candidates })}\n\n`);

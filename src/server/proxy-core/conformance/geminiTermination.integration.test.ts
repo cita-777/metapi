@@ -188,6 +188,40 @@ it.each(['public', 'internal'] as const)('账户强制聚合在 %s 路径不返�
   expect((await checkOutcome(created, 'upstream_error', { stream: false })).errorMessage).toContain('finishReason');
 });
 
+it.each(['public', 'internal'] as const)('账户流转 %s JSON 时分开聚合无下标候选的工具调用、概率和安全评级', async (route) => {
+  const early = { category: 'HARM_CATEGORY_HARASSMENT', probability: 'LOW' };
+  const latest = { ...early, probability: 'HIGH' };
+  const token = { token: 'a', logProbability: -0.5 };
+  const call = { functionCall: { id: 'lookup_1', name: 'lookup', args: {} }, thoughtSignature: 'signature' };
+  const first = { content: { parts: [{ text: 'a' }] }, logprobsResult: { chosenCandidates: [token] } };
+  const raw = frame({ response: {
+    promptFeedback: { safetyRatings: [early] },
+    candidates: [
+      { ...first, safetyRatings: [early] },
+      { content: { parts: [call] }, safetyRatings: [early] },
+    ],
+  } }) + frame({ response: {
+    promptFeedback: { safetyRatings: [latest] },
+    candidates: [
+      { ...first, safetyRatings: [latest], finishReason: 'MAX_TOKENS' },
+      { finishReason: 'STOP' },
+    ], usageMetadata,
+  } });
+  const created = await fixture((res) => res.writeHead(200, sse).end(raw), 'antigravity');
+  const response = await request(created, route, false);
+  const expected = {
+    promptFeedback: { safetyRatings: [latest] }, usageMetadata,
+    candidates: [
+      { index: 0, content: { role: 'model', parts: [{ text: 'aa' }] }, finishReason: 'MAX_TOKENS',
+        logprobsResult: { chosenCandidates: [token, token] }, safetyRatings: [latest] },
+      { index: 1, content: { role: 'model', parts: [call] }, finishReason: 'STOP', safetyRatings: [early] },
+    ],
+  };
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(route === 'internal' ? { response: expected } : expected);
+  await checkOutcome(created, 'completed', { stream: false });
+});
+
 it.each(['gemini', 'new-api', 'antigravity'])('%s 非法 JSON 只返回通用 502', async (platform) => {
   const created = await fixture((res) => res.writeHead(200, { 'content-type': 'application/json' }).end('private upstream detail'), platform);
   const response = await request(created, 'public', false);

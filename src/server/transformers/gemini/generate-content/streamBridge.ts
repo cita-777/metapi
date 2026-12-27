@@ -4,7 +4,7 @@ import {
   applyGeminiGenerateContentAggregate,
   applyGeminiUsageSummary,
   createGeminiGenerateContentAggregateState,
-  geminiCandidateIndex,
+  indexedGeminiCandidates,
   type GeminiGenerateContentAggregateState,
 } from './aggregator.js';
 import { serializeGeminiGenerateContentAggregateResponse } from './responseBridge.js';
@@ -196,9 +196,14 @@ function createStreamState() {
 type GeminiStreamState = ReturnType<typeof createStreamState>;
 type GeminiUsageState = Pick<GeminiStreamState, 'usage'> & Partial<Pick<GeminiStreamState, 'completion'>>;
 
-function observeCandidate(completion: GeminiStreamState['completion'], rawIndex: unknown, finishReason: unknown) {
-  const index = geminiCandidateIndex(rawIndex);
-  if (!completion.candidates.get(index)) completion.candidates.set(index, !!asNonEmptyString(finishReason));
+function observeCandidates(
+  completion: GeminiStreamState['completion'],
+  candidates: unknown[],
+  finishField: 'finishReason' | 'finish_reason',
+) {
+  for (const [index, candidate] of indexedGeminiCandidates(candidates)) {
+    if (!completion.candidates.get(index)) completion.candidates.set(index, !!asNonEmptyString(candidate[finishField]));
+  }
 }
 
 function hasBlockingFeedback(feedback: unknown): boolean {
@@ -215,10 +220,7 @@ function observePayload(state: GeminiUsageState, payload: unknown): void {
     if (!completion || !isRecord(item)) continue;
     completion.error ??= getGeminiStreamError([item]);
     completion.blocked ||= hasBlockingFeedback(item.promptFeedback);
-    if (!Array.isArray(item.candidates)) continue;
-    for (const candidate of item.candidates) {
-      if (isRecord(candidate)) observeCandidate(completion, candidate.index, candidate.finishReason);
-    }
+    if (Array.isArray(item.candidates)) observeCandidates(completion, item.candidates, 'finishReason');
   }
 }
 
@@ -397,7 +399,7 @@ export const geminiGenerateContentStream = {
   applySsePayloadsToAggregate,
   consumeUpstreamSseBuffer,
   createStreamState,
-  observeCandidate,
+  observeCandidates,
   getStreamFailure,
   readUpstreamSse,
   getStreamError: getGeminiStreamError,
