@@ -1,4 +1,5 @@
 import { ensureResponseId } from './responseId.js';
+import { geminiUsageDetails } from '../usage.js';
 import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
 import {
   normalizeUpstreamFinalResponse,
@@ -277,6 +278,7 @@ function buildResponsesUsagePayload(
     input_tokens: usage.promptTokens,
     output_tokens: usage.completionTokens,
     total_tokens: usage.totalTokens,
+    ...geminiUsageDetails(usage, 'responses'),
     ...(usage.inputTokensDetails ?? syntheticUsageDetails.inputTokensDetails
       ? { input_tokens_details: cloneJsonValue(usage.inputTokensDetails ?? syntheticUsageDetails.inputTokensDetails) }
       : {}),

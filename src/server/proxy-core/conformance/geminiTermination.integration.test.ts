@@ -176,6 +176,32 @@ it.each(['', frame(partial)])('流内错误只转发一次，已写入后不重�
   expect((await checkOutcome(created, 'upstream_error', { metered: !!prefix })).errorMessage).toContain('busy');
 });
 
+it.each(['internal', 'aggregate'] as const)('Antigravity 错误流在 %s 路径保留错误帧中的思考和缓存用量', async (route) => {
+  const raw = frame({ response: {
+    candidates: partial.candidates, usage_metadata: { prompt_token_count: 19, cached_content_token_count: 5 },
+  } }) + frame({ response: {
+    error: { code: 503, message: 'busy' }, usage_metadata: {
+      candidates_token_count: 6, thoughts_token_count: 3, total_token_count: 28,
+    },
+  } });
+  const created = await fixture((res) => res.writeHead(200, sse).end(raw), 'antigravity');
+  if (route === 'internal') {
+    expect(await (await request(created, 'internal')).text()).toBe(raw);
+  } else {
+    const response = await harness.send('chat', created.model, created.key.key);
+    expect(response.status).toBe(502);
+    await response.text();
+  }
+  await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1));
+  const [log] = await created.logs();
+  expect(sends).toBe(1);
+  expect(log).toMatchObject({
+    status: 'failed', promptTokens: 19, completionTokens: 9, totalTokens: 28, estimatedCost: 0.000056,
+  });
+  expect(JSON.parse(log.billingDetails!).usage).toMatchObject({ billablePromptTokens: 14, cacheReadTokens: 5 });
+  await expectKeyCost(created, 0.000056);
+});
+
 it('空流在发出响应前明确失败', async () => {
   const created = await fixture((res) => res.writeHead(200, sse).end());
   const response = await request(created);

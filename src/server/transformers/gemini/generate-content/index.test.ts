@@ -839,7 +839,7 @@ describe('extractGeminiUsage', () => {
     })).toEqual({
       promptTokens: 11,
       completionTokens: 10,
-      totalTokens: 18,
+      totalTokens: 21,
       cachedTokens: 5,
       cacheReadTokens: 5,
       cacheCreationTokens: 0,

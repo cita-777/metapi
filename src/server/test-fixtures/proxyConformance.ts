@@ -161,7 +161,7 @@ export function useProxyConformance() {
   /** 等待恰好一条成功日志，并核对用量来源、费用明细和下游密钥累计。 */
   async function expectBilledOnce(
     { key, logs }: Awaited<ReturnType<typeof fixture>>,
-    { channelId, stream, usage }: { channelId: number; stream: boolean; usage: ExpectedUsage },
+    { channelId, stream, usage, cost = 0.000008 }: { channelId: number; stream: boolean; usage: ExpectedUsage; cost?: number },
   ) {
     const { db, schema } = database;
     await vi.waitFor(async () => {
@@ -172,7 +172,7 @@ export function useProxyConformance() {
       }]);
       const log = attempts[0];
       expect(parseProxyLogMessageMeta(log.errorMessage ?? '').usageSource).toBe('upstream');
-      expect(log.estimatedCost).toBeCloseTo(0.000008, 10);
+      expect(log.estimatedCost).toBeCloseTo(cost, 10);
       expect(JSON.parse(log.billingDetails)).toMatchObject({
         usage, breakdown: { totalCost: log.estimatedCost },
       });
