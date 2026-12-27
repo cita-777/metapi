@@ -15,13 +15,39 @@ Messages 同时最多打开一个内容块，每个工具只开一次。按首�
 
 Responses 的 `custom_tool_call` 输入是自由文本，JSON 对象之后仍可有后缀。按归一化后的调用槽位记录类型和完成状态，即使完成帧没有新增参数也要生效。收到 `response.custom_tool_call_input.done`、`response.output_item.done` 或正常结束后，Messages 一次性输出对象。流式与非流式都保留对象输入，其他输入用 `{ "value": "原文" }` 包装，保留引号和空白。Chat 仍按原文发送分片。
 
-混合流也按 SSE 事件名识别结束帧，保留 `stop_reason`。正常结束时为缺少停止帧的原生块补齐 `content_block_stop`，排空队列后只发一次 `message_delta` 和 `message_stop`。已打开的工具参数残缺时不补停止帧，不交付后续内容，也不宣告消息完成。
+混合流也按 SSE 事件名识别结束帧，保留 `stop_reason`。正常结束时只为完整的原生块补齐 `content_block_stop`，排空队列后只发一次 `message_delta` 和 `message_stop`。原生工具收到显式停止帧、参数分片构成完整对象或开始帧自带非空对象时才算完整。开始帧的 `input: {}` 只是占位，显式停止的无参工具和分片传入的 `{}` 均有效。工具残缺时不补停止帧，不交付排队的后续内容，也不宣告消息完成。
 
 上游报错、读取异常或缺少结束帧时，不补消息结束帧或原生块停止帧。已打开的转换工具收全后先关闭，再交付排队的非工具内容和思考签名。未打开的完整调用直接跳过。遇到已打开或未打开的残缺调用，都不再交付后续内容。
 
 回归测试见 `anthropic/messages/toolArguments.test.ts`、`openai/chat/proxyStream.test.ts` 和 `src/server/proxy-core/conformance/protocol.integration.test.ts`。
 
 对非测试源码，检查 `transformers-route-blind` 和 `transformers-runtime-import`（`scripts/dev/repo-drift-check.ts:227`、`scripts/dev/repo-drift-check.ts:234`）。新增转换用例直接传入协议数据；端点是否重试由 [编排层](proxy-runtime.md) 的测试验证。
+
+## Messages 流式输出与结束判定
+
+`toolArguments.test.ts` 中「后到的完整工具不能越过等待首个调用的正文」的输入输出顺序如下。表中省略固定的消息字段。
+
+| Chat 输入帧 | Messages 按发送顺序输出 |
+| --- | --- |
+| `call_a` 的首片 `{"a":` | `message_start`，打开工具块 0，发送 `input_json_delta` 首片 |
+| 正文 `before`，下一帧为 `call_b` 的完整参数 `{"b":2}` | 两帧依次排队，没有新输出 |
+| `call_a` 的尾片 `1}` | 发送尾片并停止块 0，打开正文块 1，发送 `before` |
+| `finish_reason: tool_calls` | 关闭正文，打开工具块 2，发送 `call_b` 的参数并停止该块，最后发送 `message_delta`（`tool_use`）和 `message_stop` |
+
+下表适用于 `/v1/messages` 收到上游 SSE 的情形。整包 JSON 回退沿用原有转换。Chat 聚合按工具序号存储，最终按数值升序输出，跳过未出现的序号。
+
+| 上游信号 | 结果与下游行为 |
+| --- | --- |
+| Messages 的 `message_stop` | 正常完成。`message_delta.stop_reason` 单独出现不能完成消息。 |
+| Chat 返回已识别的非错误 `finish_reason`，不要求后续 `[DONE]` | 立即发送消息结束帧。若结束帧没有用量，另读紧随的用量帧用于结算。 |
+| Chat 只有 `[DONE]` | 兼容为正常结束，沿用只收尾完整工具的行为，不合成 `message_delta` 或 `message_stop`。 |
+| Responses 的 `response.completed` | 状态为 `completed` 或缺省时正常完成。明确未完成的状态、`response.incomplete` 和 `response.failed` 均记失败。 |
+| 上游报错、读失败、无结束标记就关闭，或结束时工具输入残缺 | `failed / upstream_error`，不补成功结束帧。单独的 `[DONE]` 不能替代 Messages 或 Responses 的结束帧。 |
+| 客户端取消、首字节超时或总时限到期 | 分别记录 `client_abort` 或 `timeout`。取消和总时限不扣通道健康分。首字节超时沿用尝试失败和重试规则。 |
+
+流失败时清除本次尝试的粘性绑定，已发出内容后不再重放或切换通道，已收到的用量只结算一次。日志的 `terminationReason` 和协议明细的 `streamEndReason` 必须一致。
+
+Chat 尾部用量通常紧邻结束帧，允许最多 250 毫秒接收下一次网络传输，遇到用量、`[DONE]`、关闭或错误就停止。此时下游已结束，后到的用量无法回写 `message_delta.usage`，等待期间的异常不改变成功结果。HTTP 回归见 `proxy-core/conformance/messagesTermination.integration.test.ts`。
 
 ## Responses 多轮工具调用
 

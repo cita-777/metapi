@@ -32,7 +32,10 @@ type NativeBlock = {
   input?: AnthropicStreamPayload | string;
 };
 type MessagesStreamEvent = AnthropicExtendedStreamEvent & { nativeFrame?: NativeFrame; nativeStopReason?: string };
-type MessagesStreamContext = StreamTransformContext & { nativeBlocks?: Map<number, NativeBlock> };
+type MessagesStreamContext = StreamTransformContext & {
+  nativeBlocks?: Map<number, NativeBlock>;
+  nativeStopReason?: string;
+};
 type ContentEvent = Pick<AnthropicExtendedStreamEvent,
   'anthropic' | 'contentDelta' | 'reasoningDelta' | 'reasoningSignature' | 'redactedReasoningContent'
 > & { native?: NativeBlock };
@@ -436,8 +439,18 @@ function hasCompleteToolInput(
   return hasClosedFunctionInput(context, args, delta) && isRecord(parseJsonSafe(args));
 }
 
-function hasIncompleteNativeInput({ tool, input }: NativeBlock): boolean {
-  return tool && !isRecord(typeof input === 'string' ? parseJsonSafe(input) : input);
+function hasIncompleteNativeInput({ tool, input, stopped }: NativeBlock): boolean {
+  if (!tool || stopped) return false;
+  // start 里的 {} 只是占位。参数分片明确传入的 {} 才是完整对象。
+  return typeof input === 'string' ? !isRecord(parseJsonSafe(input)) : !input || !Object.keys(input).length;
+}
+
+function hasUnfinishedTool(stream: MessagesStreamContext, context: ExtendedClaudeDownstreamContext): boolean {
+  if (context.activeToolSlot != null) return true;
+  for (const block of stream.nativeBlocks?.values() ?? []) {
+    if (hasIncompleteNativeInput(block)) return true;
+  }
+  return false;
 }
 
 // 没有原生 start 的独立增量仍走已有转换，例如 Chat 思考之后的 signature_delta。
@@ -448,10 +461,10 @@ function isNativeBlockFrame(stream: MessagesStreamContext, name: string, payload
 }
 
 // 原生块在队列中只占一个位置。它的源索引与 Chat 工具槽位各自独立。
-function enqueueNativeFrame(
+function trackNativeFrame(
   stream: MessagesStreamContext,
-  queue: Set<number | ContentEvent>,
   frame: NativeFrame,
+  queue?: Set<number | ContentEvent>,
 ): void {
   const source = normalizeBlockIndex(frame.payload.index) ?? 0;
   const blocks = stream.nativeBlocks ??= new Map<number, NativeBlock>();
@@ -459,16 +472,17 @@ function enqueueNativeFrame(
     const block = frame.payload.content_block;
     const kind = isRecord(block) ? asTrimmedString(block.type) : '';
     const native: NativeBlock = {
-      frames: [frame], stopped: false, tool: kind === 'tool_use' || kind.endsWith('_tool_use'),
+      frames: queue ? [frame] : [], stopped: false, tool: kind === 'tool_use' || kind.endsWith('_tool_use'),
     };
+    if (!queue && !native.tool) return;
     if (native.tool && isRecord(block) && isRecord(block.input)) native.input = block.input;
     blocks.set(source, native);
-    queue.add({ native });
+    queue?.add({ native });
     return;
   }
   const native = blocks.get(source);
   if (!native) return;
-  native.frames.push(frame);
+  if (queue) native.frames.push(frame);
   const delta = frame.payload.delta;
   if (native.tool && isRecord(delta) && delta.type === 'input_json_delta') {
     // 首个非空分片取代 start 里的占位对象，后续分片只追加到本块。
@@ -562,7 +576,7 @@ function flushOutput(
     queue.add({ anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent });
   }
   if (contentDelta) queue.add({ contentDelta });
-  if (event.nativeFrame) enqueueNativeFrame(stream, queue, event.nativeFrame);
+  if (event.nativeFrame) trackNativeFrame(stream, event.nativeFrame, queue);
   if (event.finishReason === 'error') return events;
 
   const ready = (slot: number) => hasCompleteToolInput(stream, context, slot, slot === scanSlot ? scannedDelta : undefined);
@@ -940,11 +954,14 @@ function normalizeAnthropicRawEvent(
 
   if (type === 'message_delta' && isRecord(payload.delta)) {
     const nativeStopReason = asTrimmedString(payload.delta.stop_reason ?? payload.stop_reason);
-    return { finishReason: normalizeStopReason(nativeStopReason) ?? nativeStopReason, nativeStopReason };
+    if (normalizeStopReason(nativeStopReason) === 'error') return { finishReason: 'error' };
+    // 混合流也必须等到 message_stop，不能从 stop_reason 推断上游已经收尾。
+    if (nativeStopReason) context.nativeStopReason = nativeStopReason;
+    return {};
   }
 
   if (type === 'message_stop') {
-    return { done: true };
+    return { done: true, nativeStopReason: context.nativeStopReason };
   }
 
   return null;
@@ -959,7 +976,7 @@ export type AnthropicConsumedSseEvent = {
 
 export function consumeAnthropicSseEvent(
   eventBlock: { event: string; data: string },
-  streamContext: StreamTransformContext,
+  streamContext: MessagesStreamContext,
   downstreamContext: ClaudeDownstreamContext,
   fallbackModel: string,
 ): AnthropicConsumedSseEvent {
@@ -978,6 +995,12 @@ export function consumeAnthropicSseEvent(
       ? eventBlock.event
       : (isAnthropicRawSseEventName(payloadType) ? payloadType : '');
 
+    // 带错误的普通帧交由代理统一生成错误事件，不能先把 message_stop 写给客户端。
+    if (claudeEventName !== 'error' && (isRecord(parsedPayload.error) || payloadType === 'error'
+      || eventBlock.event === 'response.failed')) {
+      return { handled: false, lines: [], done: false, parsedPayload };
+    }
+
     // 有序转换开始后，SSE 事件名也要保留。部分上游不会在 data 中重复 type。
     if (context.nextContentBlockIndex && isNativeBlockFrame(streamContext, claudeEventName, parsedPayload)) {
       const nativeFrame = { name: claudeEventName, payload: parsedPayload };
@@ -989,6 +1012,13 @@ export function consumeAnthropicSseEvent(
       };
     }
     if (claudeEventName && (!context.nextContentBlockIndex || claudeEventName === 'ping' || claudeEventName === 'error')) {
+      // 直通不缓存原始帧，只跟踪尚未停止的工具。上游结束但输入残缺时不转发消息结束帧。
+      if (isNativeBlockFrame(streamContext, claudeEventName, parsedPayload)) {
+        trackNativeFrame(streamContext, { name: claudeEventName, payload: parsedPayload });
+      }
+      if (claudeEventName === 'message_stop' && hasUnfinishedTool(streamContext, context)) {
+        return { handled: true, lines: [], done: true, parsedPayload };
+      }
       syncAnthropicRawStreamStateFromEvent(
         claudeEventName,
         parsedPayload,
@@ -1014,6 +1044,7 @@ export function consumeAnthropicSseEvent(
 }
 
 export const anthropicMessagesStream = {
+  hasUnfinishedTool,
   createContext(modelName: string): StreamTransformContext {
     return createStreamTransformContext(modelName);
   },
