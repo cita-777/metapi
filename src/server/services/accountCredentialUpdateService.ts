@@ -10,6 +10,7 @@ import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { getAdapter } from './platforms/index.js';
 import type { ApiTokenListObserver } from './platforms/base.js';
 import { prepareAccountTokenVerification } from './accountTokenVerification.js';
+import { AccountVerificationError } from './accountVerificationDiagnostics.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 import { extractBearerToken } from '../shared/headers.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
@@ -31,8 +32,11 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   if (!adapter) throw new ResourceIdentityError(400, `不支持的平台：${site.platform}`);
   const baseExtraConfig = input.updates?.extraConfig === undefined ? account.extraConfig : input.updates.extraConfig;
   const proxyUrl = getProxyUrlFromExtraConfig(baseExtraConfig);
+  const previousUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
+  // New API 用户名末尾的数字不能当成已填写的 ID，否则首次补填会被提示为不匹配。
   const verification = prepareAccountTokenVerification(
-    site, adapter, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
+    site, adapter, input.accessToken, input.platformUserId ?? (adapter.platformName === 'new-api'
+      ? previousUserId : resolvePlatformUserId(account.extraConfig, account.username)),
   );
   // 只有验证时未读取清单才需要回退。读过但无法确认缺失时，保留原 Key。
   let keyRemovedUpstream: boolean | undefined;
@@ -42,13 +46,13 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
       && !tokens.some(({ key }) => normalizeTokenForDisplay(extractBearerToken(key)) === selected);
   };
   const verified = await withAccountProxyOverride(proxyUrl, () => verification.verifyReplacement(onApiTokens)).catch((error: unknown) => {
+    if (error instanceof AccountVerificationError) throw error;
     throw new ResourceIdentityError(400, error instanceof Error ? error.message : '新的 Token 验证失败：请提供可用的 Session Token');
   });
   const managed = usesManagementKey(site.platform);
   if (managed && verified.tokenType !== 'session') throw new ResourceIdentityError(400, '这是普通 API Key，请切换到 API Key 模式');
   if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');
   const username = verified.userInfo?.username?.trim() || account.username;
-  const previousUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
   const platformUserId = resolveVerifiedPlatformUserId(verified.platformUserId, input.platformUserId ?? previousUserId, username);
   const samePrincipal = managed
     ? !!verified.managementPrincipal && parseRecordOrEmpty(account.extraConfig).managementPrincipal === verified.managementPrincipal
@@ -75,6 +79,7 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     : (sameIdentity || managed) && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null
       : currentApiToken || verified.apiToken?.trim() || null;
   const status = input.reactivate ? 'active' : input.updates?.status ?? account.status ?? 'active';
+  const refresh = status !== 'disabled';
   if (!sameIdentity) {
     const result = await commitVerifiedAccountIdentity(account, site, {
       operationKey: randomUUID(), expectedRevision: account.identityRevision, credentialMode: 'session',
@@ -83,7 +88,7 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
       displayMetadata: getAccountDisplayMetadata(baseExtraConfig),
       metadataUpdates: { checkinEnabled: input.updates?.checkinEnabled, unitCost: input.updates?.unitCost, isPinned: input.updates?.isPinned, sortOrder: input.updates?.sortOrder },
     });
-    const convergence = await convergeAccountMutation({ accountId: account.id, expectedIdentityRevision: result.revision, preferredApiToken: managed ? null : apiToken, defaultTokenSource: 'sync', refreshBalance: true, refreshModels: true, rebuildRoutes: true, continueOnError: true });
+    const convergence = await convergeAccountMutation({ accountId: account.id, expectedIdentityRevision: result.revision, preferredApiToken: managed ? null : apiToken, defaultTokenSource: 'sync', refreshBalance: refresh, refreshModels: refresh, rebuildRoutes: true, continueOnError: true });
     const saved: Account | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, result.revision))).get();
     if (!saved) throw new ResourceIdentityError(409, '本次身份更新已提交，但连接身份随后再次变更，请重新读取');
     return { account: saved, convergence, identityChanged: true, apiTokenFound: Boolean(apiToken) };
@@ -93,6 +98,6 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     extraConfig: mergeAccountExtraConfig(baseExtraConfig, { credentialMode: 'session', ...(platformUserId !== undefined ? { platformUserId } : {}), ...(sub2apiAuth ? { sub2apiAuth } : {}) }),
   };
   const preferredApiToken = input.updates?.apiToken !== undefined ? apiToken : currentApiToken ? undefined : verified.apiToken?.trim() || undefined;
-  const result = await applyAccountUpdateWorkflow({ accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site, verifiedPlatformUserId: platformUserId, updates, preferredApiToken, preferredApiTokenChosenByUser: input.updates?.apiToken !== undefined, refreshModels: true, continueOnError: true });
+  const result = await applyAccountUpdateWorkflow({ accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site, verifiedPlatformUserId: platformUserId, updates, preferredApiToken, preferredApiTokenChosenByUser: input.updates?.apiToken !== undefined, refreshModels: refresh, continueOnError: true });
   return { ...result, identityChanged: false, apiTokenFound: Boolean(apiToken) };
 }

@@ -17,6 +17,7 @@ import {
   NEW_API_INVALID_PROFILE,
 } from '../alertRules.js';
 import { readCheckinRewardAmount } from '../checkinRewardParser.js';
+import { INVALID_ACCESS_TOKEN, resolveProfileFailureReason } from '../accountVerificationDiagnostics.js';
 import { formatLocalDate } from '../localTimeService.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import {
@@ -79,7 +80,6 @@ const STATUS_CACHE_LIMIT = 128;
 const CHECKIN_PATH = '/api/user/checkin';
 const SIGN_IN_PATH = '/api/user/sign_in';
 const CHECKIN_TIMEOUT_MS = 12_000;
-const INVALID_ACCESS_TOKEN = '访问令牌无效或已过期';
 const CHECKIN_DISABLED = '站点未开启签到';
 const CHECKIN_ID_MISMATCH = '用户 ID 与登录用户不匹配，请核对连接';
 const UNKNOWN_CHECKIN = '无法确认签到状态，未提交签到';
@@ -232,11 +232,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const parts = token.split('.');
       if (parts.length !== 3) return null;
       const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
-      if (typeof payload?.id === 'number') return payload.id;
-      if (typeof payload?.sub === 'string' || typeof payload?.sub === 'number') {
-        const n = Number.parseInt(String(payload.sub), 10);
-        if (!Number.isNaN(n)) return n;
-      }
+      return this.extractLoginUserId({ id: payload?.id }) ?? this.extractLoginUserId({ id: payload?.sub }) ?? null;
     } catch {}
     return null;
   }
@@ -402,21 +398,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   private buildUserIdProbeCandidates(token: string): number[] {
-    const candidates: number[] = [];
-    const push = (value: number | null) => {
-      if (typeof value !== 'number' || Number.isNaN(value) || value <= 0) return;
-      if (!candidates.includes(value)) candidates.push(value);
-    };
-
-    push(this.tryDecodeUserId(token));
-    for (const guessed of this.extractLikelyUserIds(token)) {
-      push(guessed);
-    }
-    for (const id of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 50, 100, 8899, 11494]) {
-      push(id);
-    }
-
-    return candidates;
+    const jwtId = this.tryDecodeUserId(token);
+    const ids = this.extractLikelyUserIds(token);
+    return jwtId ? [...new Set([jwtId, ...ids])] : ids;
   }
 
   private parseGroupKeys(payload: any): string[] {
@@ -592,33 +576,37 @@ export class NewApiAdapter extends BasePlatformAdapter {
     token: string,
     platformUserId?: number,
     onFailureMessage?: (message: string) => void,
+    signal?: AbortSignal,
   ): Promise<any | null> {
     for (const cookie of this.buildCookieCandidates(token)) {
+      signal?.throwIfAborted();
       try {
         const headers: Record<string, string> = { Cookie: cookie };
         this.appendUserIdCompatibilityHeaders(headers, platformUserId);
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers });
-        if (res?.success && res?.data) return res;
-        if (typeof res?.message === 'string' && res.message.trim()) {
-          onFailureMessage?.(res.message.trim());
-        }
+        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers, signal });
+        if (res?.success === true && isRecord(res.data)) return res;
+        const message = newApiResponseMessage(res);
+        if (message) onFailureMessage?.(message);
       } catch {}
     }
+    signal?.throwIfAborted();
     return null;
   }
 
-  private async probeUserIdByCookie(baseUrl: string, token: string): Promise<number | null> {
+  private async probeUserIdByCookie(baseUrl: string, token: string, signal?: AbortSignal): Promise<number | null> {
     const candidates = this.buildUserIdProbeCandidates(token);
     for (const cookie of this.buildCookieCandidates(token)) {
       for (const id of candidates) {
+        signal?.throwIfAborted();
         try {
           const headers: Record<string, string> = { Cookie: cookie };
           this.appendUserIdCompatibilityHeaders(headers, id);
-          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers });
-          if (res?.success && res?.data) return id;
+          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers, signal });
+          if (res?.success === true && isRecord(res.data)) return this.extractLoginUserId(res) ?? id;
         } catch {}
       }
     }
+    signal?.throwIfAborted();
     return null;
   }
 
@@ -626,8 +614,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
     baseUrl: string,
     token: string,
     currentUserId?: number | null,
+    signal?: AbortSignal,
   ): Promise<number | null> {
-    const probed = await this.probeUserIdByCookie(baseUrl, token);
+    const probed = await this.probeUserIdByCookie(baseUrl, token, signal);
     if (!probed) return null;
     if (typeof currentUserId === 'number' && currentUserId > 0 && probed === currentUserId) {
       return null;
@@ -669,7 +658,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       };
       const result = await byCookie(userId);
       if (result) return result;
-      const alternateId = !signal.aborted && await this.probeAlternateUserIdByCookie(baseUrl, accessToken, userId);
+      const alternateId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, userId, signal);
       if (alternateId) {
         const retry = await byCookie(alternateId);
         if (retry) return retry;
@@ -689,6 +678,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   private async getOpenAiModels(
     baseUrl: string, token: string, contextSourceScope?: string, onFailure?: ModelReadFailure,
+    signal?: AbortSignal,
   ): Promise<string[] | null> {
     if (isNewApiAccessToken(token)) return null;
     const sourceScope = contextSourceScope || buildEndpointModelContextLengthScope(baseUrl);
@@ -698,7 +688,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return readModelCandidates([...cookies, null], async (cookie) => {
       const headers = { Authorization: `Bearer ${token}`, ...(cookie && { Cookie: cookie }) };
       const read = async (endpoint: string) => {
-        const { status, data } = await fetchJsonWithShieldCookieRetry(endpoint, { redirect: 'error', headers }, { token });
+        const { status, data } = await fetchJsonWithShieldCookieRetry(endpoint, { redirect: 'error', headers, signal }, { token });
         return status >= 200 && status < 300 ? data : null;
       };
       const payload = await collectModelPages(url, await read(url), 'after', read);
@@ -719,7 +709,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
           headers: this.authHeaders(accessToken, jwtId),
         });
-        if (res?.success && res?.data) return jwtId;
+        if (res?.success === true && isRecord(res.data)) return this.extractLoginUserId(res) ?? jwtId;
       } catch {}
     }
 
@@ -838,10 +828,12 @@ export class NewApiAdapter extends BasePlatformAdapter {
     userId: number | null,
     options?: TokenVerificationOptions,
   ): Promise<TokenVerifyResult> {
-    const apiToken = await this.getApiTokenWithUser(baseUrl, token, userId, options);
+    options?.onProfileResult?.(null);
+    const platformUserId = this.extractLoginUserId(payload) ?? userId;
+    const apiToken = await this.getApiTokenWithUser(baseUrl, token, platformUserId, options);
     return {
       tokenType: 'session',
-      platformUserId: this.extractLoginUserId(payload),
+      platformUserId: platformUserId ?? undefined,
       userInfo: this.parseUserInfo(payload.data),
       balance: parseFiniteNumber(payload.data.quota) === undefined
         ? null
@@ -893,84 +885,52 @@ export class NewApiAdapter extends BasePlatformAdapter {
       return this.buildVerifiedSession(baseUrl, token, profile, userId, options);
     }
 
-    const openAiModels = await this.getOpenAiModels(baseUrl, token).catch(() => null);
+    const signal = options?.signal;
+    const openAiModels = await this.getOpenAiModels(baseUrl, token, undefined, undefined, signal).catch(() => null);
+    signal?.throwIfAborted();
     if (openAiModels?.length) {
       return { tokenType: 'apikey', models: openAiModels };
     }
 
+    const candidates = this.buildUserIdProbeCandidates(token);
+    const supplied = platformUserId !== undefined;
+    let failureReason: TokenVerifyResult['failureReason'];
     let retiredReason: string | undefined;
-    try {
-      const directRes = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      retiredReason = newApiAccessTokenFailure(directRes?.code);
-      if (directRes?.success && directRes?.data) {
-        return await this.buildVerifiedSession(baseUrl, token, directRes, directRes.data.id);
+    const rememberFailure = (message: string) => {
+      const reason = resolveProfileFailureReason(message, supplied);
+      // 不匹配比缺少 ID 更具体，两者都不能被其他凭据形式的拒绝覆盖。
+      if (reason && (!failureReason || failureReason === 'invalid-access-token'
+        || (failureReason === 'needs-user-id' && reason === 'invalid-user-id'))) {
+        failureReason = reason;
+        options?.onProfileResult?.(reason);
       }
+      return reason;
+    };
 
-      if (directRes?.message?.includes('New-Api-User')) {
-        const userId = platformUserId || await this.probeUserId(baseUrl, token);
-        if (userId) {
-          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
-            headers: this.authHeaders(token, userId),
-          });
-          if (res?.success && res?.data) {
-            return await this.buildVerifiedSession(baseUrl, token, res, userId);
-          }
-          if (
-            platformUserId &&
-            typeof res?.message === 'string' &&
-            /娑撳秴灏柊宄緈ismatch/i.test(res.message)
-          ) {
-            return { tokenType: 'unknown' };
-          }
-        }
+    // 仅在站点要求 ID 时补发可从凭据解析出的候选，直接复用验证成功的资料。
+    for (const id of [platformUserId, ...candidates]) {
+      signal?.throwIfAborted();
+      const res = await this.fetchJsonRaw<unknown>(`${baseUrl}/api/user/self`, {
+        headers: this.authHeaders(token, id), signal,
+      }).catch(() => null);
+      if (!isRecord(res)) break;
+      if (res.success === true && isRecord(res.data)) {
+        return this.buildVerifiedSession(baseUrl, token, res, id ?? null, options);
       }
-    } catch {}
-    // 旧版令牌停用后，站点对 Cookie 也会这样回答。旧令牌只有 32 位左右，更长的或带等号的仍按 Cookie 试一次。
+      retiredReason = newApiAccessTokenFailure(res.code);
+      const reason = rememberFailure(newApiResponseMessage(res));
+      if (supplied || retiredReason || !reason || reason === 'invalid-access-token') break;
+    }
+
+    // Bearer 要求 ID 不能排除同一凭据是可用的 Cookie。旧令牌明确停用时沿用原来的处理。
     if (retiredReason && isLegacyNewApiToken(token)) throw new Error(retiredReason);
-
-    const cookieRes = await this.fetchUserSelfByCookie(baseUrl, token, platformUserId);
-    if (cookieRes?.success && cookieRes?.data) {
-      return this.buildVerifiedSession(baseUrl, token, cookieRes, cookieRes.data.id);
+    for (const id of new Set([platformUserId, ...candidates])) {
+      const res = await this.fetchUserSelfByCookie(baseUrl, token, id, rememberFailure, signal);
+      if (res) return this.buildVerifiedSession(baseUrl, token, res, id ?? null, options);
     }
-
-    const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, token, platformUserId);
-    if (cookieUserId) {
-      const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, token, cookieUserId);
-      if (cookieRetry?.success && cookieRetry?.data) {
-        return this.buildVerifiedSession(baseUrl, token, cookieRetry, cookieUserId);
-      }
-    }
-
     if (retiredReason) throw new Error(retiredReason);
+    if (failureReason) return { tokenType: 'unknown', failureReason };
     return { tokenType: 'unknown' };
-  }
-
-  private async probeUserId(baseUrl: string, accessToken: string): Promise<number | null> {
-    const jwtId = this.tryDecodeUserId(accessToken);
-    if (jwtId) {
-      const valid = await this.testUserId(baseUrl, accessToken, jwtId);
-      if (valid) return jwtId;
-    }
-
-    for (const id of this.buildUserIdProbeCandidates(accessToken)) {
-      if (id === jwtId) continue;
-      if (await this.testUserId(baseUrl, accessToken, id)) return id;
-    }
-
-    return null;
-  }
-
-  private async testUserId(baseUrl: string, accessToken: string, userId: number): Promise<boolean> {
-    try {
-      const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
-        headers: this.authHeaders(accessToken, userId),
-      });
-      return res?.success === true && !!res?.data;
-    } catch {
-      return false;
-    }
   }
 
   async checkin(
@@ -1167,7 +1127,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (res?.success && res?.data) {
         return this.readBalance(baseUrl, res.data);
       }
-      rememberFailure(typeof res?.message === 'string' ? res.message : null);
+      rememberFailure(newApiResponseMessage(res));
     } catch (err) {
       rememberFailure(this.formatRequestErrorMessage(err));
     }

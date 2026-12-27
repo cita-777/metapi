@@ -9,7 +9,9 @@ vi.mock('../../services/backgroundTaskService.js', () => ({ startBackgroundTask:
 vi.mock('../../services/accountMutationWorkflow.js', () => ({
   convergeAccountMutation: mocks.converge, rebuildRoutesBestEffort: vi.fn(),
 }));
-vi.mock('../../services/accountVerificationDiagnostics.js', () => ({ diagnoseAccountVerificationFailure: mocks.diagnose }));
+vi.mock(import('../../services/accountVerificationDiagnostics.js'), async (load) => ({
+  ...await load(), diagnoseAccountVerificationFailure: mocks.diagnose,
+}));
 vi.mock('../../services/notifyService.js', () => ({ sendNotification: vi.fn() }));
 
 const origin = 'https://panel.example.test';
@@ -268,9 +270,10 @@ describe('New API 站点级访问令牌验证和保存', () => {
   ])('保留旧凭据的用户 ID 诊断（%s %s）', async (platform, url, credential) => {
     const { db, schema } = database;
     await db.update(schema.sites).set({ platform, url }).where(eq(schema.sites.id, siteId)).run();
+    fetchMock.mockImplementation(async () => Response.json({ success: false, message: 'unknown' }));
     expect((await request(preview, { accessToken: credential })).json()).toMatchObject({ success: false, needsUserId: true });
     expect(mocks.diagnose).toHaveBeenCalledOnce();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
   it('保留独立 API Key 的模型发现，站点令牌误填时不发请求', async () => {

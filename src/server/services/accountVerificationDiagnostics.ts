@@ -1,18 +1,34 @@
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { isRecord } from '../shared/values.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { isCheckinUserMismatch, isTokenExpiredError } from './alertRules.js';
 
-/**
- * Failure categories surfaced by the account verification route.
- *
- * Keep this contract deliberately small: the route maps these categories to
- * its existing response payloads, while this service owns the probing details.
- */
-export type AccountVerificationFailureReason =
-  | 'needs-user-id'
-  | 'invalid-user-id'
-  | 'shield-blocked'
-  | null;
+export const INVALID_ACCESS_TOKEN = '访问令牌无效或已过期';
+const verificationFailures = {
+  'needs-user-id': { needsUserId: true, message: '该站点需要填写用户 ID，请补充站点用户 ID 后重试' },
+  'invalid-user-id': { invalidUserId: true, message: '填写的用户 ID 与当前令牌不匹配，请核对站点用户 ID' },
+  'invalid-access-token': { message: INVALID_ACCESS_TOKEN },
+  'shield-blocked': { shieldBlocked: true, message: '该站点开启了反爬验证，请在目标站点创建 API Key 后导入' },
+} as const;
+
+export type AccountVerificationFailureReason = keyof typeof verificationFailures | null;
+
+/** 仅传递已确认的固定原因，验证和写入接口各自保留原来的 HTTP 状态码。 */
+export class AccountVerificationError extends Error {
+  constructor(readonly reason: NonNullable<AccountVerificationFailureReason>) {
+    super(verificationFailures[reason].message);
+  }
+
+  get response() {
+    return { success: false, ...verificationFailures[this.reason] };
+  }
+}
+
+export function isVerificationTimeoutError(error: unknown): boolean {
+  const name = isRecord(error) ? error.name : '';
+  const message = isRecord(error) ? error.message : error;
+  return /timeout|timed out|abort|超时/i.test(`${name} ${message}`);
+}
 
 export interface AccountVerificationDiagnosticResponse {
   text(): Promise<string>;
@@ -38,6 +54,8 @@ export interface AccountVerificationDiagnosticOptions {
   accessToken: string;
   platformUserId?: number;
   skipRawShieldDetection?: boolean;
+  /** 仅 Session 验证可根据个人资料接口判定访问令牌失效。 */
+  reportInvalidAccessToken?: boolean;
   timeoutMs?: number;
   requestInit?: AccountVerificationRequestInitFactory;
   /** Injectable for deterministic service tests; production uses undici. */
@@ -62,36 +80,16 @@ export interface AccountVerificationDiagnosticResult {
 
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 2_500;
 
-function resolveUserIdFailureReason(
+export function resolveProfileFailureReason(
   message: string,
   hasProvidedUserId: boolean,
-): Exclude<AccountVerificationFailureReason, 'shield-blocked' | null> | null {
-  const lowered = message.trim().toLowerCase();
-  if (!lowered) return null;
-
-  if (
-    lowered.includes('mismatch') ||
-    lowered.includes('not match') ||
-    lowered.includes('invalid user id') ||
-    lowered.includes('wrong user id')
-  ) {
+): AccountVerificationFailureReason {
+  if (isTokenExpiredError({ message, inferStatusFromMessage: false })) return 'invalid-access-token';
+  if (!/new-api-user|user[ _-]?id\b|用户\s*(?:ID|编号)/i.test(message)) return null;
+  if (hasProvidedUserId && (isCheckinUserMismatch(message) || /invalid|wrong|无效|错误/i.test(message))) {
     return 'invalid-user-id';
   }
-
-  if (
-    lowered.includes('missing new-api-user') ||
-    lowered.includes('new-api-user required') ||
-    lowered.includes('requires user id') ||
-    lowered.includes('missing user id')
-  ) {
-    return 'needs-user-id';
-  }
-
-  if (lowered.includes('new-api-user') || lowered.includes('user id')) {
-    return hasProvidedUserId ? 'invalid-user-id' : 'needs-user-id';
-  }
-
-  return null;
+  return 'needs-user-id';
 }
 
 /**
@@ -104,6 +102,7 @@ export function parseAccountVerificationFailureReason(
   options: {
     hasProvidedUserId: boolean;
     skipRawShieldDetection?: boolean;
+    reportInvalidAccessToken?: boolean;
   },
 ): AccountVerificationFailureReason {
   const normalizedContentType = contentType.toLowerCase();
@@ -119,14 +118,12 @@ export function parseAccountVerificationFailureReason(
 
   try {
     const parsed: unknown = JSON.parse(bodyText);
+    if (isRecord(parsed) && parsed.success === true) return null;
     const message = isRecord(parsed) && typeof parsed.message === 'string'
       ? parsed.message
       : '';
-    const userIdReason = resolveUserIdFailureReason(
-      message,
-      options.hasProvidedUserId,
-    );
-    if (userIdReason) return userIdReason;
+    const reason = resolveProfileFailureReason(message, options.hasProvidedUserId);
+    if (reason && (reason !== 'invalid-access-token' || options.reportInvalidAccessToken)) return reason;
     if (
       !skipRawShieldDetection &&
       /shield|challenge|captcha|acw_sc__v2|arg1/i.test(message)
@@ -160,14 +157,12 @@ export function buildAccountVerificationHeaderVariants(
     candidates.add(`token=${raw}`);
   }
 
-  const diagnosticUserId = hasProvidedUserId
-    ? String(platformUserId)
-    : '0';
+  const userHeader: Record<string, string> = hasProvidedUserId ? { 'New-Api-User': String(platformUserId) } : {};
   const headerVariants: Array<Record<string, string>> = [
     {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
-      'New-Api-User': diagnosticUserId,
+      ...userHeader,
     },
   ];
 
@@ -176,9 +171,7 @@ export function buildAccountVerificationHeaderVariants(
       Cookie: cookie,
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
-      ...(hasProvidedUserId
-        ? { 'New-Api-User': diagnosticUserId }
-        : {}),
+      ...userHeader,
     });
   }
 
@@ -245,6 +238,7 @@ export async function diagnoseAccountVerificationFailure(
         {
           hasProvidedUserId,
           skipRawShieldDetection: options.skipRawShieldDetection,
+          reportInvalidAccessToken: options.reportInvalidAccessToken,
         },
       );
       if (reason) {

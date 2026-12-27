@@ -1,5 +1,10 @@
 import { getAdapter } from './platforms/index.js';
-import { withAccountProxyOverride } from './siteProxy.js';
+import { withAccountProxyOverride, withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from './siteProxy.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import {
+  AccountVerificationError, diagnoseAccountVerificationFailure, isVerificationTimeoutError,
+  type AccountVerificationFailureReason,
+} from './accountVerificationDiagnostics.js';
 import { withTimeout } from '../shared/async.js';
 import { NEW_API_ACCESS_TOKEN_TIMEOUT_MS, usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import type { PlatformAdapter, TokenVerificationOptions } from './platforms/base.js';
@@ -12,32 +17,57 @@ export function buildAccountVerifyTimeoutMessage(timeoutMs = ACCOUNT_VERIFY_TIME
 
 /** 预览、新建和换绑各自做一次服务端验证，不跨请求缓存资料或凭据。 */
 export function prepareAccountTokenVerification(
-  site: { platform: string; url: string },
+  site: { platform: string; url: string } & SiteProxyConfigLike,
   adapter: PlatformAdapter,
   token: string,
   platformUserId?: number,
 ) {
   const siteAccessToken = usesNewApiAccessToken(site.platform, token);
   const timeoutMs = siteAccessToken ? NEW_API_ACCESS_TOKEN_TIMEOUT_MS : ACCOUNT_VERIFY_TIMEOUT_MS;
-  const verify = () => adapter.verifyToken(site.url, token, platformUserId);
-  const verifyWithTimeout = async (onApiTokens?: TokenVerificationOptions['onApiTokens']) => {
-    // 验证资料和发现 Key 共用本次截止时间，迟到的结果不能继续发起补全请求。
-    const controller = siteAccessToken ? new AbortController() : undefined;
+  const newApi = normalizePlatformAlias(adapter.platformName || site.platform) === 'new-api';
+  const diagnose = async (apiKeyBaseUrl?: string) => {
+    if (siteAccessToken) return null;
+    const { reason } = await diagnoseAccountVerificationFailure({
+      baseUrl: apiKeyBaseUrl ?? site.url, accessToken: token, platformUserId, skipRawShieldDetection: newApi,
+      reportInvalidAccessToken: newApi && !apiKeyBaseUrl,
+      requestInit: (headers, signal) => withSiteRecordProxyRequestInit(site, { headers, signal, redirect: 'error' }),
+    });
+    return reason ? new AccountVerificationError(reason) : null;
+  };
+  const verify = async (mode: 'preview' | 'create' | 'replace', onApiTokens?: TokenVerificationOptions['onApiTokens']) => {
+    // 换绑时除站点级访问令牌外沿用适配器原有的超时设置。
+    const limited = mode !== 'replace' || siteAccessToken;
+    const controller = limited && newApi ? new AbortController() : undefined;
+    let profileResult: AccountVerificationFailureReason | undefined;
     const run = controller
-      ? () => adapter.verifyToken(site.url, token, platformUserId, { signal: controller.signal, onApiTokens })
-      : verify;
+      ? () => adapter.verifyToken(site.url, token, platformUserId, {
+        signal: controller.signal, onApiTokens, onProfileResult: (reason) => { profileResult = reason; },
+      })
+      : () => adapter.verifyToken(site.url, token, platformUserId);
+    const canDiagnose = !siteAccessToken && (newApi || mode === 'preview');
+    let result;
     try {
-      return await withTimeout(run, timeoutMs, buildAccountVerifyTimeoutMessage(timeoutMs));
+      result = await (limited ? withTimeout(run, timeoutMs, buildAccountVerifyTimeoutMessage(timeoutMs)) : run());
     } catch (error) {
       controller?.abort(error);
+      if (canDiagnose && isVerificationTimeoutError(error)) {
+        if (profileResult) throw new AccountVerificationError(profileResult);
+        if (profileResult === undefined) throw (await diagnose()) ?? error;
+      }
       throw error;
     }
+    if (result?.tokenType === 'unknown' && canDiagnose) {
+      if (result.failureReason) throw new AccountVerificationError(result.failureReason);
+      const failure = await diagnose();
+      if (failure) throw failure;
+    }
+    return result;
   };
   return {
-    skipDiagnostics: siteAccessToken,
-    verify: verifyWithTimeout,
-    // 其他平台更换凭据时沿用适配器原有的超时设置。
-    verifyReplacement: siteAccessToken ? verifyWithTimeout : verify,
+    diagnose,
+    verify: () => verify('create'),
+    verifyPreview: () => verify('preview'),
+    verifyReplacement: (onApiTokens?: TokenVerificationOptions['onApiTokens']) => verify('replace', onApiTokens),
   };
 }
 
