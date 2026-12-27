@@ -1,4 +1,4 @@
-import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
+import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
@@ -624,32 +624,6 @@ function mergeImageGenerationFields(
   }
 }
 
-function computeNovelDelta(existingText: string, incomingDelta: string): string {
-  const replayWindowMinLength = 24;
-  if (!incomingDelta) return '';
-  if (!existingText) return incomingDelta;
-  if (existingText.endsWith(incomingDelta)) {
-    return incomingDelta.length >= replayWindowMinLength ? '' : incomingDelta;
-  }
-  if (incomingDelta.startsWith(existingText)) {
-    return incomingDelta.slice(existingText.length);
-  }
-  if (
-    incomingDelta.length >= replayWindowMinLength
-    && existingText.includes(incomingDelta)
-  ) {
-    return '';
-  }
-
-  const maxOverlap = Math.min(existingText.length, incomingDelta.length);
-  for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
-    if (existingText.slice(-overlap) === incomingDelta.slice(0, overlap)) {
-      return incomingDelta.slice(overlap);
-    }
-  }
-  return incomingDelta;
-}
-
 function applyOriginalResponsesPayload(
   state: OpenAiResponsesAggregateState,
   eventType: string,
@@ -1005,34 +979,29 @@ function applyOriginalResponsesPayload(
 function buildSyntheticMessageEvents(
   state: OpenAiResponsesAggregateState,
   delta: string,
-  chatDelta: boolean,
 ): string[] {
   const textPartState = ensureMessageOutputTextPart(state);
   const { index } = textPartState;
   const lines: string[] = [];
   const currentText = typeof textPartState.part.text === 'string' ? textPartState.part.text : '';
-  const novelDelta = chatDelta ? delta : computeNovelDelta(currentText, delta);
   if (textPartState.itemCreated) {
     lines.push(serializeOutputItemAdded(index, textPartState.item));
   }
   if (textPartState.partCreated) {
     lines.push(serializeContentPartAdded(index, asTrimmedString(textPartState.item.id), 0, textPartState.part));
   }
-  if (novelDelta) {
-    textPartState.part.text = `${currentText}${novelDelta}`;
-    lines.push(serializeSse('response.output_text.delta', {
-      type: 'response.output_text.delta',
-      output_index: index,
-      item_id: textPartState.item.id,
-      delta: novelDelta,
-    }));
-  }
+  textPartState.part.text = currentText + delta;
+  lines.push(serializeSse('response.output_text.delta', {
+    type: 'response.output_text.delta',
+    output_index: index,
+    item_id: textPartState.item.id,
+    delta,
+  }));
   return lines;
 }
 
 function buildSyntheticReasoningEvents(
   state: OpenAiResponsesAggregateState,
-  chatDelta: boolean,
   delta?: string,
   reasoningSignature?: string,
 ): string[] {
@@ -1058,23 +1027,20 @@ function buildSyntheticReasoningEvents(
   );
   const itemId = asTrimmedString(summaryState.item.id);
   const currentText = typeof summaryState.summary.text === 'string' ? summaryState.summary.text : '';
-  const novelDelta = chatDelta ? delta : computeNovelDelta(currentText, delta);
   if (!reasoningState.created && summaryState.created) {
     lines.push(serializeOutputItemAdded(summaryState.index, summaryState.item));
   }
   if (summaryState.partCreated) {
     lines.push(serializeReasoningSummaryPartAdded(summaryState.index, itemId, 0, summaryState.summary));
   }
-  if (novelDelta) {
-    summaryState.summary.text = `${currentText}${novelDelta}`;
-    lines.push(serializeSse('response.reasoning_summary_text.delta', {
-      type: 'response.reasoning_summary_text.delta',
-      item_id: itemId,
-      output_index: summaryState.index,
-      summary_index: 0,
-      delta: novelDelta,
-    }));
-  }
+  summaryState.summary.text = currentText + delta;
+  lines.push(serializeSse('response.reasoning_summary_text.delta', {
+    type: 'response.reasoning_summary_text.delta',
+    item_id: itemId,
+    output_index: summaryState.index,
+    summary_index: 0,
+    delta,
+  }));
   return lines;
 }
 
@@ -1252,14 +1218,10 @@ export function serializeConvertedResponsesEvents(input: {
     );
   }
 
-  const lines: string[] = [];
-  // Chat 增量可以相邻重复。只有其他兼容上游需要对累计窗口补差。
-  const chatDelta = streamContext.chatChoiceIndex !== undefined;
-  if (event.reasoningDelta || event.reasoningSignature) {
-    lines.push(...buildSyntheticReasoningEvents(state, chatDelta, event.reasoningDelta, event.reasoningSignature));
-  }
+  // 累计快照在归一化时已补差。这里的增量即使与上一段重叠也要完整追加。
+  const lines = buildSyntheticReasoningEvents(state, event.reasoningDelta, event.reasoningSignature);
   if (event.contentDelta) {
-    lines.push(...buildSyntheticMessageEvents(state, event.contentDelta, chatDelta));
+    lines.push(...buildSyntheticMessageEvents(state, event.contentDelta));
   }
   lines.push(...buildSyntheticToolEvents(state, event));
   return lines;
@@ -1268,15 +1230,13 @@ export function serializeConvertedResponsesEvents(input: {
 export function flushPendingResponsesText(
   state: OpenAiResponsesAggregateState,
   streamContext: StreamTransformContext,
-  _usage: ResponsesUsageSummary,
+  usage: ResponsesUsageSummary,
 ): string[] {
   // 原生增量已原样交付，不能从归一化副本再补一遍。
   if (state.nativeResponses) return [];
-  // 暂存字符都还没发出，即使与上一段重叠也要完整追加。
-  const { reasoning, content } = flushThinkTaggedText(streamContext.thinkTagParser);
-  const lines = buildSyntheticReasoningEvents(state, true, reasoning);
-  if (content) lines.push(...buildSyntheticMessageEvents(state, content, true));
-  return lines;
+  const event: OpenAiResponsesStreamEvent = {};
+  if (!flushThinkTagDelta(streamContext.thinkTagParser, event)) return [];
+  return serializeConvertedResponsesEvents({ state, streamContext, event, usage });
 }
 
 export function completeResponsesStream(

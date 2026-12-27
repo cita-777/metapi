@@ -164,6 +164,25 @@ describe('chatFormatsCore inline think parsing', () => {
     }, context, 'gpt-test')).toEqual({});
   });
 
+  it.each([
+    { parts: ['plan first\n'] },
+    { parts: ['plan ', 'first'] },
+  ])('Responses 推理快照保留空白，不重复已输出的摘要 $parts', ({ parts }) => {
+    const context = createStreamTransformContext('test');
+    const summary = parts.map((text) => ({ type: 'summary_text', text }));
+    const item = { type: 'reasoning', encrypted_content: 'signature', summary };
+    const frames = [
+      ...parts.flatMap((text, summary_index) => [
+        { type: 'response.reasoning_summary_text.delta', summary_index, delta: text },
+        { type: 'response.reasoning_summary_text.done', summary_index, text },
+      ]),
+      { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ];
+    expect(frames.map((frame) => normalizeUpstreamStreamEvent(frame, context, 'test').reasoningDelta).filter(Boolean))
+      .toEqual(parts);
+  });
+
   it('preserves terminal-only native responses output item payloads in stream normalization', () => {
     const context = createStreamTransformContext('gpt-test');
 

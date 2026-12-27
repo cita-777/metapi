@@ -265,13 +265,61 @@ it('Gemini 在上游错误帧前交付暂存的正文', async () => {
   ]);
 });
 
-it('Messages 转 Responses 时保留暂存结束标签前重复的字符', async () => {
+describe.each([
+  { ending: 'message_stop', tail: [{ type: 'message_stop' }] },
+  { ending: 'message_delta', tail: [{ type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' }] },
+  { ending: 'eof', tail: [] },
+  { ending: 'error', tail: [{ type: 'error', error: { message: 'interrupted' } }] },
+])('Messages 转 Responses，$ending', ({ ending, tail }) => {
   const { frame, path } = sources.find(({ upstream }) => upstream === 'Messages')!;
-  const output = await stream('Responses', [frame('<think>'), frame('<</thi')], 'eof', path);
-  const expected = { content: '', reasoning: '<</thi' };
-  expect(output.at(-1)?.type).toBe('response.completed');
-  expect.soft(collect('Responses', output, true)).toEqual(expected);
+  async function check(frames: object[], expected: { content: string; reasoning: string }) {
+    const output = await stream('Responses', [...frames, ...tail], ending, path);
+    expect(output.at(-1)?.type).toBe(ending === 'error' ? 'response.failed' : 'response.completed');
+    expect.soft(collect('Responses', output, true)).toEqual(expected);
+    expect(collect('Responses', [output.at(-1)!.response!], false)).toEqual(expected);
+  }
+
+  it.each([
+    { chunks: ['Hel', 'lo wor', 'rld'], text: 'Hello worrld' },
+    { chunks: ['1', '10', '0 yuan'], text: '1100 yuan' },
+    { chunks: ['a book', 'keeper'], text: 'a bookkeeper' },
+    { chunks: ['谢', '谢谢你'], text: '谢谢谢你' },
+    { chunks: ['x', 'x', 'x'], text: 'xxx' },
+    { chunks: ['abcdefghijklmnopqrstuvwxyz', 'abcdefghijklmnopqrstuvwxyz'], text: 'abcdefghijklmnopqrstuvwxyz'.repeat(2) },
+  ])('正文和推理逐字保留相邻增量 $text', async ({ chunks, text }) => {
+    await check([
+      ...chunks.map((thinking) => ({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } })),
+      ...chunks.map((text) => ({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text } })),
+    ], { content: text, reasoning: text });
+  });
+
+  it('保留暂存结束标签前重复的字符', async () => {
+    await check([frame('<think>'), frame('<</thi')], { content: '', reasoning: '<</thi' });
+  });
+});
+
+it('Gemini 转 Responses 时逐字保留思考和正文里的重复字符', async () => {
+  const { path, end } = sources.find(({ upstream }) => upstream === 'Gemini')!;
+  const output = await stream('Responses', [
+    ...['谢', '谢谢你'].map((text) => ({ candidates: [{ content: { parts: [{ thought: true, text }, { text }] } }] })),
+    end,
+  ], 'finish', path);
+  const expected = { content: '谢谢谢你', reasoning: '谢谢谢你' };
+  expect(collect('Responses', output, true)).toEqual(expected);
   expect(collect('Responses', [output.at(-1)!.response!], false)).toEqual(expected);
+});
+
+it.each(protocols)('Responses 转 %s 时逐字保留推理增量，完成快照不重复输出', async (protocol) => {
+  const position = { output_index: 0, item_id: 'rs_1', summary_index: 0 };
+  const text = '1100 yuan';
+  const item = { type: 'reasoning', id: position.item_id, summary: [{ type: 'summary_text', text }] };
+  const output = await stream(protocol, [
+    ...['1', '10', '0 yuan'].map((delta) => ({ type: 'response.reasoning_summary_text.delta', ...position, delta })),
+    { type: 'response.reasoning_summary_text.done', ...position, text },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: { status: 'completed', output: [item] } },
+  ], 'finish', '/v1/responses');
+  expect(collect(protocol, output, true)).toEqual({ content: '', reasoning: text });
 });
 
 it('原生 Responses 中断时不重复已直通的残缺标签', async () => {

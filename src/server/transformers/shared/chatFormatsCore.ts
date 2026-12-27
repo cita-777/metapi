@@ -252,8 +252,7 @@ function parseResponsesReasoning(payload: Record<string, unknown>): {
     if (!isNonNullObject(item)) continue;
     if (asTrimmedString(item.type).toLowerCase() !== 'reasoning') continue;
 
-    const parsed = extractTextAndReasoning(item.summary ?? item.content ?? item);
-    const text = joinNonEmpty([parsed.content, parsed.reasoning]);
+    const text = extractResponsesItemText(item);
     if (text) reasoningParts.push(text);
 
     const encrypted = asTrimmedString(item.encrypted_content);
@@ -263,7 +262,7 @@ function parseResponsesReasoning(payload: Record<string, unknown>): {
   }
 
   return {
-    reasoningContent: joinNonEmpty(reasoningParts),
+    reasoningContent: reasoningParts.join('\n\n'),
     ...(reasoningSignature ? { reasoningSignature } : {}),
   };
 }
@@ -524,8 +523,9 @@ function extractResponsesItemText(item: Record<string, unknown>): string {
     return readRawMessageText(item.content ?? item).content;
   }
   if (itemType === 'reasoning') {
-    const parsed = extractTextAndReasoning(item.summary ?? item.content ?? item);
-    return joinNonEmpty([parsed.content, parsed.reasoning]);
+    // 快照要和已发送的增量逐字比较，裁掉首尾空白会让摘要重复输出。
+    const parsed = readRawMessageText(item.summary ?? item.content ?? item);
+    return [parsed.content, parsed.reasoning].filter(Boolean).join('\n\n');
   }
   return '';
 }
@@ -1346,20 +1346,13 @@ function parseUpstreamStreamEvent(
 
   if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_summary_text.done') {
     const outputIndex = extractResponsesOutputIndex(payload);
-    const deltaText = type === 'response.reasoning_summary_text.done'
-      ? (typeof (payload as any).text === 'string' ? (payload as any).text : extractTextAndReasoning(payload.text).content)
-      : (typeof payload.delta === 'string' ? payload.delta : extractTextAndReasoning(payload.delta).content);
-    const previousReasoning = context.responsesReasoningByIndex[outputIndex] || '';
-    const novelDelta = computeNovelResponsesDelta(previousReasoning, deltaText);
-    const nextReasoning = type === 'response.reasoning_summary_text.done'
-      ? (deltaText || previousReasoning)
-      : `${previousReasoning}${novelDelta}`;
-    if (nextReasoning) {
-      context.responsesReasoningByIndex[outputIndex] = nextReasoning;
-    }
-    return {
-      reasoningDelta: novelDelta || undefined,
-    };
+    const done = type === 'response.reasoning_summary_text.done';
+    const raw = done ? payload.text : payload.delta;
+    const text = typeof raw === 'string' ? raw : readRawMessageText(raw).content;
+    const previous = context.responsesReasoningByIndex[outputIndex] ?? '';
+    const delta = done ? computeNovelResponsesDelta(previous, text) : text;
+    if (delta) context.responsesReasoningByIndex[outputIndex] = previous + delta;
+    return { reasoningDelta: delta || undefined };
   }
 
   if (type === 'response.created' && isNonNullObject((payload as any).response)) {
