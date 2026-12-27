@@ -830,6 +830,7 @@ export const routingTranslations: Record<string, string> = {
   '{0} / {1} 条通道可用': '{0} / {1} channels available',
   '站点已停用': 'Site disabled',
   '模型不匹配': 'Model mismatch',
+  '模型已被屏蔽': 'Model blocked',
   '通道已停用': 'Channel disabled',
   '轮到第 {0} 位': 'No. {0} in rotation',
   '请选择模型，或填写匹配规则': 'Select a model or enter a match rule',

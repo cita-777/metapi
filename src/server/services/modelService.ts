@@ -7,7 +7,7 @@ import { resolveNewRouteRouting } from './routeRoutingPreset.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, notExists, or } from 'drizzle-orm';
 import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
@@ -33,7 +33,7 @@ import {
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
 import { invalidateTokenRouterCache, normalizeModelAlias } from './tokenRouter.js';
-import { getBlockedBrandRules, isModelBlockedByBrand } from './brandMatcher.js';
+import { loadRouteModelFilter } from './routeModelFilter.js';
 import { config } from '../config.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { clearAllRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
@@ -66,6 +66,8 @@ const MODEL_REFRESH_BATCH_SIZE = 3;
 export type RebuildTokenRoutesOptions = {
   /** Rebuild every enabled pattern group even when exact-route topology is unchanged. */
   rebuildPatternRoutes?: boolean;
+  /** 主动删除账号或站点时，仅对失去该来源的路由沿用删除清理。 */
+  deletedOwnerSourceIds?: ReadonlySet<number>;
 };
 let inFlightRefreshModelsAndRebuildRoutes: Promise<{
   refresh: ModelRefreshResult[];
@@ -1255,6 +1257,31 @@ async function refreshModelsForAllActiveAccounts(): Promise<ModelRefreshResult[]
   return results;
 }
 
+/** 删除时复核用户配置，避免重建期间新增的群组引用或手调通道被级联删除。 */
+async function deleteUnusedExactRoute(routeId: number, modelName: string, ownerDeleted = false): Promise<number> {
+  const { tokenRoutes, routeChannels, routeGroupSources, modelAvailability, tokenModelAvailability } = schema;
+  // 主动删除账号或站点后，其他暂时不可用的账号仍可能提供同一模型。
+  const unused = ownerDeleted
+    ? and(
+      notExists(db.select({ id: modelAvailability.id }).from(modelAvailability).where(eq(modelAvailability.modelName, modelName))),
+      notExists(db.select({ id: tokenModelAvailability.id }).from(tokenModelAvailability).where(eq(tokenModelAvailability.modelName, modelName))),
+    )
+    : and(
+      notExists(db.select({ id: routeGroupSources.id }).from(routeGroupSources).where(eq(routeGroupSources.sourceRouteId, routeId))),
+      notExists(db.select({ id: modelAvailability.id }).from(modelAvailability).where(and(
+        eq(modelAvailability.modelName, modelName), eq(modelAvailability.isManual, true),
+      ))),
+    );
+  const result = await db.delete(tokenRoutes).where(and(
+    eq(tokenRoutes.id, routeId),
+    unused,
+    notExists(db.select({ id: routeChannels.id }).from(routeChannels).where(and(
+      eq(routeChannels.routeId, routeId), eq(routeChannels.manualOverride, true),
+    ))),
+  )).run();
+  return result.changes;
+}
+
 export async function rebuildTokenRoutesFromAvailability(
   options: RebuildTokenRoutesOptions = {},
 ) {
@@ -1289,36 +1316,7 @@ export async function rebuildTokenRoutesFromAvailability(
     )
     .all();
 
-  // Load site-level disabled models
-  const disabledModelRows = await db.select().from(schema.siteDisabledModels).all();
-  const disabledModelsBySite = new Map<number, Set<string>>();
-  for (const row of disabledModelRows) {
-    const disabled = disabledModelsBySite.get(row.siteId);
-    const model = row.modelName.toLowerCase();
-    if (disabled) disabled.add(model);
-    else disabledModelsBySite.set(row.siteId, new Set([model]));
-  }
-
-  function isModelDisabledForSite(siteId: number, modelName: string): boolean {
-    const disabled = disabledModelsBySite.get(siteId);
-    return !!disabled && disabled.has(modelName.toLowerCase());
-  }
-
-  // Load global brand filter
-  const blockedBrandRules = getBlockedBrandRules(config.globalBlockedBrands);
-
-  // Load global allowed models whitelist
-  const globalAllowedModels = new Set(
-    config.globalAllowedModels.map((m) => m.toLowerCase().trim()).filter(Boolean),
-  );
-
-  function isModelAllowedByWhitelist(modelName: string): boolean {
-    // If whitelist is empty, allow all models (backward compatible)
-    if (globalAllowedModels.size === 0) return true;
-    // Check if model is in whitelist (case-insensitive)
-    return globalAllowedModels.has(modelName.toLowerCase().trim());
-  }
-
+  const allowsModel = await loadRouteModelFilter();
   const enabledOauthRouteUnits = await listEnabledOauthRouteUnitsWithMembers();
   const routeUnitByAccountId = new Map<number, {
     routeUnitId: number;
@@ -1362,10 +1360,7 @@ export async function rebuildTokenRoutesFromAvailability(
     oauthRouteUnitId: number | null = null,
   ) => {
     const modelName = (modelNameRaw || '').trim();
-    if (!modelName) return;
-    if (!isModelAllowedByWhitelist(modelName)) return;
-    if (isModelDisabledForSite(siteId, modelName)) return;
-    if (blockedBrandRules.length > 0 && isModelBlockedByBrand(modelName, blockedBrandRules)) return;
+    if (!modelName || !allowsModel(siteId, modelName)) return;
     const candidate = { accountId, tokenId, oauthRouteUnitId };
     const key = buildCandidateKey(candidate);
     const candidates = modelCandidates.get(modelName);
@@ -1480,36 +1475,30 @@ export async function rebuildTokenRoutesFromAvailability(
     }
   }
 
-  const latestModelNames = new Set<string>(Array.from(modelCandidates.keys()));
   for (const route of routes) {
-    if ((route.routeMode || 'pattern') === 'explicit_group') {
-      continue;
-    }
-    const modelPattern = (route.modelPattern || '').trim();
-    if (!modelPattern || !isExactTokenRouteModelPattern(modelPattern) || latestModelNames.has(modelPattern)) {
-      continue;
-    }
-    // Explicit aliases and manually configured channels are user configuration,
-    // so a discovery refresh must not remove them when the public name is absent upstream.
-    if (route.modelMapping || channels.some((channel) => channel.routeId === route.id && channel.manualOverride)) {
-      continue;
-    }
+    if (route.routeMode === 'explicit_group') continue;
+    const modelPattern = route.modelPattern.trim();
+    if (!modelPattern || !isExactTokenRouteModelPattern(modelPattern) || modelCandidates.has(modelPattern)) continue;
 
-    const routeChannelCount = channels.filter((channel) => channel.routeId === route.id).length;
-    if (routeChannelCount > 0) {
-      removedChannels += routeChannelCount;
-    }
-
-    const deleted = (await db.delete(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, route.id)).run()).changes;
+    // 映射别名本来就可能没有同名上游模型。
+    if (route.modelMapping) continue;
+    const routeChannels = channels.filter((channel) => channel.routeId === route.id);
+    const deleted = await deleteUnusedExactRoute(route.id, modelPattern, options.deletedOwnerSourceIds?.has(route.id));
     if (deleted > 0) {
       removedRoutes += deleted;
-      if ((route.routeMode || 'pattern') !== 'explicit_group') {
-        removedExactRouteSnapshots.push({
-          modelPattern,
-          routeMode: route.routeMode,
-          enabled: !!route.enabled,
-        });
-      }
+      removedChannels += routeChannels.length;
+      removedExactRouteSnapshots.push({ modelPattern, routeMode: route.routeMode, enabled: !!route.enabled });
+      continue;
+    }
+
+    if (!routeChannels.some((channel) => !channel.manualOverride)) continue;
+    const removed = await db.delete(schema.routeChannels).where(and(
+      eq(schema.routeChannels.routeId, route.id),
+      or(eq(schema.routeChannels.manualOverride, false), isNull(schema.routeChannels.manualOverride)),
+    )).run();
+    if (removed.changes > 0) {
+      removedChannels += removed.changes;
+      affectedExactRouteIds.add(route.id);
     }
   }
 

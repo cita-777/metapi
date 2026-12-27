@@ -1,4 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
@@ -241,6 +243,70 @@ describe('TokenRouter patterns and model mapping', () => {
     for (const id of ids) {
       expect(after[id].candidates).toContainEqual(expect.objectContaining({ channelId: source.channel.id, eligible: false }));
     }
+  });
+
+  it('群组只派发给可用来源，账号恢复后能再次选中原来源', async () => {
+    const { rebuildTokenRoutesFromAvailability: rebuild } = await import('./modelService.js');
+    const first = await createRouteWithSingleChannel('mimo-v2-omni', undefined, { displayName: 'omni' });
+    const other = await createRouteWithSingleChannel('mimo-v2-flash');
+    for (const { route, channel } of [first, other]) {
+      await db.insert(schema.modelAvailability).values({
+        accountId: channel.accountId, modelName: route.modelPattern, available: true,
+      }).run();
+    }
+    await db.update(schema.accounts).set({ accessToken: '', extraConfig: '{"credentialMode":"apikey"}' }).run();
+    const group = await createExplicitGroupRoute('mimo', [first.route.id, other.route.id]);
+    const router = new TokenRouter();
+    expect((await router.explainSelection('mimo')).candidates).toHaveLength(2);
+
+    await db.update(schema.accounts).set({ status: 'expired' }).where(eq(schema.accounts.id, first.channel.accountId)).run();
+    await rebuild();
+    expect(await router.getAvailableModels()).toEqual(['mimo']);
+    expect(await router.selectChannel('omni')).toBeNull();
+    expect((await router.selectChannel('mimo'))?.channel.id).toBe(other.channel.id);
+    await db.update(schema.accounts).set({ status: 'active' }).run();
+    await rebuild();
+    expect(await router.selectNextChannel('mimo', [other.channel.id])).toMatchObject({
+      channel: { routeId: first.route.id }, actualModel: first.route.modelPattern,
+    });
+    expect((await router.explainSelection('mimo')).routeId).toBe(group.id);
+  });
+
+  it.each(['站点停用模型', '全局白名单', '品牌屏蔽'])('%s 时保留手调通道设置，但不能绕过屏蔽', async (rule) => {
+    const { rebuildTokenRoutesFromAvailability: rebuild } = await import('./modelService.js');
+    const model = 'gpt-4o';
+    const { route, channel } = await createRouteWithSingleChannel(model);
+    const account = await db.select().from(schema.accounts).get();
+    await db.update(schema.accounts).set({ accessToken: '' }).run();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: model, available: true }).run();
+    const group = await createExplicitGroupRoute('public', [route.id]);
+    const settings = { manualOverride: true, weight: 23, priority: 2, enabled: true };
+    await db.update(schema.routeChannels).set(settings).run();
+    const other = await createAccount(account.siteId, 'other');
+    await db.insert(schema.routeChannels).values({ routeId: route.id, accountId: other.id, priority: 3 }).run();
+    const router = new TokenRouter();
+    expect((await router.selectChannel('public'))?.channel.id).toBe(channel.id);
+    if (rule === '站点停用模型') {
+      await db.insert(schema.siteDisabledModels).values({ siteId: account.siteId, modelName: model }).run();
+    } else {
+      withConfig(rule === '全局白名单' ? { globalAllowedModels: ['other'] } : { globalBlockedBrands: ['OpenAI'] });
+    }
+    expect(await rebuild()).toMatchObject({ models: 0, removedChannels: 1, removedRoutes: 0 });
+    expect(await router.selectChannel('public')).toBeNull();
+    expect(await router.selectChannel(model)).toBeNull();
+    expect(await router.explainSelection('public')).toMatchObject({ routeId: group.id, candidates: [{ eligible: false }] });
+    const preview = await router.previewRouteDraft({
+      route: {
+        id: group.id, modelPattern: 'public', displayName: 'public', enabled: true, routeMode: 'explicit_group',
+        routingStrategy: 'weighted', sourceRouteIds: [route.id], channels: [],
+      },
+      model: 'public', iterations: 1,
+    });
+    expect(preview.decision.candidates).toMatchObject([{ sourceModel: model, eligible: false }]);
+    await db.delete(schema.siteDisabledModels).run();
+    withConfig({ globalAllowedModels: [], globalBlockedBrands: [] });
+    await rebuild();
+    expect((await router.selectChannel('public'))?.channel).toMatchObject({ ...settings, id: channel.id });
   });
 
   it('keeps exact routes out of exposed models when covered by an explicit group', async () => {

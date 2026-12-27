@@ -4,6 +4,7 @@ import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
+import { loadRouteModelFilter } from './routeModelFilter.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { captureProxySourceSnapshot, type ProxySourceSnapshot } from './proxySourceSnapshot.js';
@@ -1046,6 +1047,7 @@ function filterSiteRuntimeBrokenCandidatesByModel(
 }
 
 type RouteRow = typeof schema.tokenRoutes.$inferSelect & {
+  allowsModel: Awaited<ReturnType<typeof loadRouteModelFilter>>;
   routeMode: RouteMode;
   sourceRouteIds: number[];
 };
@@ -1099,8 +1101,9 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
     if (sourceIds) sourceIds.push(row.sourceRouteId);
     else sourceIdsByRouteId.set(row.groupRouteId, [row.sourceRouteId]);
   }
+  const allowsModel = await loadRouteModelFilter();
   const routes = rawRoutes.map((route) => ({
-    ...route,
+    ...route, allowsModel,
     routeMode: normalizeTokenRouteMode(route.routeMode),
     sourceRouteIds: Array.from(new Set(sourceIdsByRouteId.get(route.id) ?? [])),
   }));
@@ -1109,6 +1112,16 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
     routes,
   };
   return routes;
+}
+
+function sourceModelDefaults(routes: Iterable<typeof schema.tokenRoutes.$inferSelect>) {
+  const models = new Map<number, string>();
+  for (const source of routes) {
+    if (isExactTokenRouteModelPattern(source.modelPattern)) {
+      models.set(source.id, resolveMappedModel(source.modelPattern.trim(), source.modelMapping));
+    }
+  }
+  return models;
 }
 
 /** 一次读取整个批次的通道、令牌与 OAuth 成员，避免每条路由往返数据库。 */
@@ -1143,12 +1156,7 @@ async function loadRouteMatches(
     for (const source of sources) sourceRoutes.set(source.id, source);
   }
 
-  const fallbackSourceModelByRouteId = new Map<number, string>();
-  for (const source of sourceRoutes.values()) {
-    if (isExactTokenRouteModelPattern(source.modelPattern)) {
-      fallbackSourceModelByRouteId.set(source.id, resolveMappedModel(source.modelPattern.trim(), source.modelMapping));
-    }
-  }
+  const fallbackSourceModelByRouteId = sourceModelDefaults(sourceRoutes.values());
   const sourceIds = [...sourceRoutes.keys()];
   const channels: Array<{
     route_channels: typeof schema.routeChannels.$inferSelect;
@@ -1869,6 +1877,7 @@ export class TokenRouter {
       ? resolveUpdatedRouteRouting(input.route, stored)
       : await resolveNewRouteRouting(input.route);
     const route: RouteRow = {
+      allowsModel: await loadRouteModelFilter(),
       id: stored?.id ?? 0, modelPattern: input.route.modelPattern, displayName: input.route.displayName ?? null,
       displayIcon: stored?.displayIcon ?? null, modelMapping: input.route.modelMapping ?? null,
       routeMode: input.route.routeMode, sourceRouteIds: input.route.sourceRouteIds,
@@ -1901,13 +1910,15 @@ export class TokenRouter {
     const tokenRows: Array<typeof schema.accountTokens.$inferSelect> = channels.length ? await db.select().from(schema.accountTokens).where(inArray(schema.accountTokens.accountId, channels.map((channel) => channel.accountId))).all() : [];
     const unitIds = channels.flatMap((channel) => channel.oauthRouteUnitId ? [channel.oauthRouteUnitId] : []);
     const [units, members] = await Promise.all([loadOauthRouteUnitSummariesByIds(unitIds), listOauthRouteUnitMembersByUnitIds(unitIds)]);
+    const defaults = sourceModelDefaults(route.routeMode === 'explicit_group' ? sourceRoutes : [route]);
     const match: RouteMatch = { route, channels: channels.map((channel) => {
       const owner = accountRows.find((row) => row.accounts.id === channel.accountId);
       if (!owner) throw new Error(`账号 ${channel.accountId} 不存在`);
       const token = channel.tokenId ? tokenRows.find((row) => row.id === channel.tokenId && row.accountId === channel.accountId) : tokenRows.find((row) => row.accountId === channel.accountId && row.token === owner.accounts.apiToken);
       if (channel.tokenId && !token) throw new Error('令牌不存在或不属于当前账号');
       const unitId = channel.oauthRouteUnitId ?? 0;
-      return { channel: { ...channel }, account: owner.accounts, site: owner.sites, token: token ?? null,
+      const sourceModel = normalizeChannelSourceModel(channel.sourceModel) || defaults.get(channel.routeId) || null;
+      return { channel: { ...channel, sourceModel }, account: owner.accounts, site: owner.sites, token: token ?? null,
         routeUnit: units.get(unitId) ?? null, routeUnitMembers: (members.get(unitId) ?? []).map((member) => ({ member: member.member, account: member.account, site: member.site, token: null })) };
     }) };
     // This copy owns round-robin timestamps. No dispatch, cache write, quota, health or ledger mutation.
@@ -2077,7 +2088,7 @@ export class TokenRouter {
       if (seen.has(candidate.channel.id)) continue;
       const actualModel = resolveActualModelForSelectedChannel(requestedModel, match.route, mapped, candidate.channel.sourceModel);
       const options = { requestedModel, actualModel, bypassSourceModelCheck, downstreamPolicy, nowIso };
-      if (this.getCandidateEligibilityReasons(candidate, options).length) continue;
+      if (this.getCandidateEligibilityReasons(match.route, candidate, options).length) continue;
       seen.add(candidate.channel.id);
       const members = isOauthRouteUnitCandidate(candidate) ? this.getEligibleRouteUnitMembers(candidate, options) : [candidate];
       const evidence = members.map((member) => protocolEvidence(member, actualModel));
@@ -2242,7 +2253,7 @@ export class TokenRouter {
     };
 
     for (const row of match.channels) {
-      const reasonParts = this.getCandidateEligibilityReasons(row, {
+      const reasonParts = this.getCandidateEligibilityReasons(match.route, row, {
         requestedModel,
         actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, row.channel.sourceModel),
         bypassSourceModelCheck,
@@ -3109,14 +3120,17 @@ export class TokenRouter {
     options?: { includeChannelSourceModels?: boolean },
   ): Promise<string[]> {
     const routes = await loadEnabledRoutes();
-    const exposed = buildVisibleEnabledRoutes(routes)
+    const visible = buildVisibleEnabledRoutes(routes);
+    const matches = await loadRouteMatches(options?.includeChannelSourceModels ? routes : visible, routes);
+    const exposed = visible
+      .filter((route) => isExplicitGroupRoute(route) || !isExactTokenRouteModelPattern(route.modelPattern)
+        || matches.get(route.id)?.channels.length)
       .map((route) => getExposedModelNameForRoute(route, downstreamPolicy))
       .filter((name) => name.length > 0);
     const names = new Set(exposed);
     if (!options?.includeChannelSourceModels) return [...names];
 
     const policy = downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY;
-    const matches = await loadRouteMatches(routes, routes);
     const sources = new Set(routes.flatMap((route) => matches.get(route.id)?.configuredSourceModels ?? []));
 
     // 来源名可能只能通过别名或映射访问。按下游名称重新匹配，仅读取资格，不推进轮询或抽取权重。
@@ -3138,7 +3152,7 @@ export class TokenRouter {
 
   private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateEligibilityOptions) {
     const { requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy } = options;
-    const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(candidate, {
+    const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(match.route, candidate, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
       actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, candidate.channel.sourceModel),
     }).length === 0);
@@ -3663,6 +3677,7 @@ export class TokenRouter {
   }
 
   private getCandidateEligibilityReasons(
+    route: RouteRow,
     candidate: RouteChannelCandidate,
     options: CandidateEligibilityOptions,
   ): string[] {
@@ -3676,6 +3691,9 @@ export class TokenRouter {
     }
 
     if (!candidate.channel.enabled) reasonParts.push('通道禁用');
+    if (!route.allowsModel(candidate.site.id, options.actualModel ?? options.requestedModel)) {
+      reasonParts.push('模型已被屏蔽');
+    }
 
     if (isOauthRouteUnitCandidate(candidate)) {
       if (excludeChannelIds.includes(candidate.channel.id)) {
