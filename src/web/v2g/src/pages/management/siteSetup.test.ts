@@ -86,6 +86,16 @@ it('可选平台保留 OpenRouter，原 AnyRouter 站点使用 New API', () => {
   expect(SITE_PLATFORMS).not.toContain('anyrouter');
 });
 
+it.each([
+  ['api.minimax.cn', 'minimax'],
+  ['api.minimaxi.com', 'minimax'],
+  ['api.moonshot.cn', 'moonshot'],
+  ['api.moonshot.ai', 'moonshot'],
+])('仅为官方主机 %s 选择对应图标', (host, brand) => {
+  expect(officialBrand('https://' + host + '/anthropic')).toBe(brand);
+  expect(officialBrand('https://' + host + '.example.test')).toBeUndefined();
+});
+
 it('没有收录的平台和地址原样处理', () => {
   expect(platformLabel('new-api')).toBe('New API');
   expect(platformLabel('antigravity')).toBe('Antigravity');

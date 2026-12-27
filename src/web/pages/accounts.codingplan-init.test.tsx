@@ -59,8 +59,8 @@ describe('Accounts CodingPlan initialization', () => {
 
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).toContain('添加 API Key 连接');
-      expect(rendered).toContain('阿里云 CodingPlan / OpenAI');
-      expect(rendered).toContain('qwen3-coder-plus');
+      expect(rendered).toContain('阿里云 Coding Plan / OpenAI');
+      expect(rendered).toContain('qwen3.7-plus');
 
       const checkedBoxes = root.root.findAll((node) => (
         node.type === 'input'
@@ -96,7 +96,7 @@ describe('Accounts CodingPlan initialization', () => {
       }));
       expect(apiMock.addAccountAvailableModels).toHaveBeenCalledWith(
         18,
-        expect.arrayContaining(['qwen3-coder-plus', 'qwen3.5-plus', 'glm-5']),
+        expect.arrayContaining(['qwen3.7-plus', 'qwen3.5-plus', 'glm-5']),
       );
     } finally {
       root?.unmount();
@@ -129,8 +129,8 @@ describe('Accounts CodingPlan initialization', () => {
 
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).toContain('DeepSeek / OpenAI');
-      expect(rendered).toContain('deepseek-chat');
-      expect(rendered).toContain('deepseek-reasoner');
+      expect(rendered).toContain('deepseek-flash');
+      expect(rendered).toContain('deepseek-v4-pro');
 
       const tokenInput = root.root.find((node) => (
         node.type === 'textarea'
@@ -159,7 +159,7 @@ describe('Accounts CodingPlan initialization', () => {
       }));
       expect(apiMock.addAccountAvailableModels).toHaveBeenCalledWith(
         19,
-        ['deepseek-chat', 'deepseek-reasoner'],
+        ['deepseek-flash', 'deepseek-v4-pro'],
       );
     } finally {
       root?.unmount();

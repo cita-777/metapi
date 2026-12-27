@@ -10,13 +10,21 @@
 
 | 配置项 | 值 |
 |--------|-----|
-| **Base URL** | 按客户端字段行为填写：会自动补 `/v1` 的字段填 `https://your-domain.com`；要求完整 API URL 的字段填 `https://your-domain.com/v1` |
+| **Base URL** | 按客户端字段行为填写：会自动补 `/v1` 的字段填 `https://metapi.example.com`；要求完整 API URL 的字段填 `https://metapi.example.com/v1` |
 | **API Key** | 你设置的 `PROXY_TOKEN` 值，或创建的[下游 API Key](./configuration.md#_3-管理后台「下游密钥」) |
 
-模型列表自动从 `GET /v1/models` 获取，无需手动配置。
+`GET /v1/models` 返回当前下游密钥可见的模型。客户端不会自动读取列表时，手动填入与请求协议相符的模型名或路由别名。
 
 > [!TIP]
 > 如果不确定客户端是否自动补 `/v1`，先试根域名，报 404 再改成带 `/v1` 的完整路径。
+
+将示例域名换成你的 Metapi 地址。运行本页的 Bash 示例前，在启动客户端的终端执行以下命令。按提示输入下游密钥，输入时不会回显。
+
+```bash
+read -rsp 'Metapi API Key: ' METAPI_API_KEY
+printf '\n'
+export METAPI_API_KEY
+```
 
 ## 代理接口 {#支持的接口}
 
@@ -87,113 +95,95 @@
 `POST /v1/images/generations` 遵循 OpenAI Images API 的 JSON 请求格式。`prompt` 为必填字段，`model` 未填写时使用 `gpt-image-1`；其余图像参数（例如 `size`、`quality`、`background` 和 `output_format`）会随请求透传到实际选中的上游模型。
 
 ```bash
-curl https://your-domain.com/v1/images/generations \
-  -H "Authorization: Bearer $PROXY_TOKEN" \
+curl https://metapi.example.com/v1/images/generations \
+  -H "Authorization: Bearer $METAPI_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"gpt-image-1","prompt":"一只戴着太空头盔的橘猫","size":"1024x1024"}'
+  -d '{"model":"填你在 Metapi 里配置的图像模型","prompt":"一只戴着太空头盔的橘猫","size":"1024x1024"}'
 ```
 
 响应保持标准 `{ "created": ..., "data": [...] }` 结构，其中 `data` 数组至少有一项包含非空的 `url` 或 `b64_json`。如果上游返回成功状态但没有图像数据，网关会将其视为异常并按渠道策略重试，避免客户端收到无法使用的空结果。
 
-## 已验证兼容的客户端
+## 客户端配置示例
 
 ### ChatGPT-Next-Web
 
 | 配置项 | 值 |
 |--------|-----|
-| Settings → Custom Endpoint | `https://your-domain.com`（该字段会自动访问 `/v1/*`） |
-| API Key | `PROXY_TOKEN` |
+| Settings → Custom Endpoint | `https://metapi.example.com`（该字段会自动访问 `/v1/*`） |
+| API Key | Metapi 下游密钥 |
 
 ### Open WebUI
 
 | 配置项 | 值 |
 |--------|-----|
-| Settings → Connections → OpenAI API URL | `https://your-domain.com/v1` |
-| API Key | `PROXY_TOKEN` |
+| Settings → Connections → OpenAI API URL | `https://metapi.example.com/v1` |
+| API Key | Metapi 下游密钥 |
 
 ### Cherry Studio
 
 | 配置项 | 值 |
 |--------|-----|
-| 模型提供商 → OpenAI → API 地址 | `https://your-domain.com/v1` |
-| API Key | `PROXY_TOKEN` |
+| 模型提供商 → OpenAI → API 地址 | `https://metapi.example.com/v1` |
+| API Key | Metapi 下游密钥 |
 
 > Cherry Studio、Open WebUI 等客户端可通过 OpenAI `/v1/files` 上传 PDF、Markdown、JSON、图片或音频，再在 `Responses` 或 Chat 请求中引用。使用私有附件协议的客户端需要单独适配。
 
 ### Cursor
 
-| 配置项 | 值 |
-|--------|-----|
-| Settings → Models → OpenAI API Key | `PROXY_TOKEN` |
-| Override OpenAI Base URL | `https://your-domain.com/v1` |
+先检查当前版本的模型设置是否提供 **Override OpenAI Base URL**。有这个选项时，先把地址改为 `https://metapi.example.com/v1`，再填入 Metapi 下游密钥。若无法修改地址，请勿把下游密钥填到其他服务的配置里。
+
+[官方自带密钥说明](https://cursor.com/docs/settings/api-keys)列出的 OpenAI 支持范围是普通非推理对话模型，具体以客户端的模型选择器为准。
 
 ### Claude Code
 
-在 `~/.claude/settings.json` 中配置：
+`ANTHROPIC_BASE_URL` 填 Metapi 根地址，不加 `/v1`。Claude Code 会自动拼接 `/v1/messages`。[两种认证变量](https://code.claude.com/docs/en/llm-gateway-connect)只设一个。下面用 `ANTHROPIC_AUTH_TOKEN` 发送 `Authorization: Bearer`。
 
-```json
-{
-  "env": {
-    "ANTHROPIC_BASE_URL": "https://your-domain.com",
-    "ANTHROPIC_API_KEY": "your-proxy-sk-token",
-    "ANTHROPIC_AUTH_TOKEN": "your-proxy-sk-token",
-    "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
-    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
-  }
-}
+```bash
+export ANTHROPIC_BASE_URL="https://metapi.example.com"
+unset ANTHROPIC_API_KEY
+export ANTHROPIC_AUTH_TOKEN="$METAPI_API_KEY"
 ```
 
-**环境变量说明：**
+如需发送 `x-api-key`，把最后两行换成 `unset ANTHROPIC_AUTH_TOKEN` 和 `export ANTHROPIC_API_KEY="$METAPI_API_KEY"`。也要检查 `~/.claude/settings.json` 的 `env`，避免同时设置两种凭据。
 
-| 变量 | 作用 |
-|------|------|
-| `ANTHROPIC_BASE_URL` | 指向 Metapi 的根域名，Claude Code 会自动拼接 `/v1/messages` |
-| `ANTHROPIC_API_KEY` | 认证令牌，填 `PROXY_TOKEN` 值 |
-| `ANTHROPIC_AUTH_TOKEN` | 部分版本读取此变量而非 `ANTHROPIC_API_KEY`，建议两个都设 |
-| `CLAUDE_CODE_ATTRIBUTION_HEADER` | 设为 `0` 禁用 Attribution 头，避免部分上游不支持该头导致报错 |
-| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | 设为 `1` 减少非必要请求（遥测等），降低 Token 消耗 |
-
-> [!IMPORTANT]
-> `ANTHROPIC_BASE_URL` 填根域名即可，**不要**手动拼接 `/v1`。
-> 上述变量由 Claude Code 客户端读取，属于客户端行为开关；Metapi 服务端只能处理已经发来的请求。
+另外两个[客户端开关](https://code.claude.com/docs/en/env-vars)可按需设置。`CLAUDE_CODE_ATTRIBUTION_HEADER=0` 省略系统提示开头的归因信息，`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` 减少非必要的网络请求。
 
 ### Codex CLI
 
-`~/.codex/config.toml`
+按[通用配置](#通用配置)设置好 `METAPI_API_KEY`，然后把下列配置合并到 `~/.codex/config.toml`。替换示例域名和 `model` 的值，选择当前密钥可见且支持 Responses 的模型或路由别名。前两项放在第一个表头之前，已有同名项时修改原值。
 
 ```toml
-model = "gpt-5"
+model = "填你在 Metapi 里配置的模型"
 model_provider = "metapi"
 
 [model_providers.metapi]
-name = "metapi"
-base_url = "https://your-domain.com/v1"
+name = "Metapi"
+base_url = "https://metapi.example.com/v1"
+wire_api = "responses"
+requires_openai_auth = false
+env_key = "METAPI_API_KEY"
 ```
 
-`~/.codex/auth.json`
+保存后在该终端启动 `codex`。按 [Codex 网关配置说明](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)，`env_key` 填环境变量名，密钥留在环境变量中，无需修改 `auth.json`。
 
-```json
-{
-  "OPENAI_API_KEY": "your-proxy-sk-token"
-}
-```
+### Kilo
 
-> 提示：`model` 需要是你在 Metapi `GET /v1/models` 可见的模型名。
+按 [Kilo 自定义模型指南](https://kilo.ai/docs/code-with-ai/agents/custom-models)添加提供商。使用 Chat Completions 时，选择 **OpenAI Compatible**，填写 `https://metapi.example.com/v1` 和下游密钥，再从列表选择模型或手动填写模型 ID。
 
-### Roo Code / Kilo Code
+### Roo Code（历史客户端）
 
-配置方式与 Cursor 类似，在设置中填入 `https://your-domain.com/v1` 和 API Key。
+[Roo Code 仓库](https://github.com/RooCodeInc/Roo-Code)已于 2026 年 5 月 15 日归档。已有安装的配置项以所用版本为准。
 
 ### 其他客户端
 
-所有支持 OpenAI API 格式的客户端均可接入，只需找到 Base URL 和 API Key 的配置位置即可：
+先确认客户端支持所需的协议，并可以把请求发到 Metapi。
 
 | 你的客户端... | 填法 |
 |--------------|------|
-| 有 "Base URL" 字段，会自动补 `/v1` | 填 `https://your-domain.com` |
-| 有 "OpenAI API URL" 字段，要求完整路径 | 填 `https://your-domain.com/v1` |
-| 有 "Anthropic" 选项 | 填 `https://your-domain.com`，Metapi 自动处理 `/v1/messages` |
-| 只能填 API Key | 填 `PROXY_TOKEN` 值即可 |
+| 有 "Base URL" 字段，会自动补 `/v1` | 填 `https://metapi.example.com` |
+| 有 "OpenAI API URL" 字段，要求完整路径 | 填 `https://metapi.example.com/v1` |
+| 有 "Anthropic" 选项 | 填 `https://metapi.example.com`，Metapi 自动处理 `/v1/messages` |
+| 只能填 API Key | 仅当客户端已预设指向 Metapi 时，才能直接填入下游密钥 |
 
 > [!TIP]
 > 不确定选哪种？先用 `/v1/models` 测试连通性，再配置模型。
@@ -208,30 +198,30 @@ base_url = "https://your-domain.com/v1"
 
 ## 快速自检
 
-部署完成后，用以下命令验证链路：
+按[通用配置](#通用配置)设置好 `METAPI_API_KEY`，换掉示例域名。根据第 1 步的结果，将两处对话模型占位文字换成支持 Chat Completions 的模型或路由别名。对话请求可能产生费用，测试上传时请使用不含敏感内容的样例文件。
 
 ```bash
 # 1. 检查模型列表
-curl -sS https://your-domain.com/v1/models \
-  -H "Authorization: Bearer <PROXY_TOKEN>" | head -50
+curl -sS https://metapi.example.com/v1/models \
+  -H "Authorization: Bearer $METAPI_API_KEY"
 
 # 2. 测试对话（非流式）
-curl -sS https://your-domain.com/v1/chat/completions \
-  -H "Authorization: Bearer <PROXY_TOKEN>" \
+curl -sS https://metapi.example.com/v1/chat/completions \
+  -H "Authorization: Bearer $METAPI_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"填你在 Metapi 里配置的对话模型","messages":[{"role":"user","content":"hi"}]}'
 
 # 3. 测试文件上传
-curl -sS https://your-domain.com/v1/files \
-  -H "Authorization: Bearer <PROXY_TOKEN>" \
+curl -sS https://metapi.example.com/v1/files \
+  -H "Authorization: Bearer $METAPI_API_KEY" \
   -F "purpose=assistants" \
   -F "file=@./sample.pdf"
 
 # 4. 测试流式
-curl -sS https://your-domain.com/v1/chat/completions \
-  -H "Authorization: Bearer <PROXY_TOKEN>" \
+curl -NsS https://metapi.example.com/v1/chat/completions \
+  -H "Authorization: Bearer $METAPI_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"stream":true}'
+  -d '{"model":"填你在 Metapi 里配置的对话模型","messages":[{"role":"user","content":"hi"}],"stream":true}'
 ```
 
 ## 常见问题

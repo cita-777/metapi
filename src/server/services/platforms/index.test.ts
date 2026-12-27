@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from 'undici';
+import { getSiteInitializationPreset } from '../../../shared/siteInitializationPresets.js';
+import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
 import { detectPlatform, getAdapter, listRegisteredPlatforms } from './index.js';
 
 async function withHttpServer(
@@ -38,6 +40,34 @@ async function withHttpServer(
 
   throw new Error('withHttpServer: unable to allocate a test port that avoids 8317');
 }
+
+it.each([
+  ['minimax-openai', '/v1/models'],
+  ['minimax-claude', '/anthropic/v1/models'],
+  ['moonshot-openai', '/v1/models'],
+  ['moonshot-intl-openai', '/v1/models'],
+  ['modelscope-openai', '/v1/models'],
+  ['openrouter', '/api/v1/models/user'],
+  ['orcarouter-openai', '/v1/models'],
+  ['infistar-openai', '/v1/models'],
+  ['cheaperinference-openai', '/v1/models'],
+  ['nodecode-openai', '/v1/models'],
+])('%s 用保存后的站点路径读取模型列表', async (id, path) => {
+  const preset = getSiteInitializationPreset(id)!;
+  expect(preset.recommendedSkipModelFetch).toBe(false);
+  const url = new URL(analyzePrimarySiteUrl(preset.defaultUrl!).persistedUrl);
+  const requests: string[] = [];
+  await withHttpServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      data: [{ id: 'fixture', architecture: { modality: 'text->text' } }],
+    }));
+  }, async (origin) => {
+    const adapter = getAdapter(preset.platform)!;
+    expect(await adapter.getModels(origin + url.pathname, 'fixture')).toEqual(['fixture']);
+  });
+  expect(requests).toEqual([`GET ${path}`]);
+});
 
 describe('getAdapter platform aliases', () => {
   it('旧标识与 New API 共用同一适配器', () => {
