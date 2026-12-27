@@ -1,4 +1,4 @@
-import type { ProxyRuntimeRequest } from '../executors/types.js';
+import type { ProxyRuntimeRequest, RuntimeResponse } from '../executors/types.js';
 import { fetch } from 'undici';
 import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import { readRuntimeResponseText } from '../executors/types.js';
@@ -48,6 +48,7 @@ export type EndpointFlowFailure = {
   errText: string;
   rawErrText?: string;
   attemptTimedOut?: boolean;
+  aggregateFailure?: RuntimeResponse['aggregateFailure'];
 };
 
 export type EndpointFlowResult =
@@ -131,7 +132,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
       : defaultTarget;
 
     const attemptStartedAtMs = Date.now();
-    let response = await fetchWithObservedFirstByte(
+    let response: RuntimeResponse = await fetchWithObservedFirstByte(
       async (signal) => (
         input.dispatchRequest
           ? await input.dispatchRequest(request, targetUrl, signal)
@@ -229,10 +230,8 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
 
     rawErrText = baseContext.rawErrText;
     response = baseContext.response;
-    const errText = withUpstreamPath(
-      baseContext.request.path,
-      summarizeUpstreamError(response.status, rawErrText),
-    );
+    const summary = summarizeUpstreamError(response.status, rawErrText);
+    const errText = response.aggregateFailure ? summary : withUpstreamPath(baseContext.request.path, summary);
     await runEndpointFlowHook(input.onAttemptFailure, {
       ...baseContext,
       errText,
@@ -243,6 +242,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
       status: response.status || 502,
       errText,
       rawErrText,
+      ...(response.aggregateFailure && { aggregateFailure: response.aggregateFailure }),
       ...(isObservedFirstByteTimeoutResponse(response) ? { attemptTimedOut: true } : {}),
     };
     selectedFailure = selectEndpointFlowFailure(selectedFailure, failure);

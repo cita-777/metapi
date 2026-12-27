@@ -1,4 +1,4 @@
-import { useProxyConformance } from '../../test-fixtures/proxyConformance.js';
+import { responseText, useProxyConformance } from '../../test-fixtures/proxyConformance.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { eq } from 'drizzle-orm';
@@ -25,7 +25,9 @@ let sends: number;
 let lifecycle: ReturnType<typeof getCurrentRequestLifecycle>;
 
 beforeAll(async () => {
-  upstream.get('/api/pricing', () => ({ data: [{ model_name: sourceModel, model_ratio: 1, completion_ratio: 1 }] }));
+  const pricing = () => ({ data: [{ model_name: sourceModel, model_ratio: 1, completion_ratio: 1 }] });
+  upstream.get('/api/pricing', pricing);
+  upstream.get('/backup/api/pricing', pricing);
   upstream.post('/*', (_request, reply) => {
     reply.hijack();
     serve(reply.raw, sends++);
@@ -47,6 +49,31 @@ async function fixture(handler: typeof serve, platform = 'gemini', backup = fals
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
+async function readSse(response: Response, onFirstFrame: () => void) {
+  // 在客户端拆分传输块，覆盖 UTF-8 字符和帧分隔符跨多次读取的情况。
+  const reader = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      for (const byte of chunk) controller.enqueue(Uint8Array.of(byte));
+    },
+  })).getReader();
+  const decoder = new TextDecoder();
+  let raw = '';
+  let receivedFrame = false;
+  while (true) {
+    const chunk = await reader.read().catch(() => null);
+    if (!chunk || chunk.done) {
+      reader.releaseLock();
+      expect(receivedFrame).toBe(true);
+      return { raw: raw + decoder.decode(), interrupted: !chunk };
+    }
+    raw += decoder.decode(chunk.value, { stream: true });
+    if (!receivedFrame && /\r?\n\r?\n/.test(raw)) {
+      receivedFrame = true;
+      onFirstFrame();
+    }
+  }
+}
+
 function request({ model, key }: Fixture, route: 'public' | 'alias' | 'internal' = 'public', stream = true, signal?: AbortSignal) {
   const action = stream ? 'streamGenerateContent' : 'generateContent';
   const path = route === 'internal' ? `/v1internal:${action}` :
@@ -56,6 +83,14 @@ function request({ model, key }: Fixture, route: 'public' | 'alias' | 'internal'
     signal, method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key.key },
     body: JSON.stringify(route === 'internal' ? { model, request: body } : body),
   });
+}
+
+async function expectKeyCost(created: Fixture, usedCost: number) {
+  const { db, schema } = await import('../../db/index.js');
+  await vi.waitFor(async () => {
+    const key = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, created.key.id)).get();
+    expect(key).toMatchObject({ usedRequests: 1, usedCost });
+  }, { interval: 10 });
 }
 
 async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'completed' | 'client_abort' | 'timeout',
@@ -81,8 +116,7 @@ async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'comple
     expect(log.estimatedCost).toBeCloseTo(0.000008, 10);
     expect(JSON.parse(log.billingDetails!)).toMatchObject({ usage, breakdown: { totalCost: log.estimatedCost } });
   }
-  const key = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, created.key.id)).get();
-  expect(key).toMatchObject({ usedRequests: 1, usedCost: log.estimatedCost ?? 0 });
+  await expectKeyCost(created, log.estimatedCost ?? 0);
   const channel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, created.channelIds[0])).get();
   expect(channel).toMatchObject({ successCount: Number(reason === 'completed'), failCount: Number(reason === 'upstream_error') });
   return log;
@@ -152,9 +186,7 @@ it.each([false, true])('首个完整事件前读取失败只换一次通道，�
     { dispatchCount: 1, upstreamTransport: 'sse', downstreamTransport: 'http', streamEndReason: null },
     { dispatchCount: 1, upstreamTransport: 'sse', downstreamTransport: 'sse', streamEndReason: 'completed' },
   ]);
-  const { db, schema } = await import('../../db/index.js');
-  const key = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, created.key.id)).get();
-  expect(key).toMatchObject({ usedRequests: 1, usedCost: metered ? 0.000016 : 0.000008 });
+  await expectKeyCost(created, metered ? 0.000016 : 0.000008);
 });
 
 it.each(['upstream_error', 'client_abort', 'timeout'] as const)('客户端确认首段后触发 %s，及时释放上游并保留一次费用', async (reason) => {
@@ -175,12 +207,12 @@ it.each(['upstream_error', 'client_abort', 'timeout'] as const)('客户端确认
   try {
     const response = await request(created, 'public', true, controller.signal);
     expect(response.headers.get('content-type')).toContain('text/event-stream');
-    const reader = response.body!.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toBe(raw);
-    if (reason === 'client_abort') controller.abort();
-    if (reason === 'upstream_error') upstreamResponse!.end();
-    if (reason === 'timeout') lifecycle!.terminate('timeout');
-    await expect(reader.read()).rejects.toThrow();
+    const result = await readSse(response, () => {
+      if (reason === 'client_abort') controller.abort();
+      if (reason === 'upstream_error') upstreamResponse!.end();
+      if (reason === 'timeout') lifecycle!.terminate('timeout');
+    });
+    expect(result).toEqual({ raw, interrupted: true });
     await vi.waitFor(() => expect(closed).toBe(true));
     await checkOutcome(created, reason);
     expect(proxyChannelCoordinator.getStickyChannelId(sticky)).toBe(created.channelIds[0]);
@@ -196,6 +228,61 @@ it.each(['public', 'internal'] as const)('账户强制聚合在 %s 路径不返�
   expect(response.status).toBe(502);
   expect(await response.json()).toHaveProperty('error.message');
   expect((await checkOutcome(created, 'upstream_error', { stream: false })).errorMessage).toContain('finishReason');
+});
+
+it.each(['chat', 'messages', 'responses'] as const)('%s 经 Antigravity 聚合失败时只结算一次已报告的用量', async (format) => {
+  const raw = frame({ response: partial }) + frame({ response: { usageMetadata } }).trimEnd();
+  const created = await fixture((res) => res.writeHead(200, sse).end(raw), 'antigravity');
+  const response = await harness.send(format, created.model, created.key.key);
+  expect(response.status).toBe(502);
+  const body = await response.text();
+  expect(JSON.parse(body)).toEqual({
+    error: { type: 'upstream_error', message: expect.stringContaining('Incomplete Gemini upstream stream') },
+  });
+  expect(body).not.toMatch(/首段|candidates|usage|token|finishReason|v1internal|aggregateFailure/i);
+  const log = await checkOutcome(created, 'upstream_error', { stream: false });
+  expect(parseProxyLogMetadata(log.errorMessage!)).toMatchObject({
+    usageSource: 'upstream', protocol: { downstreamProtocol: format, upstreamProtocol: 'gemini' },
+  });
+});
+
+it.each(['completed', 'incomplete', 'unmetered'])('Antigravity 聚合失败换通道时独立结算每次尝试 (第二次 %s)', async (mode) => {
+  const finished = mode === 'completed';
+  const metered = mode !== 'unmetered';
+  const second = {
+    candidates: [{ content: { parts: [{ text: '第二次' }] }, ...(finished && { finishReason: 'STOP' }) }],
+    ...(metered && { usageMetadata: { promptTokenCount: 6, candidatesTokenCount: 2, totalTokenCount: 8 } }),
+  };
+  const created = await fixture((res, index) => {
+    res.writeHead(200, sse).end(frame({ response: index === 0 ? partial : second }));
+  }, 'antigravity', true);
+  const response = await harness.send('chat', created.model, created.key.key);
+  expect(response.status).toBe(finished ? 200 : 502);
+  const body = await response.text();
+  expect(body).not.toContain('首段');
+  if (finished) expect(responseText('chat', body)).toBe('第二次');
+  else expect(body).not.toMatch(/第二次|usage|token|v1internal/i);
+  expect(sends).toBe(2);
+  expect(await created.logs()).toMatchObject([
+    { channelId: created.channelIds[0], status: 'failed', httpStatus: 502, retryCount: 0, ...usage, estimatedCost: 0.000008 },
+    {
+      channelId: created.channelIds[1], retryCount: 1, status: finished ? 'success' : 'failed', httpStatus: finished ? 200 : 502,
+      ...(metered
+        ? { promptTokens: 6, completionTokens: 2, totalTokens: 8, estimatedCost: 0.000016 }
+        : { promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null, billingDetails: null }),
+    },
+  ]);
+  await expectKeyCost(created, metered ? 0.000024 : 0.000008);
+});
+
+it.each(['antigravity', 'new-api'])('%s 普通 HTTP 错误正文里的用量不触发聚合失败计费', async (platform) => {
+  withConfig({ disableCrossProtocolFallback: true });
+  const payload = { error: { code: 502, message: 'Incomplete Gemini upstream stream' }, usageMetadata };
+  const created = await fixture((res) => res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify(payload)), platform);
+  const response = await harness.send('chat', created.model, created.key.key);
+  expect(response.status).toBe(502);
+  expect(await response.json()).toHaveProperty('error.message');
+  await checkOutcome(created, 'upstream_error', { metered: false, stream: false, sseUpstream: false });
 });
 
 it.each(['public', 'internal'] as const)('账户流转 %s JSON 时分开聚合无下标候选的工具调用、概率和安全评级', async (route) => {
@@ -265,20 +352,19 @@ it.each(['eof', 'read', 'multi'] as const)('兼容 Chat 流 %s 不补结束候�
     if (mode !== 'read') res.end();
   }, 'new-api', true);
   const response = await request(created);
-  const reader = response.body!.getReader();
-  const first = new TextDecoder().decode((await reader.read()).value);
-  expect(first).toContain('first');
-  expect(first).not.toMatch(/finishReason|error/);
-  if (mode === 'read') {
-    upstreamResponse!.destroy();
-    await expect(reader.read()).rejects.toThrow();
-  } else {
-    expect((await reader.read()).done).toBe(true);
-  }
+  const result = await readSse(response, () => {
+    if (mode === 'read') upstreamResponse!.destroy();
+  });
+  expect(result.interrupted).toBe(mode === 'read');
+  expect(result.raw).toContain('first');
+  expect(result.raw).not.toMatch(/finishReason|error/);
   await checkOutcome(created, 'upstream_error');
 });
 
-it.each(['short', 'error', 'array'] as const)('强制聚合在 %s 时保留用量，不向下游发送半段回答', async (mode) => {
+it.each([
+  ['gemini', 'short'], ['gemini', 'error'], ['gemini', 'array'],
+  ['chat', 'short'], ['chat', 'error'], ['chat', 'array'],
+] as const)('%s 强制聚合在 %s 时保留用量，不向下游发送半段回答', async (format, mode) => {
   const raw = frame({ response: partial });
   const created = await fixture((res) => {
     if (mode === 'array') {
@@ -289,11 +375,13 @@ it.each(['short', 'error', 'array'] as const)('强制聚合在 %s 时保留用�
       res.writeHead(200, sse).end(raw + frame({ error: { code: 503, message: 'unavailable' } }));
     }
   }, 'antigravity');
-  const response = await request(created, 'internal', false);
+  const response = format === 'gemini'
+    ? await request(created, 'internal', false)
+    : await harness.send(format, created.model, created.key.key);
   const payload = await response.json();
   expect(response.status).toBe(502);
   expect(payload).toHaveProperty('error.message');
-  expect(JSON.stringify(payload)).not.toContain('首段');
+  expect(JSON.stringify(payload)).not.toMatch(/首段|unavailable|usage|token|v1internal|aggregateFailure/i);
   await checkOutcome(created, 'upstream_error', { stream: false, sseUpstream: mode !== 'array' });
 });
 
@@ -307,12 +395,11 @@ it.each(['gemini', 'new-api'])('%s 读取异常前已收到的无空行用量帧
     res.writeHead(200, sse).write(first + last.trimEnd());
   }, platform);
   const response = await request(created);
-  const reader = response.body!.getReader();
-  const prefix = new TextDecoder().decode((await reader.read()).value);
-  if (native) expect(prefix).toBe(first);
-  else expect(prefix).toContain('首段');
-  upstreamResponse!.destroy();
-  await expect(reader.read()).rejects.toThrow();
+  const result = await readSse(response, () => upstreamResponse!.destroy());
+  expect(result.interrupted).toBe(true);
+  if (native) expect(result.raw).toBe(first);
+  else expect(result.raw).toContain('首段');
+  expect(result.raw).not.toMatch(/finishReason|error|usageMetadata/);
   await checkOutcome(created, 'upstream_error');
 });
 

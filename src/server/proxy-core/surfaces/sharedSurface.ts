@@ -28,7 +28,7 @@ import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
 import { resolveProxyLogBilling } from '../../services/proxyBilling.js';
 import type { DownstreamClientContext } from '../downstreamClientContext.js';
 import { dispatchRuntimeRequest } from '../executors/runtimeExecutor.js';
-import type { BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import type { BuiltEndpointRequest, EndpointFlowFailure } from '../orchestration/endpointFlow.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
 import { recordOauthQuotaHeadersSnapshot, recordOauthQuotaResetHint } from '../../services/oauth/quota.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
@@ -202,6 +202,20 @@ export async function runWithSurfaceSiteConcurrency<T>(
 ): Promise<T> {
   // 即使站点不限制并发，也要经过地址池；这里的 0 只表示不限制租约数量。
   return runWithSiteApiEndpointPool(site, (target) => operation(target.baseUrl));
+}
+
+export class SurfaceEndpointError extends SiteApiEndpointRequestError {
+  readonly siteApiEndpointUpstreamFailure = true;
+  readonly aggregateFailure: EndpointFlowFailure['aggregateFailure'];
+
+  constructor(result: EndpointFlowFailure) {
+    super(result.errText || 'unknown error', {
+      status: result.status || 502,
+      rawErrText: result.rawErrText || result.errText || 'unknown error',
+      attemptTimedOut: result.attemptTimedOut,
+    });
+    this.aggregateFailure = result.aggregateFailure;
+  }
 }
 
 export function getSurfaceRequestFailure(error: unknown): {
@@ -583,15 +597,18 @@ export function createSurfaceFailureToolkit(input: {
   downstreamApiKeyId?: number | null;
 }) {
   const dispatchTrace = getCurrentRequestLifecycle()?.websocketTrace ?? new ProxyDispatchTrace();
-  const log = (args: SurfaceLogEntry) => writeSurfaceProxyLog({
-    ...args,
+  const logContext = {
     dispatchTrace,
     downstreamResponse: input.downstreamResponse,
-    modelActual: args.selected.actualModel ?? null,
     warningScope: input.warningScope,
     downstreamPath: input.downstreamPath,
     clientContext: input.clientContext,
     downstreamApiKeyId: input.downstreamApiKeyId ?? null,
+  };
+  const log = (args: SurfaceLogEntry) => writeSurfaceProxyLog({
+    ...args,
+    ...logContext,
+    modelActual: args.selected.actualModel ?? null,
     billingDetails: args.billingDetails ?? null,
   });
 
@@ -607,7 +624,6 @@ export function createSurfaceFailureToolkit(input: {
     log,
     dispatchTrace,
     async handleUpstreamFailure(args: {
-      selected: SurfaceSelectedChannel;
       requestedModel: string;
       modelName: string;
       status: number;
@@ -618,25 +634,41 @@ export function createSurfaceFailureToolkit(input: {
       attemptTimedOut?: boolean;
       latencyMs: number;
       retryCount: number;
-    }): Promise<SurfaceFailureOutcome> {
+    } & (
+      | { selected: SurfaceSelectedChannel; aggregateFailure?: never }
+      | {
+        selected: SurfaceSuccessSelectedChannel;
+        aggregateFailure: EndpointFlowFailure['aggregateFailure'];
+        requestStartedAtMs: number;
+        request: FastifyRequest;
+      }
+    )): Promise<SurfaceFailureOutcome> {
       const rawErrText = args.rawErrText || args.errText;
       await tokenRouter.recordFailure(args.selected.channel.id, {
         status: args.status,
         errorText: rawErrText,
         modelName: args.modelName,
       }, args.selected.account.id, args.selected.sourceSnapshot);
-      await log({
-        selected: args.selected,
+      const entry = {
         modelRequested: args.requestedModel,
-        status: 'failed',
         httpStatus: args.status,
         isStream: args.isStream ?? null,
         firstByteLatencyMs: args.firstByteLatencyMs ?? null,
         attemptTimedOut: args.attemptTimedOut,
         latencyMs: args.latencyMs,
-        errorMessage: args.errText,
         retryCount: args.retryCount,
-      });
+        upstreamPath: args.aggregateFailure?.upstreamPath,
+      };
+      if (args.aggregateFailure?.upstreamUsagePresent) {
+        await recordMeteredSurfaceOutcome({
+          ...logContext, ...entry, ...args.aggregateFailure,
+          selected: args.selected, modelActual: args.modelName, failure: args.errText,
+          requestStartedAtMs: args.requestStartedAtMs,
+          recordDownstreamCost: (cost) => recordDownstreamCostUsage(args.request, cost),
+        });
+      } else {
+        await log({ ...entry, selected: args.selected, status: 'failed', errorMessage: args.errText });
+      }
       runBestEffort('record oauth quota reset hint', () => recordOauthQuotaResetHint({
         accountId: args.selected.account.id,
         expectedIdentityRevision: args.selected.sourceSnapshot?.accountIdentityRevision ?? args.selected.account.identityRevision,
@@ -777,12 +809,7 @@ export function createSurfaceFailureToolkit(input: {
         }, args.selected.account.id, args.selected.sourceSnapshot));
       await recordMeteredSurfaceOutcome({
         ...args,
-        dispatchTrace,
-        downstreamResponse: input.downstreamResponse,
-        warningScope: input.warningScope,
-        downstreamPath: input.downstreamPath,
-        clientContext: input.clientContext,
-        downstreamApiKeyId: input.downstreamApiKeyId ?? null,
+        ...logContext,
         modelRequested: args.requestedModel,
         modelActual: args.modelName,
         failure,

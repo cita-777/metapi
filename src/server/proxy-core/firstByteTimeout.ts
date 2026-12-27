@@ -1,4 +1,5 @@
 import { Headers, Response } from 'undici';
+import type { RuntimeResponse } from './executors/types.js';
 import { combineRequestSignal } from './logicalRequestLifecycle.js';
 
 type ObservedResponseMeta = {
@@ -41,7 +42,7 @@ async function cancelReaderQuietly(reader: ReadableStreamDefaultReader<Uint8Arra
   }
 }
 
-function buildReplayResponse<T extends Response>(
+function buildReplayResponse<T extends RuntimeResponse>(
   response: T,
   reader: ReadableStreamDefaultReader<Uint8Array>,
   firstChunk: ReadableStreamReadResult<Uint8Array>,
@@ -94,11 +95,13 @@ function buildReplayResponse<T extends Response>(
     },
   });
 
-  return new Response(stream, {
+  const replay = new Response(stream, {
     status: response.status,
     statusText: response.statusText,
     headers: new Headers(response.headers),
   }) as T;
+  if (response.aggregateFailure) replay.aggregateFailure = response.aggregateFailure;
+  return replay;
 }
 
 export async function fetchWithObservedFirstByte<T extends Response>(
