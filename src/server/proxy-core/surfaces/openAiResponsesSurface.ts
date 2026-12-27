@@ -265,6 +265,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
     const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
     const maxRetries = getProxyMaxChannelRetries();
     const failureToolkit = createSurfaceFailureToolkit({
+      isStream,
       warningScope: 'responses',
       downstreamPath,
       maxRetries,
@@ -306,6 +307,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         stickySessionKey,
         forcedChannelId,
       });
+      failureToolkit.dispatchTrace.selectChannel(selected);
 
       if (!selected) {
         if (lastRetryFailure) {
@@ -460,6 +462,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
           },
         );
       const endpointRuntimeContext = {
+        accountId: selected.account.id,
+        identityRevision: selected.sourceSnapshot?.accountIdentityRevision ?? selected.account.identityRevision,
         siteId: selected.site.id,
         modelName,
         downstreamFormat: 'responses' as const,
@@ -550,6 +554,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           };
         };
         const baseDispatchRequest = createSurfaceDispatchRequest({
+          dispatchTrace: failureToolkit.dispatchTrace,
           site: selected.site,
           siteUrl: siteApiBaseUrl,
           accountExtraConfig: selected.account.extraConfig,
@@ -606,6 +611,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             if (previousResponseRecovery.removed) {
               const recoveredRequest = {
                 ...ctx.request,
+                retryReason: 'previous_response' as const,
                 body: previousResponseRecovery.body,
               };
               const recoveredResponse = await dispatchRequest(recoveredRequest, ctx.targetUrl);
@@ -659,6 +665,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ...ctx.request,
               path: ctx.request.path.replace(/\/compact$/, ''),
               headers: recoveredHeaders,
+              retryReason: 'compact' as const,
               body: recoveredBody,
             };
             const recoveredResponse = await dispatchRequest(recoveredRequest);
@@ -694,6 +701,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ? null
               : recordUpstreamEndpointFailure({
                 ...endpointRuntimeContext,
+                requestPath: ctx.request.path,
                 endpoint: ctx.request.endpoint,
                 status: ctx.response.status,
                 errorText: ctx.rawErrText,
@@ -721,6 +729,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ? null
               : recordUpstreamEndpointSuccess({
                 ...endpointRuntimeContext,
+                requestPath: ctx.request.path,
                 endpoint: ctx.request.endpoint,
               });
             const responseBody = await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);
@@ -926,6 +935,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           if (!upstreamContentType.includes('text/event-stream')) {
             const rawText = await readRuntimeResponseText(upstream);
             if (looksLikeResponsesSseText(rawText)) {
+              failureToolkit.dispatchTrace.markSse();
               startSseResponse();
               const streamResult = await streamSession.run(
                 createSingleChunkStreamReader(rawText),
@@ -1120,6 +1130,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         } else {
           rawText = await readRuntimeResponseText(upstream);
           if (looksLikeResponsesSseText(rawText)) {
+            failureToolkit.dispatchTrace.markSse();
             collected = collectResponsesFinalPayloadFromSseText(rawText, modelName);
             upstreamData = collected.payload;
           } else {

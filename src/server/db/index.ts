@@ -2,6 +2,7 @@ import { isDuplicateColumnError, normalizeSchemaErrorMessage } from './schemaSql
 import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
 import { prepareUpdateCenterDatabaseAttempt } from '../services/updateCenterDatabaseCompatibility.js';
 import { createSqliteQueryQueue } from './sqliteQueryQueue.js';
+import { registerProxyLogSearch } from './proxyLogSearch.js';
 import { decodeSqliteIntegers } from './usageInteger.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
@@ -1299,6 +1300,7 @@ function initSqliteDb() {
   }
 
   const sqlite = new Database(sqlitePath);
+  registerProxyLogSearch(sqlite);
   sqliteConnection = sqlite;
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');

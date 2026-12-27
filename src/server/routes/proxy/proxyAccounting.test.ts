@@ -1,3 +1,4 @@
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -135,6 +136,9 @@ describe('代理接口的日志、用量与路由记账', () => {
       expect(mocks.log).not.toHaveBeenCalled();
       return;
     }
+    expect(parseProxyLogMetadata(mocks.log.mock.calls[0][0].errorMessage).protocol).toMatchObject({
+      downstreamProtocol: scope, upstreamProtocol: scope, converted: false, dispatchCount: 1,
+    });
     const prefix = '[downstream:' + path + ']';
     expect(mocks.log).toHaveBeenCalledExactlyOnceWith({
       routeId: 22, channelId: 11, accountId: 33, modelRequested: 'requested', modelActual: 'mapped',
@@ -143,7 +147,7 @@ describe('代理接口的日志、用量与路由记账', () => {
       latencyMs: mocks.success.mock.calls[0][1], retryCount: 0, createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\d /),
       ...(usesBilling ? { ...resolved, billingDetails } : zero), estimatedCost: cost,
       clientFamily: 'generic', clientAppId: 'test client', clientAppName: 'Test Client', clientConfidence: 'exact',
-      errorMessage: prefix + (scope === 'gemini' ? ' [upstream:' + geminiUpstreamPath + ']' : '') + (usesBilling ? ' [usage:self-log]' : ''),
+      errorMessage: expect.stringContaining(prefix + (scope === 'gemini' ? ' [upstream:' + geminiUpstreamPath + ']' : '') + (usesBilling ? ' [usage:self-log]' : '')),
     });
   });
 
@@ -168,7 +172,7 @@ describe('代理接口的日志、用量与路由记账', () => {
       ...(scope === 'gemini' ? { promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null } : { ...zero, estimatedCost: 0 }),
       modelActual: 'requested', httpStatus: 422, firstByteLatencyMs: expect.any(Number),
       sourceSnapshot, accessTypeSnapshot: 'account', terminationReason: 'upstream_error',
-      status: 'failed', errorMessage: '[downstream:' + path + '] ' + (scope === 'gemini' ? '[upstream:' + geminiPath + '] [usage:unknown] ' : '') + 'bad request',
+      status: 'failed', errorMessage: expect.stringContaining('[downstream:' + path + '] ' + (scope === 'gemini' ? '[upstream:' + geminiPath + '] [usage:unknown] ' : '') + 'bad request'),
     });
     if (scope === 'completions' || scope === 'embeddings') expect(log.billingDetails).toBeNull();
     else expect(log).not.toHaveProperty('billingDetails');
@@ -189,7 +193,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     expect(warn).toHaveBeenCalledWith('[proxy/' + scope + '] failed to record channel failure', error);
     if (scope !== 'videos') {
       expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        status: 'failed', httpStatus: 0, firstByteLatencyMs: null, errorMessage: '[downstream:' + path + '] ' + detail,
+        status: 'failed', httpStatus: 0, firstByteLatencyMs: null, errorMessage: expect.stringContaining('[downstream:' + path + '] ' + detail),
       }));
     }
   });
@@ -232,7 +236,7 @@ describe('代理接口的日志、用量与路由记账', () => {
     await inject(path);
     expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({ upstreamUsagePresent: false }));
     expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
-      ...zero, errorMessage: '[downstream:' + path + '] [usage:unknown]',
+      ...zero, errorMessage: expect.stringContaining('[downstream:' + path + '] [usage:unknown]'),
     }));
     mocks.bill.mockRejectedValue(new Error('billing unavailable'));
     expect((await inject(path)).statusCode).toBe(502);

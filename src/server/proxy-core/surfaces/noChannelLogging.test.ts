@@ -1,4 +1,5 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { chatProxyRoute, claudeMessagesProxyRoute } from '../../routes/proxy/chat.js';
@@ -386,11 +387,15 @@ describe('无可用通道的代理请求日志记录', () => {
       clientAppId: 'regression client',
       clientAppName: 'Regression Client',
       clientConfidence: 'exact',
-      errorMessage: `[downstream:${entry.downstreamPath}] No available channels for this model`,
+      errorMessage: expect.stringContaining(`[downstream:${entry.downstreamPath}] No available channels for this model`),
       retryCount: 0,
       createdAt: expect.stringMatching(/^\d{4}-\d\d-\d\d /),
     });
     expect(mocks.insertProxyLog.mock.calls[0]?.[0]?.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(parseProxyLogMetadata(mocks.insertProxyLog.mock.calls[0][0].errorMessage)).toMatchObject({
+      messageText: 'No available channels for this model',
+      protocol: { dispatchCount: 0, upstreamProtocol: null, upstreamTransport: null, converted: null },
+    });
   });
 
   it.each(entryCases)('$name 尝试过通道失败后重试又无通道时只留一条失败日志', async (entry) => {
@@ -610,7 +615,7 @@ describe('无可用通道的代理请求日志记录', () => {
       status: 'failed',
       httpStatus: 503,
       estimatedCost: 0,
-      errorMessage: `[downstream:/v1/chat/completions] ${expectedReason}`,
+      errorMessage: expect.stringContaining(`[downstream:/v1/chat/completions] ${expectedReason}`),
     }));
   });
 
