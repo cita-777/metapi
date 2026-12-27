@@ -13,17 +13,23 @@ const upstream = Fastify({ forceCloseConnections: true });
 const flash = 'gemini-2.5-flash';
 const pro = 'gemini-2.5-pro';
 const nativeModel = { name: 'models/' + flash, supportedGenerationMethods: ['generateContent'] };
-const nativeList = vi.fn();
+const nativeList = vi.fn<(query: Record<string, string>, site: string) => {
+  status?: number; body?: unknown; disconnect?: boolean;
+}>();
 let url: string;
 
 beforeAll(async () => {
-  upstream.get('/:site/v1beta/models', (_request, reply) => reply.code(nativeList()).send({ models: [nativeModel] }));
+  upstream.get<{ Querystring: Record<string, string>; Params: { site: string } }>('/:site/v1beta/models', ({ query, params }, reply) => {
+    const { status = 200, body = { models: [nativeModel] }, disconnect } = nativeList(query, params.site);
+    if (disconnect) return reply.raw.destroy();
+    return reply.code(status).send(body);
+  });
   url = await upstream.listen({ host: '127.0.0.1', port: 0 });
 });
 afterAll(() => upstream.close());
 beforeEach(() => {
   refresh.mockReset();
-  nativeList.mockReset().mockReturnValue(200);
+  nativeList.mockReset().mockReturnValue({});
 });
 
 async function manualRoute(platform: string, sources = [flash], supportedModels: string[] = []) {
@@ -46,7 +52,7 @@ async function manualRoute(platform: string, sources = [flash], supportedModels:
     await db.update(schema.downstreamApiKeys).set({ allowedRouteIds: JSON.stringify([route.id]) })
       .where(eq(schema.downstreamApiKeys.id, key.id)).run();
   };
-  return { db, schema, channelIds, list, updateRoute, allowRouteOnly };
+  return { db, schema, channelIds, keyId: key.id, list, updateRoute, allowRouteOnly };
 }
 
 it.each(['gemini', 'new-api'])('%s 没有发现记录时用通配路由下的具体通道模型列出首页', async (platform) => {
@@ -151,8 +157,221 @@ it('指定通道和翻页时来源失效直接返回 503，不刷新', async () 
 
 it('原生列表请求失败后耗尽候选时保留上游错误，不刷新', async () => {
   const { list } = await manualRoute('gemini');
-  nativeList.mockReturnValue(502);
+  nativeList.mockReturnValue({ status: 502 });
   expect((await list()).status).toBe(502);
   expect(nativeList).toHaveBeenCalledTimes(1);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+const names = ['gemini-a', 'gemini-b', 'gemini-c'];
+
+async function pooledRoute(platform: string, routingStrategy = 'weighted') {
+  const { db, schema, list } = await manualRoute(platform, [''], names);
+  const { tokenRouter, invalidateTokenRouterCache } = await import('../../services/tokenRouter.js');
+  const first = await db.select().from(schema.accounts).get();
+  const provider = 'gemini-cli';
+  await db.update(schema.accounts).set({ apiToken: null, oauthProvider: provider }).run();
+  const second = await db.insert(schema.accounts).values({
+    siteId: first.siteId, oauthProvider: provider, accessToken: crypto.randomUUID(),
+  }).returning().get();
+  const unit = await db.insert(schema.oauthRouteUnits).values({
+    siteId: first.siteId, name: 'Gemini', provider, strategy: 'round_robin',
+  }).returning().get();
+  await db.insert(schema.oauthRouteUnitMembers).values([first, second].map(({ id }, sortOrder) => ({
+    unitId: unit.id, accountId: id, sortOrder,
+  }))).run();
+  await db.update(schema.tokenRoutes).set({ routingStrategy }).run();
+  await db.update(schema.routeChannels).set({ oauthRouteUnitId: unit.id }).run();
+  invalidateTokenRouterCache();
+  const selection = async () => ({
+    channel: (await db.select().from(schema.routeChannels).get()).lastSelectedAt,
+    members: (await db.select().from(schema.oauthRouteUnitMembers).orderBy(schema.oauthRouteUnitMembers.sortOrder).all())
+      .map((member) => member.lastSelectedAt),
+  });
+  const nextAccount = async () => (await tokenRouter.selectChannel(names[0]))?.account.id;
+  return { db, schema, list, first, second, selection, nextAccount };
+}
+
+it.each(['gemini', 'antigravity'])('%s 加权通道翻完全部页始终使用首页的 OAuth 成员，不推进轮询', async (platform) => {
+  const { list, first, second, selection, nextAccount } = await pooledRoute(platform);
+  nativeList.mockImplementation(({ pageToken }) => {
+    const index = Number(pageToken ?? 0);
+    return { body: {
+      models: [{ name: 'models/' + names[index] }],
+      nextPageToken: index + 1 < names.length ? String(index + 1) : undefined,
+    } };
+  });
+  let cursor: string | undefined;
+  let initial: Awaited<ReturnType<typeof selection>> | undefined;
+  for (const name of names) {
+    const response = await list('?pageSize=1' + (cursor ? '&pageToken=' + cursor : ''));
+    expect(response.status).toBe(200);
+    const page = await response.json();
+    expect(page.models).toMatchObject([{ name: 'models/' + name }]);
+    if (!cursor) {
+      initial = await selection();
+      expect(initial.members).toEqual([expect.any(String), null]);
+    }
+    cursor = page.nextPageToken;
+    if (name !== names.at(-1)) expect(cursor).toEqual(expect.any(String));
+  }
+  expect(cursor).toBeUndefined();
+  expect(await selection()).toEqual(initial);
+  expect(await nextAccount()).toBe(second.id);
+  expect(nativeList).toHaveBeenCalledTimes(platform === 'gemini' ? names.length : 0);
+  for (const [query] of nativeList.mock.calls) expect(query.key).toBe(first.accessToken);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it.each(['停用', '冷却', '更换身份', '更换凭据'])('游标成员%s后返回 503，不占用其他成员的轮次', async (change) => {
+  const { db, schema, list, first, second, selection, nextAccount } = await pooledRoute('antigravity', 'round_robin');
+  const page = await (await list('?pageSize=1')).json();
+  expect(page.nextPageToken).toEqual(expect.any(String));
+  const initial = await selection();
+  if (change === '冷却') {
+    await db.update(schema.oauthRouteUnitMembers).set({ cooldownUntil: new Date(Date.now() + 60_000).toISOString() })
+      .where(eq(schema.oauthRouteUnitMembers.accountId, first.id)).run();
+  } else {
+    const values = change === '停用' ? { status: 'disabled' }
+      : change === '更换身份' ? { identityRevision: first.identityRevision + 1 } : { accessToken: crypto.randomUUID() };
+    await db.update(schema.accounts).set(values).where(eq(schema.accounts.id, first.id)).run();
+  }
+  // 保留首页的路由缓存，凭据变化或冷却必须立即生效。
+  expect((await list('?pageToken=' + page.nextPageToken)).status).toBe(503);
+  expect(await selection()).toEqual(initial);
+  expect(await nextAccount()).toBe(second.id);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it.each(['移除', '新增'])('本地列表前部%s名称后，原有名称不重不漏', async (change) => {
+  const earlier = 'gemini-0';
+  const { db, schema, list, channelIds } = await manualRoute('new-api', [names[2], names[0], names[1], earlier]);
+  const { invalidateTokenRouterCache } = await import('../../services/tokenRouter.js');
+  const setEnabled = async (index: number, enabled: boolean) => {
+    await db.update(schema.routeChannels).set({ enabled }).where(eq(schema.routeChannels.id, channelIds[index])).run();
+    invalidateTokenRouterCache();
+  };
+  await setEnabled(3, false);
+  const first = await (await list('?pageSize=1', {
+    'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelIds[0]),
+  })).json();
+  expect(first.models).toMatchObject([{ displayName: names[0] }]);
+  if (change === '移除') await setEnabled(1, false);
+  else await setEnabled(3, true);
+  const second = await (await list('?pageSize=1&pageToken=' + first.nextPageToken)).json();
+  expect(second.models).toMatchObject([{ displayName: names[1] }]);
+  const last = await (await list('?pageSize=1&pageToken=' + second.nextPageToken)).json();
+  expect(last).toEqual({ models: [{ name: 'models/' + names[2], displayName: names[2] }] });
+  const restarted = await (await list('?pageSize=1')).json();
+  expect(restarted.models).toMatchObject([{ displayName: change === '移除' ? names[1] : earlier }]);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('本地列表整页权限被撤销时返回空页及后续游标，只复核当页名称', async () => {
+  const { db, schema, list, keyId } = await manualRoute('new-api', names);
+  const first = await (await list('?pageSize=1')).json();
+  await db.update(schema.downstreamApiKeys).set({ supportedModels: JSON.stringify([names[0], names[2]]) })
+    .where(eq(schema.downstreamApiKeys.id, keyId)).run();
+  const { tokenRouter } = await import('../../services/tokenRouter.js');
+  const candidates = vi.spyOn(tokenRouter, 'getAvailableModels');
+  const explain = vi.spyOn(tokenRouter, 'explainSelection');
+  try {
+    const second = await (await list('?pageSize=1&pageToken=' + first.nextPageToken)).json();
+    expect(second).toEqual({ models: [], nextPageToken: expect.any(String) });
+    const last = await (await list('?pageSize=1&pageToken=' + second.nextPageToken)).json();
+    expect(last).toEqual({ models: [{ name: 'models/' + names[2], displayName: names[2] }] });
+    expect(candidates).not.toHaveBeenCalled();
+    expect(explain.mock.calls.map(([name]) => name)).toEqual([names[2]]);
+    expect(refresh).not.toHaveBeenCalled();
+  } finally {
+    candidates.mockRestore();
+    explain.mockRestore();
+  }
+});
+
+it('通配路由不再发现当页模型时跳过该名称，保留后续游标', async () => {
+  const { db, schema, list } = await manualRoute('new-api', ['']);
+  const account = await db.select().from(schema.accounts).get();
+  await db.insert(schema.modelAvailability).values(names.map((modelName) => ({
+    accountId: account.id, modelName, available: true,
+  }))).run();
+  const first = await (await list('?pageSize=1')).json();
+  expect(first.models).toMatchObject([{ displayName: names[0] }]);
+  await db.update(schema.modelAvailability).set({ available: false })
+    .where(eq(schema.modelAvailability.modelName, names[1])).run();
+  const second = await (await list('?pageSize=1&pageToken=' + first.nextPageToken)).json();
+  expect(second).toEqual({ models: [], nextPageToken: expect.any(String) });
+  const last = await (await list('?pageSize=1&pageToken=' + second.nextPageToken)).json();
+  expect(last).toEqual({ models: [{ name: 'models/' + names[2], displayName: names[2] }] });
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('本地游标共享名称数组，绑定密钥和 API 版本，最多保留 1024 条且 10 分钟过期', async () => {
+  const { keyId } = await manualRoute('new-api', names);
+  const { tokenRouter } = await import('../../services/tokenRouter.js');
+  const { createGeminiModelPages, readRouteAwareGeminiModels } = await import('../surfaces/geminiModelList.js');
+  const selected = await tokenRouter.previewSelectedChannel(names[0]);
+  const first = await readRouteAwareGeminiModels(names, EMPTY_DOWNSTREAM_ROUTING_POLICY, 1);
+  expect(first.next?.names).toEqual(names);
+  const second = await readRouteAwareGeminiModels([], EMPTY_DOWNSTREAM_ROUTING_POLICY, 1, first.next);
+  expect(second.next?.names).toBe(first.next?.names);
+
+  const pages = createGeminiModelPages();
+  const save = () => pages.save('v1beta', keyId, names[0], selected!, first.next!);
+  const oldest = save();
+  for (let index = 1; index < 1024; index++) save();
+  expect(pages.read(oldest, 'v1beta', keyId)).toBeDefined();
+  const latest = save();
+  expect(pages.read(oldest, 'v1beta', keyId)).toBeUndefined();
+  expect(pages.read(latest, 'v1', keyId)).toBeUndefined();
+  expect(pages.read(latest, 'v1beta', keyId + 1)).toBeUndefined();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10 * 60_000);
+  try {
+    expect(pages.read(latest, 'v1beta', keyId)).toBeUndefined();
+  } finally { now.mockRestore(); }
+});
+
+it.each([400, 422])('原生列表拒绝 pageSize 时透传 %i，不重试也不冷却通道', async (status) => {
+  const { db, schema, list } = await manualRoute('gemini', [flash, flash]);
+  const body = { error: { code: status, status: 'INVALID_ARGUMENT', message: 'pageSize is too large' } };
+  nativeList.mockReturnValueOnce({ status, body });
+  const response = await list('?pageSize=9999');
+  expect(response.status).toBe(status);
+  expect(await response.text()).toBe(JSON.stringify(body));
+  expect(nativeList).toHaveBeenCalledTimes(1);
+  for (const channel of await db.select().from(schema.routeChannels).all()) {
+    expect(channel).toMatchObject({ failCount: 0, lastFailAt: null, cooldownUntil: null });
+  }
+  expect((await list('?pageSize=1')).status).toBe(200);
+  expect(nativeList.mock.calls.map(([, site]) => site)).toEqual(['0', '0']);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('原生列表后续页的上游游标失效时透传 400，不记通道失败', async () => {
+  const { db, schema, list } = await manualRoute('gemini');
+  nativeList.mockReturnValueOnce({ body: { models: [nativeModel], nextPageToken: 'next' } });
+  const first = await (await list()).json();
+  const body = { error: { message: 'Invalid page token' } };
+  nativeList.mockReturnValueOnce({ status: 400, body });
+  const response = await list('?pageToken=' + first.nextPageToken);
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual(body);
+  expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, cooldownUntil: null });
+  expect((await list()).status).toBe(200);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it.each([
+  [401, 'unauthorized'], [403, 'forbidden'], [429, 'rate limit'], [503, 'unavailable'],
+  [400, 'invalid API key'], [400, 'API_KEY_INVALID'], [400, 'unsupported endpoint'], [404, 'not found'],
+  [400, 'invalid request body', ''], [0, '网络断开'],
+] as const)('原生列表上游故障 %i %s 仍记失败并换通道', async (status, message, query: string = '?pageSize=1') => {
+  const { db, schema, channelIds, list } = await manualRoute('gemini', [flash, flash]);
+  nativeList.mockReturnValueOnce(status === 0 ? { disconnect: true } : { status, body: { error: { message } } });
+  expect((await list(query)).status).toBe(200);
+  expect(nativeList.mock.calls.map(([, site]) => site)).toEqual(['0', '1']);
+  const first = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelIds[0])).get();
+  expect(first.lastFailAt).toEqual(expect.any(String));
+  expect(first.cooldownUntil).toEqual(expect.any(String));
   expect(refresh).not.toHaveBeenCalled();
 });

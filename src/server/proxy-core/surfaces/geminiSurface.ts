@@ -40,7 +40,7 @@ import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/con
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
-import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
+import { isProxyRequestParameterError, shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
   captureSurfaceProxyDebugSuccessResponseBody,
@@ -113,7 +113,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       return reply.code(400).send({ error: { message: 'Invalid pageSize or expired pageToken', type: 'invalid_request_error' } });
     }
     const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
-    let candidates = page && 'upstreamToken' in page ? [page.model] : await geminiListCandidates(policy);
+    let candidates = page ? [] : await geminiListCandidates(policy);
     const downstreamPath = resolveDownstreamPath(request);
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -144,13 +144,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
     let lastContentType = 'application/json';
 
     while (retryCount <= getProxyMaxChannelRetries()) {
-      const source = await selectGeminiListSource(
-        page ? [page.model] : candidates, policy, excludeChannelIds, forcedChannelId, page,
-      );
+      const source = await selectGeminiListSource(candidates, policy, excludeChannelIds, forcedChannelId, page);
       // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
-      const localModels = source && !supportsPublicGeminiModelList(source.selected.site.platform)
-        ? await readRouteAwareGeminiModels(candidates, policy) : null;
-      if (!source || localModels?.length === 0) {
+      const localPage = source && !supportsPublicGeminiModelList(source.selected.site.platform)
+        ? await readRouteAwareGeminiModels(candidates, policy, Number(query.pageSize), page && 'offset' in page ? page : undefined)
+        : null;
+      if (!source || (!page && localPage?.models.length === 0)) {
         if (canRefresh && retryCount === 0) {
           canRefresh = false;
           await runProxyBestEffort('gemini', 'refresh model list', () => routeRefreshWorkflow.refreshModelsAndRebuildRoutes());
@@ -174,12 +173,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
       let baseUrl = '';
       try {
-        if (localModels) {
-          const offset = page && 'offset' in page ? page.offset : 0;
-          const end = offset + (Number(query.pageSize) || localModels.length);
+        if (localPage) {
           const payload = {
-            models: localModels.slice(offset, end),
-            ...(end < localModels.length ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, { offset: end }) } : {}),
+            models: localPage.models,
+            ...(localPage.next ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, localPage.next) } : {}),
           };
           await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
             decisionSummary: {
@@ -225,13 +222,17 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           lastStatus = upstream.status;
           lastText = text;
           lastContentType = upstream.headers.get('content-type') || 'application/json';
-          await tokenRouter.recordFailure(selected.channel.id, {
-            status: upstream.status,
-            errorText: text,
-          }, selected.account.id, selected.sourceSnapshot);
-          if (!page && canRetryChannelSelection(retryCount, forcedChannelId)) {
-            retryCount += 1;
-            continue;
+          const invalidPagination = (query.pageSize !== undefined || pinned !== undefined)
+            && isProxyRequestParameterError(upstream.status, text);
+          if (!invalidPagination) {
+            await tokenRouter.recordFailure(selected.channel.id, {
+              status: upstream.status,
+              errorText: text,
+            }, selected.account.id, selected.sourceSnapshot);
+            if (!page && canRetryChannelSelection(retryCount, forcedChannelId)) {
+              retryCount += 1;
+              continue;
+            }
           }
           await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), upstreamPath);
           return reply.code(lastStatus).type(lastContentType).send(lastText);
