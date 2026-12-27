@@ -1,5 +1,5 @@
 import { SiteApiEndpointRequestError } from '../services/siteApiEndpointService.js';
-import { asTrimmedString, isRecord } from '../shared/values.js';
+import { asTrimmedString } from '../shared/values.js';
 import {
   shouldInferResponsesPreviousResponseId,
   stripResponsesPreviousResponseId,
@@ -26,7 +26,6 @@ export type WebsocketTurn = {
   base: LocalResponse | null;
   first: boolean;
   rebuilt: boolean;
-  promptTemplate?: Record<string, unknown>;
   /** 客户端指定、且尚未由本地完整历史替代的响应 ID。 */
   requiredPreviousId?: string;
   keepAwaitingReplay?: boolean;
@@ -114,7 +113,6 @@ export function prepareWebsocketTurn(
   if (rebuilt) request = { ...stripResponsesPreviousResponseId(request).body, input };
   return {
     request: structuredClone(request), input, base, first, rebuilt, keepAwaitingReplay,
-    promptTemplate: first && parsed.input === undefined && isRecord(parsed.prompt) ? parsed.prompt : undefined,
     requiredPreviousId: !rebuilt && explicit ? explicit : undefined,
   };
 }

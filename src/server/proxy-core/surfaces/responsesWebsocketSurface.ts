@@ -485,7 +485,6 @@ async function forwardCodexWebsocketTurn(input: {
         siteId: selected.site.id,
         sitePlatform: selected.site.platform, siteUrl: target.baseUrl, openaiBody: body,
         downstreamFormat: 'responses', responsesOriginalBody: body, downstreamHeaders,
-        responsesPromptTemplate: input.turn.promptTemplate,
         providerHeaders, codexExplicitSessionId: input.sessionId,
       });
       const prepared = prepare(input.body);

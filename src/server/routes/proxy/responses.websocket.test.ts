@@ -2418,11 +2418,10 @@ describe('responses websocket transport', () => {
           });
         });
 
-        it.each(['WebSocket', '非增量 HTTP'] as const)('%s 首轮省略 input 时以空数组转发并保留 prompt 模板', async (path) => {
-          const prompt = { id: 'pmpt_example', version: '2', variables: { name: 'Alice' } };
-          const first = await exchange(path, 11, { prompt });
+        it.each(['WebSocket', '非增量 HTTP'] as const)('%s 首轮省略 input 时以空数组转发', async (path) => {
+          const first = await exchange(path, 11, {});
           expect(first.terminal.type).toBe('response.completed');
-          expect(first.sent).toMatchObject([{ input: [], prompt }]);
+          expect(first.sent).toMatchObject([{ input: [] }]);
         });
 
         const invalid = { type: 'error', status: 400, error: { type: 'invalid_request_error', message: expect.stringContaining('input') } };
