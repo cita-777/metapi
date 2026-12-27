@@ -114,7 +114,7 @@ npm run smoke:db:mysql   # MySQL smoke test / MySQL 冒烟测试
 npm run smoke:db:postgres # PostgreSQL smoke test / PostgreSQL 冒烟测试
 ```
 
-Scoped tests default to two workers. Set `METAPI_TEST_WORKERS` to override. Pass Vitest options after a separate `--`, e.g. `npm run test:related -- src/web/v2g/src/lib/utils.ts -- --reporter=verbose`. / 定向测试默认使用两个 worker，可用 `METAPI_TEST_WORKERS` 调整。示例中第二个 `--` 后的参数原样传给 Vitest。
+Vitest chooses the worker count for scoped tests by default. Set `METAPI_TEST_WORKERS` to override. Pass Vitest options after a separate `--`, e.g. `npm run test:related -- src/web/v2g/src/lib/utils.ts -- --reporter=verbose`. / 定向测试默认由 Vitest 决定并行度，可用 `METAPI_TEST_WORKERS` 调整。示例中第二个 `--` 后的参数原样传给 Vitest。
 
 ### Database / 数据库
 

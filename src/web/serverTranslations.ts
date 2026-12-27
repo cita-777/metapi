@@ -1,19 +1,12 @@
 /** 服务端管理接口和请求层的中文提示，新旧两套界面共用。键是中文原文，值是英文界面显示的内容。 */
 export const serverTranslations: Record<string, string> = {
-  '原 API 请求地址已不可用': 'The original API endpoint is no longer available',
-  '下游密钥不允许此模型': 'The downstream key does not allow this model',
-  '路由池没有剩余可用成员': 'No available members remain in the routing pool',
-  '{0} 协议支持情况未知，仅同协议，已排除': 'Excluded because support for {0} is unknown',
-  '{0} 协议不支持当前请求，仅同协议，已排除': 'Excluded because this channel cannot handle the request with {0}',
-  '{0} 协议支持情况未知，优先同协议，已后移': 'Lower priority because support for {0} is unknown',
-  '{0} 协议不支持当前请求，优先同协议，已后移': 'Lower priority because this channel cannot handle the request with {0}',
-  '没有已确认支持 {0} 协议的可用通道': 'No available channels with confirmed support for {0}',
-  '请求协议无效或尝试将协议预览保存为通用快照': 'Invalid protocol or an attempt to save a protocol preview as a general snapshot',
   // 官方 API Key 余额
   '连接已保存，{0}': 'Connection saved. {0}',
   '连接已保存，站点已禁用，未刷新余额': 'Connection saved. The balance was not refreshed because the site is disabled.',
+  '连接已保存，余额未刷新。{0}': 'Connection saved. The balance was not refreshed. {0}',
   '站点已禁用未刷新余额': 'The site is disabled. The balance was not refreshed',
   '连接或站点设置已变更，请重新刷新': 'Connection or site settings changed. Please refresh again',
+  '保存连接健康状态失败': 'Failed to save connection health',
   '当前连接不支持查询余额': 'This connection does not support balance queries',
   '{0} 部分完成': '{0} partially completed',
   '余额刷新失败（HTTP {0}），请检查余额查询权限': 'Balance refresh failed (HTTP {0}). Check balance permissions.',
@@ -39,6 +32,15 @@ export const serverTranslations: Record<string, string> = {
   '余额查询失败（HTTP {0}），请求过于频繁，请稍后再试': 'Balance check failed (HTTP {0}). Too many requests. Try again later',
   '余额接口未返回有效的 JSON': 'The balance API returned invalid JSON',
   '折算后的余额超出有效范围': 'The converted balance is out of range',
+  '原 API 请求地址已不可用': 'The original API endpoint is no longer available',
+  '下游密钥不允许此模型': 'The downstream key does not allow this model',
+  '路由池没有剩余可用成员': 'No available members remain in the routing pool',
+  '{0} 协议支持情况未知，仅同协议，已排除': 'Excluded because support for {0} is unknown',
+  '{0} 协议不支持当前请求，仅同协议，已排除': 'Excluded because this channel cannot handle the request with {0}',
+  '{0} 协议支持情况未知，优先同协议，已后移': 'Lower priority because support for {0} is unknown',
+  '{0} 协议不支持当前请求，优先同协议，已后移': 'Lower priority because this channel cannot handle the request with {0}',
+  '没有已确认支持 {0} 协议的可用通道': 'No available channels with confirmed support for {0}',
+  '请求协议无效或尝试将协议预览保存为通用快照': 'Invalid protocol or an attempt to save a protocol preview as a general snapshot',
   // OpenRouter 接入与模型 Key
   '无法确认上游 Key 状态，请刷新列表核对': 'Unable to verify the upstream key. Refresh the list to check.',
   '上游 Key 不存在、已停用或已过期': 'The upstream key is missing, disabled or expired',
@@ -1203,6 +1205,7 @@ export const serverTranslations: Record<string, string> = {
   '{0} 已启用，关联账号状态不变': '{0} enabled. Linked account statuses are unchanged',
   '统计投影正在其他实例运行，请稍后重试清理': 'Analytics projection is running on another instance. Retry cleanup later',
   '指定通道 #{0} 当前不可用，固定通道模式不会自动切换其他通道': 'Specified channel #{0} is unavailable; fixed-channel mode will not switch to another channel',
+  '指定通道 #{0} 当前不可用或未确认支持 {1} 协议，固定通道模式不会自动切换其他通道': 'Specified channel #{0} is unavailable or its support for the {1} protocol is unconfirmed. Fixed-channel mode will not switch to another channel.',
 
   // 更新中心补充说明（updateCenter*.ts）
   '目标版本不支持数据库已经执行或尝试的 schema / migration；请等待包含这些迁移的正式版，或由管理员手动恢复匹配的数据库备份。': 'Target version does not support database schemas or migrations already applied or attempted. Wait for a release that includes them, or manually restore a matching database backup.',

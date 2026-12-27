@@ -4,12 +4,14 @@ import { errorMessage } from '../shared/errors.js';
 import { isRecord } from '../shared/values.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, eq } from 'drizzle-orm';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { runtimeDbDialect, schema } from '../db/index.js';
 import {
   getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
 } from './accountExtraConfig.js';
+import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
+import { withUnchangedSite } from './siteWriteScope.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
 import { normalizeSessionToken, parseSiteUrl, protectSessionHeaders } from './checkinPresets/transport.js';
 
@@ -134,6 +136,7 @@ export async function refreshSub2ApiManagedSession(params: {
   let status = 0;
   let rawText = '';
   let payload: unknown = null;
+  let requestError: Error | undefined;
   try {
     const init = withSiteRecordProxyRequestInit(params.site, {
       method: 'POST',
@@ -149,42 +152,39 @@ export async function refreshSub2ApiManagedSession(params: {
     rawText = await response.text().catch(() => '');
     payload = parseJsonPayload(rawText);
   } catch (err) {
-    throw new Error(errorMessage(err, 'Sub2API 令牌刷新请求失败'));
+    requestError = new Error(errorMessage(err, 'Sub2API 令牌刷新请求失败'));
   }
 
   const refreshed = status >= 200 && status < 300 ? parseSub2ApiRefreshPayload(payload) : null;
-  if (!refreshed) {
-    throw new Error(buildSub2ApiRefreshFailureMessage({
-      status,
-      rawText,
-      payload,
-    }));
-  }
-
-  // 网络请求期间允许编辑账户；只在凭据未被替换时合并当前配置。
+  // 每次条件更新都在新事务中先核对站点，再读取连接的最新配置。
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, params.account.id)).get();
-    if (!current || current.identityRevision !== params.account.identityRevision
-      || current.accessToken !== params.currentAccessToken
-      || getSub2ApiAuthFromExtraConfig(current.extraConfig)?.refreshToken !== refreshToken) {
-      throw new Error('刷新期间 Sub2API 凭据已变更');
-    }
-    const nextExtraConfig = mergeAccountExtraConfig(current.extraConfig, {
-      sub2apiAuth: { refreshToken: refreshed.refreshToken, tokenExpiresAt: refreshed.tokenExpiresAt },
+    const saved = await withUnchangedSite(params.site, async (tx) => {
+      const current = await tx.select().from(schema.accounts).where(eq(schema.accounts.id, params.account.id)).get();
+      if (!current || current.siteId !== params.site.id || current.identityRevision !== params.account.identityRevision
+        || current.accessToken !== params.currentAccessToken
+        || getSub2ApiAuthFromExtraConfig(current.extraConfig)?.refreshToken !== refreshToken) {
+        throw new AccountUpdateConflictError('刷新期间 Sub2API 凭据已变更');
+      }
+      if (!refreshed) throw requestError ?? new Error(buildSub2ApiRefreshFailureMessage({ status, rawText, payload }));
+      const nextExtraConfig = mergeAccountExtraConfig(current.extraConfig, {
+        sub2apiAuth: { refreshToken: refreshed.refreshToken, tokenExpiresAt: refreshed.tokenExpiresAt },
+      });
+      const result = await tx.update(schema.accounts).set({
+        accessToken: refreshed.accessToken,
+        extraConfig: nextExtraConfig,
+        status: current.status === 'expired' ? 'active' : current.status,
+        updatedAt: new Date().toISOString(),
+      }).where(and(
+        eq(schema.accounts.id, current.id),
+        eq(schema.accounts.siteId, params.site.id),
+        eq(schema.accounts.identityRevision, params.account.identityRevision),
+        exactTextMatch(schema.accounts.accessToken, current.accessToken, runtimeDbDialect),
+        eq(schema.accounts.status, current.status),
+        exactTextMatch(schema.accounts.extraConfig, current.extraConfig, runtimeDbDialect),
+      )).run();
+      return result.changes === 1 ? { accessToken: refreshed.accessToken, extraConfig: nextExtraConfig } : null;
     });
-    const result = await db.update(schema.accounts).set({
-      accessToken: refreshed.accessToken,
-      extraConfig: nextExtraConfig,
-      status: current.status === 'expired' ? 'active' : current.status,
-      updatedAt: new Date().toISOString(),
-    }).where(and(
-      eq(schema.accounts.id, current.id),
-      eq(schema.accounts.identityRevision, params.account.identityRevision),
-      exactTextMatch(schema.accounts.accessToken, current.accessToken, runtimeDbDialect),
-      eq(schema.accounts.status, current.status),
-      exactTextMatch(schema.accounts.extraConfig, current.extraConfig, runtimeDbDialect),
-    )).run();
-    if (result.changes === 1) return { accessToken: refreshed.accessToken, extraConfig: nextExtraConfig };
+    if (saved) return saved;
   }
-  throw new Error('刷新期间 Sub2API 连接已变更');
+  throw new AccountUpdateConflictError('刷新期间 Sub2API 连接已变更');
 }

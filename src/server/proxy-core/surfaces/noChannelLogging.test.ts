@@ -53,6 +53,7 @@ vi.mock('../../services/downstreamPolicyService.js', () => ({
   recordDownstreamCostUsage: (...args: unknown[]) => mocks.recordDownstreamCostUsage(...args),
 }));
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
+  createModelPermissionChecker: () => async () => true,
   isModelAllowedByPolicyOrAllowedRoutes: async () => true,
   recordManagedKeyCostUsage: (...args: unknown[]) => mocks.recordManagedKeyCostUsage(...args),
 }));

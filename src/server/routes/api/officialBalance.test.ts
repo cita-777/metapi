@@ -1,5 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
 let balanceService: typeof import('../../services/balanceService.js');
@@ -95,6 +95,35 @@ it('定时刷新已有连接，折算后落库、汇总、提醒，两个视图�
   expect(mocks.send).toHaveBeenCalledOnce();
 });
 
+it.each(['提醒', '余额'])('%s事务失败时以余额是否已保存为准', async (stage) => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({ ...source, id: 1, balance: 9 }).run();
+  const before = await account();
+  await db.run(stage === '提醒'
+    ? sql`CREATE TRIGGER reject_write BEFORE INSERT ON settings WHEN NEW.key LIKE 'balance_alert_state:%'
+      BEGIN SELECT RAISE(ABORT, 'private failure'); END`
+    : sql`CREATE TRIGGER reject_write BEFORE UPDATE OF balance ON accounts BEGIN SELECT RAISE(ABORT, 'balance failure'); END`);
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    if (stage === '提醒') {
+      await expect(balanceService.refreshBalance(1)).resolves.toMatchObject({ balance: 0.5 });
+      expect(await account()).toMatchObject({ balance: 0.5, lastBalanceRefresh: expect.any(String) });
+      expect(warning).toHaveBeenCalledOnce();
+      expect(warning.mock.calls[0].join(' ')).toMatch(/(?:SQLITE_[A-Z_]+|Error)$/);
+      expect(JSON.stringify(warning.mock.calls)).not.toMatch(/private failure|https?:|example-official-key|INSERT/i);
+    } else {
+      await expect(balanceService.refreshBalance(1)).rejects.toThrow();
+      expect(await account()).toEqual(before);
+      expect(warning).not.toHaveBeenCalled();
+    }
+    expect(await db.select().from(schema.settings).where(eq(schema.settings.key, 'balance_alert_state:1')).get()).toBeUndefined();
+    expect(mocks.send).not.toHaveBeenCalled();
+  } finally {
+    warning.mockRestore();
+    await db.run(sql`DROP TRIGGER reject_write`);
+  }
+});
+
 async function completedInitialization(jobId: string) {
   await vi.waitFor(() => expect(tasks.getBackgroundTask(jobId)?.status).toBe('succeeded'));
   const task = (await app.inject({ url: '/api/tasks/' + jobId })).json().task;
@@ -107,32 +136,51 @@ async function completedInitialization(jobId: string) {
   return { task, event: events.find((row) => !row.title.endsWith('已开始')) };
 }
 
-it('初始化等待令牌期间站点被禁用，任务和事件提示未刷新余额', async () => {
+it.each([
+  ['站点被禁用', '连接已保存，站点已禁用，未刷新余额'],
+  ['连接换绑', '连接已保存，余额未刷新。连接或站点设置已变更，请重新刷新'],
+] as const)('初始化等待令牌期间%s，任务和事件提示未刷新余额', async (change, warning) => {
   const { db, schema } = database;
   await db.update(schema.sites).set({ platform: 'new-api', url: 'https://panel.example.test' }).where(eq(schema.sites.id, 1)).run();
   const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
   const tokens = Promise.withResolvers<[]>();
   vi.spyOn(adapter, 'verifyToken').mockResolvedValue({ tokenType: 'session', userInfo: { username: 'demo' } });
   const list = vi.spyOn(adapter, 'getApiTokens').mockReturnValue(tokens.promise);
+  const read = vi.spyOn(adapter, 'getBalance');
   try {
     const response = await post('/api/accounts', {
       siteId: 1, credentialMode: 'session', accessToken: 'example-session', skipModelFetch: true,
     });
     expect(response.statusCode).toBe(200);
+    const { id, jobId } = response.json();
     await vi.waitFor(() => expect(list).toHaveBeenCalled());
-    await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+    if (change === '连接换绑') {
+      await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'example-replacement' })
+        .where(eq(schema.accounts.id, id)).run();
+    } else {
+      await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+    }
     tokens.resolve([]);
-    const { task, event } = await completedInitialization(response.json().jobId);
-    const warning = '连接已保存，站点已禁用，未刷新余额';
+    const { task, event } = await completedInitialization(jobId);
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
     expect(task).toMatchObject({
       message: warning, result: { refreshedBalance: false, coverageRefresh: { balance: { success: false, error: warning } } },
     });
-    expect(event).toMatchObject({ level: 'warning', message: warning });
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(event).toMatchObject({ level: 'warning', title: expect.stringContaining('部分完成'), message: warning });
   } finally {
     tokens.resolve([]);
     vi.restoreAllMocks();
   }
+});
+
+it('刷新余额前身份代次不符时返回跳过原因，账号已删除时返回 null', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({ ...source, id: 1, identityRevision: 2 }).run();
+  expect(await balanceService.refreshBalance(1, 1)).toMatchObject({ skipped: true, reason: 'identity_changed' });
+  await db.delete(schema.accounts).where(eq(schema.accounts.id, 1)).run();
+  expect(await balanceService.refreshBalance(1, 1)).toBeNull();
+  expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
 it('跳过模型发现时余额 401 仍保留已保存的连接和余额，任务及事件提示脱敏原因', async () => {
@@ -159,10 +207,16 @@ it('跳过模型发现时余额 401 仍保留已保存的连接和余额，任�
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
-it('余额 429 时仍发现模型并重建路由，任务同时报告两个步骤的结果', async () => {
-  mocks.fetch.mockImplementation(async (url: string) => url.endsWith('/users/me/balance')
-    ? Response.json({ error: apiKey }, { status: 429 })
-    : Response.json({ data: [{ id: 'kimi-test' }] }));
+it.each(['余额 429', '余额查询期间更换平台'])('初始化时%s，保留连接、提示原因并继续发现模型和重建路由', async (scenario) => {
+  const { db, schema } = database;
+  const warning = scenario === '余额 429' ? expect.stringMatching(/余额刷新失败.*HTTP 429/)
+    : '连接已保存，余额未刷新。连接或站点设置已变更，请重新刷新';
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (!url.endsWith('/users/me/balance')) return Response.json({ data: [{ id: 'kimi-test' }] });
+    if (scenario === '余额 429') return Response.json({ error: apiKey }, { status: 429 });
+    await db.update(schema.sites).set({ platform: 'openai' }).where(eq(schema.sites.id, 1)).run();
+    return Response.json(kimi);
+  });
   const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey });
   expect(response.statusCode).toBe(200);
   const { id, jobId } = response.json();
@@ -171,12 +225,14 @@ it('余额 429 时仍发现模型并重建路由，任务同时报告两个步�
     refreshedBalance: false, refreshedModels: true, rebuiltRoutes: true,
     coverageRefresh: {
       refresh: [{ accountId: id, status: 'success', modelCount: 1 }], rebuild: null,
-      balance: { success: false, error: expect.stringMatching(/余额刷新失败.*HTTP 429/) },
+      balance: { success: false, error: warning },
     },
   });
-  expect(event).toMatchObject({ level: 'warning', message: expect.stringMatching(/余额刷新失败.*HTTP 429/) });
+  expect(task.message).toEqual(warning);
+  expect(event).toMatchObject({ level: 'warning', message: warning });
   expect(JSON.stringify({ task, event })).not.toContain(apiKey);
-  const { db, schema } = database;
+  expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get())
+    .toMatchObject({ status: 'active', apiToken: apiKey, lastBalanceRefresh: null });
   expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.accountId, id)).get()).toBeTruthy();
 });
 
@@ -319,6 +375,29 @@ it('定时全量刷新期间换址，不把留存金额当作本次查到的余�
 
 const changedMessage = '连接或站点设置已变更，请重新刷新';
 
+it.each([true, false])('单个余额续期失败时按是否更换凭据（%s）区分冲突与上游错误', async (changed) => {
+  const { db, schema } = database;
+  await db.update(schema.sites).set({ platform: 'sub2api', url: 'https://panel.example.test' }).run();
+  await db.insert(schema.accounts).values({
+    id: 1, siteId: 1, accessToken: 'fixture-session', extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'fixture-refresh' } }),
+  }).run();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('sub2api')!;
+  const read = vi.spyOn(adapter, 'getBalance').mockRejectedValue(new Error('HTTP 401: unauthorized'));
+  mocks.fetch.mockImplementationOnce(async () => {
+    if (changed) await db.update(schema.accounts).set({ accessToken: 'replacement' }).run();
+    return new Response(null, { status: 503 });
+  });
+  try {
+    const result = await post('/api/accounts/1/balance');
+    expect(result.statusCode).toBe(changed ? 409 : 400);
+    expect(result.json()).toEqual({ message: changed ? changedMessage : expect.stringContaining('HTTP 503') });
+    expect(read).toHaveBeenCalledOnce();
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  } finally {
+    read.mockRestore();
+  }
+});
+
 it('批量刷新期间会话站点换址，旧请求返回 503 时保留该连接供重试', async () => {
   const result = await changeSiteDuringSessionQuery(
     async () => post('/api/accounts/batch', { ids: [1], action: 'refreshBalance' }), 503,
@@ -342,6 +421,90 @@ it('健康检查期间换址，跳过旧请求，不把已有的降级状态当�
     summary: { total: 1, success: 0, failed: 0, skipped: 1, unknown: 1, degraded: 0 },
     results: [{ accountId: 1, status: 'skipped', state: 'unknown', reason: 'identity_changed', message: changedMessage }],
   });
+});
+
+it.each(['换成 API Key', '站点换址', '删除账号'])('批量健康检查中途%s，不对后续连接发起余额查询', async (change) => {
+  const { db, schema } = database;
+  await db.insert(schema.sites).values([
+    { id: 2, name: '首站', platform: 'new-api', url: 'https://first.example.test' },
+    { id: 3, name: '次站', platform: 'new-api', url: 'https://second.example.test' },
+  ]).run();
+  await db.insert(schema.accounts).values([
+    { id: 1, siteId: 2, accessToken: 'first' }, { id: 2, siteId: 3, accessToken: 'second', balance: 9 },
+  ]).run();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof adapter.getBalance>>>();
+  const read = vi.spyOn(adapter, 'getBalance').mockReturnValue(pending.promise);
+  const current = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, 2)).get();
+  try {
+    const checking = post('/api/accounts/health/refresh', { wait: true });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    if (change === '换成 API Key') {
+      await db.update(schema.accounts).set({
+        ...source, identityRevision: 2, balance: 17,
+        extraConfig: JSON.stringify({ credentialMode: 'apikey', runtimeHealth: { state: 'degraded', reason: '保留原状态' } }),
+      }).where(eq(schema.accounts.id, 2)).run();
+    } else if (change === '站点换址') {
+      await db.update(schema.sites).set({ url: 'https://changed.example.test' }).where(eq(schema.sites.id, 3)).run();
+    } else await db.delete(schema.accounts).where(eq(schema.accounts.id, 2)).run();
+    const before = await current();
+    pending.resolve({ balance: 8, used: 0, quota: 8, currency: 'USD', todayIncome: 1 });
+    const response = await checking;
+    expect(read).toHaveBeenCalledOnce();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(await current()).toEqual(before);
+    expect(response.json()).toMatchObject({
+      summary: { total: 2, success: 1, failed: 0, skipped: 1 },
+      results: [
+        { accountId: 1, status: 'success' },
+        { accountId: 2, status: 'skipped', state: 'unknown', reason: 'identity_changed', message: changedMessage },
+      ],
+    });
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it('站点禁用后单个刷新保留上次余额，未报告的累计消费和总额度仍为 null', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({ ...source, id: 1 }).run();
+  const amounts = { balance: 0.5, used: null, quota: null };
+  expect((await post('/api/accounts/1/balance')).json()).toMatchObject(amounts);
+
+  await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+  const skipped = await post('/api/accounts/1/balance');
+  expect(skipped.statusCode).toBe(200);
+  expect(skipped.json()).toMatchObject({ ...amounts, skipped: true, reason: 'site_disabled' });
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['apikey', true, 'healthy', '模型探测成功'],
+  ['apikey', false, 'unknown', '尚未检测'],
+  ['session', false, 'unknown', '尚未检测'],
+] as const)('禁用站点后刷新余额再启用，%s 连接按已有探测结果显示状态（有模型：%s）', async (mode, hasModels, state, reason) => {
+  const { db, schema } = database;
+  const credentials = mode === 'apikey' ? source : { siteId: 1, accessToken: 'example-session' };
+  await db.insert(schema.accounts).values({ ...credentials, id: 1 }).run();
+  if (hasModels) {
+    await db.insert(schema.modelAvailability).values({ accountId: 1, modelName: 'example-model', available: true }).run();
+  }
+  const health = async (query = 'refresh=1') => (await app.inject({ url: '/api/accounts?' + query })).json().accounts[0].runtimeHealth;
+  await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+  expect((await post('/api/accounts/1/balance')).json()).toMatchObject({ skipped: true, reason: 'site_disabled' });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(await health()).toMatchObject({ state: 'disabled', source: 'system' });
+
+  await db.update(schema.sites).set({ status: 'active' }).where(eq(schema.sites.id, 1)).run();
+  const expected = { state, reason, checkedAt: null };
+  expect(await health()).toMatchObject(expected);
+  if (mode === 'apikey') {
+    expect((await post('/api/accounts/1/balance')).json()).toMatchObject({ balance: 0.5 });
+  }
+  expect(await health('view=management')).toMatchObject(expected);
+
+  await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, 1)).run();
+  expect(await health()).toMatchObject({ state: 'disabled', source: 'system' });
 });
 
 it('站点已禁用、仅代理的连接在批量刷新时列出原因，单独刷新仍返回 200 和跳过回执', async () => {

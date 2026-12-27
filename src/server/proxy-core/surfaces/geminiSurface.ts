@@ -13,6 +13,7 @@ import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
+import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
@@ -42,7 +43,7 @@ import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/con
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
-import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
+import { isProxyRequestParameterError, shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
   captureSurfaceProxyDebugSuccessResponseBody,
@@ -116,7 +117,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       return reply.code(400).send({ error: { message: 'Invalid pageSize or expired pageToken', type: 'invalid_request_error' } });
     }
     const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
-    const candidates = page && 'upstreamToken' in page ? [page.model] : await geminiListCandidates(policy);
+    let candidates = page ? [] : await geminiListCandidates(policy);
     const downstreamPath = resolveDownstreamPath(request);
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -137,19 +138,30 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
+    let canRefresh = !page && forcedChannelId === null;
     let retryCount = 0;
     let lastStatus = 503;
     let lastText = JSON.stringify({ error: {
-      message: page ? 'Gemini model list source is unavailable. Restart pagination.' : 'No available channels for Gemini models',
+      message: page ? 'Gemini model list source is unavailable. Restart pagination.'
+        : forcedChannelId !== null ? buildForcedChannelUnavailableMessage(forcedChannelId, policy.protocolRouting)
+          : 'No available channels for Gemini models',
       type: 'server_error',
     } });
     let lastContentType = 'application/json';
 
     while (retryCount <= getProxyMaxChannelRetries()) {
-      const source = await selectGeminiListSource(
-        page ? [page.model] : candidates, policy, excludeChannelIds, forcedChannelId, page,
-      );
-      if (!source) {
+      const source = await selectGeminiListSource(candidates, policy, excludeChannelIds, forcedChannelId, page);
+      // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
+      const localPage = source && !supportsPublicGeminiModelList(source.selected.site.platform)
+        ? await readRouteAwareGeminiModels(candidates, policy, Number(query.pageSize), page && 'offset' in page ? page : undefined)
+        : null;
+      if (!source || (!page && localPage?.models.length === 0)) {
+        if (canRefresh && retryCount === 0) {
+          canRefresh = false;
+          await runProxyBestEffort('gemini', 'refresh model list', () => routeRefreshWorkflow.refreshModelsAndRebuildRoutes());
+          candidates = await geminiListCandidates(policy);
+          continue;
+        }
         await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }
@@ -167,18 +179,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
       let baseUrl = '';
       try {
-        // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
-        if (!supportsPublicGeminiModelList(selected.site.platform)) {
-          const models = await readRouteAwareGeminiModels(candidates, policy);
-          if (!models.length) {
-            await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
-            return reply.code(lastStatus).type(lastContentType).send(lastText);
-          }
-          const offset = page && 'offset' in page ? page.offset : 0;
-          const end = offset + (Number(query.pageSize) || models.length);
+        if (localPage) {
           const payload = {
-            models: models.slice(offset, end),
-            ...(end < models.length ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, { offset: end }) } : {}),
+            models: localPage.models,
+            ...(localPage.next ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, localPage.next) } : {}),
           };
           await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
             decisionSummary: {
@@ -224,13 +228,17 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           lastStatus = upstream.status;
           lastText = text;
           lastContentType = upstream.headers.get('content-type') || 'application/json';
-          await tokenRouter.recordFailure(selected.channel.id, {
-            status: upstream.status,
-            errorText: text,
-          }, selected.account.id, selected.sourceSnapshot);
-          if (!page && canRetryChannelSelection(retryCount, forcedChannelId)) {
-            retryCount += 1;
-            continue;
+          const invalidPagination = (query.pageSize !== undefined || pinned !== undefined)
+            && isProxyRequestParameterError(upstream.status, text);
+          if (!invalidPagination) {
+            await tokenRouter.recordFailure(selected.channel.id, {
+              status: upstream.status,
+              errorText: text,
+            }, selected.account.id, selected.sourceSnapshot);
+            if (!page && canRetryChannelSelection(retryCount, forcedChannelId)) {
+              retryCount += 1;
+              continue;
+            }
           }
           await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), upstreamPath);
           return reply.code(lastStatus).type(lastContentType).send(lastText);
@@ -315,7 +323,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
     const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
     const downstreamHeaders = withoutConnectionHeaders(request.headers);
-    let forcedChannelId = getTesterForcedChannelId({
+    const forcedChannelId = getTesterForcedChannelId({
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
@@ -374,7 +382,6 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }
 
-      if (forcedChannelId !== selected.channel.id) forcedChannelId = null;
       excludeChannelIds.push(selected.channel.id);
       await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
         stickySessionKey: null,

@@ -11,7 +11,7 @@
 | Check the current branch | `npm run test:changed` | Covers changes since the commit returned by `git merge-base origin/main HEAD`, including staged changes, unstaged changes, and untracked files that are not ignored. If the base commit cannot be found, run `git fetch origin main` first. |
 | You know which source files changed | `npm run test:related -- src/web/v2g/src/lib/utils.ts` | Selects tests using the Vitest dependency graph. You can pass multiple files. Changes to files such as `package.json` may cause `--changed` to run the full test suite. In that case, you can select tests by specifying individual source files. |
 
-Both setup and targeted tests check the Node.js major version first. If it does not match, follow the prompts to switch versions using `fnm use`, `nvm use`, or `fnm exec`. Targeted tests use two workers by default. To change the worker count, set the `METAPI_TEST_WORKERS` environment variable to a positive integer. When passing additional arguments to Vitest, use `--` as a separator, for example `npm run test:changed -- -- --reporter=verbose` (npm consumes the first `--`).
+Both setup and targeted tests check the Node.js major version first. If it does not match, follow the prompts to switch versions using `fnm use`, `nvm use`, or `fnm exec`. Vitest chooses the worker count for targeted tests by default. To change the worker count, set the `METAPI_TEST_WORKERS` environment variable to a positive integer. When passing additional arguments to Vitest, use `--` as a separator, for example `npm run test:changed -- -- --reporter=verbose` (npm consumes the first `--`).
 
 ## What CI checks {#ci-跑哪些检查}
 
