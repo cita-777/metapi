@@ -213,6 +213,7 @@ describe('Codex 主动读取额度', () => {
     ['换新成功', 'expired'],
     ['换新失败', 'expired'],
     ['换新主体不一致', 'active'],
+    ['连接键相同但换新账号不同', 'active'],
     ['换新后仍被拒绝', 'expired'],
     ['不换新', 'disabled'],
   ])('读取额度被拒绝时按账号状态决定是否换新（%s，%s）', async (mode, status) => {
@@ -229,6 +230,9 @@ describe('Codex 主动读取额度', () => {
     if (mode === '换新失败') renew.mockRejectedValueOnce(new Error('private-token-response'));
     if (mode === '换新主体不一致') renew.mockResolvedValueOnce({
       accessToken: 'foreign-access', accountKey: 'other', refreshToken: 'foreign-refresh',
+    });
+    if (mode === '连接键相同但换新账号不同') renew.mockResolvedValueOnce({
+      accessToken: 'foreign-access', accountKey: 'account', accountId: 'other', refreshToken: 'foreign-refresh',
     });
     const result = await refresh();
     expect(attempts).toBe(1);

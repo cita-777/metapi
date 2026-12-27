@@ -350,6 +350,7 @@ function shouldRetryModelDiscoveryWithOauthRefresh(error: unknown): boolean {
 async function retryOauthModelDiscoveryWithRefresh<T>(input: {
   account: ModelDiscoveryAccountRow;
   skipRefresh?: boolean;
+  assertCurrent?: () => void;
   oauthRefreshOptions?: OauthRefreshOptions;
   onRefreshed?: (account: ModelDiscoveryAccountRow) => void;
   attempt: (account: ModelDiscoveryAccountRow) => Promise<T>;
@@ -366,6 +367,7 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
       throw error;
     }
 
+    input.assertCurrent?.();
     const { id, identityRevision } = discoveryAccount;
     const refreshed = await (input.oauthRefreshOptions
       ? refreshOauthAccessTokenSingleflight(id, identityRevision, input.oauthRefreshOptions)
@@ -384,6 +386,7 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
       extraConfig: refreshed.extraConfig,
       oauthAccountKey: refreshed.accountKey ?? null,
     });
+    input.assertCurrent?.();
     const refreshedAccount = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, id))
       .get().catch(() => { throw new Error('换新后读取 OAuth 连接失败，请稍后重试'); });
@@ -630,6 +633,7 @@ const pendingAccountModelRefreshes = new Map<number, Promise<ModelRefreshResult>
 type ModelRefreshOptions = {
   allowInactive?: boolean;
   expectedIdentityRevision?: number;
+  isCurrent?: () => boolean;
   skipOauthRefresh?: boolean;
   oauthRefreshOptions?: OauthRefreshOptions;
   onOauthRefreshed?: (account: ModelDiscoveryAccountRow) => void;
@@ -787,6 +791,9 @@ async function refreshAccountModelAvailability(
   }
 
   if (oauth?.provider === 'codex') {
+    const assertCurrent = () => {
+      if (options?.isCurrent?.() === false) throw new AccountUpdateConflictError('OAuth 连接身份已变更');
+    };
     const checkedAt = new Date().toISOString();
     const startedAt = Date.now();
     let discoveryAccount = account;
@@ -794,10 +801,12 @@ async function refreshAccountModelAvailability(
     try {
       const discovery = await retryOauthModelDiscoveryWithRefresh({
         account,
+        assertCurrent,
         skipRefresh: options?.skipOauthRefresh || !oauth.refreshToken,
         oauthRefreshOptions: options?.oauthRefreshOptions,
         onRefreshed: options?.onOauthRefreshed,
         attempt: async (candidateAccount) => {
+          assertCurrent();
           const controller = new AbortController();
           return withTimeout(
             () => withAccountProxyOverride(accountProxyUrl,
@@ -813,6 +822,7 @@ async function refreshAccountModelAvailability(
         throw new Error('Codex 模型目录未返回可用模型，请稍后重试');
       }
     } catch (err) {
+      assertCurrent();
       if (err instanceof OauthImportValidationError) throw err;
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
       const rawMessage = getErrorMessage(err, 'Codex 模型目录返回异常，请稍后重试');
@@ -820,21 +830,21 @@ async function refreshAccountModelAvailability(
       const errorMessage = errorCode === 'timeout'
         ? `读取 Codex 模型超时（${MODEL_DISCOVERY_TIMEOUT_MS / 1000} 秒），请检查此连接使用的代理`
         : rawMessage;
-      await updateOauthModelDiscoveryState({
-        account: discoveryAccount,
-        checkedAt,
-        status: 'abnormal',
-        lastModelSyncError: errorMessage,
+      await withAccountIdentityTransaction(accountId, discoveryAccount.identityRevision, async (database, latest) => {
+        assertCurrent();
+        await writeOauthModelDiscoveryState(database, latest, {
+          checkedAt, status: 'abnormal', lastModelSyncError: errorMessage,
+        });
+        await setAccountRuntimeHealth(account.id, {
+          expectedIdentityRevision: account.identityRevision,
+          state: 'unhealthy',
+          reason: errorMessage,
+          source: 'model-discovery',
+          checkedAt,
+        }, database);
       }).catch((error) => {
         if (error instanceof AccountUpdateConflictError) throw error;
         console.warn(`[model-discovery] 账号 ${accountId} 的模型发现状态保存失败`);
-      });
-      await setAccountRuntimeHealth(account.id, {
-        expectedIdentityRevision: account.identityRevision,
-        state: 'unhealthy',
-        reason: errorMessage,
-        source: 'model-discovery',
-        checkedAt,
       });
       return buildFailedRefreshResult({
         accountId,
@@ -848,6 +858,7 @@ async function refreshAccountModelAvailability(
 
     try {
       await withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
+        assertCurrent();
         await clearAvailability(database);
         await writeDiscoveredModels(database, codexModels, checkedAt, () => Date.now() - startedAt);
         await writeOauthModelDiscoveryState(database, latest, {

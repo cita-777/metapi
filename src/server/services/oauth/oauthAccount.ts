@@ -56,7 +56,14 @@ export type OauthInfo = {
   lastDiscoveredModels?: string[];
 };
 
-export type StoredOauthState = Omit<OauthInfo, 'provider' | 'accountId' | 'accountKey' | 'projectId'>;
+export function getExpectedCodexAccountId(oauth: OauthInfo | null): string | undefined {
+  const id = oauth?.accountId || oauth?.accountKey;
+  // 原生 JSON 可能只有邮箱。它能定位连接，不能用于核对上游返回的账号 ID。
+  if (!id || id.includes('@') || id.toLowerCase() === oauth?.email?.toLowerCase()) return undefined;
+  return id;
+}
+
+export type StoredOauthState = Omit<OauthInfo, 'provider' | 'accountKey' | 'projectId'>;
 
 type OauthIdentityCarrier = {
   extraConfig?: ExtraConfigInput;
@@ -129,7 +136,7 @@ export function getOauthInfoFromAccount(account?: OauthIdentityCarrier | null): 
   if (!provider) return null;
   const structuredAccountKey = asNonEmptyString(account.oauthAccountKey);
   const accountKey = structuredAccountKey || storedIdentity?.accountKey || storedIdentity?.accountId;
-  const accountId = storedIdentity?.accountId || structuredAccountKey || accountKey;
+  const accountId = storedIdentity?.accountId || (provider === 'codex' && asNonEmptyString(parsed?.accountId)) || accountKey;
   const projectId = asNonEmptyString(account.oauthProjectId) || storedIdentity?.projectId;
   return {
     ...(parsed && parseStoredOauthRuntimeState(parsed)),
@@ -197,12 +204,14 @@ export function buildOauthInfoFromAccount(
 
 export function buildStoredOauthState(oauth: OauthInfo): StoredOauthState {
   const {
-    provider: _provider,
-    accountId: _accountId,
-    accountKey: _accountKey,
+    provider,
+    accountId,
+    accountKey,
     projectId: _projectId,
     ...stored
   } = oauth;
+  // 结构化列只保存连接键。Codex 的请求头可能需要另一个账号 ID。
+  if (provider === 'codex' && accountId && accountId !== accountKey) return { ...stored, accountId };
   return stored;
 }
 

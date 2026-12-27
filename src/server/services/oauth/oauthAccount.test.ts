@@ -158,7 +158,7 @@ describe('oauth account identity helpers', () => {
     }));
   });
 
-  it('strips oauth identity fields when preparing persisted extraConfig state', () => {
+  it.each(['structured-account', 'json-account'])('保存 Codex 状态只额外保留与连接键不同的账号 ID（%s）', (accountId) => {
     const oauth = buildStoredOauthStateFromAccount({
       oauthProvider: 'codex',
       oauthAccountKey: 'structured-account',
@@ -166,7 +166,7 @@ describe('oauth account identity helpers', () => {
       extraConfig: JSON.stringify({
         oauth: {
           provider: 'codex',
-          accountId: 'json-account',
+          accountId,
           accountKey: 'json-account',
           projectId: 'json-project',
           refreshToken: 'refresh-token',
@@ -178,6 +178,7 @@ describe('oauth account identity helpers', () => {
     });
 
     expect(oauth).toEqual({
+      ...(accountId === 'json-account' ? { accountId } : {}),
       refreshToken: 'refresh-token',
       modelDiscoveryStatus: 'healthy',
       quota: { status: 'supported' },
