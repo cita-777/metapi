@@ -8,7 +8,7 @@ const adapterMock = {
 };
 
 const notifyMock = vi.fn();
-const reportTokenExpiredMock = vi.fn();
+const recordTokenExpiredMock = vi.fn();
 const refreshBalanceMock = vi.fn();
 const decryptPasswordMock = vi.fn();
 
@@ -16,6 +16,12 @@ const selectAllMock = vi.fn();
 const selectGetMock = vi.fn();
 const insertValuesMock = vi.fn();
 const updateSetMock = vi.fn();
+
+function expectCheckinLog(accountId: number, fields: Record<string, unknown>) {
+  const log = insertValuesMock.mock.calls[0][0];
+  expect(log).toMatchObject(fields);
+  expect(JSON.parse(log.identitySnapshot)).toMatchObject({ accountId });
+}
 
 vi.mock('../db/index.js', () => {
   const sites = { id: 'id' };
@@ -75,7 +81,7 @@ vi.mock('./notifyService.js', () => ({
 }));
 
 vi.mock('./alertService.js', () => ({
-  reportTokenExpired: (...args: unknown[]) => reportTokenExpiredMock(...args),
+  recordTokenExpired: (...args: unknown[]) => recordTokenExpiredMock(...args),
 }));
 
 vi.mock('./balanceService.js', () => ({
@@ -92,7 +98,7 @@ describe('checkinService auto relogin', () => {
     adapterMock.checkin.mockReset();
     adapterMock.login.mockReset();
     notifyMock.mockReset();
-    reportTokenExpiredMock.mockReset();
+    recordTokenExpiredMock.mockReset();
     refreshBalanceMock.mockReset();
     decryptPasswordMock.mockReset();
     selectAllMock.mockReset();
@@ -220,8 +226,8 @@ describe('checkinService auto relogin', () => {
 
     const { checkinAccount } = await import('./checkinService.js');
     expect(await checkinAccount(23)).toMatchObject({ success: false, status: 'failed', message });
-    expect(reportTokenExpiredMock).toHaveBeenCalledTimes(expired ? 1 : 0);
-    if (expired) expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 23, detail: message }));
+    expect(recordTokenExpiredMock).toHaveBeenCalledTimes(expired ? 1 : 0);
+    if (expired) expect(recordTokenExpiredMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ accountId: 23, detail: message }));
     expect(adapterMock.login).not.toHaveBeenCalled();
     expect(adapterMock.checkin).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(code === 500 ? ['GET', 'POST', 'GET'] : ['GET', 'POST']);
@@ -454,7 +460,7 @@ describe('checkinService auto relogin', () => {
     expect(adapterMock.login).not.toHaveBeenCalled();
     expect(refreshBalanceMock).not.toHaveBeenCalled();
     if (status === 'skipped') expect(notifyMock).not.toHaveBeenCalled();
-    if (reason !== 'expired') expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+    if (reason !== 'expired') expect(recordTokenExpiredMock).not.toHaveBeenCalled();
   });
 
   it('preserves an explicit checkin reward', async () => {
@@ -469,9 +475,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     await checkinAccount(23);
 
-    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
-      accountId: 23, status: 'success', reward: '3.5',
-    }));
+    expectCheckinLog(23, { status: 'success', reward: '3.5' });
   });
 
   it.each([
@@ -649,7 +653,7 @@ describe('checkinService auto relogin', () => {
 
     const { checkinAccount } = await import('./checkinService.js');
     expect((await checkinAccount(32)).status).toBe('failed');
-    expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 32 }));
+    expect(recordTokenExpiredMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ accountId: 32 }));
   });
 
   it.each(['Cloudflare challenge：不支持签到', 'error 1033：不支持签到'])('“%s”算签到失败，不因为提到不支持签到就跳过', async (message) => {
@@ -803,7 +807,7 @@ describe('checkinService auto relogin', () => {
     const result = await checkinAccount(20);
 
     expect(result.status).toBe('failed');
-    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 20, status: 'failed' }));
+    expectCheckinLog(20, { status: 'failed' });
     expect(notifyMock).toHaveBeenCalledWith('触发 Cloudflare 验证', expect.any(String), 'warning');
     expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
@@ -821,7 +825,7 @@ describe('checkinService auto relogin', () => {
     const result = await checkinAccount(21);
 
     expect(result.status).toBe('failed');
-    expect(reportTokenExpiredMock).toHaveBeenCalledWith(expect.objectContaining({ accountId: 21 }));
+    expect(recordTokenExpiredMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ accountId: 21 }));
     expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
@@ -900,7 +904,7 @@ describe('checkinService auto relogin', () => {
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
       extraConfig: expect.stringContaining('"reason":"站点不支持签到接口"'),
     }));
-    expect(refreshBalanceMock).toHaveBeenCalledWith(24, undefined);
+    expect(refreshBalanceMock).toHaveBeenCalledWith(24, undefined, selectAllMock()[0].sites);
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
     expect(notifyMock).not.toHaveBeenCalled();
   });
@@ -920,9 +924,7 @@ describe('checkinService auto relogin', () => {
     const result = await checkinAccount(26, { scheduleMode: 'interval' });
 
     expect(result).toEqual({ success: true, status: 'skipped', skipped: true, message });
-    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
-      accountId: 26, status: 'skipped', reward: '2.5',
-    }));
+    expectCheckinLog(26, { status: 'skipped', reward: '2.5' });
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
     expect(notifyMock).not.toHaveBeenCalled();
   });
@@ -971,9 +973,7 @@ describe('checkinService auto relogin', () => {
 
     expect(result.success).toBe(true);
     expect(result.status).toBe('skipped');
-    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
-      accountId: 14, status: 'skipped', message: '站点开启了 Turnstile 校验，需要人工签到',
-    }));
+    expectCheckinLog(14, { status: 'skipped', message: '站点开启了 Turnstile 校验，需要人工签到' });
     expect(refreshBalanceMock).not.toHaveBeenCalled();
     expect(notifyMock).not.toHaveBeenCalled();
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({

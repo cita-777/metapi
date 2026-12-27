@@ -275,7 +275,8 @@ async function refreshRuntimeHealthForRow(
   } catch (error) {
     const message = error instanceof Error && error.message === timeoutMessage ? timeoutMessage : balanceFailureMessage(error);
     try {
-      await recordHealthRefreshFailure(row.accounts, row.sites, message);
+      const saved = await recordHealthRefreshFailure(row.accounts, row.sites, message);
+      if (saved === null) return skipped("identity_changed");
     } catch (writeError) {
       if (writeError instanceof AccountUpdateConflictError) return skipped("identity_changed");
       throw writeError;

@@ -182,6 +182,7 @@ export function recordHealthRefreshFailure(
 ) {
   return withUnchangedSite(site, (tx) => setAccountRuntimeHealth(account.id, {
     expectedIdentityRevision: account.identityRevision,
+    expectedSiteId: site.id,
     state: 'unhealthy',
     reason,
     source: 'health-refresh',
@@ -196,11 +197,18 @@ export async function setAccountRuntimeHealth(
     source?: string | null;
     checkedAt?: string | null;
     expectedIdentityRevision?: number;
+    expectedSiteId?: number;
   },
   database: typeof db = db,
 ): Promise<RuntimeHealthInfo | null> {
+  const transactional = database !== db;
   try {
-    const account = await database.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+    // 事务内先锁定账号，避免同代次的配置更新导致条件写入未命中。仅身份变更或删除返回 null。
+    const query = database.select().from(schema.accounts).where(and(
+      eq(schema.accounts.id, accountId),
+      input.expectedSiteId === undefined ? undefined : eq(schema.accounts.siteId, input.expectedSiteId),
+    ));
+    const account = await (transactional && runtimeDbDialect !== 'sqlite' ? query.for('update') : query).get();
     if (!account) return null;
     if (input.expectedIdentityRevision !== undefined && input.expectedIdentityRevision !== account.identityRevision) return null;
 
@@ -215,8 +223,11 @@ export async function setAccountRuntimeHealth(
       .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.identityRevision, account.identityRevision), exactTextMatch(schema.accounts.extraConfig, account.extraConfig, runtimeDbDialect)))
       .run();
 
-    return saved.changes === 1 ? health : null;
+    if (saved.changes === 1) return health;
+    if (transactional) throw new Error('保存连接健康状态失败');
+    return null;
   } catch (error) {
+    if (transactional) throw error;
     console.warn(`[AccountHealth] 记录账号 #${accountId} 的运行状态失败`, error instanceof Error ? error.name : typeof error);
     return null;
   }

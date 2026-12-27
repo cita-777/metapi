@@ -1,5 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
 let balanceService: typeof import('../../services/balanceService.js');
@@ -93,6 +93,35 @@ it('定时刷新已有连接，折算后落库、汇总、提醒，两个视图�
   await balanceService.refreshAllBalances();
   expect((await dashboard.getDashboardSummarySnapshot({ forceRefresh: true })).payload.totalBalance).toBe(3.4375);
   expect(mocks.send).toHaveBeenCalledOnce();
+});
+
+it.each(['提醒', '余额'])('%s事务失败时以余额是否已保存为准', async (stage) => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({ ...source, id: 1, balance: 9 }).run();
+  const before = await account();
+  await db.run(stage === '提醒'
+    ? sql`CREATE TRIGGER reject_write BEFORE INSERT ON settings WHEN NEW.key LIKE 'balance_alert_state:%'
+      BEGIN SELECT RAISE(ABORT, 'private failure'); END`
+    : sql`CREATE TRIGGER reject_write BEFORE UPDATE OF balance ON accounts BEGIN SELECT RAISE(ABORT, 'balance failure'); END`);
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    if (stage === '提醒') {
+      await expect(balanceService.refreshBalance(1)).resolves.toMatchObject({ balance: 0.5 });
+      expect(await account()).toMatchObject({ balance: 0.5, lastBalanceRefresh: expect.any(String) });
+      expect(warning).toHaveBeenCalledOnce();
+      expect(warning.mock.calls[0].join(' ')).toMatch(/(?:SQLITE_[A-Z_]+|Error)$/);
+      expect(JSON.stringify(warning.mock.calls)).not.toMatch(/private failure|https?:|example-official-key|INSERT/i);
+    } else {
+      await expect(balanceService.refreshBalance(1)).rejects.toThrow();
+      expect(await account()).toEqual(before);
+      expect(warning).not.toHaveBeenCalled();
+    }
+    expect(await db.select().from(schema.settings).where(eq(schema.settings.key, 'balance_alert_state:1')).get()).toBeUndefined();
+    expect(mocks.send).not.toHaveBeenCalled();
+  } finally {
+    warning.mockRestore();
+    await db.run(sql`DROP TRIGGER reject_write`);
+  }
 });
 
 async function completedInitialization(jobId: string) {
@@ -318,6 +347,29 @@ it('定时全量刷新期间换址，不把留存金额当作本次查到的余�
 });
 
 const changedMessage = '连接或站点设置已变更，请重新刷新';
+
+it.each([true, false])('单个余额续期失败时按是否更换凭据（%s）区分冲突与上游错误', async (changed) => {
+  const { db, schema } = database;
+  await db.update(schema.sites).set({ platform: 'sub2api', url: 'https://panel.example.test' }).run();
+  await db.insert(schema.accounts).values({
+    id: 1, siteId: 1, accessToken: 'fixture-session', extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'fixture-refresh' } }),
+  }).run();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('sub2api')!;
+  const read = vi.spyOn(adapter, 'getBalance').mockRejectedValue(new Error('HTTP 401: unauthorized'));
+  mocks.fetch.mockImplementationOnce(async () => {
+    if (changed) await db.update(schema.accounts).set({ accessToken: 'replacement' }).run();
+    return new Response(null, { status: 503 });
+  });
+  try {
+    const result = await post('/api/accounts/1/balance');
+    expect(result.statusCode).toBe(changed ? 409 : 400);
+    expect(result.json()).toEqual({ message: changed ? changedMessage : expect.stringContaining('HTTP 503') });
+    expect(read).toHaveBeenCalledOnce();
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  } finally {
+    read.mockRestore();
+  }
+});
 
 it('批量刷新期间会话站点换址，旧请求返回 503 时保留该连接供重试', async () => {
   const result = await changeSiteDuringSessionQuery(

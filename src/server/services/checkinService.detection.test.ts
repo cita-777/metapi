@@ -433,7 +433,11 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expectProbes();
   });
 
-  it.each(['自动检测', '查询状态', '提交前核验', '提交被拒', '提交后核验'])('%s时站点在续期期间换址，终止签到且不更新连接', async (stage) => {
+  it.each([
+    ['自动检测', '地址', 200], ['查询状态', '地址', 200], ['提交前核验', '地址', 200],
+    ['提交被拒', '地址', 200], ['提交后核验', '地址', 200],
+    ['提交前核验', '凭据', 200], ['提交后核验', '凭据', 503], ['提交后核验', '身份', 200],
+  ] as const)('%s时续期期间变更%s（HTTP %i），只保留已确认的签到回执', async (stage, change, status) => {
     const { db, schema } = database;
     const { site, account } = await seed(stage === '自动检测' ? 'auto' : proId, JSON.stringify({
       sub2apiAuth: { refreshToken: 'fixture-refresh' }, runtimeHealth: { state: 'degraded', reason: '原状态' },
@@ -455,13 +459,55 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const checking = checkinAccount(account.id);
     const response = await pending.promise;
     const requestCount = requests.length;
-    await db.update(schema.sites).set({ url: baseUrl + '/changed' }).where(eq(schema.sites.id, site.id)).run();
-    json(response, { code: 0, data: { access_token: 'renewed-session', refresh_token: 'renewed-refresh', expires_in: 3600 } });
-    expect(await checking).toMatchObject({ success: false, status: 'failed', message: '签到期间站点或账号设置已变更，请重试' });
+    if (change === '地址') await db.update(schema.sites).set({ url: baseUrl + '/changed' }).where(eq(schema.sites.id, site.id)).run();
+    else await db.update(schema.accounts).set(change === '凭据'
+      ? { accessToken: 'replacement' } : { identityRevision: account.identityRevision + 1 }).where(eq(schema.accounts.id, account.id)).run();
+    const current = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const before = await current();
+    json(response, { code: 0, data: { access_token: 'renewed-session', refresh_token: 'renewed-refresh', expires_in: 3600 } }, status);
+    const confirmed = stage === '提交后核验';
+    expect(await checking).toMatchObject(confirmed
+      ? { success: true, status: 'success', reward: '2' }
+      : { success: false, status: 'failed', message: '签到期间站点或账号设置已变更，请重试' });
     expect(requests).toHaveLength(requestCount);
+    expect(requests.filter(({ path }) => path.endsWith('/redeem/checkin'))).toHaveLength(confirmed || stage === '提交被拒' ? 1 : 0);
+    expect(await current()).toEqual(before);
+    const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
+    expect(log).toMatchObject(confirmed
+      ? { status: 'success', reward: '2', presetId: proId, rewardKind: 'balance', verificationState: 'unverified' }
+      : { status: 'failed', reward: null });
+    expect(JSON.parse(log.identitySnapshot)).toMatchObject({ siteId: site.id, accountIdentityRevision: account.identityRevision });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each(['已签到', '核验成功', '结果未知'])('提交后平台变更且%s，不重发领取或更新连接', async (state) => {
+    const { db, schema } = database;
+    const { site, account } = await seed(proId);
+    const pending = Promise.withResolvers<ServerResponse>();
+    let submitted = false;
+    reply = (res, path, method) => {
+      if (method === 'POST') {
+        submitted = true;
+        if (state === '结果未知') return json(res, {}, 503);
+        if (state === '已签到') return pending.resolve(res);
+        return json(res, { code: 0, data: { message: 'ok', reward_amount: 2, new_balance: 12, checked_in_at: '2026-12-03T03:00:00Z' } });
+      }
+      if (submitted) return pending.resolve(res);
+      json(res, path.endsWith(paths[2]) ? proStatus : { code: 0, data: { balance: 10 } });
+    };
+    const checking = checkinAccount(account.id);
+    const response = await pending.promise;
+    await db.update(schema.sites).set({ platform: 'openai' }).where(eq(schema.sites.id, site.id)).run();
+    if (state === '已签到') json(response, { code: 409, reason: 'DAILY_CHECKIN_ALREADY_DONE' }, 409);
+    else json(response, state === '结果未知' ? proStatus : { code: 0, data: { balance: 12 } });
+    const status = state === '结果未知' ? 'failed' : 'success';
+    expect(await checking).toMatchObject({ status });
+    expect(requests.filter(({ method }) => method === 'POST')).toHaveLength(1);
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).toEqual(account);
     expect(await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get())
-      .toMatchObject({ status: 'failed', reward: null });
+      .toMatchObject({ status, presetId: proId, rewardKind: 'balance', reward: state === '核验成功' ? '2' : null,
+        verificationState: state === '结果未知' ? null : 'unverified' });
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it.each(['active', 'expired'])('recovers auto detection for a %s account via one managed refresh and claims', async (accountStatus) => {

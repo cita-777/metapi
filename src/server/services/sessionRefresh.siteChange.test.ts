@@ -1,10 +1,11 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
-import { eq } from 'drizzle-orm';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptAccountPassword } from './accountCredentialService.js';
 
-vi.mock('./notifyService.js', () => ({ sendNotification: vi.fn() }));
+const notify = vi.hoisted(() => vi.fn());
+vi.mock('./notifyService.js', () => ({ sendNotification: notify }));
 
 let database: Awaited<ReturnType<typeof migrateTestDb>>;
 let refreshBalance: typeof import('./balanceService.js').refreshBalance;
@@ -20,6 +21,9 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   fetchMock.mockReset();
+  notify.mockReset();
+  await database.db.delete(database.schema.events).run();
+  await database.db.delete(database.schema.checkinLogs).run();
   await database.db.delete(database.schema.sites).run();
 });
 afterEach(() => vi.restoreAllMocks());
@@ -128,4 +132,153 @@ it('后台续期期间站点换址，不写入旧会话，也不计入续期成�
   expect(await pass).toMatchObject({ refreshed: 0, failedAccountIds: [account.id] });
   expect(await current()).toEqual(account);
   expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+describe.each(['地址', '平台', '未变更'] as const)('签到返回前站点%s', (field) => {
+  it.each([
+    ['成功', { success: true, message: '签到成功', reward: '2' }, []],
+    ['普通失败', { success: false, message: '请求失败' }, ['签到失败']],
+    ['凭据过期', { success: false, message: 'token expired', claimState: 'rejected' }, ['Token 已失效', '签到失败']],
+    ['防护拦截', { success: false, message: 'Cloudflare challenge detected' }, ['触发 Cloudflare 验证', '签到失败']],
+  ] as const)('%s时保留原操作日志和事件，只有原连接可更新和提醒', async (state, receipt, titles) => {
+    const { db, schema } = database;
+    const { adapter, balance, account, change, current } = await fixture('new-api', false, receipt.success ? 'expired' : 'active');
+    const checkin = vi.spyOn(adapter, 'checkin').mockImplementationOnce(async () => {
+      if (field !== '未变更') await change(field);
+      return receipt;
+    });
+    const status = receipt.success ? 'success' : 'failed';
+    expect(await checkinAccount(account.id)).toMatchObject({ status });
+    expect(checkin).toHaveBeenCalledOnce();
+    const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
+    expect(log).toMatchObject({ status, message: receipt.message, reward: receipt.success ? '2' : null });
+    expect(JSON.parse(log.identitySnapshot)).toMatchObject({
+      accountId: account.id, accountIdentityRevision: account.identityRevision, siteId: account.siteId, platform: 'new-api',
+    });
+    expect(await db.select().from(schema.events).where(eq(schema.events.type, 'checkin')).all())
+      .toMatchObject([{ relatedId: account.id, message: expect.stringContaining(receipt.message) }]);
+    const unchanged = field === '未变更';
+    expect(notify.mock.calls.map(([title]) => title)).toEqual(unchanged ? titles : []);
+    expect(await db.select().from(schema.events).where(eq(schema.events.type, 'token')).all())
+      .toHaveLength(unchanged && state === '凭据过期' ? 1 : 0);
+    expect(balance).toHaveBeenCalledTimes(unchanged && receipt.success ? 1 : 0);
+    const saved = await current();
+    if (!unchanged) expect(saved).toEqual(account);
+    else {
+      expect(saved).toMatchObject({ status: state === '凭据过期' ? 'expired' : 'active',
+        balance: receipt.success ? 10 : 9, lastCheckinAt: receipt.success ? expect.any(String) : null });
+      expect(JSON.parse(saved.extraConfig).runtimeHealth.state).toBe(receipt.success ? 'healthy' : 'unhealthy');
+    }
+  });
+});
+
+it.each(['领取', '刷新余额'])('签到%s期间删除连接时用原身份快照保存回执', async (stage) => {
+  const { db, schema } = database;
+  const { adapter, balance, account } = await fixture('new-api');
+  vi.spyOn(adapter, 'checkin').mockImplementationOnce(async () => {
+    if (stage === '领取') await db.delete(schema.accounts).run();
+    return { success: true, message: '签到成功', reward: '2' };
+  });
+  balance.mockImplementationOnce(async () => {
+    await db.delete(schema.accounts).run();
+    return { balance: 11, used: 1, quota: 12, todayIncome: 2 };
+  });
+  expect(await checkinAccount(account.id)).toMatchObject({ status: 'success' });
+  const log = await db.select().from(schema.checkinLogs).get();
+  expect(log).toMatchObject({ accountId: null, status: 'success', reward: '2' });
+  expect(JSON.parse(log.identitySnapshot)).toMatchObject({ accountId: account.id, accountIdentityRevision: account.identityRevision });
+  expect(balance).toHaveBeenCalledTimes(stage === '领取' ? 0 : 1);
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it('签到期间仅禁用站点仍保留签到时间，余额查询遵守禁用状态', async () => {
+  const { db, schema } = database;
+  const { adapter, balance, account, current } = await fixture('new-api');
+  vi.spyOn(adapter, 'checkin').mockImplementationOnce(async () => {
+    await db.update(schema.sites).set({ status: 'disabled' }).run();
+    return { success: true, message: '签到成功' };
+  });
+  expect(await checkinAccount(account.id)).toMatchObject({ status: 'success' });
+  expect(await current()).toMatchObject({ lastCheckinAt: expect.any(String), balance: account.balance, status: 'active' });
+  expect(balance).not.toHaveBeenCalled();
+});
+
+it('记录签到时间后换址，不向新站点查询余额或推算奖励', async () => {
+  const { db, schema } = database;
+  const { adapter, balance, account, current } = await fixture('new-api');
+  await db.update(schema.accounts).set({ lastBalanceRefresh: new Date().toISOString() }).run();
+  vi.spyOn(adapter, 'checkin').mockResolvedValueOnce({ success: true, message: '签到成功' });
+  await db.run(sql`CREATE TRIGGER move_site AFTER UPDATE OF last_checkin_at ON accounts
+    BEGIN UPDATE sites SET url = url || '/changed' WHERE id = NEW.site_id; END`);
+  try {
+    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success' });
+    expect(balance).not.toHaveBeenCalled();
+    expect((await current()).balance).toBe(account.balance);
+    expect(await db.select().from(schema.checkinLogs).get()).toMatchObject({ status: 'success', reward: null });
+  } finally {
+    await db.run(sql`DROP TRIGGER move_site`);
+  }
+});
+
+it.each(['健康状态', '过期事件'])('签到写入%s失败时抛出错误，回滚连接变更且不通知', async (stage) => {
+  const { db } = database;
+  const { adapter, account, current } = await fixture('new-api', false, 'active');
+  vi.spyOn(adapter, 'checkin').mockResolvedValueOnce({ success: false, claimState: 'rejected', message: 'token expired' });
+  await db.run(stage === '健康状态'
+    ? sql`CREATE TRIGGER reject_checkin BEFORE UPDATE OF extra_config ON accounts BEGIN SELECT RAISE(ABORT, 'health failure'); END`
+    : sql`CREATE TRIGGER reject_checkin BEFORE INSERT ON events WHEN NEW.type = 'token' BEGIN SELECT RAISE(ABORT, 'event failure'); END`);
+  try {
+    await expect(checkinAccount(account.id)).rejects.toThrow();
+    expect(await current()).toEqual(account);
+    expect(notify).not.toHaveBeenCalled();
+  } finally {
+    await db.run(sql`DROP TRIGGER reject_checkin`);
+  }
+});
+
+it.each([
+  ['会话', true, 200], ['会话', false, 503], ['续期凭据', false, 200], ['身份', true, 503],
+] as const)('续期期间变更%s时跳过余额查询（提前续期 %s，HTTP %i）', async (field, due, status) => {
+  const { db, schema } = database;
+  const { balance, account, current } = await fixture('sub2api', due, 'active');
+  if (!due) balance.mockRejectedValueOnce(new Error('HTTP 401: unauthorized'));
+  const pending = deferNextFetch();
+  const refreshing = refreshBalance(account.id);
+  await pending.started;
+  const patch = field === '身份' ? { identityRevision: account.identityRevision + 1 }
+    : field === '会话' ? { accessToken: 'replacement' }
+      : { extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'replacement' } }) };
+  await db.update(schema.accounts).set(patch).where(eq(schema.accounts.id, account.id)).run();
+  const before = await current();
+  pending.respond(status === 200 ? renewed() : new Response(null, { status }));
+  expect(await refreshing).toMatchObject({ skipped: true, reason: 'identity_changed' });
+  expect(await current()).toEqual(before);
+  expect(balance).toHaveBeenCalledTimes(due ? 0 : 1);
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it('续期失败且连接未变时保留上游错误，不重复查询余额', async () => {
+  const { balance, account, current } = await fixture('sub2api', false, 'active');
+  balance.mockRejectedValueOnce(new Error('HTTP 401: unauthorized'));
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await expect(refreshBalance(account.id)).rejects.toThrow('HTTP 503');
+  expect(JSON.parse((await current()).extraConfig).runtimeHealth.state).toBe('unhealthy');
+  expect(balance).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it('续期条件更新耗尽重试时跳过余额查询，不重复发起续期', async () => {
+  const { db } = database;
+  const { balance, account, current } = await fixture('sub2api', true, 'active');
+  await db.run(sql`CREATE TRIGGER ignore_session BEFORE UPDATE OF access_token ON accounts BEGIN SELECT RAISE(IGNORE); END`);
+  try {
+    fetchMock.mockResolvedValueOnce(renewed());
+    expect(await refreshBalance(account.id)).toMatchObject({ skipped: true, reason: 'identity_changed' });
+    expect(await current()).toEqual(account);
+    expect(balance).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  } finally {
+    await db.run(sql`DROP TRIGGER ignore_session`);
+  }
 });

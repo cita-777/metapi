@@ -10,6 +10,7 @@ import {
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
 } from './accountExtraConfig.js';
+import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 import { withUnchangedSite } from './siteWriteScope.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
 import { normalizeSessionToken, parseSiteUrl, protectSessionHeaders } from './checkinPresets/transport.js';
@@ -158,13 +159,13 @@ export async function refreshSub2ApiManagedSession(params: {
   // 每次条件更新都在新事务中先核对站点，再读取连接的最新配置。
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const saved = await withUnchangedSite(params.site, async (tx) => {
-      if (!refreshed) throw requestError ?? new Error(buildSub2ApiRefreshFailureMessage({ status, rawText, payload }));
       const current = await tx.select().from(schema.accounts).where(eq(schema.accounts.id, params.account.id)).get();
       if (!current || current.siteId !== params.site.id || current.identityRevision !== params.account.identityRevision
         || current.accessToken !== params.currentAccessToken
         || getSub2ApiAuthFromExtraConfig(current.extraConfig)?.refreshToken !== refreshToken) {
-        throw new Error('刷新期间 Sub2API 凭据已变更');
+        throw new AccountUpdateConflictError('刷新期间 Sub2API 凭据已变更');
       }
+      if (!refreshed) throw requestError ?? new Error(buildSub2ApiRefreshFailureMessage({ status, rawText, payload }));
       const nextExtraConfig = mergeAccountExtraConfig(current.extraConfig, {
         sub2apiAuth: { refreshToken: refreshed.refreshToken, tokenExpiresAt: refreshed.tokenExpiresAt },
       });
@@ -185,5 +186,5 @@ export async function refreshSub2ApiManagedSession(params: {
     });
     if (saved) return saved;
   }
-  throw new Error('刷新期间 Sub2API 连接已变更');
+  throw new AccountUpdateConflictError('刷新期间 Sub2API 连接已变更');
 }
