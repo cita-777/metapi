@@ -231,7 +231,10 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
     rawErrText = baseContext.rawErrText;
     response = baseContext.response;
     const summary = summarizeUpstreamError(response.status, rawErrText);
-    const errText = response.aggregateFailure ? summary : withUpstreamPath(baseContext.request.path, summary);
+    const attemptTimedOut = isObservedFirstByteTimeoutResponse(response);
+    const errText = response.aggregateFailure && !attemptTimedOut
+      ? summary
+      : withUpstreamPath(baseContext.request.path, summary);
     await runEndpointFlowHook(input.onAttemptFailure, {
       ...baseContext,
       errText,
@@ -243,7 +246,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
       errText,
       rawErrText,
       ...(response.aggregateFailure && { aggregateFailure: response.aggregateFailure }),
-      ...(isObservedFirstByteTimeoutResponse(response) ? { attemptTimedOut: true } : {}),
+      ...(attemptTimedOut ? { attemptTimedOut: true } : {}),
     };
     selectedFailure = selectEndpointFlowFailure(selectedFailure, failure);
     if (isLastEndpoint || input.disableCrossProtocolFallback) return selectedFailure;

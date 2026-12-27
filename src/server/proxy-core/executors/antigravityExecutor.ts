@@ -146,7 +146,7 @@ function antigravityShouldAggregateStreamResponse(request: RuntimeDispatchInput[
 
 async function materializeAntigravitySuccessResponse(
   response: RuntimeResponse,
-  request: RuntimeDispatchInput['request'],
+  { request, signal }: RuntimeDispatchInput,
 ): Promise<RuntimeResponse> {
   if (!antigravityShouldAggregateStreamResponse(request)) return response;
   // Gemini 入口在首字节观测之后自行聚合，读取中断时也能保留已收到的用量。
@@ -189,6 +189,8 @@ async function materializeAntigravitySuccessResponse(
     if (result.failure) return incomplete();
     payload = result.payload;
   }
+  // 中止与完整尾帧同时到达时，仍把用量交给超时失败路径结算。
+  if (signal?.aborted) return incomplete();
   return new Response(JSON.stringify(payload), { status: response.status, headers });
 }
 
@@ -238,7 +240,7 @@ export const antigravityExecutor: RuntimeExecutor = {
           throw error;
         }
         if (response.ok) {
-          return materializeAntigravitySuccessResponse(response, input.request);
+          return materializeAntigravitySuccessResponse(response, input);
         }
 
         const errorResponse = await materializeErrorResponse(response);

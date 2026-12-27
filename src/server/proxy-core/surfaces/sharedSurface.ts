@@ -213,6 +213,7 @@ export class SurfaceEndpointError extends SiteApiEndpointRequestError {
       status: result.status || 502,
       rawErrText: result.rawErrText || result.errText || 'unknown error',
       attemptTimedOut: result.attemptTimedOut,
+      addressIndependent: !!result.aggregateFailure,
     });
     this.aggregateFailure = result.aggregateFailure;
   }
