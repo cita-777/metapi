@@ -124,8 +124,68 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     const result = await checkinAccount(account.id);
     const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
     const updated = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-    return { result, log, updated };
+    return { account, result, log, updated };
   }
+
+  it.each(['健康状态', '签到时间'])('%s写入失败时回滚账号，保留一次领取的回执和事件', async (step) => {
+    const { db, schema } = database;
+    await db.run(step === '健康状态'
+      ? sql`CREATE TRIGGER reject_state BEFORE UPDATE OF extra_config ON accounts BEGIN SELECT RAISE(ABORT, 'health failure'); END`
+      : sql`CREATE TRIGGER reject_state BEFORE UPDATE OF last_checkin_at ON accounts BEGIN SELECT RAISE(ABORT, 'time failure'); END`);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      if (step === '签到时间') freshBalance = baseStatus.balance;
+      const { account, result, log, updated } = await runCheckin();
+      expect(result).toMatchObject({ success: true, status: 'success', reward: '5.75' });
+      expect(requests.map(({ path }) => path)).toEqual([statusPath, claimPath, balancePath]);
+      expect(updated).toEqual(account);
+      expect(log).toMatchObject({
+        status: 'success', reward: '5.75', presetId, rewardKind: 'balance',
+        verificationState: step === '健康状态' ? 'verified' : 'unverified',
+      });
+      expect(JSON.parse(log.identitySnapshot!)).toMatchObject({ accountId: account.id, accountIdentityRevision: account.identityRevision });
+      expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, account.id)).all()).toMatchObject([
+        { type: 'checkin', title: '签到成功', level: 'info', message: expect.stringContaining(log.message!) },
+      ]);
+      expect(warning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`账号 #${account.id}`), expect.stringMatching(/^(SQLITE_[A-Z_]+|Error)$/));
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+      await db.run(sql`DROP TRIGGER reject_state`);
+    }
+  });
+
+  it('签到记录本身写入失败时仍抛出错误，不重复领取', async () => {
+    const { db } = database;
+    await db.run(sql`CREATE TRIGGER reject_log BEFORE INSERT ON checkin_logs BEGIN SELECT RAISE(ABORT, 'log failure'); END`);
+    try {
+      await expect(runCheckin()).rejects.toThrow();
+      expect(requests.filter(({ path }) => path === claimPath)).toHaveLength(1);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_log`);
+    }
+  });
+
+  it('奖励已核验后再换绑，概览仍计入原签到奖励', async () => {
+    const { db, schema } = database;
+    const presets = await import('./checkinPresets/index.js');
+    const run = presets.runPresetCheckin;
+    const engine = vi.spyOn(presets, 'runPresetCheckin').mockImplementationOnce(async (input) => {
+      const receipt = await run(input);
+      await db.update(schema.accounts).set({ identityRevision: 2, balance: 77 }).run();
+      return receipt;
+    });
+    try {
+      const { log, updated } = await runCheckin();
+      expect(updated).toMatchObject({ identityRevision: 2, balance: 77, lastCheckinAt: null });
+      expect(log).toMatchObject({ status: 'success', reward: '5.75', verificationState: 'verified' });
+      const { getAccountsSnapshot } = await import('./accountsOverviewService.js');
+      expect((await getAccountsSnapshot({ forceRefresh: true })).payload.accounts).toMatchObject([{ id: updated.id, todayReward: 5.75 }]);
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      engine.mockRestore();
+    }
+  });
 
   it('签到在身份变更期间完成时保留原事实，不把旧结果写入新连接', async () => {
     const { db, schema } = database;
