@@ -136,32 +136,51 @@ async function completedInitialization(jobId: string) {
   return { task, event: events.find((row) => !row.title.endsWith('已开始')) };
 }
 
-it('初始化等待令牌期间站点被禁用，任务和事件提示未刷新余额', async () => {
+it.each([
+  ['站点被禁用', '连接已保存，站点已禁用，未刷新余额'],
+  ['连接换绑', '连接已保存，余额未刷新。连接或站点设置已变更，请重新刷新'],
+] as const)('初始化等待令牌期间%s，任务和事件提示未刷新余额', async (change, warning) => {
   const { db, schema } = database;
   await db.update(schema.sites).set({ platform: 'new-api', url: 'https://panel.example.test' }).where(eq(schema.sites.id, 1)).run();
   const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
   const tokens = Promise.withResolvers<[]>();
   vi.spyOn(adapter, 'verifyToken').mockResolvedValue({ tokenType: 'session', userInfo: { username: 'demo' } });
   const list = vi.spyOn(adapter, 'getApiTokens').mockReturnValue(tokens.promise);
+  const read = vi.spyOn(adapter, 'getBalance');
   try {
     const response = await post('/api/accounts', {
       siteId: 1, credentialMode: 'session', accessToken: 'example-session', skipModelFetch: true,
     });
     expect(response.statusCode).toBe(200);
+    const { id, jobId } = response.json();
     await vi.waitFor(() => expect(list).toHaveBeenCalled());
-    await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+    if (change === '连接换绑') {
+      await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'example-replacement' })
+        .where(eq(schema.accounts.id, id)).run();
+    } else {
+      await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+    }
     tokens.resolve([]);
-    const { task, event } = await completedInitialization(response.json().jobId);
-    const warning = '连接已保存，站点已禁用，未刷新余额';
+    const { task, event } = await completedInitialization(jobId);
+    expect(read).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
     expect(task).toMatchObject({
       message: warning, result: { refreshedBalance: false, coverageRefresh: { balance: { success: false, error: warning } } },
     });
-    expect(event).toMatchObject({ level: 'warning', message: warning });
-    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(event).toMatchObject({ level: 'warning', title: expect.stringContaining('部分完成'), message: warning });
   } finally {
     tokens.resolve([]);
     vi.restoreAllMocks();
   }
+});
+
+it('刷新余额前身份代次不符时返回跳过原因，账号已删除时返回 null', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({ ...source, id: 1, identityRevision: 2 }).run();
+  expect(await balanceService.refreshBalance(1, 1)).toMatchObject({ skipped: true, reason: 'identity_changed' });
+  await db.delete(schema.accounts).where(eq(schema.accounts.id, 1)).run();
+  expect(await balanceService.refreshBalance(1, 1)).toBeNull();
+  expect(mocks.fetch).not.toHaveBeenCalled();
 });
 
 it('跳过模型发现时余额 401 仍保留已保存的连接和余额，任务及事件提示脱敏原因', async () => {

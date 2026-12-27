@@ -221,7 +221,6 @@ export async function refreshBalance(
 
   const account = rows[0].accounts;
   const site = rows[0].sites;
-  if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) return null;
 
   const skipped = (reason: BalanceSkipReason) => ({
     balance: account.balance ?? 0,
@@ -231,6 +230,9 @@ export async function refreshBalance(
     reason,
   });
 
+  if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) {
+    return skipped('identity_changed');
+  }
   if (expectedSite && !matchesSiteSnapshot(site, expectedSite)) return skipped('identity_changed');
   if (isSiteDisabled(site.status)) {
     await setAccountRuntimeHealth(account.id, {

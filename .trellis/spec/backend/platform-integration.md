@@ -34,7 +34,7 @@
 
 - `resolveApiKeyBalanceSource(adapter, baseUrl)` 返回 `platform`、`official` 或 `null`。兼容平台 `openai` 和 `claude` 按 `src/shared/officialBalance.js` 的 HTTPS 来源声明匹配，与预设共用。仅普通 API Key 使用此能力，连接初始化、手动和定时刷新、列表和操作按钮遵循同一规则。不要把通用适配器标为整个平台可查。
 - `POST /api/accounts/:id/balance` 使用主站点记录选择代理，账号代理优先。余额请求以 `apiToken` 发起，固定向登记的官方地址 GET，超时 10 秒，禁止重定向。端点池、站点自定义请求头、推理地址中的路径均不参与余额请求。健康检查不使用余额权限。
-- 手动新建连接的 `account-init` 任务中，只有取得并提交余额时 `refreshedBalance` 才为 `true`。跳过时保留 `balanceResult`，`proxy_only` 和 `identity_changed` 不提示。首次查询失败或因站点禁用跳过时，连接已保存，任务仍为 `succeeded`，回执的 `coverageRefresh.balance` 提供 `{ success: false, error }`，完成事件为 `warning` 并标明部分完成。模型发现、路由重建独立执行。批量添加时，已创建且排队的每一项都返回其 `jobId`。
+- 手动新建连接的 `account-init` 任务中，只有取得并提交余额时 `refreshedBalance` 才为 `true`。跳过时保留 `balanceResult`，仅 `proxy_only` 不提示。首次查询失败或因 `site_disabled`、`identity_changed` 跳过时，连接已保存，任务仍为 `succeeded`，回执的 `coverageRefresh.balance` 提供 `{ success: false, error }`，完成事件为 `warning` 并标明部分完成。模型发现、路由重建独立执行。批量添加时，已创建且排队的每一项都返回其 `jobId`。
 - 所有平台提交余额或记录查询失败时，在同一事务中先用 `withUnchangedSite` 核对站点平台和地址，再用 `lockAccountIdentity` 核对连接身份和站点归属。任一项变化都按 `identity_changed` 跳过，不写入余额、折算信息或健康状态，不触发提醒。自动重登、Sub2API 续期和健康检查失败或超时的写入也先核对站点，再按连接身份条件更新，站点变更后丢弃旧凭据并停止重试。
 - 批量刷新把跳过的连接列入 `failedItems` 供重试，单个刷新仅在 `identity_changed` 时返回 409，健康检查将该项计为 `skipped` 并提示重试，签到和定时刷新均不把跳过时的旧余额当作本次读数。
 - `convergeAccountMutation` 的 `initializing` 仅收集提示。官方 API Key 和 OpenRouter 管理 Key 查询余额失败时，`refreshBalance` 直接抛出错误，不改健康和启用状态，也不判断凭据是否过期。其他会话连接首次查询沿用普通刷新路径，记录运行健康，按原始错误判断是否过期。任务、健康原因、过期事件和通知仅使用受控的原因和状态码，不保留上游响应正文和凭据。
