@@ -464,6 +464,27 @@ describe('导入凭据', () => {
     expect(editor.queryByText('broken.json')).toBeNull();
   });
 
+  it('英文导入提示保留账号名，说明换新后凭据已保存且连接已停用', async () => {
+    localStorage.setItem('app_language', 'en');
+    server.on({
+      'POST /api/oauth/import': {
+        success: false, imported: 0, skipped: 0, failed: 1,
+        items: [{
+          name: 'sample@example.test', status: 'failed',
+          message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试。已保存换新后的凭据，连接已停用，请检查后启用连接并刷新模型',
+        }],
+      },
+    });
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Import credentials' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Import OAuth credentials' }));
+    fireEvent.change(editor.getByLabelText(/^Credential JSON/), { target: { value: '{"type":"codex"}' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Import' }));
+    const message = (await editor.findByRole('alert')).textContent;
+    expect(message).toContain('sample@example.test: Codex model catalog request failed (HTTP 503)');
+    expect(message).toContain('The refreshed credentials were saved and the connection was disabled');
+  });
+
   it('部分凭据没有导入时保持打开并写明原因', async () => {
     server.on({
       'POST /api/oauth/import': {

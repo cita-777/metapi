@@ -2,7 +2,7 @@ import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { CODEX_CLIENT_VERSION } from '../shared/codexClientIdentity.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   buildAccountModelContextLengthScope,
   clearModelContextLengthCache,
@@ -1610,6 +1610,60 @@ describe('refreshModelsForAccount credential discovery', () => {
       tokenExpiresAt: 1770000000000,
       modelDiscoveryStatus: 'abnormal',
     });
+  });
+
+  it.each(['发现状态', '健康状态'])('Codex %s写入失败时保留原有账号和令牌模型', async (stage) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: 'codex', status: 'disabled',
+      extraConfig: JSON.stringify({ oauth: { lastDiscoveredModels: ['old'], refreshToken: 'private-refresh' } }),
+    }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'default', token: 'fixture',
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'old', available: true }).run();
+    await db.insert(schema.tokenModelAvailability).values({ tokenId: token.id, modelName: 'old', available: true }).run();
+    undiciFetchMock.mockResolvedValueOnce(Response.json({ models: [{ id: 'new' }] }));
+    const condition = stage === '发现状态'
+      ? sql`json_extract(NEW.extra_config, '$.oauth.modelDiscoveryStatus') = 'healthy'`
+      : sql`json_extract(NEW.extra_config, '$.runtimeHealth.state') = 'healthy'`;
+    await db.run(sql`CREATE TRIGGER reject_discovery BEFORE UPDATE OF extra_config ON accounts
+      WHEN ${condition} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+    try {
+      const result = await refreshModelsForAccount(account.id, { allowInactive: true });
+      expect(result.status).toBe('failed');
+      expect(result.errorMessage).not.toContain('private-refresh');
+      expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([{ modelName: 'old', available: true }]);
+      expect(await db.select().from(schema.tokenModelAvailability).all()).toMatchObject([{ modelName: 'old', available: true }]);
+      const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      expect(JSON.parse(latest!.extraConfig!).oauth.lastDiscoveredModels).toEqual(['old']);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_discovery`);
+    }
+  });
+
+  it('日常刷新模型超时只提示检查连接的代理', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: 'codex',
+    }).returning().get();
+    const started = Promise.withResolvers<void>();
+    undiciFetchMock.mockImplementationOnce(() => { started.resolve(); return new Promise(() => {}); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = refreshModelsForAccount(account.id);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await pending).toMatchObject({
+        status: 'failed', errorCode: 'timeout', errorMessage: '读取 Codex 模型超时（12 秒），请检查此连接使用的代理',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

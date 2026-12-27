@@ -16,7 +16,7 @@ import {
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
 } from '../accountExtraConfig.js';
-import { refreshModelsForAccount } from '../modelService.js';
+import { MODEL_DISCOVERY_TIMEOUT_MS, refreshModelsForAccount } from '../modelService.js';
 import * as routeRefreshWorkflow from '../routeRefreshWorkflow.js';
 import {
   createOauthSession,
@@ -334,54 +334,59 @@ async function getNextAccountSortOrder(): Promise<number> {
 }
 
 async function revertPersistedOauthAccount(input: {
-  accountId: number;
-  identityRevision: number;
-  accessToken: string;
-  created: boolean;
+  account: typeof schema.accounts.$inferSelect;
+  keepRenewedCredentials: boolean;
   previousAccount: typeof schema.accounts.$inferSelect | null;
   previousTokensRevision: number | null;
   previousModelAvailability?: Array<typeof schema.modelAvailability.$inferSelect>;
 }) {
-  if (input.created) {
-    await db.delete(schema.accounts).where(and(
-      eq(schema.accounts.id, input.accountId),
-      eq(schema.accounts.identityRevision, input.identityRevision),
-      exactTextMatch(schema.accounts.accessToken, input.accessToken, runtimeDbDialect),
-    )).run();
+  const { id, identityRevision, accessToken } = input.account;
+  const match = and(
+    eq(schema.accounts.id, id),
+    eq(schema.accounts.identityRevision, identityRevision),
+    exactTextMatch(schema.accounts.accessToken, accessToken, runtimeDbDialect),
+  );
+  const previousAccount = input.previousAccount;
+  if (!previousAccount) {
+    // 刷新令牌可能只能用一次。导入换新后保留新凭据，但不让未完成的连接参与派发。
+    const result = input.keepRenewedCredentials
+      ? await db.update(schema.accounts).set({ status: 'disabled' }).where(match).run()
+      : await db.delete(schema.accounts).where(match).run();
+    if (result.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
     return;
   }
 
-  const previousAccount = input.previousAccount;
-  if (!previousAccount) return;
-  const restoredRevision = previousAccount.identityRevision === input.identityRevision
-    ? input.identityRevision : input.identityRevision + 1;
+  const renewed = input.keepRenewedCredentials ? getOauthInfoFromAccount(input.account) : null;
+  const extraConfig = renewed ? mergeAccountExtraConfig(previousAccount.extraConfig, {
+    oauth: buildStoredOauthStateFromAccount(previousAccount, {
+      refreshToken: renewed.refreshToken, idToken: renewed.idToken, tokenExpiresAt: renewed.tokenExpiresAt,
+    }),
+  }) : previousAccount.extraConfig;
+  const restoredRevision = previousAccount.identityRevision === identityRevision
+    ? identityRevision : identityRevision + 1;
   await db.transaction(async (tx) => {
     const restored = await tx.update(schema.accounts).set({
       identityRevision: restoredRevision,
       siteId: previousAccount.siteId,
       username: previousAccount.username,
-      accessToken: previousAccount.accessToken,
+      accessToken: renewed ? accessToken : previousAccount.accessToken,
       apiToken: previousAccount.apiToken,
       checkinEnabled: previousAccount.checkinEnabled,
       status: previousAccount.status,
       oauthProvider: previousAccount.oauthProvider,
       oauthAccountKey: previousAccount.oauthAccountKey,
       oauthProjectId: previousAccount.oauthProjectId,
-      extraConfig: previousAccount.extraConfig,
-      updatedAt: previousAccount.updatedAt,
-    }).where(and(
-      eq(schema.accounts.id, input.accountId),
-      eq(schema.accounts.identityRevision, input.identityRevision),
-      exactTextMatch(schema.accounts.accessToken, input.accessToken, runtimeDbDialect),
-    )).run();
-    if (restored.changes !== 1) return;
+      extraConfig,
+      updatedAt: renewed ? new Date().toISOString() : previousAccount.updatedAt,
+    }).where(match).run();
+    if (restored.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
     if (input.previousTokensRevision != null && input.previousTokensRevision !== restoredRevision) {
-      await carryActiveTokensToIdentityRevision(tx, input.accountId, input.previousTokensRevision, restoredRevision);
+      await carryActiveTokensToIdentityRevision(tx, id, input.previousTokensRevision, restoredRevision);
     }
 
     if (input.previousModelAvailability) {
       await tx.delete(schema.modelAvailability)
-        .where(and(eq(schema.modelAvailability.accountId, input.accountId), eq(schema.modelAvailability.isManual, false)))
+        .where(and(eq(schema.modelAvailability.accountId, id), eq(schema.modelAvailability.isManual, false)))
         .run();
       const previousAutomatic = input.previousModelAvailability.filter((row) => !row.isManual);
       if (previousAutomatic.length > 0) {
@@ -414,6 +419,18 @@ function normalizeImportedOauthJsonItems(input: {
   return [input.data];
 }
 
+function codexActivationTimeout(imported: boolean, created: boolean) {
+  const seconds = MODEL_DISCOVERY_TIMEOUT_MS / 1000;
+  if (imported) {
+    return created
+      ? `已读取 Codex 令牌，但读取模型超时（${seconds} 秒）。本次连接未保存，请检查此连接使用的代理后重新导入`
+      : `已读取 Codex 令牌，但读取模型超时（${seconds} 秒）。原连接保持不变，请检查此连接使用的代理后重新导入`;
+  }
+  return created
+    ? `已获取 Codex 令牌，但读取模型超时（${seconds} 秒）。本次连接未保存，请检查此连接使用的代理后重新授权`
+    : `已获取 Codex 令牌，但读取模型超时（${seconds} 秒）。原连接保持不变，请检查此连接使用的代理后重新授权`;
+}
+
 async function activatePersistedOauthAccount(input: {
   definition: OAuthProviderDefinition;
   exchange: {
@@ -434,12 +451,16 @@ async function activatePersistedOauthAccount(input: {
   useSystemProxy?: boolean;
   persistedStatus?: 'active' | 'disabled';
   activateExistingAfterRefresh?: boolean;
+  imported?: boolean;
 }) {
   const rollbackSnapshotByRebindAccountId = typeof input.rebindAccountId === 'number' && input.rebindAccountId > 0
     ? await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, input.rebindAccountId))
       .all()
     : [];
+  const codex = input.definition.metadata.provider === 'codex';
+  const codexImport = codex && input.imported === true;
+  const activateImport = codexImport && input.persistedStatus === 'active';
   const persisted = await upsertOauthAccount({
     definition: input.definition,
     exchange: input.exchange,
@@ -447,7 +468,7 @@ async function activatePersistedOauthAccount(input: {
     expectedIdentityRevision: input.expectedIdentityRevision,
     proxyUrl: input.proxyUrl,
     useSystemProxy: input.useSystemProxy,
-    persistedStatus: input.persistedStatus,
+    persistedStatus: codexImport ? 'disabled' : input.persistedStatus,
   });
 
   if (!persisted.account) {
@@ -462,62 +483,62 @@ async function activatePersistedOauthAccount(input: {
         .where(eq(schema.modelAvailability.accountId, persisted.previousAccount?.id ?? persisted.account.id))
         .all();
 
-  const shouldRefreshModels = input.activateExistingAfterRefresh === true
-    || (persisted.account.status || 'active') === 'active';
-  if (shouldRefreshModels) {
-    const refreshResult = await refreshModelsForAccount(
-      persisted.account.id,
-      {
-        allowInactive: !!persisted.previousAccount,
-        expectedIdentityRevision: persisted.identityRevision,
-        // 激活失败要用本次凭据核对并回滚。此时不能再换一次令牌。
-        skipOauthRefresh: input.definition.metadata.provider === 'codex',
-      },
-    );
-    if (refreshResult.status !== 'success') {
-      await revertPersistedOauthAccount({
-        accountId: persisted.account.id,
-        identityRevision: persisted.identityRevision,
-        accessToken: input.exchange.accessToken,
-        created: persisted.created,
-        previousAccount: persisted.previousAccount,
-        previousTokensRevision: persisted.previousTokensRevision,
-        previousModelAvailability,
-      });
-      await routeRefreshWorkflow.rebuildRoutesOnly();
-      throw new Error(refreshResult.errorMessage || `OAuth 模型发现失败（${input.definition.metadata.provider}）`);
-    }
-  }
-
+  let account = persisted.account;
+  let renewed = false;
+  let modelsReplaced = false;
+  let discoveryError: string | undefined;
+  const shouldRefreshModels = activateImport || input.activateExistingAfterRefresh || (account.status || 'active') === 'active';
   try {
-    if (input.activateExistingAfterRefresh && persisted.previousAccount) {
+    if (shouldRefreshModels) {
+      const result = await refreshModelsForAccount(account.id, {
+        allowInactive: activateImport || !!persisted.previousAccount,
+        expectedIdentityRevision: account.identityRevision,
+        skipOauthRefresh: codex && !codexImport,
+        onOauthRefreshed: (latest) => {
+          account = latest;
+          renewed = true;
+        },
+      });
+      if (result.status !== 'success') {
+        discoveryError = codex && result.errorCode === 'timeout' && !renewed
+          ? codexActivationTimeout(codexImport, persisted.created)
+          : result.errorMessage || `OAuth 模型发现失败（${input.definition.metadata.provider}）`;
+        throw new Error(discoveryError);
+      }
+      modelsReplaced = true;
+    }
+
+    if (activateImport || (input.activateExistingAfterRefresh && persisted.previousAccount)) {
       const activated = await db.update(schema.accounts).set({
         status: 'active',
         updatedAt: new Date().toISOString(),
       }).where(and(
-        eq(schema.accounts.id, persisted.account.id),
-        eq(schema.accounts.identityRevision, persisted.identityRevision),
-        exactTextMatch(schema.accounts.accessToken, input.exchange.accessToken, runtimeDbDialect),
+        eq(schema.accounts.id, account.id),
+        eq(schema.accounts.identityRevision, account.identityRevision),
+        exactTextMatch(schema.accounts.accessToken, account.accessToken, runtimeDbDialect),
       )).run();
       if (activated.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
-      persisted.account = await db.select().from(schema.accounts)
-        .where(eq(schema.accounts.id, persisted.account.id))
-        .get();
+      persisted.account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     }
 
     await routeRefreshWorkflow.rebuildRoutesOnly();
     return persisted;
   } catch (error) {
     await revertPersistedOauthAccount({
-      accountId: persisted.account.id,
-      identityRevision: persisted.identityRevision,
-      accessToken: input.exchange.accessToken,
-      created: persisted.created,
+      account,
+      keepRenewedCredentials: renewed,
       previousAccount: persisted.previousAccount,
       previousTokensRevision: persisted.previousTokensRevision,
-      previousModelAvailability,
+      // Codex 目录与发现状态一起提交。只有提交之后的失败才需要恢复旧目录。
+      previousModelAvailability: codex && !modelsReplaced ? undefined : previousModelAvailability,
     });
     await routeRefreshWorkflow.rebuildRoutesOnly();
+    if (renewed) {
+      const reason = discoveryError || 'OAuth 导入失败';
+      throw new Error(persisted.created
+        ? `${reason}。已保存换新后的凭据，连接已停用，请检查后启用连接并刷新模型`
+        : `${reason}。已保存换新后的凭据，原连接的设置和模型保持不变`);
+    }
     throw error;
   }
 }
@@ -1148,6 +1169,7 @@ export async function importOauthConnectionsFromNativeJson(input: {
       const persisted = await activatePersistedOauthAccount({
         definition,
         exchange: resolvedIdentity.exchange,
+        imported: true,
         proxyUrl: input.proxyUrl,
         useSystemProxy: input.useSystemProxy,
         persistedStatus: resolvedIdentity.disabled ? 'disabled' : 'active',
@@ -1274,7 +1296,9 @@ export function buildOauthProviderHeaders(input: {
   });
 }
 
-export async function refreshOauthAccessToken(accountId: number, expectedIdentityRevision?: number) {
+export async function refreshOauthAccessToken(
+  accountId: number, expectedIdentityRevision?: number, options?: { preserveStatus?: boolean },
+) {
   const account = await db.select().from(schema.accounts)
     .where(eq(schema.accounts.id, accountId))
     .get();
@@ -1332,7 +1356,7 @@ export async function refreshOauthAccessToken(accountId: number, expectedIdentit
       oauthAccountKey: nextOauth.accountKey || nextOauth.accountId || null,
       oauthProjectId: nextOauth.projectId || null,
       extraConfig,
-      status: latest.status === 'disabled' ? 'disabled' : 'active',
+      ...(!options?.preserveStatus && { status: latest.status === 'disabled' ? 'disabled' : 'active' }),
       updatedAt: new Date().toISOString(),
     }).where(eq(schema.accounts.id, accountId)).run();
     return {

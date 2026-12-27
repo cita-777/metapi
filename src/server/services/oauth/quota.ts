@@ -1,6 +1,7 @@
 import { getResponseHeader, type HeaderSource } from '../../shared/headers.js';
 import { asFiniteNumber, parseFloatPrefix, parseIntegerPrefix, roundPercent } from '../../shared/numbers.js';
 import { asIsoDateTime } from '../../shared/dateTime.js';
+import { withTimeout } from '../../shared/async.js';
 import { asNonEmptyString, asRecord, parseJsonSafe } from '../../shared/values.js';
 import { getRuntimeResponseReader } from '../../proxy-core/executors/types.js';
 import { eq } from 'drizzle-orm';
@@ -8,7 +9,7 @@ import { fetch } from 'undici';
 import { db, schema } from '../../db/index.js';
 import { withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { mergeAccountExtraConfig } from '../accountExtraConfig.js';
-import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../siteApiEndpointService.js';
+import { runWithSiteApiEndpointPool } from '../siteApiEndpointService.js';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { decodeOauthJwtClaims } from './providerPayload.js';
@@ -19,6 +20,7 @@ import {
   type OauthInfo,
 } from './oauthAccount.js';
 import { resolveOauthAccountProxyUrl } from './requestProxy.js';
+import { refreshOauthAccessTokenSingleflight } from './refreshSingleflight.js';
 import type { OauthQuotaSnapshot, OauthQuotaWindowSnapshot } from './quotaTypes.js';
 import { CODEX_CLIENT_VERSION, CODEX_DEFAULT_USER_AGENT } from '../../shared/codexClientIdentity.js';
 
@@ -30,6 +32,7 @@ type CodexWindow = {
 };
 
 const CODEX_USAGE_TIMEOUT_MS = 10_000;
+const CODEX_USAGE_TIMEOUT = '读取 Codex 额度超时';
 const CODEX_USAGE_MAX_BYTES = 256 * 1024;
 const CODEX_USAGE_UNSUPPORTED = '此站点暂不支持读取 Codex 额度';
 const QUOTA_HEADER_SNAPSHOT_DEDUPE_WINDOW_MS = 30_000;
@@ -364,10 +367,15 @@ export async function recordOauthQuotaHeadersSnapshot(input: {
   }
 }
 
-// 用量接口不参与推理端点的故障判断，读取失败不能让可用端点进入冷却。
-class CodexUsageError extends SiteApiEndpointRequestError {
-  constructor(message: string, readonly resetAt?: string) {
-    super(message, { addressIndependent: true });
+class CodexUsageError extends Error {
+  constructor(message: string, readonly resetAt?: string) { super(message); }
+}
+
+class CodexUsageConnectionError extends CodexUsageError {}
+
+class CodexUsageAuthError extends CodexUsageError {
+  constructor(readonly baseUrl: string) {
+    super('读取 Codex 额度时登录被拒绝（HTTP 401），如果调用也失败，请重新授权');
   }
 }
 
@@ -404,7 +412,6 @@ async function readUsageText(response: Awaited<ReturnType<typeof fetch>>) {
 }
 
 function codexUsageFailure(status: number): string {
-  if (status === 401) return 'Codex 登录失效（HTTP 401），请重新授权';
   if (status === 403) return '没有读取 Codex 额度的权限（HTTP 403）';
   if (status === 404) return '未找到 Codex 用量接口（HTTP 404）';
   if (status === 429) return '读取 Codex 额度过于频繁（HTTP 429），请稍后重试';
@@ -412,63 +419,95 @@ function codexUsageFailure(status: number): string {
   return `读取 Codex 额度失败（HTTP ${status}）`;
 }
 
-async function readCodexQuota(account: typeof schema.accounts.$inferSelect, oauth: OauthInfo) {
-  const site = await db.select().from(schema.sites).where(eq(schema.sites.id, account.siteId)).get();
-  if (!site) throw new CodexUsageError('没有找到对应的 OAuth 站点');
+async function requestCodexUsage(
+  url: string, account: typeof schema.accounts.$inferSelect, oauth: OauthInfo, signal: AbortSignal,
+) {
   const accessToken = account.accessToken.trim();
   if (!accessToken) throw new CodexUsageError('Codex OAuth 缺少访问令牌，请重新授权');
-  const proxyUrl = await resolveOauthAccountProxyUrl(account);
   const accountId = oauth.accountId || oauth.accountKey;
+  const proxyUrl = await resolveOauthAccountProxyUrl(account);
+  signal.throwIfAborted();
+  return fetch(url, withExplicitProxyRequestInit(proxyUrl, {
+    method: 'GET',
+    redirect: 'error',
+    signal,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      Originator: 'codex_cli_rs',
+      Version: CODEX_CLIENT_VERSION,
+      'User-Agent': CODEX_DEFAULT_USER_AGENT,
+      ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}),
+    },
+  })).catch((error: unknown) => {
+    const cause = error instanceof Error ? error.cause ?? error : error;
+    const code = asRecord(cause)?.code;
+    if (signal.aborted || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'UND_ERR_HEADERS_TIMEOUT') {
+      throw new CodexUsageError(CODEX_USAGE_TIMEOUT);
+    }
+    const message = '无法连接 Codex 用量接口，请检查此连接使用的代理';
+    if (typeof code === 'string' && /^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_SOCKET)$/.test(code)) {
+      throw new CodexUsageConnectionError(message);
+    }
+    throw new CodexUsageError(message);
+  });
+}
 
+async function readCodexQuotaAt(
+  account: typeof schema.accounts.$inferSelect, oauth: OauthInfo, signal: AbortSignal, requiredBaseUrl?: string,
+) {
+  const site = await db.select().from(schema.sites).where(eq(schema.sites.id, account.siteId)).get();
+  if (!site) throw new CodexUsageError('没有找到对应的 OAuth 站点');
+  signal.throwIfAborted();
   return runWithSiteApiEndpointPool(site, async (target) => {
     const url = codexUsageUrl(target.baseUrl);
     if (!url) throw new CodexUsageError(CODEX_USAGE_UNSUPPORTED);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), CODEX_USAGE_TIMEOUT_MS);
-    try {
-      const response = await fetch(url, withExplicitProxyRequestInit(proxyUrl, {
-        method: 'GET',
-        redirect: 'error',
-        signal: controller.signal,
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: 'application/json',
-          Originator: 'codex_cli_rs',
-          Version: CODEX_CLIENT_VERSION,
-          'User-Agent': CODEX_DEFAULT_USER_AGENT,
-          ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}),
-        },
-      }));
-      if (!response.ok) {
-        if (response.status === 429) {
-          const hint = parseCodexQuotaResetHint(429, await readUsageText(response).catch(() => ''));
-          throw new CodexUsageError(codexUsageFailure(429), hint?.resetAt);
-        }
-        void response.body?.cancel().catch(() => {});
-        throw new CodexUsageError(codexUsageFailure(response.status));
+    const response = await requestCodexUsage(url, account, oauth, signal);
+    if (!response.ok) {
+      if (response.status === 429) {
+        const hint = parseCodexQuotaResetHint(429, await readUsageText(response).catch(() => ''));
+        throw new CodexUsageError(codexUsageFailure(429), hint?.resetAt);
       }
-      const body = parseJsonSafe<unknown>(await readUsageText(response));
-      if (body === null) throw new CodexUsageError('Codex 用量接口未返回有效的 JSON');
-      const payload = asRecord(body);
-      const limits = asRecord(payload?.rate_limit);
-      const plan = asNonEmptyString(payload?.plan_type);
-      const snapshot = buildCodexSnapshot(oauth, {
-        primary: readUsageWindow(limits?.primary_window),
-        secondary: readUsageWindow(limits?.secondary_window),
-        source: 'official',
-        capturedAt: new Date().toISOString(),
-        planType: plan && /^[a-z0-9_-]{1,64}$/i.test(plan) ? plan : undefined,
-      });
-      if (!snapshot) throw new CodexUsageError('Codex 用量接口未返回可用的额度窗口');
-      return snapshot;
-    } catch (error) {
-      if (controller.signal.aborted) throw new CodexUsageError('读取 Codex 额度超时');
-      if (error instanceof CodexUsageError) throw error;
-      throw new CodexUsageError('无法连接 Codex 用量接口，请检查此连接使用的代理');
-    } finally {
-      clearTimeout(timeout);
+      void response.body?.cancel().catch(() => {});
+      if (response.status === 401) throw new CodexUsageAuthError(target.baseUrl);
+      throw new CodexUsageError(codexUsageFailure(response.status));
     }
+    const body = parseJsonSafe<unknown>(await readUsageText(response));
+    if (body === null) throw new CodexUsageError('Codex 用量接口未返回有效的 JSON');
+    const payload = asRecord(body);
+    const limits = asRecord(payload?.rate_limit);
+    const plan = asNonEmptyString(payload?.plan_type);
+    const snapshot = buildCodexSnapshot(oauth, {
+      primary: readUsageWindow(limits?.primary_window),
+      secondary: readUsageWindow(limits?.secondary_window),
+      source: 'official',
+      capturedAt: new Date().toISOString(),
+      planType: plan && /^[a-z0-9_-]{1,64}$/i.test(plan) ? plan : undefined,
+    });
+    if (!snapshot) throw new CodexUsageError('Codex 用量接口未返回可用的额度窗口');
+    return { snapshot, identityRevision: account.identityRevision };
+  }, requiredBaseUrl, {
+    readOnly: true,
+    tryNext: (error) => !requiredBaseUrl && !signal.aborted && error instanceof CodexUsageConnectionError,
   });
+}
+
+async function readCodexQuota(account: typeof schema.accounts.$inferSelect, oauth: OauthInfo, signal: AbortSignal) {
+  try {
+    return await readCodexQuotaAt(account, oauth, signal);
+  } catch (error) {
+    if (!(error instanceof CodexUsageAuthError) || !oauth.refreshToken) throw error;
+    // 换新不占用站点并发名额。即使本次查询超时，共用的换新仍可落库。
+    signal.throwIfAborted();
+    const refreshed = await refreshOauthAccessTokenSingleflight(account.id, account.identityRevision, { preserveStatus: true })
+      .catch(() => null);
+    signal.throwIfAborted();
+    if (!refreshed) throw error;
+    const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const info = getOauthInfoFromAccount(latest);
+    if (!latest || latest.identityRevision !== refreshed.identityRevision || info?.provider !== 'codex') throw error;
+    return readCodexQuotaAt(latest, info, signal, error.baseUrl);
+  }
 }
 
 export async function refreshOauthQuotaSnapshot(accountId: number): Promise<OauthQuotaSnapshot> {
@@ -481,11 +520,15 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
       ...buildQuotaSnapshotFromOauthInfo(latest), lastSyncAt: new Date().toISOString(),
     }));
   }
+  const controller = new AbortController();
   try {
-    const snapshot = await readCodexQuota(account, oauth);
-    return persistQuotaSnapshot(accountId, account.identityRevision, () => snapshot);
+    const { snapshot, identityRevision } = await withTimeout(
+      () => readCodexQuota(account, oauth, controller.signal), CODEX_USAGE_TIMEOUT_MS, CODEX_USAGE_TIMEOUT,
+    );
+    return persistQuotaSnapshot(accountId, identityRevision, () => snapshot);
   } catch (error) {
-    const message = error instanceof CodexUsageError ? error.message : '读取 Codex 额度失败，请稍后重试';
+    const message = error instanceof CodexUsageError || (error instanceof Error && error.message === CODEX_USAGE_TIMEOUT)
+      ? error.message : '读取 Codex 额度失败，请稍后重试';
     return persistQuotaSnapshot(accountId, account.identityRevision, (latest) => {
       // 请求期间真实调用可能刚更新了窗口。失败只记录原因，不改上次成功的时间和读数。
       const previous = buildStoredCodexSnapshot(latest);
@@ -497,6 +540,8 @@ export async function refreshOauthQuotaSnapshot(accountId: number): Promise<Oaut
         ...(error instanceof CodexUsageError && error.resetAt ? { lastLimitResetAt: error.resetAt } : {}),
       };
     });
+  } finally {
+    controller.abort();
   }
 }
 

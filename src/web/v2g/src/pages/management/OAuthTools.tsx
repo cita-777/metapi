@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { X } from "lucide-react";
+import { useErrorText } from "@/components/shared/ErrorText";
 import { FilePicker } from "@/components/shared/FilePicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
@@ -43,13 +44,14 @@ function parseCredentials(text: string, source: string): unknown[] {
 
 /** 把其他工具保存的授权 JSON 导入为连接。 */
 export function OAuthImport({ onClose }: { onClose: () => void }) {
+  const errorText = useErrorText();
   const [json, setJson] = useState("");
   const [files, setFiles] = useState<{ name: string; text: string }[]>([]);
   const [proxyUrl, setProxyUrl] = useState("");
   const [useSystemProxy, setUseSystemProxy] = useState(false);
   const action = useResourceAction();
-  const importCredentials = async (options: ApiRequestOptions) =>
-    api.importOAuthConnections(
+  const importCredentials = async (options: ApiRequestOptions) => {
+    const result = await api.importOAuthConnections(
       {
         items: [
           ...files.flatMap((file) => parseCredentials(file.text, `${file.name} `)),
@@ -62,6 +64,12 @@ export function OAuthImport({ onClose }: { onClose: () => void }) {
       },
       options,
     );
+    // 拼接账号名后，整条提示就无法再按服务端的原文匹配词条了。
+    return {
+      ...result,
+      items: result.items.map((item) => item.message ? { ...item, message: errorText(item.message) } : item),
+    };
+  };
   return (
     <Editor
       title="导入 OAuth 凭据"

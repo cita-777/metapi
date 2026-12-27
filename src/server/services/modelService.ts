@@ -60,7 +60,7 @@ import {
 import { probeRuntimeModel, type RuntimeModelProbeStatus } from './runtimeModelProbe.js';
 
 const API_TOKEN_DISCOVERY_TIMEOUT_MS = 8_000;
-const MODEL_DISCOVERY_TIMEOUT_MS = 12_000;
+export const MODEL_DISCOVERY_TIMEOUT_MS = 12_000;
 const MODEL_REFRESH_BATCH_SIZE = 3;
 
 export type RebuildTokenRoutesOptions = {
@@ -232,29 +232,34 @@ function normalizeModels(models: string[]): string[] {
   return normalizedModels;
 }
 
-async function updateOauthModelDiscoveryState(input: {
-  account: typeof schema.accounts.$inferSelect;
+type OauthDiscoveryState = {
   checkedAt: string;
   status: 'healthy' | 'abnormal';
   lastModelSyncError?: string;
   lastDiscoveredModels?: string[];
-}) {
-  return withAccountIdentityTransaction(input.account.id, input.account.identityRevision, async (database, latest) => {
-    const oauth = getOauthInfoFromAccount(latest);
-    if (!oauth) return latest.extraConfig;
-    const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
-      oauth: buildStoredOauthStateFromAccount(latest, {
-        provider: oauth.provider,
-        modelDiscoveryStatus: input.status,
-        lastModelSyncAt: input.checkedAt,
-        lastModelSyncError: input.lastModelSyncError,
-        lastDiscoveredModels: input.lastDiscoveredModels ?? oauth.lastDiscoveredModels,
-      }),
-    });
-    await database.update(schema.accounts).set({ ...buildOauthIdentityBackfillPatch(latest), extraConfig, updatedAt: new Date().toISOString() })
-      .where(eq(schema.accounts.id, latest.id)).run();
-    return extraConfig;
+};
+
+async function writeOauthModelDiscoveryState(database: typeof db, latest: ModelDiscoveryAccountRow, input: OauthDiscoveryState) {
+  const oauth = getOauthInfoFromAccount(latest);
+  if (!oauth) return;
+  const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
+    oauth: buildStoredOauthStateFromAccount(latest, {
+      provider: oauth.provider,
+      modelDiscoveryStatus: input.status,
+      lastModelSyncAt: input.checkedAt,
+      lastModelSyncError: input.lastModelSyncError,
+      lastDiscoveredModels: input.lastDiscoveredModels ?? oauth.lastDiscoveredModels,
+    }),
   });
+  const saved = await database.update(schema.accounts).set({
+    ...buildOauthIdentityBackfillPatch(latest), extraConfig, updatedAt: new Date().toISOString(),
+  }).where(eq(schema.accounts.id, latest.id)).run();
+  if (saved.changes !== 1) throw new Error('保存模型发现状态失败');
+}
+
+function updateOauthModelDiscoveryState(input: OauthDiscoveryState & { account: ModelDiscoveryAccountRow }) {
+  return withAccountIdentityTransaction(input.account.id, input.account.identityRevision,
+    (database, latest) => writeOauthModelDiscoveryState(database, latest, input));
 }
 
 function buildAccountNotFoundRefreshResult(accountId: number): ModelRefreshAccountNotFoundResult {
@@ -343,6 +348,7 @@ function shouldRetryModelDiscoveryWithOauthRefresh(error: unknown): boolean {
 async function retryOauthModelDiscoveryWithRefresh<T>(input: {
   account: ModelDiscoveryAccountRow;
   skipRefresh?: boolean;
+  onRefreshed?: (account: ModelDiscoveryAccountRow) => void;
   attempt: (account: ModelDiscoveryAccountRow) => Promise<T>;
 }): Promise<{ result: T; account: ModelDiscoveryAccountRow }> {
   let discoveryAccount = input.account;
@@ -372,6 +378,7 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
     }
 
     discoveryAccount = refreshedAccount;
+    input.onRefreshed?.(refreshedAccount);
     try {
       return {
         result: await input.attempt(discoveryAccount),
@@ -611,6 +618,7 @@ type ModelRefreshOptions = {
   allowInactive?: boolean;
   expectedIdentityRevision?: number;
   skipOauthRefresh?: boolean;
+  onOauthRefreshed?: (account: ModelDiscoveryAccountRow) => void;
 };
 
 export async function refreshModelsForAccount(
@@ -732,10 +740,9 @@ async function refreshAccountModelAvailability(
     });
   };
 
-  const saveDiscoveredModels = (
-    models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
-  ) => withAvailabilityWrite(async (database) => {
-    if (replaceOnSuccess) await clearAvailability(database);
+  const writeDiscoveredModels = async (
+    database: typeof db, models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
+  ) => {
     const manualRows: Array<{ id: number; modelName: string }> = await database.select({
       id: schema.modelAvailability.id, modelName: schema.modelAvailability.modelName,
     }).from(schema.modelAvailability)
@@ -752,7 +759,10 @@ async function refreshAccountModelAvailability(
       }
     }
     if (newRows.length > 0) await database.insert(schema.modelAvailability).values(newRows).run();
-  });
+  };
+  const saveDiscoveredModels = (
+    models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
+  ) => withAvailabilityWrite((database) => writeDiscoveredModels(database, models, checkedAt, latencyFor));
 
   if (isSiteDisabled(site.status)) {
     return buildSkippedRefreshResult(accountId, 'site_disabled', '站点已禁用');
@@ -766,10 +776,12 @@ async function refreshAccountModelAvailability(
     const checkedAt = new Date().toISOString();
     const startedAt = Date.now();
     let discoveryAccount = account;
+    let codexModels: string[];
     try {
-      const { result: codexModels, account: refreshedAccount } = await retryOauthModelDiscoveryWithRefresh({
+      const discovery = await retryOauthModelDiscoveryWithRefresh({
         account,
-        skipRefresh: options?.skipOauthRefresh,
+        skipRefresh: options?.skipOauthRefresh || !oauth.refreshToken,
+        onRefreshed: options?.onOauthRefreshed,
         attempt: async (candidateAccount) => {
           const controller = new AbortController();
           return withTimeout(
@@ -780,51 +792,26 @@ async function refreshAccountModelAvailability(
           ).finally(() => controller.abort());
         },
       });
-      discoveryAccount = refreshedAccount;
+      discoveryAccount = discovery.account;
+      codexModels = discovery.result;
       if (codexModels.length === 0) {
         throw new Error('Codex 模型目录未返回可用模型，请稍后重试');
       }
-
-      await saveDiscoveredModels(codexModels, checkedAt, () => Date.now() - startedAt);
-      await updateOauthModelDiscoveryState({
-        account: discoveryAccount,
-        checkedAt,
-        status: 'healthy',
-        lastDiscoveredModels: codexModels,
-      });
-      await setAccountRuntimeHealth(accountId, {
-        expectedIdentityRevision: account.identityRevision,
-        state: 'healthy',
-        reason: 'Codex 云端模型探测成功',
-        source: 'model-discovery',
-        checkedAt,
-      });
-      const codexPostProbeResult = await runPostRefreshProbeIfEnabled({
-        account: discoveryAccount,
-        site,
-        discoveredModels: codexModels,
-      });
-      return buildSuccessfulRefreshResult({
-        accountId,
-        modelCount: codexModels.length,
-        modelsPreview: codexModels.slice(0, 10),
-        tokenScanned: 0,
-        discoveredByCredential: true,
-        discoveredApiToken: false,
-        postProbeResult: codexPostProbeResult,
-      });
     } catch (err) {
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
       const rawMessage = getErrorMessage(err, 'Codex 模型目录返回异常，请稍后重试');
       const errorCode = classifyModelDiscoveryError(rawMessage);
       const errorMessage = errorCode === 'timeout'
-        ? `Codex 授权已完成，读取模型超时（${MODEL_DISCOVERY_TIMEOUT_MS / 1000} 秒），请检查此连接使用的代理`
+        ? `读取 Codex 模型超时（${MODEL_DISCOVERY_TIMEOUT_MS / 1000} 秒），请检查此连接使用的代理`
         : rawMessage;
       await updateOauthModelDiscoveryState({
         account: discoveryAccount,
         checkedAt,
         status: 'abnormal',
         lastModelSyncError: errorMessage,
+      }).catch((error) => {
+        if (error instanceof AccountUpdateConflictError) throw error;
+        console.warn(`[model-discovery] 账号 ${accountId} 的模型发现状态保存失败`);
       });
       await setAccountRuntimeHealth(account.id, {
         expectedIdentityRevision: account.identityRevision,
@@ -842,6 +829,48 @@ async function refreshAccountModelAvailability(
         discoveredApiToken: false,
       });
     }
+
+    try {
+      await withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
+        await clearAvailability(database);
+        await writeDiscoveredModels(database, codexModels, checkedAt, () => Date.now() - startedAt);
+        await writeOauthModelDiscoveryState(database, latest, {
+          checkedAt, status: 'healthy', lastDiscoveredModels: codexModels,
+        });
+        await setAccountRuntimeHealth(accountId, {
+          expectedIdentityRevision: account.identityRevision,
+          state: 'healthy',
+          reason: 'Codex 云端模型探测成功',
+          source: 'model-discovery',
+          checkedAt,
+        }, database);
+      });
+    } catch (error) {
+      if (error instanceof AccountUpdateConflictError) throw error;
+      // 数据库错误可能包含整段账号配置和凭据。
+      return buildFailedRefreshResult({
+        accountId, errorCode: 'unknown', errorMessage: '保存 Codex 模型目录失败，原有模型保持不变',
+        tokenScanned: 0, discoveredByCredential: false, discoveredApiToken: false,
+      });
+    }
+    const codexPostProbeResult = await runPostRefreshProbeIfEnabled({
+      account: discoveryAccount,
+      site,
+      discoveredModels: codexModels,
+    }).catch(() => {
+      // 目录已提交，后续探测的写入故障不能把目录刷新报成失败。
+      console.warn(`[post-refresh-probe] 账号 ${accountId} 的探测结果保存失败`);
+      return undefined;
+    });
+    return buildSuccessfulRefreshResult({
+      accountId,
+      modelCount: codexModels.length,
+      modelsPreview: codexModels.slice(0, 10),
+      tokenScanned: 0,
+      discoveredByCredential: true,
+      discoveredApiToken: false,
+      postProbeResult: codexPostProbeResult,
+    });
   }
 
   if (oauth?.provider === 'claude') {

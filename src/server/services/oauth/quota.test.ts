@@ -164,6 +164,110 @@ describe('Codex 主动读取额度', () => {
     return { account, requests, tunnels, upstream, saved, refresh: () => quota.refreshOauthQuotaSnapshot(account.id) };
   }
 
+  async function endpoints(siteId: number, ports: number[]) {
+    const { db, schema } = database;
+    await db.insert(schema.siteApiEndpoints).values(ports.map((port, sortOrder) => ({
+      siteId, url: `http://127.0.0.1:${port}`, sortOrder,
+      lastFailureReason: '推理故障', lastFailedAt: '2025-01-01T00:00:00.000Z',
+      cooldownUntil: '2025-01-01T00:05:00.000Z',
+    }))).run();
+    const read = () => db.select().from(schema.siteApiEndpoints).where(eq(schema.siteApiEndpoints.siteId, siteId)).all();
+    const original = await read();
+    return async () => expect(await read()).toEqual(original);
+  }
+
+  async function withRefreshToken(id: number) {
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({
+      status: 'expired', extraConfig: JSON.stringify({ oauth: { refreshToken: 'original' } }),
+    }).where(eq(schema.accounts.id, id)).run();
+    const { codexOauthProvider } = await import('./codexProvider.js');
+    return vi.spyOn(codexOauthProvider, 'refreshAccessToken').mockResolvedValue({
+      accessToken: 'renewed', accountKey: 'renewed-account', refreshToken: 'rotated',
+    });
+  }
+
+  const usage = JSON.stringify({ rate_limit: { primary_window: { limit_window_seconds: 18000, used_percent: 10 } } });
+
+  it.each(['首个可用', '第二个可用', '都不可用'])('额度只在连接失败时切换地址，每个地址只试一次且不改推理状态（%s）', async (mode) => {
+    const attempts: number[] = [];
+    const first = await listen(createServer((_req, res) => {
+      attempts.push(1);
+      if (mode === '首个可用') res.end(usage);
+      else res.destroy();
+    }));
+    const { refresh, account, upstream } = await fixture((res) => {
+      attempts.push(2);
+      if (mode === '都不可用') res.destroy();
+      else res.end(usage);
+    });
+    const unchanged = await endpoints(account.siteId, [first, upstream]);
+    const result = await refresh();
+    expect(attempts).toEqual(mode === '首个可用' ? [1] : [1, 2]);
+    expect(result.status).toBe(mode === '都不可用' ? 'error' : 'supported');
+    await unchanged();
+  });
+
+  it.each(['换新成功', '换新失败', '换新后仍被拒绝'])('读取额度被拒绝时只换新一次，保留账号状态（%s）', async (mode) => {
+    let reads = 0;
+    const { account, refresh, requests, saved, upstream } = await fixture((res) => {
+      if (++reads === 1 || mode === '换新后仍被拒绝') res.writeHead(401).end('private-body');
+      else res.end(usage);
+    });
+    let attempts = 0;
+    const unreachable = await listen(createServer((_req, res) => { attempts++; res.destroy(); }));
+    const other = await listen(createServer((_req, res) => res.end(usage)));
+    const unchanged = await endpoints(account.siteId, [unreachable, upstream, other]);
+    const renew = await withRefreshToken(account.id);
+    if (mode === '换新失败') renew.mockRejectedValueOnce(new Error('private-token-response'));
+    const result = await refresh();
+    expect(attempts).toBe(1);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(mode === '换新失败' ? 1 : 2);
+    if (mode !== '换新失败') expect(requests[1]).toEqual(['GET', '/api/codex/usage', 'Bearer renewed', 'renewed-account']);
+    if (mode === '换新成功') expect(result.windows.fiveHour.remaining).toBe(90);
+    else expect(result.lastError).toBe('读取 Codex 额度时登录被拒绝（HTTP 401），如果调用也失败，请重新授权');
+    const current = await saved();
+    expect(current).toMatchObject({ status: 'expired', identityRevision: account.identityRevision });
+    expect(current!.extraConfig).not.toContain('private-');
+    expect(JSON.parse(current!.extraConfig!).oauth).toMatchObject({
+      refreshToken: mode === '换新失败' ? 'original' : 'rotated', quota: { status: result.status },
+    });
+    await unchanged();
+  });
+
+  it('切换地址、换新和重读共用 10 秒，超时不再访问其他地址', async () => {
+    const connected = Promise.withResolvers<ServerResponse>();
+    const first = await listen(createServer((_req, res) => connected.resolve(res)));
+    const { account, refresh, upstream, requests, saved } = await fixture((res) => res.writeHead(401).end());
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ maxConcurrency: 1 }).where(eq(schema.sites.id, account.siteId)).run();
+    const { proxyChannelCoordinator } = await import('../proxyChannelCoordinator.js');
+    const unchanged = await endpoints(account.siteId, [first, upstream]);
+    const renewing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<{ accessToken: string }>();
+    const renew = await withRefreshToken(account.id);
+    renew.mockImplementationOnce(() => { renewing.resolve(); return finish.promise; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = refresh();
+    const response = await connected.promise;
+    await vi.advanceTimersByTimeAsync(6_000);
+    response.destroy();
+    await Promise.race([renewing.promise, pending]);
+    try {
+      expect(renew).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(await pending).toMatchObject({ status: 'error', lastError: '读取 Codex 额度超时' });
+      expect(proxyChannelCoordinator.getSiteLoadSnapshot({ siteId: account.siteId }).activeLeaseCount).toBe(0);
+    } finally {
+      finish.resolve({ accessToken: 'rotated' });
+    }
+    await vi.waitFor(async () => expect((await saved())?.accessToken).toBe('rotated'));
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(1);
+    await unchanged();
+  });
+
   it.each([
     ['/tenant/backend-api/codex/', '/tenant/backend-api/wham/usage'],
     ['/backend-api', '/backend-api/wham/usage'],
@@ -209,7 +313,7 @@ describe('Codex 主动读取额度', () => {
   });
 
   it.each([
-    [401, '登录失效', 'private-body'],
+    [401, '登录被拒绝', 'private-body'],
     [403, '权限', 'private-body'],
     [404, '未找到', 'private-body'],
     [429, '频繁', '{"error":{"type":"usage_limit_reached","resets_at":1773800400,"message":"private-body"}}'],
@@ -219,10 +323,12 @@ describe('Codex 主动读取额度', () => {
     [200, '窗口', '{"error":"private-body"}'],
     [200, '过大', 'oversized'],
   ] as const)('HTTP %s 或无效响应提示“%s”，保留最近成功结果且不影响账号', async (status, hint, body) => {
-    const { refresh, account, saved } = await fixture((res) => {
+    const { refresh, account, saved, upstream } = await fixture((res) => {
       res.writeHead(status);
       res.end(body === 'oversized' ? 'x'.repeat(1024 * 1024) : body);
     });
+    const other = await listen(createServer((_req, res) => res.end(usage)));
+    const unchanged = await endpoints(account.siteId, [upstream, other]);
     const previous = await quota.recordOauthQuotaHeadersSnapshot({
       accountId: account.id,
       headers: { 'x-codex-primary-window-minutes': '300', 'x-codex-primary-used-percent': '23' },
@@ -238,6 +344,7 @@ describe('Codex 主动读取额度', () => {
     expect(current).toMatchObject({ status: 'active', accessToken: 'fixture', identityRevision: account.identityRevision });
     expect(current!.extraConfig).not.toContain('private-body');
     expect(JSON.parse(current!.extraConfig!)).toMatchObject({ oauth: { quota: { lastError: result.lastError } } });
+    await unchanged();
   });
 
   it('10 秒时限包含响应体读取，保留等待期间从实际请求收到的窗口', async () => {
