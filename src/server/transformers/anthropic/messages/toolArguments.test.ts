@@ -258,6 +258,11 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
 
   const original = '{"city": "Paris", "query": {"ids": [1, 2], "name": "你好"}}';
   const expected = { city: 'Paris', query: { ids: [1, 2], name: '你好' } };
+  it.each(['arguments.done', 'output_item.done', 'completed'])('%s 的空对象补齐纯空白增量，保留已有参数', (source) => {
+    expect(JSON.parse(read(snapshotFrames(source, ' \t', '{}')))).toEqual({});
+    expect(read(snapshotFrames(source, original, '{}'))).toBe(original);
+  });
+
   it.each([
     { source: 'arguments.done', format: '对象', snapshot: expected },
     { source: 'arguments.done', format: '尾部空白', snapshot: original + ' \n' },

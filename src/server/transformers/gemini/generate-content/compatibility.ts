@@ -411,7 +411,7 @@ export function serializeNormalizedFinalToGemini(input: {
   return response;
 }
 
-/** Messages 在工具块结束时交付完整调用，其余兼容上游在末帧统一交付。 */
+/** Messages 按块交付完整调用，其余兼容上游在末帧统一交付。 */
 export async function streamCompatibleGemini(input: {
   model: string;
   reader: Parameters<typeof createProxyStreamLifecycle>[0]['reader'];
@@ -425,23 +425,28 @@ export async function streamCompatibleGemini(input: {
   const aggregate = createOpenAiChatAggregateState();
   const state = stream.createStreamState();
   let finished = false;
+  // 按工具首次出现的位置排队。块正常关闭就立即发送，缺少关闭事件时后续正文不能越过它。
+  const pendingBlocks: NormalizedStreamEvent[] = [];
   const writeDelta = (delta: NormalizedStreamEvent) => {
-    const toolCalls: NormalizedFinalResponse['toolCalls'] = [];
-    if (delta.closedToolIndex !== undefined) {
-      const call = context.toolCalls[delta.closedToolIndex];
-      if (!call?.arguments || !isRecord(parseJsonSafe(call.arguments))) throw new Error('Incomplete upstream tool input');
-      toolCalls.push({ id: call.id ?? '', name: call.name ?? '', arguments: call.arguments });
-    }
-    if (delta.contentDelta || delta.reasoningDelta || toolCalls.length) {
+    if (delta.openedToolIndex !== undefined || delta.contentDelta || delta.reasoningDelta) pendingBlocks.push(delta);
+    if (!pendingBlocks.length || context.messageToolInputs?.size) return;
+    for (const block of pendingBlocks) {
+      const toolCalls: NormalizedFinalResponse['toolCalls'] = [];
+      if (block.openedToolIndex !== undefined) {
+        const call = context.toolCalls[block.openedToolIndex];
+        if (!call?.arguments || !isRecord(parseJsonSafe(call.arguments))) throw new Error('Incomplete upstream tool input');
+        toolCalls.push({ id: call.id ?? '', name: call.name ?? '', arguments: call.arguments });
+      }
       input.write(serializeNormalizedFinalToGemini({
         normalized: {
           id: context.id, model: context.model, created: context.created,
-          content: delta.contentDelta ?? '', reasoningContent: delta.reasoningDelta ?? '',
+          content: block.contentDelta ?? '', reasoningContent: block.reasoningDelta ?? '',
           finishReason: '', toolCalls,
         },
         partial: true,
       }));
     }
+    pendingBlocks.length = 0;
   };
   const flushPending = () => {
     const tail: NormalizedStreamEvent = {};

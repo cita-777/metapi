@@ -38,6 +38,7 @@ export type StreamTransformContext = {
   toolCalls: Record<number, { id?: string; name?: string; arguments?: string }>;
   // Messages 的块编号还包含正文和思考，不能直接作为 Chat 的工具下标。
   messageToolInputs?: Map<number, { index: number; initial?: string }>;
+  readMessageToolArguments?: (index: number) => unknown;
   nextMessageToolIndex: number;
   responsesToolCallIndexByOutputIndex: Record<number, number>;
   responsesToolCallIndexById: Record<string, number>;
@@ -46,6 +47,7 @@ export type StreamTransformContext = {
   nextResponsesToolCallIndex: number;
   // 同一段正文既能通过 item_id 找到，也能通过 output_index 找到。
   responsesText: Map<string | number, { text: string; index?: number }>;
+  unboundTextIndices?: Set<number>;
   responsesReasoningByIndex: Record<number, string>;
   thinkTagParser: ThinkTagParserState;
   chatChoiceIndex?: number;
@@ -67,7 +69,7 @@ export type ClaudeDownstreamContext = {
 
 export type NormalizedStreamEvent = {
   role?: 'assistant';
-  closedToolIndex?: number;
+  openedToolIndex?: number;
   contentDelta?: string;
   reasoningDelta?: string;
   reasoningSignature?: string;
@@ -516,6 +518,11 @@ export function isEmptyFunctionArguments(value: unknown): boolean {
   return typeof value === 'string' && (!value.trim() || /^\{\s*\}$/.test(value.trim()));
 }
 
+// 仅有空白时仍需要完成快照中的 {}。实际收到的参数则不能被空快照清掉。
+export function shouldKeepFunctionArguments(current: unknown, snapshot: unknown): boolean {
+  return (snapshot == null || isEmptyFunctionArguments(snapshot)) && (isNonEmptyString(current) || isRecord(current));
+}
+
 function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
   if (!incomingText) return '';
   if (!existingText) return incomingText;
@@ -528,7 +535,7 @@ function computeNovelResponsesDelta(existingText: string, incomingText: string, 
 
   // 函数参数快照可能重新序列化过。仅在文本匹配失败时比较对象，自定义工具仍按原文处理。
   if (compareObjects) {
-    if (isEmptyFunctionArguments(incomingText)) return '';
+    if (shouldKeepFunctionArguments(existingText, incomingText)) return '';
     const existing = parseJsonSafe(existingText);
     if (isRecord(existing) && isDeepStrictEqual(existing, parseJsonSafe(incomingText))) return '';
   }
@@ -564,15 +571,40 @@ function extractResponsesItemText(item: Record<string, unknown>): string {
   return '';
 }
 
+// 只有一个待绑定的下标时才允许省略 output_index，避免把并行消息拼在一起。
+export function unboundResponsesTextIndex(indices?: Set<number>, index = -1): number | undefined {
+  if (!indices?.size) return undefined;
+  if (index >= 0) return indices.has(index) ? index : undefined;
+  return indices.size === 1 ? indices.values().next().value : undefined;
+}
+
 function responsesTextDelta(
   context: StreamTransformContext, text: string, itemId: unknown, index: number, incremental = false,
 ): string {
   const id = asTrimmedString(itemId);
   const key = index >= 0 ? index : id || 0;
   const parts = context.responsesText;
-  const part = (id ? parts.get(id) : undefined) ?? parts.get(key) ?? { text: '' };
+  const unbound = context.unboundTextIndices;
+  let part = (id ? parts.get(id) : undefined) ?? parts.get(key);
+  // 只有下标的增量与只有 ID 的增量也可能属于不同消息。等两者同时出现，
+  // 或完整快照证实唯一未绑定的前缀后，再把两段已交付的正文合在一起补差。
+  if (id && part?.index === undefined && unbound?.size) {
+    const candidate = unboundResponsesTextIndex(unbound, index);
+    const prefix = candidate !== undefined ? parts.get(candidate) : undefined;
+    if (prefix && (index >= 0 || (!incremental && text.startsWith(prefix.text + (part?.text ?? ''))))) {
+      prefix.text += part?.text ?? '';
+      part = prefix;
+    }
+  }
+  if (!part) {
+    part = { text: '' };
+    if (typeof key === 'number' && !id) (context.unboundTextIndices ??= new Set()).add(key);
+  }
   if (typeof key === 'number') part.index = key;
-  if (id) parts.set(id, part);
+  if (id) {
+    parts.set(id, part);
+    if (part.index !== undefined) unbound?.delete(part.index);
+  }
   parts.set(key, part);
   const delta = incremental ? text : computeNovelResponsesDelta(part.text, text);
   part.text += delta;
@@ -1584,7 +1616,7 @@ function parseUpstreamStreamEvent(
       const index = context.nextMessageToolIndex++;
       const initial = stringifyToolInput(contentBlock.input);
       (context.messageToolInputs ??= new Map()).set(normalizeToolContentIndex(payload.index), { index, initial });
-      return { toolCallDeltas: [{ index, id, name }] };
+      return { openedToolIndex: index, toolCallDeltas: [{ index, id, name }] };
     }
 
     const parsed = extractTextAndReasoning(payload.content_block, 'mixed', context.thinkTagParser);
@@ -1626,10 +1658,7 @@ function parseUpstreamStreamEvent(
     if (!tool) return {};
     context.messageToolInputs?.delete(blockIndex);
     const { index, initial } = tool;
-    return {
-      closedToolIndex: index,
-      ...(initial && { toolCallDeltas: [{ index, argumentsDelta: initial }] }),
-    };
+    return initial ? { toolCallDeltas: [{ index, argumentsDelta: initial }] } : {};
   }
 
   if (type === 'message_delta') {
@@ -1640,6 +1669,15 @@ function parseUpstreamStreamEvent(
   }
 
   if (type === 'message_stop') {
+    // 部分上游省略 content_block_stop。只有实际收到的参数增量组成完整对象，才能随消息结束。
+    const open = context.messageToolInputs;
+    if (open?.size) {
+      for (const [block, { index, initial }] of open) {
+        if (initial !== undefined) continue;
+        const args = context.readMessageToolArguments?.(index) ?? context.toolCalls[index]?.arguments;
+        if (typeof args === 'string' && isRecord(parseJsonSafe(args))) open.delete(block);
+      }
+    }
     return { done: true };
   }
 

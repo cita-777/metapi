@@ -73,6 +73,13 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
   const responsesState = createOpenAiResponsesAggregateState(input.modelName);
   const completion = createUpstreamStreamCompletion(input.successfulUpstreamPath, input.expectedChoices);
   responsesState.nativeResponses = completion.protocol === 'responses';
+  if (completion.protocol === 'messages') {
+    // Responses 把参数累计在对应的输出项里，正文和推理也占用输出下标。
+    streamContext.readMessageToolArguments = (index) => {
+      const outputIndex = responsesState.toolOutputIndices.get(index);
+      return outputIndex === undefined ? undefined : responsesState.outputItems[outputIndex]?.arguments;
+    };
+  }
   const adaptGemini = completion.protocol === 'gemini' ? createGeminiStreamNormalizer(streamContext) : null;
   let finalized = false;
   let terminalResult: ResponsesProxyStreamResult = { status: 'completed', errorMessage: null };

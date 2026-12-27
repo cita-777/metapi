@@ -24,6 +24,30 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
 }
 
 describe('chatFormatsCore inline think parsing', () => {
+  it.each(['output_text.done', 'output_item.done', 'completed'])('Responses %s 合并先有下标后有 ID 的同一段正文', (source) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'Hello World!' }] };
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, delta: 'Hello' },
+      { type: 'response.output_text.delta', item_id: item.id, delta: ' World' },
+      ...(source === 'output_text.done' ? [{ type: 'response.output_text.done', item_id: item.id, text: 'Hello World!' }] : []),
+      ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', item }] : []),
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).filter(Boolean)).toEqual(['Hello', ' World', '!']);
+  });
+
+  it('Responses 的下标和 ID 分属两个输出项时按各自的完成快照补差', () => {
+    const context = createStreamTransformContext('test');
+    const message = (id: string, text: string) => ({ type: 'message', id, content: [{ type: 'output_text', text }] });
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, delta: 'First' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'Second' },
+      { type: 'response.completed', response: { status: 'completed', output: [message('a', 'First!'), message('b', 'Second?')] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('FirstSecond!?');
+  });
+
   it('Responses 混合有下标和无下标增量时，扁平终帧只补未发送的文本', () => {
     const context = createStreamTransformContext('test');
     const events = [

@@ -394,7 +394,12 @@ export function createGeminiStreamNormalizer(context: StreamTransformContext) {
     const frame = serializeGeminiGenerateContentAggregateResponse(payload);
     const candidate = Array.isArray(frame.candidates) ? frame.candidates[0] : undefined;
     const chunk = normalizeGeminiCandidate(frame, context.model, 'chunk');
-    for (const call of chunk.toolCalls) if (call.id) usedIds.add(call.id);
+    // 先为本帧预留未用过的显式 ID。早先分给其他调用的 ID 已经交付，不能再转给后到的调用。
+    const reserved = chunk.toolCalls.map(({ id }) => {
+      if (!id || usedIds.has(id)) return undefined;
+      usedIds.add(id);
+      return id;
+    });
     context.model = chunk.model;
     const events: NormalizedStreamEvent[] = [];
     if (chunk.reasoningContent) events.push({ reasoningDelta: chunk.reasoningContent });
@@ -417,7 +422,7 @@ export function createGeminiStreamNormalizer(context: StreamTransformContext) {
       if (previous && !argumentsDelta) continue;
       events.push({ toolCallDeltas: [{
         index, argumentsDelta,
-        ...(!previous && { id: call.id || allocateGeminiCallId(usedIds, `call_gemini_${index}`), name: call.name }),
+        ...(!previous && { id: reserved[block.index] ?? allocateGeminiCallId(usedIds, `call_gemini_${index}`), name: call.name }),
       }] });
     }
     if (!events.length) events.push({});

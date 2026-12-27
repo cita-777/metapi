@@ -105,6 +105,56 @@ describe('serializeConvertedResponsesEvents', () => {
     expect(events.at(-1)).toMatchObject({ response: { output: [{ ...item, input: '{} tail' }] } });
   });
 
+  it.each(['arguments.done', 'output_item.done', 'completed'])('原生 %s 的合法空对象替换仅含空白的参数', (source) => {
+    const item = { type: 'function_call', id: 'fc_one', call_id: 'call_one', name: 'read', arguments: '{}' };
+    const pos = { output_index: 0, item_id: item.id };
+    const events = aggregateNative([
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: ' ' } },
+      ...(source === 'arguments.done'
+        ? [{ type: 'response.function_call_arguments.done', ...pos, arguments: '{}' }]
+        : [{ type: 'response.function_call_arguments.delta', ...pos, delta: ' \n' }]),
+      ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
+      { type: 'response.completed', response: { status: 'completed', output: source === 'completed' ? [item] : [] } },
+    ]);
+    expect(events.find((event) => event.type === 'response.function_call_arguments.done')?.arguments).toBe('{}');
+    expect(events.at(-1)).toMatchObject({ response: { output: [item] } });
+  });
+
+  it.each([
+    { withPart: false, withOutput: true },
+    { withPart: false, withOutput: false },
+    { withPart: true, withOutput: false },
+  ])('原生文本先给下标再给 ID 时只打开一个消息项，声明内容块=$withPart，终帧有输出=$withOutput', ({ withPart, withOutput }) => {
+    const item = { type: 'message', id: 'late', content: [{ type: 'output_text', text: 'Hello World!' }] };
+    const events = aggregateNative([
+      ...(withPart ? [{ type: 'response.content_part.added', output_index: 0, part: { type: 'output_text', text: '' } }] : []),
+      { type: 'response.output_text.delta', output_index: 0, delta: 'Hello' },
+      { type: 'response.output_text.delta', item_id: item.id, delta: ' World' },
+      { type: 'response.output_text.done', item_id: item.id, text: 'Hello World!' },
+      { type: 'response.completed', response: { status: 'completed', output: withOutput ? [item] : [] } },
+    ]);
+    const added = events.filter((event) => event.type === 'response.output_item.added');
+    expect(added).toHaveLength(1);
+    const id = (added[0].item as { id: string }).id;
+    for (const event of events.filter((entry) => entry.item_id)) {
+      expect(event).toMatchObject({ item_id: id, output_index: 0 });
+    }
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'Hello World!', output: [{ ...item, id }] } });
+  });
+
+  it('原生文本有多个未绑定 ID 的消息时，不把新的消息并入其中一个', () => {
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', output_index: 1, delta: 'B' },
+      { type: 'response.output_text.delta', item_id: 'third', delta: 'C' },
+      { type: 'response.output_text.done', item_id: 'third', text: 'C!' },
+      { type: 'response.completed', response: { status: 'completed', output: [] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'ABC!', output: [
+      { content: [{ text: 'A' }] }, { content: [{ text: 'B' }] }, { id: 'third', content: [{ text: 'C!' }] },
+    ] } });
+  });
+
   it.each(['failed', 'completed', 'incomplete'])('%s 快照的空字段保留已有正文、拒答和工具参数，并补入新项', (status) => {
     const state = createOpenAiResponsesAggregateState('test');
     const streamContext = createStreamTransformContext('test');

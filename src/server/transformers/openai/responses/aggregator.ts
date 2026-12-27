@@ -4,7 +4,10 @@ import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
 import { geminiUsageDetails } from '../usage.js';
-import { isEmptyFunctionArguments, stringifyToolInput, type StreamTransformContext } from '../../shared/normalized.js';
+import {
+  isEmptyFunctionArguments, shouldKeepFunctionArguments, stringifyToolInput,
+  unboundResponsesTextIndex, type StreamTransformContext,
+} from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
 
 function cloneRecord(value: unknown): Record<string, unknown> | null {
@@ -50,6 +53,7 @@ export type OpenAiResponsesAggregateState = {
   outputItems: Array<AggregateOutputItem | undefined>;
   outputIndexById: Record<string, number>;
   messageIndex: number | null;
+  unboundTextIndices: Set<number>;
   reasoningIndexById: Record<string, number>;
   functionIndexById: Record<string, number>;
   customToolIndexById: Record<string, number>;
@@ -69,8 +73,9 @@ export function createOpenAiResponsesAggregateState(modelName: string): OpenAiRe
     responseId: null,
     createdAt: null,
     outputItems: [],
-    outputIndexById: {},
+    outputIndexById: Object.create(null),
     messageIndex: null,
+    unboundTextIndices: new Set(),
     reasoningIndexById: {},
     functionIndexById: {},
     customToolIndexById: {},
@@ -306,6 +311,15 @@ function setOutputItem(
     ...current,
     ...incoming,
   };
+  if (current.type === 'message' && incoming.type === 'message' && current.id && incoming.id) {
+    // 稀疏流已向客户端声明了消息 ID。迟到的上游 ID 只用于定位，不能在完成快照里改名。
+    const id = asTrimmedString(incoming.id);
+    const wasUnbound = state.unboundTextIndices.delete(index);
+    if (wasUnbound || state.outputIndexById[id] === index) {
+      state.outputIndexById[id] = index;
+      next.id = current.id;
+    }
+  }
   if (Array.isArray(current.summary) && (!Array.isArray(incoming.summary) || incoming.summary.length <= 0)) {
     next.summary = current.summary;
   }
@@ -318,8 +332,7 @@ function setOutputItem(
     }
     next.content = content;
   }
-  if (current.type === 'function_call' && current.arguments
-    && (incoming.arguments == null || isEmptyFunctionArguments(incoming.arguments))) {
+  if (current.type === 'function_call' && shouldKeepFunctionArguments(current.arguments, incoming.arguments)) {
     next.arguments = current.arguments;
   }
   if (
@@ -366,7 +379,10 @@ function ensureMessageItem(
   payload?: Record<string, unknown>,
 ) {
   const itemId = asTrimmedString(payload?.item_id);
-  const preferredIndex = payload?.output_index ?? (itemId ? undefined : state.messageIndex);
+  const textEvent = payload?.type === 'response.output_text.delta' || payload?.type === 'response.output_text.done';
+  const knownIndex = itemId ? state.outputIndexById[itemId] : state.messageIndex;
+  const preferredIndex = payload?.output_index ?? knownIndex
+    ?? (itemId && textEvent ? unboundResponsesTextIndex(state.unboundTextIndices) : undefined);
   const index = resolveCompatibleOutputIndex(state, 'message', preferredIndex, itemId);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
@@ -377,8 +393,15 @@ function ensureMessageItem(
     content: [],
   }));
   if (itemId) {
-    item.id = ensureOutputItemId(itemId, 'msg', index);
-    rememberOutputId(state, index, item);
+    if (!item.id) item.id = itemId;
+    state.outputIndexById[itemId] = index;
+  }
+  const opensText = payload?.type === 'response.output_text.delta'
+    || (payload?.type === 'response.content_part.added' && isRecord(payload.part) && payload.part.type === 'output_text');
+  if (created && !itemId && opensText) {
+    state.unboundTextIndices.add(index);
+  } else if (itemId || payload?.type === 'response.output_text.done' || payload?.type === 'response.content_part.done') {
+    state.unboundTextIndices.delete(index);
   }
   const content: unknown[] = Array.isArray(item.content) ? item.content : [];
   item.content = content;
@@ -799,7 +822,7 @@ function applyOriginalResponsesPayload(
       }
       if (eventType === 'response.function_call_arguments.done') {
         const args = stringifyToolInput(payload.arguments) ?? '';
-        if (!entry.item.arguments || !isEmptyFunctionArguments(args)) entry.item.arguments = args;
+        if (!shouldKeepFunctionArguments(entry.item.arguments, args)) entry.item.arguments = args;
         markTerminalMarker(entry.item, functionCallArgumentsDoneMarker);
       } else if (typeof payload.delta === 'string' && payload.delta) {
         const previous = entry.item[emptyArgumentsPlaceholder] ? '' : entry.item.arguments;
