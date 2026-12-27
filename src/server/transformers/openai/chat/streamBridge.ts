@@ -1,5 +1,5 @@
 import { serializeSse } from '../../shared/streamEvents.js';
-import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
+import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { isRecord } from '../../../shared/values.js';
 import {
   buildOpenAiStreamChunk,
@@ -37,16 +37,22 @@ function choiceContext(context: StreamTransformContext, index: number) {
 function flushFinishingChoices(choices: OpenAiChatChoiceDelta[], context: StreamTransformContext) {
   for (const choice of choices) {
     if (!choice.finishReason) continue;
-    const tail = flushThinkTaggedText(choiceContext(context, choice.index).thinkTagParser);
-    if (!tail.content && !tail.reasoning) continue;
-    if (tail.content) choice.contentDelta = (choice.contentDelta ?? '') + tail.content;
-    if (tail.reasoning) choice.reasoningDelta = (choice.reasoningDelta ?? '') + tail.reasoning;
-    choice.flushBeforeFinish = true;
+    if (flushThinkTagDelta(choiceContext(context, choice.index).thinkTagParser, choice)) {
+      choice.flushBeforeFinish = true;
+    }
   }
 }
 
 export const openAiChatStream = {
   flushFinishingChoices,
+  flushPending(context: StreamTransformContext): string[] {
+    const tails: OpenAiChatChoiceDelta[] = [];
+    for (const [index, choice] of [[0, context] as const, ...(choiceContexts.get(context) ?? [])]) {
+      const tail: OpenAiChatChoiceDelta = { index };
+      if (flushThinkTagDelta(choice.thinkTagParser, tail)) tails.push(tail);
+    }
+    return tails.length ? openAiChatStream.serializeEvent({ choiceEvents: tails }, context) : [];
+  },
   createContext(modelName: string): StreamTransformContext {
     return createStreamTransformContext(modelName);
   },
@@ -131,11 +137,10 @@ export const openAiChatStream = {
     context: StreamTransformContext,
     downstreamContext?: ClaudeDownstreamContext,
   ): string[] {
-    return serializeStreamDone(
-      'openai',
-      context,
-      downstreamContext ?? createClaudeDownstreamContext(),
-    );
+    return [
+      ...openAiChatStream.flushPending(context),
+      ...serializeStreamDone('openai', context, downstreamContext ?? createClaudeDownstreamContext()),
+    ];
   },
   pullSseEvents(buffer: string) {
     return pullSseEventsWithDone(buffer);
