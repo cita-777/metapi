@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { classifyFailureReason } from './failureReasonService.js';
+import { balanceFailureMessage, classifyFailureReason, initialBalanceWarning } from './failureReasonService.js';
 
 describe('failureReasonService', () => {
+  it('余额和初始化提示仅保留完全匹配的资料核对文案', () => {
+    const hint = '请核对账号状态和用户 ID';
+    expect(balanceFailureMessage(hint)).toBe(hint);
+    expect(initialBalanceWarning(new Error(hint))).toBe(`连接已保存，${hint}`);
+    for (const message of [`${hint} private-body`, ` ${hint}`, `${hint}\n`]) {
+      expect(balanceFailureMessage(new Error(message))).toBe('余额刷新失败（未知错误）');
+      expect(initialBalanceWarning(message)).toBe('连接已保存，余额刷新失败（未知错误）');
+    }
+  });
+
   it.each(['PoW required', '需要工作量证明', '人工签到：需要 PoW 工作量证明'])('解释人工签到原因 %s', (message) => {
     expect(classifyFailureReason({ status: 'skipped', message })).toMatchObject({
       code: 'manual_pow_required', category: 'verification', detailHint: expect.stringContaining('PoW'),

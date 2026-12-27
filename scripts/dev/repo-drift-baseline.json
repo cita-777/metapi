@@ -192,7 +192,7 @@
       "any": 5
     },
     "src/server/routes/api/accounts.ts": {
-      "any": 8
+      "any": 7
     },
     "src/server/routes/api/checkin.ts": {
       "any": 8
@@ -450,7 +450,7 @@
       "any": 1
     },
     "src/web/pages/Accounts.tsx": {
-      "any": 52
+      "any": 48
     },
     "src/web/pages/CheckinLog.tsx": {
       "any": 2

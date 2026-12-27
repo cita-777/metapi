@@ -1,3 +1,4 @@
+import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import cron from 'node-cron';
@@ -32,6 +33,7 @@ const stringList = z.union([z.array(z.string()), z.string()]).transform((value) 
 });
 
 const labels: Partial<Record<keyof Config, string>> = {
+  balanceCnyPerUsd: '每 1 美元兑换人民币',
   proxyToken: '代理访问 Token', checkinCron: '签到 Cron', payloadRules: 'Payload 规则', webhookEnabled: 'Webhook 开关',
   telegramUseSystemProxy: 'Telegram 使用系统代理', logCleanupCron: '日志清理 Cron', logCleanupRetentionDays: '日志清理保留天数',
 };
@@ -88,6 +90,7 @@ const definitions: SettingDefinition[] = [
   define('checkinCron', cronExpression, { effect: 'checkin' }),
   define('checkinScheduleMode', z.enum(['cron', 'interval']), { effect: 'checkin' }),
   define('checkinIntervalHours', integer(1, 24), { effect: 'checkin' }),
+  define('balanceCnyPerUsd', z.number().finite().min(BALANCE_CNY_PER_USD.min).max(BALANCE_CNY_PER_USD.max)),
   define('balanceRefreshCron', cronExpression, { effect: 'balance' }),
   define('logCleanupCron', cronExpression, { effect: 'cleanup' }),
   define('logCleanupUsageLogsEnabled', flag, { effect: 'cleanup' }), define('logCleanupProgramLogsEnabled', flag, { effect: 'cleanup' }),

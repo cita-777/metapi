@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { runtimeSettingsPatchSchema } from '../../../../domain/operationsContracts';
+import { BALANCE_CNY_PER_USD } from '../../../../../shared/officialBalance.js';
+import { runtimeSettingsPatchSchema, runtimeSettingsSchema } from '../../../../domain/operationsContracts';
+import { settings } from '../../demo/fixtures/settings';
 import { NOTIFICATION_CHANNELS, RULE_FIELDS } from '../notifications/channels';
 import { SETTINGS_FIELDS, sectionFromHash } from './settingsCatalog';
 import { fieldError, readUnit, type SettingsField } from './settingsForm';
@@ -12,6 +14,16 @@ const field = (value: Partial<SettingsField>): SettingsField => ({
 const named = (key: string) =>
   [...SETTINGS_FIELDS, ...RULE_FIELDS, ...NOTIFICATION_CHANNELS.flatMap(({ fields, more = [] }) => [...fields, ...more])]
     .find((item) => item.key === key)!;
+
+it('旧服务端缺少汇率时读取使用默认值，非法值仍拒绝，局部保存不补写汇率', () => {
+  const { balanceCnyPerUsd, ...previous } = settings;
+  expect(runtimeSettingsSchema.parse(previous)).toEqual({ ...previous, balanceCnyPerUsd: BALANCE_CNY_PER_USD.default });
+  expect(runtimeSettingsSchema.parse({ ...previous, balanceCnyPerUsd: 7.25 }).balanceCnyPerUsd).toBe(7.25);
+  for (const invalid of [String(balanceCnyPerUsd), null, Number.NaN, Infinity]) {
+    expect(runtimeSettingsSchema.safeParse({ ...previous, balanceCnyPerUsd: invalid }).success).toBe(false);
+  }
+  expect(runtimeSettingsPatchSchema.parse({ notifyEnabled: true })).toEqual({ notifyEnabled: true });
+});
 
 describe('填写检查', () => {
   it.each<[string, Partial<SettingsField>, unknown, string | undefined]>([

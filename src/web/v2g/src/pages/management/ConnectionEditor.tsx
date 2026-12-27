@@ -1,4 +1,6 @@
 import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
+import { balanceRefreshWarning } from "../../../../domain/commandResult";
+import { toast } from "@/components/ui/toast";
 import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -705,7 +707,11 @@ export function ConnectionEditor({
       )
       .then((result) => {
         if (!result) return;
-        if (commandWarnings(commandResult(result)).length === 0) {
+        const receipt = commandResult(result);
+        // 只有余额未刷新时，连接已经可用，无需重新提交凭据或重新发现模型。
+        if (commandWarnings(receipt, { excludeBalance: true }).length === 0) {
+          const balance = balanceRefreshWarning(isRecord(receipt.taskResult) ? receipt.taskResult : receipt);
+          if (balance) toast.info(balance);
           if (onSaved) onSaved();
           else onClose();
           return;
@@ -763,17 +769,17 @@ export function ConnectionEditor({
       saving={action.busy}
       saveLabel={value || saved ? undefined : "添加连接"}
       savingLabel={
-        value ? undefined : saved ? "正在读取模型…" : "正在验证并添加…"
+        value ? undefined : saved ? "正在读取模型…" : action.notice ? "正在初始化…" : "正在验证并添加…"
       }
       notice={
         saved && action.busy
           ? "连接已保存，正在读取模型，可以先关闭"
           : saved && action.error
             ? "连接已保存，再次保存会继续未完成的步骤"
-            : undefined
+            : action.notice
       }
       error={action.error}
-      draft={saved ? undefined : { draft, editedModels }}
+      draft={saved || (action.notice && !draft.accessToken) ? undefined : { draft, editedModels }}
       onSave={awaitingAuthorization || (!oauthMode && !selectedSite) ? undefined : submit}
     >
       <ResourceFeedback

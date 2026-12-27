@@ -1,4 +1,14 @@
-import { checkinVerificationKind, isAlreadyCheckedInMessage, isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import { errorMessage, parseStatusFromFailureMessage } from '../shared/errors.js';
+import { asTrimmedString } from '../shared/values.js';
+import {
+  checkinVerificationKind,
+  isAlreadyCheckedInMessage,
+  isCloudflareChallenge,
+  isCloudflareTunnelError,
+  isTokenExpiredError,
+  isUnsupportedCheckinMessage,
+  NEW_API_INVALID_PROFILE,
+} from './alertRules.js';
 
 type FailureReasonCategory =
   | 'verification'
@@ -157,4 +167,35 @@ export function classifyFailureReason(
     actionHint: '查看详细日志后重试',
     detailHint: '暂未识别到明确错误类型，可根据原始信息进一步排查。',
   };
+}
+
+export const balanceSkipMessages = {
+  site_disabled: '站点已禁用未刷新余额',
+  identity_changed: '连接或站点设置已变更，请重新刷新',
+  proxy_only: '当前连接不支持查询余额',
+} as const;
+
+export type BalanceSkipReason = keyof typeof balanceSkipMessages;
+
+// 会话站点的错误可能附带凭据、响应正文或数据库参数。任务、健康记录和通知共用受控原因。
+export function balanceFailureMessage(error: unknown) {
+  const raw = typeof error === 'string' ? error : errorMessage(error, '');
+  if (raw === NEW_API_INVALID_PROFILE) return NEW_API_INVALID_PROFILE;
+  const message = asTrimmedString(raw);
+  const status = parseStatusFromFailureMessage(message);
+  if (status === 401 || status === 403) return `余额刷新失败（HTTP ${status}），请检查余额查询权限`;
+  if (status === 429 || message === 'OpenRouter 请求过于频繁，请稍后再试') return '余额刷新失败（HTTP 429），请稍后再试';
+  if (status) return `余额刷新失败（HTTP ${status}）`;
+  const code = /^余额查询失败（业务码 (-?\d{1,10})）$/.exec(message)?.[1];
+  if (code) return `余额刷新失败（业务码 ${code}）`;
+  if (/余额字段|币种|有效余额|有效的 JSON|超出有效范围/.test(message)) return '余额刷新失败，返回的余额数据无效';
+  const reason = classifyFailureReason({ message });
+  if (reason.category === 'auth' || /无权查看账户余额|缺少余额查询凭据/.test(message)) return '余额刷新失败，请检查余额查询权限';
+  if (reason.code === 'network_timeout') return '余额刷新失败（请求超时）';
+  if (reason.category === 'network' || /无法连接|fetch failed|network error/i.test(message)) return '余额刷新失败，请检查网络和代理设置';
+  return '余额刷新失败（未知错误）';
+}
+
+export function initialBalanceWarning(error: unknown) {
+  return `连接已保存，${balanceFailureMessage(error)}`;
 }

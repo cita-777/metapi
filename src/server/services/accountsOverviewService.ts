@@ -1,3 +1,5 @@
+import type { BalanceConversion } from '../../shared/officialBalance.js';
+import { resolveApiKeyBalanceSource } from './platforms/base.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { getAdapter } from './platforms/index.js';
@@ -6,6 +8,7 @@ import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import {
   getCredentialModeFromExtraConfig,
+  getBalanceConversion,
   mergeAccountExtraConfig,
   hasOauthProvider,
   type AccountCredentialMode,
@@ -34,6 +37,7 @@ export type AccountOverviewRow = typeof schema.accounts.$inferSelect & {
   credentialMode: AccountCredentialMode;
   capabilities: AccountCapabilities;
   hasModelKey?: boolean;
+  balanceConversion?: BalanceConversion;
   modelCount: number;
   todaySpend: number;
   todayReward: number;
@@ -93,13 +97,13 @@ export function buildCapabilitiesFromCredentialMode(
 
 export function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
-  platform?: string,
+  site: Pick<typeof schema.sites.$inferSelect, 'platform' | 'url'>,
 ): AccountCapabilities {
-  if (platform && !hasOauthProvider(account) && (usesManagementKey(platform)
-    || (resolveStoredCredentialMode(account) === 'apikey' && getAdapter(platform)?.supportsApiKeyBalance))) {
+  const credentialMode = resolveStoredCredentialMode(account);
+  if (!hasOauthProvider(account) && (usesManagementKey(site.platform)
+    || (credentialMode === 'apikey' && resolveApiKeyBalanceSource(getAdapter(site.platform), site.url)))) {
     return { canCheckin: false, canRefreshBalance: true, proxyOnly: false };
   }
-  const credentialMode = resolveStoredCredentialMode(account);
   return buildCapabilitiesFromCredentialMode(
     credentialMode,
     isNonEmptyString(account.accessToken),
@@ -197,9 +201,12 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
   return {
     accounts: rows.map((row) => {
       const credentialMode = resolveStoredCredentialMode(row.accounts);
-      const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
+      const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites);
+      const balanceConversion = credentialMode === 'apikey' && capabilities.canRefreshBalance && row.accounts.lastBalanceRefresh
+        ? getBalanceConversion(row.accounts.extraConfig) : undefined;
       return {
         ...row.accounts,
+        ...(balanceConversion && { balanceConversion }),
         ...(usesManagementKey(row.sites.platform) ? {
           accessToken: '', apiToken: null, hasModelKey: !!row.accounts.apiToken,
           extraConfig: mergeAccountExtraConfig(row.accounts.extraConfig, { managementPrincipal: undefined }),

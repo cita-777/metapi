@@ -1,3 +1,4 @@
+import { BalanceConversionNote } from '../../../../components/BalanceConversionNote';
 import { useI18n } from '@/i18n';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -48,6 +49,7 @@ function ConnectionLine({
   const { t } = useI18n();
   const errorText = useErrorText();
   const key = connectionKey(account.id);
+  const hasBalanceDetails = account.balanceUsed != null || !!account.balanceConversion;
   const label = connectionLabel(account, siteName);
   // 平时不写在卡片上的信息，指到名称时能看到。
   const details = [
@@ -71,7 +73,7 @@ function ConnectionLine({
     <li
       data-selected={slot.isItemPicked(key) || undefined}
       className={cn('cb-line flex min-h-12 items-center gap-3 px-3 py-1 text-control',
-        account.balanceUsed != null && 'flex-wrap gap-y-1 py-2')}
+        hasBalanceDetails && 'flex-wrap gap-y-1 py-2')}
     >
       {slot.picking && !slot.picked && <PickSlot picking picker={slot.itemPicker(key, account.displayName)} />}
       <span
@@ -114,8 +116,13 @@ function ConnectionLine({
       ) : repair || <span data-dim={dim} className="shrink-0">{models}</span>}
       {account.balance !== null && (
         <span data-dim={dim} className={cn('shrink-0 text-sm font-semibold',
-          account.balanceUsed != null && 'order-last flex basis-full flex-wrap items-baseline gap-x-3 pl-4.5')}>
+          hasBalanceDetails && 'order-last flex basis-full flex-wrap items-baseline gap-x-3 pl-4.5')}>
           <Money value={account.balance} />
+          {account.balanceConversion && (
+            <span className="min-w-0 text-xs font-normal wrap-anywhere text-muted-foreground">
+              <BalanceConversionNote conversion={account.balanceConversion} />
+            </span>
+          )}
           {account.balanceUsed != null && (
             <span className="block text-xs font-normal text-muted-foreground">累计消费 <Money value={account.balanceUsed} /></span>
           )}
