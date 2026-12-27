@@ -1,9 +1,10 @@
+import { resolveOfficialBalanceProvider, type BalanceConversion } from '../../../shared/officialBalance.js';
 import type { PricingData } from '../modelPricingService.js';
 import type { AccountVerificationFailureReason } from '../accountVerificationDiagnostics.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
-import { withSiteProxyRequestInit } from '../siteProxy.js';
+import { withSiteProxyRequestInit, type SiteProxyConfigLike } from '../siteProxy.js';
 
 export interface CheckinResult {
   success: boolean;
@@ -46,8 +47,10 @@ export interface BalanceInfo {
   /** 本次站点余额使用的额度单位，供收入日志等后续换算使用。 */
   quotaPerUnit?: number;
   balance: number;
-  used: number;
-  quota: number;
+  /** 未提供累计消费或总额度时保留未知值。 */
+  used: number | null;
+  quota: number | null;
+  balanceConversion?: BalanceConversion;
   todayIncome?: number;
   todayQuotaConsumption?: number;
   subscriptionSummary?: SubscriptionSummary;
@@ -187,7 +190,7 @@ export interface PlatformAdapter {
   describeApiKeyMisuse?(token: string): string | null;
   /** 先查状态再提交的适配器在提交前确认本地绑定仍然有效。 */
   checkin(baseUrl: string, accessToken: string, platformUserId?: number, canSubmitClaim?: () => Promise<boolean>): Promise<CheckinResult>;
-  getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
+  getBalance(baseUrl: string, accessToken: string, platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
   getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]>;
@@ -197,6 +200,12 @@ export interface PlatformAdapter {
   deleteApiToken(baseUrl: string, accessToken: string, tokenKey: string, platformUserId?: number): Promise<boolean>;
 }
 
+/** 有些适配器对整个平台提供余额，通用协议只对声明过的官方来源提供。 */
+export function resolveApiKeyBalanceSource(adapter: PlatformAdapter | undefined, baseUrl: string) {
+  if (adapter?.supportsApiKeyBalance) return 'platform';
+  return adapter && resolveOfficialBalanceProvider(adapter.platformName, baseUrl) ? 'official' : null;
+}
+
 export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract readonly platformName: string;
   readonly supportsCheckinPresets: boolean = false;
@@ -204,7 +213,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
 
   abstract detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
-  abstract getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo>;
+  abstract getBalance(baseUrl: string, accessToken: string, platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo>;
   abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
 
   async verifyToken(baseUrl: string, token: string, _platformUserId?: number): Promise<TokenVerifyResult> {

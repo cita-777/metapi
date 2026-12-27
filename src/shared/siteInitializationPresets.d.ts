@@ -7,6 +7,8 @@ export type SiteInitializationPresetId =
   | 'deepseek-claude'
   | 'moonshot-openai'
   | 'moonshot-claude'
+  | 'moonshot-intl-openai'
+  | 'moonshot-intl-claude'
   | 'minimax-openai'
   | 'minimax-claude'
   | 'modelscope-openai'

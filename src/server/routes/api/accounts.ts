@@ -9,6 +9,7 @@ import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
 import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
+import { balanceFailureMessage, balanceSkipMessages, type BalanceSkipReason } from "../../services/failureReasonService.js";
 import { getAdapter } from "../../services/platforms/index.js";
 import {
   rebuildRoutesBestEffort,
@@ -28,6 +29,7 @@ import { updateAccountSessionCredentials } from "../../services/accountCredentia
 import { startBackgroundTask } from "../../services/backgroundTaskService.js";
 import {
   buildRuntimeHealthForAccount,
+  recordHealthRefreshFailure,
   setAccountRuntimeHealth,
   type RuntimeHealthState,
 } from "../../services/accountHealthService.js";
@@ -92,6 +94,7 @@ type AccountHealthRefreshResult = {
   siteName: string;
   status: "success" | "failed" | "skipped";
   state: RuntimeHealthState;
+  reason?: BalanceSkipReason;
   message: string;
 };
 
@@ -183,7 +186,7 @@ async function refreshRuntimeHealthForRow(
   const accountId = row.accounts.id;
   const username = row.accounts.username;
   const siteName = row.sites.name;
-  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
+  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites);
 
   if (
     (row.accounts.status || "active") === "disabled" ||
@@ -205,32 +208,50 @@ async function refreshRuntimeHealthForRow(
     };
   }
 
-  if (capabilities.proxyOnly || usesManagementKey(row.sites.platform)) {
+  if (!capabilities.canCheckin) {
     return {
       accountId,
       username,
       siteName,
       status: "skipped",
       state: "unknown",
-      message: usesManagementKey(row.sites.platform) ? "OpenRouter 的余额权限与模型转发状态独立" : "仅代理账号不支持会话健康检查",
+      message: usesManagementKey(row.sites.platform) ? "OpenRouter 的余额权限与模型转发状态独立"
+        : capabilities.canRefreshBalance ? "余额权限与模型转发状态独立" : "仅代理账号不支持会话健康检查",
     };
   }
 
+  const skipped = (reason: BalanceSkipReason): AccountHealthRefreshResult => ({
+    accountId,
+    username,
+    siteName,
+    status: "skipped",
+    state: reason === "site_disabled" ? "disabled" : "unknown",
+    reason,
+    message: balanceSkipMessages[reason],
+  });
+  const timeoutMessage = `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`;
   try {
-    await withTimeout(
-      () => refreshBalance(accountId),
+    const balance = await withTimeout(
+      () => refreshBalance(accountId, row.accounts.identityRevision, row.sites),
       ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS,
-      `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`,
+      timeoutMessage,
     );
+    if (!balance) return skipped("identity_changed");
+    if (balance.skipped) return skipped(balance.reason);
     const refreshedAccount = await db
       .select()
       .from(schema.accounts)
-      .where(eq(schema.accounts.id, accountId))
+      .where(and(
+        eq(schema.accounts.id, accountId),
+        eq(schema.accounts.identityRevision, row.accounts.identityRevision),
+        eq(schema.accounts.siteId, row.sites.id),
+      ))
       .get();
+    if (!refreshedAccount) return skipped("identity_changed");
     const runtimeHealth = buildRuntimeHealthForAccount({
-      accountStatus: refreshedAccount?.status || row.accounts.status,
+      accountStatus: refreshedAccount.status,
       siteStatus: row.sites.status,
-      extraConfig: refreshedAccount?.extraConfig ?? row.accounts.extraConfig,
+      extraConfig: refreshedAccount.extraConfig,
       sessionCapable: capabilities.canCheckin,
     });
 
@@ -242,14 +263,15 @@ async function refreshRuntimeHealthForRow(
       state: runtimeHealth.state,
       message: runtimeHealth.reason,
     };
-  } catch (error: any) {
-    const message = String(error?.message || "健康检查失败");
-    setAccountRuntimeHealth(accountId, {
-      expectedIdentityRevision: row.accounts.identityRevision,
-      state: "unhealthy",
-      reason: message,
-      source: "health-refresh",
-    });
+  } catch (error) {
+    const message = error instanceof Error && error.message === timeoutMessage ? timeoutMessage : balanceFailureMessage(error);
+    try {
+      const saved = await recordHealthRefreshFailure(row.accounts, row.sites, message);
+      if (saved === null) return skipped("identity_changed");
+    } catch (writeError) {
+      if (writeError instanceof AccountUpdateConflictError) return skipped("identity_changed");
+      throw writeError;
+    }
     return {
       accountId,
       username,
@@ -579,7 +601,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           success: true,
           account: request.query.view === 'management' || usesManagementKey(site.platform) ? { id: saved.id, identityRevision: saved.identityRevision } : result.account,
           tokenType: "session", credentialMode: "session",
-          capabilities: buildCapabilitiesForAccount(result.account, site.platform),
+          capabilities: buildCapabilitiesForAccount(result.account, site),
           apiTokenFound: result.apiTokenFound, identityChanged: result.identityChanged,
           identityRevision: saved.identityRevision,
         };
@@ -662,6 +684,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             identityRevision: created.account.identityRevision,
             username: created.account.username || null,
             queued: created.queued === true,
+            jobId: created.jobId,
             message: created.message || null,
             modelCount: created.modelCount || 0,
           });
@@ -711,7 +734,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         ...(usesManagementKey(site.platform) ? managementAccountMutationResult(created.account) : created.account),
         tokenType: created.tokenType,
         credentialMode: resolveStoredCredentialMode(created.account),
-        capabilities: buildCapabilitiesForAccount(created.account, site.platform),
+        capabilities: buildCapabilitiesForAccount(created.account, site),
         modelCount: created.modelCount,
         apiTokenFound: created.apiTokenFound,
         usernameDetected: created.usernameDetected,
@@ -973,10 +996,10 @@ export async function accountsRoutes(app: FastifyInstance) {
       try {
         if (action === "refreshBalance") {
           const result = await refreshBalance(id);
-          if (!result) {
+          if (!result || result.skipped) {
             failedItems.push({
               id,
-              message: "连接不存在或当前平台不支持刷新余额",
+              message: result ? balanceSkipMessages[result.reason] : "连接不存在或当前平台不支持刷新余额",
             });
             continue;
           }
@@ -1106,6 +1129,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         if (!result) {
           reply.code(404);
           return { message: "连接不存在或当前平台不支持刷新余额" };
+        }
+        if (result.skipped && result.reason === "identity_changed") {
+          return reply.code(409).send({ message: balanceSkipMessages[result.reason] });
         }
         return result;
       } catch (err: any) {

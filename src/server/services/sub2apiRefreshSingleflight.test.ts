@@ -54,11 +54,11 @@ describe('sub2apiRefreshSingleflight', () => {
     });
   });
 
-  it('starts a separate refresh for a rebound account while the old identity is still in flight', async () => {
+  it.each(['连接身份', '站点地址', '站点平台'])('并发续期期间变更%s，不复用旧会话的请求', async (field) => {
     const { refreshSub2ApiManagedSessionSingleflight } = await import('./sub2apiRefreshSingleflight.js');
     const input = {
       account: { id: 42, identityRevision: 1 },
-      site: { id: 7 },
+      site: { id: 7, platform: 'sub2api', url: 'https://panel.example.test' },
       currentAccessToken: 'access',
       currentExtraConfig: null,
     } as Parameters<typeof refreshSub2ApiManagedSessionSingleflight>[0];
@@ -66,7 +66,13 @@ describe('sub2apiRefreshSingleflight', () => {
       .mockResolvedValueOnce({ accessToken: 'second' });
     const first = refreshSub2ApiManagedSessionSingleflight(input);
     const second = refreshSub2ApiManagedSessionSingleflight({
-      ...input, account: { ...input.account, identityRevision: 2 },
+      ...input,
+      account: field === '连接身份' ? { ...input.account, identityRevision: 2 } : input.account,
+      site: {
+        ...input.site,
+        ...(field === '站点地址' ? { url: 'https://changed.example.test' } : {}),
+        ...(field === '站点平台' ? { platform: 'openai' } : {}),
+      },
     });
     await expect(Promise.all([first, second])).resolves.toEqual([{ accessToken: 'first' }, { accessToken: 'second' }]);
     expect(refreshSub2ApiManagedSessionMock).toHaveBeenCalledTimes(2);

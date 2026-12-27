@@ -51,12 +51,17 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
   };
 }
 
-/** 连接保存后的模型发现与路由重建分别报告，与令牌接口共用回执格式。 */
+/** 连接保存后分别报告模型发现、路由重建和首次余额查询，保留已经完成的步骤。 */
 export function projectCoverageRefresh(
   result: ModelRefreshResult | null | undefined,
   rebuild: CoverageBatchRebuildResult | null = null,
+  balanceWarning?: string,
 ) {
-  return result || rebuild ? { coverageRefresh: { refresh: result ? [result] : [], rebuild } } : {};
+  if (!result && !rebuild && !balanceWarning) return {};
+  return { coverageRefresh: {
+    refresh: result ? [result] : [], rebuild,
+    ...(balanceWarning && { balance: { success: false, error: balanceWarning } }),
+  } };
 }
 
 export function projectManagementAccount(account: AccountOverviewRow): ManagementAccount {
@@ -76,6 +81,7 @@ export function projectManagementAccount(account: AccountOverviewRow): Managemen
     oauthProvider: getOauthProvider(account) ?? null,
     checkinEnabled: account.checkinEnabled === true,
     balance: account.capabilities.canRefreshBalance && account.lastBalanceRefresh ? account.balance : null,
+    ...(account.balanceConversion && { balanceConversion: account.balanceConversion }),
     ...('hasModelKey' in account ? { hasModelKey: Boolean(account.hasModelKey), balanceUsed: account.lastBalanceRefresh ? account.balanceUsed : null } : {}),
     modelCount: account.modelCount,
     lastBalanceRefresh: account.lastBalanceRefresh,

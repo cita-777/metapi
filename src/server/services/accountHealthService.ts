@@ -2,6 +2,7 @@ import { parseRecordOrEmpty } from '../shared/values.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
+import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import {
   getCredentialModeFromExtraConfig,
   hasOauthProvider,
@@ -122,7 +123,9 @@ export function buildRuntimeHealthForAccount(input: {
     };
   }
 
-  const stored = extractRuntimeHealth(input.extraConfig);
+  // 禁用只取决于当前开关，旧禁用记录的时间也不能用作模型探测时间。
+  const recorded = extractRuntimeHealth(input.extraConfig);
+  const stored = recorded?.state === 'disabled' ? null : recorded;
   const ignoreStoredProxyOnlyAuthFailure = isProxyOnlyAuthFailure(stored, input.sessionCapable);
   if (
     stored
@@ -174,6 +177,20 @@ function applyRuntimeHealthToExtraConfig(extraConfig: string | null | undefined,
   });
 }
 
+export function recordHealthRefreshFailure(
+  account: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>,
+  site: SiteSnapshot,
+  reason: string,
+) {
+  return withUnchangedSite(site, (tx) => setAccountRuntimeHealth(account.id, {
+    expectedIdentityRevision: account.identityRevision,
+    expectedSiteId: site.id,
+    state: 'unhealthy',
+    reason,
+    source: 'health-refresh',
+  }, tx));
+}
+
 export async function setAccountRuntimeHealth(
   accountId: number,
   input: {
@@ -182,17 +199,25 @@ export async function setAccountRuntimeHealth(
     source?: string | null;
     checkedAt?: string | null;
     expectedIdentityRevision?: number;
+    expectedSiteId?: number;
   },
+  database: typeof db = db,
 ): Promise<RuntimeHealthInfo | null> {
+  const transactional = database !== db;
   try {
-    const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+    // 事务内先锁定账号，避免同代次的配置更新导致条件写入未命中。仅身份变更或删除返回 null。
+    const query = database.select().from(schema.accounts).where(and(
+      eq(schema.accounts.id, accountId),
+      input.expectedSiteId === undefined ? undefined : eq(schema.accounts.siteId, input.expectedSiteId),
+    ));
+    const account = await (transactional && runtimeDbDialect !== 'sqlite' ? query.for('update') : query).get();
     if (!account) return null;
     if (input.expectedIdentityRevision !== undefined && input.expectedIdentityRevision !== account.identityRevision) return null;
 
     const health = buildRuntimeHealthPatch(input);
     const nextExtraConfig = applyRuntimeHealthToExtraConfig(account.extraConfig, health);
 
-    const saved = await db.update(schema.accounts)
+    const saved = await database.update(schema.accounts)
       .set({
         extraConfig: nextExtraConfig,
         updatedAt: new Date().toISOString(),
@@ -200,8 +225,11 @@ export async function setAccountRuntimeHealth(
       .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.identityRevision, account.identityRevision), exactTextMatch(schema.accounts.extraConfig, account.extraConfig, runtimeDbDialect)))
       .run();
 
-    return saved.changes === 1 ? health : null;
+    if (saved.changes === 1) return health;
+    if (transactional) throw new Error('保存连接健康状态失败');
+    return null;
   } catch (error) {
+    if (transactional) throw error;
     console.warn(`[AccountHealth] 记录账号 #${accountId} 的运行状态失败`, error instanceof Error ? error.name : typeof error);
     return null;
   }

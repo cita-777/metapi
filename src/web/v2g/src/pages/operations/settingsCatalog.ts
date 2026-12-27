@@ -1,3 +1,4 @@
+import { BALANCE_CNY_PER_USD } from '../../../../../shared/officialBalance.js';
 import {
   Bug,
   CalendarClock,
@@ -103,7 +104,18 @@ const SCHEDULE: SettingsField[][] = [
       when: checksIn('interval'),
     },
   ],
-  [{ key: 'balanceRefreshCron', label: '刷新余额和模型', kind: 'cron' }],
+  [
+    { key: 'balanceRefreshCron', label: '刷新余额和模型', kind: 'cron' },
+    {
+      key: 'balanceCnyPerUsd',
+      label: '每 1 美元兑换人民币',
+      kind: 'number',
+      decimal: true,
+      min: BALANCE_CNY_PER_USD.min,
+      max: BALANCE_CNY_PER_USD.max,
+      hint: '用于折算人民币余额，下次刷新余额后生效',
+    },
+  ],
   [
     {
       key: 'modelAvailabilityProbeEnabled',

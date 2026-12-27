@@ -1,3 +1,4 @@
+import { resolveApiKeyBalanceSource } from './platforms/base.js';
 import { modelKeyRebuildWarning, usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withUnchangedSite } from './siteWriteScope.js';
 import { savePastedModelKey } from './accountTokenService.js';
@@ -118,7 +119,8 @@ async function initializeAccountInBackground({
     defaultTokenSource: 'manual',
     ensurePreferredTokenBeforeSync: tokenType === 'session',
     upstreamTokens: fetchedUpstreamTokens,
-    refreshBalance: tokenType === 'session' || adapter.supportsApiKeyBalance,
+    initializing: true,
+    refreshBalance: tokenType === 'session' || resolveApiKeyBalanceSource(adapter, site.url) !== null,
     refreshModels: refreshRequested,
     rebuildRoutes: refreshRequested,
     continueOnError: true,
@@ -130,7 +132,7 @@ async function initializeAccountInBackground({
   const rebuild = refreshRequested && !convergence.rebuiltRoutes
     ? { success: false as const, error: managed && tokenType === 'session' && apiToken ? modelKeyRebuildWarning : '重建路由失败' }
     : null;
-  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild) };
+  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning) };
 }
 
 function buildQueuedAccountInitializationMessage(
@@ -297,7 +299,7 @@ async function createManualAccountWithProxy({
     return owner;
   });
   if (created) apiToken = created.token.token;
-  const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || adapter.supportsApiKeyBalance;
+  const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || resolveApiKeyBalanceSource(adapter, site.url) !== null;
   let queuedTaskId: string | undefined;
   let queuedMessage: string | undefined;
   if (shouldQueueInitialization) {
@@ -309,6 +311,10 @@ async function createManualAccountWithProxy({
         dedupeKey: `account-init-${result.id}`,
         notifyOnFailure: true,
         successMessage: () => `${taskTitle}已完成`,
+        warningMessage: ({ result }) => {
+          const receipt = result as Awaited<ReturnType<typeof initializeAccountInBackground>>;
+          return receipt.coverageRefresh?.balance?.error ?? '';
+        },
         failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || '未知错误'}`,
       },
       async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({

@@ -1,7 +1,7 @@
 # 协议转换
 
-- 按[服务端分层](../../../AGENTS.md#server-layers)保持协议纯度。[漂移检查](../../../scripts/dev/repo-drift-check.ts)的 `transformers-route-blind` 和 `transformers-runtime-import` 对非测试源码禁止以下导入：
-  - 路由层 `routes/**`、`fastify` 及其子路径。
-  - `services/oauth` 及其子路径、`services/tokenRouter`、`executors/runtimeExecutor`。其他 OAuth 服务和运行时分发也遵守根规则。
-- 请求契约放在 [canonical/](canonical/)，归一化响应契约放在 [shared/normalized.ts](shared/normalized.ts)。需要共享的类型先移到中立模块。
-- 按[测试写法](../../../AGENTS.md#测试写法)为转换函数写纯函数单测。直接传入协议数据，断言转换结果或往返转换保留的字段，参见 [envelope.test.ts](canonical/envelope.test.ts) 和 [normalized.test.ts](shared/normalized.test.ts)。
+这里只做协议之间的转换，核心转换是纯函数。需要的上下文由调用方传入，兼容策略要再次请求时用调用方注入的回调，不导入路由、Fastify、OAuth、选路和运行时分发，这样同一套转换才能给 HTTP、WebSocket 和测试复用。`repo:drift-check` 会检查导入方向。
+
+- 跨协议的请求字段放在 [canonical/](canonical/)，归一化响应放在 [shared/normalized.ts](shared/normalized.ts)。
+- 转换函数写纯函数单测：直接传入协议数据，断言输出或往返后保留的字段。
+- 流式结束判定、工具调用顺序和 Gemini 的特殊处理见[协议转换规范](../../../.trellis/spec/backend/transformers.md)。
