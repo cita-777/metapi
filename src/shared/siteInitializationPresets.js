@@ -1,3 +1,4 @@
+import { OFFICIAL_BALANCE_PROVIDERS, resolveOfficialBalanceProvider } from './officialBalance.js';
 import { OPENROUTER_URL, detectPlatformByUrlHint } from './platformIdentity.js';
 import { analyzePrimarySiteUrl } from './sitePrimaryUrl.js';
 
@@ -34,6 +35,22 @@ function matchesHostAndPaths(url, hostname, paths) {
   const parsed = parseUrlCandidate(url);
   if (!parsed) return false;
   return parsed.hostname === hostname && paths.includes(normalizePathname(parsed.pathname));
+}
+
+function officialEndpoint(provider, platform) {
+  const path = platform === 'openai' ? '/v1' : '/anthropic';
+  return {
+    platform,
+    defaultUrl: provider.origin + path,
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: true,
+    matches(url) {
+      const parsed = parseUrlCandidate(url);
+      if (!parsed || resolveOfficialBalanceProvider(platform, parsed.href) !== provider) return false;
+      const pathname = normalizePathname(parsed.pathname);
+      return pathname === path || (platform === 'openai' && pathname === '/');
+    },
+  };
 }
 
 const CODINGPLAN_RECOMMENDED_MODELS = Object.freeze([
@@ -161,60 +178,54 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     label: 'DeepSeek / OpenAI',
     providerLabel: 'DeepSeek',
     description: '适合 DeepSeek 官方 OpenAI 兼容入口，建议直接添加 API Key，并优先补入官方常用编程模型。',
-    platform: 'openai',
-    defaultUrl: 'https://api.deepseek.com/v1',
-    initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.deepseek, 'openai'),
     recommendedModels: DEEPSEEK_RECOMMENDED_MODELS,
     docsUrl: 'https://api-docs.deepseek.com/',
-    matches(url) {
-      return matchesHostAndPaths(url, 'api.deepseek.com', ['/', '/v1']);
-    },
   }),
   Object.freeze({
     id: 'deepseek-claude',
     label: 'DeepSeek / Claude',
     providerLabel: 'DeepSeek',
     description: '适合 DeepSeek 官方 Anthropic 兼容入口，便于 Claude Code 一类工具直接接入。',
-    platform: 'claude',
-    defaultUrl: 'https://api.deepseek.com/anthropic',
-    initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.deepseek, 'claude'),
     recommendedModels: DEEPSEEK_RECOMMENDED_MODELS,
     docsUrl: 'https://api-docs.deepseek.com/guides/anthropic_api',
-    matches(url) {
-      return matchesHostAndPaths(url, 'api.deepseek.com', ['/anthropic']);
-    },
   }),
   Object.freeze({
     id: 'moonshot-openai',
     label: 'Moonshot(Kimi) / OpenAI',
     providerLabel: 'Moonshot / Kimi',
     description: '适合 Moonshot 官方 OpenAI 兼容入口，推荐优先使用 Kimi 系列编程与 Agent 模型。',
-    platform: 'openai',
-    defaultUrl: 'https://api.moonshot.cn/v1',
-    initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshot, 'openai'),
     recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
     docsUrl: 'https://platform.moonshot.cn/',
-    matches(url) {
-      return matchesHostAndPaths(url, 'api.moonshot.cn', ['/', '/v1']);
-    },
   }),
   Object.freeze({
     id: 'moonshot-claude',
     label: 'Moonshot(Kimi) / Claude',
     providerLabel: 'Moonshot / Kimi',
     description: '适合 Moonshot 官方 Anthropic 兼容入口，便于 Claude Code 与同类工具接入 Kimi。',
-    platform: 'claude',
-    defaultUrl: 'https://api.moonshot.cn/anthropic',
-    initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshot, 'claude'),
     recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
     docsUrl: 'https://platform.moonshot.cn/blog/posts/kimi-k2-0905',
-    matches(url) {
-      return matchesHostAndPaths(url, 'api.moonshot.cn', ['/anthropic']);
-    },
+  }),
+  Object.freeze({
+    id: 'moonshot-intl-openai',
+    label: 'Kimi 国际站 / OpenAI',
+    providerLabel: 'Kimi 国际站',
+    description: '使用 Kimi 国际站 API Key，余额以美元计。',
+    ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshotIntl, 'openai'),
+    recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
+    docsUrl: 'https://platform.kimi.ai/docs/get-your-api-key',
+  }),
+  Object.freeze({
+    id: 'moonshot-intl-claude',
+    label: 'Kimi 国际站 / Claude',
+    providerLabel: 'Kimi 国际站',
+    description: '使用 Kimi 国际站 API Key 接入 Claude Code，余额以美元计。',
+    ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshotIntl, 'claude'),
+    recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
+    docsUrl: 'https://platform.kimi.ai/docs/guide/claude-code-kimi',
   }),
   Object.freeze({
     id: 'minimax-openai',
@@ -396,6 +407,9 @@ export function detectSiteInitializationPreset(url, platform) {
   if (!normalizedPlatform) return null;
 
   const analyzed = analyzePrimarySiteUrl(url);
+  // 主地址归一化会去掉用户名和密码，官方预设回退匹配仍须校验原始来源。
+  if (resolveOfficialBalanceProvider(normalizedPlatform, analyzed.persistedUrl)
+    && !resolveOfficialBalanceProvider(normalizedPlatform, parseUrlCandidate(url)?.href)) return null;
   for (const preset of SITE_INITIALIZATION_PRESETS) {
     if (preset.platform !== normalizedPlatform) continue;
     if (!preset.defaultUrl) continue;

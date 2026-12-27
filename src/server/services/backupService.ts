@@ -1,3 +1,4 @@
+import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
 import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { errorMessage } from '../shared/errors.js';
@@ -1343,6 +1344,13 @@ async function readAccountsSection(tx: typeof db): Promise<AccountsBackupSection
   };
 }
 
+// 偏好是完整快照。旧备份无汇率时恢复默认值，单独导入账号或更新其他设置不改汇率。
+function ensureBalanceRate(settings: PreferencesBackupSection['settings']) {
+  if (!settings.some((row) => row.key === 'balance_cny_per_usd')) {
+    settings.push({ key: 'balance_cny_per_usd', value: BALANCE_CNY_PER_USD.default });
+  }
+}
+
 async function exportPreferencesSection(): Promise<PreferencesBackupSection> {
   const settings = (await db.select().from(schema.settings).all() as SettingRow[])
     .filter((row) => !EXCLUDED_SETTING_KEYS.has(row.key))
@@ -1351,6 +1359,7 @@ async function exportPreferencesSection(): Promise<PreferencesBackupSection> {
       value: parseSettingValue(row.value),
     }));
 
+  ensureBalanceRate(settings);
   return { settings };
 }
 
@@ -1929,6 +1938,7 @@ export async function importBackup(data: RawBackupData): Promise<BackupImportRes
       if (preferencesRequested && !preferences) throw new Error('导入数据格式错误：设置数据结构不正确');
       if (accounts) validateBackupAccountsSection(accounts);
       if (preferences) {
+        ensureBalanceRate(preferences.settings);
         prepareImportedRuntimeSettings(preferences.settings);
         const webdav = preferences.settings.find((row) => row.key === BACKUP_WEBDAV_CONFIG_SETTING_KEY);
         if (webdav) validateBackupWebdavConfig(normalizeBackupWebdavConfig(webdav.value));

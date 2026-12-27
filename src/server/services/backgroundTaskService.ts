@@ -42,6 +42,8 @@ type BackgroundTaskStartOptions = {
   successTitle?: TaskMessageTemplate;
   failureTitle?: TaskMessageTemplate;
   successMessage?: TaskMessageTemplate;
+  /** 已提交的操作有未完成的步骤时，保留结果并以警告级别报告。 */
+  warningMessage?: TaskMessageTemplate;
   failureMessage?: TaskMessageTemplate;
 };
 
@@ -169,13 +171,15 @@ async function runTask(initialTask: BackgroundTask, options: BackgroundTaskStart
       error: null,
     });
 
-    const eventTitle = resolveTaskMessage(options.successTitle, task, `${task.title} 已完成`);
-    const eventMessage = resolveTaskMessage(options.successMessage, task, `${task.title} 已完成`);
+    const warning = resolveTaskMessage(options.warningMessage, task, '');
+    const level = warning ? 'warning' : 'info';
+    const eventTitle = warning ? `${task.title} 部分完成` : resolveTaskMessage(options.successTitle, task, `${task.title} 已完成`);
+    const eventMessage = warning || resolveTaskMessage(options.successMessage, task, `${task.title} 已完成`);
     task = setTaskStatus(task, { message: eventMessage });
-    appendTaskEvent('info', eventTitle, eventMessage, task.id);
+    appendTaskEvent(level, eventTitle, eventMessage, task.id);
 
     if (options.notifyOnSuccess) {
-      await sendNotification(eventTitle, eventMessage, 'info');
+      await sendNotification(eventTitle, eventMessage, level);
     }
   } catch (error) {
     const errorText = summarizeTaskError(error);

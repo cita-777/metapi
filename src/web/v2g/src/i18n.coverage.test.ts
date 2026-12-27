@@ -68,6 +68,12 @@ function collectCopy(entry: string): Map<string, string> {
 }
 
 describe('英文词条覆盖', () => {
+  it('余额失败提示和部分完成事件有完整英文', () => {
+    expect(translateText('连接已保存，余额刷新失败（HTTP 429），请稍后再试', 'en'))
+      .toMatch(/connection saved.*balance refresh failed.*HTTP 429.*try again later/i);
+    expect(translateText('初始化连接 #42 部分完成', 'en')).toMatch(/connection #42.*partially completed/i);
+  });
+
   const copy = collectCopy(resolve(sourceRoot, 'main.tsx'));
   const entries = Object.entries({ ...messages, ...sharedMessages });
   const known = new Set(entries.map(([source]) => normalize(source)));

@@ -183,16 +183,17 @@ export async function setAccountRuntimeHealth(
     checkedAt?: string | null;
     expectedIdentityRevision?: number;
   },
+  database: typeof db = db,
 ): Promise<RuntimeHealthInfo | null> {
   try {
-    const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+    const account = await database.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
     if (!account) return null;
     if (input.expectedIdentityRevision !== undefined && input.expectedIdentityRevision !== account.identityRevision) return null;
 
     const health = buildRuntimeHealthPatch(input);
     const nextExtraConfig = applyRuntimeHealthToExtraConfig(account.extraConfig, health);
 
-    const saved = await db.update(schema.accounts)
+    const saved = await database.update(schema.accounts)
       .set({
         extraConfig: nextExtraConfig,
         updatedAt: new Date().toISOString(),

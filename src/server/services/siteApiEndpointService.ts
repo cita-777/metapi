@@ -1,5 +1,5 @@
 import { OpenRouterUrlError, resolveOpenRouterApiUrl, tryResolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
-import { errorMessage } from '../shared/errors.js';
+import { errorMessage, parseStatusFromFailureMessage } from '../shared/errors.js';
 import { asc, eq } from 'drizzle-orm';
 import { Headers, Response } from 'undici';
 import { db, schema } from '../db/index.js';
@@ -238,13 +238,6 @@ function formatFailureReason(status: number | null, message: string): string {
   }
   if (status) return `HTTP ${status}`;
   return message || 'endpoint failure';
-}
-
-function parseStatusFromFailureMessage(message: string): number | null {
-  const matched = message.match(/\bHTTP\s+(\d{3})\b/i);
-  if (!matched) return null;
-  const status = Number.parseInt(matched[1] || '', 10);
-  return Number.isFinite(status) ? status : null;
 }
 
 export function classifySiteApiEndpointFailure(

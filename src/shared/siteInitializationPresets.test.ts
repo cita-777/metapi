@@ -18,6 +18,8 @@ describe('siteInitializationPresets', () => {
       'deepseek-claude',
       'moonshot-openai',
       'moonshot-claude',
+      'moonshot-intl-openai',
+      'moonshot-intl-claude',
       'minimax-openai',
       'minimax-claude',
       'modelscope-openai',
@@ -215,6 +217,17 @@ describe('siteInitializationPresets', () => {
       id: 'moonshot-claude',
       platform: 'claude',
     });
+
+    for (const [platform, path] of [['openai', 'v1'], ['claude', 'anthropic']]) {
+      const defaultUrl = `https://api.moonshot.ai/${path}`;
+      expect(detectSiteInitializationPreset(defaultUrl)).toMatchObject({
+        id: `moonshot-intl-${platform}`, platform, defaultUrl, initialSegment: 'apikey',
+      });
+    }
+    expect(detectSiteInitializationPreset('http://api.moonshot.ai/v1')).toBeNull();
+    expect(detectSiteInitializationPreset('https://api.moonshot.ai.example.test/anthropic')).toBeNull();
+    expect(detectSiteInitializationPreset('https://user@api.moonshot.cn/v1', 'openai')).toBeNull();
+    expect(detectSiteInitializationPreset('https://api.deepseek.com/v1/chat/completions', 'openai')?.id).toBe('deepseek-openai');
 
     expect(detectSiteInitializationPreset('https://api.minimaxi.com/v1')).toMatchObject({
       id: 'minimax-openai',

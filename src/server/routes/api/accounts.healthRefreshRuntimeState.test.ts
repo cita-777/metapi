@@ -94,6 +94,23 @@ describe('accounts health refresh runtime state', () => {
     });
   });
 
+  it('健康检查捕获余额异常时不把上游正文重新写回健康原因', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: '测试站', url: 'https://panel.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'demo', accessToken: 'example-session', status: 'active',
+    }).returning().get();
+    refreshBalanceMock.mockRejectedValueOnce(new Error('HTTP 503: example-session private-body'));
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+    });
+    expect(response.json().results[0].message).toContain('HTTP 503');
+    const saved = await db.select().from(schema.accounts).get();
+    expect(saved.extraConfig).toContain('HTTP 503');
+    expect(response.body + saved.extraConfig).not.toMatch(/example-session|private-body/);
+  });
+
   it('rejects non-boolean wait payload when refreshing health', async () => {
     const response = await app.inject({
       method: 'POST',

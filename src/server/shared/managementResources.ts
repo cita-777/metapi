@@ -1,3 +1,4 @@
+import type { BalanceConversion } from '../../shared/officialBalance.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 
 export type ManagementSite = {
@@ -47,6 +48,7 @@ export type ManagementAccount = {
   checkinEnabled: boolean;
   balance: number | null;
   balanceUsed?: number | null;
+  balanceConversion?: BalanceConversion;
   hasModelKey?: boolean;
   modelCount: number;
   lastBalanceRefresh: string | null;

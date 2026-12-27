@@ -2,8 +2,10 @@
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { persistAuthSession } from '../../../../authSession';
+import { deferred } from '../../../../test-utils/deferred';
 import { subscribeDomains } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
+import { I18nProvider } from '@/i18n';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { site } from '@/testing/records';
 import { commandResult, commandWarnings, useResourceAction } from './resourceQueries';
@@ -15,7 +17,7 @@ function setup() {
   const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
   const invalidated = vi.fn();
   const unsubscribe = subscribeDomains(['accounts'], invalidated);
-  const { result, unmount } = renderHook(() => useResourceAction());
+  const { result, unmount } = renderHook(() => useResourceAction(), { wrapper: I18nProvider });
   return {
     result,
     success,
@@ -28,6 +30,79 @@ function setup() {
 }
 
 describe('保存和批量操作的结果', () => {
+  const batch = {
+    success: true, batch: true, message: '批量添加完成：成功 2，失败 0',
+    items: [{ status: 'created', id: 1, jobId: 'a' }, { status: 'created', id: 2, jobId: 'b' }],
+  };
+
+  it('批量初始化全部成功只提示一次，完成后重新读取连接', async () => {
+    const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    server.on({ 'GET /api/tasks/:id': { task: { status: 'succeeded', result: { refreshedBalance: true } } } });
+    const { result, success, invalidated, end } = setup();
+    await act(async () => { await result.current.run(async () => batch, ['accounts']); });
+    expect(server.requests('GET /api/tasks/:id').map(({ params }) => params.id).sort()).toEqual(['a', 'b']);
+    expect(invalidated).toHaveBeenCalledTimes(2);
+    expect(success).toHaveBeenCalledExactlyOnceWith(batch.message);
+    expect(info).not.toHaveBeenCalled();
+    expect(result.current.error).toBe('');
+    end();
+  });
+
+  it.each(['zh', 'en'])('批量回执保留两类总数，优先列三个余额失败名称，未排队项不轮询（%s）', async (language) => {
+    localStorage.setItem('app_language', language);
+    const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    server.on({
+      'GET /api/tasks/:id': ({ params }: { params: { id: string } }) => params.id === 'missing'
+        ? reply(404, { message: 'example-private-body' })
+        : { task: { status: 'succeeded', result: { coverageRefresh: {
+          balance: { success: false, error: '连接已保存，余额刷新失败（HTTP 429），请稍后再试' },
+        } } } },
+    });
+    const items = [
+      ...[1, 2, 3, 4].map((id) => ({ status: 'created', id, username: '示例'.repeat(50) + ' #' + id, jobId: String(id) })),
+      { status: 'created', id: 5, jobId: 'missing' },
+      { status: 'created', id: 6 },
+      { status: 'failed', index: 6, message: '凭据未通过验证' },
+    ];
+    const { result, success, end } = setup();
+    await act(async () => { await result.current.run(async () => ({ ...batch, items }), ['accounts']); });
+    expect(result.current.error).toContain('Key #7: 凭据未通过验证');
+    expect(server.requests('GET /api/tasks/:id')).toHaveLength(5);
+    expect(info).toHaveBeenCalledOnce();
+    const warning = info.mock.calls[0]![0];
+    expect(warning).toMatch(language === 'zh'
+      ? /4 个连接余额刷新失败：.*#1.*HTTP 429.*#2.*#3.*….*1 个连接的初始化需要检查…$/
+      : /Balance refresh failed for 4 connections: .*#1.*HTTP 429.*#2.*#3.*….*Check setup for 1 connection…$/);
+    expect(warning.match(/#\d+/g)).toEqual(['#1', '#2', '#3']);
+    expect(warning).not.toContain('example-private-body');
+    expect(warning.length).toBeLessThan(language === 'zh' ? 300 : 400);
+    expect(success).not.toHaveBeenCalled();
+    end();
+  });
+
+  it('批量等待时切换会话，不显示旧会话的结果也不刷新列表', async () => {
+    const pending = deferred<unknown>();
+    server.on({ 'GET /api/tasks/:id': () => pending.promise });
+    const { result, success, invalidated, end } = setup();
+    const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    let run!: Promise<unknown>;
+    await act(async () => { run = result.current.run(async () => batch, ['accounts']); });
+    expect(server.requests('GET /api/tasks/:id')).toHaveLength(2);
+    expect(result.current.busy).toBe(true);
+    expect(result.current.notice).toContain('可以先关闭');
+    await act(async () => {
+      persistAuthSession(undefined, 'another-session');
+      pending.resolve({ task: { status: 'succeeded', result: { refreshedBalance: true } } });
+      expect(await run).toBeUndefined();
+    });
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(result.current.busy).toBe(false);
+    expect(result.current.notice).toBe('');
+    expect(success).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
+    end();
+  });
+
   it('批量刷新额度只成功一部分时，列出每个失败的原因', () => {
     const result = commandResult({
       success: false,
@@ -69,6 +144,18 @@ describe('保存和批量操作的结果', () => {
 
   it.each([
     ['后台任务失败', { status: 'failed', error: '模型读取失败' }, '模型读取失败'],
+    [
+      '余额和模型刷新都失败',
+      {
+        status: 'succeeded',
+        result: { coverageRefresh: {
+          refresh: [{ accountId: 7, status: 'failed', errorMessage: '模型获取失败（请求超时）' }],
+          balance: { success: false, error: '连接已保存，余额刷新失败（HTTP 503）' },
+          rebuild: null,
+        } },
+      },
+      '部分操作未完成：模型获取失败（请求超时）；连接已保存，余额刷新失败（HTTP 503）',
+    ],
     [
       '后台任务完成但有几项失败',
       {

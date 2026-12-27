@@ -10,19 +10,21 @@ const selectAllMock = vi.fn();
 const selectGetMock = vi.fn();
 const updateSetMock = vi.fn();
 const insertValuesMock = vi.fn();
-const reportTokenExpiredMock = vi.fn();
+const recordTokenExpiredMock = vi.fn();
 const sendNotificationMock = vi.fn();
 const decryptPasswordMock = vi.fn();
 const setAccountRuntimeHealthMock = vi.fn();
 const extractRuntimeHealthMock = vi.fn();
 
 vi.mock('../db/index.js', () => {
+  const sites = { id: 'id' };
+  const currentSite = () => selectAllMock()[0].sites;
   const selectChain = {
     all: () => selectAllMock(),
-    get: () => selectGetMock(),
+    get: () => ({ siteId: currentSite().id, ...selectGetMock() }),
     where: () => selectChain,
     innerJoin: () => selectChain,
-    from: () => selectChain,
+    from: (table: unknown) => table === sites ? { where: () => ({ get: currentSite }) } : selectChain,
   };
 
   const updateWhereChain = {
@@ -58,7 +60,7 @@ vi.mock('../db/index.js', () => {
     db: database,
     schema: {
       accounts: { id: 'id', siteId: 'siteId', status: 'status', extraConfig: 'extraConfig' },
-      sites: { id: 'id' },
+      sites,
       events: {},
     },
   };
@@ -69,7 +71,7 @@ vi.mock('./platforms/index.js', () => ({
 }));
 
 vi.mock('./alertService.js', () => ({
-  reportTokenExpired: (...args: unknown[]) => reportTokenExpiredMock(...args),
+  recordTokenExpired: (...args: unknown[]) => recordTokenExpiredMock(...args),
 }));
 
 vi.mock('./notifyService.js', () => ({
@@ -94,7 +96,7 @@ describe('balanceService auto relogin', () => {
     selectGetMock.mockImplementation(() => selectAllMock()?.[0]?.accounts);
     updateSetMock.mockReset();
     insertValuesMock.mockReset();
-    reportTokenExpiredMock.mockReset();
+    recordTokenExpiredMock.mockReset();
     sendNotificationMock.mockReset();
     decryptPasswordMock.mockReset();
     setAccountRuntimeHealthMock.mockReset();
@@ -145,7 +147,7 @@ describe('balanceService auto relogin', () => {
     expect(adapterMock.getBalance.mock.calls[0][1]).toBe('stale-token');
     expect(adapterMock.getBalance.mock.calls[1][1]).toBe('fresh-token');
     expect(updateSetMock.mock.calls.some((call) => call[0]?.accessToken === 'fresh-token')).toBe(true);
-    expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+    expect(recordTokenExpiredMock).not.toHaveBeenCalled();
   });
 
   it('does not replay the relogin config snapshot after the balance retry', async () => {
@@ -304,7 +306,7 @@ describe('balanceService auto relogin', () => {
     await expect(refreshBalance(2)).rejects.toThrow('access token');
 
     expect(adapterMock.login).not.toHaveBeenCalled();
-    expect(reportTokenExpiredMock).toHaveBeenCalledTimes(1);
+    expect(recordTokenExpiredMock).toHaveBeenCalledTimes(1);
   });
 
   it('does not report token expired for generic forbidden balance errors', async () => {
@@ -331,7 +333,7 @@ describe('balanceService auto relogin', () => {
     const { refreshBalance } = await import('./balanceService.js');
     await expect(refreshBalance(12)).rejects.toThrow('forbidden');
 
-    expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+    expect(recordTokenExpiredMock).not.toHaveBeenCalled();
   });
 
   it('does not report token expired for missing new-api-user errors', async () => {
@@ -358,7 +360,7 @@ describe('balanceService auto relogin', () => {
     const { refreshBalance } = await import('./balanceService.js');
     await expect(refreshBalance(13)).rejects.toThrow('new-api-user');
 
-    expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+    expect(recordTokenExpiredMock).not.toHaveBeenCalled();
   });
 
   it('proactively refreshes sub2api token when managed refresh token is near expiry', async () => {
@@ -459,7 +461,7 @@ describe('balanceService auto relogin', () => {
     expect(adapterMock.getBalance.mock.calls[0]?.[1]).toBe('expired-access-token');
     expect(adapterMock.getBalance.mock.calls[1]?.[1]).toBe('retried-access-token');
     expect(adapterMock.login).not.toHaveBeenCalled();
-    expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+    expect(recordTokenExpiredMock).not.toHaveBeenCalled();
   });
 
   it('surfaces upstream sub2api refresh failure detail when managed refresh is rejected', async () => {
@@ -546,7 +548,7 @@ describe('balanceService auto relogin', () => {
     });
     expect(adapterMock.getBalance).not.toHaveBeenCalled();
     expect(adapterMock.login).not.toHaveBeenCalled();
-    expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+    expect(recordTokenExpiredMock).not.toHaveBeenCalled();
     expect(setAccountRuntimeHealthMock).not.toHaveBeenCalled();
   });
 
@@ -593,6 +595,7 @@ describe('balanceService auto relogin', () => {
         state: 'degraded',
         reason: 'checkin endpoint not found',
       }),
+      expect.anything(),
     );
   });
 
