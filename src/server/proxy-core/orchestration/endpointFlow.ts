@@ -1,6 +1,7 @@
 import type { ProxyRuntimeRequest } from '../executors/types.js';
 import { fetch } from 'undici';
 import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
+import { serializeProxyRequest } from '../originalRequest.js';
 import { readRuntimeResponseText } from '../executors/types.js';
 import { fetchWithObservedFirstByte, isObservedFirstByteTimeoutResponse } from '../firstByteTimeout.js';
 import { withSiteProxyRequestInit } from '../../services/siteProxy.js';
@@ -64,6 +65,7 @@ export type ExecuteEndpointFlowInput = {
   disableCrossProtocolFallback?: boolean;
   endpointCandidates: UpstreamEndpoint[];
   buildRequest: (endpoint: UpstreamEndpoint, endpointIndex: number) => BuiltEndpointRequest;
+  prepareRequest?: (request: BuiltEndpointRequest) => BuiltEndpointRequest;
   dispatchRequest?: (
     request: BuiltEndpointRequest,
     targetUrl: string,
@@ -124,7 +126,8 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
   for (let endpointIndex = 0; endpointIndex < endpointCount; endpointIndex += 1) {
     throwIfRequestTerminated();
     const endpoint = input.endpointCandidates[endpointIndex];
-    const request = input.buildRequest(endpoint, endpointIndex);
+    const normal = input.buildRequest(endpoint, endpointIndex);
+    const request = input.prepareRequest?.(normal) ?? normal;
     const defaultTarget = buildUpstreamUrl(input.siteUrl, request.path);
     const targetUrl = input.proxyUrl
       ? buildUpstreamUrl(input.proxyUrl, request.path)
@@ -138,7 +141,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
           : await fetch(targetUrl, await withSiteProxyRequestInit(targetUrl, {
             method: 'POST',
             headers: request.headers,
-            body: JSON.stringify(request.body),
+            body: serializeProxyRequest(request),
             signal,
           }))
       ),
@@ -199,7 +202,14 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
     }
 
     if (input.tryRecover) {
-      const recovered = await input.tryRecover(baseContext);
+      // 兼容重试始终从经过转换和策略处理的版本构造。没有重发时仍记录本次实际请求。
+      const recovery = request === normal ? baseContext : {
+        ...baseContext, request: normal, targetUrl: buildUpstreamUrl(input.proxyUrl || input.siteUrl, normal.path),
+      };
+      const recovered = await input.tryRecover(recovery);
+      if (recovery !== baseContext && (recovered || recovery.response !== response || recovery.request !== normal)) {
+        Object.assign(baseContext, recovery);
+      }
       baseContext.recoverApplied = recovered !== null
         || baseContext.request !== request
         || baseContext.response !== response

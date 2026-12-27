@@ -1,3 +1,6 @@
+import { serializeProxyRequest, type ProxyPost } from '../originalRequest.js';
+import { Headers } from 'undici';
+import { isHopByHopHeader, withoutConnectionHeaders } from '../../shared/headers.js';
 import type { ProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { errorMessage as getErrorMessage } from '../../shared/errors.js';
@@ -235,6 +238,25 @@ export function getSurfaceRequestFailure(error: unknown): {
   };
 }
 
+export function buildSurfacePostInit(
+  site: SiteProxyConfigLike,
+  request: ProxyPost,
+  channelProxyUrl?: string | null,
+) {
+  const init = withSiteRecordProxyRequestInit(site, {
+    method: 'POST', headers: request.headers, body: serializeProxyRequest(request),
+  }, channelProxyUrl);
+  if (site.customHeaders && (request.requestBody === 'original' || request.requestBody === 'model')) {
+    // 合并自定义头后，正文的编码、长度和连接信息仍由发送层决定。
+    const headers = withoutConnectionHeaders(Object.fromEntries(new Headers(init.headers).entries()));
+    for (const name of Object.keys(headers)) {
+      if (isHopByHopHeader(name) || name === 'content-length' || name === 'content-encoding') delete headers[name];
+    }
+    init.headers = headers;
+  }
+  return init;
+}
+
 export function createSurfaceDispatchRequest(input: {
   dispatchTrace?: ProxyDispatchTrace;
   site: SiteProxyConfigLike & { url: string };
@@ -253,11 +275,7 @@ export function createSurfaceDispatchRequest(input: {
       targetUrl,
       signal,
       request,
-      buildInit: (_requestUrl, requestForFetch) => withSiteRecordProxyRequestInit(input.site, {
-        method: 'POST',
-        headers: requestForFetch.headers,
-        body: JSON.stringify(requestForFetch.body),
-      }, channelProxyUrl),
+      buildInit: (_requestUrl, requestForFetch) => buildSurfacePostInit(input.site, requestForFetch, channelProxyUrl),
     })
   );
 }

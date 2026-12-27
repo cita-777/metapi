@@ -1,7 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
 import { asTrimmedString, isNonNullObject } from '../shared/values.js';
-import { headerValueToString, getInputHeader, isCredentialHeader, withoutConnectionHeaders } from '../shared/headers.js';
+import { headerValueToString, getInputHeader, isCredentialHeader, isHopByHopHeader, withoutConnectionHeaders } from '../shared/headers.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { resolveProviderProfile } from '../proxy-core/providers/registry.js';
 import { config } from '../config.js';
@@ -37,17 +37,6 @@ function resolveRequestedModelForPayloadRules(input: {
     || input.modelName.trim()
   );
 }
-
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
-]);
 
 const BLOCKED_PASSTHROUGH_HEADERS = new Set([
   'host',
@@ -88,7 +77,7 @@ function isPrivateProtocolHeader(key: string) {
 }
 
 function shouldSkipPassthroughHeader(key: string): boolean {
-  if (HOP_BY_HOP_HEADERS.has(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
+  if (isHopByHopHeader(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
   if (METAPI_INTERNAL_HEADER_BLOCKLIST.has(key)) return true;
   if (key.startsWith('x-metapi-')) return true;
   if (!GENERIC_PASSTHROUGH_ALLOWED_HEADERS.has(key)) return true;
@@ -189,6 +178,40 @@ function extractCodexPassthroughHeaders(
   }
 
   return forwarded;
+}
+
+// 保留客户端显式提交的端到端标识，不借用提供方生成的客户端身份。
+const originalIdentityHeaders = new Set([
+  'x-app', 'x-client-request-id', 'x-claude-code-session-id', 'anthropic-version', 'anthropic-beta',
+  'anthropic-dangerous-direct-browser-access', 'x-codex-exclude', 'x-codex-exclude-stream-fields',
+  'openai-version', 'openai-organization', 'openai-project', 'x-goog-api-client', 'x-goog-user-project',
+  'x-stainless-arch', 'x-stainless-lang', 'x-stainless-os', 'x-stainless-package-version',
+  'x-stainless-retry-count', 'x-stainless-runtime', 'x-stainless-runtime-version', 'x-stainless-timeout',
+  'x-stainless-helper-method', 'x-stainless-async', 'x-stainless-read-timeout',
+]);
+
+export function buildOriginalRequestHeaders(
+  source: Record<string, unknown>,
+  protocol: string,
+  tokenValue: string,
+): Record<string, string> {
+  const safe = withoutConnectionHeaders(source);
+  const result = {
+    ...extractSafePassthroughHeaders(safe),
+    ...(protocol === 'responses' ? { ...extractCodexResponsesIdentity(safe), ...extractCodexPassthroughHeaders(safe) } : {}),
+  };
+  for (const [key, rawValue] of Object.entries(safe)) {
+    const value = headerValueToString(rawValue);
+    if (value && originalIdentityHeaders.has(key.toLowerCase())) result[key.toLowerCase()] = value;
+  }
+  result['content-type'] = 'application/json';
+  if (protocol === 'messages') {
+    result['anthropic-version'] ??= '2023-06-01';
+    result['x-api-key'] = tokenValue;
+  } else if (protocol !== 'gemini') {
+    result.authorization = `Bearer ${tokenValue}`;
+  }
+  return result;
 }
 
 function extractClaudeBetasFromBody(body: Record<string, unknown>): {

@@ -19,7 +19,10 @@ export type ProxyTransport = 'http' | 'sse' | 'websocket';
 export type ProxyRetryReason = 'body' | 'headers' | 'media_type' | 'oauth_refresh' | 'previous_response'
   | 'compact' | 'transport' | 'endpoint' | 'address' | 'capacity';
 export type StreamEndReason = 'completed' | 'upstream_error' | 'client_abort' | 'timeout';
+export type RequestBodyMode = 'original' | 'model' | 'credentials' | 'protocol' | 'stream' | 'session'
+  | 'policy' | 'files' | 'source' | 'modified' | 'retry';
 export type ProxyDispatch = {
+  requestBody?: RequestBodyMode;
   endpoint: string;
   transport: ProxyTransport;
   retryReason?: ProxyRetryReason;

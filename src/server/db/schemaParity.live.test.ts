@@ -34,6 +34,7 @@ describe('live schema parity', { timeout: 120_000 }, () => {
       try {
         for (const [raw, visible] of [
           [prefix, ''],
+          ['[wire:1|responses|http||/v1/responses,http,,original|/v1/responses,http,body,retry] note', 'note'],
           [`${prefix} [client:codex] HTTP 502 ] [wire:provider]`, '[client:codex] HTTP 502 ] [wire:provider]'],
           [`${prefix} ${prefix} error`, `${prefix} error`],
           ['[wire:1|chat|http|] [usage:upstream]', '[usage:upstream]'],

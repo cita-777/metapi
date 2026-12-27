@@ -24,6 +24,7 @@ export type SiteForm = {
   useSystemProxy: boolean;
   apiEndpoints: SiteApiEndpointField[];
   customHeaders: SiteCustomHeaderField[];
+  preserveOriginalContent: boolean;
   customHeadersOverrideRequestHeaders: boolean;
   globalWeight: string;
   maxConcurrency: string;
@@ -48,6 +49,7 @@ export type SiteSavePayload = {
     sortOrder: number;
   }>;
   customHeaders: string;
+  preserveOriginalContent: boolean;
   customHeadersOverrideRequestHeaders: boolean;
   globalWeight: number;
   maxConcurrency?: number;
@@ -89,6 +91,7 @@ export function emptySiteForm(): SiteForm {
     useSystemProxy: false,
     apiEndpoints: [emptySiteApiEndpoint()],
     customHeaders: [emptySiteCustomHeader()],
+    preserveOriginalContent: false,
     customHeadersOverrideRequestHeaders: false,
     globalWeight: '1',
     maxConcurrency: '0',
@@ -171,6 +174,7 @@ export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | '
     useSystemProxy: !!site.useSystemProxy,
     apiEndpoints: parseApiEndpointsForEditor(site.apiEndpoints),
     customHeaders: parseCustomHeadersForEditor(site.customHeaders),
+    preserveOriginalContent: site.preserveOriginalContent === true,
     customHeadersOverrideRequestHeaders: !!site.customHeadersOverrideRequestHeaders,
     globalWeight,
     // 站点表中的 0 代表不限并发，表单始终以非负整数文本编辑。

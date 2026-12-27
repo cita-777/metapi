@@ -1,0 +1,372 @@
+import { downstreamFormats as formats, downstreamPath, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
+import { createHash } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
+import { gzipSync, zstdCompressSync } from 'node:zlib';
+import Fastify from 'fastify';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+
+const harness = useProxyConformance();
+const upstream = Fastify({ forceCloseConnections: true });
+const sent: Array<{ url: string; headers: Record<string, unknown>; bytes: Buffer }> = [];
+let url: string;
+let firstError: { status: number; message: string } | undefined;
+const model = 'fixture-model';
+const platforms = { chat: 'new-api', messages: 'claude', responses: 'openai', gemini: 'gemini' };
+const hash = (body: Buffer | string) => createHash('sha256').update(body).digest('hex');
+
+beforeAll(async () => {
+  upstream.removeContentTypeParser('application/json');
+  upstream.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
+  upstream.get('/*', async () => ({ data: [] }));
+  upstream.post('/*', (request, reply) => {
+    sent.push({ url: request.url, headers: request.headers, bytes: request.body as Buffer });
+    if (sent.length === 1 && firstError) return reply.code(firstError.status).send({ error: { message: firstError.message } });
+    if (request.url.includes('count_tokens')) return { input_tokens: 9 };
+    if (request.url.includes('countTokens')) return { totalTokens: 9 };
+    if (request.url.includes(':generateContent')) return { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
+    if (request.url.includes('/messages')) return { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' };
+    if (request.url.includes('/responses')) return { id: 'resp_test', object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] };
+    return { choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] };
+  });
+  url = await upstream.listen({ host: '127.0.0.1', port: 0 });
+});
+beforeEach(() => { sent.length = 0; firstError = undefined; });
+afterAll(() => upstream.close());
+
+function sample(format: DownstreamFormat, followUp = false) {
+  const user = { role: 'user', content: '查一下' };
+  const image = 'data:image/png;base64,AA==';
+  const payloads = {
+    chat: { messages: [user, ...(followUp ? [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: 'ok' },
+    ] : [])] },
+    messages: {
+      max_tokens: 4096, thinking: { type: 'enabled', budget_tokens: 1024, display: 'omitted' },
+      system: [{ type: 'text', text: '测试', cache_control: { type: 'ephemeral' } }],
+      tools: [{ name: 'read', input_schema: { type: 'object' } }],
+      messages: [user, ...(followUp ? [
+        { role: 'assistant', content: [{ type: 'thinking', thinking: 'x', signature: 'sig' }, { type: 'tool_use', id: 'a', name: 'read', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }] },
+      ] : [])],
+    },
+    responses: {
+      input: [{ role: 'developer', content: '测试\n\n' }, user, ...(followUp ? [
+        { type: 'reasoning', encrypted_content: 'synthetic', summary: [] },
+        { type: 'custom_tool_call', call_id: 'a', name: 'read', input: '内容\n\t' },
+        { type: 'custom_tool_call_output', call_id: 'a', output: [{ type: 'input_image', image_url: image }] },
+      ] : [])],
+      tools: [{ type: 'custom', name: 'read', format: { type: 'text' } }],
+    },
+    gemini: {
+      generationConfig: { thinkingConfig: { thinkingLevel: 'MINIMAL', thinkingBudget: -1 }, extension: 3 },
+      contents: [{ role: 'user', parts: [{ text: '测试' }, { inlineData: { mimeType: 'image/png', data: 'AA==' } }] }, ...(followUp ? [
+        { role: 'model', parts: [{ thoughtSignature: 'sig', functionCall: { name: 'read', args: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'read', response: { ok: true } } }] },
+      ] : [])],
+    },
+  };
+  const field = format === 'gemini' ? '' : '"mo\\u0064el" : "' + model + '" , ';
+  return ' \n{ "extension":{"model":"fixture-model","value":1e0,"text":"\\u96ea\\"}"} , ' + field
+    + JSON.stringify(payloads[format], null, 2).slice(1) + '\r\n ';
+}
+
+function fixture(format: DownstreamFormat, preserveOriginalContent = true, sourceModel = model, platform = platforms[format]) {
+  return harness.fixture(platform, [{ url, sourceModel, preserveOriginalContent }], model);
+}
+
+async function post(key: string, path: string, text: string, encoding = '', extra: Record<string, string> = {}) {
+  const response = await fetch(harness.address + path, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json', authorization: 'Bearer ' + key, 'user-agent': 'test-client',
+      cookie: 'private-cookie', 'x-metapi-private': 'private-header', 'x-stainless-api-key': 'private-credential',
+      'x-stainless-lang': 'js', accept: 'application/json', ...(encoding ? { 'content-encoding': encoding } : {}), ...extra,
+    },
+    body: encoding === 'gzip' ? gzipSync(text) : encoding === 'zstd' ? zstdCompressSync(text) : text,
+  });
+  expect(response.status, await response.text()).toBe(200);
+}
+
+it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
+  const { key } = await fixture(format, false);
+  await post(key.key, downstreamPath(format, model, false), sample(format));
+  expect(sent.map(({ bytes }) => hash(bytes))).toMatchSnapshot();
+});
+
+it.each(formats)('%s 两轮对话、gzip 和 zstd 到达上游的解压正文逐字节相同', async (format) => {
+  const { key, logs } = await fixture(format);
+  const path = downstreamPath(format, model, false) + (format === 'messages' ? '?beta=true' : format === 'gemini' ? '?key=' + key.key : '');
+  const extra: Record<string, string> = format === 'messages' ? { 'anthropic-beta': 'test-beta', 'x-app': 'test-app' }
+    : format === 'responses' ? { 'x-codex-exclude': 'test', 'x-codex-exclude-stream-fields': 'field', 'thread-id': 'test-thread' }
+    : format === 'gemini' ? { 'x-goog-api-client': 'sdk/9' } : {};
+  for (const followUp of [false, true]) {
+    const text = sample(format, followUp);
+    for (const encoding of ['', 'gzip', 'zstd']) {
+      await post(key.key, path, text, encoding, extra);
+      const { bytes, headers, url: target } = sent.at(-1)!;
+      expect(hash(bytes)).toBe(hash(text));
+      expect(headers).toMatchObject({ ...extra, 'user-agent': 'test-client', 'x-stainless-lang': 'js',
+        accept: 'application/json', 'content-length': String(Buffer.byteLength(text)) });
+      expect(headers['content-encoding']).toBeUndefined();
+      expect(JSON.stringify([target, headers, bytes.toString()])).not.toMatch(/fixture-matrix-|private-/);
+      if (format === 'messages') {
+        expect(target).toBe('/v1/messages?beta=true');
+        expect(headers).toMatchObject({ 'x-api-key': 'fake', 'anthropic-version': '2023-06-01' });
+        expect(headers).not.toHaveProperty('x-stainless-os');
+      } else if (format === 'gemini') expect(target).toContain('key=fake');
+      else expect(headers.authorization).toBe('Bearer fake');
+    }
+  }
+  expect(sent).toHaveLength(6);
+  expect(parseProxyLogMetadata((await logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: 'original' }]);
+});
+
+it.each(formats)('%s 映射只改变目标模型，不改其他字节', async (format) => {
+  const { key } = await fixture(format, true, 'upstream-model');
+  const text = sample(format, true);
+  await post(key.key, downstreamPath(format, model, false), text);
+  expect(hash(sent[0].bytes)).toBe(hash(text.replace(' : "fixture-model" ,', ' : "upstream-model" ,')));
+  if (format === 'gemini') expect(sent[0].url).toContain('/upstream-model:generateContent');
+});
+
+it.each(formats)('%s 流式请求保留客户端提交的用量选项和其他字节', async (format) => {
+  const bodies: string[] = [];
+  const mock = await startMockUpstream({ models: [model], onJsonBody: (text: string) => bodies.push(text) });
+  try {
+    const { key, logs } = await harness.fixture(platforms[format], [
+      { url: mock.url, sourceModel: model, preserveOriginalContent: true },
+    ], model);
+    const text = format === 'gemini' ? sample(format) : sample(format).replace('{', '{"stream":true,');
+    const inputs = format === 'chat' ? [text, text.replace('{', '{"stream_options":{"include_usage":true},')] : [text];
+    for (const body of inputs) await post(key.key, downstreamPath(format, model, true), body);
+    expect(bodies.map(hash)).toEqual(inputs.map(hash));
+    await vi.waitFor(async () => {
+      const rows = await logs();
+      expect(rows).toHaveLength(inputs.length);
+      expect(rows.every((row) => row.totalTokens === 4)).toBe(true);
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+it('Chat 流没有用量时不补参数，不增加计费', async () => {
+  const name = 'mock-no-usage';
+  const bodies: string[] = [];
+  const mock = await startMockUpstream({ models: [name], onJsonBody: (text: string) => bodies.push(text) });
+  try {
+    const { key, logs } = await harness.fixture('new-api', [
+      { url: mock.url, sourceModel: name, preserveOriginalContent: true },
+    ], name);
+    const text = ' { "model": "mock-no-usage", "stream": true, "messages": [{"role":"user","content":"问"}] } ';
+    await post(key.key, '/v1/chat/completions', text);
+    expect(bodies).toEqual([text]);
+    await vi.waitFor(async () => {
+      expect(await logs()).toMatchObject([{
+        status: 'success', totalTokens: null, estimatedCost: null, errorMessage: expect.stringContaining('[usage:unknown]'),
+      }]);
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+it('强制转换流式形态时按关闭开关的方式发送', async () => {
+  for (const enabled of [false, true]) {
+    const { key } = await fixture('responses', enabled, model, 'sub2api');
+    await post(key.key, '/v1/responses', sample('responses'));
+  }
+  expect(JSON.parse(sent[0].bytes.toString()).stream).toBe(true);
+  expect(hash(sent[1].bytes)).toBe(hash(sent[0].bytes));
+});
+
+it('账户有 OAuth 身份时使用原凭据流程', async () => {
+  const { db, schema } = await import('../../db/index.js');
+  for (const enabled of [false, true]) {
+    const { key } = await fixture('messages', enabled);
+    await db.update(schema.accounts).set({ oauthProvider: 'claude' }).run();
+    await post(key.key, '/v1/messages', sample('messages'));
+  }
+  expect(hash(sent[1].bytes)).toBe(hash(sent[0].bytes));
+  expect(hash(sent[1].bytes)).not.toBe(hash(sample('messages')));
+});
+
+it('连接指名字段、下游凭据和内部头均不进入上游或日志', async () => {
+  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true });
+  const { key, logs } = await fixture('responses');
+  await new Promise<void>((resolve, reject) => {
+    const req = httpRequest(harness.address + '/v1/responses', {
+      method: 'POST', headers: {
+        'content-type': 'application/json', authorization: 'Bearer ' + key.key, cookie: 'private-cookie',
+        connection: 'close, x-stainless-lang, session-id', 'x-stainless-lang': 'private-lang',
+        'session-id': 'private-session', 'x-metapi-test': 'private-header', 'keep-alive': 'private-hop',
+      },
+    }, (response) => {
+      response.on('end', () => response.statusCode === 200 ? resolve() : reject(new Error(String(response.statusCode))));
+      response.resume();
+    });
+    req.on('error', reject);
+    req.end(sample('responses'));
+  });
+  const { db, schema } = await import('../../db/index.js');
+  const trace = await db.select().from(schema.proxyDebugTraces).all();
+  const attempts = await db.select().from(schema.proxyDebugAttempts).all();
+  expect(trace).toHaveLength(1);
+  expect(attempts).toHaveLength(1);
+  expect(JSON.stringify([trace, attempts, await logs(), sent[0].url, sent[0].headers])).not.toMatch(/fixture-matrix-|private-/);
+});
+
+it.each([
+  ['messages', '/v1/messages/count_tokens?beta=true'],
+  ['responses', '/v1/responses/compact'],
+] as const)('%s 同协议的 %s 保留正文和原端点', async (format, path) => {
+  const { key } = await fixture(format);
+  const text = sample(format);
+  await post(key.key, path, text);
+  expect(sent.map((item) => [item.url, hash(item.bytes)])).toEqual([[path, hash(text)]]);
+});
+
+it('Gemini 计数只替换嵌套模型，保留重复的业务参数并重建 key', async () => {
+  const { key } = await fixture('gemini', true, 'target');
+  const text = ' { "generateContentRequest": { "mo\\u0064el": "models/fixture-model", "contents": [], "x":1e0 } }\n';
+  await post(key.key, '/gemini/v1beta/models/fixture-model:countTokens?fields=a&fields=b&key=' + key.key + '&token=private', text);
+  const target = new URL(sent[0].url, url);
+  expect(target.pathname).toBe('/v1beta/models/target:countTokens');
+  expect(target.searchParams.getAll('fields')).toEqual(['a', 'b']);
+  expect(target.searchParams.getAll('key')).toEqual(['fake']);
+  expect(target.searchParams.has('token')).toBe(false);
+  expect(hash(sent[0].bytes)).toBe(hash(text.replace('models/fixture-model', 'models/target')));
+});
+
+it('原样请求 400 后按原规则规范化重发，记录两种处理方式', async () => {
+  const { key, logs } = await fixture('messages');
+  firstError = { status: 400, message: 'messages is required' };
+  const text = sample('messages');
+  await post(key.key, '/v1/messages?beta=true', text);
+  expect(sent.map((item) => item.url)).toEqual(['/v1/messages?beta=true', '/v1/messages']);
+  expect(hash(sent[0].bytes)).toBe(hash(text));
+  expect(JSON.parse(sent[1].bytes.toString()).thinking).not.toHaveProperty('display');
+  expect(parseProxyLogMetadata((await logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([
+    { requestBody: 'original' }, { retryReason: 'body', requestBody: 'retry' },
+  ]);
+});
+
+it('Responses 换到 Chat 后使用转换结果，保留真实的端点和发送次数', async () => {
+  const { key, logs } = await fixture('responses');
+  firstError = { status: 503, message: 'upstream unavailable' };
+  const text = sample('responses');
+  await post(key.key, '/v1/responses', text);
+  expect(hash(sent[0].bytes)).toBe(hash(text));
+  expect(sent[1].url).toBe('/v1/chat/completions');
+  expect(JSON.parse(sent[1].bytes.toString())).toHaveProperty('messages');
+  expect((await logs()).map((log) => parseProxyLogMetadata(log.errorMessage!).protocol)).toMatchObject([
+    { dispatchCount: 1, dispatches: [{ requestBody: 'original' }] },
+    { dispatchCount: 1, dispatches: [{ requestBody: 'protocol' }] },
+  ]);
+});
+
+it.each([true, false])('切换通道时重新判断站点开关和模型，首站开关为 %s', async (enabled) => {
+  withConfig({ disableCrossProtocolFallback: true });
+  const { key } = await harness.fixture('new-api', [
+    { url, sourceModel: model, preserveOriginalContent: enabled },
+    { url: url + '/backup', sourceModel: 'secondary', preserveOriginalContent: !enabled },
+  ], model);
+  firstError = { status: 503, message: 'upstream unavailable' };
+  const text = sample('chat');
+  await post(key.key, '/v1/chat/completions', text);
+  expect(sent.map((item) => item.url)).toEqual(['/v1/chat/completions', '/backup/v1/chat/completions']);
+  const normal = (name: string) => JSON.stringify({ ...JSON.parse(text), model: name, stream: false });
+  expect(sent.map(({ bytes }) => hash(bytes))).toEqual([
+    hash(enabled ? text : normal(model)),
+    hash(enabled ? normal('secondary') : text.replace(' : "fixture-model" ,', ' : "secondary" ,')),
+  ]);
+});
+
+it('命中字段改写或服务等级策略时按配置发送，未命中仍原样', async () => {
+  const { normalizePayloadRulesConfig } = await import('../../services/payloadRules.js');
+  const { key } = await fixture('responses');
+  const rules = (name: string) => normalizePayloadRulesConfig({ override: [{ models: [{ name }], params: { temperature: 0.5 } }] });
+  const text = sample('responses');
+  withConfig({ payloadRules: rules('other'), openAiServiceTierRules: [{ action: 'filter', tiers: ['priority'] }] });
+  await post(key.key, '/v1/responses', text);
+  await post(key.key, '/v1/responses', text.replace('{', '{"service_tier":"fast",'));
+  withConfig({ payloadRules: rules(model) });
+  await post(key.key, '/v1/responses', text);
+  expect(hash(sent[0].bytes)).toBe(hash(text));
+  expect(JSON.parse(sent[1].bytes.toString())).not.toHaveProperty('service_tier');
+  expect(JSON.parse(sent[2].bytes.toString())).toHaveProperty('temperature', 0.5);
+});
+
+it('即使默认值已经存在，匹配到用户策略也沿用常规处理', async () => {
+  const { normalizePayloadRulesConfig } = await import('../../services/payloadRules.js');
+  const { key, logs } = await fixture('chat');
+  withConfig({ payloadRules: normalizePayloadRulesConfig({
+    default: [{ models: [{ name: model }], params: { temperature: 0.3 } }],
+  }) });
+  const text = sample('chat').replace('{', '{"temperature":0.75,');
+  await post(key.key, '/v1/chat/completions', text);
+  expect(JSON.parse(sent[0].bytes.toString())).toMatchObject({ temperature: 0.75, stream: false });
+  expect(parseProxyLogMetadata((await logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: 'policy' }]);
+});
+
+it('登录类连接与跨协议请求均沿用关闭开关时的字节', async () => {
+  const { db, schema } = await import('../../db/index.js');
+  for (const login of [true, false]) {
+    sent.length = 0;
+    for (const enabled of [false, true]) {
+      const { key } = await fixture('chat', enabled, model, login ? 'new-api' : 'openai');
+      if (login) {
+        await db.update(schema.accounts).set({ extraConfig: JSON.stringify({ credentialMode: 'session' }) }).run();
+      }
+      await post(key.key, '/v1/chat/completions', sample('chat'));
+    }
+    expect(sent.map(({ url }) => url)).toEqual(Array(2).fill(login ? '/v1/chat/completions' : '/v1/responses'));
+    expect(hash(sent[1].bytes)).toBe(hash(sent[0].bytes));
+    expect(hash(sent[1].bytes)).not.toBe(hash(sample('chat')));
+  }
+});
+
+it('文件解析和重复的顶层模型键不复用原文', async () => {
+  const { key } = await fixture('chat', true, 'mapped');
+  const path = '/v1/chat/completions';
+  await post(key.key, path, sample('chat').replace('{', '{"model":"stale",'));
+  await post(key.key, path, JSON.stringify({ model, messages: [{ role: 'user', content: [
+    { type: 'file', file: { filename: 'image.png', file_data: 'AA==', mime_type: 'image/png' } },
+  ] }] }));
+  expect(JSON.parse(sent[0].bytes.toString())).toMatchObject({ model: 'mapped', stream: false });
+  expect(sent[0].bytes.toString()).not.toContain('stale');
+  expect(JSON.parse(sent[1].bytes.toString()).messages[0].content[0].type).toBe('image_url');
+});
+
+it('并发请求各自保留独立的正文和请求标识', async () => {
+  const { key } = await fixture('responses');
+  const inputs = Array.from({ length: 8 }, (_, index) => sample('responses').replace('1e0', index + 'e0'));
+  await Promise.all(inputs.map((text, index) => post(key.key, '/v1/responses', text, index % 2 ? 'gzip' : 'zstd', {
+    'x-client-request-id': String(index),
+  })));
+  expect(sent).toHaveLength(inputs.length);
+  for (const { headers, bytes } of sent) expect(hash(bytes)).toBe(hash(inputs[Number(headers['x-client-request-id'])]));
+});
+
+it('站点请求头优先级保留，未提供的客户端身份和 beta 不由代理补造', async () => {
+  const { db, schema } = await import('../../db/index.js');
+  for (const override of [false, true]) {
+    const { key } = await fixture('messages');
+    await db.update(schema.sites).set({
+      customHeaders: JSON.stringify({ 'user-agent': 'site-client', 'content-encoding': 'gzip', 'content-length': '1' }),
+      customHeadersOverrideRequestHeaders: override,
+    }).run();
+    await post(key.key, '/v1/messages', sample('messages'));
+    const { headers } = sent.at(-1)!;
+    expect(headers['user-agent']).toBe(override ? 'site-client' : 'test-client');
+    expect(headers['content-encoding']).toBeUndefined();
+    expect(headers['content-length']).toBe(String(Buffer.byteLength(sample('messages'))));
+    for (const name of ['x-app', 'anthropic-beta', 'x-stainless-os', 'x-claude-code-session-id']) {
+      expect(headers).not.toHaveProperty(name);
+    }
+  }
+});

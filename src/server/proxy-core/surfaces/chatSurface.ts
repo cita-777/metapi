@@ -1,7 +1,8 @@
+import { prepareOriginalRequest } from '../originalRequest.js';
 import { runProxyBestEffort } from '../proxyAccounting.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
-import { TextDecoder } from 'node:util';
+import { isDeepStrictEqual, TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../../config.js';
@@ -571,6 +572,11 @@ export async function handleChatSurfaceRequest(
         firstByteTimeoutMs: Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000)),
         endpointCandidates,
         buildRequest: (endpoint) => buildEndpointRequest(endpoint),
+        prepareRequest: (built) => prepareOriginalRequest(built, {
+          request, downstreamPath, requestedModel, model: modelName, selected,
+          streamChanged: built.runtime?.stream !== isStream,
+          files: selected.site.preserveOriginalContent && !isDeepStrictEqual(upstreamBody, resolvedOpenAiBody),
+        }),
         dispatchRequest,
         tryRecover,
         shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
@@ -1538,7 +1544,9 @@ export async function handleClaudeCountTokensSurfaceRequest(
 
     try {
       const countTokensResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
-        let upstreamRequest = buildRequest();
+        let upstreamRequest = prepareOriginalRequest(buildRequest(), {
+          request, downstreamPath, requestedModel, model: modelName, selected,
+        });
         const dispatch = createSurfaceDispatchRequest({
           dispatchTrace: failureToolkit.dispatchTrace,
           site: selected.site,

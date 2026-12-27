@@ -15,6 +15,7 @@ export type ManagementSite = {
   checkinPreset: string;
   checkinDetection: CheckinDetection | null;
   customHeadersOverrideRequestHeaders: boolean;
+  preserveOriginalContent: boolean;
   postRefreshProbeEnabled: boolean;
   postRefreshProbeModel: string;
   postRefreshProbeScope: 'single' | 'all';

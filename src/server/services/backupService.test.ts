@@ -349,6 +349,7 @@ describe('backupService', () => {
         'cf-access-client-id': 'roundtrip-client',
       }),
       customHeadersOverrideRequestHeaders: true,
+      preserveOriginalContent: true,
       status: 'active',
       isPinned: true,
       sortOrder: 9,
@@ -537,6 +538,7 @@ describe('backupService', () => {
     expect(exported.accounts.accounts[0]).not.toHaveProperty('lastCheckinAt');
     expect(exported.accounts.accounts[0]).not.toHaveProperty('lastBalanceRefresh');
     expect(exported.accounts.sites[0].customHeadersOverrideRequestHeaders).toBe(true);
+    expect(exported.accounts.sites[0].preserveOriginalContent).toBe(true);
     expect(exported.accounts.routeChannels[0]).not.toHaveProperty('successCount');
     expect(exported.accounts.routeChannels[0]).not.toHaveProperty('lastUsedAt');
     expect(exported.accounts.downstreamApiKeys[0]).not.toHaveProperty('usedCost');
@@ -563,6 +565,7 @@ describe('backupService', () => {
     expect(restoredSite?.useSystemProxy).toBe(true);
     expect(restoredSite?.customHeaders).toBe('{"cf-access-client-id":"roundtrip-client"}');
     expect(restoredSite?.customHeadersOverrideRequestHeaders).toBe(true);
+    expect(restoredSite?.preserveOriginalContent).toBe(true);
     expect(restoredSite?.isPinned).toBe(true);
     expect(restoredSite?.sortOrder).toBe(9);
 
@@ -1421,6 +1424,7 @@ describe('backupService', () => {
 
     expect(restoredSites).toHaveLength(1);
     expect(restoredAccounts).toHaveLength(1);
+    expect(restoredSites[0]?.preserveOriginalContent).toBe(false);
     expect(restoredAccounts[0]?.username).toBe('legacy-user');
     expect(restoredDownstreamKeys).toHaveLength(1);
     expect(restoredDownstreamKeys[0]?.id).toBe(localDownstreamKey.id);

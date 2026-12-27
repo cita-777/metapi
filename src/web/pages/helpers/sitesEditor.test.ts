@@ -24,6 +24,7 @@ describe('buildSiteSaveAction', () => {
           { url: 'https://api-b.example.com', enabled: false, sortOrder: 1 },
         ],
         customHeaders: '{"x-site-token":"alpha"}',
+        preserveOriginalContent: true,
         customHeadersOverrideRequestHeaders: true,
         useSystemProxy: false,
         globalWeight: 1.2,
@@ -47,6 +48,7 @@ describe('buildSiteSaveAction', () => {
           { url: 'https://api-b.example.com', enabled: false, sortOrder: 1 },
         ],
         customHeaders: '{"x-site-token":"alpha"}',
+        preserveOriginalContent: true,
         customHeadersOverrideRequestHeaders: true,
         useSystemProxy: false,
         globalWeight: 1.2,
@@ -70,6 +72,7 @@ describe('buildSiteSaveAction', () => {
         useSystemProxy: true,
         apiEndpoints: [],
         customHeaders: '',
+        preserveOriginalContent: false,
         customHeadersOverrideRequestHeaders: false,
         globalWeight: 0.8,
       },
@@ -87,6 +90,7 @@ describe('buildSiteSaveAction', () => {
         useSystemProxy: true,
         apiEndpoints: [],
         customHeaders: '',
+        preserveOriginalContent: false,
         customHeadersOverrideRequestHeaders: false,
         globalWeight: 0.8,
       },
@@ -106,6 +110,7 @@ describe('buildSiteSaveAction', () => {
           useSystemProxy: false,
           apiEndpoints: [],
           customHeaders: '',
+          preserveOriginalContent: false,
           customHeadersOverrideRequestHeaders: false,
           globalWeight: 1,
         },
@@ -135,6 +140,9 @@ describe('buildSiteSaveAction', () => {
 
     expect(emptySiteForm()).not.toHaveProperty('apiKey');
     expect(emptySiteForm().customHeaders).toEqual([emptySiteCustomHeader()]);
+    expect(emptySiteForm().preserveOriginalContent).toBe(false);
+    expect(siteFormFromSite(legacySite).preserveOriginalContent).toBe(false);
+    expect(siteFormFromSite({ preserveOriginalContent: true }).preserveOriginalContent).toBe(true);
     expect(emptySiteForm().customHeadersOverrideRequestHeaders).toBe(false);
     expect(emptySiteForm().apiEndpoints).toEqual([emptySiteApiEndpoint()]);
     expect(emptySiteForm().proxyUrl).toBe('');

@@ -8,6 +8,21 @@ export type Language = 'zh' | 'en';
 const LANGUAGE_STORAGE_KEY = 'app_language';
 
 const zhToEn: Record<string, string> = {
+  '同协议时保留原始内容': 'Preserve original content for matching protocols',
+  '仅普通 API Key 且上下游协议相同时生效，目前只保留请求。模型映射只改模型名。命中改写规则或需要兼容处理时自动按原方式转发。原样转发不补用量参数，可能缺少用量和费用': 'Applies to requests only, with a standard API key and matching protocols. Model mapping changes only the model name. Rewrite rules and required compatibility changes use normal processing. No usage parameters are added, so usage and cost may be unavailable.',
+  '请求正文': 'Request body',
+  '第 {0} 次请求正文': 'Request body for send {0}',
+  '请求原样': 'Original request',
+  '仅改模型': 'Only the model changed',
+  '已处理（账户凭据）': 'Processed for account credentials',
+  '已处理（协议转换）': 'Processed for protocol conversion',
+  '已处理（流式转换）': 'Processed for streaming',
+  '已处理（会话要求）': 'Processed for the session',
+  '已处理（改写规则）': 'Processed by rewrite rules',
+  '已处理（文件解析）': 'Processed to resolve files',
+  '已处理（原文不可用）': 'Processed because the original body was unavailable',
+  '已处理（正文变更）': 'Processed after a body change',
+  '已处理（兼容重发）': 'Processed for a compatibility retry',
   '客户端 → 上游': 'Client → Upstream',
   '客户端协议': 'Client protocol',
   '协议转换': 'Protocol conversion',

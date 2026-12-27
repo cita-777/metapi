@@ -1,8 +1,9 @@
+import { prepareOriginalRequest } from '../originalRequest.js';
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { isNonNullObject } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { hasExplicitInclude, normalizeIncludeEntries } from '../../transformers/canonical/reasoning.js';
-import { TextDecoder } from 'node:util';
+import { isDeepStrictEqual, TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../../config.js';
@@ -403,6 +404,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       if (body.generate === false) {
         normalizedResponsesBody.generate = false;
       }
+      const beforeFiles = normalizedResponsesBody;
       if (owner) {
         try {
           normalizedResponsesBody = await resolveResponsesBodyInputFiles(normalizedResponsesBody, owner);
@@ -690,6 +692,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
           firstByteTimeoutMs: Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000)),
           endpointCandidates,
           buildRequest: (endpoint) => buildEndpointRequest(endpoint),
+          prepareRequest: (built) => prepareOriginalRequest(built, {
+            request, downstreamPath, requestedModel, model: modelName, selected,
+            session: websocketTransportRequest || (!!codexSessionStoreKey && !!built.body.previous_response_id
+              && built.body.previous_response_id !== normalizedResponsesBody.previous_response_id),
+            streamChanged: built.runtime?.stream !== isStream,
+            files: selected.site.preserveOriginalContent && !isDeepStrictEqual(beforeFiles, normalizedResponsesBody),
+            policy: serviceTierPolicy.matchedRule,
+          }),
           dispatchRequest,
           tryRecover,
           shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(

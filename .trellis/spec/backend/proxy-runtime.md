@@ -59,6 +59,41 @@
 
 不要把原始 HTTP 请求直接放入 `pipeline`，否则出错时可能在返回协议错误前关闭连接。用 `payload.pipe(input)` 连接独立的限长流，在管道结束时解绑，客户端断开或超时时主动销毁管道。未进入处理器时，在响应完成或连接关闭后释放名额。已进入处理器时，等处理器和响应都结束后释放一次。
 
+## 同协议保留原始请求
+
+### 范围与入口
+
+站点的 [`preserveOriginalContent`](../frontend/requests-and-state.md#站点原始内容开关) 默认关闭。只覆盖普通 API Key 的 Chat、Responses（含 compact）、Messages（含 count_tokens）与公开 Gemini（含 countTokens）。不调整候选顺序或响应转换。
+
+`registerOriginalRequestCapture(conversations)` 只挂到这四组路由。继续走鉴权、限额、解压、Fastify 默认 JSON 解析器、协议校验、选路和策略。先构造正常请求，再由 `prepareOriginalRequest(normal, context)` 调用纯函数 `decideOriginalRequest(input)`。输入包括本轮真实路径、凭据类型、策略与会话要求、流式形态、文件变化、原始文本和解析对象。结果是 `original`、`model` 及对应的文本和对象，或不保留的原因。
+
+### 正文处理与回退
+
+| 环节 | 分类 | 行为 |
+| --- | --- | --- |
+| 字段规则 default、defaultRaw、override、overrideRaw、filter，Responses 服务等级规则 | 用户策略 | 匹配就用正常请求，即使新旧值相同。禁止的服务等级仍返回 400 |
+| 联网搜索模拟、文件上传引用与内联文件解析 | 业务处理 | 搜索模拟沿用既有分支。文件解析有改动时发解析结果，解析失败仍返回原错误 |
+| 实际端点转换、登录或 OAuth、内部 Gemini、WebSocket、会话续接、强制流式 | 必需的协议或会话处理 | 使用正常请求。按本次动作区别生成、计数、压缩上下文与流式生成 |
+| 根据上游能力删改参数，规范化推理配置、工具、图片、空白和未知字段 | 兼容性清洗 | 保留客户端输入。包括 Messages 思考展示、签名、缓存控制及 beta，Responses 的 include、store、工具与缓存键，Gemini 的 generationConfig 和思考配置。当前没有独立的模型推理强度后缀改写 |
+| 补充会话或提示缓存键 | 兼容性补充 | 不额外补键。必须为续接推导 previous_response_id 时按会话处理 |
+| Chat 流式用量参数 | 计量 | 保留显式 stream_options，不补 include_usage。上游未报告且无法补查时，日志记 unknown，用量和费用为空 |
+| 模型映射 | 局部替换 | 仅改顶层 model 值。公开 Gemini 只改路径，计数请求若提供 generateContentRequest.model 则同步该值 |
+| 上游拒绝后的字段、头或凭据兼容重发 | 恢复 | 现有恢复策略决定是否重发，从正常版本构造。新通道、地址和端点单独判定 |
+
+### 字节、生命周期与发出前校验
+
+只为候选路由接收解压后的缓冲区。解析前解码为文本，UTF-8 有效且缓存中至少一个站点开启时，按请求在 WeakMap 中保留该字符串。未选路前无法确定站点，混用开关的实例也会保留可能走到开启站点的请求。响应完成或上传中断时删除，发送候选只消费一次。正文为 n 字节时，解析阶段有临时缓冲区，保留文本、映射产生的新文本及发送核验的短期解析对象各为 O(n)。大图片请求和并发会放大峰值。
+
+`patchOriginalModel` 按 JSON 结构跳过字符串与子树，解码键名，单独编码替换值。重复目标键、非法 UTF-8、位置不明或原文不可用时走正常路径。JSON 无效仍由原解析器拒绝。禁止全局替换模型名，也不能把正文字符串作为可随对象展开复制的属性。通过 `serializeProxyRequest(attempt)` 发送，校验对象身份、重试标记、路径、头和正文深层值。修改或复制后只序列化当前对象。
+
+### 请求头与查询
+
+从客户端显式标识中选取 User-Agent、Accept、SDK、版本、beta 和协议标识，去掉下游鉴权、Cookie、内部头、逐跳头与 Connection 指名字段。用上游凭据重建 Bearer、x-api-key 或 Gemini key。默认 JSON 内容类型，Messages 缺少版本时用 `2023-06-01`。保留 Messages 的布尔 beta 及公开 Gemini 的 alt、fields、prettyPrint、$.xgafv。站点自定义头保持原优先级，长度、编码和连接由实际发送层生成。
+
+### 示例与回归
+
+普通 API Key 直连同协议可保留首尾空白。默认关闭时使用既有序列化。首发 400 且允许恢复时，第二次不可沿用原文字节。用 `originalRequest.test.ts` 覆盖判定、扫描、凭据变化、深层变更和释放。用 `conformance/originalRequest.integration.test.ts` 核对真实 HTTP 两轮对话、四协议开关对照、gzip、zstd、并发、换通道、兼容重发、缺失用量、头和日志。以模拟上游收到的解压正文 SHA-256 为准。
+
 ## 客户端标识与用量
 
 - 在选择透传字段、推导 OAuth 客户端标识和会话之前，使用 `shared/headers.ts` 的 `withoutConnectionHeaders` 移除下游 `Connection` 及其声明的逐跳字段。空值也移除该头。按逗号拆分所有值，忽略大小写和两侧空白。WebSocket 直连和回退到 HTTP 共享过滤结果。代理随后生成的鉴权、版本、内容类型和连接头不受下游声明影响。回归见 `shared/headers.test.ts`、`services/upstreamRequestBuilder.test.ts` 和 `responses.codex-oauth.test.ts`。

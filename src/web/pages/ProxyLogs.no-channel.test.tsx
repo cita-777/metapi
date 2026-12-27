@@ -82,7 +82,7 @@ describe('1.x ProxyLogs 无账号和站点失败记录展示', () => {
   it('列表只标出协议转换与多次发送，详情给出发送原因', async () => {
     const entry = {
       ...noChannelLog, modelRequested: 'long-model-name-for-protocol-observations-2026-12-25',
-      protocol: parseProxyLogMetadata('[wire:1|responses|sse|upstream_error|/v1/messages,http,|/v1/messages,http,body]').protocol,
+      protocol: parseProxyLogMetadata('[wire:1|responses|sse|upstream_error|/v1/messages,http,,protocol|/v1/messages,http,body,retry]').protocol,
     };
     apiMock.getProxyLogsQuery.mockResolvedValue({ items: [entry], total: 1, page: 1, pageSize: 50 });
     apiMock.getProxyLogDetail.mockResolvedValue(entry);
@@ -94,6 +94,8 @@ describe('1.x ProxyLogs 无账号和站点失败记录展示', () => {
     fireEvent.click(screen.getByText(entry.modelRequested));
     expect(await screen.findByText('Responses → Messages')).toBeTruthy();
     expect(screen.getByText('调整请求字段')).toBeTruthy();
+    expect(screen.getByText('已处理（协议转换）')).toBeTruthy();
+    expect(screen.getByText('已处理（兼容重发）')).toBeTruthy();
     expect(screen.getByText('SSE → HTTP')).toBeTruthy();
   });
 
