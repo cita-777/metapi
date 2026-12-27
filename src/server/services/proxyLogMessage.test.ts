@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type { ProxyProtocolObservation } from '../../shared/proxyLogMeta.js';
-import { composeProxyLogMessage } from './proxyLogMessage.js';
+import { composeProxyLogMessage, projectProxyLogMessage } from './proxyLogMessage.js';
 
 describe('composeProxyLogMessage', () => {
+  it('只识别本次写入的协议记录，保留以有效 wire 文本开头的报错', () => {
+    const errorMessage = '[wire:1|responses|sse|completed|/v1/responses,sse,body] upstream failed';
+    const protocol: ProxyProtocolObservation = {
+      downstreamProtocol: 'chat', downstreamTransport: 'http', streamEndReason: null, dispatches: [],
+    };
+    const stored = composeProxyLogMessage({ protocol, errorMessage });
+    expect(stored).toBe(`[wire:1|chat|http|] ${errorMessage}`);
+    expect(projectProxyLogMessage(stored)).toMatchObject({ protocol, errorMessage, messageText: errorMessage });
+    const fields = { downstreamPath: '/v1/chat/completions', errorMessage };
+    const withoutProtocol = composeProxyLogMessage(fields);
+    expect(projectProxyLogMessage(withoutProtocol)).toMatchObject({
+      errorMessage: `[downstream:/v1/chat/completions] ${errorMessage}`, messageText: errorMessage,
+    });
+    expect(projectProxyLogMessage(withoutProtocol).protocol).toBeUndefined();
+  });
+
   it('omits only the optional protocol prefix when it would exceed the MySQL TEXT byte limit', () => {
     const protocol: ProxyProtocolObservation = {
       downstreamProtocol: 'responses', downstreamTransport: 'http', streamEndReason: null, dispatches: [],

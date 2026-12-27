@@ -50,6 +50,7 @@ vi.mock('../../services/modelPricingService.js', () => ({
   estimateProxyCost: (arg: any) => estimateProxyCostMock(arg),
   buildProxyBillingDetails: (arg: any) => buildProxyBillingDetailsMock(arg),
   fetchModelPricingCatalog: (arg: any) => fetchModelPricingCatalogMock(arg),
+  getCachedModelEndpointTypes: () => undefined,
 }));
 
 vi.mock('../../services/proxyRetryPolicy.js', () => ({

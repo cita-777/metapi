@@ -342,7 +342,11 @@ describe('无可用通道的代理请求日志记录', () => {
     await app.close();
   });
 
-  it.each(entryCases)('$name 无可用通道时保持 503 响应并写入一条无通道失败日志', async (entry) => {
+  const noChannelCases = entryCases.flatMap((entry) =>
+    ['/v1/messages', '/v1/responses', '/v1/completions'].includes(entry.path)
+      ? [entry, { ...entry, name: entry.name + ' 流式', isStream: true, payload: { ...entry.payload, stream: true } }]
+      : [entry]);
+  it.each(noChannelCases)('$name 无可用通道时保持 503 响应并写入一条无通道失败日志', async (entry) => {
     const response = await app.inject({
       method: 'POST',
       url: entry.path,
@@ -394,7 +398,10 @@ describe('无可用通道的代理请求日志记录', () => {
     expect(mocks.insertProxyLog.mock.calls[0]?.[0]?.latencyMs).toBeGreaterThanOrEqual(0);
     expect(parseProxyLogMetadata(mocks.insertProxyLog.mock.calls[0][0].errorMessage)).toMatchObject({
       messageText: 'No available channels for this model',
-      protocol: { dispatchCount: 0, upstreamProtocol: null, upstreamTransport: null, converted: null },
+      protocol: {
+        dispatchCount: 0, upstreamProtocol: null, upstreamTransport: null, converted: null,
+        downstreamTransport: 'http', streamEndReason: null,
+      },
     });
   });
 

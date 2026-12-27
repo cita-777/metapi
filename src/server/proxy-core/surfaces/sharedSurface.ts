@@ -336,6 +336,7 @@ type RouteAttempt = {
   | { surface: 'videos' }
   | {
     surface: 'completions' | 'embeddings' | 'images' | 'search';
+    downstreamResponse?: SurfaceProxyLog['downstreamResponse'];
     dispatchTrace: ProxyDispatchTrace;
     downstreamPath: string;
     clientContext: DownstreamClientContext;
@@ -354,6 +355,7 @@ function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, 
   void writeSurfaceProxyLog({
     warningScope: attempt.surface,
     dispatchTrace: attempt.dispatchTrace,
+    downstreamResponse: attempt.downstreamResponse,
     selected: attempt.selected,
     modelRequested: attempt.requestedModel,
     modelActual: attempt.modelName,
@@ -573,7 +575,7 @@ export async function recordSurfaceSuccess(input: UsageResponseContext & {
 }
 
 export function createSurfaceFailureToolkit(input: {
-  isStream?: boolean;
+  downstreamResponse?: SurfaceProxyLog['downstreamResponse'];
   warningScope: SurfaceWarningScope;
   downstreamPath: string;
   maxRetries: number;
@@ -584,7 +586,7 @@ export function createSurfaceFailureToolkit(input: {
   const log = (args: SurfaceLogEntry) => writeSurfaceProxyLog({
     ...args,
     dispatchTrace,
-    downstreamTransport: input.isStream || args.isStream ? 'sse' : 'http',
+    downstreamResponse: input.downstreamResponse,
     modelActual: args.selected.actualModel ?? null,
     warningScope: input.warningScope,
     downstreamPath: input.downstreamPath,
@@ -776,6 +778,7 @@ export function createSurfaceFailureToolkit(input: {
       await recordMeteredSurfaceOutcome({
         ...args,
         dispatchTrace,
+        downstreamResponse: input.downstreamResponse,
         warningScope: input.warningScope,
         downstreamPath: input.downstreamPath,
         clientContext: input.clientContext,
