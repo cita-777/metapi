@@ -3,6 +3,9 @@ export const serverTranslations: Record<string, string> = {
   // 官方 API Key 余额
   '连接已保存，{0}': 'Connection saved. {0}',
   '连接已保存，站点已禁用，未刷新余额': 'Connection saved. The balance was not refreshed because the site is disabled.',
+  '站点已禁用未刷新余额': 'The site is disabled. The balance was not refreshed',
+  '连接或站点设置已变更，请重新刷新': 'Connection or site settings changed. Please refresh again',
+  '当前连接不支持查询余额': 'This connection does not support balance queries',
   '{0} 部分完成': '{0} partially completed',
   '余额刷新失败（HTTP {0}），请检查余额查询权限': 'Balance refresh failed (HTTP {0}). Check balance permissions.',
   '余额刷新失败（HTTP 429），请稍后再试': 'Balance refresh failed (HTTP 429). Try again later.',

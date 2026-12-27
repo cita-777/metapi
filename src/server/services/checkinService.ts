@@ -538,11 +538,11 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       }
     }
 
-    if (outcome.inferReward && readCheckinRewardAmount(logReward) === undefined
-      && readCheckinRewardAmount(result.message) === undefined) {
+    if (outcome.inferReward && refreshedBalanceInfo && !refreshedBalanceInfo.skipped
+      && readCheckinRewardAmount(logReward) === undefined && readCheckinRewardAmount(result.message) === undefined) {
       const balanceAge = Date.now() - Date.parse(account.lastBalanceRefresh ?? '');
       const inferredReward = balanceAge >= 0 && balanceAge <= REWARD_BALANCE_MAX_AGE_MS
-        ? inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo?.balance)
+        ? inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo.balance)
         : 0;
       if (inferredReward > 0) logReward = inferredReward.toString();
     }

@@ -9,7 +9,7 @@ import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
 import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
-import { balanceFailureMessage } from "../../services/failureReasonService.js";
+import { balanceFailureMessage, balanceSkipMessages, type BalanceSkipReason } from "../../services/failureReasonService.js";
 import { getAdapter } from "../../services/platforms/index.js";
 import {
   rebuildRoutesBestEffort,
@@ -94,6 +94,7 @@ type AccountHealthRefreshResult = {
   siteName: string;
   status: "success" | "failed" | "skipped";
   state: RuntimeHealthState;
+  reason?: BalanceSkipReason;
   message: string;
 };
 
@@ -239,7 +240,18 @@ async function refreshRuntimeHealthForRow(
 
   const timeoutMessage = `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`;
   try {
-    await withTimeout(() => refreshBalance(accountId), ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS, timeoutMessage);
+    const balance = await withTimeout(() => refreshBalance(accountId), ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS, timeoutMessage);
+    if (balance?.skipped) {
+      return {
+        accountId,
+        username,
+        siteName,
+        status: "skipped",
+        state: balance.reason === "site_disabled" ? "disabled" : "unknown",
+        reason: balance.reason,
+        message: balanceSkipMessages[balance.reason],
+      };
+    }
     const refreshedAccount = await db
       .select()
       .from(schema.accounts)
@@ -1062,10 +1074,10 @@ export async function accountsRoutes(app: FastifyInstance) {
       try {
         if (action === "refreshBalance") {
           const result = await refreshBalance(id);
-          if (!result) {
+          if (!result || result.skipped) {
             failedItems.push({
               id,
-              message: "连接不存在或当前平台不支持刷新余额",
+              message: result ? balanceSkipMessages[result.reason] : "连接不存在或当前平台不支持刷新余额",
             });
             continue;
           }
@@ -1195,6 +1207,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         if (!result) {
           reply.code(404);
           return { message: "连接不存在或当前平台不支持刷新余额" };
+        }
+        if (result.skipped && result.reason === "identity_changed") {
+          return reply.code(409).send({ message: balanceSkipMessages[result.reason] });
         }
         return result;
       } catch (err: any) {

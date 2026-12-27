@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { translateText } from './i18n.js';
 
 describe('translateText', () => {
+  it.each([
+    ['站点已禁用未刷新余额', /site.*disabled.*balance.*not refreshed/i],
+    ['连接或站点设置已变更，请重新刷新', /connection or site settings changed.*refresh again/i],
+    ['当前连接不支持查询余额', /connection does not support balance/i],
+  ] as const)('跳过余额刷新时保留原因 %s', (source, hint) => {
+    expect(translateText(source, 'en')).toMatch(hint);
+  });
+
   it('连接初始化提示保留余额失败原因和连接编号', () => {
     expect(translateText('连接已保存，余额刷新失败（HTTP 401），请检查余额查询权限', 'en'))
       .toMatch(/connection saved.*balance refresh failed.*HTTP 401.*permission/i);

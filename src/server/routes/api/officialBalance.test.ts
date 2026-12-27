@@ -280,7 +280,7 @@ it.each([
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
-it.each(['成功', '失败'])('会话站点换址后，旧查询%s也不改余额、健康或凭据状态', async (outcome) => {
+async function changeSiteDuringSessionQuery<T>(query: () => Promise<T>, status: number) {
   const { db, schema } = database;
   await db.update(schema.sites).set({ platform: 'new-api', url: 'https://panel.example.test' }).where(eq(schema.sites.id, 1)).run();
   await db.insert(schema.accounts).values({
@@ -292,18 +292,81 @@ it.each(['成功', '失败'])('会话站点换址后，旧查询%s也不改余�
   const pending = Promise.withResolvers<Awaited<ReturnType<typeof adapter.getBalance>>>();
   const read = vi.spyOn(adapter, 'getBalance').mockReturnValueOnce(pending.promise);
   try {
-    const refreshing = balanceService.refreshBalance(1);
+    const refreshing = query();
     await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
     await db.update(schema.sites).set({ url: 'https://other.example.test' }).where(eq(schema.sites.id, 1)).run();
-    if (outcome === '成功') pending.resolve({ balance: 0.5, used: 0, quota: 0.5, currency: 'USD', todayIncome: 1 });
-    else pending.reject(new Error('HTTP 401: invalid token'));
-    await expect(refreshing).resolves.toMatchObject({ skipped: true });
+    if (status === 200) pending.resolve({ balance: 0.5, used: 0, quota: 0.5, currency: 'USD', todayIncome: 1 });
+    else pending.reject(new Error(status === 401 ? 'HTTP 401: invalid token' : 'HTTP 503: unavailable'));
+    const result = await refreshing;
     expect(await account()).toEqual(saved);
     expect(await db.select().from(schema.events).all()).toEqual([]);
     expect(mocks.send).not.toHaveBeenCalled();
+    return result;
   } finally {
     read.mockRestore();
   }
+}
+
+it.each([200, 401])('会话站点换址后，旧查询返回 %i 也不改余额、健康或凭据状态', async (status) => {
+  const result = await changeSiteDuringSessionQuery(() => balanceService.refreshBalance(1), status);
+  expect(result).toMatchObject({ skipped: true, reason: 'identity_changed' });
+});
+
+it('定时全量刷新期间换址，不把留存金额当作本次查到的余额', async () => {
+  const results = await changeSiteDuringSessionQuery(balanceService.refreshAllBalances, 200);
+  expect(results).toEqual([{ accountId: 1, balance: null }]);
+});
+
+const changedMessage = '连接或站点设置已变更，请重新刷新';
+
+it('批量刷新期间会话站点换址，旧请求返回 503 时保留该连接供重试', async () => {
+  const result = await changeSiteDuringSessionQuery(
+    async () => post('/api/accounts/batch', { ids: [1], action: 'refreshBalance' }), 503,
+  );
+  expect(result.statusCode).toBe(200);
+  expect(result.json()).toMatchObject({ successIds: [], failedItems: [{ id: 1, message: changedMessage }] });
+});
+
+it.each([200, 503])('单个刷新期间换址，旧请求返回 %i 时提示 409 而不报告成功', async (status) => {
+  const result = await changeSiteDuringSessionQuery(async () => post('/api/accounts/1/balance'), status);
+  expect(result.statusCode).toBe(409);
+  expect(result.json()).toEqual({ message: changedMessage });
+});
+
+it('健康检查期间换址，跳过旧请求，不把已有的降级状态当作本次检测结果', async () => {
+  const result = await changeSiteDuringSessionQuery(
+    async () => post('/api/accounts/health/refresh', { accountId: 1, wait: true }), 503,
+  );
+  expect(result.statusCode).toBe(200);
+  expect(result.json()).toMatchObject({
+    summary: { total: 1, success: 0, failed: 0, skipped: 1, unknown: 1, degraded: 0 },
+    results: [{ accountId: 1, status: 'skipped', state: 'unknown', reason: 'identity_changed', message: changedMessage }],
+  });
+});
+
+it('站点已禁用、仅代理的连接在批量刷新时列出原因，单独刷新仍返回 200 和跳过回执', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.sites).values([
+    { id: 2, name: '已禁用', platform: 'new-api', status: 'disabled', url: 'https://disabled.example.test' },
+    { id: 3, name: '仅代理', platform: 'openai', url: 'https://gateway.example.test' },
+  ]).run();
+  await db.insert(schema.accounts).values([
+    { ...source, id: 1 }, { id: 2, siteId: 2, accessToken: 'example-session', balance: 9 },
+    { ...source, id: 3, siteId: 3, balance: 9 },
+  ]).run();
+  for (const [id, reason] of [[2, 'site_disabled'], [3, 'proxy_only']] as const) {
+    const result = await post(`/api/accounts/${id}/balance`);
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toMatchObject({ balance: 9, skipped: true, reason });
+  }
+  const batch = await post('/api/accounts/batch', { ids: [1, 2, 3], action: 'refreshBalance' });
+  expect(batch.json()).toMatchObject({
+    successIds: [1], failedItems: [
+      { id: 2, message: '站点已禁用未刷新余额' },
+      { id: 3, message: '当前连接不支持查询余额' },
+    ],
+  });
+  expect(mocks.fetch).toHaveBeenCalledOnce();
 });
 
 it('从双币种改为只返回美元时移除上次的折算明细', async () => {

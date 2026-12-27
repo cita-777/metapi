@@ -169,6 +169,14 @@ export function classifyFailureReason(
   };
 }
 
+export const balanceSkipMessages = {
+  site_disabled: '站点已禁用未刷新余额',
+  identity_changed: '连接或站点设置已变更，请重新刷新',
+  proxy_only: '当前连接不支持查询余额',
+} as const;
+
+export type BalanceSkipReason = keyof typeof balanceSkipMessages;
+
 // 会话站点的错误可能附带凭据、响应正文或数据库参数。任务、健康记录和通知共用受控原因。
 export function balanceFailureMessage(error: unknown) {
   const raw = typeof error === 'string' ? error : errorMessage(error, '');
