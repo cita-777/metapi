@@ -47,7 +47,7 @@ function validateExternalPreviousResponseId(body: Record<string, unknown>): Resp
   return invalidRequest(message);
 }
 
-function validateFunctionCallOutputs(
+export function validateFunctionCallOutputs(
   body: Record<string, unknown>,
   options: { allowContinuationToolOutput?: boolean } = {},
 ): ResponsesPreflightResult {

@@ -17,6 +17,7 @@ const selectPreferredChannelMock = vi.fn();
 const previewSelectedChannelMock = vi.fn();
 const recordSuccessMock = vi.fn();
 const recordFailureMock = vi.fn();
+const endpointUpdate = vi.fn();
 const authorizeDownstreamTokenMock = vi.fn();
 const consumeManagedKeyRequestMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
@@ -109,9 +110,9 @@ vi.mock('../../db/index.js', () => ({
       }),
     }),
     update: () => ({
-      set: () => ({
+      set: (values: unknown) => ({
         where: () => ({
-          run: async () => undefined,
+          run: async () => endpointUpdate(values),
         }),
       }),
     }),
@@ -318,7 +319,10 @@ describe('responses websocket transport', () => {
     const { proxyAuthMiddleware } = await import('../../middleware/auth.js');
     app = Fastify();
     app.get('/v1/auth-check', { onRequest: proxyAuthMiddleware }, async () => ({ ok: true }));
-    await app.register(responsesProxyRoute);
+    await app.register(async (proxy) => {
+      proxy.addHook('onRequest', proxyAuthMiddleware);
+      await proxy.register(responsesProxyRoute);
+    });
     await app.listen({ port: 0, host: '127.0.0.1' });
     const address = app.server.address() as AddressInfo;
     baseUrl = `ws://127.0.0.1:${address.port}`;
@@ -372,6 +376,7 @@ describe('responses websocket transport', () => {
     previewSelectedChannelMock.mockReset();
     recordSuccessMock.mockReset();
     recordFailureMock.mockReset();
+    endpointUpdate.mockClear();
     authorizeDownstreamTokenMock.mockReset();
     consumeManagedKeyRequestMock.mockReset();
     refreshModelsAndRebuildRoutesMock.mockReset();
@@ -2020,6 +2025,215 @@ describe('responses websocket transport', () => {
         type: 'response.completed',
         response: { id: 'resp_ok', model, status: 'completed', output: [answer('done')] },
       };
+      describe('续接状态表', () => {
+        type Path = 'WebSocket' | 'HTTP' | '非增量 HTTP';
+        const initial = {
+          type: 'response.completed',
+          response: { id: 'resp_base', model, status: 'completed', output: [call] },
+        };
+        const prefix = [user('prefix'), call];
+        const replay = [user('full'), call, toolResult];
+        const rejected = { type: 'error', status: 400, error: { code: missing.error.code } };
+
+        async function exchange(path: Path, id: number, body: Record<string, unknown>, ...events: Record<string, unknown>[]) {
+          const channel = path === '非增量 HTTP'
+            ? createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl })
+            : createSelectedChannel({ siteUrl: path === 'HTTP' ? rejectedUpgradeSiteUrl : upstreamSiteUrl });
+          channel.channel.id = id;
+          // 升级失败后才换到 HTTP 实际选中的通道，覆盖两次选择不一致的情况。
+          if (path === 'HTTP') selectChannelMock.mockReturnValueOnce(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
+          selectChannelMock.mockReturnValue(channel);
+          const sent: Record<string, unknown>[] = [];
+          function respond(request: Record<string, unknown>) {
+            sent.push(request);
+            return events[Math.min(sent.length, events.length) - 1] ?? completed;
+          }
+          upstreamMessageHandler = (upstream, request) => upstream.send(JSON.stringify(respond(request)));
+          fetchMock.mockImplementation(async (_, init) => {
+            const event = respond(JSON.parse(init.body));
+            return event.type === 'error'
+              ? Response.json(event, { status: Number(event.status) })
+              : createSseResponse(['data: ' + JSON.stringify(event) + '\n\n', 'data: [DONE]\n\n']);
+          });
+          const beforeHttp = fetchMock.mock.calls.length;
+          const beforeWs = upstreamRequests.length;
+          const terminal = await sendTurn({ model, ...body });
+          expect(fetchMock.mock.calls.length - beforeHttp).toBe(path === 'WebSocket' ? 0 : sent.length);
+          expect(upstreamRequests.length - beforeWs).toBe(path === 'WebSocket' ? sent.length : 0);
+          return { terminal, sent };
+        }
+
+        async function reconnect() {
+          await exchange('WebSocket', 11, { input: [user('outside')] }, initial);
+          socket.close();
+          await waitForSocketClose(socket);
+          socket = createClientSocket(baseUrl, { 'session-id': 'ws-switch' });
+          await waitForSocketOpen(socket);
+        }
+
+        async function begin(complete: boolean, waiting: boolean) {
+          const start = await exchange('WebSocket', 11, {
+            input: [user('prefix')], ...(!complete && { previous_response_id: 'resp_outside' }),
+          }, initial);
+          expect(start.terminal.type).toBe('response.completed');
+          if (waiting) {
+            const failed = await exchange('WebSocket', 11, { previous_response_id: 'resp_base', input: [user('reject')] }, missing);
+            expect(failed.terminal).toMatchObject(rejected);
+            expect(failed.sent).toHaveLength(complete ? 2 : 1);
+          }
+        }
+
+        // 通过下一轮换通道观察历史是否完整，同时逐项核对顺序和次数。
+        async function checkNext(history: unknown[] | null) {
+          const probe = user('probe');
+          const { terminal, sent } = await exchange('WebSocket', 13, { previous_response_id: 'resp_ok', input: [probe] });
+          if (!history) {
+            expect(terminal).toMatchObject(rejected);
+            expect(sent).toHaveLength(0);
+            return;
+          }
+          expect(terminal.type).toBe('response.completed');
+          expect(sent).toHaveLength(1);
+          expect(sent[0].previous_response_id).toBeUndefined();
+          expect(sent[0].input).toEqual([...history, answer('done'), probe]);
+        }
+
+        it.each([
+          ['WebSocket', '显式'], ['WebSocket', '缓存'], ['WebSocket', '无'],
+          ['HTTP', '显式'], ['HTTP', '缓存'], ['HTTP', '无'],
+          ['非增量 HTTP', '显式'], ['非增量 HTTP', '无'],
+        ] as const)('首轮 %s，ID 来源为%s', async (path, source) => {
+          if (source === '缓存') await reconnect();
+          const input = source === '缓存' ? [toolResult] : [user('first')];
+          const { terminal, sent } = await exchange(path, 11, {
+            input, ...(source === '显式' && { previous_response_id: 'resp_base' }),
+          });
+          expect(terminal.type).toBe('response.completed');
+          expect(sent).toHaveLength(1);
+          expect(sent[0].input).toEqual(input);
+          expect(sent[0].previous_response_id).toBe(source === '无' ? undefined : 'resp_base');
+          await checkNext(source === '无' ? input : null);
+        });
+
+        describe.each(['WebSocket', 'HTTP'] as const)('%s', (path) => {
+          describe.each([true, false])('本地历史完整为 %s', (complete) => {
+            it.each([
+              [false, true, '显式'], [false, true, '推断'], [false, true, '无'],
+              [false, false, '显式'], [false, false, '无'],
+              [true, true, '显式'], [true, true, '无'],
+              [true, false, '显式'], [true, false, '无'],
+            ] as const)('等待补发 %s，原通道 %s，ID 来源为%s', async (waiting, same, source) => {
+              await begin(complete, waiting);
+              const replace = waiting && source === '无';
+              const input = replace ? replay : source === '推断' ? [toolResult] : [user('delta')];
+              const { terminal, sent } = await exchange(path, same ? 11 : 12, {
+                input, ...(source === '显式' && { previous_response_id: 'resp_base' }),
+              });
+              if (!complete && !same && source === '显式') {
+                expect(terminal).toMatchObject(rejected);
+                expect(sent).toHaveLength(0);
+                const resumed = await exchange(path, 11, { previous_response_id: 'resp_base', input });
+                expect(resumed.sent).toMatchObject([{ previous_response_id: 'resp_base', input }]);
+                return;
+              }
+              const delta = same && source !== '无';
+              const history = replace ? input : [...prefix, ...input];
+              expect(terminal.type).toBe('response.completed');
+              expect(sent).toHaveLength(1);
+              expect(sent[0].previous_response_id).toBe(delta ? 'resp_base' : undefined);
+              expect(sent[0].input).toEqual(delta ? input : history);
+              await checkNext(complete || replace ? history : null);
+            });
+          });
+
+          it.each([true, false])('首轮缓存 ID 被拒绝，去掉 ID 后工具配对完整为 %s', async (paired) => {
+            await reconnect();
+            const input = paired ? replay : [toolResult];
+            const { terminal, sent } = await exchange(path, 11, { input }, missing, completed);
+            expect(terminal.type).toBe('response.completed');
+            expect(sent).toMatchObject([{ previous_response_id: 'resp_base', input }, { input }]);
+            expect(sent[1].previous_response_id).toBeUndefined();
+            await checkNext(paired ? input : null);
+          });
+
+          it('首轮去掉 ID 仍找不到响应时，可向恢复的原通道再次显式续接', async () => {
+            const body = { input: [toolResult], previous_response_id: 'resp_outside' };
+            const failed = await exchange(path, 11, body, missing);
+            expect(failed.terminal).toMatchObject(rejected);
+            expect(failed.sent).toEqual([expect.objectContaining(body), expect.objectContaining({ input: body.input })]);
+            expect(failed.sent[1].previous_response_id).toBeUndefined();
+            const retried = await exchange(path, 11, body);
+            expect(retried.sent).toMatchObject([body]);
+            await checkNext(null);
+          });
+
+          it('后续实际续接外部 ID 后不能在其他通道重建历史', async () => {
+            await begin(true, false);
+            const { sent } = await exchange(path, 11, { previous_response_id: 'resp_outside', input: [user('branch')] });
+            expect(sent).toMatchObject([{ previous_response_id: 'resp_outside', input: [user('branch')] }]);
+            await checkNext(null);
+          });
+
+          it.each(['error', 'incomplete'])('整段补发返回 %s 后仍可再次补发、增量续接和换路', async (status) => {
+            await begin(false, true);
+            const failed = await exchange(path, 11, { input: [user('discard')] }, status === 'error'
+              ? { type: 'error', status: 403, error: { message: 'forbidden' } }
+              : { type: 'response.incomplete', response: { id: 'resp_bad', status, model, output: [answer('partial')] } });
+            expect(failed.terminal.type).toBe(status === 'error' ? 'error' : 'response.incomplete');
+            expect(failed.sent[0].input).toEqual([user('discard')]);
+            const retried = await exchange(path, 11, { input: replay }, initial);
+            expect(retried.sent[0].previous_response_id).toBeUndefined();
+            expect(retried.sent[0].input).toEqual(replay);
+            const next = await exchange(path, 11, { previous_response_id: 'resp_base', input: [user('continue')] });
+            expect(next.sent).toMatchObject([{ previous_response_id: 'resp_base', input: [user('continue')] }]);
+            await checkNext([...replay, call, user('continue')]);
+          });
+        });
+
+        it.each(['WebSocket 回退 HTTP', '普通 HTTP'])('%s 缺少本地文件时如实返回文件错误，停止派发并仅记一次失败', async (path) => {
+          const fileId = 'file-metapi-deleted';
+          const file = { type: 'input_file', file_id: fileId };
+          const lookup = vi.spyOn(await import('../../services/proxyFileStore.js'), 'getProxyFileByPublicIdForOwner')
+            .mockResolvedValue(null);
+          onTestFinished(() => lookup.mockRestore());
+          const payload = { error: { message: 'file not found: ' + fileId, type: 'not_found_error' } };
+          if (path === 'WebSocket 回退 HTTP') {
+            lookup.mockResolvedValueOnce({
+              publicId: fileId, ownerType: 'global_proxy_token', ownerId: 'global', filename: 'sample.txt',
+              mimeType: 'text/plain', purpose: null, contentBase64: 'eA==', byteSize: 1, sha256: '',
+              createdAt: null, updatedAt: null, deletedAt: null,
+            });
+            const start = await exchange('HTTP', 11, { input: [user('read'), file] }, initial);
+            expect(start.terminal.type).toBe('response.completed');
+            expect(start.sent[0].input).toMatchObject([user('read'), { type: 'input_file', file_data: expect.any(String) }]);
+            await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+            logValues.mockClear();
+            fetchMock.mockReset().mockResolvedValueOnce(Response.json(missing, { status: 400 }));
+            selectChannelMock.mockReturnValueOnce(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }))
+              .mockImplementationOnce(() => {
+                siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+                return createSelectedChannel({ siteUrl: upstreamSiteUrl });
+              });
+            expect(await sendTurn({ previous_response_id: 'resp_base', input: [toolResult] }))
+              .toEqual({ type: 'error', status: 404, ...payload });
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+          } else {
+            const response = await app.inject({
+              method: 'POST', url: '/v1/responses', headers: { authorization: 'Bearer sk-global-proxy-token' },
+              payload: { model, input: [user('read'), file] },
+            });
+            expect(response.statusCode).toBe(404);
+            expect(response.json()).toEqual(payload);
+            expect(fetchMock).not.toHaveBeenCalled();
+          }
+          expect(logValues).toHaveBeenCalledTimes(1);
+          expect(logValues.mock.calls[0][0]).toMatchObject({ status: 'failed', httpStatus: 404 });
+          expect(endpointUpdate).not.toHaveBeenCalled();
+          expect(recordFailureMock).not.toHaveBeenCalled();
+          expect(selectNextChannelMock).not.toHaveBeenCalled();
+        });
+      });
+
       function rejectOnce(transport: 'WebSocket' | 'HTTP') {
         const http = transport === 'HTTP';
         selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: http ? rejectedUpgradeSiteUrl : upstreamSiteUrl }));

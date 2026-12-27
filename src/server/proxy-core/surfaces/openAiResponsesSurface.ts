@@ -14,9 +14,7 @@ import { openAiResponsesTransformer } from '../../transformers/openai/responses/
 import { applyResponsesStorePolicy } from '../../transformers/openai/responses/codexCompatibility.js';
 import {
   isResponsesPreviousResponseNotFoundError,
-  shouldInferResponsesPreviousResponseId,
   stripResponsesPreviousResponseId,
-  withResponsesPreviousResponseId,
 } from '../../transformers/openai/responses/continuation.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
@@ -50,7 +48,6 @@ import { runCodexHttpSessionTask } from '../runtime/codexHttpSessionQueue.js';
 import {
   buildCodexSessionResponseStoreKey,
   clearCodexSessionResponseId,
-  getCodexSessionResponseId,
   rememberCodexSessionResponseId,
 } from '../runtime/codexSessionResponseStore.js';
 import {
@@ -66,7 +63,7 @@ import {
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { validateExternalResponsesHttpRequest } from '../responsesPreflight.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
-import { PreviousResponseNotFoundError, requireCompleteInput } from '../responsesContinuation.js';
+import { prepareResponsesContinuation, PreviousResponseNotFoundError, requireCompleteInput } from '../responsesContinuation.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
@@ -433,13 +430,19 @@ export async function handleOpenAiResponsesSurfaceRequest(
         normalizedResponsesBody.generate = false;
       }
       const beforeFiles = normalizedResponsesBody;
+      const rejectInputFile = async (error: ProxyInputFileResolutionError) => {
+        await failureToolkit.log({
+          selected, modelRequested: requestedModel, status: 'failed', httpStatus: error.statusCode, isStream,
+          latencyMs: Date.now() - requestStartedAtMs, errorMessage: error.message, retryCount, usageSource: 'unknown',
+        });
+        await finalizeDebugFailure(error.statusCode, error.payload);
+        return reply.code(error.statusCode).send(error.payload);
+      };
       if (owner) {
         try {
           normalizedResponsesBody = await resolveResponsesBodyInputFiles(normalizedResponsesBody, owner);
         } catch (error) {
-          if (error instanceof ProxyInputFileResolutionError) {
-            return reply.code(error.statusCode).send(error.payload);
-          }
+          if (error instanceof ProxyInputFileResolutionError) return rejectInputFile(error);
           throw error;
         }
       }
@@ -529,20 +532,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
         });
         const buildEndpointRequest = (endpoint: 'chat' | 'messages' | 'responses', responsesBody = normalizedResponsesBody) => {
           const upstreamStream = isStream || (forceResponsesUpstreamStream && endpoint === 'responses');
-          const responsesOriginalBody = (
-            endpoint === 'responses'
-            && isCodexSite
-            && codexSessionStoreKey
-            && !websocketFallback?.history
-            && shouldInferResponsesPreviousResponseId(
-              responsesBody,
-              getCodexSessionResponseId(codexSessionStoreKey),
-            )
-          )
-            ? withResponsesPreviousResponseId(
-              responsesBody,
-              getCodexSessionResponseId(codexSessionStoreKey)!,
-            )
+          const responsesOriginalBody = endpoint === 'responses' && codexSessionStoreKey && !websocketFallback?.history
+            ? prepareResponsesContinuation(responsesBody, codexSessionStoreKey)
             : responsesBody;
           const endpointRequest = buildUpstreamEndpointRequest({
             endpoint,
@@ -599,6 +590,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           targetUrl?: string,
           signal?: AbortSignal,
         ) => {
+          websocketFallback?.onDispatch(endpointRequest.body);
           if (!isCodexSite || !endpointRequest.path.startsWith('/responses')) {
             return baseDispatchRequest(endpointRequest, targetUrl, signal);
           }
@@ -669,7 +661,13 @@ export async function handleOpenAiResponsesSurfaceRequest(
               let retryBody = ctx.request.body;
               if (fullInput) {
                 const fullBody = { ...beforeFiles, input: openAiResponsesTransformer.inbound.normalizeInput(fullInput) };
-                const resolved = owner ? await resolveResponsesBodyInputFiles(fullBody, owner) : fullBody;
+                const resolved = owner ? await resolveResponsesBodyInputFiles(fullBody, owner).catch((error: unknown) => {
+                  if (!(error instanceof ProxyInputFileResolutionError)) throw error;
+                  // 本地文件缺失与上游地址无关，跳过端点健康记录和轮换。
+                  throw new SiteApiEndpointRequestError(error.message, {
+                    status: error.statusCode, addressIndependent: true, cause: error,
+                  });
+                }) : fullBody;
                 retryBody = buildEndpointRequest('responses', resolved).body;
                 // 兼容重试也可能沿用这份正文，调试记录不能保存恢复用的对话历史。
                 restoredHistory = true;
@@ -691,7 +689,9 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ctx.request = recoveredRequest;
               ctx.response = recoveredResponse;
               ctx.rawErrText = await readRuntimeResponseText(recoveredResponse).catch(() => 'unknown error');
-              if (restoredHistory && isResponsesPreviousResponseNotFoundError({ rawErrText: ctx.rawErrText })) return null;
+              if (websocketFallback && isResponsesPreviousResponseNotFoundError({ rawErrText: ctx.rawErrText })) {
+                throw new PreviousResponseNotFoundError();
+              }
             }
           }
           const compactFallbackEnabled = config.responsesCompactFallbackToResponsesEnabled;
@@ -1291,6 +1291,9 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	        return reply.send(downstreamData);
 	      } catch (err: any) {
           if (err instanceof PreviousResponseNotFoundError) return rejectContinuation(err);
+          if (err instanceof SiteApiEndpointRequestError && err.cause instanceof ProxyInputFileResolutionError) {
+            return rejectInputFile(err.cause);
+          }
 	        clearSurfaceStickyChannel({
 	          stickySessionKey,
 	          selected,

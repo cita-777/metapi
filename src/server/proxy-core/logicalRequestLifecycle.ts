@@ -22,6 +22,7 @@ export class LogicalRequestError extends Error {
 export type LogicalRequestLifecycle = ReturnType<typeof createLogicalRequestLifecycle>;
 type WebsocketHttpFallback = {
   history?: WebsocketTurnHistory;
+  onDispatch: (body: Record<string, unknown>) => void;
   selectChannel: (selected: NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>) => Record<string, unknown> | null;
 };
 const context = new AsyncLocalStorage<LogicalRequestLifecycle>();

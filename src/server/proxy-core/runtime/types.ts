@@ -1,7 +1,7 @@
 import type WebSocket from 'ws';
 
 export type CodexWebsocketRuntimeSendInput = {
-  onDispatch?: (recovered: boolean) => void;
+  onDispatch?: (recovered: boolean, body: Record<string, unknown>) => void;
   /** 有本地历史时由调用方处理续接，仅在上游拒绝 ID 后重建完整请求。 */
   buildRequestWithHistory?: () => Record<string, unknown>;
   signal?: AbortSignal;

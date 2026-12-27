@@ -5,11 +5,10 @@ import { asFiniteNumber } from '../../shared/numbers.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
 import { awaitRequestOperation, combineRequestSignal } from '../logicalRequestLifecycle.js';
+import { prepareResponsesContinuation } from '../responsesContinuation.js';
 import {
   isResponsesPreviousResponseNotFoundError,
-  shouldInferResponsesPreviousResponseId,
   stripResponsesPreviousResponseId,
-  withResponsesPreviousResponseId,
 } from '../../transformers/openai/responses/continuation.js';
 import {
   buildCodexWebsocketHandshakeHeaders,
@@ -18,7 +17,6 @@ import {
 } from './codexWebsocketHeaders.js';
 import {
   clearCodexSessionResponseId,
-  getCodexSessionResponseId,
   rememberCodexSessionResponseId,
 } from './codexSessionResponseStore.js';
 import { createCodexWebsocketSessionStore } from './codexWebsocketSessionStore.js';
@@ -206,17 +204,6 @@ function clearSessionSocket(session: CodexWebsocketSession, socket: WebSocket): 
   session.socketUrl = null;
 }
 
-function buildContinuationAwareRuntimeBody(
-  sessionId: string,
-  body: Record<string, unknown>,
-): Record<string, unknown> {
-  const rememberedResponseId = getCodexSessionResponseId(sessionId);
-  if (!shouldInferResponsesPreviousResponseId(body, rememberedResponseId)) {
-    return body;
-  }
-  return withResponsesPreviousResponseId(body, rememberedResponseId);
-}
-
 async function ensureSessionSocket(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput,
@@ -298,7 +285,7 @@ async function sendSessionRequestAttempt(
   try {
     await new Promise<void>((resolve, reject) => {
       const payload = JSON.stringify(buildCodexWebsocketRequestBody(input.body));
-      input.onDispatch?.(input.recovered);
+      input.onDispatch?.(input.recovered, input.body);
       socket.send(payload, (error) => {
         if (error) reject(error);
         else resolve();
@@ -346,7 +333,7 @@ async function sendSessionRequest(
 ): Promise<CodexWebsocketRuntimeResult> {
   let currentBody = input.buildRequestWithHistory
     ? input.body
-    : buildContinuationAwareRuntimeBody(session.sessionId, input.body);
+    : prepareResponsesContinuation(input.body, session.sessionId);
   let previousResponseRecoveryTried = false;
 
   for (;;) {
