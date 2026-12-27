@@ -22,12 +22,11 @@ export function sanitizeCompactResponsesRequestBody(
     sitePlatform?: string;
   },
 ): Record<string, unknown> {
+  const fields = ['stream', 'stream_options'];
+  if (shouldStripCompactResponsesStore(options?.sitePlatform)) fields.push('store');
+  if (!fields.some((key) => Object.hasOwn(body, key))) return body;
   const next = { ...body };
-  delete next.stream;
-  delete next.stream_options;
-  if (shouldStripCompactResponsesStore(options?.sitePlatform)) {
-    delete next.store;
-  }
+  for (const key of fields) delete next[key];
   return next;
 }
 

@@ -430,9 +430,9 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 目前只对普通 API Key 的请求生效。Chat、Responses、Messages 和公开 Gemini 在实际调用相同协议时，保留解压后的原始 JSON，包括空白和未知字段。也支持 Responses compact、Messages 和 Gemini 计数请求。映射模型时只改模型名，Gemini 优先改路径。响应仍由原流程处理。
 
-原样转发会保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language` 和当前协议支持的客户端标识。Messages 保留 Anthropic、Claude 和 SDK 标识，Responses 保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随 Responses（含 compact）转发。Chat 沿用常规 Chat 的会话、轮次和 beta 字段。公开 Gemini 保留 `x-goog-api-client`，不会把客户端的 `x-goog-user-project` 计费项目转给上游。上游鉴权由站点凭据重建。
+原样转发会保留客户端提供的 `User-Agent`、`Accept`、`Accept-Language` 和当前协议支持的客户端标识，站点平台要求固定的请求头除外。Messages 保留 Anthropic、Claude 和 SDK 标识，Responses 保留 OpenAI、ChatGPT、SDK 和 Codex 标识。OpenAI 的组织与项目头仅随 Responses（含 compact）转发。Chat 沿用常规 Chat 的会话、轮次和 beta 字段。公开 Gemini 保留 `x-goog-api-client`，不会把客户端的 `x-goog-user-project` 计费项目转给上游。上游鉴权由站点凭据重建。
 
-命中改写规则、需要解析文件、续接会话、转换协议或改变流式形态时，自动使用常规处理。服务等级被规范化（例如 `fast` 改为 `priority`）或命中服务等级规则时，也使用常规处理。
+命中改写规则、需要解析文件、续接会话、转换协议或改变流式形态时，自动使用常规处理。服务等级被规范化（例如 `fast` 改为 `priority`）、命中服务等级规则，或原文中的字段不符合站点平台的固定要求时，也使用常规处理。
 
 上游拒绝请求后，已有兼容规则仍可重发。使用日志详情按发送顺序显示每次的正文处理方式，重试原因则去重后汇总显示。
 

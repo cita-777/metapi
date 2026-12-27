@@ -295,6 +295,48 @@ it('强制转换流式形态时按关闭开关的方式发送', async () => {
   expect(hash(sent[1].bytes)).toBe(hash(sent[0].bytes));
 });
 
+it.each([
+  ['sub2api', { store: false }, 'policy'],
+  ['sub2api', {}, 'original'],
+  ['codex', { store: true }, 'policy'],
+  ['codex', {}, 'original'],
+  ['openai', { stream: false }, 'policy'],
+  ['openai', { stream_options: { include_usage: true } }, 'policy'],
+  ['openai', { store: true }, 'original'],
+] as const)('%s compact 收到 %o 时按 %s 发送并遵守站点的 Accept 要求', async (platform, fields, mode) => {
+  const { key, logs } = await fixture('responses', true, model, platform);
+  const text = JSON.stringify({ model, input: [], extension: 1, ...fields }, null, 2);
+  await post(key.key, '/v1/responses/compact', text, '', { accept: 'text/event-stream' });
+  expect(sent).toHaveLength(1);
+  const [{ bytes, headers }] = sent;
+  expect(headers.accept).toBe(platform === 'openai' ? 'text/event-stream' : 'application/json');
+  if (mode === 'original') expect(bytes.toString()).toBe(text);
+  else {
+    const body = JSON.parse(bytes.toString());
+    for (const field of Object.keys(fields)) expect(body).not.toHaveProperty(field);
+  }
+  expect(parseProxyLogMetadata((await logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: mode }]);
+});
+
+it.each([
+  ['sub2api', false, 'original'],
+  ['sub2api', true, 'policy'],
+  ['sub2api', undefined, 'policy'],
+  ['codex', false, 'original'],
+  ['codex', true, 'policy'],
+  ['codex', undefined, 'policy'],
+  ['openai', true, 'original'],
+] as const)('%s 普通 Responses 收到 store=%s 时按 %s 发送', async (platform, store, mode) => {
+  const { key, logs } = await fixture('responses', true, model, platform);
+  const text = JSON.stringify({ model, input: [], stream: true, store, extension: 1 }, null, 2);
+  await post(key.key, '/v1/responses', text);
+  expect(sent).toHaveLength(1);
+  if (mode === 'original') expect(sent[0].bytes.toString()).toBe(text);
+  else expect(JSON.parse(sent[0].bytes.toString())).toHaveProperty('store', false);
+  await vi.waitFor(async () => expect(await logs()).toHaveLength(1));
+  expect(parseProxyLogMetadata((await logs())[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: mode }]);
+});
+
 it('账户有 OAuth 身份时使用原凭据流程', async () => {
   const { db, schema } = await import('../../db/index.js');
   for (const enabled of [false, true]) {
