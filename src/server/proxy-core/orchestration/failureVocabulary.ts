@@ -66,3 +66,7 @@ export function isModelUnsupportedErrorMessage(rawMessage?: string | null): bool
 export function isProtocolEndpointFailureMessage(rawMessage?: string | null): boolean {
   return matchesAnyFailurePattern(PROTOCOL_ENDPOINT_FAILURE_PATTERNS, rawMessage);
 }
+
+export function isApiKeyRejectionResponse(status: number, body: string): boolean {
+  return status === 401 || status === 403 || (status === 400 && body.includes('API_KEY_INVALID'));
+}

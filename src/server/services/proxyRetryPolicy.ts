@@ -1,11 +1,13 @@
 import { requestCanRetry } from '../proxy-core/logicalRequestLifecycle.js';
 import {
+  isApiKeyRejectionResponse,
   isModelUnsupportedErrorMessage,
   matchesAnyFailurePattern,
   NON_RETRYABLE_REQUEST_PATTERNS,
   PROTOCOL_ENDPOINT_FAILURE_PATTERNS,
   RETRYABLE_TIMEOUT_PATTERNS,
 } from '../proxy-core/orchestration/failureVocabulary.js';
+import { asRecord, parseRecordOrEmpty } from '../shared/values.js';
 
 export { RETRYABLE_TIMEOUT_PATTERNS };
 
@@ -40,16 +42,26 @@ const SAME_SITE_ENDPOINT_ABORT_PATTERNS: RegExp[] = [
   ...RETRYABLE_TIMEOUT_PATTERNS,
 ];
 
-export function shouldRetryProxyRequest(status: number, upstreamErrorText?: string | null): boolean {
-  if (!requestCanRetry()) return false;
+function isRetryableProxyFailure(status: number, upstreamErrorText?: string | null): boolean {
   if (status >= 500) return true;
   if (status === 408 || status === 409 || status === 425 || status === 429) return true;
   if (status === 401 || status === 403) return true;
   if (isModelUnsupportedErrorMessage(upstreamErrorText)) return true;
   if (matchesAnyFailurePattern(NON_RETRYABLE_REQUEST_PATTERNS, upstreamErrorText)) return false;
-  if (matchesAnyFailurePattern(RETRYABLE_CHANNEL_LOCAL_PATTERNS, upstreamErrorText)) return true;
-  if (status === 400 || status === 404 || status === 422) return false;
-  return false;
+  return matchesAnyFailurePattern(RETRYABLE_CHANNEL_LOCAL_PATTERNS, upstreamErrorText);
+}
+
+export function shouldRetryProxyRequest(status: number, upstreamErrorText?: string | null): boolean {
+  return requestCanRetry() && isRetryableProxyFailure(status, upstreamErrorText);
+}
+
+/** 请求终止和路径不存在同样可能禁止重试，不能据此判定为参数错误。 */
+export function isProxyRequestParameterError(status: number, upstreamErrorText: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  // Gemini 的地区或计费前置条件由当前通道决定。
+  if (status === 400 && asRecord(parseRecordOrEmpty(upstreamErrorText).error)?.status === 'FAILED_PRECONDITION') return false;
+  return !isApiKeyRejectionResponse(status, upstreamErrorText)
+    && !isRetryableProxyFailure(status, upstreamErrorText);
 }
 
 export function shouldAbortSameSiteEndpointFallback(status: number, upstreamErrorText?: string | null): boolean {

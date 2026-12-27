@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { requireProjectNode } from './node-version-check.mjs';
 
-export function parseArgs([mode, ...args], workers = '2') {
+export function parseArgs([mode, ...args], workers) {
   if (mode !== 'changed' && mode !== 'related') {
     throw new Error('请选择 changed 或 related 模式。');
   }
@@ -13,7 +13,7 @@ export function parseArgs([mode, ...args], workers = '2') {
   if (mode === 'related' && (!files[0]?.trim() || files[0].startsWith('-'))) {
     throw new Error('请指定文件：npm run test:related -- <文件> [-- Vitest 参数]');
   }
-  if (!/^[1-9]\d*$/.test(workers) || !Number.isSafeInteger(Number(workers))) {
+  if (workers !== undefined && (!/^[1-9]\d*$/.test(workers) || !Number.isSafeInteger(Number(workers)))) {
     throw new Error('METAPI_TEST_WORKERS 必须是正整数。');
   }
   return { mode, files, extra, workers };
@@ -22,7 +22,8 @@ export function parseArgs([mode, ...args], workers = '2') {
 export function buildVitestArgs({ mode, files, extra, workers }, base) {
   // Vitest 4.1.12 实测：--changed <SHA> 包含分支提交、已暂存、未暂存和未被忽略的未跟踪文件。
   const command = mode === 'changed' ? ['run', '--changed', base] : ['related', '--run'];
-  return [...command, ...files, `--maxWorkers=${workers}`, ...extra];
+  const limit = workers === undefined ? [] : [`--maxWorkers=${workers}`];
+  return [...command, ...files, ...limit, ...extra];
 }
 
 function mergeBase() {

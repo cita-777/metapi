@@ -24,6 +24,20 @@ describe('repo drift check', () => {
       .toEqual(['merged-platform-alias', 'merged-platform-alias']);
   });
 
+  it('要求事件写入显式提供 createdAt，允许属性简写并排除测试数据', () => {
+    write('src/server/services/events.ts', [
+      'db.insert(schema.events).values({ title: "createdAt" });',
+      'tx.insert(schema.events).values({ createdAt: null });',
+      'db.insert(events).values(values);',
+      'db.insert(schema.events).values({ createdAt });',
+      'tx.insert(schema.events).values({\n  createdAt: formatUtcSqlDateTime(new Date()),\n});',
+      'db.insert(schema.settings).values({ key: "example" });',
+    ].join('\n'));
+    write('src/server/services/events.test.ts', 'db.insert(schema.events).values({});');
+    expect(runRepoDriftCheck({ root }).violations.map(({ ruleId, line }) => [ruleId, line]))
+      .toEqual([['event-created-at', 1], ['event-created-at', 2], ['event-created-at', 3]]);
+  });
+
   it('检查服务端共享工具的定义归属，允许导入和注释', () => {
     write('src/server/shared/values.ts', 'export function isRecord(value: unknown) { return !!value; }');
     write('src/server/shared/wrong.ts', 'const cloneJson = <T>(value: T) => value;');

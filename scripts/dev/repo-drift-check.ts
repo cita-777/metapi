@@ -146,6 +146,35 @@ function checkHelperDefinitions(rule: HelperOwnerRule, ast: ts.SourceFile): Drif
   return findings;
 }
 
+function checkEventInserts(ast: ts.SourceFile): DriftMatch[] {
+  const findings: DriftMatch[] = [];
+  function visit(node: ts.Node): void {
+    ts.forEachChild(node, visit);
+    if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)
+      || node.expression.name.text !== 'insert') return;
+    const [table] = node.arguments;
+    if (!table || (ts.isPropertyAccessExpression(table) ? table.name.text : table.getText(ast)) !== 'events') return;
+
+    const values = node.parent;
+    const row = ts.isPropertyAccessExpression(values) && values.name.text === 'values'
+      && ts.isCallExpression(values.parent) ? values.parent.arguments[0] : undefined;
+    const hasTimestamp = row && ts.isObjectLiteralExpression(row) && row.properties.some((field) => {
+      if (ts.isShorthandPropertyAssignment(field)) return field.name.text === 'createdAt';
+      return ts.isPropertyAssignment(field) && (ts.isIdentifier(field.name) || ts.isStringLiteral(field.name))
+        && field.name.text === 'createdAt' && !['null', 'undefined', "''", '""'].includes(field.initializer.getText(ast));
+    });
+    if (!hasTimestamp) {
+      findings.push({
+        ruleId: 'event-created-at', file: ast.fileName,
+        line: ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1,
+        message: '写入事件时请在 values 中显式传入 createdAt', excerpt: node.getText(ast),
+      });
+    }
+  }
+  visit(ast);
+  return findings;
+}
+
 function normalizeRelativePath(root: string, fullPath: string): string {
   return relative(root, fullPath).replaceAll('\\', '/');
 }
@@ -444,6 +473,9 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
       escapeHatches.set(file, findEscapeHatches(readSource(file), ast));
     }
     if (!isNonTestSource(file)) matches.push(...checkTestRules(ast()));
+    if (file.startsWith('src/server/') && isNonTestSource(file) && readSource(file).includes('events')) {
+      matches.push(...checkEventInserts(ast()));
+    }
     for (const rule of HELPER_OWNER_RULES) {
       if (file.startsWith(rule.scope) && rule.namePattern.test(readSource(file))) {
         matches.push(...checkHelperDefinitions(rule, ast()));

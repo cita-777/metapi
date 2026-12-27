@@ -11,7 +11,7 @@
 | 检查当前分支 | `npm run test:changed` | 从 `git merge-base origin/main HEAD` 得到的提交开始，包含已暂存、未暂存及未被忽略的未跟踪文件。找不到基点时先运行 `git fetch origin main`。 |
 | 已知改动源文件 | `npm run test:related -- src/web/v2g/src/lib/utils.ts` | 由 Vitest 依赖图选测，可传多个文件。改动 `package.json` 等文件可能让 `--changed` 触发全量测试，此时可按具体源文件选测。 |
 
-初始化和定向测试都会先核对 Node.js 主版本。不匹配时按提示用 `fnm use`、`nvm use` 或 `fnm exec` 切换。定向测试默认两个 worker，可用正整数环境变量 `METAPI_TEST_WORKERS` 调整。给 Vitest 追加参数时，先用 `--` 分隔，例如 `npm run test:changed -- -- --reporter=verbose`（第一个 `--` 由 npm 消费）。
+初始化和定向测试都会先核对 Node.js 主版本。不匹配时按提示用 `fnm use`、`nvm use` 或 `fnm exec` 切换。定向测试默认由 Vitest 决定并行度，可用正整数环境变量 `METAPI_TEST_WORKERS` 调整。给 Vitest 追加参数时，先用 `--` 分隔，例如 `npm run test:changed -- -- --reporter=verbose`（第一个 `--` 由 npm 消费）。
 
 ## CI 跑哪些检查
 
