@@ -1,5 +1,8 @@
 {
   "extends": "./tsconfig.web.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/tsbuildinfo/web-test.tsbuildinfo"
+  },
   "include": ["src/web/**/*.test.ts", "src/web/**/*.test.tsx", "src/web/**/*.d.ts"],
   "exclude": ["node_modules", "dist"]
 }
