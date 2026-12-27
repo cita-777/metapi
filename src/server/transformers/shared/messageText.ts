@@ -53,8 +53,8 @@ export function extractTextAndReasoning(
   return { content: parsed.content + tail.content, reasoning: parsed.reasoning + tail.reasoning };
 }
 
-export function readRawMessageText(value: unknown) {
-  return extractParts(value, 'mixed', (content) => ({ content, reasoning: '' }));
+export function readRawMessageText(value: unknown, format: MessageTextFormat = 'mixed') {
+  return extractParts(value, format, (content) => ({ content, reasoning: '' }));
 }
 
 function extractParts(

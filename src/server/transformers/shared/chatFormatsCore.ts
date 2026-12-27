@@ -215,9 +215,12 @@ export function extractChatChoiceText(
   const direct = readChatReasoning(primary) || readChatReasoning(secondary) || readChatReasoning(choice);
   const text = getChatMessageContent(primary) || getChatMessageContent(secondary)
     || choice.content || choice.text || choice.completion || choice.output_text;
-  // 部分上游在同一增量里把推理回显到正文。整包回答即使与推理相同也要保留。
-  if (stream && direct && text === direct) return { content: '', reasoning: direct, hasText: true };
-  const parsed = extractTextAndReasoning(text, format, stream);
+  // 在解析标签前过滤同一增量里的推理回显，避免回显的标签前缀影响下一片。整包回答仍保留原文。
+  const content = stream && direct && Array.isArray(text)
+    ? readRawMessageText(text.filter((part) => part?.type !== 'reasoning' && part?.type !== 'thinking'), format).content
+    : text;
+  if (stream && direct && content === direct) return { content: '', reasoning: direct, hasText: true };
+  const parsed = extractTextAndReasoning(content, format, stream);
   return { content: parsed.content, reasoning: direct || parsed.reasoning, hasText: !!text };
 }
 

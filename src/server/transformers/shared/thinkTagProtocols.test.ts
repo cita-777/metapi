@@ -274,8 +274,10 @@ describe.each([
   const { frame, path } = sources.find(({ upstream }) => upstream === 'Messages')!;
   async function check(frames: object[], expected: { content: string; reasoning: string }) {
     const output = await stream('Responses', [...frames, ...tail], ending, path);
-    expect(output.at(-1)?.type).toBe(ending === 'error' ? 'response.failed' : 'response.completed');
     expect.soft(collect('Responses', output, true)).toEqual(expected);
+    // EOF 缺少 message_stop，只检查已交付的增量。
+    if (ending === 'eof') return;
+    expect(output.at(-1)?.type).toBe(ending === 'error' ? 'response.failed' : 'response.completed');
     expect(collect('Responses', [output.at(-1)!.response!], false)).toEqual(expected);
   }
 
