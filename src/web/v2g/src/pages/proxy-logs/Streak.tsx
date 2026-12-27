@@ -1,5 +1,5 @@
-import { Link } from 'react-router-dom';
 import { useDomainResource } from '@/app/domainResources';
+import { GuardedLink } from '@/components/shared/ManagementUi';
 import { cn } from '@/lib/utils';
 import { api } from '../../../../api';
 import { logLamp } from './logPresentation';
@@ -22,7 +22,7 @@ export function Streak({ of, here, className }: {
   const failed = calls.filter((log) => logLamp(log) === 'error' || logLamp(log) === 'warn').length;
   const succeeded = calls.filter((log) => logLamp(log) === 'on').length;
   return (
-    <Link
+    <GuardedLink
       to={`/logs?${field}=${id}`}
       className={cn(
         'group flex w-fit flex-wrap items-center gap-x-3 gap-y-1.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -43,6 +43,6 @@ export function Streak({ of, here, className }: {
             ? `最近 ${calls.length} 次全部失败`
             : `最近 ${calls.length} 次失败了 ${failed} 次`}
       </span>
-    </Link>
+    </GuardedLink>
   );
 }

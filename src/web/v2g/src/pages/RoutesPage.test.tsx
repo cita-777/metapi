@@ -827,6 +827,7 @@ describe('编辑路由', () => {
   it('稳定优先按顺位轮转，可拖动分档，各档共用整条路由的占比', async () => {
     serve([three({ routingStrategy: 'stable_first' })]);
     const { editor } = await openEditor('/routes?edit=7');
+    expect(editor.getByText('优先使用近期成功率高的站点，健康站点按优先级轮转')).toBeTruthy();
     expect(editor.queryByText(/不看优先级|P0 都不可用时使用/)).toBeNull();
     expect(editor.getByText('拖通道改优先级')).toBeTruthy();
     expect(editor.queryByRole('spinbutton')).toBeNull();

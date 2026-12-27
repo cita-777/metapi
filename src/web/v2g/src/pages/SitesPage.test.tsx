@@ -181,6 +181,28 @@ describe('从地址打开', () => {
   });
 });
 
+it.each([
+  ['远山', '编辑站点', '站点名称', '/logs?siteId=2'],
+  ['远山账号', '编辑', '连接名称', '/logs?accountId=21'],
+])('改过%s的名称后点最近调用，先确认再去对应日志', async (name, action, field, destination) => {
+  const page = open();
+  server.on({
+    'GET /api/sites/checkin-presets': [],
+    'GET /api/sites/:id/disabled-models': { models: [] },
+    'GET /api/stats/proxy-logs': { items: [1, 2, 3, 4].map((id) => ({ id, status: 'success' })) },
+  });
+  await wall();
+  await chooseFromMenu(name, action);
+  const editor = within(await screen.findByRole('dialog'));
+  const path = page.address();
+  fireEvent.change(editor.getByLabelText(field), { target: { value: '新名称' } });
+  fireEvent.click(await editor.findByRole('link', { name: '最近 4 次都成功了' }));
+  expect(page.address()).toBe(path);
+  await confirmWith('不保存');
+  await waitFor(() => expect(page.address()).toBe(destination));
+  expect(server.writes()).toEqual([]);
+});
+
 it('站点添加好后接着填写它的凭据', async () => {
   const page = open('/sites', { sites: [], accounts: [] });
   await screen.findByText('还没有站点');

@@ -100,7 +100,7 @@ export const STRATEGIES: Record<Strategy, { label: string; desc: string }> = {
   },
   stable_first: {
     label: '稳定优先',
-    desc: '优先使用近期成功率高的站点，不看优先级',
+    desc: '优先使用近期成功率高的站点，健康站点按优先级轮转',
   },
 };
 

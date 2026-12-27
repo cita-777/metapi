@@ -898,7 +898,6 @@ export const routingTranslations: Record<string, string> = {
   '只有一条通道，它不可用时请求会失败': 'There is only one channel, so requests fail when it is unavailable',
   '按哪个模型计算占比': 'Model used to calculate shares',
   '没有算出占比': "Couldn't calculate shares",
-  '优先使用近期成功率高的站点，不看优先级': 'Prefers sites with a high recent success rate, ignoring priority',
   '对外名称、图标、模型映射': 'Public name, icon, model mapping',
   '指定了图标': 'Icon set',
   '模型映射': 'Model mapping',

@@ -592,9 +592,7 @@ export function RouteInspector({
                   </SegmentedControlItem>
                 ))}
               </SegmentedControl>
-              <p className="cb-faint text-xs leading-5">
-                {mode === 'stable_first' ? '优先使用近期成功率高的站点，健康站点按优先级轮转' : ROUTE_MODES[mode].desc}
-              </p>
+              <p className="cb-faint text-xs leading-5">{ROUTE_MODES[mode].desc}</p>
             </div>
 
             {/* 合并路由的通道在来源路由里维护，这里只展示。 */}

@@ -355,6 +355,14 @@ describe('使用日志', () => {
 });
 
 describe('最近调用的结果', () => {
+  it('在编辑器外点最近调用直接前往该连接的日志', async () => {
+    serve(page(many));
+    const view = renderPage(<Streak of={{ accountId: 1 }} />);
+    fireEvent.click(await screen.findByRole('link', { name: '最近 6 次都成功了' }));
+    await waitFor(() => expect(view.address()).toBe('/logs?accountId=1'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   const success = log();
   const stopped = log({ status: 'failed', terminationReason: 'client_abort' });
   const failed = log({ status: 'failed', terminationReason: 'upstream_error' });

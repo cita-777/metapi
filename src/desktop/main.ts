@@ -176,7 +176,9 @@ async function createMainWindow() {
 
   attachDesktopUnloadGuard({
     webContents: mainWindow.webContents,
-    showMessageBoxSync: (options) => dialog.showMessageBoxSync(options),
+    showMessageBoxSync: (options) => mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showMessageBoxSync(mainWindow, options)
+      : dialog.showMessageBoxSync(options),
     onStay: () => {
       isQuitting = false;
     },
