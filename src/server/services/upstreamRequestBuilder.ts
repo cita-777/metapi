@@ -1,7 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
 import { asTrimmedString, isNonNullObject } from '../shared/values.js';
-import { headerValueToString, getInputHeader, withoutConnectionHeaders } from '../shared/headers.js';
+import { headerValueToString, getInputHeader, isCredentialHeader, withoutConnectionHeaders } from '../shared/headers.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { resolveProviderProfile } from '../proxy-core/providers/registry.js';
 import { config } from '../config.js';
@@ -83,7 +83,9 @@ const METAPI_INTERNAL_HEADER_BLOCKLIST = new Set([
   'x-metapi-responses-websocket-transport',
 ]);
 // 协议前缀只放行客户端元数据，不能据此转发下游的认证和来源信息。
-const PRIVATE_PROTOCOL_HEADER = /-(?:authorization|api-key|token|secret|cookie|forwarded(?:-for)?|real-ip|connecting-ip)$/;
+function isPrivateProtocolHeader(key: string) {
+  return isCredentialHeader(key) || /-(?:forwarded(?:-for)?|real-ip|connecting-ip)$/.test(key);
+}
 
 function shouldSkipPassthroughHeader(key: string): boolean {
   if (HOP_BY_HOP_HEADERS.has(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
@@ -132,7 +134,7 @@ function extractClaudePassthroughHeaders(
       || key.startsWith('x-claude-')
       || key.startsWith('x-stainless-')
     );
-    if (!shouldForward || PRIVATE_PROTOCOL_HEADER.test(key)) continue;
+    if (!shouldForward || isPrivateProtocolHeader(key)) continue;
 
     const value = headerValueToString(rawValue);
     if (!value) continue;
@@ -157,7 +159,7 @@ function extractResponsesPassthroughHeaders(
       || key.startsWith('chatgpt-')
       || key === 'originator'
     );
-    if (!shouldForward || PRIVATE_PROTOCOL_HEADER.test(key)) continue;
+    if (!shouldForward || isPrivateProtocolHeader(key)) continue;
 
     const value = headerValueToString(rawValue);
     if (!value) continue;

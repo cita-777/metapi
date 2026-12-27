@@ -262,16 +262,18 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
 });
 
 it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由策略并只计费一次', async () => {
-  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true });
+  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true, proxyGlobalConcurrencyLimit: 1 });
   const { getManagedDownstreamApiKeyByToken } = await import('../../services/downstreamApiKeyService.js');
   const upstream = Fastify({ forceCloseConnections: true });
   const sourceModel = 'matrix-answer';
-  const seen: Array<{ model: string; upstreamAuthOnly: boolean }> = [];
+  const seen: Array<{ model: string; upstreamAuthOnly: boolean; threadId?: string | string[]; unexpectedHeaders: string[] }> = [];
   upstream.get('/api/pricing', async () => ({ data: [{ model_name: sourceModel, model_ratio: 1, completion_ratio: 1 }] }));
   upstream.post<{ Body: { model: string } }>('/v1/responses', async ({ body, headers }, reply) => {
     seen.push({
       model: body.model,
       upstreamAuthOnly: headers.authorization === 'Bearer fake' && !headers['x-api-key'] && !headers['x-goog-api-key'],
+      threadId: headers['thread-id'],
+      unexpectedHeaders: ['content-encoding', 'x-metapi-responses-websocket-transport'].filter((name) => name in headers),
     });
     const response = {
       id: 'resp_test', object: 'response', model: body.model, status: 'completed',
@@ -284,7 +286,10 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
   const other = await harness.fixture('openai', [{ url, sourceModel }]);
   const current = await harness.fixture('openai', [{ url, sourceModel }]);
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
-    headers: { authorization: 'Bearer ' + current.key.key, 'x-api-key': other.key.key, 'x-goog-api-key': other.key.key },
+    headers: {
+      authorization: 'Bearer ' + current.key.key, 'x-api-key': other.key.key, 'x-goog-api-key': other.key.key,
+      'thread-id': 'ws-thread', 'content-encoding': 'gzip',
+    },
     finishRequest(request: ClientRequest) {
       request.setHeader('Connection', 'Upgrade, Authorization');
       request.end();
@@ -297,7 +302,7 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
     socket.send(JSON.stringify({ type: 'response.create', model: current.model, input: [{ role: 'user', content: 'ping' }] }));
     await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)));
     expect(events.at(-1)).toBe('response.completed');
-    expect(seen).toEqual([{ model: sourceModel, upstreamAuthOnly: true }]);
+    expect(seen).toEqual([{ model: sourceModel, upstreamAuthOnly: true, threadId: 'ws-thread', unexpectedHeaders: [] }]);
     await harness.expectBilledOnce(current, {
       channelId: current.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
     });
@@ -306,7 +311,10 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
     });
     const detail = await completedTrace(current.model);
     const logs = JSON.stringify([await current.logs(), detail]);
-    expect(JSON.parse(detail.trace.requestHeadersJson!)).toHaveProperty('x-metapi-responses-websocket-transport', '1');
+    const recorded = JSON.parse(detail.trace.requestHeadersJson!);
+    expect(recorded).toHaveProperty('thread-id', 'ws-thread');
+    expect(recorded).not.toHaveProperty('content-encoding');
+    expect(recorded).not.toHaveProperty('x-metapi-responses-websocket-transport');
     for (const token of [current.key.key, other.key.key]) expect(logs.includes(token)).toBe(false);
   } finally {
     socket.close();
