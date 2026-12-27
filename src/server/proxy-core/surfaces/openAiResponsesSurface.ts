@@ -25,7 +25,7 @@ import {
   recordUpstreamEndpointSuccess,
 } from '../../services/upstreamEndpointRuntimeMemory.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
-import { executeEndpointFlow, type BuiltEndpointRequest, type EndpointAttemptContext } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import { normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
@@ -588,9 +588,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
           isStream: isStream || forceResponsesUpstreamStream,
           requiresNativeResponsesFileUrl,
           sitePlatform: selected.site.platform,
-          dispatchRequest,
         });
-        const tryRecover = async (ctx: EndpointAttemptContext, sent: BuiltEndpointRequest) => {
+        const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, dispatchRetry, sent) => {
           // compact 已清除 stream。常规兼容候选可能补回该字段，先试一次清理后的请求。
           if (
             isCompactRequest
@@ -604,7 +603,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             && !isDeepStrictEqual(sent.body, ctx.request.body)
           ) {
             const retry = { ...ctx.request, retryReason: 'body' as const };
-            const response = await dispatchRequest(retry, ctx.targetUrl);
+            const response = await dispatchRetry(retry, ctx.targetUrl);
             if (response.ok) {
               return { upstream: response, upstreamPath: retry.path, request: retry, targetUrl: ctx.targetUrl };
             }
@@ -645,7 +644,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
                 retryReason: 'previous_response' as const,
                 body: previousResponseRecovery.body,
               };
-              const recoveredResponse = await dispatchRequest(recoveredRequest, ctx.targetUrl);
+              const recoveredResponse = await dispatchRetry(recoveredRequest, ctx.targetUrl);
               if (recoveredResponse.ok) {
                 return {
                   upstream: recoveredResponse,
@@ -699,7 +698,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               retryReason: 'compact' as const,
               body: recoveredBody,
             };
-            const recoveredResponse = await dispatchRequest(recoveredRequest);
+            const recoveredResponse = await dispatchRetry(recoveredRequest);
             if (recoveredResponse.ok) {
               return {
                 upstream: recoveredResponse,
@@ -711,8 +710,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
             ctx.response = recoveredResponse;
             ctx.rawErrText = await readRuntimeResponseText(recoveredResponse).catch(() => 'unknown error');
           }
-          return endpointStrategy.tryRecover(ctx);
-        };
+          return endpointStrategy.tryRecover(ctx, dispatchRetry);
+        });
 
         const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
         return executeEndpointFlow({

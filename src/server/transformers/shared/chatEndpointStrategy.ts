@@ -34,7 +34,7 @@ type CompatibilityRequest = {
   body: Record<string, unknown>;
 };
 
-type UpstreamResponse = Exclude<EndpointRecoverResult, null>['upstream'];
+type DispatchRequest = (request: CompatibilityRequest, targetUrl?: string) => Promise<UndiciResponse>;
 
 type CreateChatEndpointStrategyInput = {
   downstreamFormat: DownstreamFormat;
@@ -47,15 +47,11 @@ type CreateChatEndpointStrategyInput = {
     endpoint: CompatibilityEndpoint;
     forceNormalizeClaudeBody?: boolean;
   }) => CompatibilityRequest;
-  dispatchRequest: (
-    request: CompatibilityRequest,
-    targetUrl?: string,
-  ) => Promise<UpstreamResponse>;
 };
 
 export function createChatEndpointStrategy(input: CreateChatEndpointStrategyInput) {
   return {
-    async tryRecover(ctx: EndpointAttemptContext): Promise<EndpointRecoverResult> {
+    async tryRecover(ctx: EndpointAttemptContext, dispatchRequest: DispatchRequest): Promise<EndpointRecoverResult> {
       if (shouldRetryNormalizedMessagesBody({
         downstreamFormat: input.downstreamFormat,
         endpointPath: ctx.request.path,
@@ -67,7 +63,7 @@ export function createChatEndpointStrategy(input: CreateChatEndpointStrategyInpu
           forceNormalizeClaudeBody: true,
         });
         const retry = { ...normalizedClaudeRequest, retryReason: 'body' as const };
-        const normalizedResponse = await input.dispatchRequest(retry);
+        const normalizedResponse = await dispatchRequest(retry);
 
         if (normalizedResponse.ok) {
           return {
@@ -103,7 +99,7 @@ export function createChatEndpointStrategy(input: CreateChatEndpointStrategyInpu
         retryReason: 'media_type' as const,
         headers: minimalHeaders,
       };
-      const minimalResponse = await input.dispatchRequest(minimalRequest, ctx.targetUrl);
+      const minimalResponse = await dispatchRequest(minimalRequest, ctx.targetUrl);
 
       if (minimalResponse.ok) {
         return {

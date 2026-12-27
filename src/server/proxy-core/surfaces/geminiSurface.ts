@@ -16,7 +16,7 @@ import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
 import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
-import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
 import {
@@ -853,7 +853,6 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             endpoint,
             { forceNormalizeClaudeBody },
           ),
-          dispatchRequest,
         });
         const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
         const endpointResult = await executeEndpointFlow({
@@ -866,7 +865,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             request, selected, downstreamPath, requestedModel, model: actualModel, session: isGeminiCliDownstream,
           }),
           dispatchRequest,
-          tryRecover: endpointStrategy.tryRecover,
+          tryRecover: createEndpointRecovery(dispatchRequest, endpointStrategy.tryRecover),
           shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
             ctx.response.status,
             ctx.rawErrText || ctx.errText,

@@ -81,7 +81,6 @@ export function patchOriginalModel(
     if (nested === null || !isRecord(value)) return null;
     target = value;
     start = fieldStart(text, nested, 'model');
-    if (start === undefined) return target.model === undefined ? original : null;
     model = countTokensModelName(target.model, model);
   }
   if (start == null || text[start] !== '"' || typeof target.model !== 'string') return null;

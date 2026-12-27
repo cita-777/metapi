@@ -60,9 +60,13 @@ export type EndpointFlowResult =
   }
   | EndpointFlowFailure;
 
-export type ExecuteEndpointFlowInput = {
+type EndpointDispatchOptions = {
   siteUrl: string;
   proxyUrl?: string | null;
+  firstByteTimeoutMs?: number;
+};
+
+export type ExecuteEndpointFlowInput = EndpointDispatchOptions & {
   disableCrossProtocolFallback?: boolean;
   endpointCandidates: UpstreamEndpoint[];
   buildRequest: (endpoint: UpstreamEndpoint, endpointIndex: number) => BuiltEndpointRequest;
@@ -72,14 +76,51 @@ export type ExecuteEndpointFlowInput = {
     targetUrl: string,
     signal?: AbortSignal,
   ) => Promise<Awaited<ReturnType<typeof fetch>>>;
-  firstByteTimeoutMs?: number;
-  tryRecover?: (ctx: EndpointAttemptContext, sent: BuiltEndpointRequest) => Promise<EndpointRecoverResult>;
+  tryRecover?: (ctx: EndpointAttemptContext, sent: BuiltEndpointRequest, options: EndpointDispatchOptions) => Promise<EndpointRecoverResult>;
   shouldDowngrade?: (ctx: EndpointAttemptContext) => boolean;
   shouldAbortRemainingEndpoints?: (ctx: EndpointAttemptContext & { errText: string }) => boolean;
   onDowngrade?: (ctx: EndpointAttemptContext & { errText: string }) => void | Promise<void>;
   onAttemptFailure?: (ctx: EndpointAttemptContext & { errText: string }) => void | Promise<void>;
   onAttemptSuccess?: (ctx: EndpointAttemptSuccessContext) => void | Promise<void>;
 };
+
+type RecoveryDispatch = (request: BuiltEndpointRequest, targetUrl?: string) => Promise<RuntimeResponse>;
+
+export function createEndpointRecovery(
+  dispatch: (request: BuiltEndpointRequest, targetUrl?: string, signal?: AbortSignal) => Promise<RuntimeResponse>,
+  recover: (ctx: EndpointAttemptContext, retry: RecoveryDispatch, sent: BuiltEndpointRequest) => Promise<EndpointRecoverResult>,
+): NonNullable<ExecuteEndpointFlowInput['tryRecover']> {
+  return async (ctx, sent, options) => {
+    if (sent.requestBody !== 'original' && sent.requestBody !== 'model') return recover(ctx, dispatch, sent);
+
+    // 原文占用了首发，第一份处理后的请求仍应享有完整的首字节时限。
+    let first = true;
+    const timeout = Symbol('recovery-timeout');
+    const retry: RecoveryDispatch = async (request, targetUrl) => {
+      if (!first) return dispatch(request, targetUrl);
+      first = false;
+      const url = targetUrl ?? buildUpstreamUrl(options.proxyUrl || options.siteUrl, request.path);
+      const response = await fetchWithObservedFirstByte(
+        (signal) => dispatch(request, url, signal),
+        { firstByteTimeoutMs: options.firstByteTimeoutMs },
+      );
+      if (!isObservedFirstByteTimeoutResponse(response)) return response;
+
+      // 退出整个兼容候选循环，保留超时响应及本次实际发送的请求供端点流程收尾。
+      ctx.request = request;
+      ctx.targetUrl = url;
+      ctx.response = response;
+      ctx.rawErrText = await readRuntimeResponseText(response);
+      throw timeout;
+    };
+    try {
+      return await recover(ctx, retry, sent);
+    } catch (error) {
+      if (error !== timeout) throw error;
+      return null;
+    }
+  };
+}
 
 export function withUpstreamPath(path: string, message: string): string {
   return `[upstream:${path}] ${message}`;
@@ -181,33 +222,12 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
     };
     const isLastEndpoint = endpointIndex >= endpointCount - 1;
 
-    if (isObservedFirstByteTimeoutResponse(response) && !isLastEndpoint) {
-      const errText = rawErrText.trim() || 'first byte timeout';
-      const timeoutContext = {
-        ...baseContext,
-        errText,
-      };
-      await runEndpointFlowHook(input.onAttemptFailure, timeoutContext, 'onAttemptFailure');
-      const timeoutFailure: EndpointFlowFailure = {
-        ok: false,
-        status: response.status,
-        errText,
-        rawErrText,
-        attemptTimedOut: true,
-      };
-      selectedFailure = selectEndpointFlowFailure(selectedFailure, timeoutFailure);
-      if (input.disableCrossProtocolFallback) {
-        return selectedFailure;
-      }
-      continue;
-    }
-
-    if (input.tryRecover) {
+    if (input.tryRecover && !isObservedFirstByteTimeoutResponse(response)) {
       // 兼容重试始终从经过转换和策略处理的版本构造。没有重发时仍记录本次实际请求。
       const recovery = request === normal ? baseContext : {
         ...baseContext, request: normal, targetUrl: buildUpstreamUrl(input.proxyUrl || input.siteUrl, normal.path),
       };
-      const recovered = await input.tryRecover(recovery, request);
+      const recovered = await input.tryRecover(recovery, request, input);
       if (recovery !== baseContext && (recovered || recovery.response !== response || recovery.request !== normal)) {
         Object.assign(baseContext, recovery);
       }
@@ -240,8 +260,21 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
 
     rawErrText = baseContext.rawErrText;
     response = baseContext.response;
-    const summary = summarizeUpstreamError(response.status, rawErrText);
     const attemptTimedOut = isObservedFirstByteTimeoutResponse(response);
+    if (attemptTimedOut && !isLastEndpoint) {
+      const errText = rawErrText.trim() || 'first byte timeout';
+      await runEndpointFlowHook(input.onAttemptFailure, { ...baseContext, errText }, 'onAttemptFailure');
+      selectedFailure = selectEndpointFlowFailure(selectedFailure, {
+        ok: false,
+        status: response.status,
+        errText,
+        rawErrText,
+        attemptTimedOut: true,
+      });
+      if (input.disableCrossProtocolFallback) return selectedFailure;
+      continue;
+    }
+    const summary = summarizeUpstreamError(response.status, rawErrText);
     const errText = response.aggregateFailure && !attemptTimedOut
       ? summary
       : withUpstreamPath(baseContext.request.path, summary);

@@ -33,21 +33,17 @@ type EndpointRecoverResult = {
   targetUrl?: string;
 } | null;
 
-type UpstreamResponse = Exclude<EndpointRecoverResult, null>['upstream'];
+type DispatchRequest = (request: CompatibilityRequest, targetUrl?: string) => Promise<UndiciResponse>;
 
 type CreateResponsesEndpointStrategyInput = {
   isStream: boolean;
   requiresNativeResponsesFileUrl: boolean;
   sitePlatform?: string;
-  dispatchRequest: (
-    request: CompatibilityRequest,
-    targetUrl?: string,
-  ) => Promise<UpstreamResponse>;
 };
 
 export function createResponsesEndpointStrategy(input: CreateResponsesEndpointStrategyInput) {
   return {
-    async tryRecover(ctx: EndpointAttemptContext): Promise<EndpointRecoverResult> {
+    async tryRecover(ctx: EndpointAttemptContext, dispatchRequest: DispatchRequest): Promise<EndpointRecoverResult> {
       if (shouldRetryResponsesCompatibility({
         endpoint: ctx.request.endpoint,
         status: ctx.response.status,
@@ -78,7 +74,7 @@ export function createResponsesEndpointStrategy(input: CreateResponsesEndpointSt
               retryReason: 'headers' as const,
               headers: compatibilityHeadersCandidate,
             };
-            const compatibilityResponse = await input.dispatchRequest(
+            const compatibilityResponse = await dispatchRequest(
               compatibilityRequest,
               ctx.targetUrl,
             );
@@ -103,7 +99,7 @@ export function createResponsesEndpointStrategy(input: CreateResponsesEndpointSt
               retryReason: 'body' as const,
               body: compatibilityBody,
             };
-            const compatibilityResponse = await input.dispatchRequest(
+            const compatibilityResponse = await dispatchRequest(
               compatibilityRequest,
               ctx.targetUrl,
             );
@@ -134,7 +130,7 @@ export function createResponsesEndpointStrategy(input: CreateResponsesEndpointSt
           stream: input.isStream,
         }),
       };
-      const minimalResponse = await input.dispatchRequest(minimalRequest, ctx.targetUrl);
+      const minimalResponse = await dispatchRequest(minimalRequest, ctx.targetUrl);
       if (minimalResponse.ok) {
         return {
           upstream: minimalResponse,
