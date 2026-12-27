@@ -25,6 +25,17 @@ beforeEach(async()=>{
 afterAll(()=>{if(originalDataDir===undefined){delete process.env.DATA_DIR;return;}process.env.DATA_DIR=originalDataDir;});
 
 describe('operations runtime persistence',()=>{
+  it('records the UTC time of the runtime settings update', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2012-03-04T05:06:07.890Z') });
+    onTestFinished(() => { vi.useRealTimers(); });
+
+    await runtime.saveRuntimeSettings({ workspaceName: 'lab' }, '127.0.0.1');
+
+    expect(await database.db.select().from(database.schema.events).all()).toMatchObject([
+      { title: '运行时设置已更新', createdAt: '2012-03-04 05:06:07' },
+    ]);
+  });
+
   it('validates the complete patch before writing or applying any field',async()=>{
     await expect(runtime.saveRuntimeSettings({workspaceName:'changed',proxyGlobalConcurrencyLimit:-1},'127.0.0.1')).rejects.toThrow();
     expect(config.workspaceName).toBe('Metapi'); expect(await database.db.select().from(database.schema.settings).all()).toHaveLength(0); expect(effects.checkin).not.toHaveBeenCalled();

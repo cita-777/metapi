@@ -811,9 +811,11 @@ describe('backupService', () => {
     expect(restoredProxyLogs[0]?.routeId).toBe(route.id);
     expect(restoredProxyLogs[0]?.channelId).toBe(insertedChannel!.id);
     expect(restoredProxyLogs[0]?.totalTokens).toBe(4_000_000_321);
+    expect(restoredProxyLogs[0]?.createdAt).toBe(localRuntimeAt);
     expect(restoredCheckinLogs).toHaveLength(1);
     expect(restoredCheckinLogs[0]?.accountId).toBe(account.id);
     expect(restoredCheckinLogs[0]?.message).toBe('local-checkin');
+    expect(restoredCheckinLogs[0]?.createdAt).toBe(localRuntimeAt);
   });
 
   it('preserves local-only state while replacing backup-owned config during account imports', async () => {
