@@ -28,7 +28,7 @@
     "src/server/services/dashboardResourceSummary.ts": 14,
     "src/server/services/dashboardSnapshotService.ts": 13,
     "src/server/services/defaultSiteSeedService.ts": 1,
-    "src/server/services/downstreamApiKeyService.ts": 4,
+    "src/server/services/downstreamApiKeyService.ts": 3,
     "src/server/services/modelAvailabilityProbeService.ts": 1,
     "src/server/services/modelService.ts": 10,
     "src/server/services/oauth/routeUnitService.ts": 5,

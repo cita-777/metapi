@@ -59,6 +59,7 @@ import {
 
 interface RouteMatch {
   route: RouteRow;
+  configuredSourceModels?: string[];
   channels: Array<{
     channel: typeof schema.routeChannels.$inferSelect;
     account: typeof schema.accounts.$inferSelect;
@@ -1211,7 +1212,10 @@ async function loadRouteMatches(routes: RouteRow[], enabledRoutes: RouteRow[], n
         : [],
     }));
 
-    const match = { route, channels: mapped };
+    // 保留显式配置，避免把精确路由给派发回填的模型名额外公开给列表。
+    const configuredSourceModels = channelRows.flatMap(({ route_channels: channel }) =>
+      channel.enabled && channel.sourceModel ? [normalizeChannelSourceModel(channel.sourceModel)] : []);
+    const match = { route, channels: mapped, configuredSourceModels };
     routeMatchCache.set(route.id, { loadedAt: nowMs, match });
     matches.set(route.id, match);
   }
@@ -3077,10 +3081,11 @@ export class TokenRouter {
     };
   }
 
-  /**
-   * Get all available models (aggregated from all routes).
-   */
-  async getAvailableModels(downstreamPolicy?: DownstreamRoutingPolicy): Promise<string[]> {
+  /** 默认只返回路由对外名称。需要具体模型的列表可以补充可直接请求的通道来源名。 */
+  async getAvailableModels(
+    downstreamPolicy?: DownstreamRoutingPolicy,
+    options?: { includeChannelSourceModels?: boolean },
+  ): Promise<string[]> {
     const routes = await loadEnabledRoutes();
     const exposed = buildVisibleEnabledRoutes(routes)
       .map((route) => {
@@ -3090,7 +3095,26 @@ export class TokenRouter {
           ? route.modelPattern.trim() : name;
       })
       .filter((name) => name.length > 0);
-    return Array.from(new Set(exposed));
+    const names = new Set(exposed);
+    if (!options?.includeChannelSourceModels) return [...names];
+
+    const policy = downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY;
+    const matches = await loadRouteMatches(routes, routes);
+    const sources = new Set(routes.flatMap((route) => matches.get(route.id)?.configuredSourceModels ?? []));
+
+    // 来源名可能只能通过别名或映射访问。按下游名称重新匹配，仅读取资格，不推进轮询或抽取权重。
+    for (const model of sources) {
+      if (names.has(model) || !isExactTokenRouteModelPattern(model) || !isModelAllowedByDownstreamPolicy(model, policy)) continue;
+      const route = matchEnabledRoute(routes, model, policy);
+      const match = route && matches.get(route.id);
+      if (!match) continue;
+      const available = this.getAvailableCandidates(match, resolveMappedModel(model, match.route.modelMapping), {
+        requestedModel: model, bypassSourceModelCheck: isRouteDisplayNameMatch(model, match.route.displayName),
+        downstreamPolicy: policy,
+      });
+      if (available.length) names.add(model);
+    }
+    return [...names];
   }
 
   // --- Private methods ---

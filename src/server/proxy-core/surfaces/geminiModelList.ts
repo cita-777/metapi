@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
 import { db, schema } from '../../db/index.js';
 import { supportsPublicGeminiModelList } from '../../services/channelProtocolSupport.js';
-import { isModelAllowedByPolicyOrAllowedRoutes } from '../../services/downstreamApiKeyService.js';
+import { createModelPermissionChecker, isModelAllowedByPolicyOrAllowedRoutes } from '../../services/downstreamApiKeyService.js';
 import type { DownstreamRoutingPolicy } from '../../services/downstreamPolicyTypes.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { isRecord } from '../../shared/values.js';
@@ -63,11 +63,20 @@ async function discoveredModels(): Promise<string[]> {
   return rows.map((row) => row.modelName.trim());
 }
 
+function isConcreteModel(name: string) {
+  return isExactTokenRouteModelPattern(name) && !isSearchPseudoModel(name);
+}
+
 export async function geminiListCandidates(policy: DownstreamRoutingPolicy) {
-  const routes = await tokenRouter.getAvailableModels(policy);
+  const routes = await tokenRouter.getAvailableModels(policy, { includeChannelSourceModels: true });
   const discovered = routes.some((name) => !isExactTokenRouteModelPattern(name)) ? await discoveredModels() : [];
   const names = new Set([...routes, ...policy.supportedModels, ...discovered]);
-  return [...names].filter((name) => isExactTokenRouteModelPattern(name) && !isSearchPseudoModel(name));
+  const allowed = createModelPermissionChecker(policy);
+  const candidates: string[] = [];
+  for (const name of names) {
+    if (isConcreteModel(name) && await allowed(name)) candidates.push(name);
+  }
+  return candidates;
 }
 
 export async function selectGeminiListSource(
@@ -75,31 +84,33 @@ export async function selectGeminiListSource(
   forcedChannelId: number | null, page?: Page,
 ): Promise<{ model: string; selected: Selected } | null> {
   if (page && forcedChannelId !== null && page.channelId !== forcedChannelId) return null;
+  if (page && !await isModelAllowedByPolicyOrAllowedRoutes(page.model, policy)) return null;
   const preferred = page?.channelId ?? forcedChannelId;
-  const allowed: string[] = [];
+  if (preferred === null) {
+    if (!candidates.length) return null;
+    return tokenRouter.selectModelListSource(candidates, policy, excludeChannelIds, supportsPublicGeminiModelList);
+  }
   for (const model of candidates) {
-    if (!await isModelAllowedByPolicyOrAllowedRoutes(model, policy)) continue;
-    if (preferred === null) {
-      allowed.push(model);
-      continue;
-    }
     const selected = await tokenRouter.selectPreferredChannel(model, preferred, policy, excludeChannelIds);
     if (selected && (!page || sourceIdentity(selected) === page.source)) return { model, selected };
   }
-  if (!allowed.length) return null;
-  return tokenRouter.selectModelListSource(allowed, policy, excludeChannelIds, supportsPublicGeminiModelList);
+  return null;
 }
 
-async function visible(model: string, policy: DownstreamRoutingPolicy) {
-  if (!model || isSearchPseudoModel(model) || !await isModelAllowedByPolicyOrAllowedRoutes(model, policy)) return false;
-  return (await tokenRouter.explainSelection(model, [], policy)).selectedChannelId != null;
+function modelVisibility(policy: DownstreamRoutingPolicy) {
+  const allowed = createModelPermissionChecker(policy);
+  return async (model: string) => {
+    if (!isConcreteModel(model) || !await allowed(model)) return false;
+    return (await tokenRouter.explainSelection(model, [], policy)).selectedChannelId != null;
+  };
 }
 
 export async function readRouteAwareGeminiModels(candidates: string[], policy: DownstreamRoutingPolicy) {
   const names = new Set([...candidates, ...await discoveredModels()]);
+  const visible = modelVisibility(policy);
   const models: Array<{ name: string; displayName: string }> = [];
   for (const name of [...names].sort()) {
-    if (await visible(name, policy)) models.push({ name: 'models/' + name, displayName: name });
+    if (await visible(name)) models.push({ name: 'models/' + name, displayName: name });
   }
   return models;
 }
@@ -109,11 +120,12 @@ export async function filterGeminiListedModels(payload: unknown, policy: Downstr
     || (!Array.isArray(payload.models) && typeof payload.nextPageToken !== 'string')) {
     throw new Error('Invalid Gemini model list');
   }
+  const visible = modelVisibility(policy);
   const models: Record<string, unknown>[] = [];
   for (const item of payload.models ?? []) {
     if (!isRecord(item) || typeof item.name !== 'string') continue;
     const name = item.name.trim().replace(/^models\//, '');
-    if (await visible(name, policy)) models.push(item);
+    if (await visible(name)) models.push(item);
   }
   return { models, nextPageToken: typeof payload.nextPageToken === 'string' ? payload.nextPageToken : '' };
 }

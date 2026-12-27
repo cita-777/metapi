@@ -10,6 +10,7 @@ import { getProxyAuthContext } from '../../middleware/auth.js';
 import { config } from '../../config.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
+import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
@@ -112,7 +113,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       return reply.code(400).send({ error: { message: 'Invalid pageSize or expired pageToken', type: 'invalid_request_error' } });
     }
     const policy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'gemini');
-    const candidates = page && 'upstreamToken' in page ? [page.model] : await geminiListCandidates(policy);
+    let candidates = page && 'upstreamToken' in page ? [page.model] : await geminiListCandidates(policy);
     const downstreamPath = resolveDownstreamPath(request);
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -133,6 +134,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       headers: request.headers as Record<string, unknown>,
       clientIp: request.ip,
     });
+    let canRefresh = !page && forcedChannelId === null;
     let retryCount = 0;
     let lastStatus = 503;
     let lastText = JSON.stringify({ error: {
@@ -145,7 +147,16 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       const source = await selectGeminiListSource(
         page ? [page.model] : candidates, policy, excludeChannelIds, forcedChannelId, page,
       );
-      if (!source) {
+      // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
+      const localModels = source && !supportsPublicGeminiModelList(source.selected.site.platform)
+        ? await readRouteAwareGeminiModels(candidates, policy) : null;
+      if (!source || localModels?.length === 0) {
+        if (canRefresh && retryCount === 0) {
+          canRefresh = false;
+          await runProxyBestEffort('gemini', 'refresh model list', () => routeRefreshWorkflow.refreshModelsAndRebuildRoutes());
+          candidates = await geminiListCandidates(policy);
+          continue;
+        }
         await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }
@@ -163,18 +174,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
       let baseUrl = '';
       try {
-        // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
-        if (!supportsPublicGeminiModelList(selected.site.platform)) {
-          const models = await readRouteAwareGeminiModels(candidates, policy);
-          if (!models.length) {
-            await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
-            return reply.code(lastStatus).type(lastContentType).send(lastText);
-          }
+        if (localModels) {
           const offset = page && 'offset' in page ? page.offset : 0;
-          const end = offset + (Number(query.pageSize) || models.length);
+          const end = offset + (Number(query.pageSize) || localModels.length);
           const payload = {
-            models: models.slice(offset, end),
-            ...(end < models.length ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, { offset: end }) } : {}),
+            models: localModels.slice(offset, end),
+            ...(end < localModels.length ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, { offset: end }) } : {}),
           };
           await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
             decisionSummary: {
