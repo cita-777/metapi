@@ -1,4 +1,5 @@
 import { isClaudeFamilyModel } from '../shared/modelBrand.js';
+import { classifyProxyEndpoint } from '../../shared/proxyLogMeta.js';
 import { createHash } from 'node:crypto';
 import type { ConversationFileInputSummary } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { DownstreamFormat } from '../transformers/shared/normalized.js';
@@ -40,6 +41,14 @@ export type EndpointCapabilityProfile = {
   wantsContinuationAwareResponses: boolean;
 };
 
+type AccountEvidence = { support: 'supported' | 'unsupported'; expiresAt: number };
+type EndpointObservation = {
+  siteId: number;
+  accountId?: number;
+  identityRevision?: number;
+  endpoint: UpstreamEndpointRuntimeEndpoint;
+  requestPath?: string;
+};
 type EndpointRuntimeState = {
   preferredEndpoint: UpstreamEndpointRuntimeEndpoint | null;
   preferredUpdatedAtMs: number;
@@ -54,6 +63,8 @@ export const MAX_ENDPOINT_RUNTIME_MODEL_KEY_LENGTH = 64;
 export const MODEL_KEY_HASH_SUFFIX_LENGTH = 8;
 
 const endpointRuntimeStates = new Map<string, EndpointRuntimeState>();
+// 展示证据跨客户端协议复用，独立限量，不能创建或挤出调度偏好。
+const accountEndpointEvidence = new Map<string, AccountEvidence>();
 
 export function boundEndpointRuntimeModelKey(value: string): string {
   if (value.length <= MAX_ENDPOINT_RUNTIME_MODEL_KEY_LENGTH) {
@@ -224,6 +235,39 @@ function shouldRememberSuccessfulEndpoint(input: {
   return input.endpoint === 'responses';
 }
 
+function accountEvidenceKey(input: EndpointObservation, modelKey: string) {
+  return [input.siteId, input.accountId, input.identityRevision, input.endpoint, modelKey].join(':');
+}
+
+function recordAccountEvidence(
+  input: EndpointObservation,
+  modelKey: string,
+  support: AccountEvidence['support'],
+  expiresAt: number,
+) {
+  if (!input.accountId || input.identityRevision == null) return;
+  // 候选名称可能经过提供方适配。只有实际派发到该协议，才能作为同协议能力的依据。
+  if (input.requestPath && classifyProxyEndpoint(input.requestPath)?.protocol !== input.endpoint) return;
+  const key = accountEvidenceKey(input, modelKey);
+  accountEndpointEvidence.delete(key);
+  accountEndpointEvidence.set(key, { support, expiresAt });
+  if (accountEndpointEvidence.size > MAX_ENDPOINT_RUNTIME_STATES) {
+    accountEndpointEvidence.delete(accountEndpointEvidence.keys().next().value!);
+  }
+}
+
+export function getAccountEndpointEvidence(input: {
+  siteId: number;
+  accountId: number;
+  identityRevision: number;
+  modelName: string;
+  endpoint: UpstreamEndpointRuntimeEndpoint;
+}) {
+  const key = accountEvidenceKey(input, normalizeEndpointRuntimeModelKey(input.modelName));
+  const evidence = accountEndpointEvidence.get(key);
+  return evidence && evidence.expiresAt > Date.now() ? evidence.support : 'unknown';
+}
+
 export function getUpstreamEndpointRuntimeStateSnapshot(input: {
   siteId: number;
   downstreamFormat: UpstreamEndpointRuntimePreference;
@@ -324,11 +368,10 @@ export function applyUpstreamEndpointRuntimePreference(
 
 export function resetUpstreamEndpointRuntimeState(): void {
   endpointRuntimeStates.clear();
+  accountEndpointEvidence.clear();
 }
 
-export function recordUpstreamEndpointSuccess(input: {
-  siteId: number;
-  endpoint: UpstreamEndpointRuntimeEndpoint;
+export function recordUpstreamEndpointSuccess(input: EndpointObservation & {
   downstreamFormat: UpstreamEndpointRuntimePreference;
   modelName?: string;
   requestedModelHint?: string;
@@ -345,9 +388,10 @@ export function recordUpstreamEndpointSuccess(input: {
     requestCapabilities: input.requestCapabilities,
   });
   if (!shouldUseEndpointRuntimeMemory(capabilityProfile)) return null;
+  const nowMs = Date.now();
+  recordAccountEvidence(input, capabilityProfile.modelKey, 'supported', nowMs + ENDPOINT_RUNTIME_PREFERRED_TTL_MS);
   if (!shouldRememberSuccessfulEndpoint(input)) return null;
 
-  const nowMs = Date.now();
   const key = buildEndpointRuntimeStateKey({
     siteId: input.siteId,
     downstreamFormat: input.downstreamFormat,
@@ -366,9 +410,7 @@ export function recordUpstreamEndpointSuccess(input: {
   };
 }
 
-export function recordUpstreamEndpointFailure(input: {
-  siteId: number;
-  endpoint: UpstreamEndpointRuntimeEndpoint;
+export function recordUpstreamEndpointFailure(input: EndpointObservation & {
   downstreamFormat: UpstreamEndpointRuntimePreference;
   status: number;
   errorText?: string | null;
@@ -396,6 +438,7 @@ export function recordUpstreamEndpointFailure(input: {
     capabilityProfile,
   });
   const state = getOrCreateEndpointRuntimeState(key, nowMs);
+  recordAccountEvidence(input, capabilityProfile.modelKey, 'unsupported', nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS);
   state.blockedUntilMsByEndpoint[input.endpoint] = nowMs + ENDPOINT_RUNTIME_BLOCK_TTL_MS;
 
   const suggestedEndpoint = inferSuggestedEndpointFromError(input.endpoint, input.errorText);

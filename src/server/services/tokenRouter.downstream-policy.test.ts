@@ -31,6 +31,66 @@ describe('TokenRouter downstream policy', () => {
     invalidateTokenRouterCache();
   });
 
+  it('counts only distinct eligible channels per actual model and downstream policy', async () => {
+    const { recordUpstreamEndpointSuccess, resetUpstreamEndpointRuntimeState } = await import('./upstreamEndpointRuntimeMemory.js');
+    const site = await db.insert(schema.sites).values({
+      name: 'gateway', url: 'https://gateway.example', platform: 'new-api', status: 'active',
+    }).returning().get();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-*', enabled: true }).returning().get();
+    for (const username of ['first', 'second', 'disabled', 'restricted']) {
+      const account = await db.insert(schema.accounts).values({
+        username, siteId: site.id, accessToken: 'synthetic', apiToken: 'sample', status: 'active', identityRevision: 2,
+      }).returning().get();
+      const token = await db.insert(schema.accountTokens).values({
+        accountId: account.id, accountIdentityRevision: account.identityRevision, name: username, token: 'synthetic',
+        modelAllowlist: username === 'restricted' ? JSON.stringify(['other']) : null,
+      }).returning().get();
+      await db.insert(schema.routeChannels).values({
+        routeId: route.id, accountId: account.id, tokenId: token.id, enabled: username !== 'disabled',
+      }).run();
+      if (username === 'first' || username === 'second') recordUpstreamEndpointSuccess({
+        siteId: site.id, accountId: account.id, modelName: 'model-a', downstreamFormat: 'responses', endpoint: 'responses',
+        identityRevision: username === 'first' ? account.identityRevision : 1,
+      });
+    }
+    const router = new TokenRouter();
+    const counts = await router.countModelProtocolChannels(['model-a', 'model-b', 'model-a'], {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY, supportedModels: ['model-a'],
+    });
+    resetUpstreamEndpointRuntimeState();
+    expect(counts['model-a'].responses).toEqual({ supported: 1, unknown: 1, unsupported: 0 });
+    expect(counts['model-a'].chat).toEqual({ supported: 0, unknown: 2, unsupported: 0 });
+    expect(counts['model-b'].responses).toEqual({ supported: 0, unknown: 0, unsupported: 0 });
+    const blocked = await router.countModelProtocolChannels(['model-a'], {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY, excludedSiteIds: [site.id],
+    });
+    expect(blocked['model-a'].chat.unknown).toBe(0);
+  });
+
+  it('excludes OpenRouter management keys from protocol counts but includes distinct model keys', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'router', url: 'https://router.example', platform: 'openrouter', status: 'active',
+    }).returning().get();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-a', enabled: true }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'router', accessToken: 'management-only', apiToken: 'management-only', status: 'active',
+    }).returning().get();
+    const channel = { routeId: route.id, accountId: account.id, enabled: true };
+    await db.insert(schema.routeChannels).values(channel).run();
+    for (const token of ['management-only', 'model-key']) {
+      const row = await db.insert(schema.accountTokens).values({
+        accountId: account.id, name: token, token,
+      }).returning().get();
+      await db.insert(schema.routeChannels).values({ ...channel, tokenId: row.id }).run();
+    }
+    const router = new TokenRouter();
+    const counts = await router.countModelProtocolChannels(['model-a']);
+    for (const count of Object.values(counts['model-a'])) {
+      expect(count).toEqual({ supported: 0, unknown: 1, unsupported: 0 });
+    }
+    expect((await router.selectChannel('model-a'))?.tokenValue).toBe('model-key');
+  });
+
   it('respects allowedRouteIds when selecting channels', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'site-a',

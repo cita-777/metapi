@@ -21,7 +21,20 @@ describe('proxyDebugTraceStore', () => {
     await db.delete(schema.proxyDebugTraces).run();
   });
 
-  it('creates, updates, and reads unredacted debug traces and attempts', async () => {
+  it('会话和尝试在写入前过滤凭据与内部请求头，保留普通请求头且不修改输入', async () => {
+    const credentials = {
+      Authorization: 'Bearer developer-token',
+      'Proxy-Authorization': 'proxy-token',
+      'X-Api-Key': 'api-token',
+      'X-GOOG-API-KEY': 'google-token',
+      'Anthropic-Api-Key': 'fixture-anthropic',
+      'OpenAI-Api-Key': 'fixture-openai',
+      'X-Claude-Auth-Token': 'fixture-claude',
+      'X-Stainless-Secret': 'fixture-stainless',
+      Cookie: 'session=fixture',
+      'X-MetaPi-Internal': 'internal',
+    };
+    const upstreamHeaders = new Headers({ ...credentials, 'content-type': 'application/json' });
     const trace = await store.createProxyDebugTrace({
       downstreamPath: '/v1/responses',
       clientKind: 'codex',
@@ -30,7 +43,7 @@ describe('proxyDebugTraceStore', () => {
       requestedModel: 'gpt-4o',
       downstreamApiKeyId: 7,
       requestHeaders: {
-        authorization: 'Bearer developer-token',
+        ...credentials,
         'x-client': 'Codex Desktop',
       },
       requestBody: {
@@ -67,9 +80,7 @@ describe('proxyDebugTraceStore', () => {
       requestPath: '/responses',
       targetUrl: 'https://chatgpt.com/backend-api/codex/responses',
       runtimeExecutor: 'codex',
-      requestHeaders: {
-        authorization: 'Bearer developer-token',
-      },
+      requestHeaders: upstreamHeaders,
       requestBody: {
         model: 'gpt-4o',
         store: false,
@@ -123,11 +134,12 @@ describe('proxyDebugTraceStore', () => {
     });
 
     const detail = await store.getProxyDebugTraceDetail(trace.id);
-    expect(detail?.trace.requestHeadersJson || '').toContain('Bearer developer-token');
+    expect(JSON.parse(detail?.trace.requestHeadersJson || 'null')).toEqual({ 'x-client': 'Codex Desktop' });
     expect(detail?.trace.requestBodyJson || '').toContain('"hello"');
     expect(detail?.trace.finalResponseBodyJson || '').toContain('Channel busy');
     expect(detail?.attempts).toHaveLength(1);
-    expect(detail?.attempts[0]?.requestHeadersJson || '').toContain('developer-token');
+    expect(JSON.parse(detail?.attempts[0]?.requestHeadersJson || 'null')).toEqual({ 'content-type': 'application/json' });
+    expect(upstreamHeaders.get('authorization')).toBe(credentials.Authorization);
     expect(detail?.attempts[0]?.responseBodyJson || '').toContain('forbidden');
     expect(detail?.attempts[0]).toMatchObject({
       endpoint: 'responses',
@@ -137,13 +149,29 @@ describe('proxyDebugTraceStore', () => {
     });
   });
 
+  it('Gemini 调试地址清除每个 key 的值，保留路径、其他参数和原始编码', async () => {
+    const path = '/v1beta/models/demo:generateContent?key=first&alt=sse&name=a%20b&key=second&k%65y=third&label=?key=kept';
+    const cleaned = '/v1beta/models/demo:generateContent?key=&alt=sse&name=a%20b&key=&k%65y=&label=?key=kept';
+    const trace = await store.createProxyDebugTrace({ downstreamPath: path });
+    await store.insertProxyDebugAttempt({
+      traceId: trace.id, attemptIndex: 0, endpoint: 'gemini',
+      requestPath: path, targetUrl: 'https://example.com' + path,
+    });
+    await store.updateProxyDebugAttempt(trace.id, 0, { downgradeDecision: true });
+    await store.finalizeProxyDebugTrace(trace.id, { finalUpstreamPath: path });
+    const detail = await store.getProxyDebugTraceDetail(trace.id);
+    expect(detail?.attempts[0]).toMatchObject({ targetUrl: 'https://example.com' + cleaned, requestPath: cleaned });
+    expect(detail?.trace).toMatchObject({ downstreamPath: cleaned, finalUpstreamPath: cleaned });
+  });
+
   it('stores truncated debug payload previews as valid JSON text for json-capable databases', async () => {
     const trace = await store.createProxyDebugTrace({
       downstreamPath: '/v1/responses',
       clientKind: 'codex',
       requestedModel: 'gpt-5.4',
       requestHeaders: {
-        authorization: `Bearer ${'x'.repeat(5000)}`,
+        authorization: 'Bearer developer-token',
+        'x-debug-context': 'x'.repeat(5000),
         'x-client': 'Codex Desktop',
       },
       requestBody: {
@@ -161,7 +189,8 @@ describe('proxyDebugTraceStore', () => {
       __metapiTruncated: true,
     });
     expect(typeof headersPayload.preview).toBe('string');
-    expect(headersPayload.preview).toContain('authorization');
+    expect(headersPayload.preview).toContain('x-debug-context');
+    expect(headersPayload.preview).not.toContain('authorization');
 
     expect(bodyPayload).toMatchObject({
       __metapiTruncated: true,

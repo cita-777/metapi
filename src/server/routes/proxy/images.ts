@@ -1,5 +1,5 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { fetch } from 'undici';
+import { ProxyDispatchTrace } from '../../proxy-core/proxyDispatchTrace.js';
 import { config } from '../../config.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
@@ -93,6 +93,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
       const forwardBody = { ...body, model: upstreamModel };
       const startTime = Date.now();
       const attempt = {
+        dispatchTrace: new ProxyDispatchTrace(),
         surface: 'images' as const,
         request,
         selected,
@@ -105,9 +106,9 @@ export async function imagesProxyRoute(app: FastifyInstance) {
       try {
         const { upstream, text, firstByteLatencyMs } = await runWithSiteApiEndpointPool(selected.site, async (target) => {
           const attemptStartedAtMs = Date.now();
-          const targetUrl = buildUpstreamUrl(target.baseUrl, '/v1/images/generations');
+          const targetUrl = buildUpstreamUrl(target.baseUrl, downstreamPath);
           const response = await fetchWithObservedFirstByte(
-            async (signal) => fetch(targetUrl, withSiteRecordProxyRequestInit(selected.site, {
+            async (signal) => attempt.dispatchTrace.fetch(downstreamPath, targetUrl, withSiteRecordProxyRequestInit(selected.site, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -256,6 +257,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
       const upstreamModel = selected.actualModel || requestedModel;
       const startTime = Date.now();
       const attempt = {
+        dispatchTrace: new ProxyDispatchTrace(),
         surface: 'images' as const,
         request,
         selected,
@@ -268,7 +270,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
       try {
         const { upstream, text, firstByteLatencyMs } = await runWithSiteApiEndpointPool(selected.site, async (target) => {
           const attemptStartedAtMs = Date.now();
-          const targetUrl = buildUpstreamUrl(target.baseUrl, '/v1/images/edits');
+          const targetUrl = buildUpstreamUrl(target.baseUrl, downstreamPath);
           const requestInit = multipartForm
             ? withSiteRecordProxyRequestInit(selected.site, {
               method: 'POST',
@@ -291,7 +293,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
               }),
             }, getProxyUrlFromExtraConfig(selected.account.extraConfig));
           const response = await fetchWithObservedFirstByte(
-            async (signal) => fetch(targetUrl, {
+            async (signal) => attempt.dispatchTrace.fetch(downstreamPath, targetUrl, {
               ...requestInit,
               signal,
             }),

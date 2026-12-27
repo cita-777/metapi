@@ -1,11 +1,10 @@
+import type { ProxyRetryReason } from '../../../shared/proxyLogMeta.js';
+import type { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import type { ProviderRuntimeDescriptor } from '../providers/types.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { getContentDecoder, getContentEncodings } from '../../shared/contentEncoding.js';
 import {
   brotliDecompressSync,
-  createBrotliDecompress,
-  createGunzip,
-  createInflate,
-  createZstdDecompress,
   gunzipSync,
   inflateSync,
   zstdDecompressSync,
@@ -22,6 +21,7 @@ import {
 } from 'undici';
 
 export type ProxyRuntimeRequest = {
+  retryReason?: ProxyRetryReason;
   endpoint: 'chat' | 'messages' | 'responses';
   path: string;
   headers: Record<string, string>;
@@ -30,6 +30,7 @@ export type ProxyRuntimeRequest = {
 };
 
 export type RuntimeDispatchInput = {
+  dispatchTrace?: ProxyDispatchTrace;
   siteUrl: string;
   request: ProxyRuntimeRequest;
   targetUrl?: string;
@@ -70,22 +71,14 @@ export async function performFetch(
   const combinedSignal = input.signal && init.signal
     ? AbortSignal.any([input.signal, init.signal as AbortSignal])
     : (input.signal ?? init.signal);
-  return fetch(requestUrl, {
-    ...init,
-    signal: combineRequestSignal(combinedSignal),
-  });
+  const options = { ...init, signal: combineRequestSignal(combinedSignal) };
+  return input.dispatchTrace
+    ? input.dispatchTrace.fetch(request.path, requestUrl, options, request.retryReason)
+    : fetch(requestUrl, options);
 }
 
 function hasZstdContentEncoding(contentEncoding: string | null): boolean {
   return getContentEncodings(contentEncoding).some((encoding) => encoding === 'zstd');
-}
-
-function getContentEncodings(contentEncoding: string | null): string[] {
-  if (!contentEncoding) return [];
-  return contentEncoding
-    .split(',')
-    .map((encoding) => encoding.trim().toLowerCase())
-    .filter(Boolean);
 }
 
 function getOutermostContentEncoding(contentEncoding: string | null): string | null {
@@ -139,22 +132,8 @@ function decodeRuntimeResponseStream(
   const encodings = getContentEncodings(contentEncoding).reverse();
 
   for (const encoding of encodings) {
-    if (encoding === 'zstd') {
-      decoded = decoded.pipe(createZstdDecompress()) as Readable;
-      continue;
-    }
-    if (encoding === 'br') {
-      decoded = decoded.pipe(createBrotliDecompress()) as Readable;
-      continue;
-    }
-    if (encoding === 'gzip' || encoding === 'x-gzip') {
-      decoded = decoded.pipe(createGunzip()) as Readable;
-      continue;
-    }
-    if (encoding === 'deflate') {
-      decoded = decoded.pipe(createInflate()) as Readable;
-      continue;
-    }
+    const createDecoder = getContentDecoder(encoding);
+    if (createDecoder) decoded = decoded.pipe(createDecoder());
   }
 
   return decoded;

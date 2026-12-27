@@ -1,3 +1,4 @@
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import {
   downstreamFormats, downstreamPath, responseText, sseData, streamedText, useProxyConformance,
   type DownstreamFormat,
@@ -40,7 +41,7 @@ let primary: Fake;
 let backup: Fake;
 
 beforeAll(async () => {
-  primary = await startMockUpstream({ delayMs: 100, models: ['matrix-answer'] });
+  primary = await startMockUpstream({ delayMs: 100, models: ['matrix-answer', 'mock-skill'] });
   backup = await startMockUpstream();
 });
 afterAll(async () => {
@@ -88,6 +89,13 @@ async function checkSuccess(row: Combination, stream: boolean) {
   expect((stream ? streamedText : responseText)(row.downstream, raw), raw).toBe('ok matrix-answer');
   await harness.expectBilledOnce(created, {
     channelId: created.first, stream, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+  });
+  const [log] = await created.logs();
+  expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({
+    downstreamProtocol: row.downstream, upstreamProtocol: row.upstream,
+    converted: row.downstream !== row.upstream, dispatchCount: 1,
+    downstreamTransport: stream ? 'sse' : 'http', upstreamTransport: stream ? 'sse' : 'http',
+    streamEndReason: stream ? 'completed' : null,
   });
 }
 
@@ -147,6 +155,38 @@ it('OpenRouter 只有管理 Key 时不会回退到账号凭据', async () => {
 
 it.each(gateways)('routes chat through $platform to $upstream', (row) => checkSuccess(row, false));
 
+it('通过 /v1/messages 接收 Responses 完整工具事件序列时只输出一份参数并计费一次', async () => {
+  const created = await fixture('openai', 'mock-skill');
+  const response = await send('messages', created.model, created.key.key, true, {
+    body: {
+      tools: [{
+        name: 'Skill',
+        input_schema: {
+          type: 'object', properties: { skill: { type: 'string' }, args: { type: 'string' } },
+          required: ['skill'], additionalProperties: false,
+        },
+      }],
+    },
+  });
+  const raw = await response.text();
+  expect(response.status, raw).toBe(200);
+  expect(primary.requests).toMatchObject([{ path: '/v1/responses', model: 'mock-skill', stream: true }]);
+  const events = sseData(raw);
+  expect(events).toMatchObject([
+    { type: 'message_start' },
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call_skill', name: 'Skill', input: {} } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+    { type: 'message_stop' },
+  ]);
+  expect(JSON.parse(events[2].delta.partial_json + events[3].delta.partial_json)).toEqual({ skill: 'demo:review' });
+  await harness.expectBilledOnce(created, {
+    channelId: created.first, stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+  });
+});
+
 describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
   it.each([false, true])('returns content and bills once (stream=%s)', (stream) => checkSuccess(row, stream));
 
@@ -164,7 +204,9 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
       expect(primary.requests).toMatchObject([{
         ...expectedRequest(row, 'mock-slow', true), aborted: true,
       }]);
-      expect(await logs()).toMatchObject([{ channelId: first, status: 'failed', terminationReason: 'client_abort' }]);
+      const entries = await logs();
+      expect(entries).toMatchObject([{ channelId: first, status: 'failed', terminationReason: 'client_abort' }]);
+      expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol?.streamEndReason).toBe('client_abort');
     }, { interval: 10, timeout: 2000 });
   });
 
@@ -184,7 +226,10 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
     expect(primary.requests).toMatchObject(paths.map((path) => ({ path, model: source, status, stream: false })));
     expect(backup.requests).toMatchObject([expectedRequest(row, 'recovered', false)]);
     await vi.waitFor(async () => {
-      expect(await logs()).toMatchObject([
+      const entries = await logs();
+      expect(entries.map((entry) => parseProxyLogMetadata(entry.errorMessage!).protocol?.dispatchCount))
+        .toEqual([...(row.downstream === 'gemini' ? [paths.length] : paths.map(() => 1)), 1]);
+      expect(entries).toMatchObject([
         // Gemini 汇总同站端点尝试，其余协议逐端点落库。
         ...(row.downstream === 'gemini' ? [source] : paths).map(() => ({
           channelId: first, httpStatus: status, terminationReason: 'upstream_error', retryCount: 0,
@@ -215,7 +260,9 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
       expect(raw).not.toMatch(/message_stop|"finishReason":"STOP"/);
     }
     await vi.waitFor(async () => {
-      expect(await logs()).toMatchObject([{ status: 'failed', terminationReason: 'upstream_error' }]);
+      const entries = await logs();
+      expect(entries).toMatchObject([{ status: 'failed', terminationReason: 'upstream_error' }]);
+      expect(parseProxyLogMetadata(entries[0].errorMessage!).protocol?.streamEndReason).toBe('upstream_error');
     }, { interval: 10 });
   });
 
@@ -230,16 +277,18 @@ describe.each(matrix)('$downstream via $platform to $upstream', (row) => {
 });
 
 it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由策略并只计费一次', async () => {
-  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true });
+  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true, proxyGlobalConcurrencyLimit: 1 });
   const { getManagedDownstreamApiKeyByToken } = await import('../../services/downstreamApiKeyService.js');
   const upstream = Fastify({ forceCloseConnections: true });
   const sourceModel = 'matrix-answer';
-  const seen: Array<{ model: string; upstreamAuthOnly: boolean }> = [];
+  const seen: Array<{ model: string; upstreamAuthOnly: boolean; threadId?: string | string[]; unexpectedHeaders: string[] }> = [];
   upstream.get('/api/pricing', async () => ({ data: [{ model_name: sourceModel, model_ratio: 1, completion_ratio: 1 }] }));
   upstream.post<{ Body: { model: string } }>('/v1/responses', async ({ body, headers }, reply) => {
     seen.push({
       model: body.model,
       upstreamAuthOnly: headers.authorization === 'Bearer fake' && !headers['x-api-key'] && !headers['x-goog-api-key'],
+      threadId: headers['thread-id'],
+      unexpectedHeaders: ['content-encoding', 'x-metapi-responses-websocket-transport'].filter((name) => name in headers),
     });
     const response = {
       id: 'resp_test', object: 'response', model: body.model, status: 'completed',
@@ -252,7 +301,10 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
   const other = await harness.fixture('openai', [{ url, sourceModel }]);
   const current = await harness.fixture('openai', [{ url, sourceModel }]);
   const socket = new WebSocket(harness.address.replace(/^http/, 'ws') + '/v1/responses', {
-    headers: { authorization: 'Bearer ' + current.key.key, 'x-api-key': other.key.key, 'x-goog-api-key': other.key.key },
+    headers: {
+      authorization: 'Bearer ' + current.key.key, 'x-api-key': other.key.key, 'x-goog-api-key': other.key.key,
+      'thread-id': 'ws-thread', 'content-encoding': 'gzip',
+    },
     finishRequest(request: ClientRequest) {
       request.setHeader('Connection', 'Upgrade, Authorization');
       request.end();
@@ -265,7 +317,7 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
     socket.send(JSON.stringify({ type: 'response.create', model: current.model, input: [{ role: 'user', content: 'ping' }] }));
     await vi.waitFor(() => expect(['response.completed', 'error', 'response.failed']).toContain(events.at(-1)));
     expect(events.at(-1)).toBe('response.completed');
-    expect(seen).toEqual([{ model: sourceModel, upstreamAuthOnly: true }]);
+    expect(seen).toEqual([{ model: sourceModel, upstreamAuthOnly: true, threadId: 'ws-thread', unexpectedHeaders: [] }]);
     await harness.expectBilledOnce(current, {
       channelId: current.channelIds[0], stream: true, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
     });
@@ -274,7 +326,10 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
     });
     const detail = await completedTrace(current.model);
     const logs = JSON.stringify([await current.logs(), detail]);
-    expect(JSON.parse(detail.trace.requestHeadersJson!)).toHaveProperty('x-metapi-responses-websocket-transport', '1');
+    const recorded = JSON.parse(detail.trace.requestHeadersJson!);
+    expect(recorded).toHaveProperty('thread-id', 'ws-thread');
+    expect(recorded).not.toHaveProperty('content-encoding');
+    expect(recorded).not.toHaveProperty('x-metapi-responses-websocket-transport');
     for (const token of [current.key.key, other.key.key]) expect(logs.includes(token)).toBe(false);
   } finally {
     socket.close();
@@ -283,13 +338,19 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
 });
 
 describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %s 转发', (platform) => {
-  it.each([false, true])('保留 reasoning、空消息与工具调用历史 (stream=%s)', async (stream) => {
+  it.each([
+    { stream: false, parallel: false },
+    { stream: true, parallel: false },
+    { stream: true, parallel: true },
+  ])('保留 reasoning、空消息与工具调用历史 (stream=$stream, 本轮并行调用=$parallel)', async ({ stream, parallel }) => {
     const upstream = Fastify({ forceCloseConnections: true });
     const path = platform === 'codex' ? '/responses' : '/v1/responses';
     const reasoning = { type: 'reasoning', id: 'rs_test', encrypted_content: 'synthetic', summary: [] };
-    const calls = [1, 2].map((n) => ({
+    const inspect = (n: number) => ({
       type: 'function_call', call_id: 'call_' + n, name: 'inspect', arguments: JSON.stringify({ n }),
-    }));
+    });
+    const calls = [1, 2].map(inspect);
+    const nextCalls = parallel ? [3, 4].map(inspect) : [];
     type Input = Record<string, unknown>[];
     const seen: Input[] = [];
     upstream.get('/api/pricing', async () => ({ data: [] }));
@@ -306,6 +367,7 @@ describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %
       }
       const output = seen.length === 1 ? [reasoning, ...calls] : [
         { type: 'message', id: 'msg_done', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok' }] },
+        ...nextCalls,
       ];
       const response = {
         object: 'response', id: 'resp_' + seen.length, model, status: 'completed', output,
@@ -337,7 +399,7 @@ describe.each(['new-api', 'openai', 'codex'])('Responses 多轮工具调用经 %
       const assistant = { role: 'assistant', content: '' };
       const results = previousCalls.map(({ call_id }) => ({ type: 'function_call_output', call_id, output: 'ok' }));
       const second = await turn([user, previousReasoning, assistant, ...previousCalls, ...results]);
-      expect(second.output).toMatchObject([{ role: 'assistant', content: [{ text: 'ok' }] }]);
+      expect(second.output).toMatchObject([{ role: 'assistant', content: [{ text: 'ok' }] }, ...nextCalls]);
       expect(seen).toEqual([[user], [user, previousReasoning, { ...assistant, type: 'message' }, ...previousCalls, ...results]]);
     } finally {
       await upstream.close();

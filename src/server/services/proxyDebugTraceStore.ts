@@ -2,6 +2,7 @@ import { and, asc, desc, eq, lt } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
+import { isCredentialHeader } from '../shared/headers.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 
 export type HeadersLike = Headers | import('undici').Headers | Record<string, unknown> | null | undefined;
@@ -116,6 +117,28 @@ function serializeHeaders(value: HeadersLike, maxBytes: number): string | null {
   return stringifyDebugValue(normalizeHeadersValue(value), maxBytes);
 }
 
+function serializeTraceRequestHeaders(value: HeadersLike, maxBytes: number): string | null {
+  const headers = normalizeHeadersValue(value);
+  if (!headers) return null;
+  for (const name of Object.keys(headers)) {
+    if (isCredentialHeader(name) || name.trim().toLowerCase().startsWith('x-metapi-')) delete headers[name];
+  }
+  return stringifyDebugValue(headers, maxBytes);
+}
+
+function traceUrl(url: string) {
+  // Gemini 的 key 位于查询串。只清空值，保留其他参数的顺序与编码。
+  return url.replace(/\?([^#]*)/, (_search, query: string) => {
+    const fields = query.split('&').map((field) => {
+      const separator = field.indexOf('=');
+      if (separator < 0) return field;
+      const name = new URLSearchParams(field.slice(0, separator)).keys().next().value;
+      return name?.toLowerCase() === 'key' ? field.slice(0, separator + 1) : field;
+    });
+    return '?' + fields.join('&');
+  });
+}
+
 export function normalizeProxyDebugResponseHeaders(value: HeadersLike): Record<string, unknown> | null {
   return normalizeHeadersValue(value);
 }
@@ -181,13 +204,13 @@ export async function createProxyDebugTrace(input: {
   await pruneProxyDebugTracesIfNeeded(Date.now(), config.proxyDebugRetentionHours);
 
   const inserted = await db.insert(schema.proxyDebugTraces).values({
-    downstreamPath: input.downstreamPath,
+    downstreamPath: traceUrl(input.downstreamPath),
     clientKind: input.clientKind ?? null,
     sessionId: input.sessionId ?? null,
     traceHint: input.traceHint ?? null,
     requestedModel: input.requestedModel ?? null,
     downstreamApiKeyId: input.downstreamApiKeyId ?? null,
-    requestHeadersJson: serializeHeaders(input.requestHeaders, maxBodyBytes),
+    requestHeadersJson: serializeTraceRequestHeaders(input.requestHeaders, maxBodyBytes),
     requestBodyJson: stringifyDebugValue(input.requestBody, maxBodyBytes),
     createdAt: now,
     updatedAt: now,
@@ -293,10 +316,10 @@ export async function insertProxyDebugAttempt(input: {
     traceId: input.traceId,
     attemptIndex: input.attemptIndex,
     endpoint: input.endpoint,
-    requestPath: input.requestPath,
-    targetUrl: input.targetUrl,
+    requestPath: traceUrl(input.requestPath),
+    targetUrl: traceUrl(input.targetUrl),
     runtimeExecutor: input.runtimeExecutor ?? null,
-    requestHeadersJson: serializeHeaders(input.requestHeaders, maxBodyBytes),
+    requestHeadersJson: serializeTraceRequestHeaders(input.requestHeaders, maxBodyBytes),
     requestBodyJson: stringifyDebugValue(input.requestBody, maxBodyBytes),
     responseStatus: input.responseStatus ?? null,
     responseHeadersJson: serializeHeaders(input.responseHeaders, maxBodyBytes),
@@ -343,7 +366,7 @@ export async function finalizeProxyDebugTrace(traceId: number, input: {
   await db.update(schema.proxyDebugTraces).set({
     finalStatus: input.finalStatus ?? null,
     finalHttpStatus: input.finalHttpStatus ?? null,
-    finalUpstreamPath: input.finalUpstreamPath ?? null,
+    finalUpstreamPath: input.finalUpstreamPath == null ? null : traceUrl(input.finalUpstreamPath),
     finalResponseHeadersJson: serializeHeaders(input.finalResponseHeaders, maxBodyBytes),
     finalResponseBodyJson: stringifyDebugValue(input.finalResponseBody, maxBodyBytes),
     updatedAt: now,

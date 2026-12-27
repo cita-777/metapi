@@ -7,6 +7,17 @@ import {
 } from './responseBridge.js';
 
 describe('openai chat response bridge', () => {
+  it('在 Chat 响应的 choices 中保留对象型工具参数', () => {
+    const args = { skill: 'demo:review' };
+    const tool = { id: 'call_test', type: 'function', function: { name: 'Skill', arguments: args } };
+    const normalized = normalizeOpenAiChatFinalToNormalized({
+      choices: [{ index: 0, message: { role: 'assistant', tool_calls: [tool] }, finish_reason: 'tool_calls' }],
+    }, 'gpt-test');
+    expect(buildNormalizedFinalToOpenAiChatPayload(normalized)).toMatchObject({
+      choices: [{ message: { tool_calls: [{ function: { arguments: JSON.stringify(args) } }] } }],
+    });
+  });
+
   it('normalizes final chat payloads into normalized responses', () => {
     const normalized = normalizeOpenAiChatFinalToNormalized({
       id: 'chatcmpl-1',

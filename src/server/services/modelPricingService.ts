@@ -340,7 +340,7 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
   return normalizeCommonPricingPayload(payload);
 }
 
-function getCacheKey(input: EstimateProxyCostInput): string {
+function getCacheKey(input: Pick<EstimateProxyCostInput, 'site' | 'account'>): string {
   return `${input.site.id}:${input.account.id}`;
 }
 
@@ -724,6 +724,14 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
     models,
     groupRatio: pricingData.groupRatio,
   };
+}
+
+export function getCachedModelEndpointTypes(
+  input: Pick<EstimateProxyCostInput, 'site' | 'account' | 'modelName'>,
+): readonly string[] | undefined {
+  const entry = pricingCache.get(getCacheKey(input));
+  if (!entry?.data || Date.now() - entry.fetchedAt >= entry.ttlMs) return;
+  return resolveModel(input.modelName, entry.data)?.supportedEndpointTypes;
 }
 
 export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): ModelPricingCatalog | null {

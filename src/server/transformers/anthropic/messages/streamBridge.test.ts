@@ -8,6 +8,19 @@ import {
 import { normalizeAnthropicMessagesFinalToNormalized } from './responseBridge.js';
 
 describe('anthropic messages stream bridge', () => {
+  it('转换后只用事件名的 message_start 更新消息信息且不重复开头', () => {
+    const stream = anthropicMessagesStream.createContext('test');
+    const downstream = anthropicMessagesStream.createDownstreamContext();
+    anthropicMessagesStream.serializeEvent({ contentDelta: 'before' }, stream, downstream);
+    const { parsedPayload } = consumeAnthropicSseEvent({
+      event: 'message_start', data: JSON.stringify({ message: { id: 'msg_mixed', model: 'demo' } }),
+    }, stream, downstream, 'test');
+    const event = anthropicMessagesStream.normalizeEvent(parsedPayload, stream, 'test');
+    expect(event.role).toBe('assistant');
+    expect(stream).toMatchObject({ id: 'msg_mixed', model: 'demo' });
+    expect(anthropicMessagesStream.serializeEvent(event, stream, downstream)).toEqual([]);
+  });
+
   it('passes through recognized raw anthropic SSE events and marks completion on message_stop', () => {
     const streamContext = anthropicMessagesStream.createContext('claude-test');
     const downstreamContext = anthropicMessagesStream.createDownstreamContext();
@@ -231,4 +244,26 @@ describe('anthropic messages stream bridge', () => {
     expect(serialized.indexOf('"type":"web_search_tool_result"')).toBeGreaterThan(serialized.indexOf('"type":"server_tool_use"'));
     expect(serialized).toContain('"text":"It is sunny."');
   });
+});
+
+it('混合流的原生块按事件即时输出，输入增量不进入 Chat 工具槽位', () => {
+  const stream = anthropicMessagesStream.createContext('test');
+  const downstream = anthropicMessagesStream.createDownstreamContext();
+  const send = (payload: unknown) => {
+    const event = anthropicMessagesStream.normalizeEvent(payload, stream, 'test');
+    const lines = anthropicMessagesStream.serializeEvent(event, stream, downstream);
+    return anthropicMessagesStream.pullSseEvents(lines.join('')).events.map(({ data }) => JSON.parse(data));
+  };
+  send({ choices: [{ delta: { content: 'before' } }] });
+  const content_block = { type: 'server_tool_use', id: 'srv', name: 'web_search', input: {} };
+  const delta = { type: 'input_json_delta', partial_json: '{"query":"test"}' };
+  expect(send({ type: 'content_block_start', index: 0, content_block })).toEqual([
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block },
+  ]);
+  expect(send({ type: 'content_block_delta', index: 0, delta })).toEqual([
+    { type: 'content_block_delta', index: 1, delta },
+  ]);
+  expect(stream.toolCalls).toEqual({});
+  expect(send({ type: 'content_block_stop', index: 0 })).toEqual([{ type: 'content_block_stop', index: 1 }]);
 });

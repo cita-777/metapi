@@ -273,6 +273,7 @@ async function ensureSessionSocket(
 async function sendSessionRequestAttempt(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput & {
+    recovered: boolean;
     body: Record<string, unknown>;
   },
 ): Promise<CodexWebsocketRuntimeResult> {
@@ -296,7 +297,9 @@ async function sendSessionRequestAttempt(
   input.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     await new Promise<void>((resolve, reject) => {
-      socket.send(JSON.stringify(buildCodexWebsocketRequestBody(input.body)), (error) => {
+      const payload = JSON.stringify(buildCodexWebsocketRequestBody(input.body));
+      input.onDispatch?.(input.recovered);
+      socket.send(payload, (error) => {
         if (error) reject(error);
         else resolve();
       });
@@ -348,6 +351,7 @@ async function sendSessionRequest(
     try {
       return await sendSessionRequestAttempt(session, {
         ...input,
+        recovered: previousResponseRecoveryTried,
         body: currentBody,
       });
     } catch (error) {

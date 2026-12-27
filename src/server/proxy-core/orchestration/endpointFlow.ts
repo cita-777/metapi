@@ -1,4 +1,4 @@
-import type { ProviderRuntimeDescriptor } from '../providers/types.js';
+import type { ProxyRuntimeRequest } from '../executors/types.js';
 import { fetch } from 'undici';
 import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import { readRuntimeResponseText } from '../executors/types.js';
@@ -14,13 +14,7 @@ import {
   isProtocolEndpointFailureMessage,
 } from './failureVocabulary.js';
 
-export type BuiltEndpointRequest = {
-  endpoint: UpstreamEndpoint;
-  path: string;
-  headers: Record<string, string>;
-  body: Record<string, unknown>;
-  runtime?: ProviderRuntimeDescriptor;
-};
+export type BuiltEndpointRequest = ProxyRuntimeRequest;
 
 export type EndpointAttemptContext = {
   endpointIndex: number;

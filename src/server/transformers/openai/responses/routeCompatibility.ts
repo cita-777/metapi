@@ -75,6 +75,7 @@ export function createResponsesEndpointStrategy(input: CreateResponsesEndpointSt
           for (const compatibilityHeadersCandidate of alternateCompatibilityHeaders) {
             const compatibilityRequest = {
               ...ctx.request,
+              retryReason: 'headers' as const,
               headers: compatibilityHeadersCandidate,
             };
             const compatibilityResponse = await input.dispatchRequest(
@@ -99,6 +100,7 @@ export function createResponsesEndpointStrategy(input: CreateResponsesEndpointSt
             const compatibilityRequest = {
               ...ctx.request,
               headers: compatibilityHeadersCandidate,
+              retryReason: 'body' as const,
               body: compatibilityBody,
             };
             const compatibilityResponse = await input.dispatchRequest(
@@ -125,6 +127,7 @@ export function createResponsesEndpointStrategy(input: CreateResponsesEndpointSt
 
       const minimalRequest = {
         ...ctx.request,
+        retryReason: 'media_type' as const,
         headers: buildMinimalJsonHeadersForCompatibility({
           headers: ctx.request.headers,
           endpoint: ctx.request.endpoint,

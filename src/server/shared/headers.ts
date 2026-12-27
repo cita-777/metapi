@@ -38,6 +38,11 @@ export function getHeaderValues(headers: Record<string, unknown> | undefined, ke
   return values;
 }
 
+// 转发与调试采集使用相同的凭据判定，涵盖 Authorization、X-Goog-Api-Key 等带前缀的头。
+export function isCredentialHeader(name: string): boolean {
+  return /(?:^|-)(?:authorization|api-key|token|secret|cookie)$/i.test(name.trim());
+}
+
 // RFC 9110 §7.6.1。先去掉当前连接声明的逐跳字段，再从其余下游头派生上游标识。
 export function withoutConnectionHeaders<T>(headers: Record<string, T> = {}): Record<string, T> {
   const values = [...matchingHeaderValues(headers, 'connection', true)];

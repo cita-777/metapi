@@ -9,14 +9,60 @@
 
 ## 读取响应
 
-- 整体读取上游正文用 `readRuntimeResponseText`，包括失败正文。流式读取可用 `getRuntimeResponseReader`。见 `src/server/proxy-core/executors/types.ts:166`、`src/server/proxy-core/executors/types.ts:265` 和 `proxy-surface-body-read`（`scripts/dev/repo-drift-check.ts:363`）。
+- 整体读取上游正文用 `readRuntimeResponseText`，包括失败正文。流式读取可用 `getRuntimeResponseReader`。见 `src/server/proxy-core/executors/types.ts:138`、`src/server/proxy-core/executors/types.ts:237` 和 `proxy-surface-body-read`（`scripts/dev/repo-drift-check.ts:363`）。
 - 本地观察到首字节超时且仍有候选时，单独处理回退开关。不要把上游 HTTP 408 当作本地计时器触发。见 `src/server/proxy-core/orchestration/endpointFlow.ts:161`、`src/server/proxy-core/orchestration/endpointFlow.first-byte-timeout.test.ts:87` 和 `src/server/proxy-core/orchestration/endpointFlow.first-byte-timeout.test.ts:124`。
 - Codex 请求头和会话处理沿用提供方配置与共享请求头工具。WebSocket 传输集中在 `src/server/proxy-core/runtime/codexWebsocketRuntime.ts:7`，职责见 `AGENTS.md:39`。
+
+## 下游 JSON 请求解压
+
+### 范围
+
+仅在 `proxyRoutes` 的转发类 POST 路由接入，复用 `isManagedProxySurface`。管理端、文件、图像变体、multipart 和 WebSocket 升级沿用原路径。
+
+### 入口
+
+`proxyAuthMiddleware` 在 `onRequest` 鉴权。带编码的 JSON 请求在 `preParsing` 解码，沿用 Fastify 的 JSON 解析器和原型键策略。`preValidation` 更新长度后，`consumeDeferredProxyRequest` 用首次通过的令牌复查来源和密钥 ID。两者都一致时采用最新策略，托管密钥通过状态、有效期和额度检查后才计一次。
+
+配置了 `proxyGlobalConcurrencyLimit` 或 `proxyRequestTimeoutSec` 时，`beginEncodedRequest` 在创建解码器之前申请逻辑请求名额并开始计时。处理器复用该请求及其截止时间，接收复查后的鉴权上下文。两项均关闭或没有编码头时，仍从处理器开始管理生命周期。WebSocket 转 HTTP 的内部请求复用外层生命周期和鉴权结果。
+
+### 字节与头部
+
+`Content-Type: application/json` 有编码时，复用 `shared/contentEncoding.ts` 的解析与解码器选择。按逆序流式处理，原始输入和每层输出各自受 `request.routeOptions.bodyLimit` 限制。返回流的 `receivedEncodedLength` 用于核对上传长度。成功后清除旧编码与分块传输头，按解码字节更新 `content-length`。
+
+调试会话和每次上游尝试共用 `serializeTraceRequestHeaders`，在截断和写库前过滤 `X-Metapi-*` 及凭据类请求头。与协议头透传共用 `shared/headers.ts` 的 `isCredentialHeader`，忽略大小写，覆盖 `Authorization`、`Cookie` 及带协议前缀的密钥和令牌。调试地址和路径中的 `key` 查询值清空，保留其余参数。只处理写入副本，转发内容不变，历史记录沿用过期清理。
+
+### 校验与错误
+
+| 条件 | 结果 |
+| --- | --- |
+| 未通过鉴权 | 保留鉴权错误，不创建解码器 |
+| 全局并发名额已满 | 创建解码器前返回 429 |
+| 上传或解压达到总截止时间 | 返回 504，停止解码，关闭未收完正文的连接 |
+| 令牌来源或密钥 ID 变化 | 401，不转发、不计次 |
+| 密钥已停用、过期或额度耗尽 | 403，不转发、不计次 |
+| 编码未知 | 415 |
+| 超过 4 层或任一层超出字节限制 | 413，停止全部解码流 |
+| 压缩数据损坏、截断、尾部杂数据或 JSON 无效 | 400 |
+| 客户端中途断开 | 销毁解码流，释放缓冲区 |
+
+鉴权错误沿用鉴权中间件格式。正文、并发和超时错误调用 `proxyErrorPayload` 按路由返回 OpenAI、Messages 或 Gemini 格式。解析失败不扣次数、不进入选路和计费。
+
+### 示例
+
+`Content-Encoding: gzip, zstd` 先解 zstd 再解 gzip。省略编码沿用原始流。`identity` 不创建解码器。缺少 gzip 尾部校验的请求即使已产出完整 JSON 也必须拒绝。
+
+### 回归
+
+用 `proxy-core/requestDecompression.integration.test.ts` 在并发上限为 1 时核对名额释放、截止时间、密钥归属与策略更新。用 `proxy-core/conformance/requestDecompression.integration.test.ts` 对比四协议的模拟上游正文、调试头和结算结果。用 `services/proxyDebugTraceStore.test.ts` 核对调试记录和截断预览。
+
+### 流生命周期
+
+不要把原始 HTTP 请求直接放入 `pipeline`，否则出错时可能在返回协议错误前关闭连接。用 `payload.pipe(input)` 连接独立的限长流，在管道结束时解绑，客户端断开或超时时主动销毁管道。未进入处理器时，在响应完成或连接关闭后释放名额。已进入处理器时，等处理器和响应都结束后释放一次。
 
 ## 客户端标识与用量
 
 - 在选择透传字段、推导 OAuth 客户端标识和会话之前，使用 `shared/headers.ts` 的 `withoutConnectionHeaders` 移除下游 `Connection` 及其声明的逐跳字段。空值也移除该头。按逗号拆分所有值，忽略大小写和两侧空白。WebSocket 直连和回退到 HTTP 共享过滤结果。代理随后生成的鉴权、版本、内容类型和连接头不受下游声明影响。回归见 `shared/headers.test.ts`、`services/upstreamRequestBuilder.test.ts` 和 `responses.codex-oauth.test.ts`。
-- Responses WebSocket 每轮复验握手密钥。回退到 HTTP 时丢弃原来的 `Authorization`、`x-api-key` 和 `x-goog-api-key`，固定使用不带查询参数的 `/v1/responses`。只注入本轮 `currentAuth.token`，使 HTTP 中间件继承当前策略和计费身份。注入的凭据不能进入调试记录或发往上游。见 `responsesWebsocketSurface.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 的双密钥测试。
+- Responses WebSocket 每轮复验握手密钥。回退到 HTTP 时丢弃原来的 `Authorization`、`x-api-key`、`x-goog-api-key` 和握手中的正文编码、长度、类型及传输编码头，固定使用不带查询参数的 `/v1/responses`。只注入本轮 `currentAuth.token`，使 HTTP 中间件继承当前策略和计费身份。注入的凭据和内部传输标记不能进入调试记录或发往上游。见 `responsesWebsocketSurface.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 的双密钥测试。
 - `buildUpstreamEndpointRequest` 和 `buildClaudeCountTokensUpstreamRequest` 只在下游 `User-Agent` 以 `claude-cli/` 开头时采用该值和非空的 `x-app`。未提供应用名时保留 `cli`，其他客户端沿用默认标识。Claude OAuth 和 API Key 分别使用账户生成的 `Authorization` 和 `x-api-key`。协议前缀不能放行凭据、Cookie 或网络来源。
 - `extractCodexResponsesIdentity` 只为 Responses 选取线程、请求、窗口、父线程及子任务标识。不能放行整个 `x-codex-*`。客户端显式提供 `session-id` 时，Codex 运行时同时保留该拼写和已有的 `Session_id`，仍按原会话优先级取值。用 `services/upstreamRequestBuilder.test.ts` 验证普通 Responses 和 Codex 两条路径。
 - 站点请求头在 `withSiteRecordProxyRequestInit` 或 `withSiteProxyRequestInit` 合并。默认请求值优先，仅 `customHeadersOverrideRequestHeaders` 开启时站点值优先。见 `services/siteProxy.test.ts`。

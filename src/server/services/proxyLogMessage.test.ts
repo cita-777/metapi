@@ -1,7 +1,22 @@
 import { describe, expect, it } from 'vitest';
+import type { ProxyProtocolObservation } from '../../shared/proxyLogMeta.js';
 import { composeProxyLogMessage } from './proxyLogMessage.js';
 
 describe('composeProxyLogMessage', () => {
+  it('omits only the optional protocol prefix when it would exceed the MySQL TEXT byte limit', () => {
+    const protocol: ProxyProtocolObservation = {
+      downstreamProtocol: 'responses', downstreamTransport: 'http', streamEndReason: null, dispatches: [],
+    };
+    const fields = { downstreamPath: '/v1/responses', sessionId: '测试' };
+    const prefix = composeProxyLogMessage({ ...fields, protocol })!;
+    const errorMessage = '错'.repeat(20_000) + 'x'.repeat(65_535 - Buffer.byteLength(prefix + ' ') - 60_000);
+    const exact = composeProxyLogMessage({ ...fields, protocol, errorMessage })!;
+    expect(Buffer.byteLength(exact)).toBe(65_535);
+    expect(exact.startsWith('[wire:')).toBe(true);
+    const longer = { ...fields, errorMessage: errorMessage + '!' };
+    expect(composeProxyLogMessage({ ...longer, protocol }) === composeProxyLogMessage(longer)).toBe(true);
+  });
+
   it('adds downstream path metadata before plain errors', () => {
     expect(composeProxyLogMessage({
       downstreamPath: '/v1/responses',
