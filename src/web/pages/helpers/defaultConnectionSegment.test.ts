@@ -14,6 +14,7 @@ describe('defaultConnectionSegment', () => {
     expect(resolveInitialConnectionSegment('orcarouter')).toBe('apikey');
     expect(resolveInitialConnectionSegment('cheaperinference')).toBe('apikey');
     expect(resolveInitialConnectionSegment('nodecode')).toBe('apikey');
+    expect(resolveInitialConnectionSegment('trustedrouter')).toBe('apikey');
     expect(resolveInitialConnectionSegment('claude')).toBe('apikey');
     expect(resolveInitialConnectionSegment('gemini')).toBe('apikey');
     expect(resolveInitialConnectionSegment('cliproxyapi')).toBe('apikey');

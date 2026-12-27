@@ -1843,6 +1843,55 @@ describe('backupService', () => {
     }
   });
 
+  it('preserves apikey credential mode when importing a TrustedRouter ALL-API-Hub V2 account', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockImplementation(async () => {
+      throw new Error('network access should not happen during offline import');
+    });
+
+    try {
+      const payload = {
+        version: '2.0',
+        timestamp: Date.now(),
+        accounts: {
+          accounts: [
+            {
+              id: 'direct-trustedrouter-account',
+              site_url: 'https://api.trustedrouter.com/v1',
+              site_type: 'trustedrouter',
+              site_name: 'TrustedRouter Gateway',
+              username: 'trustedrouter-account',
+              authType: 'access_token',
+              account_info: {
+                username: 'trustedrouter-account',
+                access_token: 'trustedrouter-imported-key',
+              },
+              created_at: '2026-02-05T00:00:00.000Z',
+              updated_at: '2026-02-06T00:00:00.000Z',
+            },
+          ],
+        },
+      } as Record<string, unknown>;
+
+      const result = await backupService.importBackup(payload);
+      expect(result.allImported).toBe(true);
+
+      const sites = await db.select().from(schema.sites).all() as SiteRow[];
+      const accounts = await db.select().from(schema.accounts).all() as AccountRow[];
+      const trustedRouterSite = sites.find((row) => row.platform === 'trustedrouter');
+      const trustedRouterAccount = accounts.find((row) => row.siteId === trustedRouterSite?.id);
+
+      expect(trustedRouterSite?.url).toBe('https://api.trustedrouter.com');
+      expect(trustedRouterAccount?.accessToken).toBe('');
+      expect(trustedRouterAccount?.apiToken).toBe('trustedrouter-imported-key');
+      expect(JSON.parse(trustedRouterAccount?.extraConfig || '{}')).toMatchObject({
+        credentialMode: 'apikey',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it.each(['One API', 'onehub', 'done_hub', 'Veloera', 'gemini-cli'])('备份包含 %s 时在写入前拒绝', async (platform) => {
     await db.insert(schema.sites).values({ id: 9, name: 'keep', url: 'https://keep.example.test', platform: 'new-api' }).run();
     const accounts = {

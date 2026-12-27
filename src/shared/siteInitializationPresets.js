@@ -95,6 +95,19 @@ const NODECODE_RECOMMENDED_MODELS = Object.freeze([
   'nodecode-cyber-v1',
 ]);
 
+const TRUSTEDROUTER_RECOMMENDED_MODELS = Object.freeze([
+  'deepseek/deepseek-v4-flash',
+  'anthropic/claude-opus-5.6',
+  'anthropic/claude-sonnet-5.6',
+  'openai/gpt-5.6-sol',
+  'openai/gpt-5.4-mini',
+  'google/gemini-3.8-flash',
+  'z-ai/glm-5.4',
+  'moonshotai/kimi-k3.1-pro',
+  'qwen/qwen3.8-max',
+  'minimax/minimax-m4',
+]);
+
 const SITE_INITIALIZATION_PRESETS = Object.freeze([
   Object.freeze({
     id: 'codingplan-openai',
@@ -364,6 +377,21 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     docsUrl: 'https://nodecode.ai/abliterated',
     matches(url) {
       return matchesHostAndPaths(url, 'api.nodecode.ai', ['/', '/v1']);
+    },
+  }),
+  Object.freeze({
+    id: 'trustedrouter-openai',
+    label: 'TrustedRouter / OpenAI',
+    providerLabel: 'TrustedRouter',
+    description: '适合 TrustedRouter 官方 OpenAI 兼容入口，用 API Key 直连加密网关；模型以当前 API Key 的实时模型列表为准。',
+    platform: 'trustedrouter',
+    defaultUrl: 'https://api.trustedrouter.com/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: TRUSTEDROUTER_RECOMMENDED_MODELS,
+    docsUrl: 'https://trustedrouter.com/docs?utm_source=metapi',
+    matches(url) {
+      return matchesHostAndPaths(url, 'api.trustedrouter.com', ['/', '/v1']);
     },
   }),
 ]);

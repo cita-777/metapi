@@ -28,6 +28,7 @@ describe('siteInitializationPresets', () => {
       'infistar-openai',
       'cheaperinference-openai',
       'nodecode-openai',
+      'trustedrouter-openai',
     ]));
 
     const openaiPreset = getSiteInitializationPreset('codingplan-openai');
@@ -171,6 +172,17 @@ describe('siteInitializationPresets', () => {
       docsUrl: 'https://nodecode.ai/abliterated',
     });
     expect(nodecodePreset?.recommendedModels).toEqual(['nodecode-cyber-v1']);
+
+    const trustedRouterPreset = getSiteInitializationPreset('trustedrouter-openai');
+    expect(trustedRouterPreset).toMatchObject({
+      id: 'trustedrouter-openai',
+      platform: 'trustedrouter',
+      defaultUrl: 'https://api.trustedrouter.com/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: false,
+      docsUrl: 'https://trustedrouter.com/docs?utm_source=metapi',
+    });
+    expect(trustedRouterPreset?.recommendedModels[0]).toBe('deepseek/deepseek-v4-flash');
   });
 
   it('detects Aliyun CodingPlan endpoints by URL', () => {
@@ -273,6 +285,15 @@ describe('siteInitializationPresets', () => {
     expect(detectSiteInitializationPreset('https://api.nodecode.ai')).toMatchObject({
       id: 'nodecode-openai',
       platform: 'nodecode',
+    });
+
+    expect(detectSiteInitializationPreset('https://api.trustedrouter.com/v1')).toMatchObject({
+      id: 'trustedrouter-openai',
+      platform: 'trustedrouter',
+    });
+    expect(detectSiteInitializationPreset('https://api.trustedrouter.com')).toMatchObject({
+      id: 'trustedrouter-openai',
+      platform: 'trustedrouter',
     });
   });
 

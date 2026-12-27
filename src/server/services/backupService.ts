@@ -282,6 +282,7 @@ const DIRECT_API_PLATFORMS = new Set([
   'codex',
   'antigravity',
   'nodecode',
+  'trustedrouter',
 ]);
 
 function asString(value: unknown): string {

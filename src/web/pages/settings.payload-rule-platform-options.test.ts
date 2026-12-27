@@ -13,6 +13,7 @@ describe('payload rule platform options', () => {
       'orcarouter',
       'cheaperinference',
       'nodecode',
+      'trustedrouter',
       'new-api',
       'cliproxyapi',
       'openai',

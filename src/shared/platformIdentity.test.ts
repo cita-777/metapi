@@ -18,6 +18,7 @@ describe('platformIdentity', () => {
     expect(normalizePlatformAlias('orcarouter')).toBe('orcarouter');
     expect(normalizePlatformAlias('cheaperinference')).toBe('cheaperinference');
     expect(normalizePlatformAlias('nodecode')).toBe('nodecode');
+    expect(normalizePlatformAlias('trustedrouter')).toBe('trustedrouter');
     expect(normalizePlatformAlias('')).toBe('');
   });
 
@@ -38,6 +39,11 @@ describe('platformIdentity', () => {
     expect(detectPlatformByUrlHint('https://eu.nodecode.ai/v1/models')).toBe('nodecode');
     expect(detectPlatformByUrlHint('https://evil.example.com/nodecode/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.nodecode.ai/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://api.trustedrouter.com/v1/models')).toBe('trustedrouter');
+    expect(detectPlatformByUrlHint('https://api-aws.trustedrouter.com/v1/models')).toBe('trustedrouter');
+    expect(detectPlatformByUrlHint('https://trustedrouter.com.evil.example.com/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://evil.example.com/trustedrouter/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.trustedrouter.com/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.openai.com/v1/models')).toBeUndefined();
   });
 

@@ -21,7 +21,7 @@ const matrix = downstreamFormats.flatMap((downstream) => [
 const openRouterProtocols = ['chat', 'messages', 'responses'] as const;
 const gateways = [
   'sub2api', 'cliproxyapi',
-  'openrouter', 'orcarouter', 'cheaperinference', 'nodecode', 'new-api',
+  'openrouter', 'orcarouter', 'cheaperinference', 'nodecode', 'trustedrouter', 'new-api',
 ].map((platform) => ({ downstream: 'chat' as const, platform, upstream: 'chat' }));
 const NOT_COVERED = {
   codex: '多轮 Responses 用例覆盖 HTTP 转发，未覆盖 OAuth 会话和令牌刷新。',

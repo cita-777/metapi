@@ -82,6 +82,10 @@ describe('getAdapter platform aliases', () => {
     expect(getAdapter('nodecode')?.platformName).toBe('nodecode');
   });
 
+  it('supports the dedicated trustedrouter adapter', () => {
+    expect(getAdapter('trustedrouter')?.platformName).toBe('trustedrouter');
+  });
+
   it('从旧品牌的 URL 直接识别 New API', async () => {
     const result = await detectPlatform('https://anyrouter.example.test');
     expect(result?.adapter.platformName).toBe('new-api');
@@ -90,7 +94,7 @@ describe('getAdapter platform aliases', () => {
   it('仅注册支持的上游，不再按历史标识返回适配器', () => {
     expect(listRegisteredPlatforms().sort()).toEqual([
       'antigravity', 'cheaperinference', 'claude', 'cliproxyapi', 'codex',
-      'gemini', 'new-api', 'nodecode', 'openai', 'openrouter', 'orcarouter', 'sub2api',
+      'gemini', 'new-api', 'nodecode', 'openai', 'openrouter', 'orcarouter', 'sub2api', 'trustedrouter',
     ]);
     for (const name of ['One API', 'one-api', 'onehub', 'one-hub', 'done-hub', 'DoneHub', 'Veloera', 'gemini-cli']) {
       expect(getAdapter(name), name).toBeUndefined();
@@ -130,6 +134,18 @@ describe('getAdapter platform aliases', () => {
     await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
       const result = await detectPlatform(`${baseUrl}/nodecode`);
       expect(result?.adapter.platformName).not.toBe('nodecode');
+    });
+  });
+
+  it('detects trustedrouter URL via the dedicated adapter', async () => {
+    const adapter = await detectPlatform('https://api.trustedrouter.com');
+    expect(adapter?.adapter.platformName).toBe('trustedrouter');
+  });
+
+  it('does not detect TrustedRouter from an unrelated URL component', async () => {
+    await withHttpServer((_req, res) => { res.writeHead(404).end(); }, async (baseUrl) => {
+      const result = await detectPlatform(`${baseUrl}/trustedrouter`);
+      expect(result?.adapter.platformName).not.toBe('trustedrouter');
     });
   });
 

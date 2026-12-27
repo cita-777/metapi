@@ -6,6 +6,7 @@ export const PAYLOAD_RULE_PROTOCOL_OPTIONS: Array<{ value: string; label: string
   { value: 'orcarouter', label: 'OrcaRouter' },
   { value: 'cheaperinference', label: 'Cheaper Inference' },
   { value: 'nodecode', label: 'Nodecode' },
+  { value: 'trustedrouter', label: 'TrustedRouter' },
   { value: 'new-api', label: 'New API' },
   { value: 'cliproxyapi', label: 'CLIProxyAPI' },
   { value: 'openai', label: 'OpenAI' },

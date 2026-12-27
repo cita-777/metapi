@@ -7,6 +7,7 @@ import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
 import { CliProxyApiAdapter } from './cliproxyapi.js';
 import { NodecodeAdapter } from './nodecode.js';
+import { TrustedRouterAdapter } from './trustedrouter.js';
 import { clearModelContextLengthCache, getModelContextLength } from '../modelContextLengthCache.js';
 
 interface RequestSnapshot {
@@ -68,6 +69,23 @@ describe('official llm upstream adapters', () => {
           data: [
             { id: 'nodecode-cyber-v1', context_length: 1048576 },
             { id: 'nodecode-decide-v1', context_length: 32768 },
+          ],
+        }));
+        return;
+      }
+
+      if (req.url === '/trustedrouter/v1/models') {
+        if (req.headers.authorization !== 'Bearer trustedrouter-key') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          object: 'list',
+          data: [
+            { id: 'deepseek/deepseek-v4-flash', context_length: 1048576 },
+            { id: 'openai/gpt-5.4-mini', context_length: 400000 },
           ],
         }));
         return;
@@ -168,6 +186,20 @@ describe('official llm upstream adapters', () => {
       expect(models).toEqual(['nodecode-cyber-v1', 'nodecode-decide-v1']);
       expect(getModelContextLength('nodecode-cyber-v1', scope)).toBe(1048576);
       expect(getModelContextLength('nodecode-decide-v1', scope)).toBe(32768);
+    } finally {
+      clearModelContextLengthCache(scope);
+    }
+  });
+
+  it('fetches vendor-prefixed models from trustedrouter upstream and forwards contextSourceScope', async () => {
+    const adapter = new TrustedRouterAdapter();
+    const scope = 'test-trustedrouter-scope';
+    clearModelContextLengthCache(scope);
+    try {
+      const models = await adapter.getModels(`${baseUrl}/trustedrouter`, 'trustedrouter-key', undefined, scope);
+      expect(models).toEqual(['deepseek/deepseek-v4-flash', 'openai/gpt-5.4-mini']);
+      expect(getModelContextLength('deepseek/deepseek-v4-flash', scope)).toBe(1048576);
+      expect(getModelContextLength('openai/gpt-5.4-mini', scope)).toBe(400000);
     } finally {
       clearModelContextLengthCache(scope);
     }

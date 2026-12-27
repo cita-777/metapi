@@ -16,7 +16,8 @@ export type SiteInitializationPresetId =
   | 'orcarouter-openai'
   | 'infistar-openai'
   | 'cheaperinference-openai'
-  | 'nodecode-openai';
+  | 'nodecode-openai'
+  | 'trustedrouter-openai';
 export type SiteInitializationPreset = {
   id: SiteInitializationPresetId;
   label: string;
