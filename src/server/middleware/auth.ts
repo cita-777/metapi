@@ -75,7 +75,11 @@ export async function authorizeProxyRequest(
   return result;
 }
 
-export async function proxyAuthMiddleware(request: FastifyRequest, reply: FastifyReply) {
+export async function proxyAuthMiddleware(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options: { deferRequestCount?: boolean } = {},
+) {
   const apiKeyHeader = typeof request.headers['x-api-key'] === 'string'
     ? request.headers['x-api-key']
     : '';
@@ -92,22 +96,39 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
   const token = extractBearerToken(request.headers.authorization)
     ?? (apiKeyHeader.trim() || googApiKeyHeader.trim() || queryKey);
 
+  await applyProxyAuthorization(request, reply, token, options);
+}
+
+async function applyProxyAuthorization(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  token: string,
+  options: { deferRequestCount?: boolean; initial?: ProxyAuthContext | null },
+) {
+  const { initial } = options;
   // 同一逻辑请求的内部转发已经鉴权，不按回环地址再次计费或限流。
   const lifecycle = getCurrentRequestLifecycle();
   const inheritedAuth = lifecycle?.active ? lifecycle.auth : undefined;
-  if (token && inheritedAuth?.token === token) {
+  if (token && inheritedAuth?.token === token && (!initial || initial === inheritedAuth)) {
     throwIfRequestTerminated();
     proxyAuthContextByRequest.set(request, inheritedAuth);
     return;
   }
   const authResult = await authorizeProxyRequest(request, token);
+  if (initial && (reply.sent || request.raw.aborted || reply.raw.destroyed)) return;
   if (!authResult.ok) {
     if ('retryAfterSec' in authResult) reply.header('retry-after', String(authResult.retryAfterSec));
     reply.code(authResult.statusCode).send({ error: authResult.error });
     return;
   }
 
-  if (authResult.source === 'managed') {
+  const keyId = authResult.key?.id ?? null;
+  if (initial && (initial.source !== authResult.source || initial.keyId !== keyId)) {
+    reply.code(401).send({ error: 'Invalid API key' });
+    return;
+  }
+
+  if (authResult.source === 'managed' && !options.deferRequestCount) {
     assert(authResult.key);
     await consumeManagedKeyRequest(authResult.key.id);
   }
@@ -115,10 +136,16 @@ export async function proxyAuthMiddleware(request: FastifyRequest, reply: Fastif
   proxyAuthContextByRequest.set(request, {
     token: authResult.token,
     source: authResult.source,
-    keyId: authResult.key?.id ?? null,
+    keyId,
     keyName: authResult.key?.name || 'global',
     policy: authResult.policy,
   });
+}
+
+export async function consumeDeferredProxyRequest(request: FastifyRequest, reply: FastifyReply) {
+  // 令牌值可能在上传期间换绑。复查首次身份，通过后使用最新策略并计次。
+  const initial = getProxyAuthContext(request);
+  await applyProxyAuthorization(request, reply, initial?.token ?? '', { initial });
 }
 
 export function getProxyAuthContext(request: FastifyRequest): ProxyAuthContext | null {

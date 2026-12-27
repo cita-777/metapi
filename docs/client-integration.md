@@ -46,6 +46,16 @@
 
 兼容别名 `POST /chat/completions`、`POST /responses` 和 `POST /responses/compact` 分别对应上述同名 `/v1` 接口。
 
+### 压缩 JSON 请求体
+
+发送 `Content-Type: application/json` 的代理 POST 请求时，可以用 `Content-Encoding` 声明 `gzip`（也接受 `x-gzip`）、`deflate`、`br`、`zstd` 或 `identity`。例如先用 gzip 压缩、再用 Brotli 压缩时，设置 `Content-Encoding: gzip, br`。网关在鉴权通过后逆序解压，按原有规则校验 JSON，再把未压缩的 JSON 发往上游。
+
+最多声明 4 层编码，上传正文和每层解压结果分别不能超过 20 MiB。超限返回 413，未知编码返回 415，压缩数据损坏、截断或解压后 JSON 无效返回 400。这些错误不会消耗下游密钥的请求次数。文件上传和其他 `multipart/form-data` 请求沿用原有处理方式。
+
+带 `Content-Encoding` 的请求通过鉴权后，上传和解压也受已配置的全局并发上限和请求总超时约束。名额已满会在解压前返回 429，上传超时返回 504。解压和后续转发共用一个并发名额，解压完成后不会重新计时。
+
+网关在解析完成后复查密钥。上传期间令牌改归其他密钥或在全局令牌与托管密钥之间切换时，网关返回 401。密钥已停用、过期或额度耗尽时返回 403。这些请求不会转发或扣次。同一密钥的访问策略有更新时，按最新策略处理。
+
 ### Gemini 原生请求
 
 生成和计数接口都接受小驼峰和下划线写法，例如 `systemInstruction` 与 `system_instruction`、`generationConfig` 与 `generation_config`、`functionDeclarations` 与 `function_declarations`。原生转发保留客户端使用的写法。同一层同时提供两种写法时，优先使用小驼峰字段的完整值，只发送一次。函数参数的 schema、调用参数和工具返回值中的自定义键名保持原样。

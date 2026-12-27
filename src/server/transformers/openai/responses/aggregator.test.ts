@@ -55,6 +55,26 @@ function parseSseEvents(lines: string[]): Array<{ event: string | null; payload:
 }
 
 describe('serializeConvertedResponsesEvents', () => {
+  it.each([
+    ['function_call', 'arguments', 'response.function_call_arguments.done'],
+    ['custom_tool_call', 'input', 'response.custom_tool_call_input.done'],
+  ])('补发 %s 完成事件时将对象参数编码为 JSON', (type, field, done) => {
+    const args = { request: { ids: [1, 2] } };
+    const lines = serializeConvertedResponsesEvents({
+      state: createOpenAiResponsesAggregateState('gpt-test'),
+      streamContext: createStreamTransformContext('gpt-test'),
+      usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 },
+      event: {
+        responsesEventType: 'response.output_item.done',
+        responsesPayload: {
+          type: 'response.output_item.done', output_index: 0,
+          item: { type, id: 'item_test', call_id: 'call_test', name: 'Nested', [field]: args },
+        },
+      },
+    });
+    expect(parseSsePayloads(lines)[0]).toMatchObject({ type: done, [field]: JSON.stringify(args) });
+  });
+
   it('aggregates reasoning summary events into the completed response payload', () => {
     const state = createOpenAiResponsesAggregateState('gpt-5');
     const streamContext = createStreamTransformContext('gpt-5');

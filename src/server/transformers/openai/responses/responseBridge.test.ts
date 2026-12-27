@@ -6,6 +6,18 @@ import {
 } from './responseBridge.js';
 
 describe('openai responses response bridge', () => {
+  it('将 Chat 的对象型工具参数编码为 Responses 的 arguments 字符串', () => {
+    const args = { skill: 'demo:review' };
+    const tool = { id: 'call_test', type: 'function', function: { name: 'Skill', arguments: args } };
+    const upstreamPayload = { choices: [{ index: 0, message: { role: 'assistant', tool_calls: [tool] } }] };
+    const payload = buildNormalizedFinalToOpenAiResponsesPayload({
+      upstreamPayload,
+      normalized: normalizeOpenAiResponsesFinalToNormalized(upstreamPayload, 'gpt-test'),
+      usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 },
+    });
+    expect(payload.output).toMatchObject([{ type: 'function_call', name: 'Skill', arguments: JSON.stringify(args) }]);
+  });
+
   it('normalizes upstream responses finals into normalized final responses', () => {
     const normalized = normalizeOpenAiResponsesFinalToNormalized({
       id: 'resp_native_1',
