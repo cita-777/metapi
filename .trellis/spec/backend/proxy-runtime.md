@@ -95,14 +95,14 @@ Gemini 列表从可见路由、密钥允许的模型、已发现模型和启用�
 
 | 环节 | 分类 | 行为 |
 | --- | --- | --- |
-| 字段规则 default、defaultRaw、override、overrideRaw、filter，Responses 服务等级规则 | 用户策略 | 匹配就用正常请求，即使新旧值相同。禁止的服务等级仍返回 400 |
+| 字段规则 default、defaultRaw、override、overrideRaw、filter，Chat 和 Responses 服务等级规则 | 用户策略 | 命中规则或策略删除、规范化非空的 `service_tier` 时用正常请求。未命中且值不变、缺失或为 `null` 时可保留原文。禁止的服务等级仍返回 400 |
 | 联网搜索模拟、文件上传引用与内联文件解析 | 业务处理 | 搜索模拟沿用既有分支。文件解析有改动时发解析结果，解析失败仍返回原错误 |
 | 实际端点转换、登录或 OAuth、内部 Gemini、WebSocket、会话续接、强制流式 | 必需的协议或会话处理 | 使用正常请求。按本次动作区别生成、计数、压缩上下文与流式生成 |
 | 根据上游能力删改参数，规范化推理配置、工具、图片、空白和未知字段 | 兼容性清洗 | 保留客户端输入。包括 Messages 思考展示、签名、缓存控制及 beta，Responses 的 include、store、工具与缓存键，Gemini 的 generationConfig 和思考配置。当前没有独立的模型推理强度后缀改写 |
 | 补充会话或提示缓存键 | 兼容性补充 | 不额外补键。必须为续接推导 previous_response_id 时按会话处理 |
 | Chat 流式用量参数 | 计量 | 保留显式 stream_options，不补 include_usage。上游未报告且无法补查时，日志记 unknown，用量和费用为空 |
-| 模型映射 | 局部替换 | 仅改顶层 model 值。公开 Gemini 只改路径，计数请求若提供 generateContentRequest.model 则同步该值 |
-| 上游拒绝后的字段、头或凭据兼容重发 | 恢复 | 现有恢复策略决定是否重发，从正常版本构造。新通道、地址和端点单独判定 |
+| 模型映射 | 局部替换 | 仅改顶层 model 值。公开 Gemini 改路径，计数请求同步替换 `generateContentRequest` 或 `generate_content_request` 中已有的 model。两种写法并存时用正常请求 |
+| 上游拒绝后的兼容重发 | 恢复 | 沿用既有重发条件。compact 原文被拒且与正常正文不等价时，先发清理过的正常请求，仍失败再走既有候选。新通道、地址和端点单独判定 |
 
 ### 字节、生命周期与发出前校验
 

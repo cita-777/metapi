@@ -523,7 +523,7 @@ describe('gemini native proxy routes', () => {
   it('refreshes antigravity oauth token and retries the same internal request on 401', async () => {
     selectChannelMock.mockReturnValue({
       channel: { id: 31, routeId: 22 },
-      site: { id: 66, name: 'antigravity-site', url: 'https://cloudcode-pa.googleapis.com', platform: 'antigravity' },
+      site: { id: 66, name: 'antigravity-site', url: 'https://example.test', platform: 'antigravity', preserveOriginalContent: true },
       account: {
         id: 36,
         username: 'antigravity-user@example.com',
@@ -598,6 +598,9 @@ describe('gemini native proxy routes', () => {
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(36, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(parseProxyLogMetadata(dbInsertValuesMock.mock.calls[0][0].errorMessage).protocol?.dispatches).toMatchObject([
+      { requestBody: 'credentials' }, { retryReason: 'oauth_refresh', requestBody: 'credentials' },
+    ]);
     expect(selectNextChannelMock).not.toHaveBeenCalled();
 
     const [, firstRequestInit] = fetchMock.mock.calls[0] as [string, RequestInit];

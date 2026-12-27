@@ -16,7 +16,7 @@ const zhToEn: Record<string, string> = {
   '仅改模型': 'Only the model changed',
   '已处理（账户凭据）': 'Processed for account credentials',
   '已处理（协议转换）': 'Processed for protocol conversion',
-  '已处理（流式转换）': 'Processed for streaming',
+  '已处理（流式转换）': 'Processed for streaming conversion',
   '已处理（会话要求）': 'Processed for the session',
   '已处理（改写规则）': 'Processed by rewrite rules',
   '已处理（文件解析）': 'Processed to resolve files',

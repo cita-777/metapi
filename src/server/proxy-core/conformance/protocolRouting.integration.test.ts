@@ -529,7 +529,7 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
   const refresh = vi.spyOn(oauth, 'refreshOauthAccessTokenSingleflight');
   try {
     const url = await app.listen({ host: '127.0.0.1', port: 0 });
-    const { model, key, logs } = await harness.fixture('claude', [{ url, sourceModel: 'actual' }]);
+    const { model, key, logs } = await harness.fixture('claude', [{ url, sourceModel: 'actual', preserveOriginalContent: true }]);
     const { db, schema } = await import('../../db/index.js');
     const extraConfig = JSON.stringify({ credentialMode: 'session', oauth: { provider: 'claude', accountId: 'test' } });
     await db.update(schema.accounts).set({ extraConfig, oauthProvider: 'claude' }).run();
@@ -544,6 +544,7 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
     const [entry] = await logs();
     expect(parseProxyLogMetadata(entry.errorMessage).protocol).toMatchObject({
       upstreamProtocol: 'messages', dispatchCount: 2, retryReasons: ['oauth_refresh'],
+      dispatches: [{ requestBody: 'credentials' }, { retryReason: 'oauth_refresh', requestBody: 'credentials' }],
     });
   } finally {
     refresh.mockRestore();

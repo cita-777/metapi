@@ -73,7 +73,7 @@ export type ExecuteEndpointFlowInput = {
     signal?: AbortSignal,
   ) => Promise<Awaited<ReturnType<typeof fetch>>>;
   firstByteTimeoutMs?: number;
-  tryRecover?: (ctx: EndpointAttemptContext) => Promise<EndpointRecoverResult>;
+  tryRecover?: (ctx: EndpointAttemptContext, sent: BuiltEndpointRequest) => Promise<EndpointRecoverResult>;
   shouldDowngrade?: (ctx: EndpointAttemptContext) => boolean;
   shouldAbortRemainingEndpoints?: (ctx: EndpointAttemptContext & { errText: string }) => boolean;
   onDowngrade?: (ctx: EndpointAttemptContext & { errText: string }) => void | Promise<void>;
@@ -207,7 +207,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
       const recovery = request === normal ? baseContext : {
         ...baseContext, request: normal, targetUrl: buildUpstreamUrl(input.proxyUrl || input.siteUrl, normal.path),
       };
-      const recovered = await input.tryRecover(recovery);
+      const recovered = await input.tryRecover(recovery, request);
       if (recovery !== baseContext && (recovered || recovery.response !== response || recovery.request !== normal)) {
         Object.assign(baseContext, recovery);
       }

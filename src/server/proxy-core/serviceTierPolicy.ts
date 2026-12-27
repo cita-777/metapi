@@ -22,7 +22,7 @@ export type ServiceTierPolicyResult =
     body: Record<string, unknown>;
     serviceTier?: string;
     action: 'pass' | 'filter';
-    matchedRule?: boolean;
+    requiresProcessedBody: boolean;
   }
   | {
     ok: false;
@@ -131,6 +131,7 @@ export function applyOpenAiServiceTierPolicy(input: {
       ok: true,
       body: next,
       action: hasRequestedServiceTier ? 'filter' : 'pass',
+      requiresProcessedBody: rawTier != null,
     };
   }
 
@@ -144,7 +145,7 @@ export function applyOpenAiServiceTierPolicy(input: {
       ok: true,
       body: next,
       serviceTier,
-      matchedRule: true,
+      requiresProcessedBody: true,
       action: 'filter',
     };
   }
@@ -153,7 +154,7 @@ export function applyOpenAiServiceTierPolicy(input: {
     ok: true,
     body: next,
     serviceTier,
-    matchedRule: !!matchedRule,
+    requiresProcessedBody: !!matchedRule || serviceTier !== rawTier,
     action: 'pass',
   };
 }
