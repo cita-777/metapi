@@ -41,6 +41,19 @@ describe('siteAnnouncementService', () => {
     vi.useRealTimers();
   });
 
+  it.each([['anyrouter', 'new-api'], ['cpa', 'cliproxyapi']])('公告按 %s 或 %s 精确筛选同一平台', async (alias, canonical) => {
+    const { loadSiteAnnouncements } = await import('./siteAnnouncementStore.js');
+    const site = await db.insert(schema.sites).values({ platform: canonical, name: 'fixture', url: 'https://panel.example.test' }).returning().get();
+    await db.insert(schema.siteAnnouncements).values([alias, canonical, canonical + '-other'].map((platform) => ({
+      siteId: site.id, platform, sourceKey: platform, title: platform, content: 'fixture',
+    }))).run();
+    for (const platform of [alias, canonical]) {
+      const rows = await loadSiteAnnouncements({ platform });
+      expect(rows.map((row) => row.title).sort()).toEqual([alias, canonical].sort());
+      expect(rows.map((row) => row.platform)).toEqual([canonical, canonical]);
+    }
+  });
+
   it('stores first-seen announcements, creates one event, and sends one notification', async () => {
     vi.setSystemTime(new Date('2026-03-20T10:00:00Z'));
 

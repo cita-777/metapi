@@ -4,7 +4,7 @@ import { Choice, Editor } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
 import { Textarea } from '@/components/ui/primitives';
-import { PAYLOAD_RULE_PROTOCOL_OPTIONS } from '../../../../domain/payloadRuleProtocolOptions';
+import { payloadRuleProtocolOptions } from '../../../../domain/payloadRuleProtocolOptions';
 import {
   createCodexDefaultHighReasoningVisualPreset,
   createVisualPayloadRule,
@@ -241,7 +241,6 @@ function RuleItem({
   onChange: (rule: VisualPayloadRule) => void;
   onRemove: () => void;
 }) {
-  const known = PAYLOAD_RULE_PROTOCOL_OPTIONS.some((option) => option.value === rule.protocol);
   const json = rule.valueMode === 'json';
   return (
     <li aria-label={name} className="grid grid-cols-2 gap-2 py-4">
@@ -256,11 +255,7 @@ function RuleItem({
       <Choice
         label="平台"
         value={rule.protocol}
-        // 用 JSON 写过名单以外的平台时照样显示出来。
-        options={[
-          ...PAYLOAD_RULE_PROTOCOL_OPTIONS,
-          ...(known ? [] : [{ value: rule.protocol, label: rule.protocol, translate: false }]),
-        ]}
+        options={payloadRuleProtocolOptions(rule.protocol)}
         onChange={(protocol) => onChange({ ...rule, protocol })}
       />
       <Input

@@ -606,14 +606,14 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(await refreshModelsForAccount(account.id)).toMatchObject({ status: 'failed', errorCode });
   });
 
-  it('normalizes anyrouter html challenge parse errors during model discovery', async () => {
+  it('New API 模型发现遇到验证页时提供固定提示', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockRejectedValue(new Error("Unexpected token '<', \"<html><scr\"... is not valid JSON"));
 
     const site = await db.insert(schema.sites).values({
-      name: 'site-anyrouter',
-      url: 'https://anyrouter.example.com',
-      platform: 'anyrouter',
+      name: 'panel',
+      url: 'https://panel.example.test',
+      platform: 'new-api',
       status: 'active',
     }).returning().get();
 
@@ -645,14 +645,14 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(parsed.runtimeHealth?.reason).toBe('模型获取失败：站点返回了防护页面，请在目标站点创建 API Key 后再同步模型');
   });
 
-  it('keeps shield guidance when challenge html arrives with http 403 discovery failure', async () => {
+  it('旧别名在模型发现遇到 HTTP 403 验证页时保留同一提示', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockRejectedValue(new Error('HTTP 403: <html><script>var arg1="abc123"</script></html>'));
 
     const site = await db.insert(schema.sites).values({
-      name: 'site-anyrouter-403',
-      url: 'https://anyrouter-403.example.com',
-      platform: 'anyrouter',
+      name: 'legacy-panel',
+      url: 'https://panel-403.example.test',
+      platform: ' AnyRouter ',
       status: 'active',
     }).returning().get();
 

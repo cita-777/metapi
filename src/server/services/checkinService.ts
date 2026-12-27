@@ -4,7 +4,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getAdapter } from './platforms/index.js';
-import { isAnyRouterAccessToken, sharedAnyRouterReceipt } from './platforms/anyrouter.js';
+import { usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import type { CheckinResult, PlatformAdapter } from './platforms/base.js';
 import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from './checkinPresets/index.js';
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
@@ -36,7 +36,7 @@ import {
 } from './accountExtraConfig.js';
 import { setAccountRuntimeHealth, type RuntimeHealthState } from './accountHealthService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
-import { withAccountProxyOverride } from './siteProxy.js';
+import { normalizeSiteUrl, withAccountProxyOverride } from './siteProxy.js';
 
 type CheckinOutcome = {
   result: CheckinResult;
@@ -382,6 +382,11 @@ async function resolvePresetOutcome(
   };
 }
 
+function sharedCheckinReceipt(receipt: Awaited<CheckinTask>): CheckinResult {
+  if (receipt.status === 'success') return { success: true, message: '今日已签到', reward: '0' };
+  return { success: false, message: receipt.status === 'skipped' ? receipt.message : '未确认签到成功' };
+}
+
 const pendingCheckins = new Map<string, CheckinTask>();
 type ClaimGroup = {
   participants: number;
@@ -400,18 +405,18 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   if (rows.length === 0) return { success: false, message: '没有找到这个连接，请刷新页面' };
 
   const { accounts: account, sites: site } = rows[0];
-  if (!isAnyRouterAccessToken(site.platform, site.url, account.accessToken)) {
+  if (!usesNewApiAccessToken(site.platform, account.accessToken)) {
     return runAccountCheckin(account, site, options);
   }
 
   // 手动和自动签到可能重叠。共享整个操作，避免重复提交、记录奖励或发出通知。
   const userId = readBoundPlatformUserId(account.extraConfig) ?? undefined;
-  const key = `${account.id}:${account.identityRevision}:${site.id}:${userId}`;
+  const claimKey = JSON.stringify([site.id, userId, normalizeSiteUrl(site.url)]);
+  const key = `${account.id}:${account.identityRevision}:${claimKey}`;
   const pending = pendingCheckins.get(key);
   if (pending) return pending;
 
   // 换令牌也会递增代次。仅在原请求已核实上游身份并进入提交阶段后，才允许同账号跨代次合并。
-  const claimKey = `${site.id}:${userId}`;
   const group: ClaimGroup = pendingClaims.get(claimKey) ?? { participants: 0 };
   if (group.owner?.accountId === accountId) return group.owner.task;
   group.participants++;
@@ -462,7 +467,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       const shared = boundCheckin?.shared;
       if (shared?.accountId === accountId) return shared.task;
       // 不同连接分别更新状态与重试记录，共享的奖励只记在实际提交的连接上。
-      outcome = classifyLegacyCheckin(shared ? sharedAnyRouterReceipt(await shared.task) : result, options?.scheduleMode);
+      outcome = classifyLegacyCheckin(shared ? sharedCheckinReceipt(await shared.task) : result, options?.scheduleMode);
     } else if (site.checkinPreset === 'none') {
       const message = '该站点已关闭签到';
       outcome = {
@@ -484,7 +489,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
   const { result, logMessage, status } = outcome;
   // Keep the legacy timestamp for disabled sites: capture it before the health update.
   const disabledCreatedAt = outcome.kind === 'disabled' ? formatUtcSqlDateTime(new Date()) : undefined;
-  let logReward = result.reward;
+  let logReward = boundCheckin ? readCheckinRewardAmount(result.reward)?.toString() : result.reward;
   if (outcome.kind !== 'failed') {
     await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
   }

@@ -255,6 +255,18 @@ describe('Payload 规则', () => {
     expect(await screen.findByText('1 条')).toBeTruthy();
   });
 
+  it('旧平台规则保留原范围，编辑后仍按原标识保存', async () => {
+    serve({ payloadRules: { filter: [{ models: [{ name: 'demo-a', protocol: 'anyrouter' }], params: ['user'] }] } });
+    const editor = await openRules();
+    const rule = editor.getByRole('listitem', { name: '第 1 条' });
+    expect(within(rule).getByText('AnyRouter')).toBeTruthy();
+    fill(rule, '模型', 'demo-b');
+    fireEvent.click(editor.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(saved()[0]).toMatchObject({
+      payloadRules: { filter: [{ models: [{ name: 'demo-b', protocol: 'anyrouter' }], params: ['user'] }] },
+    }));
+  });
+
   it('可以直接用 Codex 高推理的预设', async () => {
     const editor = await openRules();
     fireEvent.click(editor.getByRole('button', { name: 'Codex 默认高推理' }));

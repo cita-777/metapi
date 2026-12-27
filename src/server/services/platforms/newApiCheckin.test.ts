@@ -10,7 +10,7 @@ vi.mock('../siteProxy.js', () => ({
 }));
 
 const origin = 'https://new-api.example.com';
-const bearer = `nap_${'B'.repeat(43)}`;
+const bearer = 'legacy-access-token';
 const cookie = 'session=fixture';
 const get = 'GET /api/user/checkin';
 const post = 'POST /api/user/checkin';
@@ -59,6 +59,17 @@ describe('New API 签到先读状态', () => {
     expect(result.message).toContain(message);
     if (success) expect(result.reward).toBe('0');
     expect(routes()).toEqual([get]);
+  });
+
+  it.each([
+    ['签到成功，已经签到 7 天，获得 0.5', '签到成功', '0.5'],
+    ['今日已签到，已连续签到 7 天', '今日已签到', '0'],
+  ])('站点令牌按领取结果记录奖励（%s）', async (message, expected, reward) => {
+    ok({ id: 42, status: 1 });
+    ok(standard);
+    reply({ success: true, message, data: { reward: 0.5 } });
+    expect(await checkin('nap_' + 'A'.repeat(43))).toEqual({ success: true, message: expected, reward });
+    expect(routes()).toEqual(['GET /api/user/self', get, post]);
   });
 
   it.each([
@@ -202,7 +213,7 @@ describe('New API 签到先读状态', () => {
   it('成功但无状态字段，仅向标准接口提交一次，即使提交返回 404', async () => {
     ok({});
     reply(missing, 404);
-    expect((await checkin(cookie)).success).toBe(false);
+    expect(await checkin(cookie)).toEqual({ success: false, message: '站点不支持签到', claimState: 'rejected' });
     expect(routes()).toEqual([get, post]);
   });
 
@@ -306,7 +317,6 @@ describe('New API 签到先读状态', () => {
     [503, false, '签到服务异常（HTTP 503）'],
     [502, true, '签到成功，奖励未知'],
     [200, false, '未确认签到成功'],
-    [401, false, '未确认签到成功'],
   ] as const)('提交收到 HTTP %i 后正文中断，只回读一次（已签 %s）', async (code, checked, message) => {
     ok(flat);
     const response = new Response(null, { status: code });
@@ -317,6 +327,24 @@ describe('New API 签到先读状态', () => {
       success: checked, message, claimState: checked ? 'confirmed_by_status' : 'unconfirmed',
     });
     expect(routes()).toEqual([get, post, get]);
+  });
+
+  it.each([false, true])('提交收到 401 后正文中断，仅旧面板允许换凭据（旧协议 %s）', async (old) => {
+    if (old) reply(missing, 404);
+    else ok(flat);
+    const response = new Response(null, { status: 401 });
+    vi.spyOn(response, 'text').mockRejectedValueOnce(new Error('body interrupted'));
+    fetchMock.mockResolvedValueOnce(response);
+    if (old) {
+      reply(missing, 404);
+      ok({ reward: 1 });
+      expect(await checkin('fixture')).toEqual({ success: true, message: '签到成功', reward: '1' });
+      expect(routes()).toEqual([get, post, get, legacy]);
+      expect(fetchMock.mock.calls[3][1].headers.Cookie).toBe('session=fixture');
+    } else {
+      expect(await checkin('fixture')).toEqual({ success: false, message: 'HTTP 401', claimState: 'rejected' });
+      expect(routes()).toEqual([get, post]);
+    }
   });
 
   it.each([401, 403, 429])('提交返回 HTTP %i 后不换凭据、不改走旧接口', async (code) => {
@@ -338,6 +366,14 @@ describe('New API 签到先读状态', () => {
 });
 
 describe('New API 人工签到', () => {
+  it('旧会话保留成功回执中的 Turnstile 提示和奖励', async () => {
+    const message = 'Turnstile token is invalid';
+    ok(standard);
+    reply({ success: true, message, data: { reward: 2 } });
+    expect(await checkin(cookie)).toEqual({ success: true, message, reward: '2' });
+    expect(routes()).toEqual([get, post]);
+  });
+
   it.each([
     ['Please complete PoW', 'PoW'], ['请完成工作量证明', 'PoW'], ['Turnstile token is invalid', 'Turnstile'],
     ['今日已签到', '今日已签到'], ['Check-in feature is not enabled', '站点未开启签到'],

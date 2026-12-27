@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, asc, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
@@ -106,7 +107,7 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
           .get();
 
         const patch = {
-          platform: site.platform.trim(),
+          platform: normalizePlatformAlias(site.platform),
           title: announcement.title,
           content: announcement.content,
           level: announcement.level,

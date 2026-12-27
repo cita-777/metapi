@@ -276,18 +276,11 @@ export function createSingleChunkStreamReader(rawText: string): {
 export function collectResponsesFinalPayloadFromSseText(
   rawText: string,
   modelName: string,
-): { payload: Record<string, unknown>; rawText: string } {
+) {
   const { events } = openAiResponsesTransformer.pullSseEvents(rawText);
   const streamContext = openAiResponsesTransformer.createStreamContext(modelName);
   const aggregateState = openAiResponsesTransformer.aggregator.createState(modelName);
-  let usage = {
-    promptTokens: 0,
-    completionTokens: 0,
-    totalTokens: 0,
-    cacheReadTokens: 0,
-    cacheCreationTokens: 0,
-    promptTokensIncludeCache: null as boolean | null,
-  };
+  let usage = parseProxyUsage(null);
   let completedPayload: Record<string, unknown> | null = null;
   let terminalStatus: ResponsesTerminalStatus = 'completed';
 
@@ -394,16 +387,14 @@ export function collectResponsesFinalPayloadFromSseText(
   }
 
   if (completedPayload) {
-    return {
-      payload: enrichTerminalPayload(
-        completedPayload,
-        aggregateState,
-        streamContext,
-        usage,
-        terminalStatus,
-      ),
-      rawText,
+    const payload = enrichTerminalPayload(completedPayload, aggregateState, streamContext, usage, terminalStatus);
+    // 终帧可能省略早先帧里的缓存明细。仅把这些分项传给账单匹配，保留原响应和计费口径。
+    const parsedUsage = parseProxyUsage(payload);
+    parsedUsage.reportedCache = {
+      ...usage.reportedCache,
+      includedInPrompt: usage.promptTokensIncludeCache ?? usage.reportedCache?.includedInPrompt,
     };
+    return { payload, rawText, parsedUsage };
   }
 
   throw new Error('stream disconnected before terminal responses event');
@@ -412,7 +403,7 @@ export function collectResponsesFinalPayloadFromSseText(
 export async function collectResponsesFinalPayloadFromSse(
   upstream: RuntimeResponse,
   modelName: string,
-): Promise<{ payload: Record<string, unknown>; rawText: string }> {
+) {
   const rawText = await readRuntimeResponseText(upstream);
   return collectResponsesFinalPayloadFromSseText(rawText, modelName);
 }

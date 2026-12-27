@@ -15,6 +15,15 @@ describe('repo drift check', () => {
     writeFileSync(path, source);
   }
 
+  it('合并后的平台只允许旧规则与介绍文案提及原标识', () => {
+    write('src/server/services/bad.ts', "if (platform === 'anyrouter') send();");
+    write('src/web/Bad.tsx', "const option = { value: 'AnyRouter' };");
+    write('src/web/About.tsx', "const copy = '兼容 New API / AnyRouter / Sub2API';");
+    write('src/server/services/alias.test.ts', "const alias = 'anyrouter';");
+    expect(runRepoDriftCheck({ root }).violations.map(({ ruleId }) => ruleId))
+      .toEqual(['merged-platform-alias', 'merged-platform-alias']);
+  });
+
   it('检查服务端共享工具的定义归属，允许导入和注释', () => {
     write('src/server/shared/values.ts', 'export function isRecord(value: unknown) { return !!value; }');
     write('src/server/shared/wrong.ts', 'const cloneJson = <T>(value: T) => value;');

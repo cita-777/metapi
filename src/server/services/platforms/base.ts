@@ -1,3 +1,4 @@
+import type { PricingData } from '../modelPricingService.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
@@ -86,6 +87,8 @@ export interface UserInfo {
 }
 
 export interface TokenVerifyResult {
+  /** 仅用于判断更换管理凭据时是否仍属同一身份，不向客户端返回。 */
+  managementPrincipal?: string;
   tokenType: 'session' | 'apikey' | 'unknown';
   /** 认证成功后上游返回的用户 ID，持久化时优先于用户名推断。 */
   platformUserId?: number;
@@ -139,7 +142,16 @@ export interface SiteAnnouncement {
   rawPayload?: unknown;
 }
 
+export type CreateApiTokenResult = boolean | { key: string; hash?: string };
+
+/** 仅当适配器明确确认未创建时，才允许释放本次操作的登记。 */
+export class ApiTokenCreationError extends Error {
+  constructor(readonly outcome: 'not_created' | 'unknown', message: string) { super(message); }
+}
+
 export interface CreateApiTokenOptions {
+  /** 美元限额，独立于面板的原始额度 remainQuota。 */
+  limitUsd?: number;
   name?: string;
   group?: string;
   unlimitedQuota?: boolean;
@@ -154,7 +166,12 @@ export interface PlatformAdapter {
   readonly platformName: string;
   readonly supportsCheckinPresets: boolean;
   readonly supportsCheckin?: boolean;
-  detect(url: string): Promise<boolean>;
+  readonly supportsApiKeyBalance?: boolean;
+  /** 原生支持三种对话端点，按下游格式选路，无需从价格表推断。 */
+  readonly prefersNativeEndpoints?: boolean;
+  /** 从模型 Key 专属的目录读取定价，不再尝试通用面板接口。 */
+  getModelPricing?(baseUrl: string, modelKey: string): Promise<PricingData>;
+  detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   /** Returns the deployment base that answered a platform probe, if any. */
   detectPrimaryUrl?(url: string): Promise<string | undefined>;
   resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
@@ -171,7 +188,7 @@ export interface PlatformAdapter {
   getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
   getUserGroups(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string[]>;
-  createApiToken(baseUrl: string, accessToken: string, platformUserId?: number, options?: CreateApiTokenOptions): Promise<boolean>;
+  createApiToken(baseUrl: string, accessToken: string, platformUserId?: number, options?: CreateApiTokenOptions): Promise<CreateApiTokenResult>;
   deleteApiToken(baseUrl: string, accessToken: string, tokenKey: string, platformUserId?: number): Promise<boolean>;
 }
 
@@ -180,7 +197,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   readonly supportsCheckinPresets: boolean = false;
   readonly supportsCheckin: boolean = false;
 
-  abstract detect(url: string): Promise<boolean>;
+  abstract detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo>;
   abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
@@ -300,7 +317,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     _accessToken: string,
     _platformUserId?: number,
     _options?: CreateApiTokenOptions,
-  ): Promise<boolean> {
+  ): Promise<CreateApiTokenResult> {
     return false;
   }
 

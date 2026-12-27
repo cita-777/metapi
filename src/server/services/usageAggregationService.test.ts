@@ -51,8 +51,9 @@ describe("usageAggregationService", () => {
 
     await db.insert(schema.proxyLogs).values([
       {
-        accountId: account.id,
+        accountId: null,
         status: "success",
+        sourceSnapshot: JSON.stringify({ version: 1, kind: "site", siteId: site.id, platform: " AnyRouter " }),
         modelRequested: "gpt-5",
         modelActual: "gpt-5",
         totalTokens: 100,

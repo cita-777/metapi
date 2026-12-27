@@ -1,4 +1,5 @@
 ﻿import { isRecord, parseQueryFlag } from "../../shared/values.js";
+import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { toRoundedMicroNumber } from "../../services/statsShared.js";
 import { FastifyInstance } from "fastify";
 import { readResourceCounts, readDashboardResourceSummary, connectedMarketplaceTokenFilter, connectedMarketplaceAccountFilter } from '../../services/dashboardResourceSummary.js';
@@ -1036,12 +1037,13 @@ export async function statsRoutes(app: FastifyInstance) {
               site: {
                 id: row.sites.id,
                 url: row.sites.url,
-                platform: row.sites.platform,
+                platform: normalizePlatformAlias(row.sites.platform),
               },
               account: {
                 id: row.accounts.id,
                 accessToken: row.accounts.accessToken,
                 apiToken: row.accounts.apiToken,
+                extraConfig: row.accounts.extraConfig,
               },
               modelName: "__metadata__",
               totalTokens: 0,
@@ -1049,7 +1051,7 @@ export async function statsRoutes(app: FastifyInstance) {
 
             return {
               account: row.accounts,
-              site: row.sites,
+              site: { ...row.sites, platform: normalizePlatformAlias(row.sites.platform) },
               catalog,
             };
           }),
@@ -1487,12 +1489,13 @@ export async function statsRoutes(app: FastifyInstance) {
                   site: {
                     id: row.sites.id,
                     url: row.sites.url,
-                    platform: row.sites.platform,
+                    platform: normalizePlatformAlias(row.sites.platform),
                   },
                   account: {
                     id: row.accounts.id,
                     accessToken: row.accounts.accessToken,
                     apiToken: row.accounts.apiToken,
+                    extraConfig: row.accounts.extraConfig,
                   },
                   modelName: "__metadata__",
                   totalTokens: 0,

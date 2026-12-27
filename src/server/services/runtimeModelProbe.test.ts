@@ -78,6 +78,17 @@ describe('probeRuntimeModel', () => {
     withSiteRecordProxyRequestInitMock.mockImplementation(async (_site: unknown, init: RequestInit) => init);
   });
 
+  it('OpenRouter 直接探测在构建模型请求前拒绝非回环 HTTP 地址', async () => {
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    const result = await probeRuntimeModel({
+      site: { ...site, platform: 'openrouter', url: 'http://probe.example.org/api/v1' },
+      account, modelName: 'openai/gpt-x:free', timeoutMs: 1000,
+    });
+    expect(result).toMatchObject({ status: 'inconclusive', reason: 'OpenRouter 地址必须使用 HTTPS' });
+    expect(buildUpstreamEndpointRequestMock).not.toHaveBeenCalled();
+    expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
+  });
+
   it('returns an inconclusive result instead of throwing when endpoint resolution fails', async () => {
     resolveUpstreamEndpointCandidatesMock.mockRejectedValue(new Error('resolution failed'));
 

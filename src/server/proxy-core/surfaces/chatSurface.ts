@@ -1,5 +1,6 @@
 import { runProxyBestEffort } from '../proxyAccounting.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
+import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
@@ -264,6 +265,7 @@ export async function handleChatSurfaceRequest(
     ? anthropicMessagesTransformer
     : openAiChatTransformer;
   const downstreamPath = downstreamFormat === 'claude' ? '/v1/messages' : '/v1/chat/completions';
+  const downstreamHeaders = withoutConnectionHeaders(request.headers);
   const clientContext = detectDownstreamClientContext({
     downstreamPath,
     headers: request.headers as Record<string, unknown>,
@@ -506,14 +508,15 @@ export async function handleChatSurfaceRequest(
           tokenValue: selected.tokenValue,
           oauthProvider: oauth?.provider,
           oauthProjectId: oauth?.projectId,
+          siteId: selected.site.id,
           sitePlatform: selected.site.platform,
           siteUrl: siteApiBaseUrl,
           openaiBody: bodyForEndpoint,
           downstreamFormat,
           claudeOriginalBody,
           forceNormalizeClaudeBody: options.forceNormalizeClaudeBody,
-          downstreamHeaders: request.headers as Record<string, unknown>,
-          providerHeaders: buildSurfaceProviderHeaders(selected.account, request.headers),
+          downstreamHeaders,
+          providerHeaders: buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
           codexSessionCacheKey,
         });
         return {
@@ -714,20 +717,14 @@ export async function handleChatSurfaceRequest(
           reply.raw.setHeader('X-Accel-Buffering', 'no');
         };
 
-        let parsedUsage: ReturnType<typeof parseProxyUsage> = {
-          promptTokens: 0,
-          completionTokens: 0,
-          totalTokens: 0,
-          cacheReadTokens: 0,
-          cacheCreationTokens: 0,
-          promptTokensIncludeCache: null,
-        };
+        let parsedUsage = parseProxyUsage(null);
         let upstreamUsagePresent = false;
         const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
           failureToolkit.recordStreamFailure({
             selected, requestedModel, modelName, errorMessage: message, latencyMs, retryCount, runtimeFailureStatus,
             requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, firstByteLatencyMs,
             parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
+            downstreamEnded: reply.raw.writableEnded,
             recordDownstreamCost: (cost) => recordDownstreamCostUsage(request, cost),
           });
         const recordStreamSuccess = async (latencyMs: number) => {
@@ -740,6 +737,7 @@ export async function handleChatSurfaceRequest(
             upstreamHeaders: upstream.headers,
             requestStartedAtMs: startTime,
             isStream: true,
+            downstreamEnded: reply.raw.writableEnded,
             firstByteLatencyMs,
             latencyMs,
             retryCount,
@@ -771,6 +769,10 @@ export async function handleChatSurfaceRequest(
           downstreamFormat,
           modelName,
           successfulUpstreamPath,
+          getStreamUsage: () => requestEnvelope.protocol === 'openai/chat'
+            && requestEnvelope.metadata?.streamOptionsIncludeUsage === true && upstreamUsagePresent
+            ? parsedUsage
+            : undefined,
           onParsedPayload: (payload) => {
             if (payload && typeof payload === 'object') {
               upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(payload);
@@ -1054,14 +1056,16 @@ export async function handleChatSurfaceRequest(
       const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
       let rawText = '';
       let upstreamData: unknown;
+      let collected: ReturnType<typeof collectResponsesFinalPayloadFromSseText> | undefined;
       if (upstreamContentType.includes('text/event-stream') && successfulUpstreamPath.endsWith('/responses')) {
-        const collected = await collectResponsesFinalPayloadFromSse(upstream, modelName);
+        collected = await collectResponsesFinalPayloadFromSse(upstream, modelName);
         rawText = collected.rawText;
         upstreamData = collected.payload;
       } else {
         rawText = await readRuntimeResponseText(upstream);
         if (looksLikeResponsesSseText(rawText)) {
-          upstreamData = collectResponsesFinalPayloadFromSseText(rawText, modelName).payload;
+          collected = collectResponsesFinalPayloadFromSseText(rawText, modelName);
+          upstreamData = collected.payload;
         } else {
           upstreamData = rawText;
           try {
@@ -1073,7 +1077,7 @@ export async function handleChatSurfaceRequest(
       }
 
       const latency = Date.now() - startTime;
-      const parsedUsage = parseProxyUsage(upstreamData);
+      const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
       const upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
       const failure = detectProxyFailure({ rawText, usage: parsedUsage });
       if (failure) {

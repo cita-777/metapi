@@ -1,4 +1,5 @@
 ﻿import { parseDistinctBatchIds } from '../../shared/numbers.js';
+import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { isExactTokenRouteModelPattern, isTokenRouteRegexPattern, parseTokenRouteRegexPattern } from '../../../shared/tokenRoutePatterns.js';
 import {
   clearDependentExplicitGroupSnapshotsBySourceRouteIds,
@@ -528,7 +529,7 @@ async function fetchChannelsForRouteRows(
         id: row.sites.id,
         name: row.sites.name,
         url: row.sites.url,
-        platform: row.sites.platform,
+        platform: normalizePlatformAlias(row.sites.platform),
         status: row.sites.status,
       } : row.sites,
       token: row.account_tokens

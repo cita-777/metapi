@@ -49,6 +49,10 @@ Metapi 当前支持三类上游接入方式：
 
 **适用平台：** New API 及其衍生版本（AnyRouter、VO-API、Super-API、RIX-API、Neo-API 等）
 
+接入 AnyRouter 时选择 **New API**。原有站点和连接无需重新添加。新建 Payload 规则选择 `new-api` 会匹配所有 New API 站点，已保存的 `anyrouter` 规则仍只匹配原来的站点。
+
+如需降级，请同时恢复升级前的数据库、`data` 和 `runtime` 备份。只替换程序版本会让旧版将已转换的站点视为普通 New API 站点，导致原有 `anyrouter` Payload 规则（包括过滤规则）失效。
+
 #### 站点配置
 
 | 字段 | 说明 | 示例 |
@@ -167,6 +171,29 @@ CPA 这类站点推荐直接使用 **API Key**：
 | 余额查询 | ❌ 不支持（OpenAI 无公开接口） |
 | 自动签到 | ❌ 不适用 |
 | 账号令牌管理 | ❌ 不适用 |
+
+---
+
+### OpenRouter
+
+选择 **OpenRouter** 预设，平台标识为 `openrouter`。输入 `openrouter.ai`、`https://openrouter.ai/api` 或完整地址均会使用 `https://openrouter.ai/api/v1`。已经作为 OpenAI 兼容接口添加的站点保留原配置。
+
+| 手上的凭据 | 怎么添加 | 保存后可以做什么 |
+|---|---|---|
+| 普通 API Key | 在「API Key」中填写 | 发现可用模型，转发请求，按权限查看账户余额和累计消费 |
+| 管理 Key | 在「管理 Key」中填写 | 查询余额和累计消费，可选新建专用模型 Key |
+
+管理 Key 仅用于管理。**「自动创建模型 Key」默认勾选，保存会在你的 OpenRouter 账号中新增一个名为 `metapi` 的模型 Key**。可填写大于零的 USD 消费限额，留空表示不限。取消勾选后，可随时在「账号令牌」中创建，或粘贴自己保留的完整模型 Key。
+
+- 自动创建的模型 Key 会启用并设为默认。如需限制可用模型，可在创建后到 V2g 的「账号令牌」设置模型范围。也可以取消自动创建，直接在 V2g 令牌页指定范围并新建。
+- 通过管理接口新建模型 Key 时，`POST /api/accounts` 的自动创建和 `POST /api/account-tokens` 的新建都需要 UUID 格式的 `creationId`。每次新操作使用新的 UUID，重试时沿用同一个值。仅登记管理 Key 或粘贴已有 Key 无需提供。
+- OpenRouter 仅在创建成功时返回一次完整 Key，Metapi 会先保存再发现模型。创建结果不明时，请先到 [OpenRouter 的 Keys 页面](https://openrouter.ai/settings/keys) 核对，避免重复创建。模型发现失败可直接刷新模型。
+- 同步会跳过只能读取名称和标签的远端记录，保留本地令牌。移除、启用和停用只影响本地记录，远端 Key 需要在 OpenRouter 管理。
+- 余额为账户总额度减累计消费，单位为 USD，可能为负。受限赠送额度单独计算，不计入该余额。组织账号如提示无余额权限，可改用管理 Key 查询。查询失败会保留上次余额，转发状态不受影响。
+- 仪表盘按连接合计余额。同一钱包的多个 Key 建议放在同一个管理连接下，分别添加为连接会重复计入余额。
+- 通过 `/models/user` 读取用户可用的文本对话模型，保留完整模型名和上下文长度。转发支持 Chat、Messages 和 Responses。固定的输入和输出价格按每百万 token 展示，浮动价格、无法换算的价格和额外按次收费不作固定报价。未取得单价时，使用日志仍沿用网关的通用用量估算，实际扣费以 OpenRouter 为准。
+
+接口字段见 [OpenRouter OpenAPI](https://openrouter.ai/openapi.json)。
 
 ---
 
@@ -469,7 +496,7 @@ Metapi 支持自动识别站点类型，当前检测优先级如下：
 | `generativelanguage.googleapis.com` | Gemini |
 | `chatgpt.com/backend-api/codex` | Codex |
 | `127.0.0.1:8317` / `localhost:8317` / `cliproxy` | CLIProxyAPI / CPA |
-| `anyrouter` | AnyRouter |
+| `anyrouter` | New API |
 | `sub2api` | Sub2API |
 
 ### 3. 页面标题检测

@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, desc, eq, gte, lt, sql, inArray, isNull, isNotNull, or, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -16,7 +17,7 @@ export const operationsQuerySchema = z.object({
   read: z.enum(['all', 'true', 'false']).default('all'), from: z.string().datetime({ offset: true }).optional(), to: z.string().datetime({ offset: true }).optional(),
 }).strict();
 export type OperationsQuery = z.output<typeof operationsQuerySchema>;
-const identitySchema = z.object({ version: z.literal(1), accountId: z.number(), accountName: z.string().nullable(), siteId: z.number(), siteName: z.string(), platform: z.string(), accountIdentityRevision: z.number(), credentialType: z.string() });
+const identitySchema = z.object({ version: z.literal(1), accountId: z.number(), accountName: z.string().nullable(), siteId: z.number(), siteName: z.string(), platform: z.string().transform(normalizePlatformAlias), accountIdentityRevision: z.number(), credentialType: z.string() });
 
 function checkinSnapshotField(key: 'siteId' | 'accountName' | 'siteName') {
   if (runtimeDbDialect === 'postgres') return sql<string>`${schema.checkinLogs.identitySnapshot}->>${key}`;

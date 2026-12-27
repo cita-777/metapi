@@ -657,36 +657,17 @@ describe('resolveUpstreamEndpointCandidates', () => {
     expect(order).toEqual(['responses', 'chat', 'messages']);
   });
 
-  it('keeps anyrouter messages-first special case', async () => {
-    const openaiOrder = await resolveUpstreamEndpointCandidates(
-      {
-        ...baseContext,
-        site: { ...baseContext.site, platform: 'anyrouter' },
-      },
-      'claude-opus-4-6',
-      'openai',
-    );
-    expect(openaiOrder).toEqual(['messages', 'chat', 'responses']);
-
-    const claudeOrder = await resolveUpstreamEndpointCandidates(
-      {
-        ...baseContext,
-        site: { ...baseContext.site, platform: 'anyrouter' },
-      },
-      'claude-opus-4-6',
-      'claude',
-    );
-    expect(claudeOrder).toEqual(['messages', 'chat', 'responses']);
-
-    const responsesOrder = await resolveUpstreamEndpointCandidates(
-      {
-        ...baseContext,
-        site: { ...baseContext.site, platform: 'anyrouter' },
-      },
-      'claude-opus-4-6',
-      'responses',
-    );
-    expect(responsesOrder).toEqual(['responses', 'messages', 'chat']);
+  it.each(['openai', 'claude', 'responses'] as const)('%s 优先使用模型声明的 Anthropic 端点', async (downstream) => {
+    const modelName = 'fixture-cc-format';
+    fetchModelPricingCatalogMock.mockResolvedValue({ models: [{ modelName, supportedEndpointTypes: ['anthropic'] }] });
+    for (const platform of ['new-api', 'anyrouter']) {
+      const context = { ...baseContext, site: { ...baseContext.site, platform } };
+      const order = await resolveUpstreamEndpointCandidates(context, modelName, downstream);
+      expect(order).toEqual(downstream === 'responses' ? ['messages', 'responses', 'chat'] : ['messages', 'chat', 'responses']);
+      expect(await resolveUpstreamEndpointCandidates(context, modelName, downstream, undefined, undefined, {
+        requiresNativeResponsesFileUrl: true,
+      })).toEqual(['responses']);
+    }
   });
 
   it('prefers native responses endpoints for claude-family models when encrypted reasoning is explicitly requested', async () => {

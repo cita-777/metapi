@@ -12,6 +12,7 @@ describe('platformIdentity', () => {
   it('normalizes shared platform aliases', () => {
     expect(normalizePlatformAlias('chatgpt-codex')).toBe('codex');
     expect(normalizePlatformAlias('anti-gravity')).toBe('antigravity');
+    expect(normalizePlatformAlias(' AnyRouter ')).toBe('new-api');
     expect(normalizePlatformAlias('new api')).toBe('new-api');
     expect(normalizePlatformAlias('google')).toBe('gemini');
     expect(normalizePlatformAlias('orcarouter')).toBe('orcarouter');

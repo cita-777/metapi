@@ -1,8 +1,10 @@
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import type { AccountOverviewRow } from './accountsOverviewService.js';
+import type { CoverageBatchRebuildResult } from './accountMutationWorkflow.js';
 import type { ModelRefreshResult } from './modelService.js';
 import { getAccountDisplayMetadata, getOauthProvider, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { getSiteConnectionModes } from '../../shared/siteConnectionModes.js';
@@ -24,7 +26,7 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
     id: site.id,
     name: site.name,
     url: site.url,
-    platform: site.platform,
+    platform: normalizePlatformAlias(site.platform),
     status: site.status,
     isPinned: site.isPinned === true,
     sortOrder: site.sortOrder ?? 0,
@@ -49,9 +51,12 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
   };
 }
 
-/** 连接已保存，但模型发现可能失败，需要单独告诉前端。格式与令牌接口相同；没有触发发现时不带此字段。 */
-export function projectCoverageRefresh(result: ModelRefreshResult | null | undefined) {
-  return result ? { coverageRefresh: { refresh: [result], rebuild: null } } : {};
+/** 连接保存后的模型发现与路由重建分别报告，与令牌接口共用回执格式。 */
+export function projectCoverageRefresh(
+  result: ModelRefreshResult | null | undefined,
+  rebuild: CoverageBatchRebuildResult | null = null,
+) {
+  return result || rebuild ? { coverageRefresh: { refresh: result ? [result] : [], rebuild } } : {};
 }
 
 export function projectManagementAccount(account: AccountOverviewRow): ManagementAccount {
@@ -71,11 +76,12 @@ export function projectManagementAccount(account: AccountOverviewRow): Managemen
     oauthProvider: getOauthProvider(account) ?? null,
     checkinEnabled: account.checkinEnabled === true,
     balance: account.capabilities.canRefreshBalance && account.lastBalanceRefresh ? account.balance : null,
+    ...('hasModelKey' in account ? { hasModelKey: Boolean(account.hasModelKey), balanceUsed: account.lastBalanceRefresh ? account.balanceUsed : null } : {}),
     modelCount: account.modelCount,
     lastBalanceRefresh: account.lastBalanceRefresh,
     capabilities: account.capabilities,
     runtimeHealth: { state: account.runtimeHealth.state, reason: account.runtimeHealth.reason, checkedAt: account.runtimeHealth.checkedAt },
-    site: { id: account.site.id, name: account.site.name, url: account.site.url, platform: account.site.platform, status: account.site.status },
+    site: { id: account.site.id, name: account.site.name, url: account.site.url, platform: normalizePlatformAlias(account.site.platform), status: account.site.status },
     hasProxy: Boolean(getProxyUrlFromExtraConfig(account.extraConfig)),
     platformUserId: getPlatformUserIdFromExtraConfig(account.extraConfig) ?? null,
   };

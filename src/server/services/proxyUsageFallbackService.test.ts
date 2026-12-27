@@ -185,13 +185,10 @@ describe('proxyUsageFallbackService', () => {
     expect(shouldLookupSelfLog('one-hub', { promptTokens: 0, completionTokens: 0, totalTokens: 0 })).toBe(false);
   });
 
-  it('only enables self-log lookup for new-api when usage is missing', () => {
-    expect(shouldLookupSelfLog('new-api', { promptTokens: 0, completionTokens: 0, totalTokens: 0 })).toBe(true);
-    expect(shouldLookupSelfLog('new-api', { promptTokens: 12, completionTokens: 3, totalTokens: 15 })).toBe(false);
-  });
-
-  it('always enables self-log lookup for anyrouter to recover exact billing metadata', () => {
-    expect(shouldLookupSelfLog('anyrouter', { promptTokens: 0, completionTokens: 0, totalTokens: 0 })).toBe(true);
-    expect(shouldLookupSelfLog('anyrouter', { promptTokens: 12, completionTokens: 3, totalTokens: 15 })).toBe(true);
+  it.each(['new-api', ' AnyRouter '])('%s 仅在响应未提供用量时回查', (platform) => {
+    const empty = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    expect(shouldLookupSelfLog(platform, empty)).toBe(true);
+    expect(shouldLookupSelfLog(platform, empty, true)).toBe(false);
+    expect(shouldLookupSelfLog(platform, { promptTokens: 12, completionTokens: 3, totalTokens: 15 })).toBe(false);
   });
 });

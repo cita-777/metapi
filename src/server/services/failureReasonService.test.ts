@@ -78,8 +78,8 @@ describe('failureReasonService', () => {
     expect(classifyFailureReason({ message: '令牌验证超时（12s）', status: 'failed' }).code).toBe('network_timeout');
   });
 
-  it('签到成功时，消息里的“超时”“不支持签到”不算失败原因', () => {
-    for (const message of ['签到成功，超时未领取奖励将失效', '签到成功，本站不支持签到补签']) {
+  it('签到成功时，消息里的天数、“超时”“不支持签到”不算失败原因', () => {
+    for (const message of ['签到成功，已经签到 7 天，获得 0.5', '签到成功，超时未领取奖励将失效', '签到成功，本站不支持签到补签']) {
       expect(classifyFailureReason({ message, status: 'success' })).toMatchObject({ code: 'unknown_error', title: '执行成功' });
     }
     expect(classifyFailureReason({ message: '今日已签到', status: 'success' }).code).toBe('already_checked_in');

@@ -5,7 +5,6 @@ import { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NewApiAdapter } from './newApi.js';
-import { AnyRouterAdapter } from './anyrouter.js';
 
 interface RequestSnapshot {
   method: string;
@@ -619,13 +618,13 @@ describe('NewApiAdapter', () => {
     ).toBe(true);
   });
 
-  it.each([NewApiAdapter, AnyRouterAdapter])('%s 只在 /v1/models 返回验证页后添加验证 Cookie', async (Adapter) => {
-    const adapter = new Adapter();
+  it('New API 只在 /v1/models 返回验证页后添加验证 Cookie', async () => {
+    const adapter = new NewApiAdapter();
     const models = await adapter.getModels(baseUrl, OPENAI_MODELS_SHIELDED_TOKEN);
 
     expect(models).toEqual(['claude-sonnet-4-5-20250929', 'claude-opus-4-6']);
     expect(requests.map(({ method, url }) => [method, url])).toEqual([['GET', '/v1/models'], ['GET', '/v1/models']]);
-    expect(requests[0].headers.cookie).toBe(Adapter === AnyRouterAdapter ? `session=${OPENAI_MODELS_SHIELDED_TOKEN}` : undefined);
+    expect(requests[0].headers.cookie).toBeUndefined();
     expect(
       requests.some(
         (r) =>
@@ -848,7 +847,7 @@ describe('NewApiAdapter', () => {
   });
 
   it('prefers post-challenge cookie failure over raw html parse error when reading balance', async () => {
-    const adapter = new AnyRouterAdapter();
+    const adapter = new NewApiAdapter();
 
     await expect(adapter.getBalance(baseUrl, BALANCE_SHIELD_FAILURE_TOKEN)).rejects
       .toThrow('无权进行此操作，未登录且未提供 access token');

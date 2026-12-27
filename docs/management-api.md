@@ -238,7 +238,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites/detect" \
 |------|------|------|------|
 | `name` | `string` | 是 | 站点名称 |
 | `url` | `string` | 是 | 站点地址。通用平台通常用根地址；官方预设可直接保留完整官方路径 |
-| `platform` | `string` | 否 | 平台类型；留空时服务端会再次尝试自动识别 |
+| `platform` | `string` | 否 | 平台类型。留空时自动识别。创建和更新均接受旧值 `anyrouter`，统一按 `new-api` 处理 |
 | `initializationPresetId` | `string` | 否 | 官方预设 ID；用于保留预设语义、初始化建议和后续跳转 |
 | `proxyUrl` | `string \| null` | 否 | 站点专用代理地址，支持 `http(s)` / `socks` |
 | `useSystemProxy` | `boolean` | 否 | 是否使用全局 `SYSTEM_PROXY_URL` |
@@ -381,7 +381,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 |------|------|------|------|
 | `siteId` | `number` | 是 | 目标站点 ID |
 | `accessToken` | `string` | 是 | Session Token / Session Cookie / API Key |
-| `platformUserId` | `number` | 否 | 某些 `new-api` / `anyrouter` 站点需要手动传 |
+| `platformUserId` | `number` | 否 | 某些 `new-api` 站点需要手动传 |
 | `credentialMode` | `string` | 否 | `auto` / `session` / `apikey`，脚本里推荐显式传 |
 
 #### 验证 API Key
@@ -436,7 +436,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/verify-token" \
 ```
 
 > [!TIP]
-> 对 `new-api` / `anyrouter` 一类站点，如果返回 `needsUserId: true`，说明脚本里要补上 `platformUserId` 再重试。
+> 对 `new-api` 一类站点，如果返回 `needsUserId: true`，说明脚本里要补上 `platformUserId` 再重试。
 
 ### 3. 保存账号
 
@@ -696,7 +696,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=50&offset=0" \
 
 ### 需要补平台用户 ID
 
-某些 `new-api` / `anyrouter` 站点会返回：
+某些 `new-api` 站点会返回：
 
 ```json
 {

@@ -1,13 +1,15 @@
+import { usesManagementKey } from '../../../../domain/modelKey';
 import type { LampState } from '@/components/shared/Lamps';
 import type { ManagementAccount } from './resourceQueries';
 
-type Health = Pick<ManagementAccount, 'status' | 'site' | 'runtimeHealth'>;
+type Health = Pick<ManagementAccount, 'status' | 'site' | 'runtimeHealth' | 'hasModelKey'>;
 
 /** 需要处理的问题。连接正常或已手动停用时为空。 */
 export function connectionProblem(account: Health): string {
   if (account.status === 'expired') return '凭据已失效';
   if (account.status !== 'active') return '';
   if (account.site.status === 'disabled') return '所属站点已停用';
+  if (account.hasModelKey === false) return '还没有可用于转发的模型 Key';
   return ['unhealthy', 'degraded'].includes(account.runtimeHealth.state)
     ? account.runtimeHealth.reason || '状态异常'
     : '';
@@ -34,17 +36,18 @@ export function connectionLabel(
   return `${connectionKind(account)}${rest}`;
 }
 
-type Credential = Pick<ManagementAccount, 'credentialMode' | 'oauthProvider'>;
+type Credential = Pick<ManagementAccount, 'credentialMode' | 'oauthProvider'> & Partial<Pick<ManagementAccount, 'site'>>;
 
 /** 用什么方式连接站点。 */
-export function connectionKind(account: Credential): '订阅账号' | 'API Key' | '账号' {
+export function connectionKind(account: Credential): '订阅账号' | 'API Key' | '账号' | '管理 Key' {
   if (account.oauthProvider) return '订阅账号';
-  return account.credentialMode === 'apikey' ? 'API Key' : '账号';
+  return account.credentialMode === 'apikey' ? 'API Key' : usesManagementKey(account.site?.platform) ? '管理 Key' : '账号';
 }
 
 export function connectionLamp(account: Health): LampState {
   if (account.status === 'expired') return 'error';
   if (account.status !== 'active' || account.site.status === 'disabled') return 'off';
+  if (account.hasModelKey === false) return 'warn';
   if (account.runtimeHealth.state === 'unhealthy') return 'error';
   return account.runtimeHealth.state === 'degraded' ? 'warn' : 'on';
 }
@@ -60,7 +63,7 @@ export function connectionState(account: Health): '可用' | '异常' | '凭据�
 /** 现在能不能用。变慢的连接仍然能用。 */
 export function isUsable(account: Health): boolean {
   const lamp = connectionLamp(account);
-  return lamp === 'on' || lamp === 'warn';
+  return account.hasModelKey !== false && (lamp === 'on' || lamp === 'warn');
 }
 
 /** 凭据已失效或被上游拒绝，直接更新凭据比重新读取模型有效。 */

@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../../config.js';
 import { getProxyAuthContext } from '../../middleware/auth.js';
-import { parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import {
   runWithSurfaceSiteConcurrency,
@@ -137,6 +137,7 @@ export async function handleRerankSurfaceRequest(
         requestedModel,
         modelName: upstreamModel,
         parsedUsage,
+        upstreamUsagePresent: hasProxyUsagePayload(data),
         requestStartedAtMs: startTime,
         latencyMs: latency,
         retryCount,

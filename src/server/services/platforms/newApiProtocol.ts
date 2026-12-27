@@ -1,3 +1,5 @@
+import { isNewApiAccessToken } from '../../../shared/newApiAccessToken.js';
+import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { NOTICE_TITLE } from '../../../shared/generatedAnnouncementTitle.js';
 import { createHash } from 'node:crypto';
 import type { RequestInit } from 'undici';
@@ -10,9 +12,22 @@ type FetchJson = <T>(url: string, options?: RequestInit) => Promise<T>;
 
 export const DEFAULT_QUOTA_PER_UNIT = 500_000;
 
-/** 旧连接可只保存会话值。此类面板即使接受 Bearer，也可能只返回公开数据。 */
-export function prefersNewApiSessionCookie(platform: string): boolean {
-  return platform === 'anyrouter';
+export const NEW_API_ACCESS_TOKEN_TIMEOUT_MS = 25_000;
+export const NEW_API_INVALID_PROFILE = '请核对账号状态和用户 ID';
+
+export function usesNewApiAccessToken(platform: string, token: string): boolean {
+  return normalizePlatformAlias(platform) === 'new-api' && isNewApiAccessToken(token);
+}
+
+export function isLegacyNewApiToken(token: string): boolean {
+  return token.length <= 64 && !token.includes('=');
+}
+
+/** 旧连接可能只保存会话值。用 Bearer 读取时，部分面板会静默返回公开数据。 */
+export function prefersNewApiSessionCookie(token?: string): boolean {
+  const raw = normalizeNewApiTokenKey(token);
+  return !isLegacyNewApiToken(raw) && !isNewApiAccessToken(raw)
+    && !/^sk-/i.test(raw) && !/^[\w-]+\.[\w-]+\.[\w-]*$/.test(raw);
 }
 
 export type NewApiResponse = { status: number; data: unknown; invalidUrl?: string };
@@ -65,7 +80,8 @@ export function readNewApiCheckinStatus(raw: unknown) {
   const standard = stats.checked_in_today;
   const flat = data.checked_in;
   const enabled = typeof data.enabled === 'boolean' ? data.enabled : undefined;
-  if (('checked_in_today' in stats && typeof standard !== 'boolean')
+  if (('enabled' in data && enabled === undefined)
+    || ('checked_in_today' in stats && typeof standard !== 'boolean')
     || ('checked_in' in data && typeof flat !== 'boolean')
     || (standard !== undefined && flat !== undefined && standard !== flat)) {
     return { enabled, checked: undefined, format: 'unknown' } as const;

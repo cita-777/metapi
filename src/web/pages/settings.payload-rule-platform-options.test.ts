@@ -9,6 +9,7 @@ describe('payload rule platform options', () => {
       '',
       'codex',
       'sub2api',
+      'openrouter',
       'orcarouter',
       'cheaperinference',
       'nodecode',
@@ -18,7 +19,6 @@ describe('payload rule platform options', () => {
       'claude',
       'gemini',
       'antigravity',
-      'anyrouter',
     ]);
   });
 });

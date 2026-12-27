@@ -1,6 +1,7 @@
 import { asTrimmedString } from '../shared/values.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
+import { withUnchangedSite } from './siteWriteScope.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { mergeAccountExtraConfig, isApiKeyConnection } from './accountExtraConfig.js';
 
@@ -50,7 +51,8 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
     if (targetAccount) {
       summary.deduped += 1;
     } else {
-      targetAccount = await insertAndGetById<typeof schema.accounts.$inferSelect>({
+      targetAccount = await withUnchangedSite(site, (txDb) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+        txDb,
         table: schema.accounts,
         idColumn: schema.accounts.id,
         values: {
@@ -66,7 +68,7 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
         },
         insertErrorMessage: 'failed to create migrated site account',
         loadErrorMessage: 'failed to create migrated site account',
-      });
+      }));
       accounts.push(targetAccount);
       nextSortOrder += 1;
       summary.migrated += 1;

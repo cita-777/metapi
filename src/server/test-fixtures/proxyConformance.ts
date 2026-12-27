@@ -8,10 +8,12 @@ import { parseProxyLogMessageMeta } from '../services/proxyLogMessage.js';
 // tempDb 必须保持为第一个导入，测试文件也要先导入本模块。
 export const downstreamFormats = ['chat', 'responses', 'messages', 'gemini'] as const;
 export type DownstreamFormat = typeof downstreamFormats[number];
+type RequestFormat = DownstreamFormat | 'completions' | 'embeddings' | 'rerank';
 
 export interface ChannelSpec {
   url: string;
   sourceModel: string;
+  managementOnly?: boolean;
 }
 
 export interface ExpectedUsage {
@@ -20,7 +22,7 @@ export interface ExpectedUsage {
   totalTokens: number;
 }
 
-export function downstreamPath(format: DownstreamFormat, model: string, stream: boolean) {
+export function downstreamPath(format: RequestFormat, model: string, stream: boolean) {
   if (format === 'gemini') return `/v1beta/models/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
   return '/v1/' + (format === 'chat' ? 'chat/completions' : format);
 }
@@ -81,7 +83,7 @@ export function useProxyConformance() {
   afterAll(() => app.close());
 
   /** 每次重建路由：一个下游密钥、一条路由，按顺序为每个上游建站点、账户和通道。 */
-  async function fixture(platform: string, channels: ChannelSpec[]) {
+  async function fixture(platform: string, channels: ChannelSpec[], requestedModel?: string) {
     const { db, schema } = database;
     const { insertAndGetById } = await import('../db/insertHelpers.js');
     // 走跨方言的插入辅助函数，与服务端代码遵守同一条 drift 规则。
@@ -93,16 +95,20 @@ export function useProxyConformance() {
     );
     await db.delete(schema.tokenRoutes).run();
     await db.delete(schema.sites).run();
-    const model = 'matrix-' + ++serial;
+    const fixtureId = 'matrix-' + ++serial;
+    const model = requestedModel ?? fixtureId;
     const key = await insert<{ id: number; key: string }>('downstreamApiKeys', {
-      key: 'fixture-' + model, name: model, supportedModels: JSON.stringify([model]),
+      key: 'fixture-' + fixtureId, name: model, supportedModels: JSON.stringify([model]),
     });
     const route = await insert<{ id: number }>('tokenRoutes', { modelPattern: model, displayName: model });
     const channelIds: number[] = [];
-    for (const [priority, { url, sourceModel }] of channels.entries()) {
+    for (const [priority, { url, sourceModel, managementOnly }] of channels.entries()) {
       const site = await insert<{ id: number }>('sites', { name: model + '-' + priority, url, platform });
       const account = await insert<{ id: number }>('accounts', {
-        siteId: site.id, accessToken: 'fake', apiToken: 'fake', extraConfig: '{"credentialMode":"apikey"}',
+        siteId: site.id,
+        accessToken: managementOnly ? 'fake-management' : platform === 'openrouter' ? '' : 'fake',
+        apiToken: managementOnly ? null : 'fake',
+        extraConfig: JSON.stringify({ credentialMode: managementOnly ? 'session' : 'apikey' }),
       });
       channelIds.push((await insert<{ id: number }>('routeChannels', {
         accountId: account.id, routeId: route.id, sourceModel, priority,
@@ -119,7 +125,7 @@ export function useProxyConformance() {
   }
 
   function send(
-    format: DownstreamFormat, model: string, token: string, stream = false,
+    format: RequestFormat, model: string, token: string, stream = false,
     options: { signal?: AbortSignal; body?: Record<string, unknown> } = {},
   ) {
     const headers = new Headers({ 'content-type': 'application/json' });
@@ -129,6 +135,9 @@ export function useProxyConformance() {
       else headers.set('authorization', 'Bearer ' + token);
     }
     const body = format === 'gemini' ? { contents: [{ role: 'user', parts: [{ text: 'ping' }] }] }
+      : format === 'completions' ? { model, stream, prompt: 'ping' }
+      : format === 'embeddings' ? { model, input: 'ping' }
+      : format === 'rerank' ? { model, query: 'ping', documents: ['pong'] }
       : format === 'responses' ? { model, stream, input: 'ping' }
       : { model, stream, max_tokens: 32, messages: [{ role: 'user', content: 'ping' }] };
     return fetch(address + downstreamPath(format, model, stream), {
@@ -159,5 +168,5 @@ export function useProxyConformance() {
     }, { interval: 10 });
   }
 
-  return { fixture, send, expectBilledOnce };
+  return { fixture, send, expectBilledOnce, get address() { return address; } };
 }

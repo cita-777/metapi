@@ -1,3 +1,5 @@
+import { platformForSearch } from './sitePlatformAliases.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { isNonNullObject } from '../shared/values.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -135,7 +137,7 @@ function buildFilters(filters: SiteAnnouncementListFilters): any[] {
   }
   const platform = filters.platform?.trim();
   if (platform) {
-    conditions.push(eq(schema.siteAnnouncements.platform, platform));
+    conditions.push(eq(platformForSearch(schema.siteAnnouncements.platform), normalizePlatformAlias(platform)));
   }
   return conditions;
 }
@@ -172,9 +174,10 @@ async function loadAnnouncementById(id: number): Promise<SiteAnnouncementListRow
 export async function loadSiteAnnouncements(
   filters: SiteAnnouncementListFilters = {},
 ): Promise<SiteAnnouncementListRow[]> {
-  return loadRowsWithPostgresToastFallback(
+  const rows = await loadRowsWithPostgresToastFallback(
     () => buildListQuery(filters).all() as Promise<SiteAnnouncementListRow[]>,
     () => loadAnnouncementIds(filters),
     (id) => loadAnnouncementById(id),
   );
+  return rows.map((row) => ({ ...row, platform: normalizePlatformAlias(row.platform) }));
 }

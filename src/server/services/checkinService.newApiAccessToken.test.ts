@@ -2,14 +2,15 @@ import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANUAL_CHECKIN_MESSAGES } from './alertRules.js';
 
 const relogin = vi.hoisted(() => vi.fn());
 vi.mock('./accountAutoRelogin.js', () => ({ tryAutoRelogin: relogin }));
 vi.mock('./notifyService.js', () => ({ sendNotification: vi.fn() }));
 
-const url = 'https://anyrouter.top';
+const url = 'https://panel.example.test';
 const accessToken = `nap_${'B'.repeat(43)}`;
-const profile = { id: 123, status: 1, quota: 4_000_000, today_income: 0 };
+const profile = { id: 123, status: 1, quota_per_unit: 500_000, quota: 4_000_000, today_income: 0 };
 const ready = { enabled: true, stats: { checked_in_today: false } };
 let database: typeof import('../db/index.js');
 let checkinAccount: typeof import('./checkinService.js').checkinAccount;
@@ -36,13 +37,16 @@ beforeEach(async () => {
 
 async function fixture(platformUserId: unknown = 123) {
   const { db, schema } = database;
-  const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'anyrouter', url }).returning().get();
+  const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url }).returning().get();
   const account = await db.insert(schema.accounts).values({
     siteId: site.id, username: 'test_123', accessToken, balance: 1, lastBalanceRefresh: new Date().toISOString(),
     extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId }),
   }).returning().get();
   return {
     id: account.id,
+    addConnection: (status = 'active') => db.insert(schema.accounts).values({
+      siteId: site.id, username: 'other', accessToken: 'nap_' + 'F'.repeat(43), extraConfig: account.extraConfig, status,
+    }).returning().get(),
     current: () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get(),
     logs: () => db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).all(),
   };
@@ -52,11 +56,16 @@ function ok(data: unknown) {
   fetchMock.mockResolvedValueOnce(Response.json({ success: true, data }));
 }
 
+function readyToClaim() {
+  ok(profile);
+  ok(ready);
+}
+
 function submitted() {
   return fetchMock.mock.calls.filter(([target, init]) => target === url + '/api/user/checkin' && init.method === 'POST');
 }
 
-describe('AnyRouter 站点级令牌的签到与余额', () => {
+describe('New API 站点级令牌的签到与余额', () => {
   it.each([null, '123x', 123.5])('不将用户名后缀或不完整的配置 %s 用作绑定身份', async (value) => {
     const account = await fixture(value);
     expect(await checkinAccount(account.id)).toMatchObject({ status: 'failed' });
@@ -88,13 +97,14 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     await db.update(schema.accounts).set({ extraConfig: JSON.stringify({ credentialMode: 'session' }) })
       .where(eq(schema.accounts.id, account.id)).run();
     ok({ ...profile, id: 456 });
-    expect(await refreshBalance(account.id)).toMatchObject({ balance: 8 });
+    expect(await refreshBalance(account.id)).toMatchObject({ balance: 8, used: 0, quota: 8 });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each([
     ['零奖励', false, { success: true, data: { quota_awarded: 0 } }, '0'],
-    ['本次领取', false, { success: true, data: { quota_awarded: 250_000 } }, '0.5'],
+    ['本次领取', false, { success: true, data: { quota_per_unit: 500_000, quota_awarded: 250_000 } }, '0.5'],
+    ['回执包含签到天数', false, { success: true, message: '签到成功，已经签到 7 天，获得 0.5', data: { reward: 0.5 } }, '0.5'],
     ['已签到', true, null, '0'],
     ['提交前已由其他客户端领取', false, { success: false, message: '今天已经签到过啦' }, '0'],
   ] as const)('%s 时以回执记账，余额差额不能覆盖奖励', async (_label, checked, claim, reward) => {
@@ -121,7 +131,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
       config.checkinScheduleMode = scheduleMode;
       ok(profile);
       ok(ready);
-      ok({ quota_awarded: 250_000 });
+      ok({ quota_per_unit: 500_000, quota_awarded: 250_000 });
       ok(profile);
       const response = await app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
       expect(response.json()).toMatchObject({ status: 'success', reward: '0.5' });
@@ -137,8 +147,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     const account = await fixture();
     const { db, schema } = database;
     await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
-    ok(profile);
-    ok(ready);
+    readyToClaim();
     await checkinAccount(account.id, { scheduleMode });
     expect(submitted()).toHaveLength(0);
     expect((await account.current()).lastCheckinAt).toBeNull();
@@ -160,17 +169,31 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toMatchObject([{ status: 'failed', message: expect.stringContaining('设置已变更') }]);
   });
 
+  it('冲突行使用通用签到状态，读取期间修改站点设置则不提交', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ platform: ' AnyRouter ' }).run();
+    await db.insert(schema.sites).values({ name: 'same', platform: 'new-api', url }).run();
+    ok(profile);
+    const status = deferNextFetch();
+    const pending = checkinAccount(account.id);
+    await status.started;
+    await db.update(schema.sites).set({ useSystemProxy: true }).run();
+    status.respond(Response.json({ success: true, data: { checked_in: false } }));
+    expect(await pending).toMatchObject({ status: 'failed', message: expect.stringContaining('设置已变更') });
+    expect(submitted()).toHaveLength(0);
+  });
+
   it('手动和定时签到重叠时只领取并记账一次，结束后可重新查询', async () => {
     const account = await fixture();
-    ok(profile);
-    ok(ready);
+    readyToClaim();
     const claim = deferNextFetch();
     ok(profile);
     const manual = checkinAccount(account.id);
     const scheduled = checkinAccount(account.id, { trigger: 'batch', scheduleMode: 'cron', skipEvent: true });
     await claim.started;
     expect(submitted()).toHaveLength(1);
-    claim.respond(Response.json({ success: true, data: { quota_awarded: 250_000 } }));
+    claim.respond(Response.json({ success: true, data: { quota_per_unit: 500_000, quota_awarded: 250_000 } }));
     for (const result of await Promise.all([manual, scheduled])) {
       expect(result).toMatchObject({ status: 'success', reward: '0.5' });
     }
@@ -182,6 +205,32 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '0' });
     expect(submitted()).toHaveLength(1);
     expect(await account.logs()).toHaveLength(2);
+  });
+
+  it.each(['同一连接', '同用户另一连接'])('提交期间变更站点地址，%s在新地址独立签到', async (mode) => {
+    const { db, schema } = database;
+    const account = await fixture();
+    const next = mode === '同一连接' ? account : await account.addConnection();
+    readyToClaim();
+    const pending = deferNextFetch();
+    const first = checkinAccount(account.id);
+    await pending.started;
+    const changed = url + '/other';
+    await db.update(schema.sites).set({ url: changed }).run();
+    readyToClaim();
+    ok({ reward: 2 });
+    ok(profile);
+    ok(profile);
+    const second = checkinAccount(next.id);
+    try {
+      await vi.waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')
+        .map(([target]) => target)).toEqual([url + '/api/user/checkin', changed + '/api/user/checkin']));
+    } finally {
+      pending.respond(Response.json({ success: true, data: { reward: 1 } }));
+      await Promise.all([first, second]);
+    }
+    expect(await first).toMatchObject({ status: 'success', reward: '1' });
+    expect(await second).toMatchObject({ status: 'success', reward: '2' });
   });
 
   it.each([123, 456])('读取状态期间更换令牌绑定 %s，旧请求不再提交，新的签到也不复用旧请求', async (id) => {
@@ -199,7 +248,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
 
     ok(next);
     ok(ready);
-    ok({ quota_awarded: 250_000 });
+    ok({ quota_per_unit: 500_000, quota_awarded: 250_000 });
     ok(next);
     const current = checkinAccount(account.id);
     waiting.respond(Response.json({ success: true, data: ready }));
@@ -212,12 +261,8 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
   it.each([123, 456])('同站另一连接仍须核对身份，只有确认同一用户才合并在途领取（返回 ID %s）', async (id) => {
     const account = await fixture();
     const { db, schema } = database;
-    const { siteId, extraConfig } = await account.current();
-    const other = await db.insert(schema.accounts).values({
-      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig, status: 'expired',
-    }).returning().get();
-    ok(profile);
-    ok(ready);
+    const other = await account.addConnection('expired');
+    readyToClaim();
     const claim = deferNextFetch();
     const first = checkinAccount(account.id);
     await claim.started;
@@ -230,7 +275,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     try {
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(same ? 5 : 4));
     } finally {
-      claim.respond(Response.json({ success: true, data: { quota_awarded: 250_000 } }));
+      claim.respond(Response.json({ success: true, data: { quota_per_unit: 500_000, quota_awarded: 250_000 } }));
     }
     expect(await first).toMatchObject({ status: 'success', reward: '0.5' });
     expect(await second).toMatchObject(same
@@ -252,17 +297,13 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
   it('并发查询中迟到的未签状态不能在另一连接已完成领取后触发第二次提交', async () => {
     const account = await fixture();
     const { db, schema } = database;
-    const { siteId, extraConfig } = await account.current();
-    const other = await db.insert(schema.accounts).values({
-      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig,
-    }).returning().get();
+    const other = await account.addConnection();
     ok(profile);
     const pending = deferNextFetch();
     const slow = checkinAccount(other.id);
     await pending.started;
-    ok(profile);
-    ok(ready);
-    ok({ quota_awarded: 250_000 });
+    readyToClaim();
+    ok({ quota_per_unit: 500_000, quota_awarded: 250_000 });
     ok(profile);
     expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '0.5' });
     ok(profile);
@@ -276,17 +317,12 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
   it('提交方令牌过期时，另一连接单独记录未确认结果并保留重试资格', async () => {
     const account = await fixture();
     const { db, schema } = database;
-    const { siteId, extraConfig } = await account.current();
-    const other = await db.insert(schema.accounts).values({
-      siteId, username: 'other', accessToken: `nap_${'F'.repeat(43)}`, extraConfig,
-    }).returning().get();
-    ok(profile);
-    ok(ready);
+    const other = await account.addConnection();
+    readyToClaim();
     const claim = deferNextFetch();
     const first = checkinAccount(account.id);
     await claim.started;
-    ok(profile);
-    ok(ready);
+    readyToClaim();
     const second = checkinAccount(other.id);
     try {
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
@@ -311,8 +347,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     [403, undefined, 'active'],
   ] as const)('提交遇到 HTTP %s 和 %s 时按明确代码判定凭据，不暴露正文', async (status, code, expected) => {
     const account = await fixture();
-    ok(profile);
-    ok(ready);
+    readyToClaim();
     const response = Response.json({ success: false, code, message: 'private diagnostic' }, { status });
     fetchMock.mockResolvedValueOnce(response);
     const result = await checkinAccount(account.id);
@@ -328,8 +363,7 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
 
   it.each([401, 307, 503, 'lost'] as const)('提交后遇到 %s 不重登或重放，保留失败分类', async (status) => {
     const account = await fixture();
-    ok(profile);
-    ok(ready);
+    readyToClaim();
     if (status === 'lost') fetchMock.mockRejectedValueOnce(new Error('private diagnostic, request id 401'));
     else fetchMock.mockResolvedValueOnce(Response.json({ success: false, message: 'private diagnostic' }, { status }));
     const result = await checkinAccount(account.id);
@@ -342,18 +376,35 @@ describe('AnyRouter 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toMatchObject([{ status: 'failed', reward: null }]);
   });
 
+  it('成功回执要求 Turnstile 时只提交一次，跳过签到且不记奖励或推进签到时间', async () => {
+    const account = await fixture();
+    readyToClaim();
+    fetchMock.mockResolvedValueOnce(Response.json({
+      success: true, message: 'Turnstile token is invalid', data: { reward: 2 },
+    }));
+    ok(profile);
+    const message = MANUAL_CHECKIN_MESSAGES.Turnstile;
+    expect(await checkinAccount(account.id)).toEqual({ success: true, status: 'skipped', skipped: true, message });
+    expect(await account.logs()).toMatchObject([{ status: 'skipped', message, reward: null }]);
+    const current = await account.current();
+    expect(current).toMatchObject({ status: 'active', balance: 1, lastCheckinAt: null });
+    expect(JSON.parse(current.extraConfig).runtimeHealth).toMatchObject({ state: 'degraded', source: 'checkin', reason: message });
+    expect(submitted()).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(relogin).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['Turnstile token 为空', 'skipped', '人工签到'],
     ['checkin endpoint not found', 'skipped', '不支持签到'],
     ['不确定是否已经签到', 'failed', '未确认'],
   ])('提交回执“%s”按 %s 处理，不计为已签', async (message, status, expected) => {
     const account = await fixture();
-    ok(profile);
-    ok(ready);
+    readyToClaim();
     fetchMock.mockResolvedValueOnce(Response.json({ success: false, message }));
     expect(await checkinAccount(account.id)).toMatchObject({ status });
     expect(await account.logs()).toMatchObject([{ status, message: expect.stringContaining(expected), reward: null }]);
     expect(await account.current()).toMatchObject({ status: 'active', lastCheckinAt: null });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(expected === '未确认' ? 4 : 3);
   });
 });

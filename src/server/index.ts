@@ -38,6 +38,7 @@ import { startProxyFileRetentionService, stopProxyFileRetentionService } from '.
 import { setLegacyProxyLogRetentionFallbackEnabled, stopProxyLogRetentionService } from './services/proxyLogRetentionService.js';
 import { buildStartupSummaryLines } from './services/startupInfo.js';
 import { repairStoredCreatedAtValues } from './services/storedTimestampRepairService.js';
+import { migrateSitePlatformAliases } from './services/sitePlatformAliases.js';
 import { removeRetiredUpstreams } from './services/retiredUpstreamCleanup.js';
 import { migrateSiteApiKeysToAccounts } from './services/siteApiKeyMigrationService.js';
 import { ensureDefaultSitesSeeded } from './services/defaultSiteSeedService.js';
@@ -187,6 +188,7 @@ await ensureRuntimeDatabaseReady({
   await ensureProxyLogDownstreamApiKeyIdColumn();
   await ensureProxyLogBillingDetailsColumn();
   await removeRetiredUpstreams();
+  await migrateSitePlatformAliases();
 }
 
 try {

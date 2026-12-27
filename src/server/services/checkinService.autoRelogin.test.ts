@@ -685,9 +685,9 @@ describe('checkinService auto relogin', () => {
         },
         sites: {
           id: 10,
-          name: 'anyrouter',
+          name: 'panel',
           url: 'https://new-api.example.com',
-          platform: 'anyrouter',
+          platform: 'new-api',
         },
       },
     ]);

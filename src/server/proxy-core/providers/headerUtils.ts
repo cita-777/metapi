@@ -25,6 +25,15 @@ function normalizeLowerCaseHeaderMap(
   return normalized;
 }
 
+// Responses 的会话、线程与窗口分别标识不同作用域，不能相互替代。
+const CODEX_RESPONSES_IDENTITY_HEADERS = new Set([
+  'thread-id', 'x-client-request-id', 'x-codex-window-id', 'x-codex-parent-thread-id', 'x-openai-subagent',
+]);
+
+export function extractCodexResponsesIdentity(headers?: Record<string, unknown>): Record<string, string> {
+  return normalizeLowerCaseHeaderMap([headers], (key) => !CODEX_RESPONSES_IDENTITY_HEADERS.has(key));
+}
+
 export function uuidFromSeed(seed: string): string {
   const derived = pbkdf2Sync(seed, 'metapi-runtime-header-seed', 10_000, 16, 'sha256');
   const bytes = new Uint8Array(derived);
@@ -99,9 +108,10 @@ export function buildCodexRuntimeHeaders(input: {
   const openAiBeta = input.openAiBeta || null;
   const explicitSessionId = input.explicitSessionId?.trim();
   const continuityKey = input.continuityKey?.trim();
+  const clientSessionId = getInputHeader(input.baseHeaders, 'session-id');
   const sessionId = (
     getInputHeader(input.baseHeaders, 'session_id')
-    || getInputHeader(input.baseHeaders, 'session-id')
+    || clientSessionId
     || explicitSessionId
     || (continuityKey ? uuidFromSeed(`metapi:codex:${continuityKey}`) : null)
     || randomUUID()
@@ -114,6 +124,7 @@ export function buildCodexRuntimeHeaders(input: {
   );
 
   return {
+    ...extractCodexResponsesIdentity(input.baseHeaders),
     ...(authorization ? { Authorization: authorization } : {}),
     'Content-Type': 'application/json',
     ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}),
@@ -125,6 +136,7 @@ export function buildCodexRuntimeHeaders(input: {
     ...(timingMetrics ? { 'x-responsesapi-include-timing-metrics': timingMetrics } : {}),
     ...(openAiBeta ? { 'OpenAI-Beta': openAiBeta } : {}),
     Session_id: sessionId,
+    ...(clientSessionId ? { 'session-id': sessionId } : {}),
     ...(conversationId ? { Conversation_id: conversationId } : {}),
     'User-Agent': userAgent,
     Accept: input.stream === false ? 'application/json' : 'text/event-stream',
@@ -169,7 +181,7 @@ export function buildClaudeRuntimeHeaders(input: {
     'anthropic-version': input.anthropicVersion,
     ...(anthropicBeta ? { 'anthropic-beta': anthropicBeta } : {}),
     'Anthropic-Dangerous-Direct-Browser-Access': 'true',
-    'X-App': 'cli',
+    'X-App': getInputHeader(input.claudeHeaders, 'x-app') || 'cli',
     'X-Stainless-Retry-Count': getInputHeader(input.claudeHeaders, 'x-stainless-retry-count') || '0',
     'X-Stainless-Runtime-Version': getInputHeader(input.claudeHeaders, 'x-stainless-runtime-version') || 'v24.3.0',
     'X-Stainless-Package-Version': getInputHeader(input.claudeHeaders, 'x-stainless-package-version') || '0.74.0',

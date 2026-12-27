@@ -1,9 +1,7 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NewApiAdapter } from './newApi.js';
-import { AnyRouterAdapter } from './anyrouter.js';
 import { NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE } from './newApiShield.js';
-import type { PlatformAdapter } from './base.js';
 import { getModelContextLength } from '../modelContextLengthCache.js';
 
 vi.mock('../siteProxy.js', () => ({
@@ -16,14 +14,13 @@ const blockedPage = () => new Response('<html><meta name="aliyun_waf_aa" content
 describe('New API 面板协议', () => {
   beforeEach(() => { fetchMock.mockReset(); });
 
-  it.each([
-    [new NewApiAdapter(), 4, 1, 5],
-  ] as const)('$0.platformName 按平台解释 quota 和 used_quota', async (adapter: PlatformAdapter, balance, used, quota) => {
+  it('按站点单位解释 quota 和 used_quota', async () => {
+    const adapter = new NewApiAdapter();
     fetchMock.mockResolvedValueOnce(Response.json({
       success: true,
       data: { quota: 2_000_000, used_quota: 500_000 },
     }));
-    await expect(adapter.getBalance(baseUrl, 'session', 17)).resolves.toMatchObject({ balance, used, quota, currency: 'USD' });
+    await expect(adapter.getBalance(baseUrl, 'session', 17)).resolves.toMatchObject({ balance: 4, used: 1, quota: 5, currency: 'USD' });
   });
 
   it('区分上游缺少余额与真实的零余额', async () => {
@@ -44,7 +41,8 @@ describe('New API 面板协议', () => {
     });
   });
 
-  it.each([new NewApiAdapter()])('$platformName 保留模型列表顺序、授权头和上下文缓存范围', async (adapter) => {
+  it('保留模型列表顺序、授权头和上下文缓存范围', async () => {
+    const adapter = new NewApiAdapter();
     const scope = `test:${adapter.platformName}`;
     fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'b' }, { id: 'a', context_length: 8192 }] }));
     await expect(adapter.getModels(baseUrl, 'key', 17, scope)).resolves.toEqual(['b', 'a']);
@@ -91,19 +89,25 @@ describe('New API 面板协议', () => {
     expect(fetchMock.mock.calls.some(([, init]) => init.headers.Cookie === 'token=blocked')).toBe(true);
   });
 
-  it('AnyRouter 裸会话先带 Cookie 读取 /v1/models，保留账号模型及其上下文长度', async () => {
+  it.each([
+    ['s'.repeat(65), true], ['s'.repeat(64), false], ['t'.repeat(32), false], ['abc=', true],
+    ['sk-' + 'k'.repeat(80), false], ['eyJhbGciOiJIUzI1NiJ9.' + 'b'.repeat(80) + '.sig', false],
+  ] as const)('按凭据读取账号模型和上下文（%#）', async (token, session) => {
+    const cookie = 'session=' + token;
     fetchMock.mockImplementation(async (_url, { headers }) => Response.json({
-      data: headers.Cookie === 'session=fixture' ? [{ id: 'member', context_length: 8192 }] : [{ id: 'public' }],
+      data: headers.Cookie === cookie ? [{ id: 'member', context_length: 8192 }] : [{ id: 'public' }],
     }));
-    const scope = 'test:anyrouter-session';
-    await expect(new AnyRouterAdapter().getModels(baseUrl, 'fixture', 17, scope)).resolves.toEqual(['member']);
-    expect(getModelContextLength('member', scope)).toBe(8192);
+    const scope = 'test:new-api-session';
+    await expect(new NewApiAdapter().getModels(baseUrl, token, 17, scope)).resolves.toEqual([session ? 'member' : 'public']);
+    if (session) expect(getModelContextLength('member', scope)).toBe(8192);
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[0][0]).toBe(baseUrl + '/v1/models');
-    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer fixture', Cookie: 'session=fixture' });
+    expect(fetchMock.mock.calls[0][1].headers.Cookie).toBe(session ? cookie : undefined);
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer ' + token);
   });
 
-  it.each([new NewApiAdapter()])('$platformName 创建令牌时保留显式零值、配额和限制字段', async (adapter) => {
+  it('创建令牌时保留显式零值、配额和限制字段', async () => {
+    const adapter = new NewApiAdapter();
     fetchMock.mockResolvedValueOnce(Response.json({ success: true }));
     await expect(adapter.createApiToken(baseUrl, 'session', 17, {
       name: ' ', unlimitedQuota: false, remainQuota: 16.9, expiredTime: 0,
@@ -121,18 +125,17 @@ describe('New API 面板协议', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    [new NewApiAdapter(), 'group-name', ['first', 'second'], '/api/user/self/groups'],
-  ] as const)('$0.platformName 保留令牌分组字段的优先级及分组接口顺序', async (adapter: PlatformAdapter, tokenGroup, groups, firstPath) => {
+  it('保留令牌分组字段的优先级及分组接口顺序', async () => {
+    const adapter = new NewApiAdapter();
     fetchMock.mockResolvedValueOnce(Response.json({
       data: { list: [null, { key: ' key ', group_name: 'group-name', token_group: 'token-group' }] },
     }));
     await expect(adapter.getApiTokens(baseUrl, 'session', 17)).resolves.toEqual([
-      { key: 'key', name: 'token-2', enabled: true, availabilityInferred: true, tokenGroup },
+      { key: 'key', name: 'token-2', enabled: true, availabilityInferred: true, tokenGroup: 'group-name' },
     ]);
 
     fetchMock.mockResolvedValueOnce(Response.json({ data: ['first', 'second'] }));
-    await expect(adapter.getUserGroups(baseUrl, 'session', 17)).resolves.toEqual(groups);
-    expect(fetchMock.mock.lastCall?.[0]).toBe(baseUrl + firstPath);
+    await expect(adapter.getUserGroups(baseUrl, 'session', 17)).resolves.toEqual(['first', 'second']);
+    expect(fetchMock.mock.lastCall?.[0]).toBe(baseUrl + '/api/user/self/groups');
   });
 });

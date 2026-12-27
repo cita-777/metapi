@@ -4,7 +4,6 @@ import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { hasRetiredPlatformBrand } from '../../../shared/platformIdentity.js';
 
 export type TitleHintPlatform =
-  | 'anyrouter'
   | 'retired'
   | 'sub2api'
   | 'new-api';
@@ -15,7 +14,7 @@ type TitleRule = {
 };
 
 const TITLE_RULES: TitleRule[] = [
-  { platform: 'anyrouter', regex: /\bany\s*router\b/i },
+  { platform: 'new-api', regex: /\bany\s*router\b/i },
   { platform: 'sub2api', regex: /\bsub2api\b/i },
   { platform: 'new-api', regex: /\bnew[-_ ]?api\b/i },
   { platform: 'new-api', regex: /\bvo[-_ ]?api\b/i },

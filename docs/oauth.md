@@ -89,7 +89,7 @@ Metapi 会同时给出：
 
 | 方式 | 入口 | 适合什么 | 典型例子 |
 |------|------|------|------|
-| 普通站点 + Session | 站点与连接（2.x）或连接管理（1.x） | 有后台面板，需要签到、余额、账号令牌管理 | New API、AnyRouter、Sub2API |
+| 普通站点 + Session | 站点与连接（2.x）或连接管理（1.x） | 有后台面板，需要签到、余额、账号令牌管理 | New API（含 AnyRouter）、Sub2API |
 | 普通站点 + API Key | 站点与连接（2.x）或站点管理中的「添加 Key」（1.x） | 只关心代理调用和模型列表 | OpenAI-compatible、Claude-compatible、CPA |
 | OAuth 连接 | OAuth 管理 | 需要 provider 官方授权、刷新、重绑 | Codex、Claude、Antigravity |
 

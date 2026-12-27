@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'node:http';
 import WebSocket, { type RawData } from 'ws';
 import { on } from 'node:events';
 import { text as readStreamText } from 'node:stream/consumers';
-import { headerValueToString } from '../../shared/headers.js';
+import { headerValueToString, withoutConnectionHeaders } from '../../shared/headers.js';
 import { type createCodexWebsocketRuntime, CodexWebsocketRuntimeError } from '../runtime/codexWebsocketRuntime.js';
 import { buildCodexSessionResponseStoreKey } from '../runtime/codexSessionResponseStore.js';
 import { authorizeProxyRequest } from '../../middleware/auth.js';
@@ -319,23 +319,17 @@ function createOutputCollector() {
 async function forwardResponsesRequestViaHttp(input: {
   app: FastifyInstance;
   socket: WebSocket;
-  request: IncomingMessage;
+  headers: IncomingMessage['headers'];
   payload: Record<string, unknown>;
   preserveIncrementalMode: boolean;
   authToken: string;
 }): Promise<unknown[] | null> {
   const injectHeaders: Record<string, string | string[]> = {
-    ...buildInjectHeaders(input.request),
+    ...buildInjectHeaders(input.headers),
+    authorization: `Bearer ${input.authToken}`,
     [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
     ...(input.preserveIncrementalMode ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
   };
-  if (
-    !headerValueToString(injectHeaders.authorization)
-    && !headerValueToString(injectHeaders['x-api-key'])
-    && !headerValueToString(injectHeaders['x-goog-api-key'])
-  ) {
-    injectHeaders.authorization = `Bearer ${input.authToken}`;
-  }
 
   const lifecycle = getCurrentRequestLifecycle();
   const response = await input.app.inject({
@@ -399,13 +393,17 @@ async function forwardResponsesRequestViaHttp(input: {
   return output.output();
 }
 
-function buildInjectHeaders(request: IncomingMessage): Record<string, string | string[]> {
+function buildInjectHeaders(source: IncomingMessage['headers']): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {};
-  for (const [rawKey, rawValue] of Object.entries(request.headers)) {
-    const key = rawKey.toLowerCase();
+  for (const [rawKey, rawValue] of Object.entries(source)) {
+    const key = rawKey.trim().toLowerCase();
     if (!rawValue) continue;
     if (
       key === 'host'
+      // 内部请求只使用本轮验证的密钥，避免按过滤后的握手头再次选择身份。
+      || key === 'authorization'
+      || key === 'x-api-key'
+      || key === 'x-goog-api-key'
       || key === 'connection'
       || key === 'upgrade'
       || key === 'sec-websocket-key'
@@ -477,6 +475,7 @@ async function forwardCodexWebsocketTurn(input: {
     const result = await runWithSiteApiEndpointPool(selected.site, async (target) => {
       const prepared = buildUpstreamEndpointRequest({
         endpoint: 'responses', modelName: modelActual, stream: true, tokenValue: selected.tokenValue,
+        siteId: selected.site.id,
         sitePlatform: selected.site.platform, siteUrl: target.baseUrl, openaiBody: input.body,
         downstreamFormat: 'responses', responsesOriginalBody: input.body, downstreamHeaders,
         providerHeaders, codexExplicitSessionId: input.sessionId,
@@ -534,7 +533,7 @@ async function forwardCodexWebsocketTurn(input: {
         clientContext: detectDownstreamClientContext({ downstreamPath: '/v1/responses', headers: downstreamHeaders, body: input.body }),
         failure, httpStatus, isStream: true, firstByteLatencyMs,
         requestStartedAtMs: startedAt, latencyMs: Date.now() - startedAt, retryCount: 0,
-        parsedUsage, upstreamUsagePresent,
+        parsedUsage, upstreamUsagePresent, upstreamHeaders: null,
         recordDownstreamCost: async (cost) => {
           if (downstreamKeyId !== null) await recordManagedKeyCostUsage(downstreamKeyId, cost);
         },
@@ -551,10 +550,11 @@ export async function handleResponsesWebsocketConnection(
   authContext: ResponsesWebsocketAuthContext,
   codexWebsocketRuntime: ResponsesRuntime,
 ) {
-  const websocketSessionId = headerValueToString(request.headers['session-id'])
-    || headerValueToString(request.headers['session_id'])
-    || headerValueToString(request.headers['conversation-id'])
-    || headerValueToString(request.headers['conversation_id'])
+  const headers = withoutConnectionHeaders(request.headers);
+  const websocketSessionId = headerValueToString(headers['session-id'])
+    || headerValueToString(headers['session_id'])
+    || headerValueToString(headers['conversation-id'])
+    || headerValueToString(headers['conversation_id'])
     || randomUUID();
   const runtimeSessionKeys = new Set<string>();
   let lastRequest: Record<string, unknown> | null = null;
@@ -699,7 +699,7 @@ export async function handleResponsesWebsocketConnection(
 
           if (codexWebsocketChannel) {
             const downstreamHeaders: Record<string, unknown> = {
-              ...(request.headers as Record<string, unknown>),
+              ...headers,
               [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
               ...(supportsIncrementalInput ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
             };
@@ -724,10 +724,10 @@ export async function handleResponsesWebsocketConnection(
           const forwarded = await forwardResponsesRequestViaHttp({
             app,
             socket,
-            request,
+            headers,
             payload: normalized.request,
             preserveIncrementalMode: supportsIncrementalInput,
-            authToken: authContext.token,
+            authToken: currentAuth.token,
           });
           if (forwarded) {
             lastResponseOutput = forwarded;

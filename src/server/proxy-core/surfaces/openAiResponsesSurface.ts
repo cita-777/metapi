@@ -1,5 +1,6 @@
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { isNonNullObject } from '../../shared/values.js';
+import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { hasExplicitInclude, normalizeIncludeEntries } from '../../transformers/canonical/reasoning.js';
 import { TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
@@ -208,6 +209,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
   downstreamPath: '/v1/responses' | '/v1/responses/compact',
 ) {
     const requestStartedAtMs = Date.now();
+    const downstreamHeaders = withoutConnectionHeaders(request.headers);
     const body = request.body as Record<string, unknown>;
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -217,7 +219,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
     const defaultEncryptedReasoningInclude = isCodexResponsesSurface(
       request.headers as Record<string, unknown>,
     );
-    if (!isResponsesWebsocketTransportRequest(request.headers as Record<string, unknown>)) {
+    const websocketTransportRequest = isResponsesWebsocketTransportRequest(request.headers);
+    if (!websocketTransportRequest) {
       const preflight = validateExternalResponsesHttpRequest(body, {
         allowContinuationToolOutput: defaultEncryptedReasoningInclude,
       });
@@ -281,7 +284,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
       traceHint: clientContext.traceHint || null,
       requestedModel,
       downstreamApiKeyId,
-      requestHeaders: request.headers as Record<string, unknown>,
+      // 回退时注入的凭据仅用于继承本轮身份，不写入调试记录。
+      requestHeaders: websocketTransportRequest ? { ...request.headers, authorization: undefined } : request.headers,
       requestBody: request.body,
     });
     const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
@@ -360,7 +364,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       const oauth = getOauthInfoFromAccount(selected.account);
       const isCodexSite = selected.site.platform.trim().toLowerCase() === 'codex';
       const codexSessionId = isCodexSite
-        ? getCodexSessionHeaderValue(request.headers)
+        ? getCodexSessionHeaderValue(downstreamHeaders)
         : '';
       const codexSessionStoreKey = (
         isCodexSite
@@ -508,13 +512,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
             tokenValue: selected.tokenValue,
             oauthProvider: oauth?.provider,
             oauthProjectId: oauth?.projectId,
+            siteId: selected.site.id,
             sitePlatform: selected.site.platform,
             siteUrl: siteApiBaseUrl,
             openaiBody: openAiBody,
             downstreamFormat: 'responses',
             responsesOriginalBody,
-            downstreamHeaders: request.headers as Record<string, unknown>,
-            providerHeaders: buildSurfaceProviderHeaders(selected.account, request.headers),
+            downstreamHeaders,
+            providerHeaders: buildSurfaceProviderHeaders(selected.account, downstreamHeaders),
             codexExplicitSessionId: codexSessionId || null,
           });
           const upstreamPath = (
@@ -834,6 +839,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               upstreamHeaders: upstream.headers,
               requestStartedAtMs: startTime,
               isStream: true,
+              downstreamEnded: reply.raw.writableEnded,
               firstByteLatencyMs,
               latencyMs: latency,
               retryCount,
@@ -868,23 +874,16 @@ export async function handleOpenAiResponsesSurfaceRequest(
             reply.raw.setHeader('X-Accel-Buffering', 'no');
           };
 
-          let parsedUsage: UsageSummary = {
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-            cacheReadTokens: 0,
-            cacheCreationTokens: 0,
-            promptTokensIncludeCache: null,
-          };
+          let parsedUsage = parseProxyUsage(null);
           let upstreamUsagePresent = false;
           const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
             failureToolkit.recordStreamFailure({
               selected, requestedModel, modelName, errorMessage: message, latencyMs, retryCount, runtimeFailureStatus,
               requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, firstByteLatencyMs,
               parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
+              downstreamEnded: reply.raw.writableEnded,
               recordDownstreamCost: (cost) => recordDownstreamCostUsage(request, cost),
             });
-          const websocketTransportRequest = isResponsesWebsocketTransportRequest(request.headers as Record<string, unknown>);
           const writer = createSurfaceStreamWriter(reply.raw);
           let sawUpstreamPayload = false;
           let initialTerminal = false;
@@ -1107,6 +1106,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
         let rawText = '';
         let upstreamData: unknown;
+        let collected: ReturnType<typeof collectResponsesFinalPayloadFromSseText> | undefined;
         if (
           upstreamContentType.includes('text/event-stream')
           && (
@@ -1114,13 +1114,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
             || successfulUpstreamPath.endsWith('/responses/compact')
           )
         ) {
-          const collected = await collectResponsesFinalPayloadFromSse(upstream, modelName);
+          collected = await collectResponsesFinalPayloadFromSse(upstream, modelName);
           rawText = collected.rawText;
           upstreamData = collected.payload;
         } else {
           rawText = await readRuntimeResponseText(upstream);
           if (looksLikeResponsesSseText(rawText)) {
-            upstreamData = collectResponsesFinalPayloadFromSseText(rawText, modelName).payload;
+            collected = collectResponsesFinalPayloadFromSseText(rawText, modelName);
+            upstreamData = collected.payload;
           } else {
             upstreamData = rawText;
             try {
@@ -1134,7 +1135,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           rememberCodexSessionResponseId(codexSessionStoreKey, upstreamData);
         }
         const latency = Date.now() - startTime;
-        const parsedUsage = parseProxyUsage(upstreamData);
+        const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
         const upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
         const failure = detectProxyFailure({ rawText, usage: parsedUsage });
 	        if (failure) {

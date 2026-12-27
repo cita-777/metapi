@@ -22,6 +22,7 @@ describe('proxyUsageParser', () => {
       totalTokens: 168,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
+      reportedCache: {},
       promptTokensIncludeCache: null,
     });
   });
@@ -40,6 +41,7 @@ describe('proxyUsageParser', () => {
       totalTokens: 100,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
+      reportedCache: {},
       promptTokensIncludeCache: null,
     });
   });
@@ -59,6 +61,7 @@ describe('proxyUsageParser', () => {
       totalTokens: 46,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
+      reportedCache: {},
       promptTokensIncludeCache: null,
     });
   });
@@ -84,6 +87,7 @@ describe('proxyUsageParser', () => {
       totalTokens: 250,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
+      reportedCache: {},
       promptTokensIncludeCache: null,
     });
   });
@@ -107,6 +111,7 @@ describe('proxyUsageParser', () => {
       totalTokens: 30,
       cacheReadTokens: 3,
       cacheCreationTokens: 0,
+      reportedCache: { read: 3 },
       promptTokensIncludeCache: true,
     });
   });
@@ -127,6 +132,7 @@ describe('proxyUsageParser', () => {
       totalTokens: 150,
       cacheReadTokens: 1000,
       cacheCreationTokens: 40,
+      reportedCache: { read: 1000, creation: 40 },
       promptTokensIncludeCache: false,
     });
   });
@@ -157,6 +163,7 @@ describe('proxyUsageParser', () => {
       totalTokens: 120,
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
+      reportedCache: {},
       promptTokensIncludeCache: null,
     });
   });
@@ -185,7 +192,20 @@ describe('proxyUsageParser', () => {
       totalTokens: 13,
       cacheReadTokens: 100,
       cacheCreationTokens: 20,
+      reportedCache: { read: 100, creation: 20 },
       promptTokensIncludeCache: false,
+    });
+  });
+
+  it('跨帧分别保留明确的零读写数，忽略空占位和后续缺项', () => {
+    const read = parseProxyUsage({ usage: { input_tokens_details: { cached_tokens: 0, cache_creation_tokens: null } } });
+    expect(read.reportedCache).toEqual({ read: 0, includedInPrompt: true });
+    const write = parseProxyUsage({ usage: { inputTokensDetails: { cacheCreationTokens: '0' } } });
+    expect(write.reportedCache).toEqual({ creation: 0, includedInPrompt: true });
+    const tokens = parseProxyUsage({ usage: { input_tokens: 100, output_tokens: 5 } });
+    expect(mergeProxyUsage(mergeProxyUsage(read, write), tokens)).toMatchObject({
+      promptTokens: 100, completionTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0,
+      promptTokensIncludeCache: null, reportedCache: { read: 0, creation: 0, includedInPrompt: true },
     });
   });
 

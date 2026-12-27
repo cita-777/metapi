@@ -1,5 +1,12 @@
+import { modelKeyRebuildWarning, usesManagementKey } from '../../shared/siteConnectionModes.js';
+import { withUnchangedSite } from './siteWriteScope.js';
+import { savePastedModelKey } from './accountTokenService.js';
+import {
+  assertModelKeyCreationAllowed, createManagedModelKey, requireModelKeyCreationOptions,
+  withModelKeyCreationLock, type ModelKeyCreationOptions,
+} from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
-import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification } from './accountTokenVerification.js';
+import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -91,7 +98,8 @@ async function initializeAccountInBackground({
   };
 
   let fetchedUpstreamTokens: Array<{ name?: string | null; key?: string | null; enabled?: boolean | null; tokenGroup?: string | null }> = [];
-  if (tokenType === 'session' && accessToken) {
+  const managed = usesManagementKey(site.platform);
+  if (!managed && tokenType === 'session' && accessToken) {
     try {
       fetchedUpstreamTokens = await adapter.getApiTokens(site.url, accessToken, platformUserId);
       summary.syncedTokenCount = fetchedUpstreamTokens.length;
@@ -100,23 +108,27 @@ async function initializeAccountInBackground({
     }
   }
 
+  const refreshRequested = skipModelFetch !== true;
   const convergence = await convergeAccountMutation({
     accountId,
     expectedIdentityRevision,
-    preferredApiToken: tokenType === 'session' ? apiToken : null,
+    preferredApiToken: !managed && tokenType === 'session' ? apiToken : null,
     defaultTokenSource: 'manual',
     ensurePreferredTokenBeforeSync: tokenType === 'session',
     upstreamTokens: fetchedUpstreamTokens,
-    refreshBalance: tokenType === 'session',
-    refreshModels: skipModelFetch !== true,
-    rebuildRoutes: skipModelFetch !== true,
+    refreshBalance: tokenType === 'session' || adapter.supportsApiKeyBalance,
+    refreshModels: refreshRequested,
+    rebuildRoutes: refreshRequested,
     continueOnError: true,
   });
   summary.refreshedBalance = convergence.refreshedBalance;
   summary.refreshedModels = convergence.refreshedModels;
   summary.rebuiltRoutes = convergence.rebuiltRoutes;
 
-  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult) };
+  const rebuild = refreshRequested && !convergence.rebuiltRoutes
+    ? { success: false as const, error: managed && tokenType === 'session' && apiToken ? modelKeyRebuildWarning : '重建路由失败' }
+    : null;
+  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild) };
 }
 
 function buildQueuedAccountInitializationMessage(
@@ -138,7 +150,15 @@ function buildQueuedAccountInitializationMessage(
 export async function createManualAccount(input: CreateManualAccountParams): Promise<CreateManualAccountResult> {
   const parsedProxy = parseSiteProxyUrlInput(input.body.proxyUrl);
   if (!parsedProxy.valid) throw new Error('代理地址无效');
-  return withAccountProxyOverride(parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl));
+  const run = (creation?: ModelKeyCreationOptions) => withAccountProxyOverride(
+    parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl, creation),
+  );
+  const { body } = input;
+  if (!usesManagementKey(input.site.platform) || body.autoCreateModelKey !== true) return run();
+  // 新连接在进入创建服务前就会请求上游验证管理 Key。
+  const creation = requireModelKeyCreationOptions(body, 'account');
+  assertModelKeyCreationAllowed(input.site);
+  return withModelKeyCreationLock(input.rawAccessToken, () => run(creation));
 }
 
 async function createManualAccountWithProxy({
@@ -148,7 +168,7 @@ async function createManualAccountWithProxy({
   credentialMode,
   rawAccessToken,
   usernameOverride,
-}: CreateManualAccountParams, proxyUrl: string | null): Promise<CreateManualAccountResult> {
+}: CreateManualAccountParams, proxyUrl: string | null, creation?: ModelKeyCreationOptions): Promise<CreateManualAccountResult> {
   let username = typeof usernameOverride === 'string'
     ? usernameOverride.trim()
     : (body.username || '').trim();
@@ -158,7 +178,21 @@ async function createManualAccountWithProxy({
   let verifiedModels: string[] = [];
   let verifiedPlatformUserId: number | undefined;
 
-  if (credentialMode === 'apikey') {
+  const managed = usesManagementKey(site.platform);
+  let managementPrincipal: string | undefined;
+  if (managed) {
+    const result = await verifyTypedKey(site, adapter, rawAccessToken, credentialMode);
+    tokenType = result.tokenType;
+    managementPrincipal = result.managementPrincipal;
+    if (tokenType === 'apikey') {
+      if (creation) throw new Error('新建模型 Key 需要管理 Key');
+      accessToken = '';
+      apiToken = rawAccessToken;
+    } else if (apiToken) {
+      if (creation) throw new Error('请在新建和粘贴模型 Key 中选择一种');
+      await verifyTypedKey(site, adapter, apiToken, 'apikey');
+    }
+  } else if (credentialMode === 'apikey') {
     const misuse = adapter.describeApiKeyMisuse?.(rawAccessToken);
     if (misuse) throw new Error(misuse);
     if (body.skipModelFetch === true) {
@@ -211,9 +245,10 @@ async function createManualAccountWithProxy({
     }
   }
 
-  const resolvedPlatformUserId = resolveVerifiedPlatformUserId(verifiedPlatformUserId, body.platformUserId, username);
+  const resolvedPlatformUserId = managed ? undefined : resolveVerifiedPlatformUserId(verifiedPlatformUserId, body.platformUserId, username);
   const resolvedCredentialMode: AccountCredentialMode = tokenType === 'apikey' ? 'apikey' : 'session';
   const extraConfigPatch: Record<string, unknown> = { credentialMode: resolvedCredentialMode, proxyUrl: proxyUrl ?? undefined };
+  if (managementPrincipal) extraConfigPatch.managementPrincipal = managementPrincipal;
   if (resolvedPlatformUserId) {
     extraConfigPatch.platformUserId = resolvedPlatformUserId;
   }
@@ -230,7 +265,9 @@ async function createManualAccountWithProxy({
   }
   const extraConfig = mergeAccountExtraConfig(undefined, { ...extraConfigPatch, displayName: body.displayName, note: body.note });
 
-  const result = await insertAndGetById<typeof schema.accounts.$inferSelect>({
+  const sortOrder = body.sortOrder ?? await getNextAccountSortOrder();
+  const insertAccount = (txDb: typeof db) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+    txDb,
     table: schema.accounts,
     idColumn: schema.accounts.id,
     values: {
@@ -239,17 +276,26 @@ async function createManualAccountWithProxy({
       username: username || undefined,
       accessToken,
       apiToken: apiToken || undefined,
-      checkinEnabled: tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
+      checkinEnabled: !managed && tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
       extraConfig,
       isPinned: body.isPinned ?? false,
-      sortOrder: body.sortOrder ?? await getNextAccountSortOrder(),
+      sortOrder,
       unitCost: body.unitCost,
     },
     insertErrorMessage: '创建账号失败',
     loadErrorMessage: '创建账号失败',
   });
 
-  const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true;
+  const created = creation && tokenType === 'session'
+    ? await createManagedModelKey({ site, adapter, managementKey: accessToken, insertAccount, ...creation })
+    : undefined;
+  const result = created?.account ?? await withUnchangedSite(site, async (tx) => {
+    const owner = await insertAccount(tx);
+    if (managed && tokenType === 'session' && apiToken) await savePastedModelKey(tx, owner, apiToken);
+    return owner;
+  });
+  if (created) apiToken = created.token.token;
+  const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || adapter.supportsApiKeyBalance;
   let queuedTaskId: string | undefined;
   let queuedMessage: string | undefined;
   if (shouldQueueInitialization) {
@@ -272,16 +318,18 @@ async function createManualAccountWithProxy({
         accessToken,
         apiToken,
         platformUserId: resolvedPlatformUserId,
-        skipModelFetch: body.skipModelFetch,
+        skipModelFetch: body.skipModelFetch || (managed && !apiToken),
       })),
     );
     queuedTaskId = task.id;
-    queuedMessage = buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
+    queuedMessage = managed
+      ? apiToken ? '连接已保存，正在刷新余额和模型' : '还没有可用于转发的模型 Key，请到令牌页新建或粘贴'
+      : buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
   }
 
   const account: typeof schema.accounts.$inferSelect | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, result.id), eq(schema.accounts.identityRevision, result.identityRevision))).get();
   if (!account) {
-    throw new Error('创建账号失败');
+    throw new Error(created ? 'OpenRouter 已创建模型 Key「metapi」，连接身份随后已变化，请先核对' : '创建账号失败');
   }
 
   return {

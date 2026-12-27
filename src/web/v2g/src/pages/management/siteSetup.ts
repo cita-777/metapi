@@ -7,13 +7,13 @@ export { requiresOAuth } from '../../../../domain/siteConnection';
 
 const PLATFORM_LABELS: Record<string, string> = {
   'new-api': 'New API',
-  anyrouter: 'AnyRouter',
   sub2api: 'Sub2API',
   openai: 'OpenAI 兼容接口',
   claude: 'Claude 兼容接口',
   gemini: 'Gemini 兼容接口',
   codex: 'Codex',
   cliproxyapi: 'CLIProxyAPI',
+  openrouter: 'OpenRouter',
   orcarouter: 'OrcaRouter',
   cheaperinference: 'Cheaper Inference',
   nodecode: 'Nodecode',
@@ -102,6 +102,7 @@ export function subscriptionTarget(
 
 /** 官方服务的图标。中转站没有统一的图标，不按名称猜。 */
 const OFFICIAL_BRANDS: Record<string, string> = {
+  'openrouter.ai': 'openrouter',
   'api.openai.com': 'gpt',
   'chatgpt.com': 'gpt',
   'api.anthropic.com': 'claude',

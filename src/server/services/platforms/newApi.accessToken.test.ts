@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { NewApiAdapter } from './newApi.js';
-import { AnyRouterAdapter } from './anyrouter.js';
 
 const ACCESS_TOKEN = `nap_${'0'.repeat(43)}`;
 const MASKED = 'abcd**********wxyz';
@@ -18,14 +17,14 @@ afterEach(async () => {
 /** 按新版 New API 的契约应答，没有列出的接口返回 404。 */
 async function site(replies: Record<string, Handler>) {
   const handlers = new Map(Object.entries(replies));
-  const calls: { route: string; authorization?: string; cookie?: string; contentType?: string; body: string }[] = [];
+  const calls: { route: string; authorization?: string; cookie?: string; userId?: string; contentType?: string; body: string }[] = [];
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', async () => {
       const route = `${req.method} ${req.url?.split('?')[0]}`;
       const { authorization, cookie, 'content-type': contentType } = req.headers;
-      calls.push({ route, authorization, cookie, contentType, body });
+      calls.push({ route, authorization, cookie, userId: req.headers['new-api-user']?.toString(), contentType, body });
       const reply = handlers.get(route) ?? [404, { success: false, message: 'not found' }];
       const page = new URL(req.url ?? '/', 'http://localhost').searchParams.get('p');
       const [status, payload, headers] = typeof reply === 'function' ? await reply({ cookie, page, body }) : reply;
@@ -48,10 +47,12 @@ describe('New API 访问令牌', () => {
       'GET /api/user/self': self, 'GET /api/token/': maskedList, 'POST /api/token/batch/keys': revealed,
     });
 
-    const result = await new NewApiAdapter().verifyToken(url, ACCESS_TOKEN);
+    const result = await new NewApiAdapter().verifyToken(url, ACCESS_TOKEN, 999);
+    expect(calls[0].userId).toBeUndefined();
 
     expect(result).toMatchObject({ tokenType: 'session', platformUserId: 42, userInfo: { username: 'alice' } });
-    expect(result.apiToken).toContain('full-key-value');
+    expect(result.balance).toMatchObject({ balance: 1, used: 0, quota: 1 });
+    expect(result.apiToken).toBe('full-key-value');
     expect(routes()).toEqual(['GET /api/user/self', 'GET /api/token/', 'POST /api/token/batch/keys', 'GET /api/status']);
     expect(calls.slice(0, 3).every((call) => call.authorization === `Bearer ${ACCESS_TOKEN}` && !call.cookie)).toBe(true);
     expect(calls[3]).toMatchObject({ authorization: undefined, cookie: undefined });
@@ -156,15 +157,19 @@ describe('New API 访问令牌', () => {
     expect(calls.length).toBeLessThan(8);
   });
 
-  it('按完整 Key 找到并删除上游令牌', async () => {
-    const { url, routes } = await site({
+  it('仅用 Bearer 创建令牌并按完整 Key 找到并删除上游令牌', async () => {
+    const { url, routes, calls } = await site({
+      'POST /api/token/': [200, { success: true }],
       'GET /api/token/': maskedList, 'POST /api/token/batch/keys': revealed, 'DELETE /api/token/5': [200, { success: true }],
     });
-    expect(await new NewApiAdapter().deleteApiToken(url, ACCESS_TOKEN, 'full-key-value', 42)).toBe(true);
-    expect(routes()).toContain('DELETE /api/token/5');
+    const adapter = new NewApiAdapter();
+    expect(await adapter.createApiToken(url, ACCESS_TOKEN, 42)).toBe(true);
+    expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'full-key-value', 42)).toBe(true);
+    expect(routes()).toEqual(['POST /api/token/', 'GET /api/token/', 'POST /api/token/batch/keys', 'DELETE /api/token/5']);
+    expect(calls.every((call) => call.authorization === 'Bearer ' + ACCESS_TOKEN && !call.cookie)).toBe(true);
   });
 
-  it.each([NewApiAdapter, AnyRouterAdapter])('%s 同步、首选、删除共用页码和打码处理', async (Adapter) => {
+  it('New API 同步、首选、删除共用页码和打码处理', async () => {
     const pages: Array<string | null> = [];
     const batches: string[] = [];
     const { url, routes } = await site({
@@ -181,7 +186,7 @@ describe('New API 访问令牌', () => {
       },
       'DELETE /api/token/2': [200, { success: true }],
     });
-    const adapter = new Adapter();
+    const adapter = new NewApiAdapter();
     expect(await adapter.getApiTokens(url, ACCESS_TOKEN)).toEqual([
       { key: 'full-1', name: 'key-1', enabled: false },
       { key: 'full-2', name: 'key-2', enabled: true },
@@ -215,7 +220,7 @@ describe('New API 访问令牌', () => {
     expect(routes().slice(3)).toEqual(['GET /api/token/', 'GET /api/token/']);
   });
 
-  it.each([NewApiAdapter, AnyRouterAdapter])('%s 单页可以确认缺失，多页未找到时不确认删除', async (Adapter) => {
+  it('New API 单页可以确认缺失，多页未找到时不确认删除', async () => {
     let total = 1;
     const { url, routes } = await site({
       'GET /api/token/': ({ page }) => {
@@ -223,7 +228,7 @@ describe('New API 访问令牌', () => {
         return [200, { success: true, data: { page: id, total, page_size: 1, items: [{ id, key: 'other-' + id }] } }];
       },
     });
-    const adapter = new Adapter();
+    const adapter = new NewApiAdapter();
     expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'target', 7)).toBe(true);
     total = 2;
     expect(await adapter.deleteApiToken(url, ACCESS_TOKEN, 'target', 7)).toBe(false);
@@ -268,7 +273,7 @@ describe('New API 访问令牌', () => {
         } }],
       'DELETE /api/token/12': [200, { success: true }],
     });
-    expect(await new AnyRouterAdapter().deleteApiToken(url, cookie, 'last', 7)).toBe(true);
+    expect(await new NewApiAdapter().deleteApiToken(url, cookie, 'last', 7)).toBe(true);
     expect(calls.map((item) => item.route)).toEqual([
       'GET /api/token/', 'GET /api/token/', 'GET /api/token/', 'DELETE /api/token/12',
     ]);
