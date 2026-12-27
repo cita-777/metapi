@@ -41,21 +41,24 @@ export class GeminiAdapter extends StandardApiProviderAdapterBase {
     apiToken: string,
     _platformUserId?: number,
     contextSourceScope?: string,
+    siteUrl = baseUrl,
   ): Promise<string[]> {
     const normalizedBase = normalizePlatformBaseUrl(baseUrl);
+    const readOpenAiModels = (compatBase: string) => this.fetchModelsFromStandardEndpoint({
+      baseUrl: compatBase,
+      siteUrl,
+      headers: { Authorization: `Bearer ${apiToken}` },
+      resolveUrl: resolveGeminiOpenAiModelsUrl,
+      contextSourceScope,
+    });
 
     if (isOpenAiCompatGeminiBase(normalizedBase)) {
-      const openAiModels = await this.fetchModelsFromStandardEndpoint({
-        baseUrl: normalizedBase,
-        headers: { Authorization: `Bearer ${apiToken}` },
-        resolveUrl: resolveGeminiOpenAiModelsUrl,
-        contextSourceScope,
-      });
+      const openAiModels = await readOpenAiModels(normalizedBase);
       if (openAiModels.length > 0) return normalizeModelList(openAiModels);
     }
 
     const nativeUrl = resolveGeminiModelsUrl(normalizedBase, 'v1beta');
-    const read = (url: string) => this.fetchJson<unknown>(url, { headers: { 'x-goog-api-key': apiToken } });
+    const read = (url: string) => this.fetchJson<unknown>(url, { headers: { 'x-goog-api-key': apiToken } }, siteUrl);
     const first = await read(nativeUrl).catch(() => null);
     const payload = await collectModelPages(nativeUrl, first, 'pageToken', read);
     if (isRecord(payload) && Array.isArray(payload.models)) {
@@ -64,12 +67,9 @@ export class GeminiAdapter extends StandardApiProviderAdapterBase {
     }
 
     if (!isOpenAiCompatGeminiBase(normalizedBase)) {
-      const openAiModels = await this.fetchModelsFromStandardEndpoint({
-        baseUrl: /\/v\d+(?:beta)?$/i.test(normalizedBase) ? `${normalizedBase}/openai` : `${normalizedBase}/v1beta/openai`,
-        resolveUrl: resolveGeminiOpenAiModelsUrl,
-        headers: { Authorization: `Bearer ${apiToken}` },
-        contextSourceScope,
-      });
+      const openAiModels = await readOpenAiModels(
+        /\/v\d+(?:beta)?$/i.test(normalizedBase) ? `${normalizedBase}/openai` : `${normalizedBase}/v1beta/openai`,
+      );
       if (openAiModels.length > 0) return normalizeModelList(openAiModels);
     }
 

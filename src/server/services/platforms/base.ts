@@ -191,7 +191,8 @@ export interface PlatformAdapter {
   /** 先查状态再提交的适配器在提交前确认本地绑定仍然有效。 */
   checkin(baseUrl: string, accessToken: string, platformUserId?: number, canSubmitClaim?: () => Promise<boolean>): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo>;
-  getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
+  /** 地址池选出的 baseUrl 负责收请求，siteUrl 标识配置代理和请求头的站点。 */
+  getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, siteUrl?: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
   getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, onApiTokens?: ApiTokenListObserver): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
@@ -214,7 +215,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string, platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo>;
-  abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
+  abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, siteUrl?: string): Promise<string[]>;
 
   async verifyToken(baseUrl: string, token: string, _platformUserId?: number): Promise<TokenVerifyResult> {
     // 1. Try as session/access token first (for management APIs)
@@ -353,7 +354,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   }
 
   /** 需要同时判断 HTTP 状态与业务错误码时，由调用方读取一次响应体。 */
-  protected async fetchJsonResponse(url: string, options?: UndiciRequestInit) {
+  protected async fetchJsonResponse(url: string, options?: UndiciRequestInit, siteUrl = url) {
     const requestOptions: UndiciRequestInit = {
       ...options,
       body: options?.body ?? undefined,
@@ -362,12 +363,13 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
         ...options?.headers,
       },
     };
-    const proxiedRequestOptions = await withSiteProxyRequestInit(url, requestOptions);
+    // 协议回退可能改写站点路径，代理和自定义头仍属于原站点。
+    const proxiedRequestOptions = await withSiteProxyRequestInit(siteUrl, requestOptions);
     return fetch(url, proxiedRequestOptions);
   }
 
-  protected async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
-    const res = await this.fetchJsonResponse(url, options);
+  protected async fetchJson<T>(url: string, options?: UndiciRequestInit, siteUrl?: string): Promise<T> {
+    const res = await this.fetchJsonResponse(url, options, siteUrl);
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${await res.text()}`);
     }

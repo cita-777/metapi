@@ -1,4 +1,4 @@
-import { prepareOriginalRequest, serializeProxyRequest, type ProxyPost } from '../originalRequest.js';
+import { prepareOriginalRequest, type ProxyPost } from '../originalRequest.js';
 import { isDirectGeminiFamilyPlatform, supportsPublicGeminiModelList } from '../../services/channelProtocolSupport.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
@@ -14,7 +14,7 @@ import { tokenRouter } from '../../services/tokenRouter.js';
 import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
-import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
+import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
@@ -200,7 +200,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           if (query.pageSize !== undefined) url.searchParams.set('pageSize', query.pageSize);
           if (pinned) url.searchParams.set('pageToken', pinned.upstreamToken);
           targetUrl = url.origin + url.pathname;
-          return fetch(url.href, { method: 'GET', headers: { 'x-goog-api-key': selected.tokenValue }, redirect: 'error' });
+          return fetch(url.href, withSiteRecordProxyRequestInit(selected.site, {
+            method: 'GET', headers: { 'x-goog-api-key': selected.tokenValue },
+          }, resolveChannelProxyUrl(selected.site, selected.account.extraConfig)));
         }, pinned?.baseUrl);
         const text = await readRuntimeResponseText(upstream);
         await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
@@ -558,10 +560,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                     buildInit: (_requestUrl, requestForFetch) => buildSurfacePostInit(selected.site, requestForFetch, channelProxyUrl),
                   })
                   : dispatchTrace.fetch(upstreamPath, targetUrl, {
-                    ...(preserve
-                      ? buildSurfacePostInit(selected.site, outgoing, channelProxyUrl)
-                      : { method: 'POST', headers: requestHeaders, body: serializeProxyRequest(outgoing) }),
-                    redirect: 'error',
+                    ...buildSurfacePostInit(selected.site, outgoing, channelProxyUrl),
                     signal,
                   }, retryReason, outgoing.requestBody)
               ),

@@ -67,7 +67,8 @@ export async function changeAccountIdentity(accountId: number, input: AccountIde
     if (input.credentialMode === 'apikey') {
       const misuse = adapter.describeApiKeyMisuse?.(input.accessToken);
       if (misuse) throw new ResourceIdentityError(422, misuse);
-      const models = await runWithSiteApiEndpointPool(target, (endpoint) => adapter.getModels(endpoint.baseUrl, input.accessToken, input.platformUserId))
+      const models = await runWithSiteApiEndpointPool(target, (endpoint) =>
+        adapter.getModels(endpoint.baseUrl, input.accessToken, input.platformUserId, undefined, target.url))
         .catch((error: unknown) => rejectIdentityRead(error, '目标 API Key 模型获取失败，身份未变更'));
       if (models.length === 0) throw new ResourceIdentityError(422, '目标 API Key 未返回可用模型，身份未变更');
       return { username: null, apiToken: input.accessToken, accessToken: '', platformUserId: input.platformUserId };

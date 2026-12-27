@@ -57,12 +57,22 @@ describe('testRoutes proxy tester transport', () => {
   ])('uses the server-resolved downstream key for %s without trusted tester overrides', async (path, header, value) => {
     getKeyMock.mockResolvedValue({ id: 7, key: 'sk-selected' });
     fetchMock.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }));
-    const response = await app.inject({ method: 'POST', url: '/api/test/proxy', payload: { method: 'POST', path, requestKind: 'json', downstreamKeyId: 7, jsonBody: {} } });
+    const response = await app.inject({
+      method: 'POST', url: '/api/test/proxy',
+      headers: { authorization: 'Bearer private-admin', 'x-api-key': 'private-api', 'x-goog-api-key': 'private-google' },
+      payload: { method: 'POST', path, requestKind: 'json', downstreamKeyId: 7, jsonBody: {} },
+    });
     expect(response.statusCode).toBe(200);
     expect(getKeyMock).toHaveBeenCalledWith(7);
     expect(fetchMock.mock.calls[0]?.[1].headers).toMatchObject({ [header]: value });
     expect(fetchMock.mock.calls[0]?.[1].headers).not.toHaveProperty('x-metapi-tester-request');
-    if (header === 'x-goog-api-key') expect(fetchMock.mock.calls[0]?.[1].redirect).toBe('error');
+    expect(JSON.stringify(fetchMock.mock.calls[0]?.[1].headers)).not.toContain('private-');
+    if (header === 'x-goog-api-key') {
+      const init = fetchMock.mock.calls[0]?.[1];
+      expect(init.redirect).toBe('error');
+      expect(new Headers(init.headers).has('authorization')).toBe(false);
+      expect(new Headers(init.headers).has('x-api-key')).toBe(false);
+    }
   });
 
   it('rejects mixed identities and never falls back when a downstream key is missing', async () => {

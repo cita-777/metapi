@@ -413,18 +413,14 @@ async function resolveSiteRequestConfigByRequestUrl(requestUrl: string): Promise
 }
 
 function applySiteHeaders(init: UndiciRequestInit, site: SiteProxyConfigLike | null | undefined) {
-  const original = init.headers;
-  const headers = mergeHeadersWithSiteCustomHeaders(site?.customHeaders, original, {
+  const headers = mergeHeadersWithSiteCustomHeaders(site?.customHeaders, init.headers, {
     priority: site?.customHeadersOverrideRequestHeaders ? 'site' : 'request',
   });
   if (!headers) return;
   init.headers = headers;
-  // 自定义鉴权头会随重定向跨源发送。模型发现、Key 验证和原生回退都在此合并站点请求头。
-  if (!getResponseHeader(Array.isArray(headers) ? new Headers(headers) : headers, 'x-goog-api-key')) return;
-  init.redirect = 'error';
-  if (headers !== original && headers instanceof Headers && new Headers(original).has('x-goog-api-key')) {
-    headers.delete('authorization');
-    headers.delete('x-api-key');
+  // 站点也可以提供 Gemini Key，合并后再禁止携带它跳转。
+  if (getResponseHeader(Array.isArray(headers) ? new Headers(headers) : headers, 'x-goog-api-key')) {
+    init.redirect = 'error';
   }
 }
 

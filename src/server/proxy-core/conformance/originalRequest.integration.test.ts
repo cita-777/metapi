@@ -203,6 +203,23 @@ it.each([
   expect(JSON.stringify(sent.map((item) => [item.url, item.headers]))).not.toMatch(/fixture-matrix-|private-/);
 });
 
+it.each([false, true])('Gemini 直发仅带站点网关凭据和上游 Key，保留原文 %s', async (preserve) => {
+  const { db, schema } = await import('../../db/index.js');
+  const { key } = await fixture('gemini', preserve);
+  await db.update(schema.sites).set({
+    customHeaders: JSON.stringify({ Authorization: 'Bearer gateway', 'x-api-key': 'gateway' }),
+  }).run();
+  const path = downstreamPath('gemini', model, false);
+  await post(key.key, path + '?key=private-query', sample('gemini'), '', {
+    'x-goog-api-key': 'private-google', 'x-api-key': 'private-api',
+  });
+  expect(sent[0].url).toBe(path);
+  expect(sent[0].headers).toMatchObject({
+    authorization: 'Bearer gateway', 'x-api-key': 'gateway', 'x-goog-api-key': 'fake',
+  });
+  expect(JSON.stringify(sent[0].headers)).not.toMatch(/fixture-matrix-|private-/);
+});
+
 it.each(formats)('%s 两轮对话、gzip 和 zstd 到达上游的解压正文逐字节相同', async (format) => {
   const { key, logs } = await fixture(format);
   const path = downstreamPath(format, model, false) + (format === 'messages' ? '?beta=true' : format === 'gemini' ? '?key=' + key.key : '');
