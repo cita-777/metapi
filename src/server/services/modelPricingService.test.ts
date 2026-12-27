@@ -2,6 +2,7 @@ import '../test-fixtures/isolatedDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { createLogicalRequestLifecycle, runWithLogicalRequest } from '../proxy-core/logicalRequestLifecycle.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveUpstreamEndpointCandidates } from './upstreamEndpointDerivation.js';
 import {
   calculateModelUsageBreakdown,
   calculateModelUsageCost,
@@ -33,8 +34,8 @@ describe('共享定价目录', () => {
 
   beforeEach(() => { fetchMock.mockReset(); });
 
-  const endpoints = (name: string) => Response.json({ data: [{
-    model_name: modelName, model_ratio: 2, supported_endpoint_types: [name],
+  const endpoints = (name: string, model = modelName) => Response.json({ data: [{
+    model_name: model, model_ratio: 2, supported_endpoint_types: [name],
   }] });
 
   it('更换身份后不再引用旧端点声明，保留价格和路由参考价的缓存行为', async () => {
@@ -42,8 +43,7 @@ describe('共享定价目录', () => {
     const first = { ...input, account: { ...input.account, identityRevision: 1 } };
     const next = { ...input, account: { ...input.account, identityRevision: 2, apiToken: 'second' } };
     fetchMock.mockResolvedValueOnce(endpoints('messages'));
-    const { resolveUpstreamEndpointCandidates } = await import('./upstreamEndpointDerivation.js');
-    await resolveUpstreamEndpointCandidates(first, modelName, 'openai');
+    expect(await resolveUpstreamEndpointCandidates(first, modelName, 'openai')).toEqual(['messages', 'responses', 'chat']);
     expect(getCachedModelEndpointTypes(first)).toEqual(['messages']);
     const costKey = { siteId: input.site.id, accountId: input.account.id, modelName };
     const price = getCachedModelRoutingReferenceCost(costKey);
@@ -52,30 +52,58 @@ describe('共享定价目录', () => {
     expect(getCachedModelEndpointTypes(input)).toBeUndefined();
     expect(getCachedModelPricingCatalog(next)?.models[0].supportedEndpointTypes).toEqual([]);
     expect((await fetchModelPricingCatalog(next))?.models[0].supportedEndpointTypes).toEqual([]);
+    expect(await resolveUpstreamEndpointCandidates(next, modelName, 'openai')).toEqual(['responses', 'chat', 'messages']);
     expect(await estimateProxyCost(next)).toBe(4);
     expect(getCachedModelRoutingReferenceCost(costKey)).toBe(price);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it('旧身份的目录晚到时不会覆盖新身份刚刷新的端点声明', async () => {
+  it.each(['同名模型', '其他模型', '空目录'])('旧身份的%s晚到，端点推导与通道统计仍使用新身份的声明', async (stale) => {
     const input = request('openai');
     const first = { ...input, account: { ...input.account, identityRevision: 1 } };
     const next = { ...input, account: { ...input.account, identityRevision: 2, apiToken: 'second' } };
     const slow = deferNextFetch();
-    fetchMock.mockResolvedValueOnce(endpoints('responses'));
+    fetchMock.mockResolvedValueOnce(endpoints('messages'));
     const pending = refreshModelPricingCatalog(first);
     await slow.started;
     try {
       expect(getCachedModelEndpointTypes(next)).toBeUndefined();
       await refreshModelPricingCatalog(next);
-      expect(getCachedModelEndpointTypes(next)).toEqual(['responses']);
+      expect(getCachedModelEndpointTypes(next)).toEqual(['messages']);
     } finally {
-      slow.respond(endpoints('messages'));
+      if (stale === '空目录') {
+        fetchMock.mockResolvedValueOnce(Response.json({ data: [] })); // 公开目录也为空
+        slow.respond(Response.json({ data: [] }));
+      } else {
+        slow.respond(endpoints('responses', stale === '同名模型' ? modelName : 'vendor/other'));
+      }
       await pending;
     }
-    expect(getCachedModelEndpointTypes(next)).toEqual(['responses']);
+    expect(getCachedModelEndpointTypes(next)).toEqual(['messages']);
     expect(getCachedModelEndpointTypes(first)).toBeUndefined();
-    expect(getCachedModelPricingCatalog(next)?.models[0].supportedEndpointTypes).toEqual(['responses']);
+    const prices = getCachedModelPricingCatalog(next);
+    if (stale === '同名模型') expect(prices?.models[0].supportedEndpointTypes).toEqual(['messages']);
+    if (stale === '其他模型') expect(prices?.models[0].modelName).toBe('vendor/other');
+    if (stale === '空目录') expect(prices).toBeNull();
+    expect(await resolveUpstreamEndpointCandidates(next, modelName, 'openai')).toEqual(['messages', 'responses', 'chat']);
+    expect(fetchMock).toHaveBeenCalledTimes(stale === '空目录' ? 3 : 2);
+  });
+
+  it('模型名仅大小写不同时，统计优先精确匹配，端点推导保留目录排序后的首项', async () => {
+    const input = request('openai');
+    const [first, second] = [modelName, modelName.toUpperCase()].sort((a, b) => a.localeCompare(b));
+    const current = { ...input, account: { ...input.account, identityRevision: 1 }, modelName: second };
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [
+      { model_name: second, supported_endpoint_types: ['chat'] },
+      { model_name: first, supported_endpoint_types: ['messages'] },
+    ] }));
+    expect(await resolveUpstreamEndpointCandidates(current, second, 'openai')).toEqual(['messages', 'responses', 'chat']);
+    expect(getCachedModelEndpointTypes(current)).toEqual(['chat']);
+    // 同协议不可用时，优先模式的回退顺序也沿用缓存目录的排序，不能再次查询。
+    expect(await resolveUpstreamEndpointCandidates(current, second, 'responses', undefined, undefined, {
+      protocolRouting: { protocol: 'responses', mode: 'prefer' }, protocolSupport: 'unsupported',
+    })).toEqual(['messages', 'responses', 'chat']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('取价期间更新账户对象也不能把旧声明标为新代次，新声明在十分钟后失效', async () => {
@@ -99,6 +127,18 @@ describe('共享定价目录', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('端点推导等待查询期间身份发生变化时，不采用旧身份返回的声明', async () => {
+    const input = request('openai');
+    const current = { ...input, account: { ...input.account, identityRevision: 1 } };
+    const slow = deferNextFetch();
+    const pending = resolveUpstreamEndpointCandidates(current, modelName, 'openai');
+    await slow.started;
+    current.account.identityRevision++;
+    slow.respond(endpoints('messages'));
+    expect(await pending).toEqual(['responses', 'chat', 'messages']);
+    expect(getCachedModelEndpointTypes(current)).toBeUndefined();
   });
 
   it('发起者中途断开后，共用查询的两次结算和后续请求都拿到实际单价', async () => {

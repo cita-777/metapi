@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const fetchModelPricingCatalogMock = vi.fn(async (_arg?: unknown): Promise<any> => null);
 
 vi.mock('./modelPricingService.js', () => ({
-  getCachedModelEndpointTypes: () => undefined,
   fetchModelPricingCatalog: (arg: unknown) => fetchModelPricingCatalogMock(arg),
+  getCachedModelEndpointTypes: () => undefined,
 }));
 
 import { resolveUpstreamEndpointCandidates } from './upstreamEndpointDerivation.js';

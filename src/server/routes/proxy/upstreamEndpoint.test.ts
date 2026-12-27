@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
 
-const fetchModelPricingCatalogMock = vi.fn(async (_arg?: unknown): Promise<any> => null);
+const modelEndpoints = new Map<string, string[]>();
 
 vi.mock('../../services/modelPricingService.js', () => ({
-  fetchModelPricingCatalog: (arg: unknown) => fetchModelPricingCatalogMock(arg),
+  fetchModelPricingCatalog: async () => null,
+  getCachedModelEndpointTypes: ({ modelName }: { modelName: string }) => modelEndpoints.get(modelName),
 }));
 
 import {
@@ -42,8 +43,7 @@ const baseContext = {
 
 describe('resolveUpstreamEndpointCandidates', () => {
   beforeEach(() => {
-    fetchModelPricingCatalogMock.mockReset();
-    fetchModelPricingCatalogMock.mockResolvedValue(null);
+    modelEndpoints.clear();
     resetUpstreamEndpointRuntimeState();
     (config as any).codexHeaderDefaults = {
       userAgent: '',
@@ -104,15 +104,7 @@ describe('resolveUpstreamEndpointCandidates', () => {
   });
 
   it('prioritizes messages-first for claude-family models on openai downstream', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'claude-opus-4-6',
-          supportedEndpointTypes: ['anthropic', 'openai'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('claude-opus-4-6', ['anthropic', 'openai']);
 
     const order = await resolveUpstreamEndpointCandidates(
       {
@@ -635,15 +627,7 @@ describe('resolveUpstreamEndpointCandidates', () => {
   });
 
   it('keeps openai platform responses-first even when the catalog only advertises generic openai/chat support', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'claude-opus-4-6',
-          supportedEndpointTypes: ['/v1/chat/completions', 'openai'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('claude-opus-4-6', ['/v1/chat/completions', 'openai']);
 
     const order = await resolveUpstreamEndpointCandidates(
       {
@@ -659,7 +643,7 @@ describe('resolveUpstreamEndpointCandidates', () => {
 
   it.each(['openai', 'claude', 'responses'] as const)('%s 优先使用模型声明的 Anthropic 端点', async (downstream) => {
     const modelName = 'fixture-cc-format';
-    fetchModelPricingCatalogMock.mockResolvedValue({ models: [{ modelName, supportedEndpointTypes: ['anthropic'] }] });
+    modelEndpoints.set(modelName, ['anthropic']);
     for (const platform of ['new-api', 'anyrouter']) {
       const context = { ...baseContext, site: { ...baseContext.site, platform } };
       const order = await resolveUpstreamEndpointCandidates(context, modelName, downstream);

@@ -60,7 +60,7 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
     const response = input.downstreamResponse;
     const sseStarted = response?.headersSent && String(response.getHeader('content-type')).startsWith('text/event-stream');
     const transport = lifecycle?.websocketTrace ? 'websocket' : input.downstreamTransport ?? (sseStarted ? 'sse' : 'http');
-    const failedBeforeStream = response && transport === 'http' && terminationReason !== 'completed';
+    const failedBeforeStream = transport === 'http' && terminationReason !== 'completed';
     const normalizedErrorMessage = composeProxyLogMessage({
       protocol: trace.take(input.downstreamPath, transport, failedBeforeStream ? null : terminationReason),
       clientKind: input.clientContext?.clientKind && input.clientContext.clientKind !== 'generic'

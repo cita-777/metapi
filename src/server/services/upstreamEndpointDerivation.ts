@@ -222,29 +222,29 @@ export async function resolveUpstreamEndpointCandidates(
     return finalizeCandidates(prioritizedPreferredEndpoints);
   }
 
-  const pricingInput = {
-    site: {
-      id: context.site.id,
-      url: context.site.url,
-      platform: sitePlatform,
-    },
-    account: {
-      id: context.account.id,
-      identityRevision: context.account.identityRevision,
-      accessToken: context.account.accessToken ?? null,
-      apiToken: context.account.apiToken ?? null,
-      extraConfig: context.account.extraConfig,
-    },
-    modelName,
-    totalTokens: 0,
-  };
-  const supportedRaw = hints?.protocolRouting?.mode === 'prefer'
-    ? getCachedModelEndpointTypes(pricingInput)
-    : (await fetchModelPricingCatalog(pricingInput).catch((error) => {
+  if (hints?.protocolRouting?.mode !== 'prefer') {
+    await fetchModelPricingCatalog({
+      site: {
+        id: context.site.id,
+        url: context.site.url,
+        platform: sitePlatform,
+      },
+      account: {
+        id: context.account.id,
+        identityRevision: context.account.identityRevision,
+        accessToken: context.account.accessToken ?? null,
+        apiToken: context.account.apiToken ?? null,
+        extraConfig: context.account.extraConfig,
+      },
+      modelName,
+      totalTokens: 0,
+    }).catch((error) => {
       console.warn('[upstream-endpoint] 查询定价目录失败', error);
-      return null;
-    }))?.models.find((item) => item.modelName.toLowerCase() === modelName.toLowerCase())?.supportedEndpointTypes;
-  if (!supportedRaw) return finalizeCandidates(prioritizedPreferredEndpoints);
+    });
+  }
+  // 旧身份的价格结果可能晚到。查询结束后按当前身份取声明，优先模式只读缓存。
+  const supportedRaw = getCachedModelEndpointTypes({ ...context, modelName }, 'catalog-order');
+  if (!supportedRaw?.length) return finalizeCandidates(prioritizedPreferredEndpoints);
 
   const shouldIgnoreCatalogOrderingForClaudeMessages = (
     preferMessagesForClaudeModel
