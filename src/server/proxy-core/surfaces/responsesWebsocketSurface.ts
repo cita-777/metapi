@@ -464,12 +464,16 @@ async function forwardCodexWebsocketTurn(input: {
   let fallback = false;
   let continuationError: PreviousResponseNotFoundError | undefined;
 
-  async function forward(event: Record<string, unknown>) {
-    firstByteLatencyMs ??= Date.now() - startedAt;
+  function captureUsage(event: Record<string, unknown>) {
     if (hasProxyUsagePayload(event)) {
       upstreamUsagePresent = true;
       parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(event));
     }
+  }
+
+  async function forward(event: Record<string, unknown>) {
+    firstByteLatencyMs ??= Date.now() - startedAt;
+    captureUsage(event);
     output.accept(event);
     if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') {
       failure ??= asTrimmedString(event.type);
@@ -518,6 +522,8 @@ async function forwardCodexWebsocketTurn(input: {
         // 已发出部分输出或恢复后再次缺失时，运行时不会再重发。
         if ((!runtimeError.outputStarted || !input.turn.base?.complete)
           && isResponsesPreviousResponseNotFoundError({ payload: runtimeError.payload, rawErrText: runtimeError.message })) {
+          // 客户端只收到补发提示，未转发的失败终帧仍可能上报本轮用量。
+          for (const event of runtimeError.events) captureUsage(event);
           throw new PreviousResponseNotFoundError();
         }
         // 已经交付部分输出时，地址池不能重新派发该 turn。

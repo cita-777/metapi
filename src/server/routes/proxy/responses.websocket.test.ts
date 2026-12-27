@@ -66,6 +66,7 @@ vi.mock('../../services/alertService.js', () => ({
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
   authorizeDownstreamToken: (...args: unknown[]) => authorizeDownstreamTokenMock(...args),
   consumeManagedKeyRequest: (...args: unknown[]) => consumeManagedKeyRequestMock(...args),
+  recordManagedKeyCostUsage: vi.fn(),
   isModelAllowedByPolicyOrAllowedRoutes: async (
     model: string,
     policy: { supportedModels?: string[]; allowedRouteIds?: number[]; denyAllWhenEmpty?: boolean },
@@ -2086,13 +2087,15 @@ describe('responses websocket transport', () => {
         const replay = [user('full'), call, toolResult];
         const rejected = { type: 'error', status: 400, error: { code: missing.error.code } };
 
-        function bindHttpChannel() {
+        function bindChannel(
+          channel = createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl }),
+          downstreamApiKeyId?: number,
+        ) {
           withConfig({ proxyStickySessionEnabled: true });
-          const channel = createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl });
           selectChannelMock.mockReturnValue(channel);
           selectPreferredChannelMock.mockReturnValue(channel);
           const key = proxyChannelCoordinator.buildStickySessionKey({
-            clientKind: 'codex', sessionId: 'ws-switch', requestedModel: model, downstreamPath: '/v1/responses',
+            clientKind: 'codex', sessionId: 'ws-switch', requestedModel: model, downstreamPath: '/v1/responses', downstreamApiKeyId,
           });
           proxyChannelCoordinator.bindStickyChannel(key, channel.channel.id);
           onTestFinished(() => proxyChannelCoordinator.clearStickyChannel(key));
@@ -2594,10 +2597,48 @@ describe('responses websocket transport', () => {
           expect(recordFailureMock).toHaveBeenCalledTimes(1);
         });
 
+        it('WebSocket 直连已输出后续接失败，只结算一次被替换的失败终帧用量', async () => {
+          await begin(false, false);
+          await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+          logValues.mockClear();
+          resolveProxyUsageWithSelfLogFallbackMock.mockClear();
+          recordSuccessMock.mockClear();
+          const stickyChannel = bindChannel(originalChannel(upstreamSiteUrl), 99);
+          authorizeDownstreamTokenMock.mockResolvedValueOnce({
+            ok: true, source: 'managed', token: 'synthetic', key: { id: 99, name: 'managed' },
+            policy: { supportedModels: [], allowedRouteIds: [], siteWeightMultipliers: {} },
+          });
+          const { recordManagedKeyCostUsage } = await import('../../services/downstreamApiKeyService.js');
+          const price = vi.spyOn(await import('../../services/modelPricingService.js'), 'estimateProxyCost').mockResolvedValue(0.012);
+          onTestFinished(() => price.mockRestore());
+          const created = { type: 'response.created', response: { id: 'resp_new', status: 'in_progress' } };
+          const usage = { input_tokens: 11, output_tokens: 3, total_tokens: 14 };
+          upstreamMessageHandler = (upstream) => {
+            upstream.send(JSON.stringify(created));
+            upstream.send(JSON.stringify({
+              type: 'response.failed', response: { id: 'resp_new', status: 'failed', error: missing.error, usage },
+            }));
+          };
+          const frames = waitForSocketMessages(socket, 2);
+          socket.send(JSON.stringify({ type: 'response.create', previous_response_id: 'resp_base', input: [user('delta')] }));
+          expect(await frames).toMatchObject([created, rejected]);
+          expect(upstreamRequests).toHaveLength(2);
+          expect(fetchMock).not.toHaveBeenCalled();
+          expect(logValues).toHaveBeenCalledTimes(1);
+          const row = logValues.mock.calls[0][0];
+          expect(row).toMatchObject({ status: 'failed', httpStatus: 400, promptTokens: 11, completionTokens: 3, totalTokens: 14 });
+          expect(parseProxyLogMetadata(row.errorMessage).usageSource).toBe('upstream');
+          expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledTimes(1);
+          expect(recordManagedKeyCostUsage).toHaveBeenCalledExactlyOnceWith(99, 0.012);
+          expect(recordFailureMock).not.toHaveBeenCalled();
+          expect(recordSuccessMock).not.toHaveBeenCalled();
+          expect(stickyChannel()).toBe(11);
+        });
+
         describe.each(['text/event-stream', 'text/plain'])('HTTP 回退返回 %s 的 SSE', (contentType) => {
           it.each(['缺失前文', '上游故障'])('%s 时按失败原因决定是否保留粘性绑定', async (reason) => {
             const continuation = reason === '缺失前文';
-            const stickyChannel = bindHttpChannel();
+            const stickyChannel = bindChannel();
             const event = continuation ? missing : { type: 'error', status: 500, error: { code: 'server_error', message: 'upstream failed' } };
             fetchMock.mockResolvedValueOnce(new Response('event: error\ndata: ' + JSON.stringify(event) + '\n\n', {
               headers: { 'content-type': contentType },
@@ -2618,7 +2659,7 @@ describe('responses websocket transport', () => {
               proxyEmptyContentFailEnabled: mode === '空回复',
               proxyErrorKeywords: mode === '关键词' ? [missing.error.code] : [],
             });
-            const stickyChannel = bindHttpChannel();
+            const stickyChannel = bindChannel();
             const recordCost = vi.spyOn(await import('../../services/downstreamPolicyService.js'), 'recordDownstreamCostUsage');
             onTestFinished(() => recordCost.mockRestore());
             const usage = mode === '带用量' ? { input_tokens: 11, output_tokens: 3, total_tokens: 14 }
