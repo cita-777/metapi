@@ -286,6 +286,9 @@ export async function handleOpenAiResponsesSurfaceRequest(
       downstreamPath,
       downstreamApiKeyId,
     });
+    // WebSocket 换通道时首发就可能带有完整历史，续接失败后的重发也可能带上它。
+    const websocketFallback = getCurrentRequestLifecycle()?.websocketFallback;
+    const omitDebugRequestBody = !!websocketFallback?.history;
     const debugTrace = await startSurfaceProxyDebugTrace({
       downstreamPath,
       clientKind: clientContext.clientKind,
@@ -295,7 +298,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       downstreamApiKeyId,
       // 回退时注入的凭据仅用于继承本轮身份，不写入调试记录。
       requestHeaders: websocketTransportRequest ? { ...request.headers, authorization: undefined } : request.headers,
-      requestBody: request.body,
+      requestBody: omitDebugRequestBody ? null : request.body,
     });
     const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
     const rejectContinuation = async (error: PreviousResponseNotFoundError) => {
@@ -393,7 +396,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
         })
         : '';
       // WebSocket 升级失败后，内部 HTTP 可能在首发或重试时改选其他账号。
-      const websocketFallback = getCurrentRequestLifecycle()?.websocketFallback;
       let replacement;
       try {
         replacement = websocketFallback?.selectChannel(selected);
@@ -618,7 +620,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
           requiresNativeResponsesFileUrl,
           sitePlatform: selected.site.platform,
         });
-        let restoredHistory = false;
         const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, dispatchRetry, sent) => {
           // compact 已清除 stream。常规兼容候选可能补回该字段，先试一次清理后的请求。
           if (
@@ -675,8 +676,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
                 const fullBody = { ...beforeFiles, input: openAiResponsesTransformer.inbound.normalizeInput(fullInput) };
                 const resolved = owner ? await resolveResponsesBodyInputFiles(fullBody, owner) : fullBody;
                 retryBody = buildEndpointRequest('responses', resolved).body;
-                // 兼容重试也可能沿用这份正文，调试记录不能保存恢复用的对话历史。
-                restoredHistory = true;
               }
               const recoveredRequest = {
                 ...ctx.request,
@@ -695,7 +694,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ctx.request = recoveredRequest;
               ctx.response = recoveredResponse;
               ctx.rawErrText = await readRuntimeResponseText(recoveredResponse).catch(() => 'unknown error');
-              if (restoredHistory && isResponsesPreviousResponseNotFoundError({ rawErrText: ctx.rawErrText })) return null;
+              if (fullInput && isResponsesPreviousResponseNotFoundError({ rawErrText: ctx.rawErrText })) return null;
             }
           }
           const compactFallbackEnabled = config.responsesCompactFallbackToResponsesEnabled;
@@ -781,7 +780,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               targetUrl: ctx.targetUrl,
               runtimeExecutor: ctx.request.runtime?.executor || 'default',
               requestHeaders: ctx.request.headers,
-              requestBody: restoredHistory ? null : ctx.request.body,
+              requestBody: omitDebugRequestBody ? null : ctx.request.body,
               responseStatus: ctx.response.status,
               responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
               responseBody: parseSurfaceProxyDebugTextPayload(ctx.rawErrText),
@@ -809,7 +808,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               targetUrl: ctx.targetUrl,
               runtimeExecutor: ctx.request.runtime?.executor || 'default',
               requestHeaders: ctx.request.headers,
-              requestBody: restoredHistory ? null : ctx.request.body,
+              requestBody: omitDebugRequestBody ? null : ctx.request.body,
               responseStatus: ctx.response.status,
               responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
               responseBody,
