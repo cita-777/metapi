@@ -51,6 +51,7 @@ import { runCodexHttpSessionTask } from '../runtime/codexHttpSessionQueue.js';
 import {
   buildCodexSessionResponseStoreKey,
   clearCodexSessionResponseId,
+  prepareCodexSessionResponseCleanup,
   rememberCodexSessionResponseId,
 } from '../runtime/codexSessionResponseStore.js';
 import {
@@ -544,6 +545,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
         },
       });
       let sentPreviousId = '';
+      const onUnconfirmed = isStream && codexSessionStoreKey && !websocketTransportRequest && selected.site.preserveOriginalContent
+        ? prepareCodexSessionResponseCleanup(codexSessionStoreKey) : undefined;
       let restoredHistory = websocketTurn?.rebuilt ?? false;
       let restoredResponsesBody: Record<string, unknown> | undefined;
       const responseDecision = (upstream: Parameters<typeof decideOriginalResponse>[0]['upstream'], upstreamPath: string) =>
@@ -949,6 +952,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             request, reply, upstream, decision, selected, stickySessionKey, requestedModel, modelName, startTime,
             upstreamPath: successfulUpstreamPath, firstByteLatencyMs, retryCount, forcedChannelId, failureToolkit, debugTrace,
             onPayload: codexSessionStoreKey ? trackResponseId : undefined,
+            onUnconfirmed,
           });
           if (!retry) return;
           lastRetryFailure = retry;
@@ -1122,16 +1126,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	                selected,
 	              });
 	              const failureOutcome = await failureToolkit.handleDetectedFailure({
-	                selected,
-	                requestedModel,
-	                modelName,
-                failure,
-                latencyMs: latency,
-                retryCount,
-                promptTokens: parsedUsage.promptTokens,
-                completionTokens: parsedUsage.completionTokens,
-                totalTokens: parsedUsage.totalTokens,
-                upstreamPath: successfulUpstreamPath,
+	                ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
 	              });
 	              const terminalFailureOutcome = failureOutcome.action === 'retry'
 	                ? (canRetryChannelSelection(retryCount, forcedChannelId)
@@ -1281,16 +1276,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	            selected,
 	          });
 	          const failureOutcome = await failureToolkit.handleDetectedFailure({
-	            selected,
-	            requestedModel,
-	            modelName,
-            failure,
-            latencyMs: latency,
-            retryCount,
-            promptTokens: parsedUsage.promptTokens,
-            completionTokens: parsedUsage.completionTokens,
-            totalTokens: parsedUsage.totalTokens,
-            upstreamPath: successfulUpstreamPath,
+	            ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
 	          });
 	          const terminalFailureOutcome = failureOutcome.action === 'retry'
 	            ? (canRetryChannelSelection(retryCount, forcedChannelId)

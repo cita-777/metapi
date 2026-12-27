@@ -727,6 +727,11 @@ export async function handleChatSurfaceRequest(
         continue;
       }
 
+      const failureContext = {
+        selected, requestedModel, modelName, retryCount, isStream, firstByteLatencyMs,
+        requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, upstreamHeaders: upstream.headers,
+        recordDownstreamCost: (cost: number) => recordDownstreamCostUsage(request, cost),
+      };
       if (isStream) {
         const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
         let streamStarted = false;
@@ -745,11 +750,8 @@ export async function handleChatSurfaceRequest(
         let upstreamUsagePresent = false;
         const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
           failureToolkit.recordStreamFailure({
-            selected, requestedModel, modelName, errorMessage: message, latencyMs, retryCount, runtimeFailureStatus,
-            requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, firstByteLatencyMs,
-            parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
+            ...failureContext, parsedUsage, upstreamUsagePresent, errorMessage: message, latencyMs, runtimeFailureStatus,
             downstreamEnded: reply.raw.writableEnded,
-            recordDownstreamCost: (cost) => recordDownstreamCostUsage(request, cost),
           });
         const recordStreamSuccess = async (latencyMs: number) => {
           await recordSurfaceSuccess({
@@ -932,16 +934,7 @@ export async function handleChatSurfaceRequest(
               selected,
             });
             const failureOutcome = await failureToolkit.handleDetectedFailure({
-              selected,
-              requestedModel,
-              modelName,
-              failure,
-              latencyMs: latency,
-              retryCount,
-              promptTokens: parsedUsage.promptTokens,
-              completionTokens: parsedUsage.completionTokens,
-              totalTokens: parsedUsage.totalTokens,
-              upstreamPath: successfulUpstreamPath,
+              ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
             });
             const terminalFailureOutcome = failureOutcome.action === 'retry'
               ? (canRetryChannelSelection(retryCount, forcedChannelId)
@@ -1113,16 +1106,7 @@ export async function handleChatSurfaceRequest(
           selected,
         });
         const failureOutcome = await failureToolkit.handleDetectedFailure({
-          selected,
-          requestedModel,
-          modelName,
-          failure,
-          latencyMs: latency,
-          retryCount,
-          promptTokens: parsedUsage.promptTokens,
-          completionTokens: parsedUsage.completionTokens,
-          totalTokens: parsedUsage.totalTokens,
-          upstreamPath: successfulUpstreamPath,
+          ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
         });
         const terminalFailureOutcome = failureOutcome.action === 'retry'
           ? (canRetryChannelSelection(retryCount, forcedChannelId)

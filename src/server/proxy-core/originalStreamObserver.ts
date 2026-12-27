@@ -5,13 +5,13 @@ import { isRecord, parseJsonSafe } from '../shared/values.js';
 import { consumeAnthropicSseEvent } from '../transformers/anthropic/messages/streamBridge.js';
 import { geminiGenerateContentStream as gemini } from '../transformers/gemini/generate-content/streamBridge.js';
 import { applyOpenAiChatStreamEvent, createOpenAiChatAggregateState } from '../transformers/openai/chat/aggregator.js';
-import { hasMeaningfulChatAggregateOutput, hasUpstreamCompletion } from '../transformers/openai/chat/proxyStream.js';
+import { hasMeaningfulChatAggregateOutput } from '../transformers/openai/chat/proxyStream.js';
 import { openAiChatStream } from '../transformers/openai/chat/streamBridge.js';
 import { getResponsesStreamFailureMessage } from '../transformers/openai/responses/aggregator.js';
 import { classifyResponsesStreamEvent, shouldFailEmptyResponsesCompletion } from '../transformers/openai/responses/proxyStream.js';
 import { hasMeaningfulResponsesOutputItem } from '../transformers/openai/responses/streamBridge.js';
 import {
-  createClaudeDownstreamContext, createStreamTransformContext, pullSseEventsWithDone, type ParsedSseEvent,
+  createClaudeDownstreamContext, createStreamTransformContext, normalizeStopReason, pullSseEventsWithDone, type ParsedSseEvent,
 } from '../transformers/shared/normalized.js';
 
 // 暂存只为首段重试。观察单个事件另留出完整工具回显和内嵌图片的空间，均不限制实际转发。
@@ -54,7 +54,7 @@ export class BoundedBytes {
 
 // 按 ASCII 分隔符定位完整事件，避免每读到一个字节就解码和扫描整段历史。
 // JSON 数组只拆最外层，字符串、转义和嵌套值仍交给 JSON.parse 校验。
-function createFrameReader(array: boolean, consume: (text: string) => void, onSkip: () => void) {
+function createFrameReader(array: boolean, consume: (text: string, interruptedTail: boolean) => void, onSkip: () => void) {
   const pending = new BoundedBytes(ORIGINAL_EVENT_LIMIT);
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let skipping = false;
@@ -72,11 +72,11 @@ function createFrameReader(array: boolean, consume: (text: string) => void, onSk
     skipping = true;
     onSkip();
   };
-  const flush = () => {
+  const flush = (interruptedTail = false) => {
     if (!skipping) {
       const text = decoder.decode(pending.take());
       if (array && !text.trim() && !items && arrayEnded) return;
-      consume(text);
+      consume(text, interruptedTail);
     }
     skipping = false;
     items++;
@@ -137,8 +137,8 @@ function createFrameReader(array: boolean, consume: (text: string) => void, onSk
   };
   return {
     push: array ? pushArray : pushSse,
-    finish() {
-      if (pending.size) flush();
+    finish(interrupted: boolean) {
+      if (pending.size) flush(interrupted);
       if (array && !arrayEnded) throw new SyntaxError('Incomplete JSON array');
     },
   };
@@ -158,6 +158,8 @@ export function createOriginalStreamObserver(
   let gap: string | undefined;
   let disabled = false;
   let chat = protocol === 'chat' ? openAiChatStream.createContext('') : undefined;
+  let chatChoices = protocol === 'chat' ? new Map<number, boolean>() : undefined;
+  let chatDone = false;
   let pendingChatText = false;
   const geminiState = gemini.createStreamState();
   const messages: Parameters<typeof consumeAnthropicSseEvent>[1] = createStreamTransformContext('');
@@ -191,16 +193,16 @@ export function createOriginalStreamObserver(
     };
   };
 
-  const observeEvent = (event: ParsedSseEvent) => {
+  const observeEvent = (event: ParsedSseEvent, interruptedTail: boolean) => {
     if (event.data === '[DONE]' && event.event !== 'error') {
-      if (protocol === 'chat') completed = true;
+      if (protocol === 'chat' && !interruptedTail) chatDone = true;
       return;
     }
-    const native = protocol === 'messages' ? consumeAnthropicSseEvent(event, messages, downstream, '') : null;
+    const native = protocol === 'messages' && !interruptedTail ? consumeAnthropicSseEvent(event, messages, downstream, '') : null;
     const payload = native ? native.parsedPayload : parseJsonSafe<unknown>(event.data);
     const terminal = classifyResponsesStreamEvent(event, payload);
     const failed = terminal.isFailureEvent || (isRecord(payload) && !!payload.error);
-    if (failed) failure ??= getResponsesStreamFailureMessage(payload);
+    if (failed && !interruptedTail) failure ??= getResponsesStreamFailureMessage(payload);
     if (!isRecord(payload)) return;
     // 未知扩展、工具参数和引用中同名的数字不属于计量。
     const type = event.event || payload.type;
@@ -214,6 +216,13 @@ export function createOriginalStreamObserver(
     if (metered && hasProxyUsagePayload(usage)) {
       parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(usage));
       upstreamUsagePresent = true;
+    }
+    // 异常断开时，未定界的尾帧只能补充用量，不能确认结束或更新续接状态。
+    if (interruptedTail) return;
+    if (protocol === 'responses' && terminal.isCompletedEvent && isRecord(envelope)
+      && envelope.status !== undefined && envelope.status !== 'completed') {
+      ready = true;
+      return;
     }
     onPayload?.(payload);
     if (protocol === 'messages') {
@@ -233,38 +242,45 @@ export function createOriginalStreamObserver(
       }
       completed ||= terminal.isCompletedEvent || terminal.isIncompleteEvent;
       ready = true;
-    } else {
+    } else if (chatChoices) {
       // 首段内按 choice 跨帧识别标签。聚合器只看当前帧，不累积回答或工具参数。
       const choices = Array.isArray(payload.choices);
       const context = choices && chat ? chat : openAiChatStream.createContext('');
       const normalized = openAiChatStream.normalizeEvent(payload, context, '', true);
-      if (normalized.finishReason === 'error') failure ??= getResponsesStreamFailureMessage(payload);
+      if (normalized.finishReason === 'error' || payload.status === 'failed' || (isRecord(payload.response) && payload.response.error)) {
+        failure ??= getResponsesStreamFailureMessage(payload);
+      }
+      for (const choice of normalized.choiceEvents ?? []) {
+        if (!chatChoices.has(choice.index) && chatChoices.size >= 1024) {
+          gap ??= '候选数量超过观察上限';
+          chatChoices = undefined;
+          chat = undefined;
+          return;
+        }
+        const reason = normalizeStopReason(choice.source?.finish_reason);
+        if (reason === 'error') failure ??= getResponsesStreamFailureMessage(payload);
+        chatChoices.set(choice.index, !!chatChoices.get(choice.index) || (reason !== null && reason !== 'error'));
+      }
       output ||= hasMeaningfulChatAggregateOutput(applyOpenAiChatStreamEvent(createOpenAiChatAggregateState(), normalized));
       if (output) chat = undefined;
       if (chat && choices) {
         pendingChatText = false;
-        let count = 0;
         for (const [, parser] of openAiChatStream.choiceParsers(chat)) {
-          if (++count > 1024) {
-            gap ??= '候选数量超过观察上限';
-            chat = undefined;
-            break;
-          }
           // 前导空白最终总会交还。原样流已保留原文，观察时只需记住它存在。
           if (parser.leading) parser.leading = ' ';
           pendingChatText ||= !!(parser.leading || parser.pending);
         }
       }
-      completed ||= choices && hasUpstreamCompletion(payload, event.event);
       ready ||= output;
     }
   };
 
-  const frames = createFrameReader(array, (text) => {
+  const frames = createFrameReader(array, (text, interruptedTail) => {
     if (disabled) return;
     if (protocol === 'gemini') {
-      if (array) gemini.serializeUpstreamJsonPayload(geminiState, JSON.parse(text), true);
-      else gemini.consumeUpstreamSseBuffer(geminiState, text, undefined, true);
+      const state = interruptedTail ? { usage: geminiState.usage } : geminiState;
+      if (array) gemini.serializeUpstreamJsonPayload(state, JSON.parse(text), true);
+      else gemini.consumeUpstreamSseBuffer(state, text, undefined, true);
       ({ parsedUsage, upstreamUsagePresent } = captureGeminiUsage(geminiState.usage));
       if (geminiState.completion.candidates.size > 1024) {
         geminiState.completion.candidates.clear();
@@ -275,7 +291,7 @@ export function createOriginalStreamObserver(
       return;
     }
     const terminated = text.endsWith('\n\n') || text.endsWith('\r\n\r\n');
-    for (const event of pullSseEventsWithDone(terminated ? text : text + '\n\n').events) observeEvent(event);
+    for (const event of pullSseEventsWithDone(terminated ? text : text + '\n\n').events) observeEvent(event, interruptedTail);
   }, () => { gap ??= observationLimit; });
 
   const stop = (error: unknown) => {
@@ -294,15 +310,20 @@ export function createOriginalStreamObserver(
         stop(error);
       }
     },
-    finish() {
+    finish({ interrupted = false } = {}) {
       try {
-        if (!disabled) frames.finish();
+        if (!disabled) frames.finish(interrupted);
       } catch (error) {
         stop(error);
       }
 
       // 只有 [DONE] 或 EOF 时，半截标签仍是有效输出。这里只判断有无文字，不向原始字节流补帧。
       const empty = protocol === 'chat' && !output && !pendingChatText && config.proxyEmptyContentFailEnabled && !failure && !gap;
+      if (chatChoices) {
+        completed = chatChoices.size ? [...chatChoices.values()].every(Boolean) : chatDone;
+        // 正常 EOF 时保留仅以 [DONE] 收尾的回答，但不能替未结束的候选确认成功。
+        if (chatDone && !interrupted && !completed && !empty) gap ??= '仍有候选缺少 finish_reason';
+      }
       if (protocol === 'gemini') {
         const reason = gemini.getStreamFailure(geminiState);
         completed = !reason && !disabled;

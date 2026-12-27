@@ -86,7 +86,7 @@ export async function forwardOriginalStream(
     }
     return { ...result, started, fallback: undefined };
   } catch (error) {
-    const result = observer.finish();
+    const result = observer.finish({ interrupted: true });
     if (started && result.confirmed) {
       getCurrentRequestLifecycle()?.terminate('completed');
       if (!reply.raw.destroyed && !reply.raw.writableEnded) reply.raw.end();
@@ -129,6 +129,7 @@ export async function handleOriginalConversationStream(input: {
   failureToolkit: ReturnType<typeof createSurfaceFailureToolkit>;
   debugTrace: Parameters<typeof createSurfaceDebugFinalizers>[0];
   onPayload?: (payload: unknown) => void;
+  onUnconfirmed?: () => void;
 }) {
   const { request, reply, upstream, decision, selected, stickySessionKey, failureToolkit, upstreamPath } = input;
   const result = await forwardOriginalStream(reply, upstream, decision, input.onPayload);
@@ -155,6 +156,7 @@ export async function handleOriginalConversationStream(input: {
     if (!result.started && !reply.sent && !reply.raw.destroyed) await reply.code(502).send(payload);
     return;
   }
+  if (result.unconfirmed) input.onUnconfirmed?.();
   await settleOriginalStream(result, () => recordSurfaceSuccess({
     ...entry, isStream: true, logSuccess: failureToolkit.log, unconfirmedStream: result.unconfirmed,
     outcome: { status: 'success', httpStatus: upstream.status, errorMessage: null },

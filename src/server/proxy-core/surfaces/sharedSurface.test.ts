@@ -679,11 +679,13 @@ describe('selectSurfaceChannelForAttempt', () => {
       downstreamApiKeyId: null,
     });
 
+    const recordDownstreamCost = vi.fn();
     const result = await toolkit.handleDetectedFailure({
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
-        site: { name: 'Codex OAuth' },
+        site: { id: 44, url: 'https://proxy.example', platform: 'codex', name: 'Codex OAuth' },
+        tokenValue: 'test-token',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
@@ -694,12 +696,17 @@ describe('selectSurfaceChannelForAttempt', () => {
       },
       latencyMs: 700,
       retryCount: 2,
-      promptTokens: 12,
-      completionTokens: 4,
-      totalTokens: 16,
+      parsedUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0,
+        cacheCreationTokens: 0, promptTokensIncludeCache: null },
+      upstreamUsagePresent: false,
+      upstreamHeaders: null,
+      requestStartedAtMs: 1000,
+      recordDownstreamCost,
       upstreamPath: '/v1/responses',
     });
 
+    expect(insertProxyLogMock).toHaveBeenCalledTimes(1);
+    expect(recordDownstreamCost).not.toHaveBeenCalled();
     expect(result).toEqual({
       action: 'respond',
       status: 500,

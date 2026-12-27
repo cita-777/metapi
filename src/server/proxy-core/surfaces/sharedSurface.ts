@@ -403,7 +403,7 @@ function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, 
   });
 }
 
-/** 上游流中断后，仍须结算已实际收到的用量；没有用量的失败只记尝试日志。 */
+/** 上游返回失败或流中断后，仍须结算已实际收到的用量；没有用量的失败只记尝试日志。 */
 export async function recordMeteredSurfaceOutcome(input: Omit<SurfaceProxyLog, 'status' | 'errorMessage'> & UsageResponseContext & {
   selected: SurfaceSuccessSelectedChannel;
   modelActual: string;
@@ -724,8 +724,8 @@ export function createSurfaceFailureToolkit(input: {
       return finalizeRetryAsUpstreamFailure(args.status, args.errText);
     },
 
-    async handleDetectedFailure(args: {
-      selected: SurfaceSelectedChannel;
+    async handleDetectedFailure(args: UsageResponseContext & {
+      selected: SurfaceSuccessSelectedChannel;
       requestedModel: string;
       modelName: string;
       failure: { status: number; reason: string };
@@ -734,31 +734,23 @@ export function createSurfaceFailureToolkit(input: {
       attemptTimedOut?: boolean;
       latencyMs: number;
       retryCount: number;
-      promptTokens?: number | null;
-      completionTokens?: number | null;
-      totalTokens?: number | null;
+      requestStartedAtMs: number;
+      recordDownstreamCost: (cost: number) => void | Promise<void>;
       upstreamPath?: string | null;
     }): Promise<SurfaceFailureOutcome> {
-      await tokenRouter.recordFailure(args.selected.channel.id, {
-        status: args.failure.status,
-        errorText: args.failure.reason,
-        modelName: args.modelName,
-      }, args.selected.account.id, args.selected.sourceSnapshot);
-      await log({
-        selected: args.selected,
+      await runProxyBestEffort(input.warningScope, 'record channel failure', () =>
+        tokenRouter.recordFailure(args.selected.channel.id, {
+          status: args.failure.status,
+          errorText: args.failure.reason,
+          modelName: args.modelName,
+        }, args.selected.account.id, args.selected.sourceSnapshot));
+      await recordMeteredSurfaceOutcome({
+        ...args,
+        ...logContext,
         modelRequested: args.requestedModel,
-        status: 'failed',
+        modelActual: args.modelName,
         httpStatus: args.failure.status,
-        isStream: args.isStream ?? null,
-        firstByteLatencyMs: args.firstByteLatencyMs ?? null,
-        attemptTimedOut: args.attemptTimedOut,
-        latencyMs: args.latencyMs,
-        errorMessage: args.failure.reason,
-        retryCount: args.retryCount,
-        promptTokens: args.promptTokens,
-        completionTokens: args.completionTokens,
-        totalTokens: args.totalTokens,
-        upstreamPath: args.upstreamPath,
+        failure: args.failure.reason,
       });
 
       if (shouldRetryProxyRequest(args.failure.status, args.failure.reason)) {

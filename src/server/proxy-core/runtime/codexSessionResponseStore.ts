@@ -174,6 +174,16 @@ export function clearCodexSessionResponseId(sessionId: string, rejectedId?: stri
   }
 }
 
+// 只清理派发前的缓存。范围键和裸会话键可能不同，本轮或并发请求写回的条目都要保留。
+export function prepareCodexSessionResponseCleanup(sessionId: string) {
+  const previous = getSessionStoreKeys(sessionId).map(key => [key, codexSessionResponseIds.get(key)] as const);
+  return () => {
+    for (const [key, entry] of previous) {
+      if (entry && codexSessionResponseIds.get(key) === entry) clearCodexSessionResponseId(key, entry.responseId);
+    }
+  };
+}
+
 export function resetCodexSessionResponseStore(): void {
   codexSessionResponseIds.clear();
 }

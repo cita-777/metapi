@@ -65,7 +65,7 @@ it('提交前的前缀与观察器各有独立上限，多事件可以共用超�
   expect(pending.size).toBe(0);
   const observer = createOriginalStreamObserver('chat');
   observer.push(Buffer.from((': ' + 'x'.repeat(8192) + '\n\n').repeat(50) + 'data: [DONE]'));
-  expect(observer.finish().failure).toBeUndefined();
+  expect(observer.finish()).toMatchObject({ confirmed: true, failure: undefined });
 });
 
 it('Chat 角色和注释留在首段，空内容规则在提交前生效', () => {
@@ -75,6 +75,38 @@ it('Chat 角色和注释留在首段，空内容规则在提交前生效', () =>
   expect(observer.ready).toBe(false);
   observer.push(Buffer.from('data: [DONE]\n\n'));
   expect(observer.finish()).toMatchObject({ empty: true, failure: 'Upstream returned empty content' });
+});
+
+it.each([null, 'unknown', 'error'])('Chat 新增候选未正常结束时不能沿用前一项的完成状态，finish_reason=%s', (reason) => {
+  const observer = createOriginalStreamObserver('chat');
+  observer.push(Buffer.from('data: {"choices":[{"index":1,"delta":{"content":"a"},"finish_reason":"stop"}]}\n\n'));
+  observer.push(Buffer.from('data: ' + JSON.stringify({ choices: [{ index: 0, finish_reason: reason }] }) + '\n\n'));
+  expect(observer.finish().failure).toBeTruthy();
+});
+
+it('Chat 超过 1024 个不同候选后不再确认完成，仍可读取后续用量', () => {
+  const observer = createOriginalStreamObserver('chat');
+  const choices = Array.from({ length: 1025 }, (_, index) => ({ index, delta: { content: 'x' }, finish_reason: 'stop' }));
+  observer.push(Buffer.from('data: ' + JSON.stringify({ choices }) + '\n\ndata: {"usage":{"prompt_tokens":3}}\n\ndata: [DONE]\n\n'));
+  expect(observer.finish()).toMatchObject({
+    confirmed: false, unconfirmed: expect.stringContaining('候选'), parsedUsage: { promptTokens: 3 },
+  });
+});
+
+it('中断时未定界的 Responses 尾帧只提供用量，不确认完成或更新续接 ID', () => {
+  const onPayload = vi.fn();
+  const observer = createOriginalStreamObserver('responses', false, onPayload);
+  observer.push(Buffer.from('data: {"type":"response.completed","response":{"id":"resp_tail","usage":{"output_tokens":2}}}\n'));
+  expect(observer.finish({ interrupted: true })).toMatchObject({
+    confirmed: false, upstreamUsagePresent: true, parsedUsage: { completionTokens: 2 },
+  });
+  expect(onPayload).not.toHaveBeenCalled();
+});
+
+it('Responses 的 incomplete 仍是独立终态', () => {
+  const observer = createOriginalStreamObserver('responses');
+  observer.push(Buffer.from('data: {"type":"response.incomplete","response":{"status":"incomplete"}}\n\n'));
+  expect(observer.finish()).toMatchObject({ confirmed: true, failure: undefined });
 });
 
 it('原生 Messages 未闭合的工具输入沿用转换器的结束判断', () => {

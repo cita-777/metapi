@@ -26,10 +26,21 @@ export function collectResponsesHistoryItem(
   let index = 0;
   if (typeof payload.output_index === 'number' && Number.isInteger(payload.output_index)) {
     index = payload.output_index;
+    // 增量可能先按到达顺序占位。显式下标到达后随 ID 迁移，保留互换位置的另一项。
+    const target = items.get(index);
+    if (itemId && target?.id !== itemId) {
+      for (const [key, item] of items) {
+        if (item.id !== itemId || item.type !== itemType) continue;
+        if (target) items.set(key, target);
+        else items.delete(key);
+        items.set(index, item);
+        break;
+      }
+    }
   } else {
     // 缺少下标时优先按项目 ID 关联，思考和正文不能混用同一个位置。
     for (const [key, item] of items) {
-      if (itemId ? item.id === itemId : item.type === itemType) {
+      if (item.type === itemType && (!itemId || item.id === itemId)) {
         index = key;
         break;
       }
