@@ -302,6 +302,38 @@ CPA 这类站点推荐直接使用 **API Key**：
 
 ---
 
+### Anubis Router
+
+**适用平台：** [Anubis Router](https://anubisrouter.com) 官方 OpenAI 兼容网关
+
+#### 站点配置
+
+| 字段 | 说明 | 示例 |
+|------|------|------|
+| **站点名称** | 自定义名称 | `Anubis Router` |
+| **站点 URL** | Anubis Router API 端点（**不含** `/v1` 后缀） | `https://api.anubisrouter.com` |
+| **平台类型** | 选择 `anubisrouter` | - |
+
+#### 账号凭证
+
+**仅支持 API Key：**
+
+- 在 <https://anubisrouter.com/console/keys> 创建 Key，填入「API Token」字段
+- 不支持用户名密码登录
+- 模型 ID 为 `maker/model` 格式（如 `deepseek/deepseek-v4.1-flash`）；以 `-abliterated` 结尾的是无审查的开源权重版本
+
+#### 功能限制
+
+| 功能 | 支持情况 |
+|------|----------|
+| 模型列表获取 | ✅ 支持（`/v1/models`） |
+| 代理调用 | ✅ 支持 |
+| 余额查询 | ❌ 本适配器未实现 |
+| 自动签到 | ❌ 不适用 |
+| 账号令牌管理 | ❌ 不适用 |
+
+---
+
 ### Claude (Anthropic)
 
 **适用场景：** 直连 Anthropic Claude API

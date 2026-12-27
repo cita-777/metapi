@@ -1854,6 +1854,55 @@ describe('backupService', () => {
     }
   });
 
+  it('preserves apikey credential mode when importing an Anubis Router ALL-API-Hub V2 account', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockImplementation(async () => {
+      throw new Error('network access should not happen during offline import');
+    });
+
+    try {
+      const payload = {
+        version: '2.0',
+        timestamp: Date.now(),
+        accounts: {
+          accounts: [
+            {
+              id: 'direct-anubisrouter-account',
+              site_url: 'https://api.anubisrouter.com/v1',
+              site_type: 'anubisrouter',
+              site_name: 'Anubis Router',
+              username: 'anubisrouter-account',
+              authType: 'access_token',
+              account_info: {
+                username: 'anubisrouter-account',
+                access_token: 'sk-ar-imported-key',
+              },
+              created_at: '2026-02-05T00:00:00.000Z',
+              updated_at: '2026-02-06T00:00:00.000Z',
+            },
+          ],
+        },
+      } as Record<string, unknown>;
+
+      const result = await backupService.importBackup(payload);
+      expect(result.allImported).toBe(true);
+
+      const sites = await db.select().from(schema.sites).all() as SiteRow[];
+      const accounts = await db.select().from(schema.accounts).all() as AccountRow[];
+      const anubisRouterSite = sites.find((row) => row.platform === 'anubisrouter');
+      const anubisRouterAccount = accounts.find((row) => row.siteId === anubisRouterSite?.id);
+
+      expect(anubisRouterSite?.url).toBe('https://api.anubisrouter.com');
+      expect(anubisRouterAccount?.accessToken).toBe('');
+      expect(anubisRouterAccount?.apiToken).toBe('sk-ar-imported-key');
+      expect(JSON.parse(anubisRouterAccount?.extraConfig || '{}')).toMatchObject({
+        credentialMode: 'apikey',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it.each(['One API', 'onehub', 'done_hub', 'Veloera', 'gemini-cli'])('备份包含 %s 时在写入前拒绝', async (platform) => {
     await db.insert(schema.sites).values({ id: 9, name: 'keep', url: 'https://keep.example.test', platform: 'new-api' }).run();
     const accounts = {

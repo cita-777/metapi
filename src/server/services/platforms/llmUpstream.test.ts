@@ -7,6 +7,7 @@ import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
 import { CliProxyApiAdapter } from './cliproxyapi.js';
 import { NodecodeAdapter } from './nodecode.js';
+import { AnubisRouterAdapter } from './anubisrouter.js';
 import { clearModelContextLengthCache, getModelContextLength } from '../modelContextLengthCache.js';
 
 interface RequestSnapshot {
@@ -68,6 +69,23 @@ describe('official llm upstream adapters', () => {
           data: [
             { id: 'nodecode-cyber-v1', context_length: 1048576 },
             { id: 'nodecode-decide-v1', context_length: 32768 },
+          ],
+        }));
+        return;
+      }
+
+      if (req.url === '/anubisrouter/v1/models') {
+        if (req.headers.authorization !== 'Bearer sk-ar-test') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'unauthorized' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          object: 'list',
+          data: [
+            { id: 'deepseek/deepseek-v4.1-flash', object: 'model' },
+            { id: 'deepseek/deepseek-v4.1-flash-1017-abliterated', object: 'model' },
           ],
         }));
         return;
@@ -171,6 +189,12 @@ describe('official llm upstream adapters', () => {
     } finally {
       clearModelContextLengthCache(scope);
     }
+  });
+
+  it('fetches models from anubisrouter upstream', async () => {
+    const adapter = new AnubisRouterAdapter();
+    const models = await adapter.getModels(`${baseUrl}/anubisrouter`, 'sk-ar-test');
+    expect(models).toEqual(['deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1017-abliterated']);
   });
 
   it('fetches models from gemini openai-compatible endpoint when configured', async () => {

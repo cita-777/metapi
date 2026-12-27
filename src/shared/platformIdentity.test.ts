@@ -18,6 +18,7 @@ describe('platformIdentity', () => {
     expect(normalizePlatformAlias('orcarouter')).toBe('orcarouter');
     expect(normalizePlatformAlias('cheaperinference')).toBe('cheaperinference');
     expect(normalizePlatformAlias('nodecode')).toBe('nodecode');
+    expect(normalizePlatformAlias('anubisrouter')).toBe('anubisrouter');
     expect(normalizePlatformAlias('')).toBe('');
   });
 
@@ -38,6 +39,10 @@ describe('platformIdentity', () => {
     expect(detectPlatformByUrlHint('https://eu.nodecode.ai/v1/models')).toBe('nodecode');
     expect(detectPlatformByUrlHint('https://evil.example.com/nodecode/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.nodecode.ai/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://api.anubisrouter.com/v1/models')).toBe('anubisrouter');
+    expect(detectPlatformByUrlHint('https://eu.anubisrouter.com/v1/models')).toBe('anubisrouter');
+    expect(detectPlatformByUrlHint('https://evil.example.com/anubisrouter/v1/models')).toBeUndefined();
+    expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.anubisrouter.com/v1/models')).toBeUndefined();
     expect(detectPlatformByUrlHint('https://evil.example.com/?next=https://api.openai.com/v1/models')).toBeUndefined();
   });
 

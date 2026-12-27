@@ -283,6 +283,7 @@ const DIRECT_API_PLATFORMS = new Set([
   'codex',
   'antigravity',
   'nodecode',
+  'anubisrouter',
 ]);
 
 function asString(value: unknown): string {

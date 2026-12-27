@@ -30,6 +30,7 @@ describe('siteInitializationPresets', () => {
       'infistar-openai',
       'cheaperinference-openai',
       'nodecode-openai',
+      'anubisrouter-openai',
     ]));
 
     const openaiPreset = getSiteInitializationPreset('codingplan-openai');
@@ -173,6 +174,17 @@ describe('siteInitializationPresets', () => {
       docsUrl: 'https://nodecode.ai/abliterated',
     });
     expect(nodecodePreset?.recommendedModels).toEqual(['nodecode-cyber-v1']);
+
+    const anubisRouterPreset = getSiteInitializationPreset('anubisrouter-openai');
+    expect(anubisRouterPreset).toMatchObject({
+      id: 'anubisrouter-openai',
+      platform: 'anubisrouter',
+      defaultUrl: 'https://api.anubisrouter.com/v1',
+      initialSegment: 'apikey',
+      recommendedSkipModelFetch: false,
+      docsUrl: 'https://anubisrouter.com/docs',
+    });
+    expect(anubisRouterPreset?.recommendedModels).toEqual(['deepseek/deepseek-v4.1-flash']);
   });
 
   it('detects Aliyun CodingPlan endpoints by URL', () => {
@@ -286,6 +298,15 @@ describe('siteInitializationPresets', () => {
     expect(detectSiteInitializationPreset('https://api.nodecode.ai')).toMatchObject({
       id: 'nodecode-openai',
       platform: 'nodecode',
+    });
+
+    expect(detectSiteInitializationPreset('https://api.anubisrouter.com/v1')).toMatchObject({
+      id: 'anubisrouter-openai',
+      platform: 'anubisrouter',
+    });
+    expect(detectSiteInitializationPreset('https://api.anubisrouter.com')).toMatchObject({
+      id: 'anubisrouter-openai',
+      platform: 'anubisrouter',
     });
   });
 

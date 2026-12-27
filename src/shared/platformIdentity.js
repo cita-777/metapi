@@ -13,6 +13,7 @@ export const PLATFORM_ALIASES = Object.assign(Object.create(null), {
   orcarouter: 'orcarouter',
   cheaperinference: 'cheaperinference',
   nodecode: 'nodecode',
+  anubisrouter: 'anubisrouter',
   openai: 'openai',
   codex: 'codex',
   'chatgpt-codex': 'codex',
@@ -108,6 +109,7 @@ export function detectPlatformByUrlHint(url, { allowRemoteCliProxyPort = false }
   if (host === 'api.orcarouter.ai' || host.endsWith('.orcarouter.ai')) return 'orcarouter';
   if (host === 'api.cheaperinference.com' || host.endsWith('.cheaperinference.com')) return 'cheaperinference';
   if (host === 'api.nodecode.ai' || host.endsWith('.nodecode.ai')) return 'nodecode';
+  if (host === 'api.anubisrouter.com' || host.endsWith('.anubisrouter.com')) return 'anubisrouter';
 
   if (host.includes('anyrouter')) return 'new-api';
   if (host.includes('sub2api')) return 'sub2api';

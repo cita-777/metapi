@@ -127,8 +127,8 @@ In 2.x, select “Sites and connections” and then “Add site”. In 1.x, sele
 - Enter a site name (choose any name you like) and URL.
 - Choose an option based on the type of upstream you have:
   - With an admin panel: `new-api` / `anyrouter` / `sub2api`
-  - Generic compatible API: `openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
-  - Official endpoint: Select the corresponding **official preset** from the dropdown, such as Aliyun / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, OrcaRouter, Wuxian Xinghe, Cheaper Inference, or Nodecode.
+  - Generic compatible API: `openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode` / `anubisrouter`
+  - Official endpoint: Select the corresponding **official preset** from the dropdown, such as Aliyun / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, OrcaRouter, Wuxian Xinghe, Cheaper Inference, Nodecode, or Anubis Router.
 - The platform can usually be detected automatically. Select it manually only if detection fails because of a protection page, reverse proxy, or special path.
 - Optionally enable the system proxy to make it easier for machines in China to access overseas relay services.
 - Optionally set a site weight. The higher the site weight, the more frequently the router will use models from that site.
@@ -179,6 +179,7 @@ Platforms suitable for this branch:
 - `orcarouter`
 - `cheaperinference`
 - `nodecode`
+- `anubisrouter`
 - `claude`
 - `gemini`
 - `cliproxyapi`

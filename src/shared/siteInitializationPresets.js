@@ -112,6 +112,10 @@ const NODECODE_RECOMMENDED_MODELS = Object.freeze([
   'nodecode-cyber-v1',
 ]);
 
+const ANUBISROUTER_RECOMMENDED_MODELS = Object.freeze([
+  'deepseek/deepseek-v4.1-flash',
+]);
+
 const SITE_INITIALIZATION_PRESETS = Object.freeze([
   Object.freeze({
     id: 'codingplan-openai',
@@ -375,6 +379,21 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     docsUrl: 'https://nodecode.ai/abliterated',
     matches(url) {
       return matchesHostAndPaths(url, 'api.nodecode.ai', ['/', '/v1']);
+    },
+  }),
+  Object.freeze({
+    id: 'anubisrouter-openai',
+    label: 'Anubis Router / OpenAI',
+    providerLabel: 'Anubis Router',
+    description: '适合 Anubis Router 官方 OpenAI 兼容入口，用 API Key 直连网关；模型以当前 API Key 的实时模型列表为准。',
+    platform: 'anubisrouter',
+    defaultUrl: 'https://api.anubisrouter.com/v1',
+    initialSegment: 'apikey',
+    recommendedSkipModelFetch: false,
+    recommendedModels: ANUBISROUTER_RECOMMENDED_MODELS,
+    docsUrl: 'https://anubisrouter.com/docs',
+    matches(url) {
+      return matchesHostAndPaths(url, 'api.anubisrouter.com', ['/', '/v1']);
     },
   }),
 ]);

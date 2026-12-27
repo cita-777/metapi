@@ -263,6 +263,38 @@ For sites such as CPA, using an **API Key** directly is recommended:
 
 ---
 
+### Anubis Router {#anubisrouter}
+
+**Supported platform:** Official OpenAI-compatible gateway from [Anubis Router](https://anubisrouter.com)
+
+#### Site Configuration {#anubisrouter-site-configuration}
+
+| Field | Description | Example |
+|------|------|------|
+| **Site Name** | Custom name | `Anubis Router` |
+| **Site URL** | Anubis Router API endpoint (**excluding** the `/v1` suffix) | `https://api.anubisrouter.com` |
+| **Platform Type** | Select `anubisrouter` | - |
+
+#### Account Credentials {#anubisrouter-account-credentials}
+
+**API Key only:**
+
+- Create a key at <https://anubisrouter.com/console/keys> and enter it in the “API Token” field.
+- Username and password login is not supported.
+- Model IDs are `maker/model` names (for example `deepseek/deepseek-v4.1-flash`). IDs ending in `-abliterated` are uncensored open-weight variants.
+
+#### Feature Limitations {#anubisrouter-feature-limitations}
+
+| Feature | Support |
+|------|----------|
+| Fetch model list | ✅ Supported (`/v1/models`) |
+| Proxy requests | ✅ Supported |
+| Balance query | ❌ Not implemented in this adapter |
+| Automatic check-in | ❌ Not applicable |
+| Account token management | ❌ Not applicable |
+
+---
+
 ### Claude (Anthropic) {#claude-anthropic}
 
 **Use case:** Direct connection to the Anthropic Claude API

@@ -6,6 +6,7 @@ import { OpenRouterAdapter } from './openrouter.js';
 import { OrcaRouterAdapter } from './orcarouter.js';
 import { CheaperInferenceAdapter } from './cheaperinference.js';
 import { NodecodeAdapter } from './nodecode.js';
+import { AnubisRouterAdapter } from './anubisrouter.js';
 import { CodexAdapter } from './codex.js';
 import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
@@ -26,6 +27,7 @@ const adapters: PlatformAdapter[] = [
   new OrcaRouterAdapter(),
   new CheaperInferenceAdapter(),
   new NodecodeAdapter(),
+  new AnubisRouterAdapter(),
   new NewApiAdapter(),
   new Sub2ApiAdapter(),
 ];
