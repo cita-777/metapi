@@ -44,13 +44,29 @@
 - 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两个创建入口必须提供 UUID 格式的 `creationId`，缺失或格式错误时在验证凭据前返回 400。两代界面在提交前说明远端操作，同一表单按站点或连接复用该 ID。两代令牌页新建或粘贴时均发送首次选中连接的 `expectedIdentityRevision`，代次不符在登记和验证前返回 409。旧客户端可省略此字段，粘贴写入仍要在事务内复核验证前的连接代次，冲突时不留令牌。提交前按[账户与路由契约](./account-routing-contracts.md)在同一事务中登记操作、复核站点和已有连接身份，不在后台重发。
 - 每次提交在 `submitted` 登记中写入独立的 `submissionId`。保存一次性 Key 的事务先按原登记快照条件更新，影响行数必须为 1，再复核站点、写入账号及令牌。账号恢复也先处理登记再替换这些数据。备份包含同一笔未完成登记时允许继续，登记缺失、已完成或被其他提交替换时整笔回滚，不覆盖恢复后的数据。明确未创建时也只释放原登记。
 - 适配器通过 `ApiTokenCreationError.outcome` 区分明确未创建（`not_created`）和结果不明（`unknown`）。只有前者可以释放本次登记，允许用户修正后用原 `creationId` 再次提交。结果不明时保留登记，重试间隔不影响去重。释放失败时仍返回原始错误。
-- `createApiToken()` 可返回原有布尔值或一次性的 `{ key, hash? }`。后者在事务中核对站点与连接身份、保存令牌、修复默认项，之后才刷新模型。仅将本地关联和可选的远端 hash 写入操作记录，完整凭据不得进入回执、日志或事件。`GET /keys` 只公开元数据，同步返回 `skipped / metadata_only`，不能据此修改本地令牌。此平台删除只移除本地记录，界面须明确说明。
+- `createApiToken()` 可返回原有布尔值或一次性的 `{ key, hash? }`。后者在事务中核对站点与连接身份、保存令牌、修复默认项，之后才刷新模型。仅将本地关联和可选的远端 hash 写入操作记录，完整凭据不得进入回执、日志或事件。`GET /keys` 只公开元数据，同步返回 `skipped / metadata_only`，不能据此修改本地令牌。普通令牌页的单条和批量删除只移除本地记录。
 - 账号备份从同一事务快照导出站点、旧规则来源、账号、令牌、通道和完整的 `resourceIdentityOperations`。导出和恢复匹配都读取事务内的 `settings.legacy_payload_sites`，不依赖进程缓存。建 Key 登记中 `model-key` 归属连接，代次为正数。`site-model-key` 归属站点，代次为 0。原有 `account`、`token` 仍要求正数代次。历史清理按资源类型核对归属，不能因其他类型的编号相同删除登记。
+
+### OpenRouter 已有 Key
+
+- 管理端调用 `POST /api/account-tokens/openrouter`，必填 `siteId`、`accountId`、`expectedIdentityRevision`。服务端按连接串行核对身份、站点、管理凭据和工作区。所有上游请求走连接代理与适配器的 HTTPS、重定向和超时规则。
+- `action: "list"` 按需请求 `GET /keys`，同时设置 `include_disabled=true`、`include_expired=true`，按实际条数推进 `offset` 到空页。重复或中途失败不发布部分清单。返回 `items`，每行携带短期 `ref`。每进程至多保留 64 份清单，15 分钟过期。管理 Key 和 hash 均不下发。
+- `update`、`delete`、`use` 必须携带本次列表的 `ref`，提交前读取 `GET /keys/{hash}` 复核归属。仅接受 `changes: { disabled: boolean }` 或 `changes: { limit: number | null }`，原样单字段 PATCH。返回上游最新的 `item`，删除后为 `null`。
+- DELETE 还要求 `confirm: true` 且上游原始名称未变。服务端在去除首尾空白和打码前计算名称指纹，保存在短期快照中。即使显示名相同，指纹有变化也返回 409，不发送 DELETE。被打码的原始名称和指纹不得进入响应、错误或日志。
+- `use` 另外提交完整 `token`。按[官方说明](https://openrouter.ai/docs/guides/overview/auth/oauth#deep-link-to-the-users-key)将完整值的 SHA-256 小写十六进制与目标 hash 精确比对，再经 `GET /key` 验证类型。使用相同摘要保护当前管理 Key。复用 `resourceIdentityOperations` 的创建登记，已粘贴且确认匹配的令牌补记 `model-key`。备份恢复后始终重算当前身份完整值，已换值、隔离或已删除的令牌不能凭旧编号恢复关联。
+- 分页未命中时，对仍有关联的已启用令牌再查单条。全部读取完成并锁定本地身份后，以同一个时间点核对所有 `expiresAt` 并计算回执的 `expired`。读到停用、过期或确认删除时，事务内关闭匹配令牌、修复默认项及 `apiToken`，提交后清除选路缓存。
+- 恢复上游保留本地开关。单条和批量恢复 OpenRouter 本地令牌时，`restoreOpenRouterToken` 在同一次 `withAccountTokenSyncLock` 中核对关联 Key 并写入本地，与上游启停、删除串行。等锁超时单条返回 409，批量写入对应的 `failedItems`，不补跑。普通编辑和其他平台不进入该队列。
+- 上游停用已确认但本地写入失败时，收到“本地状态未同步”后应先刷新列表，确认本地已停用，再到 OpenRouter 恢复 Key。对账只读取上游当前状态，不持久化未同步的停用操作。若先恢复上游再刷新，原本启用的本地令牌仍会保持启用，无需再次启用。
 
 ## 4. 错误与处理
 
 | 条件 | 行为 |
 |---|---|
+| 限额非零且不在 `[0.000001, 1000000)`、空变更或当前管理 Key | 400，不发送写请求 |
+| 写入前连接代次、站点或清单引用变化 | 409，提示重新打开，不将旧结果写入新身份 |
+| 单条目标返回 404 | 返回 `missing: true` 并停用关联令牌。凭据验证接口 404 不表示目标消失 |
+| 变更时断线、超时、408、5xx 或回执不完整 | 502，`refreshRequired: true`，不重发，不回显正文，提示“结果未确认，请刷新列表核对” |
+| PATCH 或 DELETE 已确认，本地事务失败或连接已换绑 | 409，`refreshRequired: true`，提示“上游操作已完成，本地状态未同步，请刷新列表核对”。不重发写入，下一次读取按当前身份核对，旧操作不得修改新身份 |
 | OpenRouter 校验失败 | 401 表示凭据无效或过期，403、429、服务端错误和超时分别提示。类型不符不写入，不提交新建 |
 | OpenRouter 余额查询失败或缺少有效字段 | 保留上次余额、刷新时间、连接开关和健康状态，403 提示余额权限不足 |
 | 提交前校验失败，或新建返回 408 以外的 4xx | 确定未创建，若已登记则释放登记，允许用户手动重试 |
@@ -68,10 +84,13 @@
 
 ## 5. 验收案例
 
+OpenRouter 限额 0 原样更新，取消限额发送 `null`，均保留重置周期。只改本地名称后仍按值关联，替换令牌后原关联失效。
+
 首请求 p=0 且返回 page=1 时下一页取 2。目标在第 101 条能按编号删除。遇到 503、权限不足、打码值无法核对时，本地记录保留。普通 OpenAI API 站点不属于 Codex 官方授权宿主。自建 Codex 可用 API Key 发现模型。
 
 ## 6. 必需回归
 
+- `routes/api/openrouterKeys.test.ts` 用回环服务覆盖完整分页、状态、限额、归属、权限、结果不明、恢复和实际选路。用受控 Promise 验证恢复与上游停用的顺序，用模拟时钟覆盖分页及补查期间到期，用本地写入失败验证只读恢复。
 - `routes/api/openrouter.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 覆盖两类 Key、余额、两个创建入口在明确拒绝后可重试且在结果不明时不重发、仅本地同步语义和带斜杠模型的三种协议路径。
 - `platforms/openrouter.pricing.test.ts` 覆盖阶梯边界、缓存口径、继承及零价。`protocol.integration.test.ts` 使用回环上游核对转发费用、日志明细、目录和路由参考价。
 - 通过正式导出与导入回读两类建 Key 登记，覆盖默认 Key 失败后的并发取价、主备地址与探测校验、验证期间站点变更、手填令牌、连接代次冲突和提交后的刷新失败。
@@ -82,5 +101,7 @@
 - `oauth/identityPreparation.test.ts`、`routes/api/oauth.test.ts`、`routes/proxy/gemini.test.ts` 检查授权切换、回调、下游协议和末帧。
 
 ## 7. 常见误区
+
+同名、同掩码的上游 Key 可以有多个。必须按完整值的摘要和当前身份核对，禁止用名称、掩码或历史令牌 ID 推断。
 
 只从注册表删除适配器，旧的可用模型仍可能生成路由。应先定向清理归属数据，再用新注册表重建。为所有站点统一展示 OAuth 会造成目标丢失，应分别按站点支持方式和提供方注册生成两个入口。

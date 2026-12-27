@@ -91,3 +91,23 @@ export const parseAccountTokenCreatePayload = createPayloadParser(accountTokenCr
 export const parseAccountTokenBatchPayload = createPayloadParser(batchActionPayloadSchema, parserOptions);
 export const parseAccountTokenUpdatePayload = createPayloadParser(accountTokenUpdatePayloadSchema, parserOptions);
 export const parseAccountTokenSyncAllPayload = createPayloadParser(accountTokenSyncAllPayloadSchema, parserOptions);
+
+const keyScope = {
+  siteId: z.number().int().positive(),
+  accountId: z.number().int().positive(),
+  expectedIdentityRevision: z.number().int().positive(),
+};
+const keyTarget = { ...keyScope, ref: z.string().min(1).max(100) };
+const keyChanges = z.union([
+  z.strictObject({ disabled: z.boolean() }),
+  z.strictObject({ limit: z.union([z.literal(0), z.number().min(0.000001).lt(1_000_000)]).nullable() }),
+]);
+
+export const parseOpenRouterKeyCommand = createPayloadParser(z.discriminatedUnion('action', [
+  z.strictObject({ ...keyScope, action: z.literal('list') }),
+  z.strictObject({ ...keyTarget, action: z.literal('update'), changes: keyChanges }),
+  z.strictObject({ ...keyTarget, action: z.literal('delete'), confirm: z.literal(true) }),
+  z.strictObject({ ...keyTarget, action: z.literal('use'), token: z.string().trim().min(1) }),
+]), { formatError: (error) => error.issues[0].path[0] === 'changes'
+  ? '限额须为 0 或至少 0.000001 且小于 1000000 美元，也可选择不限额'
+  : '上游 Key 操作参数无效，请重新打开列表' });
