@@ -43,7 +43,6 @@ function officialEndpoint(provider, platform) {
     platform,
     defaultUrl: provider.origin + path,
     initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
     matches(url) {
       const parsed = parseUrlCandidate(url);
       if (!parsed || resolveOfficialBalanceProvider(platform, parsed.href) !== provider) return false;
@@ -53,47 +52,49 @@ function officialEndpoint(provider, platform) {
   };
 }
 
+// 只在新建连接时改为读取目录。换 Key 时保留原先跳过验证的默认值。
+const FETCH_MODELS_ON_CREATE = Object.freeze({
+  recommendedSkipModelFetch: false,
+  skipModelValidationOnKeyChange: true,
+});
+
 const CODINGPLAN_RECOMMENDED_MODELS = Object.freeze([
-  'qwen3-coder-plus',
-  'qwen3-coder-next',
+  'qwen3.7-plus',
+  'qwen3.6-plus',
   'qwen3.5-plus',
   'glm-5',
 ]);
 
 const ZHIPU_CODING_PLAN_RECOMMENDED_MODELS = Object.freeze([
-  'glm-4.7',
-  'glm-4.6',
-  'glm-4.5',
-  'glm-4.5-air',
+  'glm-5.4',
+  'glm-5.3',
+  'glm-5.3-flash',
 ]);
 
 const DEEPSEEK_RECOMMENDED_MODELS = Object.freeze([
-  'deepseek-chat',
-  'deepseek-reasoner',
+  'deepseek-flash',
+  'deepseek-v4-pro',
 ]);
 
 const MOONSHOT_RECOMMENDED_MODELS = Object.freeze([
-  'kimi-k2.5',
-  'kimi-k2',
-  'kimi-k2-thinking',
+  'kimi-k3.1-pro',
+  'kimi-k3',
 ]);
 
 const MINIMAX_RECOMMENDED_MODELS = Object.freeze([
-  'MiniMax-M2.7',
-  'MiniMax-M2.5',
-  'MiniMax-M2.1',
+  'MiniMax-M4',
+  'MiniMax-M3.1-Flash',
 ]);
 
 const MODELSCOPE_RECOMMENDED_MODELS = Object.freeze([
-  'Qwen/Qwen3-32B',
-  'Qwen/Qwen2.5-Coder-32B-Instruct',
-  'deepseek-ai/DeepSeek-V3.2',
+  'Qwen/Qwen3.5-397B-A17B',
+  'deepseek-ai/DeepSeek-V4-Pro',
 ]);
 
 const DOUBAO_CODING_RECOMMENDED_MODELS = Object.freeze([
   'ark-code-latest',
-  'doubao-seed-2.0-code',
-  'doubao-seed-2.0-pro',
+  'doubao-seed-2.1-pro',
+  'doubao-seed-2.1-lite',
 ]);
 
 const ORCAROUTER_RECOMMENDED_MODELS = Object.freeze([
@@ -115,9 +116,9 @@ const NODECODE_RECOMMENDED_MODELS = Object.freeze([
 const SITE_INITIALIZATION_PRESETS = Object.freeze([
   Object.freeze({
     id: 'codingplan-openai',
-    label: '阿里云 CodingPlan / OpenAI',
-    providerLabel: '阿里云 CodingPlan',
-    description: '适合阿里云 CodingPlan 的 OpenAI 兼容入口，建议先添加 API Key，再补入推荐模型完成初始化。',
+    label: '阿里云 Coding Plan / OpenAI',
+    providerLabel: '阿里云 Coding Plan',
+    description: '限订阅者本人在支持的编程工具中交互使用，禁止共享或用于脚本和自建后端',
     platform: 'openai',
     defaultUrl: 'https://coding.dashscope.aliyuncs.com/v1',
     initialSegment: 'apikey',
@@ -130,9 +131,9 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: 'codingplan-claude',
-    label: '阿里云 CodingPlan / Claude',
-    providerLabel: '阿里云 CodingPlan',
-    description: '适合阿里云 CodingPlan 的 Claude 兼容入口，建议先添加 API Key，再补入推荐模型完成初始化。',
+    label: '阿里云 Coding Plan / Claude',
+    providerLabel: '阿里云 Coding Plan',
+    description: '限订阅者本人在支持的编程工具中交互使用，禁止共享或用于脚本和自建后端',
     platform: 'claude',
     defaultUrl: 'https://coding.dashscope.aliyuncs.com/apps/anthropic',
     initialSegment: 'apikey',
@@ -147,7 +148,7 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'zhipu-coding-plan-openai',
     label: '智谱 Coding Plan / OpenAI',
     providerLabel: '智谱 Coding Plan',
-    description: '适合智谱 Coding Plan 的 OpenAI 兼容入口，建议先添加 API Key，再补入常用 GLM 编程模型。',
+    description: '限订阅者本人在指定编程工具中使用，禁止共享。个人版、团队版和标准 API 的 Key 不通用',
     platform: 'openai',
     defaultUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
     initialSegment: 'apikey',
@@ -162,7 +163,7 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'zhipu-coding-plan-claude',
     label: '智谱 Coding Plan / Claude',
     providerLabel: '智谱 Coding Plan',
-    description: '适合智谱 Coding Plan 的 Claude 兼容入口。由于该地址也可作为通用兼容入口，这里默认只提供手动预设，不按 URL 强制自动识别。',
+    description: '限订阅者本人在指定编程工具中使用，禁止共享。个人版、团队版和标准 API 的 Key 不通用',
     platform: 'claude',
     defaultUrl: 'https://open.bigmodel.cn/api/anthropic',
     initialSegment: 'apikey',
@@ -177,8 +178,9 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'deepseek-openai',
     label: 'DeepSeek / OpenAI',
     providerLabel: 'DeepSeek',
-    description: '适合 DeepSeek 官方 OpenAI 兼容入口，建议直接添加 API Key，并优先补入官方常用编程模型。',
+    description: '使用 DeepSeek API Key，按需调整预填的模型',
     ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.deepseek, 'openai'),
+    recommendedSkipModelFetch: true,
     recommendedModels: DEEPSEEK_RECOMMENDED_MODELS,
     docsUrl: 'https://api-docs.deepseek.com/',
   }),
@@ -186,35 +188,39 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'deepseek-claude',
     label: 'DeepSeek / Claude',
     providerLabel: 'DeepSeek',
-    description: '适合 DeepSeek 官方 Anthropic 兼容入口，便于 Claude Code 一类工具直接接入。',
+    description: '使用 DeepSeek API Key，按需调整预填的模型',
     ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.deepseek, 'claude'),
+    recommendedSkipModelFetch: true,
     recommendedModels: DEEPSEEK_RECOMMENDED_MODELS,
-    docsUrl: 'https://api-docs.deepseek.com/guides/anthropic_api',
+    docsUrl: 'https://api-docs.deepseek.com/guides/anthropic_api/',
   }),
   Object.freeze({
     id: 'moonshot-openai',
-    label: 'Moonshot(Kimi) / OpenAI',
-    providerLabel: 'Moonshot / Kimi',
-    description: '适合 Moonshot 官方 OpenAI 兼容入口，推荐优先使用 Kimi 系列编程与 Agent 模型。',
+    label: 'Kimi 国内站 / OpenAI',
+    providerLabel: 'Kimi 国内站',
+    description: '使用 Kimi 国内站 API Key，余额以人民币计',
     ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshot, 'openai'),
+    ...FETCH_MODELS_ON_CREATE,
     recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
-    docsUrl: 'https://platform.moonshot.cn/',
+    docsUrl: 'https://platform.kimi.com/docs/api/overview',
   }),
   Object.freeze({
     id: 'moonshot-claude',
-    label: 'Moonshot(Kimi) / Claude',
-    providerLabel: 'Moonshot / Kimi',
-    description: '适合 Moonshot 官方 Anthropic 兼容入口，便于 Claude Code 与同类工具接入 Kimi。',
+    label: 'Kimi 国内站 / Claude',
+    providerLabel: 'Kimi 国内站',
+    description: '使用 Kimi 国内站 API Key，余额以人民币计',
     ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshot, 'claude'),
+    recommendedSkipModelFetch: true,
     recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
-    docsUrl: 'https://platform.moonshot.cn/blog/posts/kimi-k2-0905',
+    docsUrl: 'https://platform.kimi.com/docs/guide/claude-code-kimi',
   }),
   Object.freeze({
     id: 'moonshot-intl-openai',
     label: 'Kimi 国际站 / OpenAI',
     providerLabel: 'Kimi 国际站',
-    description: '使用 Kimi 国际站 API Key，余额以美元计。',
+    description: '使用 Kimi 国际站 API Key，余额以美元计',
     ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshotIntl, 'openai'),
+    ...FETCH_MODELS_ON_CREATE,
     recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
     docsUrl: 'https://platform.kimi.ai/docs/get-your-api-key',
   }),
@@ -222,8 +228,9 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'moonshot-intl-claude',
     label: 'Kimi 国际站 / Claude',
     providerLabel: 'Kimi 国际站',
-    description: '使用 Kimi 国际站 API Key 接入 Claude Code，余额以美元计。',
+    description: '使用 Kimi 国际站 API Key，余额以美元计',
     ...officialEndpoint(OFFICIAL_BALANCE_PROVIDERS.moonshotIntl, 'claude'),
+    recommendedSkipModelFetch: true,
     recommendedModels: MOONSHOT_RECOMMENDED_MODELS,
     docsUrl: 'https://platform.kimi.ai/docs/guide/claude-code-kimi',
   }),
@@ -231,41 +238,41 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'minimax-openai',
     label: 'MiniMax / OpenAI',
     providerLabel: 'MiniMax',
-    description: '适合 MiniMax 官方 OpenAI 兼容入口，建议直接添加 API Key 后补入常用 M2 编程模型。',
+    description: '使用 MiniMax 国内站 API Key，默认读取模型列表',
     platform: 'openai',
-    defaultUrl: 'https://api.minimaxi.com/v1',
+    defaultUrl: 'https://api.minimax.cn/v1',
     initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...FETCH_MODELS_ON_CREATE,
     recommendedModels: MINIMAX_RECOMMENDED_MODELS,
-    docsUrl: 'https://platform.minimaxi.com/docs/api-reference/api-overview',
+    docsUrl: 'https://platform.minimax.cn/docs/api-reference/api-overview',
     matches(url) {
-      return matchesHostAndPaths(url, 'api.minimaxi.com', ['/', '/v1']);
+      return matchesHostAndPaths(url, 'api.minimax.cn', ['/', '/v1']);
     },
   }),
   Object.freeze({
     id: 'minimax-claude',
     label: 'MiniMax / Claude',
     providerLabel: 'MiniMax',
-    description: '适合 MiniMax 官方 Anthropic 兼容入口，适配 Claude Code 等编程工具场景。',
+    description: '使用 MiniMax 国内站 API Key，默认读取模型列表',
     platform: 'claude',
-    defaultUrl: 'https://api.minimaxi.com/anthropic',
+    defaultUrl: 'https://api.minimax.cn/anthropic',
     initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...FETCH_MODELS_ON_CREATE,
     recommendedModels: MINIMAX_RECOMMENDED_MODELS,
-    docsUrl: 'https://platform.minimaxi.com/docs/api-reference/text-anthropic-api',
+    docsUrl: 'https://platform.minimax.cn/docs/api-reference/text-anthropic-api',
     matches(url) {
-      return matchesHostAndPaths(url, 'api.minimaxi.com', ['/anthropic']);
+      return matchesHostAndPaths(url, 'api.minimax.cn', ['/anthropic']);
     },
   }),
   Object.freeze({
     id: 'modelscope-openai',
     label: 'ModelScope / OpenAI',
     providerLabel: 'ModelScope',
-    description: '适合 ModelScope API-Inference 的 OpenAI 兼容入口，适合直接接入常用开源编程模型。',
+    description: '从魔搭 API-Inference 读取当前 Key 的模型列表',
     platform: 'openai',
     defaultUrl: 'https://api-inference.modelscope.cn/v1',
     initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...FETCH_MODELS_ON_CREATE,
     recommendedModels: MODELSCOPE_RECOMMENDED_MODELS,
     docsUrl: 'https://www.modelscope.cn/docs/model-service/API-Inference/intro',
     matches(url) {
@@ -276,7 +283,7 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'modelscope-claude',
     label: 'ModelScope / Claude',
     providerLabel: 'ModelScope',
-    description: '适合 ModelScope API-Inference 的 Claude 兼容入口，便于接入 Claude Code 一类工具。',
+    description: '请确认魔搭 API-Inference 中所选模型支持 Claude 兼容接口',
     platform: 'claude',
     defaultUrl: 'https://api-inference.modelscope.cn',
     initialSegment: 'apikey',
@@ -291,13 +298,13 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'doubao-coding-openai',
     label: '豆包 Coding Plan / OpenAI',
     providerLabel: '豆包 Coding Plan',
-    description: '适合火山方舟 Coding Plan 的 OpenAI 兼容入口，推荐优先使用 ark-code 与豆包编程模型。',
+    description: '个人版限本人在方舟支持的编程工具中交互使用。使用 ark-code-latest 时可在方舟控制台选模型',
     platform: 'openai',
     defaultUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
     initialSegment: 'apikey',
     recommendedSkipModelFetch: true,
     recommendedModels: DOUBAO_CODING_RECOMMENDED_MODELS,
-    docsUrl: 'https://www.volcengine.com/docs/82379/2205646?lang=zh',
+    docsUrl: 'https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh',
     matches(url) {
       return matchesHostAndPaths(url, 'ark.cn-beijing.volces.com', ['/api/coding/v3']);
     },
@@ -321,13 +328,13 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'orcarouter-openai',
     label: 'OrcaRouter / OpenAI',
     providerLabel: 'OrcaRouter',
-    description: '适合 OrcaRouter 官方 OpenAI 兼容入口，用 sk-orca- API Key 直连网关并享受统一安全管控。',
+    description: 'OrcaRouter 会为使用 orcarouter/auto 的请求自动选择模型',
     platform: 'orcarouter',
     defaultUrl: 'https://api.orcarouter.ai/v1',
     initialSegment: 'apikey',
-    recommendedSkipModelFetch: true,
+    ...FETCH_MODELS_ON_CREATE,
     recommendedModels: ORCAROUTER_RECOMMENDED_MODELS,
-    docsUrl: 'https://www.orcarouter.ai',
+    docsUrl: 'https://docs.orcarouter.ai/integrations/overview',
     matches(url) {
       return matchesHostAndPaths(url, 'api.orcarouter.ai', ['/', '/v1']);
     },
@@ -336,7 +343,7 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'infistar-openai',
     label: '无限星河',
     providerLabel: '无限星河',
-    description: '适合无限星河 OpenAI 兼容入口，支持通过一个 API Key 接入多家主流模型；模型以当前 API Key 的实时模型列表为准。',
+    description: '可用模型取决于当前 API Key 所在的分组',
     platform: 'openai',
     defaultUrl: 'https://infistar.cc/v1',
     initialSegment: 'apikey',
@@ -351,13 +358,13 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'cheaperinference-openai',
     label: 'Cheaper Inference / OpenAI',
     providerLabel: 'Cheaper Inference',
-    description: '适合 Cheaper Inference 官方 OpenAI 兼容入口，用 ci_live_ API Key 直连网关；模型以当前 API Key 的实时模型列表为准。',
+    description: '使用 Cheaper Inference 的推理 Key 读取模型列表',
     platform: 'cheaperinference',
     defaultUrl: 'https://api.cheaperinference.com/v1',
     initialSegment: 'apikey',
     recommendedSkipModelFetch: false,
     recommendedModels: CHEAPERINFERENCE_RECOMMENDED_MODELS,
-    docsUrl: 'https://cheaperinference.com/docs',
+    docsUrl: 'https://www.cheaperinference.com/docs',
     matches(url) {
       return matchesHostAndPaths(url, 'api.cheaperinference.com', ['/', '/v1']);
     },
@@ -366,13 +373,13 @@ const SITE_INITIALIZATION_PRESETS = Object.freeze([
     id: 'nodecode-openai',
     label: 'Nodecode / OpenAI',
     providerLabel: 'Nodecode',
-    description: '适合 Nodecode 官方 OpenAI 兼容入口，用 sk-nc- API Key 直连网关；模型以当前 API Key 的实时模型列表为准。',
+    description: '使用 Nodecode API Key 读取模型列表',
     platform: 'nodecode',
     defaultUrl: 'https://api.nodecode.ai/v1',
     initialSegment: 'apikey',
     recommendedSkipModelFetch: false,
     recommendedModels: NODECODE_RECOMMENDED_MODELS,
-    docsUrl: 'https://nodecode.ai/abliterated',
+    docsUrl: 'https://nodecode.ai/docs/cyber-litellm',
     matches(url) {
       return matchesHostAndPaths(url, 'api.nodecode.ai', ['/', '/v1']);
     },
@@ -398,6 +405,12 @@ export function getSiteInitializationPreset(id) {
 }
 
 export function detectSiteInitializationPreset(url, platform) {
+  // 只在匹配预设时把旧域名当作别名，保存站点和发请求仍用用户的地址。
+  const parsed = parseUrlCandidate(url);
+  if (parsed?.hostname === 'api.minimaxi.com') {
+    parsed.hostname = 'api.minimax.cn';
+    url = parsed.href;
+  }
   const normalizedPlatform = typeof platform === 'string' ? platform.trim().toLowerCase() : '';
   for (const preset of SITE_INITIALIZATION_PRESETS) {
     if (normalizedPlatform && preset.platform !== normalizedPlatform) continue;
@@ -409,7 +422,7 @@ export function detectSiteInitializationPreset(url, platform) {
   const analyzed = analyzePrimarySiteUrl(url);
   // 主地址归一化会去掉用户名和密码，官方预设回退匹配仍须校验原始来源。
   if (resolveOfficialBalanceProvider(normalizedPlatform, analyzed.persistedUrl)
-    && !resolveOfficialBalanceProvider(normalizedPlatform, parseUrlCandidate(url)?.href)) return null;
+    && !resolveOfficialBalanceProvider(normalizedPlatform, parsed?.href)) return null;
   for (const preset of SITE_INITIALIZATION_PRESETS) {
     if (preset.platform !== normalizedPlatform) continue;
     if (!preset.defaultUrl) continue;
