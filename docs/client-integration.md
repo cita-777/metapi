@@ -48,6 +48,8 @@
 
 ### Gemini 原生请求
 
+生成和计数接口都接受小驼峰和下划线写法，例如 `systemInstruction` 与 `system_instruction`、`generationConfig` 与 `generation_config`、`functionDeclarations` 与 `function_declarations`。原生转发保留客户端使用的写法。同一层同时提供两种写法时，优先使用小驼峰字段的完整值，只发送一次。函数参数的 schema、调用参数和工具返回值中的自定义键名保持原样。
+
 调用 `POST /v1beta/models/{model}:countTokens` 时，简单提示可直接提交 `contents`。要把系统指令、工具和生成配置一起交给上游计数，请提交完整的 `generateContentRequest`。按 [Gemini 计数接口约定](https://aistudio.google.com/api-reference/tokens/count-tokens)，两种写法应二选一。同时提交时只使用 `generateContentRequest`。
 
 权限和路由以路径中的模型为准。内部入口 `/v1internal:countTokens` 仍需提供外层 `model`。若嵌套的 `model` 与路由不同，Metapi 会将它改为实际选中的上游模型，并保留原有的 `models/` 前缀写法。

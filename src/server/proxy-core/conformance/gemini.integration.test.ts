@@ -19,6 +19,22 @@ const request = {
   tools: [{ functionDeclarations: [{ name: 'lookup' }], googleMaps: {} }],
   generationConfig: { thinkingConfig: { thinkingBudget: -1 }, responseJsonSchema: { type: 'string' } },
 };
+const snakeRequest = {
+  contents: request.contents,
+  system_instruction: request.systemInstruction,
+  safety_settings: [{ category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' }],
+  cached_content: 'cachedContents/fixture',
+  tools: [
+    { google_search: {} }, { function_declarations: [{ name: 'lookup' }] },
+    { googleSearch: {} }, { enterpriseWebSearch: {} },
+  ],
+  tool_config: { function_calling_config: { mode: 'AUTO' } },
+  generation_config: {
+    thinking_config: { thinking_budget: -1, include_thoughts: false },
+    response_json_schema: { type: 'object', properties: { user_id: { type: 'string' } } },
+    max_output_tokens: 12,
+  },
+};
 const usageMetadata = {
   promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4,
   promptTokensDetails: [{ modality: 'TEXT', tokenCount: 3 }],
@@ -67,6 +83,62 @@ function post(path: string, key: string, body: unknown) {
     body: JSON.stringify(body),
   });
 }
+
+it.each(routes)('$platform 原生生成保留下划线字段和独立工具对象 (cli=$cli)', async ({ platform, cli }) => {
+  const internal = platform === 'antigravity';
+  const created = await fixture(platform, internal ? internalResult : result);
+  const body = { ...snakeRequest, reasoning_effort: 'high', unknown_field: 'drop' };
+  const response = await post(cli ? '/v1internal:generateContent' : `/v1beta/models/${created.model}:generateContent`,
+    created.key.key, cli ? { model: created.model, request: body } : body);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(cli ? (internal ? internalResult : { response: result }) : result);
+  expect(seen).toEqual([internal
+    ? { path: '/v1internal:generateContent', body: expect.objectContaining({
+      model: sourceModel, request: { ...snakeRequest, sessionId: expect.any(String) },
+    }) }
+    : { path: `/v1beta/models/${sourceModel}:generateContent`, body: snakeRequest }]);
+  await harness.expectBilledOnce(created, {
+    channelId: created.channelIds[0], stream: false, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+  });
+});
+
+it('账户原生请求保留显式生成字段和 schema、调用参数、结果中的同名用户键', async () => {
+  const created = await fixture('antigravity', internalResult);
+  const properties = { parametersJsonSchema: { type: 'string' }, user_id: { type: 'string' } };
+  const data = { parametersJsonSchema: 'user value', user_id: 'u' };
+  const body = {
+    contents: [
+      ...request.contents,
+      { role: 'model', parts: [{ functionCall: { name: 'lookup', args: data } }] },
+      { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: data } }] },
+    ],
+    safetySettings: snakeRequest.safety_settings,
+    generationConfig: { maxOutputTokens: 12 },
+    tools: [{ functionDeclarations: [{ name: 'lookup', parameters: { type: 'object', properties } }] }],
+  };
+  const response = await harness.send('gemini', created.model, created.key.key, false, { body });
+  expect(await response.json()).toEqual(result);
+  expect(seen).toEqual([{ path: '/v1internal:generateContent', body: expect.objectContaining({
+    model: sourceModel, request: { ...body, sessionId: expect.any(String) },
+  }) }]);
+  await harness.expectBilledOnce(created, {
+    channelId: created.channelIds[0], stream: false, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
+  });
+});
+
+it.each(routes)('$platform 计数识别 generate_content_request，覆盖内层模型且保留下划线字段 (cli=$cli)', async ({ platform, cli }) => {
+  const { model, key, logs } = await fixture(platform, count);
+  const body = { contents: [], generate_content_request: { ...snakeRequest, model: 'models/other' } };
+  const response = await post(cli ? '/v1internal:countTokens' : `/v1beta/models/${model}:countTokens`, key.key,
+    cli ? { model, request: body } : body);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(count);
+  const mapped = { ...snakeRequest, model: 'models/' + sourceModel };
+  expect(seen).toEqual([platform === 'gemini'
+    ? { path: `/v1beta/models/${sourceModel}:countTokens`, body: { generate_content_request: mapped } }
+    : { path: '/v1internal:countTokens', body: { request: mapped } }]);
+  expect(await logs()).toMatchObject([{ modelActual: sourceModel, totalTokens: null, estimatedCost: null }]);
+});
 
 it.each(routes)('$platform 计数只使用嵌套请求，按授权路由替换冲突模型 (cli=$cli)', async ({ platform, cli }) => {
   const { model, key, logs } = await fixture(platform, count);

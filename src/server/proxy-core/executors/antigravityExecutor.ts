@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { asTrimmedString } from '../../shared/values.js';
+import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Headers, Response } from 'undici';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
@@ -59,36 +59,32 @@ function generateStableAntigravitySessionId(payload: Record<string, unknown>): s
   return `-${bigint.toString()}`;
 }
 
-function renameParametersJsonSchema(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => renameParametersJsonSchema(item));
+function adaptConvertedRequest(request: Record<string, unknown>, modelName: string): void {
+  // 只转换函数声明的协议字段，schema、调用参数和工具结果可能包含同名用户键。
+  for (const tool of Array.isArray(request.tools) ? request.tools : []) {
+    if (!isRecord(tool) || !Array.isArray(tool.functionDeclarations)) continue;
+    for (const declaration of tool.functionDeclarations) {
+      if (!isRecord(declaration) || declaration.parametersJsonSchema === undefined) continue;
+      declaration.parameters = declaration.parametersJsonSchema;
+      delete declaration.parametersJsonSchema;
+    }
   }
-  if (!value || typeof value !== 'object') return value;
-
-  const input = value as Record<string, unknown>;
-  const output: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(input)) {
-    const nextKey = key === 'parametersJsonSchema' ? 'parameters' : key;
-    output[nextKey] = renameParametersJsonSchema(entry);
+  delete request.safetySettings;
+  if (modelName.includes('claude')) {
+    const config = isRecord(request.toolConfig) ? request.toolConfig : {};
+    request.toolConfig = { ...config, functionCallingConfig: { mode: 'VALIDATED' } };
+  } else if (isRecord(request.generationConfig)) {
+    delete request.generationConfig.maxOutputTokens;
   }
-  return output;
-}
-
-function deleteNestedMaxOutputTokens(payload: Record<string, unknown>): void {
-  const request = payload.request;
-  if (!request || typeof request !== 'object' || Array.isArray(request)) return;
-  const generationConfig = (request as Record<string, unknown>).generationConfig;
-  if (!generationConfig || typeof generationConfig !== 'object' || Array.isArray(generationConfig)) return;
-  delete (generationConfig as Record<string, unknown>).maxOutputTokens;
 }
 
 function buildAntigravityRuntimeBody(
   originalBody: Record<string, unknown>,
   modelName: string,
-  action?: NonNullable<RuntimeDispatchInput['request']['runtime']>['action'],
+  runtime: RuntimeDispatchInput['request']['runtime'],
 ): Record<string, unknown> {
-  const payload = renameParametersJsonSchema(structuredClone(originalBody)) as Record<string, unknown>;
-  if (action === 'countTokens') {
+  const payload = structuredClone(originalBody);
+  if (runtime?.action === 'countTokens') {
     return payload;
   }
   const requestType = antigravityRequestType(modelName);
@@ -103,22 +99,10 @@ function buildAntigravityRuntimeBody(
     : `agent-${randomUUID()}`;
 
   const request = payload.request;
-  if (request && typeof request === 'object' && !Array.isArray(request)) {
-    delete (request as Record<string, unknown>).safetySettings;
+  if (isRecord(request)) {
+    if (runtime?.geminiEnvelope !== 'gemini-cli') adaptConvertedRequest(request, modelName);
     if (requestType !== 'image_gen') {
-      (request as Record<string, unknown>).sessionId = generateStableAntigravitySessionId(payload);
-    }
-    if (modelName.includes('claude')) {
-      const toolConfig = (
-        (request as Record<string, unknown>).toolConfig
-        && typeof (request as Record<string, unknown>).toolConfig === 'object'
-        && !Array.isArray((request as Record<string, unknown>).toolConfig)
-      )
-        ? (request as Record<string, unknown>).toolConfig as Record<string, unknown>
-        : (((request as Record<string, unknown>).toolConfig = {}) as Record<string, unknown>);
-      toolConfig.functionCallingConfig = { mode: 'VALIDATED' };
-    } else {
-      deleteNestedMaxOutputTokens(payload);
+      request.sessionId = generateStableAntigravitySessionId(payload);
     }
   }
 
@@ -154,7 +138,7 @@ async function materializeAntigravitySuccessResponse(
   const rawText = await readRuntimeResponseText(response);
   const contentType = response.headers.get('content-type');
   const payload = geminiGenerateContentTransformer.stream.materializeInternalStream(
-    rawText, contentType, request.runtime?.responseEnvelope,
+    rawText, contentType, request.runtime?.geminiEnvelope,
   );
 
   const headers = new Headers(response.headers);
@@ -182,7 +166,7 @@ export const antigravityExecutor: RuntimeExecutor = {
     const runtimeBody = buildAntigravityRuntimeBody(
       input.request.body,
       modelName,
-      input.request.runtime?.action,
+      input.request.runtime,
     );
     const baseAttempts = 3;
     const useStreamEndpoint = antigravityUsesStreamEndpoint(input.request);

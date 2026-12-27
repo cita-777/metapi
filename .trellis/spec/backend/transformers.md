@@ -36,6 +36,10 @@
 
 公开和内部入口共用 `transformers/gemini/generate-content/`。路由解析模型和选择通道后，转换器接收实际模型与两端封装信息。新增请求字段须核对 [GenerateContent 请求和 Tool 定义](https://aistudio.google.com/api-reference/generate-content/generate-content)，在 `inbound.ts` 维护名单，生成配置和工具的元数据提取共用该名单。
 
+按 [ProtoJSON 的字段命名规则](https://protobuf.dev/programming-guides/json/#field-names)从小驼峰名单推导下划线写法。原生转发保留输入写法，兼容转换和请求元数据按小驼峰读取。同一层两种写法并存时取小驼峰的完整值，显式的 `false`、`0` 和 `null` 也优先。只在协议定义的层级处理别名，禁止递归改写 schema、`args` 和 `response`。
+
+名单外的顶层字段继续过滤。工具对象或生成配置未命中原有字段时，原生转发保留整个对象，扩充名单不能丢掉原有扩展。命中原有字段时只取已知字段。元数据始终只提取已知字段。账户执行器只对跨协议生成的请求适配函数声明、生成限制和工具模式。回归见 `inbound.test.ts` 和 `proxy-core/conformance/gemini.integration.test.ts`。
+
 | 入口和输入 | 处理约定 | 验证与边界 |
 | --- | --- | --- |
 | `normalizeRequest(body, modelName, target)` | 原生目标保留显式 `thinkingLevel` 和 `thinkingBudget`。跨协议按现有等级映射处理，动态预算 `-1` 视作未指定。 | `MINIMAL` 在原生请求保持原值，转兼容请求时映射为 `low`。只有明确的零预算表示关闭。 |

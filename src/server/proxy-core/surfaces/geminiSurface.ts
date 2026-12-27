@@ -573,7 +573,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                       body: requestBody as Record<string, unknown>,
                       runtime: {
                         executor: 'antigravity',
-                        responseEnvelope: 'gemini-cli',
+                        geminiEnvelope: 'gemini-cli',
                         modelName: actualModel,
                         stream: isStreamAction,
                         oauthProjectId: oauth?.projectId || null,

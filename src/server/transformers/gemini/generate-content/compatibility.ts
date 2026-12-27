@@ -10,6 +10,7 @@ import {
   applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate,
 } from '../../openai/chat/aggregator.js';
 import { extractReasoningMetadataFromGeminiRequest } from './convert.js';
+import { selectGeminiRequestFields } from './inbound.js';
 
 type GeminiRecord = Record<string, unknown>;
 
@@ -238,13 +239,14 @@ export function buildOpenAiBodyFromGeminiRequest(input: {
   modelName: string;
   stream: boolean;
 }): Record<string, unknown> {
+  const body = selectGeminiRequestFields(input.body, 'compatible');
   const openAiBody: Record<string, unknown> = {
     model: input.modelName,
     stream: input.stream,
-    messages: buildGeminiMessages(input.body),
+    messages: buildGeminiMessages(body),
   };
 
-  const generationConfig = isRecord(input.body.generationConfig) ? input.body.generationConfig : null;
+  const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : null;
   const maxTokens = Number(
     generationConfig?.maxOutputTokens
     ?? input.body.max_output_tokens
@@ -263,16 +265,16 @@ export function buildOpenAiBodyFromGeminiRequest(input: {
     openAiBody.stop = generationConfig!.stopSequences;
   }
 
-  const tools = extractToolDeclarations(input.body.tools);
+  const tools = extractToolDeclarations(body.tools);
   if (tools) {
     openAiBody.tools = tools;
   }
-  const toolChoice = extractToolChoice(input.body.toolConfig);
+  const toolChoice = extractToolChoice(body.toolConfig);
   if (toolChoice) {
     openAiBody.tool_choice = toolChoice;
   }
 
-  const reasoning = extractReasoningMetadataFromGeminiRequest(input.body);
+  const reasoning = extractReasoningMetadataFromGeminiRequest({ ...input.body, ...body });
   if (reasoning) {
     openAiBody.reasoning = {
       effort: reasoning.reasoningEffort,

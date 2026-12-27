@@ -1,5 +1,5 @@
 import { isRecord, cloneJsonValue } from '../../../shared/values.js';
-import { cloneGeminiTools, GEMINI_GENERATION_CONFIG_FIELDS } from './inbound.js';
+import { selectGeminiRequestFields } from './inbound.js';
 import {
   applyGeminiGenerateContentAggregate,
   createGeminiGenerateContentAggregateState,
@@ -107,8 +107,9 @@ function ensurePassthrough(metadata: TransformerMetadata): Record<string, unknow
   return metadata.passthrough;
 }
 
-function extractRequestSemantics(requestPayload: unknown): TransformerMetadata {
-  if (!isRecord(requestPayload)) return {};
+function extractRequestSemantics(raw: unknown): TransformerMetadata {
+  if (!isRecord(raw)) return {};
+  const requestPayload = selectGeminiRequestFields(raw, 'compatible', false);
 
   const metadata: TransformerMetadata = {};
   const passthrough = ensurePassthrough(metadata);
@@ -127,22 +128,14 @@ function extractRequestSemantics(requestPayload: unknown): TransformerMetadata {
 
   const generationConfig = isRecord(requestPayload.generationConfig) ? requestPayload.generationConfig : null;
   if (generationConfig) {
-    for (const key of GEMINI_GENERATION_CONFIG_FIELDS) {
-      if (generationConfig[key] !== undefined) {
-        if (key === 'imageConfig') {
-          metadata.geminiImageConfig = cloneJsonValue(generationConfig[key]);
-        } else {
-          passthrough[key] = cloneJsonValue(generationConfig[key]);
-        }
-      }
+    for (const [key, value] of Object.entries(generationConfig)) {
+      if (key === 'imageConfig') metadata.geminiImageConfig = cloneJsonValue(value);
+      else passthrough[key] = cloneJsonValue(value);
     }
   }
 
-  if (Array.isArray(requestPayload.tools)) {
-    const requestTools = cloneGeminiTools(requestPayload.tools);
-    if (requestTools.length > 0) {
-      passthrough.tools = requestTools;
-    }
+  if (Array.isArray(requestPayload.tools) && requestPayload.tools.length > 0) {
+    passthrough.tools = cloneJsonValue(requestPayload.tools);
   }
 
   if (metadata.passthrough && Object.keys(metadata.passthrough).length <= 0) {

@@ -416,8 +416,9 @@ describe('geminiGenerateContentTransformer.inbound', () => {
     })).toBeNull();
   });
 
-  it('在请求和元数据中保留公开生成参数和组合工具，过滤未列出的字段', () => {
+  it('在请求和元数据中保留公开生成参数和组合工具，过滤名单外的顶层字段', () => {
     const generationConfig = {
+      temperature: 0,
       responseJsonSchema: { type: 'object' }, mediaResolution: 'MEDIA_RESOLUTION_HIGH',
       speechConfig: { languageCode: 'zh-CN' }, enableEnhancedCivicAnswers: false,
       enableAffectiveDialog: true, responseFormat: { text: { mimeType: 'text/plain' } },
@@ -435,11 +436,9 @@ describe('geminiGenerateContentTransformer.inbound', () => {
       ...fields, unknown: true, generationConfig: { ...generationConfig, other: 1 },
       tools: [{ ...tool, extraTool: {} }, { unknown: {} }],
     });
-    expect(normalized).toEqual({ ...fields, generationConfig, tools: [tool] });
+    expect(normalized).toEqual({ ...fields, generationConfig, tools: [tool, { unknown: {} }] });
     expect(geminiGenerateContentResponseBridge.extractTransformerMetadata({}, normalized).passthrough)
       .toMatchObject({ ...generationConfig, tools: [tool] });
-    expect(geminiGenerateContentTransformer.inbound.normalizeRequest({ generationConfig: { other: 1 } }))
-      .toEqual({ generationConfig: {} });
   });
 
   it('preserves native thinking config and keeps request metadata stable when reasoning hints are present', () => {
