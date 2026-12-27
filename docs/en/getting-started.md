@@ -1,6 +1,6 @@
 # 🚀 Quick Start {#🚀-快速上手}
 
-This document will help you complete your first Metapi deployment in 10 minutes.
+This guide helps you complete your first Metapi deployment in 10 minutes.
 
 ---
 
@@ -11,9 +11,9 @@ Prepare the appropriate environment for your use case:
 | Scenario | Recommended method | What you need |
 |------|----------|----------|
 | Long-running on a cloud server / NAS / home server | Docker / Docker Compose | Docker and Docker Compose |
-| Free cloud deployment (online 24h) | Render + TiDB + UptimeRobot | Free accounts with Render / TiDB Cloud / UptimeRobot; see the [Render deployment guide](./deployment.md#render-deployment) |
-| Local use on a personal computer | Desktop installer | Download the desktop installer for your operating system from [Releases](https://github.com/cita-777/metapi/releases) |
-| Secondary development / debugging | Local development | Node.js 26+ and npm |
+| Free cloud deployment (online 24 hours a day) | Render + TiDB + UptimeRobot | Free accounts for Render / TiDB Cloud / UptimeRobot; see the [Render Deployment Guide](./deployment.md#render-deployment) |
+| Local use on a personal computer | Desktop installer | Download the desktop installer for your system from [Releases](https://github.com/cita-777/metapi/releases) |
+| Further development / debugging | Local development | Node.js 26+ and npm |
 
 ## Method 1: Deploy with Docker Compose (Recommended) {#方式一-docker-compose-部署-推荐}
 
@@ -49,7 +49,7 @@ services:
 
 ### 3. Set the token and start {#_3-设置令牌并启动}
 
-The container runs with UID/GID `1000:1000`. On Linux, when creating a new deployment directory, create the data and runtime directories first.  
+The container runs as UID/GID `1000:1000`. On Linux, when creating a new deployment directory, first create the data and runtime directories.  
 For migration steps for existing directories, see [Container permissions](./deployment.md#应用内一键升级).
 
 ```bash
@@ -61,40 +61,40 @@ export PROXY_TOKEN=your-proxy-sk-token
 docker compose up -d
 ```
 
-### 4. Open the admin panel {#_4-访问管理后台}
+### 4. Open the admin dashboard {#_4-访问管理后台}
 
 Open `http://localhost:4000` and sign in using the value of `AUTH_TOKEN`.
 
 > [!TIP]
-> The initial administrator token is the `AUTH_TOKEN` configured at startup.  
-> If it is not explicitly set (outside of Compose), the default value is `change-me-admin-token` (recommended only for local debugging).  
-> If you have changed the administrator token in “Settings” in the admin panel, use the new token to sign in from then on.
+> The initial admin token is the `AUTH_TOKEN` configured at startup.  
+> If it is not explicitly set (outside Compose), the default value is `change-me-admin-token` (recommended only for local debugging).  
+> If you changed the admin token in the dashboard under "Settings", use the new token to sign in from then on.
 
 ## Method 2: Launch the Desktop App (Windows / macOS / Linux) {#方式二-桌面版启动-windows-macos-linux}
 
-If you want to use Metapi locally on a personal computer, download the desktop installer:
+If you’re using Metapi locally on a personal computer, simply download the desktop installer:
 
-1. Open [Releases](https://github.com/cita-777/metapi/releases) and download the desktop installer for your operating system
+1. Open [Releases](https://github.com/cita-777/metapi/releases) and download the desktop installer for your system
 2. Install and launch Metapi Desktop
-3. The desktop shell starts the local service automatically and saves your data; there is no need to set up a Node.js environment manually
+3. The desktop shell automatically starts the local service and saves data; you don’t need to set up a Node.js environment manually
 
 | Item | Description |
 |------|------|
-| Admin interface | The desktop window opens directly when the app starts; you don’t need to assume a fixed `http://localhost:4000` |
-| Local backend address | The built-in desktop service listens on `0.0.0.0:4000` by default. The desktop window and local curl can continue using `http://127.0.0.1:4000`; other devices on the LAN should use the machine’s actual IP address + `4000`. To change the port, explicitly set `METAPI_DESKTOP_SERVER_PORT` |
+| Admin interface | The desktop window opens directly when the app starts; there’s no need to assume a fixed `http://localhost:4000` |
+| Local backend address | The built-in service in the desktop app listens on `0.0.0.0:4000` by default. The desktop window and local curl can continue using `http://127.0.0.1:4000`; other devices on the LAN should use the current machine’s actual IP + `4000`. To change the port, explicitly set `METAPI_DESKTOP_SERVER_PORT` |
 | Data directory | Stored in `app.getPath('userData')/data`, not in the repository’s `./data` |
 | Log directory | Stored in `app.getPath('userData')/logs`; the tray menu provides `Open Logs Folder` |
 
-For Linux installer options and the initial login token, see [Deployment Guide → Desktop Deployment](./deployment.md#桌面版部署-windows-macos-linux).
+For Linux installer options and the initial login token, see [Deployment Guide → Desktop Deployment (Windows / macOS / Linux)](./deployment.md#桌面版部署-windows-macos-linux).
 
 > [!TIP]
 > - Common paths on Windows are `%APPDATA%\Metapi\data` and `%APPDATA%\Metapi\logs`.
 > - If you haven’t overridden the port, other clients on the same machine can connect directly to `http://127.0.0.1:4000`.
 
 > [!WARNING]
-> **Troubleshooting port conflicts:** The desktop app uses port `4000` by default. If another application is using that port:
+> **Troubleshooting port conflicts:** The desktop app uses port `4000` by default. If another app is using that port:
 > - Set the `METAPI_DESKTOP_SERVER_PORT=<指定端口>` environment variable to an available port
-> - Or close the application using `4000` and restart Metapi Desktop
+> - Or close the app occupying `4000` and restart Metapi Desktop
 
 ## Method 3: Start Local Development {#方式三-本地开发启动}
 
@@ -113,135 +113,149 @@ npm run dev
 
 After deployment, configure the following in order:
 
-> [!TIP] Migration from ALL-API-Hub (Optional)
-> Prepare an ALL-API-Hub backup containing only supported upstreams. If the backup contains an upstream from One API, OneHub, DoneHub, Veloera, or Gemini CLI, Metapi will reject the entire backup before writing anything; other sites and accounts will not be imported either. Exclude these upstreams and their associated data when exporting.
+> [!TIP] Optional: Migrate from ALL-API-Hub
+> First, prepare an ALL-API-Hub backup containing only supported upstreams. If the backup contains any One API, OneHub, DoneHub, Veloera, or Gemini CLI upstreams, Metapi will reject the entire backup before writing anything, and no other sites or accounts will be imported. Exclude these upstreams and their associated data when exporting.
 >
-> If a token for an account expires after import, follow Step 2 to obtain new credentials and bind the account again.
+> If any account’s token has expired after import, follow Step 2 to obtain new credentials and rebind the account.
 >
-> ![ALL-API-Hub Backup Import](./screenshots/allapi-hub-backup.png)
+> ![ALL-API-Hub backup import](./screenshots/allapi-hub-backup.png)
 
-### Step 1: Add a Site {#步骤-1-添加站点}
+### Step 1: Add a site {#步骤-1-添加站点}
 
-In 2.x, select “Sites and connections” and then “Add site”. In 1.x, select “Site Management” and then “Add site”. If you use a subscription account, you can go directly to [OAuth Management](./oauth.md) without manually adding a site.
+In 2.x, select "Sites and connections" and then "Add site". In 1.x, select "Site Management" and then "Add site". If you use a subscription account, you can go directly to [OAuth Management](./oauth.md) without manually adding a site.
 
 - Enter a site name (choose any name you like) and URL.
-- Choose an option based on the type of upstream you have:
-  - With an admin panel: `new-api` / `anyrouter` / `sub2api`
-  - Generic compatible API: `openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
-  - Official endpoint: Select the corresponding **official preset** from the dropdown, such as Aliyun / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, OrcaRouter, Wuxian Xinghe, Cheaper Inference, or Nodecode.
-- The platform can usually be detected automatically. Select it manually only if detection fails because of a protection page, reverse proxy, or special path.
+- Choose based on the type of upstream you have:
+  - Has an admin panel: `new-api` (including AnyRouter) / `sub2api`
+  - Generic compatible API: `openai` / `claude` / `gemini` / `cliproxyapi` / `openrouter` / `orcarouter` / `cheaperinference` / `nodecode`
+  - Official endpoint: Select the corresponding **official preset** from the dropdown, such as Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, OpenRouter, OrcaRouter, Infinite Galaxy, Cheaper Inference, or Nodecode.
+- The platform can usually be detected automatically. Select it manually only if detection fails due to a protection page, reverse proxy, or special path.
 - Optionally enable the system proxy to make it easier for machines in China to access overseas relay services.
-- Optionally set a site weight. The higher the site weight, the more frequently the router will use models from that site.
-- If the site’s console URL differs from its actual API request address, don’t change the main site URL. Instead, add an “API request address pool” below the form.
+- Optionally set a site weight. The higher the weight, the more frequently routing will use models from this site.
+- If the site's console URL differs from its actual API request address, don't change the main site URL directly. Instead, add an “API request address pool” below the form.
 
 > [!IMPORTANT]
-> For generic platforms, the usual practice is to enter the console address or provider base URL. However, if you select an **official preset**, keep the full path populated by the preset, even if it already contains `/v1`, `/anthropic`, or `/api/coding/...`.
+> For generic platforms, the usual approach is to enter the console address or provider base URL. However, if you select an **official preset**, keep the full path populated automatically by the preset, even if it already includes `/v1`, `/anthropic`, or `/api/coding/...`.
 
-If you’re unsure which platform or preset to choose, see [Upstream Integration](/upstream-integration).
+If you're not sure which platform or preset to choose, see [Upstream Integration](/upstream-integration) first.
 
 ![Site Management](./screenshots/site-management.png)
 
-### Step 2: Add a connection (account / API Key / OAuth) {#步骤-2-添加连接-账号-api-key-oauth}
+### Step 2: Add a connection (account / API key / OAuth) {#步骤-2-添加连接-账号-api-key-oauth}
 
 Choose a connection method based on the credentials provided by the upstream.
 
 #### 2A. Panel-based sites: Add an account / Session {#_2a-面板型站点-添加账号-session}
 
-In 2.x, select “Sites and connections” → “Add connection”. In 1.x, open “Connections” and select “Add connection” under “Connection Management”. Select a site, then enter the site-level access token or login information using a method supported by that site.
+In 2.x, select “Sites and connections” → “Add connection”. In 1.x, open “Connections” and select “Add connection” under “Connection Management”. Select a site, then enter the site-level access token or login details using a method supported by that site.
 
-![Account Management](./screenshots/account-management.png)
+![Connection Management](./screenshots/account-management.png)
 
 - Enter the username and access credentials.
 
   ![Account credentials](./screenshots/account-credentials.png)
 
-- The system will log in automatically and retrieve the balance information.
+- The system will log in automatically and retrieve the balance.
 
   ![Account balance](./screenshots/account-balance.png)
 
-- Enable automatic check-ins (if supported by the site).
+- Enable automatic check-in (if supported by the site).
 
-Platforms suitable for this branch:
+Platforms suited to this branch:
 
-- `new-api`
-- `anyrouter`
+- `new-api` (including AnyRouter)
 - `sub2api`
 
-#### 2B. Compatible APIs / official presets / CPA: Add an API Key {#_2b-兼容接口-官方预设-cpa-添加-api-key}
+#### 2B. Compatible APIs / official presets / CPA: Add an API key {#_2b-兼容接口-官方预设-cpa-添加-api-key}
 
-In 2.x, select “Sites and connections” → “Add connection”, select a site, and enter the API Key. In 1.x, find the existing site under “Site Management” and select “Add Key”.
+In 2.x, select “Sites and connections” → “Add connection”, select a site, then enter the API key. In 1.x, find the existing site under “Site Management” and select “Add Key”.
 
 ![API Key Management](./screenshots/api-key-management.png)
 
-Platforms suitable for this branch:
+Platforms suited to this branch:
 
 - `openai`
+- `openrouter`
 - `orcarouter`
 - `cheaperinference`
 - `nodecode`
 - `claude`
 - `gemini`
 - `cliproxyapi`
-- All official presets (Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, Wuxian Xinghe, etc.)
+- All official presets (Coding Plan, DeepSeek, Moonshot, MiniMax, ModelScope, Infinite Galaxy, and others)
 
-#### 2C. Provider-native authorization: Use OAuth Management {#_2c-provider-原生授权-走-oauth-管理}
+**When using OpenRouter**, select the OpenRouter preset to automatically populate `https://openrouter.ai/api/v1`. If you have a regular API key, enter it directly. After saving, models are discovered automatically and the system attempts to check the balance.
 
-See [OAuth Management](./oauth.md) for supported providers, use cases, and authorization steps.
+If you only have a management key, select “Management key”. “Automatically create a model key” is checked by default. When you save, a key named `metapi` will be created in your OpenRouter account. You can enter a spending limit in USD; leave it blank for no limit. If you uncheck this option, you can still check the balance. Create or paste a model key under “Account tokens” when you need to forward requests. See [OpenRouter Integration](./upstream-integration.md#openrouter).
+
+#### 2C. Native provider authorization: Use OAuth management {#_2c-provider-原生授权-走-oauth-管理}
+
+For supported providers, use cases, and authorization steps, see [OAuth Management](./oauth.md).
 
 ### Step 3: Sync account tokens (optional, panel-based sites only) {#步骤-3-同步账号令牌-可选-仅面板型站点}
 
-In 2.x, open “Account tokens” and select “Sync upstream tokens”. In 1.x, open “Account Token Management” under “Connections” and sync the upstream account’s tokens.
+In 2.x, open “Account tokens” and select “Sync upstream tokens”. In 1.x, open “Tokens” under “Connections” and sync the upstream account's tokens.
 
-- You can also create tokens on an upstream that supports token management.
+- You can also create tokens on upstreams that support token management.
 
-  ![Token management](./screenshots/token-management.png)
+  ![Token Management](./screenshots/token-management.png)
 
-This step is usually unnecessary if you’re using an API Key-only or OAuth flow.
+This step is usually not required for API-key-only or OAuth workflows.
 
 ### Step 4: Route management {#步骤-4-路由管理}
 
 In 2.x, open “Routes”. In 1.x, open “Routes”.
 
 - The system automatically discovers models and generates routing rules.
-- Click the refresh icon in the upper-right corner to display the selection probabilities and load them into the cache.
+- Click the refresh icon in the upper-right corner to display the selected probabilities and load them into the cache.
 - You can manually adjust channel priority and weight.
-- For the routing strategy settings, see [Configuration → Overview](/configuration#概述).
-- Use the filters on the left to filter by brand, site, API, and more, as shown below:
+- For the entry point for configuring routing policies, see [Configuration → Overview](/configuration#概述).
+- Use the filters on the left to filter by brand, site, API, and other criteria, as shown below:
 
 ![Route filters](./screenshots/routes-filter.png)
 
-- **You can create groups to match and redirect upstream models. If you create the group shown below, downstream requests to Metapi for the claude-opus-4-6 model will be intelligently routed to a model from the matching candidates. The mapping is shown in the logs.** ![Route group example](./screenshots/route-group.png)
+- **Create groups to match and redirect upstream models. If you create the group shown below, downstream requests to Metapi for the claude-opus-4-6 model will be intelligently routed to a match from the sample set. The mapping is visible in the logs.** ![Route group example](./screenshots/route-group.png)
 
-- **The usage logs show the model requested by the downstream client and the model actually assigned to serve the request.**
+- **The usage logs show the model requested downstream and the model actually assigned for downstream use.**
 
   ![Model mapping in logs](./screenshots/proxy-logs-mapping.png)
 
-### Step 5: Verify the proxy {#步骤-5-验证代理}
+Expand the usage logs to see the protocols used by the client and upstream, as well as the actual transport method. “Converted” in the list indicates that the protocol changed. For example, a Responses request routed to Messages displays this marker, while switching from HTTP to SSE within the same protocol does not. If a request uses streaming but receives a JSON error before streaming begins, the client column shows HTTP and the stream end reason is left blank. If the stream is interrupted after it begins, it still shows SSE.
 
-Choose the verification entry point based on how you’re running the application:
+The send count includes model requests resent within the same attempt for upstream compatibility; channel switches are counted separately. If a Codex WebSocket request has been sent but produces no output before switching to HTTP, its send count is combined only if it continues on the same channel and account. If the channel or account changes, or no channel is available, the log undercounts the earlier WebSocket send. These fields are left blank in older logs that lack this information. If an error is too long and adding protocol information would exceed the database length limit, the original error is preserved.
 
-| Run mode | Admin interface | Proxy API base URL |
-|----------|----------|----------------|
+The new management console’s log search can still match clients, sessions, API paths, usage sources, and error details. Newly added protocol records are not included in keyword matching. Summary views and CSV exports use the same search criteria as the list.
+
+In the new management console’s Model Hub, open a model’s details to see how many available channels support, have unknown support for, or do not support each client protocol. “Unknown” means there is not yet clear evidence. A successful Responses request that calls a Messages endpoint can also provide evidence that the model supports Messages for that account. Invalid parameters, a nonexistent model, or a mismatched request content type will not cause a channel to be marked as unsupported. This statistic does not send any additional requests upstream or change routing order.
+
+After you replace an account’s credentials, call results associated with the old identity are no longer included in the statistics. Endpoint selection and channel statistics use only valid endpoint declarations for the current identity. Even if the old identity’s price catalog returns later, it will not override the new declaration.
+
+### Step 5: Verify the Proxy {#步骤-5-验证代理}
+
+Choose a verification entry point based on how you run the app:
+
+| Run mode | Management interface | Proxy API base URL |
+|----------|----------------------|--------------------|
 | Docker / Docker Compose | `http://localhost:4000` | `http://localhost:4000` |
 | Local development | `http://localhost:5173` | `http://localhost:4000` |
-| Desktop version | Use the desktop window directly | Default: `http://127.0.0.1:4000`; if `METAPI_DESKTOP_SERVER_PORT` is set, use the actual port shown in the logs. For other devices on the LAN, use the current machine’s IP address and the same port. |
+| Desktop | Use the desktop window directly | `http://127.0.0.1:4000` by default; if `METAPI_DESKTOP_SERVER_PORT` is set, use the actual port shown in the logs. For other devices on your local network, use the current machine’s IP address with the same port. |
 
-In [Client Integration → Quick Self-Check](./client-integration.md#快速自检), replace the domain with the corresponding proxy API address from the table above, then use your own downstream key to test the model list and chat.
+In [Client Integration → Quick Self-Check](./client-integration.md#快速自检), replace the domain with the proxy API base URL from the table above. Use your own downstream API key to test the model list and a conversation.
 
-### Desktop version: Use port 4000 by default for verification {#桌面版-默认直接用-4000-验证}
+### Desktop: Verify on Port 4000 by Default {#桌面版-默认直接用-4000-验证}
 
-Open `Open Logs Folder` from the tray menu and look in the latest logs for startup information similar to the following:
+Open `Open Logs Folder` from the tray menu and look for startup information like the following in the latest logs:
 
 ```text
 Dashboard: http://127.0.0.1:4000
 Proxy API: http://127.0.0.1:4000/v1/chat/completions
 ```
 
-If `METAPI_DESKTOP_SERVER_PORT` is set, use the actual port shown in the logs. To verify from another device on the LAN, replace `127.0.0.1` with this machine’s LAN IP address, and make sure the firewall allows traffic on that port.
+If `METAPI_DESKTOP_SERVER_PORT` is set, use the actual port shown in the logs. To verify from another device on your local network, replace `127.0.0.1` with this machine’s local network IP address, and make sure the firewall allows traffic on that port.
 
 ## Next Steps {#下一步}
 
-- [Upstream Integration](./upstream-integration.md) — Which upstreams the current code supports and which connection segment to use by default
+- [Upstream Integration](./upstream-integration.md) — Which upstreams are supported by the current code, and which connection segment to use by default
 - [Deployment Guide](./deployment.md) — Reverse proxy, HTTPS, and upgrade strategy
-- [Configuration](./configuration.md) — Environment variables and route parameters in detail
+- [Configuration](./configuration.md) — Detailed environment variables and routing parameters
 - [Client Integration](./client-integration.md) — Connect Open WebUI, Cherry Studio, and other clients
