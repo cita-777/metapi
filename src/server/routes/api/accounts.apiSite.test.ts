@@ -77,7 +77,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       tokenType: 'apikey',
       modelCount: 1,
     });
-    expect(getModelsMock).toHaveBeenCalledWith('https://api.example.com', 'sk-nihao', undefined, undefined, site.url);
+    expect(getModelsMock).toHaveBeenCalledWith('https://api.example.com', 'sk-nihao', undefined, undefined, site);
     expect(verifyTokenMock).not.toHaveBeenCalled();
   });
 
@@ -124,8 +124,8 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       tokenType: 'apikey',
       modelCount: 1,
     });
-    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api-a.example.com', 'sk-rotate', undefined, undefined, site.url);
-    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api-b.example.com', 'sk-rotate', undefined, undefined, site.url);
+    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api-a.example.com', 'sk-rotate', undefined, undefined, site);
+    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api-b.example.com', 'sk-rotate', undefined, undefined, site);
 
     const endpoints = await db.select().from(schema.siteApiEndpoints).all();
     const firstEndpoint = endpoints.find((item) => item.url === 'https://api-a.example.com');
@@ -157,7 +157,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     expect(response.statusCode).toBe(422);
     expect(response.json()).toEqual({ message });
     expect(getModelsMock.mock.calls.map(([url]) => url)).toEqual(urls);
-    expect(getModelsMock.mock.calls.map((call) => call[4])).toEqual([site.url, site.url]);
+    expect(getModelsMock.mock.calls.map((call) => call[4])).toEqual([site, site]);
     const [first, second] = await db.select().from(schema.siteApiEndpoints).orderBy(schema.siteApiEndpoints.sortOrder).all();
     expect(first.cooldownUntil).toBeTruthy();
     expect(first.lastFailureReason).toContain('HTTP 503');
@@ -253,7 +253,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     expect(response.json()).toMatchObject({
       tokenType: 'apikey',
     });
-    expect(getModelsMock).toHaveBeenCalledWith('https://api.example.com', 'sk-nihao-create', undefined, undefined, site.url);
+    expect(getModelsMock).toHaveBeenCalledWith('https://api.example.com', 'sk-nihao-create', undefined, undefined, site);
   });
 
   it('rotates API key account creation across configured ai endpoints after a retryable failure', async () => {
@@ -297,8 +297,8 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     expect(response.json()).toMatchObject({
       tokenType: 'apikey',
     });
-    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api-create-a.example.com', 'sk-nihao-create-rotate', undefined, undefined, site.url);
-    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api-create-b.example.com', 'sk-nihao-create-rotate', undefined, undefined, site.url);
+    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api-create-a.example.com', 'sk-nihao-create-rotate', undefined, undefined, site);
+    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api-create-b.example.com', 'sk-nihao-create-rotate', undefined, undefined, site);
   });
 
   it('supports batch creating multiple API key connections for one site', async () => {
@@ -342,8 +342,8 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       createdCount: 2,
       failedCount: 0,
     });
-    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api.example.com', 'sk-batch-a', undefined, undefined, site.url);
-    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api.example.com', 'sk-batch-b', undefined, undefined, site.url);
+    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api.example.com', 'sk-batch-a', undefined, undefined, site);
+    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api.example.com', 'sk-batch-b', undefined, undefined, site);
 
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toHaveLength(2);
@@ -389,8 +389,8 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       createdCount: 2,
       failedCount: 0,
     });
-    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api.example.com', 'sk-array-a', undefined, undefined, site.url);
-    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api.example.com', 'sk-array-b', undefined, undefined, site.url);
+    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api.example.com', 'sk-array-a', undefined, undefined, site);
+    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api.example.com', 'sk-array-b', undefined, undefined, site);
 
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toHaveLength(2);

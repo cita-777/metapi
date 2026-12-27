@@ -1,5 +1,5 @@
 import { prepareOriginalRequest, type ProxyPost } from '../originalRequest.js';
-import { isDirectGeminiFamilyPlatform, supportsPublicGeminiModelList } from '../../services/channelProtocolSupport.js';
+import { isDirectGeminiFamilyPlatform } from '../../services/channelProtocolSupport.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
@@ -14,7 +14,7 @@ import { tokenRouter } from '../../services/tokenRouter.js';
 import * as routeRefreshWorkflow from '../../services/routeRefreshWorkflow.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
-import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
+import { resolveChannelProxyUrl } from '../../services/siteProxy.js';
 import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
@@ -148,7 +148,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
     while (retryCount <= getProxyMaxChannelRetries()) {
       const source = await selectGeminiListSource(candidates, policy, excludeChannelIds, forcedChannelId, page);
       // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
-      const localPage = source && !supportsPublicGeminiModelList(source.selected.site.platform)
+      const localPage = source && !source.init
         ? await readRouteAwareGeminiModels(candidates, policy, Number(query.pageSize), page && 'offset' in page ? page : undefined)
         : null;
       if (!source || (!page && localPage?.models.length === 0)) {
@@ -161,7 +161,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }
-      const { model, selected } = source;
+      const { selected } = source;
       excludeChannelIds.push(selected.channel.id);
       await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
         stickySessionKey: null,
@@ -178,7 +178,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         if (localPage) {
           const payload = {
             models: localPage.models,
-            ...(localPage.next ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, localPage.next) } : {}),
+            ...(localPage.next ? { nextPageToken: pages.save(apiVersion, keyId, source, localPage.next) } : {}),
           };
           await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
             decisionSummary: {
@@ -200,9 +200,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           if (query.pageSize !== undefined) url.searchParams.set('pageSize', query.pageSize);
           if (pinned) url.searchParams.set('pageToken', pinned.upstreamToken);
           targetUrl = url.origin + url.pathname;
-          return fetch(url.href, withSiteRecordProxyRequestInit(selected.site, {
-            method: 'GET', headers: { 'x-goog-api-key': selected.tokenValue },
-          }, resolveChannelProxyUrl(selected.site, selected.account.extraConfig)));
+          return fetch(url.href, source.init);
         }, pinned?.baseUrl);
         const text = await readRuntimeResponseText(upstream);
         await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
@@ -245,7 +243,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         const { models, nextPageToken } = await filterGeminiListedModels(parseJsonSafe(text), policy);
         const filtered = {
           models,
-          ...(nextPageToken ? { nextPageToken: pages.save(apiVersion, keyId, model, selected, {
+          ...(nextPageToken ? { nextPageToken: pages.save(apiVersion, keyId, source, {
             baseUrl, upstreamToken: nextPageToken,
           }) } : {}),
         };

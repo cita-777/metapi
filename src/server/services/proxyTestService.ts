@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { fetch, File as UndiciFile, FormData as UndiciFormData } from 'undici';
 import { config } from '../config.js';
 import { isRecord } from '../shared/values.js';
+import { cancelReaderOnAbort } from '../shared/async.js';
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../proxy-core/executors/types.js';
 import {
   normalizeForcedChannelId,
@@ -645,6 +646,7 @@ export async function sendBufferedEnvelope(
   forceStream = false,
   request?: FastifyRequest,
 ) {
+  if (request?.raw.aborted || reply.raw.destroyed) return;
   const controller = new AbortController();
   const abort = () => controller.abort();
   const close = () => { if (!reply.raw.writableEnded) abort(); };
@@ -673,6 +675,7 @@ export async function sendStreamingEnvelope(
   reply: FastifyReply,
   forceStream = true,
 ) {
+  if (request.raw.aborted || reply.raw.destroyed) return;
   const controller = new AbortController();
   const abortUpstream = () => {
     try {
@@ -741,6 +744,7 @@ export async function sendStreamingEnvelope(
   try {
     if (reader) {
       const streamReader = reader;
+      cancelReaderOnAbort(streamReader, controller.signal);
       try {
         while (true) {
           const { done, value } = await streamReader.read();

@@ -1,5 +1,6 @@
 import '../../test-fixtures/isolatedDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { once } from 'node:events';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -351,6 +352,38 @@ describe('testRoutes proxy tester transport', () => {
     expect(response.payload).toBe('data: line one\ndata: line two\ndata: \n\ndata: [DONE]\n\n');
   });
 
+  it.each([true, false])('操练场开始转发前客户端已断开时不再发送回环请求，流式 %s', async (stream) => {
+    const { sendStreamingEnvelope, sendBufferedEnvelope, validateProxyEnvelope } = await import('../../services/proxyTestService.js');
+    const waiting = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    const server = Fastify({ forceCloseConnections: true });
+    server.post('/test', async (request, reply) => {
+      const envelope = validateProxyEnvelope({ path: '/v1beta/models/test:streamGenerateContent', jsonBody: {} }, reply)!;
+      const closed = once(reply.raw, 'close');
+      waiting.resolve();
+      await closed;
+      try {
+        if (stream) await sendStreamingEnvelope(envelope, request, reply);
+        else await sendBufferedEnvelope(envelope, reply, false, request);
+      } finally {
+        finished.resolve();
+      }
+    });
+    fetchMock.mockResolvedValue(Response.json({}));
+    const controller = new AbortController();
+    try {
+      const address = await server.listen({ host: '127.0.0.1', port: 0 });
+      const client = fetch(address + '/test', { method: 'POST', signal: controller.signal });
+      await waiting.promise;
+      controller.abort();
+      await expect(client).rejects.toMatchObject({ name: 'AbortError' });
+      await finished.promise;
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  });
+
   it('cancels and releases SSE readers when stream forwarding fails', async () => {
     const cancel = vi.fn().mockResolvedValue(undefined);
     const releaseLock = vi.fn();
@@ -363,6 +396,7 @@ describe('testRoutes proxy tester transport', () => {
       }),
       body: {
         getReader: () => ({
+          closed: Promise.resolve(),
           read,
           cancel,
           releaseLock,

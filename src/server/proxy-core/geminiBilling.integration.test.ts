@@ -1,8 +1,10 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
+const { fetch: transport } = await vi.importActual<typeof import('undici')>('undici');
 let app: FastifyInstance;
 let upstream: FastifyInstance;
 let database: typeof import('../db/index.js');
@@ -90,6 +92,7 @@ beforeAll(async () => {
   config.port = Number(new URL(address).port);
 });
 beforeEach(async () => {
+  fetchMock.mockReset().mockImplementation(transport);
   requests = 0;
   heldStreamClosed = false;
   const { db, schema } = database;
@@ -126,7 +129,24 @@ it('Gemini 支持下游查询鉴权，遇到跨源重定向不转发请求', asy
   expect(response.statusCode).toBe(502);
 });
 
-it('propagates a real playground stop through loopback, preserves usage and releases the only admission slot', async () => {
+it.each([false, true])('propagates a real playground stop through loopback, preserves usage and releases the only admission slot (detach after headers: %s)', async (detach) => {
+  if (detach) {
+    // 两段 HTTP 仍走回环。模拟 fetch 返回响应头后不再监听外部 signal，正文仍在读取。
+    const cleanup = new AbortController();
+    onTestFinished(() => cleanup.abort());
+    fetchMock.mockImplementation(async (url, init) => {
+      if (!init?.signal || !String(url).includes(':streamGenerateContent')) return transport(url, init);
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      init.signal.throwIfAborted();
+      init.signal.addEventListener('abort', stop);
+      try {
+        return await transport(url, { ...init, signal: AbortSignal.any([controller.signal, cleanup.signal]) });
+      } finally {
+        init.signal.removeEventListener('abort', stop);
+      }
+    });
+  }
   const { db, schema } = database;
   await db
     .update(schema.downstreamApiKeys)

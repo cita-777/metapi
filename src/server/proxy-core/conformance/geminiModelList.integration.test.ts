@@ -311,16 +311,15 @@ it('通配路由不再发现当页模型时跳过该名称，保留后续游标'
 
 it('本地游标共享名称数组，绑定密钥和 API 版本，最多保留 1024 条且 10 分钟过期', async () => {
   const { keyId } = await manualRoute('new-api', names);
-  const { tokenRouter } = await import('../../services/tokenRouter.js');
-  const { createGeminiModelPages, readRouteAwareGeminiModels } = await import('../surfaces/geminiModelList.js');
-  const selected = await tokenRouter.previewSelectedChannel(names[0]);
+  const { createGeminiModelPages, readRouteAwareGeminiModels, selectGeminiListSource } = await import('../surfaces/geminiModelList.js');
+  const source = await selectGeminiListSource(names, EMPTY_DOWNSTREAM_ROUTING_POLICY, [], null);
   const first = await readRouteAwareGeminiModels(names, EMPTY_DOWNSTREAM_ROUTING_POLICY, 1);
   expect(first.next?.names).toEqual(names);
   const second = await readRouteAwareGeminiModels([], EMPTY_DOWNSTREAM_ROUTING_POLICY, 1, first.next);
   expect(second.next?.names).toBe(first.next?.names);
 
   const pages = createGeminiModelPages();
-  const save = () => pages.save('v1beta', keyId, names[0], selected!, first.next!);
+  const save = () => pages.save('v1beta', keyId, source!, first.next!);
   const oldest = save();
   for (let index = 1; index < 1024; index++) save();
   expect(pages.read(oldest, 'v1beta', keyId)).toBeDefined();
@@ -332,6 +331,40 @@ it('本地游标共享名称数组，绑定密钥和 API 版本，最多保留 1
   try {
     expect(pages.read(latest, 'v1beta', keyId)).toBeUndefined();
   } finally { now.mockRestore(); }
+});
+
+it.each([
+  { override: true, nextKey: 'changed-secret', restart: true },
+  { override: false, nextKey: 'first-secret', restart: true },
+  { override: true, nextKey: 'first-secret', restart: false },
+])('原生列表按实际发出的 Key 复核游标，覆盖 $override，重新分页 $restart', async ({ override, nextKey, restart }) => {
+  const { db, schema, list } = await manualRoute('gemini');
+  const configure = async (key: string, enabled: boolean, trace: string) => {
+    await db.update(schema.sites).set({
+      customHeaders: JSON.stringify({ 'X-Goog-Api-Key': key, 'X-Trace': trace }),
+      customHeadersOverrideRequestHeaders: enabled,
+    }).run();
+  };
+  await configure('first-secret', true, 'first');
+  nativeList.mockReturnValueOnce({ body: { models: [nativeModel], nextPageToken: 'upstream-page' } });
+  const first = await (await list()).json();
+  expect(first.nextPageToken).toEqual(expect.any(String));
+  expect(JSON.stringify(first)).not.toMatch(/first-secret|upstream-page/);
+  expect(nativeList.mock.calls[0][2]).toBe('first-secret');
+
+  await configure(nextKey, override, 'second');
+  const response = await list('?pageToken=' + first.nextPageToken);
+  expect(response.status).toBe(restart ? 503 : 200);
+  const body = await response.text();
+  expect(body).not.toMatch(/first-secret|changed-secret|upstream-page/);
+  if (restart) {
+    expect(body).toContain('Restart pagination');
+    expect(nativeList).toHaveBeenCalledTimes(1);
+  } else {
+    expect(nativeList.mock.calls[1]).toEqual([{ pageToken: 'upstream-page' }, '0', 'first-secret']);
+  }
+  expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ failCount: 0, lastFailAt: null, cooldownUntil: null });
+  expect(refresh).not.toHaveBeenCalled();
 });
 
 it.each([400, 422])('原生列表拒绝 pageSize 时透传 %i，不重试也不冷却通道', async (status) => {

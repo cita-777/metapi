@@ -1,4 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { once } from 'node:events';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
@@ -317,9 +318,7 @@ describe('siteProxy', () => {
     const siteUrl = origin + '/v1beta/openai';
     const proxy = await startRecordingProxy(origin, via === 'system' ? 'system' : 'site', tunnels);
     const account = via === 'account' ? await startRecordingProxy(origin, 'account', tunnels) : null;
-    if (via === 'system') {
-      await db.insert(schema.settings).values({ key: 'system_proxy_url', value: JSON.stringify(proxy) }).run();
-    }
+    if (via === 'system') withConfig({ systemProxyUrl: proxy });
     await db.insert(schema.sites).values([{
       name: 'configured', platform: 'gemini', url: siteUrl,
       proxyUrl: via === 'system' ? null : proxy, useSystemProxy: via === 'system',
@@ -328,7 +327,9 @@ describe('siteProxy', () => {
     }, {
       name: 'other', platform: 'gemini', url: origin + '/v1beta', customHeaders: '{"x-site":"other"}',
     }]).run();
-    const models = await withAccountProxyOverride(account, () => new GeminiAdapter().getModels(siteUrl, 'fixture'));
+    const site = (await db.select().from(schema.sites).all()).find((row) => row.url === siteUrl)!;
+    const models = await withAccountProxyOverride(account, () =>
+      new GeminiAdapter().getModels(siteUrl, 'fixture', undefined, undefined, site));
     expect(models).toEqual(['first', 'second']);
     expect(calls.map(({ path }) => path)).toEqual(['/v1beta/openai/models', '/v1beta/models', '/v1beta/models?pageToken=next']);
     expect(tunnels).toEqual(Array(3).fill(via + ' ' + new URL(origin).host));
@@ -353,28 +354,44 @@ describe('siteProxy', () => {
       { name: 'other', platform: 'gemini', url: url + '/openai',
         customHeaders: '{"authorization":"Bearer other"}', customHeadersOverrideRequestHeaders: true },
     ]).run();
-    expect(await new GeminiAdapter().getModels(url, 'fixture')).toEqual(['test']);
+    const site = (await db.select().from(schema.sites).all()).find((row) => row.url === url)!;
+    expect(await new GeminiAdapter().getModels(url, 'fixture', undefined, undefined, site)).toEqual(['test']);
     expect(calls).toEqual([
       ['/v1beta/models', undefined, 'fixture'],
       ['/v1beta/openai/models', 'Bearer fixture', undefined],
     ]);
   });
 
-  it('Gemini 验证 Key 时由地址池选择请求地址，仍用原站点的网关凭据', async () => {
+  it.each(['gemini', 'openai'])('同网址先插入 %s 时，Gemini 备用地址和自动验证都只用所选站点的代理和请求头', async (first) => {
     const { GeminiAdapter } = await import('./platforms/gemini.js');
     const { getModelsWithSiteApiEndpointPool } = await import('./manualAccountCreationService.js');
+    const { prepareAccountTokenVerification } = await import('./accountTokenVerification.js');
+    const tunnels: string[] = [];
     const calls: Array<[string, string | string[] | undefined]> = [];
     const origin = await listenLoopback(createServer((req, res) => {
       calls.push([req.url!, req.headers['x-api-key']]);
+      res.setHeader('connection', 'close');
       res.end(req.url === '/v1beta/openai/models' ? '{"data":[]}' : '{"models":[{"name":"models/test"}]}');
     }));
-    await db.insert(schema.sites).values({
-      name: 'gemini', platform: 'gemini', url: origin + '/console', customHeaders: '{"x-api-key":"gateway"}',
-    }).run();
-    const [site] = await db.select().from(schema.sites).all();
+    const rows = [];
+    for (const platform of [first, first === 'gemini' ? 'openai' : 'gemini']) {
+      rows.push({
+        name: platform, platform, url: origin + '/console',
+        proxyUrl: await startRecordingProxy(origin, platform, tunnels),
+        customHeaders: JSON.stringify({ 'x-api-key': platform + '-gateway' }),
+      });
+    }
+    await db.insert(schema.sites).values(rows).run();
+    const site = (await db.select().from(schema.sites).all()).find((row) => row.platform === 'gemini')!;
     await db.insert(schema.siteApiEndpoints).values({ siteId: site.id, url: origin + '/v1beta/openai' }).run();
-    expect(await getModelsWithSiteApiEndpointPool(site, new GeminiAdapter(), 'fixture')).toEqual(['test']);
-    expect(calls).toEqual([['/v1beta/openai/models', 'gateway'], ['/v1beta/models', 'gateway']]);
+    const adapter = new GeminiAdapter();
+    expect(await getModelsWithSiteApiEndpointPool(site, adapter, 'fixture')).toEqual(['test']);
+    expect(await prepareAccountTokenVerification(site, adapter, 'fixture').verifyPreview()).toMatchObject({ models: ['test'] });
+    expect(calls).toEqual([
+      ['/v1beta/openai/models', 'gemini-gateway'], ['/v1beta/models', 'gemini-gateway'],
+      ['/console/v1beta/models', 'gemini-gateway'],
+    ]);
+    expect(tunnels).toEqual(Array(3).fill('gemini ' + new URL(origin).host));
   });
 
   it('merges site custom headers from site records even without cache lookup', async () => {

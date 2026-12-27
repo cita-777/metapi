@@ -384,7 +384,7 @@ describe('accounts verify-token shield detection', () => {
       method: 'POST', url: '/api/accounts/verify-token',
       payload: { siteId: site.id, accessToken: 'fixture-key', credentialMode: 'apikey', proxyUrl },
     });
-    expect(getModelsMock).toHaveBeenCalledWith(endpoint, 'fixture-key', undefined, undefined, site.url);
+    expect(getModelsMock).toHaveBeenCalledWith(endpoint, 'fixture-key', undefined, undefined, site);
     expect(response.json()).toMatchObject(status === 200
       ? { success: false, needsUserId: true }
       : { success: false, message: 'API Key 无效' });

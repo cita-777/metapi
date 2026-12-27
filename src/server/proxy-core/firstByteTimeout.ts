@@ -1,5 +1,5 @@
 import { Headers, Response } from 'undici';
-import { withTimeout } from '../shared/async.js';
+import { cancelReaderOnAbort, withTimeout } from '../shared/async.js';
 import type { RuntimeResponse } from './executors/types.js';
 import { combineRequestSignal } from './logicalRequestLifecycle.js';
 
@@ -50,6 +50,7 @@ function buildReplayResponse<T extends RuntimeResponse>(
   response: T,
   reader: ReadableStreamDefaultReader<Uint8Array>,
   firstChunk: ReadableStreamReadResult<Uint8Array>,
+  signal?: AbortSignal,
 ): T {
   let firstChunkDelivered = false;
   let readerReleased = false;
@@ -79,6 +80,7 @@ function buildReplayResponse<T extends RuntimeResponse>(
       try {
         const next = await reader.read();
         if (next.done) {
+          signal?.throwIfAborted();
           controller.close();
           releaseReader();
           return;
@@ -132,7 +134,8 @@ export async function fetchWithObservedFirstByte<T extends Response>(
     : null;
 
   try {
-    const pending = dispatch(combineRequestSignal(controller?.signal));
+    const signal = combineRequestSignal(controller?.signal);
+    const pending = dispatch(signal);
     const dispatched = timeoutPromise
       ? await Promise.race([pending, timeoutPromise])
       : await pending;
@@ -150,6 +153,7 @@ export async function fetchWithObservedFirstByte<T extends Response>(
     }
 
     const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+    cancelReaderOnAbort(reader, signal);
     const firstChunk = timeoutPromise
       ? await Promise.race([reader.read(), timeoutPromise])
       : await reader.read();
@@ -157,7 +161,11 @@ export async function fetchWithObservedFirstByte<T extends Response>(
       await cancelReaderQuietly(reader);
       return buildObservedTimeoutResponse(timeoutMs, response) as T;
     }
-    return setObservedResponseMeta(buildReplayResponse(response, reader, firstChunk), {
+    if (firstChunk.done && signal?.aborted) {
+      reader.releaseLock();
+      throw signal.reason;
+    }
+    return setObservedResponseMeta(buildReplayResponse(response, reader, firstChunk, signal), {
       firstByteLatencyMs: Math.max(0, Date.now() - startedAtMs),
       timedOutBeforeFirstByte: false,
     });
