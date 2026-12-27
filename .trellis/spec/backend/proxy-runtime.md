@@ -29,13 +29,17 @@ Gemini 列表从可见路由和已发现模型选择来源，逐页复核密钥�
 
 ### 入口
 
-`proxyAuthMiddleware` 在 `onRequest` 鉴权。带编码的 JSON 请求在 `preParsing` 解码，沿用 Fastify 的 JSON 解析器和原型键策略。`preValidation` 更新长度后，`consumeDeferredProxyRequest` 用首次通过的令牌复查来源和密钥 ID。两者都一致时采用最新策略，托管密钥通过状态、有效期和额度检查后才计一次。
+`proxyAuthMiddleware` 在 `onRequest` 鉴权。带编码的 JSON 请求在 `preParsing` 处理，沿用 Fastify 的 JSON 解析器和原型键策略。`preValidation` 处理头部后，`consumeDeferredProxyRequest` 用首次通过的令牌重新鉴权，再比对来源和密钥 ID。两者都一致时采用最新策略，托管密钥才计一次。
+
+若上传期间令牌改绑，先检查新密钥。停用、过期或额度耗尽时返回对应鉴权错误（如 403）。新密钥通过鉴权后，若身份与首次鉴权不同则返回 401。两种情况均不计次、不转发。
 
 配置了 `proxyGlobalConcurrencyLimit` 或 `proxyRequestTimeoutSec` 时，`beginEncodedRequest` 在创建解码器之前申请逻辑请求名额并开始计时。处理器复用该请求及其截止时间，接收复查后的鉴权上下文。两项均关闭或没有编码头时，仍从处理器开始管理生命周期。WebSocket 转 HTTP 的内部请求复用外层生命周期和鉴权结果。
 
 ### 字节与头部
 
-`Content-Type: application/json` 有编码时，复用 `shared/contentEncoding.ts` 的解析与解码器选择。按逆序流式处理，原始输入和每层输出各自受 `request.routeOptions.bodyLimit` 限制。返回流的 `receivedEncodedLength` 用于核对上传长度。成功后清除旧编码与分块传输头，按解码字节更新 `content-length`。
+`Content-Type: application/json` 有编码时，复用 `shared/contentEncoding.ts` 的解析与解码器选择。`Content-Encoding: identity` 不创建解码器，只删除 `Content-Encoding`，保留原有的 `Transfer-Encoding` 和 `Content-Length`。
+
+实际解码时按逆序流式处理，原始输入和每层输出各自受 `request.routeOptions.bodyLimit` 限制。返回流的 `receivedEncodedLength` 用于核对上传长度。仅在实际解码成功后清除 `Content-Encoding` 和 `Transfer-Encoding`，按解码后的字节数更新 `Content-Length`。
 
 调试会话和每次上游尝试共用 `serializeTraceRequestHeaders`，在截断和写库前过滤 `X-Metapi-*` 及凭据类请求头。与协议头透传共用 `shared/headers.ts` 的 `isCredentialHeader`，忽略大小写，覆盖 `Authorization`、`Cookie` 及带协议前缀的密钥和令牌。调试地址和路径中的 `key` 查询值清空，保留其余参数。只处理写入副本，转发内容不变，历史记录沿用过期清理。
 
@@ -46,8 +50,8 @@ Gemini 列表从可见路由和已发现模型选择来源，逐页复核密钥�
 | 未通过鉴权 | 保留鉴权错误，不创建解码器 |
 | 全局并发名额已满 | 创建解码器前返回 429 |
 | 上传或解压达到总截止时间 | 返回 504，停止解码，关闭未收完正文的连接 |
-| 令牌来源或密钥 ID 变化 | 401，不转发、不计次 |
 | 密钥已停用、过期或额度耗尽 | 403，不转发、不计次 |
+| 复查鉴权通过，但令牌来源或密钥 ID 变化 | 401，不转发、不计次 |
 | 编码未知 | 415 |
 | 超过 4 层或任一层超出字节限制 | 413，停止全部解码流 |
 | 压缩数据损坏、截断、尾部杂数据或 JSON 无效 | 400 |
