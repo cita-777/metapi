@@ -10,6 +10,7 @@ import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { getAdapter } from './platforms/index.js';
 import type { ApiTokenListObserver } from './platforms/base.js';
 import { prepareAccountTokenVerification } from './accountTokenVerification.js';
+import { AccountVerificationError } from './accountVerificationDiagnostics.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 import { extractBearerToken } from '../shared/headers.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
@@ -31,8 +32,11 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   if (!adapter) throw new ResourceIdentityError(400, `不支持的平台：${site.platform}`);
   const baseExtraConfig = input.updates?.extraConfig === undefined ? account.extraConfig : input.updates.extraConfig;
   const proxyUrl = getProxyUrlFromExtraConfig(baseExtraConfig);
+  const previousUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
+  // New API 用户名末尾的数字不能当成已填写的 ID，否则首次补填会被提示为不匹配。
   const verification = prepareAccountTokenVerification(
-    site, adapter, input.accessToken, input.platformUserId ?? resolvePlatformUserId(account.extraConfig, account.username),
+    site, adapter, input.accessToken, input.platformUserId ?? (adapter.platformName === 'new-api'
+      ? previousUserId : resolvePlatformUserId(account.extraConfig, account.username)),
   );
   // 只有验证时未读取清单才需要回退。读过但无法确认缺失时，保留原 Key。
   let keyRemovedUpstream: boolean | undefined;
@@ -42,13 +46,13 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
       && !tokens.some(({ key }) => normalizeTokenForDisplay(extractBearerToken(key)) === selected);
   };
   const verified = await withAccountProxyOverride(proxyUrl, () => verification.verifyReplacement(onApiTokens)).catch((error: unknown) => {
+    if (error instanceof AccountVerificationError) throw error;
     throw new ResourceIdentityError(400, error instanceof Error ? error.message : '新的 Token 验证失败：请提供可用的 Session Token');
   });
   const managed = usesManagementKey(site.platform);
   if (managed && verified.tokenType !== 'session') throw new ResourceIdentityError(400, '这是普通 API Key，请切换到 API Key 模式');
   if (verified?.tokenType !== 'session') throw new ResourceIdentityError(400, '新的 Token 验证失败：请提供可用的 Session Token');
   const username = verified.userInfo?.username?.trim() || account.username;
-  const previousUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
   const platformUserId = resolveVerifiedPlatformUserId(verified.platformUserId, input.platformUserId ?? previousUserId, username);
   const samePrincipal = managed
     ? !!verified.managementPrincipal && parseRecordOrEmpty(account.extraConfig).managementPrincipal === verified.managementPrincipal

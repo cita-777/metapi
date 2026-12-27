@@ -33,6 +33,10 @@ OpenRouter 新增连接自动创建和令牌页新建模型 Key 都要求 UUID �
 
 新建与重绑必须保存 NewAPI 验证成功响应中的 `platformUserId`，不能用旧配置或用户名后缀覆盖权威 ID。
 
+New API 旧版访问令牌和会话验证共用 `prepareAccountTokenVerification`。适配器不枚举常见 ID，验证和其他面板操作仅从凭据本身解析候选，使用前必须通过站点验证。换绑可用显式输入或已保存的 ID，不把用户名后缀当作已填写的 ID。未提供 ID 时省略请求头，诊断也不发送占位值。Bearer 要求 ID 时仍须允许可用的 Cookie 或解析出的 ID 通过验证。
+
+新建、单独验证、换绑、更换凭据和切换连接身份共用 `accountVerificationDiagnostics` 的分类和提示。适配器已确认原因时不重复诊断。验证超时先采用本次已收到的回执，身份已确认后再读取 Key 超时仍提示超时，尚无结论时才用同一代理补查。V2g 直接根据响应标记显示平台用户 ID 输入框，旧版添加接口仅返回 `requiresVerification` 时才补调验证。
+
 同一身份只换登录凭据时，复用验证回调提供的清单，未提供时可回退调用 `getApiTokens`。仅当适配器明确给出 `canConfirmAbsence === true` 且清单中确实没有原 Key，才用站点返回的可用 Key 替换它。读取失败或没有完整性信息时保留原选择。不得按条数推断完整性。用户明确填写、清空 Key 或迁移身份仍按原流程处理。
 
 通用 New API 先用当前凭据和用户 ID 请求 `GET /api/user/checkin?month=YYYY-MM`。共享的 `readNewApiCheckinStatus` 只接受布尔类型的 `data.stats.checked_in_today` 和 `data.checked_in`。两值冲突时停止。已签到按今日已签到处理，关闭签到按跳过处理。状态接口存在时，只有查询明确拒绝凭据才可改用同一 ID 的其他凭据形式。全部被拒时尚未提交，允许按原规则自动重登一次，再用新凭据重新查询。确认已签则不提交，未签只提交一次。提交被拒后不重登、不重发。用户 ID 不匹配、超时、网络异常、无法处理的验证页、429 和 5xx 均不提交。
@@ -96,6 +100,8 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 | 更新 API Key 或 Session 时明确要求 `disabled` | 保存为停用，不发现模型 |
 | 过期连接的新 Session 验证失败 / 新 API Key 模型发现失败 | 前者保留原凭据，后者保留新 Key；均保持 `expired` |
 | New-Api-User 不匹配或签到缺少 Cookie | 提示配置/会话上下文问题，不直接认定 Token 过期 |
+| New API 要求提供用户 ID，或未提供 ID 时反馈不匹配 | `needsUserId: true`，保留凭据供补填后重试 |
+| New API 反馈已填写的 ID 不匹配 | `invalidUserId: true`。明确无效的访问令牌不返回这两个标记 |
 | New API 已签到或明确回复重复签到 | 成功，奖励为 `0`，不按余额差额推断 |
 | New API 绑定身份不符或状态字段冲突 | 不提交，保留人工验证、接口不支持和凭据失效的独立分类 |
 | New API 站点级访问令牌签到被拒 | 明确过期或已失效时标为 `expired`，普通 403、请求编号 401 与 `ACCESS_TOKEN_SCOPE_DENIED` 不使连接过期。只记录固定提示，不回显上游正文 |
@@ -114,6 +120,7 @@ Codex 转发与额度探测共用 `src/server/shared/codexClientIdentity.ts` 的
 
 - `accounts.proxyUrl.test.ts`：代理实际 dispatcher URL、验证/登录/创建/后台初始化/诊断、空值继承与非法值拒绝。
 - `newApi.test.ts`、`accounts.rebind-session.test.ts`：认证 ID 从 adapter 到持久化。
+- `newApiProtocol.test.ts`、`accountVerificationDiagnostics.test.ts`、`accounts.newApiUserId.test.ts`、`ConnectionEditor.credentials.test.tsx`：请求次数、候选 ID 来源、Cookie 回退、超时诊断和补填重试。
 - `platforms/newApiCheckin.test.ts`、`checkinService.autoRelogin.test.ts`、`manualCheckinReminderService.test.ts` 检查两种签到状态、旧协议、读写次数、凭据和 ID、奖励、人工验证与历史记录。
 - `accounts.newApiAccessToken.test.ts`、`newApi.boundProfile.test.ts`、`checkinService.newApiAccessToken.test.ts` 覆盖验证次数、换绑、Key 和模型读取、单次提交与奖励落库。
 - `accountCredentialUpdateService.test.ts`、`accounts.newApiAccessToken.test.ts` 验证单页 10 条可确认缺失、两页合计 101 条未命中仍保留原 Key。`accounts.apiSite.test.ts`、`accountTokens.upstream.test.ts` 核对 422、端点切换与原数据不变。

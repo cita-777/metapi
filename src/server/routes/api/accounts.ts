@@ -35,7 +35,6 @@ import { appendSessionTokenRebindHint } from "../../services/alertRules.js";
 import {
   parseSiteProxyUrlInput,
   withAccountProxyOverride,
-  withSiteRecordProxyRequestInit,
 } from "../../services/siteProxy.js";
 import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
 import {
@@ -59,8 +58,8 @@ import {
   requireSiteApiBaseUrl,
 } from "../../services/siteApiEndpointService.js";
 import {
-  diagnoseAccountVerificationFailure,
-  type AccountVerificationFailureReason,
+  AccountVerificationError,
+  isVerificationTimeoutError,
 } from "../../services/accountVerificationDiagnostics.js";
 import {
   buildBatchApiKeyConnectionName,
@@ -176,24 +175,6 @@ function summarizeAccountHealthRefresh(results: AccountHealthRefreshResult[]) {
     failed: results.filter((item) => item.status === "failed").length,
     skipped: results.filter((item) => item.status === "skipped").length,
   };
-}
-
-function isVerificationTimeoutError(error: unknown): boolean {
-  const name =
-    typeof error === "object" && error && "name" in error
-      ? String((error as { name?: unknown }).name || "")
-      : "";
-  const message =
-    typeof error === "object" && error && "message" in error
-      ? String((error as { message?: unknown }).message || "")
-      : String(error || "");
-  const lowered = `${name} ${message}`.toLowerCase();
-  return (
-    lowered.includes("timeout") ||
-    lowered.includes("timed out") ||
-    lowered.includes("abort") ||
-    lowered.includes("超时")
-  );
 }
 
 async function refreshRuntimeHealthForRow(
@@ -321,6 +302,7 @@ export async function accountsRoutes(app: FastifyInstance) {
     try {
       return await changeAccountIdentity(accountId, parsed.data);
     } catch (error) {
+      if (error instanceof AccountVerificationError) return reply.code(422).send(error.response);
       if (error instanceof ResourceIdentityError || error instanceof AccountUpdateConflictError) {
         return reply.code(error.statusCode).send({ message: error.message });
       }
@@ -450,77 +432,15 @@ export async function accountsRoutes(app: FastifyInstance) {
       const misuse = credentialMode === "apikey" ? adapter.describeApiKeyMisuse?.(accessToken) : null;
       if (misuse) return { success: false, message: misuse };
       const verification = prepareAccountTokenVerification(site, adapter, accessToken, parsedPlatformUserId);
-      const skipRawShieldDetection = normalizedPlatform === "new-api";
-      const diagnoseVerificationFailure = async (
-        options: { useApiEndpointPool?: boolean } = {},
-      ): Promise<AccountVerificationFailureReason> => {
-        if (verification.skipDiagnostics) return null;
-        let diagnosticBaseUrl: string;
-        try {
-          diagnosticBaseUrl = options.useApiEndpointPool
-            ? await requireSiteApiBaseUrl(site)
-            : site.url;
-        } catch {
-          // Endpoint selection failures were historically best-effort
-          // diagnostics; retain the generic verification response.
-          return null;
-        }
-
-        const diagnostic = await diagnoseAccountVerificationFailure({
-          baseUrl: diagnosticBaseUrl,
-          accessToken,
-          platformUserId: parsedPlatformUserId,
-          skipRawShieldDetection,
-          requestInit: (headers, signal) => withSiteRecordProxyRequestInit(site, {
-            headers,
-            signal,
-          }, proxyUrl),
-        });
-        return diagnostic.reason;
-      };
-      const buildVerificationFailureResponse = (
-        failureReason: AccountVerificationFailureReason,
-      ) => {
-        if (failureReason === "needs-user-id") {
-          return {
-            success: false,
-            needsUserId: true,
-            message:
-              "该站点需要填写用户 ID，请补充站点用户 ID 后重试",
-          };
-        }
-
-        if (failureReason === "invalid-user-id") {
-          return {
-            success: false,
-            invalidUserId: true,
-            message:
-              "填写的用户 ID 与当前令牌不匹配，请核对站点用户 ID",
-          };
-        }
-
-        if (failureReason === "shield-blocked") {
-          return {
-            success: false,
-            shieldBlocked: true,
-            message:
-              "该站点开启了反爬验证，请在目标站点创建 API Key 后导入",
-          };
-        }
-
-        return null;
-      };
-
-      if (!hasProvidedUserId && normalizedPlatform === "new-api") {
-        const preflightReason = await diagnoseVerificationFailure({
-          useApiEndpointPool: credentialMode === "apikey",
-        });
-        if (preflightReason === "needs-user-id") {
-          return buildVerificationFailureResponse(preflightReason);
-        }
-      }
-
       if (credentialMode === "apikey") {
+        const diagnoseApiKey = async () => {
+          const baseUrl = await requireSiteApiBaseUrl(site).catch(() => null);
+          return baseUrl ? withAccountProxyOverride(proxyUrl, () => verification.diagnose(baseUrl)) : null;
+        };
+        if (!hasProvidedUserId && normalizedPlatform === "new-api") {
+          const failure = await diagnoseApiKey();
+          if (failure?.reason === "needs-user-id") return failure.response;
+        }
         try {
           const models = await withAccountProxyOverride(proxyUrl, () => getModelsWithSiteApiEndpointPool(
             site,
@@ -549,12 +469,8 @@ export async function accountsRoutes(app: FastifyInstance) {
           };
         } catch (err: any) {
           if (isVerificationTimeoutError(err)) {
-            const failure = buildVerificationFailureResponse(
-              await diagnoseVerificationFailure({
-                useApiEndpointPool: true,
-              }),
-            );
-            if (failure) return failure;
+            const failure = await diagnoseApiKey();
+            if (failure) return failure.response;
           }
           return {
             success: false,
@@ -565,14 +481,9 @@ export async function accountsRoutes(app: FastifyInstance) {
 
       let result;
       try {
-        result = await withAccountProxyOverride(proxyUrl, verification.verify);
+        result = await withAccountProxyOverride(proxyUrl, verification.verifyPreview);
       } catch (err: any) {
-        if (isVerificationTimeoutError(err)) {
-          const failure = buildVerificationFailureResponse(
-            await diagnoseVerificationFailure(),
-          );
-          if (failure) return failure;
-        }
+        if (err instanceof AccountVerificationError) return err.response;
         return {
           success: false,
           message: appendSessionTokenRebindHint(
@@ -607,11 +518,6 @@ export async function accountsRoutes(app: FastifyInstance) {
           models: result.models?.slice(0, 10),
         };
       }
-
-      // Try to explain unknown failures: missing user id vs anti-bot challenge page.
-      const failureReason = await diagnoseVerificationFailure();
-      const failureResponse = buildVerificationFailureResponse(failureReason);
-      if (failureResponse) return failureResponse;
 
       return {
         success: false,
@@ -680,6 +586,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           identityRevision: saved.identityRevision,
         };
       } catch (error) {
+        if (error instanceof AccountVerificationError) return reply.code(400).send(error.response);
         const statusCode = error instanceof Error && 'statusCode' in error ? Number(error.statusCode) : 400;
         return reply.code(statusCode).send({ success: false, message: error instanceof Error ? appendSessionTokenRebindHint(error.message) : 'Token 验证失败' });
       }
@@ -815,6 +722,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         message: created.message,
       };
     } catch (err) {
+      if (err instanceof AccountVerificationError) return reply.code(400).send(err.response);
       if (err instanceof AccountUpdateConflictError) return reply.code(err.statusCode).send({ success: false, message: err.message });
       return reply.code(400).send({
         success: false,
@@ -983,14 +891,19 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
       }
       if (nextAccessToken !== account.accessToken && nextCredentialMode === 'session' && !account.oauthProvider) {
-        const result = await updateAccountSessionCredentials(account, site, {
-          accessToken: nextAccessToken, updates,
-          reactivate: canRecoverExpired,
-          refreshToken: normalizeManagedRefreshToken(body.refreshToken),
-          tokenExpiresAt: normalizeManagedTokenExpiresAt(body.tokenExpiresAt),
-        });
-        if (managed || request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged, ...projectCoverageRefresh(result.convergence.modelRefreshResult) };
-        return result.account;
+        try {
+          const result = await updateAccountSessionCredentials(account, site, {
+            accessToken: nextAccessToken, updates,
+            reactivate: canRecoverExpired,
+            refreshToken: normalizeManagedRefreshToken(body.refreshToken),
+            tokenExpiresAt: normalizeManagedTokenExpiresAt(body.tokenExpiresAt),
+          });
+          if (managed || request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged, ...projectCoverageRefresh(result.convergence.modelRefreshResult) };
+          return result.account;
+        } catch (error) {
+          if (error instanceof AccountVerificationError) return reply.code(400).send(error.response);
+          throw error;
+        }
       }
       if (nextCredentialMode === "apikey" && body.apiToken) {
         const misuse = getAdapter(site.platform)?.describeApiKeyMisuse?.(body.apiToken);

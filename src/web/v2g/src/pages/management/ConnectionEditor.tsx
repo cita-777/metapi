@@ -65,7 +65,7 @@ const MODE_HINTS: Record<string, string> = {
   password: "登录失效时会自动重新登录",
 };
 
-// 服务器用这些标记区分站点拒绝凭据的原因，附带的说明是英文。
+// 根据服务器返回的原因，说明如何在当前表单中重试。
 const SITE_REFUSALS = {
   needsUserId: "这个站点还需要平台用户 ID，请填写后重试",
   invalidUserId: "平台用户 ID 和凭据不匹配，请核对后重试",
@@ -427,6 +427,15 @@ export function ConnectionEditor({
       password: draft.password,
       proxyUrl: proxyUrl || undefined,
     };
+    const explainRefusal = async (error: unknown): Promise<never> => {
+      if (apiKeyMode || !(error instanceof ApiError) || !isRecord(error.payload)) throw error;
+      const payload = error.payload;
+      if (Object.keys(SITE_REFUSALS).some((flag) => payload[flag] === true)) checkCredential(payload);
+      // 兼容只返回通用验证失败标记的旧版添加接口。
+      if (currentAccountId || payload.requiresVerification !== true) throw error;
+      checkCredential(await api.verifyToken(credential, options));
+      throw new Error("凭据没有通过验证，请再试一次");
+    };
 
     if (currentAccountId) {
       const identityCommit = identityChanged
@@ -438,7 +447,7 @@ export function ConnectionEditor({
               operationKey: operationKey.current,
             },
             options,
-          )
+          ).catch(explainRefusal)
         : undefined;
       const discoveryPending = Boolean(
         saved?.discoveryPending || identityCommit || enablesWithoutModels,
@@ -522,7 +531,7 @@ export function ConnectionEditor({
                     : {}),
                 },
                 options,
-              ),
+              ).catch(explainRefusal),
             );
       // 代理等设置先保存，站点验证新凭据时才会用上。
       if (rebindsUserId && !loggedIn) {
@@ -538,7 +547,7 @@ export function ConnectionEditor({
             ),
           },
           options,
-        );
+        ).catch(explainRefusal);
         updated.identityRevision = rebound.identityRevision;
         // 重新绑定会顺带启用连接。
         if (draft.status === "disabled")
@@ -590,17 +599,6 @@ export function ConnectionEditor({
       );
     }
 
-    // 添加接口只说验证失败；验证接口会说明是缺少用户 ID、ID 不匹配，还是站点有防护。
-    const explainRefusal = async (error: unknown): Promise<never> => {
-      const refused =
-        !apiKeyMode &&
-        error instanceof ApiError &&
-        isRecord(error.payload) &&
-        error.payload.requiresVerification === true;
-      if (!refused) throw error;
-      checkCredential(await api.verifyToken(credential, options));
-      throw new Error("凭据没有通过验证，请再试一次");
-    };
     const result = checkCredential(
       draft.mode === "password"
         ? await api.loginManagementAccount({ ...login, ...metadata }, options)

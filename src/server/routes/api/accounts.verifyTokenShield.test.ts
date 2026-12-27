@@ -253,7 +253,7 @@ describe('accounts verify-token shield detection', () => {
   });
 
   it('falls back to needsUserId diagnosis when verifyToken hangs', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     verifyTokenMock.mockImplementationOnce(() => new Promise(() => {}));
     fetchMock.mockResolvedValue({
       text: async () => JSON.stringify({ success: false, message: 'missing New-Api-User' }),
@@ -277,7 +277,8 @@ describe('accounts verify-token shield detection', () => {
       },
     });
 
-    await vi.advanceTimersByTimeAsync(10_100);
+    await vi.waitFor(() => expect(verifyTokenMock).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(10_000);
     const response = await responsePromise;
 
     expect(response.statusCode).toBe(200);
@@ -289,18 +290,10 @@ describe('accounts verify-token shield detection', () => {
     vi.useRealTimers();
   });
 
-  it('short-circuits to needsUserId before heavy verification when probe already confirms it', async () => {
+  it('适配器已经确认需要用户 ID 时不再重复诊断', async () => {
     verifyTokenMock.mockResolvedValueOnce({
-      tokenType: 'session',
-      userInfo: { username: 'should-not-run' },
-      balance: null,
-      apiToken: null,
-    });
-    fetchMock.mockResolvedValue({
-      text: async () => JSON.stringify({ success: false, message: 'missing New-Api-User' }),
-      headers: {
-        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null),
-      },
+      tokenType: 'unknown',
+      failureReason: 'needs-user-id',
     });
 
     const site = await db.insert(schema.sites).values({
@@ -323,7 +316,8 @@ describe('accounts verify-token shield detection', () => {
       success: false,
       needsUserId: true,
     });
-    expect(verifyTokenMock).not.toHaveBeenCalled();
+    expect(verifyTokenMock).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('returns invalidUserId when the provided user id does not match the token', async () => {

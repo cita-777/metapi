@@ -21,6 +21,20 @@ function response(
 }
 
 describe('account verification diagnostics parser', () => {
+  it.each([
+    ['Unauthorized, invalid access token', 'invalid-access-token', 'invalid-access-token'],
+    ['Unauthorized, New-Api-User header not provided', 'needs-user-id', 'needs-user-id'],
+    ['Unauthorized, New-Api-User does not match logged in user', 'needs-user-id', 'invalid-user-id'],
+    ['New-Api-User 与登录用户不匹配', 'needs-user-id', 'invalid-user-id'],
+    ['token mismatch', null, null],
+  ])('按是否提交了用户 ID 判断 %s', (message, missing, supplied) => {
+    const body = JSON.stringify({ success: false, message });
+    const parse = (hasProvidedUserId: boolean) =>
+      parseAccountVerificationFailureReason(body, 'application/json', { hasProvidedUserId, reportInvalidAccessToken: true });
+    expect(parse(false)).toBe(missing);
+    expect(parse(true)).toBe(supplied);
+  });
+
   const cases: Array<{
     name: string;
     body: string;
@@ -96,7 +110,6 @@ describe('account verification diagnostics candidates', () => {
     expect(variants[0]).toEqual({
       Authorization: 'Bearer session=abc',
       'Content-Type': 'application/json',
-      'New-Api-User': '0',
     });
     expect(variants.slice(1)).toEqual([
       {

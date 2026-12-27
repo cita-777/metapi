@@ -18,7 +18,9 @@ vi.mock('../../services/accountMutationWorkflow.js', () => ({
   convergeAccountMutation: mocks.converge, rebuildRoutesBestEffort: vi.fn(),
 }));
 vi.mock('../../services/backgroundTaskService.js', () => ({ startBackgroundTask: mocks.background }));
-vi.mock('../../services/accountVerificationDiagnostics.js', () => ({ diagnoseAccountVerificationFailure: mocks.diagnose }));
+vi.mock(import('../../services/accountVerificationDiagnostics.js'), async (load) => ({
+  ...await load(), diagnoseAccountVerificationFailure: mocks.diagnose,
+}));
 
 describe('account creation proxy configuration', () => {
   let app: FastifyInstance;
