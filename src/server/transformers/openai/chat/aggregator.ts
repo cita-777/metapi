@@ -154,6 +154,7 @@ export function hasIncompleteChatTool(
   context: StreamTransformContext,
   choiceIndex?: number,
 ): boolean {
+  if (context.messageToolInputs?.size) return true;
   for (const choice of state.choices.values()) {
     if (choiceIndex !== undefined && choice.index !== choiceIndex) continue;
     for (const [index, tool] of choice.toolCalls) {

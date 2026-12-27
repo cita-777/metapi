@@ -4,6 +4,7 @@ import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../share
 import {
   normalizeStopReason,
   normalizeUpstreamFinalResponse,
+  orderedContentBlocks,
   stringifyToolInput,
   type NormalizedFinalResponse,
 } from '../../shared/normalized.js';
@@ -71,24 +72,6 @@ function extractToolCallsFromUpstream(payload: unknown): ResponsesToolCall[] {
           : `call_${index}`;
         const name = typeof fn.name === 'string' ? fn.name : '';
         const args = stringifyToolInput(fn.arguments) ?? '';
-        return {
-          id: ensureFunctionCallId(id),
-          name,
-          arguments: args,
-        };
-      })
-      .filter((item): item is ResponsesToolCall => !!item);
-  }
-
-  if (payload.type === 'message' && Array.isArray(payload.content)) {
-    return payload.content
-      .map((item: unknown, index: number) => {
-        if (!isNonNullObject(item) || item.type !== 'tool_use') return null;
-        const id = typeof item.id === 'string' && item.id.trim().length > 0
-          ? item.id
-          : `call_${index}`;
-        const name = typeof item.name === 'string' ? item.name : '';
-        const args = stringifyToolInput(item.input) ?? '';
         return {
           id: ensureFunctionCallId(id),
           name,
@@ -322,6 +305,7 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
   const syntheticOutput = extractSyntheticOutputItemsFromUpstream(upstreamPayload);
   const syntheticUsageDetails = extractSyntheticUsageDetails(upstreamPayload);
   const toolCalls = (() => {
+    if (normalized.contentBlocks) return normalized.toolCalls;
     const extracted = extractToolCallsFromUpstream(upstreamPayload);
     if (extracted.length > 0) return extracted;
     return extractToolCallsFromNormalized(normalized);
@@ -363,40 +347,35 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
     output.push(reasoningItem);
   }
 
-  if ((normalized.content || (!hasToolLikeItem && output.length === 0 && toolCalls.length === 0)) && !hasMessageItem) {
-    const textPart: Record<string, unknown> = {
-      type: 'output_text',
-      text: normalized.content,
-    };
-    if (annotations.length > 0) {
-      textPart.annotations = annotations;
-    }
-    output.push({
-      id: messageId,
-      type: 'message',
-      role: 'assistant',
-      status,
-      content: [textPart],
-    });
-  }
-
-  if (toolCalls.length > 0 && !hasToolLikeItem) {
-    for (const toolCall of toolCalls) {
-      const mcpItem = decodeResponsesMcpCompatToolCall(toolCall.name, toolCall.arguments);
-      if (mcpItem) {
-        output.push(mcpItem);
-        continue;
-      }
-
+  const blocks = orderedContentBlocks({ ...normalized, toolCalls });
+  if (!blocks.length && !output.length) blocks.push({ type: 'text', text: '' });
+  let messageCount = 0;
+  for (const block of blocks) {
+    if (block.type === 'text') {
+      if (hasMessageItem) continue;
+      const textPart: Record<string, unknown> = { type: 'output_text', text: block.text };
+      if (annotations.length > 0 && !messageCount) textPart.annotations = annotations;
       output.push({
-        id: toFunctionCallItemId(toolCall.id),
-        type: 'function_call',
+        id: messageCount ? `${messageId}_${messageCount}` : messageId,
+        type: 'message',
+        role: 'assistant',
         status,
-        call_id: toolCall.id,
-        name: toolCall.name,
-        arguments: toolCall.arguments,
+        content: [textPart],
       });
+      messageCount++;
+      continue;
     }
+    if (hasToolLikeItem) continue;
+    const toolCall = toolCalls[block.index];
+    const mcpItem = decodeResponsesMcpCompatToolCall(toolCall.name, toolCall.arguments);
+    output.push(mcpItem ?? {
+      id: toFunctionCallItemId(toolCall.id),
+      type: 'function_call',
+      status,
+      call_id: toolCall.id,
+      name: toolCall.name,
+      arguments: toolCall.arguments,
+    });
   }
 
   const usagePayload = buildResponsesUsagePayload(usage, syntheticUsageDetails);

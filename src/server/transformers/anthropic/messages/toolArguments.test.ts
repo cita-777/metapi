@@ -473,6 +473,27 @@ it('custom_tool_call 的相邻相同分片收全后输出一次，各完成事�
   expect(toolBlocks(frames)).toEqual([[0, item.input]]);
 });
 
+it.each(['arguments.done', 'output_item.done', 'completed'])('Responses 声明时的空对象不覆盖 %s 才出现的完整参数', (source) => {
+  const item = { ...call, arguments: args };
+  expect(toolBlocks([
+    { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '{}' } },
+    ...(source === 'arguments.done' ? [{ type: 'response.function_call_arguments.done', item_id: call.id, arguments: args }] : []),
+    ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
+    { type: 'response.completed', response: { status: 'completed', output: source === 'completed' ? [item] : [] } },
+  ])).toEqual([[0, args]]);
+});
+
+it('Responses 已交付真实参数后忽略空的完成快照', () => {
+  const item = { ...call, arguments: '{}' };
+  expect(toolBlocks([
+    { type: 'response.output_item.added', output_index: 0, item },
+    { type: 'response.function_call_arguments.delta', item_id: call.id, delta: args },
+    { type: 'response.function_call_arguments.done', item_id: call.id, arguments: '{}' },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: { status: 'completed', output: [item] } },
+  ])).toEqual([[0, args]]);
+});
+
 it('真实空对象实时输出一次，不补造 skill', () => {
   const send = stream();
   const pos = { output_index: 0, item_id: call.id };

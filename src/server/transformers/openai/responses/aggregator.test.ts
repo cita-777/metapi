@@ -55,6 +55,37 @@ function parseSseEvents(lines: string[]): Array<{ event: string | null; payload:
 }
 
 describe('serializeConvertedResponsesEvents', () => {
+  it.each(['failed', 'completed', 'incomplete'])('%s 快照的空字段保留已有正文、拒答和工具参数，并补入新项', (status) => {
+    const state = createOpenAiResponsesAggregateState('test');
+    const streamContext = createStreamTransformContext('test');
+    const usage = { promptTokens: 2, completionTokens: 1, totalTokens: 3 };
+    const args = '{"word":"test"}';
+    const tool = { type: 'function_call', call_id: 'call_a', name: 'read' };
+    const emit = (type: string, fields: object) => serializeConvertedResponsesEvents({
+      state, streamContext, usage, event: { responsesEventType: type, responsesPayload: { type, ...fields } },
+    });
+    const message = { output_index: 0, item_id: 'msg_0' };
+    emit('response.output_text.delta', { ...message, content_index: 0, delta: 'partial answer' });
+    emit('response.refusal.delta', { ...message, content_index: 1, delta: 'declined' });
+    emit('response.function_call_arguments.delta', { output_index: 1, call_id: tool.call_id, name: tool.name, delta: args });
+    if (status === 'incomplete') {
+      emit('response.output_text.done', { ...message, content_index: 0, text: '' });
+      emit('response.content_part.done', { ...message, content_index: 1, part: { type: 'refusal', refusal: '' } });
+      emit('response.function_call_arguments.done', { output_index: 1, call_id: tool.call_id, arguments: '' });
+    }
+    const extra = { type: 'message', id: 'msg_later', content: [{ type: 'output_text', text: ' later' }] };
+    const response = { status, output: [
+      { type: 'message', id: 'msg_0', content: [{ type: 'output_text', text: '' }, { type: 'refusal', refusal: '' }] },
+      { ...tool, arguments: status === 'completed' ? '{}' : '' }, extra,
+    ] };
+    const lines = status === 'failed'
+      ? failResponsesStream(state, streamContext, usage, { type: 'error', response, error: { message: 'interrupted' } })
+      : emit('response.' + status, { response });
+    expect(parseSsePayloads(lines).at(-1)).toMatchObject({ response: { status, output_text: 'partial answer later', output: [
+      { content: [{ text: 'partial answer' }, { refusal: 'declined' }] }, { ...tool, arguments: args }, extra,
+    ] } });
+  });
+
   it.each([
     ['function_call', 'arguments', 'response.function_call_arguments.done'],
     ['custom_tool_call', 'input', 'response.custom_tool_call_input.done'],

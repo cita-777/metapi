@@ -24,6 +24,43 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
 }
 
 describe('chatFormatsCore inline think parsing', () => {
+  it('Responses 混合有下标和无下标增量时，扁平终帧只补未发送的文本', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, item_id: 'first', delta: 'First' },
+      { type: 'response.output_text.delta', item_id: 'second', delta: 'Second' },
+      { type: 'response.completed', response: { status: 'completed', output_text: 'FirstSecond!' } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('FirstSecond!');
+  });
+
+  it.each(['completed', 'incomplete'])('Responses %s 按 item_id 补齐无下标的增量，仍交付只有终帧才出现的正文', (status) => {
+    const context = createStreamTransformContext('test');
+    const message = (id: string, text: string) => ({ type: 'message', id, content: [{ type: 'output_text', text }] });
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_text.delta', item_id: 'other', delta: ' World' },
+      { type: 'response.output_text.done', item_id: 'msg', output_index: 1, text: 'Hello' },
+      { type: 'response.' + status, response: { status, output: [
+        { type: 'reasoning', summary: [] }, message('msg', 'Hello'), message('other', ' World!'), message('tail', ' end'),
+      ] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('Hello World! end');
+  });
+
+  it('Messages 工具在结束前不发送初值，参数增量优先于初值', () => {
+    const context = createStreamTransformContext('test');
+    const send = (type: string, fields: object = {}) => normalizeUpstreamStreamEvent({ type, index: 2, ...fields }, context, 'test');
+    const start = (input: object) => send('content_block_start', { content_block: { type: 'tool_use', id: 'call', name: 'read', input } });
+    expect(start({ old: 1 }).toolCallDeltas).toEqual([{ index: 0, id: 'call', name: 'read' }]);
+    expect(send('content_block_delta', { delta: { type: 'input_json_delta', partial_json: '{' } }).toolCallDeltas)
+      .toEqual([{ index: 0, argumentsDelta: '{' }]);
+    expect(send('content_block_stop').toolCallDeltas).toBeUndefined();
+    expect(start({}).toolCallDeltas?.[0].argumentsDelta).toBeUndefined();
+    expect(send('content_block_stop').toolCallDeltas).toEqual([{ index: 1, argumentsDelta: '{}' }]);
+    expect(send('content_block_stop').toolCallDeltas).toBeUndefined();
+  });
+
   describe.each(['openai-chat', 'mixed'] as const)('Chat 流式分段正文 %s', (format) => {
     const text = (text: string) => ({ type: 'text', text });
     const nested = format === 'openai-chat' ? { parts: [text('划')] } : { completion: '划' };
@@ -1381,6 +1418,21 @@ describe('chat format normalization and serialization', () => {
         finish_reason: 'tool_calls',
       }],
     });
+  });
+
+  it('同一份 Gemini 整包转 Messages 时保留正文位置，转 Chat 时只合并正文', () => {
+    const call = { id: 'lookup', name: 'read', args: { word: 'test' } };
+    const normalized = normalizeUpstreamFinalResponse({ candidates: [{ content: { parts: [
+      { text: 'before' }, { functionCall: call }, { text: 'after' },
+    ] } }] }, 'test');
+    const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
+    expect(serializeFinalResponse('claude', normalized, usage).content).toEqual([
+      { type: 'text', text: 'before' }, { type: 'tool_use', id: call.id, name: call.name, input: call.args },
+      { type: 'text', text: 'after' },
+    ]);
+    expect(serializeFinalResponse('openai', normalized, usage).choices).toMatchObject([
+      { message: { content: 'beforeafter', tool_calls: [{ id: call.id, function: { arguments: JSON.stringify(call.args) } }] } },
+    ]);
   });
 
   it('serializes provider-tagged reasoning signatures for openai-compatible downstreams', () => {

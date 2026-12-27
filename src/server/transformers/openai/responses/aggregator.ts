@@ -4,7 +4,7 @@ import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
 import { geminiUsageDetails } from '../usage.js';
-import { stringifyToolInput, type StreamTransformContext } from '../../shared/normalized.js';
+import { isEmptyFunctionArguments, stringifyToolInput, type StreamTransformContext } from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
 
 function cloneRecord(value: unknown): Record<string, unknown> | null {
@@ -57,7 +57,6 @@ export type OpenAiResponsesAggregateState = {
   nativeResponses?: boolean;
   sequence: number;
   toolOutputIndices: Map<number, number>;
-  emptyToolInputs: Set<number>;
   completed: boolean;
   failed: boolean;
   incomplete: boolean;
@@ -78,7 +77,6 @@ export function createOpenAiResponsesAggregateState(modelName: string): OpenAiRe
     usageExtras: {},
     sequence: 0,
     toolOutputIndices: new Map(),
-    emptyToolInputs: new Set(),
     completed: false,
     failed: false,
     incomplete: false,
@@ -289,6 +287,12 @@ function serializeReasoningSummaryPartAdded(
   });
 }
 
+function preservePartText(previous: unknown, incoming: AggregateOutputItem) {
+  if (!isRecord(previous) || previous.type !== incoming.type) return;
+  const field = incoming.type === 'refusal' ? 'refusal' : 'text';
+  if (!incoming[field] && previous[field]) incoming[field] = previous[field];
+}
+
 function setOutputItem(
   state: OpenAiResponsesAggregateState,
   index: number,
@@ -304,8 +308,18 @@ function setOutputItem(
   if (Array.isArray(current.summary) && (!Array.isArray(incoming.summary) || incoming.summary.length <= 0)) {
     next.summary = current.summary;
   }
-  if (Array.isArray(current.content) && (!Array.isArray(incoming.content) || incoming.content.length <= 0)) {
-    next.content = current.content;
+  if (Array.isArray(current.content)) {
+    const content = Array.isArray(incoming.content) ? incoming.content : [];
+    for (const [position, previous] of current.content.entries()) {
+      const part = content[position];
+      if (!part) content[position] = previous;
+      else if (isRecord(part)) preservePartText(previous, part);
+    }
+    next.content = content;
+  }
+  if (current.type === 'function_call' && current.arguments
+    && (incoming.arguments == null || isEmptyFunctionArguments(incoming.arguments))) {
+    next.arguments = current.arguments;
   }
   if (
     Array.isArray(current.partial_images)
@@ -348,12 +362,11 @@ function resolveOutputIndex(
 
 function ensureMessageItem(
   state: OpenAiResponsesAggregateState,
-  indexHint?: number,
-  itemIdRaw?: unknown,
-): { index: number; item: AggregateOutputItem; content: unknown[]; created: boolean } {
-  const preferredIndex = state.messageIndex ?? indexHint ?? 0;
-  const itemId = asTrimmedString(itemIdRaw);
-  const index = resolveCompatibleOutputIndex(state, 'message', preferredIndex);
+  payload?: Record<string, unknown>,
+) {
+  const itemId = asTrimmedString(payload?.item_id);
+  const preferredIndex = payload?.output_index ?? (itemId ? undefined : state.messageIndex);
+  const index = resolveCompatibleOutputIndex(state, 'message', preferredIndex, itemId);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
     id: ensureOutputItemId(itemId, 'msg', index),
@@ -366,30 +379,12 @@ function ensureMessageItem(
     item.id = ensureOutputItemId(itemId, 'msg', index);
     rememberOutputId(state, index, item);
   }
-  const content = Array.isArray(item.content) ? item.content : [];
+  const content: unknown[] = Array.isArray(item.content) ? item.content : [];
   item.content = content;
   state.messageIndex = index;
-  return { index, item, content, created };
-}
-
-function ensureMessageOutputTextPart(
-  state: OpenAiResponsesAggregateState,
-  indexHint?: number,
-  itemIdRaw?: unknown,
-): {
-  index: number;
-  item: AggregateOutputItem;
-  part: AggregateOutputItem;
-  created: boolean;
-  itemCreated: boolean;
-  partCreated: boolean;
-} {
-  const { index, item, content, created: itemCreated } = ensureMessageItem(state, indexHint, itemIdRaw);
-  const existing = content[0];
-  const partCreated = !isRecord(existing) || asTrimmedString(existing.type).toLowerCase() !== 'output_text';
-  const part = partCreated ? { type: 'output_text', text: '' } : existing;
-  if (partCreated) content[0] = part;
-  return { index, item, part, created: itemCreated || partCreated, itemCreated, partCreated };
+  const contentIndex = typeof payload?.content_index === 'number' && Number.isFinite(payload.content_index)
+    ? Math.max(0, Math.trunc(payload.content_index)) : 0;
+  return { index, item, content, contentIndex, created };
 }
 
 function ensureReasoningItem(
@@ -754,22 +749,19 @@ function applyOriginalResponsesPayload(
     case 'response.content_part.added':
     case 'response.content_part.done': {
       const lines: string[] = [];
-      const requestedOutputIndex = resolveCompatibleOutputIndex(state, 'message', payload.output_index, payload.item_id);
-      const contentIndex = typeof payload.content_index === 'number' && Number.isFinite(payload.content_index)
-        ? Math.max(0, Math.trunc(payload.content_index))
-        : 0;
-      const messageState = ensureMessageItem(state, requestedOutputIndex, payload.item_id);
+      const messageState = ensureMessageItem(state, payload);
       const message = messageState.item;
       if (messageState.created) {
         lines.push(serializeOutputItemAdded(state, messageState.index, message));
       }
-      const { content } = messageState;
+      const { content, contentIndex } = messageState;
       const existing = content[contentIndex];
       let part = isRecord(existing) ? existing : null;
       const incomingPart = cloneRecord(payload.part);
       const partCreated = !part && !!incomingPart;
       if (incomingPart) {
         part = part ? { ...part, ...incomingPart } : incomingPart;
+        preservePartText(existing, part);
         content[contentIndex] = part;
       }
       if (eventType === 'response.content_part.done' && partCreated && part) {
@@ -782,34 +774,41 @@ function applyOriginalResponsesPayload(
         ...lines,
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
+          ...(part && { part }),
           output_index: messageState.index,
           item_id: asTrimmedString(message.id) || payload.item_id,
         }),
       ];
     }
+    case 'response.refusal.delta':
+    case 'response.refusal.done':
     case 'response.output_text.delta':
     case 'response.output_text.done': {
       const lines: string[] = [];
-      const outputIndex = resolveCompatibleOutputIndex(state, 'message', payload.output_index, payload.item_id);
-      const textPart = ensureMessageOutputTextPart(state, outputIndex, payload.item_id);
-      if (textPart.itemCreated) {
-        lines.push(serializeOutputItemAdded(state, textPart.index, textPart.item));
+      const { index, item, content, contentIndex, created } = ensureMessageItem(state, payload);
+      if (created) lines.push(serializeOutputItemAdded(state, index, item));
+      const type = eventType.startsWith('response.refusal.') ? 'refusal' : 'output_text';
+      const field = type === 'refusal' ? 'refusal' : 'text';
+      const previous = content[contentIndex];
+      const part = isRecord(previous) && previous.type === type ? previous : { type, [field]: '' };
+      if (part !== previous) {
+        content[contentIndex] = part;
+        lines.push(serializeContentPartAdded(state, index, asTrimmedString(item.id), contentIndex, part));
       }
-      if (textPart.partCreated) {
-        lines.push(serializeContentPartAdded(state, textPart.index, asTrimmedString(textPart.item.id), 0, textPart.part));
-      }
-      if (eventType === 'response.output_text.done') {
-        textPart.part.text = typeof payload.text === 'string' ? payload.text : String(payload.text ?? '');
-        markTerminalMarker(textPart.part, outputTextDoneMarker);
-      } else {
-        textPart.part.text = `${typeof textPart.part.text === 'string' ? textPart.part.text : ''}${typeof payload.delta === 'string' ? payload.delta : ''}`;
+      const done = eventType.endsWith('.done');
+      if (done) {
+        part[field] = String(payload[field] ?? '') || part[field];
+        if (type === 'output_text') markTerminalMarker(part, outputTextDoneMarker);
+      } else if (typeof payload.delta === 'string') {
+        part[field] = String(part[field] ?? '') + payload.delta;
       }
       return [
         ...lines,
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
-          output_index: textPart.index,
-          item_id: asTrimmedString(textPart.item.id) || payload.item_id,
+          ...(done && { [field]: part[field] }),
+          output_index: index,
+          item_id: asTrimmedString(item.id) || payload.item_id,
         }),
       ];
     }
@@ -826,7 +825,8 @@ function applyOriginalResponsesPayload(
         lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
       }
       if (eventType === 'response.function_call_arguments.done') {
-        entry.item.arguments = stringifyToolInput(payload.arguments) ?? '';
+        const args = stringifyToolInput(payload.arguments) ?? '';
+        if (!entry.item.arguments || !isEmptyFunctionArguments(args)) entry.item.arguments = args;
         markTerminalMarker(entry.item, functionCallArgumentsDoneMarker);
       } else {
         entry.item.arguments = `${typeof entry.item.arguments === 'string' ? entry.item.arguments : ''}${typeof payload.delta === 'string' ? payload.delta : ''}`;
@@ -838,6 +838,7 @@ function applyOriginalResponsesPayload(
           output_index: entry.index,
           item_id: asTrimmedString(entry.item.id) || payload.item_id,
           call_id: asTrimmedString(entry.item.call_id) || payload.call_id,
+          ...(eventType === 'response.function_call_arguments.done' && { arguments: entry.item.arguments }),
           ...(asTrimmedString(entry.item.name) ? { name: entry.item.name } : {}),
         }),
       ];
@@ -1060,21 +1061,17 @@ function buildSyntheticToolEvents(
   event: OpenAiResponsesStreamEvent,
 ): string[] {
   const lines: string[] = [];
-  if (event.emptyToolInput !== undefined) state.emptyToolInputs.add(event.emptyToolInput);
-  // Messages 的初始 {} 可能只是占位，显式结束块且从未收到参数增量才交付。
-  const deltas = event.stoppedBlock !== undefined && state.emptyToolInputs.delete(event.stoppedBlock)
-    ? [{ index: event.stoppedBlock, argumentsDelta: '{}' }] : event.toolCallDeltas;
-  if (!deltas) return lines;
-  for (const toolDelta of deltas) {
+  for (const toolDelta of event.toolCallDeltas ?? []) {
     // 上游工具序号和下游 output_index 是不同的坐标，消息和推理也会占用输出项。
     const outputIndex = state.toolOutputIndices.get(toolDelta.index) ?? state.outputItems.length;
     const entry = ensureFunctionCallItem(state, toolDelta.id, toolDelta.name, outputIndex);
     state.toolOutputIndices.set(toolDelta.index, entry.index);
     if (entry.created) {
+      // 工具后的正文需要新的消息项。已知调用的后续参数仍回到原来的输出项。
+      state.messageIndex = null;
       lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
     }
     if (toolDelta.argumentsDelta !== undefined && toolDelta.argumentsDelta.length > 0) {
-      state.emptyToolInputs.delete(toolDelta.index);
       entry.item.arguments = `${typeof entry.item.arguments === 'string' ? entry.item.arguments : ''}${toolDelta.argumentsDelta}`;
       lines.push(writeEvent(state, 'response.function_call_arguments.delta', {
         item_id: entry.item.id,
@@ -1199,7 +1196,9 @@ function buildSyntheticTerminalItemDoneEvents(
 
     const currentStatus = asTrimmedString(item.status).toLowerCase();
     const itemTerminal = isTerminalStatus(currentStatus);
-    if (status !== 'failed' || item.type !== 'function_call' || !hasPartialToolArguments(item.arguments)) {
+    const unfinishedTool = status === 'failed' && item.type === 'function_call'
+      && (!item.arguments || hasPartialToolArguments(item.arguments));
+    if (!unfinishedTool) {
       lines.push(...buildMissingSubordinateDoneEventsForItem(state, item, index));
     }
 

@@ -1,6 +1,9 @@
 import { unwrapGeminiCliPayload } from './cliBridge.js';
 import { applyGeminiUsageSummary } from './usage.js';
-import { normalizeGeminiCandidate, normalizeUpstreamStreamEvent, type StreamTransformContext } from '../../shared/normalized.js';
+import {
+  normalizeGeminiCandidate, normalizeStopReason, orderedContentBlocks, type NormalizedStreamEvent, type StreamTransformContext,
+} from '../../shared/normalized.js';
+import { consumeThinkTaggedText, flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { asNonEmptyString, isRecord } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
@@ -383,35 +386,52 @@ function serializeUpstreamJsonPayload(
 // 在原始候选完成判定和计量之后再转增量，避免把转换器生成的标记当成上游证据。
 export function createGeminiStreamNormalizer(context: StreamTransformContext) {
   const tools = new Map<string, { index: number; arguments: string }>();
+  let nextIndex = 0;
   let started = false;
-  return (payload: unknown, confirmed: boolean) => {
+  return (payload: unknown, confirmed: boolean): NormalizedStreamEvent[] => {
     const frame = serializeGeminiGenerateContentAggregateResponse(payload);
-    const event = normalizeUpstreamStreamEvent(frame, context, context.model);
-    const { id, toolCalls } = normalizeGeminiCandidate(frame, context.model, 'chunk');
+    const candidate = Array.isArray(frame.candidates) ? frame.candidates[0] : undefined;
+    const chunk = normalizeGeminiCandidate(frame, context.model, 'chunk');
+    context.model = chunk.model;
+    const events: NormalizedStreamEvent[] = [];
+    if (chunk.reasoningContent) events.push({ reasoningDelta: chunk.reasoningContent });
+    for (const block of orderedContentBlocks(chunk)) {
+      if (block.type === 'text') {
+        const parsed = consumeThinkTaggedText(context.thinkTagParser, block.text);
+        events.push({ contentDelta: parsed.content || undefined, reasoningDelta: parsed.reasoning || undefined });
+        continue;
+      }
+      const tail: NormalizedStreamEvent = {};
+      if (flushThinkTagDelta(context.thinkTagParser, tail)) events.push(tail);
+      const call = chunk.toolCalls[block.index];
+      // Gemini 每个无 ID 的完整 part 都是独立调用，不能用帧内位置或工具名续写。
+      const key = call.id ? `${candidate?.index ?? 0}:${call.id}` : undefined;
+      const previous = key ? tools.get(key) : undefined;
+      const index = previous?.index ?? nextIndex++;
+      const argumentsDelta = previous && call.arguments.startsWith(previous.arguments)
+        ? call.arguments.slice(previous.arguments.length) : call.arguments;
+      if (key) tools.set(key, { index, arguments: call.arguments });
+      if (previous && !argumentsDelta) continue;
+      events.push({ toolCallDeltas: [{
+        index, argumentsDelta,
+        ...(!previous && { id: call.id || `call_gemini_${index}`, name: call.name }),
+      }] });
+    }
+    if (!events.length) events.push({});
     if (!started) {
-      context.id = id;
-      event.role = 'assistant';
+      context.id = chunk.id;
+      events[0].role = 'assistant';
       started = true;
     }
-    if (toolCalls.length) {
-      event.toolCallDeltas = toolCalls.map((call) => {
-        const previous = tools.get(call.id);
-        const index = previous?.index ?? tools.size;
-        const args = previous && call.arguments.startsWith(previous.arguments)
-          ? call.arguments.slice(previous.arguments.length) : call.arguments;
-        tools.set(call.id, { index, arguments: call.arguments });
-        return { index, id: call.id, name: call.name, argumentsDelta: args };
-      });
-    }
-    const candidate = Array.isArray(frame.candidates) ? frame.candidates[0] : undefined;
     const reason = asNonEmptyString(candidate?.finishReason)?.toUpperCase();
-    if (!confirmed) event.finishReason = null;
-    else if (reason) {
-      if (reason === 'RECITATION') event.finishReason = 'content_filter';
-      else if (reason === 'FUNCTION_CALL' || (tools.size && reason === 'STOP')) event.finishReason = 'tool_calls';
-      else event.finishReason ??= 'stop';
+    if (confirmed && reason) {
+      const last = events[events.length - 1];
+      if (reason === 'RECITATION') last.finishReason = 'content_filter';
+      else if (reason === 'FUNCTION_CALL' || (nextIndex && reason === 'STOP')) last.finishReason = 'tool_calls';
+      else last.finishReason = normalizeStopReason(reason) ?? 'stop';
+      flushThinkTagDelta(context.thinkTagParser, last);
     }
-    return event;
+    return events;
   };
 }
 
