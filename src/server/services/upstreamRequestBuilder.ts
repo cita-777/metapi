@@ -12,7 +12,7 @@ import {
   convertOpenAiBodyToResponsesBody as convertOpenAiBodyToResponsesBodyViaTransformer,
   sanitizeResponsesBodyForProxy as sanitizeResponsesBodyForProxyViaTransformer,
 } from '../transformers/openai/responses/conversion.js';
-import { normalizeCodexResponsesBodyForProxy } from '../transformers/openai/responses/codexCompatibility.js';
+import { applyResponsesStorePolicy, normalizeCodexResponsesBodyForProxy } from '../transformers/openai/responses/codexCompatibility.js';
 import {
   convertOpenAiBodyToAnthropicMessagesBody,
   sanitizeAnthropicMessagesBody,
@@ -398,17 +398,6 @@ function sanitizeResponsesFallbackChatBody(
   return next;
 }
 
-function normalizeSub2ApiResponsesBodyForProxy(
-  body: Record<string, unknown>,
-  sitePlatform: string,
-): Record<string, unknown> {
-  if (sitePlatform !== 'sub2api') return body;
-  return {
-    ...body,
-    store: false,
-  };
-}
-
 export function hasAssistantToolCallHistory(body: Record<string, unknown>): boolean {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   return messages.some((message) => (
@@ -722,13 +711,7 @@ export function buildUpstreamEndpointRequest(input: {
       sanitizedResponsesBody,
       sitePlatform,
     );
-    const configuredResponsesBody = normalizeCodexResponsesBodyForProxy(
-      normalizeSub2ApiResponsesBodyForProxy(
-        applyConfiguredPayloadRules(body),
-        sitePlatform,
-      ),
-      sitePlatform,
-    );
+    const configuredResponsesBody = applyConfiguredPayloadRules(body);
 
     if (sitePlatform === 'codex') {
       if (providerProfile?.id !== 'codex') {
@@ -750,7 +733,7 @@ export function buildUpstreamEndpointRequest(input: {
         codexSessionCacheKey: input.codexSessionCacheKey,
         codexExplicitSessionId: input.codexExplicitSessionId,
         responsesWebsocketTransport,
-        body: configuredResponsesBody,
+        body: normalizeCodexResponsesBodyForProxy(configuredResponsesBody, sitePlatform),
       });
     }
 
@@ -764,7 +747,7 @@ export function buildUpstreamEndpointRequest(input: {
     return {
       path: resolveEndpointPath('responses'),
       headers,
-      body: configuredResponsesBody,
+      body: applyResponsesStorePolicy(configuredResponsesBody, sitePlatform),
       runtime,
     };
   }

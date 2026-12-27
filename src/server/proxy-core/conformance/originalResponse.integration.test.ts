@@ -569,6 +569,22 @@ it('原样 Messages 保留 SSE 媒体类型大小写，记录流传输、首字�
   expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({ downstreamTransport: 'sse', streamEndReason: 'completed' });
 });
 
+it('Responses 按平台要求将 store 从 true 改为 false 后仍原样返回 SSE', async () => {
+  const f = await harness.fixture('sub2api', [{ url, sourceModel: 'up-model', preserveOriginalContent: true }], 'up-model');
+  let sent = '';
+  respond = (res, _, body) => {
+    sent = body;
+    writeHeaders(res, true);
+    res.end(prelude + streams.responses);
+  };
+  const response = await harness.send('responses', f.model, f.key.key, true, { body: { store: true } });
+  expect(await response.text()).toBe(prelude + streams.responses);
+  expect(response.status).toBe(201);
+  expect(requests).toBe(1);
+  expect(JSON.parse(sent)).toMatchObject({ stream: true, store: false });
+  await harness.expectBilledOnce(f, { channelId: f.channelIds[0], stream: true, usage });
+});
+
 it('原样 Responses 的终止 ID 用于下轮工具结果，切到仅同协议后重新校验粘性通道', async () => {
   withConfig({ proxyStickySessionEnabled: true, protocolRoutingMode: 'prefer' });
   const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');

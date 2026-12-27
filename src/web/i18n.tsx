@@ -16,7 +16,7 @@ const zhToEn: Record<string, string> = {
   '已处理（协议转换）': 'Processed for protocol conversion',
   '已处理（流式转换）': 'Processed for streaming conversion',
   '已处理（会话要求）': 'Processed for the session',
-  '已处理（改写规则）': 'Processed by rewrite rules',
+  '已处理（改写规则或站点要求）': 'Processed for a rewrite rule or site requirement',
   '已处理（文件解析）': 'Processed to resolve files',
   '已处理（原文不可用）': 'Processed because the original body was unavailable',
   '已处理（正文变更）': 'Processed after a body change',

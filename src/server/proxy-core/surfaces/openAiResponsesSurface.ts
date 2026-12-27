@@ -12,6 +12,7 @@ import { config } from '../../config.js';
 import { reportProxyAllFailed } from '../../services/alertService.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
+import { applyResponsesStorePolicy } from '../../transformers/openai/responses/codexCompatibility.js';
 import {
   isResponsesPreviousResponseNotFoundError,
   shouldInferResponsesPreviousResponseId,
@@ -407,6 +408,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
         return reply.code(serviceTierPolicy.statusCode).send(serviceTierPolicy.payload);
       }
       normalizedResponsesBody = serviceTierPolicy.body;
+      // 只在原文上检查平台固定要求。这两项处理在无需改动时都会返回原对象。
+      const platformRequiresProcessing = selected.site.preserveOriginalContent && (isCompactRequest
+        ? sanitizeCompactResponsesRequestBody(body, { sitePlatform: selected.site.platform })
+        : applyResponsesStorePolicy(body, selected.site.platform)) !== body;
       if (body.generate === false) {
         normalizedResponsesBody.generate = false;
       }
@@ -674,7 +679,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
               requestPath: ctx.request.path,
             })
           ) {
-            const normalizedSitePlatform = selected.site.platform.trim().toLowerCase();
             const recoveredUpstreamStream = shouldForceResponsesUpstreamStream({
               sitePlatform: selected.site.platform,
               isCompactRequest: false,
@@ -684,23 +688,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
             if (recoveredUpstreamStream) {
               recoveredHeaders.accept = 'text/event-stream';
             }
-            const recoveredBody = isNonNullObject(ctx.request.body)
-              ? { ...ctx.request.body }
-              : ctx.request.body;
-            if (isNonNullObject(recoveredBody)) {
-              if (recoveredUpstreamStream) {
-                recoveredBody.stream = true;
-              }
-              if (normalizedSitePlatform === 'codex' || normalizedSitePlatform === 'sub2api') {
-                recoveredBody.store = false;
-              }
-            }
+            const recoveredBody = { ...ctx.request.body };
+            if (recoveredUpstreamStream) recoveredBody.stream = true;
             const recoveredRequest = {
               ...ctx.request,
               path: ctx.request.path.replace(/\/compact$/, ''),
               headers: recoveredHeaders,
               retryReason: 'compact' as const,
-              body: recoveredBody,
+              body: applyResponsesStorePolicy(recoveredBody, selected.site.platform),
             };
             const recoveredResponse = await dispatchRetry(recoveredRequest);
             if (recoveredResponse.ok) {
@@ -730,7 +725,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               && built.body.previous_response_id !== normalizedResponsesBody.previous_response_id),
             streamChanged: built.runtime?.stream !== isStream,
             files: selected.site.preserveOriginalContent && !isDeepStrictEqual(beforeFiles, normalizedResponsesBody),
-            policy: serviceTierPolicy.requiresProcessedBody,
+            policy: serviceTierPolicy.requiresProcessedBody || platformRequiresProcessing,
           }),
           dispatchRequest,
           tryRecover,
