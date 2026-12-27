@@ -1,7 +1,8 @@
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { isRetiredPlatform, normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { findCanonicalSite, removeLegacyPayloadRegistration } from './sitePlatformAliases.js';
 import { forgetLegacyPayloadSite } from './payloadRules.js';
-import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
+import { lockSiteForWrite, sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
@@ -17,6 +18,7 @@ import { formatUtcSqlDateTime } from './localTimeService.js';
 import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
 import { parseSiteCustomHeadersInput } from './siteCustomHeaders.js';
 import { getAdapter } from './platforms/index.js';
+import { isOpenRouterPlatform, OpenRouterUrlError, resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
 import { detectSite } from './siteDetector.js';
 import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
@@ -209,6 +211,12 @@ function isSiteBindingConflict(error: unknown): boolean {
     error = cause;
   }
   return false;
+}
+
+function validateSiteUrls(platform: string, primary: string, endpoints: ReadonlyArray<{ url: string }> = []) {
+  // 必须校验原始主地址，避免官方域名归一化时把明文协议替换为 HTTPS。
+  resolveOpenRouterApiUrl(platform, primary);
+  for (const endpoint of endpoints) resolveOpenRouterApiUrl(platform, endpoint.url);
 }
 
 async function resolvePrimaryUrl(url: string, platform: string, preset: string): Promise<string> {
@@ -439,6 +447,7 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
   }
   let siteId: number | null;
   try {
+    validateSiteUrls(platform, body.url, apiEndpoints);
     siteId = await writeSite(async (tx) => {
       const inserted = await tx.insert(schema.sites).values({
         ...fields, name: body.name, platform, url, sortOrder, checkinPreset: preset,
@@ -448,6 +457,7 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
       return id;
     });
   } catch (error) {
+    if (error instanceof OpenRouterUrlError) return siteError('invalid', error.message);
     if (isSiteBindingConflict(error)) {
       const duplicate = await db.select({ id: schema.sites.id }).from(schema.sites)
         .where(and(eq(schema.sites.platform, platform), eq(schema.sites.url, url)))
@@ -492,12 +502,13 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   const presetError = validateCheckinPresetEdit(body.checkinPreset, platform, existing);
   if (presetError) return siteError('invalid', presetError === 'invalid' ? invalidCheckinPreset : incompatibleCheckinPreset);
   const preset = typeof body.checkinPreset === 'string' ? body.checkinPreset : existing.checkinPreset;
-  const url = body.url === undefined || (body.url === existing.url && platform === currentPlatform)
-    ? existing.url : await resolvePrimaryUrl(body.url, platform, preset);
+  const changesKeyRole = usesManagementKey(currentPlatform) !== usesManagementKey(platform);
+  const url = changesKeyRole || (body.url !== undefined && (body.url !== existing.url || platform !== currentPlatform))
+    ? await resolvePrimaryUrl(body.url ?? existing.url, platform, preset) : existing.url;
   const updates: Partial<SiteInsert> = {
     ...fields,
     name: body.name,
-    url: body.url === undefined ? undefined : url,
+    url: body.url === undefined && !changesKeyRole ? undefined : url,
     platform: body.platform === undefined && url === existing.url ? undefined : platform,
     checkinPreset: body.checkinPreset === undefined ? undefined : preset,
     checkinDetection: url !== existing.url || platform !== currentPlatform ? null : undefined,
@@ -507,6 +518,18 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   try {
     const saved = await writeSite(async (tx) => {
       if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return 'shared';
+      // 未提交备用地址时保留原列表。锁住站点再读取，避免换平台时并发写入漏检。
+      const checkStored = apiEndpoints === undefined && isOpenRouterPlatform(platform);
+      if (!ordinaryOnly && (changesKeyRole || checkStored)) await lockSiteForWrite(tx, id);
+      const endpoints = checkStored
+        ? await tx.select({ url: schema.siteApiEndpoints.url }).from(schema.siteApiEndpoints)
+          .where(eq(schema.siteApiEndpoints.siteId, id)).all()
+        : apiEndpoints;
+      validateSiteUrls(platform, body.url ?? existing.url, endpoints);
+      if (changesKeyRole) {
+        const accounts = tx.select({ id: schema.accounts.id }).from(schema.accounts).where(eq(schema.accounts.siteId, id));
+        if (await (runtimeDbDialect === 'sqlite' ? accounts : accounts.for('update')).get()) return 'key-role';
+      }
       // 表单回传规范平台时，仅在同址冲突仍然存在的情况下保留旧标识。
       if (updates.platform && existing.platform !== platform && currentPlatform === platform && url === existing.url
         && await findCanonicalSite(tx, id, url, platform)) updates.platform = undefined;
@@ -525,9 +548,11 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       if (status) await propagateSiteStatus(tx, id, status);
       return true;
     });
+    if (saved === 'key-role') return siteError('conflict', '已有连接的站点不能直接切换管理 Key 类型，请新建站点');
     if (saved === 'shared') return siteError('conflict', sharedOAuthSiteMessage);
     if (!saved) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
   } catch (error) {
+    if (error instanceof OpenRouterUrlError) return siteError('invalid', error.message);
     if (isSiteBindingConflict(error)) {
       const duplicate = await db.select({ id: schema.sites.id }).from(schema.sites)
         .where(and(eq(schema.sites.platform, platform), eq(schema.sites.url, url)))

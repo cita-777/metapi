@@ -2320,6 +2320,69 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(routeRows).toHaveLength(2);
   });
 
+  async function changeSiteBeforeOauthWrite() {
+    const registry = await import('../../services/oauth/oauthSiteRegistry.js');
+    const ensure = registry.ensureOauthProviderSite;
+    return vi.spyOn(registry, 'ensureOauthProviderSite').mockImplementationOnce(async (definition) => {
+      const site = await ensure(definition);
+      await db.update(schema.sites).set({ platform: 'openrouter' }).where(eq(schema.sites.id, site.id)).run();
+      return site;
+    });
+  }
+
+  it.each(['手动', '网页'])('OAuth %s回调期间站点变更时返回 409，会话保留原提示', async (kind) => {
+    const { getOAuthProviderDefinition } = await import('../../services/oauth/providers.js');
+    const provider = getOAuthProviderDefinition('codex')!;
+    const start = await app.inject({
+      method: 'POST', url: '/api/oauth/providers/codex/start', payload: { initialStatus: 'disabled' },
+    });
+    const { state } = start.json();
+    const query = new URLSearchParams({ state, code: 'example-code' });
+    const prepare = await changeSiteBeforeOauthWrite();
+    const exchange = vi.spyOn(provider, 'exchangeAuthorizationCode').mockResolvedValueOnce({
+      accessToken: 'example-session', accountId: 'example-id',
+    });
+    try {
+      const response = kind === '手动'
+        ? await app.inject({
+          method: 'POST', url: `/api/oauth/sessions/${state}/manual-callback`,
+          payload: { callbackUrl: provider.loopback.redirectUri + '?' + query },
+        })
+        : await app.inject({ method: 'GET', url: '/api/oauth/callback/codex?' + query });
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(response.statusCode).toBe(409);
+      const message = '验证期间站点已变更，请重新打开表单';
+      if (kind === '手动') expect(response.json()).toEqual({ message });
+      else {
+        expect(response.body).toContain('OAuth 授权失败');
+        expect(response.body).not.toContain(message);
+      }
+      const session = await app.inject({ method: 'GET', url: '/api/oauth/sessions/' + state });
+      expect(session.json().error).toBe(message);
+      expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
+    } finally {
+      prepare.mockRestore();
+      exchange.mockRestore();
+    }
+  });
+
+  it('OAuth 导入期间目标站点变更时不写入连接', async () => {
+    const prepare = await changeSiteBeforeOauthWrite();
+    try {
+      const response = await app.inject({
+        method: 'POST', url: '/api/oauth/import',
+        payload: { items: [{ type: 'codex', access_token: 'example-session', account_id: 'example-id', disabled: true }] },
+      });
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(response.json()).toMatchObject({
+        imported: 0, failed: 1, items: [{ status: 'failed', message: '验证期间站点已变更，请重新打开表单' }],
+      });
+      expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
   it('prefers explicit identity fields from native oauth json and preserves disabled status', async () => {
     const response = await app.inject({
       method: 'POST',

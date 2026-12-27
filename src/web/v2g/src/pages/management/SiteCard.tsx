@@ -70,7 +70,8 @@ function ConnectionLine({
   return (
     <li
       data-selected={slot.isItemPicked(key) || undefined}
-      className="cb-line flex min-h-12 items-center gap-3 px-3 py-1 text-control"
+      className={cn('cb-line flex min-h-12 items-center gap-3 px-3 py-1 text-control',
+        account.balanceUsed != null && 'flex-wrap gap-y-1 py-2')}
     >
       {slot.picking && !slot.picked && <PickSlot picking picker={slot.itemPicker(key, account.displayName)} />}
       <span
@@ -99,7 +100,8 @@ function ConnectionLine({
             translate="no"
             title={problem}
             className={cn(
-              'block truncate text-xs',
+              'block text-xs',
+              account.hasModelKey === false ? 'whitespace-normal' : 'truncate',
               lamp === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]',
             )}
           >
@@ -107,10 +109,16 @@ function ConnectionLine({
           </span>
         )}
       </button>
-      {repair || <span data-dim={dim} className="shrink-0">{models}</span>}
+      {account.hasModelKey === false ? (
+        <Link className="shrink-0 text-xs underline" to={`/tokens?accountId=${account.id}&create=1`}>新建或粘贴</Link>
+      ) : repair || <span data-dim={dim} className="shrink-0">{models}</span>}
       {account.balance !== null && (
-        <span data-dim={dim} className="shrink-0 text-sm font-semibold">
+        <span data-dim={dim} className={cn('shrink-0 text-sm font-semibold',
+          account.balanceUsed != null && 'order-last flex basis-full flex-wrap items-baseline gap-x-3 pl-4.5')}>
           <Money value={account.balance} />
+          {account.balanceUsed != null && (
+            <span className="block text-xs font-normal text-muted-foreground">累计消费 <Money value={account.balanceUsed} /></span>
+          )}
         </span>
       )}
       <span data-quiet className="cb-reveal -mr-1 -ml-1.5 inline-flex">

@@ -8,7 +8,13 @@ import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstr
 
 const harness = useProxyConformance();
 const sourceModel = 'matrix-answer';
-const captured: { text: string; encoding?: string; length?: string; hasPrivateHeaders: boolean }[] = [];
+const responsesIdentity = {
+  'session-id': 'session', 'thread-id': 'thread', 'x-client-request-id': 'request',
+  'x-codex-window-id': 'window', 'x-codex-parent-thread-id': 'parent', 'x-openai-subagent': 'review',
+};
+const messagesIdentity = { 'user-agent': 'claude-cli/9.9.9 (external, cli)', 'x-app': 'fixture-cli' };
+const identityNames = Object.keys({ ...responsesIdentity, ...messagesIdentity });
+const captured: { text: string; encoding?: string; length?: string; hasPrivateHeaders: boolean; identity: IncomingHttpHeaders }[] = [];
 let upstream: Awaited<ReturnType<typeof startMockUpstream>>;
 
 beforeAll(async () => {
@@ -17,7 +23,8 @@ beforeAll(async () => {
     onJsonBody(text: string, headers: IncomingHttpHeaders) {
       const hasPrivateHeaders = Object.entries(headers).some(([name, value]) =>
         name === 'cookie' || name.startsWith('x-metapi-') || String(value).includes('fixture-matrix-'));
-      captured.push({ text, encoding: headers['content-encoding'], length: headers['content-length'], hasPrivateHeaders });
+      const identity = Object.fromEntries(identityNames.map((name) => [name, headers[name]]));
+      captured.push({ text, encoding: headers['content-encoding'], length: headers['content-length'], hasPrivateHeaders, identity });
     },
   });
 });
@@ -29,12 +36,13 @@ it.each([
 ] as const)('%s 经 %s 转发明文和 %s 时上游 JSON 相同，各结算一次', async (format, platform, encoding) => {
   const { db, schema } = await import('../../db/index.js');
   withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true, proxyGlobalConcurrencyLimit: 1 });
+  const identity: Record<string, string> = format === 'responses' ? responsesIdentity : format === 'messages' ? messagesIdentity : {};
   captured.length = 0;
   for (const compressed of [false, true]) {
     const created = await harness.fixture(platform, [{ url: upstream.url, sourceModel }]);
     let decodedLength = 0;
     const result = await harness.send(format, created.model, created.key.key, false, {
-      headers: { cookie: 'fixture=cookie', 'x-metapi-internal': 'fixture-internal' },
+      headers: { ...identity, cookie: 'fixture=cookie', 'x-metapi-internal': 'fixture-internal' },
       encode: compressed ? (text) => {
         decodedLength = Buffer.byteLength(text);
         return { encoding, data: encoding === 'gzip' ? gzipSync(text) : zstdCompressSync(text) };
@@ -57,6 +65,10 @@ it.each([
       expect(attempts).toHaveLength(1);
       const upstreamHeaders = new Headers(JSON.parse(attempts[0].requestHeadersJson ?? '{}'));
       expect(upstreamHeaders.get('content-type')).toContain('application/json');
+      for (const [name, value] of Object.entries(identity)) {
+        expect(recorded[name]).toBe(value);
+        expect(upstreamHeaders.get(name)).toBe(value);
+      }
       for (const name of ['content-encoding', 'authorization', 'x-api-key', 'x-goog-api-key', 'cookie', 'x-metapi-internal']) {
         expect(recorded).not.toHaveProperty(name);
         expect(upstreamHeaders.has(name)).toBe(false);
@@ -65,8 +77,10 @@ it.each([
     }
   }
   expect(captured).toHaveLength(2);
+  expect(captured[0].identity).toMatchObject(identity);
   const expected = {
     text: captured[0].text, encoding: undefined, length: String(Buffer.byteLength(captured[0].text)), hasPrivateHeaders: false,
+    identity: captured[0].identity,
   };
   expect(captured).toEqual([expected, expected]);
 });

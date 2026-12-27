@@ -2,7 +2,7 @@ import { asNonEmptyString, isRecord } from '../../shared/values.js';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { mapWithConcurrency } from '../../shared/async.js';
 import { decodeOauthJwtClaims } from './providerPayload.js';
-import { carryActiveTokensToIdentityRevision, withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
+import { AccountUpdateConflictError, carryActiveTokensToIdentityRevision, withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { createHash } from 'node:crypto';
 import { commitVerifiedAccountIdentity, ResourceIdentityError } from '../accountIdentityService.js';
 import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
@@ -31,6 +31,7 @@ import {
   type OAuthProviderId,
   type OAuthProviderDefinition,
 } from './providers.js';
+import { withUnchangedSite } from '../siteWriteScope.js';
 import { ensureOauthProviderSite, matchesOauthProviderSite } from './oauthSiteRegistry.js';
 import {
   buildOauthInfo,
@@ -622,7 +623,7 @@ async function upsertOauthAccount(input: {
     const changedCredentials = !samePrincipal || existing.accessToken !== input.exchange.accessToken
       || previousOauth?.refreshToken !== oauth.refreshToken;
     const identityRevision = existing.identityRevision + Number(changedCredentials);
-    const account = await db.transaction(async (tx) => {
+    const account = await withUnchangedSite(site, async (tx) => {
       const persisted = await tx.update(schema.accounts).set({
         identityRevision,
         siteId: site.id,
@@ -659,7 +660,9 @@ async function upsertOauthAccount(input: {
     };
   }
 
-  const created = await insertAndGetById<typeof schema.accounts.$inferSelect>({
+  const sortOrder = await getNextAccountSortOrder();
+  const created = await withUnchangedSite(site, (txDb) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+    txDb,
     table: schema.accounts,
     idColumn: schema.accounts.id,
     values: {
@@ -674,11 +677,11 @@ async function upsertOauthAccount(input: {
       oauthProjectId: oauth.projectId || null,
       extraConfig,
       isPinned: false,
-      sortOrder: await getNextAccountSortOrder(),
+      sortOrder,
     },
     insertErrorMessage: `创建 OAuth 连接失败：${input.definition.metadata.provider}`,
     loadErrorMessage: `读取已创建的 OAuth 连接失败：${input.definition.metadata.provider}`,
-  });
+  }));
   return { account: created, identityRevision: created.identityRevision, previousTokensRevision: null, site, created: true, previousAccount: null };
 }
 
@@ -789,6 +792,10 @@ export function getOauthSessionStatus(state: string) {
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
   };
+}
+
+export function isOauthIdentityError(error: unknown): error is ResourceIdentityError | AccountUpdateConflictError {
+  return error instanceof ResourceIdentityError || error instanceof AccountUpdateConflictError;
 }
 
 export async function handleOauthCallback(input: {

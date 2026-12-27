@@ -1,4 +1,5 @@
 import { isNonNullObject } from '../../../shared/values.js';
+import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
 import type {
   OpenAiChatChoice,
   OpenAiChatChoiceDelta,
@@ -25,6 +26,7 @@ type ChoiceAggregate = {
   role?: 'assistant';
   content: string[];
   reasoning: string[];
+  hasRefusalOrAudio: boolean;
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
   finishReason: string | null;
   annotations: Array<Record<string, unknown>>;
@@ -44,6 +46,7 @@ function createChoiceAggregate(index: number): ChoiceAggregate {
     role: undefined,
     content: [],
     reasoning: [],
+    hasRefusalOrAudio: false,
     toolCalls: [],
     finishReason: null,
     annotations: [],
@@ -64,7 +67,8 @@ function applyChoiceDelta(choice: ChoiceAggregate, event: OpenAiChatChoiceDelta)
   if (event.role) choice.role = event.role;
   if (event.contentDelta) choice.content.push(event.contentDelta);
   if (event.reasoningDelta) choice.reasoning.push(event.reasoningDelta);
-  if (event.finishReason !== undefined) choice.finishReason = event.finishReason;
+  choice.hasRefusalOrAudio ||= hasChatRefusalOrAudio(event.source?.delta ?? event.source?.message);
+  if (event.finishReason) choice.finishReason = event.finishReason;
   if (event.toolCallDeltas) {
     for (const delta of event.toolCallDeltas) {
       if (!delta.id && !delta.name && !delta.argumentsDelta) continue;
@@ -103,18 +107,17 @@ export function applyOpenAiChatStreamEvent(
   state: OpenAiChatAggregateState,
   event: OpenAiChatNormalizedStreamEvent,
 ): OpenAiChatAggregateState {
-  const choiceEvents = event.choiceEvents?.length
-    ? event.choiceEvents
-    : [{
-      index: event.choiceIndex ?? 0,
-      role: event.role,
-      contentDelta: event.contentDelta,
-      reasoningDelta: event.reasoningDelta,
-      toolCallDeltas: event.toolCallDeltas,
-      finishReason: event.finishReason,
-      annotations: event.annotations,
-      citations: event.citations,
-    } satisfies OpenAiChatChoiceDelta];
+  // 空 choices 只包含块级信息，不代表第 0 个 choice 发生了变化。
+  const choiceEvents = event.choiceEvents ?? [{
+    index: event.choiceIndex ?? 0,
+    role: event.role,
+    contentDelta: event.contentDelta,
+    reasoningDelta: event.reasoningDelta,
+    toolCallDeltas: event.toolCallDeltas,
+    finishReason: event.finishReason,
+    annotations: event.annotations,
+    citations: event.citations,
+  } satisfies OpenAiChatChoiceDelta];
 
   for (const choiceEvent of choiceEvents) {
     const choice = getChoiceAggregate(state, choiceEvent.index);
@@ -135,6 +138,16 @@ export function applyOpenAiChatStreamEvent(
   return state;
 }
 
+function finishReasonFor(choice: ChoiceAggregate) {
+  return choice.finishReason || (choice.toolCalls.length > 0 ? 'tool_calls' : 'stop');
+}
+
+export function unfinishedChatChoices(state: OpenAiChatAggregateState): OpenAiChatChoiceDelta[] {
+  return Array.from(state.choices.values())
+    .filter((choice) => !choice.finishReason)
+    .map((choice) => ({ index: choice.index, finishReason: finishReasonFor(choice) }));
+}
+
 export function finalizeOpenAiChatAggregate(
   state: OpenAiChatAggregateState,
   normalized: OpenAiChatNormalizedFinalResponse,
@@ -151,7 +164,7 @@ export function finalizeOpenAiChatAggregate(
       content: choice.content.join(''),
       reasoningContent: choice.reasoning.join(''),
       toolCalls: choice.toolCalls.filter((item) => item.id || item.name || item.arguments),
-      finishReason: choice.finishReason || (choice.toolCalls.length > 0 ? 'tool_calls' : 'stop'),
+      finishReason: finishReasonFor(choice),
       ...(choice.annotations.length > 0 ? { annotations: choice.annotations } : {}),
       ...(choice.citations.size > 0 ? { citations: Array.from(choice.citations).sort() } : {}),
     }));

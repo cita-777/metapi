@@ -12,6 +12,7 @@ export type SiteInitializationPresetId =
   | 'modelscope-openai'
   | 'modelscope-claude'
   | 'doubao-coding-openai'
+  | 'openrouter'
   | 'orcarouter-openai'
   | 'infistar-openai'
   | 'cheaperinference-openai'

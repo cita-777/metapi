@@ -1,4 +1,5 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { withTimeout } from '../shared/async.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
@@ -984,7 +985,8 @@ async function refreshAccountModelAvailability(
   const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
   let discoveredApiToken: string | null = null;
 
-  if (!account.apiToken && account.accessToken) {
+  const managementKey = usesManagementKey(site.platform);
+  if (!managementKey && !account.apiToken && account.accessToken) {
     try {
       const readUpstream = <T>(read: () => Promise<T>) => withTimeout(
         () => withAccountProxyOverride(accountProxyUrl, read),
@@ -1014,14 +1016,20 @@ async function refreshAccountModelAvailability(
 
   const usesManagedTokens = requiresManagedAccountTokens(account);
   const readOwnedTokens = () => db.select().from(schema.accountTokens).where(ownedTokens).all();
-  let ownedTokenRows = usesManagedTokens ? await readOwnedTokens() : [];
+  let ownedTokenRows: (typeof schema.accountTokens.$inferSelect)[] = usesManagedTokens ? await readOwnedTokens() : [];
 
   // Last fallback: if still no managed token but account has a legacy apiToken, mirror it into token table.
-  if (usesManagedTokens && account.apiToken && !ownedTokenRows.some(isUsableAccountToken)) {
+  if (usesManagedTokens && account.apiToken && (managementKey
+    ? !ownedTokenRows.length && account.apiToken.trim() !== account.accessToken.trim()
+    : !ownedTokenRows.some(isUsableAccountToken))) {
     await ensureDefaultTokenForAccount(account.id, account.apiToken, { name: 'default', source: 'legacy', expectedIdentityRevision: account.identityRevision });
     ownedTokenRows = await readOwnedTokens();
   }
-  const enabledTokens = ownedTokenRows.filter(isUsableAccountToken);
+  const enabledTokens = ownedTokenRows.filter((token) => isUsableAccountToken(token)
+    && (!managementKey || token.token.trim() !== account.accessToken.trim()));
+  if (managementKey && usesManagedTokens && !enabledTokens.length) {
+    return buildSkippedRefreshResult(accountId, 'adapter_or_status', '还没有可用于转发的模型 Key');
+  }
   const candidateApiToken = account.apiToken?.trim() || discoveredApiToken;
   const matchingTokens = ownedTokenRows.filter((token) => token.token === candidateApiToken);
   const canScanApiToken = matchingTokens.length > 0
@@ -1096,7 +1104,7 @@ async function refreshAccountModelAvailability(
 
   const discoverModelsWithCredential = async (credentialRaw: string | null | undefined) => {
     const credential = (credentialRaw || '').trim();
-    if (!credential) return;
+    if (!credential || (managementKey && credential === account.accessToken.trim())) return;
     if (isMaskedTokenValue(credential)) return;
     if (attemptedCredentials.has(credential)) return;
     attemptedCredentials.add(credential);
@@ -1127,8 +1135,8 @@ async function refreshAccountModelAvailability(
   };
 
   // Prefer account-level credential discovery so model availability does not rely on managed tokens.
-  if (canScanApiToken) await discoverModelsWithCredential(candidateApiToken);
-  await discoverModelsWithCredential(account.accessToken);
+  if (canScanApiToken && !(managementKey && usesManagedTokens)) await discoverModelsWithCredential(candidateApiToken);
+  if (!managementKey) await discoverModelsWithCredential(account.accessToken);
 
   for (const token of enabledTokens) {
     const startedAt = Date.now();
@@ -1179,7 +1187,7 @@ async function refreshAccountModelAvailability(
       setModelContextLengths(previousModelContextLengths ?? new Map(), modelContextScope);
     });
     const firstMessage = failureMessages[0] || '';
-    const apiKey = !firstMessage && isApiKeyConnection(account) && account.apiToken?.trim();
+    const apiKey = !managementKey && !firstMessage && isApiKeyConnection(account) && account.apiToken?.trim();
     const rejected = apiKey && await withAccountProxyOverride(accountProxyUrl, () => isApiKeyRejected(site, apiKey));
     const errorCode = rejected ? 'unauthorized' : firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
     const errorMessage = buildModelFailureMessage(errorCode, firstMessage, site.platform);

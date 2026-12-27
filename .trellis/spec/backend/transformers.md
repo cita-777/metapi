@@ -16,3 +16,18 @@
 | Responses 直传，`normalizeResponsesMessageItem(item)` | 各角色的空字符串或纯空白优先回退到非空 `text`，否则保留原值。保留 `[]`，缺省时不补值。 | `normalization.test.ts` 检查序列化后的 `content: ""`。写入 `undefined` 会丢失必填字段，导致上游返回 400。 |
 | Responses 转 Chat 或 Messages，`convertResponsesBodyToOpenAiBody` | 跳过无内容的消息，占位消息对象不能充当内容块。推理文本只取 `summary` 或 `content`。 | `conversion.test.ts` 检查工具调用和结果仍按 `call_id` 配对。 |
 | 从 Chat 历史生成 Responses，`convertOpenAiBodyToResponsesBody` | 仅有推理签名时生成 `summary: []`，有摘要时生成 `summary_text`。原生 `reasoning` 无需补 `content`。 | `conversion.test.ts` 检查生成的摘要，`proxy-core/conformance/protocol.integration.test.ts` 用两轮 HTTP 请求验证原生历史顺序和字段。 |
+
+## Chat 响应和流式用量
+
+`openAiChatStream.normalizeEvent(payload, context, modelName, nativeChat)` 和 `normalizeOpenAiChatFinalToNormalized` 在 Chat 同协议转换时保留当前块的 `chatPayload` 和每个 choice 的 `source`。序列化时按 choice 关联原字段，再写入归一化结果。不要在最后展开原始 delta，否则可能把已拆分的 `<think>` 内容写回正文。推理文本只输出一次 `reasoning_content`。
+
+| 输入 | 客户端输出与判断 | 回归检查 |
+| --- | --- | --- |
+| 原生 Chat 的普通块、结束块或 `{"choices":[],"usage":{"total_tokens":9}}` | 每块先调用一次 `updateChatStreamIdentity` 更新共享的 `id`、`model`、`created`，空 choices 也生效。空白标识和无效时间戳不覆盖已有值。`choiceEvents: []` 不创建第 0 个 choice，不覆盖结束原因。保留用量位置和扩展，区分缺省和显式 `null`。流式请求收到整包 JSON 时，扩展随正文发送，用量只随结束块发送。 | `openai/chat/streamBridge.test.ts`、`responseBridge.test.ts` 核对空首块、乱序 choice、对数概率、工具调用和用量明细。 |
+| Chat 推理分段、跨块标签 | 每个 choice 的正文只经过自己的流式标签解析器一次。独立推理字段不进入解析器，跨协议事件保留 `mixed` 分类。收到结束原因或在 EOF、`[DONE]` 补发结束块时，`flushFinishingChoices` 按当前模式将暂存字符计入聚合，并在该 choice 结束前交付一次。 | `openai/chat/streamBridge.test.ts`、`proxyStream.test.ts` 核对交错结束、未闭合标签、空响应判断与聚合结果。`protocol.integration.test.ts` 对比调试记录和客户端正文。 |
+| 工具项缺少、重复或乱序使用 `index` | 在过滤时为每个保留项记录自己的 `source`，用 `mergeOpenAiToolCall` 合并该项及其函数扩展。消息的 `role` 和 `tool_calls` 只采用归一化结果。工具列表为 `null`、空数组或没有有效项时省略。旧版 `function_call` 作为独立字段保留。 | `openai/chat/streamBridge.test.ts`、`responseBridge.test.ts` 覆盖全部无效、首项无效、后续下标缺省或重复的情况。 |
+| `content: null`，只有拒答或音频 | `hasChatRefusalOrAudio` 在整包、流式聚合和代理失败判断中共用。非空白的 `refusal`、`audio.data` 或 `audio.transcript` 均算输出，单独的音频标识和用量不算。 | `openai/chat/proxyStream.test.ts`、`services/proxyFailureJudge.test.ts` 覆盖有效输出与空值。 |
+| 转换其他协议到 Chat，客户端请求 `stream_options.include_usage` | `hasUpstreamCompletion` 确认上游完成后才读取 `getStreamUsage()`。有上游计数才在结束块和唯一的 `[DONE]` 之间发一个空 choices 用量块。单独的 EOF、`[DONE]`、错误和读取异常均不触发补发。未完成的结果仍按已收到的用量结算。 | `openai/chat/proxyStream.test.ts` 核对完成条件。`proxy-core/conformance/protocol.integration.test.ts` 对比响应、代理日志、计费明细和下游累计。 |
+| 只有用量或元数据、缺失结束块、错误事件 | 附加字段不触发首个有效输出。开启空响应失败时仍能返回 HTTP 错误。正常流仅为未结束的下标补发结束原因，失败流不补成功结束块。 | `openai/chat/proxyStream.test.ts` 检查写入顺序、空响应和失败状态。 |
+
+补发用量时，Responses 整包读取对象或其 `response` 中的 `status`，仅 `completed` 表示完成。缺少状态时，只有明确的 `response.completed` 事件能补足状态，显式的未完成状态优先。Messages 流以 `message_stop` 为准，整包检查 `stop_reason`。Gemini 检查 `finishReason`，适配为 Chat 后检查 `finish_reason`。序列化补出的 `stop` 不能作为完成依据。

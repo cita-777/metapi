@@ -29,6 +29,24 @@ async function site(id: number, platform: string) {
 }
 
 describe('退出上游一次性清理', () => {
+  it('模型 Key 操作按站点或账号归属清理，不能误用同号的令牌 ID', async () => {
+    await site(1, 'openrouter');
+    await site(2, 'one-hub');
+    await db.insert(s.accountTokens).values({ id: 1, accountId: 2, name: 'removed', token: 'placeholder' }).run();
+    for (const resourceType of ['model-key', 'site-model-key']) {
+      for (const resourceId of [1, 2]) {
+        await db.insert(s.resourceIdentityOperations).values({
+          operationKey: resourceType + resourceId, resourceType, resourceId, expectedRevision: resourceType === 'model-key' ? 1 : 0,
+          beforeIdentity: '{}', afterIdentity: '{}', result: '{}',
+        }).run();
+      }
+    }
+    await cleanup();
+    const rows = await db.select({ key: s.resourceIdentityOperations.operationKey }).from(s.resourceIdentityOperations)
+      .orderBy(s.resourceIdentityOperations.operationKey).all();
+    expect(rows).toEqual([{ key: 'model-key1' }, { key: 'site-model-key1' }]);
+  });
+
   it('缺少完整快照时按创建时的身份核对签到、调用、通道与调试记录，无法确认时保留并解除关联', async () => {
     await site(1, 'sub2api');
     await site(2, 'one-hub');

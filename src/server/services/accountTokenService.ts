@@ -2,10 +2,11 @@ import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import { and, eq, ne } from 'drizzle-orm';
-import { withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
+import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
+import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import type { ApiTokenInfo } from './platforms/base.js';
-import { getInsertedRowId } from '../db/insertHelpers.js';
+import { getInsertedRowId, insertAndGetById } from '../db/insertHelpers.js';
 import { isApiKeyConnection } from './accountExtraConfig.js';
 
 export type UpstreamApiToken = Pick<ApiTokenInfo, 'unavailableReason' | 'availabilityInferred'> & {
@@ -264,9 +265,9 @@ export async function getPreferredAccountToken(accountId: number) {
 async function ensureDefaultTokenForAccountInTransaction(
   accountId: number,
   tokenValue: string,
-  options: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; chosenByUser?: boolean } | undefined,
+  options: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; chosenByUser?: boolean; rejectDisabled?: boolean } | undefined,
   database: typeof db,
-  owner: typeof schema.accounts.$inferSelect,
+  owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>,
 ): Promise<number | null> {
   const normalizedToken = normalizeTokenValue(tokenValue);
   if (!normalizedToken) return null;
@@ -281,6 +282,9 @@ async function ensureDefaultTokenForAccountInTransaction(
 
   const currentTokens: AccountTokenRow[] = tokens.filter((token: AccountTokenRow) => isAccountTokenCurrentIdentity(token, owner));
   let target = currentTokens.find((t) => t.token === normalizedToken) || null;
+  if (options?.rejectDisabled && target && !target.enabled) {
+    throw new AccountUpdateConflictError('该模型 Key 已停用，请先在令牌管理中启用');
+  }
   // 自动发现不能覆盖停用记录，也不能仅凭一个值认领占位。用户明确填写的完整 Key 仍按原流程处理。
   const keepDisabled = target && !target.enabled && options?.enabled === undefined && options?.tokenGroup === undefined;
   if (!options?.chosenByUser && (keepDisabled || (!target && mayAlreadyHaveToken(currentTokens, normalizedToken)))) {
@@ -338,16 +342,108 @@ async function ensureDefaultTokenForAccountInTransaction(
   return target.id;
 }
 
+// 已验证的手填模型 Key 与所属连接共用事务，不能留下只有账号字段、没有令牌记录的状态。
+export async function savePastedModelKey(
+  tx: typeof db, owner: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>, token: string,
+) {
+  const id = await ensureDefaultTokenForAccountInTransaction(
+    owner.id, token, { source: 'manual', chosenByUser: true, rejectDisabled: true }, tx, owner,
+  );
+  if (id == null) throw new Error('创建令牌失败');
+}
+
+async function setDefaultInTransaction(database: typeof db, token: AccountTokenRow) {
+  const now = new Date().toISOString();
+  await database.update(schema.accountTokens).set({ isDefault: false, updatedAt: now }).where(eq(schema.accountTokens.accountId, token.accountId)).run();
+  await database.update(schema.accountTokens).set({ isDefault: true, enabled: true, updatedAt: now }).where(eq(schema.accountTokens.id, token.id)).run();
+  await updateAccountApiToken(token.accountId, token.token, database);
+}
+
+type TokenOwner = Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>;
+
+/** 需要远端验证时，先复核站点，再锁验证前的连接代次，最后写令牌及默认项。 */
+function writeManualToken<T>(owner: TokenOwner, site: SiteSnapshot | undefined, save: (tx?: typeof db) => Promise<T>) {
+  if (!site) return save();
+  return withUnchangedSite(site, async (tx) => {
+    const current = await lockAccountIdentity(tx, owner.id, owner.identityRevision);
+    if (current.siteId !== site.id) throw new AccountUpdateConflictError('连接身份已变更，请重新读取并验证');
+    return save(tx);
+  });
+}
+
+export async function insertManualAccountToken(
+  owner: TokenOwner,
+  input: {
+    token: string; name?: string; group?: string; source?: string; modelAllowlist: string | null;
+    enabled?: boolean; isDefault?: boolean; verifiedSite?: SiteSnapshot;
+  },
+) {
+  return writeManualToken(owner, input.verifiedSite, async (tx) => {
+    const now = new Date().toISOString();
+    const existing: AccountTokenRow[] = await (tx ?? db).select().from(schema.accountTokens)
+      .where(eq(schema.accountTokens.accountId, owner.id)).all();
+    const masked = isMaskedTokenValue(input.token);
+    const enabled = !masked && (input.enabled ?? true);
+    const created = await insertAndGetById<AccountTokenRow>({
+      txDb: tx, table: schema.accountTokens, idColumn: schema.accountTokens.id,
+      values: {
+        accountId: owner.id, accountIdentityRevision: owner.identityRevision,
+        name: normalizeTokenName(input.name, existing.length + 1), token: input.token,
+        tokenGroup: input.group?.trim() || null, modelAllowlist: input.modelAllowlist,
+        valueStatus: masked ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING : ACCOUNT_TOKEN_VALUE_STATUS_READY,
+        source: masked && input.enabled === false
+          ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : externalAccountTokenSource(input.source) || 'manual',
+        enabled, isDefault: false, createdAt: now, updatedAt: now,
+      },
+      insertErrorMessage: '创建令牌失败',
+    });
+    if (enabled && (input.isDefault || existing.every((token) => !token.isDefault))) {
+      if (tx) await setDefaultInTransaction(tx, created);
+      else await setDefaultToken(created.id);
+    }
+    return created.id;
+  });
+}
+
+export function tokenVersionWhere(token: AccountTokenRow) {
+  return and(
+    eq(schema.accountTokens.id, token.id),
+    eq(schema.accountTokens.accountId, token.accountId),
+    eq(schema.accountTokens.revision, token.revision),
+  );
+}
+
+export const staleTokenMessage = '令牌已被另一操作变更，请重新读取';
+
+export function updateManualAccountToken(
+  owner: TokenOwner, existing: AccountTokenRow, updates: Partial<typeof schema.accountTokens.$inferInsert>,
+  isDefault?: boolean, verifiedSite?: SiteSnapshot,
+) {
+  return writeManualToken(owner, verifiedSite, async (tx) => {
+    const database = tx ?? db;
+    const updated = await database.update(schema.accountTokens).set(updates).where(tokenVersionWhere(existing)).run();
+    if (updated.changes !== 1) throw new AccountUpdateConflictError(staleTokenMessage);
+    const read = () => database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, existing.id)).get();
+    const latest = await read();
+    if (!latest) return undefined;
+    if ((isDefault || latest.isDefault) && isUsableAccountToken(latest)) {
+      if (!tx) await setDefaultToken(existing.id);
+      else if (isAccountTokenCurrentIdentity(latest, owner)) await setDefaultInTransaction(tx, latest);
+    } else if (existing.isDefault && (!isUsableAccountToken(latest) || isDefault === false)) {
+      if (tx) await repairDefaultTokenForDatabase(existing.accountId, tx);
+      else await repairDefaultToken(existing.accountId);
+    }
+    return read();
+  });
+}
+
 export async function setDefaultToken(tokenId: number): Promise<boolean> {
   const target = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
   if (!target) return false;
   return withTokenOwnerTransaction(target.accountId, target.accountIdentityRevision, async (database, owner) => {
     const current = await database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
     if (!current || !isUsableAccountToken(current) || !isAccountTokenCurrentIdentity(current, owner)) return false;
-    const now = new Date().toISOString();
-    await database.update(schema.accountTokens).set({ isDefault: false, updatedAt: now }).where(eq(schema.accountTokens.accountId, owner.id)).run();
-    await database.update(schema.accountTokens).set({ isDefault: true, enabled: true, updatedAt: now }).where(eq(schema.accountTokens.id, tokenId)).run();
-    await updateAccountApiToken(owner.id, current.token, database);
+    await setDefaultInTransaction(database, current);
     return true;
   });
 }

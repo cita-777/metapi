@@ -2,6 +2,7 @@ import { and, asc, desc, eq, lt } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
+import { isCredentialHeader } from '../shared/headers.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 
 export type HeadersLike = Headers | import('undici').Headers | Record<string, unknown> | null | undefined;
@@ -116,14 +117,11 @@ function serializeHeaders(value: HeadersLike, maxBytes: number): string | null {
   return stringifyDebugValue(normalizeHeadersValue(value), maxBytes);
 }
 
-const privateRequestHeaders = new Set(['authorization', 'proxy-authorization', 'x-api-key', 'x-goog-api-key', 'cookie']);
-
 function serializeTraceRequestHeaders(value: HeadersLike, maxBytes: number): string | null {
   const headers = normalizeHeadersValue(value);
   if (!headers) return null;
   for (const name of Object.keys(headers)) {
-    const key = name.trim().toLowerCase();
-    if (privateRequestHeaders.has(key) || key.startsWith('x-metapi-')) delete headers[name];
+    if (isCredentialHeader(name) || name.trim().toLowerCase().startsWith('x-metapi-')) delete headers[name];
   }
   return stringifyDebugValue(headers, maxBytes);
 }

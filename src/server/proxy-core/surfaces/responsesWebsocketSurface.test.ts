@@ -70,7 +70,7 @@ const selected = {
 const turn = { type: 'response.create', model: 'test-model', input: [] };
 const usage = { input_tokens: 4, output_tokens: 2, total_tokens: 6 };
 
-async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
+async function setup(platform = 'codex', afterHttpResponse?: Promise<void>, headers: Record<string, string> = {}) {
   withConfig({ proxyRequestTimeoutSec: 0, proxyGlobalConcurrencyLimit: 1, codexUpstreamWebsocketEnabled: true });
   const auth = { ok: true as const, token: 'managed-key', source: 'managed' as const, key: { id: 7, name: 'key' },
     policy: EMPTY_DOWNSTREAM_ROUTING_POLICY };
@@ -80,9 +80,12 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
   const upstream = new ControlledSocket();
   const app = Fastify();
   let httpTurns = 0;
+  let forwardedHeaders: IncomingMessage['headers'] | undefined;
   registerLogicalRequestLifecycle(app);
   app.post('/v1/responses', async (request, reply) => {
     httpTurns++;
+    forwardedHeaders = request.headers;
+    expect(request.headers['x-metapi-responses-websocket-transport']).toBe('1');
     expect(request.headers['content-encoding']).toBeUndefined();
     expect(request.headers['content-length']).toBe(String(Buffer.byteLength(JSON.stringify(request.body))));
     expect(getCurrentRequestLifecycle()?.auth?.keyId).toBe(7);
@@ -98,10 +101,10 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
   };
   const runtime = createCodexWebsocketRuntime({ sessionStore: { getOrCreate: () => session, take: () => session, list: () => [session] } });
   const handshake = new IncomingMessage(new Socket());
-  handshake.headers = { 'session-id': 'ws-test', 'content-encoding': 'gzip', 'content-length': '0' };
+  handshake.headers = { 'session-id': 'ws-test', 'content-encoding': 'gzip', 'content-length': '0', ...headers };
   const connected = handleResponsesWebsocketConnection(app, downstream as unknown as WebSocket, handshake,
     auth as Parameters<typeof handleResponsesWebsocketConnection>[3], runtime);
-  return { downstream, upstream, httpTurns: () => httpTurns, close: async () => {
+  return { downstream, upstream, httpHeaders: () => forwardedHeaders, httpTurns: () => httpTurns, close: async () => {
     downstream.close();
     handshake.socket.destroy();
     for (const complete of downstream.pendingWrites.splice(0)) complete();
@@ -112,6 +115,32 @@ async function setup(platform = 'codex', afterHttpResponse?: Promise<void>) {
 
 describe('Responses WebSocket 调度与背压', () => {
   afterEach(() => vi.clearAllMocks());
+
+  it('WebSocket 转 HTTP 时只注入当前轮验证的身份', async () => {
+    const { downstream, httpHeaders, close } = await setup('openai', undefined, {
+      connection: 'Upgrade, Authorization', authorization: 'Bearer managed-key',
+      'x-api-key': 'another-key', 'X-Goog-Api-Key': 'another-key',
+    });
+    try {
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(downstream.sent.at(-1)?.type).toBe('response.completed'));
+      expect(httpHeaders()?.authorization).toBe('Bearer managed-key');
+      expect(httpHeaders()).not.toHaveProperty('x-api-key');
+      expect(httpHeaders()).not.toHaveProperty('x-goog-api-key');
+    } finally { await close(); }
+  });
+
+  it('WebSocket 转 HTTP 时先排除 Connection 指定的头，保留其余标识', async () => {
+    const { downstream, httpHeaders, close } = await setup('openai', undefined, {
+      connection: 'Upgrade, Thread-ID', upgrade: 'websocket', 'thread-id': 'one-hop',
+    });
+    try {
+      downstream.receive(turn);
+      await vi.waitFor(() => expect(downstream.sent.at(-1)?.type).toBe('response.completed'));
+      expect(httpHeaders()).toMatchObject({ 'session-id': 'ws-test', 'x-metapi-responses-websocket-transport': '1' });
+      expect(httpHeaders()).not.toHaveProperty('thread-id');
+    } finally { await close(); }
+  });
 
   it('首个增量帧立即交付，慢读端阻止后续写入，终态只结算一次', async () => {
     const { downstream, upstream, httpTurns, close } = await setup();

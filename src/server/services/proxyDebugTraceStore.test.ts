@@ -27,6 +27,10 @@ describe('proxyDebugTraceStore', () => {
       'Proxy-Authorization': 'proxy-token',
       'X-Api-Key': 'api-token',
       'X-GOOG-API-KEY': 'google-token',
+      'Anthropic-Api-Key': 'fixture-anthropic',
+      'OpenAI-Api-Key': 'fixture-openai',
+      'X-Claude-Auth-Token': 'fixture-claude',
+      'X-Stainless-Secret': 'fixture-stainless',
       Cookie: 'session=fixture',
       'X-MetaPi-Internal': 'internal',
     };

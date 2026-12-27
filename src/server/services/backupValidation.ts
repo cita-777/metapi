@@ -13,6 +13,10 @@ const account = base.extend({ siteId: id, accessToken: z.string(), identityRevis
 const token = base.extend({ accountId: id, name: z.string(), token: z.string(), modelAllowlist: z.string().refine((value) => { try { const list: unknown = JSON.parse(value); return Array.isArray(list) && list.length > 0 && list.every((item) => typeof item === 'string' && item.trim().length > 0); } catch { return false; } }, '令牌模型白名单无效').nullable().optional(), revision: id.optional(), accountIdentityRevision: id.optional(), identityStatus: z.enum(['active', 'quarantined']).optional() });
 const route = base.extend({ modelPattern: z.string().min(1), routingConfig: z.string().refine((value) => parseRouteRoutingConfig(value) !== null, '路由策略快照无效').nullable().optional() });
 const channel = base.extend({ routeId: id, accountId: id, tokenId: id.nullable().optional(), oauthRouteUnitId: id.nullable().optional(), sortOrder: z.number().int().optional(), enabled: z.boolean().optional() });
+const identityOperation = z.object({
+  operationKey: z.string().min(1), resourceId: id, beforeIdentity: z.string(), afterIdentity: z.string(),
+  result: z.string(), createdAt: z.string(),
+}).strict();
 const sectionSchema = z.object({
   sites: z.array(base.extend({ name: z.string(), url: configUrlText.url(), platform: z.string().min(1), maxConcurrency: z.number().int().min(0).optional() })),
   accounts: z.array(account), accountTokens: z.array(token), tokenRoutes: z.array(route), routeChannels: z.array(channel),
@@ -20,7 +24,10 @@ const sectionSchema = z.object({
   routeGroupSources: z.array(base.extend({ groupRouteId: id, sourceRouteId: id })),
   oauthRouteUnits: z.array(base.extend({ siteId: id, name: z.string(), provider: z.string(), strategy: z.enum(['round_robin', 'stick_until_unavailable']).optional() })).optional(),
   oauthRouteUnitMembers: z.array(base.extend({ unitId: id, accountId: id })).optional(),
-  identityOperations: z.array(z.object({ operationKey: z.string().min(1), resourceType: z.enum(['account', 'token']), resourceId: id, expectedRevision: id, beforeIdentity: z.string(), afterIdentity: z.string(), result: z.string(), createdAt: z.string() }).strict()).optional(),
+  identityOperations: z.array(z.union([
+    identityOperation.extend({ resourceType: z.enum(['account', 'token', 'model-key']), expectedRevision: id }),
+    identityOperation.extend({ resourceType: z.literal('site-model-key'), expectedRevision: z.literal(0) }),
+  ])).optional(),
   siteDisabledModels: z.array(z.object({ siteId: id, modelName: z.string().min(1) })).optional(),
   manualModels: z.array(z.object({ accountId: id, modelName: z.string().min(1) })).optional(),
   downstreamApiKeys: z.array(z.object({ name: z.string(), key: z.string().min(1), supportedModels: nullableText, allowedRouteIds: nullableText }).passthrough()).optional(),

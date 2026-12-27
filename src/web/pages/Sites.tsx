@@ -1,3 +1,4 @@
+import { usesManagementKey } from '../domain/modelKey.js';
 import { formInputStyle } from '../components/formStyles.js';
 /**
  * @Author: 橘子
@@ -29,7 +30,7 @@ import { clearFocusParams, readFocusSiteId } from './helpers/navigationFocus.js'
 import { formatMessage, tr } from '../i18n.js';
 import { buildCustomReorderUpdates, sortItemsForDisplay, type SortMode } from './helpers/listSorting.js';
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
-import { ordinarySiteName, requiresOAuth, siteProvider } from '../domain/siteConnection.js';
+import { ordinarySiteName, requiresOAuth, sitePlatformFields, siteProvider } from '../domain/siteConnection.js';
 import { resolveInitialConnectionSegment } from './helpers/defaultConnectionSegment.js';
 import {
   buildSiteSaveAction,
@@ -236,6 +237,7 @@ function SiteBalanceDisplay(props: {
 const platformColors: Record<string, string> = {
   'new-api': 'badge-info',
   sub2api: 'badge-muted',
+  openrouter: 'badge-info',
   orcarouter: 'badge-warning',
   cheaperinference: 'badge-warning',
   nodecode: 'badge-warning',
@@ -250,6 +252,7 @@ const SITE_PLATFORM_OPTIONS = [
   { value: '', label: '平台类型（可自动检测）' },
   { value: 'new-api', label: 'new-api', description: '聚合面板，适合多渠道统一管理' },
   { value: 'sub2api', label: 'sub2api', description: '订阅式中转面板，可同步套餐与余额信息' },
+  { value: 'openrouter', label: 'OpenRouter', description: 'API Key / 管理 Key' },
   { value: 'orcarouter', label: 'orcarouter', description: 'OrcaRouter 官方 OpenAI 兼容网关，sk-orca- API Key 直连' },
   { value: 'cheaperinference', label: 'cheaperinference', description: 'Cheaper Inference 官方 OpenAI 兼容网关，ci_live_ API Key 直连' },
   { value: 'nodecode', label: 'nodecode', description: 'Nodecode 官方 OpenAI 兼容网关，sk-nc- API Key 直连' },
@@ -431,6 +434,8 @@ export default function Sites() {
   const isAdding = editor?.mode === 'add';
   const editedSite = editor?.mode === 'edit' ? sites.find((site) => site.id === editor.editingSiteId) : undefined;
   const sitePlatform = form.platform.trim().toLowerCase();
+  const managed = usesManagementKey(sitePlatform);
+  const showCheckinUrl = !managed || !!editedSite?.externalCheckinUrl;
   const checkinPresets = checkinCatalogue.status === 'ready'
     ? checkinCatalogue.presets.filter((preset) => preset.platform === sitePlatform)
     : [];
@@ -847,7 +852,7 @@ export default function Sites() {
       name: form.name.trim(),
       // The server resolves API suffixes against the platform's deployment base.
       url: form.url.trim(),
-      externalCheckinUrl: form.externalCheckinUrl.trim(),
+      ...(showCheckinUrl ? { externalCheckinUrl: form.externalCheckinUrl.trim() } : {}),
       platform: form.platform.trim(),
       ...(checkinPreset !== undefined ? { checkinPreset } : {}),
       initializationPresetId: selectedInitializationPresetId,
@@ -1047,6 +1052,7 @@ export default function Sites() {
         setForm((prev) => ({
           ...prev,
           platform: result.platform,
+          ...(isAdding && usesManagementKey(result.platform) ? { externalCheckinUrl: '' } : {}),
           url: normalizeDetectedUrl && prev.checkinPreset === requestedCheckinPreset ? result.url.trim() : prev.url,
         }));
         setSelectedInitializationPresetId((current) => {
@@ -1347,6 +1353,7 @@ export default function Sites() {
       {createdSiteForChoice && (
         <SiteCreatedModal
           siteName={createdSiteForChoice.name}
+          platform={createdSiteForChoice.platform}
           initializationPresetId={createdSiteForChoice.initializationPresetId}
           initialSegment={
             getSiteInitializationPreset(createdSiteForChoice.initializationPresetId)?.initialSegment
@@ -1405,7 +1412,7 @@ export default function Sites() {
                 data-testid="site-primary-url-input"
                 placeholder="准确主站点 URL（面板/登录/签到地址，如 https://nih.cc）"
                 value={form.url}
-                onChange={(e) => setForm((prev) => ({ ...prev, url: e.target.value }))}
+                onChange={(e) => setForm((prev) => ({ ...prev, url: e.target.value, urlAutoFilled: false }))}
                 onBlur={() => {
                   if (form.url.trim() && !form.platform.trim()) {
                     handleDetect();
@@ -1435,35 +1442,25 @@ export default function Sites() {
                 data-testid="site-platform-select"
                 value={platformSelectValue}
                 onChange={(value) => {
-                  if (value.startsWith('preset:')) {
-                    const preset = getSiteInitializationPreset(value.slice('preset:'.length));
-                    if (!preset) return;
-                    setSelectedInitializationPresetId(preset.id);
-                    setForm((prev) => {
-                      const currentUrl = prev.url.trim();
-                      const shouldFillDefaultUrl = !currentUrl
-                        || (activeInitializationPreset?.defaultUrl && currentUrl === activeInitializationPreset.defaultUrl);
-                      return {
-                        ...prev,
-                        platform: preset.platform,
-                        url: shouldFillDefaultUrl && preset.defaultUrl ? preset.defaultUrl : prev.url,
-                      };
-                    });
-                    return;
-                  }
-                  setForm((prev) => ({ ...prev, platform: value }));
-                  setSelectedInitializationPresetId(null);
+                  const isPreset = value.startsWith('preset:');
+                  const preset = isPreset ? getSiteInitializationPreset(value.slice('preset:'.length)) : null;
+                  if (isPreset && !preset) return;
+                  setSelectedInitializationPresetId(preset?.id ?? null);
+                  setForm((prev) => ({
+                    ...prev,
+                    ...sitePlatformFields(prev, preset?.platform ?? value, isAdding, preset?.defaultUrl),
+                  }));
                 }}
                 options={platformOptions}
                 placeholder="平台类型（可自动检测）"
               />
             </div>
-            <input
+            {showCheckinUrl && <input
               placeholder="外部签到/福利站点 URL（可选）"
               value={form.externalCheckinUrl}
               onChange={(e) => setForm((prev) => ({ ...prev, externalCheckinUrl: e.target.value }))}
               style={formInputStyle}
-            />
+            />}
           </ResponsiveFormGrid>
           {supportsCheckinPresets ? (
             <div style={{ display: 'grid', gap: 6 }}>
@@ -1521,14 +1518,14 @@ export default function Sites() {
                 {form.url.trim() === activeInitializationPreset.defaultUrl && (
                   <div>当前已自动填入官方地址；如需走自建网关，也可以直接改 URL。</div>
                 )}
-                <div>推荐模型：{activeInitializationPreset.recommendedModels.join(' / ')}</div>
+                {activeInitializationPreset.recommendedModels.length > 0 && <div>推荐模型：{activeInitializationPreset.recommendedModels.join(' / ')}</div>}
               </div>
             </div>
           )}
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
+          {!managed && <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
             请填写准确的主站点 URL。这里填写主站点/面板/登录地址，用于登录、签到、面板接口和系统访问令牌管理；不要把 OpenAI/Gemini 请求路径直接填到主站点 URL；如果 API 请求地址和主站点不同，请在下面的 API 请求地址池里填写。
-          </div>
-          {!siteIdentityUnchanged && !(hasVersionPath && supportsCheckinPresets && hasNamedCheckinPreset)
+          </div>}
+          {!managed && !siteIdentityUnchanged && !(hasVersionPath && supportsCheckinPresets && hasNamedCheckinPreset)
             && primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix' ? (
             <div className="alert alert-info animate-scale-in">
               <div className="alert-title">检测到常见 API 路径后缀</div>
@@ -1540,7 +1537,7 @@ export default function Sites() {
               </div>
             </div>
           ) : null}
-          {primarySiteUrlAnalysis.action === 'preserve_api_path' && primarySiteUrlAnalysis.persistedUrl ? (
+          {!managed && primarySiteUrlAnalysis.action === 'preserve_api_path' && primarySiteUrlAnalysis.persistedUrl ? (
             <div className="alert alert-warning animate-scale-in">
               <div className="alert-title">请确认主站点 URL</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
@@ -1548,7 +1545,7 @@ export default function Sites() {
               </div>
             </div>
           ) : null}
-          {primarySiteUrlAnalysis.action === 'preserve_unknown_path' && primarySiteUrlAnalysis.persistedUrl ? (
+          {!managed && primarySiteUrlAnalysis.action === 'preserve_unknown_path' && primarySiteUrlAnalysis.persistedUrl ? (
             <div className="alert alert-warning animate-scale-in">
               <div className="alert-title">请确认主站点 URL</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>

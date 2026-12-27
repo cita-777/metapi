@@ -1,5 +1,6 @@
 import '../../test-fixtures/isolatedDb.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountUpdateConflictError } from '../accountIdentityTransaction.js';
 import {
   startOAuthLoopbackCallbackServer,
   stopOAuthLoopbackCallbackServers,
@@ -39,6 +40,18 @@ describe('oauth loopback callback server', () => {
     const valid = await fetch(`${started.origin}/auth/callback`);
     expect(valid.status).toBe(200);
     expect(callbackHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it('本地回调遇到站点变更时返回 409，网页不展示内部错误', async () => {
+    const message = '验证期间站点已变更，请重新打开表单';
+    const started = await startOAuthLoopbackCallbackServer('codex', {
+      port: 0, callbackHandler: async () => { throw new AccountUpdateConflictError(message); },
+    });
+    const response = await fetch(started.origin + started.path);
+    const body = await response.text();
+    expect(response.status).toBe(409);
+    expect(body).toContain('OAuth 授权失败');
+    expect(body).not.toContain(message);
   });
 
   it('renders a stable error page when oauth completion fails', async () => {

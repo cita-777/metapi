@@ -530,7 +530,7 @@
       "any": 1
     },
     "src/web/pages/tokens/TokensPanel.tsx": {
-      "any": 32
+      "any": 30
     },
     "src/web/test-utils/testApiCompat.ts": {
       "any": 7
