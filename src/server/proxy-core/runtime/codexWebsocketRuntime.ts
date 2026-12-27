@@ -344,7 +344,9 @@ async function sendSessionRequest(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput,
 ): Promise<CodexWebsocketRuntimeResult> {
-  let currentBody = buildContinuationAwareRuntimeBody(session.sessionId, input.body);
+  let currentBody = input.inferPreviousResponseId === false
+    ? input.body
+    : buildContinuationAwareRuntimeBody(session.sessionId, input.body);
   let previousResponseRecoveryTried = false;
 
   for (;;) {

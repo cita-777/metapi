@@ -1929,6 +1929,102 @@ describe('responses websocket transport', () => {
     });
   });
 
+  describe('切换上游的对话续接', () => {
+    const model = 'gpt-5.4';
+    const user = (text: string) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+    const answer = (text: string) => ({
+      id: 'msg_' + text, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }],
+    });
+    const call = { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{}', status: 'completed' };
+    const toolResult = { type: 'function_call_output', call_id: 'call_1', output: 'result' };
+    type Target = 'Codex' | '换站点' | '换账号' | '换通道' | 'HTTP' | '升级失败后 HTTP 换账号';
+    let socket: WebSocket;
+    beforeEach(async () => {
+      socket = createClientSocket(baseUrl, { 'session-id': 'ws-switch' });
+      await waitForSocketOpen(socket);
+    });
+
+    async function turn(target: Target, index: number, input: unknown, output: unknown[], status = 'completed') {
+      const channel = target === 'HTTP'
+        ? createSelectedChannel({ sitePlatform: 'openai', actualModel: model })
+        : createSelectedChannel({ siteUrl: upstreamSiteUrl });
+      if (target === '换站点') channel.site.id++;
+      if (target === '换通道') channel.channel.id++;
+      if (target === '换账号' || target === '升级失败后 HTTP 换账号') channel.account.id++;
+      if (target === '升级失败后 HTTP 换账号') {
+        selectChannelMock.mockReturnValueOnce(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
+      }
+      selectChannelMock.mockReturnValue(channel);
+      const event = {
+        type: 'response.' + status,
+        response: { id: 'resp_' + index, model, status, output, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } },
+      };
+      upstreamMessageHandler = (upstream) => upstream.send(JSON.stringify(event));
+      const http = target === 'HTTP' || target === '升级失败后 HTTP 换账号';
+      if (http) {
+        fetchMock.mockResolvedValueOnce(status === 'error'
+          ? new Response('{"error":{"message":"forbidden"}}', { status: 403 })
+          : createSseResponse(['data: ' + JSON.stringify(event) + '\n\n', 'data: [DONE]\n\n']));
+      }
+      const terminal = waitForSocketMessageMatching(socket, (frame) =>
+        ['response.completed', 'response.failed', 'response.incomplete', 'error'].includes(frame.type));
+      socket.send(JSON.stringify({
+        type: 'response.create', input: [input],
+        ...(index === 1 ? { model, instructions: 'remember' } : { previous_response_id: 'resp_' + (index - 1) }),
+      }));
+      expect((await terminal).type).toBe(status === 'error' ? 'error' : event.type);
+      expect(upstreamRequests.length + fetchMock.mock.calls.length).toBe(index);
+      return http ? JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1].body)) : upstreamRequests.at(-1);
+    }
+
+    it.each([
+      ['HTTP', 'Codex'], ['Codex', 'HTTP'], ['Codex', '换站点'], ['Codex', '换账号'], ['Codex', '换通道'],
+      ['Codex', '升级失败后 HTTP 换账号'], ['Codex', 'Codex'],
+    ] as const)('%s 到 %s 时只向原上游增量提交工具结果', async (from, to) => {
+      await turn(from, 1, user('question'), [call]);
+      const next = await turn(to, 2, toolResult, []);
+      expect(next).toMatchObject({ model, instructions: 'remember' });
+      expect(next.previous_response_id).toBe(from === to ? 'resp_1' : undefined);
+      expect(next.input).toEqual(from === to ? [toolResult] : [user('question'), call, toolResult]);
+    });
+
+    it.each(['HTTP', '换通道'] as const)('连续增量后转到 %s 时完整重建历史', async (target) => {
+      await turn('Codex', 1, user('one'), [answer('first')]);
+      const second = await turn('Codex', 2, user('two'), [answer('second')]);
+      const third = await turn('Codex', 3, user('three'), [answer('third')]);
+      expect(second).toMatchObject({ previous_response_id: 'resp_1', input: [user('two')] });
+      expect(third).toMatchObject({ previous_response_id: 'resp_2', input: [user('three')] });
+      const next = await turn(target, 4, user('four'), []);
+      expect(next.previous_response_id).toBeUndefined();
+      expect(next.input).toEqual([user('one'), answer('first'), user('two'), answer('second'), user('three'), answer('third'), user('four')]);
+    });
+
+    it('升级失败后以实际完成 HTTP 请求的 Codex 账号为续接来源', async () => {
+      await turn('Codex', 1, user('one'), [answer('first')]);
+      await turn('升级失败后 HTTP 换账号', 2, user('two'), [answer('second')]);
+      const next = await turn('换账号', 3, user('three'), []);
+      expect(next).toMatchObject({ previous_response_id: 'resp_2', input: [user('three')] });
+    });
+
+    it('首轮未产生输出就失败时，下一轮可沿用模型但不能续接失败的输入和 ID', async () => {
+      await turn('HTTP', 1, user('one'), [], 'error');
+      const next = await turn('Codex', 2, user('two'), []);
+      expect(next.previous_response_id).toBeUndefined();
+      expect(next).toMatchObject({ model, input: [user('two')] });
+    });
+
+    it.each(['error', 'failed', 'incomplete'])('上一轮 %s 后不续接失败的 ID，已交付内容只保留一次', async (status) => {
+      await turn('Codex', 1, user('one'), [answer('first')]);
+      const output = status === 'error' ? [] : [{ ...answer('partial'), status: 'incomplete' }];
+      await turn(status === 'error' ? 'HTTP' : '换账号', 2, user('two'), output, status);
+      const next = await turn('换账号', 3, user('three'), []);
+      expect(next.previous_response_id).toBeUndefined();
+      expect(next.input).toEqual([
+        user('one'), answer('first'), ...(output.length ? [user('two'), ...output] : []), user('three'),
+      ]);
+    });
+  });
+
   it('preserves incremental response.create payloads with previous_response_id for websocket-capable upstreams', async () => {
     const selectedChannel = createSelectedChannel({
       siteUrl: upstreamSiteUrl,

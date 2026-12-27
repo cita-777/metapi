@@ -1009,9 +1009,16 @@ function buildRuntimeBreakerReason(details: SiteRuntimeHealthDetails): string {
   return '运行时熔断中，优先避让';
 }
 
+function runtimeBreakerSummary(avoided: Array<{ reason: string }>): string {
+  const label = avoided.some(({ reason }) => reason.includes('模型熔断')) ? '运行时熔断避让' : '站点熔断避让';
+  return `${label} ${avoided.length}`;
+}
+
+type RuntimeModelResolver = string | ((candidate: RouteChannelCandidate) => string);
+
 function filterSiteRuntimeBrokenCandidatesByModel(
   candidates: RouteChannelCandidate[],
-  modelName: string | ((candidate: RouteChannelCandidate) => string),
+  modelName: RuntimeModelResolver,
   nowMs = Date.now(),
 ): {
   candidates: RouteChannelCandidate[];
@@ -1331,6 +1338,10 @@ type PricingReferenceRefreshOptions = {
   useChannelSourceModelForCost?: boolean;
   downstreamPolicy?: DownstreamRoutingPolicy;
   refreshedKeys?: Set<string>;
+};
+
+type CandidateSelectionOptions = CandidateEligibilityOptions & {
+  runtimeHealth?: { model: RuntimeModelResolver; nowMs: number };
 };
 
 type CandidateEligibilityOptions = {
@@ -2293,7 +2304,8 @@ export class TokenRouter {
 
     const available = this.selectProtocolTier(eligibleRows, match, mappedModel, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-    }, candidateMap);
+      runtimeHealth: { model: runtimeModelResolver, nowMs },
+    }, { candidateMap, summary });
     if (available.length === 0) {
       summary.push(downstreamPolicy.protocolRouting?.mode === 'strict'
         ? `没有已确认支持 ${downstreamPolicy.protocolRouting.protocol} 协议的可用通道`
@@ -2317,10 +2329,7 @@ export class TokenRouter {
           const target = getDecisionCandidate(item.candidate.channel.id);
           target.reason = item.reason;
         }
-        const breakerSummaryLabel = breakerFiltered.avoided.some((item) => item.reason.includes('模型熔断'))
-          ? '运行时熔断避让'
-          : '站点熔断避让';
-        summary.push(`${breakerSummaryLabel} ${breakerFiltered.avoided.length}`);
+        summary.push(runtimeBreakerSummary(breakerFiltered.avoided));
       }
       const ordered = breakerFiltered.candidates;
       let selected: RouteChannelCandidate | null = null;
@@ -2504,10 +2513,7 @@ export class TokenRouter {
         }
       }
       if (breakerFiltered.avoided.length > 0) {
-        const breakerSummaryLabel = breakerFiltered.avoided.some((item) => item.reason.includes('模型熔断'))
-          ? '运行时熔断避让'
-          : '站点熔断避让';
-        summaryParts.push(`${breakerSummaryLabel} ${breakerFiltered.avoided.length}`);
+        summaryParts.push(runtimeBreakerSummary(breakerFiltered.avoided));
       }
       if (avoided.length > 0) {
         summaryParts.push(`最近失败避让 ${avoided.length}`);
@@ -2595,10 +2601,7 @@ export class TokenRouter {
       selectedPriority = priority;
       const layerSummaryParts = [`优先级 P${priority}：可用 ${rawLayer.length}`];
       if (breakerFiltered.avoided.length > 0) {
-        const breakerSummaryLabel = breakerFiltered.avoided.some((item) => item.reason.includes('模型熔断'))
-          ? '运行时熔断避让'
-          : '站点熔断避让';
-        layerSummaryParts.push(`${breakerSummaryLabel} ${breakerFiltered.avoided.length}`);
+        layerSummaryParts.push(runtimeBreakerSummary(breakerFiltered.avoided));
       }
       if (avoided.length > 0) {
         layerSummaryParts.push(`最近失败避让 ${avoided.length}`);
@@ -3151,7 +3154,7 @@ export class TokenRouter {
 
   // --- Private methods ---
 
-  private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateEligibilityOptions) {
+  private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateSelectionOptions) {
     const { requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy } = options;
     const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(candidate, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
@@ -3165,13 +3168,13 @@ export class TokenRouter {
     eligible: RouteChannelCandidate[],
     match: RouteMatch,
     mappedModel: string,
-    options: CandidateEligibilityOptions,
-    explanations?: Map<number, RouteDecisionCandidate>,
+    options: CandidateSelectionOptions,
+    explanations?: { candidateMap: Map<number, RouteDecisionCandidate>; summary: string[] },
   ): RouteChannelCandidate[] {
     const routing = options.downstreamPolicy?.protocolRouting;
     if (!routing || routing.mode === 'default') return eligible;
     const { protocol, mode } = routing;
-    const tiers: Record<ProtocolSupport, RouteChannelCandidate[]> = { supported: [], unknown: [], unsupported: [] };
+    const evaluated: RouteChannelCandidate[] = [];
     for (const candidate of eligible) {
       const { channel } = candidate;
       const actualModel = resolveActualModelForSelectedChannel(options.requestedModel, match.route, mappedModel, channel.sourceModel);
@@ -3181,40 +3184,52 @@ export class TokenRouter {
         ? members.filter(({ member }) => !isChannelRecentlyFailed(member))
         : members;
       if (pooled && !dispatchable.length) {
-        const decision = explanations?.get(channel.id);
+        const decision = explanations?.candidateMap.get(channel.id);
         if (decision) Object.assign(decision, { eligible: false, reason: '路由池没有剩余可用成员' });
         continue;
       }
       const evidence = (pooled ? dispatchable : [candidate]).map((member) => protocolEvidence(member, actualModel));
       const { support, states } = evaluateProtocolSupport(evidence, protocol, routing);
-      tiers[support].push({
+      evaluated.push({
         ...candidate, protocolSupport: support,
         routeUnitMembers: pooled ? dispatchable.filter((_, index) => states[index] === support) : candidate.routeUnitMembers,
       });
     }
-    const best = mode === 'strict' || tiers.supported.length ? tiers.supported
-      : tiers.unknown.length ? tiers.unknown : tiers.unsupported;
+    // 只在新选路和解释时跨档避让熔断。复用会话仍按原协议档判断，避免无故换上游。
+    // 先在所有可派发通道中避让，全部熔断时由原筛选器保留所有档。
+    const { candidates, avoided } = mode === 'prefer' && options.runtimeHealth
+      ? filterSiteRuntimeBrokenCandidatesByModel(evaluated, options.runtimeHealth.model, options.runtimeHealth.nowMs)
+      : { candidates: evaluated, avoided: [] };
+    const best = mode === 'strict' || candidates.some((row) => row.protocolSupport === 'supported') ? 'supported'
+      : candidates.some((row) => row.protocolSupport === 'unknown') ? 'unknown' : 'unsupported';
     if (explanations) {
-      for (const tier of [tiers.unknown, tiers.unsupported]) {
-        if (tier === best) continue;
-        for (const candidate of tier) {
-          const decision = explanations.get(candidate.channel.id);
-          if (!decision) continue;
-          decision.eligible = mode !== 'strict';
-          decision.protocolDisposition = mode === 'strict' ? 'excluded' : 'deferred';
-          if (mode === 'strict') {
-            decision.reason = tier === tiers.unknown
-              ? `${protocol} 协议支持情况未知，仅同协议，已排除`
-              : `${protocol} 协议不支持当前请求，仅同协议，已排除`;
-          } else {
-            decision.reason = tier === tiers.unknown
-              ? `${protocol} 协议支持情况未知，优先同协议，已后移`
-              : `${protocol} 协议不支持当前请求，优先同协议，已后移`;
-          }
+      if (avoided.length) explanations.summary.push(runtimeBreakerSummary(avoided));
+      for (const { candidate, reason } of avoided) {
+        const decision = explanations.candidateMap.get(candidate.channel.id);
+        if (decision) {
+          // 模拟稳定优先时也要跳过这些通道，展示原因仍以熔断为准。
+          decision.protocolDisposition = 'deferred';
+          decision.reason = reason;
+        }
+      }
+      for (const candidate of candidates) {
+        if (candidate.protocolSupport === best) continue;
+        const decision = explanations.candidateMap.get(candidate.channel.id);
+        if (!decision) continue;
+        decision.eligible = mode !== 'strict';
+        decision.protocolDisposition = mode === 'strict' ? 'excluded' : 'deferred';
+        if (mode === 'strict') {
+          decision.reason = candidate.protocolSupport === 'unknown'
+            ? `${protocol} 协议支持情况未知，仅同协议，已排除`
+            : `${protocol} 协议不支持当前请求，仅同协议，已排除`;
+        } else {
+          decision.reason = candidate.protocolSupport === 'unknown'
+            ? `${protocol} 协议支持情况未知，优先同协议，已后移`
+            : `${protocol} 协议不支持当前请求，优先同协议，已后移`;
         }
       }
     }
-    return best;
+    return candidates.filter((row) => row.protocolSupport === best);
   }
 
   private async selectFromMatch(
@@ -3236,6 +3251,7 @@ export class TokenRouter {
     const nowMs = Date.now();
     const available = this.getAvailableCandidates(match, mappedModel, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+      runtimeHealth: { model: runtimeModelResolver, nowMs },
     });
 
     if (available.length === 0) return null;

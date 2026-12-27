@@ -1,6 +1,7 @@
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
+import { getCurrentRequestLifecycle } from '../logicalRequestLifecycle.js';
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { isNonNullObject } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
@@ -385,9 +386,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
           channelId: selected.channel.id,
         })
         : '';
+      // WebSocket 升级失败后，内部 HTTP 可能在首发或重试时改选其他账号。
+      const websocketFallback = getCurrentRequestLifecycle()?.websocketFallback;
+      const replacement = websocketFallback?.selectChannel(selected);
+      const requestBody = replacement
+        ? openAiResponsesTransformer.inbound.sanitizeProxyBody(replacement, requestedModel, isStream, { defaultEncryptedReasoningInclude })
+        : requestEnvelope.parsed.normalizedBody;
       const owner = getProxyResourceOwner(request);
       let normalizedResponsesBody: Record<string, unknown> = {
-        ...requestEnvelope.parsed.normalizedBody,
+        ...requestBody,
         // 入站转换已去除空白，策略需要与客户端提交的值比较。
         service_tier: body.service_tier,
         model: modelName,
@@ -518,6 +525,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             endpoint === 'responses'
             && isCodexSite
             && codexSessionStoreKey
+            && !websocketFallback?.hasHistory
             && shouldInferResponsesPreviousResponseId(
               normalizedResponsesBody,
               getCodexSessionResponseId(codexSessionStoreKey),

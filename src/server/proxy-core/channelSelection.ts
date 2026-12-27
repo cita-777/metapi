@@ -63,13 +63,17 @@ export function normalizeForcedChannelId(value: unknown): number | null {
 
 type TesterRequestInput = {
   headers?: Record<string, unknown>;
+  originalHeaders?: Record<string, unknown>;
   clientIp?: string | null;
 };
 
 export function isTrustedTesterRequest(input?: TesterRequestInput): boolean {
-  if (!input) return false;
-  if (!isLoopbackClientIp(input.clientIp)) return false;
-  return headerValueEquals(input.headers, TESTER_REQUEST_HEADER, '1');
+  if (!input?.headers || !isLoopbackClientIp(input.clientIp)) return false;
+  if (!headerValueEquals(input.headers, TESTER_REQUEST_HEADER, '1')) return false;
+  // 同机反向代理的对端也是回环地址。即使转发头被声明为逐跳头，也要按原始请求判断来源。
+  return !Object.keys(input.originalHeaders ?? input.headers).some((name) =>
+    ['x-forwarded-for', 'x-real-ip', 'forwarded'].includes(name.trim().toLowerCase()),
+  );
 }
 
 export function getTesterForcedChannelId(input?: TesterRequestInput): number | null {
