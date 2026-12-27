@@ -2606,7 +2606,10 @@ export class TokenRouter {
       if (!tokenValue) refreshedKeys.add(refreshKey);
       const catalog = await refreshModelPricingCatalog({
         site: { id: site.id, url: site.url, platform: site.platform, apiKey: site.apiKey },
-        account: { id: account.id, accessToken: account.accessToken, apiToken: account.apiToken, extraConfig: account.extraConfig },
+        account: {
+          id: account.id, identityRevision: account.identityRevision,
+          accessToken: account.accessToken, apiToken: account.apiToken, extraConfig: account.extraConfig,
+        },
         tokenValue,
         modelName,
       });

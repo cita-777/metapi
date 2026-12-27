@@ -2,6 +2,7 @@ import { unwrapGeminiCliPayload } from './cliBridge.js';
 import { isRecord } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
+  applyGeminiUsageSummary,
   createGeminiGenerateContentAggregateState,
   type GeminiGenerateContentAggregateState,
 } from './aggregator.js';
@@ -163,16 +164,20 @@ function applySsePayloadsToAggregate(
   return applyParsedPayloadToAggregate(state, { format: 'sse', ...parseSsePayloads(buffer, envelope) });
 }
 
+type GeminiUsageState = Pick<GeminiGenerateContentAggregateState, 'usage'>;
+
+function observeUsage(state: GeminiUsageState, payload: unknown): void {
+  for (const item of parseJsonArrayPayload(payload)) applyGeminiUsageSummary(state.usage, item);
+}
+
 function consumeUpstreamSseBuffer(
-  state: GeminiGenerateContentAggregateState,
+  state: GeminiUsageState,
   buffer: string,
   envelope?: ResponseEnvelope,
-): AppliedGeminiStreamPayloads & { lines: string[] } {
-  const applied = applySsePayloadsToAggregate(state, buffer, envelope);
-  return {
-    ...applied,
-    lines: applied.lines ?? [],
-  };
+): ParsedSsePayloads {
+  const parsed = parseSsePayloads(buffer, envelope);
+  for (const event of parsed.events) observeUsage(state, event);
+  return parsed;
 }
 
 export function getGeminiStreamError(events: unknown[]): string | undefined {
@@ -205,21 +210,37 @@ function serializeAggregatePayload(
     : serializeAggregateJsonPayload(payload);
 }
 
+// 仅在内部端点强制请求流、下游要求单个 JSON 时拼接事件。
+function materializeInternalStream(raw: string, contentType: string | null, envelope?: 'gemini-cli'): unknown {
+  const parsed = parseGeminiStreamPayload(raw, contentType);
+  if (parsed.format === 'json' && parsed.events.length === 1) {
+    const inner = unwrapGeminiCliPayload(parsed.events[0]);
+    if (!Array.isArray(inner)) return envelope === 'gemini-cli' ? parsed.events[0] : inner;
+  }
+  if (parsed.rest.trim()) {
+    parsed.events.push(...parseSsePayloads(`${parsed.rest}\n\n`).events);
+  }
+  const response = serializeAggregateJsonPayload(parsed.events.map(unwrapGeminiCliPayload));
+  return envelope === 'gemini-cli' ? { response } : response;
+}
+
 function serializeUpstreamJsonPayload(
-  state: GeminiGenerateContentAggregateState,
+  state: GeminiUsageState,
   payload: unknown,
   streamAction = false,
+  envelope?: ResponseEnvelope,
 ): unknown {
-  if (streamAction) {
-    const events = parseJsonArrayPayload(payload);
-    for (const event of events) {
-      applyGeminiGenerateContentAggregate(state, event);
-    }
-    return payload;
+  // 整段 JSON 无需重建。内部流可能是逐帧包装的数组，也可能只在数组外包装一次。
+  if (envelope?.upstream && streamAction && Array.isArray(payload)
+      && payload.some((event) => isRecord(event) && event.response !== undefined)) {
+    const events = payload.map(unwrapGeminiCliPayload);
+    observeUsage(state, events);
+    return envelope.downstream ? payload : events;
   }
-
-  applyJsonPayloadToAggregate(state, payload);
-  return serializeAggregateJsonPayload(state);
+  const inner = envelope?.upstream ? unwrapGeminiCliPayload(payload) : payload;
+  observeUsage(state, inner);
+  if (envelope?.downstream) return inner === payload ? { response: inner } : payload;
+  return inner;
 }
 
 export const geminiGenerateContentStream = {
@@ -235,6 +256,7 @@ export const geminiGenerateContentStream = {
   serializeAggregatePayload,
   serializeAggregateSsePayload,
   serializeUpstreamJsonPayload,
+  materializeInternalStream,
   applyParsedPayloadToAggregate,
   applyJsonPayloadToAggregate,
   applySsePayloadsToAggregate,

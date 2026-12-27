@@ -1,4 +1,5 @@
 import {
+  parseProxyLogFields,
   parseProxyLogMetadata,
   serializeProxyProtocol,
   type ProxyProtocolObservation,
@@ -46,7 +47,7 @@ export function composeProxyLogMessage({
   errorMessage,
 }: ComposeProxyLogMessageArgs): string | null {
   const rawMessage = typeof errorMessage === 'string' ? errorMessage.trim() : '';
-  const parsed = parseProxyLogMessageMeta(rawMessage);
+  const parsed = parseProxyLogFields(rawMessage);
   const finalClientKind = (clientKind || parsed.clientKind || '').trim();
   const finalSessionId = (sessionId || traceHint || parsed.sessionId || '').trim();
   const finalDownstreamPath = (downstreamPath || parsed.downstreamPath || '').trim();

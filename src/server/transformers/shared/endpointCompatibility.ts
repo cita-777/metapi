@@ -36,7 +36,7 @@ function normalizeHeaderMap(headers: Record<string, string>): Record<string, str
   return normalized;
 }
 
-function parseEndpointErrorShape(upstreamErrorText?: string | null): ParsedEndpointErrorShape {
+export function parseEndpointErrorShape(upstreamErrorText?: string | null): ParsedEndpointErrorShape {
   const text = (upstreamErrorText || '').toLowerCase();
   if (!text) {
     return {

@@ -12,6 +12,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { exactTextMatch } from './textComparison.js';
 import { createRuntimeSchemaClient } from './runtimeSchemaBootstrap.js';
 import { proxyLogSearchText } from './proxyLogSearch.js';
+import { composeProxyLogMessage } from '../services/proxyLogMessage.js';
 
 const dbDir = dirname(fileURLToPath(import.meta.url));
 const schemaContractPath = resolve(dbDir, 'generated/schemaContract.json');
@@ -31,8 +32,13 @@ describe('live schema parity', { timeout: 120_000 }, () => {
       const client = await createRuntimeSchemaClient({ dialect, connectionString });
       const driver = dialect === 'mysql' ? new MySqlDialect() : new PgDialect();
       const prefix = '[wire:1|responses|sse|completed|/v1/responses,http,|/v1/responses,sse,oauth_refresh]';
+      const stored = composeProxyLogMessage({
+        protocol: { downstreamProtocol: 'chat', downstreamTransport: 'http', streamEndReason: null, dispatches: [] },
+        downstreamPath: '/v1/chat/completions', errorMessage: `${prefix} error`,
+      })!;
       try {
         for (const [raw, visible] of [
+          [stored, `[downstream:/v1/chat/completions] ${prefix} error`],
           [prefix, ''],
           [`${prefix} [client:codex] HTTP 502 ] [wire:provider]`, '[client:codex] HTTP 502 ] [wire:provider]'],
           [`${prefix} ${prefix} error`, `${prefix} error`],

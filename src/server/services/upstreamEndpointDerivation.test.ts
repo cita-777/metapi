@@ -4,6 +4,7 @@ const fetchModelPricingCatalogMock = vi.fn(async (_arg?: unknown): Promise<any> 
 
 vi.mock('./modelPricingService.js', () => ({
   fetchModelPricingCatalog: (arg: unknown) => fetchModelPricingCatalogMock(arg),
+  getCachedModelEndpointTypes: () => undefined,
 }));
 
 import { resolveUpstreamEndpointCandidates } from './upstreamEndpointDerivation.js';

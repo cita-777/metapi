@@ -16,7 +16,7 @@ const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
 const estimateProxyCostMock = vi.fn(async (_arg?: any) => 0);
 const buildProxyBillingDetailsMock = vi.fn(async (_arg?: any) => null);
-const fetchModelPricingCatalogMock = vi.fn(async (_arg?: any): Promise<any> => null);
+const modelEndpoints = new Map<string, string[]>();
 const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) => ({
   ...usage,
   estimatedCostFromQuota: 0,
@@ -53,7 +53,8 @@ vi.mock('../../services/alertRules.js', () => ({
 vi.mock('../../services/modelPricingService.js', () => ({
   estimateProxyCost: (arg: any) => estimateProxyCostMock(arg),
   buildProxyBillingDetails: (arg: any) => buildProxyBillingDetailsMock(arg),
-  fetchModelPricingCatalog: (arg: any) => fetchModelPricingCatalogMock(arg),
+  fetchModelPricingCatalog: async () => null,
+  getCachedModelEndpointTypes: ({ modelName }: { modelName: string }) => modelEndpoints.get(modelName),
 }));
 
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
@@ -127,7 +128,7 @@ describe('chat proxy stream behavior', () => {
     reportTokenExpiredMock.mockReset();
     estimateProxyCostMock.mockClear();
     buildProxyBillingDetailsMock.mockClear();
-    fetchModelPricingCatalogMock.mockReset();
+    modelEndpoints.clear();
     resolveProxyUsageWithSelfLogFallbackMock.mockClear();
     dbInsertMock.mockClear();
     resetUpstreamEndpointRuntimeState();
@@ -141,7 +142,6 @@ describe('chat proxy stream behavior', () => {
       actualModel: 'upstream-gpt',
     });
     selectNextChannelMock.mockReturnValue(null);
-    fetchModelPricingCatalogMock.mockResolvedValue(null);
     withConfig({
       codexHeaderDefaults: {
         userAgent: '',
@@ -1568,15 +1568,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('converts chat-completions SSE to Responses stream events for /v1/responses clients', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -1613,15 +1605,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('replays downgraded chat-completions SSE for websocket transport without requiring native responses terminals', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -1661,15 +1645,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('initializes reasoning items before emitting reasoning summary deltas on /v1/responses streams', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -1719,15 +1695,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('converts chat tool_calls SSE to Responses function_call events on /v1/responses', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -1764,15 +1732,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('emits response.failed without synthetic response.completed when upstream stream fails on /v1/responses', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -2358,15 +2318,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('deduplicates cumulative text chunks when /v1/responses is converted from /v1/messages stream', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/messages'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/messages']);
 
     const fullText = "I'm Claude, an AI assistant made by Anthropic.";
     const encoder = new TextEncoder();
@@ -2406,15 +2358,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('deduplicates overlapping text windows when /v1/responses is converted from /v1/messages stream', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/messages'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/messages']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -2451,15 +2395,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('preserves legitimate repeated short deltas when /v1/responses is converted from /v1/messages stream', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/messages'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/messages']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -2496,15 +2432,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('preserves function_call/function_call_output when /v1/responses falls back to /v1/chat/completions', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'chatcmpl_responses_fallback_chat',
@@ -2591,15 +2519,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('preserves function_call/function_call_output when /v1/responses falls back to /v1/messages', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['anthropic'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['anthropic']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'msg_responses_fallback_messages',
@@ -2661,15 +2581,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('routes /v1/responses to /v1/messages when upstream catalog is anthropic-only', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['anthropic'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['anthropic']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'msg_900',
@@ -3379,9 +3291,7 @@ describe('chat proxy stream behavior', () => {
       account: { id: 33, username: 'demo-user' },
       tokenName: 'default', tokenValue: 'sk-demo', actualModel: model,
     });
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [{ modelName: model, supportedEndpointTypes: ['openai', 'openai-response'] }], groupRatio: {},
-    });
+    modelEndpoints.set(model, ['openai', 'openai-response']);
     fetchMock.mockImplementation(async (target: string) => new URL(target).pathname === '/v1/responses'
       ? Response.json({
         id: 'resp_fixture', object: 'response', model, status: 'completed', output_text: 'ok via responses',
@@ -3407,15 +3317,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('prefers /v1/responses on openai platform for claude-family models on /v1/chat/completions', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'claude-opus-4-6',
-          supportedEndpointTypes: ['/v1/chat/completions', 'openai'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('claude-opus-4-6', ['/v1/chat/completions', 'openai']);
 
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
@@ -4352,15 +4254,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('converts /v1/responses function_call SSE to OpenAI tool_calls on /v1/chat/completions', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/responses'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -4397,15 +4291,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('uses response.function_call_arguments.done when upstream omits delta on /v1/chat/completions', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/responses'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -4442,15 +4328,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('does not duplicate tool arguments when upstream sends both delta and done on /v1/chat/completions', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/responses'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -4486,15 +4364,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('ends Chat once on response.failed and meters only the reported usage', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/responses'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
 
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
@@ -4534,15 +4404,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('preserves non-stream function_call output when /v1/chat/completions falls back to /v1/responses', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/responses'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'resp_tool_nonstream',
@@ -4582,15 +4444,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('preserves openai tool context when /v1/chat/completions is routed to /v1/responses upstream', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/responses'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'resp_tool_forward',
@@ -4665,15 +4519,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('forwards legacy functions/function_call when /v1/chat/completions is routed to /v1/responses upstream', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/responses'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/responses']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'resp_legacy_chat',
@@ -4886,15 +4732,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('chooses /v1/messages upstream when catalog indicates messages-only endpoint support', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/messages'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/messages']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'msg_100',
@@ -4928,15 +4766,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('prefers Messages endpoint for claude-family models when catalog uses generic openai/anthropic labels', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['anthropic', 'openai'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['anthropic', 'openai']);
 
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'msg-claude-first',
@@ -4970,15 +4800,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('falls back to /v1/messages when catalog only declares openai and chat endpoint fails', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['openai'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['openai']);
 
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({
@@ -5025,15 +4847,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('downgrades endpoint when upstream returns convert_request_failed/not implemented', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions', '/v1/messages'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions', '/v1/messages']);
 
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({
@@ -5080,15 +4894,7 @@ describe('chat proxy stream behavior', () => {
   });
 
   it('downgrades endpoint when upstream returns openai_error bad_response_status_code', async () => {
-    fetchModelPricingCatalogMock.mockResolvedValue({
-      models: [
-        {
-          modelName: 'upstream-gpt',
-          supportedEndpointTypes: ['/v1/chat/completions', '/v1/messages'],
-        },
-      ],
-      groupRatio: {},
-    });
+    modelEndpoints.set('upstream-gpt', ['/v1/chat/completions', '/v1/messages']);
 
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify({
