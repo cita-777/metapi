@@ -60,6 +60,8 @@
 
 生成和计数接口都接受小驼峰和下划线写法，例如 `systemInstruction` 与 `system_instruction`、`generationConfig` 与 `generation_config`、`functionDeclarations` 与 `function_declarations`。原生转发保留客户端使用的写法。同一层同时提供两种写法时，优先使用小驼峰字段的完整值，只发送一次。函数参数的 schema、调用参数和工具返回值中的自定义键名保持原样。
 
+多轮工具调用中，如果模型返回了 `functionCall.id`，请在对应的 `functionResponse.id` 中传回同一个值。转到 Chat、Messages 或 Responses 上游时，缺少 ID 的结果按函数名和调用顺序配对。同一条消息中的工具结果先发送，文字和图片随后按原顺序发送。
+
 使用 Antigravity 账户生成时，Metapi 会将函数声明中的 `parametersJsonSchema` 或 `parameters_json_schema` 改为 `parameters`，并移除 `safetySettings`。模型名含 `claude` 时，工具调用模式固定为 `VALIDATED`，保留输出上限。其他模型会移除 `generationConfig.maxOutputTokens`。这些规则同样适用于下划线写法。使用普通 Gemini API Key 或调用 `countTokens` 时不会执行这些改写。
 
 调用 `POST /v1beta/models/{model}:countTokens` 时，简单提示可直接提交 `contents`。要把系统指令、工具和生成配置一起交给上游计数，请提交完整的 `generateContentRequest`。按 [Gemini 计数接口约定](https://aistudio.google.com/api-reference/tokens/count-tokens)，两种写法应二选一。同时提交时只使用 `generateContentRequest`。
@@ -67,6 +69,8 @@
 权限和路由以路径中的模型为准。内部入口 `/v1internal:countTokens` 仍需提供外层 `model`。若嵌套的 `model` 与路由不同，Metapi 会将它改为实际选中的上游模型，并保留原有的 `models/` 前缀写法。
 
 转发到原生上游时，`generationConfig.thinkingConfig` 中的动态预算 `-1` 和等级大小写保持原值。上游可能只返回 `promptFeedback` 而没有候选，客户端应先检查反馈，再读取 `candidates`。
+
+当上游只提供流式回复而客户端请求单个 JSON 时，Metapi 按候选合并回复。每个解码位置的概率都保留，包括重复的 token。每个安全类别只保留最近一次评级。
 
 ### 图像生成
 

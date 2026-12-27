@@ -153,6 +153,26 @@ function buildGeminiToolConfigFromOpenAi(toolChoice: unknown): Record<string, un
   return undefined;
 }
 
+// Chat 和规范请求共用同一份关联规则，只从已经输出的调用取函数名。
+function createGeminiFunctionParts() {
+  const toolNameById = new Map<string, string>();
+  return {
+    call(id: string, name: string, args: unknown): Record<string, unknown> {
+      if (id) toolNameById.set(id, name);
+      return { functionCall: { ...(id ? { id } : {}), name, args } };
+    },
+    result(id: string, result: unknown) {
+      return {
+        functionResponse: {
+          ...(id ? { id } : {}),
+          name: toolNameById.get(id) || 'unknown',
+          response: { result },
+        },
+      };
+    },
+  };
+}
+
 export function buildGeminiGenerateContentRequestFromOpenAi(input: {
   body: Record<string, unknown>;
   modelName: string;
@@ -162,39 +182,12 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
   const request: Record<string, unknown> = { contents };
 
   const messages = Array.isArray(input.body.messages) ? input.body.messages : [];
-  const toolNameById = new Map<string, string>();
-  for (const message of messages) {
-    if (!isRecord(message) || asTrimmedString(message.role) !== 'assistant') continue;
-    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-    for (const toolCall of toolCalls) {
-      if (!isRecord(toolCall) || !isRecord(toolCall.function)) continue;
-      const id = asTrimmedString(toolCall.id);
-      const name = asTrimmedString(toolCall.function.name);
-      if (id && name) {
-        toolNameById.set(id, name);
-      }
-    }
-  }
+  const functions = createGeminiFunctionParts();
 
   const hasThinkingEnabled = !!resolveGeminiThinkingConfigFromRequest(input.modelName, input.body);
   const allowsDummyThoughtSignature = isDummyThoughtSafeModel(input.modelName);
   const requiresThoughtSignature = requiresFunctionCallThoughtSignature(input.modelName);
   let shouldDisableThinkingConfig = false;
-
-  const thoughtSignatureById = new Map<string, string>();
-  for (const message of messages) {
-    if (!isRecord(message) || asTrimmedString(message.role) !== 'assistant') continue;
-    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-    for (const toolCall of toolCalls) {
-      if (!isRecord(toolCall)) continue;
-      const id = asTrimmedString(toolCall.id);
-      if (!id) continue;
-      const providerFields = isRecord(toolCall.provider_specific_fields) ? toolCall.provider_specific_fields : null;
-      if (providerFields && typeof providerFields.thought_signature === 'string') {
-        thoughtSignatureById.set(id, providerFields.thought_signature);
-      }
-    }
-  }
 
   const systemParts: Array<Record<string, unknown>> = [];
   if (typeof input.instructions === 'string' && input.instructions.trim()) {
@@ -210,19 +203,8 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
     }
     if (role === 'tool') {
       const toolCallId = asTrimmedString(message.tool_call_id);
-      const name = toolNameById.get(toolCallId) || 'unknown';
       const result = normalizeFunctionResponseResult(message.content);
-      contents.push({
-        role: 'user',
-        parts: [{
-          functionResponse: {
-            name,
-            response: {
-              result,
-            },
-          },
-        }],
-      });
+      contents.push({ role: 'user', parts: [functions.result(toolCallId, result)] });
       continue;
     }
 
@@ -234,22 +216,13 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
       const name = asTrimmedString(toolCall.function.name);
       if (!name) continue;
       const rawArguments = toolCall.function.arguments;
-      let args: unknown = {};
-      if (typeof rawArguments === 'string' && rawArguments.trim()) {
-        try {
-          args = JSON.parse(rawArguments);
-        } catch {
-          args = { raw: rawArguments };
-        }
-      } else if (isRecord(rawArguments)) {
-        args = rawArguments;
-      }
-      const fcPart: Record<string, unknown> = {
-        functionCall: { name, args },
-      };
+      const args = typeof rawArguments === 'string'
+        ? parseJsonString(rawArguments)
+        : (isRecord(rawArguments) ? rawArguments : {});
       const id = asTrimmedString(toolCall.id);
-      const signature = thoughtSignatureById.get(id);
-      if (signature) {
+      const fcPart = functions.call(id, name, args);
+      const signature = isRecord(toolCall.provider_specific_fields) && toolCall.provider_specific_fields.thought_signature;
+      if (typeof signature === 'string' && signature) {
         fcPart.thoughtSignature = signature;
       } else if ((hasThinkingEnabled || requiresThoughtSignature) && allowsDummyThoughtSignature) {
         fcPart.thoughtSignature = DUMMY_THOUGHT_SIGNATURE;
@@ -321,7 +294,7 @@ export function buildGeminiGenerateContentRequestFromOpenAi(input: {
 
 function canonicalPartToGeminiPart(
   part: CanonicalContentPart,
-  toolNameById: ReadonlyMap<string, string>,
+  functions: ReturnType<typeof createGeminiFunctionParts>,
 ): Record<string, unknown> | null {
   if (part.type === 'text') {
     return {
@@ -375,25 +348,12 @@ function canonicalPartToGeminiPart(
   }
 
   if (part.type === 'tool_call') {
-    return {
-      functionCall: {
-        id: part.id,
-        name: part.name,
-        args: parseJsonString(part.argumentsJson),
-      },
-    };
+    return functions.call(part.id, part.name, parseJsonString(part.argumentsJson));
   }
 
   if (part.type === 'tool_result') {
     const response = part.resultJson ?? parseJsonString(part.resultText ?? '');
-    return {
-      functionResponse: {
-        name: toolNameById.get(part.toolCallId) || 'unknown',
-        response: {
-          result: response,
-        },
-      },
-    };
+    return functions.result(part.toolCallId, response);
   }
 
   return null;
@@ -404,35 +364,15 @@ export function buildCanonicalRequestToGeminiGenerateContentBody(
 ): Record<string, unknown> {
   const contents: Array<Record<string, unknown>> = [];
   const systemParts: Array<Record<string, unknown>> = [];
-  const toolNameById = new Map<string, string>();
+  const functions = createGeminiFunctionParts();
 
   for (const message of request.messages) {
-    if (message.role === 'system' || message.role === 'developer') {
-      systemParts.push(
-        ...message.parts
-          .map((part) => canonicalPartToGeminiPart(part, toolNameById))
-          .filter((part): part is Record<string, unknown> => !!part),
-      );
-      continue;
-    }
-
-    for (const part of message.parts) {
-      if (part.type === 'tool_call') {
-        toolNameById.set(part.id, part.name);
-      }
-    }
-
     const parts = message.parts
-      .map((part) => canonicalPartToGeminiPart(part, toolNameById))
+      .map((part) => canonicalPartToGeminiPart(part, functions))
       .filter((part): part is Record<string, unknown> => !!part);
-
-    if (parts.length <= 0) continue;
-
-    if (message.role === 'tool') {
-      contents.push({
-        role: 'user',
-        parts,
-      });
+    if (!parts.length) continue;
+    if (message.role === 'system' || message.role === 'developer') {
+      systemParts.push(...parts);
       continue;
     }
 

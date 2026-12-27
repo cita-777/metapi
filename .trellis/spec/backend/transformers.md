@@ -63,4 +63,14 @@ Responses 的 `custom_tool_call` 输入是自由文本，JSON 对象之后仍可
 | `serializeUpstreamJsonPayload` 与 `consumeUpstreamSseBuffer` | 完整 JSON 保留对象和数组，只按需拆装 `response`。从各帧 `usageMetadata` 更新计费统计，计数结果的 `totalTokens` 不计入生成用量。 | 只有 `promptFeedback` 时原样返回。重建为 `candidates: [{ finishReason: "STOP" }]` 会误报成功生成。 |
 | `materializeInternalStream(raw, contentType, envelope?)` | 强制流式转单个 JSON 时按候选索引拼接。只合并相邻且除 `text` 外属性相同的文本。有效用量不被后续空值覆盖。 | 文本、签名工具调用、文本保持三段。单个候选缺少 `finishReason` 时保持缺省。收到整段 JSON 时，Gemini 原生入口传入 `gemini-cli` 后自行拆装 `response`，Chat、Responses 和 Messages 直接读取内层候选。 |
 
+### 工具调用历史
+
+兼容转换在 `compatibility.ts` 中按整段请求分配工具调用 ID。按 [Gemini 的函数调用与结果定义](https://aistudio.google.com/api-reference/generate-content#Resource:Content)，先预留客户端给出的调用和结果 ID。显式结果按 ID 关联，缺少 ID 的结果按函数名和出现顺序匹配此前尚未配对的调用。自动编号在同一段历史中唯一且可重复生成。孤立结果保留显式 ID 或函数名，缺名或冲突时使用未占用的 `tool_N`。先发送同条消息中的全部结果，再按顺序发送其余图文。
+
+Chat 和规范请求转回 Gemini 时，`requestBridge.ts` 共用已输出调用的 ID 到函数名映射，在调用和结果中保留配对 ID。Gemini 原生直通不补 ID。回归见 `compatibility.test.ts`、`inbound.test.ts`、`requestBridge.test.ts` 和两轮 HTTP 用例。
+
+### 强制流式回复的候选详情
+
+按 [Gemini 的候选与解码位置定义](https://aistudio.google.com/api-reference/generate-content#Resource:Candidate)，每个候选分别按帧追加 `logprobsResult.chosenCandidates` 和 `topCandidates`，保留内容相同的不同位置。候选的 `avgLogprobs` 和全部 token 的 `logProbabilitySum` 取上游最近报告的有效数值，不跨帧相加或推算。候选和 `promptFeedback` 各自按类别保留最新一条完整的 `safetyRatings` 记录。引用和来源元数据仍沿用原有合并规则。
+
 纯函数回归见 `index.test.ts`、`streamBridge.test.ts` 和 `aggregator-outbound-usage.test.ts`。HTTP 回归见 `src/server/proxy-core/conformance/gemini.integration.test.ts`，核对上游路径、请求正文、回复、日志用量和下游密钥扣费次数。

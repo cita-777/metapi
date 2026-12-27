@@ -113,6 +113,90 @@ const contents = [
   { role: 'model', parts: [{ functionCall: { name: 'lookup', args: data } }] },
   { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: data } }] },
 ];
+
+const secondCallId = 'client_second';
+const chatUsage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
+const usage = { input_tokens: 3, output_tokens: 1, total_tokens: 4 };
+it.each([
+  {
+    platform: 'new-api', path: '/v1/chat/completions', field: 'messages',
+    next: { choices: [{
+      message: { role: 'assistant', tool_calls: [
+        { type: 'function', id: secondCallId, function: { name: 'lookup', arguments: '{}' } },
+      ] },
+      finish_reason: 'tool_calls',
+    }], usage: chatUsage },
+    done: { choices: [{ message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }], usage: chatUsage },
+    history: [
+      { role: 'user' },
+      { role: 'assistant', tool_calls: [{ id: 'call_0' }] }, { role: 'tool', tool_call_id: 'call_0' },
+      { role: 'assistant', tool_calls: [{ id: secondCallId }] }, { role: 'tool', tool_call_id: secondCallId },
+      { role: 'user', content: 'summarize' },
+    ],
+  },
+  {
+    platform: 'claude', path: '/v1/messages', field: 'messages',
+    next: { type: 'message', role: 'assistant', stop_reason: 'tool_use', usage,
+      content: [{ type: 'tool_use', id: secondCallId, name: 'lookup', input: {} }] },
+    done: { type: 'message', role: 'assistant', stop_reason: 'end_turn', usage, content: [{ type: 'text', text: 'done' }] },
+    history: [
+      { role: 'user' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'call_0' }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_0' }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: secondCallId }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: secondCallId }, { type: 'text', text: 'summarize' }] },
+    ],
+  },
+  {
+    platform: 'openai', path: '/v1/responses', field: 'input',
+    next: { object: 'response', status: 'completed', usage,
+      output: [{ type: 'function_call', call_id: secondCallId, name: 'lookup', arguments: '{}' }] },
+    done: { object: 'response', status: 'completed', usage,
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] }] },
+    history: [
+      { role: 'user' },
+      { type: 'function_call', call_id: 'call_0' }, { type: 'function_call_output', call_id: 'call_0' },
+      { type: 'function_call', call_id: secondCallId }, { type: 'function_call_output', call_id: secondCallId },
+      { role: 'user', content: [{ type: 'input_text', text: 'summarize' }] },
+    ],
+  },
+])('Gemini 经 $path 转发两轮同名工具调用，结果与调用逐一对应', async ({ platform, path, field, next, done, history }) => {
+  const created = await fixture(platform, next);
+  const first = await harness.send('gemini', created.model, created.key.key, false, { body: { contents } });
+  expect(first.status).toBe(200);
+  const nextCall = JSON.parse(await first.text()).candidates[0].content;
+  expect(nextCall).toMatchObject({ role: 'model', parts: [{ functionCall: { id: secondCallId, name: 'lookup' } }] });
+
+  replyBody = done;
+  const second = await harness.send('gemini', created.model, created.key.key, false, { body: { contents: [
+    ...contents, nextCall,
+    { role: 'user', parts: [
+      { function_response: { id: secondCallId, name: 'lookup', response: { ok: true } } }, { text: 'summarize' },
+    ] },
+  ] } });
+  expect(second.status).toBe(200);
+  expect(responseText('gemini', await second.text())).toBe('done');
+  expect(seen).toMatchObject([
+    { path, body: { [field]: history.slice(0, 3) } },
+    { path, body: { [field]: history } },
+  ]);
+});
+
+it('Gemini 原生直通保持工具历史的原始写法，不为缺失的 ID 补值', async () => {
+  const created = await fixture('gemini', result);
+  const body = { contents: [
+    ...contents,
+    { role: 'model', parts: [{ function_call: { id: 'client_second', name: 'lookup', args: {} } }] },
+    { role: 'user', parts: [{ function_response: { id: 'client_second', name: 'lookup', response: {} } }, { text: 'done' }] },
+  ] };
+  const start = fetchMock.mock.calls.length;
+  const response = await harness.send('gemini', created.model, created.key.key, false, { body });
+  expect(await response.json()).toEqual(result);
+  expect(seen).toEqual([{ path: `/v1beta/models/${sourceModel}:generateContent`, body }]);
+  const dispatched = fetchMock.mock.calls.slice(start).find(([target]) => new URL(target).pathname === seen[0].path);
+  expect(dispatched?.[1].body).toBe(JSON.stringify(body));
+});
+
 const spellings = [
   {
     safety: 'safetySettings', generation: 'generationConfig', max: 'maxOutputTokens',
@@ -326,6 +410,26 @@ it('账户强制流式时按候选合成 JSON，保留工具前后文字、反�
   await harness.expectBilledOnce(created, {
     channelId: created.channelIds[0], stream: false, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
   });
+});
+
+it('账户强制流式合成 JSON 保留两个完全相同的解码位置', async () => {
+  const token = { token: 'a', logProbability: -0.5 };
+  const top = { candidates: [token] };
+  const stream = ['LOW', 'HIGH'].map((probability) => {
+    const response = { candidates: [{
+      index: 0, content: { parts: [{ text: 'a' }] },
+      logprobsResult: { chosenCandidates: [token], topCandidates: [top] },
+      safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability }],
+    }] };
+    return `data: ${JSON.stringify({ response })}\n\n`;
+  }).join('');
+  const created = await fixture('antigravity', stream, forcedModel);
+  const response = await harness.send('gemini', created.model, created.key.key);
+  expect(await response.json()).toEqual({ candidates: [{
+    index: 0, content: { role: 'model', parts: [{ text: 'aa' }] },
+    logprobsResult: { chosenCandidates: [token, token], topCandidates: [top, top] },
+    safetyRatings: [{ category: 'HARM_CATEGORY_HARASSMENT', probability: 'HIGH' }],
+  }] });
 });
 
 it.each([false, true])('账户强制流式端点返回整段 JSON 时不拼接相邻片段 (cli=%s)', async (cli) => {

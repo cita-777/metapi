@@ -128,8 +128,8 @@ describe('Gemini 请求字段写法', () => {
       messages: [
         { role: 'system', content: 'system' },
         { role: 'user', content: [{ type: 'image_url' }] },
-        { role: 'assistant', tool_calls: [{ function: { name: 'f', arguments: JSON.stringify(args) } }] },
-        { role: 'tool', content: JSON.stringify(result) },
+        { role: 'assistant', tool_calls: [{ id: 'call_0', function: { name: 'f', arguments: JSON.stringify(args) } }] },
+        { role: 'tool', tool_call_id: 'call_0', content: JSON.stringify(result) },
       ],
       max_tokens: 64, top_p: 0.25, stop: ['end'], reasoning_effort: 'low', tool_choice: 'required',
       tools: [{ function: { name: 'f', parameters: schema } }],
