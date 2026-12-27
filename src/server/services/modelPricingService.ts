@@ -693,6 +693,10 @@ function getEndpointCatalog(input: Pick<EstimateProxyCostInput, 'site' | 'accoun
   return catalog.data;
 }
 
+function compareCatalogModels(a: { modelName: string }, b: { modelName: string }) {
+  return a.modelName.localeCompare(b.modelName);
+}
+
 function buildModelPricingCatalogFromData(pricingData: PricingData, input: EstimateProxyCostInput): ModelPricingCatalog {
   const groups = Array.from(new Set([DEFAULT_GROUP, ...Object.keys(pricingData.groupRatio)]));
   const endpoints = getEndpointCatalog(input);
@@ -733,7 +737,7 @@ function buildModelPricingCatalogFromData(pricingData: PricingData, input: Estim
         groupPricing,
       };
     })
-    .sort((a, b) => a.modelName.localeCompare(b.modelName));
+    .sort(compareCatalogModels);
 
   return {
     models,
@@ -743,9 +747,19 @@ function buildModelPricingCatalogFromData(pricingData: PricingData, input: Estim
 
 export function getCachedModelEndpointTypes(
   input: Pick<EstimateProxyCostInput, 'site' | 'account' | 'modelName'>,
+  match: 'exact-first' | 'catalog-order' = 'exact-first',
 ): readonly string[] | undefined {
   const catalog = getEndpointCatalog(input);
-  return catalog ? resolveModel(input.modelName, catalog)?.supportedEndpointTypes : undefined;
+  if (!catalog) return;
+  if (match === 'exact-first') return resolveModel(input.modelName, catalog)?.supportedEndpointTypes;
+  // 端点推导沿用价格目录的顺序。仅大小写不同的同名模型可能与精确匹配的结果不同。
+  const lower = input.modelName.toLowerCase();
+  let first: PricingModel | undefined;
+  for (const model of catalog.models.values()) {
+    if (model.modelName.toLowerCase() !== lower) continue;
+    if (!first || compareCatalogModels(model, first) < 0) first = model;
+  }
+  return first?.supportedEndpointTypes;
 }
 
 export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): ModelPricingCatalog | null {

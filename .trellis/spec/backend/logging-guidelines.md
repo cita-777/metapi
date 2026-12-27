@@ -48,7 +48,7 @@ New API 系只在响应缺少用量时查 `/api/log/self`，保留原来的耗�
 
 ### 客户端传输与端点证据
 
-`writeSurfaceProxyLog` 默认记录 HTTP。Chat、Messages、Responses 和 Completions 通过 `sharedSurface` 核对是否已发出 SSE 响应头。保留请求标志 `isStream`，直接按它推断传输方式会把无通道的 JSON 错误误记为 SSE。WebSocket 生命周期仍覆盖内部 HTTP 请求的传输方式，Gemini 沿用实际返回的封装。
+`writeSurfaceProxyLog` 默认记录 HTTP。Chat、Messages、Responses 和 Completions 通过 `sharedSurface` 核对是否已发出 SSE 响应头。保留请求标志 `isStream`，直接按它推断传输方式会把无通道的 JSON 错误误记为 SSE。WebSocket 生命周期仍覆盖内部 HTTP 请求的传输方式，Gemini 显式传入实际返回的封装。所有入口都按最终的下游传输方式判断是否记录流结束原因。HTTP 错误保留请求的 `terminationReason`，包括首字节超时的 `timeout`。
 
 | 场景 | 记录结果 |
 | --- | --- |
@@ -58,6 +58,8 @@ New API 系只在响应缺少用量时查 `/api/log/self`，保留原来的耗�
 | 工具参数错误、模型不存在、内容类型不符、原因不明的 404 或 415 | 保留原有证据，没有证据时仍为未知 |
 | 明确拒绝当前端点、要求改用其他端点、明确的路径 404、405 或 501 | 当前端点记为不支持。推荐的其他端点仍需独立证据 |
 
-`recordUpstreamEndpointFailure` 分开判断展示证据和选路屏蔽，不能把 `shouldBlockEndpointByError` 的结果直接写成不支持。`getCachedModelEndpointTypes` 只读取获取目录时与当前账户 `identityRevision` 相同且未满 10 分钟的声明。缺少代次或代次不同视为没有声明。旧请求晚到不能覆盖新代次的声明。价格和路由参考价仍按站点和账户缓存。
+`recordUpstreamEndpointFailure` 分开判断展示证据和选路屏蔽，不能把 `shouldBlockEndpointByError` 的结果直接写成不支持。
+
+端点推导与通道统计都通过 `getCachedModelEndpointTypes` 读取与当前账户 `identityRevision` 相同且未满 10 分钟的声明。缺少代次或代次不同视为没有声明。端点推导仍先查询价格目录，再按查询结束时的身份读取声明。价格和路由参考价仍按站点和账户缓存，旧请求晚到时，即使价格结果为空或缺少目标模型，也不能遮蔽新身份的声明。模型名仅大小写不同时，端点推导沿用目录排序后忽略大小写的首项，通道统计优先精确匹配。
 
 回归用 `protocol.integration.test.ts` 对照客户端响应与落库日志，用 `stats.marketplace.test.ts` 核对协议通道数，用 `modelPricingService.test.ts` 让两代目录逆序返回。用 `routingInsightsService.test.ts` 和 `schemaParity.live.test.ts` 在隔离的 SQLite、MySQL、PostgreSQL 验证搜索能匹配原始报错中的协议文本。
