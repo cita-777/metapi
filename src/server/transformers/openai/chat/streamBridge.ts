@@ -1,5 +1,5 @@
 import { serializeSse } from '../../shared/streamEvents.js';
-import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
+import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { isRecord } from '../../../shared/values.js';
 import {
   buildOpenAiStreamChunk,
@@ -37,16 +37,22 @@ function choiceContext(context: StreamTransformContext, index: number) {
 function flushFinishingChoices(choices: OpenAiChatChoiceDelta[], context: StreamTransformContext) {
   for (const choice of choices) {
     if (!choice.finishReason) continue;
-    const tail = flushThinkTaggedText(choiceContext(context, choice.index).thinkTagParser);
-    if (!tail.content && !tail.reasoning) continue;
-    if (tail.content) choice.contentDelta = (choice.contentDelta ?? '') + tail.content;
-    if (tail.reasoning) choice.reasoningDelta = (choice.reasoningDelta ?? '') + tail.reasoning;
-    choice.flushBeforeFinish = true;
+    if (flushThinkTagDelta(choiceContext(context, choice.index).thinkTagParser, choice)) {
+      choice.flushBeforeFinish = true;
+    }
   }
 }
 
 export const openAiChatStream = {
   flushFinishingChoices,
+  flushPending(context: StreamTransformContext): string[] {
+    const tails: OpenAiChatChoiceDelta[] = [];
+    for (const [index, choice] of [[0, context] as const, ...(choiceContexts.get(context) ?? [])]) {
+      const tail: OpenAiChatChoiceDelta = { index };
+      if (flushThinkTagDelta(choice.thinkTagParser, tail)) tails.push(tail);
+    }
+    return tails.length ? openAiChatStream.serializeEvent({ choiceEvents: tails }, context) : [];
+  },
   createContext(modelName: string): StreamTransformContext {
     return createStreamTransformContext(modelName);
   },
@@ -63,9 +69,11 @@ export const openAiChatStream = {
 
     // 空 choices 也能提供流标识。标签和工具调用仍由各 choice 独立维护。
     updateChatStreamIdentity(payload, context);
-    const choiceEvents = extractChatChoiceEvents(payload, (choice, index) => (
-      normalizeChatStreamChoice(choice, choiceContext(context, index), 'openai-chat')
-    ));
+    const choiceEvents = extractChatChoiceEvents(payload, (choice, index) => {
+      const current = choiceContext(context, index);
+      current.model = context.model;
+      return normalizeChatStreamChoice(choice, current, 'openai-chat');
+    });
     flushFinishingChoices(choiceEvents, context);
     const { index: choiceIndex, source: _source, ...primary } = choiceEvents[0] ?? {};
     return { ...primary, choiceIndex, choiceEvents, ...extras, chatPayload: payload };
@@ -131,11 +139,10 @@ export const openAiChatStream = {
     context: StreamTransformContext,
     downstreamContext?: ClaudeDownstreamContext,
   ): string[] {
-    return serializeStreamDone(
-      'openai',
-      context,
-      downstreamContext ?? createClaudeDownstreamContext(),
-    );
+    return [
+      ...openAiChatStream.flushPending(context),
+      ...serializeStreamDone('openai', context, downstreamContext ?? createClaudeDownstreamContext()),
+    ];
   },
   pullSseEvents(buffer: string) {
     return pullSseEventsWithDone(buffer);

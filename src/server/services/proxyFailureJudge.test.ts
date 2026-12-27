@@ -5,10 +5,13 @@ import { detectProxyFailure } from './proxyFailureJudge.js';
 describe('detectProxyFailure (empty content)', () => {
   beforeEach(() => withConfig({ proxyEmptyContentFailEnabled: true }));
 
-  it.each(['message', 'delta'])('识别 %s 中的拒答、音频和转录，不把空值当作内容', (key) => {
+  it.each(['message', 'delta'])('识别 %s 中的推理、拒答、音频和转录，不把空值当作内容', (key) => {
     const judge = (fields: object) => detectProxyFailure({
       rawText: JSON.stringify({ choices: [{ [key]: { content: null, ...fields } }] }),
     });
+    expect(judge({ reasoning_details: [{ text: '思考' }] })).toBeNull();
+    expect(judge({ reasoning_content: '思考' })).toBeNull();
+    expect(judge({ reasoning_details: [{ text: ' ' }] })).toMatchObject({ status: 502 });
     expect(judge({ refusal: 'declined' })).toBeNull();
     expect(judge({ audio: { data: 'AQI=' } })).toBeNull();
     expect(judge({ audio: { transcript: 'hi' } })).toBeNull();

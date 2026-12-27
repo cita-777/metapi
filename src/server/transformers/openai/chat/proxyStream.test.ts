@@ -801,7 +801,7 @@ describe('Chat 同协议流', () => {
   const usage = { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9, provider_detail: { unit: 'tokens' } };
 
   it.each(['same', 'separate', 'EOF', 'DONE'])('逐个 choice 在结束前交付暂存文本，结束方式 %s', async (end) => {
-    const pieces = ['x<', 'x<th', '<think>plan</thi', 'plain</thi', '<think>open'];
+    const pieces = ['<', '<th', '<think>plan</thi', 'plain</thi', '<think>open', 'x<th'];
     const choices = pieces.map((content, index) => ({
       index, delta: { content }, ...(end === 'same' ? { finish_reason: 'stop' } : {}),
     }));
@@ -818,8 +818,8 @@ describe('Chat 同协议流', () => {
       const updates = output.flatMap((item) => item.choices ?? []).filter((choice) => choice.index === index);
       expect(updates.filter((choice) => choice.finish_reason)).toHaveLength(1);
       expect(updates.at(-1).finish_reason).toBe('stop');
-      expect(updates.map((choice) => choice.delta?.content).join('')).toBe(['x<', 'x<th', '', 'plain</thi', ''][index]);
-      expect(updates.map((choice) => choice.delta?.reasoning_content).join('')).toBe(['', '', 'plan</thi', '', 'open'][index]);
+      expect(updates.map((choice) => choice.delta?.content).join('')).toBe(['<', '<th', '', 'plain</thi', '', 'x<th'][index]);
+      expect(updates.map((choice) => choice.delta?.reasoning_content).join('')).toBe(['', '', 'plan</thi', '', 'open', ''][index]);
       if (index < 3) {
         expect(updates.at(-1).delta?.content || updates.at(-1).delta?.reasoning_content).toBeFalsy();
       }
@@ -838,7 +838,7 @@ describe('Chat 同协议流', () => {
     expect(primary.map((item) => item.delta.content).join('')).toBe('text<th');
     expect(primary.map((item) => item.delta.reasoning_content).join('')).toBe('yz');
     expect(updates.filter((item) => item.index === 1)).toMatchObject([
-      { delta: { content: 'x' } }, { delta: { content: '<' } }, { finish_reason: 'length' },
+      { delta: { content: 'x<' } }, { finish_reason: 'length' },
     ]);
     expect(updates.filter((item) => item.finish_reason).map((item) => item.index)).toEqual([1, 0]);
   });

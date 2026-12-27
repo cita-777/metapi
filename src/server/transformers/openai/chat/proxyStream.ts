@@ -213,8 +213,9 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     return true;
   };
 
-  const flushInterruptedClaude = () => {
-    if (!messages || claudeContext.doneSent) return;
+  const flushInterrupted = () => {
+    if (!messages) return emitLines(openAiChatStream.flushPending(streamContext), { meaningful: true });
+    if (claudeContext.doneSent) return;
     const lines = anthropicMessagesTransformer.stream.flushInterrupted(streamContext, claudeContext);
     if (lines.length) input.writeLines(lines);
   };
@@ -226,7 +227,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     const pending = chatAggregateState && terminalResult.status !== 'failed'
       ? unfinishedChatChoices(chatAggregateState)
       : [];
-    if (nativeChat && chatAggregateState && pending.length) {
+    if (chatAggregateState && pending.length) {
       openAiChatStream.flushFinishingChoices(pending, streamContext);
       applyOpenAiChatStreamEvent(chatAggregateState, { choiceEvents: pending });
     }
@@ -247,7 +248,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
     // 中途结束时由 Messages 转换器确认工具输入是否完整，不补正常结束帧。
     if (messages && !claudeContext.doneSent) {
-      flushInterruptedClaude();
+      flushInterrupted();
       return;
     }
 
@@ -345,6 +346,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         : downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
       if (messages && type === 'response.completed') normalizedEvent.done = true;
       const isTerminalErrorFinish = isFailurePayload || normalizedEvent.finishReason === 'error';
+      if (isTerminalErrorFinish && !messages) flushInterrupted();
       if (!isFailurePayload && normalizedEvent.finishReason === 'error') {
         markFailed(parsedPayload);
       }
@@ -461,7 +463,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           return false;
         },
         onEof: finalize,
-        onReadError: messages ? flushInterruptedClaude : undefined,
+        onReadError: flushInterrupted,
       });
       try {
         await lifecycle.run();

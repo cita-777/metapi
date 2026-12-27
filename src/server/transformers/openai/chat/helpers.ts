@@ -1,7 +1,6 @@
-import { asRecord, isRecord, cloneJsonValue } from '../../../shared/values.js';
+import { asRecord, isNonEmptyString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { parseFiniteNumber } from '../../../shared/numbers.js';
-import { extractTextAndReasoning } from '../../shared/messageText.js';
-import { getChatMessageContent, type NormalizedStreamEvent } from '../../shared/normalized.js';
+import { extractChatChoiceText, type NormalizedStreamEvent } from '../../shared/normalized.js';
 import type {
   OpenAiChatChoice,
   OpenAiChatChoiceDelta,
@@ -178,29 +177,33 @@ export function mergeChatMessageFields(source: unknown, normalized: Record<strin
   const message: Record<string, unknown> = { ...fields, ...normalized };
   if (!normalized.content && (content === null || content === '')) message.content = content;
   if (normalized.content === '' && content === undefined) delete message.content;
+  if (Array.isArray(message.reasoning_details)) {
+    const details = message.reasoning_details.flatMap((part) => {
+      if (!isRecord(part) || typeof part.text !== 'string') return [part];
+      const { text: _text, ...meta } = part;
+      return Object.keys(meta).length ? [meta] : [];
+    });
+    if (details.length) message.reasoning_details = details;
+    else delete message.reasoning_details;
+  }
   if (reasoning_content === null && !normalized.reasoning_content) message.reasoning_content = null;
   if (reasoning !== undefined && typeof reasoning !== 'string') message.reasoning = reasoning;
   return message;
 }
 
-function chatReasoning(message: Record<string, unknown>, fallback: string) {
-  return (typeof message.reasoning_content === 'string' && message.reasoning_content)
-    || (typeof message.reasoning === 'string' && message.reasoning)
-    || fallback;
-}
-
-export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
+export function extractChatChoices(payload: unknown, fallbackModel: string): OpenAiChatChoice[] {
   const record = asRecord(payload);
   if (!record || !Array.isArray(record.choices)) return [];
 
   const sharedCitations = dedupeCitations(record.citations);
   const choices: OpenAiChatChoice[] = [];
+  const model = isNonEmptyString(record.model) ? record.model : fallbackModel;
 
   for (const [index, choice] of record.choices.entries()) {
     const choiceRecord = asRecord(choice);
     if (!choiceRecord) continue;
     const message = asRecord(choiceRecord.message) ?? asRecord(choiceRecord.delta) ?? {};
-    const parsed = extractTextAndReasoning(getChatMessageContent(message), 'openai-chat');
+    const parsed = extractChatChoiceText(choiceRecord, model, 'openai-chat');
     const toolCalls = collectToolCalls(message.tool_calls);
     const annotations = extractChoiceAnnotations(choiceRecord);
     const citations = extractChoiceCitations(choiceRecord, sharedCitations);
@@ -214,7 +217,7 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
       index: choiceIndex !== undefined ? Math.max(0, Math.trunc(choiceIndex)) : index,
       ...(message.role === 'assistant' ? { role: 'assistant' as const } : {}),
       content: parsed.content,
-      reasoningContent: chatReasoning(message, parsed.reasoning),
+      reasoningContent: parsed.reasoning,
       toolCalls,
       finishReason,
       ...(annotations.length > 0 ? { annotations } : {}),
@@ -250,7 +253,6 @@ export function extractChatChoiceEvents(
       source: choiceRecord,
       index: choiceIndex,
       ...(message?.role === 'assistant' ? { role: 'assistant' as const } : {}),
-      ...(message && !event.reasoningDelta ? { reasoningDelta: chatReasoning(message, '') || undefined } : {}),
       ...(typeof choiceRecord.finish_reason === 'string' && choiceRecord.finish_reason.trim()
         ? { finishReason: event.finishReason || choiceRecord.finish_reason }
         : {}),
