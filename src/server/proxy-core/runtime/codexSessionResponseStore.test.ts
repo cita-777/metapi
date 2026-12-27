@@ -149,6 +149,20 @@ describe('codexSessionResponseStore', () => {
     expect(getCodexSessionResponseId(key)).toBe(nextScoped);
   });
 
+  it('清理旧范围键时保留并发写入裸会话键的同值新条目', () => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    setCodexSessionResponseId(key, 'resp_old');
+    const clearOld = prepareCodexSessionResponseCleanup(key);
+    setCodexSessionResponseId(fallback, 'resp_old');
+    clearOld();
+    expect(getCodexSessionResponseId(fallback)).toBe('resp_old');
+    // 去掉回退值才能单独检查范围键。
+    clearCodexSessionResponseId(fallback);
+    expect(getCodexSessionResponseId(key)).toBeNull();
+  });
+
   it('未确认完成只清除旧条目，保留本轮或并发会话写回的 ID', () => {
     resetCodexSessionResponseStore();
     const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });

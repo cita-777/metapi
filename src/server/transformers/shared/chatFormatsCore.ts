@@ -1370,7 +1370,13 @@ function parseUpstreamStreamEvent(
 
   if (type === 'response.incomplete') {
     const responsePayload = isNonNullObject(payload.response) ? payload.response : null;
+    // 触限终帧也可能携带此前未出现的正文。与正常终帧按同一份累计快照补差。
+    const partial = responsePayload ? parseResponsesOutputText(responsePayload) : '';
+    const delta = computeNovelResponsesDelta(joinIndexedResponsesText(context.responsesTextByIndex), partial);
+    const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
+      ...(parsed.content ? { contentDelta: parsed.content } : {}),
+      ...(parsed.reasoning ? { reasoningDelta: parsed.reasoning } : {}),
       finishReason: responsesStatusToChatFinishReason(
         'incomplete',
         responsePayload?.incomplete_details ?? payload.incomplete_details,

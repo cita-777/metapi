@@ -809,15 +809,17 @@ describe('Chat 同协议流', () => {
     if (end === 'separate') {
       frames.push({ choices: choices.map(({ index }) => ({ index, finish_reason: 'stop' })), usage });
     }
-    const { output } = await replayChat(frames, { done: end !== 'EOF' });
-    expect(output.filter((item) => item === '[DONE]')).toHaveLength(1);
+    const { output, result } = await replayChat(frames, { done: end !== 'EOF' });
+    const complete = end === 'same' || end === 'separate';
+    expect(result.status).toBe(complete ? 'completed' : 'failed');
+    expect(output.filter((item) => item === '[DONE]')).toHaveLength(complete ? 1 : 0);
     expect(output.filter((item) => item.usage).map((item) => item.usage)).toEqual(
       end === 'same' || end === 'separate' ? [usage] : [],
     );
     for (const index of pieces.keys()) {
       const updates = output.flatMap((item) => item.choices ?? []).filter((choice) => choice.index === index);
       expect(updates.filter((choice) => choice.finish_reason)).toHaveLength(1);
-      expect(updates.at(-1).finish_reason).toBe('stop');
+      expect(updates.at(-1).finish_reason).toBe(complete ? 'stop' : 'error');
       expect(updates.map((choice) => choice.delta?.content).join('')).toBe(['<', '<th', '', 'plain</thi', '', 'x<th'][index]);
       expect(updates.map((choice) => choice.delta?.reasoning_content).join('')).toBe(['', '', 'plan</thi', '', 'open', ''][index]);
       if (index < 3) {
@@ -843,12 +845,12 @@ describe('Chat 同协议流', () => {
     expect(updates.filter((item) => item.finish_reason).map((item) => item.index)).toEqual([1, 0]);
   });
 
-  it('只有暂存字符时先计入聚合再判断空响应', async () => {
+  it('只有暂存字符时也先交还原文再报告中断', async () => {
     withConfig({ proxyEmptyContentFailEnabled: true });
     const { output, result } = await replayChat([{ choices: [{ index: 1, delta: { content: '<' } }] }], { done: false });
-    expect(result.status).toBe('completed');
-    expect(output.slice(-3)).toMatchObject([
-      { choices: [{ index: 1, delta: { content: '<' } }] }, { choices: [{ index: 1, finish_reason: 'stop' }] }, '[DONE]',
+    expect(result.status).toBe('failed');
+    expect(output.slice(-2)).toMatchObject([
+      { choices: [{ index: 1, delta: { content: '<' } }] }, { choices: [{ index: 1, finish_reason: 'error' }] },
     ]);
   });
 
@@ -932,13 +934,13 @@ describe('Chat 同协议流', () => {
     expect(output[3]).not.toHaveProperty('usage');
   });
 
-  it('只给尚未结束的 choice 补发结束块，保留原来的 index', async () => {
+  it('只给尚未结束的 choice 报告中断，保留原来的 index', async () => {
     const { output } = await replayChat([
       { choices: [{ index: 3, delta: { content: 'a' }, finish_reason: 'stop' }, { index: 5, delta: { content: 'b' } }] },
       { choices: [], usage },
     ]);
     expect(output.slice(1)).toMatchObject([
-      { choices: [], usage }, { choices: [{ index: 5, finish_reason: 'stop' }] }, '[DONE]',
+      { choices: [], usage }, { choices: [{ index: 5, finish_reason: 'error' }] },
     ]);
   });
 
@@ -985,7 +987,17 @@ describe('转换为 Chat 的流式用量', () => {
     { type: 'response.output_text.delta', delta: 'partial' },
   ];
   const gemini = '/v1beta/models/test:streamGenerateContent';
-  const geminiText = { choices: [{ index: 0, delta: { content: 'partial' } }] };
+  const geminiText = { candidates: [{ content: { parts: [{ text: 'partial' }] } }] };
+
+  it('Gemini 终帧单独标明 FUNCTION_CALL 时保持工具调用结束原因', async () => {
+    const { output } = await replayChat([
+      { candidates: [{ content: { parts: [{ functionCall: { name: 'read', args: {} } }] } }] },
+      { candidates: [{ finishReason: 'FUNCTION_CALL' }] },
+    ], { path: gemini, done: false });
+    expect(output.filter((chunk) => chunk.choices?.[0]?.finish_reason)).toMatchObject([
+      { choices: [{ finish_reason: 'tool_calls' }] },
+    ]);
+  });
 
   it.each([
     { path: '/v1/messages', frames: messages, done: false },
@@ -995,19 +1007,20 @@ describe('转换为 Chat 的流式用量', () => {
     { path: '/v1/responses', frames: [...responses, { type: 'response.incomplete', response: {} }], done: false },
     { path: '/v1/responses', frames: [...responses, { type: 'response.completed', response: { status: 'incomplete' } }], done: false },
     { path: gemini, frames: [geminiText], done: true },
-  ])('未确认完成不补用量，仍补结束块 $path %#', async ({ path, frames, done }) => {
+  ])('未确认完成不补用量和成功结束块 $path %#', async ({ path, frames, done }) => {
     const { result, output } = await replayChat(frames, { path, done });
-    expect(result.status).toBe('completed');
+    expect(result.status).toBe('failed');
     expect(output.filter((item) => item.usage)).toEqual([]);
-    expect(output.filter((item) => item.choices?.[0].finish_reason)).toHaveLength(1);
-    expect(output.at(-1)).toBe('[DONE]');
+    expect(output.filter((item) => item.choices?.[0].finish_reason)).toMatchObject([
+      { choices: [{ finish_reason: 'error' }] },
+    ]);
   });
 
   it.each([
     { path: '/v1/messages', frames: [...messages, { type: 'message_stop' }] },
     { path: '/v1/responses', frames: [...responses, { type: 'response.completed', response: { status: 'completed' } }] },
     { path: gemini, frames: [{ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }] },
-    { path: gemini, frames: [geminiText, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }] },
+    { path: gemini, frames: [geminiText, { candidates: [{ finishReason: 'STOP' }] }] },
   ])('确认完成后只在结束块与 DONE 之间发送用量 $path %#', async ({ path, frames }) => {
     const { output } = await replayChat(frames, { path, done: false });
     expect(output.filter((item) => item.usage)).toHaveLength(1);
