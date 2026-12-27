@@ -1,4 +1,7 @@
 {
   "extends": "../../../tsconfig.web.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../../../node_modules/.cache/tsbuildinfo/web-v2g.tsbuildinfo"
+  },
   "include": ["src/**/*.ts", "src/**/*.tsx"]
 }
