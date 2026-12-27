@@ -2,6 +2,8 @@ import type { ManagementSite } from '../../shared/managementResources.js';
 import { getSiteConnectionModes, usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { detectPlatformByUrlHint, OPENROUTER_URL } from '../../shared/platformIdentity.js';
 
+export const originalContentHint = '仅普通 API Key 且上下游协议相同时保留请求和响应。模型映射后，客户端看到上游模型名。不补结束标记或用量参数，费用可能缺失';
+
 export type SiteTarget = Partial<Pick<ManagementSite, 'platform' | 'url' | 'oauthProvider' | 'connectionModes'>>;
 export type OrdinaryMode = NonNullable<ManagementSite['connectionModes']>[number];
 

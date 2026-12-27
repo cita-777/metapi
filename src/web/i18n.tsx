@@ -9,7 +9,7 @@ const LANGUAGE_STORAGE_KEY = 'app_language';
 
 const zhToEn: Record<string, string> = {
   '同协议时保留原始内容': 'Preserve original content for matching protocols',
-  '仅普通 API Key 且上下游协议相同时生效，目前只保留请求。模型映射只改模型名。命中改写规则或需要兼容处理时自动按原方式转发。原样转发不补用量参数，可能缺少用量和费用': 'Applies to requests only, with a standard API key and matching protocols. Model mapping changes only the model name. Rewrite rules and required compatibility changes use normal processing. No usage parameters are added, so usage and cost may be unavailable.',
+  '仅普通 API Key 且上下游协议相同时保留请求和响应。模型映射后，客户端看到上游模型名。不补结束标记或用量参数，费用可能缺失': 'Preserves requests and responses only for standard API keys with matching protocols. Clients see the upstream model name after mapping. Missing end markers and usage parameters are not added, so cost may be unavailable.',
   '请求正文': 'Request body',
   '第 {0} 次请求正文': 'Request body for send {0}',
   '请求原样': 'Original request',

@@ -782,17 +782,21 @@ export function createSurfaceFailureToolkit(input: {
       latencyMs: number;
       retryCount: number;
       runtimeFailureStatus?: number;
+      observationStopped?: boolean;
+      httpStatus?: number;
       requestStartedAtMs: number;
       upstreamPath: string;
       firstByteLatencyMs: number | null;
       recordDownstreamCost: (cost: number) => void;
     }) {
       const failure = args.errorMessage || 'stream processing failed';
-      await runProxyBestEffort(input.warningScope, 'record channel failure', () =>
-        tokenRouter.recordFailure(args.selected.channel.id, {
-          ...(args.runtimeFailureStatus !== undefined ? { status: args.runtimeFailureStatus } : {}),
-          errorText: failure, modelName: args.modelName,
-        }, args.selected.account.id, args.selected.sourceSnapshot));
+      if (!args.observationStopped) {
+        await runProxyBestEffort(input.warningScope, 'record channel failure', () =>
+          tokenRouter.recordFailure(args.selected.channel.id, {
+            ...(args.runtimeFailureStatus !== undefined ? { status: args.runtimeFailureStatus } : {}),
+            errorText: failure, modelName: args.modelName,
+          }, args.selected.account.id, args.selected.sourceSnapshot));
+      }
       await recordMeteredSurfaceOutcome({
         ...args,
         dispatchTrace,
@@ -805,7 +809,7 @@ export function createSurfaceFailureToolkit(input: {
         modelActual: args.modelName,
         failure,
         isStream: true,
-        httpStatus: 200,
+        httpStatus: args.httpStatus ?? 200,
       });
     },
   };

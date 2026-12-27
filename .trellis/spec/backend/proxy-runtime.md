@@ -33,7 +33,7 @@
 
 实际解码时按逆序流式处理，原始输入和每层输出各自受 `request.routeOptions.bodyLimit` 限制。返回流的 `receivedEncodedLength` 用于核对上传长度。仅在实际解码成功后清除 `Content-Encoding` 和 `Transfer-Encoding`，按解码后的字节数更新 `Content-Length`。
 
-调试会话和每次上游尝试共用 `serializeTraceRequestHeaders`，在截断和写库前过滤 `X-Metapi-*` 及凭据类请求头。与协议头透传共用 `shared/headers.ts` 的 `isCredentialHeader`，忽略大小写，覆盖 `Authorization`、`Cookie` 及带协议前缀的密钥和令牌。调试地址和路径中的 `key` 查询值清空，保留其余参数。只处理写入副本，转发内容不变，历史记录沿用过期清理。
+调试会话和每次上游尝试共用 `serializeTraceHeaders`，在截断和写库前过滤请求与响应中的 `X-Metapi-*`、凭据（含 `Set-Cookie`）和逐跳头。与协议头透传共用 `shared/headers.ts` 的 `isCredentialHeader`，忽略大小写，覆盖 `Authorization`、`Cookie` 及带协议前缀的密钥和令牌。调试地址和路径中的 `key` 查询值清空，保留其余参数。只处理写入副本，转发内容不变，历史记录沿用过期清理。
 
 ### 校验与错误
 
@@ -67,7 +67,7 @@
 
 ### 范围与入口
 
-站点的 [`preserveOriginalContent`](../frontend/requests-and-state.md#站点原始内容开关) 默认关闭。只覆盖普通 API Key 的 Chat、Responses（含 compact）、Messages（含 count_tokens）与公开 Gemini（含 countTokens）。不调整候选顺序或响应转换。
+站点的 [`preserveOriginalContent`](../frontend/requests-and-state.md#站点原始内容开关) 默认关闭。只覆盖普通 API Key 的 Chat、Responses（含 compact）、Messages（含 count_tokens）与公开 Gemini（含 countTokens）。不调整候选顺序。响应按[独立条件](#同协议保留原始响应)判断。
 
 `registerOriginalRequestCapture(conversations)` 只挂到这四组路由。继续走鉴权、限额、解压、Fastify 默认 JSON 解析器、协议校验、选路和策略。先构造正常请求，再由 `prepareOriginalRequest(normal, context)` 调用纯函数 `decideOriginalRequest(input)`。输入包括本轮真实路径、凭据类型、策略与会话要求、流式形态、文件变化、原始文本和解析对象。结果是 `original`、`model` 及对应的文本和对象，或不保留的原因。
 
@@ -108,6 +108,45 @@
 ### 示例与回归
 
 普通 API Key 直连同协议可保留首尾空白。默认关闭时使用既有序列化。首发 400 且允许恢复时，第二次不可沿用原文字节。用 `originalRequest.test.ts` 覆盖判定、扫描、凭据变化、深层变更和释放。用 `conformance/originalRequest.integration.test.ts` 核对真实 HTTP 两轮对话、四协议开关对照、gzip、zstd、并发、换通道、兼容重发、缺失用量、头和日志。以模拟上游收到的解压正文 SHA-256 为准。
+
+## 同协议保留原始响应
+
+### 条件与入口
+
+`decideOriginalResponse` 按最终成功派发的实际路径判定。与请求共用 `matchingConversationEndpoint`、`usesPlainApiKey`，不依赖请求正文处理方式。站点开启、普通 API Key、非 WebSocket、上下游协议与动作相同、2xx 且形态一致才返回 `original`。其他结果为 `disabled`、`credentials`、`session`、`protocol`、`status` 或 `shape`。同一请求内的先前通道、兼容重发、模型映射、字段改写和文件解析不决定最终响应。
+
+| 现有环节 | 原样模式的处理 |
+| --- | --- |
+| 联网搜索模拟、WebSocket 事件序列、账户适配、内部 Gemini 封装、权限过滤的模型列表 | 属于业务和会话功能，沿用常规处理 |
+| 跨协议、生成与计数互换、compact 回退到普通 Responses、整包与流式互转 | 需要转换，沿用常规处理。Chat、Messages、Responses 的流要求 `text/event-stream`，整包要求 JSON。公开 Gemini 的 `streamGenerateContent` 带 `alt=sse` 要求 SSE，其他情况要求 JSON 数组。遇到整包对象回到原有 JSON 路径 |
+| 工具名与参数修补、思考内容和签名归一、引用或扩展字段整理、模型名回写、补默认字段 | 只为输出归一化，跳过。客户端看到上游模型名。签名按原文交给客户端，不另外缓存正文 |
+| 补结束事件、改写流内错误、整理 SSE 注释与空行、注入心跳 | 不做。现有 HTTP 入口没有周期性心跳。已提交后连错误事件也不追加，以免破坏帧边界或伪造结尾 |
+| 最终 HTTP 错误、2xx 错误正文、关键词及空内容检查 | 提交前沿用错误与重试路径。Chat 空内容策略可在提交前拒绝。已发出正文后只能记录失败，不能重放 |
+| 用量、费用、结束与中断、工具输入完整性、首字节时间、通道健康、粘性绑定和 Responses 会话 ID | 只观察。复用协议解析、`sharedSurface` 和 `proxyAccounting` 的结算与日志，不从重建的下游事件统计 |
+
+### 成功头部
+
+只取成功尝试，先按 `Connection` 移除指名字段。已由 metapi 设置的头优先，未列出的上游头一律不透出。
+
+| 范围 | 字段 | 用途 |
+| --- | --- | --- |
+| 全部 | `content-type`、`x-request-id` | 保留实体格式和请求关联标识 |
+| Chat、Responses 及 compact | `openai-processing-ms`、`x-ratelimit-remaining-requests`、`x-ratelimit-remaining-tokens` | 服务处理时间，请求和令牌余量 |
+| Messages 及 count_tokens | `request-id`、`anthropic-ratelimit-requests-remaining`、`anthropic-ratelimit-tokens-remaining`、`anthropic-ratelimit-input-tokens-remaining`、`anthropic-ratelimit-output-tokens-remaining` | 原生请求标识，请求、令牌及输入输出余量 |
+| 公开 Gemini 及 countTokens | 仅通用项 | 不扩展到项目和计费标识 |
+| 所有协议排除 | `Set-Cookie`、凭据、逐跳头、连接指名字段、`Server`、`Via`、CDN、CORS、`Content-Encoding`、`Content-Length` | 不带出会话、上游网络信息或失效的编码与长度。发送层按实际正文生成传输头 |
+
+### 读取、边界与结算
+
+- 整包使用 `readRuntimeResponseText` 的 `preserveUtf8` 选项，沿用既有解压和平台整包读取限制。严格解码，BOM 仅在解析副本移除。错误或非法 JSON 不按原样成功返回。发送时编码原文，保留重复键、大整数、数字写法、转义和空白。整包的字节、文本、解析对象和重新编码的临时缓冲区各为 O(n)。
+- 流由 `forwardOriginalStream` 单次调用 `getRuntimeResponseReader` 获取解码字节。每块先观察再写，`write` 返回 false 则必须等待 `drain`。沿用首字节与逻辑请求截止时间、取消信号及租约释放路径。提交前的读取异常允许按既有规则切换通道，已经报告的用量仍记在原尝试。写出后收到正常 EOF 直接结束，读取中断或总超时则关闭连接。
+- 前缀和单个 SSE 事件或 JSON 数组项分别限 256 KiB，与调试正文的默认上限相同，不随调试配置增长。前缀满时按顺序提交，之后不再缓存前缀。事件跨块按字节定位分隔符，完整后再解码，EOF 处理末帧。未关闭的 Messages 工具帧累计另限 256 KiB，Gemini 候选索引最多跟踪 1024 个，复用 `getStreamFailure` 判定结束。还需计入当前网络块、解码字符串、单帧解析对象和传输层自身的队列。流的常驻开销不随回答总长度增长。
+- 超限或观察异常仅停用观察，继续写原字节。无法核实结束的尝试记失败并标明原因，单纯观察停用不增加通道失败次数。已收到的用量照常结算，缺失时沿用现有处理，不从正文猜测。Chat 观察带用量的块，Messages 合并开始和增量用量，Responses 从响应事件读取用量并更新已有会话，Gemini 用原生状态记录最后报告的计数。
+- `[wire:1]` 与跨库查询仍使用旧格式。开启站点开关时，调试尝试的 `memoryWriteJson.responseBodyMode` 标出判定结果。原样流只保存用量或错误摘要，整包不克隆上游响应，最终调试正文按原截断规则保存。禁止用 `tee()`、`clone()` 或常驻完整事件列表做旁路观察。
+
+### 回归
+
+`originalResponse.test.ts` 验证判定、逐字节解析、上限及异常隔离。`conformance/originalResponse.integration.test.ts` 对比四协议解压正文 SHA-256 与关闭开关的基准快照，覆盖计数、compact、换通道、兼容重发、形态变化、背压、取消、超时、失败和结算。`logicalRequestLifecycle.architecture.test.ts` 约束共用读取与写入边界。
 
 ## 客户端标识与用量
 

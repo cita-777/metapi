@@ -7,6 +7,20 @@ import { isManagedProxySurface } from './logicalRequestLifecycle.js';
 const serverRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 describe('代理入口生命周期覆盖', () => {
+  it('同协议响应共用一次读取、背压和取消路径，观察器不持有下游写入能力', () => {
+    const read = (file: string) => readFileSync(join(serverRoot, 'proxy-core', file + '.ts'), 'utf8');
+    for (const surface of ['chatSurface', 'openAiResponsesSurface', 'geminiSurface']) {
+      expect(read('surfaces/' + surface)).toContain("from './originalResponseStream.js'");
+    }
+    const stream = read('surfaces/originalResponseStream');
+    expect(stream).toContain('getRuntimeResponseReader(upstream)');
+    expect(stream).toContain('createSurfaceStreamWriter(reply.raw)');
+    expect(stream).toContain('await writer.waitForDrain()');
+    expect(stream).toContain('reader?.cancel()');
+    expect(stream).not.toMatch(/\.(?:tee|clone)\(/);
+    expect(read('originalStreamObserver')).not.toMatch(/fastify|\.write\(|\.send\(|\.tee\(|\.clone\(/);
+  });
+
   it('实际注册的转发HTTP路由均纳入统一owner，本地资源和upgrade显式排除', () => {
     const registrations = ['routes/proxy', 'proxy-core/surfaces'].flatMap((directory) =>
       readdirSync(join(serverRoot, directory)).filter((name) => name.endsWith('.ts') && !name.includes('.test.')).flatMap((name) => {

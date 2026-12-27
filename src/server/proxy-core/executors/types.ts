@@ -142,11 +142,11 @@ function decodeRuntimeResponseStream(
 
 export async function readRuntimeResponseText(
   response: RuntimeResponse,
-  options: { strict?: boolean } = {},
+  options: { strict?: boolean; preserveUtf8?: boolean } = {},
 ): Promise<string> {
   throwIfRequestTerminated();
   const contentEncoding = response.headers.get('content-encoding');
-  if (!hasZstdContentEncoding(contentEncoding)) {
+  if (!options.preserveUtf8 && !hasZstdContentEncoding(contentEncoding)) {
     return response.text().catch((error) => {
       throwIfRequestTerminated();
       if (options.strict) throw error;
@@ -155,12 +155,21 @@ export async function readRuntimeResponseText(
   }
 
   const rawBuffer = Buffer.from(await response.arrayBuffer());
-  try {
-    return decodeRuntimeResponseBuffer(rawBuffer, contentEncoding).toString('utf8');
-  } catch (error) {
-    if (options.strict && looksLikeZstdFrame(rawBuffer)) throw error;
-    return looksLikeZstdFrame(rawBuffer) ? '' : rawBuffer.toString('utf8');
+  let decoded: Buffer = rawBuffer;
+  if (hasZstdContentEncoding(contentEncoding)) {
+    try {
+      decoded = decodeRuntimeResponseBuffer(rawBuffer, contentEncoding);
+    } catch (error) {
+      if (looksLikeZstdFrame(rawBuffer)) {
+        if (options.strict) throw error;
+        return '';
+      }
+    }
   }
+  // 普通编码由 fetch 解压。原样返回时禁止静默插入替换字符或丢掉 BOM。
+  return options.preserveUtf8
+    ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(decoded)
+    : decoded.toString('utf8');
 }
 
 function asNodeReadableStream(
@@ -200,6 +209,11 @@ function prependReadableStreamChunks(
       return sourceReader.cancel(reason);
     },
   });
+}
+
+// Gemini 预读后发现不是 JSON 数组时，把已解码前缀交回整包读取，不再读取原 response。
+export function readRemainingRuntimeText(prefix: Uint8Array[], reader: ReadableStreamDefaultReader<Uint8Array>) {
+  return readRuntimeResponseText(new Response(prependReadableStreamChunks(prefix, reader)), { strict: true });
 }
 
 async function resolveRuntimeResponseReader(

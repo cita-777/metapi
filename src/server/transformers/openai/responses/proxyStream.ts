@@ -47,9 +47,9 @@ function hasMeaningfulAggregateOutput(state: ReturnType<typeof createOpenAiRespo
   return state.outputItems.some((item) => hasMeaningfulResponsesOutputItem(item));
 }
 
-function shouldFailEmptyResponsesCompletion(input: {
+export function shouldFailEmptyResponsesCompletion(input: {
   payload: unknown;
-  state: ReturnType<typeof createOpenAiResponsesAggregateState>;
+  hasOutput: boolean;
   usage: {
     promptTokens: number;
     completionTokens: number;
@@ -60,9 +60,26 @@ function shouldFailEmptyResponsesCompletion(input: {
   const responsePayload = isNonNullObject(input.payload) && isNonNullObject(input.payload.response)
     ? input.payload.response
     : null;
-  if (hasMeaningfulAggregateOutput(input.state)) return false;
+  if (input.hasOutput) return false;
   if (responsePayload && hasMeaningfulResponsesPayloadOutput(responsePayload)) return false;
   return input.usage.completionTokens <= 0;
+}
+
+export function classifyResponsesStreamEvent(eventBlock: ParsedSseEvent, parsedPayload: unknown) {
+  const payloadType = (isNonNullObject(parsedPayload) && typeof parsedPayload.type === 'string')
+    ? parsedPayload.type
+    : '';
+  const isFailureEvent = (
+    eventBlock.event === 'error'
+    || eventBlock.event === 'response.failed'
+    || payloadType === 'error'
+    || payloadType === 'response.failed'
+  );
+  return {
+    isFailureEvent,
+    isIncompleteEvent: eventBlock.event === 'response.incomplete' || payloadType === 'response.incomplete',
+    isCompletedEvent: eventBlock.event === 'response.completed' || payloadType === 'response.completed',
+  };
 }
 
 export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSessionInput) {
@@ -140,20 +157,11 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
       input.onParsedPayload?.(parsedPayload);
     }
 
-    const payloadType = (isNonNullObject(parsedPayload) && typeof parsedPayload.type === 'string')
-      ? parsedPayload.type
-      : '';
-    const isFailureEvent = (
-      eventBlock.event === 'error'
-      || eventBlock.event === 'response.failed'
-      || payloadType === 'error'
-      || payloadType === 'response.failed'
-    );
+    const { isFailureEvent, isCompletedEvent, isIncompleteEvent } = classifyResponsesStreamEvent(eventBlock, parsedPayload);
     if (isFailureEvent) {
       fail(parsedPayload);
       return true;
     }
-    const isIncompleteEvent = eventBlock.event === 'response.incomplete' || payloadType === 'response.incomplete';
 
     if (isNonNullObject(parsedPayload)) {
       const normalizedEvent = openAiResponsesStream.normalizeEvent(parsedPayload, streamContext, input.modelName);
@@ -165,14 +173,14 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
       });
       if (isIncompleteEvent) {
         convertedLines = preserveMeaningfulResponsesTerminalPayload(convertedLines, 'response.incomplete', parsedPayload);
-      } else if (eventBlock.event === 'response.completed' || payloadType === 'response.completed') {
+      } else if (isCompletedEvent) {
         convertedLines = preserveMeaningfulResponsesTerminalPayload(convertedLines, 'response.completed', parsedPayload);
       }
       if (
-        (eventBlock.event === 'response.completed' || payloadType === 'response.completed')
+        isCompletedEvent
         && shouldFailEmptyResponsesCompletion({
           payload: parsedPayload,
-          state: responsesState,
+          hasOutput: hasMeaningfulAggregateOutput(responsesState),
           usage: input.getUsage(),
         })
       ) {
@@ -185,7 +193,7 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
         return true;
       }
       input.writeLines(convertedLines);
-      if (eventBlock.event === 'response.completed' || payloadType === 'response.completed' || isIncompleteEvent) {
+      if (isCompletedEvent || isIncompleteEvent) {
         terminalEventSeen = true;
         complete();
       }
@@ -228,7 +236,7 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
       streamContext.created = normalizedFinal.created;
       if (!isIncompletePayload && shouldFailEmptyResponsesCompletion({
         payload: { type: 'response.completed', response: streamPayload },
-        state: responsesState,
+        hasOutput: hasMeaningfulAggregateOutput(responsesState),
         usage: input.getUsage(),
       })) {
         fail({

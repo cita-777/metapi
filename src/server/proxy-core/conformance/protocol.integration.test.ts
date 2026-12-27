@@ -343,6 +343,7 @@ it('Responses WebSocket 回退到 HTTP 只使用本轮已验证密钥的路由�
       supportedModels: [other.model], usedRequests: 0, usedCost: 0,
     });
     const detail = await completedTrace(current.model);
+    expect(JSON.parse(detail.attempts.at(-1)!.memoryWriteJson!)).toMatchObject({ responseBodyMode: 'session' });
     const currentLogs = await current.logs();
     expect(parseProxyLogMetadata(currentLogs[0].errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: 'session' }]);
     const logs = JSON.stringify([currentLogs, detail]);

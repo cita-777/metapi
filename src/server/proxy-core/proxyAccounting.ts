@@ -58,7 +58,7 @@ export async function writeSurfaceProxyLog(input: SurfaceProxyLog): Promise<void
     const trace = input.dispatchTrace ?? lifecycle?.websocketTrace ?? new ProxyDispatchTrace();
     // isStream 表示请求意图。仅预设 SSE 响应头时仍可能在开始输出前改为 JSON 错误。
     const response = input.downstreamResponse;
-    const sseStarted = response?.headersSent && String(response.getHeader('content-type')).startsWith('text/event-stream');
+    const sseStarted = response?.headersSent && String(response.getHeader('content-type')).toLowerCase().startsWith('text/event-stream');
     const transport = lifecycle?.websocketTrace ? 'websocket' : input.downstreamTransport ?? (sseStarted ? 'sse' : 'http');
     const failedBeforeStream = transport === 'http' && terminationReason !== 'completed';
     const normalizedErrorMessage = composeProxyLogMessage({

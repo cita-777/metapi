@@ -12,7 +12,7 @@
 
 ## 站点原始内容开关
 
-两个站点编辑器共用布尔字段 `preserveOriginalContent`，展示「同协议时保留原始内容」。新版入口位于「代理和请求头」。说明须写明仅普通 API Key、同协议、当前只保留请求、模型映射只改模型、改写或必要兼容时回退，以及不补用量参数可能使费用缺失。详见[代理运行规范](../backend/proxy-runtime.md#同协议保留原始请求)。
+两个站点编辑器共用布尔字段 `preserveOriginalContent`，展示「同协议时保留原始内容」。新版入口位于「代理和请求头」。两端共用 `domain/siteConnection.ts` 的 `originalContentHint` 和英文词条。说明须写明仅普通 API Key 且上下游协议一致时可保留请求和响应，映射后客户端看到上游模型名，不补流结束标记或用量参数，费用可能缺失。[请求](../backend/proxy-runtime.md#同协议保留原始请求)与[响应](../backend/proxy-runtime.md#同协议保留原始响应)分别判定，站点仍只有一个开关。
 
 - `POST /api/sites` 可选，`PUT /api/sites/:id` 省略保留旧值。普通站点接口与 `?view=management` 投影读回同一字段。启用传 `{"preserveOriginalContent":true}`，关闭要显式传 `false`。字符串 `"true"`、数字和 null 返回 400。
 - `sites.preserve_original_content` 非空，默认 false。旧库升级和旧备份缺项均为关闭。新备份保留显式布尔值，演示记录和新增表单默认关闭。沿用普通站点写权限，不能通过 OAuth 专用写入修改。

@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { FastifyRequest } from 'fastify';
-import { classifyProxyEndpoint, type ProxyProtocol, type RequestBodyMode } from '../../shared/proxyLogMeta.js';
+import type { ProxyProtocol, RequestBodyMode } from '../../shared/proxyLogMeta.js';
 import { config } from '../config.js';
-import { hasOauthProvider, isApiKeyConnection } from '../services/accountExtraConfig.js';
+import { matchingConversationEndpoint, usesPlainApiKey, type OriginalContentSource } from './originalContent.js';
 import { matchesPayloadRules } from '../services/payloadRules.js';
 import { buildOriginalRequestHeaders } from '../services/upstreamRequestBuilder.js';
 import { isRecord } from '../shared/values.js';
@@ -38,16 +38,8 @@ export function decideOriginalRequest(input: PreservationCheck): Decision {
   if (input.retry) return { mode: 'retry' };
   if (!input.apiKey) return { mode: 'credentials' };
   if (input.session) return { mode: 'session' };
-  const downstream = classifyProxyEndpoint(input.downstreamPath);
-  const upstream = classifyProxyEndpoint(input.upstreamPath);
-  if (!upstream || downstream?.protocol !== upstream.protocol
-    || !['chat', 'messages', 'responses', 'gemini'].includes(upstream.protocol)
-    || input.downstreamPath.startsWith('/v1internal:') || input.upstreamPath.startsWith('/v1internal:')
-    || (upstream.protocol === 'gemini' && downstream.endpoint !== upstream.endpoint)
-    || downstream.endpoint.endsWith('/compact') !== upstream.endpoint.endsWith('/compact')
-    || downstream.endpoint.endsWith('/count_tokens') !== upstream.endpoint.endsWith('/count_tokens')) {
-    return { mode: 'protocol' };
-  }
+  const upstream = matchingConversationEndpoint(input.downstreamPath, input.upstreamPath);
+  if (!upstream) return { mode: 'protocol' };
   if (input.streamChanged) return { mode: 'stream' };
   if (input.policy) return { mode: 'policy' };
   if (input.files) return { mode: 'files' };
@@ -67,9 +59,8 @@ type OriginalContext = {
   downstreamPath: string;
   requestedModel: string;
   model: string;
-  selected: {
-    account: { extraConfig: string | null; accessToken: string | null; oauthProvider?: string | null };
-    site: { id: number; platform: string; preserveOriginalContent?: boolean };
+  selected: OriginalContentSource & {
+    site: { id: number; platform: string };
     tokenValue: string;
   };
   files?: boolean;
@@ -88,11 +79,11 @@ const prepared = new WeakMap<ProxyPost, {
 
 export function prepareOriginalRequest<T extends ProxyPost>(normal: T, input: OriginalContext): T {
   const { selected, request, downstreamPath, model, requestedModel } = input;
-  const { site, account } = selected;
+  const { site } = selected;
   if (!site.preserveOriginalContent) return normal;
   const decision = decideOriginalRequest({
     enabled: site.preserveOriginalContent,
-    apiKey: !hasOauthProvider(account) && isApiKeyConnection(account),
+    apiKey: usesPlainApiKey(selected),
     downstreamPath, upstreamPath: normal.path, requestedModel, model,
     retry: !!normal.retryReason,
     session: !!input.session,
