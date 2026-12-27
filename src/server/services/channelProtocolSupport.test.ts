@@ -40,11 +40,61 @@ describe('channel protocol support', () => {
     expect(readChannelProtocolEvidence(messages, 'chat')).toBe('unknown');
     expect(getUpstreamEndpointRuntimeStateSnapshot(chat).preferredEndpoint).toBe('messages');
     expect(getUpstreamEndpointRuntimeStateSnapshot(messages).preferredEndpoint).toBeNull();
-    recordUpstreamEndpointFailure({ ...chat, status: 404 });
+    recordUpstreamEndpointFailure({ ...chat, status: 404, errorText: '404 page not found' });
     expect(readChannelProtocolEvidence(messages, 'messages')).toBe('unsupported');
     expect(getUpstreamEndpointRuntimeStateSnapshot(messages).blockedEndpoints).toEqual([]);
     vi.advanceTimersByTime(6 * 3600_000);
     expect(readChannelProtocolEvidence(messages, 'messages')).toBe('unknown');
+  });
+
+  it.each([
+    [400, '{"error":{"type":"invalid_request_error","message":"Invalid schema for tools[0]"}}'],
+    [400, 'Unsupported parameter: temperature'],
+    [400, '{"error":{"type":"invalid_request_error","message":"Missing input to use /v1/responses"}}'],
+    [400, '{"error":{"type":"invalid_request_error","message":"Invalid tool schema","param":"unsupported endpoint"}}'],
+    [400, 'input is required'],
+    [400, 'Unsupported media type: application/json'],
+    [404, undefined],
+    [404, '{"error":{"code":"model_not_found","message":"Model not found"}}'],
+    [404, '模型不存在'],
+    [404, 'file not found'],
+    [404, 'Not Found'],
+    [415, 'Unsupported Media Type'],
+    [415, 'Only application/json is allowed'],
+    [415, undefined],
+  ] as const)('HTTP %i 不明确指向端点时保留已有证据与选路屏蔽规则（%s）', (status, errorText) => {
+    vi.useFakeTimers();
+    recordUpstreamEndpointSuccess(messages);
+    const write = recordUpstreamEndpointFailure({ ...messages, status, errorText });
+    expect(write).toMatchObject({ action: 'failure', blockedEndpoint: 'messages' });
+    expect(getUpstreamEndpointRuntimeStateSnapshot(messages).blockedEndpoints).toEqual(['messages']);
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('supported');
+    vi.advanceTimersByTime(6 * 3600_000);
+    expect(getUpstreamEndpointRuntimeStateSnapshot(messages).blockedEndpoints).toEqual([]);
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('supported');
+  });
+
+  it.each([
+    [400, '{"error":{"type":"invalid_request_error","message":"Unsupported endpoint /v1/messages"}}'],
+    [400, '/v1/messages is not supported'],
+    [400, 'Please use the Responses API instead.'],
+    [403, 'This group does not allow /v1/messages dispatch'],
+    [404, '{"error":{"code":"endpoint_not_found"}}'],
+    [404, 'Cannot POST /v1/messages'],
+    [404, 'Route /v1/messages not found'],
+    [405, 'Method Not Allowed'],
+    [415, 'Unknown endpoint /v1/messages'],
+    [501, 'Not Implemented'],
+  ] as const)('HTTP %i 明确拒绝端点时记录不支持（%s）', (status, errorText) => {
+    recordUpstreamEndpointFailure({ ...messages, status, errorText });
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('unsupported');
+  });
+
+  it('明确要求换端点时只记录本端点不支持，保持原来的选路结果', () => {
+    const write = recordUpstreamEndpointFailure({ ...messages, status: 400, errorText: 'Please use /v1/responses instead' });
+    expect(write).toBeNull();
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('unsupported');
+    expect(readChannelProtocolEvidence(messages, 'responses')).toBe('unknown');
   });
 
   it('keeps evidence for a successful Responses fallback even when it cannot become preferred', () => {
@@ -59,7 +109,7 @@ describe('channel protocol support', () => {
     const current = { ...messages, identityRevision: 2 };
     recordUpstreamEndpointSuccess(messages);
     expect(readChannelProtocolEvidence(current, 'messages')).toBe('unknown');
-    recordUpstreamEndpointFailure({ ...current, status: 404 });
+    recordUpstreamEndpointFailure({ ...current, status: 405 });
     recordUpstreamEndpointSuccess(messages);
     expect(readChannelProtocolEvidence(current, 'messages')).toBe('unsupported');
   });
@@ -82,7 +132,7 @@ describe('channel protocol support', () => {
     expect(read(15)).toBe('unknown');
     vi.advanceTimersByTime(24 * 3600_000);
     expect(read()).toBe('unknown');
-    recordUpstreamEndpointFailure({ ...context, endpoint: 'chat', status: 404 });
+    recordUpstreamEndpointFailure({ ...context, endpoint: 'chat', status: 404, errorText: 'unknown endpoint' });
     expect(read()).toBe('unsupported');
     vi.advanceTimersByTime(6 * 3600_000);
     expect(read()).toBe('unknown');

@@ -91,6 +91,7 @@ export async function completionsProxyRoute(app: FastifyInstance) {
       const attempt = {
         dispatchTrace: new ProxyDispatchTrace(),
         surface: 'completions' as const,
+        downstreamResponse: reply.raw,
         request,
         selected,
         requestedModel,

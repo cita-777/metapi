@@ -59,7 +59,7 @@ function request({ model, key }: Fixture, route: 'public' | 'alias' | 'internal'
 }
 
 async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'completed' | 'client_abort' | 'timeout',
-  { metered = true, stream = true, sseUpstream = true } = {}) {
+  { metered = true, stream = true, sseUpstream = true, sseDownstream = stream } = {}) {
   const { db, schema } = await import('../../db/index.js');
   const status = { upstream_error: 502, completed: 200, client_abort: 499, timeout: 504 }[reason];
   await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1), { interval: 10 });
@@ -72,7 +72,10 @@ async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'comple
   }]);
   const [log] = entries;
   expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({
-    dispatchCount: 1, streamEndReason: sseUpstream ? reason : null,
+    dispatchCount: 1,
+    upstreamTransport: sseUpstream ? 'sse' : 'http',
+    downstreamTransport: sseDownstream ? 'sse' : 'http',
+    streamEndReason: sseDownstream || (sseUpstream && reason === 'completed') ? reason : null,
   });
   if (metered) {
     expect(log.estimatedCost).toBeCloseTo(0.000008, 10);
@@ -125,8 +128,9 @@ it('空流在发出响应前明确失败', async () => {
   const created = await fixture((res) => res.writeHead(200, sse).end());
   const response = await request(created);
   expect(response.status).toBe(502);
+  expect(response.headers.get('content-type')).toContain('application/json');
   expect(await response.json()).toHaveProperty('error.message');
-  await checkOutcome(created, 'upstream_error', { metered: false });
+  await checkOutcome(created, 'upstream_error', { metered: false, sseDownstream: false });
 });
 
 it.each([false, true])('首个完整事件前读取失败只换一次通道，两个尝试各记一次 (已有用量=%s)', async (metered) => {
@@ -139,9 +143,14 @@ it.each([false, true])('首个完整事件前读取失败只换一次通道，�
   expect(await response.text()).toBe(frame(complete));
   await vi.waitFor(async () => expect(await created.logs()).toHaveLength(2));
   expect(sends).toBe(2);
-  expect(await created.logs()).toMatchObject([
+  const entries = await created.logs();
+  expect(entries).toMatchObject([
     { channelId: created.channelIds[0], status: 'failed', retryCount: 0, ...(metered ? usage : { estimatedCost: null }) },
     { channelId: created.channelIds[1], status: 'success', retryCount: 1, ...usage },
+  ]);
+  expect(entries.map((entry) => parseProxyLogMetadata(entry.errorMessage!).protocol)).toMatchObject([
+    { dispatchCount: 1, upstreamTransport: 'sse', downstreamTransport: 'http', streamEndReason: null },
+    { dispatchCount: 1, upstreamTransport: 'sse', downstreamTransport: 'sse', streamEndReason: 'completed' },
   ]);
   const { db, schema } = await import('../../db/index.js');
   const key = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, created.key.id)).get();
@@ -165,6 +174,7 @@ it.each(['upstream_error', 'client_abort', 'timeout'] as const)('客户端确认
   proxyChannelCoordinator.bindStickyChannel(sticky, created.channelIds[0]);
   try {
     const response = await request(created, 'public', true, controller.signal);
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
     const reader = response.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toBe(raw);
     if (reason === 'client_abort') controller.abort();
@@ -320,7 +330,7 @@ it('首段前客户端断开时取消上游，不换通道，不处罚通道', a
   controller.abort();
   await expect(pending).rejects.toThrow();
   await vi.waitFor(() => expect(closed).toBe(true));
-  await checkOutcome(created, 'client_abort', { metered: false });
+  await checkOutcome(created, 'client_abort', { metered: false, sseDownstream: false });
 });
 
 it('HTTP 错误里报告的原生用量也只结算一次', async () => {
@@ -371,7 +381,7 @@ it.each([false, true])('兼容流未请求 SSE 时只返回已完成的 JSON 序
     expect(payload).toHaveProperty('error.message');
     expect(JSON.stringify(payload)).not.toContain('partial');
   }
-  await checkOutcome(created, finished ? 'completed' : 'upstream_error');
+  await checkOutcome(created, finished ? 'completed' : 'upstream_error', { sseDownstream: false });
 });
 
 it('强制聚合兼容未标明 SSE 类型的账户帧，保留尾帧用量', async () => {
