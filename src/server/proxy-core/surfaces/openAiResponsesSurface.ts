@@ -63,7 +63,7 @@ import {
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { validateExternalResponsesHttpRequest } from '../responsesPreflight.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
-import { prepareResponsesContinuation, PreviousResponseNotFoundError, requireCompleteInput } from '../responsesContinuation.js';
+import { prepareResponsesContinuation, PreviousResponseNotFoundError, responsesRecoveryInput } from '../responsesContinuation.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
@@ -281,6 +281,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       downstreamPath,
       downstreamApiKeyId,
     });
+    const websocketFallback = getCurrentRequestLifecycle()?.websocketFallback;
     const debugTrace = await startSurfaceProxyDebugTrace({
       downstreamPath,
       clientKind: clientContext.clientKind,
@@ -290,7 +291,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
       downstreamApiKeyId,
       // 回退时注入的凭据仅用于继承本轮身份，不写入调试记录。
       requestHeaders: websocketTransportRequest ? { ...request.headers, authorization: undefined } : request.headers,
-      requestBody: request.body,
+      // 内部 HTTP 的正文可能已经拼入了本连接的历史，只记录客户端这次提交的内容。
+      requestBody: websocketFallback?.clientBody ?? request.body,
     });
     const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
     const rejectContinuation = async (error: PreviousResponseNotFoundError) => {
@@ -388,16 +390,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
         })
         : '';
       // WebSocket 升级失败后，内部 HTTP 可能在首发或重试时改选其他账号。
-      const websocketFallback = getCurrentRequestLifecycle()?.websocketFallback;
-      let replacement;
+      let websocketTurn;
       try {
-        replacement = websocketFallback?.selectChannel(selected);
+        websocketTurn = websocketFallback?.selectChannel(selected);
       } catch (error) {
         if (error instanceof PreviousResponseNotFoundError) return rejectContinuation(error);
         throw error;
       }
-      const requestBody = replacement
-        ? openAiResponsesTransformer.inbound.sanitizeProxyBody(replacement, requestedModel, isStream, { defaultEncryptedReasoningInclude })
+      const requestBody = websocketTurn
+        ? openAiResponsesTransformer.inbound.sanitizeProxyBody(websocketTurn.request, requestedModel, isStream, { defaultEncryptedReasoningInclude })
         : requestEnvelope.parsed.normalizedBody;
       const owner = getProxyResourceOwner(request);
       let normalizedResponsesBody: Record<string, unknown> = {
@@ -532,8 +533,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
         });
         const buildEndpointRequest = (endpoint: 'chat' | 'messages' | 'responses', responsesBody = normalizedResponsesBody) => {
           const upstreamStream = isStream || (forceResponsesUpstreamStream && endpoint === 'responses');
-          const responsesOriginalBody = endpoint === 'responses' && codexSessionStoreKey && !websocketFallback?.history
-            ? prepareResponsesContinuation(responsesBody, codexSessionStoreKey)
+          const responsesOriginalBody = endpoint === 'responses' && codexSessionStoreKey
+            ? prepareResponsesContinuation(responsesBody, codexSessionStoreKey, websocketTurn)
             : responsesBody;
           const endpointRequest = buildUpstreamEndpointRequest({
             endpoint,
@@ -606,7 +607,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           requiresNativeResponsesFileUrl,
           sitePlatform: selected.site.platform,
         });
-        let restoredHistory = false;
+        let restoredHistory = websocketTurn?.rebuilt ?? false;
         const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, dispatchRetry, sent) => {
           // compact 已清除 stream。常规兼容候选可能补回该字段，先试一次清理后的请求。
           if (
@@ -653,8 +654,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
             })
           ) {
             const hasPreviousId = Object.hasOwn(ctx.request.body, 'previous_response_id');
-            const fullInput = hasPreviousId && websocketFallback?.history
-              ? requireCompleteInput(websocketFallback.history)
+            const fullInput = websocketTurn
+              ? responsesRecoveryInput(ctx.request.body, websocketTurn)
               : undefined;
             if (codexSessionStoreKey) clearCodexSessionResponseId(codexSessionStoreKey);
             if (hasPreviousId) {
@@ -944,6 +945,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
             failureToolkit.recordStreamFailure({
               selected, requestedModel, modelName, errorMessage: message, latencyMs, retryCount, runtimeFailureStatus,
+              affectsChannelHealth: !websocketFallback?.previousResponseNotFound,
               requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, firstByteLatencyMs,
               parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
               downstreamEnded: reply.raw.writableEnded,
@@ -974,6 +976,12 @@ export async function handleOpenAiResponsesSurfaceRequest(
             getUsage: () => parsedUsage,
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
+                // SSE 已开始，不能重发。通用流转换只保留错误消息，先保留续接错误的判定。
+                if (websocketFallback && isNonNullObject(payload)
+                  && (payload.type === 'error' || payload.type === 'response.failed')
+                  && isResponsesPreviousResponseNotFoundError({ payload })) {
+                  websocketFallback.previousResponseNotFound = true;
+                }
                 if (!sawUpstreamPayload && websocketTransportRequest && isNonNullObject(payload)) {
                   initialTerminal = payload.type === 'response.completed' || payload.type === 'response.incomplete';
                 }

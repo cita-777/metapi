@@ -8,16 +8,32 @@ import {
 import { getCodexSessionResponseId } from './runtime/codexSessionResponseStore.js';
 import { validateFunctionCallOutputs } from './responsesPreflight.js';
 
-export type WebsocketTurnHistory = { input: unknown[]; complete: boolean };
-export type ConversationHistory = WebsocketTurnHistory & {
+type LocalResponse = { input: unknown[]; complete: boolean; responseId: string | null };
+export type ConversationHistory = {
   model: unknown;
   instructions: unknown;
+  // 成功时两者指向同一份内容。部分输出只改变当前对话，不改变最近成功响应对应的前缀。
+  current: LocalResponse | null;
+  lastSuccess: LocalResponse | null;
   sessionKey: string | null;
-  responseId: string | null;
   awaitingReplay?: boolean;
 };
 
-// 重连前的上下文只存在于原上游。换地址、换通道或删掉 ID 都无法找回它。
+export type WebsocketTurn = {
+  request: Record<string, unknown>;
+  input: unknown[];
+  base: LocalResponse | null;
+  first: boolean;
+  rebuilt: boolean;
+};
+
+export type WebsocketTurnResult = {
+  output: unknown[];
+  completed: boolean;
+  responseId: string | null;
+  previousResponseNotFound: boolean;
+};
+
 export class PreviousResponseNotFoundError extends SiteApiEndpointRequestError {
   logged = false;
 
@@ -32,35 +48,107 @@ export class PreviousResponseNotFoundError extends SiteApiEndpointRequestError {
   };
 }
 
-export function requireCompleteInput(history: WebsocketTurnHistory) {
-  if (!history.complete) throw new PreviousResponseNotFoundError();
-  return history.input;
+function withInferredId(body: Record<string, unknown>, candidate: string | null) {
+  return shouldInferResponsesPreviousResponseId(body, candidate)
+    ? withResponsesPreviousResponseId(body, candidate)
+    : body;
 }
 
-// 只有没有本地历史的首轮和普通 HTTP 请求可以从会话缓存推断 ID。
-export function prepareResponsesContinuation(
-  body: Record<string, unknown>,
+// 在实际发送的会话中查缓存。已有本地内容或等待补发时，不能从缓存补回旧 ID。
+export function prepareResponsesContinuation(body: Record<string, unknown>, sessionKey: string, turn?: WebsocketTurn) {
+  if ((turn && !turn.first) || asTrimmedString(body.previous_response_id)) return body;
+  return withInferredId(body, getCodexSessionResponseId(sessionKey));
+}
+
+export function isFirstWebsocketTurn(history: ConversationHistory | null) {
+  return !history?.current && !history?.awaitingReplay;
+}
+
+export function prepareWebsocketTurn(
+  parsed: Record<string, unknown>,
+  history: ConversationHistory | null,
   sessionKey: string | null,
-  local?: { previous: ConversationHistory; input: unknown[]; replace: boolean; append: boolean },
-): Record<string, unknown> {
-  if (local?.replace) return stripResponsesPreviousResponseId(body).body;
-  if (local && (local.append || !sessionKey || sessionKey !== local.previous.sessionKey)) {
-    if (!local.previous.complete && asTrimmedString(body.previous_response_id)) throw new PreviousResponseNotFoundError();
-    return { ...stripResponsesPreviousResponseId(body).body, input: local.input };
+): WebsocketTurn {
+  const first = isFirstWebsocketTurn(history);
+  const delta = Array.isArray(parsed.input) ? parsed.input : [];
+  let request: Record<string, unknown> = { ...parsed, input: delta, stream: true };
+  delete request.type;
+  if (!('model' in request) && typeof history?.model === 'string') request.model = history.model;
+  if (!('instructions' in request) && history?.instructions !== undefined) request.instructions = history.instructions;
+  if (first && !sessionKey && parsed.generate === false) delete request.generate;
+
+  const explicit = asTrimmedString(parsed.previous_response_id);
+  const create = parsed.type === 'response.create';
+  const replace = history?.awaitingReplay && create && !explicit;
+  const canContinue = create && !!sessionKey && sessionKey === history?.sessionKey;
+  let base = replace ? null : history?.current ?? null;
+  if (explicit) {
+    // 只能用这个 ID 对应的内容重建请求。旧分支或其他连接的 ID 只能原样交给原上游。
+    if (explicit === history?.lastSuccess?.responseId) base = history.lastSuccess;
+    else if (explicit !== base?.responseId) base = null;
+    if (!first && !canContinue && !base?.complete) throw new PreviousResponseNotFoundError();
+  } else {
+    delete request.previous_response_id;
+    if (canContinue && base) request = withInferredId(request, base.responseId);
   }
-  if (asTrimmedString(body.previous_response_id)) return body;
-  const candidate = local ? local.previous.responseId : sessionKey && getCodexSessionResponseId(sessionKey);
-  if (shouldInferResponsesPreviousResponseId(body, candidate)) return withResponsesPreviousResponseId(body, candidate);
-  return local ? { ...stripResponsesPreviousResponseId(body).body, input: local.input } : body;
+
+  const input = base ? base.input.concat(delta) : delta;
+  const rebuilt = !!base && (!canContinue || !asTrimmedString(request.previous_response_id));
+  if (rebuilt) request = { ...stripResponsesPreviousResponseId(request).body, input };
+  return { request: structuredClone(request), input, base, first, rebuilt };
 }
 
-export function hasCompleteResponsesHistory(
-  snapshot: WebsocketTurnHistory,
-  previous: ConversationHistory | null,
-  sentPreviousId: string,
+// 初次输入没有本地前缀。只有缓存推断且所有工具调用都在本轮时，才可以单独重发本轮。
+export function responsesRecoveryInput(
+  sent: Record<string, unknown>,
+  turn: WebsocketTurn | undefined,
+  standaloneBody?: Record<string, unknown>,
 ) {
-  if (!snapshot.complete) return false;
-  if (sentPreviousId) return sentPreviousId === previous?.responseId;
-  // 首轮去掉失效 ID 后可能只剩工具结果，成功响应本身不能证明有对应的调用。
-  return validateFunctionCallOutputs({ input: snapshot.input }).ok;
+  const id = asTrimmedString(sent.previous_response_id);
+  if (id && turn?.base?.responseId === id && turn.base.complete) return turn.input;
+  const original = turn?.request ?? standaloneBody;
+  if (original && (!turn || turn.first) && shouldInferResponsesPreviousResponseId(original, id)
+    && validateFunctionCallOutputs(original).ok) return undefined;
+  throw new PreviousResponseNotFoundError();
+}
+
+export function finishWebsocketTurn(
+  previous: ConversationHistory | null,
+  turn: WebsocketTurn,
+  result: WebsocketTurnResult | null,
+  sessionKey: string | null,
+  sentPreviousId: string,
+): ConversationHistory {
+  const { model, instructions } = turn.request;
+  if (!result?.completed) {
+    if (previous?.awaitingReplay) return previous;
+    if (!result?.output.length) {
+      return previous?.current ? { ...previous, sessionKey: null }
+        : { model, instructions, current: null, lastSuccess: null, sessionKey: null };
+    }
+  }
+  const external = !!sentPreviousId && sentPreviousId !== turn.base?.responseId;
+  const input = external && turn.base ? turn.input.slice(turn.base.input.length) : turn.input;
+  const current = {
+    responseId: result.responseId,
+    input: input.concat(result.output),
+    complete: !external && (turn.base?.complete ?? true) && (!!sentPreviousId || validateFunctionCallOutputs({ input }).ok),
+  };
+  return {
+    model, instructions, current,
+    lastSuccess: result.completed ? current : previous?.lastSuccess ?? null,
+    sessionKey: result.completed ? sessionKey : null,
+  };
+}
+
+export function waitForResponsesReplay(
+  previous: ConversationHistory | null,
+  request: Record<string, unknown>,
+  sessionKey: string | null,
+): ConversationHistory {
+  if (previous && !isFirstWebsocketTurn(previous)) return { ...previous, awaitingReplay: true };
+  return {
+    model: request.model ?? previous?.model, instructions: request.instructions ?? previous?.instructions,
+    current: null, lastSuccess: null, sessionKey, awaitingReplay: true,
+  };
 }

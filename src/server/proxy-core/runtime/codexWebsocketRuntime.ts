@@ -5,7 +5,7 @@ import { asFiniteNumber } from '../../shared/numbers.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
 import { awaitRequestOperation, combineRequestSignal } from '../logicalRequestLifecycle.js';
-import { prepareResponsesContinuation } from '../responsesContinuation.js';
+import { prepareResponsesContinuation, responsesRecoveryInput } from '../responsesContinuation.js';
 import {
   isResponsesPreviousResponseNotFoundError,
   stripResponsesPreviousResponseId,
@@ -331,9 +331,8 @@ async function sendSessionRequest(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput,
 ): Promise<CodexWebsocketRuntimeResult> {
-  let currentBody = input.buildRequestWithHistory
-    ? input.body
-    : prepareResponsesContinuation(input.body, session.sessionId);
+  const { continuation } = input;
+  let currentBody = prepareResponsesContinuation(input.body, session.sessionId, continuation?.turn);
   let previousResponseRecoveryTried = false;
 
   for (;;) {
@@ -356,8 +355,9 @@ async function sendSessionRequest(
         throw error;
       }
 
-      if (!Object.hasOwn(currentBody, 'previous_response_id')) throw error;
-      currentBody = stripResponsesPreviousResponseId(input.buildRequestWithHistory?.() ?? currentBody).body;
+      const fullInput = responsesRecoveryInput(currentBody, continuation?.turn, input.body);
+      const retry = fullInput && continuation ? continuation.rebuild(fullInput) : currentBody;
+      currentBody = stripResponsesPreviousResponseId(retry).body;
       previousResponseRecoveryTried = true;
       clearCodexSessionResponseId(session.sessionId);
     }
