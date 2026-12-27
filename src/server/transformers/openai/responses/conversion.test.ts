@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { anthropicMessagesInbound } from '../../anthropic/messages/inbound.js';
 import { convertOpenAiBodyToAnthropicMessagesBody } from '../../anthropic/messages/conversion.js';
 import {
   convertOpenAiBodyToResponsesBody,
@@ -619,50 +620,6 @@ describe('convertOpenAiBodyToResponsesBody', () => {
     });
   });
 
-  it('maps OpenAI response_format into Responses text.format while preserving verbosity', () => {
-    const result = convertOpenAiBodyToResponsesBody(
-      {
-        model: 'gpt-5',
-        messages: [{ role: 'user', content: 'return structured data' }],
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: 'payload',
-            schema: {
-              type: 'object',
-              properties: {
-                name: { type: 'string' },
-              },
-              required: ['name'],
-            },
-          },
-        },
-        verbosity: 'high',
-      },
-      'gpt-5',
-      false,
-    );
-
-    expect(result).toMatchObject({
-      text: {
-        format: {
-          type: 'json_schema',
-          json_schema: {
-            name: 'payload',
-            schema: {
-              type: 'object',
-              properties: {
-                name: { type: 'string' },
-              },
-              required: ['name'],
-            },
-          },
-        },
-        verbosity: 'high',
-      },
-    });
-  });
-
   it('normalizes and preserves field parity when converting from OpenAI-compatible input', () => {
     const result = convertOpenAiBodyToResponsesBody(
       {
@@ -894,7 +851,7 @@ describe('convertOpenAiBodyToResponsesBody', () => {
           },
           {
             type: 'image_url',
-            image_url: 'https://example.com/tool.png',
+            image_url: { url: 'https://example.com/tool.png' },
           },
         ],
       },
@@ -2107,48 +2064,6 @@ describe('convertResponsesBodyToOpenAiBody', () => {
     });
   });
 
-  it('maps Responses text.format back into OpenAI response_format', () => {
-    const result = convertResponsesBodyToOpenAiBody(
-      {
-        model: 'gpt-5',
-        input: 'hello',
-        text: {
-          format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'payload',
-              schema: {
-                type: 'object',
-                properties: {
-                  value: { type: 'string' },
-                },
-              },
-            },
-          },
-          verbosity: 'medium',
-        },
-      },
-      'gpt-5',
-      false,
-    );
-
-    expect(result).toMatchObject({
-      response_format: {
-        type: 'json_schema',
-        json_schema: {
-          name: 'payload',
-          schema: {
-            type: 'object',
-            properties: {
-              value: { type: 'string' },
-            },
-          },
-        },
-      },
-      verbosity: 'medium',
-    });
-  });
-
   it('preserves responses metadata when converting back to OpenAI-compatible bodies', () => {
     const result = convertResponsesBodyToOpenAiBody(
       {
@@ -2211,4 +2126,83 @@ describe('convertResponsesBodyToOpenAiBody', () => {
       service_tier: 'default',
     });
   });
+});
+
+describe('Responses 请求往返', () => {
+  const schema = { type: 'object', properties: { word: { type: 'string' } }, required: ['word'], additionalProperties: false };
+  const definition = { name: 'payload', description: 'one word', strict: false, schema };
+  it.each([
+    { chat: { type: 'json_schema', json_schema: definition }, responses: { type: 'json_schema', ...definition } },
+    { chat: { type: 'json_object' }, responses: { type: 'json_object' } },
+  ])('保留 $chat.type 和 verbosity，兼容重试也不能丢掉约束或裁剪指示', ({ chat, responses }) => {
+    const instructions = '\n  rule\t\n';
+    const messages = [{ role: 'system', content: instructions }, { role: 'user', content: 'word' }];
+    const body = convertOpenAiBodyToResponsesBody({ messages, response_format: chat, verbosity: 'high' }, 'model', false);
+    expect(body.text).toEqual({ format: responses, verbosity: 'high' });
+    const legacy = sanitizeResponsesBodyForProxy({ messages, text: { format: responses, verbosity: 'high' } }, 'model', false);
+    expect(legacy.text).toEqual(body.text);
+    const back = convertResponsesBodyToOpenAiBody({ input: 'word', text: { format: responses, verbosity: 'high' } }, 'model', false);
+    expect(back.response_format).toEqual(chat);
+    expect(back.verbosity).toBe('high');
+    const candidates = buildResponsesCompatibilityBodies({ ...body, metadata: { keep: 1 }, store: false });
+    expect(candidates.length).toBeGreaterThan(0);
+    for (const candidate of candidates) expect(candidate).toMatchObject({ instructions, text: { format: responses } });
+  });
+
+  it('用户图片和工具结果使用各自协议的 URL 和 detail 层级', () => {
+    const url = 'https://example.com/pic.png';
+    const content = [{ type: 'text', text: ' start ' }, { type: 'image_url', image_url: { url, detail: 'low' } }];
+    const output = [{ type: 'input_text', text: ' start ' }, { type: 'input_image', image_url: url, detail: 'low' }];
+    const messages = [
+      { role: 'user', content },
+      { role: 'assistant', content: '', tool_calls: [{ type: 'function', id: 'c', function: { name: 'f', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'c', content },
+    ];
+    const body = convertOpenAiBodyToResponsesBody({ messages }, 'model', false);
+    expect(body.input).toMatchObject([{ role: 'user', content: output }, { type: 'function_call' }, { type: 'function_call_output', output }]);
+    expect(convertResponsesBodyToOpenAiBody(body, 'model', false).messages).toEqual(messages);
+  });
+
+  it('保留字符串和块中的首尾空白，跨块合并系统指示不插入分隔符', () => {
+    const text = '\n  code()\t\n';
+    const blocks = ['one ', ' two'].map((value) => ({ type: 'input_text', text: value }));
+    expect(normalizeResponsesInputForCompatibility(text)).toMatchObject([{ content: [{ text }] }]);
+    expect(normalizeResponsesInputForCompatibility([text, { role: 'user', content: blocks }]))
+      .toMatchObject([{ content: [{ text }] }, { content: blocks }]);
+    const body = convertOpenAiBodyToResponsesBody({ messages: [
+      { role: 'system', content: blocks }, { role: 'assistant', content: text },
+    ] }, 'model', false);
+    expect(body.instructions).toBe('one  two');
+    expect(convertResponsesBodyToOpenAiBody(body, 'model', false).messages).toMatchObject([
+      { role: 'system', content: 'one  two' }, { role: 'assistant', content: [{ text }] },
+    ]);
+  });
+});
+
+it('错误标记经 Responses 往返后还原为 is_error，普通 JSON 的 error 键不冒充错误状态', () => {
+  const image = { type: 'image', source: { type: 'url', url: 'https://example.com/tool.png' } };
+  const content = [{ type: 'text', text: ' failed\n' }, image];
+  const result = { type: 'tool_result', tool_use_id: 'a', content, is_error: true };
+  const empty = { type: 'tool_result', tool_use_id: 'c', content: '', is_error: true };
+  const request = anthropicMessagesInbound.parse({
+    model: 'model', max_tokens: 32,
+    messages: [
+      { role: 'assistant', content: ['a', 'b', 'c'].map((id) => ({ type: 'tool_use', id, name: 'read', input: {} })) },
+      { role: 'user', content: [result, { type: 'tool_result', tool_use_id: 'b', content: '{"error":true}' }, empty] },
+    ],
+  }).value!;
+  const body = convertOpenAiBodyToResponsesBody(request.parsed.upstreamBody, 'model', false);
+  const back = convertOpenAiBodyToAnthropicMessagesBody(convertResponsesBodyToOpenAiBody(body, 'model', false), 'model', false);
+  const messages = back.messages as Array<{ content: unknown }>;
+  expect(messages[1].content).toEqual([result, { type: 'tool_result', tool_use_id: 'b', content: '{"error":true}' }, empty]);
+
+  // 从客户端收到同样的 JSON 时，标记只是工具返回的文本。
+  const wire = JSON.parse(JSON.stringify(body));
+  const literal = convertOpenAiBodyToAnthropicMessagesBody(convertResponsesBodyToOpenAiBody(wire, 'model', false), 'model', false);
+  const marker = { type: 'text', text: '[tool_result is_error=true]\n' };
+  expect((literal.messages as Array<{ content: unknown }>)[1].content).toEqual([
+    { type: 'tool_result', tool_use_id: 'a', content: [marker, ...content] },
+    { type: 'tool_result', tool_use_id: 'b', content: '{"error":true}' },
+    { type: 'tool_result', tool_use_id: 'c', content: [marker] },
+  ]);
 });

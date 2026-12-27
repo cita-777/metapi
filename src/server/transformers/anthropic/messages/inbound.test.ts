@@ -219,3 +219,35 @@ describe('anthropicMessagesInbound', () => {
     expect(result.value?.parsed.claudeOriginalBody).toEqual(nativeBody);
   });
 });
+
+it('保留原生错误结果、图片和每个文本块的边界，兼容转换明确标记错误', () => {
+  const parts = [{ type: 'text', text: '\n  one ' }, { type: 'text', text: ' two\t\n' }];
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } };
+  const messages = [
+    { role: 'assistant', content: [...parts, { type: 'tool_use', id: 'a', name: 'read', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', is_error: true, content: [...parts, image] }, ...parts] },
+  ];
+  const value = anthropicMessagesInbound.parse({ model: 'model', max_tokens: 16, system: parts, messages }).value!;
+  expect(value.parsed.claudeOriginalBody).toMatchObject({ system: parts, messages });
+  expect(value.parsed.upstreamBody.messages).toMatchObject([
+    { role: 'system', content: '\n  one  two\t\n' },
+    { role: 'assistant', content: '\n  one  two\t\n' },
+    { role: 'tool', tool_call_id: 'a', content: [
+      { type: 'text', text: expect.stringContaining('is_error=true') }, ...parts,
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+    ] },
+    { role: 'user', content: '\n  one  two\t\n' },
+  ]);
+});
+
+it('保留两个非空块之间的纯空白块，同时过滤整条空白占位消息', () => {
+  const content = ['one ', '\t', ' two'].map((text) => ({ type: 'text', text }));
+  const parsed = anthropicMessagesInbound.parse({
+    model: 'model', max_tokens: 16, messages: [
+      { role: 'assistant', content: [{ type: 'text', text: '   ' }] },
+      { role: 'user', content },
+    ],
+  }).value!.parsed;
+  expect(parsed.claudeOriginalBody?.messages).toEqual([{ role: 'user', content }]);
+  expect(parsed.upstreamBody.messages).toEqual([{ role: 'user', content: 'one \t two' }]);
+});

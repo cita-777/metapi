@@ -250,3 +250,15 @@ describe('proxyInputFileResolver', () => {
     )).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
   });
 });
+
+it('解析同一张图片时分别生成 Chat 对象和 Responses 字符串', async () => {
+  const { inlineLocalInputFileReferences } = await import('./proxyInputFileResolver.js');
+  const file = { filename: 'pic.png', mime_type: 'image/png', file_data: 'AA==' };
+  const url = 'data:image/png;base64,AA==';
+  await expect(inlineLocalInputFileReferences(
+    [{ type: 'file', file }, { type: 'input_file', ...file }],
+    { ownerType: 'managed_key', ownerId: '7' },
+  )).resolves.toEqual([
+    { type: 'image_url', image_url: { url } }, { type: 'input_image', image_url: url },
+  ]);
+});
