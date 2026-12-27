@@ -178,6 +178,45 @@ describe('accounts health refresh runtime state', () => {
     throw new Error('expected a background task event to be recorded');
   });
 
+  it.each(['超时', '失败'])('健康检查期间变更站点，%s后跳过且保留原健康记录', async (failure) => {
+    vi.useFakeTimers();
+    try {
+      const site = await db.insert(schema.sites).values({
+        name: '面板', url: 'https://panel.example.test', platform: 'new-api',
+      }).returning().get();
+      const account = await db.insert(schema.accounts).values({
+        siteId: site.id, accessToken: 'fixture-session', balance: 9,
+        extraConfig: JSON.stringify({ runtimeHealth: { state: 'degraded', reason: '原状态' } }),
+      }).returning().get();
+      const pending = Promise.withResolvers<{ balance: number }>();
+      refreshBalanceMock.mockReturnValueOnce(pending.promise);
+      const request = app.inject({
+        method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(refreshBalanceMock).toHaveBeenCalledOnce();
+      if (failure === '超时') {
+        await db.update(schema.sites).set({ url: 'https://changed.example.test' }).run();
+        await vi.advanceTimersByTimeAsync(10_001);
+      } else {
+        await db.update(schema.sites).set({ platform: 'openai' }).run();
+        pending.reject(new Error('HTTP 503'));
+      }
+      const response = await request;
+      pending.resolve({ balance: 10 });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        summary: { skipped: 1, success: 0, failed: 0, unknown: 1 },
+        results: [{
+          status: 'skipped', state: 'unknown', reason: 'identity_changed', message: '连接或站点设置已变更，请重新刷新',
+        }],
+      });
+      expect(await db.select().from(schema.accounts).get()).toEqual(account);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('fails a single-account health refresh after 10 seconds when the site never responds', async () => {
     vi.useFakeTimers();
     try {

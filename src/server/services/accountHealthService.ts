@@ -2,6 +2,7 @@ import { parseRecordOrEmpty } from '../shared/values.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
+import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import {
   getCredentialModeFromExtraConfig,
   hasOauthProvider,
@@ -172,6 +173,19 @@ function applyRuntimeHealthToExtraConfig(extraConfig: string | null | undefined,
   return mergeAccountExtraConfig(extraConfig, {
     runtimeHealth: health,
   });
+}
+
+export function recordHealthRefreshFailure(
+  account: Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>,
+  site: SiteSnapshot,
+  reason: string,
+) {
+  return withUnchangedSite(site, (tx) => setAccountRuntimeHealth(account.id, {
+    expectedIdentityRevision: account.identityRevision,
+    state: 'unhealthy',
+    reason,
+    source: 'health-refresh',
+  }, tx));
 }
 
 export async function setAccountRuntimeHealth(

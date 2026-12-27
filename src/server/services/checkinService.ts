@@ -1,3 +1,4 @@
+import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -38,19 +39,21 @@ import { setAccountRuntimeHealth, type RuntimeHealthState } from './accountHealt
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { normalizeSiteUrl, withAccountProxyOverride } from './siteProxy.js';
 
+const SESSION_CHANGED_MESSAGE = '签到期间站点或账号设置已变更，请重试';
+type CheckinHealth = { state: RuntimeHealthState; reason: string };
 type CheckinOutcome = {
   result: CheckinResult;
   logMessage: string;
-  health: { state: RuntimeHealthState; reason: string };
   presetLog?: Pick<typeof schema.checkinLogs.$inferInsert, 'presetId' | 'rewardKind' | 'verificationState'>;
   refreshedBalance?: number;
 } & (
-  | { kind: 'disabled'; status: 'skipped' }
-  | { kind: 'failed'; status: 'failed'; cloudflare: boolean; tokenExpired: boolean; detectionBlocked?: boolean }
+  | { kind: 'disabled'; status: 'skipped'; health: CheckinHealth }
+  | { kind: 'failed'; status: 'failed'; health: CheckinHealth | null; cloudflare: boolean; tokenExpired: boolean; detectionBlocked?: boolean }
   | {
     kind: 'claimed' | 'already_claimed' | 'unsupported' | 'manual_verification_required'
       | 'preset_disabled' | 'not_eligible' | 'preset_pending';
     status: 'success' | 'skipped';
+    health: CheckinHealth;
     refreshBalance: boolean;
     advanceLastCheckinAt: boolean;
     inferReward: boolean;
@@ -257,11 +260,16 @@ async function resolvePresetOutcome(
   } else {
     let currentAccount = account;
     let refreshAttempted = false;
+    let sessionConflict: AccountUpdateConflictError | undefined;
     const refreshSession = async (rejectedToken: string) => {
       if (refreshAttempted) return null;
       refreshAttempted = true;
       const latestSite = await db.select().from(schema.sites).where(eq(schema.sites.id, site.id)).get();
-      if (!latestSite || latestSite.status === 'disabled' || latestSite.url !== site.url || latestSite.platform !== site.platform) return null;
+      if (!latestSite || latestSite.url !== site.url || latestSite.platform !== site.platform) {
+        sessionConflict = new AccountUpdateConflictError(SESSION_CHANGED_MESSAGE);
+        throw sessionConflict;
+      }
+      if (latestSite.status === 'disabled') return null;
       const latest = await readCurrentAccount();
       if (!latest) return null;
       // A background refresh may already have rotated this account's session.
@@ -277,6 +285,10 @@ async function resolvePresetOutcome(
         currentAccount = { ...latest, ...refreshed };
         return refreshed.accessToken;
       } catch (error) {
+        if (error instanceof AccountUpdateConflictError) {
+          sessionConflict = error;
+          throw error;
+        }
         console.warn(`[checkin] 账号 #${account.id} 的会话刷新失败`, error instanceof Error ? error.name : typeof error);
         return null;
       }
@@ -311,10 +323,11 @@ async function resolvePresetOutcome(
       if (!latestAccount) return { kind: 'preset_pending', message: '签到账号设置已变更，请重试' };
       currentAccount = latestAccount;
       const accountProxyUrl = resolveProxyUrlFromExtraConfig(currentAccount.extraConfig);
-      return runPresetCheckin({
+      const result = await runPresetCheckin({
         presetId: setting, platform, site, accessToken: currentAccount.accessToken, accountProxyUrl,
         refreshSession,
         async canSubmitClaim() {
+          if (sessionConflict) return false;
           const context = await readClaimContext(account, site, currentAccount.accessToken, accountProxyUrl, options);
           if (!context) return false;
           const { site: latest } = context;
@@ -323,6 +336,9 @@ async function resolvePresetOutcome(
           return detection?.state === 'matched' && detection.presetId === setting;
         },
       });
+      // 预设允许在余额核验失败时保留签到回执，站点变更则必须终止整个签到。
+      if (sessionConflict) throw sessionConflict;
+      return result;
     };
     execution = pending ?? await run();
     // Only a pre-claim mismatch can re-enter the engine; claim failures never do.
@@ -454,36 +470,49 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     accountName: account.username,
   });
   let outcome: CheckinOutcome;
-  if (isSiteDisabled(site.status)) {
-    outcome = disabledCheckinOutcome();
-  } else {
-    const adapter = getAdapter(site.platform);
-    if (!adapter) return { success: false, status: 'failed' as const, message: `不支持的平台：${site.platform}` };
-
-    if (!adapter.supportsCheckinPresets) {
-      const result = boundCheckin
-        ? await runBoundCheckin(account, site, adapter, boundCheckin, options)
-        : await runLegacyCheckin(account, site, adapter);
-      const shared = boundCheckin?.shared;
-      if (shared?.accountId === accountId) return shared.task;
-      // 不同连接分别更新状态与重试记录，共享的奖励只记在实际提交的连接上。
-      outcome = classifyLegacyCheckin(shared ? sharedCheckinReceipt(await shared.task) : result, options?.scheduleMode);
-    } else if (site.checkinPreset === 'none') {
-      const message = '该站点已关闭签到';
-      outcome = {
-        kind: 'preset_disabled',
-        status: 'skipped',
-        result: { success: true, message },
-        logMessage: message,
-        health: { state: 'degraded', reason: message },
-        refreshBalance: false,
-        advanceLastCheckinAt: false,
-        inferReward: false,
-        updateLegacyAccount: false,
-      };
+  try {
+    if (isSiteDisabled(site.status)) {
+      outcome = disabledCheckinOutcome();
     } else {
-      outcome = await resolvePresetOutcome(account, site, adapter.platformName, options);
+      const adapter = getAdapter(site.platform);
+      if (!adapter) return { success: false, status: 'failed' as const, message: `不支持的平台：${site.platform}` };
+
+      if (!adapter.supportsCheckinPresets) {
+        const result = boundCheckin
+          ? await runBoundCheckin(account, site, adapter, boundCheckin, options)
+          : await runLegacyCheckin(account, site, adapter);
+        const shared = boundCheckin?.shared;
+        if (shared?.accountId === accountId) return shared.task;
+        // 不同连接分别更新状态与重试记录，共享的奖励只记在实际提交的连接上。
+        outcome = classifyLegacyCheckin(shared ? sharedCheckinReceipt(await shared.task) : result, options?.scheduleMode);
+      } else if (site.checkinPreset === 'none') {
+        const message = '该站点已关闭签到';
+        outcome = {
+          kind: 'preset_disabled',
+          status: 'skipped',
+          result: { success: true, message },
+          logMessage: message,
+          health: { state: 'degraded', reason: message },
+          refreshBalance: false,
+          advanceLastCheckinAt: false,
+          inferReward: false,
+          updateLegacyAccount: false,
+        };
+      } else {
+        outcome = await resolvePresetOutcome(account, site, adapter.platformName, options);
+      }
     }
+  } catch (error) {
+    if (!(error instanceof AccountUpdateConflictError)) throw error;
+    outcome = {
+      kind: 'failed',
+      status: 'failed',
+      result: { success: false, message: SESSION_CHANGED_MESSAGE },
+      logMessage: SESSION_CHANGED_MESSAGE,
+      health: null,
+      cloudflare: false,
+      tokenExpired: false,
+    };
   }
 
   const { result, logMessage, status } = outcome;
@@ -585,7 +614,9 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
   }
 
   if (outcome.kind === 'failed') {
-    await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
+    if (outcome.health) {
+      await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
+    }
     if (outcome.tokenExpired) {
       await reportTokenExpired({
         accountId: account.id,

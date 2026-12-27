@@ -29,6 +29,7 @@ import { updateAccountSessionCredentials } from "../../services/accountCredentia
 import { startBackgroundTask } from "../../services/backgroundTaskService.js";
 import {
   buildRuntimeHealthForAccount,
+  recordHealthRefreshFailure,
   setAccountRuntimeHealth,
   type RuntimeHealthState,
 } from "../../services/accountHealthService.js";
@@ -238,20 +239,19 @@ async function refreshRuntimeHealthForRow(
     };
   }
 
+  const skipped = (reason: BalanceSkipReason): AccountHealthRefreshResult => ({
+    accountId,
+    username,
+    siteName,
+    status: "skipped",
+    state: reason === "site_disabled" ? "disabled" : "unknown",
+    reason,
+    message: balanceSkipMessages[reason],
+  });
   const timeoutMessage = `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`;
   try {
     const balance = await withTimeout(() => refreshBalance(accountId), ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS, timeoutMessage);
-    if (balance?.skipped) {
-      return {
-        accountId,
-        username,
-        siteName,
-        status: "skipped",
-        state: balance.reason === "site_disabled" ? "disabled" : "unknown",
-        reason: balance.reason,
-        message: balanceSkipMessages[balance.reason],
-      };
-    }
+    if (balance?.skipped) return skipped(balance.reason);
     const refreshedAccount = await db
       .select()
       .from(schema.accounts)
@@ -274,12 +274,12 @@ async function refreshRuntimeHealthForRow(
     };
   } catch (error) {
     const message = error instanceof Error && error.message === timeoutMessage ? timeoutMessage : balanceFailureMessage(error);
-    await setAccountRuntimeHealth(accountId, {
-      expectedIdentityRevision: row.accounts.identityRevision,
-      state: "unhealthy",
-      reason: message,
-      source: "health-refresh",
-    });
+    try {
+      await recordHealthRefreshFailure(row.accounts, row.sites, message);
+    } catch (writeError) {
+      if (writeError instanceof AccountUpdateConflictError) return skipped("identity_changed");
+      throw writeError;
+    }
     return {
       accountId,
       username,

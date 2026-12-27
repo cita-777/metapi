@@ -433,6 +433,37 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expectProbes();
   });
 
+  it.each(['自动检测', '查询状态', '提交前核验', '提交被拒', '提交后核验'])('%s时站点在续期期间换址，终止签到且不更新连接', async (stage) => {
+    const { db, schema } = database;
+    const { site, account } = await seed(stage === '自动检测' ? 'auto' : proId, JSON.stringify({
+      sub2apiAuth: { refreshToken: 'fixture-refresh' }, runtimeHealth: { state: 'degraded', reason: '原状态' },
+    }));
+    const pending = Promise.withResolvers<ServerResponse>();
+    let submitted = false;
+    reply = (res, path, method) => {
+      if (path.endsWith('/auth/refresh')) return pending.resolve(res);
+      if (stage !== '自动检测' && stage !== '查询状态') {
+        if (path.endsWith(paths[2])) return json(res, proStatus);
+        if (path.endsWith('/auth/me') && stage !== '提交前核验' && !submitted) return json(res, { code: 0, data: { balance: 10 } });
+        if (method === 'POST' && stage === '提交后核验') {
+          submitted = true;
+          return json(res, { code: 0, data: { message: 'ok', reward_amount: 2, new_balance: 12, checked_in_at: '2026-12-03T03:00:00Z' } });
+        }
+      }
+      json(res, { message: 'Unauthorized' }, 401);
+    };
+    const checking = checkinAccount(account.id);
+    const response = await pending.promise;
+    const requestCount = requests.length;
+    await db.update(schema.sites).set({ url: baseUrl + '/changed' }).where(eq(schema.sites.id, site.id)).run();
+    json(response, { code: 0, data: { access_token: 'renewed-session', refresh_token: 'renewed-refresh', expires_in: 3600 } });
+    expect(await checking).toMatchObject({ success: false, status: 'failed', message: '签到期间站点或账号设置已变更，请重试' });
+    expect(requests).toHaveLength(requestCount);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).toEqual(account);
+    expect(await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get())
+      .toMatchObject({ status: 'failed', reward: null });
+  });
+
   it.each(['active', 'expired'])('recovers auto detection for a %s account via one managed refresh and claims', async (accountStatus) => {
     const expiredAt = Date.now() - 60_000;
     const { site, account } = await seed('auto', JSON.stringify({

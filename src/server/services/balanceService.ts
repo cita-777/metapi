@@ -271,6 +271,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         activeAccessToken = refreshed.accessToken;
         activeExtraConfig = refreshed.extraConfig;
       } catch (error) {
+        if (error instanceof AccountUpdateConflictError) return skipped('identity_changed');
         console.warn(`[Balance] 账号 #${accountId} 的会话预刷新失败`, error instanceof Error ? error.name : typeof error);
       }
     }
@@ -291,6 +292,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       throw error;
     });
   const handleBalanceError = async (err: unknown) => {
+    if (err instanceof AccountUpdateConflictError) return skipped('identity_changed');
     const message = appendSessionTokenRebindHint(errorMessage(err, '未知错误'));
     const notify = await commitBalanceResult(async (database) => {
       if (apiKeyBalance) throw err;
@@ -341,7 +343,13 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         return handleBalanceError(retryErr);
       }
     } else if (shouldAttemptAutoRelogin(message)) {
-      const relogin = await tryAutoRelogin(account, site);
+      let relogin;
+      try {
+        relogin = await tryAutoRelogin(account, site);
+      } catch (error) {
+        if (error instanceof AccountUpdateConflictError) return skipped('identity_changed');
+        throw error;
+      }
       if (relogin) {
         activeAccessToken = relogin.accessToken;
         // 重试使用上游刚确认的用户 ID；余额落库时另读最新配置。
