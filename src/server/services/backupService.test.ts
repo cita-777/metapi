@@ -545,8 +545,12 @@ describe('backupService', () => {
     expect(exported.accounts.downstreamApiKeys[0]).not.toHaveProperty('usedRequests');
     expect(exported.accounts.downstreamApiKeys[0]).not.toHaveProperty('lastUsedAt');
 
+    const { mayHaveOriginalContentSite } = await import('./originalContentSites.js');
+    await db.update(schema.sites).set({ preserveOriginalContent: false }).where(eq(schema.sites.id, site.id)).run();
+    await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
     const result = await backupService.importBackup(exported as Record<string, unknown>);
 
+    expect(mayHaveOriginalContentSite()).toBe(true);
     expect(result.allImported).toBe(true);
     expect(result.sections.accounts).toBe(true);
     expect(result.summary).toBeUndefined();

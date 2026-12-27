@@ -4,6 +4,7 @@ import { schema, switchRuntimeDatabase } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import { updateBalanceRefreshCron, updateCheckinCron, updateLogCleanupSettings } from './checkinScheduler.js';
 import { ensureDefaultSitesSeeded } from './defaultSiteSeedService.js';
+import { invalidateOriginalContentSites } from './originalContentSites.js';
 import { startProxyLogRetentionService } from './proxyLogRetentionService.js';
 import { invalidateSiteProxyCache } from './siteProxy.js';
 import { clearUsageAggregationData, runWithUsageAggregationMaintenance } from './usageAggregationService.js';
@@ -44,6 +45,7 @@ async function clearAllBusinessData() {
     await tx.delete(schema.events).run();
     await tx.delete(schema.settings).run();
   });
+  invalidateOriginalContentSites();
   setLegacyPayloadSites([]);
 }
 

@@ -46,7 +46,6 @@ type SiteProxyQueryRow = {
   useSystemProxy: boolean | null;
   customHeaders: unknown;
   customHeadersOverrideRequestHeaders: boolean | null;
-  preserveOriginalContent: boolean;
 };
 
 type ParsedSiteProxyInput = {
@@ -62,15 +61,15 @@ export type SiteProxyConfigLike = {
   customHeadersOverrideRequestHeaders?: boolean | null;
 };
 
-type SiteProxySnapshot = {
+let siteProxyCache: {
   loadedAt: number;
   rows: SiteProxyRow[];
   systemProxyUrl: string | null;
-  hasOriginalContent: boolean;
+} = {
+  loadedAt: 0,
+  rows: [],
+  systemProxyUrl: null,
 };
-
-let siteProxyCache: SiteProxySnapshot | undefined;
-let siteProxyRefresh: { startedAt: number; promise: Promise<SiteProxySnapshot> } | undefined;
 
 const dispatcherCache = new Map<string, Dispatcher>();
 
@@ -119,26 +118,11 @@ export function normalizeSiteUrl(value: string): string {
   }
 }
 
-async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxySnapshot> {
-  if (siteProxyCache && nowMs - siteProxyCache.loadedAt < SITE_PROXY_CACHE_TTL_MS) {
-    return siteProxyCache;
-  }
-  if (siteProxyRefresh && nowMs - siteProxyRefresh.startedAt < SITE_PROXY_CACHE_TTL_MS) {
-    return siteProxyRefresh.promise;
+async function getCachedSiteProxyRows(nowMs = Date.now()): Promise<SiteProxyRow[]> {
+  if ((nowMs - siteProxyCache.loadedAt) < SITE_PROXY_CACHE_TTL_MS) {
+    return siteProxyCache.rows;
   }
 
-  const refresh = { startedAt: nowMs, promise: loadSiteProxyRows(nowMs) };
-  siteProxyRefresh = refresh;
-  const snapshot = await refresh.promise;
-  // 过期或主动失效后可能已有新查询，旧查询只能返回给当时的调用方。
-  if (siteProxyRefresh === refresh) {
-    siteProxyCache = snapshot;
-    siteProxyRefresh = undefined;
-  }
-  return snapshot;
-}
-
-async function loadSiteProxyRows(nowMs: number): Promise<SiteProxySnapshot> {
   try {
     const [rows, systemProxySetting] = await Promise.all([
       db
@@ -147,7 +131,6 @@ async function loadSiteProxyRows(nowMs: number): Promise<SiteProxySnapshot> {
           proxyUrl: schema.sites.proxyUrl,
           useSystemProxy: schema.sites.useSystemProxy,
           customHeaders: schema.sites.customHeaders,
-          preserveOriginalContent: schema.sites.preserveOriginalContent,
           customHeadersOverrideRequestHeaders: schema.sites.customHeadersOverrideRequestHeaders,
         })
         .from(schema.sites)
@@ -169,7 +152,7 @@ async function loadSiteProxyRows(nowMs: number): Promise<SiteProxySnapshot> {
         : systemProxySetting?.value,
     );
 
-    return {
+    siteProxyCache = {
       loadedAt: nowMs,
       rows: rows.map((row) => ({
         siteUrl: normalizeSiteUrl(row.siteUrl),
@@ -178,12 +161,13 @@ async function loadSiteProxyRows(nowMs: number): Promise<SiteProxySnapshot> {
         customHeaders: row.customHeaders ?? null,
         customHeadersOverrideRequestHeaders: !!row.customHeadersOverrideRequestHeaders,
       })),
-      hasOriginalContent: rows.some((row) => row.preserveOriginalContent === true),
       systemProxyUrl: parsedSystemProxyUrl,
     };
   } catch {
-    return { loadedAt: nowMs, rows: [], systemProxyUrl: null, hasOriginalContent: false };
+    siteProxyCache = { loadedAt: nowMs, rows: [], systemProxyUrl: null };
   }
+
+  return siteProxyCache.rows;
 }
 
 function getDispatcherByProxyUrl(proxyUrl: string, skipCache = false): Dispatcher | undefined {
@@ -379,14 +363,8 @@ export function parseSiteProxyUrlInput(input: unknown): ParsedSiteProxyInput {
   };
 }
 
-// 解析请求时尚未选路。只用于决定是否延长正文的生命周期，发送时仍检查实际站点。
-export async function hasOriginalContentSite(): Promise<boolean> {
-  return (await getCachedSiteProxyRows()).hasOriginalContent;
-}
-
 export function invalidateSiteProxyCache(): void {
-  siteProxyCache = undefined;
-  siteProxyRefresh = undefined;
+  siteProxyCache = { loadedAt: 0, rows: [], systemProxyUrl: null };
 }
 
 function findBestMatchingSiteRow(rows: SiteProxyRow[], normalizedRequestUrl: string): SiteProxyRow | null {
@@ -422,10 +400,12 @@ async function resolveSiteRequestConfigByRequestUrl(requestUrl: string): Promise
     return { proxyUrl: null, customHeaders: null, customHeadersOverrideRequestHeaders: false };
   }
 
-  const snapshot = await getCachedSiteProxyRows();
-  const matchedRow = findBestMatchingSiteRow(snapshot.rows, normalizedRequestUrl);
+  const rows = await getCachedSiteProxyRows();
+  const matchedRow = findBestMatchingSiteRow(rows, normalizedRequestUrl);
+  const proxyUrl = matchedRow?.proxyUrl
+    || (matchedRow?.useSystemProxy ? siteProxyCache.systemProxyUrl : null);
   return {
-    proxyUrl: matchedRow?.proxyUrl || (matchedRow?.useSystemProxy ? snapshot.systemProxyUrl : null),
+    proxyUrl: proxyUrl || null,
     customHeaders: matchedRow?.customHeaders ?? null,
     customHeadersOverrideRequestHeaders: !!matchedRow?.customHeadersOverrideRequestHeaders,
   };
