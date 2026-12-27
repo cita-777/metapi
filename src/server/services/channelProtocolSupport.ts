@@ -36,15 +36,11 @@ export function concreteEndpoint(value: string): UpstreamEndpoint | undefined {
 }
 
 export function readChannelProtocolEvidence(
-  input: { siteId: number; accountId: number; modelName: string },
+  input: { siteId: number; accountId: number; identityRevision: number; modelName: string },
   protocol: ConversationProtocol,
 ): ProtocolSupport {
   if (protocol === 'gemini') return 'unknown';
-  return getAccountEndpointEvidence({
-    ...input,
-    downstreamFormat: protocol === 'chat' ? 'openai' : protocol === 'messages' ? 'claude' : 'responses',
-    endpoint: protocol,
-  });
+  return getAccountEndpointEvidence({ ...input, endpoint: protocol });
 }
 
 export function channelProtocolSupport(input: {

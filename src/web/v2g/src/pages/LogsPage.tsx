@@ -54,16 +54,17 @@ function LogRow({
   const failure = failureOf(log);
   const lamp = logLamp(log);
   const markers = protocolMarkers(log.protocol);
+  const modelName = log.modelRequested ?? '未知模型';
   const time = (
     <time title={formatDateTimeLocal(log.createdAt)} className="tabular-nums">{formatTimeLocal(log.createdAt)}</time>
   );
   return (
     <LedgerRow
       line={{
-        name: log.modelRequested ?? '未知模型',
+        name: modelName,
         title: markers.length > 0 ? (
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="truncate" translate="no">{log.modelRequested ?? '未知模型'}</span>
+            <span className="truncate" translate="no" title={modelName}>{modelName}</span>
             {markers.map((marker) => <Badge key={marker} variant="secondary">{marker}</Badge>)}
           </span>
         ) : undefined,

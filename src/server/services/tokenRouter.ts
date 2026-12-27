@@ -2023,7 +2023,8 @@ export class TokenRouter {
       seen.add(candidate.channel.id);
       const members = isOauthRouteUnitCandidate(candidate) ? this.getEligibleRouteUnitMembers(candidate, options) : [candidate];
       const evidence = members.map(({ site, account }) => ({
-        siteId: site.id, accountId: account.id, modelName: actualModel, platform: site.platform,
+        siteId: site.id, accountId: account.id, identityRevision: account.identityRevision,
+        modelName: actualModel, platform: site.platform,
         supportedEndpointTypes: getCachedModelEndpointTypes({ site, account, modelName: actualModel }),
       }));
       for (const protocol of conversationProtocols) {

@@ -39,17 +39,18 @@ describe('TokenRouter downstream policy', () => {
     const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-*', enabled: true }).returning().get();
     for (const username of ['first', 'second', 'disabled', 'restricted']) {
       const account = await db.insert(schema.accounts).values({
-        username, siteId: site.id, accessToken: 'synthetic', apiToken: 'sample', status: 'active',
+        username, siteId: site.id, accessToken: 'synthetic', apiToken: 'sample', status: 'active', identityRevision: 2,
       }).returning().get();
       const token = await db.insert(schema.accountTokens).values({
-        accountId: account.id, name: username, token: 'synthetic',
+        accountId: account.id, accountIdentityRevision: account.identityRevision, name: username, token: 'synthetic',
         modelAllowlist: username === 'restricted' ? JSON.stringify(['other']) : null,
       }).returning().get();
       await db.insert(schema.routeChannels).values({
         routeId: route.id, accountId: account.id, tokenId: token.id, enabled: username !== 'disabled',
       }).run();
-      if (username === 'first') recordUpstreamEndpointSuccess({
+      if (username === 'first' || username === 'second') recordUpstreamEndpointSuccess({
         siteId: site.id, accountId: account.id, modelName: 'model-a', downstreamFormat: 'responses', endpoint: 'responses',
+        identityRevision: username === 'first' ? account.identityRevision : 1,
       });
     }
     const router = new TokenRouter();

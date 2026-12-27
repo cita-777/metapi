@@ -701,6 +701,7 @@ export async function handleResponsesWebsocketConnection(
           const codexWebsocketChannel = supportsIncrementalInput ? selectedChannel : null;
 
           if (codexWebsocketChannel) {
+            lifecycle.websocketTrace?.selectChannel(codexWebsocketChannel);
             const downstreamHeaders: Record<string, unknown> = {
               ...(request.headers as Record<string, unknown>),
               [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',

@@ -445,6 +445,7 @@ export async function handleChatSurfaceRequest(
     ];
     const endpointRuntimeContext = {
       accountId: selected.account.id,
+      identityRevision: selected.sourceSnapshot?.accountIdentityRevision ?? selected.account.identityRevision,
       siteId: selected.site.id,
       modelName,
       downstreamFormat,

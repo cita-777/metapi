@@ -211,6 +211,7 @@ export const antigravityExecutor: RuntimeExecutor = {
     const useStreamEndpoint = antigravityUsesStreamEndpoint(input.request);
     const aggregateStreamResponse = antigravityShouldAggregateStreamResponse(input.request);
     let lastResponse: RuntimeResponse | null = null;
+    let retryReason = input.request.retryReason;
 
     attemptLoop:
     for (let attempt = 0; attempt < baseAttempts; attempt += 1) {
@@ -226,13 +227,11 @@ export const antigravityExecutor: RuntimeExecutor = {
         try {
           response = await performFetch(
             input,
-            withRequestBody({
-              ...input.request,
-              retryReason: lastResponse ? 'capacity' : input.request.retryReason,
-            }, runtimeBody, minimalHeaders),
+            withRequestBody({ ...input.request, retryReason }, runtimeBody, minimalHeaders),
             requestUrl,
           );
         } catch (error) {
+          retryReason = 'address';
           if (baseUrl !== ANTIGRAVITY_RUNTIME_BASE_URLS[ANTIGRAVITY_RUNTIME_BASE_URLS.length - 1]) {
             continue;
           }
@@ -253,10 +252,12 @@ export const antigravityExecutor: RuntimeExecutor = {
         });
 
         if (errorResponse.status === 429) {
+          retryReason = 'capacity';
           continue;
         }
 
         if (antigravityShouldRetryNoCapacity(errorResponse.status, errorText)) {
+          retryReason = 'capacity';
           if (baseUrl !== ANTIGRAVITY_RUNTIME_BASE_URLS[ANTIGRAVITY_RUNTIME_BASE_URLS.length - 1]) {
             continue;
           }

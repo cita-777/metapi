@@ -11,6 +11,15 @@ import {
 /** 仅在真正提交模型请求时追加。写一条尝试日志就取走这一段，后续回退独立计数。 */
 export class ProxyDispatchTrace {
   private dispatches: ProxyDispatch[] = [];
+  private source?: { channelId: number; accountId: number };
+
+  /** WebSocket 转 HTTP 会重新选路。只有同一通道、同一实际账户才能沿用尚未记账的发送。 */
+  selectChannel(selected: { channel: { id: number }; account: { id: number } } | null) {
+    if (this.source && (this.source.channelId !== selected?.channel.id || this.source.accountId !== selected?.account.id)) {
+      this.dispatches = [];
+    }
+    this.source = selected ? { channelId: selected.channel.id, accountId: selected.account.id } : undefined;
+  }
 
   private append(path: string, transport: ProxyTransport, reason?: ProxyRetryReason) {
     const endpoint = classifyProxyEndpoint(path)?.endpoint;

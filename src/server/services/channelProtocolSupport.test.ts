@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { channelProtocolSupport, readChannelProtocolEvidence } from './channelProtocolSupport.js';
-import { recordUpstreamEndpointFailure, recordUpstreamEndpointSuccess, resetUpstreamEndpointRuntimeState } from './upstreamEndpointRuntimeMemory.js';
+import {
+  getUpstreamEndpointRuntimeStateSnapshot,
+  recordUpstreamEndpointFailure,
+  recordUpstreamEndpointSuccess,
+  resetUpstreamEndpointRuntimeState,
+} from './upstreamEndpointRuntimeMemory.js';
+
+const messages = {
+  siteId: 11, accountId: 12, identityRevision: 1, modelName: 'model',
+  endpoint: 'messages', requestPath: '/v1/messages', downstreamFormat: 'claude',
+} as const;
 
 describe('channel protocol support', () => {
   afterEach(() => {
@@ -22,9 +32,41 @@ describe('channel protocol support', () => {
     expect(channelProtocolSupport({ platform: 'gemini' }, 'chat')).toBe('supported');
   });
 
+  it('shares actual Messages results across clients without sharing routing preferences', () => {
+    vi.useFakeTimers();
+    const chat = { ...messages, downstreamFormat: 'openai' as const };
+    recordUpstreamEndpointSuccess(chat);
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('supported');
+    expect(readChannelProtocolEvidence(messages, 'chat')).toBe('unknown');
+    expect(getUpstreamEndpointRuntimeStateSnapshot(chat).preferredEndpoint).toBe('messages');
+    expect(getUpstreamEndpointRuntimeStateSnapshot(messages).preferredEndpoint).toBeNull();
+    recordUpstreamEndpointFailure({ ...chat, status: 404 });
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('unsupported');
+    expect(getUpstreamEndpointRuntimeStateSnapshot(messages).blockedEndpoints).toEqual([]);
+    vi.advanceTimersByTime(6 * 3600_000);
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('unknown');
+  });
+
+  it('keeps evidence for a successful Responses fallback even when it cannot become preferred', () => {
+    const responses = { ...messages, downstreamFormat: 'responses' as const };
+    expect(recordUpstreamEndpointSuccess(responses)).toBeNull();
+    expect(getUpstreamEndpointRuntimeStateSnapshot(responses).preferredEndpoint).toBeNull();
+    expect(readChannelProtocolEvidence(messages, 'messages')).toBe('supported');
+    expect(readChannelProtocolEvidence(messages, 'responses')).toBe('unknown');
+  });
+
+  it('isolates evidence from a previous identity, including late results', () => {
+    const current = { ...messages, identityRevision: 2 };
+    recordUpstreamEndpointSuccess(messages);
+    expect(readChannelProtocolEvidence(current, 'messages')).toBe('unknown');
+    recordUpstreamEndpointFailure({ ...current, status: 404 });
+    recordUpstreamEndpointSuccess(messages);
+    expect(readChannelProtocolEvidence(current, 'messages')).toBe('unsupported');
+  });
+
   it('does not treat a suggested fallback as proof or reuse evidence from a different account', () => {
     vi.useFakeTimers();
-    const context = { siteId: 11, accountId: 12, modelName: 'model', downstreamFormat: 'openai' as const };
+    const context = { siteId: 11, accountId: 12, identityRevision: 1, modelName: 'model', downstreamFormat: 'openai' as const };
     const read = (accountId = 12) => channelProtocolSupport({
       platform: 'new-api', runtime: readChannelProtocolEvidence({ ...context, accountId }, 'chat'),
     }, 'chat');

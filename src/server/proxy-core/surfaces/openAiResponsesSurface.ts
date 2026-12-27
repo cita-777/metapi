@@ -303,6 +303,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         stickySessionKey,
         forcedChannelId,
       });
+      failureToolkit.dispatchTrace.selectChannel(selected);
 
       if (!selected) {
         if (lastRetryFailure) {
@@ -458,6 +459,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         );
       const endpointRuntimeContext = {
         accountId: selected.account.id,
+        identityRevision: selected.sourceSnapshot?.accountIdentityRevision ?? selected.account.identityRevision,
         siteId: selected.site.id,
         modelName,
         downstreamFormat: 'responses' as const,

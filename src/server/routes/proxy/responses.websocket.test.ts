@@ -1024,6 +1024,47 @@ describe('responses websocket transport', () => {
         dispatchCount: 2, retryReasons: ['previous_response'] }));
   });
 
+  it.each([
+    { channelId: 11, accountId: 33, dispatchCount: 2, retryReasons: ['transport'] },
+    { channelId: 12, accountId: 33, dispatchCount: 1, retryReasons: [] },
+    { channelId: 11, accountId: 34, dispatchCount: 1, retryReasons: [] },
+  ])('only includes WebSocket sends owned by HTTP channel $channelId and account $accountId', async ({
+    channelId, accountId, dispatchCount, retryReasons,
+  }) => {
+    const original = createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl });
+    const fallback = createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl });
+    fallback.channel.id = channelId;
+    fallback.account.id = accountId;
+    selectChannelMock.mockReturnValueOnce(original).mockReturnValue(fallback);
+    previewSelectedChannelMock.mockResolvedValue(original);
+    siteApiEndpointRows = [{ id: 901, siteId: 44, url: upstreamSiteUrl, enabled: true, sortOrder: 0 }];
+    // 首个地址已收到模型请求，轮换到的地址拒绝升级，随后才走 HTTP。
+    upstreamMessageHandler = (socket) => {
+      siteApiEndpointRows = [];
+      socket.send(JSON.stringify({ type: 'error', status: 503, error: { message: 'unavailable' } }));
+    };
+    fetchMock.mockResolvedValueOnce(createSseResponse([
+      'data: {"type":"response.completed","response":{"id":"resp_fallback","model":"gpt-5.4","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n\n',
+      'data: [DONE]\n\n',
+    ]));
+    const socket = createClientSocket(baseUrl);
+    await waitForSocketOpen(socket);
+    const terminal = waitForSocketMessageMatching(socket, (message) =>
+      message?.type === 'response.completed' || message?.type === 'error');
+    socket.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.4', input: [] }));
+    expect((await terminal)?.type).toBe('response.completed');
+    socket.close();
+    expect(upstreamRequests).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+    expect(logValues).toHaveBeenCalledWith(expect.objectContaining({ channelId, accountId, totalTokens: 2 }));
+    expect(parseProxyLogMetadata(logValues.mock.calls[0][0].errorMessage).protocol).toMatchObject({
+      downstreamTransport: 'websocket', upstreamTransport: 'sse', dispatchCount, retryReasons,
+    });
+    expect(recordSuccessMock).toHaveBeenCalledTimes(1);
+    expect(recordFailureMock).not.toHaveBeenCalled();
+  });
+
   it('falls back to the HTTP responses executor when the upstream codex websocket upgrade returns 426', async () => {
     const selectedChannel = createSelectedChannel({
       siteUrl: rejectedUpgradeSiteUrl,

@@ -2601,7 +2601,7 @@ export default function ProxyLogs() {
               return (
                 <MobileCard
                   key={log.id}
-                  title={detailLog.modelRequested || "unknown"}
+                  title={<span title={detailLog.modelRequested || "unknown"}>{detailLog.modelRequested || "unknown"}</span>}
                   subtitle={formatDateTimeLocal(log.createdAt)}
                   compact
                   headerActions={
@@ -2886,7 +2886,7 @@ export default function ProxyLogs() {
                       >
                         {formatDateTimeLocal(log.createdAt)}
                       </td>
-                      <td>
+                      <td title={log.modelRequested}>
                         <div
                           style={{
                             display: "flex",

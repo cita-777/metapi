@@ -105,6 +105,7 @@ type TokenCounts = Pick<ParsedUsage, 'promptTokens' | 'completionTokens' | 'tota
 export const ZERO_PROXY_TOKENS: Readonly<TokenCounts> = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
 export type NoChannelProxyLog = {
+  downstreamTransport?: ProxyTransport;
   warningScope: string;
   modelRequested: string;
   downstreamPath: string;
@@ -131,6 +132,7 @@ export async function writeNoChannelProxyLog(input: NoChannelProxyLog): Promise<
     modelActual: null,
     status: 'failed',
     httpStatus: 503,
+    downstreamTransport: input.downstreamTransport,
     isStream: input.isStream ?? null,
     firstByteLatencyMs: null,
     latencyMs: Math.max(0, Date.now() - input.requestStartedAtMs),

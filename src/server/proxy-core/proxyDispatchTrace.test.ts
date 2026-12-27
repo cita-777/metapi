@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { parseProxyLogMetadata } from '../../shared/proxyLogMeta.js';
 import { composeProxyLogMessage } from '../services/proxyLogMessage.js';
+import { antigravityExecutor } from './executors/antigravityExecutor.js';
 import { ProxyDispatchTrace } from './proxyDispatchTrace.js';
 
 describe('model dispatch observations', () => {
@@ -28,6 +29,24 @@ describe('model dispatch observations', () => {
       },
     });
     expect(trace.take(downstreamPath, 'http', 'completed')?.dispatches).toHaveLength(0);
+  });
+
+  it.each([429, 503])('uses the latest Antigravity retry cause after capacity %i then a network failure', async (status) => {
+    const trace = new ProxyDispatchTrace();
+    fetchMock.mockReset()
+      .mockResolvedValueOnce(new Response('No capacity available', { status }))
+      .mockRejectedValueOnce(new Error('connection reset'))
+      .mockResolvedValueOnce(Response.json({}));
+    const result = await antigravityExecutor.dispatch({
+      siteUrl: 'https://example.test',
+      dispatchTrace: trace,
+      request: { endpoint: 'messages', path: '/v1internal:generateContent', headers: {}, body: { model: 'demo' } },
+      buildInit: () => ({ method: 'POST' }),
+    });
+    expect(result.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(trace.take('/v1/messages', 'http', 'completed')?.dispatches.map((send) => send.retryReason))
+      .toEqual([undefined, 'capacity', 'address']);
   });
 
   it('tracks a websocket turn, its retry and fallback without recording the handshake', async () => {

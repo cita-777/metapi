@@ -81,16 +81,17 @@ describe('1.x ProxyLogs 无账号和站点失败记录展示', () => {
 
   it('列表只标出协议转换与多次发送，详情给出发送原因', async () => {
     const entry = {
-      ...noChannelLog, modelRequested: 'gpt-example',
+      ...noChannelLog, modelRequested: 'long-model-name-for-protocol-observations-2026-12-25',
       protocol: parseProxyLogMetadata('[wire:1|responses|sse|upstream_error|/v1/messages,http,|/v1/messages,http,body]').protocol,
     };
     apiMock.getProxyLogsQuery.mockResolvedValue({ items: [entry], total: 1, page: 1, pageSize: 50 });
     apiMock.getProxyLogDetail.mockResolvedValue(entry);
     render(<MemoryRouter><ToastProvider><ProxyLogs /></ToastProvider></MemoryRouter>);
     expect(await screen.findByText('已转换')).toBeTruthy();
+    expect(screen.getByTitle(entry.modelRequested).textContent).toContain(entry.modelRequested);
     expect(screen.getByText('发送 2 次')).toBeTruthy();
     expect(screen.queryByText('调整请求字段')).toBeNull();
-    fireEvent.click(screen.getByText('gpt-example'));
+    fireEvent.click(screen.getByText(entry.modelRequested));
     expect(await screen.findByText('Responses → Messages')).toBeTruthy();
     expect(screen.getByText('调整请求字段')).toBeTruthy();
     expect(screen.getByText('SSE → HTTP')).toBeTruthy();

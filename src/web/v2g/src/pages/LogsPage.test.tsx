@@ -181,7 +181,9 @@ describe('使用日志', () => {
   });
 
   it('只标记转换或多次发送，展开后显示实际协议和传输方式', async () => {
+    const model = 'long-model-name-for-protocol-observations-2026-12-25';
     const entry = log({
+      modelRequested: model,
       protocol: parseProxyLogMetadata('[wire:1|messages|websocket|completed|/v1/responses,sse,|/v1/responses,sse,oauth_refresh]').protocol,
     });
     serve(page([entry, log({ id: 2 }), log({
@@ -190,10 +192,11 @@ describe('使用日志', () => {
     server.on({ 'GET /api/stats/proxy-logs/:id': entry });
     renderPage(<LogsPage />, { path: '/logs', width: 375 });
     expect(await screen.findAllByText('已转换')).toHaveLength(1);
+    expect(screen.getByTitle(model).textContent).toBe(model);
     expect(screen.getAllByText('发送 2 次')).toHaveLength(1);
     expect(screen.queryByText('未转换')).toBeNull();
     fireEvent.click(screen.getByText('已转换'));
-    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    const drawer = within(await screen.findByRole('dialog', { name: model }));
     expect(drawer.getByText('Messages → Responses')).toBeTruthy();
     expect(drawer.getByText('WebSocket → SSE')).toBeTruthy();
     expect(drawer.getByText('刷新凭据')).toBeTruthy();
