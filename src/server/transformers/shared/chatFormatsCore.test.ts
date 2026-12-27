@@ -4,6 +4,7 @@ import {
   convertClaudeRequestToOpenAiBody,
   createClaudeDownstreamContext,
   createStreamTransformContext,
+  normalizeGeminiCandidate,
   normalizeUpstreamFinalResponse,
   normalizeUpstreamStreamEvent,
   normalizeStopReason,
@@ -87,6 +88,36 @@ describe('chatFormatsCore inline think parsing', () => {
     });
   });
 
+  it.each([
+    ['<th', '<th', ''],
+    ['<think>计划</thi', '', '计划</thi'],
+    ['<think>计划</think>回答', '回答', '计划'],
+  ])('Responses 的累计快照只解析新文本 %s', (text, content, reasoning) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] };
+    const events = [
+      ...text.split('').map((delta) => ({ type: 'response.output_text.delta', delta })),
+      { type: 'response.output_text.done', text },
+      { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { status: 'completed', output: [item], output_text: text } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe(content);
+    expect(events.map((event) => event.reasoningDelta).join('')).toBe(reasoning);
+  });
+
+  it.each([
+    { type: 'response.incomplete', response: { status: 'incomplete' } },
+    { type: 'response.failed' },
+    { type: 'message_stop' },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+    { candidates: [{ finishReason: 'STOP' }] },
+  ])('终止事件保留残缺标签，不改动已有结束信号 %#', (terminal) => {
+    const context = createStreamTransformContext('test');
+    normalizeUpstreamStreamEvent({ choices: [{ delta: { content: '<th' } }] }, context, 'test');
+    const expected = normalizeUpstreamStreamEvent(terminal, createStreamTransformContext('test'), 'test');
+    expect(normalizeUpstreamStreamEvent(terminal, context, 'test')).toEqual({ ...expected, contentDelta: '<th' });
+  });
+
   it('treats response.reasoning_summary_text.done as reasoning-only stream output', () => {
     const context = createStreamTransformContext('gpt-test');
 
@@ -131,6 +162,25 @@ describe('chatFormatsCore inline think parsing', () => {
       summary_index: 0,
       text: 'plan first',
     }, context, 'gpt-test')).toEqual({});
+  });
+
+  it.each([
+    { parts: ['plan first\n'] },
+    { parts: ['plan ', 'first'] },
+  ])('Responses 推理快照保留空白，不重复已输出的摘要 $parts', ({ parts }) => {
+    const context = createStreamTransformContext('test');
+    const summary = parts.map((text) => ({ type: 'summary_text', text }));
+    const item = { type: 'reasoning', encrypted_content: 'signature', summary };
+    const frames = [
+      ...parts.flatMap((text, summary_index) => [
+        { type: 'response.reasoning_summary_text.delta', summary_index, delta: text },
+        { type: 'response.reasoning_summary_text.done', summary_index, text },
+      ]),
+      { type: 'response.output_item.done', item },
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ];
+    expect(frames.map((frame) => normalizeUpstreamStreamEvent(frame, context, 'test').reasoningDelta).filter(Boolean))
+      .toEqual(parts);
   });
 
   it('preserves terminal-only native responses output item payloads in stream normalization', () => {
@@ -1187,6 +1237,19 @@ describe('chat format normalization and serialization', () => {
         output_tokens: 5,
       },
     });
+  });
+
+  it('Gemini 原生帧转为 Chat 增量时保留完整标签，交给同一个流解析', () => {
+    const frame = (text: string) => ({ candidates: [{ content: { parts: [{ text }] } }] });
+    const context = createStreamTransformContext('test');
+    const events = ['<think>', '计划', '</think>答案'].map((text) => {
+      const { content } = normalizeGeminiCandidate(frame(text), 'test', 'chunk');
+      return normalizeUpstreamStreamEvent({ choices: [{ delta: { content } }] }, context, 'test');
+    });
+    expect(events.map((event) => event.reasoningDelta).join('')).toBe('计划');
+    expect(events.map((event) => event.contentDelta).join('')).toBe('答案');
+    expect(normalizeUpstreamFinalResponse(frame('<think>计划</think>'), 'test', 'raw'))
+      .toMatchObject({ content: '', reasoningContent: '计划' });
   });
 
   it('normalizes Gemini native function calls as OpenAI tool calls', () => {

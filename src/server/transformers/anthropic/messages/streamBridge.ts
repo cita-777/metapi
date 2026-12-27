@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { asTrimmedString, isRecord, cloneJsonValue, parseJsonSafe } from '../../../shared/values.js';
+import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { ensureClaudeStartEvents, serializeSse } from '../../shared/streamEvents.js';
 import {
   accumulateToolCallDelta,
@@ -1110,7 +1111,10 @@ export const anthropicMessagesStream = {
       context.pendingOutput?.clear();
       return [];
     }
-    const events = closeActiveToolBlock(context, stream);
+    const tail: NormalizedStreamEvent = {};
+    const events = flushThinkTagDelta(stream.thinkTagParser, tail)
+      ? anthropicMessagesStream.serializeEvent(tail, stream, context) : [];
+    events.push(...closeActiveToolBlock(context, stream));
     for (const item of context.pendingOutput ?? []) {
       if (typeof item === 'number') {
         context.toolInputScan = undefined;
@@ -1133,7 +1137,9 @@ export const anthropicMessagesStream = {
     downstreamContext: ClaudeDownstreamContext,
   ): string[] {
     const context = ensureContext(downstreamContext);
-    return anthropicMessagesStream.serializeEvent({ finishReason: 'stop' }, streamContext, context);
+    const event: NormalizedStreamEvent = { finishReason: 'stop' };
+    flushThinkTagDelta(streamContext.thinkTagParser, event);
+    return anthropicMessagesStream.serializeEvent(event, streamContext, context);
   },
   pullSseEvents(buffer: string) {
     return pullSseEventsWithDone(buffer);

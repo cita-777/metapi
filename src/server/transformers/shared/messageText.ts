@@ -1,5 +1,7 @@
 import { isNonEmptyString, isNonNullObject, isRecord } from '../../shared/values.js';
-import { extractInlineThinkTags } from './thinkTagParser.js';
+import {
+  consumeThinkTaggedText, createThinkTagParserState, extractInlineThinkTags, flushThinkTaggedText, type ThinkTagParserState,
+} from './thinkTagParser.js';
 
 export function joinNonEmpty(parts: string[]): string {
   return parts
@@ -29,10 +31,36 @@ function reasoningPart(item: Record<string, unknown>, format: MessageTextFormat)
   return undefined;
 }
 
+export function readChatReasoning(message: unknown): string {
+  if (!isRecord(message)) return '';
+  if (typeof message.reasoning_content === 'string' && message.reasoning_content) return message.reasoning_content;
+  if (typeof message.reasoning === 'string' && message.reasoning) return message.reasoning;
+  if (!Array.isArray(message.reasoning_details)) return '';
+  return message.reasoning_details.map((part) => isRecord(part) && typeof part.text === 'string' ? part.text : '').join('');
+}
+
+// 整包中的多个文本片段和流式增量共用一个解析器，只有整包在这里收尾。
 export function extractTextAndReasoning(
   value: unknown,
   format: MessageTextFormat = 'mixed',
-  parseText = extractInlineThinkTags,
+  stream?: ThinkTagParserState,
+): { content: string; reasoning: string } {
+  if (typeof value === 'string' && !stream) return extractInlineThinkTags(value);
+  const state = stream ?? createThinkTagParserState();
+  const parsed = extractParts(value, format, (text) => consumeThinkTaggedText(state, text));
+  if (stream) return parsed;
+  const tail = flushThinkTaggedText(state);
+  return { content: parsed.content + tail.content, reasoning: parsed.reasoning + tail.reasoning };
+}
+
+export function readRawMessageText(value: unknown) {
+  return extractParts(value, 'mixed', (content) => ({ content, reasoning: '' }));
+}
+
+function extractParts(
+  value: unknown,
+  format: MessageTextFormat,
+  parseText: (text: string) => { content: string; reasoning: string },
 ): { content: string; reasoning: string } {
   if (typeof value === 'string') return parseText(value);
   const acceptsPart = format === 'openai-chat' ? isRecord : isNonNullObject;
@@ -57,8 +85,9 @@ export function extractTextAndReasoning(
     return { content: content.join(''), reasoning: reasoning.join('') };
   }
   if (!acceptsPart(value)) return { content: '', reasoning: '' };
-  if (format === 'mixed' && Array.isArray(value.parts)) return extractTextAndReasoning(value.parts, format, parseText);
+  if (format === 'mixed' && Array.isArray(value.parts)) return extractParts(value.parts, format, parseText);
   const parsed = parseText(readText(format === 'openai-chat' ? value.content ?? value : value));
+  if (!value.reasoning_content && !value.reasoning && !value.thinking) return parsed;
   return {
     content: parsed.content,
     reasoning: joinNonEmpty([

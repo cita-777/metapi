@@ -1,7 +1,7 @@
 import { isNonNullObject } from '../../../shared/values.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { type ParsedSseEvent } from '../../shared/normalized.js';
-import { completeResponsesStream, createOpenAiResponsesAggregateState, failResponsesStream, getResponsesStreamFailureMessage, serializeConvertedResponsesEvents } from './aggregator.js';
+import { completeResponsesStream, createOpenAiResponsesAggregateState, failResponsesStream, flushPendingResponsesText, getResponsesStreamFailureMessage, serializeConvertedResponsesEvents } from './aggregator.js';
 import {
   hasMeaningfulResponsesOutputItem,
   hasMeaningfulResponsesPayloadOutput,
@@ -265,6 +265,10 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
         pullEvents: (buffer) => openAiResponsesStream.pullSseEvents(buffer),
         handleEvent: handleEventBlock,
         onEof: closeOut,
+        onReadError() {
+          const lines = flushPendingResponsesText(responsesState, streamContext, input.getUsage());
+          if (lines.length) input.writeLines(lines);
+        },
       });
       await lifecycle.run();
       return terminalResult;

@@ -151,15 +151,16 @@ describe('geminiGenerateContentTransformer.compatibility.streamCompatibleGemini'
 
   it('flushes pending think-tag prefix text before the terminal frame', async () => {
     const { candidates, error } = await stream([
-      chunk({ content: 'a <' }),
+      chunk({ content: '<think>plan</thi' }),
       chunk({}, 'stop'),
       'data: [DONE]\n\n',
     ].join(''));
 
     expect(error).toBeUndefined();
     expect(candidates.map((candidate) => candidate.content)).toEqual([
-      { role: 'model', parts: [{ text: 'a ' }] },
-      { role: 'model', parts: [{ text: '<' }] },
+      { role: 'model', parts: [{ text: 'plan', thought: true }] },
+      { role: 'model', parts: [{ text: '</thi', thought: true }] },
+      { role: 'model', parts: [] },
     ]);
     expect(candidates.at(-1)?.finishReason).toBe('STOP');
   });

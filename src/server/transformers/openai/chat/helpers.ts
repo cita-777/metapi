@@ -1,7 +1,6 @@
 import { asRecord, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { parseFiniteNumber } from '../../../shared/numbers.js';
-import { extractTextAndReasoning } from '../../shared/messageText.js';
-import { getChatMessageContent, type NormalizedStreamEvent } from '../../shared/normalized.js';
+import { extractChatChoiceText, type NormalizedStreamEvent } from '../../shared/normalized.js';
 import type {
   OpenAiChatChoice,
   OpenAiChatChoiceDelta,
@@ -183,12 +182,6 @@ export function mergeChatMessageFields(source: unknown, normalized: Record<strin
   return message;
 }
 
-function chatReasoning(message: Record<string, unknown>, fallback: string) {
-  return (typeof message.reasoning_content === 'string' && message.reasoning_content)
-    || (typeof message.reasoning === 'string' && message.reasoning)
-    || fallback;
-}
-
 export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
   const record = asRecord(payload);
   if (!record || !Array.isArray(record.choices)) return [];
@@ -200,7 +193,7 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
     const choiceRecord = asRecord(choice);
     if (!choiceRecord) continue;
     const message = asRecord(choiceRecord.message) ?? asRecord(choiceRecord.delta) ?? {};
-    const parsed = extractTextAndReasoning(getChatMessageContent(message), 'openai-chat');
+    const parsed = extractChatChoiceText(choiceRecord, 'openai-chat');
     const toolCalls = collectToolCalls(message.tool_calls);
     const annotations = extractChoiceAnnotations(choiceRecord);
     const citations = extractChoiceCitations(choiceRecord, sharedCitations);
@@ -214,7 +207,7 @@ export function extractChatChoices(payload: unknown): OpenAiChatChoice[] {
       index: choiceIndex !== undefined ? Math.max(0, Math.trunc(choiceIndex)) : index,
       ...(message.role === 'assistant' ? { role: 'assistant' as const } : {}),
       content: parsed.content,
-      reasoningContent: chatReasoning(message, parsed.reasoning),
+      reasoningContent: parsed.reasoning,
       toolCalls,
       finishReason,
       ...(annotations.length > 0 ? { annotations } : {}),
@@ -250,7 +243,6 @@ export function extractChatChoiceEvents(
       source: choiceRecord,
       index: choiceIndex,
       ...(message?.role === 'assistant' ? { role: 'assistant' as const } : {}),
-      ...(message && !event.reasoningDelta ? { reasoningDelta: chatReasoning(message, '') || undefined } : {}),
       ...(typeof choiceRecord.finish_reason === 'string' && choiceRecord.finish_reason.trim()
         ? { finishReason: event.finishReason || choiceRecord.finish_reason }
         : {}),

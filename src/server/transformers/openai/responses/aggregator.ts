@@ -1,3 +1,4 @@
+import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
@@ -51,6 +52,7 @@ export type OpenAiResponsesAggregateState = {
   customToolIndexById: Record<string, number>;
   imageGenerationIndexById: Record<string, number>;
   usageExtras: Record<string, unknown>;
+  nativeResponses?: boolean;
   completed: boolean;
   failed: boolean;
   incomplete: boolean;
@@ -622,32 +624,6 @@ function mergeImageGenerationFields(
   }
 }
 
-function computeNovelDelta(existingText: string, incomingDelta: string): string {
-  const replayWindowMinLength = 24;
-  if (!incomingDelta) return '';
-  if (!existingText) return incomingDelta;
-  if (existingText.endsWith(incomingDelta)) {
-    return incomingDelta.length >= replayWindowMinLength ? '' : incomingDelta;
-  }
-  if (incomingDelta.startsWith(existingText)) {
-    return incomingDelta.slice(existingText.length);
-  }
-  if (
-    incomingDelta.length >= replayWindowMinLength
-    && existingText.includes(incomingDelta)
-  ) {
-    return '';
-  }
-
-  const maxOverlap = Math.min(existingText.length, incomingDelta.length);
-  for (let overlap = maxOverlap; overlap > 0; overlap -= 1) {
-    if (existingText.slice(-overlap) === incomingDelta.slice(0, overlap)) {
-      return incomingDelta.slice(overlap);
-    }
-  }
-  return incomingDelta;
-}
-
 function applyOriginalResponsesPayload(
   state: OpenAiResponsesAggregateState,
   eventType: string,
@@ -1008,22 +984,19 @@ function buildSyntheticMessageEvents(
   const { index } = textPartState;
   const lines: string[] = [];
   const currentText = typeof textPartState.part.text === 'string' ? textPartState.part.text : '';
-  const novelDelta = computeNovelDelta(currentText, delta);
   if (textPartState.itemCreated) {
     lines.push(serializeOutputItemAdded(index, textPartState.item));
   }
   if (textPartState.partCreated) {
     lines.push(serializeContentPartAdded(index, asTrimmedString(textPartState.item.id), 0, textPartState.part));
   }
-  if (novelDelta) {
-    textPartState.part.text = `${currentText}${novelDelta}`;
-    lines.push(serializeSse('response.output_text.delta', {
-      type: 'response.output_text.delta',
-      output_index: index,
-      item_id: textPartState.item.id,
-      delta: novelDelta,
-    }));
-  }
+  textPartState.part.text = currentText + delta;
+  lines.push(serializeSse('response.output_text.delta', {
+    type: 'response.output_text.delta',
+    output_index: index,
+    item_id: textPartState.item.id,
+    delta,
+  }));
   return lines;
 }
 
@@ -1054,23 +1027,20 @@ function buildSyntheticReasoningEvents(
   );
   const itemId = asTrimmedString(summaryState.item.id);
   const currentText = typeof summaryState.summary.text === 'string' ? summaryState.summary.text : '';
-  const novelDelta = computeNovelDelta(currentText, delta);
   if (!reasoningState.created && summaryState.created) {
     lines.push(serializeOutputItemAdded(summaryState.index, summaryState.item));
   }
   if (summaryState.partCreated) {
     lines.push(serializeReasoningSummaryPartAdded(summaryState.index, itemId, 0, summaryState.summary));
   }
-  if (novelDelta) {
-    summaryState.summary.text = `${currentText}${novelDelta}`;
-    lines.push(serializeSse('response.reasoning_summary_text.delta', {
-      type: 'response.reasoning_summary_text.delta',
-      item_id: itemId,
-      output_index: summaryState.index,
-      summary_index: 0,
-      delta: novelDelta,
-    }));
-  }
+  summaryState.summary.text = currentText + delta;
+  lines.push(serializeSse('response.reasoning_summary_text.delta', {
+    type: 'response.reasoning_summary_text.delta',
+    item_id: itemId,
+    output_index: summaryState.index,
+    summary_index: 0,
+    delta,
+  }));
   return lines;
 }
 
@@ -1238,6 +1208,7 @@ export function serializeConvertedResponsesEvents(input: {
   mergeUsageExtras(state, event.responsesPayload && isRecord(event.responsesPayload) ? event.responsesPayload.usage : undefined);
 
   if (event.responsesEventType && event.responsesPayload) {
+    state.nativeResponses = true;
     return applyOriginalResponsesPayload(
       state,
       event.responsesEventType,
@@ -1247,15 +1218,25 @@ export function serializeConvertedResponsesEvents(input: {
     );
   }
 
-  const lines: string[] = [];
+  // 累计快照在归一化时已补差。这里的增量即使与上一段重叠也要完整追加。
+  const lines = buildSyntheticReasoningEvents(state, event.reasoningDelta, event.reasoningSignature);
   if (event.contentDelta) {
     lines.push(...buildSyntheticMessageEvents(state, event.contentDelta));
   }
-  if (event.reasoningDelta || event.reasoningSignature) {
-    lines.push(...buildSyntheticReasoningEvents(state, event.reasoningDelta, event.reasoningSignature));
-  }
   lines.push(...buildSyntheticToolEvents(state, event));
   return lines;
+}
+
+export function flushPendingResponsesText(
+  state: OpenAiResponsesAggregateState,
+  streamContext: StreamTransformContext,
+  usage: ResponsesUsageSummary,
+): string[] {
+  // 原生增量已原样交付，不能从归一化副本再补一遍。
+  if (state.nativeResponses) return [];
+  const event: OpenAiResponsesStreamEvent = {};
+  if (!flushThinkTagDelta(streamContext.thinkTagParser, event)) return [];
+  return serializeConvertedResponsesEvents({ state, streamContext, event, usage });
 }
 
 export function completeResponsesStream(
@@ -1266,7 +1247,8 @@ export function completeResponsesStream(
   if (state.failed || state.completed || state.incomplete) {
     return [serializeDone()];
   }
-  const lines = buildSyntheticTerminalItemDoneEvents(state, 'completed');
+  const lines = flushPendingResponsesText(state, streamContext, usage);
+  lines.push(...buildSyntheticTerminalItemDoneEvents(state, 'completed'));
   state.completed = true;
   return [
     ...lines,
@@ -1301,7 +1283,8 @@ export function failResponsesStream(
   if (state.failed) {
     return [serializeDone()];
   }
-  const lines = buildSyntheticTerminalItemDoneEvents(state, 'failed');
+  const lines = flushPendingResponsesText(state, streamContext, usage);
+  lines.push(...buildSyntheticTerminalItemDoneEvents(state, 'failed'));
   state.failed = true;
   const errorPayload = cloneRecord(payload);
   const message = getResponsesStreamFailureMessage(errorPayload);

@@ -12,7 +12,7 @@ import { config } from '../../config.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { reportProxyAllFailed } from '../../services/alertService.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
-import { type DownstreamFormat } from '../../transformers/shared/normalized.js';
+import { normalizeGeminiCandidate, type DownstreamFormat } from '../../transformers/shared/normalized.js';
 import { promoteRequiredEndpointCandidateAfterProtocolError } from '../../transformers/shared/endpointCompatibility.js';
 import { shouldForceResponsesUpstreamStream } from '../capabilities/responsesCompact.js';
 import { buildClaudeCountTokensUpstreamRequest, buildUpstreamEndpointRequest, hasAssistantToolCallHistory } from '../../services/upstreamRequestBuilder.js';
@@ -99,17 +99,12 @@ function isGeminiNativeRuntimePath(path: string): boolean {
   return /\/v1beta\/models\/[^/]+:(?:streamGenerateContent|generateContent)(?:\?|$)/.test(path);
 }
 
-function buildOpenAiFinalFromGeminiNativePayload(
-  payload: unknown,
-  modelName: string,
-  fallbackText = '',
-) {
+function aggregateGeminiNativePayload(payload: unknown) {
   const aggregate = geminiGenerateContentTransformer.aggregator.createState();
   for (const item of geminiGenerateContentTransformer.stream.parseJsonArrayPayload(payload)) {
     geminiGenerateContentTransformer.aggregator.apply(aggregate, item);
   }
-  const geminiFinal = geminiGenerateContentTransformer.outbound.serializeAggregateResponse(aggregate);
-  return openAiChatTransformer.transformFinalResponse(geminiFinal, modelName, fallbackText);
+  return geminiGenerateContentTransformer.outbound.serializeAggregateResponse(aggregate);
 }
 
 type GeminiNativeStreamReader = {
@@ -157,7 +152,7 @@ function createGeminiNativeOpenAiStreamReader(
   };
 
   const serializePayload = (payload: unknown): string => {
-    const normalized = buildOpenAiFinalFromGeminiNativePayload(payload, modelName);
+    const normalized = normalizeGeminiCandidate(aggregateGeminiNativePayload(payload), modelName, 'chunk');
     if (!stableId) stableId = normalized.id;
 
     const delta: Record<string, unknown> = {};
@@ -1151,7 +1146,7 @@ export async function handleChatSurfaceRequest(
       }
       const downstreamResponse = original ? upstreamData : downstreamTransformer.serializeFinalResponse(
         isGeminiNativeRuntimePath(successfulUpstreamPath)
-          ? buildOpenAiFinalFromGeminiNativePayload(upstreamData, modelName, rawText)
+          ? openAiChatTransformer.transformFinalResponse(aggregateGeminiNativePayload(upstreamData), modelName, rawText)
           : downstreamTransformer.transformFinalResponse(upstreamData, modelName, rawText),
         parsedUsage,
       );

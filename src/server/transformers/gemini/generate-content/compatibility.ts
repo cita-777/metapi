@@ -2,10 +2,10 @@ import { asTrimmedString, isRecord, parseJsonSafe } from '../../../shared/values
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import {
   accumulateToolCallDelta, createStreamTransformContext, normalizeUpstreamStreamEvent, pullSseEventsWithDone,
-  type NormalizedFinalResponse,
+  type NormalizedFinalResponse, type NormalizedStreamEvent,
 } from '../../shared/normalized.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
-import { flushThinkTaggedText } from '../../shared/thinkTagParser.js';
+import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import {
   applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate,
 } from '../../openai/chat/aggregator.js';
@@ -411,7 +411,24 @@ export async function streamCompatibleGemini(input: {
   const aggregate = createOpenAiChatAggregateState();
   const state = stream.createStreamState();
   let finished = false;
+  const writeDelta = (delta: NormalizedStreamEvent) => {
+    if (delta.contentDelta || delta.reasoningDelta) {
+      input.write(serializeNormalizedFinalToGemini({
+        normalized: {
+          id: context.id, model: context.model, created: context.created,
+          content: delta.contentDelta ?? '', reasoningContent: delta.reasoningDelta ?? '',
+          finishReason: '', toolCalls: [],
+        },
+        partial: true,
+      }));
+    }
+  };
+  const flushPending = () => {
+    const tail: NormalizedStreamEvent = {};
+    if (flushThinkTagDelta(context.thinkTagParser, tail)) writeDelta(tail);
+  };
   const finish = () => {
+    flushPending();
     // 没有任何终止标记就断开时属于截断，不能伪造 STOP 让客户端以为已完成。
     if (!finished) throw new Error('Incomplete upstream stream');
     // 兼容 Chat 原有的单候选 [DONE]。多个下标必须分别收到结束原因。
@@ -419,10 +436,9 @@ export async function streamCompatibleGemini(input: {
       const failure = stream.getStreamFailure(state);
       if (failure) throw new Error(failure);
     }
-    const flushed = flushThinkTaggedText(context.thinkTagParser);
     const normalized = finalizeOpenAiChatAggregate(aggregate, {
       id: context.id, model: context.model, created: context.created,
-      content: flushed.content, reasoningContent: flushed.reasoning, toolCalls: [], finishReason: 'stop',
+      content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop',
     });
     input.write(serializeNormalizedFinalToGemini({ normalized, usage: input.usage() }));
   };
@@ -432,6 +448,7 @@ export async function streamCompatibleGemini(input: {
     pullEvents: pullSseEventsWithDone,
     onReadError(pending) {
       input.onReadError?.();
+      flushPending();
       // 最后一帧可能已有完整用量，仅缺少分隔空行。只供计量，不再转换或发送。
       for (const { data } of pullSseEventsWithDone(pending + '\n\n').events) {
         const payload = parseJsonSafe(data);
@@ -456,6 +473,7 @@ export async function streamCompatibleGemini(input: {
       input.onPayload(payload);
       if (event === 'error' || payload.type === 'error' || payload.type === 'response.failed' || payload.error) {
         const message = payload.response?.error?.message || payload.error?.message || 'Upstream stream failed';
+        flushPending();
         input.onUpstreamError?.(message);
         throw new Error(message);
       }
@@ -472,16 +490,7 @@ export async function streamCompatibleGemini(input: {
       });
       const type = asTrimmedString(payload.type) || event;
       finished ||= type === 'message_stop' || (type !== 'message_delta' && Boolean(delta.finishReason || delta.done));
-      if (delta.contentDelta || delta.reasoningDelta) {
-        input.write(serializeNormalizedFinalToGemini({
-          normalized: {
-            id: context.id, model: context.model, created: context.created,
-            content: delta.contentDelta ?? '', reasoningContent: delta.reasoningDelta ?? '',
-            finishReason: '', toolCalls: [],
-          },
-          partial: true,
-        }));
-      }
+      writeDelta(delta);
     },
     onEof: finish,
   }).run();
