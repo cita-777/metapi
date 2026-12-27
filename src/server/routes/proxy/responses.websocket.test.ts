@@ -1999,6 +1999,33 @@ describe('responses websocket transport', () => {
       expect(next.input).toEqual([user('one'), answer('first'), user('two'), answer('second'), user('three'), answer('third'), user('four')]);
     });
 
+    it('终帧输出为空时，换通道仍带上原样交付的思考和正文增量', async () => {
+      selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: upstreamSiteUrl }));
+      const events = [
+        ...['想', '想'].map(delta => ({ type: 'response.reasoning_summary_text.delta', output_index: 0, item_id: 'rs_1', delta })),
+        { type: 'response.output_item.done', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [] } },
+        { type: 'response.output_item.added', output_index: 1, item: {
+          id: 'msg_1', type: 'message', role: 'assistant', status: 'in_progress', content: [],
+        } },
+        ...['<think>', '答', '答</think>'].map(delta => ({ type: 'response.output_text.delta', item_id: 'msg_1', delta })),
+        { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [] } },
+      ];
+      upstreamMessageHandler = (upstream) => {
+        for (const event of events) upstream.send(JSON.stringify(event));
+      };
+      const received = waitForSocketMessages(socket, events.length);
+      socket.send(JSON.stringify({ type: 'response.create', model, input: [user('one')] }));
+      expect(await received).toEqual(events);
+      const next = await turn('换通道', 2, user('two'), []);
+      expect(next.previous_response_id).toBeUndefined();
+      expect(next.input).toMatchObject([
+        user('one'),
+        { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: '想想' }] },
+        { role: 'assistant', id: 'msg_1', status: 'completed', content: [{ type: 'output_text', text: '<think>答答</think>' }] },
+        user('two'),
+      ]);
+    });
+
     it('升级失败后以实际完成 HTTP 请求的 Codex 账号为续接来源', async () => {
       await turn('Codex', 1, user('one'), [answer('first')]);
       await turn('升级失败后 HTTP 换账号', 2, user('two'), [answer('second')]);

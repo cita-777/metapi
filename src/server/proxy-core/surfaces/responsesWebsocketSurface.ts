@@ -26,7 +26,9 @@ import { tokenRouter } from '../../services/tokenRouter.js';
 import { buildOauthProviderHeaders } from '../../services/oauth/service.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
-import { extractResponsesTerminalResponseId, shouldInferResponsesPreviousResponseId } from '../../transformers/openai/responses/continuation.js';
+import {
+  collectResponsesHistoryItem, extractResponsesTerminalResponseId, shouldInferResponsesPreviousResponseId,
+} from '../../transformers/openai/responses/continuation.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { config } from '../../config.js';
 import { awaitRequestOperation, createLogicalRequestLifecycle, getCurrentRequestLifecycle, LogicalRequestError, runWithLogicalRequest, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
@@ -261,7 +263,7 @@ function synthesizePrewarmResponsePayloads(request: Record<string, unknown>) {
 }
 
 function createOutputCollector() {
-  const outputByIndex = new Map<number, unknown>();
+  const outputByIndex = new Map<number, Record<string, unknown>>();
   let completedOutput: unknown[] | null = null;
   let completed = false;
   let responseId: string | null = null;
@@ -274,20 +276,15 @@ function createOutputCollector() {
   function accept(payload: unknown) {
     if (!isRecord(payload)) return;
     const type = asTrimmedString(payload.type);
-    const status = asTrimmedString(isRecord(payload.response) ? payload.response.status : payload.status);
-    completed = type === 'response.completed' ? !status || status === 'completed' : !type && status === 'completed';
-    if (completed) responseId = extractResponsesTerminalResponseId(payload);
-    if ((type === 'response.output_item.added' || type === 'response.output_item.done')
-      && Number.isInteger(payload.output_index)
-      && payload.item !== undefined) {
-      outputByIndex.set(Number(payload.output_index), cloneJsonObject(payload.item));
-      return;
+    const terminal = type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed';
+    if (!type || terminal || type === 'error') {
+      const status = asTrimmedString(isRecord(payload.response) ? payload.response.status : payload.status);
+      completed = type === 'response.completed' ? !status || status === 'completed' : !type && status === 'completed';
+      responseId = completed ? extractResponsesTerminalResponseId(payload) : null;
+    } else {
+      collectResponsesHistoryItem(outputByIndex, type, payload);
     }
-    if (
-      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
-      && isRecord(payload.response)
-      && Array.isArray(payload.response.output)
-    ) {
+    if (terminal && isRecord(payload.response) && Array.isArray(payload.response.output)) {
       const terminalOutput = cloneJsonObject(payload.response.output);
       if (terminalOutput.length > 0 || outputByIndex.size === 0) {
         completedOutput = terminalOutput;
@@ -295,7 +292,7 @@ function createOutputCollector() {
       return;
     }
     if (
-      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
+      terminal
       && isRecord(payload.response)
       && typeof payload.response.output_text === 'string'
       && payload.response.output_text.trim()
@@ -340,7 +337,7 @@ function createOutputCollector() {
       completed, responseId,
       output: completedOutput ?? [...outputByIndex.entries()]
         .sort((left, right) => left[0] - right[0])
-        .map(([, value]) => value),
+        .map(([, item]) => completed && item.status === 'in_progress' ? { ...item, status: 'completed' } : item),
     }),
   };
 }
