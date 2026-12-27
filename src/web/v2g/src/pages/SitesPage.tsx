@@ -251,14 +251,18 @@ export default function SitesPage() {
       .filter((site) => siteSwitch.isOn(site) === on)
       .flatMap(linkedOf)
       .filter((account) => isOn(account) !== on && !blocked(account, on) && !pickedAccounts.includes(account));
-    const before = pickedSites.flatMap((site) =>
-      linkedOf(site).map((account) => ({ account, status: account.status, version: power.versionOf(account.id) })),
-    );
+    // 连带连接不会拨动自己的开关，记下当前版本。单独保存的连接要记保存完成后的版本。
+    const snapshot = ({ id, siteId, status, identityRevision }: ManagementAccount, linked: boolean) => ({
+      id, siteId, status, identityRevision, linked, version: power.versionOf(id),
+    });
+    const before = pickedSites.flatMap(linkedOf).map((account) => snapshot(account, true));
     const [flippedSites, flippedAccounts] = await Promise.all([
       siteSwitches.setAll(pickedSites, on),
       power.setAll([...pickedAccounts, ...rest], on),
     ]);
     if (flippedSites.aborted || flippedAccounts.aborted) return;
+    const siteVersions = new Map(flippedSites.done.map(({ id }) => [id, siteSwitches.versionOf(id)]));
+    for (const account of flippedAccounts.done) before.push(snapshot(account, false));
     const thing = (sites: number, connections: number) => {
       if (connections === 0) return `${sites} 个站点`;
       return sites === 0 ? `${connections} 个连接` : `${sites} 个站点和 ${connections} 个连接`;
@@ -272,40 +276,59 @@ export default function SitesPage() {
       ...flippedAccounts.failed.flatMap(({ row }) => [connectionKey(row.id), String(row.siteId)]),
     ]);
     drop(ids.filter((id) => !missed.has(id)));
-    // 站点改回去时，它的连接会一起变。只还原仍跟随这次站点操作、后来没再拨过的连接。
     const undo = async () => {
       const session = getAuthSession();
-      const changed = new Set(flippedSites.done.map(({ id }) => id));
+      const sitesToUndo = flippedSites.done.filter(({ id }) => siteSwitches.versionOf(id) === siteVersions.get(id));
+      const siteIdsToUndo = new Set(sitesToUndo.map(({ id }) => id));
       const current = new Map(latestAccounts.current.map((row) => [row.id, row]));
+      const accountsToUndo: ManagementAccount[] = [];
+      let skippedAccounts = 0;
       const strays: ManagementAccount[] = [];
-      const expired: { latest: ManagementAccount; version: number }[] = [];
-      for (const { account, status, version } of before) {
-        const latest = current.get(account.id);
-        if (!changed.has(account.siteId) || !latest || latest.siteId !== account.siteId) continue;
-        if (latest.identityRevision !== account.identityRevision || power.versionOf(account.id) !== version || isOn(latest) !== on)
+      const expired: { latest: ManagementAccount; version: number; linked: boolean }[] = [];
+      for (const account of before) {
+        const { id, siteId, status, identityRevision, version, linked } = account;
+        if (linked && !siteIdsToUndo.has(siteId)) continue;
+        const latest = current.get(id);
+        if (
+          !latest || latest.siteId !== siteId || latest.identityRevision !== identityRevision ||
+          power.versionOf(id) !== version || isOn(latest) !== on
+        ) {
+          if (!linked) skippedAccounts += 1;
           continue;
-        if (isOn(account) === on) strays.push(latest);
-        else if (!on && status === 'expired' && latest.status === 'disabled') expired.push({ latest, version });
+        }
+        if (!on && status === 'expired' && latest.status === 'disabled') expired.push({ latest, version, linked });
+        else if (!linked) accountsToUndo.push(latest);
+        // 站点改回去时，它的连接会一起变，原本就单独启停过的要再拨回来。
+        else if (isOn(account) === on) strays.push(latest);
       }
       const [restoredSites, restoredAccounts, restoredLinks] = await Promise.all([
-        siteSwitches.setAll(flippedSites.done, !on),
-        power.setAll(flippedAccounts.done, !on),
+        siteSwitches.setAll(sitesToUndo, !on),
+        power.setAll(accountsToUndo, !on),
         power.setAll(strays, on, { anyway: true }),
       ]);
-      // 启用站点会把所有 disabled 连接置为 active，凭据失效的还要单独恢复。
-      if (expired.length > 0 && restoredSites.done.length > 0) {
-        const enabled = new Set(restoredSites.done.map(({ id }) => id));
+      restoredSites.superseded += flippedSites.done.length - sitesToUndo.length;
+      restoredAccounts.superseded += skippedAccounts;
+      // 撤销停用要恢复失效标记，不能直接启用。连带连接只在站点重新启用后恢复。
+      const enabled = new Set(restoredSites.done.map(({ id }) => id));
+      const expiredToUndo = expired.filter(({ linked, latest }) => !linked || enabled.has(latest.siteId));
+      if (expiredToUndo.length > 0) {
         await inTurn(async () => {
-          for (const { latest, version } of expired) {
+          for (const { latest, version, linked } of expiredToUndo) {
             if (!isCurrentAuthSession(session)) return;
-            if (!enabled.has(latest.siteId) || power.versionOf(latest.id) !== version) continue;
+            const restored = linked ? restoredLinks : restoredAccounts;
+            if (power.versionOf(latest.id) !== version) {
+              restored.superseded += 1;
+              continue;
+            }
             try {
               commandResult(await api.updateManagementAccount(latest.id, {
                 status: 'expired',
                 expectedIdentityRevision: latest.identityRevision,
               }, { signal: session.signal }));
+              restored.done.push(latest);
+              restored.count += 1;
             } catch (error) {
-              restoredLinks.failed.push({
+              restored.failed.push({
                 row: latest, name: latest.displayName, error: error instanceof Error ? error : '操作失败',
               });
             }

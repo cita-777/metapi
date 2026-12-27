@@ -404,6 +404,7 @@ export const serverTranslations: Record<string, string> = {
   '密钥 ID 无效': 'Invalid key ID',
   '密钥不存在': 'Key not found',
   '密钥状态已变化，无法撤销': 'The key status changed, so this action cannot be undone',
+  '密钥配置已变化，请重试': 'The key configuration changed. Try again',
   'id 无效': 'Invalid ID',
   'API key 不存在': 'API key not found',
   'name 不能为空': 'Name cannot be empty',

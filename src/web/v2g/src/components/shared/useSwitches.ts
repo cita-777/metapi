@@ -110,7 +110,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     open: 0,
     /** 每一行最后一次拨动，之前的不再发送。 */
     latest: new Map<Id, object>(),
-    /** 拨动结束也保留版本，让连带修改的撤销能识别后来的决定。 */
+    /** 拨动结束也保留版本，让旧的撤销能识别后来的决定。 */
     versions: new Map<Id, number>(),
     /** 只在同一次读取内复用服务器上的值。上次没有保存成功时说不准，不记。 */
     saved: new Map<Id, { source: unknown; on: boolean }>(),
@@ -391,7 +391,7 @@ export function tellFlipped(
 
 /** 一次启停几行，成功的可以撤销。传入 drop 时，没成功的继续选着。 */
 export async function flipPicked<T extends { id: Id }>(
-  { setAll }: Pick<Switches<T>, 'setAll'>,
+  { setAll, versionOf }: Pick<Switches<T>, 'setAll' | 'versionOf'>,
   picked: readonly T[],
   on: boolean,
   /** 几条什么，例如“3 把密钥”。 */
@@ -402,11 +402,20 @@ export async function flipPicked<T extends { id: Id }>(
   const { done, count, failed } = await setAll(picked, on, { save: writes?.save });
   // 做完之前又拨了回去，以后一次的结果为准。
   if (count + failed.length === 0) return;
+  const versions = new Map(done.map(({ id }) => [id, versionOf(id)]));
+  const undo = async () => {
+    const still = done.filter(({ id }) => versionOf(id) === versions.get(id));
+    const skipped = done.length - still.length;
+    if (still.length === 0) return [{ aborted: false, done: [], count: 0, superseded: skipped, failed: [] }];
+    const restored = await setAll(still, !on, { save: writes?.undo });
+    restored.superseded += skipped;
+    return [restored];
+  };
   const missed = new Set(failed.map(({ row }) => row.id));
   drop?.(picked.filter(({ id }) => !missed.has(id)).map(({ id }) => String(id)));
   tellFlipped(on, {
     done: count > 0 && thing(count),
-    undo: done.length > 0 && (async () => [await setAll(done, !on, { save: writes?.undo })]),
+    undo: done.length > 0 && undo,
     left: thing(failed.length),
     failed,
   });

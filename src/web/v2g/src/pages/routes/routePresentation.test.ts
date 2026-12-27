@@ -14,6 +14,7 @@ import {
   moveChannelToTier,
   routeKind,
   routePayload,
+  splitOf,
   standingOf,
   validateRoute,
   type RouteChannel,
@@ -134,6 +135,26 @@ describe('通道状态', () => {
     const route = decided(candidate(1, { recentlyFailed: true }));
     expect(channelStatus(route, route.channels[0]!, ok)).toEqual({ state: 'warn', status: '最近失败过' });
     expect(eligibleChannels(route, new Map())).toHaveLength(1);
+  });
+
+  it.each(['round_robin', 'weighted'] as const)('%s 没有概率时按服务资格分配，最近失败但未被避开的通道仍然接单', (strategy) => {
+    const route = decided(
+      candidate(1, { probability: 0 }),
+      candidate(2, { probability: 0, recentlyFailed: true, avoidedByRecentFailure: false }),
+      candidate(3, { eligible: false, reason: '冷却中' }),
+      candidate(4, { recentlyFailed: true, avoidedByRecentFailure: true }),
+      candidate(5, { protocolDisposition: 'deferred' }),
+      candidate(6, { eligible: false, reason: '站点状态=disabled' }),
+      candidate(7, { avoidedByRecentFailure: true }),
+    );
+    route.strategy = strategy;
+    route.channels = route.decision!.candidates.map(({ channelId }) => channel(String(channelId)));
+    const connections = new Map(route.channels.map(({ connId }) => [
+      connId, { ...ok, name: connId, site: connId } as RouteConnection,
+    ]));
+    const parts = splitOf(route, connections);
+    expect(parts[1]).toMatchObject({ state: 'warn', status: '最近失败过' });
+    expect(parts.map(({ percent }) => percent)).toEqual([50, 50, 0, 0, 0, 0, 0]);
   });
 
   it('刚启用连接或通道时，不再按启用之前的判断显示', () => {

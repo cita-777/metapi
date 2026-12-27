@@ -120,7 +120,11 @@ export function punchCard(
       return { account, day, record, latest: found[0]?.id ?? 0, reward: found.reduce((sum, item) => sum + balanceReward(item), 0) };
     }),
   );
-  const peak = Math.sqrt(Math.max(0, ...rows.flat().map(({ reward }) => reward)));
+  let highest = 0;
+  for (const cells of rows) {
+    for (const { reward } of cells) highest = Math.max(highest, reward);
+  }
+  const peak = Math.sqrt(highest);
   return rows.map((cells) =>
     cells.map((cell, index) => {
       const { account, day, record, reward } = cell;

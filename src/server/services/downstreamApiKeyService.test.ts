@@ -1,6 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
 type ServiceModule = typeof import('./downstreamApiKeyService.js');
@@ -189,6 +189,49 @@ describe('downstreamApiKeyService', () => {
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-sonnet-4-5', policy)).toBe(false);
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('claude-opus-4-5', policy)).toBe(false);
     expect(await service.isModelAllowedByPolicyOrAllowedRoutes('gpt-4o-mini', policy)).toBe(false);
+  });
+
+  it.each([
+    { operation: '普通写入', limit: 5, undo: false },
+    { operation: '条件撤销', limit: 1, undo: true },
+  ])('$operation 遇到持续的配置变更，尝试 $limit 次后报告冲突', async ({ limit, undo }) => {
+    const updatedAt = '2026-12-01T12:00:00.000Z';
+    const { id } = await db.insert(schema.downstreamApiKeys).values({
+      name: 'initial', key: 'sk-conflict', enabled: true, updatedAt,
+    }).returning().get();
+    let attempts = 0;
+    const result = await service.updateDownstreamApiKey(id, async () => {
+      attempts += 1;
+      if (attempts <= limit) {
+        await service.updateDownstreamApiKey(id, () => ({ name: `edit-${attempts}` }));
+      }
+      return { enabled: false };
+    }, undo ? updatedAt : undefined);
+    expect(attempts).toBe(limit);
+    expect(result).toMatchObject({ ok: false, statusCode: 409 });
+    expect(await service.getDownstreamApiKeyById(id)).toMatchObject({ enabled: true, name: `edit-${limit}` });
+  });
+
+  it('请求和计费分别推进最近使用时间，保留管理员写入的配置版本', async () => {
+    const updatedAt = '2026-12-01T12:00:00.000Z';
+    const { id } = await db.insert(schema.downstreamApiKeys).values({
+      name: 'usage', key: 'sk-usage', enabled: true, updatedAt, usedRequests: 3, usedCost: 1,
+    }).returning().get();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-01T12:01:00.000Z'));
+      await service.consumeManagedKeyRequest(id);
+      expect(await service.getDownstreamApiKeyById(id)).toMatchObject({
+        updatedAt, lastUsedAt: '2026-12-01T12:01:00.000Z', usedRequests: 4, usedCost: 1,
+      });
+      vi.setSystemTime(new Date('2026-12-01T12:02:00.000Z'));
+      await service.recordManagedKeyCostUsage(id, 0.25);
+      expect(await service.getDownstreamApiKeyById(id)).toMatchObject({
+        updatedAt, lastUsedAt: '2026-12-01T12:02:00.000Z', usedRequests: 4, usedCost: 1.25,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('accumulates managed key request/cost usage and applies limits', async () => {

@@ -201,14 +201,17 @@ function changedOrder(
 export async function persistRouteDraft(
   draft: RouteItem,
   signal: AbortSignal,
-  { manageChannels = true }: { manageChannels?: boolean } = {},
+  { manageChannels = true, deferEnable = false }: { manageChannels?: boolean; deferEnable?: boolean } = {},
 ): Promise<number> {
   const existingId = Number(draft.id);
   const saved = { id: Number.isSafeInteger(existingId) && existingId > 0 ? existingId : null };
   try {
-    if (saved.id === null) saved.id = (await api.addRoute(routePayload(draft), { signal })).id;
+    // 服务端创建时会自动填充通道。手动指定名单的新路由在同步完成前保持停用，重试也一样。
+    const payload = routePayload(draft);
+    const initial = deferEnable ? { ...payload, enabled: false } : payload;
+    if (saved.id === null) saved.id = (await api.addRoute(initial, { signal })).id;
     if (saved.id === null) throw new Error('服务端未返回路由 ID');
-    if (saved.id === existingId) await api.updateRoute(saved.id, routePayload(draft), { signal });
+    if (saved.id === existingId) await api.updateRoute(saved.id, initial, { signal });
     // 新建时由服务端自动管理的通道，即使部分保存后已有路由 ID，重试也不读写。
     if (!manageChannels || draft.routeMode === 'explicit_group') return saved.id;
     const current = await api.getManagementRouteChannels(saved.id, { signal });
@@ -268,6 +271,7 @@ export async function persistRouteDraft(
     });
     const ordering = changedOrder(ordered, saved.id !== existingId);
     if (ordering.length) await api.batchUpdateChannels(ordering, { signal });
+    if (deferEnable) await api.updateRoute(saved.id, payload, { signal });
     return saved.id;
   } catch (error) {
     throw new RouteSaveError(

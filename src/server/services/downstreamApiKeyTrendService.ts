@@ -168,6 +168,13 @@ function resolveLocalBucketStartUtc(
   const localParts = formatDateTimePartsInTimeZone(parsed, timeZone);
   if (!localParts) return null;
   const targetParts = resolveTargetBucketParts(localParts, bucketSeconds);
+  if (bucketSeconds < 86400) {
+    // 从请求时刻倒推整点，保留回拨时两个同名小时各自的偏移。跨过时区跳变时再按本地时间换算。
+    const directMs = parsed.getTime() - (localParts.minute * 60 + localParts.second) * 1000 - parsed.getUTCMilliseconds();
+    const direct = new Date(directMs);
+    const rendered = formatDateTimePartsInTimeZone(direct, timeZone);
+    if (rendered && sameDateTimeParts(rendered, targetParts)) return direct.toISOString();
+  }
   const bucketStart = convertZonedPartsToUtcDate(targetParts, timeZone);
   return bucketStart ? bucketStart.toISOString() : null;
 }

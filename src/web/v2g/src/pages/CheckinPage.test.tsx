@@ -8,6 +8,7 @@ import { account, site } from '@/testing/records';
 import { persistAuthSession } from '../../../authSession';
 import type { CheckinItem } from '../../../domain/operationsContracts';
 import CheckinPage from './CheckinPage';
+import { punchCard } from './checkin/checkinPresentation';
 
 setupPageTests();
 
@@ -74,6 +75,20 @@ function freezeCardDate() {
 }
 
 describe('签到记录', () => {
+  it('打卡表有 5,000 个连接、30 天时，按全部 15 万格的最高奖励计算亮度', () => {
+    const accounts = Array.from({ length: 5_000 }, (_, index) => member(index + 1));
+    const days = Array.from({ length: 30 }, (_, index) => Date.UTC(2026, 0, index + 1));
+    const rows = punchCard(accounts, [
+      record({ id: 5_000, reward: '16', rewardKind: 'balance', createdAt: '2026-01-30T12:00:00Z' }),
+      record({ id: 1, reward: '4', rewardKind: 'balance' }),
+    ], days);
+    expect(rows).toHaveLength(5_000);
+    expect(rows[0]).toHaveLength(30);
+    expect(rows[4_999]![29]).toMatchObject({ reward: 16, level: 1 });
+    expect(rows[0]![1]).toMatchObject({ reward: 4, level: 0.5 });
+    expect(rows[0]![0]).toMatchObject({ reward: 0, level: 0.6 });
+  });
+
   it.each([
     [{ checkinScheduleMode: 'cron', checkinCron: '0 8 * * *' }, '每天 08:00 自动签到'],
     [{ checkinScheduleMode: 'interval', checkinIntervalHours: 6 }, '每 6 小时自动签到'],

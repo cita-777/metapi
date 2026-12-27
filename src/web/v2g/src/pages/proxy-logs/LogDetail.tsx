@@ -38,7 +38,7 @@ export function LogDetail({
   onClose,
 }: {
   id: number;
-  /** 列表这一页的日志。先用它显示，不用等读取；也用来找同一次请求的其他尝试。 */
+  /** 当前页的原始日志。可以先显示单条记录，重试关系等服务端窗口核对。 */
   rows: readonly InsightLog[];
   /** 列表可能缺少同一请求的其他尝试，不能据此关联。 */
   filtered: boolean;
@@ -64,10 +64,10 @@ export function LogDetail({
   const attempts = useAttempts(detail, rows, filtered);
   seen.current = attempts;
   const place = attempts.findIndex((log) => log.id === id);
-  const next = attempts[place + 1];
+  const next = place < 0 ? undefined : attempts[place + 1];
   const connection = next && resolveLogConnectionLabel(next, accounts);
   const last = attempts[attempts.length - 1];
-  // 有接手的，就不算彻底失败。
+  // 只有完整候选中确认有下一次尝试，才改写这条记录的结果。
   const settled = detail && next ? { ...detail, status: 'retried' } : detail;
   const lamp = settled ? logLamp(settled) : 'on';
   const failure = settled && failureOf(settled);

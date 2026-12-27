@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ApiRequestOptions, InsightLog } from '../../../../api';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { ApiRequestOptions, DashboardInsightResponse, InsightLog } from '../../../../api';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
 import type { Failure } from '@/components/shared/RowFailure';
 import { useSwitches } from '@/components/shared/useSwitches';
@@ -21,18 +21,24 @@ const NONE_STRANDED: Stranded = new Map();
 
 interface Fix {
   busy?: boolean;
-  /** 做完时手里的那份数据。换了新的一份，才知道修好没有。 */
-  until?: unknown;
+  /** 写完时的概况。等下一次读取结束，才能再次操作。 */
+  until?: DashboardInsightResponse;
   failure?: Failure;
 }
 
 /** 当场处理的进度。几件事可以同时做，没做成的原因写在各自那一行。 */
-function useFixes(read: unknown) {
+function useFixes(read: DashboardInsightResponse | undefined, dashboardError: Error | null, checksSettled: boolean) {
   const [fixes, setFixes] = useState<ReadonlyMap<string, Fix>>(new Map());
   const live = useRef({ read, running: new Set<string>() });
   useLayoutEffect(() => {
     live.current.read = read;
-  });
+    if (!checksSettled) return;
+    // 每项修复都会刷新概况。失败时保留的是旧数据，错误也表示这次读取已经结束。
+    setFixes((all) => {
+      const waiting = [...all].filter(([, { until }]) => !until || (until === read && !dashboardError));
+      return waiting.length === all.size ? all : new Map(waiting);
+    });
+  }, [read, dashboardError, checksSettled]);
   const fix = useCallback(
     async (id: string, what: string, work: (options: ApiRequestOptions) => Promise<unknown>, domains: readonly DomainId[]) => {
       const { current } = live;
@@ -61,14 +67,14 @@ function useFixes(read: unknown) {
     fix,
     busy: (id: string) => {
       const it = fixes.get(id);
-      return it !== undefined && (it.busy === true || (it.until !== undefined && it.until === read));
+      return it?.busy === true || it?.until !== undefined;
     },
     failure: (id: string) => fixes.get(id)?.failure,
   };
 }
 
 /** 仪表盘上需要处理的事，和当场处理它们的办法。`view` 换了以后，刚停用的才从列表里拿掉。 */
-export function useAttention({ scope, shownScope, view, enabled, accounts, recent, loadedAt, power, keys }: {
+export function useAttention({ scope, shownScope, view, enabled, accounts, recent, dashboardRead, dashboardError, power, keys }: {
   scope: DashboardChannelScope;
   /** 换渠道时，新的读到之前还显示着哪一个。 */
   shownScope: DashboardChannelScope;
@@ -78,8 +84,9 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
   /** 套上开关结果的连接。 */
   accounts: readonly ManagementAccount[];
   recent: ReturnType<typeof useRecentCalls>;
-  /** 连接是什么时候读到的。 */
-  loadedAt: number | undefined;
+  /** 随概况一起读回，拨动连接开关不会改变它。 */
+  dashboardRead: DashboardInsightResponse | undefined;
+  dashboardError: Error | null;
   power: ConnectionSwitches;
   keys: ReturnType<typeof useDownstreamKeys>;
 }) {
@@ -111,8 +118,8 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
   const keyRows = keys.data ?? NO_KEYS;
   const keyPower = useSwitches({ ...keySwitch, rows: keyRows, view });
 
-  const read = useMemo(() => ({ loadedAt, keys: keyRows, routes: routes.data }), [loadedAt, keyRows, routes.data]);
-  const fixes = useFixes(read);
+  const checksSettled = checks.every(({ status, refreshing }) => !refreshing && (status === 'ready' || status === 'error'));
+  const fixes = useFixes(dashboardRead, dashboardError, checksSettled);
 
   const seen = <T,>(rows: readonly T[], on: (row: T) => boolean, placed: (row: T) => T) =>
     rows.map((row) => (on(row) ? row : placed(row)));

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { toast } from '@/components/ui/toast';
@@ -207,6 +207,10 @@ export function RouteInspector({
   );
   const matched = patterned ? matching.data : null;
   const patternError = matching.loading ? undefined : matched?.error;
+  const latest = useRef({ draft, manageChannels, patternError });
+  useLayoutEffect(() => {
+    latest.current = { draft, manageChannels, patternError };
+  }, [draft, manageChannels, patternError]);
   /** 规则匹配到的模型。还没有重新匹配时，没改过规则的先用读到的。 */
   const matches = matched?.matches ?? (draft.modelId === opened.route.modelId ? opened.route.matchedModelIds : []);
   // 精确路由和合并路由只对应一个模型名，匹配规则要选一个模型才能算占比。
@@ -340,6 +344,8 @@ export function RouteInspector({
       channels: route.channels.filter((channel) => siteOf(channel) !== siteId || modelOf(channel) !== model),
     });
     setOpened((prev) => ({ ...prev, route: remaining(prev.route) }));
+    // settled() 的等待者可能先于这次渲染恢复，先把同一份移除结果交给保存操作。
+    latest.current.draft = remaining(latest.current.draft);
     setDraft(remaining);
   };
   const excludeActionFor = (channel: RouteChannel) => {
@@ -366,17 +372,20 @@ export function RouteInspector({
       </p>
     );
 
-  const handleSave = async () => {
-    if (operation.current) return;
+  const valid = ({ draft, patternError }: typeof latest.current) => {
     const missing = validateRoute(draft);
     if (missing) {
       setError(undefined);
       if (focusField(missing.field)) setIssue(missing);
       else setError(missing.message);
-      return;
+      return false;
     }
     // 规则写错的原因已经写在输入框下面。
-    if (patternError && focusField('model')) return;
+    if (patternError) focusField('model');
+    return !patternError;
+  };
+  const handleSave = async () => {
+    if (operation.current || !valid(latest.current)) return;
     const controller = new AbortController();
     operation.current = controller;
     setSaving(true);
@@ -384,8 +393,12 @@ export function RouteInspector({
     const session = getAuthSession();
     try {
       await settled();
-      if (controller.signal.aborted) return;
-      await persistRouteDraft(draft, controller.signal, { manageChannels });
+      if (controller.signal.aborted || !valid(latest.current)) return;
+      const { draft: latestDraft, manageChannels: manage } = latest.current;
+      await persistRouteDraft(latestDraft, controller.signal, {
+        manageChannels: manage,
+        deferEnable: create && manage && latestDraft.routeMode !== 'explicit_group' && latestDraft.enabled !== false,
+      });
       invalidateDomains(['routes', 'models'], session);
       await resource.reload({ silent: true });
       if (controller.signal.aborted) return;

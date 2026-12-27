@@ -225,10 +225,32 @@ it('一条都没保存上时，不接着做保存以后的事', async () => {
   expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
 });
 
-it.each([
+const laterChanges = [
   { changed: ['甲', '乙'], message: '状态已变化，未撤销', expected: [false, false] },
   { changed: ['甲'], message: '其余改动已撤销', expected: [false, true] },
-])('撤销还在排队时又拨动了 $changed，提示“$message”', async ({ changed, message, expected }) => {
+];
+
+it.each(laterChanges)('撤销前 $changed 已重新启用再停用，提示“$message”', async ({ changed, message, expected }) => {
+  const save = vi.fn(async (_rows: Thing[], _on: boolean) => {});
+  renderPage(<List stored={things('甲', '乙')} save={save} />);
+  press('全部停用');
+  await screen.findByText('已停用 2 条');
+  changed.forEach(flip);
+  await settled();
+  changed.forEach(flip);
+  await settled();
+  expect(shown()).toEqual([false, false]);
+  expect(save).toHaveBeenCalledTimes(1 + changed.length * 2);
+  save.mockClear();
+  press('撤销');
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(shown()).toEqual(expected);
+  expect(save.mock.calls.map(([rows, on]) => [rows.map(({ name }) => name), on])).toEqual(
+    changed.length === 2 ? [] : [[['乙'], true]],
+  );
+});
+
+it.each(laterChanges)('撤销还在排队时又拨动了 $changed，提示“$message”', async ({ changed, message, expected }) => {
   const save = vi.fn(async () => {});
   renderPage(<List stored={things('甲', '乙')} save={save} />);
   press('全部停用');

@@ -7,6 +7,7 @@ import { settings } from '@/demo/fixtures/settings';
 import { listUsageLogs, usageLog } from '@/demo/fixtures/usage';
 import { renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
 import { account, channel, downstreamKey, route, site } from '@/testing/records';
+import { deferred } from '../../../../test-utils/deferred';
 import DashboardPage from '../DashboardPage';
 import LogsPage from '../LogsPage';
 
@@ -53,6 +54,20 @@ it('用完 1 次的密钥只给出一个提高到 2 次的选项，提交相同�
   fireEvent.click(await list.findByRole('button', { name: '提高次数' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: '提高到 2 次' }));
   await vi.waitFor(() => expect(server.requests('PUT /api/downstream-keys/1')[0]?.body).toEqual({ maxRequests: 2 }));
+});
+
+it('插座弹层里的链接正好落在连线上时，只打开链接指定的路由', async () => {
+  const call = { ...usageLog('Normal', 0), modelRequested: 'chat' };
+  server.on({ [logs]: { items: [call], total: 1 } });
+  const page = renderPage(<DashboardPage />);
+  const board = await card('总机');
+  fireEvent.click(await board.findByRole('button', { name: 'chat，1 次请求' }));
+  const link = await screen.findByRole('link', { name: '查看路由' });
+  // 单条连线穿过画布中线，先移到链接上，再原地点击。
+  const point = { clientX: 250, clientY: 100 };
+  fireEvent.pointerMove(link, point);
+  fireEvent.click(link, point);
+  expect(page.address()).toBe('/routes?model=chat');
 });
 
 it('总机按日志原始状态计数，能配对的失败记录也不计入换过通道', async () => {
@@ -161,6 +176,61 @@ it.each([
   await vi.waitFor(() => expect(server.requests('GET /api/accounts')).toHaveLength(3));
   expect(server.requests(path)).toHaveLength(2);
   expect(list.queryByRole('alert')).toBeNull();
+});
+
+it('检测成功后概况读取失败，保留错误和重试，允许再次检测连接', async () => {
+  const path = 'POST /api/accounts/1/coverage';
+  const checkResult = deferred<{ success: boolean; result: { accountId: number; status: string } }>();
+  const broken = account({ runtimeHealth: { state: 'unhealthy', reason: '站点不可用', checkedAt: null } });
+  server.on({
+    'GET /api/accounts': { accounts: [broken] },
+    [path]: () => checkResult.promise,
+  });
+  renderPage(<DashboardPage />);
+  const list = await card('需要处理');
+  const check = await list.findByRole('button', { name: '重新检测' });
+  fireEvent.click(check);
+  // 其他刷新先失败了，正在执行的检测仍然要等。
+  server.on({ 'GET /api/accounts': failed('上次读取失败') });
+  act(() => invalidateDomains(['accounts']));
+  expect((await screen.findByRole('alert')).textContent).toContain('上次读取失败');
+  expect(list.getByRole('button', { name: '正在检测' })).toHaveProperty('disabled', true);
+  const refresh = deferred<Response>();
+  server.on({ 'GET /api/accounts': () => refresh.promise });
+  await act(async () => checkResult.resolve({ success: true, result: { accountId: 1, status: 'success' } }));
+  await vi.waitFor(() => expect(server.requests('GET /api/accounts')).toHaveLength(3));
+  expect(list.getByRole('button', { name: '正在检测' })).toHaveProperty('disabled', true);
+  await act(async () => refresh.resolve(failed('连接列表没有更新')));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('连接列表没有更新');
+  expect(within(alert).getByRole('button', { name: '重试' })).toBeTruthy();
+  expect(await list.findByRole('button', { name: '重新检测' })).toHaveProperty('disabled', false);
+});
+
+it('提高密钥次数后核对失败，等概况也读完才结束忙碌，重读时不再锁住按钮', async () => {
+  const item = downstreamKey({ maxRequests: 1, usedRequests: 1 });
+  server.on({
+    [keys]: { success: true, items: [item] },
+    'PUT /api/downstream-keys/1': { success: true },
+  });
+  renderPage(<DashboardPage />);
+  const list = await card('需要处理');
+  fireEvent.click(await list.findByRole('button', { name: '提高次数' }));
+  const refresh = deferred<Response>();
+  server.on({ [keys]: failed('密钥没有更新'), 'GET /api/accounts': () => refresh.promise });
+  fireEvent.click(await screen.findByRole('menuitem', { name: '提高到 2 次' }));
+  const alert = await list.findByRole('alert');
+  expect(alert.textContent).toContain('密钥没有更新');
+  const action = list.getByRole('button', { name: '提高次数' });
+  expect(action).toHaveProperty('disabled', true);
+  await act(async () => refresh.resolve(failed('连接列表没有更新')));
+  await vi.waitFor(() => expect(action).toHaveProperty('disabled', false));
+  const retry = deferred<Response>();
+  server.on({ [keys]: () => retry.promise });
+  fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
+  expect(action).toHaveProperty('disabled', false);
+  await act(async () => retry.resolve(failed('密钥仍未更新')));
+  expect((await list.findByRole('alert')).textContent).toContain('密钥仍未更新');
 });
 
 it('密钥和失败记录都没有读到时不报平稳，一次重试只重读这两项', async () => {

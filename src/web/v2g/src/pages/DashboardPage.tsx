@@ -71,7 +71,8 @@ export function DashboardPage() {
     enabled: called,
     accounts: data?.accounts ?? NO_ACCOUNTS,
     recent,
-    loadedAt: data?.loadedAt,
+    dashboardRead: data?.insights,
+    dashboardError: error,
     power: resources.power,
     keys,
   });

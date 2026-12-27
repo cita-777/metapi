@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { InsightLog } from '../../../../api';
 import { usageLog } from '@/demo/fixtures/usage';
-import { settleAttempts } from './attempts';
+import { candidateWindow, settleAttempts } from './attempts';
 
 const attempt = (id: number, changes: Partial<InsightLog> = {}): InsightLog => ({
   ...usageLog('Normal', 4), id, channelId: id, retryCount: id - 1,
@@ -24,6 +24,25 @@ it('前后任一侧出现多个可能的匹配时，保留独立的失败', () =
     const rows = [attempt(1), attempt(2), duplicate];
     expect(settleAttempts(rows)).toEqual({ next: new Map(), logs: rows });
   }
+});
+
+it('重试成功或客户端断开后只多查 3 秒，仍可能换通道时预留 10 分钟', () => {
+  const retry = attempt(2);
+  const end = Date.parse(retry.createdAt!);
+  expect(candidateWindow([{ ...retry, status: 'success', terminationReason: 'completed' }]).to).toBe(end + 3_000);
+  expect(candidateWindow([{ ...retry, terminationReason: 'client_abort' }]).to).toBe(end + 3_000);
+  expect(candidateWindow([retry]).to).toBe(end + 600_000);
+  expect(candidateWindow([{ ...retry, status: 'retried' }]).to).toBe(end + 600_000);
+});
+
+it('分页隐藏了另一个符合时间窗的前驱，完整候选里不能把独立失败算成已换通道', () => {
+  const first = attempt(1);
+  const next = attempt(2, { status: 'success', terminationReason: 'completed' });
+  const other = attempt(1, { id: 3, channelId: 3, createdAt: '2025-12-31T23:59:54Z' });
+  expect(settleAttempts([next, first]).next.get(first.id)).toBe(next);
+  const full = settleAttempts([next, first, other]);
+  expect(full.next.has(first.id)).toBe(false);
+  expect(full.logs.find(({ id }) => id === first.id)?.status).toBe('failed');
 });
 
 it.each([

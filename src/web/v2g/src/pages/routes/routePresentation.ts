@@ -183,9 +183,8 @@ export function channelStatus(
 /** 这条通道现在接不接请求。协议后移的通道仍然可用，但不参与这一轮分配。 */
 export function isServing(route: RouteItem, channel: RouteChannel, state: LampState): boolean {
   const candidate = candidateOf(route, channel);
-  if (candidate?.protocolDisposition) return false;
-  if (state !== 'warn') return state === 'on';
-  return Boolean(candidate?.eligible && !candidate.avoidedByRecentFailure);
+  if (candidate?.protocolDisposition || candidate?.avoidedByRecentFailure) return false;
+  return state === 'on' || (state === 'warn' && candidate?.eligible === true);
 }
 
 /** 同一个连接有几条通道时，名字后面要加上令牌和模型才分得清。 */
@@ -240,6 +239,7 @@ export function splitOf(
     channels.map((channel) => {
       const connection = connById.get(channel.connId);
       const candidate = candidateOf(route, channel);
+      const status = channelStatus(route, channel, connection);
       const full = connection ? channelName(route, connection) : '';
       const name = connection && used.get(connection.name) === 1 ? connection.name : full;
       return {
@@ -248,30 +248,30 @@ export function splitOf(
         more: connection ? [full.slice(name.length).trim(), siteBeside(connection.name, connection.site)].filter(Boolean).join(' ') : '',
         tier: displayTier,
         weight: channel.weight,
-        ...channelStatus(route, channel, connection),
+        ...status,
         probability: candidate?.probability ?? 0,
-        avoided: candidate?.avoidedByRecentFailure ?? false,
+        serving: isServing(route, channel, status.state),
       };
     }),
   );
-  const usable = parts.filter(({ state, avoided }) => (state === 'on' || state === 'warn') && !avoided);
+  const usable = parts.filter(({ serving }) => serving);
   const partOf = (part: (typeof parts)[number]) =>
-    !usable.includes(part) ? 0 : route.strategy === 'round_robin' ? Number(part.state === 'on') : part.probability;
+    route.strategy === 'round_robin' ? 1 : part.probability;
   let total = usable.reduce((sum, part) => sum + partOf(part), 0);
   // 原来分到请求的通道刚被停掉：先按剩下最优先的一档的权重摊。
-  const top = Math.min(...usable.filter(({ state }) => state === 'on').map(({ tier }) => tier));
+  const top = usable.reduce((best, { tier }) => Math.min(best, tier), Infinity);
   const guess = total === 0;
   const weightOf = (part: (typeof parts)[number]) =>
-    part.state === 'on' && (part.tier === top || route.strategy !== 'weighted') ? part.weight + 10 : 0;
+    part.tier === top || route.strategy !== 'weighted' ? part.weight + 10 : 0;
   if (guess) total = usable.reduce((sum, part) => sum + weightOf(part), 0);
   const shares = new Map(
     parts.map((part) => {
-      const share = guess ? (usable.includes(part) ? weightOf(part) : 0) : partOf(part);
+      const share = !part.serving ? 0 : guess ? weightOf(part) : partOf(part);
       return [part.id, total > 0 ? (share / total) * 100 : 0];
     }),
   );
   const percents = wholePercents(shares);
-  return parts.map(({ probability: _, avoided: __, ...part }) => ({
+  return parts.map(({ probability: _, serving: __, ...part }) => ({
     ...part,
     share: shares.get(part.id)!,
     percent: percents.get(part.id)!,

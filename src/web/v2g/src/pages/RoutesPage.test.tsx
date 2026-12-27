@@ -499,7 +499,7 @@ describe('新建路由', () => {
     await createEditor('/routes?create=1&model=model-a');
     create();
     expect(await screen.findByText('路由已创建')).toBeTruthy();
-    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ modelPattern: 'model-a', routeMode: 'pattern' });
+    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ modelPattern: 'model-a', routeMode: 'pattern', enabled: true });
     expect(changes()).toEqual(['POST /api/routes']);
   });
 
@@ -575,7 +575,7 @@ describe('新建路由', () => {
     expect(changes()).toEqual(['POST /api/routes']);
   });
 
-  it('手动移除全部预填通道后，新建时也移除服务端自动加入的通道', async () => {
+  it.each([false, true])('清空预填通道后，等服务端自动加入的通道全部删除才启用路由（首次删除失败=%s）', async (failFirst) => {
     const routes: ManagedRoute[] = [];
     const saved = route({
       id: 20,
@@ -584,11 +584,19 @@ describe('新建路由', () => {
     });
     serve(routes, { models: [marketplaceModel('model-a')] });
     server.on({
-      'POST /api/routes': () => {
+      'POST /api/routes': ({ body }: { body: { enabled: boolean } }) => {
+        saved.enabled = body.enabled;
         routes.push(saved);
         return saved;
       },
+      'PUT /api/routes/:id': ({ body }: { body: { enabled: boolean } }) => {
+        saved.enabled = body.enabled;
+        return {};
+      },
       'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
+        if (failFirst && server.requests('DELETE /api/channels/:id').length === 1) {
+          return reply(409, { message: '暂时无法删除通道' });
+        }
         saved.channels = saved.channels.filter(({ id }) => id !== Number(params.id));
         return {};
       },
@@ -602,8 +610,26 @@ describe('新建路由', () => {
     press('关闭新建路由');
     await confirmWith('继续编辑');
     create();
+    if (failFirst) {
+      expect((await editor.findByRole('alert')).textContent).toContain('暂时无法删除通道');
+      expect(changes()).toEqual(['POST /api/routes', 'DELETE /api/channels/8']);
+      expect(saved.enabled).toBe(false);
+      expect(saved.channels).toHaveLength(1);
+      create();
+    }
     expect(await screen.findByText('路由已创建')).toBeTruthy();
-    expect(changes()).toEqual(['POST /api/routes', 'DELETE /api/channels/8']);
+    expect(changes()).toEqual([
+      'POST /api/routes',
+      ...(failFirst ? ['DELETE /api/channels/8', 'PUT /api/routes/20'] : []),
+      'DELETE /api/channels/8', 'PUT /api/routes/20',
+    ]);
+    const payload = server.requests('POST /api/routes')[0]!.body as object;
+    expect(payload).toMatchObject({ modelPattern: 'model-a', enabled: false });
+    expect(server.requests('PUT /api/routes/:id').map(({ body }) => body)).toEqual([
+      ...(failFirst ? [payload] : []),
+      { ...payload, enabled: true },
+    ]);
+    expect(saved.enabled).toBe(true);
     expect((await screen.findByRole('listitem')).textContent).toContain('还没有通道');
   });
 
@@ -612,7 +638,7 @@ describe('新建路由', () => {
       marketplaceModel('model-a'),
       marketplaceModel('model-b', { accounts: [marketplaceAccount({ id: 2 })] }),
     ] });
-    server.on({ 'POST /api/routes': created, 'POST /api/routes/:id/channels': { id: 12 } });
+    server.on({ 'POST /api/routes': created, 'POST /api/routes/:id/channels': { id: 12 }, 'PUT /api/routes/:id': {} });
     const editor = await createEditor('/routes?create=1&model=model-a');
     await chooseOption('添加通道', /user-2/);
     await chooseOption('选择目标模型', /model-b/);
@@ -669,7 +695,8 @@ describe('新建路由', () => {
     server.on({ 'PUT /api/channels/:id': {} });
     create();
     expect(await screen.findByText('路由已创建')).toBeTruthy();
-    expect(changes()).toEqual(['POST /api/routes', 'PUT /api/channels/1', 'PUT /api/routes/20', 'PUT /api/channels/1']);
+    expect(changes()).toEqual(['POST /api/routes', 'PUT /api/channels/1', 'PUT /api/routes/20', 'PUT /api/channels/1', 'PUT /api/routes/20']);
+    expect(server.requests('PUT /api/routes/:id').map(({ body }) => body)).toMatchObject([{ enabled: false }, { enabled: true }]);
     expect(server.requests('PUT /api/channels/:id').map(({ body }) => body)).toEqual([{ weight: 30 }, { weight: 30 }]);
   });
 
@@ -765,7 +792,7 @@ describe('新建路由', () => {
     fireEvent.change(editor.getByRole('textbox', { name: '对外模型名' }), { target: { value: 'fast' } });
     create();
     await waitFor(() =>
-      expect(server.requests('POST /api/routes')[0]?.body).toMatchObject({ routeMode: 'explicit_group', displayName: 'fast', sourceRouteIds: [2] }),
+      expect(server.requests('POST /api/routes')[0]?.body).toMatchObject({ routeMode: 'explicit_group', displayName: 'fast', sourceRouteIds: [2], enabled: true }),
     );
   });
 });
@@ -965,6 +992,35 @@ describe('编辑路由', () => {
     expect(server.requests('PUT /api/sites/:id/disabled-models')[0]!.body).toEqual({ models: ['model-old', 'model-a'] });
     expect(server.requests('POST /api/routes/rebuild')[0]!.body).toEqual({ refreshModels: false, wait: true });
     expect(shownTiers()).toEqual([['user-2'], ['user-3']]);
+  });
+
+  it('在站点禁用模型尚未完成时保存，保留新权重且不补回已移除的通道', async () => {
+    const routes = [three()];
+    const rebuild = deferred<{ success: boolean }>();
+    serve(routes);
+    server.on({
+      'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
+      'PUT /api/sites/:id/disabled-models': {},
+      'POST /api/routes/rebuild': () => rebuild.promise,
+      'PUT /api/routes/:id': {},
+      'PUT /api/channels/:id': {},
+      'POST /api/routes/:id/channels': { id: 40 },
+    });
+    await openEditor('/routes?edit=7');
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'user-2 权重' }), { target: { value: '30' } });
+    openChannel('user-1');
+    press('在这个站点禁用此模型');
+    fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
+    await vi.waitFor(() => expect(server.requests('POST /api/routes/rebuild')).toHaveLength(1));
+    save();
+    expect(server.requests('PUT /api/routes/:id')).toHaveLength(0);
+    routes[0] = three({ channels: three().channels.slice(1) });
+    rebuild.resolve({ success: true });
+    expect(await screen.findByText('路由已保存')).toBeTruthy();
+    expect(changes()).toEqual([
+      'PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild', 'PUT /api/routes/7', 'PUT /api/channels/2',
+    ]);
+    expect(server.requests('PUT /api/channels/:id')[0]!.body).toEqual({ weight: 30 });
   });
 
   it('可以换图标', async () => {

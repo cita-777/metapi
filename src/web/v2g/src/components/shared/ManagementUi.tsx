@@ -688,7 +688,7 @@ export function Editor({
                     {...name}
                     form={id}
                     onEnter={() => {
-                      if (savable && !saving) form.current?.requestSubmit();
+                      if (savable && !saving) checkForm()?.requestSubmit();
                       else form.current?.closest<HTMLElement>('[role=dialog]')?.focus({ preventScroll: true });
                     }}
                   />

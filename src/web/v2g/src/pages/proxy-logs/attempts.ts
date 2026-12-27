@@ -9,6 +9,7 @@ import { parseProxyLogMetadata } from '../../../../../shared/proxyLogMeta.js';
  */
 
 const triesOf = (log: InsightLog) => log.retryCount ?? 0;
+const isTerminal = (log: InsightLog) => log.status === 'success' || log.terminationReason === 'client_abort';
 const metadataOf = (log: InsightLog) => parseProxyLogMetadata(log.errorMessage ?? '');
 /** 日志在一次尝试结束时写。 */
 const endOf = (log: InsightLog) => parseServerUtcDateTime(log.createdAt)?.getTime() ?? Number.NaN;
@@ -20,7 +21,7 @@ const LATE = 8_000;
 
 /** next 是不是接着 previous 再试的那一次。 */
 function follows(previous: InsightLog, next: InsightLog): boolean {
-  if (previous.status === 'success' || previous.terminationReason === 'client_abort') return false;
+  if (isTerminal(previous)) return false;
   if (triesOf(next) !== triesOf(previous) + 1) return false;
   if (previous.channelId === null || previous.channelId === next.channelId) return false;
   if (previous.routeId !== next.routeId || previous.modelRequested !== next.modelRequested) return false;
@@ -76,15 +77,28 @@ const startsLate = (trip: readonly InsightLog[]) => triesOf(trip[0]) > 0;
 /** 最后一次失败了，可能还有接手的。 */
 function endsOpen(trip: readonly InsightLog[]): boolean {
   const last = trip[trip.length - 1];
-  return last.status !== 'success' && last.terminationReason !== 'client_abort' && last.channelId !== null;
+  return !isTerminal(last) && last.channelId !== null;
 }
 
 const PAGE = 100;
+const LIMIT = PAGE * 3;
+
+/** 终态只需留出前驱的时间误差，其他尝试的后继可能几分钟后才写完。 */
+export function candidateWindow(trip: readonly InsightLog[]) {
+  let from = Infinity;
+  let to = -Infinity;
+  for (const attempt of trip) {
+    from = Math.min(from, startOf(attempt) - LATE - 1_000);
+    to = Math.max(to, endOf(attempt) + (isTerminal(attempt) ? EARLY + 1_000 : 600_000));
+  }
+  return { from, to };
+}
 
 /** 同一把密钥、同一个模型在一段时间里的日志。太多时对不准，不如不找。 */
-async function nearby(log: InsightLog, from: number, to: number, signal: AbortSignal): Promise<InsightLog[]> {
+async function nearby(log: InsightLog, from: number, to: number, signal: AbortSignal): Promise<InsightLog[] | null> {
   const found: InsightLog[] = [];
-  for (let offset = 0; offset < PAGE * 3; offset += PAGE) {
+  let expected: number | undefined;
+  for (let offset = 0; offset < LIMIT; offset += PAGE) {
     const { items, total } = await api.getInsightLogs(
       {
         limit: PAGE,
@@ -97,44 +111,39 @@ async function nearby(log: InsightLog, from: number, to: number, signal: AbortSi
       },
       { signal },
     );
+    expected ??= total;
+    if (total > LIMIT || total !== expected) return null;
     found.push(...items);
-    if (found.length >= total) return found;
+    if (found.length === total) return new Set(found.map(({ id }) => id)).size === total ? found : null;
+    if (items.length !== PAGE || found.length > total) return null;
   }
-  return [];
+  return null;
 }
 
-/** 向服务器要缺的那几次。上一次结束时这一次刚开始；下一次可能要跑好几分钟才写日志。 */
-async function findMissing(log: InsightLog, rows: readonly InsightLog[], signal: AbortSignal): Promise<InsightLog[]> {
-  let known = [...rows];
-  let trip = tripOf(log, known);
-  while (startsLate(trip)) {
-    const at = startOf(trip[0]);
-    if (Number.isNaN(at)) break;
-    known = [...known, ...(await nearby(log, at - LATE - 1_000, at + EARLY + 1_000, signal))];
-    const longer = tripOf(log, known);
-    if (longer.length === trip.length) break;
-    trip = longer;
+/** 只从完整窗口里配对。找到更早或更晚的尝试时，扩大窗口重新核对两端。 */
+async function findMissing(log: InsightLog, range: ReturnType<typeof candidateWindow>, signal: AbortSignal): Promise<InsightLog[]> {
+  let { from, to } = range;
+  while (Number.isFinite(from) && Number.isFinite(to)) {
+    const rows = await nearby(log, from, to, signal);
+    if (!rows?.some(({ id }) => id === log.id)) break;
+    const trip = tripOf(log, rows);
+    const required = candidateWindow(trip);
+    if (required.from >= from && required.to <= to) return trip;
+    from = Math.min(from, required.from);
+    to = Math.max(to, required.to);
   }
-  while (endsOpen(trip)) {
-    const at = endOf(trip[trip.length - 1]);
-    if (Number.isNaN(at)) break;
-    known = [...known, ...(await nearby(log, at - EARLY, at + 600_000, signal))];
-    const longer = tripOf(log, known);
-    if (longer.length === trip.length) break;
-    trip = longer;
-  }
-  return trip;
+  return [log];
 }
 
-/** 筛选可能隐藏其他候选。此时只从当前记录出发，向服务器查询附近的完整记录。 */
+/** 分页和筛选都可能隐藏其他候选。页内推断只用来圈定查询范围，不能证明关联唯一。 */
 export function useAttempts(log: InsightLog | null, rows: readonly InsightLog[], filtered: boolean): readonly InsightLog[] {
-  const candidates = filtered ? [] : rows;
-  const known = log ? tripOf(log, candidates) : [];
-  const partial = !!log && !!metadataOf(log).sessionId && (startsLate(known) || endsOpen(known));
+  const known = log && metadataOf(log).sessionId ? tripOf(log, filtered ? [] : rows) : [];
+  const range = known.length && (known.length > 1 || startsLate(known) || endsOpen(known)) ? candidateWindow(known) : null;
   const found = useDomainResource(
     ['usage'],
-    async (signal) => ({ id: log!.id, logs: await findMissing(log!, candidates, signal) }),
-    { enabled: partial, resourceKey: `${log?.id}:${filtered}` },
-  ).data;
-  return log && found?.id === log.id ? tripOf(log, [...candidates, ...found.logs]) : known;
+    (signal) => findMissing(log!, range!, signal),
+    { enabled: !!range, resourceKey: `${log?.id}:${range?.from}:${range?.to}` },
+  );
+  if (!log) return [];
+  return found.status === 'ready' && !found.refreshing && found.data ? found.data : [log];
 }

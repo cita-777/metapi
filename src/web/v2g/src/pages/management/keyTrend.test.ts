@@ -1,4 +1,6 @@
+import { migrateTestDb } from '../../../../../server/test-fixtures/tempDb.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logsPath } from '../proxy-logs/useLogFilters';
 import { trendSlots, trendTotals } from './keyTrend';
 
 const NOW = Date.parse('2026-01-10T10:30:00.000Z');
@@ -14,7 +16,10 @@ const bucket = (time: number, totalRequests: number, failedRequests = 0) => ({
 });
 
 describe('密钥用量趋势', () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
 
   it('24 小时固定 24 格，没有调用的时段补成暗灯', () => {
     vi.stubEnv('TZ', 'UTC');
@@ -61,6 +66,32 @@ describe('密钥用量趋势', () => {
     const slots = trendSlots([bucket(start, 1), bucket(start + HOUR, 2)], '24h', start + 1.5 * HOUR);
     expect(slots.at(-2)).toMatchObject({ start, end: start + HOUR, requests: 1 });
     expect(slots.at(-1)).toMatchObject({ start: start + HOUR, end: start + 2 * HOUR, requests: 2 });
+  });
+
+  it('纽约回拨时，服务端返回的两个小时桶点开日志后各自只包含对应的请求', async () => {
+    const timeZone = 'America/New_York';
+    vi.stubEnv('TZ', timeZone);
+    const { db, schema } = await migrateTestDb();
+    const { readDownstreamApiKeyTrendBuckets } = await import('../../../../../server/services/downstreamApiKeyTrendService.js');
+    const { id } = await db.insert(schema.downstreamApiKeys).values({
+      name: 'fall-back', key: 'sk-fall-back',
+    }).returning().get();
+    const times = ['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z'];
+    await db.insert(schema.proxyLogs).values(times.map((createdAt, index) => ({
+      downstreamApiKeyId: id, createdAt, status: 'success', totalTokens: index + 1,
+    }))).run();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-01T06:45:00Z'));
+    const { buckets } = await readDownstreamApiKeyTrendBuckets({ downstreamApiKeyId: id, range: '24h', timeZone });
+    const slots = trendSlots(buckets, '24h').filter((slot) => slot.requests > 0);
+    expect(slots).toHaveLength(2);
+    slots.forEach((slot, index) => {
+      const params = new URL(logsPath({ keyId: id, range: slot }), 'http://localhost').searchParams;
+      const from = Date.parse(params.get('from')!);
+      const to = Date.parse(params.get('to')!);
+      expect(to - from).toBe(HOUR);
+      expect(times.filter((time) => from <= Date.parse(time) && Date.parse(time) < to)).toEqual([times[index]]);
+      expect(slot).toMatchObject({ requests: 1, tokens: index + 1 });
+    });
   });
 
   it.each([

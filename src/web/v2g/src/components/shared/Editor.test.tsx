@@ -52,38 +52,55 @@ describe('编辑抽屉', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('在第二层确认保存时，返回第一层指出没填的必填项，保留草稿', async () => {
+  it.each(['确认保存', '标题框按回车'])('在第二层%s时，返回第一层指出没填的必填项，填好后可以提交', async (how) => {
     const onSave = vi.fn();
     const onClose = vi.fn();
+    const invalid = vi.fn();
     function Nested() {
+      const [title, setTitle] = useState('主力');
       const [value, setValue] = useState('原来的');
       const [inside, setInside] = useState(false);
       return (
         <Editor
           title="连接"
-          draft={{ value }}
+          name={{ label: '连接名称', value: title, onChange: setTitle }}
+          draft={{ title, value }}
           onClose={onClose}
           onSave={onSave}
           inner={inside ? { content: '连接模型', onBack: () => setInside(false) } : null}
         >
-          <Input aria-label="名称" required value={value} onChange={(event) => setValue(event.target.value)} />
+          <Input
+            aria-label="凭据"
+            required
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            onInvalid={inside ? undefined : invalid}
+          />
           <Button type="button" onClick={() => setInside(true)}>查看模型</Button>
         </Editor>
       );
     }
     renderPage(<Nested />);
-    fireEvent.change(name(), { target: { value: '' } });
+    const enterTitle = () => fireEvent.keyDown(screen.getByRole('textbox', { name: '连接名称' }), { key: 'Enter' });
+    fireEvent.change(screen.getByRole('textbox', { name: '凭据' }), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '查看模型' }));
-    expect(screen.queryByRole('textbox', { name: '名称' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '关闭连接' }));
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '保存' }));
-    const field = await screen.findByRole<HTMLInputElement>('textbox', { name: '名称' });
+    expect(screen.queryByRole('textbox', { name: '凭据' })).toBeNull();
+    if (how === '确认保存') {
+      fireEvent.click(screen.getByRole('button', { name: '关闭连接' }));
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '保存' }));
+    } else enterTitle();
+    const field = await screen.findByRole<HTMLInputElement>('textbox', { name: '凭据' });
+    expect(invalid).toHaveBeenCalled();
     expect(field.validity.valueMissing).toBe(true);
     expect(screen.queryByText('连接模型')).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
     fireEvent.change(field, { target: { value: '填好了' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+    if (how === '确认保存') fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+    else {
+      fireEvent.click(screen.getByRole('button', { name: '查看模型' }));
+      enterTitle();
+    }
     expect(onSave).toHaveBeenCalledOnce();
   });
 

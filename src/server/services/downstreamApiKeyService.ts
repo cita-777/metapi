@@ -1,9 +1,10 @@
 import { isTokenRouteRegexPattern } from '../../shared/tokenRoutePatterns.js';
 import { maskSecret } from '../shared/values.js';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { minimatch } from 'minimatch';
 import { db, schema } from '../db/index.js';
 import { config } from '../config.js';
+import { parseStoredUtcDateTime } from './localTimeService.js';
 import {
   EMPTY_DOWNSTREAM_ROUTING_POLICY,
   type DownstreamExcludedCredentialRef,
@@ -383,6 +384,49 @@ export async function getDownstreamApiKeyById(id: number): Promise<DownstreamApi
   return toDownstreamApiKeyPolicyView(row);
 }
 
+/** 撤销只匹配最近一次配置写入，同一毫秒内的写入也要分配不同版本。 */
+function nextUpdatedAt(previous: string | null): string {
+  const last = parseStoredUtcDateTime(previous)?.getTime() ?? 0;
+  return new Date(Math.max(Date.now(), last + 1)).toISOString();
+}
+
+type KeyChanges = Partial<Omit<DownstreamApiKeyRow, 'id' | 'createdAt' | 'updatedAt' | 'lastUsedAt'>>;
+type KeyUpdateResult =
+  | { ok: true; row: DownstreamApiKeyRow & { updatedAt: string } }
+  | { ok: false; statusCode: 400 | 404 | 409; message: string };
+
+/** 普通写入冲突时从最新快照重新合并、校验。撤销只允许命中原批次的版本一次。 */
+export async function updateDownstreamApiKey(
+  id: number,
+  buildChanges: (existing: DownstreamApiKeyPolicyView) => KeyChanges | Promise<KeyChanges | string>,
+  expectedUpdatedAt?: string,
+): Promise<KeyUpdateResult> {
+  const keys = schema.downstreamApiKeys;
+  const attempts = expectedUpdatedAt === undefined ? 5 : 1;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const existing: DownstreamApiKeyRow | undefined = await db.select().from(keys).where(eq(keys.id, id)).get();
+    if (expectedUpdatedAt !== undefined && existing?.updatedAt !== expectedUpdatedAt) break;
+    if (!existing) return { ok: false, statusCode: 404, message: 'API key 不存在' };
+
+    const changes = await buildChanges(toDownstreamApiKeyPolicyView(existing));
+    if (typeof changes === 'string') return { ok: false, statusCode: 400, message: changes };
+    const updatedAt = nextUpdatedAt(existing.updatedAt);
+    const written = await db.update(keys).set({ ...changes, updatedAt }).where(and(
+      eq(keys.id, id),
+      existing.updatedAt === null ? isNull(keys.updatedAt) : eq(keys.updatedAt, existing.updatedAt),
+    )).run();
+    if (written.changes === 0) continue;
+    if (written.changes !== 1) break;
+    // 再次查询可能读到后续操作的版本，响应只返回本次写入的配置。
+    return { ok: true, row: { ...existing, ...changes, updatedAt } };
+  }
+  return {
+    ok: false,
+    statusCode: 409,
+    message: expectedUpdatedAt === undefined ? '密钥配置已变化，请重试' : '密钥状态已变化，无法撤销',
+  };
+}
+
 export async function getManagedDownstreamApiKeyByToken(token: string): Promise<DownstreamApiKeyPolicyView | null> {
   const normalizedToken = normalizeToken(token);
   if (!normalizedToken) return null;
@@ -484,7 +528,6 @@ export async function consumeManagedKeyRequest(keyId: number): Promise<void> {
     // Atomic increment to avoid lost updates under multi-process concurrency.
     usedRequests: sql`coalesce(${schema.downstreamApiKeys.usedRequests}, 0) + 1`,
     lastUsedAt: nowIso,
-    updatedAt: nowIso,
   }).where(eq(schema.downstreamApiKeys.id, keyId)).run();
 }
 
@@ -495,7 +538,6 @@ export async function recordManagedKeyCostUsage(keyId: number, cost: number): Pr
     // Atomic increment to avoid lost updates under multi-process concurrency.
     usedCost: sql`coalesce(${schema.downstreamApiKeys.usedCost}, 0) + ${cost}`,
     lastUsedAt: nowIso,
-    updatedAt: nowIso,
   }).where(eq(schema.downstreamApiKeys.id, keyId)).run();
 }
 

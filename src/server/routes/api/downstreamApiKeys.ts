@@ -4,7 +4,6 @@ import { FastifyInstance } from 'fastify';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db, hasProxyLogDownstreamApiKeyIdColumn, runtimeDbDialect, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
-import { parseStoredUtcDateTime } from '../../services/localTimeService.js';
 import {
   getDownstreamApiKeyById,
   listDownstreamApiKeys,
@@ -12,6 +11,8 @@ import {
   toDownstreamApiKeyPolicyView,
   toMaskedDownstreamApiKeyView,
   toPersistenceJson,
+  updateDownstreamApiKey,
+  type DownstreamApiKeyRow,
 } from '../../services/downstreamApiKeyService.js';
 import type { DownstreamExcludedCredentialRef } from '../../services/downstreamPolicyTypes.js';
 import {
@@ -34,12 +35,6 @@ function parseRouteId(raw: string): number | null {
 
 function validateKeyShape(key: string): boolean {
   return key.startsWith('sk-') && key.length >= 6;
-}
-
-/** 撤销用更新时间识别后续写入，同一毫秒里连续启停也要分得开。 */
-function nextUpdatedAt(previous: string | null): string {
-  const last = parseStoredUtcDateTime(previous)?.getTime() ?? 0;
-  return new Date(Math.max(Date.now(), last + 1)).toISOString();
 }
 
 type ErrorLike = {
@@ -232,6 +227,35 @@ async function validatePolicyReferences(input: {
   }
 
   return null;
+}
+
+async function prepareKeyConfig(input: Parameters<typeof normalizeDownstreamApiKeyPayload>[0]) {
+  let normalized: ReturnType<typeof normalizeDownstreamApiKeyPayload>;
+  try {
+    normalized = normalizeDownstreamApiKeyPayload(input);
+  } catch (error: unknown) {
+    return errorMessage(error, '参数无效');
+  }
+  if (!normalized.name) return 'name 不能为空';
+  if (!normalized.key) return 'key 不能为空';
+  if (!validateKeyShape(normalized.key)) return 'key 必须以 sk- 开头且长度至少 6';
+  const policyRefError = await validatePolicyReferences(normalized);
+  if (policyRefError) return policyRefError;
+
+  return {
+    ...normalized,
+    tags: toPersistenceJson(normalized.tags),
+    supportedModels: toPersistenceJson(normalized.supportedModels),
+    allowedRouteIds: toPersistenceJson(normalized.allowedRouteIds),
+    siteWeightMultipliers: toPersistenceJson(normalized.siteWeightMultipliers),
+    excludedSiteIds: toPersistenceJson(normalized.excludedSiteIds),
+    excludedCredentialRefs: toPersistenceJson(normalized.excludedCredentialRefs),
+  };
+}
+
+function keyResponse(row: DownstreamApiKeyRow, view?: string) {
+  const item = toDownstreamApiKeyPolicyView(row);
+  return { success: true, item: view === 'management' ? toMaskedDownstreamApiKeyView(item) : item };
 }
 
 export async function downstreamApiKeysRoutes(app: FastifyInstance) {
@@ -486,31 +510,9 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: parsedBody.error });
     }
 
-    const body = parsedBody.data;
-    let normalized: ReturnType<typeof normalizeDownstreamApiKeyPayload>;
-    try {
-      normalized = normalizeDownstreamApiKeyPayload(body);
-    } catch (error: unknown) {
-      return reply.code(400).send({ success: false, message: errorMessage(error, '参数无效') });
-    }
-
-    if (!normalized.name) {
-      return reply.code(400).send({ success: false, message: 'name 不能为空' });
-    }
-    if (!normalized.key) {
-      return reply.code(400).send({ success: false, message: 'key 不能为空' });
-    }
-    if (!validateKeyShape(normalized.key)) {
-      return reply.code(400).send({ success: false, message: 'key 必须以 sk- 开头且长度至少 6' });
-    }
-    const policyRefError = await validatePolicyReferences({
-      allowedRouteIds: normalized.allowedRouteIds,
-      siteWeightMultipliers: normalized.siteWeightMultipliers,
-      excludedSiteIds: normalized.excludedSiteIds,
-      excludedCredentialRefs: normalized.excludedCredentialRefs,
-    });
-    if (policyRefError) {
-      return reply.code(400).send({ success: false, message: policyRefError });
+    const config = await prepareKeyConfig(parsedBody.data);
+    if (typeof config === 'string') {
+      return reply.code(400).send({ success: false, message: config });
     }
 
     const nowIso = new Date().toISOString();
@@ -520,22 +522,9 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
         table: schema.downstreamApiKeys,
         idColumn: schema.downstreamApiKeys.id,
         values: {
-          name: normalized.name,
-          key: normalized.key,
-          description: normalized.description,
-          groupName: normalized.groupName,
-          tags: toPersistenceJson(normalized.tags),
-          enabled: normalized.enabled,
-          expiresAt: normalized.expiresAt,
-          maxCost: normalized.maxCost,
+          ...config,
           usedCost: 0,
-          maxRequests: normalized.maxRequests,
           usedRequests: 0,
-          supportedModels: toPersistenceJson(normalized.supportedModels),
-          allowedRouteIds: toPersistenceJson(normalized.allowedRouteIds),
-          siteWeightMultipliers: toPersistenceJson(normalized.siteWeightMultipliers),
-          excludedSiteIds: toPersistenceJson(normalized.excludedSiteIds),
-          excludedCredentialRefs: toPersistenceJson(normalized.excludedCredentialRefs),
           createdAt: nowIso,
           updatedAt: nowIso,
         },
@@ -543,10 +532,7 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
         loadErrorMessage: '创建失败',
       });
 
-      return {
-        success: true,
-        item: request.query.view === 'management' ? toMaskedDownstreamApiKeyView(toDownstreamApiKeyPolicyView(inserted)) : toDownstreamApiKeyPolicyView(inserted),
-      };
+      return keyResponse(inserted, request.query.view);
     } catch (error: unknown) {
       if (looksLikeUniqueViolation(error)) {
         return reply.code(409).send({ success: false, message: 'API key 已存在' });
@@ -566,82 +552,13 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: 'id 无效' });
     }
 
-    const existing = await db.select().from(schema.downstreamApiKeys)
-      .where(eq(schema.downstreamApiKeys.id, id))
-      .get();
-
-    if (!existing) {
-      return reply.code(404).send({ success: false, message: 'API key 不存在' });
-    }
-
-    const existingView = toDownstreamApiKeyPolicyView(existing);
-    const body = parsedBody.data;
-    const hasOwn = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
-    let normalized: ReturnType<typeof normalizeDownstreamApiKeyPayload>;
     try {
-      normalized = normalizeDownstreamApiKeyPayload({
-        name: hasOwn('name') ? body.name : existing.name,
-        key: hasOwn('key') ? body.key : existing.key,
-        description: hasOwn('description') ? body.description : existing.description,
-        groupName: hasOwn('groupName') ? body.groupName : existing.groupName,
-        tags: hasOwn('tags') ? body.tags : existingView.tags,
-        enabled: hasOwn('enabled') ? body.enabled : existing.enabled,
-        expiresAt: hasOwn('expiresAt') ? body.expiresAt : existing.expiresAt,
-        maxCost: hasOwn('maxCost') ? body.maxCost : existing.maxCost,
-        maxRequests: hasOwn('maxRequests') ? body.maxRequests : existing.maxRequests,
-        supportedModels: hasOwn('supportedModels') ? body.supportedModels : existingView.supportedModels,
-        allowedRouteIds: hasOwn('allowedRouteIds') ? body.allowedRouteIds : existingView.allowedRouteIds,
-        siteWeightMultipliers: hasOwn('siteWeightMultipliers') ? body.siteWeightMultipliers : existingView.siteWeightMultipliers,
-        excludedSiteIds: hasOwn('excludedSiteIds') ? body.excludedSiteIds : existingView.excludedSiteIds,
-        excludedCredentialRefs: hasOwn('excludedCredentialRefs') ? body.excludedCredentialRefs : existingView.excludedCredentialRefs,
-      });
-    } catch (error: unknown) {
-      return reply.code(400).send({ success: false, message: errorMessage(error, '参数无效') });
-    }
-
-    if (!normalized.name) {
-      return reply.code(400).send({ success: false, message: 'name 不能为空' });
-    }
-    if (!normalized.key) {
-      return reply.code(400).send({ success: false, message: 'key 不能为空' });
-    }
-    if (!validateKeyShape(normalized.key)) {
-      return reply.code(400).send({ success: false, message: 'key 必须以 sk- 开头且长度至少 6' });
-    }
-    const policyRefError = await validatePolicyReferences({
-      allowedRouteIds: normalized.allowedRouteIds,
-      siteWeightMultipliers: normalized.siteWeightMultipliers,
-      excludedSiteIds: normalized.excludedSiteIds,
-      excludedCredentialRefs: normalized.excludedCredentialRefs,
-    });
-    if (policyRefError) {
-      return reply.code(400).send({ success: false, message: policyRefError });
-    }
-
-    try {
-      await db.update(schema.downstreamApiKeys).set({
-        name: normalized.name,
-        key: normalized.key,
-        description: normalized.description,
-        groupName: normalized.groupName,
-        tags: toPersistenceJson(normalized.tags),
-        enabled: normalized.enabled,
-        expiresAt: normalized.expiresAt,
-        maxCost: normalized.maxCost,
-        maxRequests: normalized.maxRequests,
-        supportedModels: toPersistenceJson(normalized.supportedModels),
-        allowedRouteIds: toPersistenceJson(normalized.allowedRouteIds),
-        siteWeightMultipliers: toPersistenceJson(normalized.siteWeightMultipliers),
-        excludedSiteIds: toPersistenceJson(normalized.excludedSiteIds),
-        excludedCredentialRefs: toPersistenceJson(normalized.excludedCredentialRefs),
-        updatedAt: nextUpdatedAt(existing.updatedAt),
-      }).where(eq(schema.downstreamApiKeys.id, id)).run();
-
-      const updated = await getDownstreamApiKeyById(id);
-      return {
-        success: true,
-        item: request.query.view === 'management' && updated ? toMaskedDownstreamApiKeyView(updated) : updated,
-      };
+      const result = await updateDownstreamApiKey(id, (existing) =>
+        prepareKeyConfig({ ...existing, ...parsedBody.data }));
+      if (!result.ok) {
+        return reply.code(result.statusCode).send({ success: false, message: result.message });
+      }
+      return keyResponse(result.row, request.query.view);
     } catch (error: unknown) {
       if (looksLikeUniqueViolation(error)) {
         return reply.code(409).send({ success: false, message: 'API key 已存在' });
@@ -656,19 +573,11 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: 'id 无效' });
     }
 
-    const existing = await getDownstreamApiKeyById(id);
-    if (!existing) {
-      return reply.code(404).send({ success: false, message: 'API key 不存在' });
+    const result = await updateDownstreamApiKey(id, () => ({ usedCost: 0, usedRequests: 0 }));
+    if (!result.ok) {
+      return reply.code(result.statusCode).send({ success: false, message: result.message });
     }
-
-    await db.update(schema.downstreamApiKeys).set({
-      usedCost: 0,
-      usedRequests: 0,
-      updatedAt: nextUpdatedAt(existing.updatedAt),
-    }).where(eq(schema.downstreamApiKeys.id, id)).run();
-
-    const item = await getDownstreamApiKeyById(id);
-    return { success: true, item: request.query.view === 'management' && item ? toMaskedDownstreamApiKeyView(item) : item };
+    return keyResponse(result.row, request.query.view);
   });
 
   app.delete<{ Params: { id: string } }>('/api/downstream-keys/:id', async (request, reply) => {
@@ -728,57 +637,37 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
     const successIds: number[] = [];
     const failedItems: Array<{ id: number; message: string }> = [];
     const updatedAtById: Record<string, string> = {};
-    const conflict = '密钥状态已变化，无法撤销';
 
     for (const id of ids) {
       try {
-        const existing = await getDownstreamApiKeyById(id);
-        const expected = action === 'enable' || action === 'disable' ? body.expectedUpdatedAt?.[id] : undefined;
-        if (expected !== undefined && existing?.updatedAt !== expected) {
-          failedItems.push({ id, message: conflict });
-          continue;
-        }
-        if (!existing) {
-          failedItems.push({ id, message: 'API key 不存在' });
-          continue;
-        }
-
         if (action === 'delete') {
-          await db.delete(schema.downstreamApiKeys)
+          const deleted = await db.delete(schema.downstreamApiKeys)
             .where(eq(schema.downstreamApiKeys.id, id))
             .run();
-          successIds.push(id);
+          if (deleted.changes === 1) successIds.push(id);
+          else failedItems.push({ id, message: 'API key 不存在' });
           continue;
         }
 
-        const updatedAt = nextUpdatedAt(existing.updatedAt);
-        const updates: Partial<typeof schema.downstreamApiKeys.$inferInsert> = { updatedAt };
-        if (action === 'resetUsage') {
-          updates.usedCost = 0;
-          updates.usedRequests = 0;
-        } else if (action === 'updateMetadata') {
-          updates.groupName = groupOperation === 'keep'
+        const expected = action === 'enable' || action === 'disable' ? body.expectedUpdatedAt?.[id] : undefined;
+        const result = await updateDownstreamApiKey(id, (existing) => {
+          if (action === 'resetUsage') return { usedCost: 0, usedRequests: 0 };
+          if (action !== 'updateMetadata') return { enabled: action === 'enable' };
+          const groupName = groupOperation === 'keep'
             ? existing.groupName
             : (groupOperation === 'clear' ? null : normalizedGroupName);
-          const nextTags = tagOperation === 'append'
+          const tags = tagOperation === 'append'
             ? Array.from(new Map([...existing.tags, ...normalizedTags].map((tag) => [tag.toLowerCase(), tag])).values())
             : existing.tags;
-          updates.tags = toPersistenceJson(nextTags);
-        } else {
-          updates.enabled = action === 'enable';
-        }
-        // 读取之后仍可能有其他标签页提交，写入时再由数据库核对一次。
-        const written = await db.update(schema.downstreamApiKeys).set(updates).where(and(
-          eq(schema.downstreamApiKeys.id, id),
-          expected === undefined ? undefined : eq(schema.downstreamApiKeys.updatedAt, expected),
-        )).run();
-        if (written.changes !== 1) {
-          failedItems.push({ id, message: expected === undefined ? 'API key 不存在' : conflict });
+          return { groupName, tags: toPersistenceJson(tags) };
+        }, expected);
+        if (!result.ok) {
+          failedItems.push({ id, message: result.message });
           continue;
         }
 
         successIds.push(id);
-        updatedAtById[id] = updatedAt;
+        updatedAtById[id] = result.row.updatedAt;
       } catch (error: any) {
         failedItems.push({ id, message: error?.message || '批量操作失败' });
       }

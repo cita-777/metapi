@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
 import { clearAuthSession } from '../../../authSession';
+import { invalidateDomains } from '@/app/domainResources';
 import { inTurn } from '@/components/shared/inTurn';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { pause } from '@/testing/pause';
@@ -482,6 +483,66 @@ describe('批量操作', () => {
     await waitFor(() => expect(line('云雀账号')).toBe('凭据已失效'));
   });
 
+  async function disableExpired() {
+    server.on(switching);
+    open();
+    await wall();
+    pick('云雀账号');
+    batch('停用');
+    await screen.findByText('已停用 1 个连接');
+    expect(line('云雀账号')).toBe('已停用');
+  }
+
+  it('直接停用失效连接后能撤销到失效状态，普通启用仍被拦下', async () => {
+    await disableExpired();
+    press('撤销');
+    expect(await screen.findByText('已撤销')).toBeTruthy();
+    await waitFor(() => expect(line('云雀账号')).toBe('凭据已失效'));
+    pick('云雀账号');
+    batch('启用');
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('1 个连接没有启用云雀账号凭据已失效，请先更新凭据');
+    expect(server.requests('PUT /api/accounts/:id')).toMatchObject([
+      { params: { id: '61' }, body: { status: 'disabled' } },
+      { params: { id: '61' }, body: { status: 'expired', expectedIdentityRevision: 1 } },
+    ]);
+  });
+
+  it.each([{ identityRevision: 2 }, { status: 'active' }])('直接停用失效连接后读到新状态 %o，旧撤销跳过它', async (change) => {
+    await disableExpired();
+    stored.accounts = stored.accounts.map((row) => row.id === 61 ? { ...row, ...change, displayName: '新账号' } : row);
+    act(() => invalidateDomains(['accounts']));
+    await waitFor(() => expect(line('新账号')).toBe(change.status === 'active' ? '可用' : '已停用'));
+    press('撤销');
+    expect(await screen.findByText('状态已变化，未撤销')).toBeTruthy();
+    expect(server.writes()).toEqual(['PUT /api/accounts/61']);
+  });
+
+  it('恢复失效状态还在排队时又启用了连接，旧撤销不写入', async () => {
+    await disableExpired();
+    const before = pause();
+    void inTurn(() => before.done);
+    try {
+      press('撤销');
+      await screen.findByText('正在撤销…');
+      await chooseFromMenu('云雀账号', '启用');
+    } finally {
+      before.finish();
+    }
+    expect(await screen.findByText('状态已变化，未撤销')).toBeTruthy();
+    await waitFor(() => expect(line('云雀账号')).toBe('可用'));
+    expect(server.requests('PUT /api/accounts/:id').map(({ body }) => body)).toEqual([
+      { status: 'disabled' }, { status: 'active' },
+    ]);
+  });
+
+  it('撤销直接停用的失效连接失败时写明连接名和原因', async () => {
+    await disableExpired();
+    server.on({ 'PUT /api/accounts/:id': reply(409, { message: '连接身份已变化' }) });
+    press('撤销');
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销云雀账号连接身份已变化');
+    expect(line('云雀账号')).toBe('已停用');
+  });
+
   it.each([false, true])('站点停用后单独启用备用连接，撤销不再停用它，列表读回旧值为 %s', async (stale) => {
     server.on(switching);
     open('/sites', { accounts: ACCOUNTS.map((item) => (item.id === 12 ? { ...item, status: 'disabled' } : item)) });
@@ -534,6 +595,34 @@ describe('批量操作', () => {
     press('撤销');
     expect((await screen.findByRole('alertdialog')).textContent).toContain('没有撤销云雀站点已被删除');
     expect(server.requests('PUT /api/accounts/:id')).toHaveLength(0);
+  });
+
+  it.each([false, true])('站点重新启用再停用后，旧撤销跳过整站和连带连接，单选连接也改过为 %s', async (both) => {
+    server.on(switching);
+    const disabled = connection({ id: 62, siteId: 6, displayName: '旧连接', status: 'disabled' });
+    open('/sites', { accounts: [...ACCOUNTS, disabled] });
+    await wall();
+    pick('云雀', '主力');
+    batch('停用');
+    await screen.findByText('已停用 1 个站点和 1 个连接');
+    await reread();
+    // 每次都等到保存完成，最后的开关值与批量停用刚结束时相同。
+    for (const action of ['启用', '停用']) {
+      fireEvent.click(screen.getByRole('switch', { name: '启用站点 云雀' }));
+      if (both) await chooseFromMenu('主力', action);
+      await act(() => inTurn(async () => {}));
+    }
+    expect([powered('云雀'), line('主力')]).toEqual([false, '已停用']);
+    expect(server.requests('PUT /api/accounts/:id')).toHaveLength(both ? 3 : 1);
+    expect(server.requests('POST /api/sites/batch').map(({ body }) => body)).toEqual([
+      { ids: [6], action: 'disable' }, { ids: [6], action: 'enable' }, { ids: [6], action: 'disable' },
+    ]);
+    const before = server.writes().length;
+    press('撤销');
+    expect(await screen.findByText(both ? '状态已变化，未撤销' : '其余改动已撤销')).toBeTruthy();
+    expect(server.writes().slice(before)).toEqual(both ? [] : ['PUT /api/accounts/11']);
+    expect([powered('云雀'), line('云雀账号'), line('旧连接')]).toEqual([false, '已停用', '已停用']);
+    expect(line('主力')).toBe(both ? '已停用' : '可用');
   });
 
   it('一起撤销站点和连接时又拨回了站点，只确认其余改动', async () => {

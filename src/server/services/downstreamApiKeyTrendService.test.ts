@@ -1,5 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
 type TrendServiceModule = typeof import('./downstreamApiKeyTrendService.js');
@@ -22,6 +22,7 @@ describe('downstreamApiKeyTrendService', () => {
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.downstreamApiKeys).run();
   });
+  afterEach(() => vi.restoreAllMocks());
 
   it('reads all-range buckets across cursor pages when many rows share the same createdAt', async () => {
     const inserted = await db.insert(schema.downstreamApiKeys).values({
@@ -86,19 +87,38 @@ describe('downstreamApiKeyTrendService', () => {
     expect(trendService.resolveDownstreamTrendTimeZone('  ')).toBe(fallback);
   });
 
-  it('uses local hour buckets for windowed ranges in half-hour offset time zones', async () => {
+  it('纽约回拨的两次 01:30 分属两个整点，但仍属于同一个本地日', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-01T07:00:00Z'));
+    const { id } = await db.insert(schema.downstreamApiKeys).values({
+      name: 'fall-back', key: 'sk-fall-back',
+    }).returning().get();
+    await db.insert(schema.proxyLogs).values([
+      { downstreamApiKeyId: id, createdAt: '2026-11-01T05:30:00Z', status: 'success', totalTokens: 10 },
+      { downstreamApiKeyId: id, createdAt: '2026-11-01T06:30:00Z', status: 'failed', totalTokens: 20 },
+    ]).run();
+
+    const input = { downstreamApiKeyId: id, timeZone: 'America/New_York' };
+    const hourly = await trendService.readDownstreamApiKeyTrendBuckets({ ...input, range: '24h' });
+    expect(hourly.buckets).toMatchObject([
+      { startUtc: '2026-11-01T05:00:00.000Z', totalRequests: 1, successRequests: 1, totalTokens: 10 },
+      { startUtc: '2026-11-01T06:00:00.000Z', totalRequests: 1, failedRequests: 1, totalTokens: 20 },
+    ]);
+    const daily = await trendService.readDownstreamApiKeyTrendBuckets({ ...input, range: 'all' });
+    expect(daily.buckets).toMatchObject([
+      { startUtc: '2026-11-01T04:00:00.000Z', totalRequests: 2, totalTokens: 30 },
+    ]);
+  });
+
+  it.each([
+    ['Asia/Kolkata', '2026-11-01T04:30:00.000Z', '2026-11-01T05:30:00.000Z'],
+    ['Asia/Kathmandu', '2026-11-01T04:15:00.000Z', '2026-11-01T05:15:00.000Z'],
+  ])('%s 按本地整点分桶，去掉请求时间的秒和毫秒', async (timeZone, firstStart, secondStart) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-01T07:00:00Z'));
     const inserted = await db.insert(schema.downstreamApiKeys).values({
       name: 'windowed-local-hour-key',
       key: 'sk-windowed-local-hour-key-001',
       enabled: true,
     }).returning().get();
-
-    const baseHour = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    baseHour.setUTCMinutes(0, 0, 0);
-    const firstCreatedAt = new Date(baseHour);
-    firstCreatedAt.setUTCMinutes(10, 0, 0);
-    const secondCreatedAt = new Date(baseHour);
-    secondCreatedAt.setUTCMinutes(40, 0, 0);
 
     await db.insert(schema.proxyLogs).values([
       {
@@ -106,28 +126,28 @@ describe('downstreamApiKeyTrendService', () => {
         status: 'success',
         totalTokens: 10,
         estimatedCost: 0.01,
-        createdAt: firstCreatedAt.toISOString(),
+        createdAt: '2026-11-01T05:10:42.321Z',
       },
       {
         downstreamApiKeyId: inserted.id,
         status: 'failed',
         totalTokens: 20,
         estimatedCost: 0.02,
-        createdAt: secondCreatedAt.toISOString(),
+        createdAt: '2026-11-01T05:40:01.987Z',
       },
     ]).run();
 
     const trend = await trendService.readDownstreamApiKeyTrendBuckets({
       downstreamApiKeyId: inserted.id,
       range: '24h',
-      timeZone: 'Asia/Kolkata',
+      timeZone,
     });
 
     expect(trend.bucketSeconds).toBe(3600);
-    expect(trend.timeZone).toBe('Asia/Kolkata');
+    expect(trend.timeZone).toBe(timeZone);
     expect(trend.buckets).toMatchObject([
       {
-        startUtc: expectedFixedOffsetHourBucketStartUtc(firstCreatedAt.toISOString(), 330),
+        startUtc: firstStart,
         totalRequests: 1,
         successRequests: 1,
         failedRequests: 0,
@@ -135,7 +155,7 @@ describe('downstreamApiKeyTrendService', () => {
         totalCost: 0.01,
       },
       {
-        startUtc: expectedFixedOffsetHourBucketStartUtc(secondCreatedAt.toISOString(), 330),
+        startUtc: secondStart,
         totalRequests: 1,
         successRequests: 0,
         failedRequests: 1,
@@ -145,11 +165,3 @@ describe('downstreamApiKeyTrendService', () => {
     ]);
   });
 });
-
-function expectedFixedOffsetHourBucketStartUtc(raw: string, offsetMinutes: number): string {
-  const parsed = new Date(raw);
-  const localMs = parsed.getTime() + offsetMinutes * 60_000;
-  const localBucketStart = new Date(localMs);
-  localBucketStart.setUTCMinutes(0, 0, 0);
-  return new Date(localBucketStart.getTime() - offsetMinutes * 60_000).toISOString();
-}

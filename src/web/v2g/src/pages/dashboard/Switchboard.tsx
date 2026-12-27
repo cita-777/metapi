@@ -302,6 +302,7 @@ function Loom({ scope, logs, accounts, keys, power, probes }: Omit<Props, 'opera
 
   const openLog = (id: number) => navigate(`/logs?detail=${id}`);
   const pointAt = (event: PointerEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.target as Node)) return null;
     if ((event.target as Element).closest('button')) return null;
     const box = event.currentTarget.getBoundingClientRect();
     // 点开了一个插座时，只在它的线里找。

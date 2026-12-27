@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { invalidateDomains } from '@/app/domainResources';
 import { settings } from '@/demo/fixtures/settings';
-import { renderPage, server, setupPageTests } from '@/testing/page';
+import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
 import type { InsightLog, InsightLogsResponse } from '../../../api';
 import { persistAuthSession } from '../../../authSession';
+import { deferred } from '../../../test-utils/deferred';
 import LogsPage from './LogsPage';
 import { KeyStats } from './management/KeyStats';
 import { Streak } from './proxy-logs/Streak';
@@ -73,7 +75,7 @@ function page(items: InsightLog[], summary: Partial<InsightLogsResponse['summary
   };
 }
 
-function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => InsightLogsResponse)) {
+function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => InsightLogsResponse | Promise<InsightLogsResponse | Response>)) {
   server.on({
     [LIST]: ({ query }: { query: URLSearchParams }) =>
       query.get('view') === 'meta'
@@ -261,6 +263,70 @@ describe('使用日志', () => {
     expect(first!.querySelector('[data-open-mark]')).toBeNull();
     fireEvent.click(within(drawer).getByRole('button', { name: '关闭model-selected' }));
     await vi.waitFor(() => expect(second!.querySelector('[data-open-mark]')).toBeNull());
+  });
+
+  it.each(['还有另一个前驱', '只有这一对', '读取失败', '超过 300 条'])('未筛选的分页只有一对候选，详情先核对完整窗口（%s）', async (result) => {
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const next = log({
+      id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]', createdAt: '2026-01-02T03:04:06Z',
+    });
+    const other = { ...first, id: 3, channelId: 3, createdAt: '2026-01-02T03:03:58Z' };
+    const pair = [next, first];
+    const checked = deferred<InsightLogsResponse | Response>();
+    serve((query) => {
+      if (!query.has('from')) return page(pair, { totalCount: 51 });
+      if (query.get('offset') === '100') return page([other], { totalCount: 101 });
+      return checked.promise;
+    });
+    server.on({ 'GET /api/stats/proxy-logs/:id': first });
+    renderPage(<LogsPage />);
+    const [, failure] = await screen.findAllByRole('listitem');
+    fireEvent.click(within(failure!).getByRole('button'));
+    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    const independent = () => {
+      expect(drawer.getByText('上游出错')).toBeTruthy();
+      expect(drawer.getByText('通常过一会儿就会恢复')).toBeTruthy();
+      expect(drawer.queryByText(/已换到|这次请求最后成功了/)).toBeNull();
+      expect(drawer.queryByRole('button', { name: /备用.*成功/ })).toBeNull();
+    };
+    independent();
+    const windows = () => server.requests(LIST).filter(({ query }) => query.has('from'));
+    await vi.waitFor(() => expect(windows()).toHaveLength(1));
+    const { query } = windows()[0]!;
+    expect(Date.parse(query.get('from')!)).toBeLessThanOrEqual(Date.parse(other.createdAt));
+    expect(Date.parse(query.get('to')!)).toBeGreaterThan(Date.parse(next.createdAt!));
+    const fullPage = [...pair, ...Array.from({ length: 98 }, (_, index) => log({ id: index + 4 }))];
+    await act(async () => {
+      if (result === '读取失败') checked.resolve(reply(503));
+      else if (result === '超过 300 条') checked.resolve(page(fullPage, { totalCount: 301 }));
+      else if (result === '还有另一个前驱') checked.resolve(page(fullPage, { totalCount: 101 }));
+      else checked.resolve(page(pair));
+    });
+    if (result === '只有这一对') {
+      expect(await drawer.findByText('已换到 备用，这次请求最后成功了')).toBeTruthy();
+      expect(drawer.getByRole('button', { name: /备用.*成功/ })).toBeTruthy();
+      // 后台再次核对时缓存还在，进行中或失败都不能沿用之前的结论。
+      const refresh = deferred<Response>();
+      serve((query) => query.has('from') ? refresh.promise : page(pair));
+      act(() => invalidateDomains(['usage']));
+      independent();
+      await act(async () => refresh.resolve(reply(503)));
+      independent();
+    } else {
+      expect(windows().map(({ query }) => query.get('offset'))).toEqual(result === '还有另一个前驱' ? ['0', '100'] : ['0']);
+      independent();
+    }
+  });
+
+  it.each([
+    log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503 }),
+    log({ errorMessage: '[session:one]' }),
+  ])('没有会话的失败或单次成功不查询附近记录（$status）', async (entry) => {
+    serve(page([entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />, { path: '/logs?detail=1' });
+    await screen.findByRole('dialog', { name: 'gpt-test' });
+    expect(server.requests(LIST).some(({ query }) => query.has('from'))).toBe(false);
   });
 
   it('站点筛选下不猜测接手关系，详情脱离筛选核对后有多个候选也不连', async () => {
