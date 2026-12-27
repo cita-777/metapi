@@ -7,9 +7,9 @@ import { AccountUpdateConflictError, withAccountIdentityTransaction } from './ac
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
-import { NEW_API_INVALID_PROFILE, usesNewApiAccessToken } from './platforms/newApiProtocol.js';
+import { usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import { eq } from 'drizzle-orm';
-import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
+import { appendSessionTokenRebindHint, isTokenExpiredError, NEW_API_INVALID_PROFILE } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import { balanceFailureMessage } from './failureReasonService.js';
 import {
@@ -280,7 +280,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   const handleBalanceError = async (err: unknown) => {
     const message = appendSessionTokenRebindHint(errorMessage(err, '未知错误'));
     // 过期判定需要完整的上游语义，健康记录、事件和通知只用受控原因。
-    const detail = message === NEW_API_INVALID_PROFILE ? message : balanceFailureMessage(err);
+    const detail = balanceFailureMessage(err);
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,
       state: 'unhealthy',

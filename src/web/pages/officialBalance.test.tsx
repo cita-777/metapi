@@ -147,6 +147,23 @@ it('原版批量添加保留创建失败提示，已保存的连接合并提示�
   expect(api.addAccount).toHaveBeenCalledOnce();
 });
 
+it('原版批量提示列出两项余额失败后，只再列一项任务读取失败', async () => {
+  api.getAccountsSnapshot.mockResolvedValue(snapshot());
+  api.addAccount.mockResolvedValue({ batch: true, createdCount: 4, items: ['甲', '乙', '丙', '丁'].map((username, id) => ({
+    status: 'created', id: id + 1, username, jobId: username,
+  })) });
+  api.getTask.mockImplementation(async (id: string) => {
+    if (id === '甲' || id === '丁') throw new Error('example-private-body');
+    return { task: { status: 'succeeded', result: { coverageRefresh: {
+      balance: { success: false, error: '连接已保存，余额刷新失败（HTTP 429）' },
+    } } } };
+  });
+  await addKeys('example-a', 'example-b', 'example-c', 'example-d');
+  const warning = await screen.findByText(/2 个连接余额刷新失败.*乙.*丙.*2 个连接的初始化需要检查.*甲.*暂时无法确认/);
+  expect(warning.textContent).toMatch(/…$/);
+  expect(warning.textContent).not.toMatch(/丁|example-private-body/);
+});
+
 it.each(['卸载', '切换会话'])('原版批量等待在%s时取消，迟到结果不刷新列表', async (action) => {
   const pending = deferred<unknown>();
   const storage = new Map<string, string>();

@@ -108,22 +108,27 @@ export function waitForCommandTasks(
       return { name, other: '暂时无法确认初始化结果，请稍后查看' };
     }
   }).then((rows) => {
+    const separator = tr('；');
+    let remaining = 3;
     const summarize = (field: 'balance' | 'other', title: string) => {
       const failed = rows.filter((row) => row[field]);
       if (!failed.length) return '';
-      const details = failed.slice(0, 3).map((row) => {
+      const summary = formatMessage(title, { count: failed.length });
+      if (!remaining) return `${summary}…`;
+      const details = failed.slice(0, remaining).map((row) => {
         const reason = tr(row[field]!);
         return `${row.name}: ${reason.length > 96 ? reason.slice(0, 95) + '…' : reason}`;
       });
+      remaining -= details.length;
       if (failed.length > details.length) details.push('…');
-      return formatMessage(title, { count: failed.length, details: details.join('；') });
+      return `${summary}${tr('：')}${details.join(separator)}`;
     };
     return {
       refreshedBalance: rows.some((row) => row.refreshed),
       batchWarning: [
-        summarize('balance', '{count} 个连接余额刷新失败：{details}'),
-        summarize('other', '{count} 个连接的初始化需要检查：{details}'),
-      ].filter(Boolean).join('；'),
+        summarize('balance', '{count} 个连接余额刷新失败'),
+        summarize('other', '{count} 个连接的初始化需要检查'),
+      ].filter(Boolean).join(separator),
     };
   });
 }

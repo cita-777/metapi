@@ -5,6 +5,8 @@ describe('translateText', () => {
   it('连接初始化提示保留余额失败原因和连接编号', () => {
     expect(translateText('连接已保存，余额刷新失败（HTTP 401），请检查余额查询权限', 'en'))
       .toMatch(/connection saved.*balance refresh failed.*HTTP 401.*permission/i);
+    expect(translateText('连接已保存，请核对账号状态和用户 ID', 'en'))
+      .toMatch(/connection saved.*check your account status and user ID/i);
     expect(translateText('初始化连接 #42 部分完成', 'en')).toMatch(/connection #42.*partially completed/i);
   });
 

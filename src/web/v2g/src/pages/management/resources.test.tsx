@@ -5,6 +5,7 @@ import { persistAuthSession } from '../../../../authSession';
 import { deferred } from '../../../../test-utils/deferred';
 import { subscribeDomains } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
+import { I18nProvider } from '@/i18n';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { site } from '@/testing/records';
 import { commandResult, commandWarnings, useResourceAction } from './resourceQueries';
@@ -16,7 +17,7 @@ function setup() {
   const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
   const invalidated = vi.fn();
   const unsubscribe = subscribeDomains(['accounts'], invalidated);
-  const { result, unmount } = renderHook(() => useResourceAction());
+  const { result, unmount } = renderHook(() => useResourceAction(), { wrapper: I18nProvider });
   return {
     result,
     success,
@@ -47,7 +48,8 @@ describe('保存和批量操作的结果', () => {
     end();
   });
 
-  it('批量回执保留创建失败和任务读取失败，余额提示只列前三条，未排队项不轮询', async () => {
+  it.each(['zh', 'en'])('批量回执保留两类总数，优先列三个余额失败名称，未排队项不轮询（%s）', async (language) => {
+    localStorage.setItem('app_language', language);
     const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
     server.on({
       'GET /api/tasks/:id': ({ params }: { params: { id: string } }) => params.id === 'missing'
@@ -68,9 +70,12 @@ describe('保存和批量操作的结果', () => {
     expect(server.requests('GET /api/tasks/:id')).toHaveLength(5);
     expect(info).toHaveBeenCalledOnce();
     const warning = info.mock.calls[0]![0];
-    expect(warning).toMatch(/4 个连接余额刷新失败.*#1.*HTTP 429.*#2.*#3.*#5.*暂时无法确认/);
-    expect(warning).not.toMatch(/#4|example-private-body/);
-    expect(warning.length).toBeLessThan(300);
+    expect(warning).toMatch(language === 'zh'
+      ? /4 个连接余额刷新失败：.*#1.*HTTP 429.*#2.*#3.*….*1 个连接的初始化需要检查…$/
+      : /Balance refresh failed for 4 connections: .*#1.*HTTP 429.*#2.*#3.*….*Check setup for 1 connection…$/);
+    expect(warning.match(/#\d+/g)).toEqual(['#1', '#2', '#3']);
+    expect(warning).not.toContain('example-private-body');
+    expect(warning.length).toBeLessThan(language === 'zh' ? 300 : 400);
     expect(success).not.toHaveBeenCalled();
     end();
   });

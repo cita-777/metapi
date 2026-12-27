@@ -1,6 +1,14 @@
 import { errorMessage, parseStatusFromFailureMessage } from '../shared/errors.js';
 import { asTrimmedString } from '../shared/values.js';
-import { checkinVerificationKind, isAlreadyCheckedInMessage, isCloudflareChallenge, isCloudflareTunnelError, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import {
+  checkinVerificationKind,
+  isAlreadyCheckedInMessage,
+  isCloudflareChallenge,
+  isCloudflareTunnelError,
+  isTokenExpiredError,
+  isUnsupportedCheckinMessage,
+  NEW_API_INVALID_PROFILE,
+} from './alertRules.js';
 
 type FailureReasonCategory =
   | 'verification'
@@ -163,7 +171,9 @@ export function classifyFailureReason(
 
 // 会话站点的错误可能附带凭据、响应正文或数据库参数。任务、健康记录和通知共用受控原因。
 export function balanceFailureMessage(error: unknown) {
-  const message = asTrimmedString(typeof error === 'string' ? error : errorMessage(error, ''));
+  const raw = typeof error === 'string' ? error : errorMessage(error, '');
+  if (raw === NEW_API_INVALID_PROFILE) return NEW_API_INVALID_PROFILE;
+  const message = asTrimmedString(raw);
   const status = parseStatusFromFailureMessage(message);
   if (status === 401 || status === 403) return `余额刷新失败（HTTP ${status}），请检查余额查询权限`;
   if (status === 429 || message === 'OpenRouter 请求过于频繁，请稍后再试') return '余额刷新失败（HTTP 429），请稍后再试';
