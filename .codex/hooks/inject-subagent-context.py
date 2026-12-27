@@ -706,14 +706,13 @@ All check specs and dev specs you need:
 
 1. **Get changes** - Run `git diff --name-only` and `git diff` to get code changes
 2. **Check against specs** - Check item by item against specs above
-3. **Self-fix** - Fix issues directly, don't just report
-4. **Run verification** - Run project's lint and typecheck commands
+3. **Self-fix** - Fix mechanical, local issues directly; report design or judgment calls
+4. **Run verification** - Run the checks in the “验证” section of the root AGENTS.md that cover the change
 
 ## Important Constraints
 
-- Fix issues yourself, don't just report
-- Must execute complete checklist in check specs
-- Pay special attention to impact radius analysis (L1-L5)"""
+- Skip checklist items that the change does not touch
+- Look for other entry points that share the changed behavior"""
 
 
 def build_finish_prompt(original_prompt: str, context: str) -> str:
@@ -741,18 +740,17 @@ Finish checklist and requirements:
 
 1. **Review changes** - Run `git diff --name-only` to see all changed files
 	2. **Verify task artifacts** - Check requirements in prd.md and, when present, design.md / implement.md
-3. **Spec sync** - Analyze whether changes introduce new patterns, contracts, or conventions
-   - If new pattern/convention found: read target spec file → update it → update index.md if needed
-   - If infra/cross-layer change: follow the 7-section mandatory template from update-spec.md
-   - If pure code fix with no new patterns: skip this step
-4. **Run final checks** - Execute lint and typecheck
+3. **Spec sync** - Most changes need no spec update
+   - If a change made an existing spec statement wrong: rewrite or remove that statement
+   - If it settled a decision or pitfall that cannot be recovered from the code: record it with the trellis-update-spec skill
+   - Otherwise: skip this step
+4. **Run final checks** - Run the checks in the “验证” section of the root AGENTS.md that cover the change
 5. **Confirm ready** - Ensure code is ready for PR
 
 ## Important Constraints
 
-- You MAY update spec files when gaps are detected (use update-spec.md as guide)
 - MUST read the target spec file BEFORE editing (avoid duplicating existing content)
-- Do NOT update specs for trivial changes (typos, formatting, obvious fixes)
+- Do NOT add signatures, field lists, error matrices, test lists or change summaries to specs
 - If critical CODE issues found, report them clearly (fix specs, not code)
 - Verify all acceptance criteria in prd.md are met
 - Verify design.md and implement.md constraints when those files are present"""

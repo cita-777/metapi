@@ -92,6 +92,8 @@ describe('Gemini 请求字段写法', () => {
     expect(normalizeCountTokensRequest({ contents }, model, false)).toEqual({ contents });
     expect(normalizeCountTokensRequest({ generate_content_request: inner }, model, false))
       .toEqual({ generate_content_request: mapped });
+    expect(normalizeCountTokensRequest({ generate_content_request: { model: 'alias' } }, 'models/' + model, false))
+      .toEqual({ generate_content_request: { model } });
     expect(normalizeCountTokensRequest({ generate_content_request: inner }, model, true)).toEqual(mapped);
     expect(normalizeCountTokensRequest({ generateContentRequest: inner, generate_content_request: {} }, model, false))
       .toEqual({ generateContentRequest: mapped });

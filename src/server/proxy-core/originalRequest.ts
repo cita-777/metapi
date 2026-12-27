@@ -78,6 +78,10 @@ type OriginalContext = {
   streamChanged?: boolean;
 };
 
+export function isOriginalRequestApiKey(account: OriginalContext['selected']['account']) {
+  return !hasOauthProvider(account) && isApiKeyConnection(account);
+}
+
 // 按本次请求对象关联，克隆、兼容重试和另一通道不能继承字节。
 const prepared = new WeakMap<ProxyPost, {
   text: string;
@@ -89,10 +93,10 @@ const prepared = new WeakMap<ProxyPost, {
 export function prepareOriginalRequest<T extends ProxyPost>(normal: T, input: OriginalContext): T {
   const { selected, request, downstreamPath, model, requestedModel } = input;
   const { site, account } = selected;
-  if (!site.preserveOriginalContent) return normal;
+  if (!site.preserveOriginalContent || normal.retryReason === 'oauth_refresh') return normal;
   const decision = decideOriginalRequest({
     enabled: site.preserveOriginalContent,
-    apiKey: !hasOauthProvider(account) && isApiKeyConnection(account),
+    apiKey: isOriginalRequestApiKey(account),
     downstreamPath, upstreamPath: normal.path, requestedModel, model,
     retry: !!normal.retryReason,
     session: !!input.session,

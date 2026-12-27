@@ -5,7 +5,7 @@ description: "在本地使用脱敏真实数据库副本验收 V2g 管理端 UI�
 
 # V2g 真实数据本地验收
 
-用于避免仅靠空库或少量示例掩盖真实数据规模下的界面问题。组件与视觉约束见 `src/web/v2g/AGENTS.md`、`src/web/v2g/README.md`、`design.md` 及 `.trellis/spec/frontend/release-ui-build.md`。
+用于避免仅靠空库或少量示例掩盖真实数据规模下的界面问题。组件与视觉约束见 `src/web/v2g/AGENTS.md`、`src/web/v2g/README.md` 及 `.trellis/spec/frontend/release-ui-build.md`。
 
 ## 核心隔离原则
 

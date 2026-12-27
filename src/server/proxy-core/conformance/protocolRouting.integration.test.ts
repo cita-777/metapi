@@ -164,23 +164,18 @@ it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能�
   const post = (path: string, payload: unknown) => fetch(adminUrl + '/api/routes/' + path, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
   });
-  const batch = (options: object) => post('decision/route-wide/batch', { routeIds: [route.id], ...options });
-  const generic = (await (await batch({ persistSnapshots: true })).json()).decisions[route.id];
+  const batch = await post('decision/route-wide/batch', { routeIds: [route.id], persistSnapshots: true });
+  const generic = (await batch.json()).decisions[route.id];
   const counts = await readCounts();
   expect(counts.chat).toEqual({ supported: 1, unknown: 0, unsupported: 1 });
   for (const mode of ['prefer', 'strict', 'default']) {
     await saveMode(mode);
-    const decision = (await (await batch({ protocol: 'chat' })).json()).decisions[route.id];
-    const results = [decision];
     for (const routingStrategy of ['round_robin', 'stable_first', 'weighted']) {
       const preview = await post('preview', { ...draft, route: { ...draft.route, routingStrategy }, protocol: 'chat' });
       expect(preview.status, await preview.clone().text()).toBe(200);
       const simulated = await preview.json();
       if (mode !== 'default') expect(simulated.counts).toEqual({ [channelIds[1]]: 10 });
-      results.push(simulated.decision);
-    }
-    for (const result of results) {
-      const candidate = result.candidates.find((item: { channelId: number }) => item.channelId === channelIds[0]);
+      const candidate = simulated.decision.candidates.find((item: { channelId: number }) => item.channelId === channelIds[0]);
       if (mode === 'default') {
         expect(candidate.eligible).toBe(true);
         expect(candidate.reason).not.toContain('协议');
@@ -193,8 +188,7 @@ it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能�
     }
     expect(await readCounts()).toEqual(counts);
   }
-  expect((await batch({ protocol: 'chat', persistSnapshots: true })).status).toBe(400);
-  expect((await batch({ protocol: 'invalid' })).status).toBe(400);
+  expect((await post('preview', { ...draft, protocol: 'invalid' })).status).toBe(400);
   const [stored] = await db.select().from(schema.tokenRoutes).all();
   expect(JSON.parse(stored.decisionSnapshot!)).toEqual(generic);
   expect(await db.select().from(schema.routeChannels).all()).toEqual(channels);
@@ -833,7 +827,7 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
   const refresh = vi.spyOn(oauth, 'refreshOauthAccessTokenSingleflight');
   try {
     const url = await app.listen({ host: '127.0.0.1', port: 0 });
-    const { model, key, logs } = await harness.fixture('claude', [{ url, sourceModel: 'actual' }]);
+    const { model, key, logs } = await harness.fixture('claude', [{ url, sourceModel: 'actual', preserveOriginalContent: true }]);
     const { db, schema } = await import('../../db/index.js');
     const extraConfig = JSON.stringify({ credentialMode: 'session', oauth: { provider: 'claude', accountId: 'test' } });
     await db.update(schema.accounts).set({ extraConfig, oauthProvider: 'claude' }).run();
@@ -848,6 +842,7 @@ it('严格模式刷新 OAuth 后仍向同一个 Messages 端点发送，日志�
     const [entry] = await logs();
     expect(parseProxyLogMetadata(entry.errorMessage).protocol).toMatchObject({
       upstreamProtocol: 'messages', dispatchCount: 2, retryReasons: ['oauth_refresh'],
+      dispatches: [{ requestBody: 'credentials' }, { retryReason: 'oauth_refresh', requestBody: 'credentials' }],
     });
   } finally {
     refresh.mockRestore();

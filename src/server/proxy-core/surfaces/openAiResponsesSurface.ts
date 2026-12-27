@@ -25,7 +25,7 @@ import {
   recordUpstreamEndpointSuccess,
 } from '../../services/upstreamEndpointRuntimeMemory.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
-import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { executeEndpointFlow, type BuiltEndpointRequest, type EndpointAttemptContext } from '../orchestration/endpointFlow.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import { normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
@@ -385,6 +385,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
       const owner = getProxyResourceOwner(request);
       let normalizedResponsesBody: Record<string, unknown> = {
         ...requestEnvelope.parsed.normalizedBody,
+        // 入站转换已去除空白，策略需要与客户端提交的值比较。
+        service_tier: body.service_tier,
         model: modelName,
         stream: isStream,
       };
@@ -588,7 +590,28 @@ export async function handleOpenAiResponsesSurfaceRequest(
           sitePlatform: selected.site.platform,
           dispatchRequest,
         });
-        const tryRecover = async (ctx: Parameters<NonNullable<typeof endpointStrategy.tryRecover>>[0]) => {
+        const tryRecover = async (ctx: EndpointAttemptContext, sent: BuiltEndpointRequest) => {
+          // compact 已清除 stream。常规兼容候选可能补回该字段，先试一次清理后的请求。
+          if (
+            isCompactRequest
+            && (sent.requestBody === 'original' || sent.requestBody === 'model')
+            && openAiResponsesTransformer.compatibility.shouldRetry({
+              endpoint: ctx.request.endpoint,
+              status: ctx.response.status,
+              rawErrText: ctx.rawErrText,
+              body: ctx.request.body,
+            })
+            && !isDeepStrictEqual(sent.body, ctx.request.body)
+          ) {
+            const retry = { ...ctx.request, retryReason: 'body' as const };
+            const response = await dispatchRequest(retry, ctx.targetUrl);
+            if (response.ok) {
+              return { upstream: response, upstreamPath: retry.path, request: retry, targetUrl: ctx.targetUrl };
+            }
+            ctx.request = retry;
+            ctx.response = response;
+            ctx.rawErrText = await readRuntimeResponseText(response);
+          }
           if (oauth && shouldRefreshOauthResponsesRequest({
             oauthProvider: oauth.provider,
             status: ctx.response.status,
@@ -704,7 +727,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               && built.body.previous_response_id !== normalizedResponsesBody.previous_response_id),
             streamChanged: built.runtime?.stream !== isStream,
             files: selected.site.preserveOriginalContent && !isDeepStrictEqual(beforeFiles, normalizedResponsesBody),
-            policy: serviceTierPolicy.matchedRule,
+            policy: serviceTierPolicy.requiresProcessedBody,
           }),
           dispatchRequest,
           tryRecover,

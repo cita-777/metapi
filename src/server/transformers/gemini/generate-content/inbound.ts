@@ -147,6 +147,11 @@ function normalizeRequest(
   return cloneJsonValue(next);
 }
 
+function countTokensModelName(requested: unknown, actualModel: string): string {
+  const model = actualModel.replace(/^models\//, '');
+  return typeof requested === 'string' && requested && !requested.startsWith('models/') ? model : `models/${model}`;
+}
+
 function normalizeCountTokensRequest(body: unknown, actualModel: string, internalUpstream: boolean): GeminiRecord {
   if (!isRecord(body)) return {};
   const key = fieldName(body, 'generateContentRequest');
@@ -155,12 +160,9 @@ function normalizeCountTokensRequest(body: unknown, actualModel: string, interna
   // 两种输入互斥，指定完整生成请求时忽略外层 contents。模型始终取自已授权的路由。
   const request = normalizeRequest(nested ?? body, actualModel);
   if (nested || request.model !== undefined) {
-    const model = actualModel.replace(/^models\//, '');
-    request.model = typeof request.model === 'string' && request.model && !request.model.startsWith('models/')
-      ? model
-      : `models/${model}`;
+    request.model = countTokensModelName(request.model, actualModel);
   }
   return nested && !internalUpstream ? { [key]: request } : request;
 }
 
-export const geminiGenerateContentInbound = { normalizeRequest, normalizeCountTokensRequest, fieldName, snakeName };
+export const geminiGenerateContentInbound = { normalizeRequest, normalizeCountTokensRequest, countTokensModelName, fieldName, snakeName };

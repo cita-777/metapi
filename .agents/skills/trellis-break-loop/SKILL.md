@@ -1,6 +1,6 @@
 ---
 name: trellis-break-loop
-description: "Deep bug analysis to break the fix-forget-repeat cycle. Analyzes root cause category, why fixes failed, prevention mechanisms, and captures knowledge into specs. Use after fixing a bug to prevent the same class of bugs."
+description: "Deep bug analysis to break the fix-forget-repeat cycle. Analyzes root cause category, why fixes failed, prevention mechanisms, and how to keep it from coming back. Use when the same bug has been fixed more than once, or when the user asks for a retrospective."
 ---
 
 # Break the Loop - Deep Bug Analysis
@@ -58,13 +58,11 @@ What broader problems does this bug reveal?
 
 ### 5. Knowledge Capture
 
-Solidify insights into the system:
+Keep only what will change someone's next decision:
 
-- [ ] Update `.trellis/spec/guides/` thinking guides
-- [ ] Update relevant `.trellis/spec/` docs
-- [ ] Create issue record (if applicable)
-- [ ] Create feature ticket for root fix
-- [ ] Update check guidelines if needed
+- [ ] A type, a drift rule or a test that catches the regression, when one is possible
+- [ ] A spec entry, only when the lesson cannot be enforced that way and the code does not show it
+- [ ] An issue for a root fix that is out of scope here
 
 ---
 
@@ -171,18 +169,8 @@ Never express binary certainty when evidence is incomplete. Use "most likely", "
 
 ---
 
-## After Analysis: Immediate Actions
+## After Analysis
 
-**IMPORTANT**: After completing the analysis above, you MUST immediately:
-
-1. **Update spec/guides** - Don't just list TODOs, actually update the relevant files:
-   - If it's a cross-platform issue → update `cross-platform-thinking-guide.md`
-   - If it's a cross-layer issue → update `cross-layer-thinking-guide.md`
-   - If it's a code reuse issue → update `code-reuse-thinking-guide.md`
-   - If it's domain-specific → update `backend/*.md` or `frontend/*.md`
-
-2. **Sync templates** - After updating `.trellis/spec/`, sync to `src/templates/markdown/spec/`
-
-3. **Commit the spec updates** - This is the primary output, not just the analysis text
-
-> **The analysis is worthless if it stays in chat. The value is in the updated specs.**
+1. Fix the root cause, and check whether the same cause exists elsewhere.
+2. Prefer prevention that runs: a type, a lint or drift rule, or a test that catches the regression.
+3. Write to `.trellis/spec/` only when the lesson cannot be enforced that way and a maintainer could not see it in the code. Use the `trellis-update-spec` skill.

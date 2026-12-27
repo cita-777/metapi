@@ -102,6 +102,10 @@ describe('operations runtime persistence',()=>{
     expect(config.disableCrossProtocolFallback).toBe(true);
     await backup.importBackup({ ...saved });
     expect(readProtocolRoutingMode()).toBe('strict');
+    await runtime.saveRuntimeSettings({ disableCrossProtocolFallback: false }, '127.0.0.1');
+    expect(await runtime.readRuntimeSettings()).toMatchObject({
+      protocolRoutingMode: 'strict', persistedValues: { protocolRoutingMode: 'strict', disableCrossProtocolFallback: false },
+    });
     const preferences = (settings: Array<{ key: string; value: unknown }>) =>
       backup.importBackup({ ...saved, preferences: { settings } });
     await preferences([{ key: 'workspace_name', value: 'legacy' }]);

@@ -24,7 +24,7 @@ const runtimeSettingsFields = z.object({
   proxyErrorKeywords: z.array(str), proxyEmptyContentFailEnabled: flag, proxyTokenMasked: str, globalBlockedBrands: z.array(str), globalAllowedModels: z.array(str),
   pendingFields: z.array(str).default([]), restartRequired: flag.default(false),
 });
-// 只在读取旧版设置时补默认值。局部保存不能给未修改的字段补值。
+// 只在读取设置时补默认值。局部保存不能给未修改的字段补值。
 export const runtimeSettingsSchema = runtimeSettingsFields.extend({
   protocolRoutingMode: runtimeSettingsFields.shape.protocolRoutingMode.default('default'),
   balanceCnyPerUsd: runtimeSettingsFields.shape.balanceCnyPerUsd.default(BALANCE_CNY_PER_USD.default),
