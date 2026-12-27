@@ -1,139 +1,65 @@
-# 代理编排与端点回退
+# 代理编排
 
-## 一次请求中的多次尝试
+一次客户端请求可能包含多次上游尝试。编排层的职责是让客户端只看到一个诚实的结果，同时每次通道尝试各自结算。是否影响通道健康另外判断，客户端取消和总时限不算通道的错。
 
-1. 通过共享入口选择通道，再处理会话绑定和通道租约。对应 `selectSurfaceChannelForAttempt`、`bindSurfaceStickyChannel` 和 `acquireSurfaceChannelLease`（`src/server/proxy-core/surfaces/sharedSurface.ts:113`、`src/server/proxy-core/surfaces/sharedSurface.ts:144`、`src/server/proxy-core/surfaces/sharedSurface.ts:169`）。
-2. 将候选端点交给 `executeEndpointFlow`。普通失败经过恢复和失败回调后，若已到最后一个端点、禁用跨协议回退、策略要求中止或未允许降级，就返回失败（`src/server/proxy-core/orchestration/endpointFlow.ts:103`、`src/server/proxy-core/orchestration/endpointFlow.ts:174`、`src/server/proxy-core/orchestration/endpointFlow.ts:221`）。
-3. OAuth 刷新恢复复用 `trySurfaceOauthRefreshRecovery`。恢复成功后，成功回调应收到恢复后的请求元数据；回调本身失败不改变路由结果（`src/server/proxy-core/surfaces/sharedSurface.ts:274`、`src/server/proxy-core/orchestration/endpointFlow.test.ts:298`、`src/server/proxy-core/orchestration/endpointFlow.test.ts:329`）。
-4. 通过 `recordProxyAttemptSuccess` 或 `recordProxyAttemptFailure` 记录尝试，公共字段与用量交给 [日志和计费](logging-guidelines.md)（`src/server/proxy-core/surfaces/sharedSurface.ts:402`、`src/server/proxy-core/surfaces/sharedSurface.ts:429`）。
+入口：[sharedSurface.ts](../../../src/server/proxy-core/surfaces/sharedSurface.ts) 管选通道和记录成败，[endpointFlow.ts](../../../src/server/proxy-core/orchestration/endpointFlow.ts) 管同一通道内的端点回退，[proxyRetryPolicy.ts](../../../src/server/services/proxyRetryPolicy.ts) 管能不能再试。
 
-## 对话协议与模型列表
+## 重试和回退
 
-`readProtocolRoutingMode()` 是策略的唯一读取入口，当前固定返回 `default`。`withConversationProtocol` 只为 Chat、Messages、Responses 和 Gemini 注入请求上下文。Messages 和 Gemini 的计数动作、Responses compact 沿用所属协议。WebSocket 每轮重新取策略，预览、上轮通道复用和内部 HTTP 转发复用当轮上下文。旧 Completions、向量、图像、搜索、视频等入口不读取此策略。
+- 先看请求是否已经终止，再看错误值不值得重试。模型不支持或通道不兼容时换通道可能有用，请求结构有问题时应该停下。有副作用的请求能不能重发，由各入口决定。
+- 三件事分开判断：换端点、换通道、是否影响健康。命中限流规则时停止同站的跨协议回退，但仍可以换 API 地址或换通道。
+- 流读取失败只有在还没发送响应头时才能交回重试。
+- 上游返回的 408 不等于本地的首字节超时，两者的回退规则不同。
+- 重试、路由健康和站点端点共用 [failureVocabulary.ts](../../../src/server/proxy-core/orchestration/failureVocabulary.ts) 的失败词汇。改匹配规则时三处一起核对，不要各写一份。
+- OAuth 刷新成功后在原端点重建请求，成功记录使用恢复后的请求信息。记录回调自身失败不能改变路由结果。
 
-端点先满足文件、前文和工具配对限制，再应用运行时顺序。优先模式将可用的同协议端点移到首位，严格模式只保留同协议端点。OAuth 刷新在原端点重建请求。`disableCrossProtocolFallback` 限制跨端点回退，不能决定首个端点。严格模式无候选时返回含协议名称的 503，按无通道规则记零次派发。回归见 `proxy-core/conformance/protocolRouting.integration.test.ts`。
+## 对话协议优先
 
-Gemini 列表从可见路由、密钥允许的模型、已发现模型和启用通道上显式填写的 `sourceModel` 收集候选。只保留具体模型名，排除通配模式、正则和搜索伪模型。来源名须作为下游请求重新匹配路由且有可用通道，才能用于选择来源和生成本地列表。精确路由为派发回填的名称不作为额外候选。逐个核对密钥权限，同批模型复用授权路由的对外名称，翻页和刷新后重新核对。
+选路支持优先或只使用同协议的端点，但还没有开放给用户：`readProtocolRoutingMode()` 目前固定返回 `default`。策略只从这个函数读取，只作用于四种对话协议；向量、图像、搜索、视频和旧 Completions 不受影响。
 
-首次自动选择时，`TokenRouter.getAvailableModels` 与 `TokenRouter.selectModelListSource` 复用批量加载的路由和通道快照，按 `supportsPublicGeminiModelList` 区分平台。优先在全部候选路由中选择可用的原生列表通道，再考虑兼容站点和使用内部发现接口的账户通道。查找来源不得提前消耗其他通道的轮询或加权选择。指定通道和已有游标直接校验原通道，不参与平台优先排序。
+- 文件、前文和工具配对的限制先于协议偏好。
+- 优先模式调整顺序，严格模式只保留同协议端点，没有候选时返回 503，不派发请求。
+- `disableCrossProtocolFallback` 只限制失败后的回退，不能决定首个端点。
+- WebSocket 每一轮重新读取策略，同一轮里的预览、通道复用和内部 HTTP 转发共用这份结果。
 
-仅自动选择来源的首页请求，在首次选不到来源或本地列表为空时调用一次 `routeRefreshWorkflow.refreshModelsAndRebuildRoutes()`，然后重新计算候选并选择来源。仍无可用模型时返回 503。指定通道、翻页、原生列表成功返回和上游失败后的换通道均不触发刷新。上游失败沿用原尝试上限。回归见 `proxy-core/conformance/geminiModelList.integration.test.ts`。
+选通道时的分档规则见[账号与路由](account-routing-contracts.md#选路)。
 
-每个进程最多保留 1024 个随机游标，10 分钟到期。游标绑定密钥、API 版本、模型、通道、账号身份和凭据摘要，原生请求还固定 API 地址。翻页通过 `TokenRouter.selectPreferredChannel` 复核原账号。OAuth 路由单元只允许首页选中的成员，成功和拒绝均不推进通道或成员的轮询。无效游标返回 400。来源不可用、原成员停用或冷却、身份或凭据变化时返回 503，不换来源。
+## Gemini 模型列表
 
-兼容站点与账户通道的本地列表在首页确定可见名称的顺序。同一次分页的游标共享这一份名称数组，后续页按原位置划定范围，只复核本页名称的目录来源、当前权限和可用性。通配路由仍能匹配某个名称时，也要确认密钥、路由、通道或发现记录仍列出该名称。已不可见的名称跳过，不从下一页补位，新增名称等下次读取首页再展示。只要后面还有名称，即使本页为空也返回后续游标。
+- 列表只含当前密钥能实际调用的具体模型名，不含通配、正则和搜索用的伪模型。
+- 查找列表来源不能消耗其他通道的轮询或加权机会。
+- 首页自动选择来源时，找不到来源最多触发一次模型刷新；指定通道、翻页和上游失败都不触发。
+- 翻页游标绑定首页的密钥、通道、账号身份和凭据。来源不可用或身份变化时返回 503，不能悄悄换来源，否则用户会看到两份清单拼在一起。
+- 每一页重新核对权限。已不可见的名称直接跳过，不从下一页补位，空页也可以带后续游标。
+- 上游对分页参数报错时原样返回，不计通道失败。地区、计费等前置条件错误和失效的 Key 仍计入失败。
 
-原生列表只转发 `pageSize` 和本地游标对应的上游 `pageToken`，保留通过过滤的模型条目的全部字段，空页保留上游给出的后续游标。带有分页参数时，按 `proxyRetryPolicy.isProxyRequestParameterError` 识别上游的 400、422 参数错误（含上游游标失效），原样返回状态码和错误正文，不记通道失败、不触发冷却或换通道。
+## 请求解压
 
-上游返回 400 且 `error.status` 为 `FAILED_PRECONDITION` 时，地区或计费等前置条件错误计入通道失败。首页按原重试策略换通道，翻页保留来源并返回上游错误。`INVALID_ARGUMENT` 中明确的 `API_KEY_INVALID` 仍按鉴权失败处理。其他鉴权失败、限流、5xx、网络错误和未带分页参数的请求沿用原失败处理。
+转发类接口的 JSON POST 接受压缩正文，处理在 [requestDecompression.ts](../../../src/server/proxy-core/requestDecompression.ts)。顺序很重要：
 
-## 读取响应
+1. 先鉴权，设置了并发上限时再排队，最后才创建解码器。未授权的请求和排不上队的请求都不应该消耗解压资源。
+2. 上传结束后重新鉴权。期间密钥被停用、过期、额度耗尽或换了归属时，拒绝请求，不转发、不计次。
+3. 原始输入和每一层解压输出分别受正文上限约束。数据损坏、截断或尾部有多余内容时，即使已经得到完整 JSON 也拒绝。
 
-- 整体读取上游正文用 `readRuntimeResponseText`，包括失败正文。流式读取可用 `getRuntimeResponseReader`。见 `src/server/proxy-core/executors/types.ts:138`、`src/server/proxy-core/executors/types.ts:237` 和 `proxy-surface-body-read`（`scripts/dev/repo-drift-check.ts:363`）。
-- 本地观察到首字节超时且仍有候选时，单独处理回退开关。不要把上游 HTTP 408 当作本地计时器触发。见 `src/server/proxy-core/orchestration/endpointFlow.ts:161`、`src/server/proxy-core/orchestration/endpointFlow.first-byte-timeout.test.ts:87` 和 `src/server/proxy-core/orchestration/endpointFlow.first-byte-timeout.test.ts:124`。
-- Codex 请求头和会话处理沿用提供方配置与共享请求头工具。WebSocket 传输集中在 `src/server/proxy-core/runtime/codexWebsocketRuntime.ts:7`，职责见 `AGENTS.md:39`。
-
-## 下游 JSON 请求解压
-
-### 范围
-
-仅在 `proxyRoutes` 的转发类 POST 路由接入，复用 `isManagedProxySurface`。管理端、文件、图像变体、multipart 和 WebSocket 升级沿用原路径。
-
-### 入口
-
-`proxyAuthMiddleware` 在 `onRequest` 鉴权。带编码的 JSON 请求在 `preParsing` 处理，沿用 Fastify 的 JSON 解析器和原型键策略。`preValidation` 处理头部后，`consumeDeferredProxyRequest` 用首次通过的令牌重新鉴权，再比对来源和密钥 ID。两者都一致时采用最新策略，托管密钥才计一次。
-
-若上传期间令牌改绑，先检查新密钥。停用、过期或额度耗尽时返回对应鉴权错误（如 403）。新密钥通过鉴权后，若身份与首次鉴权不同则返回 401。两种情况均不计次、不转发。
-
-配置了 `proxyGlobalConcurrencyLimit` 或 `proxyRequestTimeoutSec` 时，`beginEncodedRequest` 在创建解码器之前申请逻辑请求名额并开始计时。处理器复用该请求及其截止时间，接收复查后的鉴权上下文。两项均关闭或没有编码头时，仍从处理器开始管理生命周期。WebSocket 转 HTTP 的内部请求复用外层生命周期和鉴权结果。
-
-### 字节与头部
-
-`Content-Type: application/json` 有编码时，复用 `shared/contentEncoding.ts` 的解析与解码器选择。`Content-Encoding: identity` 不创建解码器，只删除 `Content-Encoding`，保留原有的 `Transfer-Encoding` 和 `Content-Length`。
-
-实际解码时按逆序流式处理，原始输入和每层输出各自受 `request.routeOptions.bodyLimit` 限制。返回流的 `receivedEncodedLength` 用于核对上传长度。仅在实际解码成功后清除 `Content-Encoding` 和 `Transfer-Encoding`，按解码后的字节数更新 `Content-Length`。
-
-调试会话和每次上游尝试共用 `serializeTraceRequestHeaders`，在截断和写库前过滤 `X-Metapi-*` 及凭据类请求头。与协议头透传共用 `shared/headers.ts` 的 `isCredentialHeader`，忽略大小写，覆盖 `Authorization`、`Cookie` 及带协议前缀的密钥和令牌。调试地址和路径中的 `key` 查询值清空，保留其余参数。只处理写入副本，转发内容不变，历史记录沿用过期清理。
-
-### 校验与错误
-
-| 条件 | 结果 |
-| --- | --- |
-| 未通过鉴权 | 保留鉴权错误，不创建解码器 |
-| 全局并发名额已满 | 创建解码器前返回 429 |
-| 上传或解压达到总截止时间 | 返回 504，停止解码，关闭未收完正文的连接 |
-| 密钥已停用、过期或额度耗尽 | 403，不转发、不计次 |
-| 复查鉴权通过，但令牌来源或密钥 ID 变化 | 401，不转发、不计次 |
-| 编码未知 | 415 |
-| 超过 4 层或任一层超出字节限制 | 413，停止全部解码流 |
-| 压缩数据损坏、截断、尾部杂数据或 JSON 无效 | 400 |
-| 客户端中途断开 | 销毁解码流，释放缓冲区 |
-
-鉴权错误沿用鉴权中间件格式。正文、并发和超时错误调用 `proxyErrorPayload` 按路由返回 OpenAI、Messages 或 Gemini 格式。解析失败不扣次数、不进入选路和计费。
-
-### 示例
-
-`Content-Encoding: gzip, zstd` 先解 zstd 再解 gzip。省略编码沿用原始流。`identity` 不创建解码器。缺少 gzip 尾部校验的请求即使已产出完整 JSON 也必须拒绝。
-
-### 回归
-
-用 `proxy-core/requestDecompression.integration.test.ts` 在并发上限为 1 时核对名额释放、截止时间、密钥归属与策略更新。用 `proxy-core/conformance/requestDecompression.integration.test.ts` 对比四协议的模拟上游正文、调试头和结算结果。用 `services/proxyDebugTraceStore.test.ts` 核对调试记录和截断预览。
-
-### 流生命周期
-
-不要把原始 HTTP 请求直接放入 `pipeline`，否则出错时可能在返回协议错误前关闭连接。用 `payload.pipe(input)` 连接独立的限长流，在管道结束时解绑，客户端断开或超时时主动销毁管道。未进入处理器时，在响应完成或连接关闭后释放名额。已进入处理器时，等处理器和响应都结束后释放一次。
+正文错误按路由返回对应协议的格式。不要把原始 HTTP 请求直接放进 `pipeline`，否则出错时可能在返回错误前就关闭连接。
 
 ## 同协议保留原始请求
 
-### 范围与入口
+- 站点默认关闭。只有普通 API Key 调用相同对话协议的相同动作时，才能保留解压后的原文。生成和计数即使协议相同也不能混用。
+- 用户的改写规则和服务等级策略优先。命中规则、解析文件改变了正文，或需要续接会话、转换协议或流式形态时，使用处理后的请求。
+- 原文只用于本次首发。重发必须从处理后的请求开始，避免再次发出上游已拒绝的内容。换通道、地址或端点时重新判断。
+- 映射模型时按 JSON 结构定位并只替换模型值。全局替换会误改消息，重新序列化会改变其他字段的写法。位置不唯一时放弃原文。
+- 发送前再核对路径、请求头和正文，包括嵌套值。请求被复制或修改后，序列化当前对象，避免原文覆盖后续改动。
+- 客户端标识按实际协议透传。下游凭据、Cookie 和计费项目头不能随原文转发，上游鉴权由站点凭据重建。
+- 不为计量补参数。上游没有报告且无法补查时，[用量与费用](logging-guidelines.md#用量与费用)记为未知，不能填零。
+- 解析时还不知道会选中哪个站点。只要有一个站点开启，就会暂存候选请求的原文，大请求并发时会增加内存峰值。
 
-站点的 [`preserveOriginalContent`](../frontend/requests-and-state.md#站点原始内容开关) 默认关闭。只覆盖普通 API Key 的 Chat、Responses（含 compact）、Messages（含 count_tokens）与公开 Gemini（含 countTokens）。不调整候选顺序或响应转换。
+## 请求头与客户端标识
 
-`registerOriginalRequestCapture(conversations)` 只挂到这四组路由。继续走鉴权、限额、解压、Fastify 默认 JSON 解析器、协议校验、选路和策略。先构造正常请求，再由 `prepareOriginalRequest(normal, context)` 调用纯函数 `decideOriginalRequest(input)`。输入包括本轮真实路径、凭据类型、策略与会话要求、流式形态、文件变化、原始文本和解析对象。结果是 `original`、`model` 及对应的文本和对象，或不保留的原因。
-
-### 正文处理与回退
-
-| 环节 | 分类 | 行为 |
-| --- | --- | --- |
-| 字段规则 default、defaultRaw、override、overrideRaw、filter，Chat 和 Responses 服务等级规则 | 用户策略 | 命中规则或策略删除、规范化非空的 `service_tier` 时用正常请求。未命中且值不变、缺失或为 `null` 时可保留原文。禁止的服务等级仍返回 400 |
-| 联网搜索模拟、文件上传引用与内联文件解析 | 业务处理 | 搜索模拟沿用既有分支。文件解析有改动时发解析结果，解析失败仍返回原错误 |
-| 实际端点转换、登录或 OAuth、内部 Gemini、WebSocket、会话续接、强制流式 | 必需的协议或会话处理 | 使用正常请求。按本次动作区别生成、计数、压缩上下文与流式生成 |
-| 根据上游能力删改参数，规范化推理配置、工具、图片、空白和未知字段 | 兼容性清洗 | 保留客户端输入。包括 Messages 思考展示、签名、缓存控制及 beta，Responses 的 include、store、工具与缓存键，Gemini 的 generationConfig 和思考配置。当前没有独立的模型推理强度后缀改写 |
-| 补充会话或提示缓存键 | 兼容性补充 | 不额外补键。必须为续接推导 previous_response_id 时按会话处理 |
-| Chat 流式用量参数 | 计量 | 保留显式 stream_options，不补 include_usage。上游未报告且无法补查时，日志记 unknown，用量和费用为空 |
-| 模型映射 | 局部替换 | 仅改顶层 model 值。公开 Gemini 改路径，计数请求同步替换 `generateContentRequest` 或 `generate_content_request` 中已有的 model。两种写法并存时用正常请求 |
-| 上游拒绝后的兼容重发 | 恢复 | 沿用既有重发条件。compact 原文被拒且与正常正文不等价时，先发清理过的正常请求，仍失败再走既有候选。新通道、地址和端点单独判定 |
-
-### 字节、生命周期与发出前校验
-
-只为候选路由接收解压后的缓冲区。解析前解码为文本，UTF-8 有效且缓存中至少一个站点开启时，按请求在 WeakMap 中保留该字符串。未选路前无法确定站点，混用开关的实例也会保留可能走到开启站点的请求。响应完成或上传中断时删除，发送候选只消费一次。正文为 n 字节时，解析阶段有临时缓冲区，保留文本、映射产生的新文本及发送核验的短期解析对象各为 O(n)。大图片请求和并发会放大峰值。
-
-`patchOriginalModel` 按 JSON 结构跳过字符串与子树，解码键名，单独编码替换值。重复目标键、非法 UTF-8、位置不明或原文不可用时走正常路径。JSON 无效仍由原解析器拒绝。禁止全局替换模型名，也不能把正文字符串作为可随对象展开复制的属性。通过 `serializeProxyRequest(attempt)` 发送，校验对象身份、重试标记、路径、头和正文深层值。修改或复制后只序列化当前对象。
-
-### 请求头与查询
-
-`buildOriginalRequestHeaders` 先用 `withoutConnectionHeaders` 排除连接指名字段，再按实际协议复用常规流程的提取函数。只采纳客户端显式传入的标识，不复制提供方补出的默认身份。四种协议都接受 `User-Agent`、`Accept`、`Accept-Language`。
-
-| 原样请求 | 通用头之外的客户端字段 |
-| --- | --- |
-| Chat | 沿用常规 Chat 的 `extractSafePassthroughHeaders`，包括 `conversation-id`、`conversation_id`、`session-id`、`session_id`、`openai-beta`、`originator`、`x-codex-beta-features`、`x-codex-turn-metadata` 和 `x-codex-turn-state`。不扩展到组织、项目或整个 SDK 前缀 |
-| Responses 与 compact | 在 Chat 范围上复用 `extractResponsesPassthroughHeaders` 的 `openai-*`（含组织与项目）、`x-openai-*`、`chatgpt-*` 和 `x-stainless-*`。复用 `extractCodexResponsesIdentity` 和 `extractCodexPassthroughHeaders` 保留线程、请求、窗口、父线程、子任务、版本、计时与两个 exclude 字段 |
-| Messages 与 count_tokens | `extractClaudePassthroughHeaders` 提取 `anthropic-*`、`x-claude-*`、`x-stainless-*` 和显式 `x-app`。原样模式不合并默认 beta，不导入 OpenAI 或 Codex 会话字段 |
-| 公开 Gemini 与 countTokens | 仅补充客户端提供的 `x-goog-api-client`。不能把客户端计费项目 `x-goog-user-project` 交给站点凭据使用 |
-
-协议前缀须经 `isPrivateProtocolHeader` 排除凭据和来源地址。去掉下游鉴权、Cookie、内部头及逐跳头，用上游凭据重建 Bearer、x-api-key 或 Gemini key。默认 JSON 内容类型，Messages 缺少版本时用 `2023-06-01`。保留 Messages 的布尔 beta 及公开 Gemini 的 alt、fields、prettyPrint、$.xgafv。站点自定义头保持原优先级，长度、编码和连接由实际发送层生成。
-
-用 `conformance/originalRequest.integration.test.ts` 对四个主入口和三个附属动作各发送一对开关对照请求，核对真实上游收到的同协议标识及值，检查其他协议字段、计费项目和私有字段未透传。用 `services/upstreamRequestBuilder.test.ts` 检查无标识和混合大小写的 Connection 指名字段。
-
-### 示例与回归
-
-普通 API Key 直连同协议可保留首尾空白。默认关闭时使用既有序列化。首发 400 且允许恢复时，第二次不可沿用原文字节。用 `originalRequest.test.ts` 覆盖判定、扫描、凭据变化、深层变更和释放。用 `conformance/originalRequest.integration.test.ts` 核对真实 HTTP 两轮对话、四协议开关对照、gzip、zstd、并发、换通道、兼容重发、缺失用量、头和日志。以模拟上游收到的解压正文 SHA-256 为准。
-
-## 客户端标识与用量
-
-- 在选择透传字段、推导 OAuth 客户端标识和会话之前，使用 `shared/headers.ts` 的 `withoutConnectionHeaders` 移除下游 `Connection` 及其声明的逐跳字段。空值也移除该头。按逗号拆分所有值，忽略大小写和两侧空白。WebSocket 直连和回退到 HTTP 共享过滤结果。代理随后生成的鉴权、版本、内容类型和连接头不受下游声明影响。回归见 `shared/headers.test.ts`、`services/upstreamRequestBuilder.test.ts` 和 `responses.codex-oauth.test.ts`。
-- Responses WebSocket 每轮复验握手密钥。回退到 HTTP 时丢弃原来的 `Authorization`、`x-api-key`、`x-goog-api-key` 和握手中的正文编码、长度、类型及传输编码头，固定使用不带查询参数的 `/v1/responses`。只注入本轮 `currentAuth.token`，使 HTTP 中间件继承当前策略和计费身份。注入的凭据和内部传输标记不能进入调试记录或发往上游。见 `responsesWebsocketSurface.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 的双密钥测试。
-- `buildUpstreamEndpointRequest` 和 `buildClaudeCountTokensUpstreamRequest` 只在下游 `User-Agent` 以 `claude-cli/` 开头时采用该值和非空的 `x-app`。未提供应用名时保留 `cli`，其他客户端沿用默认标识。Claude OAuth 和 API Key 分别使用账户生成的 `Authorization` 和 `x-api-key`。协议前缀不能放行凭据、Cookie 或网络来源。
-- `extractCodexResponsesIdentity` 只为 Responses 选取线程、请求、窗口、父线程及子任务标识。不能放行整个 `x-codex-*`。客户端显式提供 `session-id` 时，Codex 运行时同时保留该拼写和已有的 `Session_id`，仍按原会话优先级取值。用 `services/upstreamRequestBuilder.test.ts` 验证普通 Responses 和 Codex 两条路径。
-- 站点请求头在 `withSiteRecordProxyRequestInit` 或 `withSiteProxyRequestInit` 合并。默认请求值优先，仅 `customHeadersOverrideRequestHeaders` 开启时站点值优先。见 `services/siteProxy.test.ts`。
-- `chatSurface` 以 `hasProxyUsagePayload` 确认上游报告过用量，`getStreamUsage()` 返回同一次尝试经 `mergeProxyUsage` 聚合的计数。不要从下游 SSE 反推计费，也不要把初始零值当作上游报告。输出顺序见[协议转换](transformers.md#chat-响应和流式用量)。
+- 透传之前先移除下游 `Connection` 及其声明的逐跳字段。代理自己生成的鉴权、版本和连接头不受下游影响。
+- 透传名单不能放行凭据、Cookie 和网络来源，也不能整体放行 `x-codex-*`。
+- 常规转发 Messages 时，`User-Agent` 以 `claude-cli/` 开头才沿用它和 `x-app`。保留原文时可以沿用客户端显式提供的标识。两者都不能当作身份证明。
+- 站点自定义请求头默认不覆盖请求里已有的值，除非站点开启了覆盖。
+- Responses WebSocket 每轮重新验证密钥。回退到 HTTP 时丢弃握手里的凭据和正文相关头，只注入本轮的身份，这样策略和计费都算在当前密钥上。注入的凭据和内部标记不能进入调试记录或发往上游。
+- 调试记录在截断和写库之前过滤凭据头、`X-Metapi-*` 和地址里的 `key` 参数，只处理写入的副本。
+- Codex 的默认版本和 User-Agent 由转发和额度探测共用 [codexClientIdentity.ts](../../../src/server/shared/codexClientIdentity.ts)，请求始终保留 `store=false`。
