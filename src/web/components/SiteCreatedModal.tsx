@@ -1,9 +1,11 @@
+import { usesManagementKey } from '../domain/modelKey.js';
 import CenteredModal from './CenteredModal.js';
 import { getSiteInitializationPreset } from '../../shared/siteInitializationPresets.js';
 
 type NextStepChoice = 'session' | 'apikey' | 'later';
 
 type Props = {
+  platform?: string | null;
   siteName: string;
   initializationPresetId?: string | null;
   initialSegment?: 'session' | 'apikey';
@@ -13,13 +15,15 @@ type Props = {
 
 export default function SiteCreatedModal({
   siteName,
+  platform,
   initializationPresetId,
   initialSegment = 'session',
   onChoice,
   onClose,
 }: Props) {
   const preset = getSiteInitializationPreset(initializationPresetId);
-  const apiKeyFirst = initialSegment === 'apikey';
+  const managed = usesManagementKey(platform ?? preset?.platform);
+  const apiKeyFirst = managed || initialSegment === 'apikey';
   const helperText = preset?.description
     || (apiKeyFirst
       ? '该平台更适合直接通过 Base URL + API Key 接入，后续再补模型初始化。'
@@ -47,6 +51,7 @@ export default function SiteCreatedModal({
           <button onClick={() => onChoice('later')} className="btn btn-ghost">
             稍后配置
           </button>
+          {managed && <button onClick={() => onChoice('session')} className="btn btn-ghost">添加管理 Key</button>}
           {!apiKeyFirst && (
             <button
               onClick={() => onChoice('apikey')}

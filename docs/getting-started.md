@@ -127,8 +127,8 @@ npm run dev
 - 填写站点名称（自己想怎么取就怎么取）和 URL
 - 按你手上的上游形态选择：
   - 有后台面板：`new-api`（含 AnyRouter） / `sub2api`
-  - 通用兼容接口：`openai` / `claude` / `gemini` / `cliproxyapi` / `orcarouter` / `cheaperinference` / `nodecode`
-  - 官方入口：直接在下拉里选对应**官方预设**，例如阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot，MiniMax，ModelScope，OrcaRouter，无限星河，Cheaper Inference，Nodecode
+  - 通用兼容接口：`openai` / `claude` / `gemini` / `cliproxyapi` / `openrouter` / `orcarouter` / `cheaperinference` / `nodecode`
+  - 官方入口：直接在下拉里选对应**官方预设**，例如阿里云 / 智谱 / 豆包 Coding Plan，DeepSeek，Moonshot，MiniMax，ModelScope，OpenRouter，OrcaRouter，无限星河，Cheaper Inference，Nodecode
 - 平台通常可自动检测；如果因为防护页、反向代理或特殊路径导致检测失败，再手动选择。
 - 可选是否开启系统代理，方便国内机器访问国外中转站。
 - 可选站点权重，站点权重越大，路由将更加频繁使用这个站点的模型。
@@ -175,6 +175,7 @@ npm run dev
 适合这一分支的平台：
 
 - `openai`
+- `openrouter`
 - `orcarouter`
 - `cheaperinference`
 - `nodecode`
@@ -182,6 +183,10 @@ npm run dev
 - `gemini`
 - `cliproxyapi`
 - 所有官方预设（Coding Plan、DeepSeek、Moonshot、MiniMax、ModelScope、无限星河等）
+
+**使用 OpenRouter 时**，选择 OpenRouter 预设即可自动填写 `https://openrouter.ai/api/v1`。有普通 API Key 时直接填写，保存后自动发现模型并尝试查询余额。
+
+如果只有管理 Key，请选择「管理 Key」。默认勾选「自动创建模型 Key」，保存时会在你的 OpenRouter 账号中创建一个名为 `metapi` 的 Key。可以填写美元消费限额，留空表示不限。取消勾选后仍可查余额，需要转发时再到「账号令牌」新建或粘贴模型 Key。详见 [OpenRouter 接入说明](./upstream-integration.md#openrouter)。
 
 #### 2C. Provider 原生授权：走 OAuth 管理
 

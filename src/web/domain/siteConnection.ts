@@ -1,9 +1,27 @@
 import type { ManagementSite } from '../../shared/managementResources.js';
-import { getSiteConnectionModes } from '../../shared/siteConnectionModes.js';
-import { detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
+import { getSiteConnectionModes, usesManagementKey } from '../../shared/siteConnectionModes.js';
+import { detectPlatformByUrlHint, OPENROUTER_URL } from '../../shared/platformIdentity.js';
 
 export type SiteTarget = Partial<Pick<ManagementSite, 'platform' | 'url' | 'oauthProvider' | 'connectionModes'>>;
 export type OrdinaryMode = NonNullable<ManagementSite['connectionModes']>[number];
+
+/** 预设和平台选择共用。只有表单自动填入的地址可被替换，手填的相同地址也要保留。 */
+export function sitePlatformFields(
+  current: { platform: string; url: string; urlAutoFilled?: boolean },
+  platform: string,
+  creating: boolean,
+  presetUrl?: string,
+) {
+  const managed = creating && usesManagementKey(platform);
+  const url = presetUrl ?? (managed ? OPENROUTER_URL : '');
+  const canFill = !current.url.trim() || current.urlAutoFilled;
+  const clearDefault = !platform || usesManagementKey(current.platform);
+  return {
+    platform,
+    ...(canFill && (url || clearDefault) ? { url, urlAutoFilled: !!url } : {}),
+    ...(managed ? { externalCheckinUrl: '', checkinPreset: 'auto' } : {}),
+  };
+}
 
 /** 服务端按注册的提供方和站点地址匹配，旧响应仅复用已有的识别规则。 */
 export function siteProvider(site: SiteTarget): string | null {

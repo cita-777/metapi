@@ -22,7 +22,7 @@ describe('resolveProxyLogBilling', () => {
     const usage = { promptTokens: 215101, completionTokens: 466, totalTokens: 215567 };
     const result = await resolveProxyLogBilling({
       site: { id: 1, url: 'https://example.test', platform },
-      account: { id: 2 }, modelName: 'gpt-5.4',
+      account: { id: 2, extraConfig: null }, modelName: 'gpt-5.4',
       parsedUsage: { ...usage, cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: null },
       resolvedUsage: { ...usage, recoveredFromSelfLog: true, estimatedCostFromQuota: recovered, selfLogBillingMeta: null },
     });
@@ -61,6 +61,7 @@ describe('resolveProxyLogBilling', () => {
       },
       account: {
         id: 2,
+        extraConfig: null,
       },
       modelName: 'claude-haiku-4-5-20251001',
       parsedUsage: {

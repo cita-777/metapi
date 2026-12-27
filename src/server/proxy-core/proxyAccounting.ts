@@ -201,6 +201,7 @@ export async function resolveAttemptBilling(input: AttemptBillingInput) {
     const { estimatedCost, billingDetails } = await resolveProxyLogBilling({
       site: selected.site,
       account: selected.account,
+      tokenValue: selected.tokenValue,
       modelName,
       parsedUsage: input.parsedUsage,
       resolvedUsage: usage,
@@ -217,7 +218,7 @@ export async function resolveAttemptBilling(input: AttemptBillingInput) {
   if (surface === 'search') return { ...ZERO_PROXY_TOKENS, estimatedCost: 0 };
 
   const estimate = () => estimateProxyCost({
-    site: selected.site, account: selected.account, modelName, ...ZERO_PROXY_TOKENS,
+    site: selected.site, account: selected.account, tokenValue: selected.tokenValue, modelName, ...ZERO_PROXY_TOKENS,
   });
   const estimatedCost = surface === 'images'
     ? await runProxyBestEffort(surface, 'estimate proxy cost', estimate) ?? 0

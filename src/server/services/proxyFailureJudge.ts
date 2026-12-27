@@ -1,4 +1,5 @@
-import { isRecord } from '../shared/values.js';
+import { isNonEmptyString as hasNonEmptyString, isRecord } from '../shared/values.js';
+import { hasChatRefusalOrAudio } from '../transformers/shared/messageText.js';
 import { config } from '../config.js';
 import { pullSseDataEvents } from './proxyUsageParser.js';
 
@@ -26,10 +27,6 @@ function toNonNegativeInt(value: unknown): number {
   return Math.max(0, Math.trunc(n));
 }
 
-function hasNonEmptyString(value: unknown): boolean {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
 function hasToolCallLike(value: unknown): boolean {
   if (!value) return false;
   if (Array.isArray(value)) return value.length > 0;
@@ -52,7 +49,7 @@ function hasCompletionContentFromChoice(choice: any): boolean {
     }
   }
 
-  if (hasNonEmptyString(message?.refusal)) return true;
+  if (hasChatRefusalOrAudio(message)) return true;
   if (hasToolCallLike(message?.tool_calls)) return true;
   if (hasToolCallLike(message?.toolCalls)) return true;
   if (hasToolCallLike(message?.function_call)) return true;
@@ -65,7 +62,7 @@ function hasCompletionContentFromChoice(choice: any): boolean {
 
   const delta = choice?.delta;
   if (hasNonEmptyString(delta?.content)) return true;
-  if (hasNonEmptyString(delta?.refusal)) return true;
+  if (hasChatRefusalOrAudio(delta)) return true;
   if (hasToolCallLike(delta?.tool_calls)) return true;
   if (hasToolCallLike(delta?.toolCalls)) return true;
   if (hasToolCallLike(delta?.function_call)) return true;

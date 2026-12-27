@@ -1,15 +1,21 @@
+import { getAdapter } from './platforms/index.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
-import { withSiteProxyRequestInit } from './siteProxy.js';
+import { runOutsideLogicalRequest } from '../proxy-core/logicalRequestLifecycle.js';
+import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
+import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { prefersNewApiSessionCookie } from './platforms/newApiProtocol.js';
 import { readNewApiPanelJson } from './platforms/newApiShield.js';
 
 const PRICE_CACHE_TTL_MS = 10 * 60 * 1000;
 const PRICE_CACHE_FAILURE_TTL_MS = 60 * 1000;
+const MAX_FAILED_PRICING_KEYS_PER_ACCOUNT = 64;
 const PRICING_FETCH_TIMEOUT_MS = 8_000;
 const DEFAULT_GROUP = 'default';
 const MIN_ROUTING_REFERENCE_COST = 1e-6;
@@ -19,14 +25,25 @@ const ROUTING_REFERENCE_USAGE = {
   totalTokens: 1_000_000,
 };
 
-export interface PricingModel {
-  modelName: string;
-  quotaType: number;
+export interface TokenPricing {
   modelRatio: number;
   nonInputModelRatio?: number;
   completionRatio: number;
   cacheRatio?: number;
   cacheCreationRatio?: number;
+  /** 输入免费时其余价格无法用相对输入的倍率表达，保留美元单价。 */
+  directPrices?: {
+    outputPerMillion: number;
+    cacheReadPerMillion?: number;
+    cacheCreationPerMillion?: number;
+  };
+}
+
+export interface PricingModel extends TokenPricing {
+  modelName: string;
+  quotaType: number;
+  /** 各档独立继承基础价格，按输入阈值降序排列。 */
+  promptTiers?: Array<TokenPricing & { minPromptTokens: number }>;
   modelPrice: number | null;
   enableGroups: string[];
   modelDescription?: string | null;
@@ -35,7 +52,7 @@ export interface PricingModel {
   ownerBy?: string | null;
 }
 
-interface PricingData {
+export interface PricingData {
   models: Map<string, PricingModel>;
   groupRatio: Record<string, number>;
 }
@@ -53,6 +70,7 @@ interface PricingCacheEntry {
   fetchedAt: number;
   ttlMs: number;
   data: PricingData | null;
+  failedKeyUntil?: Map<string, number>;
 }
 
 interface RoutingReferenceCostCacheEntry {
@@ -72,7 +90,10 @@ export interface EstimateProxyCostInput {
     id: number;
     accessToken?: string | null;
     apiToken?: string | null;
+    extraConfig: string | null;
   };
+  /** 仅供支持按模型 Key 读取目录的适配器取价，不进入缓存或计费明细。 */
+  tokenValue?: string;
   modelName: string;
   promptTokens?: number;
   completionTokens?: number;
@@ -125,6 +146,8 @@ export interface ProxyBillingDetails {
     cacheRatio: number;
     cacheCreationRatio: number;
     groupRatio: number;
+    minPromptTokens?: number;
+    directPrices?: TokenPricing['directPrices'];
   };
   breakdown: {
     inputPerMillion: number;
@@ -140,6 +163,7 @@ export interface ProxyBillingDetails {
 }
 
 const pricingCache = new Map<string, PricingCacheEntry>();
+const pendingModelCatalogs = new Map<string, Promise<PricingData | null>>();
 const routingReferenceCostCache = new Map<string, RoutingReferenceCostCacheEntry>();
 
 function normalizeModelPrice(value: unknown): number | null {
@@ -327,7 +351,9 @@ function normalizeModelKey(modelName: string): string {
 function buildRoutingReferenceCostMap(data: PricingData): Map<string, number> {
   const costs = new Map<string, number>();
   for (const model of data.models.values()) {
-    const cost = calculateModelUsageCost(model, ROUTING_REFERENCE_USAGE, data.groupRatio);
+    // 参考用量只用于统一比较基础价，不能按模拟的输入长度触发长上下文档。
+    const base = model.promptTiers ? { ...model, promptTiers: undefined } : model;
+    const cost = calculateModelUsageCost(base, ROUTING_REFERENCE_USAGE, data.groupRatio);
     if (!Number.isFinite(cost)) continue;
     costs.set(normalizeModelKey(model.modelName), Math.max(cost, MIN_ROUTING_REFERENCE_COST));
   }
@@ -352,7 +378,7 @@ function syncRoutingReferenceCostCache(
   });
 }
 
-async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
+async function fetchCommonPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
   const tokenCandidates = buildTokenCandidates(input);
 
@@ -360,8 +386,8 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
     try {
       const data = await fetchCommonPricing(baseUrl, token, input.site.platform);
       if (data) return data;
-    } catch (error) {
-      console.warn(`[model-pricing] 站点 ${input.site.id} 的凭据定价查询失败`, error);
+    } catch {
+      console.warn(`[model-pricing] 站点 ${input.site.id} 的凭据定价查询失败`);
     }
   }
 
@@ -369,47 +395,100 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
   try {
     const data = await fetchCommonPricing(baseUrl, undefined, input.site.platform);
     if (data) return data;
-  } catch (error) {
-    console.warn(`[model-pricing] 站点 ${input.site.id} 的公开定价查询失败`, error);
+  } catch {
+    console.warn(`[model-pricing] 站点 ${input.site.id} 的公开定价查询失败`);
   }
 
   return null;
 }
 
-async function getPricingDataCached(input: EstimateProxyCostInput): Promise<PricingData | null> {
-  const key = getCacheKey(input);
-  const now = Date.now();
-  const cached = pricingCache.get(key);
-  if (cached && now - cached.fetchedAt < cached.ttlMs) {
-    if (cached.data && !routingReferenceCostCache.has(key)) {
-      syncRoutingReferenceCostCache(key, cached.fetchedAt, cached.ttlMs, cached.data);
-    }
-    return cached.data;
-  }
-
-  const data = await fetchPricingData(input);
-  const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
-  pricingCache.set(key, {
-    fetchedAt: now,
-    ttlMs,
-    data,
-  });
-  syncRoutingReferenceCostCache(key, now, ttlMs, data);
-  return data;
+function expireFailedPricingKey(key: string, digest: string, until: number) {
+  const entry = pricingCache.get(key);
+  const failures = entry?.failedKeyUntil;
+  if (failures?.get(digest) !== until) return;
+  failures.delete(digest);
+  if (!failures.size && !entry?.data) pricingCache.delete(key);
 }
 
-async function refreshPricingDataCache(input: EstimateProxyCostInput): Promise<PricingData | null> {
+function getPricingCredential(input: EstimateProxyCostInput) {
+  const managementKey = usesManagementKey(input.site.platform) ? input.account.accessToken?.trim() : undefined;
+  const channelKey = input.tokenValue?.trim();
+  const token = channelKey && channelKey !== managementKey ? channelKey : input.account.apiToken?.trim();
+  if (!token || token === managementKey) return null;
+  return { token, digest: createHash('sha256').update(token).digest('hex') };
+}
+
+async function getPricingDataCached(input: EstimateProxyCostInput, refresh = false): Promise<PricingData | null> {
   const key = getCacheKey(input);
+  // 同一目录只保留一个进行中的请求。其他等待者可能先发起了补查，醒来后仍需复核。
+  let credential: ReturnType<typeof getPricingCredential> | undefined;
+  let pending = pendingModelCatalogs.get(key);
+  while (pending) {
+    const current = pricingCache.get(key);
+    if (!refresh && current?.data && Date.now() - current.fetchedAt < current.ttlMs) return current.data;
+    const failures = current?.failedKeyUntil;
+    if (failures) {
+      credential ??= getPricingCredential(input);
+      if (credential && (failures.get(credential.digest) ?? 0) > Date.now()) return null;
+    }
+    // 强制刷新只由成功的请求满足，其他 Key 失败时仍可补查。
+    if (await pending) refresh = false;
+    pending = pendingModelCatalogs.get(key);
+  }
   const now = Date.now();
-  const data = await fetchPricingData(input);
-  const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
-  pricingCache.set(key, {
-    fetchedAt: now,
-    ttlMs,
-    data,
-  });
-  syncRoutingReferenceCostCache(key, now, ttlMs, data);
-  return data;
+  const cached = pricingCache.get(key);
+  const active = cached && now - cached.fetchedAt < cached.ttlMs ? cached : undefined;
+  if (!refresh && active?.data) {
+    if (!routingReferenceCostCache.has(key)) {
+      syncRoutingReferenceCostCache(key, active.fetchedAt, active.ttlMs, active.data);
+    }
+    return active.data;
+  }
+
+  const store = (data: PricingData | null, fetchedAt: number, failedKeyUntil?: Map<string, number>) => {
+    const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
+    pricingCache.set(key, { fetchedAt, ttlMs, data, failedKeyUntil });
+    syncRoutingReferenceCostCache(key, fetchedAt, ttlMs, data);
+    return data;
+  };
+  // 目录和失败记录由同一连接的请求共享。保留账号代理和取价超时，独立于下游请求的取消。
+  const read = (query: () => Promise<PricingData | null>) => runOutsideLogicalRequest(() =>
+    withAccountProxyOverride(resolveProxyUrlFromExtraConfig(input.account.extraConfig), query));
+  const adapter = getAdapter(input.site.platform);
+  const getModelPricing = adapter?.getModelPricing?.bind(adapter);
+  if (!getModelPricing) {
+    if (!refresh && active) return active.data;
+    return store(await read(() => fetchCommonPricingData(input)), now);
+  }
+
+  credential ??= getPricingCredential(input);
+  if (!credential) return null;
+  const { token, digest } = credential;
+  const failures = cached?.failedKeyUntil ?? new Map<string, number>();
+  // 各 Key 独立到期。满额时等待最早的记录到期，不能驱逐仍在冷却的 Key。
+  for (const [id, until] of failures) {
+    if (until <= now) failures.delete(id);
+  }
+  if (failures.has(digest) || failures.size >= MAX_FAILED_PRICING_KEYS_PER_ACCOUNT) return null;
+
+  const request = read(() => getModelPricing(stripTrailingSlashes(input.site.url), token))
+    .catch(() => null)
+    .then((data) => {
+      if (data) return store(data, now, failures.size ? failures : undefined);
+      const failedAt = Date.now();
+      const until = failedAt + PRICE_CACHE_FAILURE_TTL_MS;
+      failures.set(digest, until);
+      setTimeout(expireFailedPricingKey, PRICE_CACHE_FAILURE_TTL_MS, key, digest, until).unref();
+      // 刷新失败只让本次 Key 冷却，已有目录和参考价仍按原来的时间过期。
+      if (active?.data && failedAt - active.fetchedAt < active.ttlMs) {
+        active.failedKeyUntil = failures;
+        return null;
+      }
+      return store(null, failedAt, failures);
+    })
+    .finally(() => pendingModelCatalogs.delete(key));
+  pendingModelCatalogs.set(key, request);
+  return request;
 }
 
 export function getCachedModelRoutingReferenceCost(input: {
@@ -510,6 +589,18 @@ function normalizeUsageBreakdownInput(usage: {
   };
 }
 
+function pricesPerMillion(price: TokenPricing, multiplier: number) {
+  const { modelRatio, completionRatio, cacheRatio, cacheCreationRatio, directPrices } = price;
+  // 输入免费时，输出和缓存可按独立美元单价或非输入倍率收费。
+  const nonInputRatio = price.nonInputModelRatio ?? modelRatio;
+  return {
+    inputPerMillion: roundCost(modelRatio * 2 * multiplier),
+    outputPerMillion: roundCost((directPrices?.outputPerMillion ?? nonInputRatio * completionRatio * 2) * multiplier),
+    cacheReadPerMillion: roundCost((directPrices?.cacheReadPerMillion ?? nonInputRatio * (cacheRatio ?? 1) * 2) * multiplier),
+    cacheCreationPerMillion: roundCost((directPrices?.cacheCreationPerMillion ?? nonInputRatio * (cacheCreationRatio ?? 1) * 2) * multiplier),
+  };
+}
+
 export function calculateModelUsageBreakdown(
   model: PricingModel,
   usage: {
@@ -528,13 +619,11 @@ export function calculateModelUsageBreakdown(
 
   const multiplier = resolveGroupMultiplier(model, groupRatio);
   const normalizedUsage = normalizeUsageBreakdownInput(usage);
-  const cacheRatio = model.cacheRatio ?? 1;
-  const cacheCreationRatio = model.cacheCreationRatio ?? 1;
-  const inputPerMillion = roundCost(model.modelRatio * 2 * multiplier);
-  const nonInputRatio = model.nonInputModelRatio ?? model.modelRatio;
-  const outputPerMillion = roundCost(nonInputRatio * model.completionRatio * 2 * multiplier);
-  const cacheReadPerMillion = roundCost(nonInputRatio * cacheRatio * 2 * multiplier);
-  const cacheCreationPerMillion = roundCost(nonInputRatio * cacheCreationRatio * 2 * multiplier);
+  // 规范化后普通输入与缓存读写已互斥，三者相加可兼容上游合并或拆分上报。
+  const totalPrompt = normalizedUsage.billablePromptTokens + normalizedUsage.cacheReadTokens + normalizedUsage.cacheCreationTokens;
+  const tier = model.promptTiers?.find((entry) => totalPrompt > entry.minPromptTokens);
+  const price = tier ?? model;
+  const { inputPerMillion, outputPerMillion, cacheReadPerMillion, cacheCreationPerMillion } = pricesPerMillion(price, multiplier);
   const inputCost = roundCost((normalizedUsage.billablePromptTokens / 1_000_000) * inputPerMillion);
   const outputCost = roundCost((normalizedUsage.completionTokens / 1_000_000) * outputPerMillion);
   const cacheReadCost = roundCost((normalizedUsage.cacheReadTokens / 1_000_000) * cacheReadPerMillion);
@@ -545,11 +634,13 @@ export function calculateModelUsageBreakdown(
     quotaType: model.quotaType,
     usage: normalizedUsage,
     pricing: {
-      modelRatio: model.modelRatio,
-      completionRatio: model.completionRatio,
-      cacheRatio,
-      cacheCreationRatio,
+      modelRatio: price.modelRatio,
+      completionRatio: price.completionRatio,
+      cacheRatio: price.cacheRatio ?? 1,
+      cacheCreationRatio: price.cacheCreationRatio ?? 1,
       groupRatio: multiplier,
+      ...(tier && { minPromptTokens: tier.minPromptTokens }),
+      ...(price.directPrices && { directPrices: price.directPrices }),
     },
     breakdown: {
       inputPerMillion,
@@ -605,12 +696,13 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
           return acc;
         }
 
+        const prices = pricesPerMillion(model, multiplier);
         acc[group] = {
           quotaType: 0,
-          inputPerMillion: roundCost(model.modelRatio * 2 * multiplier),
-          outputPerMillion: roundCost(model.modelRatio * model.completionRatio * 2 * multiplier),
-          cacheReadPerMillion: roundCost(model.modelRatio * (model.cacheRatio ?? 1) * 2 * multiplier),
-          cacheCreationPerMillion: roundCost(model.modelRatio * (model.cacheCreationRatio ?? 1) * 2 * multiplier),
+          ...prices,
+          // 面板自带默认倍率。独立价格目录未提供缓存单价时不要用普通输入价代填。
+          cacheReadPerMillion: model.cacheRatio === undefined ? undefined : prices.cacheReadPerMillion,
+          cacheCreationPerMillion: model.cacheCreationRatio === undefined ? undefined : prices.cacheCreationPerMillion,
         };
         return acc;
       }, {});
@@ -646,7 +738,7 @@ export async function fetchModelPricingCatalog(input: EstimateProxyCostInput): P
 }
 
 export async function refreshModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
-  const pricingData = await refreshPricingDataCache(input);
+  const pricingData = await getPricingDataCached(input, true);
   if (!pricingData) return null;
   return buildModelPricingCatalogFromData(pricingData);
 }
@@ -685,8 +777,8 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
     }
 
     return calculateModelUsageCost(model, usage, pricingData.groupRatio);
-  } catch (error) {
-    console.warn('[model-pricing] 代理计费估算失败，使用令牌数估算', error);
+  } catch {
+    console.warn('[model-pricing] 代理计费估算失败，使用令牌数估算');
     return fallbackTokenCost(totalTokens);
   }
 }
@@ -717,8 +809,8 @@ export async function buildProxyBillingDetails(input: EstimateProxyCostInput): P
     if (!model) return null;
 
     return calculateModelUsageBreakdown(model, usage, pricingData.groupRatio);
-  } catch (error) {
-    console.warn('[model-pricing] 代理计费明细生成失败', error);
+  } catch {
+    console.warn('[model-pricing] 代理计费明细生成失败');
     return null;
   }
 }
