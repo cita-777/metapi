@@ -108,16 +108,17 @@ async function expectKeyCost(created: Fixture, usedCost: number) {
   }, { interval: 10 });
 }
 
-async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'completed' | 'client_abort' | 'timeout',
-  { metered = true, stream = true, sseUpstream = true, sseDownstream = stream, firstByteTimeout = false } = {}) {
+async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'completed' | 'client_abort' | 'timeout', {
+  metered = true, stream = true, sseUpstream = true, sseDownstream = stream,
+  httpStatus = { upstream_error: 502, completed: 200, client_abort: 499, timeout: 504 }[reason],
+} = {}) {
   const { db, schema } = await import('../../db/index.js');
-  const status = { upstream_error: 502, completed: 200, client_abort: 499, timeout: firstByteTimeout ? 408 : 504 }[reason];
   await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1), { interval: 10 });
   const entries = await created.logs();
   expect(sends).toBe(1);
   expect(entries).toMatchObject([{
     channelId: created.channelIds[0], status: reason === 'completed' ? 'success' : 'failed',
-    httpStatus: status, terminationReason: reason, retryCount: 0, isStream: stream,
+    httpStatus, terminationReason: reason, retryCount: 0, isStream: stream,
     ...(metered ? usage : { totalTokens: null, estimatedCost: null }),
   }]);
   const [log] = entries;
@@ -134,7 +135,7 @@ async function checkOutcome(created: Fixture, reason: 'upstream_error' | 'comple
   await expectKeyCost(created, log.estimatedCost ?? 0);
   const channel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, created.channelIds[0])).get();
   expect(channel).toMatchObject({
-    successCount: Number(reason === 'completed'), failCount: Number(reason === 'upstream_error' || firstByteTimeout),
+    successCount: Number(reason === 'completed'), failCount: Number(reason === 'upstream_error'),
   });
   return log;
 }
@@ -265,6 +266,48 @@ it.each(['chat', 'messages', 'responses'] as const)('%s 经 Antigravity 聚合�
   await checkAddresses();
 });
 
+function interruptAggregate(res: ServerResponse, type: 'sse' | 'json') {
+  const body = { response: { candidates: partial.candidates } };
+  const raw = type === 'sse' ? frame(body) : JSON.stringify(body);
+  res.writeHead(200, {
+    'content-type': type === 'sse' ? 'text/event-stream' : 'application/json',
+    'content-length': Buffer.byteLength(raw) + 1, connection: 'close',
+  }).end(raw);
+}
+
+it.each([
+  ['chat', 'sse'], ['messages', 'sse'], ['responses', 'sse'],
+  ['chat', 'json'], ['messages', 'json'], ['responses', 'json'],
+] as const)('%s 经 Antigravity 聚合 %s 未收到用量就断开，不计费、不记地址失败', async (format, type) => {
+  const created = await fixture((res) => interruptAggregate(res, type), 'antigravity');
+  const checkAddresses = await addSiteAddresses();
+  const response = await harness.send(format, created.model, created.key.key);
+  expect(response.status).toBe(502);
+  await checkAddresses();
+  expect(await response.json()).toEqual({
+    error: { type: 'upstream_error', message: expect.stringContaining('Incomplete Gemini upstream stream') },
+  });
+  await checkOutcome(created, 'upstream_error', { stream: false, metered: false, sseUpstream: type === 'sse' });
+});
+
+it('Antigravity 聚合读取中断未报告用量时只换一次通道，仅结算备用通道', async () => {
+  const created = await fixture((res, index) => {
+    if (index === 0) return interruptAggregate(res, 'sse');
+    res.writeHead(200, sse).end(frame({ response: partial }) + frame({ response: complete }));
+  }, 'antigravity', true);
+  const checkAddresses = await addSiteAddresses();
+  const response = await harness.send('chat', created.model, created.key.key);
+  expect(response.status).toBe(200);
+  expect(responseText('chat', await response.text())).toBe('首段');
+  expect(sends).toBe(2);
+  await checkAddresses();
+  expect(await created.logs()).toMatchObject([
+    { channelId: created.channelIds[0], httpStatus: 502, retryCount: 0, totalTokens: null, estimatedCost: null },
+    { channelId: created.channelIds[1], httpStatus: 200, retryCount: 1, ...usage, estimatedCost: 0.000008 },
+  ]);
+  await expectKeyCost(created, 0.000008);
+});
+
 it.each(['completed', 'incomplete', 'unmetered'])('Antigravity 聚合失败换通道时独立结算每次尝试 (第二次 %s)', async (mode) => {
   const finished = mode === 'completed';
   const metered = mode !== 'unmetered';
@@ -296,16 +339,17 @@ it.each(['completed', 'incomplete', 'unmetered'])('Antigravity 聚合失败换�
   await checkAddresses();
 });
 
-it.each(['metered', 'unmetered', 'late-success'])('Antigravity 聚合时首字节超时只结算实际用量 (%s)', async (mode) => {
-  withConfig({ proxyFirstByteTimeoutSec: 1, proxyMaxChannelAttempts: 1 });
-  const created = await fixture((res) => res.writeHead(500).end(), 'antigravity');
-  const checkAddresses = mode === 'unmetered' ? undefined : await addSiteAddresses();
-  const readingNextFrame = Promise.withResolvers<void>();
+function mockPendingAggregate(mode: 'metered' | 'unmetered' | 'late-success') {
+  const readingNextFrame = Promise.withResolvers<AbortSignal>();
   const encode = (response: unknown) => new TextEncoder().encode(frame({ response }));
   const originalFetch = fetchMock.getMockImplementation()!;
-  onTestFinished(() => { fetchMock.mockImplementation(originalFetch); });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+    fetchMock.mockImplementation(originalFetch);
+  });
   fetchMock.mockImplementation((target: string, init: RequestInit) => {
-    if (init.method !== 'POST') return originalFetch(target, init);
+    if (init.method !== 'POST' || sends > 0) return originalFetch(target, init);
     sends++;
     return new Response(new ReadableStream<Uint8Array>({
       start(controller) {
@@ -320,13 +364,45 @@ it.each(['metered', 'unmetered', 'late-success'])('Antigravity 聚合时首字�
         }, { once: true });
       },
       // 初始帧已填满队列，聚合器读取后才会请求下一帧。
-      pull() { readingNextFrame.resolve(); },
+      pull() { readingNextFrame.resolve(init.signal!); },
     }), { headers: sse });
   });
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  onTestFinished(() => { vi.useRealTimers(); });
+  return readingNextFrame.promise;
+}
+
+it.each(['client_abort', 'timeout'] as const)('Antigravity 聚合未收到用量时发生 %s，不换地址，通道健康度不变', async (reason) => {
+  withConfig({ proxyRequestTimeoutSec: 2 });
+  const created = await fixture((res) => res.writeHead(500).end(), 'antigravity', true);
+  const checkAddresses = await addSiteAddresses();
+  const controller = new AbortController();
+  const reading = mockPendingAggregate('unmetered');
+  const pending = harness.send('chat', created.model, created.key.key, false, { signal: controller.signal });
+  const signal = await reading;
+  if (reason === 'client_abort') {
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  } else {
+    await vi.advanceTimersByTimeAsync(2000);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(await response.json()).toMatchObject({ error: { type: 'timeout_error' } });
+  }
+  vi.useRealTimers();
+  await vi.waitFor(() => expect(signal.reason).toMatchObject({
+    cause: reason, statusCode: reason === 'client_abort' ? 499 : 504,
+  }));
+  // 执行器还没有返回响应，沿用执行中止日志的状态码。
+  await checkOutcome(created, reason, { metered: false, stream: false, httpStatus: 0 });
+  await checkAddresses();
+});
+
+it.each(['metered', 'unmetered', 'late-success'] as const)('Antigravity 聚合时首字节超时只结算实际用量 (%s)', async (mode) => {
+  withConfig({ proxyFirstByteTimeoutSec: 1, proxyMaxChannelAttempts: 1 });
+  const created = await fixture((res) => res.writeHead(500).end(), 'antigravity');
+  const checkAddresses = await addSiteAddresses();
+  const reading = mockPendingAggregate(mode);
   const pending = harness.send('chat', created.model, created.key.key);
-  await readingNextFrame.promise;
+  await reading;
   await vi.advanceTimersByTimeAsync(1000);
   vi.useRealTimers();
   const response = await pending;
@@ -337,9 +413,9 @@ it.each(['metered', 'unmetered', 'late-success'])('Antigravity 聚合时首字�
       message: '[upstream:/v1internal:streamGenerateContent?alt=sse] Upstream returned HTTP 408: first byte timeout (1s)',
     },
   });
-  const log = await checkOutcome(created, 'timeout', { stream: false, firstByteTimeout: true, metered: mode !== 'unmetered' });
+  const log = await checkOutcome(created, 'timeout', { stream: false, httpStatus: 408, metered: mode !== 'unmetered' });
   expect(log.errorMessage).toContain('first byte timeout');
-  await checkAddresses?.();
+  await checkAddresses();
 });
 
 it.each(['antigravity', 'new-api'])('%s 普通 HTTP 错误正文里的用量不触发聚合失败计费', async (platform) => {

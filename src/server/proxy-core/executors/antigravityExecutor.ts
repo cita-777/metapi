@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Headers, Response } from 'undici';
 import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
+import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import type { RuntimeDispatchInput, RuntimeExecutor, RuntimeResponse } from './types.js';
 import {
   getRuntimeResponseReader,
@@ -162,6 +163,8 @@ async function materializeAntigravitySuccessResponse(
   const state = stream.createStreamState();
   const envelope = { upstream: true, downstream: false };
   const incomplete = () => {
+    // 客户端取消和请求总超时由逻辑请求处理，其他读取中断与站点地址无关。
+    throwIfRequestTerminated();
     const body = { error: { code: 502, message: 'Incomplete Gemini upstream stream' } };
     const error: RuntimeResponse = new Response(JSON.stringify(body), { status: 502, headers });
     error.aggregateFailure = {
@@ -177,14 +180,14 @@ async function materializeAntigravitySuccessResponse(
     const aggregate = stream.createAggregateState();
     try {
       await stream.readUpstreamSse({ reader: getRuntimeResponseReader(response), state, envelope, aggregate });
-    } catch (error) {
-      if (!hasProxyUsagePayload(state)) throw error;
+    } catch {
       return incomplete();
     }
     if (stream.getStreamFailure(state)) return incomplete();
     payload = stream.serializeAggregateForDownstream(aggregate, false);
   } else {
-    const raw = await readRuntimeResponseText(response, { strict: true });
+    const raw = await readRuntimeResponseText(response, { strict: true }).catch(() => null);
+    if (raw === null) return incomplete();
     const result = stream.resolveUpstreamBody({ raw, contentType, aggregate: true, state, envelope });
     if (result.failure) return incomplete();
     payload = result.payload;

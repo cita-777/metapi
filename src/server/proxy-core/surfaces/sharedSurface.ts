@@ -645,11 +645,14 @@ export function createSurfaceFailureToolkit(input: {
       }
     )): Promise<SurfaceFailureOutcome> {
       const rawErrText = args.rawErrText || args.errText;
-      await tokenRouter.recordFailure(args.selected.channel.id, {
-        status: args.status,
-        errorText: rawErrText,
-        modelName: args.modelName,
-      }, args.selected.account.id, args.selected.sourceSnapshot);
+      // 聚合时上游已返回成功响应头，本地首字节超时仍可换通道，但不扣通道健康分。
+      if (!(args.attemptTimedOut && args.aggregateFailure)) {
+        await tokenRouter.recordFailure(args.selected.channel.id, {
+          status: args.status,
+          errorText: rawErrText,
+          modelName: args.modelName,
+        }, args.selected.account.id, args.selected.sourceSnapshot);
+      }
       const entry = {
         modelRequested: args.requestedModel,
         httpStatus: args.status,
