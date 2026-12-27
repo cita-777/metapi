@@ -526,6 +526,7 @@ Request body fields:
 |------|------|------|------|
 | `accessToken` | `string` | Yes | New Session Token |
 | `platformUserId` | `number` | No | Override or supplement the platform user ID |
+| `status` | `string` | No | Only `disabled` is accepted. It keeps the connection disabled throughout rebinding. Omitting this field enables the connection on success. |
 | `refreshToken` | `string` | No | `sub2api` can be attached to the session |
 | `tokenExpiresAt` | `number \| string` | No | `sub2api` session expiration timestamp |
 

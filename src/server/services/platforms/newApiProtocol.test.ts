@@ -59,6 +59,20 @@ describe('New API 面板协议', () => {
     expect(fetchMock.mock.calls.every(([, init]) => [undefined, '5678'].includes(init.headers['New-API-User']))).toBe(true);
   });
 
+  it('最后一次 Cookie 请求期间取消时，验证按原取消原因拒绝', async () => {
+    const controller = new AbortController();
+    const reason = new Error('fixture cancelled');
+    fetchMock.mockImplementation(async (url, { headers }) => {
+      if (url.endsWith('/api/user/self') && headers.Cookie === 'token=fixture') {
+        controller.abort(reason);
+        throw reason;
+      }
+      return Response.json({ success: false });
+    });
+    await expect(new NewApiAdapter().verifyToken(baseUrl, 'fixture', undefined, { signal: controller.signal }))
+      .rejects.toBe(reason);
+  });
+
   it('未保存用户 ID 的旧连接读取面板和签到时不再猜测 ID', async () => {
     fetchMock.mockImplementation(async () => Response.json({ success: false, message: 'missing New-Api-User' }, { status: 401 }));
     const adapter = new NewApiAdapter();

@@ -37,6 +37,8 @@ New API 旧版访问令牌和会话验证共用 `prepareAccountTokenVerification
 
 新建、单独验证、换绑、更换凭据和切换连接身份共用 `accountVerificationDiagnostics` 的分类和提示。适配器已确认原因时不重复诊断。验证超时先采用本次已收到的回执，身份已确认后再读取 Key 超时仍提示超时，尚无结论时才用同一代理补查。V2g 直接根据响应标记显示平台用户 ID 输入框，旧版添加接口仅返回 `requiresVerification` 时才补调验证。
 
+单独验证 New API 的 API Key 时，读到可用模型即通过，不额外请求个人资料。未填平台用户 ID 且模型为空、读取失败或超时时，沿用本次模型请求的 API 端点和连接代理诊断。模型接口明确拒绝 Key 时优先提示 Key 无效。
+
 同一身份只换登录凭据时，复用验证回调提供的清单，未提供时可回退调用 `getApiTokens`。仅当适配器明确给出 `canConfirmAbsence === true` 且清单中确实没有原 Key，才用站点返回的可用 Key 替换它。读取失败或没有完整性信息时保留原选择。不得按条数推断完整性。用户明确填写、清空 Key 或迁移身份仍按原流程处理。
 
 通用 New API 先用当前凭据和用户 ID 请求 `GET /api/user/checkin?month=YYYY-MM`。共享的 `readNewApiCheckinStatus` 只接受布尔类型的 `data.stats.checked_in_today` 和 `data.checked_in`。两值冲突时停止。已签到按今日已签到处理，关闭签到按跳过处理。状态接口存在时，只有查询明确拒绝凭据才可改用同一 ID 的其他凭据形式。全部被拒时尚未提交，允许按原规则自动重登一次，再用新凭据重新查询。确认已签则不提交，未签只提交一次。提交被拒后不重登、不重发。用户 ID 不匹配、超时、网络异常、无法处理的验证页、429 和 5xx 均不提交。
@@ -62,6 +64,8 @@ New API 站点级访问令牌由 `usesNewApiAccessToken(platform, token)` 按归
 单连接手动签到可在自动签到已关闭时发起，批量任务只处理启用的连接。读取期间由开转关时两者都不提交。`scheduleMode` 控制已签到时的时间记录，触发来源优先取 `trigger`。旧调用只传 `scheduleMode` 时仍视作定时任务。
 
 过期不等于停用。V2g 编辑 `expired` 连接（含 OAuth）时默认开启，未操作开关则省略 `status`，操作后按当前值提交，重试也一样。除非明确停用，`PUT /api/accounts/:id` 更换 API Key 后在模型发现成功时恢复；新 Session Token 通过验证后恢复并在本次保存中发现模型。空白 `status` 视为未提交。`commitVerifiedAccountIdentity` 未收到 `status` 时只将 `expired` 改为 `active`，保留原有启停选择，模型覆盖仍待刷新。
+
+`POST /api/accounts/:id/rebind-session` 省略 `status` 时沿用换绑成功后启用连接的行为。显式传值仅接受 `disabled`，其他值返回 400。V2g 在草稿停用时传入该值，同一身份轮换和身份迁移均以停用状态提交并收敛，跳过余额和模型刷新。
 
 已有 ready 令牌的 `enabled` 是本地选择，普通同步保留该选择。当前身份原本启用的令牌被上游明确标为 `expired` 或 `quota_exhausted` 时，服务端记录 `source=sync_unavailable` 并暂停使用。后续同步明确确认同一令牌可用才恢复。接口默认值、单 Key 回退、打码匹配不唯一和未声明状态都不能确认恢复。原本停用、用户主动停用、首次读取即失效、已隔离或已换身份的令牌没有恢复资格。手动停用、替换凭据须清除旧资格，外部提交和备份不能自行赋予资格。保留其他仍可用的默认令牌。
 

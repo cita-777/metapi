@@ -590,6 +590,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         }
       } catch {}
     }
+    signal?.throwIfAborted();
     return null;
   }
 

@@ -62,6 +62,7 @@ export async function getModelsWithSiteApiEndpointPool(
   adapter: NonNullable<ReturnType<typeof getAdapter>>,
   accessToken: string,
   platformUserId?: number,
+  onEndpoint?: (baseUrl: string) => void,
 ): Promise<string[]> {
   const timeoutMessage = buildAccountVerifyTimeoutMessage();
   const deadline = Date.now() + ACCOUNT_VERIFY_TIMEOUT_MS;
@@ -70,6 +71,7 @@ export async function getModelsWithSiteApiEndpointPool(
     if (remainingMs <= 0) {
       throw new Error(timeoutMessage);
     }
+    onEndpoint?.(target.baseUrl);
     return withTimeout(
       () => adapter.getModels(target.baseUrl, accessToken, platformUserId),
       remainingMs,

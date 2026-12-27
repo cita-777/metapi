@@ -433,20 +433,24 @@ export async function accountsRoutes(app: FastifyInstance) {
       if (misuse) return { success: false, message: misuse };
       const verification = prepareAccountTokenVerification(site, adapter, accessToken, parsedPlatformUserId);
       if (credentialMode === "apikey") {
-        const diagnoseApiKey = async () => {
-          const baseUrl = await requireSiteApiBaseUrl(site).catch(() => null);
-          return baseUrl ? withAccountProxyOverride(proxyUrl, () => verification.diagnose(baseUrl)) : null;
+        const checkUserId = !hasProvidedUserId && normalizedPlatform === "new-api";
+        let selectedBaseUrl: string | undefined;
+        const diagnoseApiKey = async (readError?: unknown) => {
+          if ((readError === undefined || checkUserId) && await withAccountProxyOverride(
+            proxyUrl, () => isApiKeyRejected(site, accessToken, selectedBaseUrl),
+          )) return { success: false, message: API_KEY_REJECTED_MESSAGE };
+          if (!checkUserId && !isVerificationTimeoutError(readError)) return null;
+          const baseUrl = selectedBaseUrl ?? await requireSiteApiBaseUrl(site).catch(() => null);
+          const failure = baseUrl && await withAccountProxyOverride(proxyUrl, () => verification.diagnose(baseUrl));
+          return failure ? failure.response : null;
         };
-        if (!hasProvidedUserId && normalizedPlatform === "new-api") {
-          const failure = await diagnoseApiKey();
-          if (failure?.reason === "needs-user-id") return failure.response;
-        }
         try {
           const models = await withAccountProxyOverride(proxyUrl, () => getModelsWithSiteApiEndpointPool(
             site,
             adapter,
             accessToken,
             parsedPlatformUserId,
+            checkUserId ? (url) => { selectedBaseUrl = url; } : undefined,
           ));
           const availableModels = Array.isArray(models)
             ? models.filter(
@@ -454,11 +458,9 @@ export async function accountsRoutes(app: FastifyInstance) {
               )
             : [];
           if (availableModels.length === 0) {
-            return {
+            return (await diagnoseApiKey()) ?? {
               success: false,
-              message: await withAccountProxyOverride(proxyUrl, () => isApiKeyRejected(site, accessToken))
-                ? API_KEY_REJECTED_MESSAGE
-                : "API Key 验证失败：未获取到可用模型",
+              message: "API Key 验证失败：未获取到可用模型",
             };
           }
           return {
@@ -468,11 +470,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             models: availableModels.slice(0, 10),
           };
         } catch (err: any) {
-          if (isVerificationTimeoutError(err)) {
-            const failure = await diagnoseApiKey();
-            if (failure) return failure.response;
-          }
-          return {
+          return (await diagnoseApiKey(err)) ?? {
             success: false,
             message: err?.message || "API Key 验证失败",
           };
@@ -574,7 +572,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           platformUserId: parsedBody.data.platformUserId,
           refreshToken: normalizeManagedRefreshToken(parsedBody.data.refreshToken),
           tokenExpiresAt: normalizeManagedTokenExpiresAt(parsedBody.data.tokenExpiresAt),
-          reactivate: true,
+          updates: { status: parsedBody.data.status ?? 'active' },
         });
         const saved = managementAccountMutationResult(result.account);
         return {

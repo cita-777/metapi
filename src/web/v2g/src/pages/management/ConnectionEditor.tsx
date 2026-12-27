@@ -540,6 +540,7 @@ export function ConnectionEditor({
           {
             accessToken,
             platformUserId: Number(draft.platformUserId),
+            status: draft.status === "disabled" ? "disabled" : undefined,
             refreshToken: draft.refreshToken || undefined,
             tokenExpiresAt: draft.tokenExpiresAt || undefined,
             expectedIdentityRevision: requireIdentityRevision(
@@ -549,18 +550,6 @@ export function ConnectionEditor({
           options,
         ).catch(explainRefusal);
         updated.identityRevision = rebound.identityRevision;
-        // 重新绑定会顺带启用连接。
-        if (draft.status === "disabled")
-          commandResult(
-            await api.updateManagementAccount(
-              currentAccountId,
-              {
-                status: "disabled",
-                expectedIdentityRevision: rebound.identityRevision,
-              },
-              options,
-            ),
-          );
       }
       const { coverageRefresh } = updated;
       const progress: SavedProgress = {

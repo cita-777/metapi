@@ -58,6 +58,7 @@ const accountRebindSessionPayloadSchema = z.object({
   expectedIdentityRevision: z.number().int().positive().optional(),
   accessToken: z.string().optional(),
   platformUserId: z.number().int().positive().optional(),
+  status: z.literal('disabled').optional(),
   refreshToken: z.string().optional(),
   tokenExpiresAt: z.union([z.number(), z.string()]).optional(),
 }).passthrough();

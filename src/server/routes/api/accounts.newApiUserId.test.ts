@@ -34,6 +34,18 @@ beforeEach(async () => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('New API 旧凭据的平台用户 ID', () => {
+  it.each([missing, mismatch])('API Key 读到模型就通过，不额外请求会返回 %s 的个人资料接口', async (message) => {
+    fetchMock.mockImplementation(async (url) => url.endsWith('/v1/models')
+      ? Response.json({ data: [{ id: 'fixture-model' }] })
+      : refused(message));
+    const result = await app.inject({
+      method: 'POST', url: '/api/accounts/verify-token',
+      payload: { siteId, accessToken: 'fixture-key', credentialMode: 'apikey' },
+    });
+    expect(result.json()).toMatchObject({ success: true, tokenType: 'apikey', models: ['fixture-model'] });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v1/models']);
+  });
+
   it.each([
     [missing, undefined, required],
     [mismatch, undefined, required],

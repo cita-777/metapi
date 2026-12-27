@@ -149,6 +149,42 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     });
   });
 
+  it.each([false, true])('换绑停用连接时，身份提交、收敛和最终状态均保持停用（变更身份 %s）', async (identityChanged) => {
+    const site = await db.insert(schema.sites).values({ name: 'fixture', url: 'https://rebind.example.test', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'alice', accessToken: 'old-session', status: 'disabled',
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: 42 }),
+    }).returning().get();
+    const platformUserId = identityChanged ? 43 : 42;
+    verifyTokenMock.mockResolvedValueOnce({
+      tokenType: 'session', platformUserId, userInfo: { username: identityChanged ? 'bob' : 'alice' },
+    });
+    const readAccount = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const duringConvergence: string[] = [];
+    convergeAccountMutationMock.mockImplementation(async () => {
+      duringConvergence.push((await readAccount()).status);
+    });
+    const response = await app.inject({
+      method: 'POST', url: `/api/accounts/${account.id}/rebind-session?view=management`,
+      payload: { accessToken: 'updated-session', platformUserId, status: 'disabled' },
+    });
+
+    expect(response.json()).toMatchObject({ success: true, identityChanged });
+    expect(duringConvergence).toEqual(['disabled']);
+    expect(await readAccount()).toMatchObject({ status: 'disabled', accessToken: 'updated-session' });
+    expect(convergeAccountMutationMock.mock.calls[0][0].refreshBalance).not.toBe(true);
+    expect(convergeAccountMutationMock.mock.calls[0][0].refreshModels).not.toBe(true);
+  });
+
+  it.each(['active', 'expired', null, false])('换绑时拒绝非法 status %s，且不验证凭据', async (status) => {
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts/1/rebind-session', payload: { accessToken: 'fixture-session', status },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ success: false, message: '连接请求参数无效' });
+    expect(verifyTokenMock).not.toHaveBeenCalled();
+  });
+
   it('reactivates expired account when session token verification succeeds', async () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session',

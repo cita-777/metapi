@@ -107,7 +107,7 @@ describe('更新账号连接的凭据', () => {
     });
   });
 
-  it('重新绑定会启用连接，原本停用的保存后仍然停用', async () => {
+  it('停用的连接在重新绑定时直接保持停用，无需再次保存', async () => {
     server.on({
       'PUT /api/accounts/:id': saved,
       'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
@@ -118,7 +118,13 @@ describe('更新账号连接的凭据', () => {
     fill('站点级访问令牌', 'session-value');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('PUT /api/accounts/:id')[1]?.body).toEqual({ status: 'disabled', expectedIdentityRevision: 4 });
+    expect(server.writes()).toEqual(['PUT /api/accounts/7', 'POST /api/accounts/7/rebind-session']);
+    expect(server.requests('POST /api/accounts/:id/rebind-session')[0]?.body).toEqual({
+      accessToken: 'session-value',
+      platformUserId: 42,
+      expectedIdentityRevision: 3,
+      status: 'disabled',
+    });
   });
 
   it('只改平台用户 ID、没有填凭据时说明要一起填，不发请求', async () => {
