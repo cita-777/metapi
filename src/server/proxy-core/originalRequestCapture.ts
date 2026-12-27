@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { hasOriginalContentSite } from '../services/siteProxy.js';
+import { mayHaveOriginalContentSite } from '../services/originalContentSites.js';
 import { isRecord } from '../shared/values.js';
 
 const originals = new WeakMap<FastifyRequest, string>();
@@ -19,12 +19,12 @@ export function registerOriginalRequestCapture(app: FastifyInstance) {
   app.addContentTypeParser<Buffer>('application/json', { parseAs: 'buffer' }, (request, bytes, done) => {
     const text = bytes.toString('utf8');
     parse(request, text, (error, body) => {
-      if (error || !isRecord(body) || request.method !== 'POST'
-        || request.url.startsWith('/v1internal:') || request.headers['x-metapi-responses-websocket-transport']) return done(error, body);
-      void hasOriginalContentSite().then((enabled) => {
-        if (enabled && !request.raw.aborted && isUtf8(bytes)) originals.set(request, text);
-        done(null, body);
-      }, () => done(null, body));
+      if (!error && isRecord(body) && request.method === 'POST' && !request.raw.aborted
+        && !request.url.startsWith('/v1internal:') && !request.headers['x-metapi-responses-websocket-transport']
+        && mayHaveOriginalContentSite() && isUtf8(bytes)) {
+        originals.set(request, text);
+      }
+      done(error, body);
     });
   });
   app.addHook('onResponse', async (request) => { originals.delete(request); });

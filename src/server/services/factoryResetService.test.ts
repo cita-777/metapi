@@ -66,12 +66,16 @@ describe('factoryResetService', () => {
       hadExistingSites: false,
     }));
 
+    const { mayHaveOriginalContentSite } = await import('./originalContentSites.js');
+    await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
     await performFactoryReset({
       switchRuntimeDatabase,
       runSqliteMigrations,
       ensureDefaultSitesSeeded,
     });
 
+    expect(mayHaveOriginalContentSite()).toBe(true);
+    await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
     expect(switchRuntimeDatabase).toHaveBeenCalledWith('postgres', 'postgres://user:pass@127.0.0.1:5432/metapi', true);
     expect(runSqliteMigrations).not.toHaveBeenCalled();
     expect(ensureDefaultSitesSeeded).toHaveBeenCalledTimes(1);
