@@ -29,6 +29,7 @@ import { openAiResponsesTransformer } from '../../transformers/openai/responses/
 import {
   extractResponsesTerminalResponseId,
   isResponsesPreviousResponseNotFoundError,
+  stripResponsesPreviousResponseId,
 } from '../../transformers/openai/responses/continuation.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { config } from '../../config.js';
@@ -38,8 +39,8 @@ import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { runProxyBestEffort, writeSurfaceProxyLog } from '../proxyAccounting.js';
 import { recordMeteredSurfaceOutcome, writeNoChannelProxyLog } from './sharedSurface.js';
 import {
-  checkWebsocketContinuationId, finishWebsocketTurn, isFirstWebsocketTurn, prepareWebsocketTurn, PreviousResponseNotFoundError,
-  waitForResponsesReplay, type ConversationHistory, type WebsocketTurn, type WebsocketTurnResult as TurnResult,
+  finishWebsocketTurn, isFirstWebsocketTurn, prepareWebsocketTurn, PreviousResponseNotFoundError,
+  waitForResponsesReplay, websocketInputIfIdLost, type ConversationHistory, type WebsocketTurn, type WebsocketTurnResult as TurnResult,
 } from '../responsesContinuation.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
 
@@ -359,7 +360,9 @@ async function forwardResponsesRequestViaHttp(input: {
     if (!ok || payload === null) {
       if (response.statusCode === 400 && lifecycle?.websocketFallback
         && isRecord(payload) && isRecord(payload.error) && payload.error.code === 'previous_response_not_found') {
-        throw new PreviousResponseNotFoundError();
+        const error = new PreviousResponseNotFoundError();
+        error.logged = lifecycle.websocketFallback.continuationFailureLogged ?? false;
+        throw error;
       }
       await awaitRequestOperation(() => writeResponsesWebsocketError(input.socket, ok ? 502 : response.statusCode,
         ok ? 'Unexpected non-JSON websocket proxy response' : response.statusMessage || 'Upstream error', payload));
@@ -487,8 +490,12 @@ async function forwardCodexWebsocketTurn(input: {
         downstreamFormat: 'responses', responsesOriginalBody: body, downstreamHeaders,
         providerHeaders, codexExplicitSessionId: input.sessionId,
       });
-      const prepared = prepare(input.body);
-      checkWebsocketContinuationId(input.turn, prepared.body);
+      let prepared = prepare(input.body);
+      const fullInput = websocketInputIfIdLost(input.turn, prepared.body);
+      if (fullInput) {
+        prepared = prepare({ ...stripResponsesPreviousResponseId(input.body).body, input: fullInput });
+        prepared.body = stripResponsesPreviousResponseId(prepared.body).body;
+      }
       const source = selected.sourceSnapshot;
       upstreamPath = prepared.path;
       try {

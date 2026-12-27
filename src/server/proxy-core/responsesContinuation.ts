@@ -26,7 +26,7 @@ export type WebsocketTurn = {
   base: LocalResponse | null;
   first: boolean;
   rebuilt: boolean;
-  /** 客户端指定、且尚未由本地完整历史替代的响应 ID。 */
+  /** 客户端指定或本地历史不完整时，派发前不能自行替换此 ID。 */
   requiredPreviousId?: string;
   keepAwaitingReplay?: boolean;
   /** HTTP 回退时记录转换前的响应 ID，避免把代理生成的 ID 发回上游。 */
@@ -109,19 +109,25 @@ export function prepareWebsocketTurn(
   }
 
   const input = base ? base.input.concat(delta) : delta;
-  const rebuilt = !!base && (!canContinue || !asTrimmedString(request.previous_response_id));
+  const previousId = asTrimmedString(request.previous_response_id);
+  const rebuilt = !!base && (!canContinue || !previousId);
   if (rebuilt) request = { ...stripResponsesPreviousResponseId(request).body, input };
   return {
     request: structuredClone(request), input, base, first, rebuilt, keepAwaitingReplay,
-    requiredPreviousId: !rebuilt && explicit ? explicit : undefined,
+    requiredPreviousId: !rebuilt && (explicit || needsId) ? previousId : undefined,
   };
 }
 
-// 请求规则和兼容重试都可能改写正文，派发前按实际内容再核对一次。
-export function checkWebsocketContinuationId(turn: WebsocketTurn, body: Record<string, unknown>) {
-  if (turn.requiredPreviousId && asTrimmedString(body.previous_response_id) !== turn.requiredPreviousId) {
-    throw new PreviousResponseNotFoundError();
-  }
+// 请求规则和兼容重试都可能改写正文。只有代理推断的 ID 才能在派发前改用完整历史。
+export function websocketInputIfIdLost(
+  turn: WebsocketTurn,
+  responsesBody: Record<string, unknown> | undefined,
+  requiredPreviousId = turn.requiredPreviousId,
+) {
+  const id = requiredPreviousId || asTrimmedString(turn.request.previous_response_id);
+  if (!id || asTrimmedString(responsesBody?.previous_response_id) === id) return undefined;
+  if (requiredPreviousId || !turn.base?.complete) throw new PreviousResponseNotFoundError();
+  return turn.input;
 }
 
 // 初次输入没有本地前缀。只有缓存推断且所有工具调用都在本轮时，才可以单独重发本轮。

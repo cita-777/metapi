@@ -820,6 +820,8 @@ export function createSurfaceFailureToolkit(input: {
       retryCount: number;
       runtimeFailureStatus?: number;
       affectsChannelHealth?: boolean;
+      isStream?: boolean;
+      httpStatus?: number;
       requestStartedAtMs: number;
       upstreamPath: string;
       firstByteLatencyMs: number | null;
@@ -839,8 +841,8 @@ export function createSurfaceFailureToolkit(input: {
         modelRequested: args.requestedModel,
         modelActual: args.modelName,
         failure,
-        isStream: true,
-        httpStatus: 200,
+        isStream: args.isStream ?? true,
+        httpStatus: args.httpStatus ?? 200,
       });
     },
   };

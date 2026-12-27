@@ -65,7 +65,7 @@ import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { validateExternalResponsesHttpRequest } from '../responsesPreflight.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
 import {
-  checkWebsocketContinuationId, prepareResponsesContinuation, PreviousResponseNotFoundError, responsesRecoveryInput,
+  prepareResponsesContinuation, PreviousResponseNotFoundError, responsesRecoveryInput, websocketInputIfIdLost,
 } from '../responsesContinuation.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
@@ -299,7 +299,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
     });
     const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
     const rejectContinuation = async (error: PreviousResponseNotFoundError) => {
-      // 外层 WebSocket 统一记录本轮失败，不能把缺失的历史记成通道故障。
+      // 未收到可结算的上游响应时，由外层 WebSocket 记录本轮失败。
       await finalizeDebugFailure(400, error.payload);
       return reply.code(400).send(error.payload);
     };
@@ -450,12 +450,13 @@ export async function handleOpenAiResponsesSurfaceRequest(
           throw error;
         }
       }
-      const openAiBody = openAiResponsesTransformer.inbound.toOpenAiBody(
-        normalizedResponsesBody,
+      const toOpenAiBody = (responsesBody: Record<string, unknown>) => openAiResponsesTransformer.inbound.toOpenAiBody(
+        responsesBody,
         modelName,
         isStream,
         { defaultEncryptedReasoningInclude },
       );
+      let openAiBody = toOpenAiBody(normalizedResponsesBody);
       const conversationFileSummary = summarizeConversationFileInputsInOpenAiBody(openAiBody);
       const hasNonImageFileInput = conversationFileSummary.hasDocument;
       const prefersNativeResponsesReasoning = wantsNativeResponsesReasoning(normalizedResponsesBody);
@@ -502,8 +503,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
             protocolSupport: selected.protocolSupport,
           },
         );
+      // 重连首轮要等 HTTP 选定实际账号后才能查缓存。缓存没有对应的本地历史，也必须保留 ID。
+      let requiredPreviousId = websocketTurn?.requiredPreviousId;
+      if (websocketTurn?.first && codexSessionStoreKey && !requiredPreviousId) {
+        normalizedResponsesBody = prepareResponsesContinuation(normalizedResponsesBody, codexSessionStoreKey, websocketTurn);
+        requiredPreviousId = asTrimmedString(normalizedResponsesBody.previous_response_id);
+      }
       // Chat 和 Messages 无法按响应 ID 找回前文，不能把本轮增量当成完整请求发送。
-      if (websocketTurn?.requiredPreviousId) {
+      if (requiredPreviousId) {
         if (!endpointCandidates.includes('responses')) return rejectContinuation(new PreviousResponseNotFoundError());
         endpointCandidates = ['responses'];
       }
@@ -535,16 +542,18 @@ export async function handleOpenAiResponsesSurfaceRequest(
         },
       });
       let sentPreviousId = '';
+      let restoredHistory = websocketTurn?.rebuilt ?? false;
+      let restoredResponsesBody: Record<string, unknown> | undefined;
       const executeEndpointResultForSiteApiBaseUrl = async (siteApiBaseUrl: string) => {
         const forceResponsesUpstreamStream = shouldForceResponsesUpstreamStream({
           sitePlatform: selected.site.platform,
           isCompactRequest,
         });
-        const buildEndpointRequest = (endpoint: 'chat' | 'messages' | 'responses', responsesBody = normalizedResponsesBody) => {
+        const buildEndpointRequest = (endpoint: UpstreamEndpoint) => {
           const upstreamStream = isStream || (forceResponsesUpstreamStream && endpoint === 'responses');
-          const responsesOriginalBody = endpoint === 'responses' && codexSessionStoreKey
-            ? prepareResponsesContinuation(responsesBody, codexSessionStoreKey, websocketTurn)
-            : responsesBody;
+          const responsesOriginalBody = endpoint === 'responses' && codexSessionStoreKey && !websocketTurn
+            ? prepareResponsesContinuation(normalizedResponsesBody, codexSessionStoreKey)
+            : normalizedResponsesBody;
           const endpointRequest = buildUpstreamEndpointRequest({
             endpoint,
             modelName,
@@ -595,13 +604,40 @@ export async function handleOpenAiResponsesSurfaceRequest(
           siteUrl: siteApiBaseUrl,
           accountExtraConfig: selected.account.extraConfig,
         });
-        let restoredHistory = websocketTurn?.rebuilt ?? false;
-        const dispatchRequest = (
+        const rebuildBody = async (endpoint: UpstreamEndpoint, fullInput: unknown[]) => {
+          const fullBody = {
+            ...stripResponsesPreviousResponseId(beforeFiles).body,
+            input: openAiResponsesTransformer.inbound.normalizeInput(fullInput),
+          };
+          normalizedResponsesBody = owner ? await resolveResponsesBodyInputFiles(fullBody, owner).catch((error: unknown) => {
+            if (!(error instanceof ProxyInputFileResolutionError)) throw error;
+            // 本地文件缺失与上游地址无关，跳过端点健康记录和轮换。
+            throw new SiteApiEndpointRequestError(error.message, {
+              status: error.statusCode, addressIndependent: true, cause: error,
+            });
+          }) : fullBody;
+          // Chat 和 Messages 也要从完整输入重新转换。后续回退沿用这份历史，调试记录不保存正文。
+          openAiBody = toOpenAiBody(normalizedResponsesBody);
+          restoredHistory = true;
+          const rebuilt = stripResponsesPreviousResponseId(buildEndpointRequest(endpoint).body).body;
+          if (endpoint === 'responses') restoredResponsesBody = rebuilt;
+          return rebuilt;
+        };
+        const dispatchRequest = async (
           endpointRequest: BuiltEndpointRequest,
           targetUrl?: string,
           signal?: AbortSignal,
         ) => {
-          if (websocketTurn && !restoredHistory) checkWebsocketContinuationId(websocketTurn, endpointRequest.body);
+          // 兼容候选可能在重建前已生成，不能再次发出旧的增量。
+          if (restoredResponsesBody && endpointRequest.endpoint === 'responses' && endpointRequest.retryReason === 'body') {
+            endpointRequest.body = {
+              ...stripResponsesPreviousResponseId(endpointRequest.body).body, input: restoredResponsesBody.input,
+            };
+          } else if (websocketTurn && !restoredHistory) {
+            const responsesBody = endpointRequest.endpoint === 'responses' ? endpointRequest.body : undefined;
+            const fullInput = websocketInputIfIdLost(websocketTurn, responsesBody, requiredPreviousId);
+            if (fullInput) endpointRequest.body = await rebuildBody(endpointRequest.endpoint, fullInput);
+          }
           sentPreviousId = asTrimmedString(endpointRequest.body.previous_response_id);
           websocketFallback?.onDispatch(endpointRequest.body);
           if (!isCodexSite || !endpointRequest.path.startsWith('/responses')) {
@@ -670,24 +706,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ? responsesRecoveryInput(ctx.request.body, websocketTurn)
               : undefined;
             if (hasPreviousId) {
-              let retryBody = ctx.request.body;
-              if (fullInput) {
-                const fullBody = { ...beforeFiles, input: openAiResponsesTransformer.inbound.normalizeInput(fullInput) };
-                const resolved = owner ? await resolveResponsesBodyInputFiles(fullBody, owner).catch((error: unknown) => {
-                  if (!(error instanceof ProxyInputFileResolutionError)) throw error;
-                  // 本地文件缺失与上游地址无关，跳过端点健康记录和轮换。
-                  throw new SiteApiEndpointRequestError(error.message, {
-                    status: error.statusCode, addressIndependent: true, cause: error,
-                  });
-                }) : fullBody;
-                retryBody = buildEndpointRequest('responses', resolved).body;
-                // 兼容重试也可能沿用这份正文，调试记录不能保存恢复用的对话历史。
-                restoredHistory = true;
+              // 缓存续接已被上游拒绝，且上面已核实本轮工具结果能独立重发。
+              if (websocketTurn?.first) {
+                requiredPreviousId = undefined;
+                normalizedResponsesBody = stripResponsesPreviousResponseId(normalizedResponsesBody).body;
               }
               const recoveredRequest = {
                 ...ctx.request,
                 retryReason: 'previous_response' as const,
-                body: stripResponsesPreviousResponseId(retryBody).body,
+                body: fullInput ? await rebuildBody('responses', fullInput) : stripResponsesPreviousResponseId(ctx.request.body).body,
               };
               const recoveredResponse = await dispatchRetry(recoveredRequest, ctx.targetUrl);
               if (recoveredResponse.ok) {
@@ -911,6 +938,20 @@ export async function handleOpenAiResponsesSurfaceRequest(
           }
         };
         const firstByteLatencyMs = getObservedResponseMeta(upstream)?.firstByteLatencyMs ?? null;
+        const failureContext = {
+          selected, requestedModel, modelName, retryCount, isStream, firstByteLatencyMs,
+          requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, upstreamHeaders: upstream.headers,
+          recordDownstreamCost: (cost: number) => recordDownstreamCostUsage(request, cost),
+        };
+        const rejectMeteredContinuation = async (parsedUsage: UsageSummary, upstreamUsagePresent: boolean, latencyMs: number) => {
+          const error = new PreviousResponseNotFoundError();
+          await failureToolkit.recordStreamFailure({
+            ...failureContext, parsedUsage, upstreamUsagePresent, latencyMs,
+            errorMessage: error.message, httpStatus: 400, affectsChannelHealth: false,
+          });
+          if (websocketFallback) websocketFallback.continuationFailureLogged = true;
+          return rejectContinuation(error);
+        };
         const finalizeStreamSuccess = async (
           parsedUsage: UsageSummary,
           latency: number,
@@ -964,15 +1005,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
 
           let parsedUsage = parseProxyUsage(null);
           let upstreamUsagePresent = false;
-          const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
-            failureToolkit.recordStreamFailure({
-              selected, requestedModel, modelName, errorMessage: message, latencyMs, retryCount, runtimeFailureStatus,
-              affectsChannelHealth: !websocketFallback?.previousResponseNotFound,
-              requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, firstByteLatencyMs,
-              parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
-              downstreamEnded: reply.raw.writableEnded,
-              recordDownstreamCost: (cost) => recordDownstreamCostUsage(request, cost),
+          const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) => {
+            const affectsChannelHealth = !websocketFallback?.previousResponseNotFound;
+            if (affectsChannelHealth) clearSurfaceStickyChannel({ stickySessionKey, selected });
+            return failureToolkit.recordStreamFailure({
+              ...failureContext, parsedUsage, upstreamUsagePresent, latencyMs, runtimeFailureStatus,
+              errorMessage: message, affectsChannelHealth, downstreamEnded: reply.raw.writableEnded,
             });
+          };
           const writer = createSurfaceStreamWriter(reply.raw);
           let sawUpstreamPayload = false;
           let initialTerminal = false;
@@ -1022,12 +1062,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
               ).catch((error) =>
                 handleSurfaceStreamReadError(error, reply.raw.headersSent));
               const latency = Date.now() - startTime;
-	              if (streamResult.status === 'failed') {
-	                clearSurfaceStickyChannel({
-	                  stickySessionKey,
-	                  selected,
-	                });
-              await recordStreamFailure(streamResult.errorMessage, latency);
+              if (streamResult.status === 'failed') {
+                await recordStreamFailure(streamResult.errorMessage, latency);
                 await finalizeDebugFailure(502, {
                   error: {
                     message: streamResult.errorMessage,
@@ -1056,11 +1092,12 @@ export async function handleOpenAiResponsesSurfaceRequest(
               upstreamData = rawText;
             }
             trackResponseId(upstreamData);
-            if (websocketFallback?.previousResponseNotFound) throw new PreviousResponseNotFoundError();
-
             parsedUsage = parseProxyUsage(upstreamData);
             upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(upstreamData);
             const latency = Date.now() - startTime;
+            if (websocketFallback?.previousResponseNotFound) {
+              return rejectMeteredContinuation(parsedUsage, upstreamUsagePresent, latency);
+            }
             const failure = detectProxyFailure({ rawText, usage: parsedUsage });
 	            if (failure) {
 	              clearSurfaceStickyChannel({
@@ -1102,11 +1139,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
 
             startSseResponse();
             const streamResult = streamSession.consumeUpstreamFinalPayload(upstreamData, rawText, reply.raw);
-	            if (streamResult.status === 'failed') {
-	              clearSurfaceStickyChannel({
-	                stickySessionKey,
-	                selected,
-	              });
+            if (streamResult.status === 'failed') {
               await recordStreamFailure(streamResult.errorMessage, latency, 502);
               await finalizeDebugFailure(502, {
                 error: {
@@ -1158,12 +1191,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
           rawText += decoder.decode();
 
           const latency = Date.now() - startTime;
-	          if (streamResult.status === 'failed') {
-	            clearSurfaceStickyChannel({
-	              stickySessionKey,
-	              selected,
-	            });
-	            await recordStreamFailure(streamResult.errorMessage, latency, 502);
+          if (streamResult.status === 'failed') {
+            await recordStreamFailure(streamResult.errorMessage, latency, 502);
             await finalizeDebugFailure(502, {
               error: {
                 message: streamResult.errorMessage,
@@ -1221,10 +1250,12 @@ export async function handleOpenAiResponsesSurfaceRequest(
           }
         }
         trackResponseId(upstreamData);
-        if (websocketFallback?.previousResponseNotFound) throw new PreviousResponseNotFoundError();
         const latency = Date.now() - startTime;
         const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
         const upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
+        if (websocketFallback?.previousResponseNotFound) {
+          return rejectMeteredContinuation(parsedUsage, upstreamUsagePresent, latency);
+        }
         const failure = detectProxyFailure({ rawText, usage: parsedUsage });
 	        if (failure) {
 	          clearSurfaceStickyChannel({

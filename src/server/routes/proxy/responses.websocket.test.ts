@@ -11,6 +11,7 @@ import { config } from '../../config.js';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 import { createLogicalRequestLifecycle, runWithLogicalRequest } from '../../proxy-core/logicalRequestLifecycle.js';
 import { prepareWebsocketTurn } from '../../proxy-core/responsesContinuation.js';
+import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
 import {
   buildCodexSessionResponseStoreKey, getCodexSessionResponseId, resetCodexSessionResponseStore, setCodexSessionResponseId,
 } from '../../proxy-core/runtime/codexSessionResponseStore.js';
@@ -27,8 +28,9 @@ const consumeManagedKeyRequestMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) => ({
+const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage, upstreamUsagePresent }: any) => ({
   ...usage,
+  usageSource: upstreamUsagePresent ? 'upstream' : 'unknown',
   estimatedCostFromQuota: 0,
   recoveredFromSelfLog: false,
 }));
@@ -2035,6 +2037,19 @@ describe('responses websocket transport', () => {
         const replay = [user('full'), call, toolResult];
         const rejected = { type: 'error', status: 400, error: { code: missing.error.code } };
 
+        function bindHttpChannel() {
+          withConfig({ proxyStickySessionEnabled: true });
+          const channel = createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl });
+          selectChannelMock.mockReturnValue(channel);
+          selectPreferredChannelMock.mockReturnValue(channel);
+          const key = proxyChannelCoordinator.buildStickySessionKey({
+            clientKind: 'codex', sessionId: 'ws-switch', requestedModel: model, downstreamPath: '/v1/responses',
+          });
+          proxyChannelCoordinator.bindStickyChannel(key, channel.channel.id);
+          onTestFinished(() => proxyChannelCoordinator.clearStickyChannel(key));
+          return () => proxyChannelCoordinator.getStickyChannelId(key);
+        }
+
         async function exchange(
           path: Path, id: number | '换账号', body: Record<string, unknown>,
           ...events: (Record<string, unknown> | (() => Record<string, unknown>))[]
@@ -2124,18 +2139,50 @@ describe('responses websocket transport', () => {
           await checkNext(source === '无' ? input : null);
         });
 
-        it.each(['WebSocket', '非增量 HTTP'] as const)('%s 请求规则去掉客户端明确指定的响应 ID 后不能只发本轮输入', async (path) => {
+        it.each(['WebSocket', '非增量 HTTP', 'HTTP'] as const)('%s 首轮无前文，请求规则去掉续接 ID 后不能只发本轮输入', async (path) => {
+          if (path === 'HTTP') await reconnect();
           withConfig({ payloadRules: {
             default: [], defaultRaw: [], override: [], overrideRaw: [],
             filter: [{ models: [{ name: model }], params: ['previous_response_id'] }],
           } });
-          const { terminal, sent } = await exchange(path, 11, { previous_response_id: 'resp_outside', input: [user('delta')] });
+          const { terminal, sent } = await exchange(path, 11, path === 'HTTP'
+            ? { input: [toolResult] }
+            : { previous_response_id: 'resp_outside', input: [user('delta')] });
           expect(terminal).toMatchObject(rejected);
           expect(sent).toHaveLength(0);
           expect(recordFailureMock).not.toHaveBeenCalled();
         });
 
         describe.each(['WebSocket', 'HTTP'] as const)('%s', (path) => {
+          it.each(['残缺', '完整', '显式'] as const)('请求规则移除 ID（%s）时，只有推断的 ID 可改用完整前文', async (state) => {
+            await begin(state !== '残缺', false);
+            const params = ['input.1.id'];
+            withConfig({ payloadRules: {
+              default: [], defaultRaw: [], override: [], overrideRaw: [],
+              filter: [{ models: [{ name: model }], params }],
+            } });
+            // 升级失败后才移除 ID，确保 HTTP 回退独立检查最终正文。
+            const dropId = () => { params.push('previous_response_id'); };
+            if (path === 'HTTP') {
+              rejectedUpgradeServer.once('upgrade', dropId);
+              onTestFinished(() => { rejectedUpgradeServer.off('upgrade', dropId); });
+            } else dropId();
+            const { terminal, sent } = await exchange(path, 11, {
+              input: [toolResult], ...(state === '显式' && { previous_response_id: 'resp_base' }),
+            });
+            if (state === '完整') {
+              const { id: _, ...filteredCall } = call;
+              expect(terminal.type).toBe('response.completed');
+              expect(sent).toMatchObject([{ model }]);
+              expect(sent[0].previous_response_id).toBeUndefined();
+              expect(sent[0].input).toEqual([user('prefix'), filteredCall, toolResult]);
+            } else {
+              expect(terminal).toMatchObject(rejected);
+              expect(sent).toHaveLength(0);
+            }
+            expect(recordFailureMock).not.toHaveBeenCalled();
+          });
+
           it('首轮字符串作为用户消息发送，换通道重建时保留该消息', async () => {
             const first = await exchange(path, 11, { input: 'first' });
             expect(first.sent).toMatchObject([{ input: [user('first')] }]);
@@ -2418,6 +2465,48 @@ describe('responses websocket transport', () => {
           });
         });
 
+        it.each([true, false])('HTTP 兼容重试移除推断的 ID，本地历史完整为 %s 时不会单独发送本轮增量', async (complete) => {
+          await begin(complete, false);
+          selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
+          const withoutId: unknown[] = [];
+          fetchMock.mockImplementation(async (_, init) => {
+            const body = JSON.parse(init.body);
+            if (!body.previous_response_id) withoutId.push(body.input);
+            // 第一份完整正文也被拒绝，后续切换兼容请求头时仍要保留前文。
+            if (withoutId.length < 2) {
+              return Response.json({ error: { message: 'unsupported previous_response_id' } }, { status: 400 });
+            }
+            return createSseResponse(['data: ' + JSON.stringify(completed) + '\n\n']);
+          });
+          const terminal = await sendTurn({ input: [toolResult] });
+          expect(fetchMock).toHaveBeenCalled();
+          const full = [...prefix, toolResult];
+          expect(withoutId).toEqual(complete ? [full, full] : []);
+          expect(terminal).toMatchObject(complete ? { type: 'response.completed' } : rejected);
+          expect(recordFailureMock).not.toHaveBeenCalled();
+        });
+
+        describe.each(['chat', 'messages'] as const)('HTTP 回退只有 %s 端点', (endpoint) => {
+          it.each([true, false])('本地历史完整为 %s 时不能只转发带推断 ID 的增量', async (complete) => {
+            await begin(complete, false);
+            const endpoints = vi.spyOn(await import('../../services/upstreamEndpointDerivation.js'), 'resolveUpstreamEndpointCandidates')
+              .mockResolvedValue([endpoint]);
+            onTestFinished(() => endpoints.mockRestore());
+            const { terminal, sent } = await exchange('HTTP', 11, { input: [toolResult] });
+            expect(endpoints).toHaveBeenCalled();
+            if (complete) {
+              expect(sent).toHaveLength(1);
+              expect(sent[0].previous_response_id).toBeUndefined();
+              expect(JSON.stringify(sent[0].messages)).toMatch(/prefix.*lookup.*result/);
+              expect(terminal.type).toBe('response.completed');
+            } else {
+              expect(terminal).toMatchObject(rejected);
+              expect(sent).toHaveLength(0);
+            }
+            expect(recordFailureMock).not.toHaveBeenCalled();
+          });
+        });
+
         it.each(['WebSocket', '非增量 HTTP'] as const)('%s 首轮省略 input 时以空数组转发', async (path) => {
           const first = await exchange(path, 11, {});
           expect(first.terminal.type).toBe('response.completed');
@@ -2456,19 +2545,39 @@ describe('responses websocket transport', () => {
           expect(recordFailureMock).toHaveBeenCalledTimes(1);
         });
 
+        describe.each(['text/event-stream', 'text/plain'])('HTTP 回退返回 %s 的 SSE', (contentType) => {
+          it.each(['缺失前文', '上游故障'])('%s 时按失败原因决定是否保留粘性绑定', async (reason) => {
+            const continuation = reason === '缺失前文';
+            const stickyChannel = bindHttpChannel();
+            const event = continuation ? missing : { type: 'error', status: 500, error: { code: 'server_error', message: 'upstream failed' } };
+            fetchMock.mockResolvedValueOnce(new Response('event: error\ndata: ' + JSON.stringify(event) + '\n\n', {
+              headers: { 'content-type': contentType },
+            }));
+            const terminal = await sendTurn({ model, previous_response_id: 'resp_outside', input: [user('delta')] });
+            await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
+            if (continuation) expect(terminal).toMatchObject(rejected);
+            else expect(['response.failed', 'error']).toContain(terminal.type);
+            expect(stickyChannel()).toBe(continuation ? 11 : null);
+            expect(recordFailureMock).toHaveBeenCalledTimes(continuation ? 0 : 1);
+            expect(recordSuccessMock).not.toHaveBeenCalled();
+          });
+        });
+
         describe.each([true, false])('WebSocket 内部 HTTP 请求 stream=%s', (stream) => {
-          it.each(['关闭', '空回复', '关键词'])('上游 HTTP 200 返回续接错误，失败判断%s时不影响通道健康', async (mode) => {
+          it.each(['关闭', '空回复', '关键词', '带用量', '零用量'])('上游 HTTP 200 返回续接错误（%s）时只记一次失败且不影响通道', async (mode) => {
             withConfig({
               proxyEmptyContentFailEnabled: mode === '空回复',
               proxyErrorKeywords: mode === '关键词' ? [missing.error.code] : [],
             });
-            selectChannelMock.mockReturnValue(createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl }));
-            fetchMock.mockImplementation(async () => Response.json(missing));
+            const stickyChannel = bindHttpChannel();
+            const recordCost = vi.spyOn(await import('../../services/downstreamPolicyService.js'), 'recordDownstreamCostUsage');
+            onTestFinished(() => recordCost.mockRestore());
+            const usage = mode === '带用量' ? { input_tokens: 11, output_tokens: 3, total_tokens: 14 }
+              : mode === '零用量' ? { input_tokens: 0, output_tokens: 0, total_tokens: 0 } : undefined;
+            fetchMock.mockImplementation(async () => Response.json({ ...missing, usage }));
             const body = { model, previous_response_id: 'resp_outside', input: [user('delta')] };
             if (stream) {
               expect(await sendTurn(body)).toMatchObject(rejected);
-              await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
-              expect(logValues.mock.calls[0][0]).toMatchObject({ status: 'failed', httpStatus: 400 });
             } else {
               // 真实 WebSocket 固定请求流式输出，直接沿用内部回退上下文验证非流式入口。
               const lifecycle = createLogicalRequestLifecycle();
@@ -2479,12 +2588,22 @@ describe('responses websocket transport', () => {
               try {
                 const response = await runWithLogicalRequest(lifecycle, async () => app.inject({
                   method: 'POST', url: '/v1/responses', payload: { ...body, stream },
-                  headers: { authorization: 'Bearer synthetic', 'x-metapi-responses-websocket-transport': '1' },
+                  headers: { authorization: 'Bearer synthetic', 'session-id': 'ws-switch', 'x-metapi-responses-websocket-transport': '1' },
                 }));
                 expect(response.statusCode).toBe(400);
                 expect(response.json().error.code).toBe(missing.error.code);
               } finally { lifecycle.release(); }
             }
+            expect(logValues).toHaveBeenCalledTimes(1);
+            const row = logValues.mock.calls[0][0];
+            expect(row).toMatchObject({
+              status: 'failed', httpStatus: 400, promptTokens: usage?.input_tokens ?? null,
+              completionTokens: usage?.output_tokens ?? null, totalTokens: usage?.total_tokens ?? null,
+            });
+            expect(parseProxyLogMetadata(row.errorMessage).usageSource).toBe(usage ? 'upstream' : 'unknown');
+            expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledTimes(usage ? 1 : 0);
+            expect(recordCost).toHaveBeenCalledTimes(usage ? 1 : 0);
+            expect(stickyChannel()).toBe(11);
             expect(fetchMock).toHaveBeenCalledTimes(1);
             expect(recordFailureMock).not.toHaveBeenCalled();
             expect(recordSuccessMock).not.toHaveBeenCalled();

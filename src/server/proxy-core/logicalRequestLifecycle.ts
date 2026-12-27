@@ -23,6 +23,7 @@ export type LogicalRequestLifecycle = ReturnType<typeof createLogicalRequestLife
 type WebsocketHttpFallback = {
   clientBody: Record<string, unknown>;
   previousResponseNotFound?: boolean;
+  continuationFailureLogged?: boolean;
   onDispatch: (body: Record<string, unknown>) => void;
   selectChannel: (selected: NonNullable<Awaited<ReturnType<typeof tokenRouter.selectChannel>>>) => WebsocketTurn;
 };
