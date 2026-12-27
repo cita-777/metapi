@@ -742,7 +742,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               recoverApplied: ctx.recoverApplied === true,
               downgradeDecision: false,
               downgradeReason: null,
-              memoryWrite,
+              memoryWrite: responseDebugDecision(responseDecision(ctx.response, ctx.request.path), memoryWrite),
             });
           },
           onAttemptSuccess: async (ctx) => {

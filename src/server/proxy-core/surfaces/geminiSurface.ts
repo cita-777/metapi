@@ -928,7 +928,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               recoverApplied: ctx.recoverApplied === true,
               downgradeDecision: false,
               downgradeReason: null,
-              memoryWrite,
+              memoryWrite: responseDebugDecision(responseDecision(ctx.response, ctx.request.path), memoryWrite),
             });
           },
           onAttemptSuccess: async (ctx) => {

@@ -538,22 +538,44 @@ it('原样 Messages 保留 SSE 媒体类型大小写，记录流传输、首字�
   expect(parseProxyLogMetadata(log.errorMessage!).protocol).toMatchObject({ downstreamTransport: 'sse', streamEndReason: 'completed' });
 });
 
-it('Responses 终止事件的 ID 用于同一会话下轮工具结果，原样响应不受请求改写影响', async () => {
+it('原样 Responses 的终止 ID 用于下轮工具结果，切到仅同协议后重新校验粘性通道', async () => {
+  withConfig({ proxyStickySessionEnabled: true, protocolRoutingMode: 'prefer' });
+  const { proxyChannelCoordinator } = await import('../../services/proxyChannelCoordinator.js');
+  const { recordUpstreamEndpointFailure } = await import('../../services/upstreamEndpointRuntimeMemory.js');
+  const { db, schema } = await import('../../db/index.js');
   const f = await harness.fixture('codex', [{ url, sourceModel: 'up-model', preserveOriginalContent: true }], model);
+  const headers = { session_id: 'original-response-fixture' };
+  const sticky = proxyChannelCoordinator.buildStickySessionKey({
+    clientKind: 'codex', sessionId: headers.session_id, requestedModel: model,
+    downstreamPath: '/v1/responses', downstreamApiKeyId: f.key.id,
+  });
   const bodies: Array<Record<string, unknown>> = [];
   respond = (res, _, body) => {
     bodies.push(JSON.parse(body));
     writeHeaders(res, true);
     res.end(streams.responses);
   };
-  for (const input of ['ping', [{ type: 'function_call_output', call_id: 'call_1', output: 'ok' }]]) {
-    const response = await harness.send('responses', model, f.key.key, true, {
-      headers: { session_id: 'original-response-fixture' }, body: { input },
-    });
+  const tools = [{ type: 'function_call_output', call_id: 'call_1', output: 'ok' }];
+  for (const input of ['ping', tools]) {
+    const response = await harness.send('responses', model, f.key.key, true, { headers, body: { input } });
     expect(await response.text()).toBe(streams.responses);
+    await vi.waitFor(() => expect(proxyChannelCoordinator.getStickyChannelId(sticky)).toBe(f.channelIds[0]));
   }
   expect(bodies.map(body => body.previous_response_id)).toEqual([undefined, 'resp_fixture']);
   await vi.waitFor(async () => expect(await f.logs()).toMatchObject([{ ...usage }, { ...usage }]));
+
+  // 另一请求已确认该账号的 Responses 端点不可用，粘性绑定和已有 ID 不能绕过新策略。
+  const [account] = await db.select().from(schema.accounts).all();
+  recordUpstreamEndpointFailure({
+    siteId: account.siteId, accountId: account.id, identityRevision: account.identityRevision,
+    modelName: 'up-model', downstreamFormat: 'responses', endpoint: 'responses', status: 404, errorText: '404 page not found',
+  });
+  withConfig({ protocolRoutingMode: 'strict' });
+  const blocked = await harness.send('responses', model, f.key.key, true, { headers, body: { input: tools } });
+  expect(blocked.status).toBe(503);
+  expect((await blocked.json()).error.message).toContain('responses');
+  expect(requests).toBe(2);
+  expect(proxyChannelCoordinator.getStickyChannelId(sticky)).toBe(f.channelIds[0]);
 });
 
 it('Gemini 整包收到 JSON 基本值时按无效响应处理', async () => {
