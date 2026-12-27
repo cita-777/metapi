@@ -25,6 +25,8 @@ export type WebsocketTurn = {
   base: LocalResponse | null;
   first: boolean;
   rebuilt: boolean;
+  /** HTTP 回退时记录转换前的响应 ID，避免把代理生成的 ID 发回上游。 */
+  upstreamResponseId?: string | null;
 };
 
 export type WebsocketTurnResult = {
@@ -80,13 +82,18 @@ export function prepareWebsocketTurn(
   const explicit = asTrimmedString(parsed.previous_response_id);
   const create = parsed.type === 'response.create';
   const replace = history?.awaitingReplay && create && !explicit;
-  const canContinue = create && !!sessionKey && sessionKey === history?.sessionKey;
+  const needsId = !explicit && !history?.awaitingReplay && history?.current?.complete === false;
+  const canContinue = (create || needsId) && !!sessionKey && sessionKey === history?.sessionKey;
   let base = replace ? null : history?.current ?? null;
   if (explicit) {
     // 只能用这个 ID 对应的内容重建请求。旧分支或其他连接的 ID 只能原样交给原上游。
     if (explicit === history?.lastSuccess?.responseId) base = history.lastSuccess;
     else if (explicit !== base?.responseId) base = null;
     if (!first && !canContinue && !base?.complete) throw new PreviousResponseNotFoundError();
+  } else if (needsId) {
+    // 普通消息和 append 也依赖原上游的前文。失败轮已失去续接资格，不能拼接残缺历史。
+    if (!canContinue || !base?.responseId) throw new PreviousResponseNotFoundError();
+    request = withResponsesPreviousResponseId(request, base.responseId);
   } else {
     delete request.previous_response_id;
     if (canContinue && base) request = withInferredId(request, base.responseId);
@@ -129,10 +136,11 @@ export function finishWebsocketTurn(
   }
   const external = !!sentPreviousId && sentPreviousId !== turn.base?.responseId;
   const input = external && turn.base ? turn.input.slice(turn.base.input.length) : turn.input;
+  const complete = !external && (turn.base?.complete ?? true);
   const current = {
-    responseId: result.responseId,
+    responseId: !complete && turn.upstreamResponseId !== undefined ? turn.upstreamResponseId : result.responseId,
     input: input.concat(result.output),
-    complete: !external && (turn.base?.complete ?? true) && (!!sentPreviousId || validateFunctionCallOutputs({ input }).ok),
+    complete,
   };
   return {
     model, instructions, current,

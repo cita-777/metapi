@@ -13,6 +13,7 @@ import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../se
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
 import { applyResponsesStorePolicy } from '../../transformers/openai/responses/codexCompatibility.js';
 import {
+  extractResponsesTerminalResponseId,
   isResponsesPreviousResponseNotFoundError,
   stripResponsesPreviousResponseId,
 } from '../../transformers/openai/responses/continuation.js';
@@ -976,6 +977,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             getUsage: () => parsedUsage,
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
+                if (websocketTurn) websocketTurn.upstreamResponseId ??= extractResponsesTerminalResponseId(payload);
                 // SSE 已开始，不能重发。通用流转换只保留错误消息，先保留续接错误的判定。
                 if (websocketFallback && isNonNullObject(payload)
                   && (payload.type === 'error' || payload.type === 'response.failed')

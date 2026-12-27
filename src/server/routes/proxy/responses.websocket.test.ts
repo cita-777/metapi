@@ -2030,11 +2030,12 @@ describe('responses websocket transport', () => {
         const replay = [user('full'), call, toolResult];
         const rejected = { type: 'error', status: 400, error: { code: missing.error.code } };
 
-        async function exchange(path: Path, id: number, body: Record<string, unknown>, ...events: Record<string, unknown>[]) {
+        async function exchange(path: Path, id: number | '换账号', body: Record<string, unknown>, ...events: Record<string, unknown>[]) {
           const channel = path === '非增量 HTTP'
             ? createSelectedChannel({ sitePlatform: 'openai', actualModel: model, siteUrl: upstreamSiteUrl })
             : createSelectedChannel({ siteUrl: path === 'HTTP' ? rejectedUpgradeSiteUrl : upstreamSiteUrl });
-          channel.channel.id = id;
+          if (id === '换账号') channel.account.id++;
+          else channel.channel.id = id;
           // 升级失败后才换到 HTTP 实际选中的通道，覆盖两次选择不一致的情况。
           if (path === 'HTTP') selectChannelMock.mockReturnValueOnce(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
           selectChannelMock.mockReturnValue(channel);
@@ -2124,14 +2125,14 @@ describe('responses websocket transport', () => {
               const { terminal, sent } = await exchange(path, same ? 11 : 12, {
                 input, ...(source === '显式' && { previous_response_id: 'resp_base' }),
               });
-              if (!complete && !same && source === '显式') {
+              if (!complete && !same && !replace) {
                 expect(terminal).toMatchObject(rejected);
                 expect(sent).toHaveLength(0);
                 const resumed = await exchange(path, 11, { previous_response_id: 'resp_base', input });
                 expect(resumed.sent).toMatchObject([{ previous_response_id: 'resp_base', input }]);
                 return;
               }
-              const delta = same && source !== '无';
+              const delta = same && !replace && (!complete || source !== '无');
               const history = replace ? input : [...prefix, ...input];
               expect(terminal.type).toBe('response.completed');
               expect(sent).toHaveLength(1);
@@ -2186,17 +2187,16 @@ describe('responses websocket transport', () => {
             if (outcome === '成功') {
               expect(terminal.type).toBe('response.completed');
               const next = await exchange(path, 12, { input: [user('follow')] });
-              expect(next.sent[0].previous_response_id).toBeUndefined();
-              expect(next.sent[0].input).toEqual([user('branch'), answer('done'), user('follow')]);
-              await checkNext(null);
+              expect(next.terminal).toMatchObject(rejected);
+              expect(next.sent).toHaveLength(0);
             } else {
               expect(terminal).toMatchObject(rejected);
-              expect(recordFailureMock).not.toHaveBeenCalled();
-              const retried = await exchange(path, 11, { input: replay });
-              expect(retried.sent[0].input).toEqual(replay);
-              expect(retried.sent[0].previous_response_id).toBeUndefined();
-              await checkNext(replay);
             }
+            expect(recordFailureMock).not.toHaveBeenCalled();
+            const retried = await exchange(path, 11, { input: replay });
+            expect(retried.sent[0].input).toEqual(replay);
+            expect(retried.sent[0].previous_response_id).toBeUndefined();
+            await checkNext(replay);
           });
 
           const ordinaryError = { type: 'error', status: 403, error: { message: 'forbidden' } };
@@ -2204,6 +2204,57 @@ describe('responses websocket transport', () => {
             type: 'response.incomplete',
             response: { id: 'resp_partial', model, status: 'incomplete', output: [answer('unfinished')] },
           };
+
+          describe.each(['显式', '缓存'] as const)('重连首轮用%s ID 续接成功', (source) => {
+            describe.each(['response.create', 'response.append'])('无 ID 的 %s', (type) => {
+              it.each(['原通道', '换通道', '换账号', '无输出失败', '部分输出失败', '缺少响应 ID', '上游拒绝'])(
+                '%s 时不能发送残缺历史', async (scenario) => {
+                  if (source === '缓存') await reconnect();
+                  const first = source === '缓存' ? [toolResult] : [user('first')];
+                  const start = await exchange(path, 11, {
+                    input: first, ...(source === '显式' && { previous_response_id: 'resp_base' }),
+                  }, scenario === '缺少响应 ID' ? { ...completed, response: { ...completed.response, id: undefined } } : completed);
+                  expect(start.terminal.type).toBe('response.completed');
+                  expect(start.sent).toMatchObject([{ previous_response_id: 'resp_base', input: first }]);
+
+                  if (scenario === '无输出失败' || scenario === '部分输出失败') {
+                    const body = { previous_response_id: 'resp_ok', input: [user('discard')] };
+                    const event = scenario === '无输出失败' ? ordinaryError : partial;
+                    const failed = await exchange(path, 11, body, event);
+                    expect(failed.sent).toMatchObject([body]);
+                    expect(failed.terminal.type).toBe(event.type);
+                    await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(source === '缓存' ? 3 : 2));
+                    recordFailureMock.mockClear();
+                  }
+
+                  const target = scenario === '换账号' ? '换账号' : scenario === '换通道' ? 12 : 11;
+                  const input = [user('next')];
+                  const next = await exchange(path, target, { type, input }, scenario === '上游拒绝' ? missing : initial);
+                  if (scenario === '原通道' || scenario === '上游拒绝') {
+                    expect(next.sent).toMatchObject([{ previous_response_id: 'resp_ok', input }]);
+                  } else {
+                    expect(next.sent).toHaveLength(0);
+                  }
+                  if (scenario === '原通道') {
+                    expect(next.terminal.type).toBe('response.completed');
+                    const follow = await exchange(path, 11, { input: [user('follow')] });
+                    expect(follow.sent).toMatchObject([{ previous_response_id: 'resp_base', input: [user('follow')] }]);
+                    return;
+                  }
+                  expect(next.terminal).toMatchObject(rejected);
+                  await vi.waitFor(() => expect(logValues.mock.calls.at(-1)?.[0]).toMatchObject({ status: 'failed', httpStatus: 400 }));
+                  expect(recordFailureMock).not.toHaveBeenCalled();
+                  const retried = await exchange(path, target, { input: replay });
+                  expect(retried.terminal.type).toBe('response.completed');
+                  expect(retried.sent).toMatchObject([{ input: replay }]);
+                  expect(retried.sent[0].previous_response_id).toBeUndefined();
+                  const follow = await exchange(path, target, { input: [user('follow')] });
+                  expect(follow.sent).toMatchObject([{ input: [...replay, answer('done'), user('follow')] }]);
+                  expect(follow.sent[0].previous_response_id).toBeUndefined();
+                },
+              );
+            });
+          });
 
           it.each([
             ['无输出', 11], ['无输出', 12], ['部分输出', 11], ['部分输出', 12],
@@ -2266,6 +2317,20 @@ describe('responses websocket transport', () => {
             expect(next.sent).toMatchObject([{ previous_response_id: 'resp_base', input: [user('continue')] }]);
             await checkNext([...replay, call, user('continue')]);
           });
+        });
+
+        it.each(['首轮', '补发'])('非增量 HTTP 从%s开始连续接受未配对工具结果后仍可正常追加', async (start) => {
+          if (start === '补发') await begin(false, true);
+          const history: unknown[] = [];
+          for (let index = 0; index < 3; index++) {
+            const input = [user('turn-' + index), { ...toolResult, call_id: 'unpaired-' + index }];
+            const { terminal, sent } = await exchange('非增量 HTTP', 11, { input });
+            expect(terminal.type).toBe('response.completed');
+            expect(sent).toMatchObject([{ input: [...history, ...input] }]);
+            expect(sent[0].previous_response_id).toBeUndefined();
+            history.push(...input, answer('done'));
+          }
+          await checkNext(history.slice(0, -1));
         });
 
         it.each(['选通道换路', '选通道换路失败', '进入 HTTP 前重建', '拒绝后重建', '客户端原文'] as const)(
@@ -2412,7 +2477,7 @@ describe('responses websocket transport', () => {
             .toBe('response.completed');
           expect(upstreamRequests.at(-1)).toMatchObject({ previous_response_id: 'resp_upstream_1', input: [user('retry')] });
           expect((await sendTurn({ input: [user('next')] })).type).toBe('response.completed');
-          expect(upstreamRequests.at(-1)?.input).toEqual([user('delta'), user('retry'), answer('done'), user('next')]);
+          expect(upstreamRequests.at(-1)).toMatchObject({ previous_response_id: 'resp_ok', input: [user('next')] });
         },
       );
 
