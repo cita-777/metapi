@@ -102,6 +102,12 @@ type SurfaceSuccessSelectedChannel = SurfaceSelectedChannel & {
 
 type SurfaceResolvedUsageSummary = Awaited<ReturnType<typeof resolveSurfaceUsage>>;
 
+// 规则、原文转发和兼容重试都可能改变请求体，只读取成功派发的版本。
+export function getExpectedChatChoices({ body }: BuiltEndpointRequest): number {
+  const { n } = body;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 1;
+}
+
 export async function selectSurfaceChannelForAttempt(input: {
   requestedModel: string;
   downstreamPolicy: DownstreamRoutingPolicy;

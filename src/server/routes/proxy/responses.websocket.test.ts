@@ -2206,6 +2206,20 @@ describe('responses websocket transport', () => {
         });
 
         describe.each(['WebSocket', 'HTTP'] as const)('%s', (path) => {
+          it('完成帧含上游错误时保留此前的成功续接记录', async () => {
+            await begin(true, false);
+            await exchange(path, 11, { previous_response_id: 'resp_base', input: [toolResult] }, {
+              type: 'response.completed',
+              response: { id: 'resp_bad', status: 'completed', error: { message: 'generation interrupted' } },
+            });
+            await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(2));
+            expect(logValues.mock.calls[1][0]).toMatchObject({ status: 'failed' });
+            expect(getCodexSessionResponseId(sessionKey)).toBe('resp_base');
+            await reopen();
+            const next = await exchange('WebSocket', 11, { input: [toolResult] });
+            expect(next.sent).toMatchObject([{ previous_response_id: 'resp_base' }]);
+          });
+
           it.each(['残缺', '完整', '显式'] as const)('请求规则移除 ID（%s）时，只有推断的 ID 可改用完整前文', async (state) => {
             await begin(state !== '残缺', false);
             const params = ['input.1.id'];
@@ -3593,5 +3607,6 @@ describe('responses websocket transport', () => {
       content: [{ type: 'output_text', text: 'partial failure' }],
     });
     expect(['failed', 'incomplete']).toContain(secondBody.input[0]?.status);
+    expect(secondBody.previous_response_id).toBeUndefined();
   });
 });

@@ -1371,7 +1371,14 @@ export function failResponsesStream(
       serializeDone(),
     ];
   }
+  // 整包失败直接返回响应对象，流式错误则可能把同一份快照放在 response 中。
+  const response = cloneRecord(errorPayload?.response) ?? (
+    errorPayload?.object === 'response' || errorPayload?.status === 'failed' || Array.isArray(errorPayload?.output)
+      ? errorPayload : null
+  );
+  mergeUsageExtras(state, response?.usage ?? errorPayload?.usage);
+  hydrateStateFromTerminalResponseOutput(state, response);
   const message = getResponsesStreamFailureMessage(errorPayload);
-  const error = { type: 'upstream_error', ...cloneRecord(errorPayload?.error), message };
-  return endResponse(state, streamContext, usage, 'failed', cloneRecord(errorPayload?.response), error, interrupted);
+  const error = { type: 'upstream_error', ...cloneRecord(errorPayload?.error ?? response?.error), message };
+  return endResponse(state, streamContext, usage, 'failed', response, error, interrupted);
 }

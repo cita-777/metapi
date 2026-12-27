@@ -24,9 +24,10 @@ export async function forwardOriginalStream(
   upstream: RuntimeResponse,
   decision: OriginalResponse,
   onPayload?: (payload: unknown) => void,
+  expectedChoices?: number,
 ) {
   const array = decision.shape === 'array';
-  const observer = createOriginalStreamObserver(decision.protocol, array, onPayload);
+  const observer = createOriginalStreamObserver(decision.protocol, array, onPayload, expectedChoices);
   const writer = createSurfaceStreamWriter(reply.raw);
   const reader = getRuntimeResponseReader(upstream);
   let pending: BoundedBytes | undefined = new BoundedBytes();
@@ -128,11 +129,12 @@ export async function handleOriginalConversationStream(input: {
   forcedChannelId: number | null;
   failureToolkit: ReturnType<typeof createSurfaceFailureToolkit>;
   debugTrace: Parameters<typeof createSurfaceDebugFinalizers>[0];
+  expectedChoices?: number;
   onPayload?: (payload: unknown) => void;
   onUnconfirmed?: () => void;
 }) {
   const { request, reply, upstream, decision, selected, stickySessionKey, failureToolkit, upstreamPath } = input;
-  const result = await forwardOriginalStream(reply, upstream, decision, input.onPayload);
+  const result = await forwardOriginalStream(reply, upstream, decision, input.onPayload, input.expectedChoices);
   const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(input.debugTrace);
   const headers = buildSurfaceProxyDebugResponseHeaders(upstream);
   const entry = {

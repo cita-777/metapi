@@ -966,6 +966,25 @@ describe('serializeConvertedResponsesEvents', () => {
     });
   });
 
+  it('Responses 裸失败对象的部分输出进入终帧，保留原有错误且不再嵌套响应', () => {
+    const state = createOpenAiResponsesAggregateState('test');
+    state.nativeResponses = true;
+    const payload = {
+      id: 'resp_partial', object: 'response', status: 'failed',
+      output: [{
+        id: 'msg_partial', type: 'message', role: 'assistant', status: 'incomplete',
+        content: [{ type: 'output_text', text: 'partial', annotations: [] }],
+      }],
+      error: { type: 'server_error', code: 'interrupted', message: 'interrupted' },
+    };
+    const events = parseSsePayloads(failResponsesStream(state, createStreamTransformContext('test'),
+      { promptTokens: 2, completionTokens: 1, totalTokens: 3 }, payload));
+    expect(events.at(-1)).toMatchObject({
+      type: 'response.failed', response: { ...payload, output_text: 'partial' },
+    });
+    expect(events.at(-1)?.response).not.toHaveProperty('response');
+  });
+
   it('emits canonical message done events before response.failed when failing a sparse text stream', () => {
     const state = createOpenAiResponsesAggregateState('gpt-5');
     const streamContext = createStreamTransformContext('gpt-5');

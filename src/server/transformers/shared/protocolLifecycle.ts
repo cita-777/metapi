@@ -7,19 +7,20 @@ export function hasPartialToolArguments(value: unknown): boolean {
   return typeof value === 'string' && value.length > 0 && parseJsonSafe(value) === null;
 }
 
-export function classifyResponsesStreamEvent(event: ParsedSseEvent, payload: unknown) {
+export function classifyResponsesStreamEvent(event: ParsedSseEvent | null, payload: unknown) {
   const record = asRecord(payload);
-  const type = asTrimmedString(record?.type) || event.event;
+  const type = asTrimmedString(record?.type) || event?.event || '';
   const response = asRecord(record?.response);
-  const status = asTrimmedString(response?.status ?? record?.status);
-  const isCompletedEvent = type === 'response.completed' || event.event === 'response.completed';
-  const isIncompleteEvent = type === 'response.incomplete' || event.event === 'response.incomplete';
+  const declaredStatus = response?.status !== undefined ? response.status : record?.status;
+  const status = asTrimmedString(declaredStatus);
+  const isCompletedEvent = type === 'response.completed' || event?.event === 'response.completed';
+  const isIncompleteEvent = type === 'response.incomplete' || event?.event === 'response.incomplete';
   const details = asRecord(response?.incomplete_details ?? record?.incomplete_details);
   // 只检查协议封套。工具结果、参数和消息正文里的 error 是用户数据。
-  const isFailureEvent = event.event === 'error' || event.event === 'response.failed'
+  const isFailureEvent = event?.event === 'error' || event?.event === 'response.failed'
     || type === 'error' || type === 'response.failed' || !!record?.error
     || (type.startsWith('response.') && !!response?.error)
-    || (isCompletedEvent && !!status && status !== 'completed')
+    || (isCompletedEvent && declaredStatus !== undefined && status !== 'completed')
     || (isIncompleteEvent && !!status && status !== 'incomplete');
   return {
     isFailureEvent, isCompletedEvent, isIncompleteEvent,

@@ -59,6 +59,7 @@ import {
   buildSurfaceConcurrencyBusyMessage,
   finalizeRetryAsExecutionFailure,
   finalizeRetryAsUpstreamFailure,
+  getExpectedChatChoices,
   getSurfaceRequestFailure,
   handleSurfaceStreamReadError,
   buildSurfaceStickySessionKey,
@@ -345,6 +346,7 @@ export async function handleChatSurfaceRequest(
     });
     const responseDecision = (upstream: Parameters<typeof decideOriginalResponse>[0]['upstream'], upstreamPath: string) =>
       decideOriginalResponse({ selected, downstreamPath, upstreamPath, upstream, shape: isStream ? 'sse' : 'json' });
+    let expectedChoices = 1;
     const executeEndpointResultForSiteApiBaseUrl = async (siteApiBaseUrl: string) => {
       const forceResponsesUpstreamStream = shouldForceResponsesUpstreamStream({
         sitePlatform: selected.site.platform,
@@ -469,6 +471,7 @@ export async function handleChatSurfaceRequest(
           });
         },
         onAttemptSuccess: async (ctx) => {
+          expectedChoices = getExpectedChatChoices(ctx.request);
           const memoryWrite = recordUpstreamEndpointSuccess({
             ...endpointRuntimeContext,
             requestPath: ctx.request.path,
@@ -569,7 +572,7 @@ export async function handleChatSurfaceRequest(
       const decision = responseDecision(upstream, successfulUpstreamPath);
       if (isStream && decision.mode === 'original') {
         const retry = await handleOriginalConversationStream({
-          request, reply, upstream, decision, selected, stickySessionKey, requestedModel, modelName, startTime,
+          request, reply, upstream, decision, selected, stickySessionKey, requestedModel, modelName, startTime, expectedChoices,
           upstreamPath: successfulUpstreamPath, firstByteLatencyMs, retryCount, forcedChannelId, failureToolkit, debugTrace,
         });
         if (!retry) return;
@@ -646,7 +649,7 @@ export async function handleChatSurfaceRequest(
           downstreamFormat,
           modelName,
           successfulUpstreamPath,
-          expectedChoices: typeof resolvedOpenAiBody.n === 'number' ? resolvedOpenAiBody.n : undefined,
+          expectedChoices,
           getStreamUsage: () => requestEnvelope.protocol === 'openai/chat'
             && requestEnvelope.metadata?.streamOptionsIncludeUsage === true && upstreamUsagePresent
             ? parsedUsage

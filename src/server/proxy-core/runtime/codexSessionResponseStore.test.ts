@@ -5,6 +5,7 @@ import {
   clearCodexSessionResponseId,
   getCodexSessionResponseId,
   prepareCodexSessionResponseCleanup,
+  rememberCodexSessionResponseId,
   resetCodexSessionResponseStore,
   setCodexSessionResponseId,
 } from './codexSessionResponseStore.js';
@@ -161,6 +162,26 @@ describe('codexSessionResponseStore', () => {
     // 去掉回退值才能单独检查范围键。
     clearCodexSessionResponseId(fallback);
     expect(getCodexSessionResponseId(key)).toBeNull();
+  });
+
+  it('带错误的完成帧不能覆盖或清除并发请求写入的续接 ID', () => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    const failed = {
+      type: 'response.completed',
+      response: { id: 'resp_bad', status: 'completed', error: { message: 'failed' } },
+    };
+    rememberCodexSessionResponseId(key, failed);
+    expect(getCodexSessionResponseId(key)).toBeNull();
+    setCodexSessionResponseId(key, 'resp_old');
+    const clearOld = prepareCodexSessionResponseCleanup(key);
+    rememberCodexSessionResponseId(key, { type: 'response.completed', response: { id: 'resp_new' } });
+    setCodexSessionResponseId(fallback, 'resp_concurrent');
+    rememberCodexSessionResponseId(key, failed);
+    clearOld();
+    expect(getCodexSessionResponseId(key)).toBe('resp_new');
+    expect(getCodexSessionResponseId(fallback)).toBe('resp_concurrent');
   });
 
   it('未确认完成只清除旧条目，保留本轮或并发会话写回的 ID', () => {

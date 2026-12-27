@@ -79,6 +79,7 @@ import {
   buildSurfaceConcurrencyBusyMessage,
   finalizeRetryAsExecutionFailure,
   finalizeRetryAsUpstreamFailure,
+  getExpectedChatChoices,
   getSurfaceRequestFailure,
   handleSurfaceStreamReadError,
   buildSurfaceStickySessionKey,
@@ -545,6 +546,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         },
       });
       let sentPreviousId = '';
+      let expectedChoices = 1;
       const onUnconfirmed = isStream && codexSessionStoreKey && !websocketTransportRequest && selected.site.preserveOriginalContent
         ? prepareCodexSessionResponseCleanup(codexSessionStoreKey) : undefined;
       let restoredHistory = websocketTurn?.rebuilt ?? false;
@@ -835,6 +837,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             });
           },
           onAttemptSuccess: async (ctx) => {
+            expectedChoices = getExpectedChatChoices(ctx.request);
             const memoryWrite = isCompactRequest
               ? null
               : recordUpstreamEndpointSuccess({
@@ -1056,6 +1059,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
           const streamSession = openAiResponsesTransformer.proxyStream.createSession({
             modelName,
             successfulUpstreamPath,
+            expectedChoices,
             getUsage: () => parsedUsage,
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {

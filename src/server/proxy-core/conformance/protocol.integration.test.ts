@@ -909,6 +909,16 @@ describe('上游流的结束证据与下游事件', () => {
     expect(raw).not.toMatch(/"finish_reason":"(?:stop|tool_calls)"|response\.completed|response\.function_call_arguments\.done/);
   });
 
+  it('Responses 转发到 Chat 时也等待规则要求的第二个候选', async () => {
+    const { normalizePayloadRulesConfig } = await import('../../services/payloadRules.js');
+    withConfig({ payloadRules: normalizePayloadRulesConfig({
+      default: [{ models: [{ name: 'matrix-answer' }], params: { n: 2 } }],
+    }) });
+    const { raw, log } = await replay('responses', 'chat', [...sources.chat.frames, ...sources.chat.end(false)]);
+    expect(log).toMatchObject({ ...expectedUsage, status: 'failed' });
+    expect(sseData(raw).at(-1)).toMatchObject({ type: 'response.failed', response: { output_text: text } });
+  });
+
   it('Chat 请求两个 choice 时第一个完成后仍需等待第二个出现', async () => {
     const { raw, log } = await replay('chat', 'chat', [...sources.chat.frames, ...sources.chat.end(false)], { body: { n: 2 } });
     expect(log.status).toBe('failed');
@@ -947,6 +957,23 @@ describe('上游流的结束证据与下游事件', () => {
     }]);
     expect(sseData(raw).map((event) => event.delta?.text).join('')).toBe(text);
     expect(log.status).toBe('success');
+  });
+
+  it('Responses 整包失败拆流时保留部分输出、错误和已报告的用量', async () => {
+    const output = [{
+      id: 'msg_partial', type: 'message', role: 'assistant', status: 'incomplete',
+      content: [{ type: 'output_text', text }],
+    }];
+    const error = { code: 'server_error', message: 'generation interrupted' };
+    const { raw, log } = await replay('responses', 'responses', {
+      id: 'resp_partial', object: 'response', status: 'failed', output, error, usage,
+    });
+    expect(log).toMatchObject({ ...expectedUsage, status: 'failed', terminationReason: 'upstream_error' });
+    const events = sseData(raw);
+    expect(events.filter((event) => event.type === 'response.failed')).toMatchObject([{
+      response: { id: 'resp_partial', status: 'failed', output, output_text: text, error },
+    }]);
+    expect(raw).not.toContain('response.completed');
   });
 
   it.each(['completed', 'incomplete', 'failed'])('原生 Responses 已有起始事件和序号时不重复生成 (%s)', async (status) => {

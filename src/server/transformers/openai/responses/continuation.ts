@@ -1,14 +1,9 @@
 import { asRecord, asTrimmedString, isRecord } from '../../../shared/values.js';
+import { classifyResponsesStreamEvent } from '../../shared/protocolLifecycle.js';
 
 const RESPONSES_TOOL_OUTPUT_TYPES = new Set([
   'function_call_output',
   'custom_tool_call_output',
-]);
-
-const RESPONSES_TERMINAL_STATUSES = new Set([
-  'completed',
-  'failed',
-  'incomplete',
 ]);
 
 // 直通事件可能只有增量，终帧不再带 output。只更新续接用的副本，完整快照优先。
@@ -174,36 +169,15 @@ export function isResponsesPreviousResponseNotFoundError(input: {
 export function extractResponsesTerminalResponseId(payload: unknown): string | null {
   if (!isRecord(payload)) return null;
 
-  const type = asTrimmedString(payload.type).toLowerCase();
-  if (
-    type === 'response.completed'
-    || type === 'response.failed'
-    || type === 'response.incomplete'
-  ) {
-    if (isRecord(payload.response)) {
-      const responseId = asTrimmedString(payload.response.id);
-      return responseId || null;
-    }
-    return null;
-  }
-
-  const object = asTrimmedString(payload.object).toLowerCase();
+  const response = asRecord(payload.response);
   const status = asTrimmedString(payload.status).toLowerCase();
-  if (
-    (object === 'response' && RESPONSES_TERMINAL_STATUSES.has(status))
-    || RESPONSES_TERMINAL_STATUSES.has(status)
-  ) {
-    const responseId = asTrimmedString(payload.id);
-    return responseId || null;
-  }
+  const nestedStatus = asTrimmedString(response?.status).toLowerCase();
+  // 流式观察可能先于结束判定。失败帧不能覆盖同一会话下其他请求的续接 ID。
+  const terminal = classifyResponsesStreamEvent(null, payload);
+  if (terminal.isFailureEvent || response?.error || status === 'failed' || nestedStatus === 'failed') return null;
 
-  if (isRecord(payload.response)) {
-    const nestedStatus = asTrimmedString(payload.response.status).toLowerCase();
-    if (RESPONSES_TERMINAL_STATUSES.has(nestedStatus)) {
-      const responseId = asTrimmedString(payload.response.id);
-      return responseId || null;
-    }
-  }
-
+  if (terminal.isCompletedEvent || terminal.isIncompleteEvent) return asTrimmedString(response?.id) || null;
+  if (status === 'completed' || status === 'incomplete') return asTrimmedString(payload.id) || null;
+  if (nestedStatus === 'completed' || nestedStatus === 'incomplete') return asTrimmedString(response?.id) || null;
   return null;
 }

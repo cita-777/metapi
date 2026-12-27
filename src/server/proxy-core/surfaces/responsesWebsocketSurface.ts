@@ -26,6 +26,7 @@ import { tokenRouter } from '../../services/tokenRouter.js';
 import { buildOauthProviderHeaders } from '../../services/oauth/service.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
+import { classifyResponsesStreamEvent } from '../../transformers/shared/protocolLifecycle.js';
 import {
   collectResponsesHistoryItem,
   extractResponsesTerminalResponseId,
@@ -253,9 +254,11 @@ function createOutputCollector() {
     }
     const terminal = type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed';
     if (!type || terminal || type === 'error') {
-      const status = asTrimmedString(isRecord(payload.response) ? payload.response.status : payload.status);
-      completed = type === 'response.completed' ? !status || status === 'completed' : !type && status === 'completed';
-      responseId = extractResponsesTerminalResponseId(payload);
+      const response = isRecord(payload.response) ? payload.response : payload;
+      completed = !classifyResponsesStreamEvent(null, payload).isFailureEvent
+        && (type === 'response.completed' || (!type && response.status === 'completed'));
+      // 失败轮不绑定上游会话。客户端显式指定失败 ID 时，仍可匹配本连接已交付的内容来重建完整输入。
+      responseId = type === 'response.failed' ? asTrimmedString(response.id) || null : extractResponsesTerminalResponseId(payload);
     } else {
       collectResponsesHistoryItem(outputByIndex, type, payload);
     }
@@ -308,6 +311,7 @@ function createOutputCollector() {
 
   return {
     accept,
+    get completed() { return completed; },
     result: (): TurnResult => ({
       completed, responseId, previousResponseNotFound,
       output: completedOutput ?? [...outputByIndex.entries()]
@@ -475,6 +479,7 @@ async function forwardCodexWebsocketTurn(input: {
     firstByteLatencyMs ??= Date.now() - startedAt;
     captureUsage(event);
     output.accept(event);
+    if (event.type === 'response.completed' && !output.completed) failure ??= 'response.failed';
     if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') {
       failure ??= asTrimmedString(event.type);
     }

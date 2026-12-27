@@ -148,6 +148,7 @@ export function createOriginalStreamObserver(
   protocol: ConversationProtocol,
   array = false,
   onPayload?: (payload: unknown) => void,
+  expectedChoices = 1,
 ) {
   let parsedUsage = parseProxyUsage(null);
   let upstreamUsagePresent = false;
@@ -224,7 +225,8 @@ export function createOriginalStreamObserver(
       ready = true;
       return;
     }
-    onPayload?.(payload);
+    // SSE 可能只在事件名里标明失败，续接判断也需要这个信息。
+    onPayload?.(protocol === 'responses' && !payload.type && event.event ? { ...payload, type: event.event } : payload);
     if (protocol === 'messages') {
       if (messages.nativeBlocks && messages.nativeBlocks.size > 1024) {
         for (const block of messages.nativeBlocks.values()) block.observedInput?.release();
@@ -320,9 +322,12 @@ export function createOriginalStreamObserver(
       // 只有 [DONE] 或 EOF 时，半截标签仍是有效输出。这里只判断有无文字，不向原始字节流补帧。
       const empty = protocol === 'chat' && !output && !pendingChatText && config.proxyEmptyContentFailEnabled && !failure && !gap;
       if (chatChoices) {
-        completed = chatChoices.size ? [...chatChoices.values()].every(Boolean) : chatDone;
-        // 正常 EOF 时保留仅以 [DONE] 收尾的回答，但不能替未结束的候选确认成功。
-        if (chatDone && !interrupted && !completed && !empty) gap ??= '仍有候选缺少 finish_reason';
+        completed = chatChoices.size >= expectedChoices && [...chatChoices.values()].every(Boolean);
+        // 只有单候选可以单靠 [DONE] 收尾。多候选必须逐个确认。
+        if (expectedChoices === 1 && chatDone && chatChoices.size <= 1) {
+          if (!chatChoices.size) completed = true;
+          else if (!interrupted && !completed && !empty) gap ??= '仍有候选缺少 finish_reason';
+        }
       }
       if (protocol === 'gemini') {
         const reason = gemini.getStreamFailure(geminiState);

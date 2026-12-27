@@ -30,6 +30,7 @@ type ResponsesProxyStreamResult = {
 type ResponsesProxyStreamSessionInput = {
   modelName: string;
   successfulUpstreamPath: string;
+  expectedChoices?: number;
   getUsage: () => {
     promptTokens: number;
     completionTokens: number;
@@ -70,7 +71,7 @@ export { classifyResponsesStreamEvent };
 export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSessionInput) {
   const streamContext = openAiResponsesStream.createContext(input.modelName);
   const responsesState = createOpenAiResponsesAggregateState(input.modelName);
-  const completion = createUpstreamStreamCompletion(input.successfulUpstreamPath);
+  const completion = createUpstreamStreamCompletion(input.successfulUpstreamPath, input.expectedChoices);
   responsesState.nativeResponses = completion.protocol === 'responses';
   const adaptGemini = completion.protocol === 'gemini' ? createGeminiStreamNormalizer(streamContext) : null;
   let finalized = false;
@@ -102,9 +103,9 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
     }
 
     const raw = parseJsonSafe<unknown>(eventBlock.data);
-    if (isNonNullObject(raw)) input.onParsedPayload?.(raw);
     const parsedPayload = isNonNullObject(raw) && !Array.isArray(raw) && !raw.type && eventBlock.event
       ? { ...raw, type: eventBlock.event } : raw;
+    if (isNonNullObject(parsedPayload)) input.onParsedPayload?.(parsedPayload);
     const { isFailureEvent, isCompletedEvent, isIncompleteEvent } = isNonNullObject(parsedPayload)
       ? completion.observe(parsedPayload, eventBlock)
       : classifyResponsesStreamEvent(eventBlock, parsedPayload);
