@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import { modelKeyCreationIdError } from '../contracts/sharedPayloadSchemas.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { requireUnchangedSite } from './siteWriteScope.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
+import { parseRecordOrEmpty } from '../shared/values.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
 import { repairDefaultTokenForDatabase } from './accountTokenService.js';
@@ -23,6 +24,35 @@ type CreateInput = ModelKeyCreationOptions & {
   isDefault?: boolean;
   modelAllowlist?: string | null;
 } & ({ account: Account } | { insertAccount: (tx: typeof db) => Promise<Account> });
+
+// 登记仅用于证明曾关联过。调用方还须用当前身份的完整令牌重新核对摘要，不能只相信可复用的行号。
+export async function readModelKeyLinks(database: typeof db, account: Account) {
+  const ops = schema.resourceIdentityOperations;
+  const records = await database.select({ after: ops.afterIdentity }).from(ops).where(or(
+    and(eq(ops.resourceType, 'model-key'), eq(ops.resourceId, account.id), eq(ops.expectedRevision, account.identityRevision)),
+    and(eq(ops.resourceType, 'site-model-key'), eq(ops.resourceId, account.siteId)),
+  )).all();
+  const links = new Set<string>();
+  for (const { after } of records) {
+    const link = parseRecordOrEmpty(after);
+    if (link.accountId === account.id && typeof link.tokenId === 'number' && typeof link.hash === 'string') {
+      links.add(link.tokenId + ':' + link.hash);
+    }
+  }
+  return (id: number, hash: string) => links.has(id + ':' + hash);
+}
+
+function modelKeyIdentity(accountId: number, tokenId: number, hash?: string) {
+  return JSON.stringify({ accountId, tokenId, hash });
+}
+
+export async function recordModelKeyLink(tx: typeof db, account: Account, tokenId: number, hash: string) {
+  await tx.insert(schema.resourceIdentityOperations).values({
+    operationKey: 'model-key-link:' + randomUUID(), resourceType: 'model-key', resourceId: account.id,
+    expectedRevision: account.identityRevision, beforeIdentity: '{}', afterIdentity: modelKeyIdentity(account.id, tokenId, hash),
+    result: JSON.stringify({ committed: true, tokenId }), createdAt: new Date().toISOString(),
+  }).run();
+}
 
 const pending = new Set<string>();
 const duplicateMessage = '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交';
@@ -170,7 +200,7 @@ export async function createManagedModelKey(input: CreateInput) {
         });
         await repairDefaultTokenForDatabase(owner.id, tx);
         const saved = await tx.update(operations).set({
-          afterIdentity: JSON.stringify({ accountId: owner.id, tokenId: token.id, hash: created.hash }),
+          afterIdentity: modelKeyIdentity(owner.id, token.id, created.hash),
           result: JSON.stringify({ committed: true, tokenId: token.id }),
         }).where(eq(operations.operationKey, operationKey)).run();
         if (saved.changes !== 1) throw new Error();

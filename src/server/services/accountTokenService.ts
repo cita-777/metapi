@@ -371,38 +371,39 @@ function writeManualToken<T>(owner: TokenOwner, site: SiteSnapshot | undefined, 
   });
 }
 
-export async function insertManualAccountToken(
-  owner: TokenOwner,
-  input: {
-    token: string; name?: string; group?: string; source?: string; modelAllowlist: string | null;
-    enabled?: boolean; isDefault?: boolean; verifiedSite?: SiteSnapshot;
-  },
-) {
-  return writeManualToken(owner, input.verifiedSite, async (tx) => {
-    const now = new Date().toISOString();
-    const existing: AccountTokenRow[] = await (tx ?? db).select().from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, owner.id)).all();
-    const masked = isMaskedTokenValue(input.token);
-    const enabled = !masked && (input.enabled ?? true);
-    const created = await insertAndGetById<AccountTokenRow>({
-      txDb: tx, table: schema.accountTokens, idColumn: schema.accountTokens.id,
-      values: {
-        accountId: owner.id, accountIdentityRevision: owner.identityRevision,
-        name: normalizeTokenName(input.name, existing.length + 1), token: input.token,
-        tokenGroup: input.group?.trim() || null, modelAllowlist: input.modelAllowlist,
-        valueStatus: masked ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING : ACCOUNT_TOKEN_VALUE_STATUS_READY,
-        source: masked && input.enabled === false
-          ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : externalAccountTokenSource(input.source) || 'manual',
-        enabled, isDefault: false, createdAt: now, updatedAt: now,
-      },
-      insertErrorMessage: '创建令牌失败',
-    });
-    if (enabled && (input.isDefault || existing.every((token) => !token.isDefault))) {
-      if (tx) await setDefaultInTransaction(tx, created);
-      else await setDefaultToken(created.id);
-    }
-    return created.id;
+type ManualTokenInput = {
+  token: string; name?: string; group?: string; source?: string; modelAllowlist: string | null;
+  enabled?: boolean; isDefault?: boolean; verifiedSite?: SiteSnapshot;
+};
+
+export function insertManualAccountToken(owner: TokenOwner, input: ManualTokenInput) {
+  return writeManualToken(owner, input.verifiedSite, (tx) => insertManualAccountTokenForDatabase(owner, input, tx));
+}
+
+export async function insertManualAccountTokenForDatabase(owner: TokenOwner, input: ManualTokenInput, tx?: typeof db) {
+  const now = new Date().toISOString();
+  const existing: AccountTokenRow[] = await (tx ?? db).select().from(schema.accountTokens)
+    .where(eq(schema.accountTokens.accountId, owner.id)).all();
+  const masked = isMaskedTokenValue(input.token);
+  const enabled = !masked && (input.enabled ?? true);
+  const created = await insertAndGetById<AccountTokenRow>({
+    txDb: tx, table: schema.accountTokens, idColumn: schema.accountTokens.id,
+    values: {
+      accountId: owner.id, accountIdentityRevision: owner.identityRevision,
+      name: normalizeTokenName(input.name, existing.length + 1), token: input.token,
+      tokenGroup: input.group?.trim() || null, modelAllowlist: input.modelAllowlist,
+      valueStatus: masked ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING : ACCOUNT_TOKEN_VALUE_STATUS_READY,
+      source: masked && input.enabled === false
+        ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : externalAccountTokenSource(input.source) || 'manual',
+      enabled, isDefault: false, createdAt: now, updatedAt: now,
+    },
+    insertErrorMessage: '创建令牌失败',
   });
+  if (enabled && (input.isDefault || existing.every((token) => !token.isDefault))) {
+    if (tx) await setDefaultInTransaction(tx, created);
+    else await setDefaultToken(created.id);
+  }
+  return created.id;
 }
 
 export function tokenVersionWhere(token: AccountTokenRow) {

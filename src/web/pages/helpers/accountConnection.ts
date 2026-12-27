@@ -14,6 +14,7 @@ export type SyncableAccount = {
   id: number;
   hasModelKey?: boolean;
   identityRevision?: number;
+  siteId?: number;
   username?: string | null;
   accessToken?: string | null;
   status?: string | null;

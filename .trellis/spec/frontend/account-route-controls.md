@@ -54,9 +54,22 @@ V2g（`src/web/v2g/src/pages`）：
 
 两代界面的 OpenRouter 新建表单按目标记住创建 ID。添加连接以站点为目标，新建模型 Key 以连接为目标。切换输入方式或切走再切回时复用原 ID，关闭后重新打开才开始新操作。换绑和更换所属连接仍使用独立的 `operationKey`。
 
-两代令牌页新建或粘贴模型 Key 时都发送首次选中连接的 `expectedIdentityRevision`，刷新列表不能替换这个代次。粘贴不发送创建 ID 或消费限额。旧版桌面和移动端只有在令牌页能选中目标连接时才显示“新建或粘贴”。
+两代令牌页新建或粘贴模型 Key 时都发送首次选中连接的 `expectedIdentityRevision`，刷新列表不能替换这个代次。粘贴不发送创建 ID 或消费限额。
 
-两代界面通过 `domain/commandResult.ts` 读取 `coverageRefresh` 及后台任务结果。请求重建路由但未成功时，初始化结果保留模型发现结果并返回 `coverageRefresh.rebuild.success: false`，跳过发现时不报重建失败。两代界面均提示模型 Key 已保存，请刷新模型，不要重新创建。V2g 保留已保存的令牌 ID，旧版关闭创建表单。旧版添加连接自动建 Key 后按 `jobId` 查看后台初始化结果，离开页面或登录身份变化时停止读取。
+- 旧版连接页桌面和移动端都要求 `hasModelKey === false` 且 `isAccountSyncable(account)` 才显示“新建或粘贴”。即登录类连接处于 active，站点未禁用。V2g 的 `SiteCard` 在 `hasModelKey === false` 时提供该链接，令牌编辑器按 `hasSiteTokens` 排除 API Key 和 OAuth 连接。
+- 令牌页新建成功但模型发现或路由重建失败时，服务端返回已保存的令牌 ID 和 `coverageRefresh` 失败项。旧版 `modelKeyRefreshWarning` 提示“模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型”，关闭表单并刷新。V2g `useResourceAction` 显示“部分操作未完成”及 `commandWarnings` 中的具体提示，保留令牌 ID 和代次，后续保存走更新。仅在无警告时关闭抽屉。
+- 新增连接自动创建 Key 后，若明确返回 `modelKeyRebuildWarning`，两代界面均提示“模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key”。跳过发现时不报重建失败。旧版按 `jobId` 跟踪后台初始化，无法读取结果时提示稍后检查模型和路由，离开页面或切换登录身份时停止。V2g 保留已保存的连接并展示具体失败项。
+
+### OpenRouter 已有 Key
+
+两代令牌页的“管理上游 Key”只列出启用中、站点可用的 OpenRouter 管理连接。原版用 `CenteredModal`，V2g 用 `Editor`，共享 `OpenRouterKeys`、`api.manageOpenRouterKeys` 和[服务端契约](../backend/platform-integration.md#openrouter-已有-key)。进入时固定连接代次，切换连接丢弃原列表和粘贴值。按名称或掩码搜索，分页展示状态、美元金额、重置和到期时间。标明工作区范围和当前管理 Key，后者不提供修改操作。
+
+金额空白或未变时禁止保存，0 与显式不限额分别提交 `{ limit: 0 }` 和 `{ limit: null }`。采用回执中的实际状态。删除上游只能单条发起，二次确认写明名称、不可恢复和其他程序失效。本地删除仍独立。列表读取不加入轮询。
+
+- 结果不明及上游已完成但本地未同步都按 `refreshRequired: true` 限制写入，分别显示回执提示，成功读回后才恢复操作。客户端断线或回执无效也按结果不明处理。
+- 关闭弹窗取消列表读取，已发出的写入继续执行。写入结束无论成败都通知父页面重读本地令牌，不能再更新已卸载的弹窗。
+- 列表请求中断时，服务端可能已完成本地对账。两代父页面用 `useOpenRouterKeySync` 按站点、账号和代次记录列表取消、读取失败或写入失败。该连接首次成功读回（含重新打开）即使 `localChanged: false` 也通知父页面一次。已取消请求的迟到回执不处理，其他正常读取只在本地有变更时通知。
+- 旧版令牌页用 `useAsyncResource` 统一加载令牌和连接，仅最新请求能更新数据、选中项和加载状态。被取代的读取返回空快照，待补全项按 ID 在最新列表中定位。
 
 ### 连接初始化与余额
 
@@ -76,6 +89,7 @@ V2g 关闭编辑器时停止读取任务，旧版关闭面板后继续读取。�
 
 | 场景 | 结果 |
 | --- | --- |
+| 上游 Key 变更回执不明或本地未同步 | 只提交一次，刷新失败继续限制写入，成功读回后刷新本地令牌 |
 | 浏览器存储不可用 | 当前页面筛选仍正常工作 |
 | 已选行被筛选隐藏 | 从当前批量操作移除 |
 | 验证期间修改代理 | 原响应不恢复成功状态 |
@@ -93,6 +107,8 @@ V2g 关闭编辑器时停止读取任务，旧版关闭面板后继续读取。�
 1.x：`accounts.proxy-and-filter.test.tsx`、`sites.failure-and-filter.test.tsx` 覆盖请求字段、失败与迟到响应、持久化、批量选择。`tokenRoutes.snapshot-load.test.tsx` 验证次数排序；`listSorting.test.ts` 验证隐藏项排序；模型统计组件测试验证 Tokens 和范围。
 
 V2g：`SitesPage.test.tsx` 覆盖筛选、批量选择和部分失败；`RoutesPage.test.tsx` 与 `routePresentation.test.ts` 覆盖次数排序和分档；`ConnectionEditor*.test.tsx` 覆盖凭据与状态；`app/routing.test.ts` 覆盖旧地址。
+
+`accounts.openrouter.test.tsx` 和 `management/OpenRouter.test.tsx` 覆盖创建入口、部分失败、按需读取、管理 Key 保护、粘贴、限额、删除确认和结果不明后的刷新。
 
 桌面与 375px 浅深色展开新控件，检查横向溢出和标签关联。
 
