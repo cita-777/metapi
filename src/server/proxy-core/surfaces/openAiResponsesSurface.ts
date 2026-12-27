@@ -82,6 +82,7 @@ import {
   getSurfaceStickyPreferredChannelId,
   recordSurfaceSuccess,
   selectSurfaceChannelForAttempt,
+  SurfaceEndpointError,
   trySurfaceOauthRefreshRecovery,
   writeNoChannelProxyLog,
 } from './sharedSurface.js';
@@ -827,15 +828,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
       try {
         const endpointResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
           const result = await executeEndpointResultForSiteApiBaseUrl(target.baseUrl);
-          if (!result.ok) {
-            const upstreamFailure = new SiteApiEndpointRequestError(result.errText || 'unknown error', {
-              status: result.status || 502,
-              rawErrText: result.rawErrText || result.errText || 'unknown error',
-              attemptTimedOut: result.attemptTimedOut,
-            }) as SiteApiEndpointRequestError & { siteApiEndpointUpstreamFailure?: boolean };
-            upstreamFailure.siteApiEndpointUpstreamFailure = true;
-            throw upstreamFailure;
-          }
+          if (!result.ok) throw new SurfaceEndpointError(result);
           return result;
         });
 
@@ -1288,16 +1281,19 @@ export async function handleOpenAiResponsesSurfaceRequest(
             const message = errorMessage(err, 'unknown error');
             const failureOutcome = await failureToolkit.handleUpstreamFailure({
               selected,
-          requestedModel,
-          modelName,
-          status: endpointFailureStatus || 502,
-          errText: message,
-          rawErrText: err?.rawErrText || message,
-          attemptTimedOut: getSurfaceRequestFailure(err).attemptTimedOut,
-          isStream,
-          latencyMs: Date.now() - startTime,
-          retryCount,
-        });
+              request,
+              requestStartedAtMs: startTime,
+              aggregateFailure: err instanceof SurfaceEndpointError ? err.aggregateFailure : undefined,
+              requestedModel,
+              modelName,
+              status: endpointFailureStatus || 502,
+              errText: message,
+              rawErrText: err?.rawErrText || message,
+              attemptTimedOut: getSurfaceRequestFailure(err).attemptTimedOut,
+              isStream,
+              latencyMs: Date.now() - startTime,
+              retryCount,
+            });
             const terminalFailureOutcome = failureOutcome.action === 'retry'
               ? (canRetryChannelSelection(retryCount, forcedChannelId)
                 ? null

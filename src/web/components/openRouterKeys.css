@@ -1,0 +1,67 @@
+.upstream-keys {
+  --keys-muted: var(--cb-muted, var(--color-text-secondary));
+  --keys-danger: var(--cb-down, var(--color-danger));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.upstream-keys .upstream-note, .upstream-keys dt {
+  color: var(--keys-muted);
+  font-size: 0.8125rem;
+}
+.upstream-keys p, .upstream-keys dd { margin: 0; }
+.upstream-keys .upstream-danger, .upstream-keys [role="alert"] { color: var(--keys-danger); }
+.upstream-key, .upstream-edit, .upstream-edit label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.upstream-key {
+  padding: 16px;
+  border-radius: var(--radius-lg, 16px);
+  background: var(--cb-well, var(--color-bg));
+}
+.upstream-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.upstream-actions > :is(strong, code, input) {
+  min-width: 0;
+  flex: 1 1 8rem;
+}
+.upstream-actions > .upstream-note:first-child { margin-right: auto; }
+.upstream-actions > code { flex-basis: max-content; }
+.upstream-key dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0;
+  font-variant-numeric: tabular-nums;
+}
+.upstream-key dl > div { flex: 1 0 max-content; max-width: 100%; }
+.upstream-key dd { font-weight: 600; }
+.upstream-key button { white-space: normal; height: auto; min-height: 2rem; }
+@media (max-width: 768px) {
+  .upstream-key button { min-height: 38px; }
+  .upstream-actions { column-gap: 6px; }
+  .upstream-actions > button { padding-inline: 10px; }
+}
+@media (max-width: 520px) {
+  .upstream-key dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .upstream-key dl > div { display: flex; justify-content: space-between; gap: 8px; }
+  .upstream-key dt { flex-shrink: 0; }
+  .upstream-key dd { text-align: right; }
+  .upstream-key > .upstream-actions:last-child > button { flex-grow: 1; }
+}
+.upstream-keys .upstream-feedback {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 8px;
+  background: var(--cb-surface, var(--color-bg-card));
+}

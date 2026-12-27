@@ -1,5 +1,6 @@
 import type { ProxyRetryReason, RequestBodyMode } from '../../../shared/proxyLogMeta.js';
 import type { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
+import type { UsageResponseContext } from '../proxyAccounting.js';
 import type { ProviderRuntimeDescriptor } from '../providers/types.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { getContentDecoder, getContentEncodings } from '../../shared/contentEncoding.js';
@@ -39,7 +40,10 @@ export type RuntimeDispatchInput = {
   buildInit: (requestUrl: string, request: ProxyRuntimeRequest) => Promise<UndiciRequestInit> | UndiciRequestInit;
 };
 
-export type RuntimeResponse = UndiciResponse;
+export type RuntimeResponse = UndiciResponse & {
+  // 仅供本次聚合失败的结算使用，不写入 HTTP 头或正文。
+  aggregateFailure?: UsageResponseContext & { upstreamPath: string };
+};
 
 export type RuntimeExecutor = {
   dispatch(input: RuntimeDispatchInput): Promise<RuntimeResponse>;
