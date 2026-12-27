@@ -1,3 +1,4 @@
+import { usesManagementKey } from "../../../domain/modelKey";
 import { formatMessage, useI18n } from '../../../i18n';
 import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -50,6 +51,7 @@ function tokenProblem(token: ManagementToken): string {
 
 /** 同步完成后的提示：新增和更新了几个，有没有跳过的连接。 */
 function syncMessage(result: Record<string, unknown>): string {
+  if (result.reason === "metadata_only") return "OpenRouter 不返回已有 Key 的完整内容，已跳过同步，保留本地令牌";
   const summary = isRecord(result.summary) ? result.summary : {};
   const parts = [
     { count: result.created, text: (count: number) => `新增 ${count} 个` },
@@ -164,12 +166,12 @@ export default function TokensPage() {
     );
   };
   const menuOf = (token: ManagementToken): RowAction[] => [
-    {
+    ...(usesManagementKey(token.site.platform) ? [] : [{
       label: "复制令牌",
       icon: <Copy />,
       disabled: action.busy || token.valueStatus !== "ready",
       onSelect: () => copy(token),
-    },
+    }]),
     ...(!token.isDefault && token.enabled && !tokenProblem(token) &&
     (tokensPerAccount.get(token.accountId) ?? 0) > 1
       ? [
@@ -207,7 +209,7 @@ export default function TokensPage() {
             删除 <span translate="no">{token.name}</span>？
           </>
         ),
-        description: "站点上的令牌也会一起删除。站点删除失败时，这里的记录会保留。",
+        description: usesManagementKey(token.site.platform) ? "仅移除本地记录，OpenRouter 上的 Key 仍然存在" : "站点上的令牌也会一起删除。站点删除失败时，这里的记录会保留。",
         confirmLabel: "删除令牌",
       },
       onSelect: () => {
@@ -385,7 +387,9 @@ export default function TokensPage() {
                 variant="ghost"
                 disabled={action.busy}
                 title={`删除所选的 ${ids.length} 个令牌？`}
-                description="站点上的令牌也会一起删除，使用它们的其他程序会无法调用。删除后不能恢复。"
+                description={all.some((token) => ids.includes(String(token.id)) && usesManagementKey(token.site.platform))
+                  ? "OpenRouter 令牌仅从本地移除，其他站点的令牌会同时从上游删除"
+                  : "站点上的令牌也会一起删除，使用它们的其他程序会无法调用。删除后不能恢复。"}
                 confirmLabel="删除令牌"
                 onConfirm={() => update("delete", "令牌已删除")}
               >

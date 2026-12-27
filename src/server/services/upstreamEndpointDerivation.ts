@@ -5,7 +5,8 @@ import {
   type ConversationFileInputSummary,
 } from '../proxy-core/capabilities/conversationFileCapabilities.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
-import { fetchModelPricingCatalog } from './modelPricingService.js';
+import { getAdapter } from './platforms/index.js';
+import { fetchModelPricingCatalog, type EstimateProxyCostInput } from './modelPricingService.js';
 import {
   applyUpstreamEndpointRuntimePreference,
   buildEndpointCapabilityProfile,
@@ -26,11 +27,7 @@ type ChannelContext = {
     platform: string;
     apiKey?: string | null;
   };
-  account: {
-    id: number;
-    accessToken?: string | null;
-    apiToken?: string | null;
-  };
+  account: EstimateProxyCostInput['account'];
 };
 
 function normalizeEndpointTypes(value: string): UpstreamEndpoint[] {
@@ -163,10 +160,11 @@ export async function resolveUpstreamEndpointCandidates(
     hasRemoteDocumentUrl: false,
   };
 
+  const prefersNativeEndpoints = getAdapter(sitePlatform)?.prefersNativeEndpoints;
   const preferred = preferredEndpointOrder(
     downstreamFormat,
     sitePlatform,
-    preferMessagesForClaudeModel,
+    !prefersNativeEndpoints && preferMessagesForClaudeModel,
     hints,
   );
   const preferredWithCapabilities = hasNonImageFileInput
@@ -205,6 +203,8 @@ export async function resolveUpstreamEndpointCandidates(
     && sitePlatform !== 'antigravity'
   );
 
+  if (prefersNativeEndpoints) return finalizeCandidates(prioritizedPreferredEndpoints);
+
   const catalog = await fetchModelPricingCatalog({
     site: {
       id: context.site.id,
@@ -215,6 +215,7 @@ export async function resolveUpstreamEndpointCandidates(
       id: context.account.id,
       accessToken: context.account.accessToken ?? null,
       apiToken: context.account.apiToken ?? null,
+      extraConfig: context.account.extraConfig,
     },
     modelName,
     totalTokens: 0,

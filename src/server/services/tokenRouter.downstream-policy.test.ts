@@ -67,6 +67,30 @@ describe('TokenRouter downstream policy', () => {
     expect(blocked['model-a'].chat.unknown).toBe(0);
   });
 
+  it('excludes OpenRouter management keys from protocol counts but includes distinct model keys', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'router', url: 'https://router.example', platform: 'openrouter', status: 'active',
+    }).returning().get();
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-a', enabled: true }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'router', accessToken: 'management-only', apiToken: 'management-only', status: 'active',
+    }).returning().get();
+    const channel = { routeId: route.id, accountId: account.id, enabled: true };
+    await db.insert(schema.routeChannels).values(channel).run();
+    for (const token of ['management-only', 'model-key']) {
+      const row = await db.insert(schema.accountTokens).values({
+        accountId: account.id, name: token, token,
+      }).returning().get();
+      await db.insert(schema.routeChannels).values({ ...channel, tokenId: row.id }).run();
+    }
+    const router = new TokenRouter();
+    const counts = await router.countModelProtocolChannels(['model-a']);
+    for (const count of Object.values(counts['model-a'])) {
+      expect(count).toEqual({ supported: 0, unknown: 1, unsupported: 0 });
+    }
+    expect((await router.selectChannel('model-a'))?.tokenValue).toBe('model-key');
+  });
+
   it('respects allowedRouteIds when selecting channels', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'site-a',

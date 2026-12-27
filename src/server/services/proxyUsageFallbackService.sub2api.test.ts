@@ -307,7 +307,7 @@ describe('Sub2API 账单归属', () => {
     const input = request();
     const resolvedUsage = await resolveProxyUsageWithSelfLogFallback({ ...input, usage: parsedUsage });
     const bill = await resolveProxyLogBilling({
-      site: { ...input.site, id: serial }, account: { id: serial }, modelName: input.modelName, parsedUsage, resolvedUsage,
+      site: { ...input.site, id: serial }, account: { id: serial, extraConfig: null }, modelName: input.modelName, parsedUsage, resolvedUsage,
     });
     expect(bill.estimatedCost).toBe(1.75);
     expect(bill.billingDetails?.breakdown).toEqual({

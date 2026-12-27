@@ -1,7 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import type { ProviderRuntimeDescriptor } from '../proxy-core/providers/types.js';
 import { asTrimmedString, isNonNullObject } from '../shared/values.js';
-import { headerValueToString, getInputHeader } from '../shared/headers.js';
+import { headerValueToString, getInputHeader, withoutConnectionHeaders } from '../shared/headers.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { resolveProviderProfile } from '../proxy-core/providers/registry.js';
 import { config } from '../config.js';
@@ -21,6 +21,7 @@ import {
 } from '../transformers/gemini/generate-content/requestBridge.js';
 import {
   buildClaudeRuntimeHeaders,
+  extractCodexResponsesIdentity,
 } from '../proxy-core/providers/headerUtils.js';
 
 function resolveRequestedModelForPayloadRules(input: {
@@ -81,6 +82,8 @@ const METAPI_INTERNAL_HEADER_BLOCKLIST = new Set([
   'x-metapi-responses-websocket-mode',
   'x-metapi-responses-websocket-transport',
 ]);
+// 协议前缀只放行客户端元数据，不能据此转发下游的认证和来源信息。
+const PRIVATE_PROTOCOL_HEADER = /-(?:authorization|api-key|token|secret|cookie|forwarded(?:-for)?|real-ip|connecting-ip)$/;
 
 function shouldSkipPassthroughHeader(key: string): boolean {
   if (HOP_BY_HOP_HEADERS.has(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
@@ -110,10 +113,18 @@ function extractSafePassthroughHeaders(
 
 function extractClaudePassthroughHeaders(
   headers?: Record<string, unknown>,
+  includeProtocolHeaders = true,
 ): Record<string, string> {
   if (!headers) return {};
 
   const forwarded: Record<string, string> = {};
+  const userAgent = getInputHeader(headers, 'user-agent');
+  if (userAgent?.toLowerCase().startsWith('claude-cli/')) {
+    forwarded['user-agent'] = userAgent;
+    const app = getInputHeader(headers, 'x-app');
+    if (app) forwarded['x-app'] = app;
+  }
+  if (!includeProtocolHeaders) return forwarded;
   for (const [rawKey, rawValue] of Object.entries(headers)) {
     const key = rawKey.toLowerCase();
     const shouldForward = (
@@ -121,7 +132,7 @@ function extractClaudePassthroughHeaders(
       || key.startsWith('x-claude-')
       || key.startsWith('x-stainless-')
     );
-    if (!shouldForward) continue;
+    if (!shouldForward || PRIVATE_PROTOCOL_HEADER.test(key)) continue;
 
     const value = headerValueToString(rawValue);
     if (!value) continue;
@@ -146,7 +157,7 @@ function extractResponsesPassthroughHeaders(
       || key.startsWith('chatgpt-')
       || key === 'originator'
     );
-    if (!shouldForward) continue;
+    if (!shouldForward || PRIVATE_PROTOCOL_HEADER.test(key)) continue;
 
     const value = headerValueToString(rawValue);
     if (!value) continue;
@@ -480,13 +491,15 @@ export function buildUpstreamEndpointRequest(input: {
     return '/v1/chat/completions';
   };
 
-  const passthroughHeaders = extractSafePassthroughHeaders(input.downstreamHeaders);
+  const downstreamHeaders = withoutConnectionHeaders(input.downstreamHeaders);
+  const passthroughHeaders = extractSafePassthroughHeaders(downstreamHeaders);
   const codexPassthroughHeaders = sitePlatform === 'codex'
-    ? extractCodexPassthroughHeaders(input.downstreamHeaders)
+    ? extractCodexPassthroughHeaders(downstreamHeaders)
     : {};
   const commonHeaders: Record<string, string> = {
     ...passthroughHeaders,
     ...codexPassthroughHeaders,
+    ...(input.endpoint === 'responses' ? extractCodexResponsesIdentity(downstreamHeaders) : {}),
     'Content-Type': 'application/json',
     ...(input.providerHeaders || {}),
   };
@@ -587,9 +600,7 @@ export function buildUpstreamEndpointRequest(input: {
   }
 
   if (input.endpoint === 'messages') {
-    const claudeHeaders = input.downstreamFormat === 'claude'
-      ? extractClaudePassthroughHeaders(input.downstreamHeaders)
-      : {};
+    const claudeHeaders = extractClaudePassthroughHeaders(downstreamHeaders, input.downstreamFormat === 'claude');
     const anthropicVersion = (
       claudeHeaders['anthropic-version']
       || '2023-06-01'
@@ -657,13 +668,13 @@ export function buildUpstreamEndpointRequest(input: {
 
   if (input.endpoint === 'responses') {
     const responsesWebsocketTransport = getInputHeader(
-      input.downstreamHeaders,
+      downstreamHeaders,
       'x-metapi-responses-websocket-transport',
     ) === '1';
-    const websocketMode = Object.entries(input.downstreamHeaders || {}).find(([rawKey]) => rawKey.trim().toLowerCase() === 'x-metapi-responses-websocket-mode');
+    const websocketMode = Object.entries(downstreamHeaders).find(([rawKey]) => rawKey.trim().toLowerCase() === 'x-metapi-responses-websocket-mode');
     const preserveWebsocketIncrementalMode = asTrimmedString(websocketMode?.[1]).toLowerCase() === 'incremental';
     const responsesHeaders = input.downstreamFormat === 'responses'
-      ? extractResponsesPassthroughHeaders(input.downstreamHeaders)
+      ? extractResponsesPassthroughHeaders(downstreamHeaders)
       : {};
     const rawBody = (
       input.downstreamFormat === 'responses' && input.responsesOriginalBody
@@ -767,7 +778,7 @@ export function buildClaudeCountTokensUpstreamRequest(input: {
   };
 } {
   const sitePlatform = normalizePlatformAlias(input.sitePlatform);
-  const claudeHeaders = extractClaudePassthroughHeaders(input.downstreamHeaders);
+  const claudeHeaders = extractClaudePassthroughHeaders(withoutConnectionHeaders(input.downstreamHeaders));
   const { body: bodyWithoutBetas, betas } = extractClaudeBetasFromBody({
     ...stripClaudeMessagesContinuationFields(input.claudeBody),
     model: input.modelName,

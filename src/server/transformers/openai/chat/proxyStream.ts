@@ -1,9 +1,9 @@
-import assert from 'node:assert/strict';
-import { isRecord } from '../../../shared/values.js';
+import { asRecord, asTrimmedString, isRecord } from '../../../shared/values.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
-import { type DownstreamFormat, type ParsedSseEvent } from '../../shared/normalized.js';
-import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, finalizeOpenAiChatAggregate } from './aggregator.js';
+import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
+import { normalizeStopReason, type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
+import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, unfinishedChatChoices } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiChatChunks,
   normalizeOpenAiChatFinalToNormalized,
@@ -21,6 +21,7 @@ type ChatProxyStreamSessionInput = {
   downstreamFormat: DownstreamFormat;
   modelName: string;
   successfulUpstreamPath: string;
+  getStreamUsage?: () => { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
   onParsedPayload?: (payload: unknown) => void;
   writeLines: (lines: string[]) => void;
   writeRaw: (chunk: string) => void;
@@ -35,12 +36,36 @@ type ChatProxyStreamResult = {
   errorMessage: string | null;
 };
 
+// 只看上游的结束信号，不能用转换时补出的 stop 判断是否可以发送最终用量。
+function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: string): boolean {
+  const type = asTrimmedString(payload.type) || sseEvent || '';
+  const response = asRecord(payload.response);
+  if (isRecord(payload.error) || isRecord(response?.error) || payload.status === 'failed') return false;
+  if (type === 'message_stop') return true;
+  if (type.startsWith('response.') || response || payload.object === 'response' || Array.isArray(payload.output)) {
+    const status = asTrimmedString(response?.status ?? payload.status).toLowerCase();
+    // 旧式终帧可由事件名补足缺省状态，裸对象必须显式完成。
+    if (type === 'response.completed') return !status || status === 'completed';
+    return sseEvent === undefined && !type.startsWith('response.') && status === 'completed';
+  }
+
+  let rawReason: unknown;
+  if (Array.isArray(payload.choices)) rawReason = payload.choices[0]?.finish_reason;
+  else if (Array.isArray(payload.candidates)) rawReason = payload.candidates[0]?.finishReason || payload.finishReason;
+  else if (sseEvent === undefined && type === 'message') rawReason = payload.stop_reason;
+  else return false;
+  const reason = normalizeStopReason(rawReason);
+  return reason !== null && reason !== 'error';
+}
+
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {
+  const nativeChat = input.successfulUpstreamPath.endsWith('/chat/completions');
   const downstreamTransformer = input.downstreamFormat === 'claude'
     ? anthropicMessagesTransformer
     : {
       createStreamContext: openAiChatStream.createContext,
-      transformStreamEvent: openAiChatStream.normalizeEvent,
+      transformStreamEvent: (payload: unknown, context: StreamTransformContext, model: string) =>
+        openAiChatStream.normalizeEvent(payload, context, model, nativeChat),
       serializeStreamEvent: openAiChatStream.serializeEvent,
       serializeDone: openAiChatStream.serializeDone,
       pullSseEvents: openAiChatStream.pullSseEvents,
@@ -51,6 +76,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     ? createOpenAiChatAggregateState()
     : null;
   let finalized = false;
+  let upstreamCompleted = false;
   let terminalResult: ChatProxyStreamResult = {
     status: 'completed',
     errorMessage: null,
@@ -90,6 +116,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     for (const choice of chatAggregateState.choices.values()) {
       if (choice.content.length > 0) return true;
       if (choice.reasoning.length > 0) return true;
+      if (choice.hasRefusalOrAudio) return true;
       if (choice.toolCalls.some((item) => item.id || item.name || item.arguments)) return true;
     }
     return false;
@@ -97,12 +124,13 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
   const hasMeaningfulNormalizedFinalOutput = (): boolean => {
     if (!terminalNormalizedFinal) return false;
-    if (terminalNormalizedFinal.choices?.some((choice) => (
-      choice.content.length > 0
-      || choice.reasoningContent.length > 0
-      || choice.toolCalls.some((toolCall) => toolCall.id || toolCall.name || toolCall.arguments)
-    ))) {
-      return true;
+    if (terminalNormalizedFinal.choices) {
+      return terminalNormalizedFinal.choices.some((choice) => (
+        choice.content.length > 0
+        || choice.reasoningContent.length > 0
+        || hasChatRefusalOrAudio(choice.source?.message ?? choice.source?.delta)
+        || choice.toolCalls.some((toolCall) => toolCall.id || toolCall.name || toolCall.arguments)
+      ));
     }
     if (terminalNormalizedFinal.content.length > 0) return true;
     if (terminalNormalizedFinal.reasoningContent.length > 0) return true;
@@ -178,6 +206,14 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     if (finalized) return;
     finalized = true;
 
+    const pending = chatAggregateState && terminalResult.status !== 'failed'
+      ? unfinishedChatChoices(chatAggregateState)
+      : [];
+    if (nativeChat && chatAggregateState && pending.length) {
+      openAiChatStream.flushFinishingChoices(pending, streamContext);
+      applyOpenAiChatStreamEvent(chatAggregateState, { choiceEvents: pending });
+    }
+
     if (shouldFailEmptyChatCompletion()) {
       markFailed({
         error: {
@@ -199,27 +235,20 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       return;
     }
 
-    if (
-      terminalResult.status !== 'failed'
-      && chatAggregateState
-      && chatAggregateState.choices.size > 0
-    ) {
-      const needsTerminalFinishChunk = Array.from(chatAggregateState.choices.values())
-        .some((choice) => !choice.finishReason);
-      if (needsTerminalFinishChunk) {
-        const terminalChunk = buildNormalizedFinalToOpenAiChatChunks(
-          finalizeOpenAiChatAggregate(chatAggregateState, {
-            id: streamContext.id,
-            model: streamContext.model,
-            created: streamContext.created,
-            content: '',
-            reasoningContent: '',
-            finishReason: 'stop',
-            toolCalls: [],
-          }),
-        ).at(-1);
-        assert(terminalChunk);
-        emitLines([`data: ${JSON.stringify(terminalChunk)}\n\n`], { meaningful: true });
+    if (terminalResult.status !== 'failed' && chatAggregateState) {
+      if (pending.length) {
+        emitLines(openAiChatStream.serializeEvent({ choiceEvents: pending }, streamContext));
+      }
+      const usage = !nativeChat && upstreamCompleted ? input.getStreamUsage?.() : undefined;
+      if (usage) {
+        emitLines(openAiChatStream.serializeEvent({
+          choiceEvents: [],
+          usagePayload: {
+            prompt_tokens: usage.promptTokens,
+            completion_tokens: usage.completionTokens,
+            total_tokens: usage.totalTokens,
+          },
+        }, streamContext));
       }
     }
 
@@ -285,6 +314,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         markFailed(parsedPayload);
       }
       if (chatAggregateState) {
+        if (!nativeChat) upstreamCompleted ||= hasUpstreamCompletion(record, eventBlock.event);
         applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
       }
       emitLines(
@@ -317,8 +347,9 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       if (payload && typeof payload === 'object') {
         input.onParsedPayload?.(payload);
       }
-      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        const payloadType = (payload as Record<string, unknown>).type;
+      if (isRecord(payload)) {
+        const payloadType = payload.type;
+        upstreamCompleted = hasUpstreamCompletion(payload);
         if (payloadType === 'response.failed' || payloadType === 'error') {
           markFailed(payload);
         }
@@ -332,7 +363,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         emitLines(
           buildNormalizedFinalToOpenAiChatChunks(normalizedFinal)
             .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`),
-          { meaningful: true },
+          { meaningful: hasMeaningfulNormalizedFinalOutput() },
         );
       } else {
         emitLines(

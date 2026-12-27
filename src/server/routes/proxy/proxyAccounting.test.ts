@@ -119,7 +119,7 @@ describe('代理接口的日志、用量与路由记账', () => {
         upstreamUsagePresent: true,
       });
       expect(mocks.bill).toHaveBeenCalledExactlyOnceWith({
-        site: selected.site, account: selected.account, modelName: 'mapped',
+        site: selected.site, account: selected.account, tokenValue: selected.tokenValue, modelName: 'mapped',
         parsedUsage: expect.objectContaining(parsed), resolvedUsage: { ...resolved, usageSource: 'self-log' },
       });
     } else {
@@ -127,7 +127,7 @@ describe('代理接口的日志、用量与路由记账', () => {
       expect(mocks.bill).not.toHaveBeenCalled();
     }
     if (scope === 'images' || scope === 'videos') {
-      expect(mocks.estimate).toHaveBeenCalledExactlyOnceWith({ site: selected.site, account: selected.account, modelName: 'mapped', ...zero });
+      expect(mocks.estimate).toHaveBeenCalledExactlyOnceWith({ site: selected.site, account: selected.account, tokenValue: selected.tokenValue, modelName: 'mapped', ...zero });
     } else {
       expect(mocks.estimate).not.toHaveBeenCalled();
     }

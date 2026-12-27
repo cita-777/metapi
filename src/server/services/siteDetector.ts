@@ -1,3 +1,4 @@
+import { normalizeOpenRouterUrl } from '../../shared/platformIdentity.js';
 import { detectPlatform } from './platforms/index.js';
 import { detectSiteInitializationPreset } from '../../shared/siteInitializationPresets.js';
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
@@ -9,7 +10,7 @@ export async function detectSite(url: string) {
   const preset = detectSiteInitializationPreset(detectionUrl);
   if (preset) {
     return {
-      url: persistedUrl,
+      url: preset.platform === 'openrouter' ? normalizeOpenRouterUrl(persistedUrl) : persistedUrl,
       platform: preset.platform,
       initializationPresetId: preset.id,
     };

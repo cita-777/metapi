@@ -1,34 +1,23 @@
-import { isRecord } from '../../../shared/values.js';
+import { asRecord, isRecord } from '../../../shared/values.js';
 import {
   buildSyntheticOpenAiChunks,
+  mergeOpenAiToolCall,
   normalizeUpstreamFinalResponse,
   serializeFinalResponse,
   type NormalizedFinalResponse,
 } from '../../shared/normalized.js';
-import { extractChatChoices, extractChatResponseExtras } from './helpers.js';
-import type { OpenAiChatNormalizedFinalResponse } from './model.js';
+import { extractChatChoices, extractChatResponseExtras, mergeChatMessageFields } from './helpers.js';
+import type { OpenAiChatChoice, OpenAiChatNormalizedFinalResponse } from './model.js';
 
 function mergeUsagePayload(
   usage: unknown,
   normalized: OpenAiChatNormalizedFinalResponse,
 ): Record<string, unknown> | undefined {
-  const merged = isRecord(usage) ? { ...usage } : {};
-  const usagePayload = isRecord(normalized.usagePayload) ? normalized.usagePayload : null;
-
-  if (usagePayload) {
-    for (const [key, value] of Object.entries(usagePayload)) {
-      if (key === 'prompt_tokens' || key === 'completion_tokens' || key === 'total_tokens') continue;
-      if (merged[key] === undefined) merged[key] = value;
-    }
+  const merged = { ...asRecord(normalized.chatPayload?.usage), ...asRecord(usage) };
+  for (const key of ['prompt_tokens_details', 'completion_tokens_details'] as const) {
+    const details = normalized.usageDetails?.[key];
+    if (details) merged[key] = { ...asRecord(merged[key]), ...details };
   }
-
-  if (normalized.usageDetails?.prompt_tokens_details) {
-    merged.prompt_tokens_details = normalized.usageDetails.prompt_tokens_details;
-  }
-  if (normalized.usageDetails?.completion_tokens_details) {
-    merged.completion_tokens_details = normalized.usageDetails.completion_tokens_details;
-  }
-
   return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
@@ -41,10 +30,42 @@ export function normalizeOpenAiChatFinalToNormalized(
   const primaryChoice = choices.at(0);
   return {
     ...normalizeUpstreamFinalResponse(payload, modelName, fallbackText),
-    ...(choices.length > 0 ? { choices } : {}),
+    ...(isRecord(payload) && Array.isArray(payload.choices) ? { choices, chatPayload: payload } : {}),
     ...(primaryChoice?.annotations?.length ? { annotations: primaryChoice.annotations } : {}),
     ...(primaryChoice?.citations?.length ? { citations: primaryChoice.citations } : {}),
     ...extractChatResponseExtras(payload),
+  };
+}
+
+function serializeChatChoice(choice: OpenAiChatChoice, stream: boolean) {
+  const message: Record<string, unknown> = {
+    role: choice.role || 'assistant',
+    content: choice.content,
+  };
+  if (choice.reasoningContent) {
+    message.reasoning_content = choice.reasoningContent;
+  }
+  if (Array.isArray(choice.toolCalls) && choice.toolCalls.length > 0) {
+    message.tool_calls = choice.toolCalls.map((toolCall, index) => mergeOpenAiToolCall(toolCall.source, {
+      ...(stream ? { index: toolCall.index ?? index } : {}),
+      id: toolCall.id || `call_${index}`,
+      type: 'function',
+      function: {
+        name: toolCall.name,
+        arguments: toolCall.arguments,
+      },
+    }));
+  }
+  if (Array.isArray(choice.annotations) && choice.annotations.length > 0) {
+    message.annotations = choice.annotations;
+  }
+
+  const { delta, message: original, ...fields } = choice.source ?? {};
+  return {
+    ...fields,
+    index: choice.index,
+    message: mergeChatMessageFields(original ?? delta, message),
+    finish_reason: choice.finishReason || (choice.toolCalls?.length ? 'tool_calls' : 'stop'),
   };
 }
 
@@ -62,128 +83,67 @@ export function buildNormalizedFinalToOpenAiChatPayload(
         completionTokens: usage.completionTokens,
         totalTokens: usage.totalTokens,
       }
-    : {
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-      };
+    : undefined;
   const payload = serializeFinalResponse(
     'openai',
     normalized,
-    normalizedUsage,
+    normalizedUsage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
   );
 
-  const choices = Array.isArray(chatNormalized.choices) && chatNormalized.choices.length > 0
-    ? chatNormalized.choices
-    : [{
-      index: 0,
-      content: normalized.content,
-      reasoningContent: normalized.reasoningContent,
-      toolCalls: normalized.toolCalls,
-      finishReason: normalized.toolCalls.length > 0 ? 'tool_calls' : normalized.finishReason,
-      annotations: chatNormalized.annotations,
-      citations: chatNormalized.citations,
-    }];
+  const choices: OpenAiChatChoice[] = chatNormalized.choices ?? [{
+    index: 0,
+    content: normalized.content,
+    reasoningContent: normalized.reasoningContent,
+    toolCalls: normalized.toolCalls,
+    finishReason: normalized.toolCalls.length > 0 ? 'tool_calls' : normalized.finishReason,
+    annotations: chatNormalized.annotations,
+    citations: chatNormalized.citations,
+  }];
 
-  payload.choices = choices.map((choice) => {
-    const message: Record<string, unknown> = {
-      role: choice.role || 'assistant',
-      content: choice.content,
-    };
-    if (choice.reasoningContent) {
-      message.reasoning_content = choice.reasoningContent;
-    }
-    if (Array.isArray(choice.toolCalls) && choice.toolCalls.length > 0) {
-      message.tool_calls = choice.toolCalls.map((toolCall) => ({
-        id: toolCall.id,
-        type: 'function',
-        function: {
-          name: toolCall.name,
-          arguments: toolCall.arguments,
-        },
-      }));
-      if (!choice.content) message.content = '';
-    }
-    if (Array.isArray(choice.annotations) && choice.annotations.length > 0) {
-      message.annotations = choice.annotations;
-    }
-
-    return {
-      index: choice.index,
-      message,
-      finish_reason: choice.finishReason || (choice.toolCalls?.length ? 'tool_calls' : 'stop'),
-    };
-  }).sort((left, right) => left.index - right.index);
+  payload.choices = choices.map((choice) => serializeChatChoice(choice, false))
+    .sort((left, right) => left.index - right.index);
 
   if (Array.isArray(chatNormalized.citations) && chatNormalized.citations.length > 0) {
     payload.citations = chatNormalized.citations;
   }
 
-  const mergedUsage = mergeUsagePayload(payload.usage, chatNormalized);
-  if (mergedUsage) {
-    payload.usage = mergedUsage;
+  if (chatNormalized.chatPayload && (!normalizedUsage || chatNormalized.chatPayload.usage === null)) {
+    // 没有解析后的计数时，沿用上游值或缺省状态，避免默认零值覆盖原始用量。
+    delete payload.usage;
+  } else {
+    payload.usage = mergeUsagePayload(payload.usage, chatNormalized);
   }
 
-  return payload;
+  return { ...chatNormalized.chatPayload, ...payload };
 }
 
 export function buildNormalizedFinalToOpenAiChatChunks(normalized: NormalizedFinalResponse) {
   const chatNormalized = normalized as OpenAiChatNormalizedFinalResponse;
-  const choices = Array.isArray(chatNormalized.choices) && chatNormalized.choices.length > 0
-    ? chatNormalized.choices
-    : undefined;
-  const chunks = choices && choices.length > 1
-    ? [
+  if (chatNormalized.choices) {
+    // 请求流式响应但上游返回了 Chat 整包。扩展随正文发出，整包用量只放在结束块。
+    const { usage, ...source } = chatNormalized.chatPayload ?? {};
+    const base = {
+      id: normalized.id, object: 'chat.completion.chunk', created: normalized.created, model: normalized.model,
+    };
+    const choices = chatNormalized.choices.map((choice) => serializeChatChoice(choice, true))
+      .sort((left, right) => left.index - right.index);
+    if (!choices.length) return [{ ...chatNormalized.chatPayload, ...base, choices: [] }];
+    return [
       {
-        id: normalized.id,
-        object: 'chat.completion.chunk',
-        created: normalized.created,
-        model: normalized.model,
-        choices: choices.map((choice) => {
-          const toolCalls = Array.isArray(choice.toolCalls) ? choice.toolCalls : [];
-          const delta: Record<string, unknown> = {
-            role: choice.role || 'assistant',
-            content: choice.content || '',
-          };
-          if (choice.reasoningContent) delta.reasoning_content = choice.reasoningContent;
-          if (toolCalls.length > 0) {
-            delta.tool_calls = toolCalls.map((toolCall, toolIndex) => ({
-              index: toolIndex,
-              id: toolCall.id,
-              type: 'function',
-              function: {
-                name: toolCall.name,
-                arguments: toolCall.arguments,
-              },
-            }));
-          }
-          if (Array.isArray(choice.annotations) && choice.annotations.length > 0) {
-            delta.annotations = choice.annotations;
-          }
-          return {
-            index: choice.index,
-            delta,
-            finish_reason: null,
-          };
-        }).sort((left, right) => left.index - right.index),
+        ...source,
+        ...base,
+        choices: choices.map(({ message, ...fields }) => ({ ...fields, delta: message, finish_reason: null })),
+        ...(chatNormalized.citations?.length ? { citations: chatNormalized.citations } : {}),
       },
       {
-        id: normalized.id,
-        object: 'chat.completion.chunk',
-        created: normalized.created,
-        model: normalized.model,
-        choices: choices.map((choice) => {
-          const toolCalls = Array.isArray(choice.toolCalls) ? choice.toolCalls : [];
-          return {
-            index: choice.index,
-            delta: {},
-            finish_reason: choice.finishReason || (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
-          };
-        }).sort((left, right) => left.index - right.index),
+        ...base,
+        choices: choices.map(({ index, finish_reason }) => ({ index, delta: {}, finish_reason })),
+        ...(usage !== undefined ? { usage } : {}),
       },
-    ]
-    : buildSyntheticOpenAiChunks(normalized);
+    ];
+  }
 
+  const chunks = buildSyntheticOpenAiChunks(normalized);
   if (Array.isArray(chatNormalized.citations) && chatNormalized.citations.length > 0) {
     chunks[0] = {
       ...chunks[0],
@@ -191,7 +151,7 @@ export function buildNormalizedFinalToOpenAiChatChunks(normalized: NormalizedFin
     };
   }
 
-  if (!choices && Array.isArray(chatNormalized.annotations) && chatNormalized.annotations.length > 0) {
+  if (Array.isArray(chatNormalized.annotations) && chatNormalized.annotations.length > 0) {
     const firstChunk = isRecord(chunks[0]) ? chunks[0] : null;
     const firstChoice = firstChunk && Array.isArray(firstChunk.choices) ? firstChunk.choices[0] : null;
     if (isRecord(firstChoice) && isRecord(firstChoice.delta)) {
