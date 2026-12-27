@@ -1,6 +1,6 @@
 # 数据库契约与迁移
 
-结构只在 [schema.ts](schema.ts) 定义。MySQL 和 PostgreSQL 的初始化与升级 SQL 由它生成，不在业务代码里手写方言补丁。
+结构在 [schema.ts](schema.ts) 定义。SQLite 迁移由它生成，MySQL 和 PostgreSQL 的 SQL 再由回放这些迁移得到的契约生成，不在业务代码里手写方言补丁。
 
 1. 修改 `schema.ts` 后运行 `npm run schema:generate`，把 SQLite 迁移、[generated/](generated/) 下的契约和两种方言的 SQL 一起提交。
 2. 已发布的迁移有 SQL 哈希，只能追加新迁移。

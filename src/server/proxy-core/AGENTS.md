@@ -1,6 +1,6 @@
 # 代理编排
 
-各协议入口共用同一套尝试流程，差异留在各自的 surface 里。
+Chat、Messages 和 Responses 的 HTTP 入口共用同一套尝试流程，差异留在各自的 surface 里。Gemini 直连和 Responses WebSocket 自己处理一部分选路和恢复，只共用计量，改公共流程时要单独核对它们。
 
 - 端点回退走 [executeEndpointFlow()](orchestration/endpointFlow.ts)。
 - 选通道、会话绑定、OAuth 刷新恢复和记录成败走 [sharedSurface.ts](surfaces/sharedSurface.ts)。
