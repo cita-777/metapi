@@ -41,7 +41,7 @@ import {
   syncPatternRouteChannelsAfterAffectedRouteChanges,
 } from './patternRouteChannelSyncService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
-import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount } from './oauth/oauthAccount.js';
+import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount, OauthImportValidationError } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
 import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
 import {
@@ -348,6 +348,7 @@ function shouldRetryModelDiscoveryWithOauthRefresh(error: unknown): boolean {
 async function retryOauthModelDiscoveryWithRefresh<T>(input: {
   account: ModelDiscoveryAccountRow;
   skipRefresh?: boolean;
+  expectedCodexAccountKey?: string;
   onRefreshed?: (account: ModelDiscoveryAccountRow) => void;
   attempt: (account: ModelDiscoveryAccountRow) => Promise<T>;
 }): Promise<{ result: T; account: ModelDiscoveryAccountRow }> {
@@ -363,22 +364,31 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
       throw error;
     }
 
-    try {
-      await refreshOauthAccessTokenSingleflight(discoveryAccount.id, discoveryAccount.identityRevision);
-    } catch (refreshError) {
+    const { id, identityRevision } = discoveryAccount;
+    const refreshed = await (input.expectedCodexAccountKey
+      ? refreshOauthAccessTokenSingleflight(id, identityRevision, { expectedCodexAccountKey: input.expectedCodexAccountKey })
+      : refreshOauthAccessTokenSingleflight(id, identityRevision)
+    ).catch((refreshError: unknown) => {
+      if (refreshError instanceof OauthImportValidationError) throw refreshError;
       // 保留目录拒绝访问的原因，不把刷新令牌接口的响应变成目录错误。
       if (getOauthInfoFromAccount(discoveryAccount)?.provider === 'codex') throw error;
       throw refreshError;
-    }
+    });
+    // 换新已经提交，即使下一次读取失败，导入回滚也要用新凭据匹配。
+    input.onRefreshed?.({
+      ...discoveryAccount,
+      accessToken: refreshed.accessToken,
+      extraConfig: refreshed.extraConfig,
+      oauthAccountKey: refreshed.accountKey ?? null,
+    });
     const refreshedAccount = await db.select().from(schema.accounts)
-      .where(eq(schema.accounts.id, discoveryAccount.id))
-      .get();
+      .where(eq(schema.accounts.id, id))
+      .get().catch(() => { throw new Error('换新后读取 OAuth 连接失败，请稍后重试'); });
     if (!refreshedAccount || refreshedAccount.identityRevision !== input.account.identityRevision) {
       throw error;
     }
 
     discoveryAccount = refreshedAccount;
-    input.onRefreshed?.(refreshedAccount);
     try {
       return {
         result: await input.attempt(discoveryAccount),
@@ -618,6 +628,7 @@ type ModelRefreshOptions = {
   allowInactive?: boolean;
   expectedIdentityRevision?: number;
   skipOauthRefresh?: boolean;
+  expectedCodexAccountKey?: string;
   onOauthRefreshed?: (account: ModelDiscoveryAccountRow) => void;
 };
 
@@ -781,6 +792,7 @@ async function refreshAccountModelAvailability(
       const discovery = await retryOauthModelDiscoveryWithRefresh({
         account,
         skipRefresh: options?.skipOauthRefresh || !oauth.refreshToken,
+        expectedCodexAccountKey: options?.expectedCodexAccountKey,
         onRefreshed: options?.onOauthRefreshed,
         attempt: async (candidateAccount) => {
           const controller = new AbortController();
@@ -798,6 +810,7 @@ async function refreshAccountModelAvailability(
         throw new Error('Codex 模型目录未返回可用模型，请稍后重试');
       }
     } catch (err) {
+      if (err instanceof OauthImportValidationError) throw err;
       discoveryAccount = getRefreshedOauthAccountFromError(err) || discoveryAccount;
       const rawMessage = getErrorMessage(err, 'Codex 模型目录返回异常，请稍后重试');
       const errorCode = classifyModelDiscoveryError(rawMessage);

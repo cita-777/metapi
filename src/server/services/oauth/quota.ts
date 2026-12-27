@@ -496,11 +496,12 @@ async function readCodexQuota(account: typeof schema.accounts.$inferSelect, oaut
   try {
     return await readCodexQuotaAt(account, oauth, signal);
   } catch (error) {
-    if (!(error instanceof CodexUsageAuthError) || !oauth.refreshToken) throw error;
+    if (!(error instanceof CodexUsageAuthError) || account.status === 'disabled' || !oauth.refreshToken) throw error;
     // 换新不占用站点并发名额。即使本次查询超时，共用的换新仍可落库。
     signal.throwIfAborted();
-    const refreshed = await refreshOauthAccessTokenSingleflight(account.id, account.identityRevision, { preserveStatus: true })
-      .catch(() => null);
+    const refreshed = await refreshOauthAccessTokenSingleflight(account.id, account.identityRevision, {
+      preserveStatus: true, skipDisabled: true,
+    }).catch(() => null);
     signal.throwIfAborted();
     if (!refreshed) throw error;
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();

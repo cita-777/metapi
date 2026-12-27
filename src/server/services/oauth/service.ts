@@ -39,6 +39,7 @@ import {
   buildStoredOauthState,
   buildStoredOauthStateFromAccount,
   getOauthInfoFromAccount,
+  OauthImportValidationError,
 } from './oauthAccount.js';
 import { resolveOauthAccountProxyUrl, resolveOauthProviderProxyUrl } from './requestProxy.js';
 import { ensureOauthIdentityBackfill } from './oauthIdentityBackfill.js';
@@ -81,15 +82,16 @@ type ImportedNativeOauthJson = {
   last_refresh?: unknown;
 };
 
-export class OauthImportValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'OauthImportValidationError';
-  }
-}
+export { OauthImportValidationError };
 
 function throwOauthImportValidationError(message: string): never {
   throw new OauthImportValidationError(message);
+}
+
+function checkCodexImportAccount(expectedKey?: string, renewedKey?: string | null) {
+  if (expectedKey && renewedKey && expectedKey !== renewedKey) {
+    throwOauthImportValidationError('刷新令牌对应的 Codex 账号与目标连接不一致，原连接保持不变');
+  }
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -484,6 +486,8 @@ async function activatePersistedOauthAccount(input: {
         .all();
 
   let account = persisted.account;
+  const previousOauth = codexImport ? getOauthInfoFromAccount(persisted.previousAccount) : null;
+  const expectedCodexAccountKey = previousOauth?.accountKey || previousOauth?.accountId;
   let renewed = false;
   let modelsReplaced = false;
   let discoveryError: string | undefined;
@@ -494,8 +498,11 @@ async function activatePersistedOauthAccount(input: {
         allowInactive: activateImport || !!persisted.previousAccount,
         expectedIdentityRevision: account.identityRevision,
         skipOauthRefresh: codex && !codexImport,
+        expectedCodexAccountKey,
         onOauthRefreshed: (latest) => {
           account = latest;
+          // 加入其他调用发起的换新时也要核对主体。回滚按实际落库的令牌匹配。
+          checkCodexImportAccount(expectedCodexAccountKey, latest.oauthAccountKey);
           renewed = true;
         },
       });
@@ -1296,8 +1303,14 @@ export function buildOauthProviderHeaders(input: {
   });
 }
 
+export type OauthRefreshOptions = {
+  preserveStatus?: boolean;
+  skipDisabled?: boolean;
+  expectedCodexAccountKey?: string;
+};
+
 export async function refreshOauthAccessToken(
-  accountId: number, expectedIdentityRevision?: number, options?: { preserveStatus?: boolean },
+  accountId: number, expectedIdentityRevision?: number, options?: OauthRefreshOptions,
 ) {
   const account = await db.select().from(schema.accounts)
     .where(eq(schema.accounts.id, accountId))
@@ -1306,6 +1319,8 @@ export async function refreshOauthAccessToken(
     throw new Error('没有找到这个 OAuth 连接，请刷新页面');
   }
   if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更，取消旧请求刷新');
+  // 额度请求等待 401 的过程中，用户或导入流程可能已经停用了连接。
+  if (options?.skipDisabled && account.status === 'disabled') throw new Error('连接已停用');
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth?.refreshToken) {
     throw new Error('OAuth 缺少刷新令牌，请重新授权');
@@ -1326,6 +1341,9 @@ export async function refreshOauthAccessToken(
       extraConfig: account.extraConfig,
     }),
   });
+  if (oauth.provider === 'codex') {
+    checkCodexImportAccount(options?.expectedCodexAccountKey, refreshed.accountKey || refreshed.accountId);
+  }
   return withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
     const current = getOauthInfoFromAccount(latest);
     if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== oauth.refreshToken) {
@@ -1334,7 +1352,8 @@ export async function refreshOauthAccessToken(
     const nextOauth = buildOauthInfoFromAccount(latest, {
       provider: current.provider,
       accountId: refreshed.accountId || current.accountId,
-      accountKey: refreshed.accountKey || current.accountKey || refreshed.accountId || current.accountId,
+      accountKey: refreshed.accountKey || (current.provider === 'codex' && refreshed.accountId)
+        || current.accountKey || refreshed.accountId || current.accountId,
       email: refreshed.email || current.email,
       planType: refreshed.planType || current.planType,
       projectId: refreshed.projectId || current.projectId,

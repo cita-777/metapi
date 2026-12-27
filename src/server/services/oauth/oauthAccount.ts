@@ -3,6 +3,13 @@ import { parsePositiveInteger } from '../../shared/numbers.js';
 import { asIsoDateTime } from '../../shared/dateTime.js';
 import type { OauthQuotaSnapshot } from './quotaTypes.js';
 
+export class OauthImportValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OauthImportValidationError';
+  }
+}
+
 type ParsedOauthInfo = {
   provider?: unknown;
   accountId?: unknown;

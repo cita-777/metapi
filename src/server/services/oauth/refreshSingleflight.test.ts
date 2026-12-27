@@ -1,5 +1,5 @@
 import { migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, expect, it, vi } from 'vitest';
 
 const refresh = vi.hoisted(() => vi.fn());
@@ -73,6 +73,48 @@ it('deduplicates only within the same identity and prevents old refresh results 
     '身份已变更',
   );
   expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['expired', false, 'fresh', 'active'],
+  ['expired', true, 'fresh', 'expired'],
+  ['disabled', false, 'fresh', 'disabled'],
+  ['expired', false, 'replacement', 'expired'],
+] as const)('额度换新时另一调用加入（%s，保留状态 %s，最终令牌 %s），状态为 %s', async (status, preserveStatus, token, expected) => {
+  const { db, schema } = database;
+  const site = await db.insert(schema.sites).values({
+    name: 'shared', url: `https://shared-${status}-${preserveStatus}-${token}.invalid`, platform: 'codex',
+  }).returning().get();
+  const account = await db.insert(schema.accounts).values({
+    siteId: site.id, status, accessToken: 'old', oauthProvider: 'codex',
+    extraConfig: JSON.stringify({ oauth: { refreshToken: 'one-time' } }),
+  }).returning().get();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<{ accessToken: string }>();
+  if (token === 'replacement') {
+    // 模拟同代次凭据在恢复状态前已被替换。
+    await db.run(sql`CREATE TEMP TRIGGER replace_access AFTER UPDATE OF access_token ON accounts
+      WHEN NEW.access_token = 'fresh' BEGIN UPDATE accounts SET access_token = 'replacement' WHERE id = NEW.id; END`);
+  }
+  refresh.mockClear().mockImplementationOnce(() => {
+    started.resolve();
+    return finish.promise;
+  });
+  const quota = service.refreshOauthAccessTokenSingleflight(account.id, account.identityRevision, { preserveStatus: true });
+  await started.promise;
+  const joined = service.refreshOauthAccessTokenSingleflight(account.id, account.identityRevision,
+    preserveStatus ? { preserveStatus: true } : undefined);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  finish.resolve({ accessToken: 'fresh' });
+  try {
+    const results = await Promise.all([quota, joined]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(results[1]).toEqual(results[0]);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ status: expected, accessToken: token, identityRevision: account.identityRevision });
+  } finally {
+    if (token === 'replacement') await db.run(sql`DROP TRIGGER replace_access`);
+  }
 });
 
 it('同代次刷新凭据时保留新到的额度和用户停用状态', async () => {

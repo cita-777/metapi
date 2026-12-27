@@ -1,6 +1,7 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { CODEX_CLIENT_VERSION } from '../shared/codexClientIdentity.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
+import Database from 'better-sqlite3';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -1610,6 +1611,40 @@ describe('refreshModelsForAccount credential discovery', () => {
       tokenExpiresAt: 1770000000000,
       modelDiscoveryStatus: 'abnormal',
     });
+  });
+
+  it('Codex 令牌换新提交后，在可能失败的账号重读之前通知导入调用方', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'old', oauthProvider: 'codex',
+      extraConfig: JSON.stringify({ oauth: { refreshToken: 'original' } }),
+    }).returning().get();
+    const credentials = {
+      accessToken: 'renewed', oauthAccountKey: 'subject',
+      extraConfig: JSON.stringify({ oauth: { refreshToken: 'rotated' } }),
+    };
+    const prepare = vi.spyOn(Database.prototype, 'prepare');
+    const onOauthRefreshed = vi.fn();
+    undiciFetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    refreshOauthAccessTokenSingleflightMock.mockImplementationOnce(async () => {
+      await db.update(schema.accounts).set(credentials).where(eq(schema.accounts.id, account.id)).run();
+      prepare.mockImplementationOnce(() => { throw new Error('private-read-error'); });
+      return {
+        accountId: account.id, identityRevision: account.identityRevision, accessToken: credentials.accessToken,
+        accountKey: credentials.oauthAccountKey, extraConfig: credentials.extraConfig,
+      };
+    });
+    try {
+      const result = await refreshModelsForAccount(account.id, { onOauthRefreshed });
+      expect(onOauthRefreshed).toHaveBeenCalledWith(expect.objectContaining({ id: account.id, ...credentials }));
+      expect(result.status).toBe('failed');
+      expect(result.errorMessage).not.toMatch(/private-|Failed query/);
+      expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it.each(['发现状态', '健康状态'])('Codex %s写入失败时保留原有账号和令牌模型', async (stage) => {

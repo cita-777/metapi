@@ -1,6 +1,7 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { CODEX_CLIENT_VERSION } from '../../shared/codexClientIdentity.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
+import Database from 'better-sqlite3';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -2147,6 +2148,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
   it.each([
     ['换新成功', 200, 200],
+    ['新建连接补齐主体', 200, 200],
     ['换新失败', 400, null],
     ['无刷新令牌', null, null],
     ['换新后目录异常', 200, 503],
@@ -2174,7 +2176,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       ? Response.json({ models: [{ id: 'new' }] }) : new Response('private-upstream-body', { status: retryStatus }));
     const response = await app.inject({
       method: 'POST', url: '/api/oauth/import', payload: { data: {
-        type: 'codex', account_id: 'subject', access_token: 'expired', refresh_token: tokenStatus ? 'before' : undefined,
+        type: 'codex', account_id: mode === '新建连接补齐主体' ? undefined : 'subject',
+        access_token: 'expired', refresh_token: tokenStatus ? 'before' : undefined,
       } },
     });
     expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(
@@ -2188,7 +2191,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       return;
     }
     expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe('Bearer renewed');
-    expect(rows).toMatchObject([{ status: retryStatus === 200 ? 'active' : 'disabled', accessToken: 'renewed' }]);
+    expect(rows).toMatchObject([{
+      status: retryStatus === 200 ? 'active' : 'disabled', accessToken: 'renewed', oauthAccountKey: 'subject',
+    }]);
     const stored = JSON.parse(rows[0]!.extraConfig!);
     expect(stored.oauth.refreshToken).toBe('next');
     const models = await db.select().from(schema.modelAvailability).all();
@@ -2207,6 +2212,85 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         expect(response.json().message).toContain('已停用');
         expect(models).toEqual([]);
       }
+    }
+  });
+
+  async function seedActiveCodexConnection() {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: 'https://chatgpt.com/backend-api/codex', platform: 'codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'original', status: 'active', accessToken: 'old',
+      oauthProvider: 'codex', oauthAccountKey: 'subject', checkinEnabled: false,
+      extraConfig: JSON.stringify({
+        proxyUrl: 'http://127.0.0.1:8080',
+        oauth: { refreshToken: 'original-refresh', idToken: 'original-id', lastDiscoveredModels: ['old'] },
+      }),
+    }).returning().get();
+    const model = await db.insert(schema.modelAvailability).values({
+      accountId: account.id, modelName: 'old', available: true,
+    }).returning().get();
+    return { account, model };
+  }
+
+  const importExpiredCodex = () => app.inject({
+    method: 'POST', url: '/api/oauth/import', payload: { proxyUrl: null, data: {
+      type: 'codex', account_id: 'subject', access_token: 'expired', refresh_token: 'imported',
+    } },
+  });
+
+  it('导入换新已提交但账号重读失败时，保留新凭据并恢复原连接', async () => {
+    const { account, model } = await seedActiveCodexConnection();
+    const singleflight = await import('../../services/oauth/refreshSingleflight.js');
+    const refresh = singleflight.refreshOauthAccessTokenSingleflight;
+    const prepare = vi.spyOn(Database.prototype, 'prepare');
+    const renew = vi.spyOn(singleflight, 'refreshOauthAccessTokenSingleflight').mockImplementationOnce(async (...args) => {
+      const result = await refresh(...args);
+      prepare.mockImplementationOnce(() => { throw new Error('private-read-error'); });
+      return result;
+    });
+    const idToken = buildJwt({ 'https://api.openai.com/auth': { chatgpt_account_id: 'subject' } });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ access_token: 'renewed', refresh_token: 'next', expires_in: 3600, id_token: idToken }));
+    try {
+      const response = await importExpiredCodex();
+      expect(response.statusCode).toBe(500);
+      expect(response.json().message).toContain('已保存换新后的凭据');
+      expect(response.body).not.toMatch(/private-|Failed query|身份已变更/);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      expect(saved).toMatchObject({ username: 'original', status: 'active', accessToken: 'renewed', oauthAccountKey: 'subject' });
+      expect(JSON.parse(saved.extraConfig)).toMatchObject({
+        proxyUrl: 'http://127.0.0.1:8080', oauth: { refreshToken: 'next', idToken, lastDiscoveredModels: ['old'] },
+      });
+      expect(await db.select().from(schema.modelAvailability).all()).toEqual([model]);
+    } finally {
+      renew.mockRestore();
+      prepare.mockRestore();
+    }
+  });
+
+  it.each([
+    ['accountKey', 200], ['accountId', 503],
+  ] as const)('导入换新返回另一账号的 %s 时保留原连接，即使目录会返回 %s', async (field, status) => {
+    const { account, model } = await seedActiveCodexConnection();
+    const { codexOauthProvider } = await import('../../services/oauth/codexProvider.js');
+    const renew = vi.spyOn(codexOauthProvider, 'refreshAccessToken').mockResolvedValueOnce({
+      accessToken: 'foreign-access', refreshToken: 'foreign-refresh', idToken: 'foreign-id', [field]: 'other',
+    });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ models: [{ id: 'foreign-model' }] }, { status }));
+    try {
+      const response = await importExpiredCodex();
+      expect(response.json().message).toBe('刷新令牌对应的 Codex 账号与目标连接不一致，原连接保持不变');
+      expect(response.statusCode).toBe(400);
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [saved] = await db.select().from(schema.accounts).all();
+      expect(saved).toEqual({ ...account, identityRevision: expect.any(Number) });
+      expect(await db.select().from(schema.modelAvailability).all()).toEqual([model]);
+    } finally {
+      renew.mockRestore();
     }
   });
 

@@ -341,6 +341,8 @@ export const managementTranslations: Record<string, string> = {
   'Codex 用量接口未返回可用的额度窗口': 'The Codex usage endpoint returned no usable quota windows',
   '无法连接 Codex 用量接口，请检查此连接使用的代理': 'Could not reach the Codex usage endpoint. Check the proxy for this connection',
   'Codex 令牌交换失败，请检查此连接使用的代理': 'Codex token exchange failed. Check the proxy for this connection',
+  '刷新令牌对应的 Codex 账号与目标连接不一致，原连接保持不变': 'The refresh token belongs to a different Codex account. The original connection is unchanged',
+  '换新后读取 OAuth 连接失败，请稍后重试': 'Could not read the OAuth connection after refreshing the token. Try again later',
   '读取 Codex 模型超时（{0} 秒），请检查此连接使用的代理': 'Reading the Codex model catalog timed out after {0} seconds. Check the proxy for this connection',
   '已获取 Codex 令牌，但读取模型超时（{0} 秒）。本次连接未保存，请检查此连接使用的代理后重新授权': 'Received a Codex token, but reading the model catalog timed out after {0} seconds. The connection was not saved. Check its proxy and authorize again',
   '已获取 Codex 令牌，但读取模型超时（{0} 秒）。原连接保持不变，请检查此连接使用的代理后重新授权': 'Received a Codex token, but reading the model catalog timed out after {0} seconds. The original connection is unchanged. Check its proxy and authorize again',
