@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../db/index.js', () => ({ db: {}, schema: {} }));
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
+    getAvailableModels: async () => [],
     selectChannel: (...args: unknown[]) => mocks.selectChannel(...args),
     selectNextChannel: (...args: unknown[]) => mocks.selectNextChannel(...args),
     selectPreferredChannel: (...args: unknown[]) => mocks.selectPreferredChannel(...args),
@@ -52,6 +53,7 @@ vi.mock('../../services/downstreamPolicyService.js', () => ({
   recordDownstreamCostUsage: (...args: unknown[]) => mocks.recordDownstreamCostUsage(...args),
 }));
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
+  createModelPermissionChecker: () => async () => true,
   isModelAllowedByPolicyOrAllowedRoutes: async () => true,
   recordManagedKeyCostUsage: (...args: unknown[]) => mocks.recordManagedKeyCostUsage(...args),
 }));
@@ -634,7 +636,7 @@ describe('无可用通道的代理请求日志记录', () => {
     });
 
     expect(response.statusCode).toBe(503);
-    expect(response.body).toBe('No available channels for Gemini models');
+    expect(response.json()).toEqual({ error: { message: 'No available channels for Gemini models', type: 'server_error' } });
     expect(mocks.insertProxyLog).not.toHaveBeenCalled();
   });
 });

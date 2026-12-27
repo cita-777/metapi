@@ -1,11 +1,25 @@
-import { throwIfRequestTerminated } from './logicalRequestLifecycle.js';
+import { getCurrentRequestLifecycle, throwIfRequestTerminated } from './logicalRequestLifecycle.js';
 import * as routeRefreshWorkflow from '../services/routeRefreshWorkflow.js';
 import { proxyChannelCoordinator } from '../services/proxyChannelCoordinator.js';
 import { canRetryProxyChannel } from '../services/proxyChannelRetry.js';
-import type { DownstreamRoutingPolicy } from '../services/downstreamPolicyTypes.js';
+import type { DownstreamRoutingPolicy, ProtocolRequestConstraints, ProtocolRouting } from '../services/downstreamPolicyTypes.js';
+import { readProtocolRoutingMode } from '../services/channelProtocolSupport.js';
 import { tokenRouter } from '../services/tokenRouter.js';
 
 type SelectedChannel = Awaited<ReturnType<typeof tokenRouter.selectChannel>>;
+
+export function withConversationProtocol(
+  policy: DownstreamRoutingPolicy,
+  protocol: ProtocolRouting['protocol'],
+  constraints?: () => ProtocolRequestConstraints,
+): DownstreamRoutingPolicy {
+  // WebSocket 转入 HTTP 时沿用本轮鉴权上下文，缺省策略也不能在途中重新读取。
+  const lifecycle = getCurrentRequestLifecycle();
+  if (policy.protocolRouting?.protocol === protocol
+    || (lifecycle?.websocketTrace && lifecycle.auth?.policy === policy)) return policy;
+  const mode = readProtocolRoutingMode();
+  return mode === 'default' ? policy : { ...policy, protocolRouting: { protocol, mode, ...constraints?.() } };
+}
 
 export const TESTER_FORCED_CHANNEL_HEADER = 'x-metapi-tester-forced-channel-id';
 export const TESTER_REQUEST_HEADER = 'x-metapi-tester-request';
@@ -69,7 +83,10 @@ export function getTesterForcedChannelId(input?: TesterRequestInput): number | n
   return null;
 }
 
-export function buildForcedChannelUnavailableMessage(forcedChannelId?: number | null): string {
+export function buildForcedChannelUnavailableMessage(forcedChannelId?: number | null, routing?: ProtocolRouting): string {
+  if (routing?.mode === 'strict') {
+    return `No available channels with confirmed support for the ${routing.protocol} protocol`;
+  }
   const normalizedForcedChannelId = normalizeForcedChannelId(forcedChannelId);
   if (normalizedForcedChannelId === null) {
     return 'No available channels for this model';
@@ -89,8 +106,11 @@ export async function selectProxyChannelForAttempt(input: {
   retryCount: number;
   stickySessionKey?: string | null;
   forcedChannelId?: number | null;
+  refreshOnMiss?: boolean;
 }): Promise<SelectedChannel> {
   throwIfRequestTerminated();
+  const mode = input.downstreamPolicy.protocolRouting?.mode ?? 'default';
+  const canRefresh = mode === 'default' && input.refreshOnMiss !== false;
   const normalizedForcedChannelId = normalizeForcedChannelId(input.forcedChannelId);
   if (normalizedForcedChannelId !== null) {
     if (input.retryCount > 0) return null;
@@ -101,7 +121,7 @@ export async function selectProxyChannelForAttempt(input: {
       input.excludeChannelIds,
     );
     throwIfRequestTerminated();
-    return forced;
+    if (forced || mode === 'default') return forced;
   }
 
   let selected: SelectedChannel = null;
@@ -128,7 +148,7 @@ export async function selectProxyChannelForAttempt(input: {
         input.downstreamPolicy,
         input.excludeChannelIds,
       );
-      if (!selected) {
+      if (!selected && canRefresh) {
         const refreshSucceeded = await refreshRoutesForFirstAttempt();
         selected = await tokenRouter.selectPreferredChannel(
           input.requestedModel,
@@ -153,7 +173,7 @@ export async function selectProxyChannelForAttempt(input: {
       );
   }
 
-  if (!selected && input.retryCount === 0 && !refreshedRoutes) {
+  if (!selected && canRefresh && input.retryCount === 0 && !refreshedRoutes) {
     await refreshRoutesForFirstAttempt();
     selected = await tokenRouter.selectChannel(input.requestedModel, input.downstreamPolicy);
   }

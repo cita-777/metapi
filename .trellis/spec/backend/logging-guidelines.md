@@ -60,6 +60,6 @@ New API 系只在响应缺少用量时查 `/api/log/self`，保留原来的耗�
 
 `recordUpstreamEndpointFailure` 分开判断展示证据和选路屏蔽，不能把 `shouldBlockEndpointByError` 的结果直接写成不支持。
 
-端点推导与通道统计都通过 `getCachedModelEndpointTypes` 读取与当前账户 `identityRevision` 相同且未满 10 分钟的声明。缺少代次或代次不同视为没有声明。端点推导仍先查询价格目录，再按查询结束时的身份读取声明。价格和路由参考价仍按站点和账户缓存，旧请求晚到时，即使价格结果为空或缺少目标模型，也不能遮蔽新身份的声明。模型名仅大小写不同时，端点推导沿用目录排序后忽略大小写的首项，通道统计优先精确匹配。
+端点推导、协议筛选和通道统计都通过 `getCachedModelEndpointTypes` 读取与当前账户 `identityRevision` 相同且未满 10 分钟的声明。缺少代次或代次不同视为没有声明。默认模式的端点推导沿用原有价格目录查询，查询结束后按当前身份读取声明。优先模式只读缓存，严格模式仅保留已确认的同协议端点。价格和路由参考价仍按站点和账户缓存，旧请求晚到时，即使价格结果为空或缺少目标模型，也不能遮蔽新身份的声明。模型名仅大小写不同时，端点推导沿用目录排序后忽略大小写的首项，协议筛选和通道统计优先精确匹配。
 
 回归用 `protocol.integration.test.ts` 对照客户端响应与落库日志，用 `stats.marketplace.test.ts` 核对协议通道数，用 `modelPricingService.test.ts` 让两代目录逆序返回。用 `routingInsightsService.test.ts` 和 `schemaParity.live.test.ts` 在隔离的 SQLite、MySQL、PostgreSQL 验证搜索能匹配原始报错中的协议文本。

@@ -288,11 +288,8 @@ export function matchesDownstreamModelPattern(model: string, pattern: string): b
   return minimatch(model, normalizedPattern);
 }
 
-async function isModelMatchedByAllowedRoutes(model: string, allowedRouteIds: number[]): Promise<boolean> {
-  if (allowedRouteIds.length === 0) return false;
-
+async function readAllowedRouteNames(allowedRouteIds: number[]): Promise<Set<string>> {
   const routes = await db.select({
-    id: schema.tokenRoutes.id,
     modelPattern: schema.tokenRoutes.modelPattern,
     displayName: schema.tokenRoutes.displayName,
   })
@@ -303,23 +300,24 @@ async function isModelMatchedByAllowedRoutes(model: string, allowedRouteIds: num
     ))
     .all();
 
-  return routes.some((route) => getExposedRouteName(route) === model);
+  return new Set(routes.map(getExposedRouteName));
 }
 
-export async function isModelAllowedByPolicyOrAllowedRoutes(model: string, policy: DownstreamRoutingPolicy): Promise<boolean> {
+/** 只在本批模型内复用授权路由的对外名称，翻页和刷新后需重新创建。 */
+export function createModelPermissionChecker(policy: DownstreamRoutingPolicy) {
   const { supportedModels: patterns, allowedRouteIds } = policy;
-  const hasPatternRules = patterns.length > 0;
-  const hasRouteRules = allowedRouteIds.length > 0;
+  let routeNames: Promise<Set<string>> | undefined;
+  return async (model: string) => {
+    if (!patterns.length && !allowedRouteIds.length) return policy.denyAllWhenEmpty !== true;
+    if (patterns.some((pattern) => matchesDownstreamModelPattern(model, pattern))) return true;
+    if (!allowedRouteIds.length) return false;
+    routeNames ??= readAllowedRouteNames(allowedRouteIds);
+    return (await routeNames).has(model);
+  };
+}
 
-  if (!hasPatternRules && !hasRouteRules) return policy.denyAllWhenEmpty === true ? false : true;
-
-  if (hasPatternRules && patterns.some((pattern) => matchesDownstreamModelPattern(model, pattern))) {
-    return true;
-  }
-
-  if (!hasRouteRules) return false;
-
-  return await isModelMatchedByAllowedRoutes(model, allowedRouteIds);
+export function isModelAllowedByPolicyOrAllowedRoutes(model: string, policy: DownstreamRoutingPolicy): Promise<boolean> {
+  return createModelPermissionChecker(policy)(model);
 }
 
 export function toDownstreamApiKeyPolicyView(row: DownstreamApiKeyRow): DownstreamApiKeyPolicyView {

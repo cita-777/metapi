@@ -11,7 +11,7 @@ import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../se
 import { type DownstreamFormat } from '../../transformers/shared/normalized.js';
 import { promoteRequiredEndpointCandidateAfterProtocolError } from '../../transformers/shared/endpointCompatibility.js';
 import { shouldForceResponsesUpstreamStream } from '../capabilities/responsesCompact.js';
-import { buildClaudeCountTokensUpstreamRequest, buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
+import { buildClaudeCountTokensUpstreamRequest, buildUpstreamEndpointRequest, hasAssistantToolCallHistory } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
 import {
   getUpstreamEndpointRuntimeStateSnapshot,
@@ -86,6 +86,7 @@ import {
 } from '../../services/proxyDebugTraceRuntime.js';
 import {
   buildForcedChannelUnavailableMessage,
+  withConversationProtocol,
   canRetryChannelSelection,
   getTesterForcedChannelId,
 } from '../channelSelection.js';
@@ -296,8 +297,7 @@ export async function handleChatSurfaceRequest(
     if (handledSearch) return;
   }
   if (!await ensureModelAllowedForDownstreamKey(request, reply, requestedModel)) return;
-  const downstreamPolicy = getDownstreamRoutingPolicy(request);
-  const forcedChannelId = getTesterForcedChannelId({
+  let forcedChannelId = getTesterForcedChannelId({
     headers: request.headers as Record<string, unknown>,
     clientIp: request.ip,
   });
@@ -318,6 +318,13 @@ export async function handleChatSurfaceRequest(
   const wantsContinuationAwareResponses = (
     downstreamFormat === 'claude'
     && shouldPreferResponsesForAnthropicContinuation(claudeOriginalBody)
+  );
+  const downstreamPolicy = withConversationProtocol(
+    getDownstreamRoutingPolicy(request), downstreamFormat === 'claude' ? 'messages' : 'chat', () => ({
+      hasRemoteDocumentUrl: conversationFileSummary.hasRemoteDocumentUrl,
+      hasAssistantToolCallHistory: downstreamFormat === 'openai' && hasAssistantToolCallHistory(resolvedOpenAiBody),
+      wantsContinuationAwareResponses,
+    }),
   );
   const codexSessionCacheKey = deriveCodexSessionCacheKey({
     downstreamFormat,
@@ -384,7 +391,7 @@ export async function handleChatSurfaceRequest(
         );
         return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
       }
-      const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+      const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId, downstreamPolicy.protocolRouting);
       await writeNoChannelProxyLog({
         warningScope: 'chat',
         modelRequested: requestedModel,
@@ -409,6 +416,7 @@ export async function handleChatSurfaceRequest(
       });
     }
 
+    if (forcedChannelId !== selected.channel.id) forcedChannelId = null;
     excludeChannelIds.push(selected.channel.id);
     await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
       stickySessionKey,
@@ -443,6 +451,8 @@ export async function handleChatSurfaceRequest(
         },
         {
           oauthProvider: oauth?.provider,
+          protocolRouting: downstreamPolicy.protocolRouting,
+          protocolSupport: selected.protocolSupport,
         },
       ),
     ];
@@ -1337,8 +1347,8 @@ export async function handleClaudeCountTokensSurfaceRequest(
     headers: request.headers as Record<string, unknown>,
     body: rawBody,
   });
-  const downstreamPolicy = getDownstreamRoutingPolicy(request);
-  const forcedChannelId = getTesterForcedChannelId({
+  const downstreamPolicy = withConversationProtocol(getDownstreamRoutingPolicy(request), 'messages');
+  let forcedChannelId = getTesterForcedChannelId({
     headers: request.headers as Record<string, unknown>,
     clientIp: request.ip,
   });
@@ -1386,7 +1396,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
     });
 
     if (!selected) {
-      const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
+      const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId, downstreamPolicy.protocolRouting);
       await writeNoChannelProxyLog({
         warningScope: 'chat',
         modelRequested: requestedModel,
@@ -1411,6 +1421,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
       });
     }
 
+    if (forcedChannelId !== selected.channel.id) forcedChannelId = null;
     excludeChannelIds.push(selected.channel.id);
     await safeUpdateSurfaceProxyDebugSelection(debugTrace, {
       stickySessionKey,
@@ -1443,6 +1454,8 @@ export async function handleClaudeCountTokensSurfaceRequest(
       undefined,
       {
         requestKind: 'claude-count-tokens',
+        protocolRouting: downstreamPolicy.protocolRouting,
+        protocolSupport: selected.protocolSupport,
       },
     );
     await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {

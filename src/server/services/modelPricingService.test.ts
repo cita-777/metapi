@@ -99,6 +99,11 @@ describe('共享定价目录', () => {
     ] }));
     expect(await resolveUpstreamEndpointCandidates(current, second, 'openai')).toEqual(['messages', 'responses', 'chat']);
     expect(getCachedModelEndpointTypes(current)).toEqual(['chat']);
+    // 同协议不可用时，优先模式的回退顺序也沿用缓存目录的排序，不能再次查询。
+    expect(await resolveUpstreamEndpointCandidates(current, second, 'responses', undefined, undefined, {
+      protocolRouting: { protocol: 'responses', mode: 'prefer' }, protocolSupport: 'unsupported',
+    })).toEqual(['messages', 'responses', 'chat']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('取价期间更新账户对象也不能把旧声明标为新代次，新声明在十分钟后失效', async () => {

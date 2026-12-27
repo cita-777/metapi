@@ -1,5 +1,13 @@
 /** 服务端管理接口和请求层的中文提示，新旧两套界面共用。键是中文原文，值是英文界面显示的内容。 */
 export const serverTranslations: Record<string, string> = {
+  '原 API 请求地址已不可用': 'The original API endpoint is no longer available',
+  '下游密钥不允许此模型': 'The downstream key does not allow this model',
+  '路由池没有剩余可用成员': 'No available members remain in the routing pool',
+  '{0} 协议支持情况未知，仅同协议，已排除': 'Excluded because support for {0} is unknown',
+  '{0} 协议不支持当前请求，仅同协议，已排除': 'Excluded because this channel cannot handle the request with {0}',
+  '{0} 协议支持情况未知，优先同协议，已后移': 'Lower priority because support for {0} is unknown',
+  '{0} 协议不支持当前请求，优先同协议，已后移': 'Lower priority because this channel cannot handle the request with {0}',
+  '没有已确认支持 {0} 协议的可用通道': 'No available channels with confirmed support for {0}',
   // OpenRouter 接入与模型 Key
   '无法确认上游 Key 状态，请刷新列表核对': 'Unable to verify the upstream key. Refresh the list to check.',
   '上游 Key 不存在、已停用或已过期': 'The upstream key is missing, disabled or expired',

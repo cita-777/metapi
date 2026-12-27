@@ -11,6 +11,7 @@ import { resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpoi
 const fetchModelPricingCatalogMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const refreshOauthAccessTokenSingleflightMock = vi.fn();
+const getAvailableModelsMock = vi.fn();
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
 const selectPreferredChannelMock = vi.fn();
@@ -71,6 +72,13 @@ vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
+    getAvailableModels: () => getAvailableModelsMock(),
+    selectModelListSource: ([model]: string[], policy: unknown, excluded: number[]) => {
+      const selected = excluded.length
+        ? selectNextChannelMock(model, excluded, policy)
+        : selectChannelMock(model, policy);
+      return selected ? { model, selected } : null;
+    },
     selectChannel: (...args: unknown[]) => selectChannelMock(...args),
     selectNextChannel: (...args: unknown[]) => selectNextChannelMock(...args),
     selectPreferredChannel: (...args: unknown[]) => selectPreferredChannelMock(...args),
@@ -84,6 +92,7 @@ vi.mock('../../services/tokenRouter.js', () => ({
 vi.mock('../../services/downstreamApiKeyService.js', () => ({
   authorizeDownstreamToken: (...args: unknown[]) => authorizeDownstreamTokenMock(...args),
   consumeManagedKeyRequest: (...args: unknown[]) => consumeManagedKeyRequestMock(...args),
+  createModelPermissionChecker: (policy: unknown) => (model: string) => isModelAllowedByPolicyOrAllowedRoutesMock(model, policy),
   isModelAllowedByPolicyOrAllowedRoutes: (...args: unknown[]) => isModelAllowedByPolicyOrAllowedRoutesMock(...args),
 }));
 
@@ -191,6 +200,7 @@ describe('gemini native proxy routes', () => {
     fetchModelPricingCatalogMock.mockReset();
     refreshModelsAndRebuildRoutesMock.mockReset();
     refreshOauthAccessTokenSingleflightMock.mockReset();
+    getAvailableModelsMock.mockResolvedValue(['gemini-2.5-flash', 'gemini-2.0-flash']);
     selectChannelMock.mockReset();
     selectNextChannelMock.mockReset();
     selectPreferredChannelMock.mockReset();
@@ -395,13 +405,11 @@ describe('gemini native proxy routes', () => {
       tokenValue: 'openai-access-token',
       actualModel: 'gpt-4.1',
     });
+    getAvailableModelsMock.mockResolvedValue(['gemini-2.5-flash']);
     dbSelectAllMock
       .mockResolvedValueOnce([
         { modelName: 'gpt-4.1' },
         { modelName: 'claude-sonnet-4-5-20250929' },
-      ])
-      .mockResolvedValueOnce([
-        { displayName: 'gemini-2.5-flash' },
       ]);
 
     const response = await app.inject({
@@ -430,6 +438,29 @@ describe('gemini native proxy routes', () => {
         },
       ],
     });
+  });
+
+  it.each([true, false])('非原生来源的本地列表为空时仅刷新一次，刷新后可用=%s', async (recovered) => {
+    selectChannelMock.mockReturnValue({
+      channel: { id: 41, routeId: 22 }, site: { id: 77, platform: 'openai' }, account: { id: 37 },
+    });
+    getAvailableModelsMock.mockResolvedValue(['old-model']);
+    explainSelectionMock.mockResolvedValue({});
+    refreshModelsAndRebuildRoutesMock.mockImplementationOnce(async () => {
+      getAvailableModelsMock.mockResolvedValue(['new-model', 'denied-model']);
+      if (recovered) explainSelectionMock.mockResolvedValue({ selectedChannelId: 41 });
+    });
+    isModelAllowedByPolicyOrAllowedRoutesMock.mockImplementation(async (model: string) => model !== 'denied-model');
+    const response = await app.inject({
+      method: 'GET', url: '/v1beta/models', headers: { 'x-goog-api-key': 'fixture-key' },
+    });
+    expect(refreshModelsAndRebuildRoutesMock).toHaveBeenCalledTimes(1);
+    expect(response.statusCode).toBe(recovered ? 200 : 503);
+    if (recovered) {
+      expect(response.json()).toEqual({ models: [{ name: 'models/new-model', displayName: 'new-model' }] });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(recordFailureMock).not.toHaveBeenCalled();
   });
 
   it('forwards native generateContent requests through the gemini route group', async () => {

@@ -7,6 +7,26 @@
 3. OAuth 刷新恢复复用 `trySurfaceOauthRefreshRecovery`。恢复成功后，成功回调应收到恢复后的请求元数据；回调本身失败不改变路由结果（`src/server/proxy-core/surfaces/sharedSurface.ts:274`、`src/server/proxy-core/orchestration/endpointFlow.test.ts:298`、`src/server/proxy-core/orchestration/endpointFlow.test.ts:329`）。
 4. 通过 `recordProxyAttemptSuccess` 或 `recordProxyAttemptFailure` 记录尝试，公共字段与用量交给 [日志和计费](logging-guidelines.md)（`src/server/proxy-core/surfaces/sharedSurface.ts:402`、`src/server/proxy-core/surfaces/sharedSurface.ts:429`）。
 
+## 对话协议与模型列表
+
+`readProtocolRoutingMode()` 是策略的唯一读取入口，当前固定返回 `default`。`withConversationProtocol` 只为 Chat、Messages、Responses 和 Gemini 注入请求上下文。Messages 和 Gemini 的计数动作、Responses compact 沿用所属协议。WebSocket 每轮重新取策略，预览、上轮通道复用和内部 HTTP 转发复用当轮上下文。旧 Completions、向量、图像、搜索、视频等入口不读取此策略。
+
+端点先满足文件、前文和工具配对限制，再应用运行时顺序。优先模式将可用的同协议端点移到首位，严格模式只保留同协议端点。OAuth 刷新在原端点重建请求。`disableCrossProtocolFallback` 限制跨端点回退，不能决定首个端点。严格模式无候选时返回含协议名称的 503，按无通道规则记零次派发。回归见 `proxy-core/conformance/protocolRouting.integration.test.ts`。
+
+Gemini 列表从可见路由、密钥允许的模型、已发现模型和启用通道上显式填写的 `sourceModel` 收集候选。只保留具体模型名，排除通配模式、正则和搜索伪模型。来源名须作为下游请求重新匹配路由且有可用通道，才能用于选择来源和生成本地列表。精确路由为派发回填的名称不作为额外候选。逐个核对密钥权限，同批模型复用授权路由的对外名称，翻页和刷新后重新核对。
+
+首次自动选择时，`TokenRouter.getAvailableModels` 与 `TokenRouter.selectModelListSource` 复用批量加载的路由和通道快照，按 `supportsPublicGeminiModelList` 区分平台。优先在全部候选路由中选择可用的原生列表通道，再考虑兼容站点和使用内部发现接口的账户通道。查找来源不得提前消耗其他通道的轮询或加权选择。指定通道和已有游标直接校验原通道，不参与平台优先排序。
+
+仅自动选择来源的首页请求，在首次选不到来源或本地列表为空时调用一次 `routeRefreshWorkflow.refreshModelsAndRebuildRoutes()`，然后重新计算候选并选择来源。仍无可用模型时返回 503。指定通道、翻页、原生列表成功返回和上游失败后的换通道均不触发刷新。上游失败沿用原尝试上限。回归见 `proxy-core/conformance/geminiModelList.integration.test.ts`。
+
+每个进程最多保留 1024 个随机游标，10 分钟到期。游标绑定密钥、API 版本、模型、通道、账号身份和凭据摘要，原生请求还固定 API 地址。翻页通过 `TokenRouter.selectPreferredChannel` 复核原账号。OAuth 路由单元只允许首页选中的成员，成功和拒绝均不推进通道或成员的轮询。无效游标返回 400。来源不可用、原成员停用或冷却、身份或凭据变化时返回 503，不换来源。
+
+兼容站点与账户通道的本地列表在首页确定可见名称的顺序。同一次分页的游标共享这一份名称数组，后续页按原位置划定范围，只复核本页名称的目录来源、当前权限和可用性。通配路由仍能匹配某个名称时，也要确认密钥、路由、通道或发现记录仍列出该名称。已不可见的名称跳过，不从下一页补位，新增名称等下次读取首页再展示。只要后面还有名称，即使本页为空也返回后续游标。
+
+原生列表只转发 `pageSize` 和本地游标对应的上游 `pageToken`，保留通过过滤的模型条目的全部字段，空页保留上游给出的后续游标。带有分页参数时，按 `proxyRetryPolicy.isProxyRequestParameterError` 识别上游的 400、422 参数错误（含上游游标失效），原样返回状态码和错误正文，不记通道失败、不触发冷却或换通道。
+
+上游返回 400 且 `error.status` 为 `FAILED_PRECONDITION` 时，地区或计费等前置条件错误计入通道失败。首页按原重试策略换通道，翻页保留来源并返回上游错误。`INVALID_ARGUMENT` 中明确的 `API_KEY_INVALID` 仍按鉴权失败处理。其他鉴权失败、限流、5xx、网络错误和未带分页参数的请求沿用原失败处理。
+
 ## 读取响应
 
 - 整体读取上游正文用 `readRuntimeResponseText`，包括失败正文。流式读取可用 `getRuntimeResponseReader`。见 `src/server/proxy-core/executors/types.ts:138`、`src/server/proxy-core/executors/types.ts:237` 和 `proxy-surface-body-read`（`scripts/dev/repo-drift-check.ts:363`）。

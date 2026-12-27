@@ -1,4 +1,5 @@
-import { concreteEndpoint, getPlatformEndpointOrder } from './channelProtocolSupport.js';
+import { concreteEndpoint, getPlatformEndpointOrder, type ProtocolSupport } from './channelProtocolSupport.js';
+import type { ProtocolRouting } from './downstreamPolicyTypes.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import {
   rankConversationFileEndpoints,
@@ -15,6 +16,8 @@ import type { DownstreamFormat } from '../transformers/shared/normalized.js';
 
 export type EndpointPreference = DownstreamFormat | 'responses';
 export type EndpointDerivationHints = {
+  protocolRouting?: ProtocolRouting;
+  protocolSupport?: ProtocolSupport;
   oauthProvider?: string | null;
   requestKind?: 'default' | 'responses-compact' | 'claude-count-tokens';
   requiresNativeResponsesFileUrl?: boolean;
@@ -148,6 +151,18 @@ export async function resolveUpstreamEndpointCandidates(
   );
   const finalizeCandidates = (candidates: UpstreamEndpoint[]): UpstreamEndpoint[] => {
     const preferredCandidates = applyRuntimePreference(candidates);
+    const routing = hints?.protocolRouting;
+    if (routing && routing.mode !== 'default') {
+      // 只在请求能力允许的端点中调整。站点的历史偏好不能覆盖本账号已确认的协议。
+      const { protocol } = routing;
+      const compatible = protocol !== 'gemini' && candidates.includes(protocol)
+        && !wantsContinuationAwareResponses && hints?.protocolSupport !== 'unsupported';
+      if (routing.mode === 'strict') return compatible ? [protocol] : [];
+      if (compatible && (hints?.protocolSupport === 'supported' || preferredCandidates.includes(protocol))) {
+        if (hints?.requestKind === 'claude-count-tokens') return ['messages'];
+        return [protocol, ...preferredCandidates.filter((endpoint) => endpoint !== protocol)];
+      }
+    }
     if (hints?.requestKind === 'claude-count-tokens') {
       return preferredCandidates.includes('messages') ? ['messages'] : ([] as UpstreamEndpoint[]);
     }
@@ -203,27 +218,31 @@ export async function resolveUpstreamEndpointCandidates(
     && sitePlatform !== 'antigravity'
   );
 
-  if (prefersNativeEndpoints) return finalizeCandidates(prioritizedPreferredEndpoints);
+  if (prefersNativeEndpoints || hints?.protocolRouting?.mode === 'strict') {
+    return finalizeCandidates(prioritizedPreferredEndpoints);
+  }
 
-  await fetchModelPricingCatalog({
-    site: {
-      id: context.site.id,
-      url: context.site.url,
-      platform: sitePlatform,
-    },
-    account: {
-      id: context.account.id,
-      identityRevision: context.account.identityRevision,
-      accessToken: context.account.accessToken ?? null,
-      apiToken: context.account.apiToken ?? null,
-      extraConfig: context.account.extraConfig,
-    },
-    modelName,
-    totalTokens: 0,
-  }).catch((error) => {
-    console.warn('[upstream-endpoint] 查询定价目录失败', error);
-  });
-  // 旧身份的价格结果可能晚到。查询结束后按当前身份取声明，不依赖价格目录里的模型列表。
+  if (hints?.protocolRouting?.mode !== 'prefer') {
+    await fetchModelPricingCatalog({
+      site: {
+        id: context.site.id,
+        url: context.site.url,
+        platform: sitePlatform,
+      },
+      account: {
+        id: context.account.id,
+        identityRevision: context.account.identityRevision,
+        accessToken: context.account.accessToken ?? null,
+        apiToken: context.account.apiToken ?? null,
+        extraConfig: context.account.extraConfig,
+      },
+      modelName,
+      totalTokens: 0,
+    }).catch((error) => {
+      console.warn('[upstream-endpoint] 查询定价目录失败', error);
+    });
+  }
+  // 旧身份的价格结果可能晚到。查询结束后按当前身份取声明，优先模式只读缓存。
   const supportedRaw = getCachedModelEndpointTypes({ ...context, modelName }, 'catalog-order');
   if (!supportedRaw?.length) return finalizeCandidates(prioritizedPreferredEndpoints);
 
