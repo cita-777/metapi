@@ -1,5 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -270,6 +271,65 @@ describe('TokenRouter patterns and model mapping', () => {
       channel: { routeId: first.route.id }, actualModel: first.route.modelPattern,
     });
     expect((await router.explainSelection('mimo')).routeId).toBe(group.id);
+  });
+
+  it.each(['通配', '显示名'])('精确路由清空时由%s路由接手，来源恢复后精确路由重新优先', async (kind) => {
+    const { rebuildTokenRoutesFromAvailability: rebuild } = await import('./modelService.js');
+    const model = 'gpt-4o-mini';
+    const exact = await createRouteWithSingleChannel(model);
+    const fallback = await createRouteWithSingleChannel(kind === '通配' ? 'gpt-*' : 'other-*', undefined, {
+      displayName: kind === '显示名' ? model : undefined, sourceModel: model,
+    });
+    await db.update(schema.routeChannels).set({ manualOverride: true }).where(eq(schema.routeChannels.id, fallback.channel.id)).run();
+    await createExplicitGroupRoute('public', [exact.route.id]);
+    const accountId = exact.channel.accountId;
+    await db.insert(schema.modelAvailability).values({ accountId, modelName: model, available: true }).run();
+    const router = new TokenRouter();
+    expect((await router.selectChannel(model))?.channel.id).toBe(exact.channel.id);
+
+    await db.update(schema.accounts).set({ status: 'expired', accessToken: '' }).where(eq(schema.accounts.id, accountId)).run();
+    await rebuild();
+    expect(await router.selectChannel('public')).toBeNull();
+    expect((await router.selectChannel(model))?.channel.id).toBe(fallback.channel.id);
+    expect((await router.previewSelectedChannel(model))?.channel.id).toBe(fallback.channel.id);
+    expect((await router.selectNextChannel(model, [exact.channel.id]))?.channel.id).toBe(fallback.channel.id);
+    expect((await router.explainSelection(model)).routeId).toBe(fallback.route.id);
+    expect(await router.getAvailableModels(undefined, { includeChannelSourceModels: true })).toContain(model);
+    const source = await router.selectModelListSource([model], EMPTY_DOWNSTREAM_ROUTING_POLICY, [], () => true);
+    expect(source?.selected.channel.id).toBe(fallback.channel.id);
+
+    await db.update(schema.accounts).set({ status: 'active' }).where(eq(schema.accounts.id, accountId)).run();
+    await rebuild();
+    expect((await router.selectChannel(model))?.channel.routeId).toBe(exact.route.id);
+    expect((await router.selectChannel('public'))?.channel.routeId).toBe(exact.route.id);
+  });
+
+  it.each([{ cooldownUntil: '2099-01-01T00:00:00.000Z' }, { enabled: false }])('精确路由通道暂不可用时仍优先匹配 %j', async (state) => {
+    const model = 'gpt-4o-mini';
+    const exact = await createRouteWithSingleChannel(model);
+    const fallback = await createRouteWithSingleChannel('gpt-*');
+    await db.update(schema.routeChannels).set(state).where(eq(schema.routeChannels.id, exact.channel.id)).run();
+    const router = new TokenRouter();
+    const onlyWildcard = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, allowedRouteIds: [fallback.route.id] };
+    expect((await router.selectChannel(model, onlyWildcard))?.channel.id).toBe(fallback.channel.id);
+    expect(await router.selectChannel(model)).toBeNull();
+    expect((await router.explainSelection(model)).routeId).toBe(exact.route.id);
+  });
+
+  it('空精确路由不能让未授权的通配路由接手', async () => {
+    const model = 'gpt-4o-mini';
+    const exact = await db.insert(schema.tokenRoutes).values({ modelPattern: model }).returning().get();
+    await createRouteWithSingleChannel('gpt-*', undefined, { sourceModel: model });
+    const router = new TokenRouter();
+    for (const policy of [
+      { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, allowedRouteIds: [exact.id] },
+      { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, supportedModels: ['other-*'] },
+    ]) {
+      expect(await router.selectChannel(model, policy)).toBeNull();
+      expect(await router.previewSelectedChannel(model, policy)).toBeNull();
+      expect(await router.selectModelListSource([model], policy, [], () => true)).toBeNull();
+      expect(await router.getAvailableModels(policy, { includeChannelSourceModels: true })).not.toContain(model);
+    }
   });
 
   it.each(['站点停用模型', '全局白名单', '品牌屏蔽'])('%s 只移除自动通道，手调通道仍可用，解除后自动通道恢复', async (rule) => {

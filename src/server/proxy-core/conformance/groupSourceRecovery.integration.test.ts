@@ -20,6 +20,7 @@ beforeAll(async () => {
   const app = await createRouteApp(
     (await import('../../routes/api/sites.js')).sitesRoutes,
     (await import('../../routes/api/accounts.js')).accountsRoutes,
+    (await import('../../routes/api/oauth.js')).oauthRoutes,
     (await import('../../routes/api/tokens.js')).tokensRoutes,
     (await import('../../routes/proxy/router.js')).proxyRoutes,
   );
@@ -46,6 +47,11 @@ async function request(path: string, body?: object, status = 200, method = body 
 
 const rebuild = () => request('/api/routes/rebuild', { refreshModels: true, wait: true });
 const embed = (model: string, status: number) => request('/v1/embeddings', { model, input: 'ping' }, status);
+function deleteResource(resource: string, id: number) {
+  return resource.endsWith('/batch')
+    ? request(`/api/${resource}`, { ids: [id], action: 'delete' })
+    : request(`/api/${resource}/${id}`, undefined, 200, 'DELETE');
+}
 
 async function setupSource(manual = false) {
   const site = await request('/api/sites', { name: 'local', url: upstream, platform: 'openai' });
@@ -90,14 +96,43 @@ it.each(['routes', 'accounts', 'sites', 'accounts/batch', 'sites/batch'])('主�
     expired = true;
     await embed('group', 401);
     await rebuild();
-    await request(`/api/${resource}`, { ids: [id], action: 'delete' });
-  } else {
-    await request(`/api/${resource}/${id}`, undefined, 200, 'DELETE');
   }
+  await deleteResource(resource, id);
   const routes = await request('/api/routes/lite');
   expect(routes).toHaveLength(3);
   expect(routes).toEqual(expect.arrayContaining([
     expect.objectContaining({ displayName: 'group', sourceRouteIds: [] }),
     expect.objectContaining({ displayName: 'other-group', sourceRouteIds: [other.id] }),
   ]));
+});
+
+it.each(['accounts', 'accounts/batch', 'sites', 'sites/batch', 'oauth/connections'])('删除 %s 后清空保留来源和群组的选路摘要', async (resource) => {
+  const { db, schema } = await import('../../db/index.js');
+  const { account, site, source } = await setupSource();
+  if (resource === 'oauth/connections') {
+    await db.update(schema.accounts).set({
+      oauthProvider: 'codex', oauthAccountKey: 'test-owner', accessToken: 'mock-oauth', apiToken: null,
+    }).run();
+  }
+  // 另一个账号还保留着同一模型，但无法提供通道。唯一通道由删除操作级联清理。
+  const otherSite = await db.insert(schema.sites).values({
+    name: 'other', url: upstream + '/other', platform: 'openai',
+  }).returning().get();
+  const other = await db.insert(schema.accounts).values({
+    siteId: otherSite.id, status: 'expired', accessToken: '', apiToken: 'mock-other',
+  }).returning().get();
+  await db.insert(schema.modelAvailability).values({ accountId: other.id, modelName: source.modelPattern, available: true }).run();
+  const routeIds = (await request('/api/routes/lite')).map((route: { id: number }) => route.id);
+  expect(routeIds).toHaveLength(2);
+  await request('/api/routes/decision/route-wide/batch', { routeIds, persistSnapshots: true });
+  for (const route of await request('/api/routes/summary')) {
+    expect(route.decisionSnapshot?.selectedAccountId).toBe(account.id);
+  }
+
+  await deleteResource(resource, resource.startsWith('sites') ? site.id : account.id);
+  const summary = await request('/api/routes/summary');
+  expect(summary).toHaveLength(2);
+  for (const route of summary) {
+    expect(route).toMatchObject({ channelCount: 0, decisionSnapshot: null, decisionRefreshedAt: null });
+  }
 });

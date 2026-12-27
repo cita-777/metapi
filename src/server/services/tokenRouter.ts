@@ -5,7 +5,7 @@ import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, exists, inArray } from 'drizzle-orm';
 import { captureProxySourceSnapshot, type ProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getCurrentRequestLifecycle, getRequestTerminationCause } from '../proxy-core/logicalRequestLifecycle.js';
 import type { RoutePreviewPayload } from '../contracts/routePreviewPayload.js';
@@ -1049,11 +1049,12 @@ type RouteRow = typeof schema.tokenRoutes.$inferSelect & {
   routeMode: RouteMode;
   sourceRouteIds: number[];
 };
+type EnabledRoute = RouteRow & { emptyExact: boolean };
 type ChannelRow = typeof schema.routeChannels.$inferSelect;
 
 type RouteCacheSnapshot = {
   loadedAt: number;
-  routes: RouteRow[];
+  routes: EnabledRoute[];
 };
 
 type RouteMatchCacheSnapshot = {
@@ -1077,17 +1078,20 @@ function isCacheFresh(loadedAt: number, nowMs: number): boolean {
   return nowMs - loadedAt < resolveTokenRouterCacheTtlMs();
 }
 
-async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
+async function loadEnabledRoutes(nowMs = Date.now()): Promise<EnabledRoute[]> {
   if (isCacheFresh(routeCacheSnapshot.loadedAt, nowMs)) {
     return routeCacheSnapshot.routes;
   }
 
-  const rawRoutes = await db.select().from(schema.tokenRoutes)
-    .where(eq(schema.tokenRoutes.enabled, true))
-    .all();
+  // 随路由缓存通道是否存在。停用、冷却等只影响通道资格，不能改变路由优先级。
+  const rawRoutes: Array<{ route: typeof schema.tokenRoutes.$inferSelect; hasChannels: boolean }> = await db.select({
+    route: schema.tokenRoutes,
+    hasChannels: exists(db.select({ id: schema.routeChannels.id }).from(schema.routeChannels)
+      .where(eq(schema.routeChannels.routeId, schema.tokenRoutes.id))).mapWith(Boolean),
+  }).from(schema.tokenRoutes).where(eq(schema.tokenRoutes.enabled, true)).all();
   const explicitGroupRouteIds = rawRoutes
-    .filter((route) => normalizeTokenRouteMode(route.routeMode) === 'explicit_group')
-    .map((route) => route.id);
+    .filter(({ route }) => isExplicitGroupRoute(route))
+    .map(({ route }) => route.id);
   const sourceRows = explicitGroupRouteIds.length > 0
     ? await db.select().from(schema.routeGroupSources)
       .where(inArray(schema.routeGroupSources.groupRouteId, explicitGroupRouteIds))
@@ -1099,8 +1103,9 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
     if (sourceIds) sourceIds.push(row.sourceRouteId);
     else sourceIdsByRouteId.set(row.groupRouteId, [row.sourceRouteId]);
   }
-  const routes = rawRoutes.map((route) => ({
+  const routes = rawRoutes.map(({ route, hasChannels }) => ({
     ...route,
+    emptyExact: !hasChannels && !isExplicitGroupRoute(route) && isExactTokenRouteModelPattern(route.modelPattern),
     routeMode: normalizeTokenRouteMode(route.routeMode),
     sourceRouteIds: Array.from(new Set(sourceIdsByRouteId.get(route.id) ?? [])),
   }));
@@ -1366,7 +1371,8 @@ function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayNam
   return !!displayName && displayName !== modelPattern;
 }
 
-function buildVisibleEnabledRoutes(routes: RouteRow[], requested?: ReadonlySet<string>): RouteRow[] {
+function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: ReadonlySet<string>): RouteRow[] {
+  const routes = enabled.filter((route) => !route.emptyExact);
   const candidates = requested ? routes.filter((route) => requested.has(route.modelPattern.trim())
     || requested.has(normalizeRouteDisplayName(route.displayName))) : routes;
   if (!candidates.length) return [];
@@ -1447,14 +1453,21 @@ function channelSupportsRequestedModel(channelSourceModel: string | null | undef
   return false;
 }
 
-function matchEnabledRoute(routes: RouteRow[], model: string, downstreamPolicy: DownstreamRoutingPolicy) {
-  const matchedSupportedPattern = downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern));
-
-  if (downstreamPolicy.allowedRouteIds.length > 0 && !matchedSupportedPattern) {
+function matchEnabledRoute(routes: EnabledRoute[], model: string, downstreamPolicy: DownstreamRoutingPolicy) {
+  if (!isModelAllowedByDownstreamPolicy(model, downstreamPolicy)) return undefined;
+  if (downstreamPolicy.allowedRouteIds.length > 0
+    && !downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern))) {
     const allowSet = new Set(downstreamPolicy.allowedRouteIds);
     routes = routes.filter((route) => allowSet.has(route.id));
   }
 
+  const first = matchRouteByPriority(routes, model);
+  if (!first?.emptyExact) return first;
+  // 仅在已授权的路由中继续匹配。没有其他匹配时保留原路由的无通道说明。
+  return matchRouteByPriority(routes.filter((route) => !route.emptyExact), model) ?? first;
+}
+
+function matchRouteByPriority(routes: EnabledRoute[], model: string) {
   return routes.find((route) => isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
     || routes.find((route) => (
       !isExplicitGroupRoute(route)
@@ -2018,9 +2031,7 @@ export class TokenRouter {
     const routes = new Map<number, RouteRow>();
     const matched = new Map<string, RouteRow | undefined>();
     for (const model of new Set(models)) {
-      const route = isModelAllowedByDownstreamPolicy(model, downstreamPolicy)
-        ? matchEnabledRoute(enabled, model, downstreamPolicy)
-        : undefined;
+      const route = matchEnabledRoute(enabled, model, downstreamPolicy);
       if (route) routes.set(route.id, route);
       matched.set(model, route);
     }
@@ -3109,22 +3120,19 @@ export class TokenRouter {
     options?: { includeChannelSourceModels?: boolean },
   ): Promise<string[]> {
     const routes = await loadEnabledRoutes();
-    const visible = buildVisibleEnabledRoutes(routes);
-    const matches = await loadRouteMatches(options?.includeChannelSourceModels ? routes : visible, routes);
-    const exposed = visible
-      .filter((route) => isExplicitGroupRoute(route) || !isExactTokenRouteModelPattern(route.modelPattern)
-        || matches.get(route.id)?.channels.length)
+    const exposed = buildVisibleEnabledRoutes(routes)
       .map((route) => getExposedModelNameForRoute(route, downstreamPolicy))
       .filter((name) => name.length > 0);
     const names = new Set(exposed);
     if (!options?.includeChannelSourceModels) return [...names];
 
     const policy = downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY;
+    const matches = await loadRouteMatches(routes, routes);
     const sources = new Set(routes.flatMap((route) => matches.get(route.id)?.configuredSourceModels ?? []));
 
     // 来源名可能只能通过别名或映射访问。按下游名称重新匹配，仅读取资格，不推进轮询或抽取权重。
     for (const model of sources) {
-      if (names.has(model) || !isExactTokenRouteModelPattern(model) || !isModelAllowedByDownstreamPolicy(model, policy)) continue;
+      if (names.has(model) || !isExactTokenRouteModelPattern(model)) continue;
       const route = matchEnabledRoute(routes, model, policy);
       const match = route && matches.get(route.id);
       if (!match) continue;

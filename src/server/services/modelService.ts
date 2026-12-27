@@ -1556,7 +1556,9 @@ export async function rebuildTokenRoutesFromAvailability(
   createdChannels += patternRouteSync.createdChannels;
   removedChannels += patternRouteSync.removedChannels;
 
-  if (exactRouteTopologyChanged || patternRouteSync.createdChannels > 0 || patternRouteSync.removedChannels > 0) {
+  // 主动删除时通道已被级联清理，即使没有群组来源，重建计数也可能看不到这次变更。
+  if (options.deletedOwnerSourceIds !== undefined || exactRouteTopologyChanged
+    || patternRouteSync.createdChannels > 0 || patternRouteSync.removedChannels > 0) {
     await clearAllRouteDecisionSnapshots();
   }
 
