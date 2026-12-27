@@ -2,6 +2,7 @@ import { ensureResponseId } from './responseId.js';
 import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
 import {
   normalizeUpstreamFinalResponse,
+  stringifyToolInput,
   type NormalizedFinalResponse,
 } from '../../shared/normalized.js';
 import { decodeOpenAiEncryptedReasoning } from '../../shared/reasoningTransport.js';
@@ -32,12 +33,6 @@ function ensureFunctionCallId(rawId: string): string {
   const trimmed = rawId.trim();
   if (!trimmed) return createSyntheticId('call');
   return trimmed.startsWith('call_') ? trimmed : `call_${trimmed}`;
-}
-
-function stringifyToolInput(input: unknown): string {
-  if (typeof input === 'string') return input;
-  if (!input || typeof input !== 'object') return '';
-  return JSON.stringify(input);
 }
 
 export type ResponsesUsageSummary = {
@@ -73,7 +68,7 @@ function extractToolCallsFromUpstream(payload: unknown): ResponsesToolCall[] {
           ? item.id
           : `call_${index}`;
         const name = typeof fn.name === 'string' ? fn.name : '';
-        const args = typeof fn.arguments === 'string' ? fn.arguments : '';
+        const args = stringifyToolInput(fn.arguments) ?? '';
         return {
           id: ensureFunctionCallId(id),
           name,
@@ -91,7 +86,7 @@ function extractToolCallsFromUpstream(payload: unknown): ResponsesToolCall[] {
           ? item.id
           : `call_${index}`;
         const name = typeof item.name === 'string' ? item.name : '';
-        const args = stringifyToolInput(item.input);
+        const args = stringifyToolInput(item.input) ?? '';
         return {
           id: ensureFunctionCallId(id),
           name,
@@ -171,7 +166,7 @@ function extractSyntheticOutputItemsFromUpstream(payload: unknown): ResponsesOut
           status: asTrimmedString(rawItem.status) || 'completed',
           call_id: asTrimmedString(rawItem.call_id) || ensureFunctionCallId(asTrimmedString(rawItem.id)),
           name: asTrimmedString(rawItem.name),
-          arguments: typeof rawItem.arguments === 'string' ? rawItem.arguments : '',
+          arguments: stringifyToolInput(rawItem.arguments) ?? '',
         };
       }
 
@@ -182,7 +177,7 @@ function extractSyntheticOutputItemsFromUpstream(payload: unknown): ResponsesOut
           status: asTrimmedString(rawItem.status) || 'completed',
           call_id: asTrimmedString(rawItem.call_id) || ensureFunctionCallId(asTrimmedString(rawItem.id)),
           name: asTrimmedString(rawItem.name),
-          input: typeof rawItem.input === 'string' ? rawItem.input : '',
+          input: stringifyToolInput(rawItem.input) ?? '',
         };
       }
 
