@@ -365,7 +365,84 @@ describe('geminiGenerateContentTransformer.inbound', () => {
     });
   });
 
-  it('normalizes native thinking config and keeps request metadata stable when injecting derived thinking config', () => {
+  it.each([
+    ['models/original', 'models/mapped'],
+    ['original', 'mapped'],
+    [undefined, 'models/mapped'],
+  ])('计数复用生成字段名单，用实际模型替换 %s，生成接口不接受计数外层', (model, expected) => {
+    const contents = [{ parts: [{ text: 'count' }] }];
+    const body = { generateContentRequest: { model, contents, unknown: true } };
+    const { inbound } = geminiGenerateContentTransformer;
+    expect(inbound.normalizeCountTokensRequest(body, 'mapped', false)).toEqual({
+      generateContentRequest: { model: expected, contents },
+    });
+    expect(inbound.normalizeCountTokensRequest(body, 'mapped', true)).toEqual({ model: expected, contents });
+    expect(inbound.normalizeRequest(body, 'mapped')).toEqual({});
+    expect(body.generateContentRequest.model).toBe(model);
+  });
+
+  it.each([
+    { thinkingBudget: -1, includeThoughts: false },
+    { thinkingLevel: 'MINIMAL' },
+    { thinkingLevel: 'XHIGH' },
+    { thinkingLevel: 'High' },
+  ])('原生请求保留显式思考配置 %j', (thinkingConfig) => {
+    const body = { generationConfig: { thinkingConfig }, reasoning_effort: 'medium' };
+    const normalized = geminiGenerateContentTransformer.inbound.normalizeRequest(body, 'gemini-3-pro');
+    expect(normalized).toEqual({ generationConfig: { thinkingConfig } });
+  });
+
+  it('跨协议转换不把动态预算当成关闭思考，仍归一化明确的等级和零预算', () => {
+    const convert = (thinkingConfig: Record<string, unknown>) => {
+      const modelName = 'gemini-3-pro';
+      const body = geminiGenerateContentTransformer.inbound.normalizeRequest({ generationConfig: { thinkingConfig } }, modelName);
+      return geminiGenerateContentTransformer.compatibility.buildOpenAiBodyFromGeminiRequest({ body, modelName, stream: false });
+    };
+    expect(convert({ thinkingBudget: -1 })).toEqual(convert({}));
+    expect(convert({ thinkingBudget: 0 }).reasoning).toEqual({ effort: 'none', budget_tokens: 0 });
+    expect(convert({ thinkingLevel: 'MINIMAL' }).reasoning).toEqual({ effort: 'low', budget_tokens: 1024 });
+  });
+
+  it('统一请求契约保留已知等级的转换，无法识别等级时沿用显式兼容参数', () => {
+    const parse = (thinkingConfig: Record<string, unknown>, reasoning_effort?: string) =>
+      geminiGenerateContentTransformer.parseRequest({
+        model: 'gemini-3-pro', generationConfig: { thinkingConfig }, reasoning_effort,
+      }).value?.reasoning;
+    expect(parse({ thinkingBudget: -1 })).toBeUndefined();
+    expect(parse({ thinkingLevel: 'MINIMAL' }, 'high')).toMatchObject({ effort: 'low', budgetTokens: 1024 });
+    expect(parse({ thinkingLevel: 'XHIGH' }, 'medium')).toMatchObject({ effort: 'medium', budgetTokens: 8192 });
+    expect(resolveGeminiThinkingConfigFromRequest('gemini-3-pro', {
+      generationConfig: { thinkingConfig: { thinkingBudget: -1 } },
+    })).toBeNull();
+  });
+
+  it('在请求和元数据中保留公开生成参数和组合工具，过滤未列出的字段', () => {
+    const generationConfig = {
+      responseJsonSchema: { type: 'object' }, mediaResolution: 'MEDIA_RESOLUTION_HIGH',
+      speechConfig: { languageCode: 'zh-CN' }, enableEnhancedCivicAnswers: false,
+      enableAffectiveDialog: true, responseFormat: { text: { mimeType: 'text/plain' } },
+      translationConfig: { targetLanguageCode: 'en' }, audioTranscriptionConfig: { languageCodes: ['en'] },
+    };
+    const tool = {
+      functionDeclarations: [{ name: 'lookup' }], googleSearch: {}, googleSearchRetrieval: {},
+      urlContext: {}, codeExecution: {}, googleMaps: {}, fileSearch: { fileSearchStoreNames: ['fileSearchStores/test'] },
+      computerUse: { environment: 'ENVIRONMENT_BROWSER' }, mcpServers: [{ name: 'example' }],
+    };
+    const fields = {
+      serviceTier: 'standard', store: false, continuationToken: 'YWJj', cacheControl: { mode: 'OFF' },
+    };
+    const normalized = geminiGenerateContentTransformer.inbound.normalizeRequest({
+      ...fields, unknown: true, generationConfig: { ...generationConfig, other: 1 },
+      tools: [{ ...tool, extraTool: {} }, { unknown: {} }],
+    });
+    expect(normalized).toEqual({ ...fields, generationConfig, tools: [tool] });
+    expect(geminiGenerateContentResponseBridge.extractTransformerMetadata({}, normalized).passthrough)
+      .toMatchObject({ ...generationConfig, tools: [tool] });
+    expect(geminiGenerateContentTransformer.inbound.normalizeRequest({ generationConfig: { other: 1 } }))
+      .toEqual({ generationConfig: {} });
+  });
+
+  it('preserves native thinking config and keeps request metadata stable when reasoning hints are present', () => {
     const body = geminiGenerateContentTransformer.inbound.normalizeRequest(
       {
         model: 'gemini-3-pro',
@@ -412,7 +489,7 @@ describe('geminiGenerateContentTransformer.inbound', () => {
       responseModalities: ['TEXT', 'AUDIO'],
       responseMimeType: 'application/json',
       thinkingConfig: {
-        thinkingLevel: 'low',
+        thinkingLevel: 'minimal',
       },
     });
     expect(body.reasoning_effort).toBeUndefined();
@@ -906,6 +983,10 @@ describe('Gemini reasoning mapping', () => {
         thinkingLevel: 'high',
       },
     });
+    const explicit = geminiGenerateContentTransformer.inbound.normalizeRequest({
+      generationConfig: { thinkingConfig: { includeThoughts: false } }, reasoning_effort: 'high',
+    }, 'gemini-3-flash');
+    expect(explicit.generationConfig).toEqual({ thinkingConfig: { includeThoughts: false, thinkingLevel: 'high' } });
   });
 
   it('preserves non-standard explicit Gemini 3 budgets instead of coercing them to a standard effort level', () => {

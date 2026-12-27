@@ -46,6 +46,14 @@
 
 兼容别名 `POST /chat/completions`、`POST /responses` 和 `POST /responses/compact` 分别对应上述同名 `/v1` 接口。
 
+### Gemini 原生请求
+
+调用 `POST /v1beta/models/{model}:countTokens` 时，简单提示可直接提交 `contents`。要把系统指令、工具和生成配置一起交给上游计数，请提交完整的 `generateContentRequest`。按 [Gemini 计数接口约定](https://aistudio.google.com/api-reference/tokens/count-tokens)，两种写法应二选一。同时提交时只使用 `generateContentRequest`。
+
+权限和路由以路径中的模型为准。内部入口 `/v1internal:countTokens` 仍需提供外层 `model`。若嵌套的 `model` 与路由不同，Metapi 会将它改为实际选中的上游模型，并保留原有的 `models/` 前缀写法。
+
+转发到原生上游时，`generationConfig.thinkingConfig` 中的动态预算 `-1` 和等级大小写保持原值。上游可能只返回 `promptFeedback` 而没有候选，客户端应先检查反馈，再读取 `candidates`。
+
 ### 图像生成
 
 `POST /v1/images/generations` 遵循 OpenAI Images API 的 JSON 请求格式。`prompt` 为必填字段，`model` 未填写时使用 `gpt-image-1`；其余图像参数（例如 `size`、`quality`、`background` 和 `output_format`）会随请求透传到实际选中的上游模型。

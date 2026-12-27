@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { asTrimmedString, isRecord } from '../../shared/values.js';
+import { asTrimmedString } from '../../shared/values.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Headers, Response } from 'undici';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
@@ -136,11 +136,6 @@ function antigravityNoCapacityRetryDelay(attempt: number): number {
   return Math.min((attempt + 1) * 250, 2000);
 }
 
-function unwrapAntigravityAggregatePayload(payload: unknown): unknown {
-  if (!isRecord(payload)) return payload;
-  return payload.response !== undefined ? payload.response : payload;
-}
-
 function antigravityUsesStreamEndpoint(request: RuntimeDispatchInput['request']): boolean {
   return request.runtime?.action === 'streamGenerateContent'
     || request.path.includes(':streamGenerateContent');
@@ -152,33 +147,15 @@ function antigravityShouldAggregateStreamResponse(request: RuntimeDispatchInput[
 
 async function materializeAntigravitySuccessResponse(
   response: RuntimeResponse,
-  aggregateStreamResponse: boolean,
+  request: RuntimeDispatchInput['request'],
 ): Promise<RuntimeResponse> {
-  if (!aggregateStreamResponse) return response;
+  if (!antigravityShouldAggregateStreamResponse(request)) return response;
 
   const rawText = await readRuntimeResponseText(response);
   const contentType = response.headers.get('content-type');
-  const parsed = geminiGenerateContentTransformer.stream.parseGeminiStreamPayload(rawText, contentType);
-  const aggregateState = geminiGenerateContentTransformer.stream.createAggregateState();
-
-  for (const event of parsed.events) {
-    geminiGenerateContentTransformer.stream.applyAggregate(
-      aggregateState,
-      unwrapAntigravityAggregatePayload(event),
-    );
-  }
-  if (parsed.rest.trim()) {
-    const trailingPayload = geminiGenerateContentTransformer.stream.parseGeminiStreamPayload(
-      `${parsed.rest}\n\n`,
-      'text/event-stream',
-    );
-    for (const event of trailingPayload.events) {
-      geminiGenerateContentTransformer.stream.applyAggregate(
-        aggregateState,
-        unwrapAntigravityAggregatePayload(event),
-      );
-    }
-  }
+  const payload = geminiGenerateContentTransformer.stream.materializeInternalStream(
+    rawText, contentType, request.runtime?.responseEnvelope,
+  );
 
   const headers = new Headers(response.headers);
   headers.set('content-type', 'application/json; charset=utf-8');
@@ -186,7 +163,7 @@ async function materializeAntigravitySuccessResponse(
   headers.delete('content-length');
 
   return new Response(
-    JSON.stringify(geminiGenerateContentTransformer.stream.serializeAggregateJsonPayload(aggregateState)),
+    JSON.stringify(payload),
     {
       status: response.status,
       headers,
@@ -209,7 +186,6 @@ export const antigravityExecutor: RuntimeExecutor = {
     );
     const baseAttempts = 3;
     const useStreamEndpoint = antigravityUsesStreamEndpoint(input.request);
-    const aggregateStreamResponse = antigravityShouldAggregateStreamResponse(input.request);
     let lastResponse: RuntimeResponse | null = null;
 
     attemptLoop:
@@ -239,7 +215,7 @@ export const antigravityExecutor: RuntimeExecutor = {
           throw error;
         }
         if (response.ok) {
-          return materializeAntigravitySuccessResponse(response, aggregateStreamResponse);
+          return materializeAntigravitySuccessResponse(response, input.request);
         }
 
         const errorResponse = await materializeErrorResponse(response);

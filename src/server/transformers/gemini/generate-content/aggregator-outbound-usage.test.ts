@@ -12,7 +12,52 @@ import {
 import { extractGeminiUsage } from './usage.js';
 
 describe('Gemini aggregate/outbound/usage', () => {
-  it('coalesces chunked text and thought parts per candidate while preserving tool thought signatures', () => {
+  it('只合并同一候选中相邻且属性相同的文本，保留其他片段的原始顺序', () => {
+    const call = { functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'call' };
+    const parts = [
+      { text: 'first' }, call, { text: 'last' }, { text: '!', thoughtSignature: 'sig' },
+      { text: 'a', thoughtSignature: 's1', thought: true }, { text: 'b', thought: true, thoughtSignature: 's1' },
+      { text: 'c', thought: true, thoughtSignature: 's2' },
+    ];
+    const promptFeedback = { safetyRatings: [] };
+    const promptTokensDetails = [{ modality: 'TEXT', tokenCount: 4 }];
+    const payload = serializeGeminiGenerateContentAggregateResponse([
+      {
+        promptFeedback, createTime: '2026-01-01T00:00:00Z', extra: true,
+        candidates: [
+          { index: 0, content: { parts: parts.slice(0, 5), extra: 1 }, safetyRatings: [{ probability: 'LOW' }] },
+          { index: 1, content: { parts: [{ text: 'alt' }] }, avgLogprobs: 0 },
+        ],
+        usageMetadata: { promptTokensDetails, promptTokenCount: 4 },
+      },
+      {
+        candidates: [{ index: 0, content: { parts: parts.slice(5) }, finishReason: 'STOP', finishMessage: 'done' }],
+        usageMetadata: { promptTokenCount: null, totalTokenCount: 6, candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 2 }] },
+      },
+    ]);
+    expect(payload).toEqual({
+      promptFeedback, createTime: '2026-01-01T00:00:00Z', extra: true,
+      candidates: [
+        {
+          index: 0, safetyRatings: [{ probability: 'LOW' }], finishReason: 'STOP', finishMessage: 'done',
+          content: { role: 'model', extra: 1, parts: [...parts.slice(0, 4), { ...parts[4], text: 'ab' }, parts[6]] },
+        },
+        { index: 1, avgLogprobs: 0, content: { role: 'model', parts: [{ text: 'alt' }] } },
+      ],
+      usageMetadata: {
+        promptTokenCount: 4, promptTokensDetails, totalTokenCount: 6,
+        candidatesTokensDetails: [{ modality: 'TEXT', tokenCount: 2 }],
+      },
+    });
+  });
+
+  it('只有阻止反馈或空候选时不补候选、标识和结束原因', () => {
+    for (const payload of [{ promptFeedback: { blockReason: 'SAFETY' } }, { candidates: [] }]) {
+      expect(serializeGeminiGenerateContentAggregateResponse([payload])).toEqual(payload);
+    }
+  });
+
+  it('coalesces adjacent text and thought parts per candidate while preserving tool thought signatures', () => {
     const state = createGeminiGenerateContentAggregateState();
 
     applyGeminiGenerateContentAggregate(state, [
@@ -89,8 +134,10 @@ describe('Gemini aggregate/outbound/usage', () => {
           content: {
             role: 'model',
             parts: [
-              { text: 'Think deeply', thought: true, thoughtSignature: 'sig-think-1' },
-              { text: 'Hello world' },
+              { text: 'Think ', thought: true, thoughtSignature: 'sig-think-1' },
+              { text: 'Hello ' },
+              { text: 'deeply', thought: true, thoughtSignature: 'sig-think-1' },
+              { text: 'world' },
               {
                 functionCall: {
                   id: 'tool-call-1',

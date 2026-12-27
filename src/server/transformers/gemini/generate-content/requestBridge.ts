@@ -522,7 +522,7 @@ export function parseGeminiGenerateContentRequestToCanonical(
   }
 
   const stream = rawBody.stream === true || ctx?.metadata?.stream === true;
-  const normalizedBody = geminiGenerateContentInbound.normalizeRequest(rawBody, requestedModel);
+  const normalizedBody = geminiGenerateContentInbound.normalizeRequest(rawBody, requestedModel, 'compatible');
   const openAiBody = buildOpenAiBodyFromGeminiRequest({
     body: normalizedBody,
     modelName: requestedModel,

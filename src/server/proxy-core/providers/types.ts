@@ -19,6 +19,8 @@ export type ProviderRuntimeDescriptor = {
   stream?: boolean;
   oauthProjectId?: string | null;
   action?: ProviderAction;
+  /** Gemini 原生入口自行处理账户响应的封装，兼容转换器使用内层候选。 */
+  responseEnvelope?: 'gemini-cli';
 };
 
 export type PreparedProviderRequest = {

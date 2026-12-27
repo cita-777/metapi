@@ -483,13 +483,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         requestStartedAtMs: startTime,
         recordDownstreamCost: (cost: number) => recordDownstreamCostUsage(request, cost),
       };
-      const normalizedBody = geminiGenerateContentTransformer.inbound.normalizeRequest(
-        isGeminiCliDownstream ? unwrapGeminiCliRequest(request.body) : (request.body || {}),
-        actualModel,
-      );
-      let oauth = getOauthInfoFromAccount(selected.account);
       const isInternalGemini = isAntigravityPlatform(selected.site.platform);
       const isDirectGeminiFamily = isDirectGeminiFamilyPlatform(selected.site.platform);
+      const body = isGeminiCliDownstream ? unwrapGeminiCliRequest(request.body) : request.body;
+      const normalizedBody = isCountTokensAction
+        ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
+        : geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, isDirectGeminiFamily ? 'gemini' : 'compatible');
+      let oauth = getOauthInfoFromAccount(selected.account);
       const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
       let upstreamPath = '';
 
@@ -507,7 +507,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
           const actualModelAction = modelActionPath.replace(
             /^models\/[^:]+/,
-            `models/${actualModel}`,
+            isCountTokensAction && actualModel.startsWith('models/') ? actualModel : `models/${actualModel}`,
           );
           const internalGeminiAction = resolveAntigravityProviderAction(
             isCountTokensAction ? 'countTokens' : undefined,
@@ -571,6 +571,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                       body: requestBody as Record<string, unknown>,
                       runtime: {
                         executor: 'antigravity',
+                        responseEnvelope: 'gemini-cli',
                         modelName: actualModel,
                         stream: isStreamAction,
                         oauthProjectId: oauth?.projectId || null,
@@ -679,9 +680,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             return reply.code(lastStatus).send(payload);
           }
 
+          const usageState = { usage: {} };
+          const envelope = { upstream: isInternalGemini, downstream: isGeminiCliDownstream };
           if (geminiGenerateContentTransformer.stream.isSseContentType(contentType)) {
             const reader = getRuntimeResponseReader(upstream);
-            const envelope = { upstream: isInternalGemini, downstream: isGeminiCliDownstream };
             const captureStreamChunks = debugTrace?.options.captureStreamChunks === true;
             if (!reader) {
               const latency = Date.now() - startTime;
@@ -723,7 +725,6 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             reply.hijack();
             reply.raw.statusCode = upstream.status;
             reply.raw.setHeader('Content-Type', contentType || 'text/event-stream');
-            const aggregateState = geminiGenerateContentTransformer.stream.createAggregateState();
             const decoder = new TextDecoder();
             let rest = '';
             let rawStreamText = '';
@@ -737,7 +738,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                   rawStreamText += chunkText;
                 }
                 const consumed = geminiGenerateContentTransformer.stream.consumeUpstreamSseBuffer(
-                  aggregateState,
+                  usageState,
                   rest + chunkText,
                   envelope,
                 );
@@ -755,7 +756,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                   rawStreamText += tail;
                 }
                 const consumed = geminiGenerateContentTransformer.stream.consumeUpstreamSseBuffer(
-                  aggregateState,
+                  usageState,
                   rest + tail + '\n\n',
                   envelope,
                 );
@@ -765,7 +766,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                 const failure = geminiGenerateContentTransformer.stream.getStreamError(consumed.events);
                 if (failure) throw new Error(failure);
               }
-              const parsedUsage = parseProxyUsage(aggregateState);
+              const parsedUsage = parseProxyUsage(usageState);
               const latency = Date.now() - startTime;
               const responseBody = captureStreamChunks
                 ? rawStreamText
@@ -773,7 +774,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
 
               await recordMeteredSurfaceOutcome({
                 ...attemptLog, upstreamHeaders: upstream.headers,
-                parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(aggregateState),
+                parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(usageState),
                 httpStatus: upstream.status, latencyMs: latency,
                 upstreamPath, firstByteLatencyMs,
               });
@@ -806,7 +807,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               const errorMessage = error instanceof Error
                 ? error.message
                 : 'Gemini upstream stream failed';
-              const parsedUsage = parseProxyUsage(aggregateState);
+              const parsedUsage = parseProxyUsage(usageState);
               const responseBody = captureStreamChunks
                 ? rawStreamText
                 : { stream: true, usage: parsedUsage, error: errorMessage };
@@ -816,7 +817,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               }, selected.account.id, selected.sourceSnapshot);
               await recordMeteredSurfaceOutcome({
                 ...attemptLog, upstreamHeaders: upstream.headers,
-                parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(aggregateState),
+                parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(usageState),
                 failure: errorMessage,
                 httpStatus: 502, latencyMs: latency,
                 upstreamPath, firstByteLatencyMs,
@@ -885,23 +886,17 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             );
             return reply.code(upstream.status).type(contentType || 'application/json').send(text);
           }
-          const aggregateState = geminiGenerateContentTransformer.stream.createAggregateState();
-          const unwrappedPayload = isInternalGemini
-            ? unwrapGeminiCliPayload(parsed)
-            : parsed;
           const responsePayload = isCountTokensAction
-            ? unwrappedPayload
+            ? (isInternalGemini ? unwrapGeminiCliPayload(parsed) : parsed)
             : geminiGenerateContentTransformer.stream.serializeUpstreamJsonPayload(
-              aggregateState,
-              unwrappedPayload,
-              isStreamAction,
+              usageState, parsed, isStreamAction, envelope,
             );
-          const parsedUsage = parseProxyUsage(aggregateState);
+          const parsedUsage = parseProxyUsage(usageState);
           const latency = Date.now() - startTime;
 
           await recordMeteredSurfaceOutcome({
             ...attemptLog, upstreamHeaders: upstream.headers,
-            parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(aggregateState),
+            parsedUsage, upstreamUsagePresent: hasProxyUsagePayload(usageState),
             httpStatus: upstream.status, latencyMs: latency,
             upstreamPath, firstByteLatencyMs,
           });
@@ -926,15 +921,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             upstream.status,
             upstreamPath,
             buildSurfaceProxyDebugResponseHeaders(upstream),
-            isGeminiCliDownstream && !isCountTokensAction
-              ? { response: responsePayload }
-              : responsePayload,
+            responsePayload,
           );
-          return reply.code(upstream.status).send(
-            isGeminiCliDownstream && !isCountTokensAction
-              ? { response: responsePayload }
-              : responsePayload,
-          );
+          return reply.code(upstream.status).send(responsePayload);
         }
 
         if (isCountTokensAction) {
