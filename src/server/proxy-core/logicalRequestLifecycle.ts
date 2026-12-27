@@ -19,7 +19,12 @@ export class LogicalRequestError extends Error {
 
 export type LogicalRequestLifecycle = ReturnType<typeof createLogicalRequestLifecycle>;
 const context = new AsyncLocalStorage<LogicalRequestLifecycle>();
-const requests = new WeakMap<FastifyRequest, LogicalRequestLifecycle>();
+type HttpRequestState = {
+  lifecycle: LogicalRequestLifecycle;
+  handlerRunning?: boolean;
+  responseFinished?: boolean;
+};
+const requests = new WeakMap<FastifyRequest, HttpRequestState>();
 let activeRequests = 0;
 
 export function createLogicalRequestLifecycle(auth?: ProxyAuthContext, websocketTrace?: ProxyDispatchTrace) {
@@ -83,7 +88,7 @@ export function getCurrentRequestLifecycle() {
 }
 
 export function getRequestTerminationCause(request?: FastifyRequest) {
-  return (request ? requests.get(request) : context.getStore())?.cause;
+  return (request ? requests.get(request)?.lifecycle : context.getStore())?.cause;
 }
 
 export function runWithLogicalRequest<T>(lifecycle: LogicalRequestLifecycle, operation: () => T): T {
@@ -128,19 +133,26 @@ export async function awaitRequestOperation<T>(operation: () => Promise<T>, sign
   });
 }
 
-function errorPayload(request: FastifyRequest, error: LogicalRequestError) {
-  const type = error.cause === 'rejected' ? 'rate_limit_error' : 'timeout_error';
-  if (request.url.includes('/messages')) return { type: 'error', error: { type, message: error.message } };
-  if (/^\/(?:v1beta|gemini|v1internal)/.test(request.url)) {
-    return { error: { code: error.statusCode, message: error.message, status: error.cause === 'rejected' ? 'RESOURCE_EXHAUSTED' : 'DEADLINE_EXCEEDED' } };
+export function proxyErrorPayload(request: FastifyRequest, error: {
+  statusCode: number; message: string; type: string; code: string; geminiStatus: string;
+}) {
+  const path = request.routeOptions.url ?? '';
+  if (path.startsWith('/v1/messages')) return { type: 'error', error: { type: error.type, message: error.message } };
+  if (/^\/(?:v1beta|gemini|v1internal)/.test(path)) {
+    return { error: { code: error.statusCode, message: error.message, status: error.geminiStatus } };
   }
-  return { error: { type, code: error.cause, message: error.message } };
+  return { error: { type: error.type, code: error.code, message: error.message } };
 }
 
 function endAbortedResponse(request: FastifyRequest, reply: FastifyReply, error: LogicalRequestError) {
   if (reply.raw.writableEnded || reply.raw.destroyed || error.cause === 'client_abort') return;
-  const payload = errorPayload(request, error);
+  const payload = proxyErrorPayload(request, {
+    statusCode: error.statusCode, message: error.message, code: error.cause,
+    type: error.cause === 'rejected' ? 'rate_limit_error' : 'timeout_error',
+    geminiStatus: error.cause === 'rejected' ? 'RESOURCE_EXHAUSTED' : 'DEADLINE_EXCEEDED',
+  });
   if (!reply.raw.headersSent) {
+    if (request.raw.complete === false) reply.header('connection', 'close');
     void reply.code(error.statusCode).send(payload);
     return;
   }
@@ -160,6 +172,54 @@ export function isManagedProxySurface(method: string | string[], url: string) {
   return true;
 }
 
+function beginHttpRequest(request: FastifyRequest, reply: FastifyReply): HttpRequestState {
+  const lifecycle = createLogicalRequestLifecycle();
+  const state: HttpRequestState = { lifecycle };
+  requests.set(request, state);
+  if (request.raw.aborted || reply.raw.destroyed) {
+    lifecycle.terminate('client_abort');
+    lifecycle.release();
+    return state;
+  }
+  if (!lifecycle.admitted) {
+    endAbortedResponse(request, reply, lifecycle.signal.reason as LogicalRequestError);
+    lifecycle.release();
+    return state;
+  }
+
+  // 正文解析或鉴权失败时不会进入处理器。已进入时仍要等处理器与响应都结束。
+  const finishResponse = () => {
+    state.responseFinished = true;
+    lifecycle.signal.removeEventListener('abort', onAbort);
+    request.raw.off('aborted', onClientAbort);
+    reply.raw.off('finish', onFinish);
+    reply.raw.off('close', onClose);
+    if (!state.handlerRunning) lifecycle.release();
+  };
+  const onAbort = () => endAbortedResponse(request, reply, lifecycle.signal.reason as LogicalRequestError);
+  const onClientAbort = () => lifecycle.terminate('client_abort');
+  const onFinish = () => {
+    lifecycle.terminate(reply.statusCode < 400 ? 'completed' : reply.statusCode < 500 ? 'rejected' : 'upstream_error');
+    finishResponse();
+  };
+  const onClose = () => {
+    if (!reply.raw.writableFinished) onClientAbort();
+    finishResponse();
+  };
+  lifecycle.signal.addEventListener('abort', onAbort, { once: true });
+  request.raw.once('aborted', onClientAbort);
+  reply.raw.once('finish', onFinish);
+  reply.raw.once('close', onClose);
+  return state;
+}
+
+export function beginEncodedRequest(request: FastifyRequest, reply: FastifyReply) {
+  if (!config.proxyGlobalConcurrencyLimit && !config.proxyRequestTimeoutSec) return;
+  const inherited = context.getStore();
+  if (inherited?.active) return inherited.signal;
+  return beginHttpRequest(request, reply).lifecycle.signal;
+}
+
 export function registerLogicalRequestLifecycle(app: FastifyInstance, resolveAuth?: (request: FastifyRequest) => ProxyAuthContext | null) {
   app.addHook('onRoute', (options) => {
     if (!isManagedProxySurface(options.method, options.url)) return;
@@ -167,47 +227,15 @@ export function registerLogicalRequestLifecycle(app: FastifyInstance, resolveAut
     options.handler = async function (request, reply) {
       const inherited = context.getStore();
       if (inherited?.active) {
-        requests.set(request, inherited);
+        requests.set(request, { lifecycle: inherited });
         throwIfRequestTerminated();
         return inherited.runNestedHandler(() => handler.call(this, request, reply));
       }
-      const lifecycle = createLogicalRequestLifecycle(resolveAuth?.(request) ?? undefined);
-      requests.set(request, lifecycle);
-      if (request.raw.aborted || reply.raw.destroyed) {
-        lifecycle.terminate('client_abort');
-        lifecycle.release();
-        return reply;
-      }
-      if (!lifecycle.admitted) {
-        endAbortedResponse(request, reply, lifecycle.signal.reason as LogicalRequestError);
-        lifecycle.release();
-        return reply;
-      }
-      const state = { handlerFinished: false, responseFinished: false };
-      const release = () => {
-        if (!state.handlerFinished || !state.responseFinished) return;
-        lifecycle.release();
-        lifecycle.signal.removeEventListener('abort', onAbort);
-        request.raw.off('aborted', onClientAbort);
-        reply.raw.off('finish', onFinish);
-        reply.raw.off('close', onClose);
-      };
-      const onAbort = () => endAbortedResponse(request, reply, lifecycle.signal.reason as LogicalRequestError);
-      const onClientAbort = () => lifecycle.terminate('client_abort');
-      const onFinish = () => {
-        state.responseFinished = true;
-        lifecycle.terminate(reply.statusCode < 400 ? 'completed' : reply.statusCode < 500 ? 'rejected' : 'upstream_error');
-        release();
-      };
-      const onClose = () => {
-        state.responseFinished = true;
-        if (!reply.raw.writableFinished) onClientAbort();
-        release();
-      };
-      lifecycle.signal.addEventListener('abort', onAbort, { once: true });
-      request.raw.once('aborted', onClientAbort);
-      reply.raw.once('finish', onFinish);
-      reply.raw.once('close', onClose);
+      const state = requests.get(request) ?? beginHttpRequest(request, reply);
+      const { lifecycle } = state;
+      if (!lifecycle.active || lifecycle.signal.aborted) return reply;
+      lifecycle.auth = resolveAuth?.(request) ?? undefined;
+      state.handlerRunning = true;
       return runWithLogicalRequest(lifecycle, async () => {
         try {
           const result = await handler.call(this, request, reply);
@@ -221,8 +249,8 @@ export function registerLogicalRequestLifecycle(app: FastifyInstance, resolveAut
           lifecycle.terminate('upstream_error');
           throw error;
         } finally {
-          state.handlerFinished = true;
-          release();
+          state.handlerRunning = false;
+          if (state.responseFinished) lifecycle.release();
         }
       });
     };
