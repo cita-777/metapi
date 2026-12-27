@@ -7,7 +7,7 @@ import { resolveNewRouteRouting } from './routeRoutingPreset.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
-import { and, eq, isNull, notExists, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
 import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
@@ -1257,7 +1257,7 @@ async function refreshModelsForAllActiveAccounts(): Promise<ModelRefreshResult[]
   return results;
 }
 
-/** 删除时复核用户配置，避免重建期间新增的群组引用或手调通道被级联删除。 */
+/** 清理旧通道后复核路由仍为空，避免级联删除另一轮重建刚补回的通道。 */
 async function deleteUnusedExactRoute(routeId: number, modelName: string, ownerDeleted = false): Promise<number> {
   const { tokenRoutes, routeChannels, routeGroupSources, modelAvailability, tokenModelAvailability } = schema;
   // 主动删除账号或站点后，其他暂时不可用的账号仍可能提供同一模型。
@@ -1275,9 +1275,7 @@ async function deleteUnusedExactRoute(routeId: number, modelName: string, ownerD
   const result = await db.delete(tokenRoutes).where(and(
     eq(tokenRoutes.id, routeId),
     unused,
-    notExists(db.select({ id: routeChannels.id }).from(routeChannels).where(and(
-      eq(routeChannels.routeId, routeId), eq(routeChannels.manualOverride, true),
-    ))),
+    notExists(db.select({ id: routeChannels.id }).from(routeChannels).where(eq(routeChannels.routeId, routeId))),
   )).run();
   return result.changes;
 }
@@ -1436,6 +1434,21 @@ export async function rebuildTokenRoutesFromAvailability(
     enabled: boolean;
   }> = [];
 
+  // 本轮只评估过快照中的通道，删除时还要复核用户是否已经手动调整。
+  async function removeStaleChannels(routeId: number, channelIds: number[]) {
+    if (!channelIds.length) return;
+    const { routeChannels } = schema;
+    const removed = await db.delete(routeChannels).where(and(
+      eq(routeChannels.routeId, routeId),
+      inArray(routeChannels.id, channelIds),
+      or(eq(routeChannels.manualOverride, false), isNull(routeChannels.manualOverride)),
+    )).run();
+    if (removed.changes > 0) {
+      removedChannels += removed.changes;
+      affectedExactRouteIds.add(routeId);
+    }
+  }
+
   for (const [modelName, candidateMap] of modelCandidates.entries()) {
     let route = routes.find((r) => (r.routeMode || 'pattern') !== 'explicit_group' && r.modelPattern === modelName);
     if (!route) {
@@ -1481,6 +1494,7 @@ export async function rebuildTokenRoutesFromAvailability(
       desiredKeys.add(candidateKey);
     }
 
+    const staleChannelIds: number[] = [];
     for (const channel of routeChannels) {
       const channelKey = buildChannelKey(channel);
       if (desiredKeys.has(channelKey)) {
@@ -1499,12 +1513,9 @@ export async function rebuildTokenRoutesFromAvailability(
         }
       }
 
-      if (!channel.manualOverride) {
-        await db.delete(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).run();
-        removedChannels++;
-        affectedExactRouteIds.add(route.id);
-      }
+      if (!channel.manualOverride) staleChannelIds.push(channel.id);
     }
+    await removeStaleChannels(route.id, staleChannelIds);
   }
 
   for (const route of routes) {
@@ -1514,23 +1525,15 @@ export async function rebuildTokenRoutesFromAvailability(
 
     // 映射别名本来就可能没有同名上游模型。
     if (route.modelMapping) continue;
-    const routeChannels = channels.filter((channel) => channel.routeId === route.id);
+    const staleChannelIds = channels
+      .filter((channel) => channel.routeId === route.id && !channel.manualOverride)
+      .map((channel) => channel.id);
+    await removeStaleChannels(route.id, staleChannelIds);
     const deleted = await deleteUnusedExactRoute(route.id, modelPattern, options.deletedOwnerSourceIds?.has(route.id));
     if (deleted > 0) {
       removedRoutes += deleted;
-      removedChannels += routeChannels.length;
+      affectedExactRouteIds.delete(route.id);
       removedExactRouteSnapshots.push({ modelPattern, routeMode: route.routeMode, enabled: !!route.enabled });
-      continue;
-    }
-
-    if (!routeChannels.some((channel) => !channel.manualOverride)) continue;
-    const removed = await db.delete(schema.routeChannels).where(and(
-      eq(schema.routeChannels.routeId, route.id),
-      or(eq(schema.routeChannels.manualOverride, false), isNull(schema.routeChannels.manualOverride)),
-    )).run();
-    if (removed.changes > 0) {
-      removedChannels += removed.changes;
-      affectedExactRouteIds.add(route.id);
     }
   }
 

@@ -1,6 +1,8 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
-import { beforeAll, beforeEach, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import type { RemoteCallback } from 'drizzle-orm/sqlite-proxy';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 let base: string;
 let upstream: string;
@@ -46,6 +48,7 @@ async function request(path: string, body?: object, status = 200, method = body 
 }
 
 const rebuild = () => request('/api/routes/rebuild', { refreshModels: true, wait: true });
+const rebuildOnly = async () => (await request('/api/routes/rebuild', { refreshModels: false })).rebuild;
 const embed = (model: string, status: number) => request('/v1/embeddings', { model, input: 'ping' }, status);
 function deleteResource(resource: string, id: number) {
   return resource.endsWith('/batch')
@@ -70,6 +73,65 @@ async function setupSource(manual = false) {
   }
   return { account, site, source };
 }
+
+// 等 SQLite 返回第一轮的通道快照后再执行并发操作，所有读写都经过真实数据库。
+async function rebuildWithConcurrentChange(change: () => Promise<void>) {
+  const { db, schema } = await import('../../db/index.js');
+  const snapshot = db.select().from(schema.routeChannels).toSQL().sql;
+  const session: { client: RemoteCallback } = db.session;
+  const query = session.client;
+  const hook = vi.spyOn(session, 'client').mockImplementation(async (sql, params, method) => {
+    const result = await query(sql, params, method);
+    if (sql === snapshot) {
+      hook.mockRestore();
+      await change();
+    }
+    return result;
+  });
+  try { return await rebuildOnly(); }
+  finally { hook.mockRestore(); }
+}
+
+it.each([true, false])('旧重建不会删除新重建刚补回的自动通道（群组引用=%s）', async (grouped) => {
+  const { db, schema } = await import('../../db/index.js');
+  const { site, source } = await setupSource();
+  if (!grouped) await db.delete(schema.routeGroupSources).run();
+  await db.update(schema.accounts).set({ status: 'expired' }).run();
+  const recovered = await db.insert(schema.accounts).values({
+    siteId: site.id, accessToken: '', apiToken: 'mock-recovered', status: 'expired',
+  }).returning().get();
+  await db.insert(schema.modelAvailability).values({ accountId: recovered.id, modelName: source.modelPattern, available: true }).run();
+
+  let newer;
+  const older = await rebuildWithConcurrentChange(async () => {
+    await db.update(schema.accounts).set({ status: 'active' }).where(eq(schema.accounts.id, recovered.id)).run();
+    newer = await rebuildOnly();
+  });
+  expect(newer).toMatchObject({ createdChannels: 1, removedChannels: 1, removedRoutes: 0 });
+  expect(older).toMatchObject({ removedChannels: 0, removedRoutes: 0 });
+  expect(await db.select().from(schema.routeChannels).all()).toMatchObject([
+    { routeId: source.id, accountId: recovered.id, manualOverride: false },
+  ]);
+  await embed(grouped ? 'group' : source.modelPattern, 200);
+});
+
+it.each([true, false])('重建期间改为手动的通道保留权重（有其他候选=%s）', async (hasCandidate) => {
+  const { db, schema } = await import('../../db/index.js');
+  const { account, site, source } = await setupSource();
+  const channel = await db.select().from(schema.routeChannels).get();
+  if (hasCandidate) {
+    const other = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: '', apiToken: 'mock-other' }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: other.id, modelName: source.modelPattern, available: true }).run();
+    await rebuildOnly();
+  }
+  await db.update(schema.accounts).set({ status: 'expired' }).where(eq(schema.accounts.id, account.id)).run();
+  const result = await rebuildWithConcurrentChange(async () => {
+    await request(`/api/channels/${channel.id}`, { weight: 37 }, 200, 'PUT');
+  });
+  expect(result).toMatchObject({ removedChannels: 0, removedRoutes: 0 });
+  expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get())
+    .toMatchObject({ manualOverride: true, weight: 37 });
+});
 
 it.each(['group', 'Qwen/Qwen3-Embedding-8B'])('%s 在 401 后停止派发，更新凭据后自动恢复原路由', async (name) => {
   const { account, source } = await setupSource(name !== 'group');
