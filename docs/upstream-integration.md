@@ -181,17 +181,29 @@ CPA 这类站点推荐直接使用 **API Key**：
 | 手上的凭据 | 怎么添加 | 保存后可以做什么 |
 |---|---|---|
 | 普通 API Key | 在「API Key」中填写 | 发现可用模型，转发请求，按权限查看账户余额和累计消费 |
-| 管理 Key | 在「管理 Key」中填写 | 查询余额和累计消费，可选新建专用模型 Key |
+| 管理 Key | 在「管理 Key」中填写 | 查询余额和累计消费，新建或管理已有模型 Key |
 
 管理 Key 仅用于管理。**「自动创建模型 Key」默认勾选，保存会在你的 OpenRouter 账号中新增一个名为 `metapi` 的模型 Key**。可填写大于零的 USD 消费限额，留空表示不限。取消勾选后，可随时在「账号令牌」中创建，或粘贴自己保留的完整模型 Key。
 
 - 自动创建的模型 Key 会启用并设为默认。如需限制可用模型，可在创建后到 V2g 的「账号令牌」设置模型范围。也可以取消自动创建，直接在 V2g 令牌页指定范围并新建。
 - 通过管理接口新建模型 Key 时，`POST /api/accounts` 的自动创建和 `POST /api/account-tokens` 的新建都需要 UUID 格式的 `creationId`。每次新操作使用新的 UUID，重试时沿用同一个值。仅登记管理 Key 或粘贴已有 Key 无需提供。
 - OpenRouter 仅在创建成功时返回一次完整 Key，Metapi 会先保存再发现模型。创建结果不明时，请先到 [OpenRouter 的 Keys 页面](https://openrouter.ai/settings/keys) 核对，避免重复创建。模型发现失败可直接刷新模型。
-- 同步会跳过只能读取名称和标签的远端记录，保留本地令牌。移除、启用和停用只影响本地记录，远端 Key 需要在 OpenRouter 管理。
+- 普通同步会跳过 OpenRouter。令牌列表里的启停、移除和批量操作只影响本地记录。
 - 余额为账户总额度减累计消费，单位为 USD，可能为负。受限赠送额度单独计算，不计入该余额。组织账号如提示无余额权限，可改用管理 Key 查询。查询失败会保留上次余额，转发状态不受影响。
 - 仪表盘按连接合计余额。同一钱包的多个 Key 建议放在同一个管理连接下，分别添加为连接会重复计入余额。
 - 通过 `/models/user` 读取用户可用的文本对话模型，保留完整模型名和上下文长度。转发支持 Chat、Messages 和 Responses。固定的输入和输出价格按每百万 token 展示，浮动价格、无法换算的价格和额外按次收费不作固定报价。未取得单价时，使用日志仍沿用网关的通用用量估算，实际扣费以 OpenRouter 为准。
+
+#### 管理已有 Key
+
+在「账号令牌」打开「管理上游 Key」，选择启用中的 OpenRouter 管理连接。列表包含停用和过期的 Key，可以按名称或掩码搜索，核对上游状态、美元限额、重置周期、已用、剩余、到期时间和本地状态。组织级管理 Key 只显示默认工作区，工作区级管理 Key 只显示所属工作区。只有打开、切换连接或手动刷新时才读取清单。
+
+- **在本地使用**。选中可用的 Key，粘贴保存过的完整值。服务端验证类型并比对 [Key 的 SHA-256 摘要](https://openrouter.ai/docs/guides/overview/auth/oauth#deep-link-to-the-users-key)。已通过其他入口粘贴的 Key 也会在列表中精确匹配。只有名称或掩码无法恢复完整值。
+- **修改限额**。留空不提交，填 `0` 表示零美元，点「不限额」可取消限额。其他金额须至少为 0.000001 美元且小于 1000000 美元。保存只改金额，原有重置周期和其他设置保持不变。
+- **停用和启用**。在这里停用或删除上游 Key 时，Metapi 会停用关联的本地令牌并停止使用它们转发请求。若在 OpenRouter 另行操作或 Key 已过期，请点「刷新列表」同步状态。恢复上游后，已停用的本地令牌仍需在令牌列表单独启用。
+- **删除上游 Key**。确认前核对名称。若上游名称已变化，请重新打开列表核对后再删除。删除不可恢复，使用该 Key 的其他程序也会失效。本地记录会保留，仍可单独移除。当前连接使用的管理 Key 受保护。
+- 关闭管理窗口不会取消已提交的操作。若提示“结果未确认”或“上游操作已完成，本地状态未同步”，请点「刷新列表」核对，成功读取后再继续操作。后一种情况只需同步本地状态，勿重复提交上游变更。切换连接身份或列表过期后，请重新打开列表。
+
+如果停用上游 Key 后提示“本地状态未同步”，请**先刷新列表，确认本地令牌已停用，再到 OpenRouter 恢复 Key**。刷新时只核对上游当前状态。如果在刷新前就恢复了上游 Key，原本启用的本地令牌会保持启用，无需再次启用。
 
 接口字段见 [OpenRouter OpenAPI](https://openrouter.ai/openapi.json)。
 
@@ -375,12 +387,26 @@ CPA 这类站点推荐直接使用 **API Key**：
 | DeepSeek / Claude | `claude` | `https://api.deepseek.com/anthropic` | 适合 Claude 兼容用法 |
 | Moonshot(Kimi) / OpenAI | `openai` | `https://api.moonshot.cn/v1` | 适合 Kimi 官方 OpenAI 兼容入口 |
 | Moonshot(Kimi) / Claude | `claude` | `https://api.moonshot.cn/anthropic` | 适合 Claude 兼容用法 |
+| Kimi 国际站 / OpenAI | `openai` | `https://api.moonshot.ai/v1` | 使用国际站 API Key，余额以美元计 |
+| Kimi 国际站 / Claude | `claude` | `https://api.moonshot.ai/anthropic` | 使用国际站 API Key 接入 Claude Code |
 | MiniMax / OpenAI | `openai` | `https://api.minimaxi.com/v1` | 推荐先加 API Key |
 | MiniMax / Claude | `claude` | `https://api.minimaxi.com/anthropic` | 适合 Claude Code 兼容入口 |
 | ModelScope / OpenAI | `openai` | `https://api-inference.modelscope.cn/v1` | 适合开源编程模型兼容接入 |
 | ModelScope / Claude | `claude` | `https://api-inference.modelscope.cn` | 适合 Claude 兼容接入 |
 | 豆包 Coding Plan / OpenAI | `openai` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 适合火山方舟 Coding Plan |
 | 无限星河 | `openai` | `https://infistar.cc/v1` | OpenAI 兼容入口；模型以当前 API Key 的实时模型列表为准 |
+
+#### DeepSeek 与 Kimi 余额
+
+在官方 HTTPS 站点添加 API Key 后，连接会自动查询余额。已有连接可直接点「刷新余额」或等待定时任务。Kimi 国内站和国际站的 Key 不互通，请按开通区域选择预设。自建兼容站点不会向这几家厂商查询余额。
+
+两代管理端都在「系统设置 → 定时任务」提供「每 1 美元兑换人民币」，默认 7，允许 1 到 100 之间的小数，修改后在下次成功刷新余额时生效。Kimi 国内站的可用余额和 DeepSeek 的人民币余额按该汇率折算，连接旁显示原币金额和本次计算。DeepSeek 同时返回美元和人民币时，只折算人民币部分。例如 14 元和 3 美元按默认汇率合计 5 美元。
+
+总余额与低余额提醒均使用美元。汇总按连接计，同一账户的多把 Key 分别添加为连接时会重复计入。两家接口都不提供累计消费。查询失败会保留上次成功的余额，连接仍按原状态转发。
+
+添加连接时即使跳过模型验证，后台也会查询余额。若提示「连接已保存，余额刷新失败」，请检查余额查询权限或稍后单独刷新余额。已发现的模型和已建好的路由会保留，无需重复添加连接。
+
+一次添加多把 Key 时，界面会汇总余额刷新失败的连接数，列出最多三个连接的名称和原因。连接已保存后可以先关闭添加窗口，后台会继续查询。完整结果可在程序日志中按连接编号查看。
 
 #### 使用建议
 
@@ -545,6 +571,8 @@ Metapi 自动追踪每个账号的健康状态：
 | `degraded` | 降级 | 部分模型不可用，或余额不足 |
 | `unhealthy` | 不健康 | 连续失败，或凭证过期 |
 | `disabled` | 已禁用 | 手动禁用或站点禁用 |
+
+会话连接首次查询余额失败也会记录健康状态。若站点明确拒绝会话凭据，连接会标记为已过期，请重新登录或绑定有效凭据。DeepSeek 和 Kimi 官方 API Key 的余额查询权限与模型转发独立，余额查询失败不会使连接过期。
 
 **自动恢复：** `unhealthy` 状态的账号会定期重试，成功后自动恢复为 `healthy`。
 

@@ -1,3 +1,4 @@
+import { BALANCE_CNY_PER_USD, type BalanceConversion } from '../../shared/officialBalance.js';
 import assert from 'node:assert/strict';
 import { asNonEmptyString, isNonEmptyString, isRecord, parseRecordOrEmpty } from '../shared/values.js';
 import { parsePositiveInteger } from '../shared/numbers.js';
@@ -341,6 +342,16 @@ export function isApiKeyConnection(account: { extraConfig: ExtraConfigInput; acc
   const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
   if (explicit && explicit !== 'auto') return explicit === 'apikey';
   return !(account.accessToken || '').trim();
+}
+
+export function getBalanceConversion(extraConfig: ExtraConfigInput): BalanceConversion | undefined {
+  const { balanceConversion } = parseRecordOrEmpty(extraConfig);
+  if (!isRecord(balanceConversion)) return undefined;
+  const { cny, usd, cnyPerUsd } = balanceConversion;
+  if (typeof cny !== 'number' || !Number.isFinite(cny)
+    || (usd !== undefined && (typeof usd !== 'number' || !Number.isFinite(usd)))
+    || typeof cnyPerUsd !== 'number' || !(cnyPerUsd >= BALANCE_CNY_PER_USD.min && cnyPerUsd <= BALANCE_CNY_PER_USD.max)) return undefined;
+  return { cny, usd, cnyPerUsd };
 }
 
 export function getAccountDisplayMetadata(extraConfig?: ExtraConfigInput): { displayName: string; note: string } {

@@ -1,4 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
@@ -35,7 +36,7 @@ describe('TokenRouter oauth route units', () => {
     invalidateTokenRouterCache();
   });
 
-  it('round robins across healthy oauth route unit members while keeping a single outer channel', async () => {
+  async function createRoundRobinPool() {
     const site = await db.insert(schema.sites).values({
       name: 'ChatGPT Codex OAuth',
       url: 'https://chatgpt.com/backend-api/codex',
@@ -100,7 +101,32 @@ describe('TokenRouter oauth route units', () => {
       manualOverride: false,
     }).returning().get();
 
-    const router = new TokenRouter();
+    return { site, channel, accountA, accountB, router: new TokenRouter() };
+  }
+
+  it('池内按实际成员的证据筛选，计数和严格模式只认支持的成员', async () => {
+    const { recordUpstreamEndpointFailure, resetUpstreamEndpointRuntimeState } = await import('./upstreamEndpointRuntimeMemory.js');
+    const { site, accountA, accountB, channel, router } = await createRoundRobinPool();
+    const model = 'gpt-5.4';
+    const strict = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { mode: 'strict', protocol: 'responses' } } as const;
+    try {
+      const reject = (account: typeof accountA) => recordUpstreamEndpointFailure({
+        siteId: site.id, accountId: account.id, identityRevision: account.identityRevision, modelName: model,
+        endpoint: 'responses', downstreamFormat: 'responses', status: 404, errorText: 'Cannot POST /v1/responses',
+      });
+      reject(accountA);
+      expect((await router.countModelProtocolChannels([model]))[model].responses.supported).toBe(1);
+      expect((await router.explainSelection(model, [], strict)).selectedAccountId).toBe(accountB.id);
+      expect((await router.selectChannel(model, strict))?.account.id).toBe(accountB.id);
+      expect((await router.selectPreferredChannel(model, channel.id, strict))?.account.id).toBe(accountB.id);
+      reject(accountB);
+      expect((await router.countModelProtocolChannels([model]))[model].responses.unsupported).toBe(1);
+      expect(await router.selectChannel(model, strict)).toBeNull();
+    } finally { resetUpstreamEndpointRuntimeState(); }
+  });
+
+  it('round robins across healthy oauth route unit members while keeping a single outer channel', async () => {
+    const { router, channel, accountA, accountB } = await createRoundRobinPool();
     const first = await router.selectChannel('gpt-5.4');
     const second = await router.selectChannel('gpt-5.4');
 

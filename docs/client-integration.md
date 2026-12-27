@@ -46,6 +46,16 @@
 
 兼容别名 `POST /chat/completions`、`POST /responses` 和 `POST /responses/compact` 分别对应上述同名 `/v1` 接口。
 
+### Gemini 模型列表
+
+`GET /v1beta/models` 和 `GET /gemini/:geminiApiVersion/models` 优先从当前密钥可用的 Gemini 原生站点获取列表。即使其他平台的路由排在前面，也会保留原生站点提供的 `supportedGenerationMethods`、`inputTokenLimit` 等模型字段。列表按密钥权限和可用路由过滤，只配置新模型也能列出模型。
+
+没有可用的原生列表通道，或原生通道都失败且仍可重试时，兼容站点和使用内部模型发现接口的账户通道会根据本地目录返回模型名称和显示名称。没有可用通道时返回 HTTP 503。
+
+可以用 `pageSize` 指定每页数量。响应含 `nextPageToken` 时，下一次请求使用同一密钥和 API 版本，把该值作为 `pageToken` 传回。权限过滤可能使某页的 `models` 为空，只要还有 `nextPageToken` 就可以继续翻页。
+
+翻页请求沿用原通道和上游地址。游标只在签发它的 Metapi 进程内有效，最长保留 10 分钟。游标失效时返回 HTTP 400，来源停用时返回 HTTP 503。遇到这两种情况，请去掉 `pageToken` 重新请求第一页。
+
 ### 压缩 JSON 请求体
 
 发送 `Content-Type: application/json` 的代理 POST 请求时，可以用 `Content-Encoding` 声明 `gzip`（也接受 `x-gzip`）、`deflate`、`br`、`zstd` 或 `identity`。例如先用 gzip 压缩、再用 Brotli 压缩时，设置 `Content-Encoding: gzip, br`。网关在鉴权通过后逆序解压，按原有规则校验 JSON，再把未压缩的 JSON 发往上游。

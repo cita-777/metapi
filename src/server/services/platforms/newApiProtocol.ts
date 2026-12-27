@@ -13,7 +13,6 @@ type FetchJson = <T>(url: string, options?: RequestInit) => Promise<T>;
 export const DEFAULT_QUOTA_PER_UNIT = 500_000;
 
 export const NEW_API_ACCESS_TOKEN_TIMEOUT_MS = 25_000;
-export const NEW_API_INVALID_PROFILE = '请核对账号状态和用户 ID';
 
 export function usesNewApiAccessToken(platform: string, token: string): boolean {
   return normalizePlatformAlias(platform) === 'new-api' && isNewApiAccessToken(token);

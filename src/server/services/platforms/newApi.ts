@@ -14,6 +14,7 @@ import {
   isTokenExpiredError,
   isUnsupportedCheckinMessage,
   MANUAL_CHECKIN_MESSAGES,
+  NEW_API_INVALID_PROFILE,
 } from '../alertRules.js';
 import { readCheckinRewardAmount } from '../checkinRewardParser.js';
 import { formatLocalDate } from '../localTimeService.js';
@@ -60,7 +61,6 @@ import {
   prefersNewApiSessionCookie,
   isLegacyNewApiToken,
   NEW_API_ACCESS_TOKEN_TIMEOUT_MS,
-  NEW_API_INVALID_PROFILE,
   readNewApiGroupMapKeys,
   DEFAULT_QUOTA_PER_UNIT,
   newApiQuotaPerUnit,

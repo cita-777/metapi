@@ -1,3 +1,4 @@
+import type { BalanceConversion } from '../../shared/officialBalance.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 
 export type ManagementSite = {
@@ -47,6 +48,7 @@ export type ManagementAccount = {
   checkinEnabled: boolean;
   balance: number | null;
   balanceUsed?: number | null;
+  balanceConversion?: BalanceConversion;
   hasModelKey?: boolean;
   modelCount: number;
   lastBalanceRefresh: string | null;
@@ -102,3 +104,29 @@ export type ManagementDownstreamKey = {
   createdAt: string | null;
   updatedAt: string | null;
 };
+
+export type OpenRouterKey = {
+  ref: string;
+  name: string;
+  label: string;
+  disabled: boolean;
+  expired: boolean;
+  expiresAt: string | null;
+  limit: number | null;
+  reset: string | null;
+  usage: number;
+  remaining: number | null;
+  currentManagement: boolean;
+  local: 'enabled' | 'disabled' | null;
+};
+
+export type OpenRouterKeyScope = { siteId: number; accountId: number; expectedIdentityRevision: number };
+export type OpenRouterKeyAction =
+  | { action: 'list' }
+  | { action: 'update'; ref: string; changes: { disabled: boolean } | { limit: number | null } }
+  | { action: 'delete'; ref: string; confirm: true }
+  | { action: 'use'; ref: string; token: string };
+
+export type OpenRouterKeyResult =
+  | { items: OpenRouterKey[]; localChanged: boolean }
+  | { item: OpenRouterKey | null; missing?: boolean; localChanged: boolean; warning?: string };

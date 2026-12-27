@@ -10,6 +10,7 @@ export function isCloudflareTunnelError(message?: string | null): boolean {
 }
 
 const SESSION_TOKEN_REBIND_HINT = '请在中转站重新生成系统访问令牌后重新绑定账号';
+export const NEW_API_INVALID_PROFILE = '请核对账号状态和用户 ID';
 
 function isEndpointDispatchDeniedMessage(message?: string | null): boolean {
   if (!message) return false;
@@ -79,7 +80,8 @@ export function appendSessionTokenRebindHint(message?: string | null): string {
     /access\s+token\s+is\s+invalid/.test(text) ||
     /access\s+token.*无效/.test(raw)
   );
-  if (!looksLikeInvalidAccessToken) return raw;
+  // 没有追加提示时保留原文，避免后续把去掉空白的异常误认成受控文案。
+  if (!looksLikeInvalidAccessToken) return message ?? '';
 
   return `${raw}，${SESSION_TOKEN_REBIND_HINT}`;
 }

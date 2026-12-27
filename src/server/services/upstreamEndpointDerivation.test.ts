@@ -31,6 +31,32 @@ describe('upstreamEndpointDerivation', () => {
     resetUpstreamEndpointRuntimeState();
   });
 
+  it('协议策略在运行时重排后生效，默认保留原顺序，严格模式只有同协议端点', async () => {
+    const { recordUpstreamEndpointSuccess } = await import('./upstreamEndpointRuntimeMemory.js');
+    recordUpstreamEndpointSuccess({ siteId: 1, modelName: 'test', downstreamFormat: 'openai', endpoint: 'messages' });
+    const order = (mode: 'default' | 'prefer' | 'strict') => resolveUpstreamEndpointCandidates(
+      baseContext, 'test', 'openai', undefined, undefined, { protocolRouting: { mode, protocol: 'chat' } },
+    );
+    expect(await order('default')).toEqual(['messages', 'chat', 'responses']);
+    expect(await order('prefer')).toEqual(['chat', 'messages', 'responses']);
+    expect(await order('strict')).toEqual(['chat']);
+    expect(fetchModelPricingCatalogMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('同协议偏好不能恢复因远程文件或工具前文被限制的端点', async () => {
+    const file = { hasImage: false, hasAudio: false, hasDocument: true, hasRemoteDocumentUrl: true };
+    const candidates = await resolveUpstreamEndpointCandidates(
+      baseContext, 'test', 'openai', undefined, { hasNonImageFileInput: true, conversationFileSummary: file },
+      { protocolRouting: { mode: 'strict', protocol: 'chat' } },
+    );
+    expect(candidates).toEqual([]);
+    const continuation = await resolveUpstreamEndpointCandidates(
+      baseContext, 'test', 'claude', undefined, { wantsContinuationAwareResponses: true },
+      { protocolRouting: { mode: 'prefer', protocol: 'messages' } },
+    );
+    expect(continuation[0]).toBe('responses');
+  });
+
   it('derives compact requests directly to responses from the service owner', async () => {
     const order = await resolveUpstreamEndpointCandidates(
       baseContext,

@@ -1,25 +1,29 @@
 // @vitest-environment jsdom
 import { z } from 'zod';
 import { MemoryRouter } from 'react-router-dom';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../components/Toast.js';
+import { deferred } from '../test-utils/deferred.js';
 import Accounts from './Accounts.js';
 import { TokensPanel } from './tokens/TokensPanel.js';
 
-const { addAccount, addAccountToken, getAccountsSnapshot, getTask } = vi.hoisted(() => ({
+const { manageOpenRouterKeys, addAccount, addAccountToken, getAccountsSnapshot, getAccountTokens, getTask } = vi.hoisted(() => ({
+  manageOpenRouterKeys: vi.fn(),
   addAccount: vi.fn(),
   addAccountToken: vi.fn(),
   getAccountsSnapshot: vi.fn(),
+  getAccountTokens: vi.fn(async (): Promise<unknown[]> => []),
   getTask: vi.fn(),
 }));
 const gateway = { id: 1, name: 'OpenRouter', platform: 'openrouter', status: 'active' };
 const connection = { id: 1, identityRevision: 6, siteId: 1, site: gateway, credentialMode: 'session', username: '甲', status: 'active', hasModelKey: false };
 vi.mock('../api.js', () => ({
   api: {
+    manageOpenRouterKeys,
     getAccountsSnapshot,
     getTask,
-    getAccountTokens: async () => [],
+    getAccountTokens,
     addAccountToken,
     verifyToken: async () => ({ success: true, tokenType: 'session' }),
     addAccount,
@@ -188,6 +192,10 @@ it.each([
   ['回执', false, { coverageRefresh: incomplete }, savedWarning],
   ['后台任务', true, { coverageRefresh: incomplete }, savedWarning],
   ['后台重建状态', true, { refreshedModels: true, rebuiltRoutes: false }, savedWarning],
+  ['仅余额失败', true, { refreshedModels: true, rebuiltRoutes: true, coverageRefresh: {
+    refresh: [{ accountId: 1, status: 'success' }], rebuild: null,
+    balance: { success: false, error: '连接已保存，余额刷新失败，请检查余额查询权限' },
+  } }, '连接已保存，余额刷新失败，请检查余额查询权限'],
   ['重建失败回执', false, rebuildFailed, rebuildWarning],
   ['后台重建失败', true, rebuildFailed, rebuildWarning],
   ['任务读取异常', true, null, '模型 Key 已保存，暂时无法确认刷新结果，请稍后检查模型和路由'],
@@ -203,8 +211,120 @@ it.each([
   await waitFor(() => expect(submit.disabled).toBe(false));
   fireEvent.click(submit);
   await screen.findByText(warning);
-  expect(screen.getAllByText(/^模型 Key 已保存/)).toHaveLength(1);
+  expect(screen.queryAllByText(/^模型 Key 已保存/)).toHaveLength(warning.startsWith('模型 Key 已保存') ? 1 : 0);
   expect(addAccount).toHaveBeenCalledTimes(1);
   expect(getTask).toHaveBeenCalledTimes(queued ? 1 : 0);
   expect(screen.queryByLabelText('管理 Key')).toBeNull();
+});
+
+it('旧版按需查看上游 Key，选中已有记录后只能粘贴，提交首次打开时的身份', async () => {
+  getAccountsSnapshot.mockResolvedValue({ accounts: [connection], sites: [gateway] });
+  const item = { ref: 'row', name: '开发', label: 'sk-or-v1-dev...001', limit: 0, remaining: 0, usage: 11, reset: 'weekly', local: null };
+  manageOpenRouterKeys.mockResolvedValueOnce({ items: [item, { ...item, ref: 'mgr', name: '控制', currentManagement: true }] })
+    .mockResolvedValueOnce({ item: { ...item, local: 'enabled' } });
+  render(<MemoryRouter><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  const open = await screen.findByRole('button', { name: '管理上游 Key' });
+  expect(manageOpenRouterKeys).not.toHaveBeenCalled();
+  fireEvent.click(open);
+  const panel = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  expect(await panel.findByText('开发')).toBeTruthy();
+  expect(panel.getByText('当前管理 Key')).toBeTruthy();
+  expect(panel.getAllByRole('button', { name: '删除上游 Key' })).toHaveLength(1);
+  expect(panel.getAllByText('每周重置')).toHaveLength(2);
+  fireEvent.click(panel.getByRole('button', { name: '在本地使用' }));
+  fireEvent.change(panel.getByLabelText('完整模型 Key'), { target: { value: 'synthetic-value' } });
+  fireEvent.click(panel.getByRole('button', { name: '保存到本地' }));
+  expect(await panel.findByText('本地已启用')).toBeTruthy();
+  expect(manageOpenRouterKeys.mock.calls[1]![0]).toEqual({
+    action: 'use', token: 'synthetic-value', ref: 'row', accountId: 1, siteId: 1, expectedIdentityRevision: 6,
+  });
+  expect(addAccountToken).not.toHaveBeenCalled();
+});
+
+it('旧版普通站点不出现上游 Key 入口', async () => {
+  getAccountsSnapshot.mockResolvedValue({ accounts: [{ ...connection, site: { ...gateway, platform: 'new-api' } }] });
+  render(<MemoryRouter><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  await screen.findByText(/新增令牌会调用站点 API/);
+  expect(screen.queryByRole('button', { name: '管理上游 Key' })).toBeNull();
+});
+
+const upstreamItem = { ref: 'one', name: '开发', label: 'sk-or-v1-dev...001', limit: 1, remaining: 1, usage: 0, local: 'enabled' };
+const localRow = (name: string) => ({ id: 1, accountId: 1, site: gateway, name, enabled: false });
+
+async function openUpstreamKeys(initialRead?: Promise<unknown>) {
+  getAccountsSnapshot.mockResolvedValue({ accounts: [connection], sites: [gateway] });
+  getAccountTokens.mockResolvedValue([{ ...localRow('原令牌'), enabled: true }]);
+  manageOpenRouterKeys.mockResolvedValue({ items: [upstreamItem], localChanged: false });
+  if (initialRead) manageOpenRouterKeys.mockReturnValueOnce(initialRead);
+  render(<MemoryRouter><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  await screen.findByText('原令牌');
+  getAccountTokens.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: '管理上游 Key' }));
+  const panel = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  await panel.findByText(initialRead ? '正在读取上游 Key…' : '开发');
+  expect(getAccountTokens).not.toHaveBeenCalled();
+  return panel;
+}
+
+it('旧版在上游写入期间关闭弹窗仍会完成请求并刷新父页面', async () => {
+  const panel = await openUpstreamKeys();
+  const pending = deferred<unknown>();
+  manageOpenRouterKeys.mockReturnValueOnce(pending.promise);
+  fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
+  fireEvent.click(panel.getByRole('button', { name: '关闭弹框' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(manageOpenRouterKeys.mock.calls.at(-1)?.[1]?.signal?.aborted).not.toBe(true);
+  getAccountTokens.mockResolvedValue([localRow('关闭后读取的令牌')]);
+  await act(async () => pending.resolve({ item: { ...upstreamItem, disabled: true }, localChanged: true }));
+  expect(await screen.findByText('关闭后读取的令牌')).toBeTruthy();
+  expect(manageOpenRouterKeys).toHaveBeenCalledTimes(2);
+});
+
+it.each(['新请求先返回', '旧请求先返回'])('旧版连续刷新本地令牌时，只有最新请求能更新列表与结束加载（%s）', async (order) => {
+  const panel = await openUpstreamKeys();
+  const first = deferred<unknown[]>();
+  const second = deferred<unknown[]>();
+  getAccountTokens.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  manageOpenRouterKeys.mockResolvedValue({ items: [upstreamItem], localChanged: true });
+  for (const n of [1, 2]) {
+    fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
+    await waitFor(() => expect(getAccountTokens).toHaveBeenCalledTimes(n));
+  }
+  const finishOld = () => act(async () => first.resolve([localRow('过时令牌')]));
+  const finishNew = () => act(async () => second.resolve([localRow('最新令牌')]));
+  if (order === '新请求先返回') {
+    await finishNew();
+    expect(screen.getByText('最新令牌')).toBeTruthy();
+    await finishOld();
+  } else {
+    await finishOld();
+    expect(screen.queryByText('过时令牌')).toBeNull();
+    expect(screen.queryByText('原令牌')).toBeNull();
+    expect(screen.queryByText('暂无令牌')).toBeNull();
+    await finishNew();
+  }
+  expect(screen.getByText('最新令牌')).toBeTruthy();
+  expect(screen.queryByText('过时令牌')).toBeNull();
+});
+
+it('旧版取消读取后重开只刷新一次本地令牌，迟到的清单不再触发刷新', async () => {
+  const pending = deferred<unknown>();
+  await openUpstreamKeys(pending.promise);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('button', { name: '禁用' })).toBeTruthy();
+  expect(manageOpenRouterKeys.mock.calls.at(-1)?.[1]?.signal.aborted).toBe(true);
+  expect(getAccountTokens).not.toHaveBeenCalled();
+
+  // 取消的请求仍未返回，但服务端已经停用本地令牌，重开时没有新的变更。
+  getAccountTokens.mockResolvedValue([localRow('原令牌')]);
+  manageOpenRouterKeys.mockResolvedValue({ items: [{ ...upstreamItem, local: 'disabled' }], localChanged: false });
+  fireEvent.click(screen.getByRole('button', { name: '管理上游 Key' }));
+  const reopened = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  await reopened.findByText('本地已停用');
+  expect(await screen.findByRole('button', { name: '启用' })).toBeTruthy();
+  await act(async () => pending.resolve({ items: [upstreamItem], localChanged: true }));
+  fireEvent.click(reopened.getByRole('button', { name: '刷新列表' }));
+  await reopened.findByText('本地已停用');
+  expect(getAccountTokens).toHaveBeenCalledTimes(1);
 });

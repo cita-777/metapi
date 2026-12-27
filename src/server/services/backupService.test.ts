@@ -647,6 +647,7 @@ describe('backupService', () => {
     expect(result.sections.preferences).toBe(true);
     expect(result.appliedSettings).toEqual([
       { key: 'routing_fallback_unit_cost', value: 0.25 },
+      { key: 'balance_cny_per_usd', value: 7 },
     ]);
 
     const settingsRows = await db.select().from(schema.settings).all() as SettingRow[];
