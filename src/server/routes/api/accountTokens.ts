@@ -1,4 +1,5 @@
 ﻿import { usesManagementKey } from '../../../shared/siteConnectionModes.js';
+import { manageOpenRouterKeys, requireLinkedKeyAvailable } from '../../services/openRouterKeyManagement.js';
 import { verifyModelKey } from '../../services/accountTokenVerification.js';
 import { createManagedModelKey, requireModelKeyCreationOptions } from '../../services/managedModelKeyService.js';
 import { isSiteDisabled } from '../../shared/siteStatus.js';
@@ -52,6 +53,7 @@ import {
   refreshAccountCoverageBatch,
 } from '../../services/accountMutationWorkflow.js';
 import {
+  parseOpenRouterKeyCommand,
   parseAccountTokenBatchPayload,
   parseAccountTokenCreatePayload,
   parseAccountTokenSyncAllPayload,
@@ -494,6 +496,18 @@ function buildCoverageRefreshFailureItem(
 }
 
 export async function accountTokensRoutes(app: FastifyInstance) {
+  app.post('/api/account-tokens/openrouter', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const parsed = parseOpenRouterKeyCommand(request.body);
+    if (!parsed.success) return reply.code(400).send({ success: false, message: parsed.error });
+    try {
+      return { success: true, ...await manageOpenRouterKeys(parsed.data) };
+    } catch (error) {
+      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ success: false, message: error.message });
+      throw error;
+    }
+  });
+
   app.post<{ Params: { id: string }; Body: unknown }>('/api/account-tokens/:id/reassign', async (request, reply) => {
     const tokenId = Number(request.params.id);
     const parsed = parseTokenReassign(request.body);
@@ -830,11 +844,14 @@ export async function accountTokensRoutes(app: FastifyInstance) {
           continue;
         }
 
-        const owner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.accountId)).get();
-        if (!owner) {
+        const connection = await db.select().from(schema.accounts)
+          .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+          .where(eq(schema.accounts.id, existing.accountId)).get();
+        if (!connection) {
           failedItems.push({ id, message: '连接不存在' });
           continue;
         }
+        const { accounts: owner, sites: site } = connection;
         if (isApiKeyConnection(owner)) {
           failedItems.push({ id, message: 'API Key 连接不支持管理账号令牌' });
           continue;
@@ -855,20 +872,23 @@ export async function accountTokensRoutes(app: FastifyInstance) {
             failedItems.push({ id, message: inactiveIdentityMessage });
             continue;
           }
-          const updated = await db.update(schema.accountTokens)
-            .set({
-              enabled: action === 'enable',
-              source: externalAccountTokenSource(existing.source),
-              revision: existing.revision + 1,
-              updatedAt: new Date().toISOString(),
-            })
-            .where(tokenVersionWhere(existing))
-            .run();
-          if (updated.changes !== 1) {
-            failedItems.push({ id, message: staleTokenMessage });
-            continue;
+          const updates = {
+            enabled: action === 'enable',
+            source: externalAccountTokenSource(existing.source),
+            revision: existing.revision + 1,
+            updatedAt: new Date().toISOString(),
+          };
+          if (updates.enabled && !existing.enabled && usesManagementKey(site.platform)) {
+            await requireLinkedKeyAvailable(owner, existing, site);
+            await updateManualAccountToken(owner, existing, updates, undefined, site);
+          } else {
+            const updated = await db.update(schema.accountTokens).set(updates).where(tokenVersionWhere(existing)).run();
+            if (updated.changes !== 1) {
+              failedItems.push({ id, message: staleTokenMessage });
+              continue;
+            }
+            if (existing.isDefault && action === 'disable') await repairDefaultToken(existing.accountId);
           }
-          if (existing.isDefault && action === 'disable') await repairDefaultToken(existing.accountId);
         }
 
         successIds.push(id);
@@ -973,10 +993,12 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
     let latest: AccountTokenRow | undefined;
     try {
+      const restoring = managed && body.enabled && !existing.enabled && (updates.token ?? existing.token) === existing.token;
+      if (restoring) await requireLinkedKeyAvailable(owner, existing, site);
       latest = await updateManualAccountToken(owner, existing, updates, body.isDefault,
-        managed && updates.token !== undefined ? site : undefined);
+        managed && (updates.token !== undefined || restoring) ? site : undefined);
     } catch (error) {
-      if (error instanceof AccountUpdateConflictError) {
+      if (error instanceof AccountUpdateConflictError || error instanceof ResourceIdentityError) {
         return reply.code(error.statusCode).send({ success: false, message: error.message });
       }
       throw error;

@@ -338,3 +338,67 @@ it('建 Key 后刷新失败保留已提交的令牌和刷新提示，不能再�
   expect(dialog.queryByRole('button', { name: '创建令牌' })).toBeNull();
   expect(server.requests('POST /api/account-tokens')).toHaveLength(1);
 });
+
+it('上游 Key 只在打开后读取，改限额不覆盖周期，删除要再次确认且说明外部影响', async () => {
+  const item = { ref: 'one', name: '演示', label: 'sk-or-v1-key...001', local: 'disabled', limit: 10, remaining: 6, usage: 4, reset: 'daily' };
+  const path = 'POST /api/account-tokens/openrouter';
+  server.on({
+    'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 7 })] },
+    'GET /api/account-tokens': [],
+    [path]: ({ body }: { body: { action: string; changes?: { limit: number | null } } }) => {
+      if (body.action === 'list') return { items: [item] };
+      if (body.action === 'delete') return { item: null, missing: true };
+      return { item: { ...item, limit: body.changes?.limit, remaining: 0.25 } };
+    },
+  });
+  renderPage(<TokensPage />, { path: '/tokens?accountId=1', width: 375 });
+  const open = await screen.findByRole('button', { name: '管理上游 Key' });
+  expect(server.requests(path)).toHaveLength(0);
+  fireEvent.click(open);
+  const dialog = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  await dialog.findByText('演示');
+  expect(dialog.getByText(/默认工作区/)).toBeTruthy();
+  expect(dialog.getByText('本地已停用')).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: '修改限额' }));
+  const save = dialog.getByRole<HTMLButtonElement>('button', { name: '保存限额' });
+  const field = dialog.getByLabelText('消费限额（USD）');
+  fireEvent.change(field, { target: { value: '' } });
+  expect(save.disabled).toBe(true);
+  fireEvent.change(field, { target: { value: '0' } });
+  fireEvent.click(save);
+  expect(await dialog.findByText('$0.25')).toBeTruthy();
+  expect(server.requests(path)[1]?.body).toEqual({ action: 'update', siteId: 1, accountId: 1, expectedIdentityRevision: 7, ref: 'one', changes: { limit: 0 } });
+  fireEvent.click(dialog.getByRole('button', { name: '修改限额' }));
+  fireEvent.click(dialog.getByRole('button', { name: '不限额' }));
+  fireEvent.click(dialog.getByRole('button', { name: '保存限额' }));
+  await waitFor(() => expect(server.requests(path)[2]?.body).toMatchObject({ changes: { limit: null } }));
+  fireEvent.click(await dialog.findByRole('button', { name: '删除上游 Key' }));
+  expect(dialog.getByText(/演示.*不可恢复.*其他程序/)).toBeTruthy();
+  expect(server.requests(path)).toHaveLength(3);
+  fireEvent.click(dialog.getByRole('button', { name: '确认删除上游 Key' }));
+  expect(await dialog.findByText('上游 Key 已不存在')).toBeTruthy();
+  expect(server.requests(path)[3]?.body).toMatchObject({ action: 'delete', ref: 'one', confirm: true });
+});
+
+it('上游变更结果不明时停止提交，刷新后以重新读取的状态为准', async () => {
+  const path = 'POST /api/account-tokens/openrouter';
+  const item = { ref: 'one', name: '演示', label: 'sk-or-v1-key...001', limit: 10, remaining: 6, usage: 4, reset: 'daily' };
+  server.on({
+    'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 7 })] },
+    'GET /api/account-tokens': [],
+    [path]: { items: [item] },
+  });
+  renderPage(<TokensPage />, { path: '/tokens' });
+  fireEvent.click(await screen.findByRole('button', { name: '管理上游 Key' }));
+  const panel = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  const disable = await panel.findByRole<HTMLButtonElement>('button', { name: '停用上游' });
+  server.on({ [path]: reply(502, { message: 'Bad Gateway' }) });
+  fireEvent.click(disable);
+  expect((await panel.findByRole('alert')).textContent).toBe('结果未确认，请刷新列表核对');
+  expect(disable.disabled).toBe(true);
+  expect(server.requests(path)).toHaveLength(2);
+  server.on({ [path]: { items: [{ ...item, disabled: true }] } });
+  fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
+  expect((await panel.findByRole<HTMLButtonElement>('button', { name: '启用上游' })).disabled).toBe(false);
+  expect(server.requests(path)).toHaveLength(3);
+});

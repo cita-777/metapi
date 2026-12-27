@@ -9,7 +9,7 @@ import type { RouteSummary, ManagedRoute, ManagedRouteChannel, RouteWritePayload
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 import type { ModelsMarketplaceResponse } from '../shared/modelsMarketplace';
 export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, ModelPricingSource } from '../shared/modelsMarketplace';
-import type { ManagementSite, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
+import type { OpenRouterKeyAction, OpenRouterKeyResult, OpenRouterKeyScope, ManagementSite, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../shared/checkinDetection.js';
 import { getAuthSession, isCurrentAuthSession, persistAuthSession, type AuthSession } from './authSession.js';
 import { ApiError, fetchApiResponse, responseError, withApiResponse, type ApiRequestOptions, type RequestOptions } from './apiTransport.js';
@@ -1003,6 +1003,23 @@ export const api = {
     }),
 
   // Account tokens
+  manageOpenRouterKeys: async (data: OpenRouterKeyScope & OpenRouterKeyAction, options: ApiRequestOptions = {}) => {
+    const uncertain = '结果未确认，请刷新列表核对';
+    try {
+      const result = await request<OpenRouterKeyResult>('/api/account-tokens/openrouter', {
+        ...options, method: 'POST', body: JSON.stringify(data), timeoutMs: options.timeoutMs ?? 60_000,
+      });
+      if (data.action === 'list' ? !('items' in result && Array.isArray(result.items)) : !('item' in result)) {
+        throw new Error('OpenRouter 返回的数据格式无效');
+      }
+      return result;
+    } catch (error) {
+      if (data.action === 'list' || options.signal?.aborted) throw error;
+      if (error instanceof ApiError && error.status !== 408 && typeof error.payload === 'object'
+        && error.payload && 'success' in error.payload && error.payload.success === false) throw error;
+      throw new Error(uncertain);
+    }
+  },
   getManagementAccountTokens: (accountId?: number, options: ApiRequestOptions = {}) => request<ManagementToken[]>(`/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`, options),
   getAccountTokens: (
     accountId?: number,

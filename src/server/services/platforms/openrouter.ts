@@ -1,14 +1,55 @@
 import { createHash } from 'node:crypto';
 import { detectPlatformByUrlHint, normalizeOpenRouterUrl } from '../../../shared/platformIdentity.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import type { OpenRouterKey } from '../../shared/managementResources.js';
 import { asFiniteNumber, parseFiniteNumber } from '../../shared/numbers.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { buildEndpointModelContextLengthScope, extractContextLengthsFromPayload, setModelContextLengths } from '../modelContextLengthCache.js';
 import type { PricingModel, TokenPricing } from '../modelPricingService.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type BalanceInfo, type CreateApiTokenOptions, type TokenVerifyResult } from './base.js';
+import { collectKeyPages } from './keyPagination.js';
 import { resolveOpenRouterApiUrl } from './openrouterUrl.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
+
+export class OpenRouterRequestError extends Error {
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
+
+export const unknownKeyResult = '结果未确认，请刷新列表核对';
+
+export function openRouterKeyHash(value: string) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+export type RemoteKey = Omit<OpenRouterKey, 'ref' | 'local'> & { hash: string; workspace: string | null };
+
+// 只接收管理页需要的字段。既不转发原始响应，也不把未打码的 Key 当标签展示。
+function readRemoteKey(raw: unknown, management: string): RemoteKey {
+  const invalid = new OpenRouterRequestError('OpenRouter 返回的数据格式无效');
+  if (!isRecord(raw)) throw invalid;
+  const hash = asTrimmedString(raw.hash);
+  const usage = asFiniteNumber(raw.usage);
+  const limit = raw.limit === null ? null : asFiniteNumber(raw.limit);
+  const remaining = raw.limit_remaining == null ? null : asFiniteNumber(raw.limit_remaining);
+  const expiresAt = asTrimmedString(raw.expires_at) || null;
+  if (!/^[a-zA-Z0-9_-]{1,256}$/.test(hash) || hash.includes(management) || /^sk-or-/i.test(hash)
+    || typeof raw.disabled !== 'boolean' || usage === undefined || limit === undefined || remaining === undefined
+    || (expiresAt && !Number.isFinite(Date.parse(expiresAt)))) throw invalid;
+  const name = asTrimmedString(raw.name);
+  const label = asTrimmedString(raw.label);
+  const reset = asTrimmedString(raw.limit_reset);
+  return {
+    hash, workspace: asTrimmedString(raw.workspace_id) || null,
+    name: !name || name.includes(management) || name.includes(hash) || /sk-or-/i.test(name) ? '••••' : name,
+    label: !label.includes(management) && !label.includes(hash) && /(?:\.{3}|[…*•])/.test(label) ? label : '••••',
+    disabled: raw.disabled, expired: !!expiresAt && Date.parse(expiresAt) <= Date.now(), expiresAt,
+    limit, remaining, usage, reset: ['daily', 'weekly', 'monthly'].includes(reset) ? reset : null,
+    currentManagement: hash === openRouterKeyHash(management),
+  };
+}
 
 function uncertainCreation() {
   return new ApiTokenCreationError('unknown', '可能已创建，请先到 OpenRouter 核对，勿重复提交');
@@ -98,34 +139,75 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
   }
 
   // 禁止重定向和自动重试。尤其不能在 POST /keys 结果不明时重发或回显响应正文。
-  private async request(baseUrl: string, path: string, token: string, body?: object) {
+  private async request(baseUrl: string, path: string, token: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: object) {
+    const uncertain = () => method === 'POST' ? uncertainCreation() : new OpenRouterRequestError(unknownKeyResult);
     const url = stripTrailingSlashes(resolveOpenRouterApiUrl(this.platformName, baseUrl));
     const signal = AbortSignal.timeout(10_000);
     const response = await this.fetchJsonResponse(`${url}${path}`, {
-      method: body ? 'POST' : 'GET', redirect: 'error', signal,
+      method, redirect: 'error', signal,
       headers: { Authorization: `Bearer ${token}` },
       body: body ? JSON.stringify(body) : undefined,
     }).catch(() => {
-      if (body) throw uncertainCreation();
-      throw new Error(signal.aborted ? 'OpenRouter 请求超时' : '无法连接 OpenRouter');
+      if (method !== 'GET') throw uncertain();
+      throw new OpenRouterRequestError(signal.aborted ? 'OpenRouter 请求超时' : '无法连接 OpenRouter');
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       const { status } = response;
       const message = requestFailureMessage(status, path);
-      if (!body) throw new Error(message);
-      if (status >= 400 && status < 500 && status !== 408) throw new ApiTokenCreationError('not_created', message);
-      throw uncertainCreation();
+      if (method === 'GET') throw new OpenRouterRequestError(message, status);
+      if (status >= 400 && status < 500 && status !== 408) {
+        if (method === 'POST') throw new ApiTokenCreationError('not_created', message);
+        throw new OpenRouterRequestError(message, status);
+      }
+      throw uncertain();
     }
     const result: unknown = await response.json().catch(() => {
-      if (!body && signal.aborted) throw new Error('OpenRouter 请求超时');
+      if (method === 'GET' && signal.aborted) throw new OpenRouterRequestError('OpenRouter 请求超时');
       return null;
     });
-    if (!isRecord(result) || result.success === false || (body && response.status !== 201)) {
-      if (body) throw uncertainCreation();
-      throw new Error('OpenRouter 返回的数据格式无效');
+    const confirmed = method === 'GET' || response.status === (method === 'POST' ? 201 : 200);
+    if (!confirmed || !isRecord(result) || result.success === false) {
+      if (method !== 'GET') throw uncertain();
+      throw new OpenRouterRequestError('OpenRouter 返回的数据格式无效');
     }
     return result;
+  }
+
+  async listManagedKeys(baseUrl: string, management: string) {
+    let offset = 0;
+    // 接口只有 offset，没有固定页长或总数。短页后仍继续，直到返回空数组。
+    const { items } = await collectKeyPages<RemoteKey>({
+      firstPage: 0, pageSize: 1, identity: (key) => key.hash,
+      read: async () => {
+        const { data } = await this.request(baseUrl, `/keys?include_disabled=true&include_expired=true&offset=${offset}`, management);
+        if (!Array.isArray(data)) throw new OpenRouterRequestError('OpenRouter 返回的数据格式无效');
+        offset += data.length;
+        return { items: data.map((row) => readRemoteKey(row, management)) };
+      },
+    });
+    return items;
+  }
+
+  async managedKey(baseUrl: string, management: string, hash: string, method: 'GET' | 'PATCH' | 'DELETE', changes?: object) {
+    const result = await this.request(baseUrl, '/keys/' + encodeURIComponent(hash), management, method, changes)
+      .catch((error: unknown) => {
+        if (error instanceof OpenRouterRequestError && error.status === 404) return undefined;
+        throw error;
+      });
+    if (!result) return undefined;
+    if (method === 'DELETE') {
+      if (result.deleted !== true) throw new OpenRouterRequestError(unknownKeyResult);
+      return null;
+    }
+    try {
+      const key = readRemoteKey(result.data, management);
+      if (key.hash !== hash) throw new OpenRouterRequestError('OpenRouter 返回的数据格式无效');
+      return key;
+    } catch (error) {
+      if (method === 'PATCH') throw new OpenRouterRequestError(unknownKeyResult);
+      throw error;
+    }
   }
 
   override async verifyToken(baseUrl: string, token: string): Promise<TokenVerifyResult> {
@@ -178,7 +260,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
       throw new ApiTokenCreationError('not_created', '消费限额必须是正数（USD）');
     }
     const name = options?.name?.trim() || DEFAULT_API_TOKEN_NAME;
-    const { data, key } = await this.request(baseUrl, '/keys', token, { name, limit });
+    const { data, key } = await this.request(baseUrl, '/keys', token, 'POST', { name, limit });
     const value = asTrimmedString(key);
     const hash = isRecord(data) ? asTrimmedString(data.hash) : '';
     if (!value || value === token || isMaskedTokenValue(value)

@@ -7,7 +7,8 @@ import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
 import { TokensPanel } from './tokens/TokensPanel.js';
 
-const { addAccount, addAccountToken, getAccountsSnapshot, getTask } = vi.hoisted(() => ({
+const { manageOpenRouterKeys, addAccount, addAccountToken, getAccountsSnapshot, getTask } = vi.hoisted(() => ({
+  manageOpenRouterKeys: vi.fn(),
   addAccount: vi.fn(),
   addAccountToken: vi.fn(),
   getAccountsSnapshot: vi.fn(),
@@ -17,6 +18,7 @@ const gateway = { id: 1, name: 'OpenRouter', platform: 'openrouter', status: 'ac
 const connection = { id: 1, identityRevision: 6, siteId: 1, site: gateway, credentialMode: 'session', username: '甲', status: 'active', hasModelKey: false };
 vi.mock('../api.js', () => ({
   api: {
+    manageOpenRouterKeys,
     getAccountsSnapshot,
     getTask,
     getAccountTokens: async () => [],
@@ -207,4 +209,35 @@ it.each([
   expect(addAccount).toHaveBeenCalledTimes(1);
   expect(getTask).toHaveBeenCalledTimes(queued ? 1 : 0);
   expect(screen.queryByLabelText('管理 Key')).toBeNull();
+});
+
+it('旧版按需查看上游 Key，选中已有记录后只能粘贴，提交首次打开时的身份', async () => {
+  getAccountsSnapshot.mockResolvedValue({ accounts: [connection], sites: [gateway] });
+  const item = { ref: 'row', name: '开发', label: 'sk-or-v1-dev...001', limit: 0, remaining: 0, usage: 11, reset: 'weekly', local: null };
+  manageOpenRouterKeys.mockResolvedValueOnce({ items: [item, { ...item, ref: 'mgr', name: '控制', currentManagement: true }] })
+    .mockResolvedValueOnce({ item: { ...item, local: 'enabled' } });
+  render(<MemoryRouter><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  const open = await screen.findByRole('button', { name: '管理上游 Key' });
+  expect(manageOpenRouterKeys).not.toHaveBeenCalled();
+  fireEvent.click(open);
+  const panel = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  expect(await panel.findByText('开发')).toBeTruthy();
+  expect(panel.getByText('当前管理 Key')).toBeTruthy();
+  expect(panel.getAllByRole('button', { name: '删除上游 Key' })).toHaveLength(1);
+  expect(panel.getAllByText('每周重置')).toHaveLength(2);
+  fireEvent.click(panel.getByRole('button', { name: '在本地使用' }));
+  fireEvent.change(panel.getByLabelText('完整模型 Key'), { target: { value: 'synthetic-value' } });
+  fireEvent.click(panel.getByRole('button', { name: '保存到本地' }));
+  expect(await panel.findByText('本地已启用')).toBeTruthy();
+  expect(manageOpenRouterKeys.mock.calls[1]![0]).toEqual({
+    action: 'use', token: 'synthetic-value', ref: 'row', accountId: 1, siteId: 1, expectedIdentityRevision: 6,
+  });
+  expect(addAccountToken).not.toHaveBeenCalled();
+});
+
+it('旧版普通站点不出现上游 Key 入口', async () => {
+  getAccountsSnapshot.mockResolvedValue({ accounts: [{ ...connection, site: { ...gateway, platform: 'new-api' } }] });
+  render(<MemoryRouter><ToastProvider><TokensPanel /></ToastProvider></MemoryRouter>);
+  await screen.findByText(/新增令牌会调用站点 API/);
+  expect(screen.queryByRole('button', { name: '管理上游 Key' })).toBeNull();
 });

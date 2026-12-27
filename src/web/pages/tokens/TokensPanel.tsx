@@ -1,3 +1,4 @@
+import { OpenRouterKeys, type KeyActionProps } from '../../components/OpenRouterKeys.js';
 import { useRowLoading } from '../../components/useRowLoading.js';
 import { ModelKeyFields } from '../accounts/ModelKeyFields.js';
 import { modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
@@ -83,6 +84,15 @@ const resolveAccountLabel = (result: AccountTokenSyncResult | null | undefined) 
   return '未知账号';
 };
 
+function KeyAction({ active, danger, ...props }: KeyActionProps) {
+  const variant = active ? (danger ? 'btn-danger' : 'btn-primary') : 'btn-ghost';
+  return <button type="button" className={`btn btn-compact ${variant}${danger && !active ? ' upstream-danger' : ''}`} {...props} />;
+}
+
+function KeyInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  return <input style={formInputStyle} {...props} />;
+}
+
 export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: TokensPanelProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -103,6 +113,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const [tokens, setTokens] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<SyncableAccount[]>([]);
   const [loading, setLoading] = useState(true);
+  const [showKeys, setShowKeys] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [syncingAccountId, setSyncingAccountId] = useState(0);
   const [syncing, setSyncing] = useState(false);
@@ -146,19 +157,24 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const deleting = deleteConfirm ? tokens.filter((token) =>
     deleteConfirm.mode === 'single' ? token.id === deleteConfirm.tokenId : selectedTokenIds.includes(token.id)) : [];
   const deletingManaged = deleting.some((token) => usesManagementKey(token.site?.platform));
-  const hasManagementConnection = accounts.some((account) => isAccountSyncable(account) && usesManagementKey(account.site?.platform));
+  const keyConnections = accounts.flatMap((account) =>
+    isAccountSyncable(account) && usesManagementKey(account.site?.platform) && account.siteId && account.identityRevision
+      ? [{ accountId: account.id, siteId: account.siteId, expectedIdentityRevision: account.identityRevision,
+        label: `${account.username || '#' + account.id} @ ${account.site?.name}` }]
+      : []);
+  const hasManagementConnection = keyConnections.length > 0;
   const [editGroupLoading, setEditGroupLoading] = useState(false);
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editingTokenIdRef = useRef<number | null>(null);
   const toast = useToast();
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
     setLoading(true);
     try {
       const [tokenRows, accountSnapshot] = await Promise.all([
         api.getAccountTokens(),
-        api.getAccountsSnapshot(),
+        refresh ? api.getAccountsSnapshot({ refresh: true }) : api.getAccountsSnapshot(),
       ]);
       const nextTokens = tokenRows || [];
       setTokens(nextTokens);
@@ -866,9 +882,20 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         )}
       />
 
+      {showKeys && (
+        <CenteredModal open title={tr('管理上游 Key')} maxWidth={680} closeOnEscape onClose={() => setShowKeys(false)}>
+          <OpenRouterKeys connections={keyConnections} preferred={syncingAccountId} Action={KeyAction} Input={KeyInput}
+            renderChoice={(props) => <ModernSelect {...props} searchable aria-label={tr('所属连接')} />}
+            onLocalChange={() => void load(true)} />
+        </CenteredModal>
+      )}
+
       <div className="info-tip" style={{ marginBottom: 12 }}>
         {hasManagementConnection
-          ? 'OpenRouter 不返回已有 Key 的完整内容，请新建或粘贴模型 Key'
+          ? <div className="upstream-actions">
+            <span>OpenRouter 不返回已有 Key 的完整内容，请新建或粘贴模型 Key</span>
+            <button type="button" className="btn btn-ghost btn-compact" onClick={() => setShowKeys(true)}>管理上游 Key</button>
+          </div>
           : '新增令牌会调用站点 API 创建新密钥，再自动同步到本地。支持设置分组、额度、过期时间和 IP 白名单；已存在密钥可直接用“同步站点令牌”读取。'}
       </div>
 
