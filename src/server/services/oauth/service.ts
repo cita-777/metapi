@@ -1062,8 +1062,9 @@ export async function deleteOauthConnection(accountId: number) {
   if (!normalizedOauth) {
     throw new Error('该连接不是 OAuth 管理账号');
   }
+  const sourceIds = await routeRefreshWorkflow.listOwnerSourceRouteIds({ accountId });
   await db.delete(schema.accounts).where(eq(schema.accounts.id, accountId)).run();
-  await routeRefreshWorkflow.rebuildRoutesOnly();
+  await routeRefreshWorkflow.rebuildRoutesOnly({ deletedOwnerSourceIds: new Set(sourceIds) });
   return { success: true };
 }
 
