@@ -1,3 +1,18 @@
+import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
+
+export type ProtocolRoutingMode = 'default' | 'prefer' | 'strict';
+
+export interface ProtocolRequestConstraints {
+  hasRemoteDocumentUrl?: boolean;
+  hasAssistantToolCallHistory?: boolean;
+  wantsContinuationAwareResponses?: boolean;
+}
+
+export interface ProtocolRouting extends ProtocolRequestConstraints {
+  mode: ProtocolRoutingMode;
+  protocol: ConversationProtocol;
+}
+
 export type DownstreamAccountTokenCredentialRef = {
   kind: 'account_token';
   siteId: number;
@@ -16,6 +31,8 @@ export type DownstreamExcludedCredentialRef =
   | DownstreamDefaultApiKeyCredentialRef;
 
 export interface DownstreamRoutingPolicy {
+  /** 只在本次对话请求内传递，不写入下游密钥。 */
+  protocolRouting?: ProtocolRouting;
   supportedModels: string[];
   allowedRouteIds: number[];
   siteWeightMultipliers: Record<number, number>;

@@ -409,6 +409,16 @@ function normalizeSub2ApiResponsesBodyForProxy(
   };
 }
 
+export function hasAssistantToolCallHistory(body: Record<string, unknown>): boolean {
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  return messages.some((message) => (
+    isNonNullObject(message)
+    && asTrimmedString(message.role).toLowerCase() === 'assistant'
+    && Array.isArray(message.tool_calls)
+    && message.tool_calls.length > 0
+  ));
+}
+
 export function buildUpstreamEndpointRequest(input: {
   endpoint: UpstreamEndpoint;
   modelName: string;
@@ -440,16 +450,6 @@ export function buildUpstreamEndpointRequest(input: {
   const isGeminiUpstream = sitePlatform === 'gemini';
   const isAntigravityUpstream = sitePlatform === 'antigravity';
   const isClaudeOauthUpstream = isClaudeUpstream && input.oauthProvider === 'claude';
-
-  const hasAssistantToolCallHistory = (body: Record<string, unknown>): boolean => {
-    const messages = Array.isArray(body.messages) ? body.messages : [];
-    return messages.some((message) => (
-      isNonNullObject(message)
-      && asTrimmedString(message.role).toLowerCase() === 'assistant'
-      && Array.isArray(message.tool_calls)
-      && message.tool_calls.length > 0
-    ));
-  };
 
   const resolveGeminiNativeEndpointPath = (stream: boolean): string => {
     if (input.siteUrl) {

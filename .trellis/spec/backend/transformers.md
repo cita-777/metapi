@@ -121,6 +121,6 @@ Chat 和规范请求转回 Gemini 时，`requestBridge.ts` 共用已输出调用
 
 每次尝试用 `recordMeteredSurfaceOutcome` 结算一次。失败、取消和超时也保留本次收到的有效用量，缺少用量的失败不计费。代理主动断开下游前先固定终止原因，连接关闭回调不能覆盖先发生的结果。当前 Gemini 客户端识别不提供会话 ID，不生成粘性绑定。协议日志沿用 `streamEndReason`，只有实际使用流式传输时才填写。
 
-非流式 Chat、Messages 和 Responses 请求经 Antigravity 聚合时，执行器逐帧记录 SSE 上游用量。收到成功响应头后，SSE 或整包读取中断都带上 `aggregateFailure`，即使尚未收到用量。Antigravity 使用固定的上游地址，此类失败不轮换站点 API 地址，也不记录地址失败或冷却。`handleUpstreamFailure` 在换通道前按每次实际发送的已报告用量结算一次，未报告用量时不计费。聚合不完整时客户端只收到通用 502，正文不含部分回答、内部路径或计费字段。首字节超时先中止请求，最多等 25 毫秒接收聚合器返回的用量。即使此时收到完整尾帧，仍按超时记录并返回原有 408。普通 HTTP 错误不从错误正文提取用量。
+非流式 Chat、Messages 和 Responses 请求经 Antigravity 聚合时，执行器逐帧记录 SSE 上游用量。收到成功响应头后，SSE 或整包读取中断时即使尚未收到用量也带上 `aggregateFailure`，但客户端取消或逻辑请求总超时时，`throwIfRequestTerminated` 会直接抛出终止原因，不附带该元数据。Antigravity 使用固定的上游地址，此类失败不轮换站点 API 地址，也不记录地址失败或冷却。`handleUpstreamFailure` 在换通道前按每次实际发送的已报告用量结算一次，未报告用量时不计费。聚合不完整时客户端只收到通用 502，正文不含部分回答、内部路径或计费字段。首字节超时先中止请求，最多等 25 毫秒接收聚合器返回的用量。即使此时收到完整尾帧，仍按超时记录并返回原有 408。普通 HTTP 错误不从错误正文提取用量。
 
 非流式生成收到非法 JSON 时返回通用 502。整包合法 JSON 没有候选和阻止反馈时原样交付，沿用 `proxyEmptyContentFailEnabled` 和输出用量判断日志成败。计数请求不参与生成结束判定。真实 HTTP 回归见 `proxy-core/conformance/geminiTermination.integration.test.ts`。

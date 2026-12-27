@@ -138,3 +138,13 @@ describe('channel protocol support', () => {
     expect(read()).toBe('unknown');
   });
 });
+
+it('构造器改用其他协议时，计数与选路都以当前请求能使用的协议为准', () => {
+  const gemini = { platform: 'gemini' };
+  expect(channelProtocolSupport(gemini, 'chat', { hasAssistantToolCallHistory: true })).toBe('unsupported');
+  expect(channelProtocolSupport(gemini, 'chat', { hasRemoteDocumentUrl: true })).toBe('unsupported');
+  expect(channelProtocolSupport({ platform: 'claude' }, 'messages', { hasRemoteDocumentUrl: true })).toBe('supported');
+  expect(channelProtocolSupport({ platform: 'new-api', runtime: 'supported' }, 'messages', {
+    wantsContinuationAwareResponses: true,
+  })).toBe('unsupported');
+});
