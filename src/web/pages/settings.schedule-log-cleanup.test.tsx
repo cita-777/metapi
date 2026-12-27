@@ -95,6 +95,7 @@ describe('Settings log cleanup schedule', () => {
         checkinScheduleMode: 'interval',
         checkinIntervalHours: 6,
         balanceRefreshCron: '0 * * * *',
+        balanceCnyPerUsd: 7,
         logCleanupCron: '15 4 * * *',
         logCleanupUsageLogsEnabled: true,
         logCleanupProgramLogsEnabled: true,

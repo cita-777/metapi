@@ -76,6 +76,7 @@ export function projectManagementAccount(account: AccountOverviewRow): Managemen
     oauthProvider: getOauthProvider(account) ?? null,
     checkinEnabled: account.checkinEnabled === true,
     balance: account.capabilities.canRefreshBalance && account.lastBalanceRefresh ? account.balance : null,
+    ...(account.balanceConversion && { balanceConversion: account.balanceConversion }),
     ...('hasModelKey' in account ? { hasModelKey: Boolean(account.hasModelKey), balanceUsed: account.lastBalanceRefresh ? account.balanceUsed : null } : {}),
     modelCount: account.modelCount,
     lastBalanceRefresh: account.lastBalanceRefresh,

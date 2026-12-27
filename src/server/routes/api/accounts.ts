@@ -202,7 +202,7 @@ async function refreshRuntimeHealthForRow(
   const accountId = row.accounts.id;
   const username = row.accounts.username;
   const siteName = row.sites.name;
-  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
+  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites);
 
   if (
     (row.accounts.status || "active") === "disabled" ||
@@ -224,14 +224,15 @@ async function refreshRuntimeHealthForRow(
     };
   }
 
-  if (capabilities.proxyOnly || usesManagementKey(row.sites.platform)) {
+  if (!capabilities.canCheckin) {
     return {
       accountId,
       username,
       siteName,
       status: "skipped",
       state: "unknown",
-      message: usesManagementKey(row.sites.platform) ? "OpenRouter 的余额权限与模型转发状态独立" : "仅代理账号不支持会话健康检查",
+      message: usesManagementKey(row.sites.platform) ? "OpenRouter 的余额权限与模型转发状态独立"
+        : capabilities.canRefreshBalance ? "余额权限与模型转发状态独立" : "仅代理账号不支持会话健康检查",
     };
   }
 
@@ -675,7 +676,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           success: true,
           account: request.query.view === 'management' || usesManagementKey(site.platform) ? { id: saved.id, identityRevision: saved.identityRevision } : result.account,
           tokenType: "session", credentialMode: "session",
-          capabilities: buildCapabilitiesForAccount(result.account, site.platform),
+          capabilities: buildCapabilitiesForAccount(result.account, site),
           apiTokenFound: result.apiTokenFound, identityChanged: result.identityChanged,
           identityRevision: saved.identityRevision,
         };
@@ -806,7 +807,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         ...(usesManagementKey(site.platform) ? managementAccountMutationResult(created.account) : created.account),
         tokenType: created.tokenType,
         credentialMode: resolveStoredCredentialMode(created.account),
-        capabilities: buildCapabilitiesForAccount(created.account, site.platform),
+        capabilities: buildCapabilitiesForAccount(created.account, site),
         modelCount: created.modelCount,
         apiTokenFound: created.apiTokenFound,
         usernameDetected: created.usernameDetected,

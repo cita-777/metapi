@@ -30,6 +30,13 @@
 - 模型列表读取 OpenAI 的 `after`、Claude 的 `after_id`、Gemini 的 `pageToken`。只向原端点传递游标，全部成功再发布上下文缓存。云端发现与普通 Key 发现都要核对。
 - Gemini CLI 客户端的下游生成、流式和计数仍可走保留通道。旧 OAuth 导入中的 gemini 和普通站点的 gemini 含义不同。不得按域名、模型名、客户端名判断待删除上游。
 
+### DeepSeek 与 Kimi 官方余额
+
+- `resolveApiKeyBalanceSource(adapter, baseUrl)` 返回 `platform`、`official` 或 `null`。兼容平台 `openai` 和 `claude` 按 `src/shared/officialBalance.js` 的 HTTPS 来源声明匹配，与预设共用。仅普通 API Key 使用此能力，连接初始化、手动和定时刷新、列表和操作按钮遵循同一规则。不要把通用适配器标为整个平台可查。
+- `POST /api/accounts/:id/balance` 使用主站点记录选择代理，账号代理优先。余额请求以 `apiToken` 发起，固定向登记的官方地址 GET，超时 10 秒，禁止重定向。端点池、站点自定义请求头、推理地址中的路径均不参与余额请求。健康检查不使用余额权限。
+- DeepSeek 逐币种读取 `total_balance`，Kimi 读取 `available_balance`。前者已包含赠金，后者在现金为负时也不能用现金和代金券相加推算。美元部分加上人民币部分除以 `balanceCnyPerUsd`，写入 `accounts.balance` 并交给美元提醒。保留负数，未报告的 `used`、`quota` 为 `null`。
+- `PUT /api/settings/runtime` 接受 1 至 100 之间的有限数值，含两端。偏好备份键 `balance_cny_per_usd` 缺失时恢复为 7。改动仅在下次成功刷新时用于折算。当次 `balanceConversion: { cny, usd?, cnyPerUsd }` 随余额在同一身份代次事务合入 `extraConfig`，纯美元结果清除旧折算信息。两代管理视图仅用该次快照解释原币金额。
+
 ### OpenRouter 与模型 Key
 
 - 只按解析后的精确主机名 `openrouter.ai` 识别，预设和转发目标统一使用 `https://openrouter.ai/api/v1`。保留已显式选择其他平台的站点。适配器声明 `prefersNativeEndpoints` 时，三种对话协议按下游格式选择原生端点，仍经过共享能力排序和回退。
@@ -40,7 +47,7 @@
 - 阶梯未覆盖的美元单价沿用基础价，每档独立换算倍率，输入免费时保留其他项目的独立单价。计费与日志明细使用同一档，价格目录和路由参考价只用基础档。时段价使用顶层当前价格，更新可能延迟一个 10 分钟缓存周期。跳过 `min_unit_index` 分段价、多条件组合、未知条件和价格无效的条目，保留基础价及其他有效档。
 - 新建连接和更换管理身份时，已验证的手填模型 Key 与所属连接在同一事务内保存，跳过模型发现也必须有可管理的令牌记录。旧身份的令牌保持隔离，自动创建的令牌不再重复登记。
 - 普通平台和管理 Key 平台新增连接时都要先锁定并复核站点的平台和地址，改变管理 Key 类型前先锁定站点再检查连接。SQLite 复用顶层事务队列，MySQL 和 Postgres 在事务内按站点、账号顺序使用 `FOR UPDATE`。
-- 适配器声明 `supportsApiKeyBalance` 后，API Key 连接使用 `apiToken` 查询余额，其他 API Key 连接仍返回 `proxy_only`。余额查询与转发健康独立。OpenRouter 的 `quota` 和 `used` 分别取有限数字 `total_credits`、`total_usage`，差值为美元余额，允许负数，不混入赠送额度。汇总按连接计数。
+- 适配器声明 `supportsApiKeyBalance` 后，API Key 连接使用 `apiToken` 查询余额。没有平台或官方来源支持的 API Key 连接仍返回 `proxy_only`。余额查询与转发健康独立。OpenRouter 的 `quota` 和 `used` 分别取有限数字 `total_credits`、`total_usage`，差值为美元余额，允许负数，不混入赠送额度。汇总按连接计数。
 - 只有新建连接显式传入 `autoCreateModelKey: true` 或用户从令牌页新建时，才可在校验管理 Key 后调用 `POST /keys`。名称默认 `metapi`。可选的 `limitUsd` 为正的有限美元数，独立于面板的整数 `remainQuota`。两个创建入口必须提供 UUID 格式的 `creationId`，缺失或格式错误时在验证凭据前返回 400。两代界面在提交前说明远端操作，同一表单按站点或连接复用该 ID。两代令牌页新建或粘贴时均发送首次选中连接的 `expectedIdentityRevision`，代次不符在登记和验证前返回 409。旧客户端可省略此字段，粘贴写入仍要在事务内复核验证前的连接代次，冲突时不留令牌。提交前按[账户与路由契约](./account-routing-contracts.md)在同一事务中登记操作、复核站点和已有连接身份，不在后台重发。
 - 每次提交在 `submitted` 登记中写入独立的 `submissionId`。保存一次性 Key 的事务先按原登记快照条件更新，影响行数必须为 1，再复核站点、写入账号及令牌。账号恢复也先处理登记再替换这些数据。备份包含同一笔未完成登记时允许继续，登记缺失、已完成或被其他提交替换时整笔回滚，不覆盖恢复后的数据。明确未创建时也只释放原登记。
 - 适配器通过 `ApiTokenCreationError.outcome` 区分明确未创建（`not_created`）和结果不明（`unknown`）。只有前者可以释放本次登记，允许用户修正后用原 `creationId` 再次提交。结果不明时保留登记，重试间隔不影响去重。释放失败时仍返回原始错误。
@@ -51,6 +58,7 @@
 
 | 条件 | 行为 |
 |---|---|
+| 官方余额接口 401、非零业务码、币种或金额无效、字段缺失 | 返回脱敏原因，保留原余额、折算明细、刷新时间和凭据状态，不发提醒 |
 | OpenRouter 校验失败 | 401 表示凭据无效或过期，403、429、服务端错误和超时分别提示。类型不符不写入，不提交新建 |
 | OpenRouter 余额查询失败或缺少有效字段 | 保留上次余额、刷新时间、连接开关和健康状态，403 提示余额权限不足 |
 | 提交前校验失败，或新建返回 408 以外的 4xx | 确定未创建，若已登记则释放登记，允许用户手动重试 |
@@ -68,10 +76,13 @@
 
 ## 5. 验收案例
 
+默认汇率下，14 CNY 加 1.25 USD 为 3.25 USD。改为 8 后下次刷新得到 3 USD。包含官方主机名的其他域名不触发请求。
+
 首请求 p=0 且返回 page=1 时下一页取 2。目标在第 101 条能按编号删除。遇到 503、权限不足、打码值无法核对时，本地记录保留。普通 OpenAI API 站点不属于 Codex 官方授权宿主。自建 Codex 可用 API Key 发现模型。
 
 ## 6. 必需回归
 
+- `platforms/officialBalance.test.ts` 检查固定来源、双币种、负数和无效响应。`routes/api/officialBalance.test.ts` 覆盖初始化、代理、保存、合计、提醒和健康隔离。`operationsRuntime.integration.test.ts` 覆盖汇率边界与备份。
 - `routes/api/openrouter.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 覆盖两类 Key、余额、两个创建入口在明确拒绝后可重试且在结果不明时不重发、仅本地同步语义和带斜杠模型的三种协议路径。
 - `platforms/openrouter.pricing.test.ts` 覆盖阶梯边界、缓存口径、继承及零价。`protocol.integration.test.ts` 使用回环上游核对转发费用、日志明细、目录和路由参考价。
 - 通过正式导出与导入回读两类建 Key 登记，覆盖默认 Key 失败后的并发取价、主备地址与探测校验、验证期间站点变更、手填令牌、连接代次冲突和提交后的刷新失败。

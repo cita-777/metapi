@@ -1,3 +1,4 @@
+import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 import { formInputStyle } from '../components/formStyles.js';
 import { showOperationResult } from './helpers/operationFeedback.js';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -64,6 +65,7 @@ type RuntimeSettings = {
   checkinScheduleMode: 'cron' | 'interval';
   checkinIntervalHours: number;
   balanceRefreshCron: string;
+  balanceCnyPerUsd: string;
   logCleanupCron: string;
   logCleanupUsageLogsEnabled: boolean;
   logCleanupProgramLogsEnabled: boolean;
@@ -346,6 +348,7 @@ export default function Settings() {
     checkinScheduleMode: 'cron',
     checkinIntervalHours: 6,
     balanceRefreshCron: '0 * * * *',
+    balanceCnyPerUsd: String(BALANCE_CNY_PER_USD.default),
     logCleanupCron: '0 6 * * *',
     logCleanupUsageLogsEnabled: false,
     logCleanupProgramLogsEnabled: false,
@@ -586,6 +589,7 @@ export default function Settings() {
           ? Math.min(24, Math.trunc(Number(runtimeInfo.checkinIntervalHours)))
           : 6,
         balanceRefreshCron: runtimeInfo.balanceRefreshCron || '0 * * * *',
+        balanceCnyPerUsd: String(runtimeInfo.balanceCnyPerUsd ?? BALANCE_CNY_PER_USD.default),
         logCleanupCron: runtimeInfo.logCleanupCron || '0 6 * * *',
         logCleanupUsageLogsEnabled: !!runtimeInfo.logCleanupUsageLogsEnabled,
         logCleanupProgramLogsEnabled: !!runtimeInfo.logCleanupProgramLogsEnabled,
@@ -698,6 +702,11 @@ export default function Settings() {
     .filter((item) => item.length > 0);
 
   const saveSchedule = async () => {
+    const balanceCnyPerUsd = Number(runtime.balanceCnyPerUsd);
+    if (!Number.isFinite(balanceCnyPerUsd) || balanceCnyPerUsd < BALANCE_CNY_PER_USD.min || balanceCnyPerUsd > BALANCE_CNY_PER_USD.max) {
+      toast.error(`汇率请填写 ${BALANCE_CNY_PER_USD.min} 到 ${BALANCE_CNY_PER_USD.max} 之间的数字`);
+      return;
+    }
     setSavingSchedule(true);
     try {
       const result = await api.updateRuntimeSettings({
@@ -705,6 +714,7 @@ export default function Settings() {
         checkinScheduleMode: runtime.checkinScheduleMode,
         checkinIntervalHours: runtime.checkinIntervalHours,
         balanceRefreshCron: runtime.balanceRefreshCron,
+        balanceCnyPerUsd,
         logCleanupCron: runtime.logCleanupCron,
         logCleanupUsageLogsEnabled: runtime.logCleanupUsageLogsEnabled,
         logCleanupProgramLogsEnabled: runtime.logCleanupProgramLogsEnabled,
@@ -1278,6 +1288,21 @@ export default function Settings() {
                 onChange={(e) => setRuntime((prev) => ({ ...prev, balanceRefreshCron: e.target.value }))}
                 style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
               />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="balance-cny-per-usd">每 1 美元兑换人民币</label>
+              <input
+                id="balance-cny-per-usd"
+                aria-describedby="balance-rate-hint"
+                type="number"
+                min={BALANCE_CNY_PER_USD.min}
+                max={BALANCE_CNY_PER_USD.max}
+                step="any"
+                value={runtime.balanceCnyPerUsd}
+                onChange={(e) => setRuntime((prev) => ({ ...prev, balanceCnyPerUsd: e.target.value }))}
+                style={inputStyle}
+              />
+              <div className="help-text" id="balance-rate-hint">用于折算人民币余额，下次刷新余额后生效</div>
             </div>
           </div>
           <div

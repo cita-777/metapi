@@ -375,12 +375,22 @@ CPA 这类站点推荐直接使用 **API Key**：
 | DeepSeek / Claude | `claude` | `https://api.deepseek.com/anthropic` | 适合 Claude 兼容用法 |
 | Moonshot(Kimi) / OpenAI | `openai` | `https://api.moonshot.cn/v1` | 适合 Kimi 官方 OpenAI 兼容入口 |
 | Moonshot(Kimi) / Claude | `claude` | `https://api.moonshot.cn/anthropic` | 适合 Claude 兼容用法 |
+| Kimi 国际站 / OpenAI | `openai` | `https://api.moonshot.ai/v1` | 使用国际站 API Key，余额以美元计 |
+| Kimi 国际站 / Claude | `claude` | `https://api.moonshot.ai/anthropic` | 使用国际站 API Key 接入 Claude Code |
 | MiniMax / OpenAI | `openai` | `https://api.minimaxi.com/v1` | 推荐先加 API Key |
 | MiniMax / Claude | `claude` | `https://api.minimaxi.com/anthropic` | 适合 Claude Code 兼容入口 |
 | ModelScope / OpenAI | `openai` | `https://api-inference.modelscope.cn/v1` | 适合开源编程模型兼容接入 |
 | ModelScope / Claude | `claude` | `https://api-inference.modelscope.cn` | 适合 Claude 兼容接入 |
 | 豆包 Coding Plan / OpenAI | `openai` | `https://ark.cn-beijing.volces.com/api/coding/v3` | 适合火山方舟 Coding Plan |
 | 无限星河 | `openai` | `https://infistar.cc/v1` | OpenAI 兼容入口；模型以当前 API Key 的实时模型列表为准 |
+
+#### DeepSeek 与 Kimi 余额
+
+在官方 HTTPS 站点添加 API Key 后，连接会自动查询余额。已有连接可直接点「刷新余额」或等待定时任务。Kimi 国内站和国际站的 Key 不互通，请按开通区域选择预设。自建兼容站点不会向这几家厂商查询余额。
+
+两代管理端都在「系统设置 → 定时任务」提供「每 1 美元兑换人民币」，默认 7，允许 1 到 100 之间的小数，修改后在下次成功刷新余额时生效。Kimi 国内站的可用余额和 DeepSeek 的人民币余额按该汇率折算，连接旁显示原币金额和本次计算。DeepSeek 同时返回美元和人民币时，只折算人民币部分。例如 14 元和 3 美元按默认汇率合计 5 美元。
+
+总余额与低余额提醒均使用美元。汇总按连接计，同一账户的多把 Key 分别添加为连接时会重复计入。两家接口都不提供累计消费。查询失败会保留上次成功的余额，连接仍按原状态转发。
 
 #### 使用建议
 

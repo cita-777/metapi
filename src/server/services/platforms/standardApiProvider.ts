@@ -1,3 +1,6 @@
+import { resolveOfficialBalanceProvider } from '../../../shared/officialBalance.js';
+import type { SiteProxyConfigLike } from '../siteProxy.js';
+import { readOfficialBalance } from './officialBalance.js';
 import { collectModelPages, type ModelPageCursor } from './modelPages.js';
 import { isRecord } from '../../shared/values.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
@@ -55,8 +58,9 @@ export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter
     };
   }
 
-  override async getBalance(_baseUrl: string, _accessToken: string): Promise<BalanceInfo> {
-    return emptyBalance();
+  override async getBalance(baseUrl: string, apiKey: string, _platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo> {
+    const provider = resolveOfficialBalanceProvider(this.platformName, baseUrl);
+    return provider ? readOfficialBalance(provider, apiKey, site) : emptyBalance();
   }
 
   protected async fetchModelsFromStandardEndpoint(options: FetchModelsOptions): Promise<string[]> {

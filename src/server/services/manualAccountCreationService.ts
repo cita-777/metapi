@@ -1,3 +1,4 @@
+import { resolveApiKeyBalanceSource } from './platforms/base.js';
 import { modelKeyRebuildWarning, usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withUnchangedSite } from './siteWriteScope.js';
 import { savePastedModelKey } from './accountTokenService.js';
@@ -116,7 +117,7 @@ async function initializeAccountInBackground({
     defaultTokenSource: 'manual',
     ensurePreferredTokenBeforeSync: tokenType === 'session',
     upstreamTokens: fetchedUpstreamTokens,
-    refreshBalance: tokenType === 'session' || adapter.supportsApiKeyBalance,
+    refreshBalance: tokenType === 'session' || resolveApiKeyBalanceSource(adapter, site.url) !== null,
     refreshModels: refreshRequested,
     rebuildRoutes: refreshRequested,
     continueOnError: true,
@@ -295,7 +296,7 @@ async function createManualAccountWithProxy({
     return owner;
   });
   if (created) apiToken = created.token.token;
-  const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || adapter.supportsApiKeyBalance;
+  const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || resolveApiKeyBalanceSource(adapter, site.url) !== null;
   let queuedTaskId: string | undefined;
   let queuedMessage: string | undefined;
   if (shouldQueueInitialization) {

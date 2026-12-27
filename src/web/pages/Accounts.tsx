@@ -1,3 +1,4 @@
+import { AccountAmount } from './accounts/AccountAmount.js';
 import { modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../domain/modelKey.js';
 import { waitForTask } from '../domain/commandResult.js';
 import { getAuthSession } from '../authSession.js';
@@ -370,6 +371,8 @@ export default function Accounts() {
       && account.status !== "disabled" && account.site?.status !== "disabled")));
   }, [accounts, enabledOnly]);
   const hasManagementSite = sites.some((site) => usesManagementKey(site.platform));
+  const hasApiKeyBalance = accounts.some((account) =>
+    resolveAccountCredentialMode(account) === "apikey" && account.capabilities?.canRefreshBalance);
   const onlyManagementPlatform = visibleAccounts.length > 0
     && visibleAccounts.every((account) => usesManagementKey(account.site?.platform));
   const allVisibleAccountsSelected =
@@ -1373,7 +1376,7 @@ export default function Accounts() {
     if (
       openRebind &&
       target.status === "expired" &&
-      !usesManagementKey(target.site?.platform) && !resolveAccountCapabilities(target).proxyOnly
+      resolveAccountCredentialMode(target) === "session" && !usesManagementKey(target.site?.platform) && !resolveAccountCapabilities(target).proxyOnly
     ) {
       setShowAdd(false);
       if (!rebindTarget || rebindTarget.id !== target.id) {
@@ -1605,7 +1608,8 @@ export default function Accounts() {
             key={segment.value}
             type="button"
             onClick={() => setSegment(segment.value)}
-            data-tooltip={hasManagementSite && segment.managementTooltip ? tr(segment.managementTooltip) : segment.tooltip}
+            data-tooltip={(hasManagementSite || (segment.value === "apikey" && hasApiKeyBalance)) && segment.managementTooltip
+              ? tr(segment.managementTooltip) : segment.tooltip}
             data-tooltip-side={segment.tooltipSide}
             data-tooltip-align={segment.tooltipAlign}
             style={{
@@ -3102,7 +3106,7 @@ export default function Accounts() {
                     const health = resolveRuntimeHealth(a);
                     const isExpanded = expandedAccountIds.includes(a.id);
                     const hintMessage =
-                      a.status === "expired" && !capabilities.proxyOnly && !usesManagementKey(a.site?.platform)
+                      a.status === "expired" && connectionMode === "session" && !capabilities.proxyOnly && !usesManagementKey(a.site?.platform)
                         ? "账号已过期，请重新绑定"
                         : health.reason || "-";
                     return (
@@ -3216,50 +3220,11 @@ export default function Accounts() {
                         />
                         <MobileField
                           label="余额"
-                          value={
-                            <div>
-                              <div
-                                style={{
-                                  fontWeight: 600,
-                                  color: "var(--color-text-primary)",
-                                }}
-                              >
-                                {usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balance || 0).toFixed(2)}`}
-                              </div>
-                              {!usesManagementKey(a.site?.platform) && <div
-                                style={{
-                                  fontSize: 11,
-                                  color:
-                                    (a.todayReward || 0) > 0
-                                      ? "var(--color-success)"
-                                      : "var(--color-text-muted)",
-                                  fontWeight: 500,
-                                }}
-                              >
-                                +{(a.todayReward || 0).toFixed(2)}
-                              </div>}
-                            </div>
-                          }
+                          value={<AccountAmount account={a} />}
                         />
                         <MobileField
                           label={usesManagementKey(a.site?.platform) ? "累计消费" : "已用"}
-                          value={
-                            <div>
-                              <div>{usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balanceUsed || 0).toFixed(2)}`}</div>
-                              {!usesManagementKey(a.site?.platform) && <div
-                                style={{
-                                  fontSize: 11,
-                                  color:
-                                    (a.todaySpend || 0) > 0
-                                      ? "var(--color-danger)"
-                                      : "var(--color-text-muted)",
-                                  fontWeight: 500,
-                                }}
-                              >
-                                -{(a.todaySpend || 0).toFixed(2)}
-                              </div>}
-                            </div>
-                          }
+                          value={<AccountAmount account={a} spend />}
                         />
                         {isExpanded ? (
                           <div className="mobile-card-extra">
@@ -3405,7 +3370,7 @@ export default function Accounts() {
                                 </button>
                               )}
                               {a.status === "expired" &&
-                                !usesManagementKey(a.site?.platform) && !capabilities.proxyOnly && (
+                                connectionMode === "session" && !usesManagementKey(a.site?.platform) && !capabilities.proxyOnly && (
                                   <button
                                     onClick={() => openRebindPanel(a)}
                                     className="btn btn-link btn-link-warning"
@@ -3569,46 +3534,10 @@ export default function Accounts() {
                             })()}
                           </td>
                           <td style={{ fontVariantNumeric: "tabular-nums" }}>
-                            <div
-                              style={{
-                                fontWeight: 600,
-                                color: "var(--color-text-primary)",
-                              }}
-                            >
-                              {usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balance || 0).toFixed(2)}`}
-                            </div>
-                            {!usesManagementKey(a.site?.platform) && <div
-                              style={{
-                                fontSize: 11,
-                                color:
-                                  (a.todayReward || 0) > 0
-                                    ? "var(--color-success)"
-                                    : "var(--color-text-muted)",
-                                fontWeight: 500,
-                              }}
-                            >
-                              +{(a.todayReward || 0).toFixed(2)}
-                            </div>}
+                            <AccountAmount account={a} />
                           </td>
-                          <td
-                            style={{
-                              fontVariantNumeric: "tabular-nums",
-                              fontSize: 12,
-                            }}
-                          >
-                            <div>{usesManagementKey(a.site?.platform) && !a.lastBalanceRefresh ? "—" : `$${(a.balanceUsed || 0).toFixed(2)}`}</div>
-                            {!usesManagementKey(a.site?.platform) && <div
-                              style={{
-                                fontSize: 11,
-                                color:
-                                  (a.todaySpend || 0) > 0
-                                    ? "var(--color-danger)"
-                                    : "var(--color-text-muted)",
-                                fontWeight: 500,
-                              }}
-                            >
-                              -{(a.todaySpend || 0).toFixed(2)}
-                            </div>}
+                          <td style={{ fontVariantNumeric: "tabular-nums", fontSize: 12 }}>
+                            <AccountAmount account={a} spend />
                           </td>
                           {!onlyManagementPlatform && <td>
                             {capabilities.canCheckin ? (
@@ -3737,7 +3666,7 @@ export default function Accounts() {
                                 </button>
                               )}
                               {a.status === "expired" &&
-                                !usesManagementKey(a.site?.platform) && !capabilities.proxyOnly && (
+                                connectionMode === "session" && !usesManagementKey(a.site?.platform) && !capabilities.proxyOnly && (
                                   <button
                                     onClick={() => openRebindPanel(a)}
                                     className="btn btn-link btn-link-warning"

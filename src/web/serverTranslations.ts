@@ -1,5 +1,20 @@
 /** 服务端管理接口和请求层的中文提示，新旧两套界面共用。键是中文原文，值是英文界面显示的内容。 */
 export const serverTranslations: Record<string, string> = {
+  // 官方 API Key 余额
+  '余额权限与模型转发状态独立': 'Balance permissions are independent of model availability',
+  '上游返回余额查询错误': 'The provider returned an error while checking the balance',
+  '余额查询失败（业务码 {0}）': 'Balance check failed (provider code {0})',
+  'Kimi 返回的余额币种与站点不符': 'Kimi returned a balance currency that does not match this site.',
+  'Kimi 余额查询失败或返回的余额字段无效': 'Kimi balance check failed or returned invalid balance fields',
+  'DeepSeek 返回的余额字段或币种无效': 'DeepSeek returned invalid balance fields or currency',
+  'DeepSeek 返回了重复的余额币种': 'DeepSeek returned duplicate balance currencies',
+  '余额查询超时': 'Balance check timed out',
+  '无法连接官方余额接口，请检查网络和代理设置': 'Cannot reach the balance API. Check the network and proxy settings',
+  '余额查询失败（HTTP {0}）': 'Balance check failed (HTTP {0})',
+  '余额查询失败（HTTP {0}），请核对 API Key 所属站点和余额权限': 'Balance check failed (HTTP {0}). Check the API key region and balance permissions',
+  '余额查询失败（HTTP {0}），请求过于频繁，请稍后再试': 'Balance check failed (HTTP {0}). Too many requests. Try again later',
+  '余额接口未返回有效的 JSON': 'The balance API returned invalid JSON',
+  '折算后的余额超出有效范围': 'The converted balance is out of range',
   // OpenRouter 接入与模型 Key
   'OpenRouter 的余额权限与模型转发状态独立': 'OpenRouter balance permissions are independent of model availability',
   '管理 Key': 'Management key',

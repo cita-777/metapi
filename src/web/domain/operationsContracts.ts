@@ -7,7 +7,7 @@ export const runtimeSettingsSchema = z.object({
   proxyRequestTimeoutSec: num, proxyMaxChannelAttempts: num, proxyGlobalConcurrencyLimit: num,
   notifyEnabled: flag, notifyErrors: flag, notifyBalance: flag, notifyBalanceThresholdUsd: num,
   checkinCron: str, checkinScheduleMode: z.enum(['cron', 'interval']), checkinIntervalHours: num,
-  balanceRefreshCron: str, logCleanupCron: str, logCleanupUsageLogsEnabled: flag, logCleanupProgramLogsEnabled: flag, logCleanupRetentionDays: num,
+  balanceCnyPerUsd: num, balanceRefreshCron: str, logCleanupCron: str, logCleanupUsageLogsEnabled: flag, logCleanupProgramLogsEnabled: flag, logCleanupRetentionDays: num,
   modelAvailabilityProbeEnabled: flag, codexUpstreamWebsocketEnabled: flag, responsesCompactFallbackToResponsesEnabled: flag, disableCrossProtocolFallback: flag,
   proxySessionChannelConcurrencyLimit: num, proxySessionChannelQueueWaitMs: num,
   proxyDebugTraceEnabled: flag, proxyDebugCaptureHeaders: flag, proxyDebugCaptureBodies: flag, proxyDebugCaptureStreamChunks: flag,
