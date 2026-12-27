@@ -8,8 +8,6 @@ export type Language = 'zh' | 'en';
 const LANGUAGE_STORAGE_KEY = 'app_language';
 
 const zhToEn: Record<string, string> = {
-  '同协议时保留原始内容': 'Preserve original content for matching protocols',
-  '仅普通 API Key 且上下游协议相同时生效，目前只保留请求。模型映射只改模型名。命中改写规则或需要兼容处理时自动按原方式转发。原样转发不补用量参数，可能缺少用量和费用': 'Applies to requests only, with a standard API key and matching protocols. Model mapping changes only the model name. Rewrite rules and required compatibility changes use normal processing. No usage parameters are added, so usage and cost may be unavailable.',
   '请求正文': 'Request body',
   '第 {0} 次请求正文': 'Request body for send {0}',
   '请求原样': 'Original request',
@@ -26,6 +24,16 @@ const zhToEn: Record<string, string> = {
   '客户端 → 上游': 'Client → Upstream',
   '客户端协议': 'Client protocol',
   '协议转换': 'Protocol conversion',
+  '协议选路': 'Protocol routing',
+  '沿用现状': 'Default',
+  '优先同协议': 'Prefer same',
+  '仅同协议': 'Same only',
+  '默认按现有优先级选通道，协议不同时自动转换': 'Use the current channel priorities and convert protocols as needed by default',
+  '先用支持请求协议的通道，没有可用的再转换': 'Prefer channels that support the request protocol. Convert only when none are available',
+  '只用确认支持请求协议的通道，排除支持情况未知的通道。没有可用通道时请求失败。可在模型详情查看各协议的通道数': 'Only use channels with confirmed support for the request protocol. Channels with unknown support are excluded. If none are available, the request fails. See model details for channel counts by protocol',
+  '只限制失败后的端点切换。选“仅同协议”时，此开关没有额外作用': 'Only limits endpoint switching after a failure. Has no additional effect with Same only',
+  '不指定协议': 'Any protocol',
+  '模拟请求协议': 'Request protocol for preview',
   '已转换': 'Converted',
   '未转换': 'Unchanged',
   '传输方式': 'Transport',

@@ -73,7 +73,7 @@ it.each([
         expect(recorded).not.toHaveProperty(name);
         expect(upstreamHeaders.has(name)).toBe(false);
       }
-      if (format === 'gemini') expect(new URL(attempts[0].targetUrl).searchParams.get('key')).toBe('');
+      if (format === 'gemini') expect(new URL(attempts[0].targetUrl).searchParams.has('key')).toBe(false);
     }
   }
   expect(captured).toHaveLength(2);

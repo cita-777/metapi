@@ -11,9 +11,7 @@ import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
 import { balanceFailureMessage, balanceSkipMessages, type BalanceSkipReason } from "../../services/failureReasonService.js";
 import { getAdapter } from "../../services/platforms/index.js";
-import {
-  rebuildRoutesBestEffort,
-} from "../../services/accountMutationWorkflow.js";
+import { listOwnerSourceRouteIds, rebuildRoutesBestEffort } from "../../services/routeRefreshWorkflow.js";
 import {
   getCredentialModeFromExtraConfig,
   getSub2ApiAuthFromExtraConfig,
@@ -978,8 +976,9 @@ export async function accountsRoutes(app: FastifyInstance) {
     "/api/accounts/:id",
     async (request) => {
       const id = parseInt(request.params.id);
+      const sourceIds = await listOwnerSourceRouteIds({ accountId: id });
       await db.delete(schema.accounts).where(eq(schema.accounts.id, id)).run();
-      await rebuildRoutesBestEffort();
+      await rebuildRoutesBestEffort({ deletedOwnerSourceIds: new Set(sourceIds) });
       return { success: true };
     },
   );
@@ -1001,7 +1000,7 @@ export async function accountsRoutes(app: FastifyInstance) {
 
     const successIds: number[] = [];
     const failedItems: Array<{ id: number; message: string }> = [];
-    let shouldRebuildRoutes = false;
+    const deletedOwnerSourceIds = new Set<number>();
 
     for (const id of ids) {
       try {
@@ -1029,10 +1028,12 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
 
         if (action === "delete") {
+          const sourceIds = await listOwnerSourceRouteIds({ accountId: id });
           await db
             .delete(schema.accounts)
             .where(eq(schema.accounts.id, id))
             .run();
+          for (const sourceId of sourceIds) deletedOwnerSourceIds.add(sourceId);
         } else {
           const nextStatus = action === "enable" ? "active" : "disabled";
           await withAccountIdentityTransaction(id, existing.identityRevision, async (tx, latest) => {
@@ -1043,7 +1044,6 @@ export async function accountsRoutes(app: FastifyInstance) {
           });
         }
 
-        shouldRebuildRoutes = true;
         successIds.push(id);
       } catch (error: any) {
         failedItems.push({
@@ -1053,8 +1053,12 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
     }
 
-    if (shouldRebuildRoutes) {
-      await rebuildRoutesBestEffort();
+    if (successIds.length > 0) {
+      if (action === "delete") {
+        await rebuildRoutesBestEffort({ deletedOwnerSourceIds });
+      } else if (action === "enable" || action === "disable") {
+        await rebuildRoutesBestEffort();
+      }
     }
 
     return {

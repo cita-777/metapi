@@ -701,6 +701,10 @@ describe('sites proxy settings', () => {
       { url: 'https://api.deepseek.com/anthropic', platform: 'claude', initializationPresetId: 'deepseek-claude' },
       { url: 'https://api.moonshot.cn/v1', platform: 'openai', initializationPresetId: 'moonshot-openai' },
       { url: 'https://api.moonshot.cn/anthropic', platform: 'claude', initializationPresetId: 'moonshot-claude' },
+      { url: 'https://api.moonshot.ai/v1', platform: 'openai', initializationPresetId: 'moonshot-intl-openai' },
+      { url: 'https://api.moonshot.ai/anthropic', platform: 'claude', initializationPresetId: 'moonshot-intl-claude' },
+      { url: 'https://api.minimax.cn/v1', platform: 'openai', initializationPresetId: 'minimax-openai' },
+      { url: 'https://api.minimax.cn/anthropic', platform: 'claude', initializationPresetId: 'minimax-claude' },
       { url: 'https://api.minimaxi.com/v1', platform: 'openai', initializationPresetId: 'minimax-openai' },
       { url: 'https://api.minimaxi.com/anthropic', platform: 'claude', initializationPresetId: 'minimax-claude' },
       { url: 'https://api-inference.modelscope.cn/v1', platform: 'openai', initializationPresetId: 'modelscope-openai' },
@@ -721,6 +725,24 @@ describe('sites proxy settings', () => {
         initializationPresetId: testCase.initializationPresetId,
       });
     }
+  });
+
+  it('保存旧 MiniMax 站点时保留原地址、停用的连接和手动模型', async () => {
+    const url = 'https://api.minimaxi.com/anthropic';
+    const site = await db.insert(schema.sites).values({ name: '我的站点', platform: 'claude', url }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', status: 'disabled',
+    }).returning().get();
+    const manual = { accountId: account.id, modelName: 'MiniMax-M2.7', isManual: true, available: true };
+    await db.insert(schema.modelAvailability).values(manual).run();
+
+    const saved = await app.inject({
+      method: 'PUT', url: `/api/sites/${site.id}`, payload: { url, platform: 'claude', isPinned: true },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({ name: '我的站点', url, isPinned: true });
+    expect(await db.select().from(schema.accounts).all()).toMatchObject([{ id: account.id, status: 'disabled' }]);
+    expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([manual]);
   });
 
   it('creates Doubao Coding Plan sites without explicit platform by using preset-backed detection', async () => {

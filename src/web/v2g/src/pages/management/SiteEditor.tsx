@@ -411,7 +411,7 @@ export function SiteEditor({
       <FormSection title="代理和请求头">
         <Toggle
           label="同协议时保留原始内容"
-          hint="仅普通 API Key 且上下游协议相同时生效，目前只保留请求。模型映射只改模型名。命中改写规则或需要兼容处理时自动按原方式转发。原样转发不补用量参数，可能缺少用量和费用"
+          hint="仅适用于普通 API Key。请求和响应分别判断是否原样转发。原样响应保留上游模型名，不补结束标记。原样请求不补用量参数，费用可能缺失"
           checked={draft.preserveOriginalContent}
           onChange={(preserveOriginalContent) => patch({ preserveOriginalContent })}
         />
@@ -582,7 +582,10 @@ export function SiteEditor({
       }}
     >
       {!value && (
-        <Field label="常用服务">
+        <Field
+          label="常用服务"
+          hint={getSiteInitializationPreset(draft.initializationPresetId)?.description}
+        >
           <Choice
             label="常用服务"
             value={draft.initializationPresetId}

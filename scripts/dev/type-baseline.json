@@ -45,7 +45,7 @@
     "src/server/services/siteApiKeyMigrationService.ts": 3,
     "src/server/services/siteStatsSnapshotService.ts": 2,
     "src/server/services/sub2apiRefreshScheduler.ts": 1,
-    "src/server/services/tokenRouter.ts": 5,
+    "src/server/services/tokenRouter.ts": 2,
     "src/server/services/upstreamRequestBuilder.ts": 1,
     "src/server/transformers/openai/responses/responseBridge.ts": 2
   }

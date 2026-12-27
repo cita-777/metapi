@@ -1,4 +1,4 @@
-import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
+import { resolveGeminiModelsUrl } from '../transformers/gemini/generate-content/urlResolver.js';
 import { fetch } from 'undici';
 import type { schema } from '../db/index.js';
 import { isApiKeyRejectionResponse } from '../proxy-core/orchestration/failureVocabulary.js';
@@ -13,9 +13,7 @@ export const API_KEY_REJECTED_MESSAGE = 'API Key 无效';
 
 function buildProbe(platform: string, baseUrl: string, apiKey: string): { url: string; headers: Record<string, string> } {
   if (platform === 'gemini') {
-    const base = stripTrailingSlashes(baseUrl).replace(/\/openai$/i, '');
-    const versioned = /\/v\d+(?:beta)?$/i.test(base) ? base : `${base}/v1beta`;
-    return { url: `${versioned}/models`, headers: { 'x-goog-api-key': apiKey } };
+    return { url: resolveGeminiModelsUrl(baseUrl, 'v1beta'), headers: { 'x-goog-api-key': apiKey } };
   }
   const url = resolveVersionedModelsUrl(baseUrl);
   if (platform === 'claude') {

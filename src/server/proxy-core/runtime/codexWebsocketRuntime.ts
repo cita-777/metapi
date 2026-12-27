@@ -5,11 +5,10 @@ import { asFiniteNumber } from '../../shared/numbers.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
 import { awaitRequestOperation, combineRequestSignal } from '../logicalRequestLifecycle.js';
+import { prepareResponsesContinuation, responsesRecoveryInput } from '../responsesContinuation.js';
 import {
   isResponsesPreviousResponseNotFoundError,
-  shouldInferResponsesPreviousResponseId,
   stripResponsesPreviousResponseId,
-  withResponsesPreviousResponseId,
 } from '../../transformers/openai/responses/continuation.js';
 import {
   buildCodexWebsocketHandshakeHeaders,
@@ -18,7 +17,6 @@ import {
 } from './codexWebsocketHeaders.js';
 import {
   clearCodexSessionResponseId,
-  getCodexSessionResponseId,
   rememberCodexSessionResponseId,
 } from './codexSessionResponseStore.js';
 import { createCodexWebsocketSessionStore } from './codexWebsocketSessionStore.js';
@@ -206,17 +204,6 @@ function clearSessionSocket(session: CodexWebsocketSession, socket: WebSocket): 
   session.socketUrl = null;
 }
 
-function buildContinuationAwareRuntimeBody(
-  sessionId: string,
-  body: Record<string, unknown>,
-): Record<string, unknown> {
-  const rememberedResponseId = getCodexSessionResponseId(sessionId);
-  if (!shouldInferResponsesPreviousResponseId(body, rememberedResponseId)) {
-    return body;
-  }
-  return withResponsesPreviousResponseId(body, rememberedResponseId);
-}
-
 async function ensureSessionSocket(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput,
@@ -298,7 +285,7 @@ async function sendSessionRequestAttempt(
   try {
     await new Promise<void>((resolve, reject) => {
       const payload = JSON.stringify(buildCodexWebsocketRequestBody(input.body));
-      input.onDispatch?.(input.recovered);
+      input.onDispatch?.(input.recovered, input.body);
       socket.send(payload, (error) => {
         if (error) reject(error);
         else resolve();
@@ -344,7 +331,8 @@ async function sendSessionRequest(
   session: CodexWebsocketSession,
   input: CodexWebsocketRuntimeSendInput,
 ): Promise<CodexWebsocketRuntimeResult> {
-  let currentBody = buildContinuationAwareRuntimeBody(session.sessionId, input.body);
+  const { continuation } = input;
+  let currentBody = prepareResponsesContinuation(input.body, session.sessionId, continuation?.turn);
   let previousResponseRecoveryTried = false;
 
   for (;;) {
@@ -356,9 +344,7 @@ async function sendSessionRequest(
       });
     } catch (error) {
       if (
-        previousResponseRecoveryTried
-        || !(error instanceof CodexWebsocketRuntimeError)
-        || error.outputStarted
+        !(error instanceof CodexWebsocketRuntimeError)
         || !isResponsesPreviousResponseNotFoundError({
           payload: error.payload ?? error.events[error.events.length - 1],
           rawErrText: error.message,
@@ -367,14 +353,12 @@ async function sendSessionRequest(
         throw error;
       }
 
-      const previousResponseRecovery = stripResponsesPreviousResponseId(currentBody);
-      if (!previousResponseRecovery.removed) {
-        throw error;
-      }
-
+      clearCodexSessionResponseId(session.sessionId, asTrimmedString(currentBody.previous_response_id));
+      if (previousResponseRecoveryTried || error.outputStarted) throw error;
+      const fullInput = responsesRecoveryInput(currentBody, continuation?.turn, input.body);
+      const retry = fullInput && continuation ? continuation.rebuild(fullInput) : currentBody;
+      currentBody = stripResponsesPreviousResponseId(retry).body;
       previousResponseRecoveryTried = true;
-      clearCodexSessionResponseId(session.sessionId);
-      currentBody = previousResponseRecovery.body;
     }
   }
 }

@@ -90,12 +90,12 @@ into <strong>one API Key, one endpoint</strong>, with automatic model discovery,
 
 The AI ecosystem is seeing a growing number of aggregation relay stations based on New API and similar projects. Managing balances, model lists, and API keys across multiple sites is scattered and time-consuming.
 
-**Metapi** acts as the **Meta-Aggregation Layer** on top of these relay stations, unifying multiple sites into **one endpoint (with configurable per-project downstream API Keys)** — all downstream tools (Cursor, Claude Code, Codex, Open WebUI, etc.) can seamlessly access all models. Supported upstream connections include:
+**Metapi** acts as the **Meta-Aggregation Layer** on top of these relay stations, unifying multiple sites into **one endpoint (with configurable per-project downstream API Keys)**. Compatible clients can use this endpoint to access the models their keys allow.
 
 - Aggregation panels: [New API](https://github.com/QuantumNous/new-api), [AnyRouter](https://anyrouter.top), and [Sub2API](https://github.com/Wei-Shaw/sub2api).
-- Compatible endpoints: OpenAI / Claude / Gemini APIs, `cliproxyapi` / CPA, [OpenRouter](https://openrouter.ai), [OrcaRouter](https://www.orcarouter.ai), [Cheaper Inference](https://cheaperinference.com), and [Nodecode](https://nodecode.ai/abliterated).
-- Official presets: Alibaba Cloud / Zhipu / Doubao Coding Plan, DeepSeek, Moonshot (Kimi), MiniMax, ModelScope, OpenRouter, OrcaRouter, Infinite Galaxy, Cheaper Inference, and Nodecode.
-- OAuth connections: Codex, Claude, and Antigravity.
+- Compatible endpoints include OpenAI / Claude / Gemini APIs, `cliproxyapi` / CPA, [OpenRouter](https://openrouter.ai), [OrcaRouter](https://docs.orcarouter.ai/integrations/overview), [Cheaper Inference](https://cheaperinference.com), and [Nodecode](https://nodecode.ai/docs/cyber-litellm).
+- Built-in presets cover DeepSeek, Kimi China and Global, MiniMax, ModelScope, OpenRouter, OrcaRouter, Infistar, Cheaper Inference, Nodecode, and coding plans from Alibaba Cloud, Zhipu, and Doubao. Personal coding plans are for individual use in tools supported by each provider. Selecting a preset does not grant permission to relay requests.
+- OAuth management lists Codex, Claude, and Antigravity. [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) prohibits third-party apps from offering Claude.ai sign-in or routing requests through personal subscriptions on users’ behalf. [Google’s Antigravity terms](https://antigravity.google/terms/) restrict credential use outside the official runtime and its use as a model proxy.
 
 For setup details, see [Upstream Integration](./docs/en/upstream-integration.md) and [OAuth Management](./docs/en/oauth.md).
 
@@ -230,7 +230,7 @@ Thank you to all our sponsors for supporting the project's long-term feature dev
 
 ### Unified Proxy Gateway
 
-- Compatible with **OpenAI** and **Claude** downstream formats, works with all mainstream clients
+- Supports **OpenAI** and **Claude** formats in clients that can direct requests to Metapi
 - Supports Responses / Chat Completions / Messages / Completions (Legacy) / Embeddings / Images / Models, plus standard `/v1/files`
 - Full SSE streaming support with automatic format conversion (OpenAI <-> Claude)
 
@@ -260,7 +260,7 @@ Thank you to all our sponsors for supporting the project's long-term feature dev
 | **Cheaper Inference** | `cheaperinference` | Official OpenAI-compatible gateway |
 | **Nodecode** | `nodecode` | Official OpenAI-compatible gateway |
 
-Adapters cover shared capabilities such as model discovery and proxy integration; balance access and token management are available only where the upstream exposes those APIs (OrcaRouter, Cheaper Inference, and Nodecode currently do not); login, check-in, and user-info flows vary by platform.
+Adapters cover model discovery and request forwarding. Metapi does not yet support balance queries or upstream token management for OrcaRouter, Cheaper Inference, or Nodecode. Login, check-in, and user information features vary by platform.
 
 ### Account & Token Management
 

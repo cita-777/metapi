@@ -1,7 +1,8 @@
 import { BALANCE_CNY_PER_USD } from '../shared/officialBalance.js';
 import 'dotenv/config';
+import { protocolRoutingModes } from '../shared/tokenRouteContract.js';
 import { stripTrailingSlashes } from '../shared/urlNormalization.js';
-import type { FastifyServerOptions } from 'fastify';
+import { LogController, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import { normalizePayloadRulesConfig } from './services/payloadRules.js';
 
 const DEFAULT_REQUEST_BODY_LIMIT = 20 * 1024 * 1024;
@@ -65,6 +66,7 @@ function parseListenHost(env: NodeJS.ProcessEnv): string {
 
 export function buildConfig(env: NodeJS.ProcessEnv) {
   const dataDir = env.DATA_DIR || './data';
+  const protocolRoutingMode = env.PROTOCOL_ROUTING_MODE?.trim().toLowerCase();
 
   return {
     workspaceName: (env.WORKSPACE_NAME || 'Metapi').trim() || 'Metapi',
@@ -145,6 +147,7 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     proxySessionChannelLeaseKeepaliveMs: Math.max(1_000, Math.trunc(parseNumber(env.PROXY_SESSION_CHANNEL_LEASE_KEEPALIVE_MS, 15_000))),
     codexUpstreamWebsocketEnabled: parseBoolean(env.CODEX_UPSTREAM_WEBSOCKET_ENABLED, false),
     responsesCompactFallbackToResponsesEnabled: parseBoolean(env.RESPONSES_COMPACT_FALLBACK_TO_RESPONSES_ENABLED, false),
+    protocolRoutingMode: protocolRoutingModes.find((mode) => mode === protocolRoutingMode) ?? 'default',
     disableCrossProtocolFallback: parseBoolean(env.DISABLE_CROSS_PROTOCOL_FALLBACK, false),
     proxyDebugTraceEnabled: parseBoolean(env.PROXY_DEBUG_TRACE_ENABLED, false),
     proxyDebugCaptureHeaders: parseBoolean(env.PROXY_DEBUG_CAPTURE_HEADERS, true),
@@ -186,11 +189,40 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
 
 export const config = buildConfig(process.env);
 
+// Fastify 在这些分支会把原始网址拼进消息或异常，绕过请求序列化。
+class ServerLogController extends LogController {
+  override routeNotFound(request: FastifyRequest) {
+    request.log.info({ req: request }, 'route not found');
+  }
+
+  override replyAlreadySent(_error: Error, request: FastifyRequest) {
+    request.log.warn({ req: request }, 'reply already sent');
+  }
+
+  override headersAlreadySent(_error: Error, request: FastifyRequest) {
+    request.log.warn({ req: request }, 'headers already sent');
+  }
+}
+
 export function buildFastifyOptions(
   appConfig: ReturnType<typeof buildConfig>,
 ): FastifyServerOptions {
   return {
-    logger: true,
+    logController: new ServerLogController(),
+    logger: {
+      serializers: {
+        req(request: FastifyRequest) {
+          return {
+            method: request.method,
+            url: request.url.split(/[?#]/, 1)[0],
+            version: request.headers['accept-version']?.toString(),
+            host: request.host,
+            remoteAddress: request.ip,
+            remotePort: request.socket?.remotePort,
+          };
+        },
+      },
+    },
     // Only honor forwarded headers from explicitly configured proxies.
     trustProxy: appConfig.trustedProxies.length > 0 ? appConfig.trustedProxies : false,
     bodyLimit: appConfig.requestBodyLimit,

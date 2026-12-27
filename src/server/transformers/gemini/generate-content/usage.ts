@@ -1,38 +1,69 @@
-import { asFiniteNumber } from '../../../shared/numbers.js';
+import { parseFiniteNumber } from '../../../shared/numbers.js';
 import { isRecord } from '../../../shared/values.js';
 import { createEmptyNormalizedUsage, mergeNormalizedUsage, type NormalizedUsage } from '../../shared/normalized.js';
-import { type GeminiGenerateContentAggregateState } from './aggregator.js';
 
-function isAggregateState(value: unknown): value is GeminiGenerateContentAggregateState {
-  return isRecord(value) && Array.isArray(value.parts) && isRecord(value.usage);
+export const geminiTokenFields = [
+  ['promptTokenCount', 'prompt_token_count'],
+  ['toolUsePromptTokenCount', 'tool_use_prompt_token_count'],
+  ['candidatesTokenCount', 'candidates_token_count'],
+  ['thoughtsTokenCount', 'thoughts_token_count'],
+  ['cachedContentTokenCount', 'cached_content_token_count'],
+  ['totalTokenCount', 'total_token_count'],
+] as const;
+
+export type GeminiUsageSummary = Partial<Record<typeof geminiTokenFields[number][0], number>>;
+
+// Gemini 按分项上报累计快照。只替换实际出现的有效计数，保留显式的零。
+export function applyGeminiUsageSummary(usage: GeminiUsageSummary, payload: unknown): boolean {
+  if (!isRecord(payload)) return false;
+  const metadata = payload.usageMetadata === undefined ? payload.usage_metadata : payload.usageMetadata;
+  if (!isRecord(metadata)) return false;
+  let recognized = false;
+  for (const [key, alias] of geminiTokenFields) {
+    const raw = metadata[key] === undefined ? metadata[alias] : metadata[key];
+    if (raw === undefined) continue;
+    recognized = true;
+    const value = parseFiniteNumber(raw);
+    if (value !== undefined && value >= 0) usage[key] = Math.round(value);
+  }
+  return recognized;
 }
 
-export function extractGeminiUsage(payload: unknown): NormalizedUsage {
-  const usageMetadata = isAggregateState(payload)
-    ? payload.usage
-    : (isRecord(payload) && isRecord(payload.usageMetadata) ? payload.usageMetadata : null);
-
-  if (!usageMetadata) {
-    return createEmptyNormalizedUsage();
+// 空快照表示 Gemini 没有上报用量，不能再到候选、工具参数里找计数。
+export function readGeminiUsageSummary(payload: unknown): GeminiUsageSummary | undefined {
+  const inner = isRecord(payload) && Array.isArray(payload.response) ? payload.response : payload;
+  const summary: GeminiUsageSummary = {};
+  let gemini = false;
+  for (const frame of Array.isArray(inner) ? inner : [inner]) {
+    if (!isRecord(frame)) continue;
+    const item = isRecord(frame.response) ? frame.response : frame;
+    if (applyGeminiUsageSummary(summary, item) || Array.isArray(item.candidates)) gemini = true;
   }
+  return gemini ? summary : undefined;
+}
 
-  const promptTokens = asFiniteNumber(usageMetadata.promptTokenCount, null) ?? 0;
-  const candidatesTokenCount = asFiniteNumber(usageMetadata.candidatesTokenCount, null) ?? 0;
-  const thoughtsTokenCount = asFiniteNumber(usageMetadata.thoughtsTokenCount, null) ?? 0;
-  const completionTokens = candidatesTokenCount + thoughtsTokenCount;
-  const totalTokens = asFiniteNumber(usageMetadata.totalTokenCount, null) ?? (promptTokens + completionTokens);
-  const cachedTokens = asFiniteNumber(usageMetadata.cachedContentTokenCount, null) ?? 0;
-  const reasoningTokens = thoughtsTokenCount;
-
+export function normalizeGeminiUsage(usage: GeminiUsageSummary) {
+  // 提示数已含缓存，工具执行后回给模型的提示另计。思考与候选分别上报。
+  const promptTokens = (usage.promptTokenCount ?? 0) + (usage.toolUsePromptTokenCount ?? 0);
+  const reasoningTokens = usage.thoughtsTokenCount ?? 0;
+  const completionTokens = (usage.candidatesTokenCount ?? 0) + reasoningTokens;
+  const cachedTokens = usage.cachedContentTokenCount ?? 0;
   return {
     promptTokens,
     completionTokens,
-    totalTokens,
+    totalTokens: Math.max(usage.totalTokenCount ?? 0, promptTokens + completionTokens),
     cachedTokens,
     cacheReadTokens: cachedTokens,
     cacheCreationTokens: 0,
     reasoningTokens,
   };
+}
+
+export function extractGeminiUsage(payload: unknown): NormalizedUsage {
+  const summary = isRecord(payload) && Array.isArray(payload.parts) && isRecord(payload.usage)
+    ? payload.usage
+    : readGeminiUsageSummary(payload);
+  return summary ? normalizeGeminiUsage(summary) : createEmptyNormalizedUsage();
 }
 
 export const geminiGenerateContentUsage = {

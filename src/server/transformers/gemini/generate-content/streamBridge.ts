@@ -1,8 +1,8 @@
 import { unwrapGeminiCliPayload } from './cliBridge.js';
+import { applyGeminiUsageSummary } from './usage.js';
 import { asNonEmptyString, isRecord } from '../../../shared/values.js';
 import {
   applyGeminiGenerateContentAggregate,
-  applyGeminiUsageSummary,
   createGeminiGenerateContentAggregateState,
   indexedGeminiCandidates,
   type GeminiGenerateContentAggregateState,

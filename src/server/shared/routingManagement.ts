@@ -1,3 +1,5 @@
+import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
+
 export type RoutingStrategy = 'weighted' | 'round_robin' | 'stable_first';
 export type RoutingPreset = 'balanced' | 'stable' | 'cost';
 export type RoutingWeights = {
@@ -107,6 +109,7 @@ export type RouteDraftPreview = {
     }>;
   };
   model: string;
+  protocol?: ConversationProtocol;
   iterations: number;
   seed?: number;
 };

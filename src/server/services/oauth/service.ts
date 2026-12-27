@@ -1215,8 +1215,9 @@ export async function deleteOauthConnection(accountId: number) {
   if (!normalizedOauth) {
     throw new Error('该连接不是 OAuth 管理账号');
   }
+  const sourceIds = await routeRefreshWorkflow.listOwnerSourceRouteIds({ accountId });
   await db.delete(schema.accounts).where(eq(schema.accounts.id, accountId)).run();
-  await routeRefreshWorkflow.rebuildRoutesOnly();
+  await routeRefreshWorkflow.rebuildRoutesOnly({ deletedOwnerSourceIds: new Set(sourceIds) });
   return { success: true };
 }
 
@@ -1528,7 +1529,11 @@ export async function refreshOauthAccessToken(
       || !original || original.identityRevision !== account.identityRevision || original.siteId !== account.siteId) throw error;
     const previous = getOauthInfoFromAccount(original);
     if (previous?.provider === 'codex' && previous.refreshToken === oauth.refreshToken && !codexAccountsConflict(oauth, previous)) {
-      attempt.rollback.account = withRenewedCredentials(original, refreshed.accessToken, buildRefreshedOauth(original, previous));
+      try {
+        attempt.rollback.account = withRenewedCredentials(original, refreshed.accessToken, buildRefreshedOauth(original, previous));
+      } catch {
+        // 换新主体不匹配时保留原快照，仍向旧请求报告代次冲突。
+      }
     }
     throw error;
   });

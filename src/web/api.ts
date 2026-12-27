@@ -4,7 +4,7 @@ import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, parseContract, type RecordQuery } from './domain/operationsContracts';
 import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
-import type { RouteDecision } from '../shared/tokenRouteContract';
+import type { ProtocolRoutingMode, RouteDecision } from '../shared/tokenRouteContract';
 import type { RouteSummary, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 import type { ModelsMarketplaceResponse } from '../shared/modelsMarketplace';
@@ -281,6 +281,7 @@ export type RuntimeSettingsPayload = {
   modelAvailabilityProbeEnabled?: boolean;
   codexUpstreamWebsocketEnabled?: boolean;
   responsesCompactFallbackToResponsesEnabled?: boolean;
+  protocolRoutingMode?: ProtocolRoutingMode;
   disableCrossProtocolFallback?: boolean;
   proxySessionChannelConcurrencyLimit?: number;
   proxySessionChannelQueueWaitMs?: number;

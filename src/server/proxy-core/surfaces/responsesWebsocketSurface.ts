@@ -1,4 +1,7 @@
-import { buildForcedChannelUnavailableMessage, withConversationProtocol } from '../channelSelection.js';
+import {
+  buildForcedChannelUnavailableMessage, getTesterForcedChannelId, TESTER_FORCED_CHANNEL_HEADER,
+  TESTER_REQUEST_HEADER, withConversationProtocol,
+} from '../channelSelection.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
@@ -23,13 +26,23 @@ import { tokenRouter } from '../../services/tokenRouter.js';
 import { buildOauthProviderHeaders } from '../../services/oauth/service.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
+import {
+  collectResponsesHistoryItem,
+  extractResponsesTerminalResponseId,
+  isResponsesPreviousResponseNotFoundError,
+  stripResponsesPreviousResponseId,
+} from '../../transformers/openai/responses/continuation.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { config } from '../../config.js';
 import { awaitRequestOperation, createLogicalRequestLifecycle, getCurrentRequestLifecycle, LogicalRequestError, runWithLogicalRequest, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
-import { runProxyBestEffort } from '../proxyAccounting.js';
+import { runProxyBestEffort, writeSurfaceProxyLog } from '../proxyAccounting.js';
 import { recordMeteredSurfaceOutcome, writeNoChannelProxyLog } from './sharedSurface.js';
+import {
+  finishWebsocketTurn, isFirstWebsocketTurn, prepareWebsocketTurn, PreviousResponseNotFoundError,
+  waitForResponsesReplay, websocketInputIfIdLost, type ConversationHistory, type WebsocketTurn, type WebsocketTurnResult as TurnResult,
+} from '../responsesContinuation.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
 
 const RESPONSES_WEBSOCKET_MODE_HEADER = 'x-metapi-responses-websocket-mode';
@@ -107,11 +120,15 @@ function selectedChannelSupportsCodexWebsocketTransport(
   return true;
 }
 
-function selectedChannelSupportsIncrementalInput(
+function incrementalSessionKey(
   selectedChannel: SelectedChannel | null,
   requestModel: string,
-): boolean {
-  return selectedChannelSupportsCodexWebsocketTransport(selectedChannel, requestModel);
+  sessionId: string,
+): string | null {
+  if (!selectedChannel || !selectedChannelSupportsCodexWebsocketTransport(selectedChannel, requestModel)) return null;
+  return buildCodexSessionResponseStoreKey({
+    sessionId, siteId: selectedChannel.site.id, accountId: selectedChannel.account.id, channelId: selectedChannel.channel.id,
+  });
 }
 
 function unwrapCodexWebsocketRuntimeError(error: unknown): CodexWebsocketRuntimeError {
@@ -139,43 +156,18 @@ function cloneJsonObject<T>(value: T): T {
   return structuredClone(value);
 }
 
-function toResponseInputArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? cloneJsonObject(value) : [];
-}
-
-function validateTurn(parsed: Record<string, unknown>, lastRequest: Record<string, unknown> | null): string | null {
+function validateTurn(parsed: Record<string, unknown>, history: ConversationHistory | null): string | null {
   const type = asTrimmedString(parsed.type);
   if (type !== 'response.create' && type !== 'response.append') return `unsupported websocket request type: ${type || 'unknown'}`;
-  if (!lastRequest) {
+  if (isFirstWebsocketTurn(history)) {
     if (type !== 'response.create') return 'websocket request received before response.create';
-    if (!asTrimmedString(parsed.model)) return 'missing model in response.create request';
-  } else if (!Array.isArray(parsed.input)) {
-    return 'websocket request requires array field: input';
+    if (!asTrimmedString(parsed.model) && !asTrimmedString(history?.model)) return 'missing model in response.create request';
+    if (parsed.input === undefined) return null;
+  }
+  if (typeof parsed.input !== 'string' && !Array.isArray(parsed.input)) {
+    return 'websocket request input must be a string or an array';
   }
   return null;
-}
-
-function normalizeResponsesWebsocketRequest(
-  parsed: Record<string, unknown>,
-  lastRequest: Record<string, unknown> | null,
-  lastResponseOutput: unknown[],
-  supportsIncrementalInput: boolean,
-) {
-  const next = cloneJsonObject(parsed);
-  delete next.type;
-  next.stream = true;
-  if (!lastRequest) {
-    if (!supportsIncrementalInput && parsed.generate === false) delete next.generate;
-    if (!Array.isArray(next.input)) next.input = [];
-  } else {
-    if (!('model' in next) && typeof lastRequest.model === 'string') next.model = lastRequest.model;
-    if (!('instructions' in next) && lastRequest.instructions !== undefined) next.instructions = cloneJsonObject(lastRequest.instructions);
-    if (!supportsIncrementalInput || parsed.type !== 'response.create' || !asTrimmedString(parsed.previous_response_id)) {
-      delete next.previous_response_id;
-      next.input = [...toResponseInputArray(lastRequest.input), ...cloneJsonObject(lastResponseOutput), ...toResponseInputArray(next.input)];
-    }
-  }
-  return { request: next, nextRequestSnapshot: cloneJsonObject(next) };
 }
 
 function sendFrame(socket: WebSocket, payload: unknown): Promise<void> {
@@ -242,8 +234,11 @@ function synthesizePrewarmResponsePayloads(request: Record<string, unknown>) {
 }
 
 function createOutputCollector() {
-  const outputByIndex = new Map<number, unknown>();
+  const outputByIndex = new Map<number, Record<string, unknown>>();
   let completedOutput: unknown[] | null = null;
+  let completed = false;
+  let previousResponseNotFound = false;
+  let responseId: string | null = null;
   const fallbackStatusForType = (type: string): string => {
     if (type === 'response.completed') return 'completed';
     if (type === 'response.failed') return 'failed';
@@ -253,17 +248,18 @@ function createOutputCollector() {
   function accept(payload: unknown) {
     if (!isRecord(payload)) return;
     const type = asTrimmedString(payload.type);
-    if ((type === 'response.output_item.added' || type === 'response.output_item.done')
-      && Number.isInteger(payload.output_index)
-      && payload.item !== undefined) {
-      outputByIndex.set(Number(payload.output_index), cloneJsonObject(payload.item));
-      return;
+    if (type === 'error' || type === 'response.failed' || type === 'response.incomplete') {
+      previousResponseNotFound = isResponsesPreviousResponseNotFoundError({ payload });
     }
-    if (
-      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
-      && isRecord(payload.response)
-      && Array.isArray(payload.response.output)
-    ) {
+    const terminal = type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed';
+    if (!type || terminal || type === 'error') {
+      const status = asTrimmedString(isRecord(payload.response) ? payload.response.status : payload.status);
+      completed = type === 'response.completed' ? !status || status === 'completed' : !type && status === 'completed';
+      responseId = extractResponsesTerminalResponseId(payload);
+    } else {
+      collectResponsesHistoryItem(outputByIndex, type, payload);
+    }
+    if (terminal && isRecord(payload.response) && Array.isArray(payload.response.output)) {
       const terminalOutput = cloneJsonObject(payload.response.output);
       if (terminalOutput.length > 0 || outputByIndex.size === 0) {
         completedOutput = terminalOutput;
@@ -271,7 +267,7 @@ function createOutputCollector() {
       return;
     }
     if (
-      (type === 'response.completed' || type === 'response.incomplete' || type === 'response.failed')
+      terminal
       && isRecord(payload.response)
       && typeof payload.response.output_text === 'string'
       && payload.response.output_text.trim()
@@ -312,9 +308,12 @@ function createOutputCollector() {
 
   return {
     accept,
-    output: () => completedOutput ?? [...outputByIndex.entries()]
-      .sort((left, right) => left[0] - right[0])
-      .map(([, value]) => value),
+    result: (): TurnResult => ({
+      completed, responseId, previousResponseNotFound,
+      output: completedOutput ?? [...outputByIndex.entries()]
+        .sort((left, right) => left[0] - right[0])
+        .map(([, item]) => completed && item.status === 'in_progress' ? { ...item, status: 'completed' } : item),
+    }),
   };
 }
 
@@ -325,7 +324,7 @@ async function forwardResponsesRequestViaHttp(input: {
   payload: Record<string, unknown>;
   preserveIncrementalMode: boolean;
   authToken: string;
-}): Promise<unknown[] | null> {
+}): Promise<TurnResult | null> {
   const injectHeaders: Record<string, string | string[]> = {
     ...buildInjectHeaders(input.headers),
     authorization: `Bearer ${input.authToken}`,
@@ -355,6 +354,12 @@ async function forwardResponsesRequestViaHttp(input: {
       payload = null;
     }
     if (!ok || payload === null) {
+      if (response.statusCode === 400 && lifecycle?.websocketFallback
+        && isRecord(payload) && isRecord(payload.error) && payload.error.code === 'previous_response_not_found') {
+        const error = new PreviousResponseNotFoundError();
+        error.logged = lifecycle.websocketFallback.continuationFailureLogged ?? false;
+        throw error;
+      }
       await awaitRequestOperation(() => writeResponsesWebsocketError(input.socket, ok ? 502 : response.statusCode,
         ok ? 'Unexpected non-JSON websocket proxy response' : response.statusMessage || 'Upstream error', payload));
       lifecycle?.terminate('upstream_error');
@@ -362,7 +367,7 @@ async function forwardResponsesRequestViaHttp(input: {
     }
     output.accept(payload);
     await awaitRequestOperation(() => sendFrame(input.socket, payload));
-    return output.output();
+    return output.result();
   }
 
   let rest = '';
@@ -379,12 +384,16 @@ async function forwardResponsesRequestViaHttp(input: {
         continue;
       }
       if (!isRecord(payload)) continue;
-      output.accept(payload);
-      if (payload.type === 'response.completed') terminal = 'completed';
-      if (payload.type === 'error' || payload.type === 'response.failed' || payload.type === 'response.incomplete') {
+      const frame = lifecycle?.websocketFallback?.previousResponseNotFound
+        && (payload.type === 'response.failed' || payload.type === 'error')
+        ? { type: 'error', status: 400, ...new PreviousResponseNotFoundError().payload }
+        : payload;
+      output.accept(frame);
+      if (frame.type === 'response.completed') terminal = 'completed';
+      if (frame.type === 'error' || frame.type === 'response.failed' || frame.type === 'response.incomplete') {
         terminal = 'upstream_error';
       }
-      await awaitRequestOperation(() => sendFrame(input.socket, payload));
+      await awaitRequestOperation(() => sendFrame(input.socket, frame));
     }
   }
   throwIfRequestTerminated();
@@ -392,7 +401,7 @@ async function forwardResponsesRequestViaHttp(input: {
     await awaitRequestOperation(() => writeResponsesWebsocketError(input.socket, 408, 'stream closed before response.completed'));
   }
   lifecycle?.terminate(terminal ?? 'upstream_error');
-  return output.output();
+  return output.result();
 }
 
 function buildInjectHeaders(source: IncomingMessage['headers']): Record<string, string | string[]> {
@@ -436,8 +445,10 @@ async function forwardCodexWebsocketTurn(input: {
   downstreamHeaders: Record<string, unknown>;
   sessionId: string;
   runtimeSessionKey: string;
+  turn: WebsocketTurn;
+  onDispatch: (body: Record<string, unknown>) => void;
   downstreamKeyId: number | null;
-}): Promise<unknown[] | null> {
+}): Promise<TurnResult | null> {
   const { selected, requestModel, socket, downstreamHeaders, downstreamKeyId } = input;
   const modelActual = selected.actualModel || requestModel;
   const providerHeaders = buildOauthProviderHeaders({ account: selected.account, downstreamHeaders });
@@ -451,13 +462,18 @@ async function forwardCodexWebsocketTurn(input: {
   let failure: string | undefined;
   let httpStatus = 200;
   let fallback = false;
+  let continuationError: PreviousResponseNotFoundError | undefined;
 
-  async function forward(event: Record<string, unknown>) {
-    firstByteLatencyMs ??= Date.now() - startedAt;
+  function captureUsage(event: Record<string, unknown>) {
     if (hasProxyUsagePayload(event)) {
       upstreamUsagePresent = true;
       parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(event));
     }
+  }
+
+  async function forward(event: Record<string, unknown>) {
+    firstByteLatencyMs ??= Date.now() - startedAt;
+    captureUsage(event);
     output.accept(event);
     if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') {
       failure ??= asTrimmedString(event.type);
@@ -467,28 +483,49 @@ async function forwardCodexWebsocketTurn(input: {
 
   try {
     const result = await runWithSiteApiEndpointPool(selected.site, async (target) => {
-      const prepared = buildUpstreamEndpointRequest({
+      const prepare = (body: Record<string, unknown>) => buildUpstreamEndpointRequest({
         endpoint: 'responses', modelName: modelActual, stream: true, tokenValue: selected.tokenValue,
         siteId: selected.site.id,
-        sitePlatform: selected.site.platform, siteUrl: target.baseUrl, openaiBody: input.body,
-        downstreamFormat: 'responses', responsesOriginalBody: input.body, downstreamHeaders,
+        sitePlatform: selected.site.platform, siteUrl: target.baseUrl, openaiBody: body,
+        downstreamFormat: 'responses', responsesOriginalBody: body, downstreamHeaders,
         providerHeaders, codexExplicitSessionId: input.sessionId,
       });
+      let prepared = prepare(input.body);
+      const fullInput = websocketInputIfIdLost(input.turn, prepared.body);
+      if (fullInput) {
+        prepared = prepare({ ...stripResponsesPreviousResponseId(input.body).body, input: fullInput });
+        prepared.body = stripResponsesPreviousResponseId(prepared.body).body;
+      }
       const source = selected.sourceSnapshot;
       upstreamPath = prepared.path;
       try {
         return await input.runtime.sendRequest({
           sessionId: input.runtimeSessionKey,
+          continuation: {
+            turn: input.turn,
+            rebuild: (items) => prepare({ ...input.body, input: items }).body,
+          },
           requestUrl: `${stripTrailingSlashes(target.baseUrl)}${prepared.path}`,
           headers: prepared.headers,
           body: prepared.body,
           credentialRevision: source && [source.accountIdentityRevision, source.tokenId, source.tokenRevision].join('/'),
-          onDispatch: (recovered) => lifecycle?.websocketTrace?.websocket(prepared.path, recovered ? 'previous_response' : undefined),
+          onDispatch: (recovered, body) => {
+            input.onDispatch(body);
+            lifecycle?.websocketTrace?.websocket(prepared.path, recovered ? 'previous_response' : undefined);
+          },
           onIntermediateEvent: forward,
         });
       } catch (error) {
         throwIfRequestTerminated();
+        if (error instanceof PreviousResponseNotFoundError) throw error;
         const runtimeError = unwrapCodexWebsocketRuntimeError(error);
+        // 已发出部分输出或恢复后再次缺失时，运行时不会再重发。
+        if ((!runtimeError.outputStarted || !input.turn.base?.complete)
+          && isResponsesPreviousResponseNotFoundError({ payload: runtimeError.payload, rawErrText: runtimeError.message })) {
+          // 客户端只收到补发提示，未转发的失败终帧仍可能上报本轮用量。
+          for (const event of runtimeError.events) captureUsage(event);
+          throw new PreviousResponseNotFoundError();
+        }
         // 已经交付部分输出时，地址池不能重新派发该 turn。
         if (runtimeError.outputStarted) return runtimeError;
         throw new SiteApiEndpointRequestError(runtimeError.message, { status: runtimeError.status, cause: runtimeError });
@@ -497,6 +534,12 @@ async function forwardCodexWebsocketTurn(input: {
     if (result instanceof CodexWebsocketRuntimeError) throw result;
     for (const event of result.events) await forward(event);
   } catch (error) {
+    if (error instanceof PreviousResponseNotFoundError) {
+      continuationError = error;
+      failure = error.message;
+      httpStatus = 400;
+      throw error;
+    }
     const runtimeError = unwrapCodexWebsocketRuntimeError(error);
     failure = runtimeError.message;
     httpStatus = runtimeError.status || 408;
@@ -517,7 +560,8 @@ async function forwardCodexWebsocketTurn(input: {
   } finally {
     if (upstreamPath && !fallback) {
       lifecycle?.terminate(failure ? 'upstream_error' : 'completed');
-      if (failure && failure !== 'response.incomplete' && !lifecycle?.signal.aborted) {
+      if (failure && !continuationError && !output.result().previousResponseNotFound
+        && failure !== 'response.incomplete' && !lifecycle?.signal.aborted) {
         await runProxyBestEffort('responses', 'record channel failure', () => tokenRouter.recordFailure(selected.channel.id, {
           status: httpStatus, errorText: failure, modelName: modelActual,
         }, selected.account.id, selected.sourceSnapshot));
@@ -533,9 +577,10 @@ async function forwardCodexWebsocketTurn(input: {
           if (downstreamKeyId !== null) await recordManagedKeyCostUsage(downstreamKeyId, cost);
         },
       });
+      if (continuationError) continuationError.logged = true;
     }
   }
-  return output.output();
+  return output.result();
 }
 
 export async function handleResponsesWebsocketConnection(
@@ -545,15 +590,22 @@ export async function handleResponsesWebsocketConnection(
   authContext: ResponsesWebsocketAuthContext,
   codexWebsocketRuntime: ResponsesRuntime,
 ) {
-  const headers = withoutConnectionHeaders(request.headers);
+  const headers = { ...withoutConnectionHeaders(request.headers) };
+  const forcedChannelId = getTesterForcedChannelId({
+    headers, originalHeaders: request.headers, clientIp: request.socket.remoteAddress,
+  });
+  // 内部 HTTP 请求来自回环地址，测试头只能按原握手来源校验。
+  if (forcedChannelId === null) {
+    delete headers[TESTER_REQUEST_HEADER];
+    delete headers[TESTER_FORCED_CHANNEL_HEADER];
+  }
   const websocketSessionId = headerValueToString(headers['session-id'])
     || headerValueToString(headers['session_id'])
     || headerValueToString(headers['conversation-id'])
     || headerValueToString(headers['conversation_id'])
     || randomUUID();
   const runtimeSessionKeys = new Set<string>();
-  let lastRequest: Record<string, unknown> | null = null;
-  let lastResponseOutput: unknown[] = [];
+  let history: ConversationHistory | null = null;
   let selectedChannel: SelectedChannel | null = null;
 
   socket.once('close', () => {
@@ -585,7 +637,7 @@ export async function handleResponsesWebsocketConnection(
         return;
       }
 
-      const requestModel = asTrimmedString(parsed.model) || asTrimmedString(lastRequest?.model);
+      const requestModel = asTrimmedString(parsed.model) || asTrimmedString(history?.model);
       if (requestModel && !await isModelAllowedByPolicyOrAllowedRoutes(requestModel, currentAuth.policy)) {
         await writeResponsesWebsocketError(socket, 403, 'model is not allowed for this downstream key');
         return;
@@ -608,7 +660,7 @@ export async function handleResponsesWebsocketConnection(
       }
       parsed.service_tier = serviceTierPolicy.body.service_tier;
       if (serviceTierPolicy.body.service_tier === undefined) delete parsed.service_tier;
-      const invalid = validateTurn(parsed, lastRequest);
+      const invalid = validateTurn(parsed, history);
       if (invalid) {
         await writeResponsesWebsocketError(socket, 400, invalid);
         return;
@@ -620,28 +672,41 @@ export async function handleResponsesWebsocketConnection(
       }
 
       const policy = withConversationProtocol(currentAuth.policy, 'responses');
-      if (!lastRequest && parsed.generate === false) {
-        const requestStartedAtMs = Date.now();
-        const preview = await tokenRouter.previewSelectedChannel(requestModel, policy).catch(() => null);
-        if (!preview && policy.protocolRouting?.mode === 'strict') {
-          const message = buildForcedChannelUnavailableMessage(null, policy.protocolRouting);
-          const downstreamPath = '/v1/responses';
-          await writeNoChannelProxyLog({
-            warningScope: 'responses', downstreamPath, downstreamTransport: 'websocket',
-            modelRequested: requestModel, retryCount: 0, requestStartedAtMs, errorMessage: message,
-            isStream: true, downstreamApiKeyId: currentAuth.key?.id ?? null,
-            clientContext: detectDownstreamClientContext({ downstreamPath, headers, body: parsed }),
-          });
-          await writeResponsesWebsocketError(socket, 503, message);
-          return;
+      const selectForTurn = async (preview = false) => {
+        if (forcedChannelId !== null) {
+          return tokenRouter.selectPreferredChannel(requestModel, forcedChannelId, policy, [], { forced: true, preview });
         }
-        if (!selectedChannelSupportsIncrementalInput(preview, requestModel)) {
-          const normalized = normalizeResponsesWebsocketRequest(parsed, null, [], false);
-          lastRequest = normalized.nextRequestSnapshot;
-          lastResponseOutput = [];
-          for (const payload of synthesizePrewarmResponsePayloads(normalized.request)) {
-            await awaitRequestOperation(() => sendFrame(socket, payload));
-          }
+        if (preview) return tokenRouter.previewSelectedChannel(requestModel, policy);
+        const preferred = selectedChannel && selectedChannelModelMatches(selectedChannel, requestModel)
+          ? await tokenRouter.selectPreferredChannel(requestModel, selectedChannel.channel.id, policy)
+          : null;
+        return preferred ?? (requestModel ? tokenRouter.selectChannel(requestModel, policy) : null);
+      };
+      const reportUnavailable = async (requestStartedAtMs: number) => {
+        const message = buildForcedChannelUnavailableMessage(forcedChannelId, policy.protocolRouting);
+        const downstreamPath = '/v1/responses';
+        await writeNoChannelProxyLog({
+          warningScope: 'responses', downstreamPath, downstreamTransport: 'websocket',
+          modelRequested: requestModel, retryCount: 0, requestStartedAtMs, errorMessage: message,
+          isStream: true, downstreamApiKeyId: currentAuth.key?.id ?? null,
+          clientContext: detectDownstreamClientContext({ downstreamPath, headers, body: parsed }),
+        });
+        await awaitRequestOperation(() => writeResponsesWebsocketError(socket, 503, message));
+        getCurrentRequestLifecycle()?.terminate('upstream_error');
+      };
+      if (isFirstWebsocketTurn(history) && parsed.generate === false) {
+        const requestStartedAtMs = Date.now();
+        const preview = await selectForTurn(true).catch(() => null);
+        if (!preview && (forcedChannelId !== null || policy.protocolRouting?.mode === 'strict')) {
+          return await reportUnavailable(requestStartedAtMs);
+        }
+        if (!selectedChannelSupportsCodexWebsocketTransport(preview, requestModel)) {
+          const turn = prepareWebsocketTurn(parsed, history, null);
+          const frames = synthesizePrewarmResponsePayloads(turn.request);
+          for (const payload of frames) await awaitRequestOperation(() => sendFrame(socket, payload));
+          history = finishWebsocketTurn(history, turn, {
+            output: [], completed: true, responseId: frames[0].response.id, previousResponseNotFound: false,
+          }, null, '');
           return;
         }
       }
@@ -667,24 +732,31 @@ export async function handleResponsesWebsocketConnection(
       };
       socket.once('close', onClientClose);
       lifecycle.signal.addEventListener('abort', onAbort, { once: true });
+      const requestStartedAtMs = Date.now();
+      const previous = history;
+      const previousChannel = selectedChannel;
+      let selected: SelectedChannel | null = selectedChannel;
+      let actualSessionKey: string | null = null;
+      const waitForReplay = () => {
+        history = waitForResponsesReplay(previous, parsed, actualSessionKey);
+        selectedChannel = isFirstWebsocketTurn(previous) ? selected : previousChannel;
+      };
       try {
         await runWithLogicalRequest(lifecycle, async () => {
-          // 每个 turn 重新校验可用渠道与凭据，同时优先保留可用的上一个会话渠道。
-          const preferred = selectedChannel && selectedChannelModelMatches(selectedChannel, requestModel)
-            ? await tokenRouter.selectPreferredChannel(requestModel, selectedChannel.channel.id, policy)
-            : null;
-          selectedChannel = preferred ?? (requestModel ? await tokenRouter.selectChannel(requestModel, policy) : null);
+          selected = await selectForTurn();
           throwIfRequestTerminated();
+          if (!selected && forcedChannelId !== null) return reportUnavailable(requestStartedAtMs);
 
-          const supportsIncrementalInput = selectedChannelSupportsIncrementalInput(selectedChannel, requestModel);
-          const normalized = normalizeResponsesWebsocketRequest(parsed, lastRequest, lastResponseOutput, supportsIncrementalInput);
+          const sessionKey = incrementalSessionKey(selected, requestModel, websocketSessionId);
+          const initialTurn = prepareWebsocketTurn(parsed, previous, sessionKey);
+          let turn = initialTurn;
           const selectedServiceTierPolicy = applyOpenAiServiceTierPolicy({
-            body: normalized.request,
+            body: turn.request,
             context: {
               requestedModel: requestModel,
-              actualModel: asTrimmedString(selectedChannel?.actualModel),
-              sitePlatform: asTrimmedString(selectedChannel?.site?.platform),
-              accountType: getOauthInfoFromAccount(selectedChannel?.account)?.planType,
+              actualModel: asTrimmedString(selected?.actualModel),
+              sitePlatform: asTrimmedString(selected?.site?.platform),
+              accountType: getOauthInfoFromAccount(selected?.account)?.planType,
             },
             rules: getServiceTierPolicyRules(),
           });
@@ -697,58 +769,66 @@ export async function handleResponsesWebsocketConnection(
             );
             return;
           }
-          normalized.request = selectedServiceTierPolicy.body;
-          normalized.nextRequestSnapshot = {
-            ...normalized.nextRequestSnapshot,
-            service_tier: selectedServiceTierPolicy.body.service_tier,
+          // 每次重发都可能改变 ID。只根据最后实际发送的正文提交本轮历史。
+          let sentPreviousId = '';
+          const onDispatch = (body: Record<string, unknown>) => {
+            sentPreviousId = asTrimmedString(body.previous_response_id);
           };
-          if (selectedServiceTierPolicy.body.service_tier === undefined) {
-            delete normalized.nextRequestSnapshot.service_tier;
-          }
-          lastRequest = normalized.nextRequestSnapshot;
-
-          const codexWebsocketChannel = supportsIncrementalInput ? selectedChannel : null;
-
-          if (codexWebsocketChannel) {
-            lifecycle.websocketTrace?.selectChannel(codexWebsocketChannel);
+          let result: TurnResult | null = null;
+          actualSessionKey = sessionKey;
+          if (sessionKey && selected) {
+            lifecycle.websocketTrace?.selectChannel(selected);
             const downstreamHeaders: Record<string, unknown> = {
               ...headers,
               [RESPONSES_WEBSOCKET_TRANSPORT_HEADER]: '1',
-              ...(supportsIncrementalInput ? { [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental' } : {}),
+              [RESPONSES_WEBSOCKET_MODE_HEADER]: 'incremental',
             };
-            const runtimeSessionKey = buildCodexSessionResponseStoreKey({
-              sessionId: websocketSessionId,
-              siteId: codexWebsocketChannel.site.id,
-              accountId: codexWebsocketChannel.account.id,
-              channelId: codexWebsocketChannel.channel.id,
+            runtimeSessionKeys.add(sessionKey);
+            result = await forwardCodexWebsocketTurn({
+              runtime: codexWebsocketRuntime, socket, selected,
+              requestModel, body: selectedServiceTierPolicy.body, downstreamHeaders,
+              sessionId: websocketSessionId, runtimeSessionKey: sessionKey, turn, onDispatch,
+              downstreamKeyId: lifecycle.auth?.keyId ?? null,
             });
-            runtimeSessionKeys.add(runtimeSessionKey);
-            const output = await forwardCodexWebsocketTurn({
-              runtime: codexWebsocketRuntime, socket, selected: codexWebsocketChannel,
-              requestModel, body: normalized.request, downstreamHeaders,
-              sessionId: websocketSessionId, runtimeSessionKey, downstreamKeyId: lifecycle.auth?.keyId ?? null,
-            });
-            if (output !== null) {
-              lastResponseOutput = output;
-              return;
-            }
           }
 
-          const forwarded = await forwardResponsesRequestViaHttp({
-            app,
-            socket,
-            headers,
-            payload: normalized.request,
-            preserveIncrementalMode: supportsIncrementalInput,
-            authToken: currentAuth.token,
-          });
-          if (forwarded) {
-            lastResponseOutput = forwarded;
+          if (!result) {
+            selected = null;
+            actualSessionKey = null;
+            lifecycle.websocketFallback = {
+              clientBody: parsed, onDispatch,
+              selectChannel(channel) {
+                selected = channel;
+                actualSessionKey = sessionKey && incrementalSessionKey(channel, requestModel, websocketSessionId);
+                turn = actualSessionKey === sessionKey ? initialTurn : prepareWebsocketTurn(parsed, previous, actualSessionKey);
+                return turn;
+              },
+            };
+            result = await forwardResponsesRequestViaHttp({
+              app, socket, headers, payload: selectedServiceTierPolicy.body,
+              preserveIncrementalMode: !!sessionKey, authToken: currentAuth.token,
+            });
           }
+          if (result?.previousResponseNotFound) return waitForReplay();
+          history = finishWebsocketTurn(previous, turn, result, actualSessionKey, sentPreviousId);
+          selectedChannel = result?.completed ? selected : previous?.awaitingReplay ? previousChannel : null;
         });
         lifecycle.terminate('completed');
       } catch (error) {
         lifecycle.terminate(error instanceof LogicalRequestError ? error.cause : 'upstream_error');
+        if (error instanceof PreviousResponseNotFoundError) {
+          waitForReplay();
+          const downstreamPath = '/v1/responses';
+          if (!error.logged) await writeSurfaceProxyLog({
+            warningScope: 'responses', downstreamPath, downstreamTransport: 'websocket', dispatchTrace: lifecycle.websocketTrace,
+            selected: selected ?? { channel: { id: null, routeId: null }, account: { id: null } },
+            modelRequested: requestModel, modelActual: selected?.actualModel ?? null, isStream: true,
+            status: 'failed', httpStatus: 400, errorMessage: error.message, usageSource: 'unknown',
+            retryCount: 0, latencyMs: Date.now() - requestStartedAtMs, downstreamApiKeyId: currentAuth.key?.id ?? null,
+            clientContext: detectDownstreamClientContext({ downstreamPath, headers, body: parsed }),
+          });
+          return await writeResponsesWebsocketError(socket, 400, error.message, error.payload);
+        }
         throw error;
       } finally {
         await lifecycle.waitForNestedHandlers();

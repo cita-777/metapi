@@ -696,6 +696,41 @@ describe('Gemini aggregate/outbound/usage', () => {
     });
   });
 
+  it('合成多帧用量时补齐旧总数，不把补齐的值当作上游快照', () => {
+    const state = createGeminiGenerateContentAggregateState();
+    applyGeminiGenerateContentAggregate(state, {
+      usageMetadata: { promptTokenCount: 19, candidatesTokenCount: 2, totalTokenCount: 21 },
+    });
+    applyGeminiGenerateContentAggregate(state, { usageMetadata: { candidatesTokenCount: 6 } });
+    expect(serializeGeminiGenerateContentAggregateResponse(state).usageMetadata).toEqual({
+      promptTokenCount: 19, candidatesTokenCount: 6, totalTokenCount: 25,
+    });
+    applyGeminiGenerateContentAggregate(state, { usageMetadata: { candidatesTokenCount: 1 } });
+    expect(serializeGeminiGenerateContentAggregateResponse(state).usageMetadata).toMatchObject({
+      candidatesTokenCount: 1, totalTokenCount: 21,
+    });
+  });
+
+  it('合并工具提示、思考与缓存的独立快照，兼容下划线和账户响应', () => {
+    const usage_metadata = {
+      prompt_token_count: 19, cached_content_token_count: 5, tool_use_prompt_token_count: 2,
+      candidates_token_count: 6, thoughts_token_count: 3,
+    };
+    const state = createGeminiGenerateContentAggregateState();
+    applyGeminiGenerateContentAggregate(state, [
+      { usage_metadata }, { usageMetadata: { thoughtsTokenCount: null, candidatesTokenCount: 6 } },
+    ]);
+    const serialized = serializeGeminiGenerateContentAggregateResponse(state);
+    expect(serialized.usageMetadata).toEqual({
+      promptTokenCount: 19, cachedContentTokenCount: 5, toolUsePromptTokenCount: 2, candidatesTokenCount: 6, thoughtsTokenCount: 3,
+    });
+    for (const payload of [state, serialized, { response: { usage_metadata } }]) {
+      expect(extractGeminiUsage(payload)).toMatchObject({
+        promptTokens: 21, completionTokens: 9, totalTokens: 30, cacheReadTokens: 5, reasoningTokens: 3,
+      });
+    }
+  });
+
   it('drops non-finite Gemini usage values instead of leaking NaN or Infinity into normalized usage', () => {
     const usage = extractGeminiUsage({
       usageMetadata: {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Headers, Response } from 'undici';
-import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { captureGeminiUsage } from '../../services/proxyUsageParser.js';
 import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
 import { throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import type { RuntimeDispatchInput, RuntimeExecutor, RuntimeResponse } from './types.js';
@@ -168,7 +168,7 @@ async function materializeAntigravitySuccessResponse(
     const body = { error: { code: 502, message: 'Incomplete Gemini upstream stream' } };
     const error: RuntimeResponse = new Response(JSON.stringify(body), { status: 502, headers });
     error.aggregateFailure = {
-      parsedUsage: parseProxyUsage(state), upstreamUsagePresent: hasProxyUsagePayload(state),
+      ...captureGeminiUsage(state.usage),
       upstreamHeaders: response.headers, upstreamPath: request.path,
     };
     return error;

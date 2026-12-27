@@ -235,6 +235,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       88,
       EMPTY_DOWNSTREAM_ROUTING_POLICY,
       [],
+      { forced: true },
     );
     expect(getStickyChannelIdMock).not.toHaveBeenCalled();
     expect(selectChannelMock).not.toHaveBeenCalled();
@@ -242,15 +243,18 @@ describe('selectSurfaceChannelForAttempt', () => {
     expect(refreshModelsAndRebuildRoutesMock).not.toHaveBeenCalled();
   });
 
-  it('does not refresh or fall back when the forced tester channel is unavailable', async () => {
+  it.each(['default', 'prefer', 'strict'] as const)('%s 指定通道不可用时不查粘性绑定、不自动选择或刷新路由', async (mode) => {
     selectPreferredChannelMock.mockResolvedValueOnce(null);
+    const downstreamPolicy = mode === 'default' ? EMPTY_DOWNSTREAM_ROUTING_POLICY
+      : { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { mode, protocol: 'chat' as const } };
 
     const { selectSurfaceChannelForAttempt } = await import('./sharedSurface.js');
     const result = await selectSurfaceChannelForAttempt({
       requestedModel: 'gpt-5.2',
-      downstreamPolicy: EMPTY_DOWNSTREAM_ROUTING_POLICY,
+      downstreamPolicy,
       excludeChannelIds: [],
       retryCount: 0,
+      stickySessionKey: 'sticky-session',
       forcedChannelId: 91,
     });
 
@@ -258,9 +262,12 @@ describe('selectSurfaceChannelForAttempt', () => {
     expect(selectPreferredChannelMock).toHaveBeenCalledWith(
       'gpt-5.2',
       91,
-      EMPTY_DOWNSTREAM_ROUTING_POLICY,
+      downstreamPolicy,
       [],
+      { forced: true },
     );
+    expect(getStickyChannelIdMock).not.toHaveBeenCalled();
+    expect(clearStickyChannelMock).not.toHaveBeenCalled();
     expect(selectChannelMock).not.toHaveBeenCalled();
     expect(selectNextChannelMock).not.toHaveBeenCalled();
     expect(refreshModelsAndRebuildRoutesMock).not.toHaveBeenCalled();
@@ -672,11 +679,13 @@ describe('selectSurfaceChannelForAttempt', () => {
       downstreamApiKeyId: null,
     });
 
+    const recordDownstreamCost = vi.fn();
     const result = await toolkit.handleDetectedFailure({
       selected: {
         channel: { id: 11, routeId: 22 },
         account: { id: 33, username: 'oauth-user' },
-        site: { name: 'Codex OAuth' },
+        site: { id: 44, url: 'https://proxy.example', platform: 'codex', name: 'Codex OAuth' },
+        tokenValue: 'test-token',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
@@ -687,12 +696,17 @@ describe('selectSurfaceChannelForAttempt', () => {
       },
       latencyMs: 700,
       retryCount: 2,
-      promptTokens: 12,
-      completionTokens: 4,
-      totalTokens: 16,
+      parsedUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0,
+        cacheCreationTokens: 0, promptTokensIncludeCache: null },
+      upstreamUsagePresent: false,
+      upstreamHeaders: null,
+      requestStartedAtMs: 1000,
+      recordDownstreamCost,
       upstreamPath: '/v1/responses',
     });
 
+    expect(insertProxyLogMock).toHaveBeenCalledTimes(1);
+    expect(recordDownstreamCost).not.toHaveBeenCalled();
     expect(result).toEqual({
       action: 'respond',
       status: 500,

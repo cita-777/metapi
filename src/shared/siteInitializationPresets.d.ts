@@ -28,6 +28,7 @@ export type SiteInitializationPreset = {
   defaultUrl?: string;
   initialSegment: 'session' | 'apikey';
   recommendedSkipModelFetch: boolean;
+  skipModelValidationOnKeyChange?: boolean;
   recommendedModels: string[];
   docsUrl?: string;
 };

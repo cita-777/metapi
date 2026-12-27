@@ -1,6 +1,7 @@
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { isNonNullObject, isRecord } from '../../shared/values.js';
 import { collapseWhitespace, extractHtmlTitle } from '../../shared/html.js';
+import { removeGeminiQueryKey } from '../../transformers/gemini/generate-content/urlResolver.js';
 export type UpstreamEndpoint = 'chat' | 'messages' | 'responses';
 
 function extractJsonErrorMessage(rawText: string): string {
@@ -142,6 +143,7 @@ export function buildUpstreamUrl(siteUrl: string, requestPath: string): string {
     for (const [key, value] of new URLSearchParams(requestQuery)) {
       mergedQuery.set(key, value);
     }
+    if (nativeGeminiPath) removeGeminiQueryKey(mergedQuery);
     const query = mergedQuery.toString();
     return `${formatUrlOrigin(parsed)}${joinedPath}${query ? `?${query}` : ''}${requestHash || parsed.hash}`;
   } catch {

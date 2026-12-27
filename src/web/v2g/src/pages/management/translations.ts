@@ -43,6 +43,8 @@ export const managementTranslations: Record<string, string> = {
   '单位成本（可选）': 'Unit cost (optional)',
   '站点初始化预设': 'Site setup preset',
   '自定义站点': 'Custom site',
+  '同协议时保留原始内容': 'Preserve original content for matching protocols',
+  '仅适用于普通 API Key。请求和响应分别判断是否原样转发。原样响应保留上游模型名，不补结束标记。原样请求不补用量参数，费用可能缺失': 'Standard API keys only. Requests and responses can pass through independently. Original responses keep the upstream model name without added end markers. No usage options are added to original requests, so costs may be unavailable.',
   '覆盖同名请求头': 'Override matching request headers',
   '启用后，站点自定义请求头优先于转发请求中的同名字段。': 'Site headers take precedence over matching headers in forwarded requests.',
   '重新检测签到': 'Detect check-in again',

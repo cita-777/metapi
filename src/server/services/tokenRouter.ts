@@ -5,7 +5,7 @@ import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, exists, inArray } from 'drizzle-orm';
 import { captureProxySourceSnapshot, type ProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getCurrentRequestLifecycle, getRequestTerminationCause } from '../proxy-core/logicalRequestLifecycle.js';
 import type { RoutePreviewPayload } from '../contracts/routePreviewPayload.js';
@@ -76,6 +76,12 @@ interface RouteMatch {
 }
 
 type RouteChannelCandidate = RouteMatch['channels'][number] & { protocolSupport?: ProtocolSupport };
+
+type PreferredChannelOptions = {
+  forced?: boolean;
+  preview?: boolean;
+  pinnedAccountId?: number;
+};
 
 function protocolEvidence({ site, account }: Pick<RouteChannelCandidate, 'site' | 'account'>, modelName: string) {
   return {
@@ -1003,9 +1009,16 @@ function buildRuntimeBreakerReason(details: SiteRuntimeHealthDetails): string {
   return '运行时熔断中，优先避让';
 }
 
+function runtimeBreakerSummary(avoided: Array<{ reason: string }>): string {
+  const label = avoided.some(({ reason }) => reason.includes('模型熔断')) ? '运行时熔断避让' : '站点熔断避让';
+  return `${label} ${avoided.length}`;
+}
+
+type RuntimeModelResolver = string | ((candidate: RouteChannelCandidate) => string);
+
 function filterSiteRuntimeBrokenCandidatesByModel(
   candidates: RouteChannelCandidate[],
-  modelName: string | ((candidate: RouteChannelCandidate) => string),
+  modelName: RuntimeModelResolver,
   nowMs = Date.now(),
 ): {
   candidates: RouteChannelCandidate[];
@@ -1049,11 +1062,12 @@ type RouteRow = typeof schema.tokenRoutes.$inferSelect & {
   routeMode: RouteMode;
   sourceRouteIds: number[];
 };
+type EnabledRoute = RouteRow & { emptyExact: boolean };
 type ChannelRow = typeof schema.routeChannels.$inferSelect;
 
 type RouteCacheSnapshot = {
   loadedAt: number;
-  routes: RouteRow[];
+  routes: EnabledRoute[];
 };
 
 type RouteMatchCacheSnapshot = {
@@ -1077,17 +1091,20 @@ function isCacheFresh(loadedAt: number, nowMs: number): boolean {
   return nowMs - loadedAt < resolveTokenRouterCacheTtlMs();
 }
 
-async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
+async function loadEnabledRoutes(nowMs = Date.now()): Promise<EnabledRoute[]> {
   if (isCacheFresh(routeCacheSnapshot.loadedAt, nowMs)) {
     return routeCacheSnapshot.routes;
   }
 
-  const rawRoutes = await db.select().from(schema.tokenRoutes)
-    .where(eq(schema.tokenRoutes.enabled, true))
-    .all();
+  // 随路由缓存通道是否存在。停用、冷却等只影响通道资格，不能改变路由优先级。
+  const rawRoutes: Array<{ route: typeof schema.tokenRoutes.$inferSelect; hasChannels: boolean }> = await db.select({
+    route: schema.tokenRoutes,
+    hasChannels: exists(db.select({ id: schema.routeChannels.id }).from(schema.routeChannels)
+      .where(eq(schema.routeChannels.routeId, schema.tokenRoutes.id))).mapWith(Boolean),
+  }).from(schema.tokenRoutes).where(eq(schema.tokenRoutes.enabled, true)).all();
   const explicitGroupRouteIds = rawRoutes
-    .filter((route) => normalizeTokenRouteMode(route.routeMode) === 'explicit_group')
-    .map((route) => route.id);
+    .filter(({ route }) => isExplicitGroupRoute(route))
+    .map(({ route }) => route.id);
   const sourceRows = explicitGroupRouteIds.length > 0
     ? await db.select().from(schema.routeGroupSources)
       .where(inArray(schema.routeGroupSources.groupRouteId, explicitGroupRouteIds))
@@ -1099,8 +1116,9 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
     if (sourceIds) sourceIds.push(row.sourceRouteId);
     else sourceIdsByRouteId.set(row.groupRouteId, [row.sourceRouteId]);
   }
-  const routes = rawRoutes.map((route) => ({
+  const routes = rawRoutes.map(({ route, hasChannels }) => ({
     ...route,
+    emptyExact: !hasChannels && !isExplicitGroupRoute(route) && isExactTokenRouteModelPattern(route.modelPattern),
     routeMode: normalizeTokenRouteMode(route.routeMode),
     sourceRouteIds: Array.from(new Set(sourceIdsByRouteId.get(route.id) ?? [])),
   }));
@@ -1327,6 +1345,10 @@ type PricingReferenceRefreshOptions = {
   refreshedKeys?: Set<string>;
 };
 
+type CandidateSelectionOptions = CandidateEligibilityOptions & {
+  runtimeHealth?: { model: RuntimeModelResolver; nowMs: number };
+};
+
 type CandidateEligibilityOptions = {
   requestedModel: string;
   actualModel?: string;
@@ -1366,7 +1388,8 @@ function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayNam
   return !!displayName && displayName !== modelPattern;
 }
 
-function buildVisibleEnabledRoutes(routes: RouteRow[], requested?: ReadonlySet<string>): RouteRow[] {
+function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: ReadonlySet<string>): RouteRow[] {
+  const routes = enabled.filter((route) => !route.emptyExact);
   const candidates = requested ? routes.filter((route) => requested.has(route.modelPattern.trim())
     || requested.has(normalizeRouteDisplayName(route.displayName))) : routes;
   if (!candidates.length) return [];
@@ -1447,14 +1470,21 @@ function channelSupportsRequestedModel(channelSourceModel: string | null | undef
   return false;
 }
 
-function matchEnabledRoute(routes: RouteRow[], model: string, downstreamPolicy: DownstreamRoutingPolicy) {
-  const matchedSupportedPattern = downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern));
-
-  if (downstreamPolicy.allowedRouteIds.length > 0 && !matchedSupportedPattern) {
+function matchEnabledRoute(routes: EnabledRoute[], model: string, downstreamPolicy: DownstreamRoutingPolicy) {
+  if (!isModelAllowedByDownstreamPolicy(model, downstreamPolicy)) return undefined;
+  if (downstreamPolicy.allowedRouteIds.length > 0
+    && !downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern))) {
     const allowSet = new Set(downstreamPolicy.allowedRouteIds);
     routes = routes.filter((route) => allowSet.has(route.id));
   }
 
+  const first = matchRouteByPriority(routes, model);
+  if (!first?.emptyExact) return first;
+  // 仅在已授权的路由中继续匹配。没有其他匹配时保留原路由的无通道说明。
+  return matchRouteByPriority(routes.filter((route) => !route.emptyExact), model) ?? first;
+}
+
+function matchRouteByPriority(routes: EnabledRoute[], model: string) {
   return routes.find((route) => isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
     || routes.find((route) => (
       !isExplicitGroupRoute(route)
@@ -1859,7 +1889,7 @@ function isExplicitTokenChannel(candidate: RouteChannelCandidate): boolean {
 export class TokenRouter {
   constructor(private readonly stableState = liveStableFirstSelectionState) {}
 
-  async previewRouteDraft(input: RoutePreviewPayload) {
+  async previewRouteDraft(input: Omit<RoutePreviewPayload, 'protocol'>, downstreamPolicy = DEFAULT_DOWNSTREAM_POLICY) {
     await ensureSiteRuntimeHealthStateLoaded();
     const stored: typeof schema.tokenRoutes.$inferSelect | undefined = input.route.id
       ? await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, input.route.id)).get()
@@ -1912,12 +1942,12 @@ export class TokenRouter {
     }) };
     // This copy owns round-robin timestamps. No dispatch, cache write, quota, health or ledger mutation.
     const simulator = new TokenRouter({ selectedSites: new Map(this.stableState.selectedSites), progress: new Map([...this.stableState.progress].map(([key, value]) => [key, { ...value }])), cooldowns: new Map(this.stableState.cooldowns) });
-    const decision = simulator.explainSelectionFromMatch(match, input.model);
+    const decision = simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
     const counts: Record<string, number> = {};
     const randomState = { value: (input.seed ?? 1) >>> 0 };
     const random = () => { randomState.value = (1664525 * randomState.value + 1013904223) >>> 0; return randomState.value / 4294967296; };
     for (let iteration = 0; iteration < input.iterations; iteration += 1) {
-      const current = route.routingStrategy === 'weighted' ? decision : simulator.explainSelectionFromMatch(match, input.model);
+      const current = route.routingStrategy === 'weighted' ? decision : simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
       const pool = current.candidates.filter((candidate) => candidate.probability > 0);
       if (!pool.length) break;
       const total = pool.reduce((sum, candidate) => sum + candidate.probability, 0);
@@ -1930,7 +1960,9 @@ export class TokenRouter {
       if (route.routingStrategy === 'stable_first') {
         const nowMs = Date.now(); const rotationKey = simulator.buildStableFirstRotationKey(route.id, input.model);
         const mappedModel = resolveMappedModel(input.model, route.modelMapping);
-        const eligible = match.channels.filter((candidate) => current.candidates.some((row) => row.channelId === candidate.channel.id && row.eligible && !row.avoidedByRecentFailure));
+        const eligible = match.channels.filter((candidate) => current.candidates.some((row) =>
+          row.channelId === candidate.channel.id && row.eligible && !row.avoidedByRecentFailure && !row.protocolDisposition,
+        ));
         const plan = buildStableFirstPoolPlan(eligible, mappedModel, nowMs);
         const selected = match.channels.find((candidate) => candidate.channel.id === chosen.channelId);
         if (selected) {
@@ -1994,14 +2026,14 @@ export class TokenRouter {
     preferredChannelId: number,
     downstreamPolicy: DownstreamRoutingPolicy = DEFAULT_DOWNSTREAM_POLICY,
     excludeChannelIds: number[] = [],
-    pinnedAccountId?: number,
+    options: PreferredChannelOptions = {},
   ): Promise<SelectedChannel | null> {
     if (!isModelAllowedByDownstreamPolicy(requestedModel, downstreamPolicy)) return null;
     const normalizedPreferredChannelId = Math.trunc(preferredChannelId);
     if (normalizedPreferredChannelId <= 0) return null;
     await ensureSiteRuntimeHealthStateLoaded();
 
-    const match = await this.findRoute(requestedModel, downstreamPolicy, pinnedAccountId !== undefined);
+    const match = await this.findRoute(requestedModel, downstreamPolicy, options.pinnedAccountId !== undefined);
     if (!match) return null;
     return await this.selectPreferredFromMatch(
       match,
@@ -2009,7 +2041,7 @@ export class TokenRouter {
       normalizedPreferredChannelId,
       downstreamPolicy,
       excludeChannelIds,
-      pinnedAccountId,
+      options,
     );
   }
 
@@ -2018,9 +2050,7 @@ export class TokenRouter {
     const routes = new Map<number, RouteRow>();
     const matched = new Map<string, RouteRow | undefined>();
     for (const model of new Set(models)) {
-      const route = isModelAllowedByDownstreamPolicy(model, downstreamPolicy)
-        ? matchEnabledRoute(enabled, model, downstreamPolicy)
-        : undefined;
+      const route = matchEnabledRoute(enabled, model, downstreamPolicy);
       if (route) routes.set(route.id, route);
       matched.set(model, route);
     }
@@ -2285,7 +2315,8 @@ export class TokenRouter {
 
     const available = this.selectProtocolTier(eligibleRows, match, mappedModel, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-    }, candidateMap);
+      runtimeHealth: { model: runtimeModelResolver, nowMs },
+    }, { candidateMap, summary });
     if (available.length === 0) {
       summary.push(downstreamPolicy.protocolRouting?.mode === 'strict'
         ? `没有已确认支持 ${downstreamPolicy.protocolRouting.protocol} 协议的可用通道`
@@ -2309,10 +2340,7 @@ export class TokenRouter {
           const target = getDecisionCandidate(item.candidate.channel.id);
           target.reason = item.reason;
         }
-        const breakerSummaryLabel = breakerFiltered.avoided.some((item) => item.reason.includes('模型熔断'))
-          ? '运行时熔断避让'
-          : '站点熔断避让';
-        summary.push(`${breakerSummaryLabel} ${breakerFiltered.avoided.length}`);
+        summary.push(runtimeBreakerSummary(breakerFiltered.avoided));
       }
       const ordered = breakerFiltered.candidates;
       let selected: RouteChannelCandidate | null = null;
@@ -2496,10 +2524,7 @@ export class TokenRouter {
         }
       }
       if (breakerFiltered.avoided.length > 0) {
-        const breakerSummaryLabel = breakerFiltered.avoided.some((item) => item.reason.includes('模型熔断'))
-          ? '运行时熔断避让'
-          : '站点熔断避让';
-        summaryParts.push(`${breakerSummaryLabel} ${breakerFiltered.avoided.length}`);
+        summaryParts.push(runtimeBreakerSummary(breakerFiltered.avoided));
       }
       if (avoided.length > 0) {
         summaryParts.push(`最近失败避让 ${avoided.length}`);
@@ -2587,10 +2612,7 @@ export class TokenRouter {
       selectedPriority = priority;
       const layerSummaryParts = [`优先级 P${priority}：可用 ${rawLayer.length}`];
       if (breakerFiltered.avoided.length > 0) {
-        const breakerSummaryLabel = breakerFiltered.avoided.some((item) => item.reason.includes('模型熔断'))
-          ? '运行时熔断避让'
-          : '站点熔断避让';
-        layerSummaryParts.push(`${breakerSummaryLabel} ${breakerFiltered.avoided.length}`);
+        layerSummaryParts.push(runtimeBreakerSummary(breakerFiltered.avoided));
       }
       if (avoided.length > 0) {
         layerSummaryParts.push(`最近失败避让 ${avoided.length}`);
@@ -3121,7 +3143,7 @@ export class TokenRouter {
 
     // 来源名可能只能通过别名或映射访问。按下游名称重新匹配，仅读取资格，不推进轮询或抽取权重。
     for (const model of sources) {
-      if (names.has(model) || !isExactTokenRouteModelPattern(model) || !isModelAllowedByDownstreamPolicy(model, policy)) continue;
+      if (names.has(model) || !isExactTokenRouteModelPattern(model)) continue;
       const route = matchEnabledRoute(routes, model, policy);
       const match = route && matches.get(route.id);
       if (!match) continue;
@@ -3136,7 +3158,7 @@ export class TokenRouter {
 
   // --- Private methods ---
 
-  private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateEligibilityOptions) {
+  private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateSelectionOptions) {
     const { requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy } = options;
     const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(candidate, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
@@ -3150,13 +3172,13 @@ export class TokenRouter {
     eligible: RouteChannelCandidate[],
     match: RouteMatch,
     mappedModel: string,
-    options: CandidateEligibilityOptions,
-    explanations?: Map<number, RouteDecisionCandidate>,
+    options: CandidateSelectionOptions,
+    explanations?: { candidateMap: Map<number, RouteDecisionCandidate>; summary: string[] },
   ): RouteChannelCandidate[] {
     const routing = options.downstreamPolicy?.protocolRouting;
     if (!routing || routing.mode === 'default') return eligible;
     const { protocol, mode } = routing;
-    const tiers: Record<ProtocolSupport, RouteChannelCandidate[]> = { supported: [], unknown: [], unsupported: [] };
+    const evaluated: RouteChannelCandidate[] = [];
     for (const candidate of eligible) {
       const { channel } = candidate;
       const actualModel = resolveActualModelForSelectedChannel(options.requestedModel, match.route, mappedModel, channel.sourceModel);
@@ -3166,39 +3188,52 @@ export class TokenRouter {
         ? members.filter(({ member }) => !isChannelRecentlyFailed(member))
         : members;
       if (pooled && !dispatchable.length) {
-        const decision = explanations?.get(channel.id);
+        const decision = explanations?.candidateMap.get(channel.id);
         if (decision) Object.assign(decision, { eligible: false, reason: '路由池没有剩余可用成员' });
         continue;
       }
       const evidence = (pooled ? dispatchable : [candidate]).map((member) => protocolEvidence(member, actualModel));
       const { support, states } = evaluateProtocolSupport(evidence, protocol, routing);
-      tiers[support].push({
+      evaluated.push({
         ...candidate, protocolSupport: support,
         routeUnitMembers: pooled ? dispatchable.filter((_, index) => states[index] === support) : candidate.routeUnitMembers,
       });
     }
-    const best = mode === 'strict' || tiers.supported.length ? tiers.supported
-      : tiers.unknown.length ? tiers.unknown : tiers.unsupported;
+    // 只在新选路和解释时跨档避让熔断。复用会话仍按原协议档判断，避免无故换上游。
+    // 先在所有可派发通道中避让，全部熔断时由原筛选器保留所有档。
+    const { candidates, avoided } = mode === 'prefer' && options.runtimeHealth
+      ? filterSiteRuntimeBrokenCandidatesByModel(evaluated, options.runtimeHealth.model, options.runtimeHealth.nowMs)
+      : { candidates: evaluated, avoided: [] };
+    const best = mode === 'strict' || candidates.some((row) => row.protocolSupport === 'supported') ? 'supported'
+      : candidates.some((row) => row.protocolSupport === 'unknown') ? 'unknown' : 'unsupported';
     if (explanations) {
-      for (const tier of [tiers.unknown, tiers.unsupported]) {
-        if (tier === best) continue;
-        for (const candidate of tier) {
-          const decision = explanations.get(candidate.channel.id);
-          if (!decision) continue;
-          decision.eligible = mode !== 'strict';
-          if (mode === 'strict') {
-            decision.reason = tier === tiers.unknown
-              ? `${protocol} 协议支持情况未知，仅同协议，已排除`
-              : `${protocol} 协议不支持当前请求，仅同协议，已排除`;
-          } else {
-            decision.reason = tier === tiers.unknown
-              ? `${protocol} 协议支持情况未知，优先同协议，已后移`
-              : `${protocol} 协议不支持当前请求，优先同协议，已后移`;
-          }
+      if (avoided.length) explanations.summary.push(runtimeBreakerSummary(avoided));
+      for (const { candidate, reason } of avoided) {
+        const decision = explanations.candidateMap.get(candidate.channel.id);
+        if (decision) {
+          // 模拟稳定优先时也要跳过这些通道，展示原因仍以熔断为准。
+          decision.protocolDisposition = 'deferred';
+          decision.reason = reason;
+        }
+      }
+      for (const candidate of candidates) {
+        if (candidate.protocolSupport === best) continue;
+        const decision = explanations.candidateMap.get(candidate.channel.id);
+        if (!decision) continue;
+        decision.eligible = mode !== 'strict';
+        decision.protocolDisposition = mode === 'strict' ? 'excluded' : 'deferred';
+        if (mode === 'strict') {
+          decision.reason = candidate.protocolSupport === 'unknown'
+            ? `${protocol} 协议支持情况未知，仅同协议，已排除`
+            : `${protocol} 协议不支持当前请求，仅同协议，已排除`;
+        } else {
+          decision.reason = candidate.protocolSupport === 'unknown'
+            ? `${protocol} 协议支持情况未知，优先同协议，已后移`
+            : `${protocol} 协议不支持当前请求，优先同协议，已后移`;
         }
       }
     }
-    return best;
+    return candidates.filter((row) => row.protocolSupport === best);
   }
 
   private async selectFromMatch(
@@ -3220,6 +3255,7 @@ export class TokenRouter {
     const nowMs = Date.now();
     const available = this.getAvailableCandidates(match, mappedModel, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
+      runtimeHealth: { model: runtimeModelResolver, nowMs },
     });
 
     if (available.length === 0) return null;
@@ -3335,9 +3371,25 @@ export class TokenRouter {
     requestedModel: string,
     preferredChannelId: number,
     downstreamPolicy: DownstreamRoutingPolicy,
-    excludeChannelIds: number[] = [],
-    pinnedAccountId?: number,
+    excludeChannelIds: number[],
+    { forced, preview, pinnedAccountId }: PreferredChannelOptions,
   ): Promise<SelectedChannel | null> {
+    // 指定通道和翻页先限定来源，再校验资格与协议。粘性首选仍与整条路由比较。
+    let candidates = match;
+    if (forced || pinnedAccountId !== undefined) {
+      let pinned = match.channels.find(({ channel }) => channel.id === preferredChannelId);
+      if (!pinned) return null;
+      if (pinnedAccountId !== undefined) {
+        if (isOauthRouteUnitCandidate(pinned)) {
+          if (!pinned.routeUnit?.enabled) return null;
+          pinned = {
+            ...pinned,
+            routeUnitMembers: pinned.routeUnitMembers.filter(({ account }) => account.id === pinnedAccountId),
+          };
+        } else if (pinned.account.id !== pinnedAccountId) return null;
+      }
+      candidates = { ...match, channels: [pinned] };
+    }
     const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
     const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
     const bypassSourceModelCheck = requestedByDisplayName;
@@ -3348,7 +3400,7 @@ export class TokenRouter {
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = this.getAvailableCandidates(match, mappedModel, {
+    const available = this.getAvailableCandidates(candidates, mappedModel, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
     });
 
@@ -3358,28 +3410,19 @@ export class TokenRouter {
     const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel([preferred], runtimeModelResolver, nowMs);
     if (breakerFiltered.candidates.length <= 0) return null;
 
-    let selected = breakerFiltered.candidates.find((candidate) => candidate.channel.id === preferredChannelId);
+    const selected = breakerFiltered.candidates.find((candidate) => candidate.channel.id === preferredChannelId);
     if (!selected) return null;
-    if (pinnedAccountId !== undefined) {
-      if (isOauthRouteUnitCandidate(selected)) {
-        if (!selected.routeUnit?.enabled) return null;
-        // 在当前协议档内收窄候选，仍由派发入口核对成员资格，不修改共享快照。
-        selected = {
-          ...selected,
-          routeUnitMembers: selected.routeUnitMembers.filter(({ account }) => account.id === pinnedAccountId),
-        };
-      } else if (selected.account.id !== pinnedAccountId) return null;
-    }
     if (!isOauthRouteUnitCandidate(selected) && routeStrategy !== 'round_robin' && isChannelRecentlyFailed(selected.channel, nowMs)) {
       return null;
     }
+    const recordSelection = !preview && pinnedAccountId === undefined;
     return await this.finalizeSelectedCandidateForDispatch(
       selected,
       match,
       requestedModel,
       mappedModel,
       downstreamPolicy,
-      pinnedAccountId === undefined && (routeStrategy === 'round_robin' || routeStrategy === 'stable_first'),
+      recordSelection && (routeStrategy === 'round_robin' || routeStrategy === 'stable_first'),
       nowIso,
       nowMs,
       routeStrategy === 'stable_first' ? this.buildStableFirstRotationKey(match.route.id, requestedModel) : undefined,

@@ -203,6 +203,23 @@ it.each([
   expect(JSON.stringify(sent.map((item) => [item.url, item.headers]))).not.toMatch(/fixture-matrix-|private-/);
 });
 
+it.each([false, true])('Gemini 直发仅带站点网关凭据和上游 Key，保留原文 %s', async (preserve) => {
+  const { db, schema } = await import('../../db/index.js');
+  const { key } = await fixture('gemini', preserve);
+  await db.update(schema.sites).set({
+    customHeaders: JSON.stringify({ Authorization: 'Bearer gateway', 'x-api-key': 'gateway' }),
+  }).run();
+  const path = downstreamPath('gemini', model, false);
+  await post(key.key, path + '?key=private-query', sample('gemini'), '', {
+    'x-goog-api-key': 'private-google', 'x-api-key': 'private-api',
+  });
+  expect(sent[0].url).toBe(path);
+  expect(sent[0].headers).toMatchObject({
+    authorization: 'Bearer gateway', 'x-api-key': 'gateway', 'x-goog-api-key': 'fake',
+  });
+  expect(JSON.stringify(sent[0].headers)).not.toMatch(/fixture-matrix-|private-/);
+});
+
 it.each(formats)('%s 两轮对话、gzip 和 zstd 到达上游的解压正文逐字节相同', async (format) => {
   const { key, logs } = await fixture(format);
   const path = downstreamPath(format, model, false) + (format === 'messages' ? '?beta=true' : format === 'gemini' ? '?key=' + key.key : '');
@@ -224,8 +241,11 @@ it.each(formats)('%s 两轮对话、gzip 和 zstd 到达上游的解压正文逐
         expect(target).toBe('/v1/messages?beta=true');
         expect(headers).toMatchObject({ 'x-api-key': 'fake', 'anthropic-version': '2023-06-01' });
         expect(headers).not.toHaveProperty('x-stainless-os');
-      } else if (format === 'gemini') expect(target).toContain('key=fake');
-      else expect(headers.authorization).toBe('Bearer fake');
+      } else if (format === 'gemini') {
+        expect(new URL(target, url).searchParams.has('key')).toBe(false);
+        expect(headers['x-goog-api-key']).toBe('fake');
+        expect(headers.authorization).toBeUndefined();
+      } else expect(headers.authorization).toBe('Bearer fake');
     }
   }
   expect(sent).toHaveLength(6);
@@ -409,15 +429,21 @@ it.each([
 ] as const)('Gemini 计数只替换 %s 的嵌套模型，保留前缀 "%s" 和重复的业务参数', async (field, prefix, mapped) => {
   const text = ' { "' + field + '": { "mo\\u0064el": "' + prefix + 'fixture-model", "contents": [], "x":1e0 } }\n';
   const regular = await fixture('gemini', false, mapped);
-  await post(regular.key.key, '/gemini/v1beta/models/fixture-model:countTokens', text);
+  const path = '/gemini/v1beta/models/fixture-model:countTokens?fields=a&fields=b&key=private&k%65y=second';
+  await post(regular.key.key, path, text, '', { 'x-goog-api-key': 'private-key', 'x-api-key': 'private-token' });
   const { key } = await fixture('gemini', true, mapped);
   await post(key.key, '/gemini/v1beta/models/fixture-model:countTokens?fields=a&fields=b&key=' + key.key + '&token=private', text);
   expect(sent.map((item) => new URL(item.url, url).pathname)).toEqual(Array(2).fill('/v1beta/models/target:countTokens'));
   expect(JSON.parse(sent[0].bytes.toString())).toEqual({ [field]: { model: prefix + 'target', contents: [] } });
-  const target = new URL(sent[1].url, url);
-  expect(target.searchParams.getAll('fields')).toEqual(['a', 'b']);
-  expect(target.searchParams.getAll('key')).toEqual(['fake']);
-  expect(target.searchParams.has('token')).toBe(false);
+  for (const request of sent) {
+    const target = new URL(request.url, url);
+    expect(target.searchParams.getAll('fields')).toEqual(['a', 'b']);
+    expect(target.searchParams.has('key')).toBe(false);
+    expect(target.searchParams.has('token')).toBe(false);
+    expect(request.headers['x-goog-api-key']).toBe('fake');
+    expect(request.headers).not.toHaveProperty('authorization');
+    expect(request.headers).not.toHaveProperty('x-api-key');
+  }
   expect(hash(sent[1].bytes)).toBe(hash(text.replace('fixture-model', 'target')));
 });
 

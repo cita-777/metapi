@@ -40,7 +40,7 @@ describe('demo handlers', () => {
   it('serves the dashboard, resource lists and settings through the real api client', async () => {
     await expect(api.getAuthInfo()).resolves.toEqual({ masked: 'demo****' });
     await expect(api.getWorkspaceInfo()).resolves.toEqual({ workspaceName: settings.workspaceName });
-    await expect(api.getOperationsSettings()).resolves.toMatchObject({ workspaceName: settings.workspaceName });
+    await expect(api.getOperationsSettings()).resolves.toMatchObject({ workspaceName: settings.workspaceName, protocolRoutingMode: 'default' });
 
     const sites = await api.getManagementSites();
     const { accounts } = await api.getManagementAccounts();
@@ -65,6 +65,12 @@ describe('demo handlers', () => {
     const marketplace = await api.getModelsMarketplace({ includePricing: true, scope: 'known' });
     expect(marketplace.models).toHaveLength(9);
     expect(marketplace.meta).toMatchObject({ includePricing: true, scope: 'known' });
+    for (const model of marketplace.models) {
+      expect(model.protocolCounts).toMatchObject({ chat: {}, messages: {}, responses: {}, gemini: {} });
+      for (const counts of Object.values(model.protocolCounts!)) {
+        expect(counts.supported + counts.unknown + counts.unsupported).toBe(model.accountCount);
+      }
+    }
   });
 
   it('pages through 10,000 generated usage logs with filters and details', async () => {

@@ -4,6 +4,7 @@ import {
   buildCodexSessionResponseStoreKey,
   clearCodexSessionResponseId,
   getCodexSessionResponseId,
+  prepareCodexSessionResponseCleanup,
   resetCodexSessionResponseStore,
   setCodexSessionResponseId,
 } from './codexSessionResponseStore.js';
@@ -130,6 +131,38 @@ describe('codexSessionResponseStore', () => {
     expect(getCodexSessionResponseId(driftedScopedKey)).toBeNull();
 
     resetCodexSessionResponseStore();
+  });
+
+  it.each([
+    ['resp_old', 'resp_old', null, null],
+    ['resp_old', 'resp_new', 'resp_new', 'resp_new'],
+    ['resp_new', 'resp_old', 'resp_new', null],
+    ['resp_new', 'resp_new', 'resp_new', 'resp_new'],
+  ] as const)('按被拒 ID 分别清理范围键 %s 和裸会话键 %s', (scoped, bare, nextScoped, nextBare) => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    setCodexSessionResponseId(key, scoped);
+    setCodexSessionResponseId(fallback, bare);
+    clearCodexSessionResponseId(key, 'resp_old');
+    expect(getCodexSessionResponseId(fallback)).toBe(nextBare);
+    expect(getCodexSessionResponseId(key)).toBe(nextScoped);
+  });
+
+  it('未确认完成只清除旧条目，保留本轮或并发会话写回的 ID', () => {
+    resetCodexSessionResponseStore();
+    const key = buildCodexSessionResponseStoreKey({ sessionId: 'shared', channelId: 11 });
+    const fallback = buildCodexSessionResponseStoreKey({ sessionId: 'shared' });
+    setCodexSessionResponseId(key, 'resp_old');
+    const clearOld = prepareCodexSessionResponseCleanup(key);
+    setCodexSessionResponseId(fallback, 'resp_concurrent');
+    clearOld();
+    expect(getCodexSessionResponseId(key)).toBe('resp_concurrent');
+    const clearNext = prepareCodexSessionResponseCleanup(key);
+    setCodexSessionResponseId(key, 'resp_new');
+    clearNext();
+    expect(getCodexSessionResponseId(fallback)).toBe('resp_new');
+    expect(getCodexSessionResponseId(key)).toBe('resp_new');
   });
 
   it('keeps the latest continuation id when the same downstream session drifts back to an earlier scope', () => {

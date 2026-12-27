@@ -25,16 +25,25 @@ type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse & {
 };
 
 type NativeFrame = { name: string; payload: AnthropicStreamPayload };
+type ObservedToolInput = {
+  append(part: string): void;
+  read(): string | undefined;
+  release(): void;
+};
+
 type NativeBlock = {
+  observedInput?: ObservedToolInput;
   frames: NativeFrame[];
   index?: number;
   stopped: boolean;
   tool: boolean;
-  input?: AnthropicStreamPayload | string;
+  hasInitialInput?: boolean;
+  input?: string;
 };
 type MessagesStreamEvent = AnthropicExtendedStreamEvent & { nativeFrame?: NativeFrame; nativeStopReason?: string };
 type MessagesStreamContext = StreamTransformContext & {
   nativeBlocks?: Map<number, NativeBlock>;
+  observeNativeInput?: () => ObservedToolInput;
   nativeStopReason?: string;
 };
 type ContentEvent = Pick<AnthropicExtendedStreamEvent,
@@ -440,10 +449,12 @@ function hasCompleteToolInput(
   return hasClosedFunctionInput(context, args, delta) && isRecord(parseJsonSafe(args));
 }
 
-function hasIncompleteNativeInput({ tool, input, stopped }: NativeBlock): boolean {
+function hasIncompleteNativeInput({ tool, input, stopped, observedInput, hasInitialInput }: NativeBlock): boolean {
   if (!tool || stopped) return false;
+  const parts = observedInput ? observedInput.read() : input;
+  if (observedInput && parts === undefined) return true;
   // start 里的 {} 只是占位。参数分片明确传入的 {} 才是完整对象。
-  return typeof input === 'string' ? !isRecord(parseJsonSafe(input)) : !input || !Object.keys(input).length;
+  return parts ? !isRecord(parseJsonSafe(parts)) : !hasInitialInput;
 }
 
 function hasUnfinishedTool(stream: MessagesStreamContext, context: ExtendedClaudeDownstreamContext): boolean {
@@ -476,7 +487,11 @@ function trackNativeFrame(
       frames: queue ? [frame] : [], stopped: false, tool: kind === 'tool_use' || kind.endsWith('_tool_use'),
     };
     if (!queue && !native.tool) return;
-    if (native.tool && isRecord(block) && isRecord(block.input)) native.input = block.input;
+    if (native.tool && isRecord(block) && isRecord(block.input)) native.hasInitialInput = Object.keys(block.input).length > 0;
+    if (!queue && stream.observeNativeInput) {
+      blocks.get(source)?.observedInput?.release();
+      native.observedInput = stream.observeNativeInput();
+    }
     blocks.set(source, native);
     queue?.add({ native });
     return;
@@ -488,10 +503,12 @@ function trackNativeFrame(
   if (native.tool && isRecord(delta) && delta.type === 'input_json_delta') {
     // 首个非空分片取代 start 里的占位对象，后续分片只追加到本块。
     const part = asUntouchedString(delta.partial_json);
-    if (part) native.input = asUntouchedString(native.input) + part;
+    if (native.observedInput) native.observedInput.append(part);
+    else if (part) native.input = (native.input ?? '') + part;
   }
   if (frame.name === 'content_block_stop') {
     native.stopped = true;
+    native.observedInput?.release();
     blocks.delete(source);
   }
 }
@@ -1028,7 +1045,7 @@ export function consumeAnthropicSseEvent(
       );
       return {
         handled: true,
-        lines: [serializeAnthropicRawSseEvent(claudeEventName, eventBlock.data)],
+        lines: streamContext.observeNativeInput ? [] : [serializeAnthropicRawSseEvent(claudeEventName, eventBlock.data)],
         done: context.doneSent,
         parsedPayload,
       };

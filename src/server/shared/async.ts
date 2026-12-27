@@ -2,6 +2,19 @@ export async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** fetch 返回响应头后可能释放内部的中止监听。正文已锁定时，由持有 reader 的一方负责停止读取。 */
+export function cancelReaderOnAbort(
+  reader: Pick<ReadableStreamDefaultReader<Uint8Array>, 'cancel' | 'closed'>,
+  signal?: AbortSignal,
+) {
+  if (!signal) return;
+  const abort = () => { void reader.cancel(signal.reason).catch(() => undefined); };
+  if (signal.aborted) return abort();
+  signal.addEventListener('abort', abort, { once: true });
+  const detach = () => signal.removeEventListener('abort', abort);
+  void reader.closed.then(detach, detach);
+}
+
 export async function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,

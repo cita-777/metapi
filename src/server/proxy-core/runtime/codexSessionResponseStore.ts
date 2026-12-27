@@ -166,12 +166,22 @@ export function setCodexSessionResponseId(sessionId: string, responseId: string)
   }
 }
 
-export function clearCodexSessionResponseId(sessionId: string): void {
-  const normalized = normalizeSessionId(sessionId);
-  if (!normalized) return;
-  for (const key of getSessionStoreKeys(normalized)) {
+export function clearCodexSessionResponseId(sessionId: string, rejectedId?: string): void {
+  // 等待上游期间，其他请求可能已分别更新了范围键和裸会话键。
+  for (const key of getSessionStoreKeys(sessionId)) {
+    if (rejectedId !== undefined && codexSessionResponseIds.get(key)?.responseId !== rejectedId) continue;
     codexSessionResponseIds.delete(key);
   }
+}
+
+// 只清理派发前的缓存。范围键和裸会话键可能不同，本轮或并发请求写回的条目都要保留。
+export function prepareCodexSessionResponseCleanup(sessionId: string) {
+  const previous = getSessionStoreKeys(sessionId).map(key => [key, codexSessionResponseIds.get(key)] as const);
+  return () => {
+    for (const [key, entry] of previous) {
+      if (entry && codexSessionResponseIds.get(key) === entry) clearCodexSessionResponseId(key, entry.responseId);
+    }
+  };
 }
 
 export function resetCodexSessionResponseStore(): void {

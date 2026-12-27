@@ -3,6 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { buildConfig, buildFastifyOptions } from './config.js';
 
 describe('buildConfig', () => {
+  it('协议选路缺省和非法环境值都保留原选路方式', () => {
+    expect(buildConfig({}).protocolRoutingMode).toBe('default');
+    expect(buildConfig({ PROTOCOL_ROUTING_MODE: 'invalid' }).protocolRoutingMode).toBe('default');
+    expect(buildConfig({ PROTOCOL_ROUTING_MODE: ' Prefer ' }).protocolRoutingMode).toBe('prefer');
+    expect(buildConfig({ PROTOCOL_ROUTING_MODE: 'strict' }).protocolRoutingMode).toBe('strict');
+  });
+
   it('defaults to external listen host for server deployments', () => {
     const config = buildConfig({});
 
@@ -62,6 +69,33 @@ describe('buildConfig', () => {
     });
 
     expect(config.codexResponsesWebsocketBeta).toBe('responses_websockets=2099-01-01');
+  });
+
+  it('访问日志只记录路径，查询凭据仍能交给路由', async () => {
+    const options = buildFastifyOptions(buildConfig({}));
+    const lines: string[] = [];
+    const app = Fastify({
+      ...options,
+      logger: {
+        ...(typeof options.logger === 'object' ? options.logger : {}),
+        stream: { write: (line) => { lines.push(line); } },
+      },
+    });
+    try {
+      app.get('/models', async (request) => request.query);
+      app.get('/duplicate', (_request, reply) => {
+        reply.send('first');
+        reply.send('second');
+      });
+      const response = await app.inject('/models?k%65y=private-key&fields=a');
+      expect(response.json()).toEqual({ key: 'private-key', fields: 'a' });
+      await app.inject('/missing?key=other-key');
+      await app.inject('/duplicate?key=third-key');
+      expect(lines.join('')).toContain('"url":"/models"');
+      expect(lines.join('')).not.toMatch(/private-key|other-key|third-key/);
+    } finally {
+      await app.close();
+    }
   });
 
   it('accepts JSON request bodies larger than Fastify default 1 MiB', async () => {
