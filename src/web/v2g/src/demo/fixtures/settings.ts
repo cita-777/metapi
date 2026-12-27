@@ -1,3 +1,4 @@
+import { BALANCE_CNY_PER_USD } from '../../../../../shared/officialBalance.js';
 import type { RuntimeSettingsView } from '../../../../domain/operationsContracts';
 
 // 使用日志页的调试面板会一并读取运行设置；演示模式的设置接口返回同一份数据。
@@ -6,7 +7,7 @@ export const settings: RuntimeSettingsView = {
   proxyRequestTimeoutSec: 60, proxyMaxChannelAttempts: 3, proxyGlobalConcurrencyLimit: 0,
   notifyEnabled: false, notifyErrors: false, notifyBalance: false, notifyBalanceThresholdUsd: 0,
   checkinCron: '', checkinScheduleMode: 'interval', checkinIntervalHours: 24,
-  balanceRefreshCron: '', logCleanupCron: '', logCleanupUsageLogsEnabled: false,
+  balanceCnyPerUsd: BALANCE_CNY_PER_USD.default, balanceRefreshCron: '', logCleanupCron: '', logCleanupUsageLogsEnabled: false,
   logCleanupProgramLogsEnabled: false, logCleanupRetentionDays: 30,
   modelAvailabilityProbeEnabled: false, codexUpstreamWebsocketEnabled: false,
   protocolRoutingMode: 'default',

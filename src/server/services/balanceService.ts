@@ -3,14 +3,16 @@ import { fetch } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
-import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
+import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
+import { withUnchangedSite } from './siteWriteScope.js';
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
-import { NEW_API_INVALID_PROFILE, usesNewApiAccessToken } from './platforms/newApiProtocol.js';
+import { usesNewApiAccessToken } from './platforms/newApiProtocol.js';
 import { eq } from 'drizzle-orm';
-import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
-import { reportTokenExpired } from './alertService.js';
+import { appendSessionTokenRebindHint, isTokenExpiredError, NEW_API_INVALID_PROFILE } from './alertRules.js';
+import { recordTokenExpired } from './alertService.js';
+import { balanceFailureMessage } from './failureReasonService.js';
 import {
   buildStoredSub2ApiSubscriptionSummary,
   getSub2ApiAuthFromExtraConfig,
@@ -19,10 +21,11 @@ import {
   resolveProxyUrlFromExtraConfig,
   resolvePlatformUserId,
   isApiKeyConnection,
+  hasOauthProvider,
 } from './accountExtraConfig.js';
 import { extractRuntimeHealth, setAccountRuntimeHealth, type RuntimeHealthInfo } from './accountHealthService.js';
 import { updateTodayIncomeSnapshot } from './todayIncomeRewardService.js';
-import type { BalanceInfo } from './platforms/base.js';
+import { resolveApiKeyBalanceSource, type BalanceInfo } from './platforms/base.js';
 import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
 import {
   isManagedSub2ApiTokenDue,
@@ -211,6 +214,14 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   const site = rows[0].sites;
   if (expectedIdentityRevision !== undefined && account.identityRevision !== expectedIdentityRevision) return null;
 
+  const skipped = (reason: 'site_disabled' | 'proxy_only' | 'identity_changed') => ({
+    balance: account.balance ?? 0,
+    used: account.balanceUsed ?? 0,
+    quota: account.quota ?? 0,
+    skipped: true as const,
+    reason,
+  });
+
   if (isSiteDisabled(site.status)) {
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,
@@ -218,27 +229,17 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       reason: '站点已禁用',
       source: 'balance',
     });
-    return {
-      balance: account.balance ?? 0,
-      used: account.balanceUsed ?? 0,
-      quota: account.quota ?? 0,
-      skipped: true,
-      reason: 'site_disabled',
-    };
+    return skipped('site_disabled');
   }
 
   const adapter = getAdapter(site.platform);
   if (!adapter) return null;
 
   const apiKey = isApiKeyConnection(account);
-  if (apiKey && !adapter.supportsApiKeyBalance) {
-    return {
-      balance: account.balance ?? 0,
-      used: account.balanceUsed ?? 0,
-      quota: account.quota ?? 0,
-      skipped: true,
-      reason: 'proxy_only',
-    };
+  const apiKeyBalance = resolveApiKeyBalanceSource(adapter, site.url);
+  const official = apiKeyBalance === 'official';
+  if ((apiKey && !apiKeyBalance) || (official && (!apiKey || hasOauthProvider(account)))) {
+    return skipped('proxy_only');
   }
 
   const storedUserId = usesNewApiAccessToken(site.platform, account.accessToken)
@@ -246,7 +247,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     : resolvePlatformUserId(account.extraConfig, account.username);
   let platformUserId = storedUserId ?? undefined;
   let activeAccessToken = apiKey ? account.apiToken?.trim() ?? '' : account.accessToken;
-  if (!activeAccessToken && adapter.supportsApiKeyBalance) throw new Error('缺少余额查询凭据');
+  if (!activeAccessToken && apiKeyBalance) throw new Error('缺少余额查询凭据');
   let activeExtraConfig = account.extraConfig;
   let balanceInfo: BalanceInfo | null = null;
 
@@ -270,24 +271,42 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     }
   }
   const readBalance = async (token: string) => withAccountProxyOverride(accountProxyUrl,
-    () => adapter.getBalance(site.url, token, platformUserId));
+    () => official
+      ? adapter.getBalance(site.url, token, platformUserId, site)
+      : adapter.getBalance(site.url, token, platformUserId));
+
+  // 站点换址不会推进账号代次。成功和失败都先锁定原站点，再核对账号身份。
+  const commitBalanceResult = <T>(write: (database: typeof db, latest: typeof schema.accounts.$inferSelect) => Promise<T>) =>
+    withUnchangedSite(site, async (database) => {
+      const latest = await lockAccountIdentity(database, account.id, account.identityRevision);
+      if (latest.siteId !== site.id) throw new AccountUpdateConflictError('连接身份已变更，请重新读取并验证');
+      return write(database, latest);
+    }).catch((error: unknown) => {
+      if (error instanceof AccountUpdateConflictError) return null;
+      throw error;
+    });
   const handleBalanceError = async (err: unknown) => {
     const message = appendSessionTokenRebindHint(errorMessage(err, '未知错误'));
-    await setAccountRuntimeHealth(account.id, {
-      expectedIdentityRevision: account.identityRevision,
-      state: 'unhealthy',
-      reason: message,
-      source: 'balance',
-    });
-    if (shouldReportExpired(message)) {
-      await reportTokenExpired({
+    const notify = await commitBalanceResult(async (database) => {
+      if (apiKeyBalance) throw err;
+      // 过期判定需要完整的上游语义，健康记录、事件和通知只用受控原因。
+      const detail = balanceFailureMessage(err);
+      await setAccountRuntimeHealth(account.id, {
+        expectedIdentityRevision: account.identityRevision,
+        state: 'unhealthy',
+        reason: detail,
+        source: 'balance',
+      }, database);
+      if (shouldReportExpired(message)) return recordTokenExpired(database, {
         accountId: account.id,
         expectedIdentityRevision: account.identityRevision,
         username: account.username,
         siteName: site.name,
-        detail: message,
+        detail,
       });
-    }
+    });
+    if (notify === null) return skipped('identity_changed');
+    await notify?.();
     throw new Error(message);
   };
 
@@ -296,7 +315,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     balanceInfo = await readBalance(activeAccessToken);
   } catch (err) {
     // 账户余额权限和模型转发是两个独立的判断。既不改健康状态，也不触发登录。
-    if (adapter.supportsApiKeyBalance) throw err;
+    if (apiKeyBalance) return handleBalanceError(err);
     const message = errorMessage(err, '未知错误');
     const canTryManagedSub2ApiRefresh =
       isSub2ApiPlatform(site.platform)
@@ -314,7 +333,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         activeAccessToken = refreshed.accessToken;
         balanceInfo = await readBalance(activeAccessToken);
       } catch (retryErr) {
-        await handleBalanceError(retryErr);
+        return handleBalanceError(retryErr);
       }
     } else if (shouldAttemptAutoRelogin(message)) {
       const relogin = await tryAutoRelogin(account, site);
@@ -325,13 +344,13 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         try {
           balanceInfo = await readBalance(activeAccessToken);
         } catch (retryErr) {
-          await handleBalanceError(retryErr);
+          return handleBalanceError(retryErr);
         }
       } else {
-        await handleBalanceError(err);
+        return handleBalanceError(err);
       }
     } else {
-      await handleBalanceError(err);
+      return handleBalanceError(err);
     }
   }
 
@@ -359,8 +378,11 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   }
 
   const observedBalance = balanceInfo;
-  const saved = await withAccountIdentityTransaction(account.id, account.identityRevision, async (database, latest) => {
+  const saved = await commitBalanceResult(async (database, latest) => {
     let extraConfig = latest.extraConfig;
+    if (official) {
+      extraConfig = mergeAccountExtraConfig(extraConfig, { balanceConversion: observedBalance.balanceConversion });
+    }
     if (typeof observedBalance.todayIncome === 'number' && Number.isFinite(observedBalance.todayIncome)) {
       extraConfig = updateTodayIncomeSnapshot(extraConfig, observedBalance.todayIncome);
     }
@@ -373,26 +395,23 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       balance: observedBalance.balance,
       balanceUsed: observedBalance.used,
       quota: observedBalance.quota,
-      status: !adapter.supportsApiKeyBalance && latest.status === 'expired' ? 'active' : latest.status,
+      status: !apiKeyBalance && latest.status === 'expired' ? 'active' : latest.status,
       lastBalanceRefresh: new Date().toISOString(),
       extraConfig,
     }).where(eq(schema.accounts.id, account.id)).run();
+    if (!apiKeyBalance) {
+      const health = extractRuntimeHealth(extraConfig);
+      const preserveCheckin = health && isUnsupportedCheckinRuntimeHealth(health);
+      await setAccountRuntimeHealth(account.id, {
+        expectedIdentityRevision: account.identityRevision,
+        state: preserveCheckin ? 'degraded' : 'healthy',
+        reason: preserveCheckin ? health.reason : '余额刷新成功',
+        source: preserveCheckin ? health.source : 'balance',
+      }, database);
+    }
     return { ...latest, extraConfig };
-  }).catch((error: unknown) => {
-    if (error instanceof AccountUpdateConflictError) return null;
-    throw error;
   });
-  if (!saved) {
-    return { skipped: true, reason: 'identity_changed', balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0 };
-  }
-  const health = extractRuntimeHealth(saved.extraConfig);
-  const preserveCheckin = health && isUnsupportedCheckinRuntimeHealth(health);
-  if (!adapter.supportsApiKeyBalance) await setAccountRuntimeHealth(account.id, {
-    expectedIdentityRevision: account.identityRevision,
-    state: preserveCheckin ? 'degraded' : 'healthy',
-    reason: preserveCheckin ? health.reason : '余额刷新成功',
-    source: preserveCheckin ? health.source : 'balance',
-  });
+  if (!saved) return skipped('identity_changed');
   await observeAccountBalance(saved, site.name, observedBalance);
 
   return balanceInfo;

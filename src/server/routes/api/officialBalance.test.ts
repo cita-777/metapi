@@ -1,0 +1,356 @@
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { eq } from 'drizzle-orm';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { config } from '../../config.js';
+let balanceService: typeof import('../../services/balanceService.js');
+let dashboard: typeof import('../../services/dashboardSnapshotService.js');
+let tasks: typeof import('../../services/backgroundTaskService.js');
+let runtime: typeof import('../../services/runtimeSettingsService.js');
+
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(), send: vi.fn(), proxies: new WeakMap<object, string>(),
+}));
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  return { ...actual, fetch: mocks.fetch, ProxyAgent: class extends actual.ProxyAgent {
+    constructor(url: string) { super(url); mocks.proxies.set(this, url); }
+  } };
+});
+vi.mock('../../services/notifyService.js', () => ({ sendNotification: mocks.send }));
+
+let database: Awaited<ReturnType<typeof migrateTestDb>>;
+let app: Awaited<ReturnType<typeof createRouteApp>>;
+const apiKey = 'example-official-key';
+const siteProxy = 'http://127.0.0.1:17992';
+const accountProxy = 'http://127.0.0.1:17991';
+const extraConfig = JSON.stringify({ credentialMode: 'apikey', proxyUrl: accountProxy, note: '保留备注' });
+const source = { siteId: 1, accessToken: '', apiToken: apiKey, extraConfig };
+const kimi = { code: 0, status: true, scode: '0x0', data: { available_balance: 3.5, cash_balance: 2, voucher_balance: 1.5 } };
+const deep = { is_available: true, balance_infos: [
+  { currency: 'USD', total_balance: '1.25', granted_balance: '0', topped_up_balance: '1.25' },
+  { currency: 'CNY', total_balance: '14', granted_balance: '0', topped_up_balance: '14' },
+] };
+const account = () => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, 1)).get();
+const post = (url: string, payload = {}) => app.inject({ method: 'POST', url, payload });
+
+beforeAll(async () => {
+  database = await migrateTestDb();
+  balanceService = await import('../../services/balanceService.js');
+  dashboard = await import('../../services/dashboardSnapshotService.js');
+  tasks = await import('../../services/backgroundTaskService.js');
+  runtime = await import('../../services/runtimeSettingsService.js');
+  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./sites.js')).sitesRoutes,
+    (await import('./tasks.js')).taskRoutes);
+});
+
+beforeEach(async () => {
+  const { db, schema } = database;
+  await db.delete(schema.sites).run();
+  await db.delete(schema.settings).run();
+  await db.delete(schema.events).run();
+  await db.insert(schema.sites).values({
+    id: 1, name: 'Kimi', platform: 'claude', url: 'https://api.moonshot.cn/anthropic', proxyUrl: siteProxy,
+    customHeaders: JSON.stringify({ Authorization: 'example-override', Cookie: 'example-cookie' }), customHeadersOverrideRequestHeaders: true,
+  }).run();
+  await db.insert(schema.siteApiEndpoints).values({ siteId: 1, url: 'https://relay.example.test/v1' }).run();
+  Object.assign(config, { balanceCnyPerUsd: 7, notifyEnabled: true, notifyBalance: true, notifyBalanceThresholdUsd: 1 });
+  mocks.send.mockReset().mockResolvedValue({ succeeded: 1 });
+  mocks.fetch.mockReset().mockImplementation(async (url: string) => Response.json(url.includes('deepseek') ? deep : kimi));
+});
+
+it('定时刷新已有连接，折算后落库、汇总、提醒，两个视图使用同一次汇率', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.sites).values({ id: 2, name: 'DeepSeek', platform: 'openai', url: 'https://api.deepseek.com', proxyUrl: siteProxy }).run();
+  await db.insert(schema.accounts).values([{ ...source, id: 1 }, { ...source, id: 2, siteId: 2, extraConfig: null }]).run();
+  await balanceService.refreshAllBalances();
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  for (const [url, options] of mocks.fetch.mock.calls) {
+    const isKimi = url === 'https://api.moonshot.cn/v1/users/me/balance';
+    if (!isKimi) expect(url).toBe('https://api.deepseek.com/user/balance');
+    expect(mocks.proxies.get(options.dispatcher)).toBe(isKimi ? accountProxy : siteProxy);
+    const headers = new Headers(options.headers);
+    expect(headers.get('authorization')).toBe('Bearer ' + apiKey);
+    expect(headers.has('cookie')).toBe(false);
+    expect(options.redirect).toBe('error');
+  }
+  expect(await account()).toMatchObject({ balance: 0.5, balanceUsed: null, quota: null, lastBalanceRefresh: expect.any(String) });
+  expect(JSON.parse((await account()).extraConfig)).toMatchObject({ note: '保留备注' });
+  expect((await dashboard.getDashboardSummarySnapshot({ forceRefresh: true })).payload.totalBalance).toBe(3.75);
+  expect((await app.inject({ url: '/api/sites?view=management' })).json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 1, totalBalance: 0.5 }), expect.objectContaining({ id: 2, totalBalance: 3.25 }),
+  ]));
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith('账号余额不足', expect.stringContaining('$0.5000'), 'warning');
+  await runtime.saveRuntimeSettings({ balanceCnyPerUsd: 8 }, '');
+  for (const query of ['refresh=1', 'view=management']) {
+    const response = await app.inject({ url: '/api/accounts?' + query });
+    expect(response.json().accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 1, balance: 0.5, balanceConversion: { cny: 3.5, cnyPerUsd: 7 },
+        capabilities: { canCheckin: false, canRefreshBalance: true, proxyOnly: false } }),
+      expect.objectContaining({ id: 2, balance: 3.25, balanceConversion: { cny: 14, usd: 1.25, cnyPerUsd: 7 } }),
+    ]));
+    if (query === 'view=management') expect(response.body).not.toContain(apiKey);
+  }
+  await balanceService.refreshAllBalances();
+  expect((await dashboard.getDashboardSummarySnapshot({ forceRefresh: true })).payload.totalBalance).toBe(3.4375);
+  expect(mocks.send).toHaveBeenCalledOnce();
+});
+
+async function completedInitialization(jobId: string) {
+  await vi.waitFor(() => expect(tasks.getBackgroundTask(jobId)?.status).toBe('succeeded'));
+  const task = (await app.inject({ url: '/api/tasks/' + jobId })).json().task;
+  const { db, schema } = database;
+  const events = await vi.waitFor(async () => {
+    const rows = await db.select().from(schema.events).where(eq(schema.events.relatedType, 'task')).all();
+    expect(rows).toHaveLength(2);
+    return rows;
+  });
+  return { task, event: events.find((row) => !row.title.endsWith('已开始')) };
+}
+
+it('初始化等待令牌期间站点被禁用，任务和事件提示未刷新余额', async () => {
+  const { db, schema } = database;
+  await db.update(schema.sites).set({ platform: 'new-api', url: 'https://panel.example.test' }).where(eq(schema.sites.id, 1)).run();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
+  const tokens = Promise.withResolvers<[]>();
+  vi.spyOn(adapter, 'verifyToken').mockResolvedValue({ tokenType: 'session', userInfo: { username: 'demo' } });
+  const list = vi.spyOn(adapter, 'getApiTokens').mockReturnValue(tokens.promise);
+  try {
+    const response = await post('/api/accounts', {
+      siteId: 1, credentialMode: 'session', accessToken: 'example-session', skipModelFetch: true,
+    });
+    expect(response.statusCode).toBe(200);
+    await vi.waitFor(() => expect(list).toHaveBeenCalled());
+    await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
+    tokens.resolve([]);
+    const { task, event } = await completedInitialization(response.json().jobId);
+    const warning = '连接已保存，站点已禁用，未刷新余额';
+    expect(task).toMatchObject({
+      message: warning, result: { refreshedBalance: false, coverageRefresh: { balance: { success: false, error: warning } } },
+    });
+    expect(event).toMatchObject({ level: 'warning', message: warning });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  } finally {
+    tokens.resolve([]);
+    vi.restoreAllMocks();
+  }
+});
+
+it('跳过模型发现时余额 401 仍保留已保存的连接和余额，任务及事件提示脱敏原因', async () => {
+  const { db, schema } = database;
+  const pending = Promise.withResolvers<Response>();
+  mocks.fetch.mockReturnValueOnce(pending.promise);
+  const response = await post('/api/accounts?view=management', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey, skipModelFetch: true });
+  const { id, jobId } = response.json();
+  expect(response.statusCode).toBe(200);
+  await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledOnce());
+  const lastBalanceRefresh = '2026-01-01T00:00:00.000Z';
+  await db.update(schema.accounts).set({ balance: 12.5, lastBalanceRefresh }).where(eq(schema.accounts.id, id)).run();
+  pending.resolve(Response.json({ error: apiKey }, { status: 401 }));
+  const { task, event } = await completedInitialization(jobId);
+  const warning = expect.stringMatching(/余额刷新失败.*HTTP 401/);
+  expect(task).toMatchObject({
+    status: 'succeeded', error: null, message: warning,
+    result: { refreshedBalance: false, coverageRefresh: { refresh: [], rebuild: null, balance: { success: false, error: warning } } },
+  });
+  expect(event).toMatchObject({ level: 'warning', title: expect.stringContaining('部分完成'), message: task.message });
+  expect(JSON.stringify({ task, event })).not.toContain(apiKey);
+  expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get())
+    .toMatchObject({ status: 'active', apiToken: apiKey, balance: 12.5, lastBalanceRefresh });
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it('余额 429 时仍发现模型并重建路由，任务同时报告两个步骤的结果', async () => {
+  mocks.fetch.mockImplementation(async (url: string) => url.endsWith('/users/me/balance')
+    ? Response.json({ error: apiKey }, { status: 429 })
+    : Response.json({ data: [{ id: 'kimi-test' }] }));
+  const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey });
+  expect(response.statusCode).toBe(200);
+  const { id, jobId } = response.json();
+  const { task, event } = await completedInitialization(jobId);
+  expect(task.result).toMatchObject({
+    refreshedBalance: false, refreshedModels: true, rebuiltRoutes: true,
+    coverageRefresh: {
+      refresh: [{ accountId: id, status: 'success', modelCount: 1 }], rebuild: null,
+      balance: { success: false, error: expect.stringMatching(/余额刷新失败.*HTTP 429/) },
+    },
+  });
+  expect(event).toMatchObject({ level: 'warning', message: expect.stringMatching(/余额刷新失败.*HTTP 429/) });
+  expect(JSON.stringify({ task, event })).not.toContain(apiKey);
+  const { db, schema } = database;
+  expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.accountId, id)).get()).toBeTruthy();
+});
+
+it.each([
+  [401, 'invalid token', 'expired', 'auth'],
+  [503, 'unavailable', 'active', 'balance'],
+  [401, 'invalid_request_error', 'active', 'balance'],
+] as const)('会话连接首次余额 %i %s 按原规则记健康和过期，提示、事件与通知不回显凭据或响应正文', async (status, reason, accountStatus, healthSource) => {
+  const { db, schema } = database;
+  const session = 'example-session-credential';
+  await db.insert(schema.sites).values({ id: 2, name: '面板', platform: 'new-api', url: 'https://panel.example.test' }).run();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
+  vi.spyOn(adapter, 'verifyToken').mockResolvedValue({ tokenType: 'session', userInfo: { username: 'demo' }, apiToken: apiKey });
+  vi.spyOn(adapter, 'getApiTokens').mockResolvedValue([]);
+  vi.spyOn(adapter, 'getBalance').mockRejectedValue(new Error(`HTTP ${status}: ${reason} ${session} ${apiKey} private-body`));
+  try {
+    const response = await post('/api/accounts', { siteId: 2, credentialMode: 'session', accessToken: session, skipModelFetch: true });
+    expect(response.statusCode).toBe(200);
+    const { id, jobId } = response.json();
+    const { task, event } = await completedInitialization(jobId);
+    expect(task.message).toContain(`连接已保存，余额刷新失败（HTTP ${status}）`);
+    expect(event).toMatchObject({ level: 'warning', message: task.message });
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get();
+    expect(saved).toMatchObject({ status: accountStatus, accessToken: session });
+    expect(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({
+      state: 'unhealthy', source: healthSource, reason: expect.stringContaining(`HTTP ${status}`),
+    });
+    const events = await db.select().from(schema.events).all();
+    const expired = events.filter((row) => row.type === 'token');
+    if (accountStatus === 'expired') {
+      expect(expired).toMatchObject([{ relatedId: id, title: 'Token 已失效', message: expect.stringContaining('HTTP 401') }]);
+      expect(mocks.send).toHaveBeenCalledExactlyOnceWith('Token 已失效', expired[0].message, 'error');
+    } else {
+      expect(expired).toHaveLength(0);
+      expect(mocks.send).not.toHaveBeenCalled();
+    }
+    const messages = JSON.stringify([task, events, saved.extraConfig, mocks.send.mock.calls]);
+    for (const text of [apiKey, session, 'private-body']) expect(messages).not.toContain(text);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it.each(['', '?view=management'])('批量添加官方 Key 时每个回执都能查到对应连接的余额任务 %s', async (view) => {
+  const keys = ['example-first', 'example-second'];
+  mocks.fetch.mockImplementation(async (_url, options) =>
+    new Headers(options.headers).get('authorization') === 'Bearer ' + keys[0]
+      ? Response.json({ error: keys[0] }, { status: 429 })
+      : Response.json(kimi));
+  const response = await post('/api/accounts' + view, { siteId: 1, accessTokens: keys, username: '测试', skipModelFetch: true });
+  expect(response.statusCode).toBe(200);
+  const { items } = response.json();
+  expect(items).toMatchObject(keys.map((_, index) => ({
+    status: 'created', username: `测试 #${index + 1}`, queued: true, jobId: expect.any(String),
+  })));
+  for (const [index, item] of items.entries()) {
+    await vi.waitFor(() => expect(tasks.getBackgroundTask(item.jobId)?.status).toBe('succeeded'));
+    const { task } = (await app.inject({ url: '/api/tasks/' + item.jobId })).json();
+    expect(task.result).toMatchObject({ accountId: item.id, refreshedBalance: index === 1 });
+    if (!index) expect(task.result.coverageRefresh.balance.error).toContain('HTTP 429');
+    for (const key of keys) expect(JSON.stringify([items, task])).not.toContain(key);
+  }
+});
+
+it('跳过模型发现的新连接也自动刷新余额，成功时保持原来的完成提示', async () => {
+  const result = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey, skipModelFetch: true });
+  expect(result.statusCode).toBe(200);
+  expect(result.json()).toMatchObject({ queued: true, capabilities: { canRefreshBalance: true } });
+  const { task, event } = await completedInitialization(result.json().jobId);
+  const title = '初始化连接 #' + result.json().id;
+  expect(task).toMatchObject({ message: title + '已完成', result: { refreshedBalance: true } });
+  expect(task.result).not.toHaveProperty('coverageRefresh');
+  expect(event).toMatchObject({ level: 'info', title: title + ' 已完成', message: title + '已完成' });
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect((await database.db.select().from(database.schema.accounts).get()).balance).toBe(0.5);
+});
+
+it.each([
+  ['站点地址', 200, { url: 'https://gateway.example.test/v1' }],
+  ['站点平台', 200, { platform: 'openai' }],
+  ['站点地址', 401, { url: 'https://gateway.example.test/v1' }],
+  ['连接身份', 401, { identityRevision: 2, apiToken: 'example-replacement' }],
+] as const)('官方查询期间改变%s，丢弃原响应 %i，不写余额、折算或提醒', async (_field, status, change) => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({
+    ...source, id: 1, balance: 9, lastBalanceRefresh: '2026-01-01T00:00:00.000Z',
+    extraConfig: JSON.stringify({ ...JSON.parse(extraConfig), balanceConversion: { cny: 72, cnyPerUsd: 8 } }),
+  }).run();
+  const pending = Promise.withResolvers<Response>();
+  mocks.fetch.mockReturnValueOnce(pending.promise);
+  const refreshing = balanceService.refreshBalance(1);
+  await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledOnce());
+  if ('identityRevision' in change) await db.update(schema.accounts).set(change).where(eq(schema.accounts.id, 1)).run();
+  else await db.update(schema.sites).set(change).where(eq(schema.sites.id, 1)).run();
+  const saved = await account();
+  pending.resolve(Response.json(kimi, { status }));
+  expect(await refreshing).toMatchObject({ skipped: true, balance: 9 });
+  expect(await account()).toEqual(saved);
+  expect(await db.select().from(schema.settings).all()).toEqual([]);
+  expect(await db.select().from(schema.events).all()).toEqual([]);
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it.each(['成功', '失败'])('会话站点换址后，旧查询%s也不改余额、健康或凭据状态', async (outcome) => {
+  const { db, schema } = database;
+  await db.update(schema.sites).set({ platform: 'new-api', url: 'https://panel.example.test' }).where(eq(schema.sites.id, 1)).run();
+  await db.insert(schema.accounts).values({
+    id: 1, siteId: 1, accessToken: 'example-session', balance: 9, status: 'active',
+    extraConfig: JSON.stringify({ credentialMode: 'session', runtimeHealth: { state: 'degraded', reason: '保留原状态' } }),
+  }).run();
+  const saved = await account();
+  const adapter = (await import('../../services/platforms/index.js')).getAdapter('new-api')!;
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof adapter.getBalance>>>();
+  const read = vi.spyOn(adapter, 'getBalance').mockReturnValueOnce(pending.promise);
+  try {
+    const refreshing = balanceService.refreshBalance(1);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await db.update(schema.sites).set({ url: 'https://other.example.test' }).where(eq(schema.sites.id, 1)).run();
+    if (outcome === '成功') pending.resolve({ balance: 0.5, used: 0, quota: 0.5, currency: 'USD', todayIncome: 1 });
+    else pending.reject(new Error('HTTP 401: invalid token'));
+    await expect(refreshing).resolves.toMatchObject({ skipped: true });
+    expect(await account()).toEqual(saved);
+    expect(await db.select().from(schema.events).all()).toEqual([]);
+    expect(mocks.send).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it('从双币种改为只返回美元时移除上次的折算明细', async () => {
+  const { db, schema } = database;
+  await db.update(schema.sites).set({ url: 'https://api.deepseek.com/anthropic' }).where(eq(schema.sites.id, 1)).run();
+  await db.insert(schema.accounts).values({ ...source, id: 1 }).run();
+  await balanceService.refreshBalance(1);
+  expect(JSON.parse((await account()).extraConfig).balanceConversion).toEqual({ cny: 14, usd: 1.25, cnyPerUsd: 7 });
+  mocks.fetch.mockResolvedValueOnce(Response.json({ ...deep, balance_infos: [deep.balance_infos[0]] }));
+  await balanceService.refreshBalance(1);
+  const saved = await account();
+  expect(saved.balance).toBe(1.25);
+  expect(JSON.parse(saved.extraConfig)).toEqual(JSON.parse(extraConfig));
+});
+
+it('刷新失败不覆盖余额、时间、转发状态或凭据，健康检查也不使用余额权限', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.accounts).values({ ...source, id: 1 }).run();
+  await balanceService.refreshBalance(1);
+  const saved = await account();
+  for (const [status, body, reason] of [
+    [401, { error: apiKey }, /401/], [302, {}, /302|重定向/], [429, {}, /429|频繁/],
+    [503, {}, /503/], [200, { ...kimi, code: 42 }, /42/], [200, {}, /余额/],
+  ] as const) {
+    mocks.fetch.mockResolvedValueOnce(Response.json(body, { status, headers: { Location: 'https://other.example.test/' } }));
+    const result = await post('/api/accounts/1/balance');
+    expect(result.statusCode).toBe(400);
+    expect(result.json().message).toMatch(reason);
+    expect(result.body).not.toContain(apiKey);
+    expect(await account()).toEqual(saved);
+  }
+  mocks.fetch.mockRejectedValueOnce(new Error(apiKey));
+  await expect(balanceService.refreshBalance(1)).rejects.toThrow(/余额/);
+  mocks.fetch.mockClear();
+  await post('/api/accounts/health/refresh', { wait: true, accountId: 1 });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(await account()).toEqual(saved);
+});
+
+it('非官方主机、端点池中的官方地址与 OAuth 连接都不启用余额请求', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.sites).values({ id: 2, name: '兼容', platform: 'openai', url: 'https://example.test/api.deepseek.com' }).run();
+  await db.insert(schema.siteApiEndpoints).values({ siteId: 2, url: 'https://api.deepseek.com/v1' }).run();
+  await db.insert(schema.accounts).values([{ ...source, id: 1, siteId: 2 }, { ...source, id: 2, oauthProvider: 'claude' }]).run();
+  await balanceService.refreshAllBalances();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(await balanceService.refreshBalance(1)).toMatchObject({ reason: 'proxy_only', skipped: true });
+  const list = (await app.inject({ url: '/api/accounts?view=management' })).json();
+  expect(list.accounts.map((item: { capabilities: { canRefreshBalance: boolean } }) => item.capabilities.canRefreshBalance)).toEqual([false, false]);
+});

@@ -9,6 +9,7 @@ import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
 import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
+import { balanceFailureMessage } from "../../services/failureReasonService.js";
 import { getAdapter } from "../../services/platforms/index.js";
 import {
   rebuildRoutesBestEffort,
@@ -202,7 +203,7 @@ async function refreshRuntimeHealthForRow(
   const accountId = row.accounts.id;
   const username = row.accounts.username;
   const siteName = row.sites.name;
-  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
+  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites);
 
   if (
     (row.accounts.status || "active") === "disabled" ||
@@ -224,23 +225,21 @@ async function refreshRuntimeHealthForRow(
     };
   }
 
-  if (capabilities.proxyOnly || usesManagementKey(row.sites.platform)) {
+  if (!capabilities.canCheckin) {
     return {
       accountId,
       username,
       siteName,
       status: "skipped",
       state: "unknown",
-      message: usesManagementKey(row.sites.platform) ? "OpenRouter 的余额权限与模型转发状态独立" : "仅代理账号不支持会话健康检查",
+      message: usesManagementKey(row.sites.platform) ? "OpenRouter 的余额权限与模型转发状态独立"
+        : capabilities.canRefreshBalance ? "余额权限与模型转发状态独立" : "仅代理账号不支持会话健康检查",
     };
   }
 
+  const timeoutMessage = `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`;
   try {
-    await withTimeout(
-      () => refreshBalance(accountId),
-      ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS,
-      `站点健康检查超时（${Math.max(1, Math.round(ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS / 1000))}s）`,
-    );
+    await withTimeout(() => refreshBalance(accountId), ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS, timeoutMessage);
     const refreshedAccount = await db
       .select()
       .from(schema.accounts)
@@ -261,9 +260,9 @@ async function refreshRuntimeHealthForRow(
       state: runtimeHealth.state,
       message: runtimeHealth.reason,
     };
-  } catch (error: any) {
-    const message = String(error?.message || "健康检查失败");
-    setAccountRuntimeHealth(accountId, {
+  } catch (error) {
+    const message = error instanceof Error && error.message === timeoutMessage ? timeoutMessage : balanceFailureMessage(error);
+    await setAccountRuntimeHealth(accountId, {
       expectedIdentityRevision: row.accounts.identityRevision,
       state: "unhealthy",
       reason: message,
@@ -675,7 +674,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           success: true,
           account: request.query.view === 'management' || usesManagementKey(site.platform) ? { id: saved.id, identityRevision: saved.identityRevision } : result.account,
           tokenType: "session", credentialMode: "session",
-          capabilities: buildCapabilitiesForAccount(result.account, site.platform),
+          capabilities: buildCapabilitiesForAccount(result.account, site),
           apiTokenFound: result.apiTokenFound, identityChanged: result.identityChanged,
           identityRevision: saved.identityRevision,
         };
@@ -757,6 +756,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             identityRevision: created.account.identityRevision,
             username: created.account.username || null,
             queued: created.queued === true,
+            jobId: created.jobId,
             message: created.message || null,
             modelCount: created.modelCount || 0,
           });
@@ -806,7 +806,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         ...(usesManagementKey(site.platform) ? managementAccountMutationResult(created.account) : created.account),
         tokenType: created.tokenType,
         credentialMode: resolveStoredCredentialMode(created.account),
-        capabilities: buildCapabilitiesForAccount(created.account, site.platform),
+        capabilities: buildCapabilitiesForAccount(created.account, site),
         modelCount: created.modelCount,
         apiTokenFound: created.apiTokenFound,
         usernameDetected: created.usernameDetected,

@@ -1,6 +1,10 @@
-/** 测试决定请求何时返回，便于复现关闭弹窗和多次读取交错。 */
+/** 由测试决定响应顺序，模拟慢请求，不依赖计时。 */
 export function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }

@@ -1,3 +1,4 @@
+import { BALANCE_CNY_PER_USD } from '../shared/officialBalance.js';
 import 'dotenv/config';
 import { protocolRoutingModes } from '../shared/tokenRouteContract.js';
 import { stripTrailingSlashes } from '../shared/urlNormalization.js';
@@ -87,6 +88,7 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
       ? 'interval' as const
       : 'cron' as const,
     checkinIntervalHours: Math.min(24, Math.max(1, Math.trunc(parseNumber(env.CHECKIN_INTERVAL_HOURS, 6)))),
+    balanceCnyPerUsd: BALANCE_CNY_PER_USD.default,
     balanceRefreshCron: env.BALANCE_REFRESH_CRON || '0 * * * *',
     logCleanupCron: env.LOG_CLEANUP_CRON || '0 6 * * *',
     logCleanupConfigured: false,

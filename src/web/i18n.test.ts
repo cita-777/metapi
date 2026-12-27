@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { translateText } from './i18n.js';
 
 describe('translateText', () => {
+  it('连接初始化提示保留余额失败原因和连接编号', () => {
+    expect(translateText('连接已保存，余额刷新失败（HTTP 401），请检查余额查询权限', 'en'))
+      .toMatch(/connection saved.*balance refresh failed.*HTTP 401.*permission/i);
+    expect(translateText('连接已保存，请核对账号状态和用户 ID', 'en'))
+      .toMatch(/connection saved.*check your account status and user ID/i);
+    expect(translateText('初始化连接 #42 部分完成', 'en')).toMatch(/connection #42.*partially completed/i);
+  });
+
   it.each([
     ['模型 Key 已保存，但路由重建失败。请刷新模型，不要重新创建 Key', /model key saved.*refresh models.*do not create/i],
     ['新建 OpenRouter 模型 Key 需要 UUID 格式的 creationId，重试时请沿用同一个值', /UUID.*creationId.*same value/i],

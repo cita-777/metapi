@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 import { protocolRoutingModes } from '../../shared/tokenRouteContract.js';
 const str = z.string();
 const num = z.number().finite();
@@ -9,7 +10,7 @@ const runtimeSettingsFields = z.object({
   proxyRequestTimeoutSec: num, proxyMaxChannelAttempts: num, proxyGlobalConcurrencyLimit: num,
   notifyEnabled: flag, notifyErrors: flag, notifyBalance: flag, notifyBalanceThresholdUsd: num,
   checkinCron: str, checkinScheduleMode: z.enum(['cron', 'interval']), checkinIntervalHours: num,
-  balanceRefreshCron: str, logCleanupCron: str, logCleanupUsageLogsEnabled: flag, logCleanupProgramLogsEnabled: flag, logCleanupRetentionDays: num,
+  balanceCnyPerUsd: num, balanceRefreshCron: str, logCleanupCron: str, logCleanupUsageLogsEnabled: flag, logCleanupProgramLogsEnabled: flag, logCleanupRetentionDays: num,
   modelAvailabilityProbeEnabled: flag, codexUpstreamWebsocketEnabled: flag, responsesCompactFallbackToResponsesEnabled: flag, disableCrossProtocolFallback: flag,
   proxySessionChannelConcurrencyLimit: num, proxySessionChannelQueueWaitMs: num,
   proxyDebugTraceEnabled: flag, proxyDebugCaptureHeaders: flag, proxyDebugCaptureBodies: flag, proxyDebugCaptureStreamChunks: flag,
@@ -26,6 +27,7 @@ const runtimeSettingsFields = z.object({
 // 只在读取旧版设置时补默认值。局部保存不能给未修改的字段补值。
 export const runtimeSettingsSchema = runtimeSettingsFields.extend({
   protocolRoutingMode: runtimeSettingsFields.shape.protocolRoutingMode.default('default'),
+  balanceCnyPerUsd: runtimeSettingsFields.shape.balanceCnyPerUsd.default(BALANCE_CNY_PER_USD.default),
 });
 export type RuntimeSettingsView = z.infer<typeof runtimeSettingsSchema>;
 export const checkinItemSchema = z.object({ id: num, accountId: num.nullable(), accountName: str.nullable(), siteId: num.nullable(), siteName: str.nullable(), identityRevision: num.nullable(), status: str, message: str.nullable(), reward: str.nullable(), createdAt: str.nullable(), presetId: str.nullable(), rewardKind: str.nullable(), verificationState: str.nullable(), canRetry: flag });

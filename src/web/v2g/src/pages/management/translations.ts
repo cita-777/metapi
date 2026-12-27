@@ -396,6 +396,8 @@ export const managementTranslations: Record<string, string> = {
   '正在读取模型…': 'Loading models…',
   '正在验证并添加…': 'Verifying and adding…',
   '连接已保存，正在读取模型，可以先关闭': 'Connection saved. Models are loading, and you can close this now.',
+  '连接已保存，正在初始化，可以先关闭': 'Connections saved. You can close this while setup finishes.',
+  '正在初始化…': 'Setting up…',
   '连接已保存，再次保存会继续未完成的步骤': 'Connection saved. Save again to finish the remaining steps.',
   '授权已失效，重新授权后恢复': 'Authorization expired. Authorize again to restore the connection.',
   '凭据已失效，填写新的凭据并保存后恢复': 'Credentials expired. Enter new ones and save to restore the connection.',

@@ -59,7 +59,43 @@ function verifyReplies(keys: string[] = []) {
   fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: { items: keys.map((key) => ({ key, status: 1 })) } }));
 }
 
+async function expectHealthFailure(message: string) {
+  const { db, schema } = database;
+  const account = await db.insert(schema.accounts).values({
+    siteId, username: profile.username, accessToken, status: 'active',
+    extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: profile.id }),
+  }).returning().get();
+  const response = await app.inject({
+    method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+  });
+  const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+  expect.soft(response.json().results[0]).toMatchObject({ status: 'failed', state: 'unhealthy', message });
+  expect.soft(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({ source: 'health-refresh', reason: message });
+  return account;
+}
+
 describe('New API 站点级访问令牌验证和保存', () => {
+  it.each(['请核对账号状态和用户 ID private-body', ' 请核对账号状态和用户 ID'])(
+    '健康检查不放行夹带其他内容的提示 %j', async (message) => {
+      const { getAdapter } = await import('../../services/platforms/index.js');
+      vi.spyOn(getAdapter('new-api')!, 'getBalance').mockRejectedValueOnce(new Error(message));
+      await expectHealthFailure('余额刷新失败（未知错误）');
+    },
+  );
+
+  it.each([
+    ['资料停用', { ...profile, status: 2 }],
+    ['用户 ID 不同', { ...profile, id: profile.id + 1 }],
+  ] as const)('手动健康检查和批量刷新在%s时保留核对提示', async (_reason, data) => {
+    fetchMock.mockImplementation(async () => Response.json({ success: true, data }));
+    const message = '请核对账号状态和用户 ID';
+    const account = await expectHealthFailure(message);
+    const batch = await app.inject({
+      method: 'POST', url: '/api/accounts/batch', payload: { ids: [account.id], action: 'refreshBalance' },
+    });
+    expect(batch.json().failedItems).toEqual([{ id: account.id, message }]);
+  });
+
   it('预览与新建各自验证一次，跳过额外诊断，保存认证 ID 并继续发现模型', async () => {
     verifyReplies(['sk-first']);
     expect((await request(preview)).json()).toMatchObject({

@@ -538,3 +538,16 @@ it('手机上分区改成横排，仍然可以切换', async () => {
   expect(await screen.findByLabelText('全局并发上限')).toBeTruthy();
   expect(view.address()).toBe('/settings#request');
 });
+
+it('按每美元人民币填写汇率，校验边界并只保存改动的值', async () => {
+  open('schedule');
+  const field = await screen.findByLabelText<HTMLInputElement>('每 1 美元兑换人民币');
+  expect(field.value).toBe('7');
+  expect(screen.getByText(/下次刷新余额后生效/)).toBeTruthy();
+  type('每 1 美元兑换人民币', '101');
+  save();
+  expect(saved()).toEqual([]);
+  type('每 1 美元兑换人民币', '7.25');
+  save();
+  await waitFor(() => expect(saved()).toEqual([{ balanceCnyPerUsd: 7.25 }]));
+});

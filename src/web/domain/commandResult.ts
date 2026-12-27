@@ -1,5 +1,7 @@
 import { modelKeyRebuildWarning } from '../../shared/siteConnectionModes.js';
-import { isRecord } from '../valueHelpers.js';
+import { mapWithConcurrency } from '../../server/shared/async.js';
+import { asTrimmedString, isRecord } from '../valueHelpers.js';
+import { formatMessage, tr } from '../i18n.js';
 
 export function commandResult(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('服务器没有返回有效的操作结果');
@@ -18,7 +20,12 @@ export function coverageRows(result: Record<string, unknown>): Record<string, un
   return result.coverageRefresh.refresh.filter(isRecord);
 }
 
-export function commandWarnings(result: Record<string, unknown>): string[] {
+export function balanceRefreshWarning(result: Record<string, unknown>): string | undefined {
+  const balance = isRecord(result.coverageRefresh) ? result.coverageRefresh.balance : null;
+  return isRecord(balance) && balance.success === false && typeof balance.error === 'string' ? balance.error : undefined;
+}
+
+export function commandWarnings(result: Record<string, unknown>, options?: { excludeBalance: boolean }): string[] {
   const lists = [result.failedItems, result.items, result.results];
   const rows = lists.flatMap((list) => Array.isArray(list) ? list : []);
   const failed = rows.flatMap((row: unknown) => {
@@ -41,8 +48,10 @@ export function commandWarnings(result: Record<string, unknown>): string[] {
     // 其他重建回执的 error 可能包含内部异常，只展示已知的保存提示。
     failed.push(rebuild.error === modelKeyRebuildWarning ? modelKeyRebuildWarning : '资源已保存，路由重建失败');
   }
+  const balance = balanceRefreshWarning(result);
+  if (balance && !options?.excludeBalance) failed.push(balance);
   if (result.taskResult && typeof result.taskResult === 'object') {
-    failed.push(...commandWarnings(result.taskResult as Record<string, unknown>));
+    failed.push(...commandWarnings(result.taskResult as Record<string, unknown>, options));
   }
   return failed;
 }
@@ -64,4 +73,62 @@ export async function waitForTask(read: () => Promise<unknown>, signal: AbortSig
     await taskDelay(signal);
   }
   throw new DOMException('请求已取消', 'AbortError');
+}
+
+type CommandCompletion = {
+  taskResult?: Record<string, unknown>;
+  refreshedBalance: boolean;
+  batchWarning?: string;
+};
+
+/** 单项保留原始任务回执。批量中某项不可读时，其余连接的结果仍要显示。 */
+export function waitForCommandTasks(
+  result: Record<string, unknown>,
+  read: (jobId: string, options: { signal: AbortSignal }) => Promise<unknown>,
+  signal: AbortSignal,
+): Promise<CommandCompletion> | null {
+  const wait = (jobId: string) => waitForTask(() => read(jobId, { signal }), signal);
+  if (typeof result.jobId === 'string') {
+    return wait(result.jobId).then((taskResult) => ({ taskResult, refreshedBalance: taskResult.refreshedBalance === true }));
+  }
+  if (!result.batch || !Array.isArray(result.items)) return null;
+  const jobs = result.items.flatMap((item) => {
+    if (!isRecord(item) || item.status !== 'created' || typeof item.jobId !== 'string') return [];
+    const name = asTrimmedString(item.username) || `#${item.id}`;
+    return [{ jobId: item.jobId, name: name.length > 28 ? `${name.slice(0, 20)}…${name.slice(-6)}` : name }];
+  });
+  if (!jobs.length) return null;
+  return mapWithConcurrency(jobs, 4, async ({ jobId, name }) => {
+    try {
+      const task = await wait(jobId);
+      return { name, refreshed: task.refreshedBalance === true, balance: balanceRefreshWarning(task),
+        other: commandWarnings(task, { excludeBalance: true })[0] };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return { name, other: '暂时无法确认初始化结果，请稍后查看' };
+    }
+  }).then((rows) => {
+    const separator = tr('；');
+    let remaining = 3;
+    const summarize = (field: 'balance' | 'other', title: string) => {
+      const failed = rows.filter((row) => row[field]);
+      if (!failed.length) return '';
+      const summary = formatMessage(title, { count: failed.length });
+      if (!remaining) return `${summary}…`;
+      const details = failed.slice(0, remaining).map((row) => {
+        const reason = tr(row[field]!);
+        return `${row.name}: ${reason.length > 96 ? reason.slice(0, 95) + '…' : reason}`;
+      });
+      remaining -= details.length;
+      if (failed.length > details.length) details.push('…');
+      return `${summary}${tr('：')}${details.join(separator)}`;
+    };
+    return {
+      refreshedBalance: rows.some((row) => row.refreshed),
+      batchWarning: [
+        summarize('balance', '{count} 个连接余额刷新失败'),
+        summarize('other', '{count} 个连接的初始化需要检查'),
+      ].filter(Boolean).join(separator),
+    };
+  });
 }
