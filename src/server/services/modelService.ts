@@ -114,6 +114,7 @@ export type ModelRefreshFailureResult = {
 
 export type ModelRefreshSuccessResult = {
   accountId: number;
+  catalogGeneration: number;
   refreshed: true;
   status: 'success';
   errorCode: null;
@@ -318,6 +319,7 @@ function buildFailedRefreshResult(input: {
 
 function buildSuccessfulRefreshResult(input: {
   accountId: number;
+  catalogGeneration: number;
   modelCount: number;
   modelsPreview: string[];
   tokenScanned: number;
@@ -327,6 +329,7 @@ function buildSuccessfulRefreshResult(input: {
 }): ModelRefreshSuccessResult {
   return {
     accountId: input.accountId,
+    catalogGeneration: input.catalogGeneration,
     refreshed: true,
     status: 'success',
     errorCode: null,
@@ -422,20 +425,14 @@ export type ProbeSiteModelsProgress =
   | { type: 'action'; modelName: string; action: 'disabled' };
 
 async function disableProbedModels(
-  account: ModelDiscoveryAccountRow, siteId: number, modelNames: string[], checkedAt: string,
-  ordinaryOnly = false,
+  database: typeof db, accountId: number, siteId: number, modelNames: string[], checkedAt: string,
 ) {
-  return db.transaction(async (database: typeof db) => {
-    if (ordinaryOnly && await siteHasOAuthAccounts(siteId, database)) return false;
-    await lockAccountIdentity(database, account.id, account.identityRevision);
-    for (const modelName of modelNames) {
-      await database.update(schema.modelAvailability).set({ available: false, checkedAt })
-        .where(and(eq(schema.modelAvailability.accountId, account.id), eq(schema.modelAvailability.modelName, modelName)))
-        .run();
-      await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
-    }
-    return true;
-  });
+  for (const modelName of modelNames) {
+    await database.update(schema.modelAvailability).set({ available: false, checkedAt })
+      .where(and(eq(schema.modelAvailability.accountId, accountId), eq(schema.modelAvailability.modelName, modelName)))
+      .run();
+    await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
+  }
 }
 
 export async function probeSiteModels(
@@ -531,7 +528,13 @@ export async function probeSiteModels(
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
     const checkedAt = new Date().toISOString();
-    if (!await disableProbedModels(account, siteId, unsupportedModels, checkedAt, options?.ordinaryOnly)) {
+    const disabled = await db.transaction(async (database: typeof db) => {
+      if (options?.ordinaryOnly && await siteHasOAuthAccounts(siteId, database)) return false;
+      await lockAccountIdentity(database, account.id, account.identityRevision);
+      await disableProbedModels(database, account.id, siteId, unsupportedModels, checkedAt);
+      return true;
+    });
+    if (!disabled) {
       return { ...empty(scope, sharedOAuthSiteMessage), conflict: 'shared_site' };
     }
     for (const modelName of unsupportedModels) onProgress?.({ type: 'action', modelName, action: 'disabled' });
@@ -550,13 +553,19 @@ export async function probeSiteModels(
   return { success: true, scope, probed: details.length, unsupported: unsupportedModels.length, details };
 }
 
+// 导入激活后的探测在刷新队列外运行。同凭据重导时身份代次不变，目录仍会更新。
+const catalogGenerationByAccountId = new Map<number, number>();
+
 async function runPostRefreshProbeIfEnabled(params: {
   account: typeof schema.accounts.$inferSelect;
   site: typeof schema.sites.$inferSelect;
   discoveredModels: string[];
+  expectedCatalogGeneration: number;
 }): Promise<ModelRefreshSuccessResult['postProbeResult']> {
   if (!params.site.postRefreshProbeEnabled) return undefined;
   if (params.discoveredModels.length === 0) return undefined;
+  const { id, identityRevision } = params.account;
+  const isCurrent = () => catalogGenerationByAccountId.get(id) === params.expectedCatalogGeneration;
 
   const scope = params.site.postRefreshProbeScope === 'all' ? 'all' : 'single';
 
@@ -577,6 +586,7 @@ async function runPostRefreshProbeIfEnabled(params: {
   // Probe each model sequentially
   const details: Array<{ modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null }> = [];
   for (const modelName of modelsToProbe) {
+    if (!isCurrent()) return undefined;
     try {
       const result = await probeRuntimeModel({
         site: params.site,
@@ -601,19 +611,25 @@ async function runPostRefreshProbeIfEnabled(params: {
   // Handle unsupported models
   const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
   if (unsupportedModels.length > 0) {
+    if (!isCurrent()) return undefined;
     const checkedAt = new Date().toISOString();
-    await disableProbedModels(params.account, params.site.id, unsupportedModels, checkedAt);
-    // Update account health
     const reason = unsupportedModels.length === 1
       ? `刷新后探测失败：模型 ${unsupportedModels[0]} 不可用`
       : `刷新后探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
-    await setAccountRuntimeHealth(params.account.id, {
-      expectedIdentityRevision: params.account.identityRevision,
-      state: 'unhealthy',
-      reason,
-      source: 'post-refresh-probe',
-      checkedAt,
+    const disabled = await withAccountIdentityTransaction(id, identityRevision, async (database) => {
+      // 目录写入也持有这把账号锁，复核后直到健康状态提交前不会再换代。
+      if (!isCurrent()) throw new AccountUpdateConflictError('模型目录已更新，丢弃旧探测结果');
+      await disableProbedModels(database, id, params.site.id, unsupportedModels, checkedAt);
+      await setAccountRuntimeHealth(id, {
+        expectedIdentityRevision: identityRevision,
+        state: 'unhealthy', reason, source: 'post-refresh-probe', checkedAt,
+      }, database);
+      return true;
+    }).catch((error: unknown) => {
+      if (error instanceof AccountUpdateConflictError) return false;
+      throw error;
     });
+    if (!disabled) return undefined;
     // Single route rebuild for all changes
     rebuildTokenRoutesFromAvailability().catch((err) => {
       console.warn('[post-refresh-probe] route rebuild failed', err);
@@ -631,9 +647,10 @@ async function runPostRefreshProbeIfEnabled(params: {
 export function runCodexPostRefreshProbe(
   account: ModelDiscoveryAccountRow,
   site: typeof schema.sites.$inferSelect,
+  expectedCatalogGeneration: number,
   discoveredModels = getOauthInfoFromAccount(account)?.lastDiscoveredModels ?? [],
 ) {
-  return runPostRefreshProbeIfEnabled({ account, site, discoveredModels }).catch(() => {
+  return runPostRefreshProbeIfEnabled({ account, site, discoveredModels, expectedCatalogGeneration }).catch(() => {
     // 目录已提交，后续探测的写入故障不能把目录刷新报成失败。
     console.warn(`[post-refresh-probe] 账号 ${account.id} 的探测结果保存失败`);
     return undefined;
@@ -771,6 +788,7 @@ async function refreshAccountModelAvailability(
     });
   };
 
+  const catalogGeneration = (catalogGenerationByAccountId.get(accountId) ?? 0) + 1;
   const writeDiscoveredModels = async (
     database: typeof db, models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
   ) => {
@@ -790,6 +808,7 @@ async function refreshAccountModelAvailability(
       }
     }
     if (newRows.length > 0) await database.insert(schema.modelAvailability).values(newRows).run();
+    catalogGenerationByAccountId.set(accountId, catalogGeneration);
   };
   const saveDiscoveredModels = (
     models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
@@ -894,9 +913,10 @@ async function refreshAccountModelAvailability(
       });
     }
     const codexPostProbeResult = options?.skipPostRefreshProbe
-      ? undefined : await runCodexPostRefreshProbe(discoveryAccount, site, codexModels);
+      ? undefined : await runCodexPostRefreshProbe(discoveryAccount, site, catalogGeneration, codexModels);
     return buildSuccessfulRefreshResult({
       accountId,
+      catalogGeneration,
       modelCount: codexModels.length,
       modelsPreview: codexModels.slice(0, 10),
       tokenScanned: 0,
@@ -942,9 +962,11 @@ async function refreshAccountModelAvailability(
         account: discoveryAccount,
         site,
         discoveredModels: claudeModels,
+        expectedCatalogGeneration: catalogGeneration,
       });
       return buildSuccessfulRefreshResult({
         accountId,
+        catalogGeneration,
         modelCount: claudeModels.length,
         modelsPreview: claudeModels.slice(0, 10),
         tokenScanned: 0,
@@ -1020,9 +1042,11 @@ async function refreshAccountModelAvailability(
         account: discoveryAccount,
         site,
         discoveredModels: antigravityModels,
+        expectedCatalogGeneration: catalogGeneration,
       });
       return buildSuccessfulRefreshResult({
         accountId,
+        catalogGeneration,
         modelCount: antigravityModels.length,
         modelsPreview: antigravityModels.slice(0, 10),
         tokenScanned: 0,
@@ -1312,9 +1336,11 @@ async function refreshAccountModelAvailability(
     account,
     site,
     discoveredModels,
+    expectedCatalogGeneration: catalogGeneration,
   });
   return buildSuccessfulRefreshResult({
     accountId,
+    catalogGeneration,
     modelCount: accountModels.size,
     modelsPreview,
     tokenScanned: scannedTokenCount,

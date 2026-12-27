@@ -1,6 +1,7 @@
 import { asNonEmptyString, asRecord, asStringArray, isRecord, parseRecordOrEmpty } from '../../shared/values.js';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { asIsoDateTime } from '../../shared/dateTime.js';
+import { decodeOauthJwtClaims } from './providerPayload.js';
 import type { OauthQuotaSnapshot } from './quotaTypes.js';
 
 export class OauthImportValidationError extends Error {
@@ -136,10 +137,16 @@ export function getOauthInfoFromAccount(account?: OauthIdentityCarrier | null): 
   if (!provider) return null;
   const structuredAccountKey = asNonEmptyString(account.oauthAccountKey);
   const accountKey = structuredAccountKey || storedIdentity?.accountKey || storedIdentity?.accountId;
-  const accountId = storedIdentity?.accountId || (provider === 'codex' && asNonEmptyString(parsed?.accountId)) || accountKey;
+  const state = parsed && parseStoredOauthRuntimeState(parsed);
+  // 旧版原生导入只保存了自定义连接键，真实账号 ID 可能仅保留在 idToken 中。
+  const accountId = provider === 'codex'
+    ? asNonEmptyString(parsed?.accountId)
+      || asNonEmptyString(decodeOauthJwtClaims(state?.idToken)?.['https://api.openai.com/auth']?.chatgpt_account_id)
+      || accountKey
+    : storedIdentity?.accountId || accountKey;
   const projectId = asNonEmptyString(account.oauthProjectId) || storedIdentity?.projectId;
   return {
-    ...(parsed && parseStoredOauthRuntimeState(parsed)),
+    ...state,
     provider,
     accountId,
     accountKey,

@@ -159,7 +159,13 @@ export function useConnectionActions({
 
   const setEnabled = (accounts: readonly ManagementAccount[], enabled: boolean) =>
     action.run(
-      (options) => setConnectionsEnabled(accounts, enabled, options),
+      async (options) => {
+        const result = await setConnectionsEnabled(accounts, enabled, options);
+        return {
+          ...result,
+          failedItems: result.failedItems.map((item) => ({ ...item, message: errorText(item.message) })),
+        };
+      },
       CONNECTION_DOMAINS,
       (completed) => {
         if (!enabled) return '连接已停用';

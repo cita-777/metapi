@@ -131,6 +131,21 @@ describe('oauth account identity helpers', () => {
     }));
   });
 
+  it('旧版 Codex 连接从 idToken 补齐账号 ID，显式 ID 优先，解析失败时沿用连接键', () => {
+    const payload = Buffer.from(JSON.stringify({
+      'https://api.openai.com/auth': { chatgpt_account_id: 'acct-real' },
+    })).toString('base64url');
+    const idToken = `header.${payload}.signature`;
+    const read = (oauth: Record<string, unknown>, provider = 'codex') => getOauthInfoFromAccount({
+      oauthProvider: provider, oauthAccountKey: 'alias', extraConfig: { oauth },
+    });
+    expect(read({ idToken })).toMatchObject({ accountKey: 'alias', accountId: 'acct-real' });
+    expect(read({ idToken, provider: 'codex', accountKey: 'alias' })?.accountId).toBe('acct-real');
+    expect(read({ idToken, accountId: 'explicit' })?.accountId).toBe('explicit');
+    expect(read({ idToken: 'bad.token.value' })?.accountId).toBe('alias');
+    expect(read({ idToken }, 'claude')?.accountId).toBe('alias');
+  });
+
   it('builds patched oauth state from structured identity columns and current runtime state', () => {
     const oauth = buildOauthInfoFromAccount({
       oauthProvider: 'codex',

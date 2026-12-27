@@ -21,6 +21,7 @@ type AccountUpdateWorkflowInput = {
   expectedSite?: typeof schema.sites.$inferSelect;
   verifiedPlatformUserId?: number;
   updates: Partial<typeof schema.accounts.$inferInsert>;
+  onStatusWrite?: (accountId: number, status: string) => void;
   preferredApiToken?: string | null;
   preferredApiTokenChosenByUser?: boolean;
   refreshModels: boolean;
@@ -95,6 +96,8 @@ export async function persistAccountUpdates(input: AccountUpdateWorkflowInput) {
     if (managed && input.preferredApiToken?.trim()) {
       await savePastedModelKey(tx, { id: source.id, identityRevision }, input.preferredApiToken);
     }
+    // 持有账号锁时协调人工启停，避免导入在状态写入和通知之间完成激活或回滚。
+    if (persistedUpdates.status) input.onStatusWrite?.(source.id, persistedUpdates.status);
   });
   if (credentialsChanged) invalidateSiteCaches();
   return identityRevision;

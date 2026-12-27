@@ -351,15 +351,14 @@ function matchOauthCredentials(account: OauthAccount) {
   );
 }
 
-function withRenewedCredentials(previous: OauthAccount, latest: OauthAccount): OauthAccount {
-  const renewed = getOauthInfoFromAccount(latest);
+function withRenewedCredentials(previous: OauthAccount, accessToken: string, renewed: OauthInfo | null): OauthAccount {
   const original = getOauthInfoFromAccount(previous);
   if (!renewed || !original || codexAccountsConflict(original, renewed)) {
     throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
   }
   return {
     ...previous,
-    accessToken: latest.accessToken,
+    accessToken,
     oauthAccountKey: renewed.accountKey || previous.oauthAccountKey,
     extraConfig: mergeAccountExtraConfig(previous.extraConfig, {
       oauth: buildStoredOauthStateFromAccount(previous, {
@@ -390,7 +389,8 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
   }
 
   const previousAccount = input.keepRenewedCredentials
-    ? withRenewedCredentials(input.previousAccount, input.account) : input.previousAccount;
+    ? withRenewedCredentials(input.previousAccount, input.account.accessToken, getOauthInfoFromAccount(input.account))
+    : input.previousAccount;
   const restoredRevision = previousAccount.identityRevision === identityRevision ? identityRevision : identityRevision + 1;
   const restored = await tx.update(schema.accounts).set({
     identityRevision: restoredRevision,
@@ -464,10 +464,20 @@ type OauthUpsertAttempt = {
     account: OauthAccount | null;
     models?: Array<typeof schema.modelAvailability.$inferSelect>;
     modelsReplaced: boolean;
+    keepDisabled: boolean;
   };
   credentials: { account: OauthAccount; renewed: boolean };
 };
 const latestOauthUpsertByAccountId = new Map<number, OauthUpsertAttempt>();
+
+export function isOauthAccountImportStaged(accountId: number) {
+  return latestOauthUpsertByAccountId.get(accountId)?.staged === true;
+}
+
+export function keepStagedOauthAccountDisabled(accountId: number) {
+  const attempt = latestOauthUpsertByAccountId.get(accountId);
+  if (attempt?.staged) attempt.rollback.keepDisabled = true;
+}
 
 // 额度查询也可能在目录请求期间完成换新，导入不会收到它的 onOauthRefreshed 回调。
 function reconcileCodexCredentials(credentials: OauthUpsertAttempt['credentials'], latest: OauthAccount) {
@@ -536,14 +546,15 @@ async function activatePersistedOauthAccount(input: {
   const staged = pending?.staged && persisted.previousAccount?.status === 'disabled'
     && pending.credentials.account.identityRevision === persisted.previousAccount.identityRevision ? pending : undefined;
   const rollback = staged?.rollback ?? {
-    account: persisted.previousAccount, models: rollbackSnapshotByRebindAccountId, modelsReplaced: false,
+    account: persisted.previousAccount, models: rollbackSnapshotByRebindAccountId, modelsReplaced: false, keepDisabled: false,
   };
   if (staged && persisted.previousAccount) {
     // 上一次写入已用快照匹配凭据和配置。换代前先保留已提交的换新，不能恢复已消耗的刷新令牌。
     reconcileCodexCredentials(staged.credentials, persisted.previousAccount);
     if (staged.credentials.renewed && persisted.previousAccount.identityRevision !== identityRevision) {
       rollback.account = rollback.account
-        ? withRenewedCredentials(rollback.account, persisted.previousAccount) : persisted.previousAccount;
+        ? withRenewedCredentials(rollback.account, persisted.previousAccount.accessToken, getOauthInfoFromAccount(persisted.previousAccount))
+        : persisted.previousAccount;
     }
   }
   const previousAccount = rollback.account;
@@ -566,6 +577,7 @@ async function activatePersistedOauthAccount(input: {
   const previousOauth = codexImport ? getOauthInfoFromAccount(previousAccount) : null;
   const expectedCodexAccountKey = getExpectedCodexAccountId(previousOauth);
   let discoveryError: string | undefined;
+  let catalogGeneration: number | undefined;
   const shouldRefreshModels = activateImport || input.activateExistingAfterRefresh || (persisted.account.status || 'active') === 'active';
   try {
     if (shouldRefreshModels) {
@@ -596,12 +608,13 @@ async function activatePersistedOauthAccount(input: {
           : discoveryError);
       }
       rollback.modelsReplaced = true;
+      catalogGeneration = result.catalogGeneration;
     }
 
     if (activateImport || (input.activateExistingAfterRefresh && previousAccount)) {
       persisted.account = await writeCurrent(async (tx) => {
         const activated = await tx.update(schema.accounts).set({
-          status: 'active', updatedAt: new Date().toISOString(),
+          status: rollback.keepDisabled ? 'disabled' : 'active', updatedAt: new Date().toISOString(),
         }).where(matchOauthCredentials(credentials.account)).run();
         if (activated.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
         return tx.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get();
@@ -615,7 +628,8 @@ async function activatePersistedOauthAccount(input: {
     await writeCurrent((tx) => revertPersistedOauthAccount(tx, {
       account: credentials.account,
       keepRenewedCredentials: credentials.renewed,
-      previousAccount,
+      previousAccount: rollback.keepDisabled && rollback.account
+        ? { ...rollback.account, status: 'disabled' } : rollback.account,
       previousTokensRevision: persisted.previousTokensRevision,
       // Codex 目录与发现状态一起提交。只有提交之后的失败才需要恢复旧目录。
       previousModelAvailability: codex && !rollback.modelsReplaced ? undefined : rollback.models,
@@ -633,7 +647,9 @@ async function activatePersistedOauthAccount(input: {
   }
 
   // 逐个探测可能持续很久。先恢复连接和路由，探测失败也不再回滚导入。
-  if (activateImport && persisted.account) await runCodexPostRefreshProbe(persisted.account, persisted.site);
+  if (activateImport && persisted.account?.status === 'active' && catalogGeneration !== undefined) {
+    await runCodexPostRefreshProbe(persisted.account, persisted.site, catalogGeneration);
+  }
   return persisted;
 }
 
@@ -1445,11 +1461,7 @@ export async function refreshOauthAccessToken(
       extraConfig: account.extraConfig,
     }),
   });
-  return withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
-    const current = getOauthInfoFromAccount(latest);
-    if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== oauth.refreshToken) {
-      throw new ResourceIdentityError(409, '刷新期间 OAuth 凭据已变更');
-    }
+  const buildRefreshedOauth = (latest: OauthAccount, current: OauthInfo) => {
     let nextAccountId = refreshed.accountId || current.accountId;
     let nextAccountKey = refreshed.accountKey || current.accountKey || refreshed.accountId || current.accountId;
     if (oauth.provider === 'codex') {
@@ -1465,7 +1477,7 @@ export async function refreshOauthAccessToken(
       nextAccountId = renewedId || current.accountId;
       nextAccountKey = currentId ? current.accountKey : renewedId || current.accountKey;
     }
-    const nextOauth = buildOauthInfoFromAccount(latest, {
+    return buildOauthInfoFromAccount(latest, {
       provider: current.provider,
       accountId: nextAccountId,
       accountKey: nextAccountKey,
@@ -1480,6 +1492,13 @@ export async function refreshOauthAccessToken(
         ...refreshed.providerData,
       },
     });
+  };
+  return withAccountIdentityTransaction(accountId, account.identityRevision, async (database, latest) => {
+    const current = getOauthInfoFromAccount(latest);
+    if (!current || latest.accessToken !== account.accessToken || current.refreshToken !== oauth.refreshToken) {
+      throw new ResourceIdentityError(409, '刷新期间 OAuth 凭据已变更');
+    }
+    const nextOauth = buildRefreshedOauth(latest, current);
     const extraConfig = mergeAccountExtraConfig(latest.extraConfig, {
       credentialMode: 'session',
       oauth: buildStoredOauthStateFromAccount(latest, nextOauth),
@@ -1500,6 +1519,18 @@ export async function refreshOauthAccessToken(
       accountKey: nextOauth.accountKey || nextOauth.accountId,
       extraConfig,
     };
+  }).catch((error: unknown) => {
+    if (!(error instanceof AccountUpdateConflictError) || oauth.provider !== 'codex') throw error;
+    // 旧令牌已在上游消耗。只更新匹配的回滚快照，暂存行和旧请求仍按代次隔离。
+    const attempt = latestOauthUpsertByAccountId.get(accountId);
+    const original = attempt?.rollback.account;
+    if (!attempt?.staged || attempt.credentials.account.identityRevision <= account.identityRevision
+      || !original || original.identityRevision !== account.identityRevision || original.siteId !== account.siteId) throw error;
+    const previous = getOauthInfoFromAccount(original);
+    if (previous?.provider === 'codex' && previous.refreshToken === oauth.refreshToken && !codexAccountsConflict(oauth, previous)) {
+      attempt.rollback.account = withRenewedCredentials(original, refreshed.accessToken, buildRefreshedOauth(original, previous));
+    }
+    throw error;
   });
 }
 

@@ -385,6 +385,24 @@ it('批量停用成功后清空选择', async () => {
   expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'disable' });
 });
 
+it('英文界面批量启用时显示正在验证的连接编号和英文原因，并保留选择', async () => {
+  localStorage.setItem('app_language', 'en');
+  accounts = ['First', 'Second'].map((name, index) => subscription(index + 1, name, { status: 'disabled' }));
+  server.on({
+    'POST /api/accounts/batch': {
+      success: true, successIds: [2], failedItems: [{ id: 1, message: '该 OAuth 连接正在导入验证，请稍后再启用' }],
+    },
+  });
+  open();
+  await screen.findByText('First');
+  press('Select multiple');
+  for (const name of ['First', 'Second']) fireEvent.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
+  fireEvent.click(await within(screen.getByRole('toolbar')).findByRole('button', { name: 'Enable' }));
+  expect((await screen.findByRole('alert')).textContent)
+    .toBe('Some operations failed: #1: This OAuth connection is being verified during import. Try enabling it again later');
+  expect(screen.getByRole('checkbox', { name: 'Select First', checked: true })).toBeTruthy();
+});
+
 describe('路由单元', () => {
   it('把几个账号合并为一个路由单元', async () => {
     server.on({ 'POST /api/oauth/route-units': { success: true, routeUnit: UNIT } });
