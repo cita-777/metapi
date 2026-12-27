@@ -628,6 +628,18 @@ async function runPostRefreshProbeIfEnabled(params: {
   };
 }
 
+export function runCodexPostRefreshProbe(
+  account: ModelDiscoveryAccountRow,
+  site: typeof schema.sites.$inferSelect,
+  discoveredModels = getOauthInfoFromAccount(account)?.lastDiscoveredModels ?? [],
+) {
+  return runPostRefreshProbeIfEnabled({ account, site, discoveredModels }).catch(() => {
+    // 目录已提交，后续探测的写入故障不能把目录刷新报成失败。
+    console.warn(`[post-refresh-probe] 账号 ${account.id} 的探测结果保存失败`);
+    return undefined;
+  });
+}
+
 const pendingAccountModelRefreshes = new Map<number, Promise<ModelRefreshResult>>();
 
 type ModelRefreshOptions = {
@@ -635,6 +647,7 @@ type ModelRefreshOptions = {
   expectedIdentityRevision?: number;
   isCurrent?: () => boolean;
   skipOauthRefresh?: boolean;
+  skipPostRefreshProbe?: boolean;
   oauthRefreshOptions?: OauthRefreshOptions;
   onOauthRefreshed?: (account: ModelDiscoveryAccountRow) => void;
 };
@@ -880,15 +893,8 @@ async function refreshAccountModelAvailability(
         tokenScanned: 0, discoveredByCredential: false, discoveredApiToken: false,
       });
     }
-    const codexPostProbeResult = await runPostRefreshProbeIfEnabled({
-      account: discoveryAccount,
-      site,
-      discoveredModels: codexModels,
-    }).catch(() => {
-      // 目录已提交，后续探测的写入故障不能把目录刷新报成失败。
-      console.warn(`[post-refresh-probe] 账号 ${accountId} 的探测结果保存失败`);
-      return undefined;
-    });
+    const codexPostProbeResult = options?.skipPostRefreshProbe
+      ? undefined : await runCodexPostRefreshProbe(discoveryAccount, site, codexModels);
     return buildSuccessfulRefreshResult({
       accountId,
       modelCount: codexModels.length,
