@@ -315,4 +315,20 @@ describe('dispatchRuntimeRequest', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe('https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent');
     expect(fetchMock.mock.calls[1]?.[0]).toBe('https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:generateContent');
   });
+
+  it('账户执行器给其他协议聚合时拒绝缺少结束原因的 Gemini SSE', async () => {
+    const { dispatchRuntimeRequest } = await import('./runtimeExecutor.js');
+    fetchMock.mockResolvedValueOnce(new Response('data: {"response":{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}}\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    const response = await dispatchRuntimeRequest({
+      siteUrl: 'http://localhost', buildInit: () => ({}),
+      request: {
+        endpoint: 'chat', path: '/v1internal:streamGenerateContent?alt=sse', headers: {}, body: {},
+        runtime: { executor: 'antigravity', modelName: 'gemini-3-pro', stream: false, action: 'streamGenerateContent' },
+      },
+    });
+    expect(response.status).toBe(502);
+    expect(await response.text()).not.toContain('partial');
+  });
 });

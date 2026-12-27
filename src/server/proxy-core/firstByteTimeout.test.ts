@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { parseProxyUsage } from '../services/proxyUsageParser.js';
 import {
   fetchWithObservedFirstByte,
   getObservedResponseMeta,
@@ -60,5 +61,43 @@ describe('fetchWithObservedFirstByte', () => {
     const meta = getObservedResponseMeta(response);
     expect(meta?.timedOutBeforeFirstByte).toBe(true);
     expect(meta?.firstByteLatencyMs).toBeNull();
+  });
+
+  it.each(['sync', 'async'])('超时中止后保留聚合失败的内部用量，仍返回原来的 408 (%s)', async (mode) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const aggregateFailure = {
+      upstreamPath: '/test', upstreamHeaders: null, upstreamUsagePresent: true,
+      parsedUsage: parseProxyUsage({ usageMetadata: { totalTokenCount: 4 } }),
+    };
+    const pending = Promise.withResolvers<Response>();
+    const result = fetchWithObservedFirstByte((signal) => {
+      const finish = () => pending.resolve(Object.assign(new Response('partial', { status: 502 }), { aggregateFailure }));
+      signal!.addEventListener('abort', () => mode === 'sync' ? finish() : setTimeout(finish, 1));
+      return pending.promise;
+    }, { firstByteTimeoutMs: 10 });
+    await vi.advanceTimersByTimeAsync(11);
+    const response = await result;
+    expect(response.status).toBe(408);
+    expect(await response.text()).toBe('first byte timeout (1s)');
+    expect(getObservedResponseMeta(response)).toEqual({ timedOutBeforeFirstByte: true, firstByteLatencyMs: null });
+    expect(response).toHaveProperty('aggregateFailure', aggregateFailure);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['immediate', 'late'])('中止后等待有上限，能处理 dispatch 拒绝并清理定时器 (%s)', async (mode) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const pending = Promise.withResolvers<Response>();
+    const settled = vi.fn();
+    const result = fetchWithObservedFirstByte((signal) => {
+      if (mode === 'immediate') signal!.addEventListener('abort', () => pending.reject(signal!.reason));
+      return pending.promise;
+    }, { firstByteTimeoutMs: 10 }).then(settled);
+    await vi.advanceTimersByTimeAsync(mode === 'immediate' ? 10 : 10 + 25);
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ status: 408 }));
+    if (mode === 'late') pending.reject(new Error('late dispatch rejection'));
+    await result;
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

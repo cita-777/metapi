@@ -145,7 +145,7 @@ export function applyGeminiUsageSummary(usage: GeminiGenerateContentUsageSummary
     'promptTokenCount', 'candidatesTokenCount', 'totalTokenCount', 'cachedContentTokenCount', 'thoughtsTokenCount',
   ] as const) {
     const value = payload.usageMetadata[key];
-    if (typeof value === 'number' && Number.isFinite(value)) usage[key] = value;
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) usage[key] = value;
   }
 }
 
@@ -187,17 +187,41 @@ export function createGeminiGenerateContentAggregateState(): GeminiGenerateConte
   };
 }
 
+export function geminiCandidateIndex(index: unknown): number {
+  return typeof index === 'number' && Number.isFinite(index) ? Math.max(0, Math.trunc(index)) : 0;
+}
+
+// 下标只在当前帧内推断。先预留所有显式下标，以免缺省项和后面的乱序候选合并。
+export function* indexedGeminiCandidates(candidates: unknown[]) {
+  const used = candidates.length > 1 ? new Set<number>() : null;
+  if (used) {
+    for (const candidate of candidates) {
+      if (isRecord(candidate) && candidate.index != null) used.add(geminiCandidateIndex(candidate.index));
+    }
+  }
+  let free = 0;
+  for (const [position, candidate] of candidates.entries()) {
+    if (!isRecord(candidate)) continue;
+    let index = geminiCandidateIndex(candidate.index ?? position);
+    if (used && candidate.index == null) {
+      if (used.has(index)) {
+        while (used.has(free)) free += 1;
+        index = free;
+      }
+      used.add(index);
+    }
+    yield [index, candidate] as const;
+  }
+}
+
 function ensureCandidateAggregate(
   state: GeminiGenerateContentAggregateState,
-  rawIndex: unknown,
+  index: number,
 ): GeminiGenerateContentCandidateAggregate {
-  const normalizedIndex = typeof rawIndex === 'number' && Number.isFinite(rawIndex)
-    ? Math.max(0, Math.trunc(rawIndex))
-    : 0;
-  let existing = state.candidates.find((candidate) => candidate.index === normalizedIndex);
+  let existing = state.candidates.find((candidate) => candidate.index === index);
   if (!existing) {
     existing = {
-      index: normalizedIndex,
+      index,
       finishReason: null,
       parts: [],
     };
@@ -226,10 +250,9 @@ export function applyGeminiGenerateContentAggregate(
 
     if (!Array.isArray(candidates)) continue;
     if (candidates.length === 0) state.metadata = { ...state.metadata, candidates: [] };
-    for (const [position, candidate] of candidates.entries()) {
-      if (!isRecord(candidate)) continue;
-      const { index, content, finishReason, groundingMetadata, citationMetadata, ...extra } = candidate;
-      const aggregate = ensureCandidateAggregate(state, index ?? position);
+    for (const [index, candidate] of indexedGeminiCandidates(candidates)) {
+      const { index: _index, content, finishReason, groundingMetadata, citationMetadata, ...extra } = candidate;
+      const aggregate = ensureCandidateAggregate(state, index);
       if (Object.keys(extra).length) applyResponseMetadata(aggregate.metadata ??= {}, extra, 'candidate');
       if (isRecord(groundingMetadata)) {
         pushUniqueJson(state.groundingMetadata, groundingMetadata);

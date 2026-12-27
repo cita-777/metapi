@@ -1,4 +1,4 @@
-import { asTrimmedString, isRecord } from '../../../shared/values.js';
+import { asTrimmedString, isRecord, parseJsonSafe } from '../../../shared/values.js';
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import {
   accumulateToolCallDelta, createStreamTransformContext, normalizeUpstreamStreamEvent, pullSseEventsWithDone,
@@ -11,6 +11,7 @@ import {
 } from '../../openai/chat/aggregator.js';
 import { extractReasoningMetadataFromGeminiRequest } from './convert.js';
 import { selectGeminiRequestFields } from './inbound.js';
+import { geminiGenerateContentStream as stream } from './streamBridge.js';
 
 type GeminiRecord = Record<string, unknown>;
 
@@ -403,13 +404,21 @@ export async function streamCompatibleGemini(input: {
   onPayload(payload: unknown): void;
   usage(): Parameters<typeof serializeNormalizedFinalToGemini>[0]['usage'];
   write(payload: Record<string, unknown>): void;
+  onReadError?(): void;
+  onUpstreamError?(message: string): void;
 }) {
   const context = createStreamTransformContext(input.model);
   const aggregate = createOpenAiChatAggregateState();
+  const state = stream.createStreamState();
   let finished = false;
   const finish = () => {
     // 没有任何终止标记就断开时属于截断，不能伪造 STOP 让客户端以为已完成。
     if (!finished) throw new Error('Incomplete upstream stream');
+    // 兼容 Chat 原有的单候选 [DONE]。多个下标必须分别收到结束原因。
+    if (state.completion.candidates.size > 1) {
+      const failure = stream.getStreamFailure(state);
+      if (failure) throw new Error(failure);
+    }
     const flushed = flushThinkTaggedText(context.thinkTagParser);
     const normalized = finalizeOpenAiChatAggregate(aggregate, {
       id: context.id, model: context.model, created: context.created,
@@ -421,10 +430,18 @@ export async function streamCompatibleGemini(input: {
     reader: input.reader,
     response: { end() {} },
     pullEvents: pullSseEventsWithDone,
+    onReadError(pending) {
+      input.onReadError?.();
+      // 最后一帧可能已有完整用量，仅缺少分隔空行。只供计量，不再转换或发送。
+      for (const { data } of pullSseEventsWithDone(pending + '\n\n').events) {
+        const payload = parseJsonSafe(data);
+        if (isRecord(payload)) input.onPayload(payload);
+      }
+    },
     handleEvent({ event, data }) {
       if (data === '[DONE]') {
-        // 与 Chat 下游一致：[DONE] 视为正常结束，缺少 finish_reason 时补 STOP。
-        finished = true;
+        // 仅有用量或空流不能由 [DONE] 补出候选。
+        finished ||= state.completion.candidates.size > 0;
         finish();
         return true;
       }
@@ -437,8 +454,13 @@ export async function streamCompatibleGemini(input: {
       }
       if (!payload || typeof payload !== 'object') return false;
       input.onPayload(payload);
-      if (event === 'error' || payload.type === 'response.failed' || payload.error) {
-        throw new Error(payload.response?.error?.message || payload.error?.message || 'Upstream stream failed');
+      if (event === 'error' || payload.type === 'error' || payload.type === 'response.failed' || payload.error) {
+        const message = payload.response?.error?.message || payload.error?.message || 'Upstream stream failed';
+        input.onUpstreamError?.(message);
+        throw new Error(message);
+      }
+      if (Array.isArray(payload.choices)) {
+        stream.observeCandidates(state.completion, payload.choices, 'finish_reason');
       }
       const delta = normalizeUpstreamStreamEvent(payload, context, input.model);
       for (const toolDelta of delta.toolCallDeltas ?? []) accumulateToolCallDelta(context, toolDelta);
@@ -448,7 +470,8 @@ export async function streamCompatibleGemini(input: {
           ? { finishReason: delta.finishReason }
           : {}),
       });
-      finished ||= Boolean(delta.finishReason || delta.done);
+      const type = asTrimmedString(payload.type) || event;
+      finished ||= type === 'message_stop' || (type !== 'message_delta' && Boolean(delta.finishReason || delta.done));
       if (delta.contentDelta || delta.reasoningDelta) {
         input.write(serializeNormalizedFinalToGemini({
           normalized: {

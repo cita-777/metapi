@@ -21,6 +21,18 @@ describe('Gemini 工具历史转 Chat', () => {
     ]);
   });
 
+  it('流中聚合的同名工具调用在下一轮仍按 ID 配对乱序结果', async () => {
+    const tool_calls = ['first', 'second'].map((id, index) => ({
+      id, index, type: 'function', function: { name: 'lookup', arguments: JSON.stringify({ index }) },
+    }));
+    const { candidates, error } = await stream(chunk({ tool_calls }) + chunk({}, 'tool_calls'));
+    expect(error).toBeUndefined();
+    expect(messages([candidates.at(-1)?.content, user(result('lookup', 'second'), result('lookup'))])).toMatchObject([
+      { tool_calls: [{ id: 'first' }, { id: 'second' }] },
+      { tool_call_id: 'second' }, { tool_call_id: 'first' },
+    ]);
+  });
+
   it('按名称和出现顺序关联并行与多轮调用，生成 ID 避开后续客户端 ID', () => {
     const history = [
       model(call('lookup'), call('other'), call('lookup')),
@@ -236,4 +248,21 @@ describe('geminiGenerateContentTransformer.stream.getStreamError', () => {
     expect(getStreamError([{ candidates: [] }, { error: { code: 500, message: 'native broke' } }])).toBe('native broke');
     expect(getStreamError([{ error: { code: 500 } }])).toBe('Gemini upstream stream failed');
   });
+});
+
+it.each([true, false])('兼容流中只有一个 choice 结束时不能宣告全部完成 (有下标=%s)', async (indexed) => {
+  const choices = [{ delta: {}, finish_reason: 'stop' }, { delta: {} }]
+    .map((choice, index) => indexed ? { ...choice, index } : choice);
+  const { error, writes } = await stream(`data: ${JSON.stringify({ choices })}\n\n`);
+  expect(error).toContain('finishReason');
+  expect(writes).toHaveLength(0);
+});
+
+it.each([
+  'data: {"choices":[],"usage":{"total_tokens":3}}\n\ndata: [DONE]\n\n',
+  'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+])('兼容协议不以单独的用量或未完成的消息宣告成功 %j', async (raw) => {
+  const { error, writes } = await stream(raw);
+  expect(error).toBe('Incomplete upstream stream');
+  expect(writes).toHaveLength(0);
 });
