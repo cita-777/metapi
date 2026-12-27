@@ -34,9 +34,16 @@ describe('Node 主版本检查', () => {
 });
 
 describe('定向测试入口', () => {
-  it('按实际合并基点选测，默认两个 worker', () => {
+  it('changed 按实际合并基点选测，默认由 Vitest 决定并行度', () => {
     expect(buildVitestArgs(parseArgs(['changed']), 'abc123')).toEqual([
-      'run', '--changed', 'abc123', '--maxWorkers=2',
+      'run', '--changed', 'abc123',
+    ]);
+  });
+
+  it('related 默认交给 Vitest 调度，也可透传显式限制', () => {
+    expect(buildVitestArgs(parseArgs(['related', 'src/a.ts']))).toEqual(['related', '--run', 'src/a.ts']);
+    expect(buildVitestArgs(parseArgs(['related', 'src/a.ts', '--', '--maxWorkers=6']))).toEqual([
+      'related', '--run', 'src/a.ts', '--maxWorkers=6',
     ]);
   });
 
@@ -49,7 +56,7 @@ describe('定向测试入口', () => {
 
   it('changed 也可透传参数', () => {
     expect(buildVitestArgs(parseArgs(['changed', '--', '--bail=1']), 'abc123')).toEqual([
-      'run', '--changed', 'abc123', '--maxWorkers=2', '--bail=1',
+      'run', '--changed', 'abc123', '--bail=1',
     ]);
   });
 
@@ -61,7 +68,7 @@ describe('定向测试入口', () => {
     expect(() => parseArgs(['unknown'])).toThrow(/模式/);
   });
 
-  it.each(['0', '1.2', '-1', 'two'])('拒绝无效的 worker 数 %s', (workers) => {
+  it.each(['', '0', '1.2', '-1', 'two', '9007199254740992'])('拒绝无效的 worker 数 %s', (workers) => {
     expect(() => parseArgs(['changed'], workers)).toThrow(/METAPI_TEST_WORKERS/);
   });
 });
