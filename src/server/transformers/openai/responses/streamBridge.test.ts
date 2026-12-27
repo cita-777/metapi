@@ -157,6 +157,15 @@ describe('openai responses stream bridge', () => {
 
     expect(events.map((entry) => entry.event)).toEqual([
       'response.created',
+      'response.in_progress',
+      'response.output_item.added',
+      'response.reasoning_summary_part.added',
+      'response.reasoning_summary_text.delta',
+      'response.output_item.added',
+      'response.function_call_arguments.delta',
+      'response.output_item.added',
+      'response.content_part.added',
+      'response.output_text.delta',
       'response.reasoning_summary_text.done',
       'response.reasoning_summary_part.done',
       'response.output_item.done',
@@ -168,13 +177,13 @@ describe('openai responses stream bridge', () => {
       'response.completed',
       null,
     ]);
-    expect(events[4]?.payload).toMatchObject({
+    expect(events.find((entry) => entry.event === 'response.function_call_arguments.done')?.payload).toMatchObject({
       type: 'response.function_call_arguments.done',
       call_id: 'call_1',
       name: 'lookup_weather',
       arguments: '{"city":"Shanghai"}',
     });
-    expect(events[9]?.payload).toMatchObject({
+    expect(events.at(-2)?.payload).toMatchObject({
       type: 'response.completed',
       response: {
         id: 'resp_semantic_fallback_1',
@@ -197,7 +206,7 @@ describe('openai responses stream bridge', () => {
         ],
       },
     });
-    expect(events[10]?.payload).toBe('[DONE]');
+    expect(events.at(-1)?.payload).toBe('[DONE]');
   });
 
   it('preserves meaningful terminal response payload output when the synthesized terminal event is empty', () => {
@@ -318,13 +327,17 @@ describe('openai responses stream bridge', () => {
 
     expect(events.map((entry) => entry.event)).toEqual([
       'response.created',
+      'response.in_progress',
+      'response.output_item.added',
+      'response.content_part.added',
+      'response.output_text.delta',
       'response.output_text.done',
       'response.content_part.done',
       'response.output_item.done',
       'response.incomplete',
       null,
     ]);
-    expect(events[3]?.payload).toMatchObject({
+    expect(events.at(-3)?.payload).toMatchObject({
       type: 'response.output_item.done',
       item: {
         id: 'msg_partial_1',
@@ -332,7 +345,7 @@ describe('openai responses stream bridge', () => {
         status: 'incomplete',
       },
     });
-    expect(events[4]?.payload).toMatchObject({
+    expect(events.at(-2)?.payload).toMatchObject({
       type: 'response.incomplete',
       response: {
         id: 'resp_incomplete_1',
@@ -384,13 +397,17 @@ describe('openai responses stream bridge', () => {
 
     expect(events.map((entry) => entry.event)).toEqual([
       'response.created',
+      'response.in_progress',
+      'response.output_item.added',
+      'response.content_part.added',
+      'response.output_text.delta',
       'response.output_text.done',
       'response.content_part.done',
       'response.output_item.done',
       'response.failed',
       null,
     ]);
-    expect(events[3]?.payload).toMatchObject({
+    expect(events.at(-3)?.payload).toMatchObject({
       type: 'response.output_item.done',
       item: {
         id: 'msg_failed_1',
@@ -398,7 +415,7 @@ describe('openai responses stream bridge', () => {
         status: 'failed',
       },
     });
-    expect(events[4]?.payload).toMatchObject({
+    expect(events.at(-2)?.payload).toMatchObject({
       type: 'response.failed',
       error: {
         message: 'upstream exploded',

@@ -179,7 +179,7 @@ export function prepareCodexSessionResponseCleanup(sessionId: string) {
   const previous = getSessionStoreKeys(sessionId).map(key => [key, codexSessionResponseIds.get(key)] as const);
   return () => {
     for (const [key, entry] of previous) {
-      if (entry && codexSessionResponseIds.get(key) === entry) clearCodexSessionResponseId(key, entry.responseId);
+      if (entry && codexSessionResponseIds.get(key) === entry) codexSessionResponseIds.delete(key);
     }
   };
 }

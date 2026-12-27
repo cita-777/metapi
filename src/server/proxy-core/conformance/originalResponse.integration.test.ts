@@ -295,6 +295,41 @@ for (const error of [false, true]) {
   });
 }
 
+it.each([
+  { rule: 'override', body: { n: 2 }, sent: 1, preserve: false },
+  { rule: 'default', body: {}, sent: 2, preserve: false },
+  { rule: 'override', body: { n: 2 }, sent: '2', preserve: false },
+  { rule: 'override', body: { n: 2 }, sent: 0, preserve: false },
+  { rule: 'default', body: {}, sent: 2, preserve: true },
+  { rule: null, body: { n: 2 }, sent: 2, preserve: true },
+])('Chat 流按实际派发的 n=$sent 核对候选数（规则 $rule，原样转发 $preserve）', async ({ rule, body, sent, preserve }) => {
+  const { normalizePayloadRulesConfig } = await import('../../services/payloadRules.js');
+  const { parseProxyLogMetadata } = await import('../../../shared/proxyLogMeta.js');
+  const f = await harness.fixture(platforms.chat, [{ url, sourceModel: 'up-model', preserveOriginalContent: preserve }], 'up-model');
+  if (rule) withConfig({ payloadRules: normalizePayloadRulesConfig({
+    [rule]: [{ models: [{ name: 'up-model' }], params: { n: sent } }],
+  }) });
+  let dispatched = '';
+  const upstream = rule ? streams.chat.replace('data: [DONE]', '') : streams.chat;
+  respond = (res, _, requestBody) => {
+    dispatched = requestBody;
+    writeHeaders(res, true);
+    res.end(upstream);
+  };
+  const response = await harness.send('chat', f.model, f.key.key, true, { body });
+  const raw = await response.text();
+  expect(JSON.parse(dispatched).n).toBe(sent);
+  await vi.waitFor(async () => expect(await f.logs()).toHaveLength(1));
+  const [log] = await f.logs();
+  expect(log).toMatchObject({ ...usage, status: sent === 2 ? 'failed' : 'success' });
+  if (preserve) {
+    expect(raw).toBe(upstream);
+    expect(parseProxyLogMetadata(log.errorMessage!).protocol?.dispatches).toMatchObject([{ requestBody: rule ? 'policy' : 'original' }]);
+  } else {
+    expect(raw.includes('data: [DONE]')).toBe(sent !== 2);
+  }
+});
+
 const twoChoices = 'data: ' + JSON.stringify({
   choices: [
     { index: 0, delta: { content: 'a' }, finish_reason: 'stop' },
@@ -704,6 +739,22 @@ it('Responses 按平台要求将 store 从 true 改为 false 后仍原样返回 
   expect(requests).toBe(1);
   expect(JSON.parse(sent)).toMatchObject({ stream: true, store: false });
   await harness.expectBilledOnce(f, { channelId: f.channelIds[0], stream: true, usage });
+});
+
+it.each([true, false])('仅有 SSE 事件名的失败终帧不更新续接 ID，原样转发 %s', async (preserveOriginalContent) => {
+  const { buildCodexSessionResponseStoreKey, getCodexSessionResponseId, setCodexSessionResponseId } =
+    await import('../runtime/codexSessionResponseStore.js');
+  const f = await harness.fixture('codex', [{ url, sourceModel: 'up-model', preserveOriginalContent }], model);
+  const sessionId = 'failed-terminal-' + preserveOriginalContent;
+  const key = buildCodexSessionResponseStoreKey({ sessionId });
+  setCodexSessionResponseId(key, 'resp_good');
+  const body = 'event: response.failed\ndata: {"response":{"id":"resp_bad","status":"completed","usage":{"output_tokens":1}}}\n\n';
+  respond = (res) => { writeHeaders(res, true); res.end(body); };
+  const response = await harness.send('responses', model, f.key.key, true, { headers: { session_id: sessionId } });
+  const raw = await response.text();
+  if (preserveOriginalContent) expect(raw).toBe(body);
+  await vi.waitFor(async () => expect(await f.logs()).toMatchObject([{ status: 'failed', completionTokens: 1 }]));
+  expect(getCodexSessionResponseId(key)).toBe('resp_good');
 });
 
 it('原样 Responses 的终止 ID 用于下轮工具结果，切到仅同协议后重新校验粘性通道', async () => {

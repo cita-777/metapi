@@ -115,6 +115,20 @@ describe('responses continuation helpers', () => {
     })).toBe(false);
   });
 
+  it.each([
+    { type: 'response.completed', response: { id: 'resp_bad', status: 'completed', error: { message: 'failed' } } },
+    { type: 'response.completed', error: { message: 'failed' }, response: { id: 'resp_bad' } },
+    { type: 'response.completed', response: { id: 'resp_bad', status: 'incomplete' } },
+    { type: 'response.completed', response: { id: 'resp_bad', status: 'in_progress' } },
+    { type: 'response.completed', response: { id: 'resp_bad', status: null } },
+    { type: 'response.failed', response: { id: 'resp_bad' } },
+    { type: 'response.incomplete', response: { id: 'resp_bad', status: 'failed' } },
+    { id: 'resp_bad', object: 'response', status: 'failed' },
+    { response: { id: 'resp_bad', status: 'completed', error: { message: 'failed' } } },
+  ])('错误或状态冲突的终帧不提供续接 ID %#', (payload) => {
+    expect(extractResponsesTerminalResponseId(payload)).toBeNull();
+  });
+
   it('extracts terminal response ids from responses payloads and websocket terminal events', () => {
     expect(extractResponsesTerminalResponseId({
       id: 'resp_1',
@@ -123,15 +137,14 @@ describe('responses continuation helpers', () => {
     })).toBe('resp_1');
 
     expect(extractResponsesTerminalResponseId({
-      type: 'response.failed',
-      response: {
-        id: 'resp_2',
-        status: 'failed',
-        error: {
-          message: 'tool failed',
-        },
-      },
+      type: 'response.completed',
+      response: { id: 'resp_2', error: null },
     })).toBe('resp_2');
+
+    expect(extractResponsesTerminalResponseId({
+      type: 'response.incomplete',
+      response: { id: 'resp_limit', status: 'incomplete' },
+    })).toBe('resp_limit');
 
     expect(extractResponsesTerminalResponseId({
       type: 'response.created',

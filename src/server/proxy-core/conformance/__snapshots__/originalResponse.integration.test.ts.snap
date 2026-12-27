@@ -89,7 +89,7 @@ exports[`responses 关闭时沿用原流式响应 1`] = `
     "transfer-encoding": "chunked",
     "x-accel-buffering": "no",
   },
-  "sha256": "06a7611eae505e2c6b3818de20c96ae1bc0e2de24a775de80097d53bf45efb41",
+  "sha256": "26421a49d76a2198777e7523b45956a8fd3ccdc2607f93d5409c64f5500c73f6",
   "status": 200,
 }
 `;

@@ -3,6 +3,22 @@ import { describe, expect, it } from 'vitest';
 import { createResponsesProxyStreamSession } from './proxyStream.js';
 
 describe('createResponsesProxyStreamSession', () => {
+  it('仅由 SSE 事件名标明的原生失败也保留上游序号', async () => {
+    const lines: string[] = [];
+    const session = createResponsesProxyStreamSession({
+      modelName: 'test', successfulUpstreamPath: '/v1/responses',
+      getUsage: () => ({
+        promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0,
+        cacheCreationTokens: 0, promptTokensIncludeCache: null,
+      }),
+      writeLines: (events) => lines.push(...events), writeRaw: () => {},
+    });
+    const sse = 'event: response.failed\ndata: {"sequence_number":9,"response":{"status":"failed","error":{"message":"failed"}}}\n\n';
+    const result = await session.run(new Response(sse).body!.getReader(), { end() {} });
+    expect(result.status).toBe('failed');
+    expect(lines.join('')).toContain('"sequence_number":9');
+  });
+
   it('serializes non-SSE fallback payloads into canonical responses SSE closeout events', () => {
     const lines: string[] = [];
     let ended = false;

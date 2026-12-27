@@ -181,5 +181,53 @@ export function useProxyConformance() {
     }, { interval: 10 });
   }
 
-  return { fixture, send, expectBilledOnce, get address() { return address; } };
+  /** 用指定的线上协议帧驱动真实路由。保留备用通道，验证流中断后没有重放。 */
+  async function replay(input: {
+    downstream: DownstreamFormat;
+    platform: string;
+    stream: boolean;
+    body?: Record<string, unknown>;
+    upstream: Record<string, unknown> | unknown[];
+    disconnect?: boolean;
+  }) {
+    const upstream = Fastify({ forceCloseConnections: true });
+    const paths: string[] = [];
+    const sourceModel = 'matrix-answer';
+    upstream.get('/api/pricing', async () => ({ data: [{ model_name: sourceModel, model_ratio: 1, completion_ratio: 1 }] }));
+    upstream.post('/*', async (request, reply) => {
+      paths.push(request.url.split('?')[0]);
+      if (!Array.isArray(input.upstream)) return input.upstream;
+      const text = input.upstream.map((payload) =>
+        'data: ' + (payload === '[DONE]' ? payload : JSON.stringify(payload)) + '\n\n').join('');
+      if (!input.disconnect) return reply.type('text/event-stream').send(text);
+      // 完整 SSE 事件已发送，但 HTTP 正文还差一个字节就断开。
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        'Content-Type': 'text/event-stream', 'Content-Length': Buffer.byteLength(text) + 1, Connection: 'close',
+      });
+      reply.raw.end(text);
+    });
+    const address = await upstream.listen({ host: '127.0.0.1', port: 0 });
+    // 原生 Gemini 要求 HTTPS，仅将本次回环地址转到实际监听的 HTTP 端口。
+    const url = input.platform === 'gemini' ? address.replace('http:', 'https:') : address;
+    try {
+      const created = await fixture(input.platform, [{ url, sourceModel }, { url: url + '/backup', sourceModel }]);
+      const response = await send(input.downstream, created.model, created.key.key, input.stream, { body: input.body });
+      const raw = await response.text();
+      expect(response.status, raw).toBe(200);
+      const logs = await vi.waitFor(async () => {
+        const entries = await created.logs();
+        expect(entries).toHaveLength(1);
+        const { db, schema } = database;
+        const saved = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, created.key.id)).get();
+        expect(saved).toMatchObject({ usedRequests: 1, usedCost: entries[0].estimatedCost ?? 0 });
+        return entries;
+      }, { interval: 10 });
+      return { raw, paths, log: logs[0] };
+    } finally {
+      await upstream.close();
+    }
+  }
+
+  return { fixture, send, replay, expectBilledOnce, get address() { return address; } };
 }

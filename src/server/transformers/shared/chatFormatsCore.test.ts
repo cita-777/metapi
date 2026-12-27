@@ -453,6 +453,26 @@ describe('chatFormatsCore inline think parsing', () => {
     });
   });
 
+  describe.each(['incomplete', 'completed'])('response.%s 终帧补差', (status) => {
+    const message = (text: string) => ({ type: 'message', content: [{ type: 'output_text', text }] });
+    it.each([
+      { chunks: ['A', 'B'], response: { output_text: 'AB' }, expected: 'AB' },
+      { chunks: ['A', 'B'], response: { output_text: 'ABC' }, expected: 'ABC' },
+      { chunks: ['A', 'B'], response: { output: [message('A!'), message('B?')], output_text: 'A!B?' }, expected: 'AB!?' },
+      { chunks: [], response: { output_text: 'only-terminal' }, expected: 'only-terminal' },
+    ])('只交付一次正文 $expected', ({ chunks, response, expected }) => {
+      const context = createStreamTransformContext('test');
+      const events = [
+        ...chunks.map((delta, output_index) => ({ type: 'response.output_text.delta', output_index, delta })),
+        { type: 'response.' + status, response: {
+          status, ...response, ...(status === 'incomplete' && { incomplete_details: { reason: 'max_output_tokens' } }),
+        } },
+      ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+      expect(events.map((event) => event.contentDelta).join('')).toBe(expected);
+      expect(events.at(-1)).toMatchObject({ done: true, finishReason: status === 'incomplete' ? 'length' : 'stop' });
+    });
+  });
+
   it('maps response.incomplete to stop unless the incomplete reason is max_output_tokens', () => {
     const context = createStreamTransformContext('gpt-test');
 

@@ -653,7 +653,7 @@ describe('chat proxy stream behavior', () => {
     expect(response.body).toContain('data: [DONE]');
   });
 
-  it('synthesizes a terminal finish chunk when /v1/chat/completions upstream EOFs after visible content', async () => {
+  it('reports an error when /v1/chat/completions upstream EOFs after visible content', async () => {
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -680,8 +680,9 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('tail before eof');
-    expect(response.body).toContain('"finish_reason":"stop"');
-    expect(response.body).toContain('data: [DONE]');
+    expect(response.body).toContain('"finish_reason":"error"');
+    expect(response.body).not.toContain('"finish_reason":"stop"');
+    expect(response.body).not.toContain('data: [DONE]');
   });
 
   it('normalizes anthropic-style SSE events into OpenAI chunks for clients like OpenWebUI', async () => {
@@ -1533,7 +1534,7 @@ describe('chat proxy stream behavior', () => {
     expect(body.output_text).toContain('ok from messages fallback');
   });
 
-  it('canonicalizes native /v1/responses SSE payloads instead of passing them through raw', async () => {
+  it('reports missing native response.completed even when the upstream sent [DONE]', async () => {
     const encoder = new TextEncoder();
     const upstreamBody = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -1563,8 +1564,9 @@ describe('chat proxy stream behavior', () => {
     expect(response.body).toContain('response.output_text.delta');
     expect(response.body).toContain('response.output_text.done');
     expect(response.body).toContain('response.output_item.done');
-    expect(response.body).toContain('response.completed');
-    expect(response.body).toContain('[DONE]');
+    expect(response.body).toContain('event: response.failed');
+    expect(response.body).not.toContain('event: response.completed');
+    expect(response.body).not.toContain('data: [DONE]');
   });
 
   it('converts chat-completions SSE to Responses stream events for /v1/responses clients', async () => {

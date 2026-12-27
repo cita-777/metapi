@@ -1,14 +1,16 @@
 import { withTimeout } from '../../../shared/async.js';
 import { asRecord, asTrimmedString, isRecord, parseJsonSafe } from '../../../shared/values.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
-import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
+import { createGeminiStreamNormalizer } from '../../gemini/generate-content/streamBridge.js';
+import { classifyResponsesStreamEvent, createProxyStreamLifecycle, createUpstreamStreamCompletion } from '../../shared/protocolLifecycle.js';
 import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
 import { normalizeStopReason, type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
-import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, unfinishedChatChoices } from './aggregator.js';
+import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, hasIncompleteChatTool, unfinishedChatChoices } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiChatChunks,
   normalizeOpenAiChatFinalToNormalized,
 } from './responseBridge.js';
+import type { OpenAiChatNormalizedStreamEvent } from './model.js';
 import { openAiChatStream } from './streamBridge.js';
 import { geminiUsageDetails } from '../usage.js';
 import { config } from '../../../config.js';
@@ -23,6 +25,7 @@ type ChatProxyStreamSessionInput = {
   downstreamFormat: DownstreamFormat;
   modelName: string;
   successfulUpstreamPath: string;
+  expectedChoices?: number;
   getStreamUsage?: () => { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
   onParsedPayload?: (payload: unknown) => void;
   writeLines: (lines: string[]) => void;
@@ -45,9 +48,9 @@ function hasChatUsage(payload: Record<string, unknown>): boolean {
   return isRecord(payload.usage) && Object.keys(payload.usage).length > 0;
 }
 
-// 只看上游的结束信号，不能用转换时补出的 stop 判断是否可以发送最终用量。
-export function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent?: string): boolean {
-  const type = asTrimmedString(payload.type) || sseEvent || '';
+// 整包转流时，只在上游明确完成后发送单独的 Chat 用量块。
+function hasFinalPayloadCompletion(payload: Record<string, unknown>): boolean {
+  const type = asTrimmedString(payload.type);
   const response = asRecord(payload.response);
   if (isRecord(payload.error) || isRecord(response?.error) || payload.status === 'failed') return false;
   if (type === 'message_stop') return true;
@@ -55,13 +58,13 @@ export function hasUpstreamCompletion(payload: Record<string, unknown>, sseEvent
     const status = asTrimmedString(response?.status ?? payload.status).toLowerCase();
     // 旧式终帧可由事件名补足缺省状态，裸对象必须显式完成。
     if (type === 'response.completed') return !status || status === 'completed';
-    return sseEvent === undefined && !type.startsWith('response.') && status === 'completed';
+    return !type.startsWith('response.') && status === 'completed';
   }
 
   let rawReason: unknown;
   if (Array.isArray(payload.choices)) rawReason = payload.choices[0]?.finish_reason;
   else if (Array.isArray(payload.candidates)) rawReason = payload.candidates[0]?.finishReason || payload.finishReason;
-  else if (sseEvent === undefined && type === 'message') rawReason = payload.stop_reason;
+  else if (type === 'message') rawReason = payload.stop_reason;
   else return false;
   const reason = normalizeStopReason(rawReason);
   return reason !== null && reason !== 'error';
@@ -79,8 +82,9 @@ export function hasMeaningfulChatAggregateOutput(chatAggregateState: ReturnType<
 }
 
 export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput) {
-  const nativeChat = input.successfulUpstreamPath.endsWith('/chat/completions');
-  const geminiStream = input.successfulUpstreamPath.includes(':streamGenerateContent');
+  const completion = createUpstreamStreamCompletion(input.successfulUpstreamPath, input.expectedChoices);
+  const nativeChat = completion.protocol === 'chat';
+  const geminiStream = completion.protocol === 'gemini';
   const messages = input.downstreamFormat === 'claude';
   const downstreamTransformer = messages
     ? anthropicMessagesTransformer
@@ -93,6 +97,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       pullSseEvents: openAiChatStream.pullSseEvents,
     };
   const streamContext = downstreamTransformer.createStreamContext(input.modelName);
+  const adaptGemini = geminiStream ? createGeminiStreamNormalizer(streamContext) : null;
   const claudeContext = anthropicMessagesTransformer.createDownstreamContext();
   const chatAggregateState = input.downstreamFormat === 'openai'
     ? createOpenAiChatAggregateState()
@@ -100,11 +105,8 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
   let finalized = false;
   let upstreamCompleted = false;
   const completed: ChatProxyStreamResult = { status: 'completed', errorMessage: null };
-  const expectedEnd = nativeChat ? 'finish_reason or [DONE]'
-    : input.successfulUpstreamPath.endsWith('/responses') ? 'response.completed' : 'message_stop';
-  let terminalResult: ChatProxyStreamResult = messages
-    ? { status: 'failed', errorMessage: `upstream stream closed before ${expectedEnd}` }
-    : completed;
+  let terminalResult: ChatProxyStreamResult = { status: 'failed', errorMessage: completion.missing };
+  let pendingMessageFinish: string | null = null;
   let terminalNormalizedFinal: ReturnType<typeof normalizeOpenAiChatFinalToNormalized> | null = null;
   let forwardedDownstreamOutput = false;
   const pendingWrites: string[] = [];
@@ -286,12 +288,35 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     finalize();
   };
 
-  const handleEventBlock = (eventBlock: ParsedSseEvent): boolean | 'usage' => {
-    const errorEvent = eventBlock.event === 'error' || (messages && eventBlock.event === 'response.failed');
-    if (eventBlock.data === '[DONE]' && !(messages && errorEvent)) {
-      // 只有 Chat 允许单独用 [DONE] 结束。保持原有的中断收尾，不虚构 stop_reason。
+  const closeOut = (done = false) => {
+    if (finalized) return;
+    if (messages) {
       finalize();
-      if (messages && nativeChat) finishMessages(true);
+      if (done && nativeChat) finishMessages(true);
+      return;
+    }
+    upstreamCompleted = done ? completion.acceptDone() : completion.confirmed;
+    const brokenTool = chatAggregateState && hasIncompleteChatTool(chatAggregateState, streamContext);
+    if (!upstreamCompleted || brokenTool) {
+      finalized = true;
+      markFailed(null, brokenTool ? 'Incomplete upstream tool input' : completion.missing);
+      flushInterrupted();
+      if (!forwardedDownstreamOutput) return;
+      const unfinished = chatAggregateState ? unfinishedChatChoices(chatAggregateState, 'error') : [];
+      // 上游可能漏掉整个候选。不能对已经结束的第一个候选再发送一次结束原因。
+      emitLines(unfinished.length
+        ? openAiChatStream.serializeEvent({ choiceEvents: unfinished }, streamContext)
+        : [openAiChatStream.serializeError(terminalResult.errorMessage ?? completion.missing)]);
+      return;
+    }
+    terminalResult = completed;
+    finalize();
+  };
+
+  const handleEventBlock = (eventBlock: ParsedSseEvent): boolean | 'usage' => {
+    const errorEvent = eventBlock.event === 'error' || eventBlock.event === 'response.failed';
+    if (eventBlock.data === '[DONE]' && !errorEvent) {
+      closeOut(true);
       return true;
     }
 
@@ -321,6 +346,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       if (errorEvent && !isRecord(parsedPayload)) parsedPayload = { type: 'error' };
     } else {
       parsedPayload = parseJsonSafe(eventBlock.data);
+      if (errorEvent && !isRecord(parsedPayload)) parsedPayload = { type: 'error' };
       if (parsedPayload && typeof parsedPayload === 'object') {
         input.onParsedPayload?.(parsedPayload);
       }
@@ -329,11 +355,11 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     if (parsedPayload && typeof parsedPayload === 'object') {
       const record = parsedPayload as Record<string, unknown>;
       const type = asTrimmedString(record.type) || eventBlock.event;
-      const incompleteResponse = messages && (type === 'response.incomplete'
-        || (type === 'response.completed' && !hasUpstreamCompletion(record, eventBlock.event)));
-      // Chat-compatible gateways may omit the type and emit just { error: { message } }.
-      const isFailurePayload = errorEvent || incompleteResponse || record.type === 'response.failed'
-        || record.type === 'error' || isRecord(record.error);
+      const terminal = messages && !geminiStream
+        ? classifyResponsesStreamEvent(eventBlock, record)
+        : completion.observe(record, eventBlock);
+      const incompleteResponse = terminal.isIncompleteEvent && !terminal.maxOutputTokens;
+      const isFailurePayload = terminal.isFailureEvent || incompleteResponse;
       if (isFailurePayload) {
         markFailed(parsedPayload, incompleteResponse ? 'Incomplete upstream response' : undefined);
         if (messages) {
@@ -343,19 +369,38 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           return true;
         }
       }
-      if (messages && !record.type && type.startsWith('response.')) parsedPayload = { ...record, type };
-      const normalizedEvent = isFailurePayload
+      if (!record.type && type && (type.startsWith('response.') || completion.protocol === 'messages')) {
+        parsedPayload = { ...record, type };
+      }
+      const normalizedEvent: OpenAiChatNormalizedStreamEvent = isFailurePayload
         ? { finishReason: 'error', done: true }
-        : downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
+        : adaptGemini ? adaptGemini(record, completion.confirmed)
+          : downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
       if (messages && type === 'response.completed') normalizedEvent.done = true;
+      // message_delta 只给出停止原因，直到 message_stop 才能把它交给 Chat。
+      if (!messages && type === 'message_delta' && !isFailurePayload) {
+        pendingMessageFinish = normalizedEvent.finishReason ?? pendingMessageFinish;
+        normalizedEvent.finishReason = null;
+      }
+      if (!messages && type === 'message_stop' && pendingMessageFinish && !isFailurePayload) {
+        normalizedEvent.finishReason = pendingMessageFinish;
+      }
       const isTerminalErrorFinish = isFailurePayload || normalizedEvent.finishReason === 'error';
       if (isTerminalErrorFinish && !messages) flushInterrupted();
       if (!isFailurePayload && normalizedEvent.finishReason === 'error') {
         markFailed(parsedPayload);
       }
+      let brokenTool = false;
       if (chatAggregateState) {
-        if (!nativeChat) upstreamCompleted ||= hasUpstreamCompletion(record, eventBlock.event);
         applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
+        // 终帧本身也可能带最后一段参数，必须先累计、再确认、最后序列化。
+        for (const choice of normalizedEvent.choiceEvents ?? [normalizedEvent]) {
+          if (choice.finishReason && choice.finishReason !== 'error'
+            && hasIncompleteChatTool(chatAggregateState, streamContext, 'index' in choice ? choice.index : 0)) {
+            choice.finishReason = 'error';
+            brokenTool = true;
+          }
+        }
       }
       emitLines(
         downstreamTransformer.serializeStreamEvent(normalizedEvent, streamContext, claudeContext),
@@ -364,6 +409,11 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           force: isTerminalErrorFinish,
         },
       );
+      if (brokenTool) {
+        markFailed(null, 'Incomplete upstream tool input');
+        finalized = true;
+        return true;
+      }
       if (isTerminalErrorFinish) {
         finalize();
         return true;
@@ -398,7 +448,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       }
       if (isRecord(payload)) {
         const payloadType = payload.type;
-        upstreamCompleted = hasUpstreamCompletion(payload);
+        upstreamCompleted = hasFinalPayloadCompletion(payload);
         if (payloadType === 'response.failed' || payloadType === 'error') {
           markFailed(payload);
         }
@@ -465,7 +515,8 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           usageDeadline = Date.now() + CHAT_USAGE_TAIL_MS;
           return false;
         },
-        onEof: finalize,
+        onEof: closeOut,
+        hasConfirmedEnd: () => !messages && completion.confirmed,
         onReadError: flushInterrupted,
       });
       try {
