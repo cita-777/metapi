@@ -75,7 +75,7 @@ type RuntimeSettings = {
   modelAvailabilityProbeEnabled: boolean;
   codexUpstreamWebsocketEnabled: boolean;
   responsesCompactFallbackToResponsesEnabled: boolean;
-  protocolRoutingMode?: ProtocolRoutingMode;
+  protocolRoutingMode: ProtocolRoutingMode;
   disableCrossProtocolFallback: boolean;
   proxySessionChannelConcurrencyLimit: number;
   proxySessionChannelQueueWaitMs: number;
@@ -359,6 +359,7 @@ export default function Settings() {
     modelAvailabilityProbeEnabled: false,
     codexUpstreamWebsocketEnabled: false,
     responsesCompactFallbackToResponsesEnabled: false,
+    protocolRoutingMode: 'default',
     disableCrossProtocolFallback: false,
     proxySessionChannelConcurrencyLimit: 2,
     proxySessionChannelQueueWaitMs: 1500,
@@ -376,6 +377,7 @@ export default function Settings() {
   const [maskedToken, setMaskedToken] = useState('');
   const [loading, setLoading] = useState(true);
   const savedBalanceCnyPerUsd = useRef<number>(BALANCE_CNY_PER_USD.default);
+  const savedProtocolRoutingMode = useRef(runtime.protocolRoutingMode);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [testingCheckin, setTestingCheckin] = useState(false);
   const [savingToken, setSavingToken] = useState(false);
@@ -538,7 +540,7 @@ export default function Settings() {
     };
   };
 
-  const protocolRoutingMode = runtime.protocolRoutingMode ?? 'default';
+  const { protocolRoutingMode } = runtime;
   const proxyTransportModeLabel = runtime.codexUpstreamWebsocketEnabled ? '上游 WebSocket 已启用' : 'HTTP 优先';
   const proxyTransportQueueLabel = `会话池 ${runtime.proxySessionChannelConcurrencyLimit} 并发 / ${runtime.proxySessionChannelQueueWaitMs}ms`;
   const modelAvailabilityProbeDirty = runtime.modelAvailabilityProbeEnabled !== savedModelAvailabilityProbeEnabled;
@@ -588,6 +590,7 @@ export default function Settings() {
       setMaskedToken(authInfo.masked || '****');
       const routeCooldownInput = resolveRouteCooldownInput(runtimeInfo.tokenRouterFailureCooldownMaxSec);
       savedBalanceCnyPerUsd.current = Number(runtimeInfo.balanceCnyPerUsd ?? BALANCE_CNY_PER_USD.default);
+      savedProtocolRoutingMode.current = runtimeInfo.protocolRoutingMode ?? 'default';
       setRuntime({
         checkinCron: runtimeInfo.checkinCron || '0 8 * * *',
         checkinScheduleMode: runtimeInfo.checkinScheduleMode === 'interval' ? 'interval' : 'cron',
@@ -605,7 +608,7 @@ export default function Settings() {
         modelAvailabilityProbeEnabled: !!runtimeInfo.modelAvailabilityProbeEnabled,
         codexUpstreamWebsocketEnabled: !!runtimeInfo.codexUpstreamWebsocketEnabled,
         responsesCompactFallbackToResponsesEnabled: !!runtimeInfo.responsesCompactFallbackToResponsesEnabled,
-        protocolRoutingMode: runtimeInfo.protocolRoutingMode,
+        protocolRoutingMode: savedProtocolRoutingMode.current,
         disableCrossProtocolFallback: !!runtimeInfo.disableCrossProtocolFallback,
         proxySessionChannelConcurrencyLimit: Number(runtimeInfo.proxySessionChannelConcurrencyLimit) >= 0
           ? Math.trunc(Number(runtimeInfo.proxySessionChannelConcurrencyLimit))
@@ -983,6 +986,7 @@ export default function Settings() {
   };
 
   const saveRouting = async () => {
+    const modeChanged = protocolRoutingMode !== savedProtocolRoutingMode.current;
     setSavingRouting(true);
     try {
       const result = await api.updateRuntimeSettings({
@@ -995,9 +999,10 @@ export default function Settings() {
           runtime.routeFailureCooldownMaxValue,
           runtime.routeFailureCooldownMaxUnit,
         ),
-        ...(runtime.protocolRoutingMode && { protocolRoutingMode: runtime.protocolRoutingMode }),
+        ...(modeChanged && { protocolRoutingMode }),
         disableCrossProtocolFallback: runtime.disableCrossProtocolFallback,
       });
+      if (result.success && modeChanged) savedProtocolRoutingMode.current = protocolRoutingMode;
       showOperationResult(toast, result, '路由策略已保存');
     } catch (err: any) {
       toast.error(err?.message || '保存失败');
