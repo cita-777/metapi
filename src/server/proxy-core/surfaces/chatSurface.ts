@@ -1,7 +1,8 @@
+import { isOriginalRequestApiKey, prepareOriginalRequest } from '../originalRequest.js';
 import { runProxyBestEffort } from '../proxyAccounting.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
-import { TextDecoder } from 'node:util';
+import { isDeepStrictEqual, TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../../config.js';
@@ -23,7 +24,7 @@ import {
   getDownstreamRoutingPolicy,
   recordDownstreamCostUsage,
 } from '../../services/downstreamPolicyService.js';
-import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { openAiChatTransformer } from '../../transformers/openai/chat/index.js';
 import { anthropicMessagesTransformer } from '../../transformers/anthropic/messages/index.js';
@@ -434,6 +435,18 @@ export async function handleChatSurfaceRequest(
 
     const modelName = selected.actualModel || requestedModel;
     const oauth = getOauthInfoFromAccount(selected.account);
+    const preserveChat = downstreamFormat === 'openai' && selected.site.preserveOriginalContent
+      && isOriginalRequestApiKey(selected.account);
+    const serviceTierPolicy = resolvedOpenAiBody.service_tier === undefined ? undefined : applyOpenAiServiceTierPolicy({
+      body: resolvedOpenAiBody,
+      context: {
+        requestedModel,
+        actualModel: modelName,
+        sitePlatform: selected.site.platform,
+        accountType: oauth?.planType,
+      },
+      rules: config.openAiServiceTierRules,
+    });
     const isCodexSite = selected.site.platform.trim().toLowerCase() === 'codex';
     let endpointCandidates = [
       ...await resolveUpstreamEndpointCandidates(
@@ -492,29 +505,15 @@ export async function handleChatSurfaceRequest(
         options: { forceNormalizeClaudeBody?: boolean } = {},
       ) => {
         const upstreamStream = isStream || (forceResponsesUpstreamStream && endpoint === 'responses');
-        const bodyForEndpoint = endpoint === 'responses'
-          ? (() => {
-            const policyResult = applyOpenAiServiceTierPolicy({
-              body: resolvedOpenAiBody,
-              context: {
-                requestedModel,
-                actualModel: modelName,
-                sitePlatform: selected.site.platform,
-                accountType: oauth?.planType,
-              },
-              rules: config.openAiServiceTierRules,
-            });
-            if (!policyResult.ok) {
-              const error = new SiteApiEndpointRequestError(policyResult.payload.error.message, {
-                status: policyResult.statusCode,
-                rawErrText: JSON.stringify(policyResult.payload),
-              });
-              (error as SiteApiEndpointRequestError & { serviceTierBlocked?: boolean }).serviceTierBlocked = true;
-              throw error;
-            }
-            return policyResult.body;
-          })()
-          : resolvedOpenAiBody;
+        const policy = endpoint === 'responses' || (endpoint === 'chat' && preserveChat) ? serviceTierPolicy : undefined;
+        if (policy && !policy.ok) {
+          const error = new SiteApiEndpointRequestError(policy.payload.error.message, {
+            status: policy.statusCode,
+            rawErrText: JSON.stringify(policy.payload),
+          });
+          (error as SiteApiEndpointRequestError & { serviceTierBlocked?: boolean }).serviceTierBlocked = true;
+          throw error;
+        }
         const endpointRequest = buildUpstreamEndpointRequest({
           endpoint,
           modelName,
@@ -525,7 +524,7 @@ export async function handleChatSurfaceRequest(
           siteId: selected.site.id,
           sitePlatform: selected.site.platform,
           siteUrl: siteApiBaseUrl,
-          openaiBody: bodyForEndpoint,
+          openaiBody: policy?.body ?? resolvedOpenAiBody,
           downstreamFormat,
           claudeOriginalBody,
           forceNormalizeClaudeBody: options.forceNormalizeClaudeBody,
@@ -558,9 +557,8 @@ export async function handleChatSurfaceRequest(
           endpoint,
           { forceNormalizeClaudeBody },
         ),
-        dispatchRequest,
       });
-      const tryRecover = async (ctx: Parameters<NonNullable<typeof endpointStrategy.tryRecover>>[0]) => {
+      const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, retry) => {
         if ((ctx.response.status === 401 || ctx.response.status === 403) && oauth) {
           const recovered = await trySurfaceOauthRefreshRecovery({
             ctx,
@@ -573,8 +571,8 @@ export async function handleChatSurfaceRequest(
             return recovered;
           }
         }
-        return endpointStrategy.tryRecover(ctx);
-      };
+        return endpointStrategy.tryRecover(ctx, retry);
+      });
       const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
       return executeEndpointFlow({
         siteUrl: siteApiBaseUrl,
@@ -582,6 +580,12 @@ export async function handleChatSurfaceRequest(
         firstByteTimeoutMs: Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000)),
         endpointCandidates,
         buildRequest: (endpoint) => buildEndpointRequest(endpoint),
+        prepareRequest: (built) => prepareOriginalRequest(built, {
+          request, downstreamPath, requestedModel, model: modelName, selected,
+          policy: preserveChat && serviceTierPolicy?.ok && serviceTierPolicy.requiresProcessedBody,
+          streamChanged: built.runtime?.stream !== isStream,
+          files: selected.site.preserveOriginalContent && !isDeepStrictEqual(upstreamBody, resolvedOpenAiBody),
+        }),
         dispatchRequest,
         tryRecover,
         shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
@@ -1547,7 +1551,9 @@ export async function handleClaudeCountTokensSurfaceRequest(
 
     try {
       const countTokensResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
-        let upstreamRequest = buildRequest();
+        let upstreamRequest = prepareOriginalRequest(buildRequest(), {
+          request, downstreamPath, requestedModel, model: modelName, selected,
+        });
         const dispatch = createSurfaceDispatchRequest({
           dispatchTrace: failureToolkit.dispatchTrace,
           site: selected.site,

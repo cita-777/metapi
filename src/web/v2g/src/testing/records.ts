@@ -24,6 +24,7 @@ export function site(value: Partial<ManagementSite> = {}): ManagementSite {
     externalCheckinUrl: null,
     checkinPreset: 'auto',
     checkinDetection: null,
+    preserveOriginalContent: false,
     customHeadersOverrideRequestHeaders: false,
     postRefreshProbeEnabled: false,
     postRefreshProbeModel: '',

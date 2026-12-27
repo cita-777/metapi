@@ -1,0 +1,1 @@
+ALTER TABLE `sites` ADD `preserve_original_content` integer DEFAULT false NOT NULL;

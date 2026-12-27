@@ -1,4 +1,4 @@
-import type { ProxyRetryReason } from '../../../shared/proxyLogMeta.js';
+import type { ProxyRetryReason, RequestBodyMode } from '../../../shared/proxyLogMeta.js';
 import type { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import type { UsageResponseContext } from '../proxyAccounting.js';
 import type { ProviderRuntimeDescriptor } from '../providers/types.js';
@@ -23,6 +23,7 @@ import {
 
 export type ProxyRuntimeRequest = {
   retryReason?: ProxyRetryReason;
+  requestBody?: RequestBodyMode;
   endpoint: 'chat' | 'messages' | 'responses';
   path: string;
   headers: Record<string, string>;
@@ -77,7 +78,7 @@ export async function performFetch(
     : (input.signal ?? init.signal);
   const options = { ...init, signal: combineRequestSignal(combinedSignal) };
   return input.dispatchTrace
-    ? input.dispatchTrace.fetch(request.path, requestUrl, options, request.retryReason)
+    ? input.dispatchTrace.fetch(request.path, requestUrl, options, request.retryReason, request.requestBody)
     : fetch(requestUrl, options);
 }
 

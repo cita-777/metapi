@@ -1,3 +1,4 @@
+import { withoutConnectionHeaders } from '../shared/headers.js';
 import { isRecord } from '../shared/values.js';
 import { detectCliProfile } from './cliProfiles/registry.js';
 import type {
@@ -259,6 +260,7 @@ export function detectDownstreamClientContext(input: {
   headers?: Record<string, unknown>;
   body?: unknown;
 }): DownstreamClientContext {
+  input = { ...input, headers: withoutConnectionHeaders(input.headers) };
   const detected = detectCliProfile(input);
   const normalizedHeaders = normalizeHeaders(input.headers);
   const explicitSelfReport = detectExplicitClientSelfReport(normalizedHeaders);

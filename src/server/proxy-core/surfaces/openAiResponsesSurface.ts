@@ -1,14 +1,16 @@
+import { prepareOriginalRequest } from '../originalRequest.js';
 import { createSurfaceStreamWriter } from './surfaceStreamWriter.js';
 import { isNonNullObject } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { hasExplicitInclude, normalizeIncludeEntries } from '../../transformers/canonical/reasoning.js';
-import { TextDecoder } from 'node:util';
+import { isDeepStrictEqual, TextDecoder } from 'node:util';
 import { errorMessage } from '../../shared/errors.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../../config.js';
 import { reportProxyAllFailed } from '../../services/alertService.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
+import { applyResponsesStorePolicy } from '../../transformers/openai/responses/codexCompatibility.js';
 import {
   isResponsesPreviousResponseNotFoundError,
   shouldInferResponsesPreviousResponseId,
@@ -24,7 +26,7 @@ import {
   recordUpstreamEndpointSuccess,
 } from '../../services/upstreamEndpointRuntimeMemory.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
-import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import { normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
@@ -385,6 +387,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
       const owner = getProxyResourceOwner(request);
       let normalizedResponsesBody: Record<string, unknown> = {
         ...requestEnvelope.parsed.normalizedBody,
+        // 入站转换已去除空白，策略需要与客户端提交的值比较。
+        service_tier: body.service_tier,
         model: modelName,
         stream: isStream,
       };
@@ -403,9 +407,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
         return reply.code(serviceTierPolicy.statusCode).send(serviceTierPolicy.payload);
       }
       normalizedResponsesBody = serviceTierPolicy.body;
+      // 只在原文上检查平台固定要求。这两项处理在无需改动时都会返回原对象。
+      const platformRequiresProcessing = selected.site.preserveOriginalContent && (isCompactRequest
+        ? sanitizeCompactResponsesRequestBody(body, { sitePlatform: selected.site.platform })
+        : applyResponsesStorePolicy(body, selected.site.platform)) !== body;
       if (body.generate === false) {
         normalizedResponsesBody.generate = false;
       }
+      const beforeFiles = normalizedResponsesBody;
       if (owner) {
         try {
           normalizedResponsesBody = await resolveResponsesBodyInputFiles(normalizedResponsesBody, owner);
@@ -585,9 +594,29 @@ export async function handleOpenAiResponsesSurfaceRequest(
           isStream: isStream || forceResponsesUpstreamStream,
           requiresNativeResponsesFileUrl,
           sitePlatform: selected.site.platform,
-          dispatchRequest,
         });
-        const tryRecover = async (ctx: Parameters<NonNullable<typeof endpointStrategy.tryRecover>>[0]) => {
+        const tryRecover = createEndpointRecovery(dispatchRequest, async (ctx, dispatchRetry, sent) => {
+          // compact 已清除 stream。常规兼容候选可能补回该字段，先试一次清理后的请求。
+          if (
+            isCompactRequest
+            && (sent.requestBody === 'original' || sent.requestBody === 'model')
+            && openAiResponsesTransformer.compatibility.shouldRetry({
+              endpoint: ctx.request.endpoint,
+              status: ctx.response.status,
+              rawErrText: ctx.rawErrText,
+              body: ctx.request.body,
+            })
+            && !isDeepStrictEqual(sent.body, ctx.request.body)
+          ) {
+            const retry = { ...ctx.request, retryReason: 'body' as const };
+            const response = await dispatchRetry(retry, ctx.targetUrl);
+            if (response.ok) {
+              return { upstream: response, upstreamPath: retry.path, request: retry, targetUrl: ctx.targetUrl };
+            }
+            ctx.request = retry;
+            ctx.response = response;
+            ctx.rawErrText = await readRuntimeResponseText(response);
+          }
           if (oauth && shouldRefreshOauthResponsesRequest({
             oauthProvider: oauth.provider,
             status: ctx.response.status,
@@ -621,7 +650,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
                 retryReason: 'previous_response' as const,
                 body: previousResponseRecovery.body,
               };
-              const recoveredResponse = await dispatchRequest(recoveredRequest, ctx.targetUrl);
+              const recoveredResponse = await dispatchRetry(recoveredRequest, ctx.targetUrl);
               if (recoveredResponse.ok) {
                 return {
                   upstream: recoveredResponse,
@@ -647,7 +676,6 @@ export async function handleOpenAiResponsesSurfaceRequest(
               requestPath: ctx.request.path,
             })
           ) {
-            const normalizedSitePlatform = selected.site.platform.trim().toLowerCase();
             const recoveredUpstreamStream = shouldForceResponsesUpstreamStream({
               sitePlatform: selected.site.platform,
               isCompactRequest: false,
@@ -657,25 +685,16 @@ export async function handleOpenAiResponsesSurfaceRequest(
             if (recoveredUpstreamStream) {
               recoveredHeaders.accept = 'text/event-stream';
             }
-            const recoveredBody = isNonNullObject(ctx.request.body)
-              ? { ...ctx.request.body }
-              : ctx.request.body;
-            if (isNonNullObject(recoveredBody)) {
-              if (recoveredUpstreamStream) {
-                recoveredBody.stream = true;
-              }
-              if (normalizedSitePlatform === 'codex' || normalizedSitePlatform === 'sub2api') {
-                recoveredBody.store = false;
-              }
-            }
+            const recoveredBody = { ...ctx.request.body };
+            if (recoveredUpstreamStream) recoveredBody.stream = true;
             const recoveredRequest = {
               ...ctx.request,
               path: ctx.request.path.replace(/\/compact$/, ''),
               headers: recoveredHeaders,
               retryReason: 'compact' as const,
-              body: recoveredBody,
+              body: applyResponsesStorePolicy(recoveredBody, selected.site.platform),
             };
-            const recoveredResponse = await dispatchRequest(recoveredRequest);
+            const recoveredResponse = await dispatchRetry(recoveredRequest);
             if (recoveredResponse.ok) {
               return {
                 upstream: recoveredResponse,
@@ -687,8 +706,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
             ctx.response = recoveredResponse;
             ctx.rawErrText = await readRuntimeResponseText(recoveredResponse).catch(() => 'unknown error');
           }
-          return endpointStrategy.tryRecover(ctx);
-        };
+          return endpointStrategy.tryRecover(ctx, dispatchRetry);
+        });
 
         const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
         return executeEndpointFlow({
@@ -697,6 +716,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
           firstByteTimeoutMs: Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000)),
           endpointCandidates,
           buildRequest: (endpoint) => buildEndpointRequest(endpoint),
+          prepareRequest: (built) => prepareOriginalRequest(built, {
+            request, downstreamPath, requestedModel, model: modelName, selected,
+            session: websocketTransportRequest || (!!codexSessionStoreKey && !!built.body.previous_response_id
+              && built.body.previous_response_id !== normalizedResponsesBody.previous_response_id),
+            streamChanged: built.runtime?.stream !== isStream,
+            files: selected.site.preserveOriginalContent && !isDeepStrictEqual(beforeFiles, normalizedResponsesBody),
+            policy: serviceTierPolicy.requiresProcessedBody || platformRequiresProcessing,
+          }),
           dispatchRequest,
           tryRecover,
           shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(

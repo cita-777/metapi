@@ -37,6 +37,7 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
     checkinPreset: site.checkinPreset,
     checkinDetection: site.checkinDetection,
     customHeadersOverrideRequestHeaders: site.customHeadersOverrideRequestHeaders === true,
+    preserveOriginalContent: site.preserveOriginalContent === true,
     postRefreshProbeEnabled: site.postRefreshProbeEnabled === true,
     postRefreshProbeModel: site.postRefreshProbeModel ?? '',
     postRefreshProbeScope: site.postRefreshProbeScope === 'all' ? 'all' : 'single',

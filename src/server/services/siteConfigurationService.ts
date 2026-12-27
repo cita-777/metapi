@@ -21,6 +21,7 @@ import { getAdapter } from './platforms/index.js';
 import { isOpenRouterPlatform, OpenRouterUrlError, resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
 import { detectSite } from './siteDetector.js';
 import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
+import { invalidateOriginalContentSites } from './originalContentSites.js';
 import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
 import { invalidateTokenRouterCache } from './tokenRouter.js';
 import { rebuildRoutesBestEffort } from './routeRefreshWorkflow.js';
@@ -176,6 +177,7 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
     return siteError('invalid', '覆盖同名请求头开关无效，应为布尔值');
   }
 
+  if (body.preserveOriginalContent !== undefined) fields.preserveOriginalContent = body.preserveOriginalContent === true;
   if (body.postRefreshProbeEnabled !== undefined) fields.postRefreshProbeEnabled = body.postRefreshProbeEnabled === true || body.postRefreshProbeEnabled === 1;
   if (body.postRefreshProbeModel !== undefined) fields.postRefreshProbeModel = String(body.postRefreshProbeModel || '').trim();
   if (body.postRefreshProbeScope !== undefined) fields.postRefreshProbeScope = body.postRefreshProbeScope === 'all' ? 'all' : 'single';
@@ -266,6 +268,7 @@ export async function loadSiteWithApiEndpoints(siteId: number) {
 type ConfiguredSite = NonNullable<Awaited<ReturnType<typeof loadSiteWithApiEndpoints>>>;
 
 export function invalidateSiteCaches() {
+  invalidateOriginalContentSites();
   invalidateSiteProxyCache();
   invalidateTokenRouterCache();
 }
@@ -466,10 +469,10 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
     }
     throw error;
   }
+  invalidateSiteCaches();
   if (!siteId) return siteError('create-failed', '创建站点失败');
   const site = await loadSiteWithApiEndpoints(siteId);
   if (!site) return siteError('create-failed', '创建站点失败');
-  invalidateSiteCaches();
   return { success: true, data: { ...site, ...(initializationPresetId ? { initializationPresetId } : {}) } };
 }
 
@@ -562,8 +565,8 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     throw error;
   }
 
-  if (status) await logSiteStatusChange(id, existing.name, status);
   invalidateSiteCaches();
+  if (status) await logSiteStatusChange(id, existing.name, status);
   const site = await loadSiteWithApiEndpoints(id);
   return site ? { success: true, data: site } : siteError('not-found', '没有找到这个站点，请刷新页面');
 }

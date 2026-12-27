@@ -185,6 +185,7 @@ export function SiteEditor({
     initializationPresetId: "",
     customHeadersOverrideRequestHeaders:
       value?.customHeadersOverrideRequestHeaders ?? false,
+    preserveOriginalContent: value?.preserveOriginalContent ?? false,
     postRefreshProbeEnabled: value?.postRefreshProbeEnabled ?? false,
     postRefreshProbeModel: value?.postRefreshProbeModel ?? "",
     postRefreshProbeScope: value?.postRefreshProbeScope ?? "single",
@@ -408,6 +409,12 @@ export function SiteEditor({
         </Field>
       </FormSection>
       <FormSection title="代理和请求头">
+        <Toggle
+          label="同协议时保留原始内容"
+          hint="仅普通 API Key 且上下游协议相同时生效，目前只保留请求。模型映射只改模型名。命中改写规则或需要兼容处理时自动按原方式转发。原样转发不补用量参数，可能缺少用量和费用"
+          checked={draft.preserveOriginalContent}
+          onChange={(preserveOriginalContent) => patch({ preserveOriginalContent })}
+        />
         <Toggle
           label="使用系统代理"
           checked={draft.useSystemProxy}

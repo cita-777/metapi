@@ -1,3 +1,4 @@
+import { normalizePlatformAlias } from '../../../../shared/platformIdentity.js';
 import { asTrimmedString, isNonNullObject } from '../../../shared/values.js';
 export const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
 
@@ -142,11 +143,12 @@ function ensureCodexResponsesInstructions(
   };
 }
 
-function ensureCodexResponsesStoreFalse(
+export function applyResponsesStorePolicy(
   body: Record<string, unknown>,
   sitePlatform: string,
 ): Record<string, unknown> {
-  if (sitePlatform !== 'codex') return body;
+  const platform = normalizePlatformAlias(sitePlatform);
+  if ((platform !== 'codex' && platform !== 'sub2api') || body.store === false) return body;
   return {
     ...body,
     store: false,
@@ -179,7 +181,7 @@ export function normalizeCodexResponsesBodyForProxy(
   sitePlatform: string,
 ): Record<string, unknown> {
   if (sitePlatform !== 'codex') return body;
-  return ensureCodexResponsesStoreFalse(
+  return applyResponsesStorePolicy(
     stripCodexUnsupportedResponsesFields(
       ensureCodexResponsesInstructions(
         applyCodexResponsesCompatibility(body, sitePlatform),

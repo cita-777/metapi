@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { consumeDeferredProxyRequest, getProxyAuthContext, proxyAuthMiddleware } from '../../middleware/auth.js';
+import { registerOriginalRequestCapture } from '../../proxy-core/originalRequestCapture.js';
 import { registerLogicalRequestLifecycle } from '../../proxy-core/logicalRequestLifecycle.js';
 import { getProxyJsonEncoding, registerProxyRequestDecompression } from '../../proxy-core/requestDecompression.js';
 import { chatProxyRoute, claudeMessagesProxyRoute } from './chat.js';
@@ -21,10 +22,14 @@ export async function proxyRoutes(app: FastifyInstance) {
   });
   registerProxyRequestDecompression(app, consumeDeferredProxyRequest);
 
-  await app.register(chatProxyRoute);
-  await app.register(claudeMessagesProxyRoute);
+  await app.register(async (conversations) => {
+    registerOriginalRequestCapture(conversations);
+    await conversations.register(chatProxyRoute);
+    await conversations.register(claudeMessagesProxyRoute);
+    await conversations.register(responsesProxyRoute);
+    await conversations.register(geminiProxyRoute);
+  });
   await app.register(completionsProxyRoute);
-  await app.register(responsesProxyRoute);
   await app.register(modelsProxyRoute);
   await app.register(embeddingsProxyRoute);
   await app.register(searchProxyRoute);
@@ -32,5 +37,4 @@ export async function proxyRoutes(app: FastifyInstance) {
   await app.register(rerankProxyRoute);
   await app.register(imagesProxyRoute);
   await app.register(videosProxyRoute);
-  await app.register(geminiProxyRoute);
 }
