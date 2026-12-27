@@ -2,7 +2,7 @@ import { pipeline, Transform, type TransformCallback } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { getContentDecoder, getContentEncodings } from '../shared/contentEncoding.js';
 import { isRecord } from '../shared/values.js';
-import { isManagedProxySurface, proxyErrorPayload } from './logicalRequestLifecycle.js';
+import { beginEncodedRequest, isManagedProxySurface, proxyErrorPayload } from './logicalRequestLifecycle.js';
 
 const MAX_CONTENT_ENCODINGS = 4;
 const bodyErrors = {
@@ -56,6 +56,8 @@ export function registerProxyRequestDecompression(
       reply.hijack();
       return;
     }
+    const signal = beginEncodedRequest(request, reply);
+    if (signal?.aborted) return;
     decoding.set(request, null);
     const limit = request.routeOptions.bodyLimit;
     const encodings = getContentEncodings(encoding);
@@ -78,10 +80,13 @@ export function registerProxyRequestDecompression(
     decoding.set(request, output);
 
     // pipeline 出错会销毁其所有流。将原始请求留在管道外，以便仍能返回 400/413。
-    const abort = () => output.destroy(new Error('Request interrupted'));
+    // 截止时间的响应由逻辑请求统一发送，避免解析器再发一次错误。
+    const abort = () => output.destroy(signal?.aborted ? undefined : new Error('Request interrupted'));
+    signal?.addEventListener('abort', abort, { once: true });
     payload.once('error', abort);
     reply.raw.once('close', abort);
     pipeline(streams, () => {
+      signal?.removeEventListener('abort', abort);
       payload.off('error', abort);
       reply.raw.off('close', abort);
       payload.unpipe(input);

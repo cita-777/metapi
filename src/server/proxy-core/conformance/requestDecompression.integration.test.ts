@@ -3,7 +3,7 @@ import { withConfig } from '../../test-fixtures/withConfig.js';
 import type { IncomingHttpHeaders } from 'node:http';
 import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, assert, beforeAll, expect, it } from 'vitest';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
 const harness = useProxyConformance();
@@ -28,7 +28,7 @@ it.each([
   ['chat', 'new-api', 'gzip'], ['gemini', 'gemini', 'zstd'],
 ] as const)('%s 经 %s 转发明文和 %s 时上游 JSON 相同，各结算一次', async (format, platform, encoding) => {
   const { db, schema } = await import('../../db/index.js');
-  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true });
+  withConfig({ proxyDebugTraceEnabled: true, proxyDebugCaptureHeaders: true, proxyGlobalConcurrencyLimit: 1 });
   captured.length = 0;
   for (const compressed of [false, true]) {
     const created = await harness.fixture(platform, [{ url: upstream.url, sourceModel }]);
@@ -49,11 +49,19 @@ it.each([
     if (compressed) {
       const trace = await db.select().from(schema.proxyDebugTraces)
         .where(eq(schema.proxyDebugTraces.requestedModel, created.model)).get();
-      const recorded = JSON.parse(trace?.requestHeadersJson ?? 'null');
+      assert(trace);
+      const recorded = JSON.parse(trace.requestHeadersJson ?? 'null');
       expect(recorded['content-length']).toBe(String(decodedLength));
+      const attempts = await db.select().from(schema.proxyDebugAttempts)
+        .where(eq(schema.proxyDebugAttempts.traceId, trace.id)).all();
+      expect(attempts).toHaveLength(1);
+      const upstreamHeaders = new Headers(JSON.parse(attempts[0].requestHeadersJson ?? '{}'));
+      expect(upstreamHeaders.get('content-type')).toContain('application/json');
       for (const name of ['content-encoding', 'authorization', 'x-api-key', 'x-goog-api-key', 'cookie', 'x-metapi-internal']) {
         expect(recorded).not.toHaveProperty(name);
+        expect(upstreamHeaders.has(name)).toBe(false);
       }
+      if (format === 'gemini') expect(new URL(attempts[0].targetUrl).searchParams.get('key')).toBe('');
     }
   }
   expect(captured).toHaveLength(2);

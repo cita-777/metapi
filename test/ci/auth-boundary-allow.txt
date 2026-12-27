@@ -5,4 +5,4 @@
 # src/server/desktop.ts 里的 isPublicApiRoute
 # src/server/config.ts 里的 trustProxy
 src/server/middleware/auth.ts 管理接口的缺少令牌和尝试次数过多提示改为中文，鉴权判断、限流次数和代理接口的提示不变
-src/server/middleware/auth.ts 带 Content-Encoding 的代理 JSON 请求仍在解压前鉴权，解析成功后复核托管密钥状态和额度再计次，避免解压失败扣次数，未带编码头的请求和模型权限校验不变
+src/server/middleware/auth.ts 带 Content-Encoding 的代理 JSON 请求仍在解压前鉴权，解析后复核令牌来源、密钥 ID、状态和额度，身份一致才采用最新策略并计次，解析失败或归属变化不计次，未带编码头的请求和模型权限校验不变

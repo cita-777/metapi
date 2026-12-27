@@ -1,12 +1,14 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import { once } from 'node:events';
-import { request as httpRequest } from 'node:http';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { EventEmitter, once } from 'node:events';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { text as readText } from 'node:stream/consumers';
 import { brotliCompressSync, createGunzip, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
 import { eq } from 'drizzle-orm';
-import Fastify from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import Fastify, { type FastifyReply } from 'fastify';
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createLogicalRequestLifecycle, getCurrentRequestLifecycle, runWithLogicalRequest, type LogicalRequestLifecycle } from './logicalRequestLifecycle.js';
 
 vi.mock('node:zlib', async (importOriginal) => {
   const zlib = await importOriginal<typeof import('node:zlib')>();
@@ -22,15 +24,26 @@ const codecs = [
   ['br', brotliCompressSync], ['zstd', zstdCompressSync],
 ] as const;
 let address: string;
+const onParsing = vi.fn<() => void>();
+const onHandler = vi.fn<(lifecycle: LogicalRequestLifecycle | undefined, reply: FastifyReply) => void | Promise<void>>();
 
 beforeAll(async () => {
   await migrateTestDb();
-  (await import('../config.js')).config.proxyToken = 'synthetic-proxy';
-  // 走真实注册、鉴权和正文解析，在进入选路前观察业务层收到的内容。
-  app.addHook('preHandler', async (request, reply) => reply.send({
-    body: request.body, encoding: request.headers['content-encoding'],
-    length: request.headers['content-length'], transfer: request.headers['transfer-encoding'],
-  }));
+  Object.assign((await import('../config.js')).config, {
+    proxyToken: 'synthetic-proxy', proxyGlobalConcurrencyLimit: 1, proxyRequestTimeoutSec: 0,
+  });
+  app.addHook('preParsing', async () => { onParsing(); });
+  // 只替换选路和转发，保留实际路由、鉴权、解析以及包裹处理器的逻辑请求生命周期。
+  app.addHook('onRoute', (options) => {
+    options.handler = async (request, reply) => {
+      await onHandler(getCurrentRequestLifecycle(), reply);
+      if (reply.sent) return;
+      return {
+        body: request.body, encoding: request.headers['content-encoding'],
+        length: request.headers['content-length'], transfer: request.headers['transfer-encoding'],
+      };
+    };
+  });
   app.post('/api/example', async () => ({}));
   await app.register((await import('../routes/proxy/router.js')).proxyRoutes);
   address = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -39,6 +52,34 @@ afterAll(() => app.close());
 
 function send(encoding: string, payload: Buffer | Readable, url = '/v1/responses') {
   return app.inject({ method: 'POST', url, headers: { ...headers, 'content-encoding': encoding }, payload });
+}
+
+async function expectNextRequest() {
+  const response = await send('gzip', gzipSync(json));
+  expect(response.statusCode, response.body).toBe(200);
+}
+
+async function uploadInParts(token: string, duringUpload: () => Promise<void>, compressed = true) {
+  const body = compressed ? gzipSync(json) : json;
+  const upload = httpRequest(address + '/v1/responses', {
+    method: 'POST',
+    headers: { ...headers, authorization: 'Bearer ' + token, ...(compressed ? { 'content-encoding': 'gzip' } : {}) },
+  });
+  upload.on('error', () => {});
+  const started = compressed ? vi.mocked(createGunzip) : onParsing;
+  started.mockClear();
+  onHandler.mockClear();
+  try {
+    upload.write(body.subarray(0, 8));
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce());
+    await duringUpload();
+    const received = once(upload, 'response');
+    upload.end(body.subarray(8));
+    const [response] = await received;
+    return { status: response.statusCode, body: JSON.parse(await readText(response)) };
+  } finally {
+    upload.destroy();
+  }
 }
 
 describe('代理 JSON 请求体解压', () => {
@@ -125,6 +166,131 @@ describe('代理 JSON 请求体解压', () => {
       expect(response.statusCode).toBe(401);
     }
     expect(createGunzip).not.toHaveBeenCalled();
+    await expectNextRequest();
+  });
+
+  it('并发已满时四种协议均在解码前返回与普通请求相同的 429', async () => {
+    const occupied = createLogicalRequestLifecycle();
+    vi.mocked(createGunzip).mockClear();
+    try {
+      expect(occupied.admitted).toBe(true);
+      for (const url of ['/v1/responses', '/v1/messages', '/v1/chat/completions', '/v1beta/models/test:generateContent']) {
+        const plain = await app.inject({ method: 'POST', url, headers, payload: json });
+        const busy = await send('gzip', gzipSync(json), url);
+        expect(busy.statusCode).toBe(429);
+        expect(busy.json()).toEqual(plain.json());
+      }
+      expect(createGunzip).not.toHaveBeenCalled();
+    } finally {
+      occupied.release();
+    }
+    await expectNextRequest();
+  });
+
+  it('从解码到处理器只占一个名额，解析后沿用原截止时间', async () => {
+    withConfig({ proxyRequestTimeoutSec: 60 });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const result = await uploadInParts('synthetic-proxy', async () => {
+        const busy = await app.inject({ method: 'POST', url: '/v1/responses', headers, payload: json });
+        expect(busy.statusCode).toBe(429);
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(result.status).toBe(200);
+      const lifecycle = onHandler.mock.lastCall?.[0];
+      expect(lifecycle?.deadlineAt).toBeLessThanOrEqual(Date.now() + 40_000);
+      expect(lifecycle?.cause).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+    await expectNextRequest();
+  });
+
+  it('无编码上传在解析前不占用名额，也不开始倒计时', async () => {
+    withConfig({ proxyRequestTimeoutSec: 60 });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const result = await uploadInParts('synthetic-proxy', async () => {
+        await expectNextRequest();
+        await vi.advanceTimersByTimeAsync(65_000);
+      }, false);
+      expect(result.status).toBe(200);
+      expect(onHandler.mock.lastCall?.[0]?.deadlineAt).toBe(Date.now() + 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('上传停滞时总截止时间返回 504，销毁解码器并释放名额', async () => {
+    withConfig({ proxyRequestTimeoutSec: 60 });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const upload = httpRequest(address + '/v1/messages', {
+      method: 'POST', headers: { ...headers, 'content-encoding': 'gzip' },
+    });
+    let response: IncomingMessage | undefined;
+    upload.on('response', (received) => { response = received; });
+    upload.on('error', () => {});
+    vi.mocked(createGunzip).mockClear();
+    onHandler.mockClear();
+    try {
+      upload.write(gzipSync(json).subarray(0, 8));
+      await vi.waitFor(() => expect(createGunzip).toHaveBeenCalledOnce());
+      const decoder = vi.mocked(createGunzip).mock.results[0].value;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(response?.statusCode).toBe(504));
+      assert(response);
+      expect(response.headers.connection).toBe('close');
+      expect(JSON.parse(await readText(response))).toMatchObject({ type: 'error', error: { type: 'timeout_error' } });
+      await vi.waitFor(() => expect(decoder.destroyed).toBe(true));
+      expect(onHandler).not.toHaveBeenCalled();
+      await expectNextRequest();
+    } finally {
+      vi.useRealTimers();
+      upload.destroy();
+    }
+  });
+
+  it('复用内部转发的生命周期，只有外层能释放名额', async () => {
+    const outer = createLogicalRequestLifecycle();
+    try {
+      await runWithLogicalRequest(outer, expectNextRequest);
+      expect(onHandler.mock.lastCall?.[0]).toBe(outer);
+      expect(outer.active).toBe(true);
+      expect((await send('gzip', gzipSync(json))).statusCode).toBe(429);
+    } finally {
+      outer.release();
+    }
+    await expectNextRequest();
+  });
+
+  it.each(['处理器', '响应'])('%s先结束时，另一个结束前仍保留名额', async (first) => {
+    const gate = new EventEmitter();
+    onHandler.mockClear().mockImplementationOnce(async (_lifecycle, reply) => {
+      reply.hijack();
+      if (first === '响应') {
+        reply.raw.end();
+        await once(gate, 'finish');
+      } else {
+        gate.once('finish', () => reply.raw.end());
+      }
+    });
+    const pending = send('gzip', gzipSync(json)).then((response) => response.statusCode);
+    try {
+      await vi.waitFor(() => expect(onHandler).toHaveBeenCalledOnce());
+      expect((await send('gzip', gzipSync(json))).statusCode).toBe(429);
+    } finally {
+      gate.emit('finish');
+    }
+    expect(await pending).toBe(200);
+    await expectNextRequest();
+  });
+
+  it.each([
+    ['gzip', 400, json], ['gzip', 400, gzipSync('not JSON')],
+    ['gzip', 413, gzipSync('x'.repeat(limit + 1))], ['unknown', 415, json],
+  ] as const)('编码 %s 解析失败返回 %i 后释放名额（%#）', async (encoding, status, body) => {
+    expect((await send(encoding, body)).statusCode).toBe(status);
+    await expectNextRequest();
   });
 
   it('管理路由、本地文件、预留接口、文本及 multipart 保持原样', async () => {
@@ -157,6 +323,7 @@ describe('代理 JSON 请求体解压', () => {
       upload.destroy();
       await closed;
       expect(decoder.destroyed).toBe(true);
+      await expectNextRequest();
     } finally {
       upload.destroy();
     }
@@ -164,35 +331,61 @@ describe('代理 JSON 请求体解压', () => {
 
   it.each([
     { change: '被停用', key: 'disabled-during-upload', error: 'API key is disabled', usedRequests: 0 },
+    { change: '过期', key: 'expired-during-upload', error: 'API key is expired', usedRequests: 0 },
     { change: '用完最后一次额度', key: 'single-use-fixture', error: 'API key has exceeded max requests', usedRequests: 1 },
   ])('上传期间密钥$change，解析完成后拒绝当前请求且不计次', async ({ change, key, error, usedRequests }) => {
     const { db, schema } = await import('../db/index.js');
     await db.insert(schema.downstreamApiKeys).values({ key, name: change, maxRequests: 1 }).run();
     const matchKey = eq(schema.downstreamApiKeys.key, key);
-    const auth = { ...headers, authorization: 'Bearer ' + key };
-    const upload = httpRequest(address + '/v1/responses', {
-      method: 'POST', headers: { ...auth, 'content-encoding': 'gzip' },
-    });
-    vi.mocked(createGunzip).mockClear();
-    try {
-      const compressed = gzipSync(json);
-      const received = once(upload, 'response');
-      upload.write(compressed.subarray(0, 8));
-      await vi.waitFor(() => expect(createGunzip).toHaveBeenCalledOnce());
+    const result = await uploadInParts(key, async () => {
       if (change === '被停用') {
         await db.update(schema.downstreamApiKeys).set({ enabled: false }).where(matchKey).run();
+      } else if (change === '过期') {
+        await db.update(schema.downstreamApiKeys).set({ expiresAt: new Date(0).toISOString() }).where(matchKey).run();
       } else {
-        const earlier = await app.inject({ method: 'POST', url: '/v1/responses', headers: auth, payload: json });
+        // 本地模型列表也计请求次数，但不占用转发名额。
+        const earlier = await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: 'Bearer ' + key } });
         expect(earlier.statusCode).toBe(200);
       }
-      upload.end(compressed.subarray(8));
-      const [response] = await received;
-      expect(response.statusCode).toBe(403);
-      expect(JSON.parse(await readText(response))).toEqual({ error });
-      expect(await db.select().from(schema.downstreamApiKeys).where(matchKey).get()).toMatchObject({ usedRequests, usedCost: 0 });
+    });
+    expect(result).toEqual({ status: 403, body: { error } });
+    expect(await db.select().from(schema.downstreamApiKeys).where(matchKey).get()).toMatchObject({ usedRequests, usedCost: 0 });
+    await expectNextRequest();
+  });
+
+  it.each(['托管转托管', '托管转全局', '全局转托管'])('上传期间令牌归属变化（%s）时拒绝转发，两边都不计次', async (change) => {
+    const { db, schema } = await import('../db/index.js');
+    const keys = schema.downstreamApiKeys;
+    const key = change === '托管转托管' ? 'managed-reassigned' : 'synthetic-proxy';
+    if (change !== '全局转托管') await db.insert(keys).values({ key, name: change }).run();
+    try {
+      const result = await uploadInParts(key, async () => {
+        await db.update(keys).set({ key: key + '-old' }).where(eq(keys.key, key)).run();
+        if (change !== '托管转全局') await db.insert(keys).values({ key, name: change }).run();
+      });
+      expect(result).toEqual({ status: 401, body: { error: 'Invalid API key' } });
+      expect(onHandler).not.toHaveBeenCalled();
+      const rows = await db.select().from(keys).where(eq(keys.name, change)).all();
+      expect(rows).toHaveLength(change === '托管转托管' ? 2 : 1);
+      for (const row of rows) expect(row).toMatchObject({ usedRequests: 0, usedCost: 0 });
     } finally {
-      upload.destroy();
+      await db.delete(keys).where(eq(keys.name, change)).run();
     }
+    await expectNextRequest();
+  });
+
+  it('同一密钥上传期间策略更新，处理器使用最新策略并只计一次', async () => {
+    const { db, schema } = await import('../db/index.js');
+    const keys = schema.downstreamApiKeys;
+    const key = 'updated-policy';
+    await db.insert(keys).values({ key, name: key, supportedModels: '["old"]' }).run();
+    const result = await uploadInParts(key, async () => {
+      await db.update(keys).set({ supportedModels: '["new"]' }).where(eq(keys.key, key)).run();
+    });
+    expect(result.status).toBe(200);
+    expect(onHandler.mock.lastCall?.[0]?.auth?.policy.supportedModels).toEqual(['new']);
+    expect(await db.select().from(keys).where(eq(keys.key, key)).get()).toMatchObject({ usedRequests: 1 });
+    await expectNextRequest();
   });
 
   it('分块上传在解压超限时立即返回 413，无需客户端结束上传', async () => {

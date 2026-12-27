@@ -96,18 +96,35 @@ export async function proxyAuthMiddleware(
   const token = extractBearerToken(request.headers.authorization)
     ?? (apiKeyHeader.trim() || googApiKeyHeader.trim() || queryKey);
 
+  await applyProxyAuthorization(request, reply, token, options);
+}
+
+async function applyProxyAuthorization(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  token: string,
+  options: { deferRequestCount?: boolean; initial?: ProxyAuthContext | null },
+) {
+  const { initial } = options;
   // 同一逻辑请求的内部转发已经鉴权，不按回环地址再次计费或限流。
   const lifecycle = getCurrentRequestLifecycle();
   const inheritedAuth = lifecycle?.active ? lifecycle.auth : undefined;
-  if (token && inheritedAuth?.token === token) {
+  if (token && inheritedAuth?.token === token && (!initial || initial === inheritedAuth)) {
     throwIfRequestTerminated();
     proxyAuthContextByRequest.set(request, inheritedAuth);
     return;
   }
   const authResult = await authorizeProxyRequest(request, token);
+  if (initial && (reply.sent || request.raw.aborted || reply.raw.destroyed)) return;
   if (!authResult.ok) {
     if ('retryAfterSec' in authResult) reply.header('retry-after', String(authResult.retryAfterSec));
     reply.code(authResult.statusCode).send({ error: authResult.error });
+    return;
+  }
+
+  const keyId = authResult.key?.id ?? null;
+  if (initial && (initial.source !== authResult.source || initial.keyId !== keyId)) {
+    reply.code(401).send({ error: 'Invalid API key' });
     return;
   }
 
@@ -119,15 +136,16 @@ export async function proxyAuthMiddleware(
   proxyAuthContextByRequest.set(request, {
     token: authResult.token,
     source: authResult.source,
-    keyId: authResult.key?.id ?? null,
+    keyId,
     keyName: authResult.key?.name || 'global',
     policy: authResult.policy,
   });
 }
 
 export async function consumeDeferredProxyRequest(request: FastifyRequest, reply: FastifyReply) {
-  // 上传期间密钥可能已停用或用完额度。沿用正常鉴权和计数流程，内部转发仍复用已获准的请求。
-  if (getProxyAuthContext(request)?.source === 'managed') await proxyAuthMiddleware(request, reply);
+  // 令牌值可能在上传期间换绑。复查首次身份，通过后使用最新策略并计次。
+  const initial = getProxyAuthContext(request);
+  await applyProxyAuthorization(request, reply, initial?.token ?? '', { initial });
 }
 
 export function getProxyAuthContext(request: FastifyRequest): ProxyAuthContext | null {
