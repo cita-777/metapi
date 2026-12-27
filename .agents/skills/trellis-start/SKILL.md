@@ -28,7 +28,7 @@ python3 ./.trellis/scripts/get_context.py --mode phase
 Full guide in `.trellis/workflow.md` (read on demand).
 
 ## Step 3: Guideline indexes
-Discover packages + spec layers, then read each relevant index file.
+Discover packages + spec layers, then read the index for the area you are changing.
 
 ```bash
 python3 ./.trellis/scripts/get_context.py --mode packages
@@ -47,7 +47,7 @@ From Step 1 you know the current task and status. Check the task directory:
   ```bash
   python3 ./.trellis/scripts/get_context.py --mode phase --step 2.1 --platform codex
   ```
-- **No active task** → classify first. For simple conversation / small task, ask only whether this turn should create a Trellis task. For complex work, ask whether you may create a Trellis task and enter planning. If the user says no, skip Trellis for this session.
+- **No active task** → work on the request directly. Use a Trellis task only when the user asks for one, or offer it once when the work clearly has to be resumed across sessions.
 
 ---
 
@@ -59,6 +59,6 @@ From Step 1 you know the current task and status. Check the task directory:
 | About to write code | `trellis-before-dev` |
 | Done coding / quality check | `trellis-check` |
 | Stuck / fixed same bug multiple times | `trellis-break-loop` |
-| Learned something worth capturing | `trellis-update-spec` |
+| A spec became wrong, or a non-obvious decision was made | `trellis-update-spec` |
 
 Full rules + anti-rationalization table in `.trellis/workflow.md`.

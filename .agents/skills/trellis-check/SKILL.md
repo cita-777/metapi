@@ -34,33 +34,28 @@ For each changed package/layer, read the spec index and follow its **Quality Che
 cat .trellis/spec/<package>/<layer>/index.md
 ```
 
-Read the specific guideline files referenced — the index is a pointer, not the goal.
+Then read the documents it points to that cover your change.
 
 ## Step 3: Run Project Checks
 
-Run the project's lint, type-check, and test commands. Fix any failures before proceeding.
+Run the checks that cover the change, as described in the “验证” section of the root `AGENTS.md`. CI owns the full test suite and builds. Fix any failures before proceeding.
 
 ## Step 4: Review Against Checklist
 
 ### Code Quality
 
-- [ ] Linter passes?
-- [ ] Type checker passes (if applicable)?
-- [ ] Tests pass?
+- [ ] Drift check, relevant type check and related tests pass?
 - [ ] No debug logging left in?
 - [ ] No suppressed warnings or type-safety bypasses?
 
 ### Test Coverage
 
-- [ ] New function → unit test added?
-- [ ] Bug fix → regression test added?
-- [ ] Changed behavior → existing tests updated?
+- [ ] Existing tests updated for changed behavior?
+- [ ] Does any new test catch a realistic regression that types, lint and existing tests miss? If not, drop it. Adding none is fine.
 
 ### Spec Sync
 
-- [ ] Does `.trellis/spec/` need updates? (new patterns, conventions, lessons learned)
-
-> "If I fixed a bug or discovered something non-obvious, should I document it so future me won't hit the same issue?" → If YES, update the relevant spec doc.
+- [ ] Did the change make a statement in `.trellis/spec/` wrong? Rewrite or remove that statement. Otherwise leave the specs alone.
 
 ### Scope Discipline
 

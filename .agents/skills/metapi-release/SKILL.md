@@ -25,7 +25,7 @@ description: "执行 Metapi 发版前预检、路径触发的安全 gate、正�
    - 出现 `needs a human`：逐项列出需要维护者人工确认的事项，不得自行忽略或代为放行。
 
 3. **执行路径触发的安全 gate**：
-   - 对照 `.trellis/spec/backend/release-upgrade-safety.md` 中的「按路径和发版渠道触发的 gate」表格，按本次发版改动路径逐项运行触发的 gate（`database`、`update-center`、`desktop`、`docker`、`auth-boundary`、`live-e2e`）。
+   - 对照 `.trellis/spec/backend/release-upgrade-safety.md` 中的「按路径触发的检查」表格，按本次发版改动路径逐项运行触发的 gate（`database`、`update-center`、`desktop`、`docker`、`auth-boundary`、`live-e2e`）。
 
 4. **正式版执行本地 Live E2E**：
    - 若本次为正式版（非 `-dev.N` 预发布），按 `docs/engineering/live-e2e.md` 运行本地 `npm run e2e:live`（先以回环自测确认脚本正常，再使用独立小额测试配置运行，报告只存本地临时目录）。

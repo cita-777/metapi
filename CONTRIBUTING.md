@@ -126,7 +126,12 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 ## 界面设计与组件复用
 
-修改前端界面前先阅读 [design.md](./design.md)，核对当前分支实际存在的组件与样式。功能变更保持现有首屏；选择框复用 `ModernSelect`，设置区复用领域样式和响应式布局。交付需使用本地合成数据完成明暗主题和移动端浏览器检查。
+仓库里有两套管理端，先确认改的是哪一套，另一套是否也要改：
+
+- 2.x（`src/web/v2g`）：见 [V2g README](./src/web/v2g/README.md)。
+- 1.x（`src/web`）：见 [design.md](./design.md)。
+
+优先复用现有组件和样式。交付前在浏览器里用本地合成数据检查明暗主题和窄屏。
 
 ## Project Structure / 项目结构
 
@@ -141,13 +146,13 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
    - Split large changes into multiple PRs / 将大型更改拆分为多个 PR
 
 2. **Write tests** / **编写测试**
-   - Add tests for new features / 为新功能添加测试
    - Update tests for behavior changes / 为行为变更更新测试
+   - Add a test when it would catch a real regression that types, lint and existing tests miss. See [AGENTS.md](./AGENTS.md#测试写法). / 新测试要能拦住类型、lint 和已有测试发现不了的真实回归，标准见 [AGENTS.md](./AGENTS.md#测试写法)
 
 3. **Update documentation** / **更新文档**
    - Update README if adding user-facing features / 如果添加面向用户的功能，请更新 README
    - Update docs/ for configuration or API changes / 配置或 API 更改请更新 docs/
-   - Add JSDoc comments for new functions / 为新函数添加 JSDoc 注释
+   - Comment only what the code cannot show, such as the reason for a constraint / 注释只写代码看不出来的内容，例如约束的原因
 
 4. **Run checks** / **运行检查**
    - In a new worktree, run `npm run setup:worktree` and resolve any Node.js version mismatch first. / 新工作树先运行 `npm run setup:worktree`，按提示解决 Node.js 版本不匹配。
@@ -164,30 +169,13 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 ### Commit Messages / 提交信息
 
-Use conventional commit format / 使用约定式提交格式:
+PR titles and commits start with a bracketed type. PRs are squash-merged, so the PR title becomes the commit on `main`. / PR 标题和提交都以方括号类型开头。PR 使用 squash 合并，标题会成为 `main` 上的提交信息。
+
+Types / 类型: `[feature]`、`[fix]`、`[docs]`、`[refactor]`、`[perf]`、`[test]`、`[ci]`、`[chore]`
 
 ```
-<type>: <description>
-
-[optional body]
-```
-
-Types / 类型:
-- `feat`: New feature / 新功能
-- `fix`: Bug fix / 错误修复
-- `docs`: Documentation / 文档
-- `refactor`: Code refactoring / 代码重构
-- `test`: Tests / 测试
-- `chore`: Build/tooling / 构建/工具
-
-Examples / 示例:
-```
-feat: add AnyRouter platform adapter
-fix: handle empty model list in dashboard
-docs: update Docker deployment guide
-refactor: extract route selection logic
-test: add tests for checkin reward parser
-chore: upgrade Vite to 6.0
+[fix] 区分目录请求失败和有效空列表
+[docs] 更新 Docker 部署说明
 ```
 
 ### What Not to Commit / 不要提交的内容

@@ -1,94 +1,47 @@
-# Pi Brand Presentation and Website
+# 品牌与官网
 
-## Scope and ownership
+Pi 形象的唯一来源是 [src/brand/pi.ts](../../../src/brand/pi.ts)，静态图标、官网和两套管理端都由它生成。`src/brand/` 不导入服务端或业务接口。官网主题在 `docs/.vitepress/theme/`。
 
-This contract applies to the website theme, pi artwork, generated icons, and status mascots. The website uses `docs/.vitepress/theme/` with the existing VitePress documentation. React pages own management UI orchestration. The shared browser presentation layer, `src/brand/`, must not import server modules or business APIs.
+## Pi 形象
 
-## Public entry points
+- 外轮廓和绒毛质感是已确认的设计，布局改动不能顺带重画、缩小首屏形象或加噪点。改了定义后运行 `npm run brand:assets` 重新生成。
+- 小图标用干净的矢量版本。画布按实际显示尺寸和像素比渲染，不用 CSS 放大。
+- 托盘模板图必须保留透明通道，灰度 PNG 不能当蒙版用。
+- `open-bot-avatar` 固定版本。它的自定义姿态是实验接口，升级前要重新核对外观。
+- 没有 WebGL 或初始化失败时，退回静态 SVG。
 
-- `src/brand/pi.ts`: `PI_DEFINITION`, `PI_STATES`, `PiState`, `renderPiSvg(state?, size?)`, `renderPiIcon(size?)`, `getPiStateMark(state)`, and `renderPiStateMark(state)`.
-- `src/brand/piDom.ts`: `mountPi(host, options)` returns `update(options)` and `destroy()`. Framework wrappers load it on demand and own cleanup.
-- `npm run brand:assets`: synchronizes documentation logos, favicons, web logos, and desktop icons.
-- `PiStatus({ state, label, detail, observedAt? })`: always provides a textual explanation; the mascot is supplementary.
+## 状态
 
-## Visual contract
+形象只是辅助，旁边必须有文字说明。它不能表达比已有数据更多的信息：
 
-`PiState` is `idle/working/success/warning/error/unknown`. States must remain distinguishable at 64px and with reduced motion. Working uses focused eyes and an ellipsis; warning tilts left with an exclamation mark; error uses lowered horizontal eyes and a cross; unknown tilts right with a question mark. Success retains curved eyes.
+- 只有当前请求明确完成才显示成功。流里有输出但没有完成信号是警告，用户主动停止是空闲。
+- 没有调用、读取失败或数据过旧时显示未知，不推断网关是否健康。
+- 看板上过去一天的失败要写明是历史窗口，不能说成当前故障。
+- 每个状态归属于当时的请求。新请求开始后，旧的计时器和回调不能再改变显示。
+- 官网首页的状态是演示，要写明没有连接真实实例。
 
-Teal, amber, coral, and purple symbols use the same fluffy material and volumetric lighting as pi, without a circular background or outer ring. `getPiStateMark()` owns their models and colors. `mountPi()` creates a separate still renderer, reuses it for the same state, and destroys it on replacement or unmount. `renderPiStateMark()` provides the transparent vector fallback. Symbols never replace the body; text remains the accessible status source.
+## 官网
 
-Pin `open-bot-avatar` to `0.5.2`. Its custom pose API is experimental and requires verification before upgrades. Preserve the approved outline and fluffy material: the desktop hero is 260px and small-screen sizes are 140/165px. Small icons use the clean vector rendering from `renderPiIcon()`. Layout changes must not silently redraw icons, add noise textures, or shrink the hero. Compare clarity at the same viewport, rendered size, and device pixel ratio.
+- 默认英文，中文在 `/zh/`。两种语言共用模板，文案键一致，字典里不写 HTML。
+- 语言菜单只链接到实际存在的页面，没有译文时进入英文首页。旧的中文路径跳转时保留参数和锚点。
+- 翻译流程和密钥要求见[官网语言与文档翻译](../../../docs/translation.md)。`docs/en/` 里手工改过的译文受保护。
+- 架构图里的客户端图标来自 `theme/icons/`，来源和许可证记录在同一目录。
+- 标题字体是按用到的字裁剪的。标题出现新汉字后运行 `node scripts/brand/generate-heading-fonts.mjs`，否则会缺字。
+- 深色样式写成 `.dark .组件类名`。在 scoped 样式里写 `:global(.dark) .组件类名` 会丢掉后半段选择器，影响整个页面。
 
-Static SVG and animated characters derive from `PI_DEFINITION`. Regenerate assets after changing it. The black tray template must preserve source alpha; a grayscale PNG is not itself an alpha mask.
+## 动效
 
-## Architecture illustration and fonts
+- 内容默认可见，脚本挂载成功后才进入待出现状态，脚本失败时页面仍完整。
+- 不拦截滚动。离开视口或页面隐藏时停止动画。开启“减少动态效果”后立即显示全部内容。
+- 鼠标聚焦不能触发位移，否则按下和松开之间目标会移动，第一次点击会失效。键盘聚焦可以让内容立即出现。
+- 预览图解码完成后再切换，连续点击时旧图片不能覆盖新选择。
 
-架构图中的具体客户端使用 `docs/.vitepress/theme/icons/` 下的品牌 SVG；来源提交、文件映射和许可证集中记录在该目录。图标由 Vite 本地打包，保留原始轮廓与颜色；仅单色标志随深色主题反转。图标使用空 `alt`，相邻应用名称提供可访问名称。上游类别节点继续使用类别图形。
+## 预览时的坑
 
-Vue scoped 样式以 `.dark .组件类名` 选择深色组件，编译后作用域标记落在组件类名上。不要用 `:global(.dark) .组件类名`，该写法会丢失后面的选择器，让滤镜或背景意外作用于整个页面；检查实际构建 CSS 和明暗截图。
+- `vitepress preview` 在启动时缓存文件列表，重新构建后要重启它。
+- 检查横向溢出用 `documentElement.clientWidth`，`innerWidth` 包含滚动条，会漏掉问题。
+- 字体是否生效要看实际加载的资源，CSS 里写了字体名不代表已经加载。
 
-`GatewayArchitecture.vue` owns the homepage diagram. Nodes and connections share IDs; links use `withBase()` and anchors must exist in the built documentation. It explains clients connecting through Metapi to three upstream categories without implying live traffic. At widths up to 780px it becomes a vertical layout instead of shrinking labels. Hover and keyboard focus highlight connections. Light and dark themes share existing tokens.
+## 管理端语言
 
-Headings use `--font-display` with locally bundled Source Serif 4 and Noto Serif SC. Body text and diagram labels use `--font`. Font files and SIL OFL licenses live under the theme's `fonts/` directory. After adding heading characters, run `node scripts/brand/generate-heading-fonts.mjs`. Production builds do not require a font CDN.
-
-Browser verification must inspect actual font resource responses and loaded FontFace status. A font-family declaration alone does not prove loading. Check overflow against `documentElement.clientWidth`, including visible wordmark and mascot bounds; `innerWidth` can hide overflow beneath the scrollbar.
-
-## Page motion
-
-`landingMotion.ts` exclusively owns homepage reveals, scroll progress, and cleanup. Content with `data-reveal` is visible by default and becomes pending only after successful mounting. Preserve native scrolling; do not intercept wheel or touch events. Faster scrolling shortens reveal duration and staggering. Animate translation and opacity without blurring characters or screenshots.
-
-Stop decorative motion offscreen, pause while the document is hidden, and remove observers, listeners, and animation frames on unmount. Switching reduced motion on at runtime immediately reveals all content. Keyboard focus-visible may finish a reveal; mouse focus must not move a target between pointerdown and pointerup. Pending elements ignore pointer hits but remain keyboard reachable. Verify the first click after scrolling across sections.
-
-`usePreviewImage.ts` waits for decoding before crossfading. Keep the previous image until the replacement is ready; generation checks prevent stale updates during rapid selection, failure, and unmount. `FaqAccordion.vue` retains native details behavior with progressive animation enhancement. Documentation pages do not inherit homepage motion.
-
-## Status and failure matrix
-
-| Input | Presentation |
-| --- | --- |
-| Current request or task is active | working with the actual operation |
-| Current request explicitly completes | success for about two seconds, then idle |
-| Stream contains output without a completion signal | warning explaining the missing signal |
-| User stops generation | idle with a stopped label |
-| Explicit request failure | error with the reason |
-| Dashboard failures in the past 24 hours | warning describing that historical window |
-| No calls, missing snapshot, failed read, or snapshot older than 60 seconds (plus 10 seconds for the refresh itself) | unknown without inferring gateway health |
-| Update failure, rollback, or unreadable status | error, warning, or unknown |
-| Persisted healthy update result | idle without replaying success |
-| No WebGL or renderer initialization failure | simplified material or static SVG, with status text |
-
-Pages supply existing data; renderers never fetch it. Dashboard polling and manual refresh both update the snapshot read-error flag. Clear it only after a successful response. A missing update task is represented by a null task status.
-
-A new request supersedes old success feedback. Timers and late callbacks are constrained by the current request generation. Homepage states are explicitly labeled as demonstrations disconnected from a real instance. Do not interpret disconnection as sleep or RPM as in-flight requests. Background refresh must not hide an unknown or explicit failure.
-
-## Verification
-
-- `src/brand/pi.test.ts`: outline preservation, all state bodies, and dependency boundaries.
-- `piDom.test.ts`: exactly-once cleanup, same-state reuse, replacement, and initialization fallback.
-- `landingMotion.test.ts`: one-time reveals, keyboard access, first mouse click, offscreen/background handling, reduced motion, and cleanup.
-- `usePreviewImage.test.ts`: decoding, selection races, failure recovery, and unmount.
-- `useRequestPi.test.tsx`: explicit success, cancellation, retry races, and timers.
-- `piStatus.test.ts`: historical windows, missing/stale data, and update phases.
-- `dashboard.pi-status.test.tsx`: polling failure and fresh-response recovery.
-- `scripts/desktop/generate-icons.test.ts`: transparent openings and black tray assets.
-- Browser checks: desktop and 375px, light/dark themes, reduced motion, keyboard, search, and existing documentation routes. Inspect screenshots at the approved mascot size.
-
-VitePress 1.6 does not forward `markdown.container` translations to GFM alerts. The config transforms default uppercase titles after `github-alerts`, preserving custom titles; `config.test.ts` checks rendered Markdown.
-
-Restart `vitepress preview` after rebuilding because it caches the static resource index at startup. Verify the served HTML and actual piDom bundle before accepting a visual result.
-
-The publication workflow watches `docs/**`, `src/brand/**`, and `scripts/brand/**`. The output remains `docs/.vitepress/dist`.
-
-## Patterns to avoid
-
-Do not infer success from `sending=false` or historical messages, replace the approved icon with a noise renderer, or enlarge a small canvas using CSS. Report outcomes in terminal request branches, preserve request identity, share the rendering definition, and size canvases for their display dimensions and device pixel ratio.
-
-## 双语官网与翻译约定
-
-- 官网首次访问默认 English。管理端优先使用已保存且有效的 `app_language`（`en` / `zh`）；缺失或无效时跟随浏览器首选语言，中文（`zh*`）显示中文，其他语言显示英文。手动切换后继续保存偏好。管理端静态 HTML 的 `lang` 只是初始值，挂载后由 `I18nProvider` 与实际选择同步。
-- 语言菜单根据当前页面与 `englishPages` 判断对应英文页是否存在：已有译文保留对应文档，缺失译文则进入英文首页。Layout 通过 VitePress 的 `dataSymbol` 提供派生的主题配置，复用桌面与移动端原生语言菜单，不修改全局站点配置。构建后的静态 HTML 跳转不能代替客户端路由的有效目标。
-- English is the default homepage (`docs/index.md`); Chinese lives at `/zh/`. All homepage, architecture, FAQ, status-demo and error labels are keyed in `theme/locales/en.json` and `zh-CN.json`, with equal key sets. A shared template selects the locale; strings never contain rendered HTML.
-- 中文源文档位于 `docs/`，`/zh/` 的生成页不提交。VitePress 本地搜索必须能索引两种语言的实体页面。
-- `docs/en/` 的英文文档发布到根路径，未翻译的旧路径保留查询参数和锚点并跳转中文。英文源文件保留原始链接，由 Markdown 构建阶段按实际译文集合选择目标，避免翻译顺序影响链接。页面路由重写后用 `env.realPath` 确定源语言，本地搜索使用 `env.relativePath`。已有英文页面保留原始标题锚点，即使片段包含中文也优先链接英文。
-- The font generator reads heading strings from the Chinese locale dictionary. Do not strip HTML with regular expressions to discover font characters.
-- 增量翻译保护手工译文，保留代码、HTML、frontmatter 和文档结构。链接及超长 URL 在分段后仍须完整，目标与原文渲染结果一致。
-- 翻译密钥仅用于受信任的运行环境，密钥与服务商错误响应不得写入仓库或日志。触发、校验和发布流程见[官网语言与文档翻译](../../../docs/translation.md)。
+优先使用已保存的选择，没有时跟随浏览器首选语言，中文显示中文，其他语言显示英文。
