@@ -1,6 +1,7 @@
 import { isRecord, asTrimmedString } from '../../shared/values.js';
 import { collectModelPages } from './modelPages.js';
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
+import { resolveGeminiModelsUrl } from '../../transformers/gemini/generate-content/urlResolver.js';
 import { StandardApiProviderAdapterBase, normalizePlatformBaseUrl } from './standardApiProvider.js';
 
 function stripModelPrefix(name: string): string {
@@ -28,18 +29,6 @@ function resolveGeminiOpenAiModelsUrl(baseUrl: string): string {
   return `${normalized}/models`;
 }
 
-function resolveGeminiNativeModelsUrl(baseUrl: string, apiToken: string): string {
-  const normalized = normalizePlatformBaseUrl(baseUrl);
-  const withVersion = /\/v\d+(?:beta)?(?:\/|$)/i.test(normalized)
-    ? normalized
-    : `${normalized}/v1beta`;
-  const listBase = /\/models$/i.test(withVersion)
-    ? withVersion
-    : `${withVersion}/models`;
-  const separator = listBase.includes('?') ? '&' : '?';
-  return `${listBase}${separator}key=${encodeURIComponent(apiToken)}`;
-}
-
 export class GeminiAdapter extends StandardApiProviderAdapterBase {
   readonly platformName: string = 'gemini';
 
@@ -65,8 +54,8 @@ export class GeminiAdapter extends StandardApiProviderAdapterBase {
       if (openAiModels.length > 0) return normalizeModelList(openAiModels);
     }
 
-    const nativeUrl = resolveGeminiNativeModelsUrl(normalizedBase, apiToken);
-    const read = (url: string) => this.fetchJson<unknown>(url);
+    const nativeUrl = resolveGeminiModelsUrl(normalizedBase, 'v1beta');
+    const read = (url: string) => this.fetchJson<unknown>(url, { headers: { 'x-goog-api-key': apiToken } });
     const first = await read(nativeUrl).catch(() => null);
     const payload = await collectModelPages(nativeUrl, first, 'pageToken', read);
     if (isRecord(payload) && Array.isArray(payload.models)) {

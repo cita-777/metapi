@@ -7,8 +7,9 @@ import { isIP, type Socket } from 'node:net';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { SocksClient } from 'socks';
 import type { Dispatcher, RequestInit as UndiciRequestInit } from 'undici';
-import { Agent as UndiciAgent, ProxyAgent } from 'undici';
-import { mergeHeadersWithSiteCustomHeaders, type SiteCustomHeadersMergePriority } from './siteCustomHeaders.js';
+import { Agent as UndiciAgent, Headers, ProxyAgent } from 'undici';
+import { mergeHeadersWithSiteCustomHeaders } from './siteCustomHeaders.js';
+import { getResponseHeader } from '../shared/headers.js';
 import { resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { combineRequestSignal } from '../proxy-core/logicalRequestLifecycle.js';
@@ -411,10 +412,20 @@ async function resolveSiteRequestConfigByRequestUrl(requestUrl: string): Promise
   };
 }
 
-function resolveSiteCustomHeadersMergePriority(
-  site: Pick<SiteProxyConfigLike, 'customHeadersOverrideRequestHeaders'> | null | undefined,
-): SiteCustomHeadersMergePriority {
-  return site?.customHeadersOverrideRequestHeaders ? 'site' : 'request';
+function applySiteHeaders(init: UndiciRequestInit, site: SiteProxyConfigLike | null | undefined) {
+  const original = init.headers;
+  const headers = mergeHeadersWithSiteCustomHeaders(site?.customHeaders, original, {
+    priority: site?.customHeadersOverrideRequestHeaders ? 'site' : 'request',
+  });
+  if (!headers) return;
+  init.headers = headers;
+  // 自定义鉴权头会随重定向跨源发送。模型发现、Key 验证和原生回退都在此合并站点请求头。
+  if (!getResponseHeader(Array.isArray(headers) ? new Headers(headers) : headers, 'x-goog-api-key')) return;
+  init.redirect = 'error';
+  if (headers !== original && headers instanceof Headers && new Headers(original).has('x-goog-api-key')) {
+    headers.delete('authorization');
+    headers.delete('x-api-key');
+  }
 }
 
 export async function resolveSiteProxyUrlByRequestUrl(requestUrl: string): Promise<string | null> {
@@ -432,12 +443,7 @@ export async function withSiteProxyRequestInit(
     ...(options || {}),
     ...(signal ? { signal } : {}),
   };
-  const mergedHeaders = mergeHeadersWithSiteCustomHeaders(resolved.customHeaders, options?.headers, {
-    priority: resolveSiteCustomHeadersMergePriority(resolved),
-  });
-  if (mergedHeaders) {
-    nextOptions.headers = mergedHeaders;
-  }
+  applySiteHeaders(nextOptions, resolved);
 
   const alsOverride = accountProxyOverride.getStore();
   const proxyUrl = alsOverride ?? resolved.proxyUrl;
@@ -491,12 +497,7 @@ export function withSiteRecordProxyRequestInit(
   const nextOptions: UndiciRequestInit = {
     ...(options || {}),
   };
-  const mergedHeaders = mergeHeadersWithSiteCustomHeaders(site?.customHeaders, options?.headers, {
-    priority: resolveSiteCustomHeadersMergePriority(site),
-  });
-  if (mergedHeaders) {
-    nextOptions.headers = mergedHeaders;
-  }
+  applySiteHeaders(nextOptions, site);
   const accountNormalized = normalizeSiteProxyUrl(accountProxyUrl) ?? accountProxyOverride.getStore();
   const siteProxyUrl = resolveProxyUrlForSite(site);
   const proxyUrl = accountNormalized || siteProxyUrl;

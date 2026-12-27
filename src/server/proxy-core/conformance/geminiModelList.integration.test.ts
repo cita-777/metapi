@@ -13,14 +13,14 @@ const upstream = Fastify({ forceCloseConnections: true });
 const flash = 'gemini-2.5-flash';
 const pro = 'gemini-2.5-pro';
 const nativeModel = { name: 'models/' + flash, supportedGenerationMethods: ['generateContent'] };
-const nativeList = vi.fn<(query: Record<string, string>, site: string) => {
+const nativeList = vi.fn<(query: Record<string, string>, site: string, apiKey: unknown) => {
   status?: number; body?: unknown; disconnect?: boolean;
 }>();
 let url: string;
 
 beforeAll(async () => {
-  upstream.get<{ Querystring: Record<string, string>; Params: { site: string } }>('/:site/v1beta/models', ({ query, params }, reply) => {
-    const { status = 200, body = { models: [nativeModel] }, disconnect } = nativeList(query, params.site);
+  upstream.get<{ Querystring: Record<string, string>; Params: { site: string } }>('/:site/v1beta/models', ({ query, params, headers }, reply) => {
+    const { status = 200, body = { models: [nativeModel] }, disconnect } = nativeList(query, params.site, headers['x-goog-api-key']);
     if (disconnect) return reply.raw.destroy();
     return reply.code(status).send(body);
   });
@@ -219,7 +219,10 @@ it.each(['gemini', 'antigravity'])('%s 加权通道翻完全部页始终使用�
   expect(await selection()).toEqual(initial);
   expect(await nextAccount()).toBe(second.id);
   expect(nativeList).toHaveBeenCalledTimes(platform === 'gemini' ? names.length : 0);
-  for (const [query] of nativeList.mock.calls) expect(query.key).toBe(first.accessToken);
+  for (const [query, , apiKey] of nativeList.mock.calls) {
+    expect(query).not.toHaveProperty('key');
+    expect(apiKey).toBe(first.accessToken);
+  }
   expect(refresh).not.toHaveBeenCalled();
 });
 

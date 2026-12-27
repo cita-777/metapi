@@ -196,11 +196,11 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         // 模型列表也受站点并发上限约束，读取完响应后才释放租约。
         const upstream = await runWithSurfaceSiteConcurrency(selected.site, async (siteBaseUrl) => {
           baseUrl = siteBaseUrl;
-          const url = new URL(geminiGenerateContentTransformer.resolveModelsUrl(siteBaseUrl, apiVersion, selected.tokenValue));
+          const url = new URL(geminiGenerateContentTransformer.resolveModelsUrl(siteBaseUrl, apiVersion));
           if (query.pageSize !== undefined) url.searchParams.set('pageSize', query.pageSize);
           if (pinned) url.searchParams.set('pageToken', pinned.upstreamToken);
           targetUrl = url.origin + url.pathname;
-          return fetch(url.href, { method: 'GET', redirect: 'error' });
+          return fetch(url.href, { method: 'GET', headers: { 'x-goog-api-key': selected.tokenValue }, redirect: 'error' });
         }, pinned?.baseUrl);
         const text = await readRuntimeResponseText(upstream);
         await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
@@ -488,7 +488,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           upstreamPath = isInternalGemini
             ? googleInternalPath(internalGeminiAction)
             : resolveUpstreamPath(apiVersion, actualModelAction);
-          const query = new URLSearchParams(request.query as Record<string, string>);
+          const queryIndex = rawUrl.indexOf('?');
+          const query = new URLSearchParams(queryIndex < 0 ? '' : rawUrl.slice(queryIndex));
           if (isGeminiCliDownstream && isStreamAction) query.set('alt', 'sse');
           const channelProxyUrl = resolveChannelProxyUrl(selected.site, selected.account.extraConfig);
           const buildDirectDispatchState = (siteApiBaseUrl = selected.site.url, retryReason?: 'oauth_refresh') => {
@@ -512,6 +513,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
               }
               : {
                 'Content-Type': 'application/json',
+                'x-goog-api-key': selected.tokenValue,
               };
             const outgoing = prepareOriginalRequest<ProxyPost>({
               path: upstreamPath, headers: processedHeaders, body: processedBody, retryReason,
@@ -521,26 +523,12 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             });
             const { body: requestBody, headers: requestHeaders } = outgoing;
             const preserve = outgoing.requestBody === 'original' || outgoing.requestBody === 'model';
-            let targetUrl = isInternalGemini
+            const search = preserve
+              ? new URLSearchParams([...query].filter(([name]) => ['alt', 'fields', 'prettyPrint', '$.xgafv'].includes(name)))
+              : query;
+            const targetUrl = isInternalGemini
               ? `${siteApiBaseUrl}${upstreamPath}`
-              : geminiGenerateContentTransformer.resolveActionUrl(
-                siteApiBaseUrl,
-                apiVersion,
-                actualModelAction,
-                selected.tokenValue,
-                preserve ? '' : query.toString(),
-              );
-            if (preserve) {
-              const target = new URL(targetUrl);
-              const params = request.query as Record<string, string | string[]>;
-              for (const name of ['alt', 'fields', 'prettyPrint', '$.xgafv']) {
-                const values = params[name];
-                if (values === undefined) continue;
-                target.searchParams.delete(name);
-                for (const value of Array.isArray(values) ? values : [values]) target.searchParams.append(name, value);
-              }
-              targetUrl = target.href;
-            }
+              : geminiGenerateContentTransformer.resolveActionUrl(siteApiBaseUrl, apiVersion, actualModelAction, search);
             const runtimeExecutor = isInternalGemini ? 'antigravity' : 'default';
 
             return {
@@ -573,6 +561,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
                     ...(preserve
                       ? buildSurfacePostInit(selected.site, outgoing, channelProxyUrl)
                       : { method: 'POST', headers: requestHeaders, body: serializeProxyRequest(outgoing) }),
+                    redirect: 'error',
                     signal,
                   }, retryReason, outgoing.requestBody)
               ),

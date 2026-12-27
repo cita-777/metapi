@@ -213,6 +213,26 @@ describe('siteProxy', () => {
     expect(headers.get('x-trace-id')).toBe('trace-1');
   });
 
+  it('Gemini 原生请求合并站点自定义头后仍只用一种鉴权，且不跟随跳转', async () => {
+    const { withSiteProxyRequestInit, withSiteRecordProxyRequestInit } = await import('./siteProxy.js');
+    const site = {
+      name: 'gemini', platform: 'gemini', url: 'https://gemini.example.com',
+      customHeaders: JSON.stringify({ authorization: 'Bearer site-token', 'x-site': 'keep' }),
+    };
+    await db.insert(schema.sites).values(site).run();
+    const options = { headers: { 'x-goog-api-key': 'fixture' } };
+    for (const init of [
+      await withSiteProxyRequestInit(site.url + '/v1beta/models', options),
+      withSiteRecordProxyRequestInit(site, options),
+    ]) {
+      const headers = new Headers(init.headers);
+      expect(headers.get('x-goog-api-key')).toBe('fixture');
+      expect(headers.get('x-site')).toBe('keep');
+      expect(headers.has('authorization')).toBe(false);
+      expect(init.redirect).toBe('error');
+    }
+  });
+
   it('merges site custom headers from site records even without cache lookup', async () => {
     const { withSiteRecordProxyRequestInit } = await import('./siteProxy.js');
     const requestInit = withSiteRecordProxyRequestInit({

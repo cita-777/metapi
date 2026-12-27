@@ -11,6 +11,7 @@ let channelId: number;
 let requests = 0;
 let address: string;
 let heldStreamClosed = false;
+const redirected = vi.fn();
 beforeAll(async () => {
   database = await migrateTestDb();
   const auth = await import('../middleware/auth.js');
@@ -28,7 +29,11 @@ beforeAll(async () => {
   };
   upstream.post('/v1beta/models/*', async (request, reply) => {
     requests += 1;
-    expect(new URL(request.url, 'http://local').searchParams.get('key')).toBe('upstream-gemini');
+    const query = new URL(request.url, 'http://local').searchParams;
+    if (query.has('redirect')) return reply.redirect(address + '/redirected', 307);
+    expect(query.has('key')).toBe(false);
+    expect(request.headers['x-goog-api-key']).toBe('upstream-gemini');
+    expect(request.headers.authorization).toBeUndefined();
     if (!request.url.includes('streamGenerateContent')) return payload;
     reply.hijack();
     reply.raw.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -71,6 +76,7 @@ beforeAll(async () => {
       .get()
   ).id;
   app = Fastify({ forceCloseConnections: true });
+  app.post('/redirected', async () => { redirected(); return payload; });
   await app.register(async (api) => {
     api.addHook('onRequest', auth.authMiddleware);
     await api.register((await import('../routes/api/test.js')).testRoutes);
@@ -107,6 +113,17 @@ beforeEach(async () => {
     .where(eq(schema.routeChannels.id, channelId))
     .run();
   (await import('../services/tokenRouter.js')).invalidateTokenRouterCache();
+});
+
+it('Gemini 支持下游查询鉴权，遇到跨源重定向不转发请求', async () => {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/v1beta/models/gemini-test:generateContent?key=downstream-gemini&redirect=1',
+    payload: { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+  });
+  expect(requests).toBe(1);
+  expect(redirected).not.toHaveBeenCalled();
+  expect(response.statusCode).toBe(502);
 });
 
 it('propagates a real playground stop through loopback, preserves usage and releases the only admission slot', async () => {

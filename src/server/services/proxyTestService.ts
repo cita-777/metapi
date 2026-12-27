@@ -374,7 +374,7 @@ export function validateProxyEnvelope(
   }
 
   if (!isAllowedProxyPath(path)) {
-    reply.code(400).send({ error: { message: `不支持测试此请求路径：${path}`, type: 'validation_error' } });
+    reply.code(400).send({ error: { message: `不支持测试此请求路径：${path.split(/[?#]/, 1)[0]}`, type: 'validation_error' } });
     return null;
   }
 
@@ -523,16 +523,12 @@ async function buildUpstreamRequestInit(
     headers[TESTER_FORCED_CHANNEL_HEADER] = String(envelope.forcedChannelId);
   }
 
+  const init: UndiciRequestInit = { method: envelope.method, headers };
+  if (headers['x-goog-api-key']) init.redirect = 'error';
   if (envelope.requestKind === 'json') {
     headers['Content-Type'] = 'application/json';
-    return {
-      method: envelope.method,
-      headers,
-      body: serializeJsonEnvelopeBody(envelope, forceStream),
-    };
-  }
-
-  if (envelope.requestKind === 'multipart') {
+    init.body = serializeJsonEnvelopeBody(envelope, forceStream);
+  } else if (envelope.requestKind === 'multipart') {
     const formData = new UndiciFormData();
     for (const [field, value] of Object.entries(envelope.multipartFields || {})) {
       formData.append(field, value);
@@ -546,17 +542,9 @@ async function buildUpstreamRequestInit(
       );
     }
 
-    return {
-      method: envelope.method,
-      headers,
-      body: formData,
-    };
+    init.body = formData;
   }
-
-  return {
-    method: envelope.method,
-    headers,
-  };
+  return init;
 }
 
 async function fetchProxyBuffered(

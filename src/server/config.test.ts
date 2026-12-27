@@ -64,6 +64,33 @@ describe('buildConfig', () => {
     expect(config.codexResponsesWebsocketBeta).toBe('responses_websockets=2099-01-01');
   });
 
+  it('访问日志只记录路径，查询凭据仍能交给路由', async () => {
+    const options = buildFastifyOptions(buildConfig({}));
+    const lines: string[] = [];
+    const app = Fastify({
+      ...options,
+      logger: {
+        ...(typeof options.logger === 'object' ? options.logger : {}),
+        stream: { write: (line) => { lines.push(line); } },
+      },
+    });
+    try {
+      app.get('/models', async (request) => request.query);
+      app.get('/duplicate', (_request, reply) => {
+        reply.send('first');
+        reply.send('second');
+      });
+      const response = await app.inject('/models?k%65y=private-key&fields=a');
+      expect(response.json()).toEqual({ key: 'private-key', fields: 'a' });
+      await app.inject('/missing?key=other-key');
+      await app.inject('/duplicate?key=third-key');
+      expect(lines.join('')).toContain('"url":"/models"');
+      expect(lines.join('')).not.toMatch(/private-key|other-key|third-key/);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('accepts JSON request bodies larger than Fastify default 1 MiB', async () => {
     const app = Fastify(buildFastifyOptions(buildConfig({})));
     const largeText = 'a'.repeat(2 * 1024 * 1024);

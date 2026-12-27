@@ -31,7 +31,7 @@ describe('testRoutes proxy tester transport', () => {
       url: '/api/test/proxy',
       payload: {
         method: 'POST',
-        path: '/api/accounts',
+        path: '/api/accounts?key=private',
         requestKind: 'json',
         stream: false,
         jobMode: false,
@@ -62,6 +62,7 @@ describe('testRoutes proxy tester transport', () => {
     expect(getKeyMock).toHaveBeenCalledWith(7);
     expect(fetchMock.mock.calls[0]?.[1].headers).toMatchObject({ [header]: value });
     expect(fetchMock.mock.calls[0]?.[1].headers).not.toHaveProperty('x-metapi-tester-request');
+    if (header === 'x-goog-api-key') expect(fetchMock.mock.calls[0]?.[1].redirect).toBe('error');
   });
 
   it('rejects mixed identities and never falls back when a downstream key is missing', async () => {
