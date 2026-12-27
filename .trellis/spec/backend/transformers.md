@@ -52,7 +52,9 @@ Responses 的 `custom_tool_call` 输入是自由文本，JSON 对象之后仍可
 
 按 [ProtoJSON 的字段命名规则](https://protobuf.dev/programming-guides/json/#field-names)从小驼峰名单推导下划线写法。原生转发保留输入写法，兼容转换和请求元数据按小驼峰读取。同一层两种写法并存时取小驼峰的完整值，显式的 `false`、`0` 和 `null` 也优先。只在协议定义的层级处理别名，禁止递归改写 schema、`args` 和 `response`。
 
-名单外的顶层字段继续过滤。工具对象或生成配置未命中原有字段时，原生转发保留整个对象，扩充名单不能丢掉原有扩展。命中原有字段时只取已知字段。元数据始终只提取已知字段。账户执行器只对跨协议生成的请求适配函数声明、生成限制和工具模式。回归见 `inbound.test.ts` 和 `proxy-core/conformance/gemini.integration.test.ts`。
+名单外的顶层字段继续过滤。工具对象或生成配置未命中原有字段时，原生转发保留整个对象，扩充名单不能丢掉原有扩展。命中原有字段时只取已知字段。元数据始终只提取已知字段。
+
+`antigravityExecutor.ts` 对公开入口、内部封装和跨协议转换发来的生成请求统一适配，两种字段写法遵循同一规则。只在函数声明层将 `parametersJsonSchema` 改为 `parameters`，并移除请求的 `safetySettings`。模型名含 `claude` 时保留输出上限，将 `toolConfig.functionCallingConfig` 设为 `{ mode: 'VALIDATED' }`。写入的字段跟随外层工具配置的写法，缺少外层时使用小驼峰。其他模型移除 `generationConfig.maxOutputTokens`。普通 API Key 上游和 `countTokens` 均不做这些适配。`geminiEnvelope` 只控制响应拆装。回归见 `inbound.test.ts` 和 `proxy-core/conformance/gemini.integration.test.ts`。
 
 | 入口和输入 | 处理约定 | 验证与边界 |
 | --- | --- | --- |

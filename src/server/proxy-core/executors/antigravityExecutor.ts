@@ -59,32 +59,45 @@ function generateStableAntigravitySessionId(payload: Record<string, unknown>): s
   return `-${bigint.toString()}`;
 }
 
-function adaptConvertedRequest(request: Record<string, unknown>, modelName: string): void {
+function adaptAntigravityGenerationRequest(request: Record<string, unknown>, modelName: string): void {
+  const { fieldName, snakeName } = geminiGenerateContentTransformer.inbound;
   // 只转换函数声明的协议字段，schema、调用参数和工具结果可能包含同名用户键。
   for (const tool of Array.isArray(request.tools) ? request.tools : []) {
-    if (!isRecord(tool) || !Array.isArray(tool.functionDeclarations)) continue;
-    for (const declaration of tool.functionDeclarations) {
-      if (!isRecord(declaration) || declaration.parametersJsonSchema === undefined) continue;
-      declaration.parameters = declaration.parametersJsonSchema;
-      delete declaration.parametersJsonSchema;
+    if (!isRecord(tool)) continue;
+    const declarations = tool[fieldName(tool, 'functionDeclarations')];
+    if (!Array.isArray(declarations)) continue;
+    for (const [index, declaration] of declarations.entries()) {
+      if (!isRecord(declaration)) continue;
+      const schemaKey = fieldName(declaration, 'parametersJsonSchema');
+      if (declaration[schemaKey] === undefined) continue;
+      // 同时提供 parameters 时，沿用改名后同名字段由后者覆盖的顺序。
+      declarations[index] = Object.fromEntries(Object.entries(declaration).map(([key, value]) =>
+        [key === schemaKey ? 'parameters' : key, value]));
     }
   }
-  delete request.safetySettings;
+  delete request[fieldName(request, 'safetySettings')];
   if (modelName.includes('claude')) {
-    const config = isRecord(request.toolConfig) ? request.toolConfig : {};
-    request.toolConfig = { ...config, functionCallingConfig: { mode: 'VALIDATED' } };
-  } else if (isRecord(request.generationConfig)) {
-    delete request.generationConfig.maxOutputTokens;
+    const configKey = fieldName(request, 'toolConfig');
+    const config = request[configKey];
+    const toolConfig = isRecord(config) ? config : {};
+    // 新写入的字段跟随工具配置的写法，原有的另一种写法不能同时发出。
+    const callingKey = configKey === 'toolConfig' ? 'functionCallingConfig' : snakeName('functionCallingConfig');
+    delete toolConfig[fieldName(toolConfig, 'functionCallingConfig')];
+    toolConfig[callingKey] = { mode: 'VALIDATED' };
+    request[configKey] = toolConfig;
+  } else {
+    const config = request[fieldName(request, 'generationConfig')];
+    if (isRecord(config)) delete config[fieldName(config, 'maxOutputTokens')];
   }
 }
 
 function buildAntigravityRuntimeBody(
   originalBody: Record<string, unknown>,
   modelName: string,
-  runtime: RuntimeDispatchInput['request']['runtime'],
+  action?: NonNullable<RuntimeDispatchInput['request']['runtime']>['action'],
 ): Record<string, unknown> {
   const payload = structuredClone(originalBody);
-  if (runtime?.action === 'countTokens') {
+  if (action === 'countTokens') {
     return payload;
   }
   const requestType = antigravityRequestType(modelName);
@@ -100,7 +113,7 @@ function buildAntigravityRuntimeBody(
 
   const request = payload.request;
   if (isRecord(request)) {
-    if (runtime?.geminiEnvelope !== 'gemini-cli') adaptConvertedRequest(request, modelName);
+    adaptAntigravityGenerationRequest(request, modelName);
     if (requestType !== 'image_gen') {
       request.sessionId = generateStableAntigravitySessionId(payload);
     }
@@ -166,7 +179,7 @@ export const antigravityExecutor: RuntimeExecutor = {
     const runtimeBody = buildAntigravityRuntimeBody(
       input.request.body,
       modelName,
-      input.request.runtime,
+      input.request.runtime?.action,
     );
     const baseAttempts = 3;
     const useStreamEndpoint = antigravityUsesStreamEndpoint(input.request);

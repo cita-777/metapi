@@ -163,4 +163,4 @@ function normalizeCountTokensRequest(body: unknown, actualModel: string, interna
   return nested && !internalUpstream ? { [key]: request } : request;
 }
 
-export const geminiGenerateContentInbound = { normalizeRequest, normalizeCountTokensRequest };
+export const geminiGenerateContentInbound = { normalizeRequest, normalizeCountTokensRequest, fieldName, snakeName };

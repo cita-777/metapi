@@ -19,7 +19,7 @@ export type ProviderRuntimeDescriptor = {
   stream?: boolean;
   oauthProjectId?: string | null;
   action?: ProviderAction;
-  /** Gemini 原生入口已准备好请求正文，响应也由该入口拆装。 */
+  /** 仅用于账户响应拆装。Gemini 原生入口自行拆装，跨协议转换器读取内层候选。 */
   geminiEnvelope?: 'gemini-cli';
 };
 

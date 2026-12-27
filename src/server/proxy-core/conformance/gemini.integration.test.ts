@@ -9,6 +9,7 @@ const upstream = Fastify({ forceCloseConnections: true });
 const seen: { path: string; body: unknown }[] = [];
 const sourceModel = 'gemini-fixture';
 const forcedModel = 'gemini-3-pro-fixture';
+const claudeModel = 'claude-fixture';
 const routes = [
   { platform: 'gemini', cli: false }, { platform: 'gemini', cli: true },
   { platform: 'antigravity', cli: false }, { platform: 'antigravity', cli: true },
@@ -55,7 +56,7 @@ let replyBody: unknown;
 
 beforeAll(async () => {
   upstream.get('/api/pricing', () => ({
-    data: [sourceModel, forcedModel].map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })),
+    data: [sourceModel, forcedModel, claudeModel].map((model_name) => ({ model_name, model_ratio: 1, completion_ratio: 1 })),
   }));
   upstream.post('/*', (req, reply) => {
     seen.push({ path: req.url.split('?')[0], body: req.body });
@@ -92,9 +93,10 @@ it.each(routes)('$platform 原生生成保留下划线字段和独立工具对�
     created.key.key, cli ? { model: created.model, request: body } : body);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual(cli ? (internal ? internalResult : { response: result }) : result);
+  const { safety_settings: _safety, generation_config: { max_output_tokens: _max, ...generation_config }, ...rest } = snakeRequest;
   expect(seen).toEqual([internal
     ? { path: '/v1internal:generateContent', body: expect.objectContaining({
-      model: sourceModel, request: { ...snakeRequest, sessionId: expect.any(String) },
+      model: sourceModel, request: { ...rest, generation_config, sessionId: expect.any(String) },
     }) }
     : { path: `/v1beta/models/${sourceModel}:generateContent`, body: snakeRequest }]);
   await harness.expectBilledOnce(created, {
@@ -102,28 +104,115 @@ it.each(routes)('$platform 原生生成保留下划线字段和独立工具对�
   });
 });
 
-it('账户原生请求保留显式生成字段和 schema、调用参数、结果中的同名用户键', async () => {
-  const created = await fixture('antigravity', internalResult);
-  const properties = { parametersJsonSchema: { type: 'string' }, user_id: { type: 'string' } };
-  const data = { parametersJsonSchema: 'user value', user_id: 'u' };
+const schema = { type: 'object', properties: {
+  parametersJsonSchema: { type: 'string' }, parameters_json_schema: { type: 'string' }, user_id: { type: 'string' },
+} };
+const data = { parametersJsonSchema: 'camel', parameters_json_schema: 'snake', user_id: 'u' };
+const contents = [
+  ...request.contents,
+  { role: 'model', parts: [{ functionCall: { name: 'lookup', args: data } }] },
+  { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: data } }] },
+];
+const spellings = [
+  {
+    safety: 'safetySettings', generation: 'generationConfig', max: 'maxOutputTokens',
+    declarations: 'functionDeclarations', parameters: 'parametersJsonSchema',
+    config: 'toolConfig', calling: 'functionCallingConfig',
+  },
+  {
+    safety: 'safety_settings', generation: 'generation_config', max: 'max_output_tokens',
+    declarations: 'function_declarations', parameters: 'parameters_json_schema',
+    config: 'tool_config', calling: 'function_calling_config',
+  },
+];
+
+it.each(spellings.flatMap((keys) => [sourceModel, claudeModel].flatMap((model) =>
+  [false, true].map((cli) => ({ ...keys, model, cli })),
+)))('账户生成按模型适配 $model 的 $parameters，保留用户键名 (cli=$cli)', async (keys) => {
+  const { model, cli } = keys;
+  const claude = model === claudeModel;
+  const created = await fixture('antigravity', internalResult, model);
+  const generation = { [keys.max]: 12, temperature: 0 };
+  const calling = { mode: 'ANY', allowedFunctionNames: ['lookup'] };
+  const retrievalConfig = { languageCode: 'zh-CN' };
   const body = {
-    contents: [
-      ...request.contents,
-      { role: 'model', parts: [{ functionCall: { name: 'lookup', args: data } }] },
-      { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: data } }] },
-    ],
-    safetySettings: snakeRequest.safety_settings,
-    generationConfig: { maxOutputTokens: 12 },
-    tools: [{ functionDeclarations: [{ name: 'lookup', parameters: { type: 'object', properties } }] }],
+    contents,
+    [keys.safety]: snakeRequest.safety_settings,
+    [keys.generation]: generation,
+    [keys.config]: { [keys.calling]: calling, retrievalConfig },
+    tools: [{ [keys.declarations]: [{ name: 'lookup', [keys.parameters]: schema }] }, { google_search: {} }],
   };
-  const response = await harness.send('gemini', created.model, created.key.key, false, { body });
-  expect(await response.json()).toEqual(result);
-  expect(seen).toEqual([{ path: '/v1internal:generateContent', body: expect.objectContaining({
-    model: sourceModel, request: { ...body, sessionId: expect.any(String) },
-  }) }]);
+  const response = cli
+    ? await post('/v1internal:generateContent', created.key.key, { model: created.model, request: body })
+    : await harness.send('gemini', created.model, created.key.key, false, { body });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(cli ? internalResult : result);
+  expect(seen).toEqual([{
+    path: claude ? '/v1internal:streamGenerateContent' : '/v1internal:generateContent',
+    body: expect.objectContaining({
+      model, requestId: expect.any(String),
+      request: {
+        contents, sessionId: expect.any(String),
+        [keys.generation]: claude ? generation : { temperature: 0 },
+        [keys.config]: { [keys.calling]: claude ? { mode: 'VALIDATED' } : calling, retrievalConfig },
+        tools: [{ [keys.declarations]: [{ name: 'lookup', parameters: schema }] }, { google_search: {} }],
+      },
+    }),
+  }]);
   await harness.expectBilledOnce(created, {
     channelId: created.channelIds[0], stream: false, usage: { promptTokens: 3, completionTokens: 1, totalTokens: 4 },
   });
+});
+
+it('账户生成只发送一份工具配置，声明改名后同名参数取后写的值', async () => {
+  const created = await fixture('antigravity', internalResult, claudeModel);
+  const other = { type: 'string' };
+  const body = {
+    contents: request.contents,
+    safetySettings: [], safety_settings: [],
+    tool_config: { functionCallingConfig: { mode: 'ANY' }, function_calling_config: { mode: 'NONE' } },
+    tools: [{ functionDeclarations: [
+      { name: 'first', parametersJsonSchema: other, parameters: schema },
+      { name: 'second', parameters: other, parametersJsonSchema: schema },
+      { name: 'third', parametersJsonSchema: schema, parameters_json_schema: other },
+    ] }],
+  };
+  const response = await harness.send('gemini', created.model, created.key.key, false, { body });
+  expect(await response.json()).toEqual(result);
+  expect(seen).toEqual([{ path: '/v1internal:streamGenerateContent', body: expect.objectContaining({
+    request: {
+      contents: request.contents, sessionId: expect.any(String),
+      tool_config: { function_calling_config: { mode: 'VALIDATED' } },
+      tools: [{ functionDeclarations: ['first', 'second', 'third'].map((name) => ({ name, parameters: schema })) }],
+    },
+  }) }]);
+});
+
+it('跨协议生成在没有工具配置时也为账户 Claude 请求设置调用模式', async () => {
+  const created = await fixture('antigravity', internalResult, claudeModel);
+  const response = await harness.send('chat', created.model, created.key.key);
+  expect(response.status).toBe(200);
+  expect(seen).toMatchObject([{ path: '/v1internal:streamGenerateContent', body: {
+    model: claudeModel, request: { toolConfig: { functionCallingConfig: { mode: 'VALIDATED' } } },
+  } }]);
+});
+
+it.each(spellings)('普通 Key 生成和账户计数均不改写 $parameters 或生成限制', async (keys) => {
+  const body = {
+    contents, [keys.safety]: snakeRequest.safety_settings, [keys.generation]: { [keys.max]: 12 },
+    tools: [{ [keys.declarations]: [{ name: 'lookup', [keys.parameters]: schema }] }],
+  };
+  const ordinary = await fixture('gemini', result);
+  const generated = await harness.send('gemini', ordinary.model, ordinary.key.key, false, { body });
+  expect(await generated.json()).toEqual(result);
+  expect(seen).toEqual([{ path: `/v1beta/models/${sourceModel}:generateContent`, body }]);
+
+  const account = await fixture('antigravity', count, claudeModel);
+  const counted = await post(`/v1beta/models/${account.model}:countTokens`, account.key.key, {
+    generateContentRequest: { ...body, model: account.model },
+  });
+  expect(await counted.json()).toEqual(count);
+  expect(seen).toEqual([{ path: '/v1internal:countTokens', body: { request: { ...body, model: claudeModel } } }]);
 });
 
 it.each(routes)('$platform 计数识别 generate_content_request，覆盖内层模型且保留下划线字段 (cli=$cli)', async ({ platform, cli }) => {
