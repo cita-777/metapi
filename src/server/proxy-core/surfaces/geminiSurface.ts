@@ -1,4 +1,4 @@
-import { isDirectGeminiFamilyPlatform } from '../../services/channelProtocolSupport.js';
+import { isDirectGeminiFamilyPlatform, supportsPublicGeminiModelList } from '../../services/channelProtocolSupport.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { TextDecoder } from 'node:util';
@@ -157,7 +157,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       let baseUrl = '';
       try {
         // 账户的内部模型发现与公开列表使用不同的契约，只读取已授权的本地目录。
-        if (!isDirectGeminiFamilyPlatform(selected.site.platform) || isAntigravityPlatform(selected.site.platform)) {
+        if (!supportsPublicGeminiModelList(selected.site.platform)) {
           const models = await readRouteAwareGeminiModels(candidates, policy);
           if (!models.length) {
             await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);

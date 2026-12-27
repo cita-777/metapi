@@ -73,6 +73,26 @@ describe('TokenRouter downstream policy', () => {
     expect((await router.explainSelection(model, [], denied)).selectedChannelId).toBeUndefined();
   });
 
+  it('查找列表来源只在实际使用的原生通道之间抽取一次权重', async () => {
+    const { supportsPublicGeminiModelList } = await import('./channelProtocolSupport.js');
+    const router = new TokenRouter();
+    await db.insert(schema.tokenRoutes).values([
+      { id: 1, modelPattern: 'first' }, { id: 2, modelPattern: 'second' },
+    ]).run();
+    for (const [index, platform] of ['openai', 'antigravity', 'gemini', 'gemini'].entries()) {
+      const id = index + 1;
+      await db.insert(schema.sites).values({ id, name: platform, url: 'https://test.example/' + id, platform }).run();
+      await db.insert(schema.accounts).values({ id, siteId: id, accessToken: 'synthetic', apiToken: 'sample' }).run();
+      await db.insert(schema.routeChannels).values({ id, routeId: id === 1 ? 1 : 2, accountId: id, weight: id === 4 ? 90 : 10 }).run();
+    }
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    try {
+      const source = await router.selectModelListSource(['first', 'second'], EMPTY_DOWNSTREAM_ROUTING_POLICY, [], supportsPublicGeminiModelList);
+      expect(source).toMatchObject({ model: 'second', selected: { channel: { id: 4 } } });
+      expect(random).toHaveBeenCalledTimes(1);
+    } finally { random.mockRestore(); }
+  });
+
   it('同档保留权重和优先级，固定随机数复现旧选择，选路和计数仅读缓存', async () => {
     const model = 'weighted-test';
     const routeId = 72;

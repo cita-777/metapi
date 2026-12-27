@@ -4,7 +4,7 @@ import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { once } from 'node:events';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
@@ -153,6 +153,106 @@ it.each([
   expect(response.status, await response.clone().text()).toBe(503);
   expect((await response.json()).error.message).toContain(format);
   expect(upstream.requests).toEqual([]);
+});
+
+describe('Gemini 混合列表', () => {
+  async function mixedList(options: { shared?: boolean; denied?: boolean; spare?: boolean; failFirst?: boolean } = {}) {
+    const { db, schema } = await import('../../db/index.js');
+    const { insertAndGetById } = await import('../../db/insertHelpers.js');
+    const firstModel = options.shared ? 'shared-model' : 'gpt-first';
+    const nativeModel = options.shared ? firstModel : 'future-model';
+    const item = {
+      name: 'models/' + nativeModel, displayName: 'Native model',
+      supportedGenerationMethods: ['generateContent', 'countTokens'], inputTokenLimit: 8192,
+    };
+    const seen: string[] = [];
+    const app = Fastify({ forceCloseConnections: true });
+    app.get<{ Params: { site: string } }>('/:site/v1beta/models', async ({ params }, reply) => {
+      seen.push(params.site);
+      if (options.failFirst && params.site === 'native') {
+        return reply.code(503).send({ error: { message: 'unavailable' } });
+      }
+      return { models: [item] };
+    });
+    const url = await app.listen({ host: '127.0.0.1', port: 0 });
+    onTestFinished(() => app.close());
+    const channels: ChannelSpec[] = [
+      { url: url + '/compat', sourceModel: firstModel },
+      { url: url + '/native', platform: 'gemini', sourceModel: nativeModel },
+    ];
+    if (options.spare) channels.push({ url: url + '/spare', platform: 'gemini', sourceModel: nativeModel });
+    const { key, channelIds } = await harness.fixture('openai', channels, firstModel);
+    await db.update(schema.tokenRoutes).set({ routingStrategy: 'round_robin' }).run();
+    if (!options.shared) {
+      const route = await insertAndGetById<{ id: number }>({
+        table: schema.tokenRoutes, idColumn: schema.tokenRoutes.id,
+        values: { modelPattern: nativeModel, routingStrategy: 'round_robin' }, insertErrorMessage: '无法创建原生路由',
+      });
+      await db.update(schema.routeChannels).set({ routeId: route.id })
+        .where(eq(schema.routeChannels.id, channelIds[1])).run();
+      if (!options.denied) {
+        await db.update(schema.downstreamApiKeys).set({ supportedModels: JSON.stringify([firstModel, nativeModel]) })
+          .where(eq(schema.downstreamApiKeys.id, key.id)).run();
+      }
+    }
+    const list = (query = '', headers = {}) => fetch(harness.address + '/v1beta/models' + query, {
+      headers: { 'x-goog-api-key': key.key, ...headers },
+    });
+    const selectedIds = async () => (await db.select().from(schema.routeChannels).all())
+      .filter((row) => row.lastSelectedAt).map((row) => row.id);
+    return { list, seen, item, channelIds, selectedIds };
+  }
+
+  it.each([false, true])('GPT 在前时优先取得原生字段，只推进实际使用的通道，共用路由=%s', async (shared) => {
+    const { list, seen, item, channelIds, selectedIds } = await mixedList({ shared });
+    const response = await list();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ models: [item] });
+    expect(seen).toEqual(['native']);
+    expect(await selectedIds()).toEqual([channelIds[1]]);
+  });
+
+  it('原生通道失败后才回退到兼容站点的本地目录', async () => {
+    const { list, seen } = await mixedList({ failFirst: true });
+    const response = await list();
+    expect(seen).toEqual(['native']);
+    expect(response.status).toBe(200);
+    expect((await response.json()).models).toContainEqual({ name: 'models/gpt-first', displayName: 'gpt-first' });
+  });
+
+  it('同一路由内还有原生通道时，先重试原生列表', async () => {
+    const { list, seen, item } = await mixedList({ shared: true, spare: true, failFirst: true });
+    const response = await list();
+    expect(seen).toEqual(['native', 'spare']);
+    expect(await response.json()).toEqual({ models: [item] });
+  });
+
+  it('尝试上限耗尽后保留原生错误', async () => {
+    withConfig({ proxyMaxChannelAttempts: 1 });
+    const { list, seen } = await mixedList({ failFirst: true });
+    const response = await list();
+    expect(response.status).toBe(503);
+    expect(seen).toEqual(['native']);
+  });
+
+  it('下游密钥无权使用原生路由时不访问该站点', async () => {
+    const { list, seen, channelIds, selectedIds } = await mixedList({ denied: true });
+    const response = await list();
+    expect(await response.json()).toEqual({ models: [{ name: 'models/gpt-first', displayName: 'gpt-first' }] });
+    expect(seen).toEqual([]);
+    expect(await selectedIds()).toEqual([channelIds[0]]);
+  });
+
+  it('指定兼容通道及后续页都留在本地目录', async () => {
+    const { list, seen, channelIds } = await mixedList();
+    const first = await (await list('?pageSize=1', {
+      'x-metapi-tester-request': '1', 'x-metapi-tester-forced-channel-id': String(channelIds[0]),
+    })).json();
+    expect(first.nextPageToken).toEqual(expect.any(String));
+    const second = await (await list('?pageSize=1&pageToken=' + first.nextPageToken)).json();
+    expect(second).toEqual({ models: [{ name: 'models/gpt-first', displayName: 'gpt-first' }] });
+    expect(seen).toEqual([]);
+  });
 });
 
 it('Gemini 列表可用新模型发起，空页保留游标，翻页固定来源并复核通道', async () => {

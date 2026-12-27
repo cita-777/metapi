@@ -48,7 +48,9 @@
 
 ### Gemini 模型列表
 
-`GET /v1beta/models` 和 `GET /gemini/:geminiApiVersion/models` 从当前密钥可用的路由选择来源。只配置新模型也能列出模型。Gemini 原生站点返回的列表会按密钥权限和可用路由过滤，兼容站点和使用内部模型发现接口的账户通道使用本地可用模型生成列表。没有可用通道时返回 HTTP 503。
+`GET /v1beta/models` 和 `GET /gemini/:geminiApiVersion/models` 优先从当前密钥可用的 Gemini 原生站点获取列表。即使其他平台的路由排在前面，也会保留原生站点提供的 `supportedGenerationMethods`、`inputTokenLimit` 等模型字段。列表按密钥权限和可用路由过滤，只配置新模型也能列出模型。
+
+没有可用的原生列表通道，或原生通道都失败且仍可重试时，兼容站点和使用内部模型发现接口的账户通道会根据本地目录返回模型名称和显示名称。没有可用通道时返回 HTTP 503。
 
 可以用 `pageSize` 指定每页数量。响应含 `nextPageToken` 时，下一次请求使用同一密钥和 API 版本，把该值作为 `pageToken` 传回。权限过滤可能使某页的 `models` 为空，只要还有 `nextPageToken` 就可以继续翻页。
 

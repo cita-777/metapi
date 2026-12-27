@@ -16,6 +16,7 @@ export const conversationProtocols = ['chat', 'messages', 'responses', 'gemini']
 type PlatformEndpoints = {
   order: UpstreamEndpoint[];
   protocols?: ConversationProtocol[];
+  publicGeminiModelList?: boolean;
 };
 
 // order 是构造器的候选顺序。只有提供方明确的协议约束才能单独作为能力依据。
@@ -23,7 +24,7 @@ const platformEndpoints = new Map<string, PlatformEndpoints>([
   ['codex', { order: ['responses'], protocols: ['responses'] }],
   ['claude', { order: ['messages'], protocols: ['messages'] }],
   ['antigravity', { order: ['messages'], protocols: ['gemini'] }],
-  ['gemini', { order: ['chat'], protocols: ['gemini', 'chat'] }],
+  ['gemini', { order: ['chat'], protocols: ['gemini', 'chat'], publicGeminiModelList: true }],
   ['openai', { order: ['responses', 'chat', 'messages'] }],
 ]);
 
@@ -33,6 +34,10 @@ export function getPlatformEndpointOrder(platform: string): UpstreamEndpoint[] |
 
 export function isDirectGeminiFamilyPlatform(platform: string): boolean {
   return platformEndpoints.get(platform.trim().toLowerCase())?.protocols?.includes('gemini') === true;
+}
+
+export function supportsPublicGeminiModelList(platform: string): boolean {
+  return platformEndpoints.get(normalizePlatformAlias(platform))?.publicGeminiModelList === true;
 }
 
 export function concreteEndpoint(value: string): UpstreamEndpoint | undefined {

@@ -73,6 +73,12 @@ vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
     getAvailableModels: () => getAvailableModelsMock(),
+    selectModelListSource: ([model]: string[], policy: unknown, excluded: number[]) => {
+      const selected = excluded.length
+        ? selectNextChannelMock(model, excluded, policy)
+        : selectChannelMock(model, policy);
+      return selected ? { model, selected } : null;
+    },
     selectChannel: (...args: unknown[]) => selectChannelMock(...args),
     selectNextChannel: (...args: unknown[]) => selectNextChannelMock(...args),
     selectPreferredChannel: (...args: unknown[]) => selectPreferredChannelMock(...args),

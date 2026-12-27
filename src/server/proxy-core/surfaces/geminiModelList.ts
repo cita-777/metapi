@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { isExactTokenRouteModelPattern } from '../../../shared/tokenRoutePatterns.js';
 import { db, schema } from '../../db/index.js';
+import { supportsPublicGeminiModelList } from '../../services/channelProtocolSupport.js';
 import { isModelAllowedByPolicyOrAllowedRoutes } from '../../services/downstreamApiKeyService.js';
 import type { DownstreamRoutingPolicy } from '../../services/downstreamPolicyTypes.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
@@ -75,16 +76,18 @@ export async function selectGeminiListSource(
 ): Promise<{ model: string; selected: Selected } | null> {
   if (page && forcedChannelId !== null && page.channelId !== forcedChannelId) return null;
   const preferred = page?.channelId ?? forcedChannelId;
+  const allowed: string[] = [];
   for (const model of candidates) {
     if (!await isModelAllowedByPolicyOrAllowedRoutes(model, policy)) continue;
-    const selected = preferred !== null
-      ? await tokenRouter.selectPreferredChannel(model, preferred, policy, excludeChannelIds)
-      : excludeChannelIds.length
-        ? await tokenRouter.selectNextChannel(model, excludeChannelIds, policy)
-        : await tokenRouter.selectChannel(model, policy);
+    if (preferred === null) {
+      allowed.push(model);
+      continue;
+    }
+    const selected = await tokenRouter.selectPreferredChannel(model, preferred, policy, excludeChannelIds);
     if (selected && (!page || sourceIdentity(selected) === page.source)) return { model, selected };
   }
-  return null;
+  if (!allowed.length) return null;
+  return tokenRouter.selectModelListSource(allowed, policy, excludeChannelIds, supportsPublicGeminiModelList);
 }
 
 async function visible(model: string, policy: DownstreamRoutingPolicy) {

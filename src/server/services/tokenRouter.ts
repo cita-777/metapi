@@ -2002,11 +2002,7 @@ export class TokenRouter {
     );
   }
 
-  /** 仅为管理端批量读取快照，不探测上游、不触发选路或写入健康状态。 */
-  async countModelProtocolChannels(
-    models: string[],
-    downstreamPolicy: DownstreamRoutingPolicy = DEFAULT_DOWNSTREAM_POLICY,
-  ): Promise<Record<string, ModelProtocolCounts>> {
+  private async loadModelMatches(models: string[], downstreamPolicy: DownstreamRoutingPolicy) {
     const enabled = await loadEnabledRoutes();
     const routes = new Map<number, RouteRow>();
     const matched = new Map<string, RouteRow | undefined>();
@@ -2018,13 +2014,40 @@ export class TokenRouter {
       matched.set(model, route);
     }
     const matches = await loadRouteMatches([...routes.values()], enabled);
+    return Array.from(matched, ([model, route]) => ({ model, match: route && matches.get(route.id) }));
+  }
+
+  /** 先按平台分组，再在组内走原选路逻辑，查找列表来源时不提前推进其他通道的轮询或权重。 */
+  async selectModelListSource(
+    models: string[],
+    downstreamPolicy: DownstreamRoutingPolicy,
+    excludeChannelIds: number[],
+    preferPlatform: (platform: string) => boolean,
+  ): Promise<{ model: string; selected: SelectedChannel } | null> {
+    await ensureSiteRuntimeHealthStateLoaded();
+    const matches = await this.loadModelMatches(models, downstreamPolicy);
+    for (const preferred of [true, false]) {
+      for (const { model, match } of matches) {
+        if (!match) continue;
+        const channels = match.channels.filter(({ site }) => preferPlatform(site.platform) === preferred);
+        if (!channels.length) continue;
+        const selected = await this.selectFromMatch({ ...match, channels }, model, downstreamPolicy, excludeChannelIds);
+        if (selected) return { model, selected };
+      }
+    }
+    return null;
+  }
+
+  /** 仅为管理端批量读取快照，不探测上游、不触发选路或写入健康状态。 */
+  async countModelProtocolChannels(
+    models: string[],
+    downstreamPolicy: DownstreamRoutingPolicy = DEFAULT_DOWNSTREAM_POLICY,
+  ): Promise<Record<string, ModelProtocolCounts>> {
+    const matches = await this.loadModelMatches(models, downstreamPolicy);
     const nowIso = new Date().toISOString();
-    return Object.fromEntries([...matched].map(([requestedModel, route]) => {
-      const counts = this.countProtocolChannelsForMatch(
-        route && matches.get(route.id), requestedModel, downstreamPolicy, nowIso,
-      );
-      return [requestedModel, counts];
-    }));
+    return Object.fromEntries(matches.map(({ model, match }) => [
+      model, this.countProtocolChannelsForMatch(match, model, downstreamPolicy, nowIso),
+    ]));
   }
 
   private countProtocolChannelsForMatch(
