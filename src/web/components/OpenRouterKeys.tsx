@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ComponentType, type InputHTMLAttributes, type ReactNode } from 'react';
 import type { OpenRouterKey, OpenRouterKeyAction, OpenRouterKeyScope } from '../../shared/managementResources.js';
-import { api } from '../api.js';
+import { api, ApiError } from '../api.js';
 import { formatDateTimeLocal, formatUsd } from '../domain/displayFormat.js';
 import { formatMessage, tr, useOptionalI18n } from '../i18n.js';
+import { isRecord } from '../valueHelpers.js';
 import { useAsyncResource } from './useAsyncResource.js';
 import './openRouterKeys.css';
 
@@ -21,7 +22,7 @@ type Controls = {
 type Props = Controls & {
   connections: Connection[];
   preferred?: number;
-  onLocalChange: () => void;
+  localSync: ReturnType<typeof useOpenRouterKeySync>;
   renderChoice: (props: {
     options: { value: string; label: string }[];
     value: string;
@@ -33,6 +34,21 @@ type Props = Controls & {
 const pageSize = 8;
 const resetLabels: Record<string, string> = { daily: '每天重置', weekly: '每周重置', monthly: '每月重置' };
 type Edit = { ref: string; mode: 'limit' | 'use' | 'delete'; value: string; unlimited?: boolean };
+
+// 恢复标记由令牌页持有，关闭后重新打开同一连接也能在首次读回时刷新本地列表。
+export function useOpenRouterKeySync(reload: () => void) {
+  const pending = useRef(new Set<string>());
+  return {
+    afterWrite(identity: string, failed: boolean) {
+      if (failed) pending.current.add(identity);
+      reload();
+    },
+    afterRead(identity: string, localChanged: boolean) {
+      const recovered = pending.current.delete(identity);
+      if (recovered || localChanged) reload();
+    },
+  };
+}
 
 export function OpenRouterKeys({ connections, preferred, renderChoice, ...props }: Props) {
   // 记录打开列表时的身份。外层刷新或换绑不替换正在操作的连接代次。
@@ -53,63 +69,69 @@ export function OpenRouterKeys({ connections, preferred, renderChoice, ...props 
   );
 }
 
-function KeyList({ scope, saving, setSaving, Action, Input, onLocalChange }: Controls & {
-  scope: OpenRouterKeyScope; saving: boolean; setSaving: (value: boolean) => void; onLocalChange: () => void;
+function KeyList({ scope, saving, setSaving, Action, Input, localSync }: Controls & {
+  scope: OpenRouterKeyScope; saving: boolean; setSaving: (value: boolean) => void; localSync: Props['localSync'];
 }) {
   const t = useOptionalI18n()?.t ?? tr;
+  const identity = [scope.siteId, scope.accountId, scope.expectedIdentityRevision].join(':');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [changed, setChanged] = useState<OpenRouterKey[] | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ message: string; refreshRequired: boolean } | null>(null);
   const [notice, setNotice] = useState('');
 
-  const writing = useRef<AbortController | null>(null);
-  useEffect(() => () => writing.current?.abort(), []);
+  // 关闭弹窗只停止更新这份界面。已提交的写入仍等回执，并通知外层重新读令牌。
+  const activeWrite = useRef(false);
+  useEffect(() => () => { activeWrite.current = false; }, []);
   const list = useAsyncResource(async (signal) => {
     const result = await api.manageOpenRouterKeys({ ...scope, action: 'list' }, { signal });
     if (!('items' in result)) throw new Error('OpenRouter 返回的数据格式无效');
-    if (result.localChanged && !signal.aborted) onLocalChange();
+    if (!signal.aborted) {
+      localSync.afterRead(identity, result.localChanged);
+      setError(null);
+    }
     return result.items;
   });
   const keys = changed ?? list.data ?? [];
   const filtered = keys.filter((item) => (item.name + ' ' + item.label).toLowerCase().includes(query.trim().toLowerCase()));
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const current = Math.min(page, pages - 1);
-  const blocked = saving || error === '结果未确认，请刷新列表核对' || list.loading || !!list.error;
+  const blocked = saving || !!error?.refreshRequired || list.loading || !!list.error;
   const refresh = () => {
     setEdit(null);
     setChanged(null);
-    setError('');
     setNotice('');
     void list.reload();
   };
   const submit = async (action: Exclude<OpenRouterKeyAction, { action: 'list' }>) => {
-    if (writing.current || blocked) return;
-    const controller = new AbortController();
-    writing.current = controller;
+    if (activeWrite.current || blocked) return;
+    activeWrite.current = true;
     setSaving(true);
-    setError('');
+    setError(null);
     setNotice('');
+    let failed = false;
     try {
-      const result = await api.manageOpenRouterKeys({ ...scope, ...action }, { signal: controller.signal });
-      if (controller.signal.aborted || !('item' in result)) return;
+      const result = await api.manageOpenRouterKeys({ ...scope, ...action });
+      if (!activeWrite.current || !('item' in result)) return;
       const { item } = result;
       setChanged(keys.flatMap((key) => key.ref !== action.ref ? [key] : item ? [item] : []));
       setEdit(null);
       setNotice(result.warning || (result.missing ? '上游 Key 已不存在' : !item ? '已删除上游 Key'
         : action.action === 'use' ? '模型 Key 已保存' : '上游 Key 已更新'));
-      if (result.localChanged) onLocalChange();
     } catch (cause) {
-      if (controller.signal.aborted) return;
+      failed = true;
+      if (!activeWrite.current) return;
       const message = cause instanceof Error ? cause.message : '结果未确认，请刷新列表核对';
-      setError(message);
-      if (message === '结果未确认，请刷新列表核对') {
-        setEdit(null);
-      }
+      const refreshRequired = !(cause instanceof ApiError) || (isRecord(cause.payload) && cause.payload.refreshRequired === true);
+      setError({ message, refreshRequired });
+      if (refreshRequired) setEdit(null);
     } finally {
-      writing.current = null;
-      if (!controller.signal.aborted) setSaving(false);
+      if (activeWrite.current) {
+        activeWrite.current = false;
+        setSaving(false);
+      }
+      localSync.afterWrite(identity, failed);
     }
   };
 
@@ -135,7 +157,7 @@ function KeyList({ scope, saving, setSaving, Action, Input, onLocalChange }: Con
             </div>}
           </div>
           {(saving || notice) && <p role="status" className="upstream-feedback">{t(saving ? '正在提交上游 Key 操作…' : notice)}</p>}
-          {error && <p role="alert" className="upstream-feedback">{t(error)}</p>}
+          {error && <p role="alert" className="upstream-feedback">{t(error.message)}</p>}
           {!filtered.length && <p>{t(query.trim() ? '没有匹配的 Key' : '当前工作区没有可见的 Key')}</p>}
           {filtered.slice(current * pageSize, (current + 1) * pageSize).map((item) => (
             <KeyCard key={item.ref} item={item} editing={edit?.ref === item.ref ? edit : null} setEdit={setEdit}

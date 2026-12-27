@@ -1,8 +1,8 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 const management = 'sk-or-v1-synthetic-manager';
 const modelKey = 'sk-or-v1-synthetic-model';
@@ -16,6 +16,8 @@ let keys: ReturnType<typeof key>[];
 let listStatus: number;
 let verifyStatus: number;
 let writeStatus: number;
+let onPage: ((offset: number) => void) | undefined;
+const hidden = new Set<string>();
 let beforeDetail: (() => Promise<void>) | undefined;
 let beforeWrite: (() => Promise<void>) | undefined;
 let repeatPage: boolean;
@@ -34,7 +36,9 @@ const upstream = createServer(async (req, res) => {
     if (url.searchParams.get('include_disabled') !== 'true' || url.searchParams.get('include_expired') !== 'true') return send(400, {});
     const offset = Number(url.searchParams.get('offset'));
     offsets.push(offset);
-    return send(listStatus, { data: repeatPage ? keys.slice(0, 1) : keys.slice(offset, offset + 2) });
+    onPage?.(offset);
+    const visible = keys.filter((item) => !hidden.has(item.hash));
+    return send(listStatus, { data: repeatPage ? visible.slice(0, 1) : visible.slice(offset, offset + 2) });
   }
   const target = keys.find((item) => url.pathname === '/keys/' + item.hash);
   if (!target) return send(404, {});
@@ -82,6 +86,8 @@ beforeEach(async () => {
   offsets.length = writes.length = 0;
   listStatus = writeStatus = verifyStatus = 200;
   repeatPage = false;
+  hidden.clear();
+  onPage = undefined;
   beforeDetail = beforeWrite = undefined;
 });
 
@@ -148,7 +154,9 @@ it('核对单条期间站点变动则拒绝发送；提交后换绑也不修改�
   await db.update(schema.sites).set({ url }).run();
   beforeWrite = async () => { await db.update(schema.accounts).set({ identityRevision: 2 }).run(); };
   await db.insert(schema.accountTokens).values({ accountId: 1, name: '甲', token: modelKey }).run();
-  expect((await update(ref, { disabled: true })).statusCode).toBe(409);
+  const conflict = await update(ref, { disabled: true });
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.json()).toMatchObject({ refreshRequired: true, message: '上游操作已完成，本地状态未同步，请刷新列表核对' });
   expect(await local()).toMatchObject([{ enabled: true }]);
 });
 
@@ -170,6 +178,7 @@ it.each(['delete', 'disable', 'limit'])('%s 连接断开只写一次，提示核
     const response = await submit(ref);
     expect(writes).toHaveLength(1);
     expect(response.json().message).toContain(status === 403 ? '权限' : '结果未确认，请刷新列表核对');
+    expect(response.json().refreshRequired === true).toBe(status !== 403);
     for (const value of [modelKey, management, keys[0].hash]) expect(response.body).not.toContain(value);
   }
 });
@@ -278,4 +287,116 @@ it('批量恢复本地前仍要复核单条查询期间的连接代次', async (
   const response = await app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [41], action: 'enable' } });
   expect(response.json().successIds).toEqual([]);
   expect(await local()).toMatchObject([{ enabled: false }]);
+});
+
+const restoreToken = (batch: boolean) => batch
+  ? app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [51], action: 'enable' } })
+  : app.inject({ method: 'PUT', url: '/api/account-tokens/51', payload: { enabled: true } });
+
+it.each([false, true])('上游正在停用时，本地恢复排队后核对最新状态（批量 %s）', async (batch) => {
+  const { db, schema } = database;
+  await db.insert(schema.accountTokens).values({ id: 51, accountId: 1, name: 'A', token: modelKey, enabled: false }).run();
+  const [{ ref }] = await list();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  beforeWrite = () => { entered.resolve(); return release.promise; };
+  const disabling = update(ref, { disabled: true }).then((res) => res);
+  await entered.promise;
+  const service = await import('../../services/accountTokenService.js');
+  const lock = service.withAccountTokenSyncLock;
+  const queued = Promise.withResolvers<void>();
+  const observed = vi.spyOn(service, 'withAccountTokenSyncLock').mockImplementation((...args) => {
+    const result = lock(...args);
+    queued.resolve();
+    return result;
+  });
+  const restoring = restoreToken(batch).then((res) => res);
+  try {
+    // 只在恢复请求已排队，或未排队就返回后，才放行上游停用。
+    await Promise.race([queued.promise, restoring]);
+  } finally {
+    observed.mockRestore();
+    release.resolve();
+  }
+  expect((await disabling).statusCode).toBe(200);
+  const restored = await restoring;
+  if (batch) expect(restored.json()).toMatchObject({ successIds: [], failedItems: [{ id: 51 }] });
+  else expect(restored.statusCode).toBe(409);
+  expect(await local()).toMatchObject([{ enabled: false }]);
+});
+
+it('恢复等锁超时单条返回 409、批量逐项失败，普通编辑不排队', async () => {
+  const { db, schema } = database;
+  await db.insert(schema.accountTokens).values({ id: 51, accountId: 1, name: 'A', token: modelKey, enabled: false }).run();
+  const { withAccountTokenSyncLock } = await import('../../services/accountTokenService.js');
+  const release = Promise.withResolvers<void>();
+  const holding = withAccountTokenSyncLock(1, () => release.promise);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const edit = await app.inject({ method: 'PUT', url: '/api/account-tokens/51', payload: { name: '已改名' } });
+    expect(edit.statusCode).toBe(200);
+    const single = restoreToken(false).then((res) => res);
+    const bulk = restoreToken(true).then((res) => res);
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThanOrEqual(2));
+    await vi.advanceTimersByTimeAsync(15_000);
+    const message = '这个账号正在新建或同步令牌，请稍后再试';
+    expect((await single).statusCode).toBe(409);
+    expect((await single).json()).toMatchObject({ message });
+    expect((await bulk).json()).toMatchObject({ successIds: [], failedItems: [{ id: 51, message }] });
+  } finally {
+    vi.useRealTimers();
+    release.resolve();
+    await holding;
+  }
+  await withAccountTokenSyncLock(1, async () => { expect(await local()).toMatchObject([{ name: '已改名', enabled: false }]); });
+});
+
+it.each(['分页', '补查单条'])('%s期间到期的 Key 按对齐时刻停用，界面与本地一致', async (mode) => {
+  const { db, schema } = database;
+  await db.insert(schema.accountTokens).values([
+    { accountId: 1, name: 'A', token: modelKey },
+    { accountId: 1, name: 'B', token: 'second' },
+  ]).run();
+  keys.push(key('second'));
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const expires = Date.now() + 1000;
+    keys[0].expires_at = new Date(expires).toISOString();
+    const advance = () => vi.setSystemTime(expires);
+    if (mode === '分页') {
+      onPage = (offset) => { if (offset === 2) advance(); };
+    } else {
+      await list();
+      hidden.add(digest(modelKey));
+      hidden.add(digest('second'));
+      let reads = 0;
+      beforeDetail = async () => { if (++reads === 2) advance(); };
+    }
+    const result = await post({ action: 'list' });
+    expect(result.statusCode).toBe(200);
+    if (mode === '分页') expect(result.json().items[0]).toMatchObject({ expired: true, local: 'disabled' });
+    expect(await local()).toMatchObject([{ enabled: false }, { enabled: true }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['PATCH', 'DELETE'])('%s 已确认而本地更新失败，明确提示刷新且不重发上游写入', async (method) => {
+  const { db, schema } = database;
+  await db.insert(schema.accountTokens).values({ accountId: 1, name: 'A', token: modelKey }).run();
+  const [{ ref }] = await list();
+  await db.run(sql`CREATE TRIGGER fail_local_disable BEFORE UPDATE OF enabled ON account_tokens
+    WHEN NEW.enabled = 0 BEGIN SELECT RAISE(ABORT, 'fixture write failed'); END`);
+  try {
+    const result = await (method === 'DELETE' ? remove(ref) : update(ref, { disabled: true }));
+    expect(result.json()).toMatchObject({
+      success: false, refreshRequired: true, message: '上游操作已完成，本地状态未同步，请刷新列表核对',
+    });
+    expect(await local()).toMatchObject([{ enabled: true }]);
+  } finally {
+    await db.run(sql`DROP TRIGGER fail_local_disable`);
+  }
+  expect((await post({ action: 'list' })).json()).toMatchObject({ localChanged: true });
+  expect(await local()).toMatchObject([{ enabled: false }]);
+  expect(writes).toEqual([{ method, body: method === 'DELETE' ? undefined : { disabled: true } }]);
 });

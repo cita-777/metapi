@@ -53,16 +53,18 @@
 - `action: "list"` 按需请求 `GET /keys`，同时设置 `include_disabled=true`、`include_expired=true`，按实际条数推进 `offset` 到空页。重复或中途失败不发布部分清单。返回 `items`，每行携带短期 `ref`。每进程至多保留 64 份清单，15 分钟过期。管理 Key 和 hash 均不下发。
 - `update`、`delete`、`use` 必须携带本次列表的 `ref`，提交前读取 `GET /keys/{hash}` 复核归属。仅接受 `changes: { disabled: boolean }` 或 `changes: { limit: number | null }`，原样单字段 PATCH。DELETE 还要求 `confirm: true` 且名称未变。返回上游最新的 `item`，删除后为 `null`。
 - `use` 另外提交完整 `token`。按[官方说明](https://openrouter.ai/docs/guides/overview/auth/oauth#deep-link-to-the-users-key)将完整值的 SHA-256 小写十六进制与目标 hash 精确比对，再经 `GET /key` 验证类型。使用相同摘要保护当前管理 Key。复用 `resourceIdentityOperations` 的创建登记，已粘贴且确认匹配的令牌补记 `model-key`。备份恢复后始终重算当前身份完整值，已换值、隔离或已删除的令牌不能凭旧编号恢复关联。
-- 读到停用、过期或确认删除时，事务内按站点、连接、令牌复核，关闭匹配令牌、修复默认项及 `apiToken`，提交后清除选路缓存。仅分页未命中时，对仍有关联的已启用令牌再查单条。恢复上游保留本地开关，手动单条或批量恢复本地前核对已关联 Key。普通同步仍跳过。
+- 分页未命中时，对仍有关联的已启用令牌再查单条。全部读取完成并锁定本地身份后，以同一个时间点核对所有 `expiresAt` 并计算回执的 `expired`。读到停用、过期或确认删除时，事务内关闭匹配令牌、修复默认项及 `apiToken`，提交后清除选路缓存。
+- 恢复上游保留本地开关。单条和批量恢复 OpenRouter 本地令牌时，`restoreOpenRouterToken` 在同一次 `withAccountTokenSyncLock` 中核对关联 Key 并写入本地，与上游启停、删除串行。等锁超时单条返回 409，批量写入对应的 `failedItems`，不补跑。普通编辑和其他平台不进入该队列。
 
 ## 4. 错误与处理
 
 | 条件 | 行为 |
 |---|---|
 | 限额非零且不在 `[0.000001, 1000000)`、空变更或当前管理 Key | 400，不发送写请求 |
-| 连接代次、站点或清单引用变化 | 409，提示重新打开，不将旧结果写入新身份 |
+| 写入前连接代次、站点或清单引用变化 | 409，提示重新打开，不将旧结果写入新身份 |
 | 单条目标返回 404 | 返回 `missing: true` 并停用关联令牌。凭据验证接口 404 不表示目标消失 |
-| 变更时断线、超时、408、5xx 或回执不完整 | 不重发，不回显正文，提示“结果未确认，请刷新列表核对” |
+| 变更时断线、超时、408、5xx 或回执不完整 | 502，`refreshRequired: true`，不重发，不回显正文，提示“结果未确认，请刷新列表核对” |
+| PATCH 或 DELETE 已确认，本地事务失败或连接已换绑 | 409，`refreshRequired: true`，提示“上游操作已完成，本地状态未同步，请刷新列表核对”。不重发写入，下一次读取按当前身份核对，旧操作不得修改新身份 |
 | OpenRouter 校验失败 | 401 表示凭据无效或过期，403、429、服务端错误和超时分别提示。类型不符不写入，不提交新建 |
 | OpenRouter 余额查询失败或缺少有效字段 | 保留上次余额、刷新时间、连接开关和健康状态，403 提示余额权限不足 |
 | 提交前校验失败，或新建返回 408 以外的 4xx | 确定未创建，若已登记则释放登记，允许用户手动重试 |
@@ -86,7 +88,7 @@ OpenRouter 限额 0 原样更新，取消限额发送 `null`，均保留重置�
 
 ## 6. 必需回归
 
-- `routes/api/openrouterKeys.test.ts` 用回环服务覆盖完整分页、状态、限额、归属、权限、结果不明、恢复和实际选路。
+- `routes/api/openrouterKeys.test.ts` 用回环服务覆盖完整分页、状态、限额、归属、权限、结果不明、恢复和实际选路。用受控 Promise 验证恢复与上游停用的顺序，用模拟时钟覆盖分页及补查期间到期，用本地写入失败验证只读恢复。
 - `routes/api/openrouter.test.ts` 和 `proxy-core/conformance/protocol.integration.test.ts` 覆盖两类 Key、余额、两个创建入口在明确拒绝后可重试且在结果不明时不重发、仅本地同步语义和带斜杠模型的三种协议路径。
 - `platforms/openrouter.pricing.test.ts` 覆盖阶梯边界、缓存口径、继承及零价。`protocol.integration.test.ts` 使用回环上游核对转发费用、日志明细、目录和路由参考价。
 - 通过正式导出与导入回读两类建 Key 登记，覆盖默认 Key 失败后的并发取价、主备地址与探测校验、验证期间站点变更、手填令牌、连接代次冲突和提交后的刷新失败。

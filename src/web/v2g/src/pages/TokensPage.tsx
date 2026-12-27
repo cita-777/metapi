@@ -1,4 +1,4 @@
-import { OpenRouterKeys, type KeyActionProps } from "../../../components/OpenRouterKeys";
+import { OpenRouterKeys, useOpenRouterKeySync, type KeyActionProps } from "../../../components/OpenRouterKeys";
 import { usesManagementKey } from "../../../domain/modelKey";
 import { formatMessage, useI18n } from '../../../i18n';
 import { lazy, Suspense, useState } from "react";
@@ -81,6 +81,7 @@ export default function TokensPage() {
   const accounts = useAccounts();
   const action = useResourceAction();
   const [showKeys, setShowKeys] = useState(false);
+  const keySync = useOpenRouterKeySync(() => invalidateDomains(TOKEN_DOMAINS));
   const keyConnections = (accounts.data?.accounts ?? [])
     .filter((account) => (!accountId || account.id === accountId) && usesManagementKey(account.site.platform)
       && hasSiteTokens(account) && account.status === 'active' && account.site.status === 'active')
@@ -489,7 +490,7 @@ export default function TokensPage() {
         <Editor title="管理上游 Key" onClose={() => setShowKeys(false)}>
           <OpenRouterKeys connections={keyConnections} preferred={accountId} Action={KeyAction} Input={Input}
             renderChoice={(props) => <Choice {...props} searchable label="所属连接" />}
-            onLocalChange={() => invalidateDomains(TOKEN_DOMAINS)} />
+            localSync={keySync} />
         </Editor>
       )}
       {target !== undefined && (

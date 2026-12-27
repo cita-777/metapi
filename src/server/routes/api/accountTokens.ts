@@ -1,5 +1,5 @@
 ﻿import { usesManagementKey } from '../../../shared/siteConnectionModes.js';
-import { manageOpenRouterKeys, requireLinkedKeyAvailable } from '../../services/openRouterKeyManagement.js';
+import { manageOpenRouterKeys, OpenRouterKeyRefreshError, restoreOpenRouterToken } from '../../services/openRouterKeyManagement.js';
 import { verifyModelKey } from '../../services/accountTokenVerification.js';
 import { createManagedModelKey, requireModelKeyCreationOptions } from '../../services/managedModelKeyService.js';
 import { isSiteDisabled } from '../../shared/siteStatus.js';
@@ -503,7 +503,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     try {
       return { success: true, ...await manageOpenRouterKeys(parsed.data) };
     } catch (error) {
-      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ success: false, message: error.message });
+      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({
+        success: false, message: error.message, refreshRequired: error instanceof OpenRouterKeyRefreshError,
+      });
       throw error;
     }
   });
@@ -879,8 +881,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
             updatedAt: new Date().toISOString(),
           };
           if (updates.enabled && !existing.enabled && usesManagementKey(site.platform)) {
-            await requireLinkedKeyAvailable(owner, existing, site);
-            await updateManualAccountToken(owner, existing, updates, undefined, site);
+            await restoreOpenRouterToken(owner, existing, site, updates);
           } else {
             const updated = await db.update(schema.accountTokens).set(updates).where(tokenVersionWhere(existing)).run();
             if (updated.changes !== 1) {
@@ -994,10 +995,11 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     let latest: AccountTokenRow | undefined;
     try {
       const restoring = managed && body.enabled && !existing.enabled && (updates.token ?? existing.token) === existing.token;
-      if (restoring) await requireLinkedKeyAvailable(owner, existing, site);
-      latest = await updateManualAccountToken(owner, existing, updates, body.isDefault,
-        managed && (updates.token !== undefined || restoring) ? site : undefined);
+      latest = restoring && site
+        ? await restoreOpenRouterToken(owner, existing, site, updates, body.isDefault)
+        : await updateManualAccountToken(owner, existing, updates, body.isDefault, managed && updates.token !== undefined ? site : undefined);
     } catch (error) {
+      if (error instanceof AccountTokenSyncBusyError) return reply.code(409).send({ success: false, message: error.message });
       if (error instanceof AccountUpdateConflictError || error instanceof ResourceIdentityError) {
         return reply.code(error.statusCode).send({ success: false, message: error.message });
       }

@@ -1017,7 +1017,7 @@ export const api = {
       if (data.action === 'list' || options.signal?.aborted) throw error;
       if (error instanceof ApiError && error.status !== 408 && typeof error.payload === 'object'
         && error.payload && 'success' in error.payload && error.payload.success === false) throw error;
-      throw new Error(uncertain);
+      throw new ApiError(502, uncertain, { refreshRequired: true });
     }
   },
   getManagementAccountTokens: (accountId?: number, options: ApiRequestOptions = {}) => request<ManagementToken[]>(`/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`, options),

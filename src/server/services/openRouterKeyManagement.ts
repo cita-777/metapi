@@ -8,7 +8,8 @@ import { refreshAccountIdentityCoverage, ResourceIdentityError } from './account
 import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
 import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
 import {
-  insertManualAccountTokenForDatabase, isReadyAccountToken, repairDefaultTokenForDatabase, tokenVersionWhere, withAccountTokenSyncLock,
+  AccountTokenSyncBusyError, insertManualAccountTokenForDatabase, isReadyAccountToken, repairDefaultTokenForDatabase,
+  tokenVersionWhere, updateManualAccountToken, withAccountTokenSyncLock,
 } from './accountTokenService.js';
 import { verifyModelKey } from './accountTokenVerification.js';
 import { getAdapter } from './platforms/index.js';
@@ -23,6 +24,9 @@ type Token = typeof schema.accountTokens.$inferSelect;
 type Owner = { account: Account; site: Site; adapter: OpenRouterAdapter; scope: string };
 type Target = Pick<RemoteKey, 'hash' | 'workspace' | 'name'>;
 type Command = OpenRouterKeyScope & OpenRouterKeyAction;
+type CheckedKeys = Map<string, RemoteKey | null | undefined>;
+
+export class OpenRouterKeyRefreshError extends ResourceIdentityError {}
 
 const stale = () => new ResourceIdentityError(409, '连接或上游 Key 已变更，请重新打开列表');
 const protectedKey = () => new ResourceIdentityError(400, '不能在这里修改当前管理 Key');
@@ -68,8 +72,13 @@ async function currentTokens(database: typeof db, account: Account) {
   return rows.filter((row) => isAccountTokenCurrentIdentity(row, account) && isReadyAccountToken(row) && row.token);
 }
 
-function project({ hash, workspace: _, ...fields }: RemoteKey, ref: string, local: Map<string, OpenRouterKey['local']>): OpenRouterKey {
-  return { ...fields, ref, local: local.get(hash) ?? null };
+function expiredAt(key: RemoteKey, now: number) {
+  return key.expiresAt !== null && Date.parse(key.expiresAt) <= now;
+}
+
+function project(key: RemoteKey, ref: string, local: OpenRouterKey['local'], checkedAt: number): OpenRouterKey {
+  const { hash: _, workspace: __, ...fields } = key;
+  return { ...fields, ref, local, expired: expiredAt(key, checkedAt) };
 }
 
 async function lockOwner(tx: typeof db, { account, site }: Owner) {
@@ -80,17 +89,22 @@ async function lockOwner(tx: typeof db, { account, site }: Owner) {
 }
 
 // 上游状态只会收紧选路资格。恢复上游不代替用户打开本地开关。
-async function reconcile(owner: Owner, keys: RemoteKey[], unavailable = new Set<string>()) {
-  const visible = new Set(keys.map((key) => key.hash));
-  for (const key of keys) if (key.disabled || key.expired) unavailable.add(key.hash);
+async function reconcile(owner: Owner, keys: CheckedKeys) {
   const local = new Map<string, OpenRouterKey['local']>();
-  const localChanged = await db.transaction(async (tx: typeof db) => {
+  const { localChanged, checkedAt } = await db.transaction(async (tx: typeof db) => {
     const current = await lockOwner(tx, owner);
     const linked = await readModelKeyLinks(tx, current);
+    const rows = await currentTokens(tx, current);
+    // 翻页、补查单条和等锁都可能跨过到期时间。展示和本地开关使用同一时刻。
+    const checkedAt = Date.now();
+    const unavailable = new Set<string>();
+    for (const [hash, key] of keys) {
+      if (!key || key.disabled || expiredAt(key, checkedAt)) unavailable.add(hash);
+    }
     let changed = false;
-    for (const row of await currentTokens(tx, current)) {
+    for (const row of rows) {
       const hash = openRouterKeyHash(row.token);
-      if (visible.has(hash) && !linked(row.id, hash)) await recordModelKeyLink(tx, current, row.id, hash);
+      if (keys.get(hash) && !linked(row.id, hash)) await recordModelKeyLink(tx, current, row.id, hash);
       if (unavailable.has(hash) && (row.enabled || row.isDefault)) {
         const result = await tx.update(schema.accountTokens).set({
           enabled: false, isDefault: false, revision: row.revision + 1, updatedAt: new Date().toISOString(),
@@ -103,31 +117,28 @@ async function reconcile(owner: Owner, keys: RemoteKey[], unavailable = new Set<
     }
     if (current.apiToken && unavailable.has(openRouterKeyHash(current.apiToken))) changed = true;
     if (changed) await repairDefaultTokenForDatabase(current.id, tx);
-    return changed;
+    return { localChanged: changed, checkedAt };
   });
   if (localChanged) invalidateTokenRouterCache();
-  return { local, localChanged };
+  return { local, localChanged, checkedAt };
 }
 
 // 分页未命中不能证明删除。只对登记过且仍与当前完整值吻合的记录再查单条。
 async function checkMissing({ account, site, adapter }: Owner, keys: RemoteKey[]) {
-  const visible = new Set(keys.map((key) => key.hash));
+  const checked: CheckedKeys = new Map(keys.map((key) => [key.hash, key]));
   const linked = await readModelKeyLinks(db, account);
-  const unavailable = new Set<string>();
   for (const row of await currentTokens(db, account)) {
     const hash = openRouterKeyHash(row.token);
-    if (!row.enabled || visible.has(hash) || !linked(row.id, hash)) continue;
-    visible.add(hash);
-    const key = await adapter.managedKey(site.url, account.accessToken, hash, 'GET');
-    if (!key || key.disabled || key.expired) unavailable.add(hash);
+    if (!row.enabled || checked.has(hash) || !linked(row.id, hash)) continue;
+    checked.set(hash, await adapter.managedKey(site.url, account.accessToken, hash, 'GET'));
   }
-  return unavailable;
+  return checked;
 }
 
 // 手动恢复也须遵守已经确认的上游停用状态。只查曾经关联的单条，不触发全量同步。
-export async function requireLinkedKeyAvailable(account: Account, token: Token, site?: Site) {
-  const adapter = site && getAdapter(site.platform);
-  if (!site || !(adapter instanceof OpenRouterAdapter) || token.enabled) return;
+async function requireLinkedKeyAvailable(account: Account, token: Token, site: Site) {
+  const adapter = getAdapter(site.platform);
+  if (!(adapter instanceof OpenRouterAdapter)) throw stale();
   const hash = openRouterKeyHash(token.token);
   const linked = await readModelKeyLinks(db, account);
   if (!linked(token.id, hash)) return;
@@ -136,7 +147,17 @@ export async function requireLinkedKeyAvailable(account: Account, token: Token, 
     () => adapter.managedKey(site.url, account.accessToken, hash, 'GET')).catch(() => {
     throw new ResourceIdentityError(409, '无法确认上游 Key 状态，请刷新列表核对');
   });
-  if (!key || key.disabled || key.expired) throw new ResourceIdentityError(409, '上游 Key 不存在、已停用或已过期');
+  if (!key || key.disabled || expiredAt(key, Date.now())) throw new ResourceIdentityError(409, '上游 Key 不存在、已停用或已过期');
+}
+
+// 与上游启停、删除共用账号队列，核对和写入之间不能插入另一项上游操作。
+export function restoreOpenRouterToken(
+  account: Account, token: Token, site: Site, updates: Partial<typeof schema.accountTokens.$inferInsert>, isDefault?: boolean,
+) {
+  return withAccountTokenSyncLock(account.id, async () => {
+    await requireLinkedKeyAvailable(account, token, site);
+    return updateManualAccountToken(account, token, updates, isDefault, site);
+  });
 }
 
 async function execute(owner: Owner, input: Command): Promise<OpenRouterKeyResult> {
@@ -144,10 +165,10 @@ async function execute(owner: Owner, input: Command): Promise<OpenRouterKeyResul
   const management = account.accessToken;
   if (input.action === 'list') {
     const keys = await adapter.listManagedKeys(site.url, management);
-    const missing = await checkMissing(owner, keys);
-    const { local, localChanged } = await reconcile(owner, keys, missing);
+    const { local, localChanged, checkedAt } = await reconcile(owner, await checkMissing(owner, keys));
     const id = remember(scope, keys);
-    return { items: keys.map((key, index) => project(key, id + '.' + index, local)), localChanged };
+    const items = keys.map((key, index) => project(key, id + '.' + index, local.get(key.hash) ?? null, checkedAt));
+    return { items, localChanged };
   }
 
   const { ref } = input;
@@ -157,25 +178,29 @@ async function execute(owner: Owner, input: Command): Promise<OpenRouterKeyResul
     throw new ResourceIdentityError(400, '完整模型 Key 与所选上游 Key 不匹配');
   }
 
-  let key = await adapter.managedKey(site.url, management, hash, 'GET');
-  if (key) {
-    if (key.workspace !== workspace || (input.action === 'delete' && key.name !== name)) throw stale();
+  const selected = await adapter.managedKey(site.url, management, hash, 'GET');
+  let key: RemoteKey | null | undefined;
+  if (selected) {
+    if (selected.workspace !== workspace || (input.action === 'delete' && selected.name !== name)) throw stale();
     if (input.action === 'use') {
-      if (key.disabled || key.expired) throw new ResourceIdentityError(400, '上游 Key 已停用或过期');
+      if (selected.disabled || expiredAt(selected, Date.now())) throw new ResourceIdentityError(400, '上游 Key 已停用或过期');
       try {
         await verifyModelKey(site, input.token, getProxyUrlFromExtraConfig(account.extraConfig));
       } catch (error) {
         if (error instanceof OpenRouterRequestError) throw error;
         throw new ResourceIdentityError(400, 'OpenRouter Key 验证失败');
       }
-      await db.transaction(async (tx: typeof db) => {
+      const checkedAt = await db.transaction(async (tx: typeof db) => {
         const current = await lockOwner(tx, owner);
         if ((await currentTokens(tx, current)).some((row) => row.token === input.token)) throw stale();
+        const now = Date.now();
+        if (expiredAt(selected, now)) throw new ResourceIdentityError(400, '上游 Key 已停用或过期');
         const tokenId = await insertManualAccountTokenForDatabase(current, { token: input.token, name, modelAllowlist: null }, tx);
         await recordModelKeyLink(tx, current, tokenId, hash);
+        return now;
       });
       invalidateTokenRouterCache();
-      return { item: project(key, ref, new Map([[hash, 'enabled']])), localChanged: true };
+      return { item: project(selected, ref, 'enabled', checkedAt), localChanged: true };
     }
     // 远端读取不占用数据库事务。紧邻提交再复核一次，写后在本地事务里复核。
     await readOwner(input, scope);
@@ -183,8 +208,11 @@ async function execute(owner: Owner, input: Command): Promise<OpenRouterKeyResul
       ? await adapter.managedKey(site.url, management, hash, 'DELETE')
       : await adapter.managedKey(site.url, management, hash, 'PATCH', input.changes);
   }
-  const { local, localChanged } = key ? await reconcile(owner, [key]) : await reconcile(owner, [], new Set([hash]));
-  return { item: key ? project(key, ref, local) : null, missing: key === undefined, localChanged };
+  const { local, localChanged, checkedAt } = await reconcile(owner, new Map([[hash, key]])).catch((error: unknown) => {
+    if (key === undefined) throw error;
+    throw new OpenRouterKeyRefreshError(409, '上游操作已完成，本地状态未同步，请刷新列表核对');
+  });
+  return { item: key ? project(key, ref, local.get(hash) ?? null, checkedAt) : null, missing: key === undefined, localChanged };
 }
 
 export async function manageOpenRouterKeys(input: Command) {
@@ -202,7 +230,9 @@ export async function manageOpenRouterKeys(input: Command) {
   } catch (error) {
     if (error instanceof ResourceIdentityError) throw error;
     if (error instanceof AccountUpdateConflictError) throw stale();
-    if (error instanceof OpenRouterRequestError) throw new ResourceIdentityError(502, error.message);
-    throw new ResourceIdentityError(502, input.action === 'list' ? '无法读取上游 Key，请刷新列表核对' : unknownKeyResult);
+    if (error instanceof AccountTokenSyncBusyError) throw new ResourceIdentityError(409, error.message);
+    if (error instanceof OpenRouterRequestError && !error.unconfirmed) throw new ResourceIdentityError(502, error.message);
+    if (input.action === 'list') throw new ResourceIdentityError(502, '无法读取上游 Key，请刷新列表核对');
+    throw new OpenRouterKeyRefreshError(502, unknownKeyResult);
   }
 }

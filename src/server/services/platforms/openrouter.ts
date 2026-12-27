@@ -13,8 +13,12 @@ import { resolveOpenRouterApiUrl } from './openrouterUrl.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
 
 export class OpenRouterRequestError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(message: string, readonly status?: number, readonly unconfirmed = false) {
     super(message);
+  }
+
+  static unconfirmedWrite() {
+    return new OpenRouterRequestError(unknownKeyResult, undefined, true);
   }
 }
 
@@ -24,7 +28,7 @@ export function openRouterKeyHash(value: string) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export type RemoteKey = Omit<OpenRouterKey, 'ref' | 'local'> & { hash: string; workspace: string | null };
+export type RemoteKey = Omit<OpenRouterKey, 'ref' | 'local' | 'expired'> & { hash: string; workspace: string | null };
 
 // 只接收管理页需要的字段。既不转发原始响应，也不把未打码的 Key 当标签展示。
 function readRemoteKey(raw: unknown, management: string): RemoteKey {
@@ -45,7 +49,7 @@ function readRemoteKey(raw: unknown, management: string): RemoteKey {
     hash, workspace: asTrimmedString(raw.workspace_id) || null,
     name: !name || name.includes(management) || name.includes(hash) || /sk-or-/i.test(name) ? '••••' : name,
     label: !label.includes(management) && !label.includes(hash) && /(?:\.{3}|[…*•])/.test(label) ? label : '••••',
-    disabled: raw.disabled, expired: !!expiresAt && Date.parse(expiresAt) <= Date.now(), expiresAt,
+    disabled: raw.disabled, expiresAt,
     limit, remaining, usage, reset: ['daily', 'weekly', 'monthly'].includes(reset) ? reset : null,
     currentManagement: hash === openRouterKeyHash(management),
   };
@@ -140,7 +144,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
 
   // 禁止重定向和自动重试。尤其不能在 POST /keys 结果不明时重发或回显响应正文。
   private async request(baseUrl: string, path: string, token: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: object) {
-    const uncertain = () => method === 'POST' ? uncertainCreation() : new OpenRouterRequestError(unknownKeyResult);
+    const uncertain = () => method === 'POST' ? uncertainCreation() : OpenRouterRequestError.unconfirmedWrite();
     const url = stripTrailingSlashes(resolveOpenRouterApiUrl(this.platformName, baseUrl));
     const signal = AbortSignal.timeout(10_000);
     const response = await this.fetchJsonResponse(`${url}${path}`, {
@@ -197,7 +201,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
       });
     if (!result) return undefined;
     if (method === 'DELETE') {
-      if (result.deleted !== true) throw new OpenRouterRequestError(unknownKeyResult);
+      if (result.deleted !== true) throw OpenRouterRequestError.unconfirmedWrite();
       return null;
     }
     try {
@@ -205,7 +209,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
       if (key.hash !== hash) throw new OpenRouterRequestError('OpenRouter 返回的数据格式无效');
       return key;
     } catch (error) {
-      if (method === 'PATCH') throw new OpenRouterRequestError(unknownKeyResult);
+      if (method === 'PATCH') throw OpenRouterRequestError.unconfirmedWrite();
       throw error;
     }
   }

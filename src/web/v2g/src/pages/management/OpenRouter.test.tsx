@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { expect, it } from 'vitest';
 import { chooseFromMenu, chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site, token } from '@/testing/records';
+import { deferred } from '../../../../test-utils/deferred';
 import SitesPage from '../SitesPage';
 import TokensPage from '../TokensPage';
 import './SiteEditor';
@@ -401,4 +402,100 @@ it('上游变更结果不明时停止提交，刷新后以重新读取的状态�
   fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
   expect((await panel.findByRole<HTMLButtonElement>('button', { name: '启用上游' })).disabled).toBe(false);
   expect(server.requests(path)).toHaveLength(3);
+});
+
+const keyEndpoint = 'POST /api/account-tokens/openrouter';
+const tokenEndpoint = 'GET /api/account-tokens';
+const upstreamKey = { ref: 'one', name: '研发', limit: 10, usage: 4, remaining: 6, local: 'enabled', label: 'sk-or-v1-dev...001' };
+
+async function openUpstreamKeys() {
+  server.on({
+    'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 7 })] },
+    [tokenEndpoint]: [token({ site: gateway, name: '原令牌' })],
+    [keyEndpoint]: { items: [upstreamKey], localChanged: false },
+  });
+  renderPage(<TokensPage />, { path: '/tokens' });
+  await screen.findByText('原令牌');
+  fireEvent.click(await screen.findByRole('button', { name: '管理上游 Key' }));
+  const panel = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+  await panel.findByText('研发');
+  expect(server.requests(tokenEndpoint)).toHaveLength(1);
+  return panel;
+}
+
+it('上游操作完成而本地未同步时，按回执限制操作，直到刷新成功', async () => {
+  const panel = await openUpstreamKeys();
+  const message = '上游操作已完成，本地状态未同步，请刷新列表核对';
+  server.on({ [keyEndpoint]: reply(409, { success: false, message, refreshRequired: true }) });
+  fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
+  expect((await panel.findByRole('alert')).textContent).toBe(message);
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: '修改限额' }).disabled).toBe(true);
+  server.on({ [keyEndpoint]: reply(502, { message: '读取失败' }) });
+  fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
+  await panel.findByText('读取失败');
+  expect(panel.queryByRole('button', { name: '停用上游' })).toBeNull();
+  server.on({ [keyEndpoint]: { items: [{ ...upstreamKey, disabled: true }], localChanged: true } });
+  fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
+  expect((await panel.findByRole<HTMLButtonElement>('button', { name: '启用上游' })).disabled).toBe(false);
+  expect(server.requests(keyEndpoint).map((req) => req.body)).toMatchObject([
+    { action: 'list' }, { action: 'update' }, { action: 'list' }, { action: 'list' },
+  ]);
+});
+
+it.each(['响应丢失', '明确失败', '成功但本地无变化'])('上游写入后刷新本地令牌，失败后成功读回也刷新（%s）', async (outcome) => {
+  const panel = await openUpstreamKeys();
+  const success = outcome === '成功但本地无变化';
+  server.on({
+    [keyEndpoint]: success ? { item: { ...upstreamKey, disabled: true }, localChanged: false }
+      : outcome === '响应丢失' ? reply(502) : reply(409, { success: false, message: '连接已变更' }),
+  });
+  fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
+  if (success) await panel.findByText('上游 Key 已更新');
+  else await panel.findByRole('alert');
+  await waitFor(() => expect(server.requests(tokenEndpoint)).toHaveLength(2));
+  if (success) return;
+  server.on({
+    [keyEndpoint]: { items: [{ ...upstreamKey, disabled: true }], localChanged: false },
+    [tokenEndpoint]: [token({ site: gateway, name: '恢复读取的令牌', enabled: false })],
+  });
+  fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
+  await panel.findByRole('button', { name: '启用上游' });
+  fireEvent.click(panel.getByRole('button', { name: '关闭' }));
+  expect(await screen.findByText('恢复读取的令牌')).toBeTruthy();
+  expect(server.requests(tokenEndpoint)).toHaveLength(3);
+});
+
+it('V2g 在上游写入期间关闭抽屉仍会完成请求并刷新父页面', async () => {
+  const panel = await openUpstreamKeys();
+  const pending = deferred<unknown>();
+  server.on({ [keyEndpoint]: () => pending.promise });
+  fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
+  await panel.findByText('正在提交上游 Key 操作…');
+  fireEvent.click(panel.getByRole('button', { name: '关闭' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  server.on({ [tokenEndpoint]: [token({ site: gateway, name: '关闭后读取的令牌', enabled: false })] });
+  await act(async () => pending.resolve({ item: { ...upstreamKey, disabled: true }, localChanged: true }));
+  expect(await screen.findByText('关闭后读取的令牌')).toBeTruthy();
+  expect(server.requests(keyEndpoint)).toHaveLength(2);
+});
+
+it('写入回执丢失后关闭再打开也要恢复父页面，之后普通打开不重复刷新', async () => {
+  const panel = await openUpstreamKeys();
+  server.on({ [keyEndpoint]: reply(502) });
+  fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
+  await panel.findByText('结果未确认，请刷新列表核对');
+  await waitFor(() => expect(server.requests(tokenEndpoint)).toHaveLength(2));
+  fireEvent.click(panel.getByRole('button', { name: '关闭' }));
+  server.on({
+    [keyEndpoint]: { items: [{ ...upstreamKey, disabled: true }], localChanged: false },
+    [tokenEndpoint]: [token({ site: gateway, name: '重开后读取的令牌', enabled: false })],
+  });
+  for (let index = 0; index < 2; index++) {
+    fireEvent.click(await screen.findByRole('button', { name: '管理上游 Key' }));
+    const reopened = within(await screen.findByRole('dialog', { name: '管理上游 Key' }));
+    await reopened.findByRole('button', { name: '启用上游' });
+    fireEvent.click(reopened.getByRole('button', { name: '关闭' }));
+    expect(await screen.findByText('重开后读取的令牌')).toBeTruthy();
+    expect(server.requests(tokenEndpoint)).toHaveLength(3);
+  }
 });

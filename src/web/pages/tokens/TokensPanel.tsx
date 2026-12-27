@@ -1,4 +1,6 @@
-import { OpenRouterKeys, type KeyActionProps } from '../../components/OpenRouterKeys.js';
+import type { ManagementToken } from '../../../shared/managementResources.js';
+import { OpenRouterKeys, useOpenRouterKeySync, type KeyActionProps } from '../../components/OpenRouterKeys.js';
+import { useAsyncResource } from '../../components/useAsyncResource.js';
 import { useRowLoading } from '../../components/useRowLoading.js';
 import { ModelKeyFields } from '../accounts/ModelKeyFields.js';
 import { modelKeyRefreshWarning, useModelKeyCreation, usesManagementKey } from '../../domain/modelKey.js';
@@ -52,6 +54,7 @@ type AccountTokenSyncResult = {
 };
 
 const ACCOUNT_SELECT_SEARCH_PLACEHOLDER = '筛选账号（名称 / 站点）';
+const emptySnapshot: { tokens: ManagementToken[]; accounts: SyncableAccount[] } = { tokens: [], accounts: [] };
 
 const resolveSyncStatus = (result: AccountTokenSyncResult | null | undefined): SyncStatus => {
   const raw = String(result?.status || '').toLowerCase();
@@ -110,9 +113,20 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     allowIps: '',
   };
 
-  const [tokens, setTokens] = useState<any[]>([]);
-  const [accounts, setAccounts] = useState<SyncableAccount[]>([]);
-  const [loading, setLoading] = useState(true);
+  const toast = useToast();
+  const { data, loading, reload } = useAsyncResource<typeof emptySnapshot>(async (signal, { forceRefresh }) => {
+    const [tokenRows, snapshot] = await Promise.all([
+      api.getAccountTokens(undefined, { signal }),
+      api.getAccountsSnapshot(forceRefresh ? { refresh: true } : undefined, { signal }),
+    ]);
+    return { tokens: tokenRows || [], accounts: snapshot.accounts };
+  }, { onError: (error) => toast.error(error.message || '加载令牌失败') });
+  const { tokens, accounts } = data ?? emptySnapshot;
+  // 被后续读取取代时不返回旧令牌。待补全项仍可按 ID 在最新列表里定位。
+  const load = useCallback(async (refresh = false) => (
+    await reload({ forceRefresh: refresh }) ?? emptySnapshot
+  ), [reload]);
+  const keySync = useOpenRouterKeySync(() => void load(true));
   const [showKeys, setShowKeys] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [syncingAccountId, setSyncingAccountId] = useState(0);
@@ -167,44 +181,13 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editingTokenIdRef = useRef<number | null>(null);
-  const toast = useToast();
-
-  const load = useCallback(async (refresh = false) => {
-    setLoading(true);
-    try {
-      const [tokenRows, accountSnapshot] = await Promise.all([
-        api.getAccountTokens(),
-        refresh ? api.getAccountsSnapshot({ refresh: true }) : api.getAccountsSnapshot(),
-      ]);
-      const nextTokens = tokenRows || [];
-      setTokens(nextTokens);
-      setSelectedTokenIds((current) => current.filter((id) => nextTokens.some((token: any) => token.id === id)));
-      const latestAccounts: SyncableAccount[] = accountSnapshot.accounts;
-      setAccounts(latestAccounts);
-
-      const syncableAccounts = latestAccounts.filter(isAccountSyncable);
-      const hasCurrentSelected = syncableAccounts.some((account: SyncableAccount) => account.id === syncingAccountId);
-      if (!hasCurrentSelected) {
-        setSyncingAccountId(syncableAccounts[0]?.id || 0);
-      }
-      return {
-        tokens: nextTokens,
-        accounts: latestAccounts,
-      };
-    } catch (e: any) {
-      toast.error(e.message || '加载令牌失败');
-      return {
-        tokens: [] as any[],
-        accounts: [] as any[],
-      };
-    } finally {
-      setLoading(false);
-    }
-  }, [syncingAccountId, toast]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!data) return;
+    setSelectedTokenIds((current) => current.filter((id) => data.tokens.some((token) => token.id === id)));
+    const syncable = data.accounts.filter(isAccountSyncable);
+    setSyncingAccountId((current) => syncable.some((account) => account.id === current) ? current : syncable[0]?.id || 0);
+  }, [data]);
 
   useEffect(() => {
     return () => {
@@ -886,7 +869,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         <CenteredModal open title={tr('管理上游 Key')} maxWidth={680} closeOnEscape onClose={() => setShowKeys(false)}>
           <OpenRouterKeys connections={keyConnections} preferred={syncingAccountId} Action={KeyAction} Input={KeyInput}
             renderChoice={(props) => <ModernSelect {...props} searchable aria-label={tr('所属连接')} />}
-            onLocalChange={() => void load(true)} />
+            localSync={keySync} />
         </CenteredModal>
       )}
 
