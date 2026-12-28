@@ -195,10 +195,10 @@ export function validateMarkdown(
       prose.push(mapTitleUrls(md, title, url => { urls.push(url); return ' '; }));
       return JSON.stringify([Boolean(title.trim()), urls]);
     };
-    // 未被引用的定义不会生成行内 token，也必须校验其目标和标题。
-    for (const [label, { href, title }] of Object.entries(env.references ?? {})) {
-      protectedText.push('reference:' + JSON.stringify([label, href, inspectTitle(title)]));
-    }
+    // 引用名可随译文改变。逐个链接校验解析结果，另核对全部定义以覆盖未使用的地址。
+    const definitions = Object.values(env.references ?? {}).map(({ href, title }) =>
+      'reference:' + JSON.stringify([href, inspectTitle(title)]));
+    protectedText.push(...definitions.sort());
     const walk = (items: typeof tokens) => {
       for (const token of items) {
         if (token.type === 'inline' && token.children) {

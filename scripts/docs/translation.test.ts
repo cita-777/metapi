@@ -203,6 +203,32 @@ describe('Translation output contracts', () => {
     expect(translate).toHaveBeenCalledTimes(2);
   });
 
+  it('accepts a consistent reference rename across chunks and still checks the destination', async () => {
+    const source = '段'.repeat(3480) + '[文档][中文]\n\n[中文]: ./guide.md "标题"';
+    const translate = vi.fn(async (chunk: string) => chunk.replaceAll('段', 'a')
+      .replace('文档', 'Guide').replaceAll('中文', 'text').replace('标题', 'Title'));
+    const output = await translateMarkdown(md, source, translate);
+    expect(output).toContain('[Guide][text]\n\n[text]: ./guide.md "Title"');
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(() => validateMarkdown(md, source, output.replace('guide.md', 'other.md'))).toThrow('link');
+    expect(() => validateMarkdown(md, source, output.replace(' "Title"', ''))).toThrow('link');
+  });
+
+  it('rejects a changed cross-section reference without exposing its targets', async () => {
+    const source = '段'.repeat(3480) + '[文档][a]\n\n[a]: ./one.md\n[b]: ./two.md';
+    const run = translateMarkdown(md, source, async text => text.replaceAll('段', 'a').replace('[文档][a]', '[Docs][b]'));
+    await expect(run).rejects.toThrow(/^Translation changed code, HTML, or link targets$/);
+  });
+
+  it('omits an oversized reference translation but still enforces the source limit', async () => {
+    const long = '[a[b]' + 'x'.repeat(3500) + '](./guide.md)';
+    const translate = vi.fn(async (_text: string, _existing?: string) => 'Guide');
+    await expect(translateMarkdown(md, '指南', translate, long)).resolves.toBe('Guide\n');
+    expect(translate).toHaveBeenCalledWith('指南', '');
+    await expect(translateMarkdown(md, long, translate)).rejects.toThrow('section limit');
+    expect(translate).toHaveBeenCalledOnce();
+  });
+
   it('keeps an entire linked image together while translating its label and titles', async () => {
     const source = '段'.repeat(3480) + '[![图[片]](./图.png "截图")](./guide.md "文档")';
     const translate = vi.fn(async (chunk: string) => chunk.replaceAll('段', 'a')

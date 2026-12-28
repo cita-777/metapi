@@ -4,6 +4,7 @@ import { contentHash, mapTitleUrls, validateMarkdown, type MarkdownEnvironment }
 type Translate = (source: string, existing?: string, feedback?: string) => Promise<string>;
 
 const MAX_ATTEMPTS = 3;
+class SectionLimitError extends Error {}
 
 // 只扫描原文。记录替换后的边界，分段时不再用正则猜测嵌套标签在哪里结束。
 function maskInline(
@@ -129,7 +130,7 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
         const boundary = boundaries.reverse().find(position => position > limit / 2 && safe(position));
         if (boundary) cut = boundary;
         else while (cut > 0 && !safe(cut)) cut -= 1;
-        if (!cut) throw new Error('A protected Markdown span exceeds the translation section limit');
+        if (!cut) throw new SectionLimitError('A protected Markdown span exceeds the translation section limit');
         // Preserve original whitespace so splitting does not create extra paragraphs or list items.
         const part = rest.slice(0, cut);
         const separator = part.match(/\s*$/)![0];
@@ -157,12 +158,20 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
 
 export async function translateMarkdown(md: MarkdownRenderer, source: string, translate: Translate, existing = ''): Promise<string> {
   const { chunks, separators, restore } = prepareMarkdown(md, source);
-  const previous = existing ? prepareMarkdown(md, existing) : undefined;
+  let previous: string[] = [];
+  if (existing) {
+    try {
+      previous = prepareMarkdown(md, existing).chunks;
+    } catch (error) {
+      // 旧译文仅供参考。它无法分段时仍可翻译当前原文。
+      if (!(error instanceof SectionLimitError)) throw error;
+    }
+  }
   const translated: Array<{ text: string; changed: boolean }> = [];
   const translateChunk = async (chunk: string, index: number) => {
     const original = restore(chunk, chunk);
     if (!/\p{Script=Han}/u.test(chunk)) return { text: original, changed: false };
-    const reference = previous?.chunks.length === chunks.length ? previous.chunks[index] : '';
+    const reference = previous.length === chunks.length ? previous[index] : '';
     let feedback = '';
     let attempts = MAX_ATTEMPTS;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -202,5 +211,5 @@ export async function translateMarkdown(md: MarkdownRenderer, source: string, tr
       && !/\s$/.test(section.text) && !/^\s/.test(next.text);
     return section.text + (needsSpace ? ' ' : separator);
   }).join('');
-  return validateMarkdown(md, source, joined + '\n');
+  return validateMarkdown(md, source, joined + '\n', { includeProtectedDetails: false });
 }
