@@ -35,11 +35,11 @@ beforeEach(async () => {
   await db.delete(schema.sites).run();
 });
 
-async function fixture(platformUserId: unknown = 123) {
+async function fixture(platformUserId: unknown = 123, token = accessToken) {
   const { db, schema } = database;
   const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url }).returning().get();
   const account = await db.insert(schema.accounts).values({
-    siteId: site.id, username: 'test_123', accessToken, balance: 1, lastBalanceRefresh: new Date().toISOString(),
+    siteId: site.id, username: 'test_123', accessToken: token, balance: 1, lastBalanceRefresh: new Date().toISOString(),
     extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId }),
   }).returning().get();
   return {
@@ -217,6 +217,39 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await manual).toMatchObject({ status: 'success', reward: '2' });
     expect(submitted()).toHaveLength(1);
     expect(await account.logs()).toMatchObject([{ status: 'failed' }, { status: 'success', reward: '2' }]);
+  });
+
+  it.each([false, true])('旧会话读取状态期间关闭自动签到，只有后来加入的手动调用可以提交（重登 %s）', async (renew) => {
+    const { db, schema } = database;
+    const account = await fixture(123, 'session=legacy');
+    if (renew) {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: false, message: 'access token expired' }, { status: 401 }));
+      relogin.mockImplementationOnce(async () => {
+        const accessToken = 'session=renewed';
+        await db.update(schema.accounts).set({ accessToken }).where(eq(schema.accounts.id, account.id)).run();
+        return { accessToken, platformUserId: 123 };
+      });
+    }
+    const status = deferNextFetch();
+    const batch = checkinAccount(account.id, { trigger: 'batch', skipEvent: true });
+    await status.started;
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    const manual = checkinAccount(account.id, { trigger: 'manual', scheduleMode: 'cron' });
+    const joined = checkinAccount(account.id);
+    ok(ready);
+    ok({ reward: 2 });
+    ok(profile);
+    status.respond(Response.json({ success: true, data: ready }));
+
+    const [automatic, first, second] = await Promise.all([batch, manual, joined]);
+    expect(automatic).toMatchObject({ status: 'failed', message: expect.stringContaining('未提交签到') });
+    expect(first).toMatchObject({ status: 'success', reward: '2' });
+    expect(second).toEqual(first);
+    expect(relogin).toHaveBeenCalledTimes(renew ? 1 : 0);
+    expect(submitted()).toHaveLength(1);
+    expect(submitted()[0][1].headers.Cookie).toBe(renew ? 'session=renewed' : 'session=legacy');
+    expect(await account.logs()).toMatchObject([{ status: 'failed' }, { status: 'success', reward: '2' }]);
+    expect((await account.current()).checkinEnabled).toBe(false);
   });
 
   it('冲突行使用通用签到状态，读取期间修改站点设置则不提交', async () => {

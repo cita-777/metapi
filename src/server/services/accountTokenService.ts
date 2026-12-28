@@ -527,27 +527,25 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       row.token === tokenValue
       && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
     ));
-    const matchingReadyByMaskedValue = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-      ? existing.filter((row) => (
-        resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
-        && matchesMaskedUpstream(row, upstream, tokenName)
-      ))
+    const maskedMatches = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
+      ? existing.filter((row) => matchesMaskedUpstream(row, upstream, tokenName))
       : [];
-    const readyMaskedMatch = matchingReadyByMaskedValue.length === 1
-      ? matchingReadyByMaskedValue[0]
-      : null;
+    const readyMatches = maskedMatches.filter(isReadyAccountToken);
+    const readyMaskedMatch = readyMatches.length === 1 ? readyMatches[0] : null;
+    const placeholder = maskedMatches.find(isMaskedPendingAccountToken);
+    if (placeholder && readyMatches.length > 0) {
+      // 待补全项也可能是这次上报的令牌。只有明确同组且无需改变可用性时，才清理没有独立策略的重复占位。
+      const redundant = maskedMatches.length === 2 && upstream.tokenGroup?.trim() && readyMaskedMatch?.enabled
+        && upstream.enabled === true && !upstream.unavailableReason && !upstream.availabilityInferred
+        && placeholder.source === 'sync' && !placeholder.modelAllowlist
+        && normalizeMaskedTokenForCompare(placeholder.token) === normalizeMaskedTokenForCompare(tokenValue);
+      if (!redundant) continue;
+    }
     // 同一本地令牌可能同时匹配带分组和省略分组的记录。先反查，再应用任一记录的状态。
     if (readyMaskedMatch && upstreamTokens.some((item, other) => other !== position
       && matchesMaskedUpstream(readyMaskedMatch, item, normalizeTokenName(item.name, index)))) continue;
     const ready = byToken ?? readyMaskedMatch;
     if (ready) {
-      const staleMaskedPlaceholders = readyMaskedMatch ? existing.filter((row) => (
-        row.id !== ready.id
-        && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-        && matchesMaskedTokenValue(row.token, tokenValue)
-        && row.name === tokenName
-        && sameTokenGroup(row.tokenGroup, row.name, ready.tokenGroup, ready.name)
-      )) : [];
       const updates = {
         // 名称和分组可以只返回其一。不能用推断的分组覆盖已有选择，也不能把缺失名称改成默认名。
         ...(upstream.name?.trim() ? { name: tokenName } : {}),
@@ -559,18 +557,9 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       await database.update(schema.accountTokens).set(updates).where(eq(schema.accountTokens.id, ready.id)).run();
       Object.assign(ready, updates);
 
-      if (staleMaskedPlaceholders.length > 0) {
-        for (const placeholder of staleMaskedPlaceholders) {
-          await database.delete(schema.accountTokens)
-            .where(eq(schema.accountTokens.id, placeholder.id))
-            .run();
-        }
-        for (const placeholder of staleMaskedPlaceholders) {
-          const placeholderIndex = existing.findIndex((row) => row.id === placeholder.id);
-          if (placeholderIndex >= 0) {
-            existing.splice(placeholderIndex, 1);
-          }
-        }
+      if (placeholder) {
+        await database.delete(schema.accountTokens).where(eq(schema.accountTokens.id, placeholder.id)).run();
+        existing.splice(existing.indexOf(placeholder), 1);
       }
 
       updated++;

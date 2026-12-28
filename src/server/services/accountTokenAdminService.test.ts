@@ -102,6 +102,47 @@ describe('账号令牌的身份和默认选择', () => {
     expect((await readOwner()).apiToken).toBe(secret);
   });
 
+  it('省略分组的掩码也匹配待补全项时，不暂停或恢复另一个分组的默认令牌', async () => {
+    const { db, schema } = database;
+    await service.setAdminDefaultToken(target);
+    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    const masked = { name: 'chosen', key: 'sk-tes***88d1' };
+    await db.insert(schema.accountTokens).values({
+      id: 19, accountId: 11, accountIdentityRevision: 3, name: masked.name, tokenGroup: 'chosen',
+      token: masked.key, enabled: false, valueStatus: 'masked_pending', source: 'sync',
+    }).run();
+    const expired = { ...masked, unavailableReason: 'expired', enabled: false };
+    upstream.getApiTokens.mockResolvedValueOnce([expired])
+      .mockResolvedValueOnce([{ ...expired, tokenGroup: 'paid' }])
+      .mockResolvedValueOnce([{ ...masked, enabled: true }]);
+
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created: 0, updated: 0, defaultTokenId: 17 });
+    expect((await readOwner()).apiToken).toBe(secret);
+    const candidates = async () => (await service.listAdminAccountTokens()).filter((row) => row.name === masked.name);
+    const pending = { id: 19, tokenGroup: 'chosen', enabled: false, valueStatus: 'masked_pending', source: 'sync' };
+    expect(await candidates()).toMatchObject([{ id: 17, tokenGroup: 'paid', enabled: true, isDefault: true }, pending]);
+
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ updated: 1, defaultTokenId: null });
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created: 0, updated: 0, defaultTokenId: null });
+    expect(await candidates()).toMatchObject([{ id: 17, enabled: false, source: 'sync_unavailable' }, pending]);
+  });
+
+  it('同组的待补全项也能造成歧义，保留默认令牌和待补全项上的模型限制', async () => {
+    const { db, schema } = database;
+    await service.setAdminDefaultToken(target);
+    const masked = { name: 'chosen', key: 'sk-tes***88d1', tokenGroup: 'paid' };
+    await db.insert(schema.accountTokens).values({
+      id: 19, accountId: 11, accountIdentityRevision: 3, name: masked.name, tokenGroup: masked.tokenGroup,
+      token: masked.key, enabled: false, valueStatus: 'masked_pending', source: 'sync', modelAllowlist: '["limited"]',
+    }).run();
+    upstream.getApiTokens.mockResolvedValueOnce([{ ...masked, enabled: false, unavailableReason: 'expired' }])
+      .mockResolvedValueOnce([{ ...masked, enabled: true }]);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ updated: 0, defaultTokenId: 17 });
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ updated: 0, defaultTokenId: 17 });
+    expect((await service.listAdminAccountTokens()).find((row) => row.id === 19))
+      .toMatchObject({ enabled: false, valueStatus: 'masked_pending', modelAllowlist: ['limited'] });
+  });
+
   it('省略分组时不能按名称推断分组来挑选两个同名同掩码的完整令牌', async () => {
     const { db, schema } = database;
     await db.insert(schema.accountTokens).values({

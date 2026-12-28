@@ -249,13 +249,21 @@ async function runBoundCheckin(
 }
 
 /** Run the adapter's check-in, retrying once if automatic re-login succeeds. */
-async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, adapter: PlatformAdapter) {
+async function runLegacyCheckin(
+  account: CheckinAccountRecord,
+  site: CheckinSiteRecord,
+  adapter: PlatformAdapter,
+  attempt: CheckinAttempt,
+) {
   let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
 
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
   let activeAccessToken = account.accessToken;
-  let result = await withAccountProxyOverride(accountProxyUrl,
-    () => adapter.checkin(site.url, activeAccessToken, platformUserId));
+  // 旧会话同样先读状态再提交。重登会更换凭据，两次都要在实际提交前按当前会话复核。
+  const canSubmitClaim = async () => !!await readClaimContext(account, site, activeAccessToken, accountProxyUrl, attempt);
+  const checkin = () => withAccountProxyOverride(accountProxyUrl,
+    () => adapter.checkin(site.url, activeAccessToken, platformUserId, canSubmitClaim));
+  let result = await checkin();
 
   if (!result.success && (!result.claimState || result.claimState === 'not_accepted') && shouldAttemptAutoRelogin(result.message)) {
     const relogin = await tryAutoRelogin(account, site, adapter);
@@ -267,8 +275,7 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
       // id tryAutoRelogin() just persisted.
       if (relogin.platformUserId) platformUserId = relogin.platformUserId;
       if (relogin.extraConfig) account.extraConfig = relogin.extraConfig;
-      result = await withAccountProxyOverride(accountProxyUrl,
-        () => adapter.checkin(site.url, activeAccessToken, platformUserId));
+      result = await checkin();
     }
   }
 
@@ -600,7 +607,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
         if (boundCheckin) {
           result = await runBoundCheckin(account, site, adapter, boundCheckin, attempt);
         } else {
-          ({ result, activeAccessToken } = await runLegacyCheckin(account, site, adapter));
+          ({ result, activeAccessToken } = await runLegacyCheckin(account, site, adapter, attempt));
         }
         const shared = boundCheckin?.shared;
         if (shared?.accountId === accountId) return shared.task;

@@ -29,7 +29,10 @@ vi.mock('../db/index.js', () => {
     all: () => selectAllMock(),
     get: () => selectGetMock(),
     where: () => selectChain,
-    innerJoin: () => selectChain,
+    innerJoin: () => ({ where: () => ({
+      all: () => selectAllMock(),
+      get: () => selectAllMock()[0],
+    }) }),
     from: (table: unknown) => table === sites ? { where: () => ({ get: () => selectAllMock()[0].sites }) } : selectChain,
   };
 
@@ -148,10 +151,16 @@ describe('checkinService auto relogin', () => {
 
   function prepareNewApiRelogin() {
     selectAllMock.mockReturnValue([{
-      accounts: { id: 23, username: 'demo', accessToken: 'session=expired', status: 'active',
+      accounts: { id: 23, username: 'demo', accessToken: 'session=expired', status: 'active', checkinEnabled: true,
         extraConfig: JSON.stringify({ platformUserId: 42, autoRelogin: { username: 'demo', passwordCipher: 'cipher' } }) },
       sites: { id: 23, name: 'demo', url: 'https://new-api.example.com', platform: 'new-api' },
     }]);
+    // 提交前的联表复核应读到重登已保存的新会话，保留调用时的原始快照。
+    updateSetMock.mockImplementation(({ accessToken }) => {
+      if (!accessToken) return;
+      const [row] = selectAllMock();
+      selectAllMock.mockReturnValue([{ ...row, accounts: { ...row.accounts, accessToken } }]);
+    });
     const adapter = new NewApiAdapter();
     adapterMock.checkin.mockImplementation(adapter.checkin.bind(adapter));
     decryptPasswordMock.mockReturnValue('fixture-password');
@@ -193,7 +202,7 @@ describe('checkinService auto relogin', () => {
     expect((await checkinAccount(23)).success).toBe(success);
     expect(adapterMock.login).toHaveBeenCalledTimes(legacy ? 1 : 0);
     expect(adapterMock.checkin).toHaveBeenCalledTimes(legacy ? 2 : 1);
-    if (legacy) expect(adapterMock.checkin).toHaveBeenLastCalledWith('https://new-api.example.com', 'session=fresh', 42);
+    if (legacy) expect(adapterMock.checkin).toHaveBeenLastCalledWith('https://new-api.example.com', 'session=fresh', 42, expect.any(Function));
     expect(fetchMock).toHaveBeenCalledTimes(legacy ? 6 : 2);
   });
 
@@ -465,7 +474,7 @@ describe('checkinService auto relogin', () => {
     adapterMock.checkin.mockResolvedValue({ success: false, ...reply });
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(23);
-    expect(result.status).toBe(status);
+    expect(result).toMatchObject({ status });
     expect(result).not.toHaveProperty('claimState');
     expect(insertValuesMock.mock.calls[0][0].message).toContain(reason);
     expect(adapterMock.checkin).toHaveBeenCalledOnce();
@@ -554,8 +563,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(9);
 
-    expect(result.success).toBe(true);
-    expect(result.status).toBe('success');
+    expect(result).toMatchObject({ success: true, status: 'success' });
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('success');
     expect(notifyMock).not.toHaveBeenCalled();
@@ -611,8 +619,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(16, { scheduleMode: 'interval' });
 
-    expect(result.success).toBe(true);
-    expect(result.status).toBe('success');
+    expect(result).toMatchObject({ success: true, status: 'success' });
     expect(updateSetMock).not.toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
   });
 
@@ -652,7 +659,7 @@ describe('checkinService auto relogin', () => {
     adapterMock.checkin.mockResolvedValue({ success: true, message: '签到成功，本站不支持签到补签' });
 
     const { checkinAccount } = await import('./checkinService.js');
-    expect((await checkinAccount(31, { scheduleMode: 'interval' })).status).toBe('success');
+    expect(await checkinAccount(31, { scheduleMode: 'interval' })).toMatchObject({ status: 'success' });
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
   });
 
@@ -664,7 +671,7 @@ describe('checkinService auto relogin', () => {
     adapterMock.checkin.mockResolvedValue({ success: false, message: '不支持签到：令牌已过期' });
 
     const { checkinAccount } = await import('./checkinService.js');
-    expect((await checkinAccount(32)).status).toBe('failed');
+    expect(await checkinAccount(32)).toMatchObject({ status: 'failed' });
     expect(recordTokenExpiredMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ accountId: 32 }));
   });
 
@@ -676,7 +683,7 @@ describe('checkinService auto relogin', () => {
     adapterMock.checkin.mockResolvedValue({ success: false, message });
 
     const { checkinAccount } = await import('./checkinService.js');
-    expect((await checkinAccount(34)).status).toBe('failed');
+    expect(await checkinAccount(34)).toMatchObject({ status: 'failed' });
   });
 
   it.each([
@@ -725,8 +732,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(10);
 
-    expect(result.success).toBe(true);
-    expect(result.status).toBe('skipped');
+    expect(result).toMatchObject({ success: true, status: 'skipped' });
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('skipped');
     expect(refreshBalanceMock).not.toHaveBeenCalled();
@@ -760,8 +766,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(18);
 
-    expect(result.success).toBe(true);
-    expect(result.status).toBe('skipped');
+    expect(result).toMatchObject({ success: true, status: 'skipped' });
     expect(updateSetMock).toHaveBeenCalledOnce();
     expect(updateSetMock).toHaveBeenCalledWith({
       extraConfig: expect.stringContaining('站点不支持签到接口'),
@@ -798,8 +803,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(15);
 
-    expect(result.success).toBe(true);
-    expect(result.status).toBe('skipped');
+    expect(result).toMatchObject({ success: true, status: 'skipped' });
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('skipped');
     expect(refreshBalanceMock).not.toHaveBeenCalled();
@@ -818,7 +822,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(20);
 
-    expect(result.status).toBe('failed');
+    expect(result).toMatchObject({ status: 'failed' });
     expectCheckinLog(20, { status: 'failed' });
     expect(notifyMock).toHaveBeenCalledWith('触发 Cloudflare 验证', expect.any(String), 'warning');
     expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
@@ -836,7 +840,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(21);
 
-    expect(result.status).toBe('failed');
+    expect(result).toMatchObject({ status: 'failed' });
     expect(recordTokenExpiredMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ accountId: 21 }));
     expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
@@ -853,7 +857,7 @@ describe('checkinService auto relogin', () => {
     const { checkinAccount } = await import('./checkinService.js');
     const result = await checkinAccount(22);
 
-    expect(result.status).toBe('failed');
+    expect(result).toMatchObject({ status: 'failed' });
     expect(notifyMock).toHaveBeenCalledWith('签到失败', expect.any(String), 'error');
   });
 
@@ -983,8 +987,7 @@ describe('checkinService auto relogin', () => {
     selectGetMock.mockReturnValue({ extraConfig: null });
     const result = await checkinAccount(14);
 
-    expect(result.success).toBe(true);
-    expect(result.status).toBe('skipped');
+    expect(result).toMatchObject({ success: true, status: 'skipped' });
     expectCheckinLog(14, { status: 'skipped', message: '站点开启了 Turnstile 校验，需要人工签到' });
     expect(refreshBalanceMock).not.toHaveBeenCalled();
     expect(notifyMock).not.toHaveBeenCalled();
