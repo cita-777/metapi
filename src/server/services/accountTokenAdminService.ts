@@ -247,7 +247,7 @@ async function syncFromPanel(
       || getProxyUrlFromExtraConfig(current.extraConfig) !== proxy
       || resolvePlatformUserId(current.extraConfig, current.username) !== userId) throw new KeyAdminError('conflict');
     const synced = await syncTokensFromUpstreamInTransaction(account.id, tokens, tx, current, requested);
-    if (requested?.enabled && synced.createdTokenIds?.length === 1) {
+    if (requested && requested.enabled !== false && synced.createdTokenIds?.length === 1) {
       const token = await tx.select({ enabled: schema.accountTokens.enabled }).from(schema.accountTokens)
         .where(eq(schema.accountTokens.id, synced.createdTokenIds[0])).get();
       if (!token?.enabled) return { ...synced, createdTokenIds: [] };
@@ -286,7 +286,8 @@ async function createUpstream(command: Creation) {
   if (!evidence) throw new KeyAdminError('upstream_failed');
   // 上游已创建。即使读取、提交或唯一匹配失败，也只能提示单独同步核对。
   const synced = await syncFromPanel(account, site, adapter, {
-    evidence, name: name ?? DEFAULT_API_TOKEN_NAME, group, modelAllowlist, enabled: enabled !== false, isDefault,
+    evidence, name: name ?? DEFAULT_API_TOKEN_NAME, group, enabled, isDefault,
+    modelAllowlist: command.modelAllowlist === undefined ? undefined : modelAllowlist,
   }).catch(() => null);
   return synced?.status === 'synced' && synced.createdTokenIds?.length === 1 ? synced.createdTokenIds[0] : null;
 }
@@ -312,10 +313,16 @@ export async function createAdminUpstreamToken(input: unknown) {
   return { committed: true, accountId, id, local: 'saved', coverage: await refreshCoverage([command]) } as const;
 }
 
-async function syncOwner(owner: TokenOwner, activeOnly: boolean) {
+async function syncOwner(owner: TokenOwner, activeOnly: boolean, signal?: AbortSignal) {
   const { accountId } = owner;
-  const result = await withAccountTokenSyncLock(accountId, () => importAccountTokens(owner, activeOnly))
-    .catch((error: unknown) => ({ accountId, status: 'failed' as const, reason: tokenFailure(error).code }));
+  const cancelled = { accountId, status: 'cancelled' as const };
+  if (signal?.aborted) return cancelled;
+  // 等锁期间尚未开始。进入导入后即使收到取消，也按真实提交结果刷新覆盖范围。
+  const result = await withAccountTokenSyncLock(accountId, async () =>
+    signal?.aborted ? cancelled : importAccountTokens(owner, activeOnly))
+    .catch((error: unknown) => signal?.aborted && error instanceof AccountTokenSyncBusyError
+      ? cancelled : { accountId, status: 'failed' as const, reason: tokenFailure(error).code });
+  if (result.status === 'cancelled') return result;
   if (result.status === 'synced') invalidateTokenRouterCache();
   try {
     const synced = result.status === 'synced';
@@ -339,9 +346,7 @@ export async function syncAllAdminAccountTokens(signal?: AbortSignal) {
   const owners: TokenOwner[] = await readKeyData(() => db.select({
     accountId: schema.accounts.id, expectedIdentityRevision: schema.accounts.identityRevision,
   }).from(schema.accounts).where(eq(schema.accounts.status, 'active')).orderBy(schema.accounts.id).all());
-  const results = await mapWithConcurrency(owners, 3, async (owner) => signal?.aborted
-    ? { accountId: owner.accountId, status: 'cancelled' as const }
-    : syncOwner(owner, true));
+  const results = await mapWithConcurrency(owners, 3, (owner) => syncOwner(owner, true, signal));
   const committed = owners.filter((_, index) => results[index].status === 'synced');
   return { results, coverage: await refreshCoverage(committed) };
 }

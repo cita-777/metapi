@@ -674,8 +674,8 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         evidence,
         name: name ?? DEFAULT_API_TOKEN_NAME,
         group,
-        modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
-        enabled: body.enabled !== false, isDefault: body.isDefault,
+        modelAllowlist: body.modelAllowlist === undefined ? undefined : serializeAccountTokenModelAllowlist(body.modelAllowlist),
+        enabled: body.enabled, isDefault: body.isDefault,
       });
     });
     let syncResult: SyncExecutionResult | null;

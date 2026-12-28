@@ -25,8 +25,8 @@ export type NewAccountTokenOptions = {
   evidence: PanelTokenEvidence;
   name: string;
   group?: string;
-  modelAllowlist: string | null;
-  enabled: boolean;
+  modelAllowlist?: string | null;
+  enabled?: boolean;
   isDefault?: boolean;
 };
 
@@ -518,18 +518,38 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
   return currentDefault;
 }
 
-function identifyCreatedTokens(tokens: UpstreamApiToken[], requested: NewAccountTokenOptions) {
+function identifyCreatedTokens(tokens: UpstreamApiToken[], requested: NewAccountTokenOptions, existing: AccountTokenRow[]) {
   const { evidence, name, group } = requested;
-  if ('returnedKey' in evidence) {
-    const key = normalizeTokenForDisplay(evidence.returnedKey);
-    return { tokens, candidates: tokens.filter((token) => normalizeTokenForDisplay(token.key) === key) };
-  }
   const matches = (token: UpstreamApiToken) => token.name?.trim() === name
     && (!group || !token.tokenGroup?.trim() || token.tokenGroup.trim() === group);
+  if ('returnedKey' in evidence) {
+    const key = normalizeTokenForDisplay(evidence.returnedKey);
+    const exact = tokens.filter((token) => normalizeTokenForDisplay(token.key) === key);
+    if (exact.length) return { tokens, candidates: exact };
+
+    // 回执能证明新 Key 的身份。要采用清单里的状态，还要保证掩码和完整值双向唯一。
+    const masks = tokens.filter((token) => matches(token) && isMaskedTokenValue(token.key)
+      && (!hasVisibleTokenPart(token.key) || matchesMaskedTokenValue(key, token.key)));
+    if (!masks.length) return { tokens, candidates: [] };
+    const [mask] = masks;
+    const couldBeAnother = (token: UpstreamApiToken) => token.name?.trim() === name
+      && (!mask.tokenGroup?.trim() || !token.tokenGroup?.trim() || token.tokenGroup.trim() === mask.tokenGroup.trim())
+      && matchesMaskedTokenValue(token.key, mask.key);
+    const unique = masks.length === 1 && hasVisibleTokenPart(mask.key) && (!group || !!mask.tokenGroup?.trim())
+      && !tokens.some((token) => token !== mask && couldBeAnother(token))
+      && !evidence.previousTokens?.some(couldBeAnother)
+      && !existing.some((row) => matchesMaskedUpstream(row, mask, name));
+    // 有歧义时只保存回执确认的完整值和用户限制，保持停用，避免下次同步把它当作无限制的新项。
+    const resolved: UpstreamApiToken = unique
+      ? { ...mask, key: evidence.returnedKey }
+      : { name, tokenGroup: group, key: evidence.returnedKey, enabled: false };
+    return { tokens: [...tokens.filter((token) => !masks.includes(token)), resolved], candidates: [resolved], unconfirmed: !unique };
+  }
+  const hasPolicy = requested.enabled !== undefined || requested.isDefault !== undefined || requested.modelAllowlist !== undefined;
   const { previousKeys } = evidence;
   if (!previousKeys) {
-    // 不能排除同名旧项，也不能把潜在的新项作为无限制的令牌启用。只同步无关项。
-    return { tokens: tokens.filter((token) => !matches(token)), candidates: [] };
+    // 普通发现不代表认领本次创建。没有指定本地策略时仍按清单同步，但不报告创建 ID。
+    return { tokens: hasPolicy ? tokens.filter((token) => !matches(token)) : tokens, candidates: [] };
   }
   const previous = new Set(previousKeys.map((key) => normalizeTokenForDisplay(key)));
   const candidates = tokens.filter(matches).filter(({ key }) => {
@@ -539,9 +559,9 @@ function identifyCreatedTokens(tokens: UpstreamApiToken[], requested: NewAccount
   });
   if (group && candidates.some((token) => !token.tokenGroup?.trim())) {
     // 缺少分组的同名项也可能是刚创建的 Key，不能认领另一项或绕过停用与模型限制。
-    return { tokens: tokens.filter((token) => !candidates.includes(token)), candidates: [] };
+    return { tokens: hasPolicy ? tokens.filter((token) => !candidates.includes(token)) : tokens, candidates: [] };
   }
-  return { tokens, candidates };
+  return { tokens, candidates: hasPolicy || candidates.length === 1 ? candidates : [] };
 }
 
 /** 站点复核和令牌导入共用调用方持有的连接身份锁。 */
@@ -556,7 +576,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
 
   const insertedRows: AccountTokenRow[] = [];
   let createdToken: AccountTokenRow | undefined;
-  const creation = newTokenOptions && identifyCreatedTokens(upstreamTokens, newTokenOptions);
+  const creation = newTokenOptions && identifyCreatedTokens(upstreamTokens, newTokenOptions, existing);
   if (creation) upstreamTokens = creation.tokens;
   const matchPendingToken = createPendingTokenMatcher(existing, upstreamTokens);
   const { complete, masked } = partitionUpstreamTokens(upstreamTokens);
@@ -632,10 +652,14 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       continue;
     }
 
-    // 本次刚写入的行里已有相同打码值时，是站点重复返回的同一条。
-    const matchingPlaceholder = insertedRows.find((row) => isMaskedPendingAccountToken(row)
-      && row.token === tokenValue && row.name === tokenName && row.tokenGroup === tokenGroup)
-      ?? matchPendingToken(comparisonKey, tokenName, tokenGroup);
+    const candidate = creation?.candidates.includes(upstream);
+    const selected = candidate && creation?.candidates.length === 1 ? newTokenOptions : undefined;
+    // 有完整创建回执的新 Key 不能按名称占用旧占位行，否则两者的限制会混用。
+    const matchingPlaceholder = selected && 'returnedKey' in selected.evidence
+      ? null
+      : insertedRows.find((row) => isMaskedPendingAccountToken(row)
+        && row.token === tokenValue && row.name === tokenName && row.tokenGroup === tokenGroup)
+        ?? matchPendingToken(comparisonKey, tokenName, tokenGroup);
     if (matchingPlaceholder === 'ambiguous') {
       // 保留待补全的行，由用户填写完整 Key；不猜，也不把 Key 当成没有限制的新令牌导入。
       console.warn(`[token-sync] 账号 ${accountId} 有同名同分组的待补全令牌，无法确定对应关系，已跳过一个 Key`);
@@ -677,9 +701,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     }
 
     // 同名新项无法区分时都暂不启用，不把任何一项的模型范围或默认选择套到其他项上。
-    const candidate = creation?.candidates.includes(upstream);
-    const selected = candidate && creation?.candidates.length === 1 ? newTokenOptions : undefined;
-    const allow = enabled && (!candidate || selected?.enabled === true);
+    const allow = enabled && (!candidate || (!!selected && selected.enabled !== false));
     const inserted = await database.insert(schema.accountTokens)
       .values({
         accountId,
@@ -703,7 +725,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
 
     existing.push(createdRow);
     insertedRows.push(createdRow);
-    if (selected) createdToken = createdRow;
+    if (selected && !creation?.unconfirmed) createdToken = createdRow;
     index++;
     if (nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING) {
       maskedPending++;

@@ -899,6 +899,49 @@ describe('account tokens sync routes with site status', () => {
     expect(independent).toMatchObject({ modelAllowlist: null, enabled: true });
   });
 
+  it.each(['', '?view=management'])('创建回执的完整 Key 可核对唯一可见掩码，后续同步不改变停用和限制（%s）', async (view) => {
+    const { account } = await seedAccount({});
+    const key = 'sk-real-SYNTHETIC-tail';
+    const item = { name: 'Requested', tokenGroup: 'team', enabled: true };
+    getApiTokensMock.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...item, key: 'rea***tail' }]);
+    createApiTokenMock.mockResolvedValueOnce({ key });
+    const response = await app.inject({
+      method: 'POST', url: `/api/account-tokens${view}`,
+      payload: { accountId: account.id, name: item.name, group: item.tokenGroup, enabled: false, modelAllowlist: ['picked'] },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const id = response.json().id ?? response.json().token.id;
+    getApiTokensMock.mockResolvedValueOnce([{ ...item, key: key.slice(3) }]);
+    const sync = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+    expect(sync.statusCode).toBe(200);
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all()).toMatchObject([
+      { id, enabled: false, isDefault: false, modelAllowlist: '["picked"]' },
+    ]);
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBeNull();
+    const output = JSON.stringify([response.json(), sync.json(), await db.select().from(schema.events).all()]);
+    expect(output).not.toContain(key.slice(3));
+    expect(output).not.toContain(account.accessToken);
+    expect(createApiTokenMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['', '?view=management'])('无定向策略且无法确认新项时，保留普通同步结果但不报创建成功（%s）', async (view) => {
+    const { account } = await seedAccount({});
+    const found = { name: 'Requested', key: 'sk-found-SYNTHETIC', enabled: true };
+    getApiTokensMock.mockResolvedValueOnce([]).mockResolvedValueOnce([found]);
+    createApiTokenMock.mockResolvedValueOnce(true);
+    const response = await app.inject({
+      method: 'POST', url: `/api/account-tokens${view}`, payload: { accountId: account.id, name: found.name },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ success: false, committed: true, createdViaUpstream: true });
+    expect(response.json()).not.toHaveProperty('id');
+    expect(response.json()).not.toHaveProperty('token');
+    expect(response.body).not.toContain(found.key);
+    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all())
+      .toMatchObject([{ token: found.key, enabled: true, modelAllowlist: null }]);
+    expect(createApiTokenMock).toHaveBeenCalledOnce();
+  });
+
   it('leaves ambiguous or masked upstream creations disabled', async () => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
