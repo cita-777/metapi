@@ -1413,16 +1413,18 @@ function initPostgresDb(): AppDb {
   }) as AppDb;
 }
 
-let snapshotLifetime: AbortController;
-
 function initDb(): AppDb {
-  snapshotLifetime = new AbortController();
   if (runtimeDbDialect === 'mysql') return initMysqlDb();
   if (runtimeDbDialect === 'postgres') return initPostgresDb();
   return initSqliteDb();
 }
 
 let activeDb: AppDb = initDb();
+let snapshotLifetime = new AbortController();
+
+function cancelReadSnapshots() {
+  snapshotLifetime.abort(new Error('数据库已切换'));
+}
 
 export const db: any = new Proxy({}, {
   get(_target, prop) {
@@ -1470,7 +1472,7 @@ export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): 
 }
 
 export async function closeDbConnections(): Promise<void> {
-  snapshotLifetime.abort(new Error('数据库已切换'));
+  cancelReadSnapshots();
   resetSchemaCapabilityCache();
   if (mysqlPool) {
     await mysqlPool.end();
@@ -1502,6 +1504,8 @@ export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextD
     config.dbSsl = nextDbSsl;
   }
 
+  // 切库时可能保留原连接以便回退。旧搜索仍须取消，初始化中的客户端也不能接收搜索。
+  cancelReadSnapshots();
   try {
     activeDb = initDb();
     await ensureRuntimeDatabaseReady({
@@ -1517,6 +1521,9 @@ export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextD
     config.dbSsl = previousDbSsl;
     activeDb = initDb();
     throw error;
+  } finally {
+    // 目标库就绪或原库恢复后才接受新搜索，即使恢复时复用了原连接。
+    if (sqliteConnection || mysqlPool || pgPool) snapshotLifetime = new AbortController();
   }
 }
 

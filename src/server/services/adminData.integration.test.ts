@@ -514,6 +514,17 @@ for (const [dialect, url] of [
       await expect(query()).resolves.toMatchObject({ sites: [{ id: 1 }] });
     });
 
+    if (dialect === 'sqlite') it('目标库就绪前不接收搜索，初始化失败后原库可重新搜索', async () => {
+      const runtime = await import('../runtimeDatabaseBootstrap.js');
+      const query = () => search.queryGlobalSearch({ query: 'target' });
+      vi.spyOn(runtime, 'ensureRuntimeDatabaseReady').mockImplementationOnce(async () => {
+        await expect(query()).rejects.toMatchObject({ code: 'READ_FAILED' });
+        throw new Error('initialization failed');
+      });
+      await expect(database.switchRuntimeDatabase('sqlite', '')).rejects.toThrow('initialization failed');
+      await expect(query()).resolves.toMatchObject({ sites: [{ id: 1 }] });
+    });
+
     it('SQLite 分批扫描时可执行其他查询，快照仍一致，取消不返回前几批的计数', async () => {
       const { db, schema: s } = database;
       await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'main', token: 'fixture' }).run();
