@@ -21,7 +21,8 @@ export function triggerAdminCheckin(input: unknown) {
     ? [...new Set(scope.accountIds)].sort((a, b) => a - b) : undefined;
   const { task, reused } = startBackgroundTask({
     type: 'checkin', title: single ? '账号签到' : '全部账号签到',
-    dedupeKey: single ? `checkin-manual:${single}` : accountIds ? `checkin:${accountIds.join(',')}` : 'checkin-all',
+    // 旧路由的任务回执形状不同。跨入口只在 checkinAccount 内共享领取。
+    dedupeKey: single ? `admin-checkin:single:${single}` : accountIds ? `admin-checkin:batch:${accountIds.join(',')}` : 'admin-checkin:all',
     successMessage: ({ result }) => {
       const { summary } = checkinTaskResultSchema.parse(result);
       return `签到批次完成：总计 ${summary.total}，成功 ${summary.success}，跳过 ${summary.skipped}，失败 ${summary.failed}`;

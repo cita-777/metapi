@@ -8,7 +8,22 @@ const nullableText = z.string().nullable();
 // HTTP 查询参数是字符串。只转换十进制整数字面量，不能把空白、布尔值或数组当作数字。
 const integer = (range) => z.preprocess((value) =>
   typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value) ? Number(value) : value, range);
-const instant = z.iso.datetime({ offset: true }).refine((value) => Number.isFinite(Date.parse(value)));
+
+// Date.parse 只负责带时区的整秒。小数部分去掉末尾的零，保留前导零即可按字典序精确比较。
+function instantParts(value) {
+  const wholeSecondMs = Date.parse(value.replace(/\.\d+/, ''));
+  const fraction = value.match(/\.(\d*[1-9])/)?.[1] ?? '';
+  return { wholeSecondMs, fraction };
+}
+
+// 日志只存整秒。半开区间的两端遇到非零小数都进到下一秒。
+export function checkinLogSecondBoundary(value) {
+  if (value === undefined) return undefined;
+  const { wholeSecondMs, fraction } = instantParts(value);
+  return new Date(wholeSecondMs + (fraction ? 1000 : 0)).toISOString();
+}
+
+const instant = z.iso.datetime({ offset: true }).refine((value) => Number.isFinite(instantParts(value).wholeSecondMs));
 export const listCheckinLogsQuerySchema = z.strictObject({
   limit: integer(id.max(100).default(30)),
   offset: integer(count.default(0)),
@@ -23,7 +38,12 @@ export const listCheckinLogsQuerySchema = z.strictObject({
     if (value === '0' || value === 'false') return false;
     return value;
   }, z.boolean().default(false)),
-}).refine(({ from, to }) => !from || !to || Date.parse(from) < Date.parse(to), { path: ['to'] });
+}).refine(({ from, to }) => {
+  if (!from || !to) return true;
+  const start = instantParts(from);
+  const end = instantParts(to);
+  return start.wholeSecondMs === end.wholeSecondMs ? start.fraction < end.fraction : start.wholeSecondMs < end.wholeSecondMs;
+}, { path: ['to'] });
 
 export const checkinLogSchema = z.strictObject({
   id, accountId: id.nullable(), accountName: nullableText, siteId: id.nullable(), siteName: nullableText,

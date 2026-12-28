@@ -48,6 +48,12 @@ export function externalAccountTokenSource(source: string | null | undefined, pr
   return source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE ? 'sync' : source;
 }
 
+// 上游省略分组时，名称推断出的分组不能用来排除或选中候选。暂停和恢复都要求唯一匹配。
+function matchesMaskedUpstream(local: AccountTokenRow, upstream: UpstreamApiToken, name = upstream.name?.trim()) {
+  return local.name === name && matchesMaskedTokenValue(local.token, upstream.key)
+    && (!upstream.tokenGroup?.trim() || sameTokenGroup(local.tokenGroup, local.name, upstream.tokenGroup, name));
+}
+
 function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToken, list: UpstreamApiToken[]) {
   const paused = local.source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE && local.enabled === false;
   if (!paused && !(upstream.unavailableReason && local.enabled === true)) {
@@ -55,11 +61,8 @@ function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToke
   }
   const unavailable = { enabled: false, source: ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE };
   if (upstream.unavailableReason || upstream.enabled !== true || upstream.availabilityInferred) return unavailable;
-  // 同名同分组的两个上游令牌可能具有相同打码值，不能把其中一个的可用状态分给另一个。
-  if (isMaskedTokenValue(upstream.key) && list.filter((item) =>
-    item.name?.trim() === local.name
-    && sameTokenGroup(local.tokenGroup, local.name, item.tokenGroup, local.name)
-    && matchesMaskedTokenValue(local.token, item.key)).length !== 1) return unavailable;
+  // 不把多个上游候选中某一项的可用状态分给另一项。
+  if (isMaskedTokenValue(upstream.key) && list.filter((item) => matchesMaskedUpstream(local, item)).length !== 1) return unavailable;
   return { enabled: true, source: 'sync' };
 }
 
@@ -529,9 +532,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     const matchingReadyByMaskedValue = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
       ? existing.filter((row) => (
         resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
-        && matchesMaskedTokenValue(row.token, tokenValue)
-        && row.name === tokenName
-        && sameTokenGroup(row.tokenGroup, row.name, tokenGroup, tokenName)
+        && matchesMaskedUpstream(row, upstream, tokenName)
       ))
       : [];
     const readyMaskedMatch = matchingReadyByMaskedValue.length === 1
@@ -544,7 +545,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
         && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
         && matchesMaskedTokenValue(row.token, tokenValue)
         && row.name === tokenName
-        && sameTokenGroup(row.tokenGroup, row.name, tokenGroup, tokenName)
+        && sameTokenGroup(row.tokenGroup, row.name, ready.tokenGroup, ready.name)
       )) : [];
       const updates = {
         // 名称和分组可以只返回其一。不能用推断的分组覆盖已有选择，也不能把缺失名称改成默认名。

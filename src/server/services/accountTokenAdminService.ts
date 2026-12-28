@@ -24,7 +24,7 @@ import {
 import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { verifyModelKey } from './accountTokenVerification.js';
 import { KeyAdminError, parseKeyInput, readKeyData, readKeySecret, runKeyBatch, type SecretReadAccess } from './keyAdminAccess.js';
-import { createManagedModelKey, requireModelKeyCreationOptions } from './managedModelKeyService.js';
+import { createManagedModelKey, ManagedModelKeySaveError, requireModelKeyCreationOptions } from './managedModelKeyService.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type PlatformAdapter } from './platforms/base.js';
 import { refreshModelsForAccount } from './modelService.js';
 import { restoreOpenRouterToken } from './openRouterKeyManagement.js';
@@ -303,6 +303,12 @@ export async function createAdminUpstreamToken(input: unknown) {
   try {
     id = await withAccountTokenSyncLock(accountId, () => createUpstream(command));
   } catch (error) {
+    if (error instanceof ManagedModelKeySaveError) {
+      return {
+        committed: true, accountId, id: null, local: 'unconfirmed', coverage: null,
+        keyName: error.keyName, message: error.message,
+      } as const;
+    }
     if (error instanceof ApiTokenCreationError && error.outcome === 'not_created') throw new KeyAdminError('upstream_failed');
     throw tokenFailure(error);
   }

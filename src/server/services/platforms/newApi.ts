@@ -16,7 +16,7 @@ import {
   MANUAL_CHECKIN_MESSAGES,
   NEW_API_INVALID_PROFILE,
 } from '../alertRules.js';
-import { readCheckinRewardAmount } from '../checkinRewardParser.js';
+import { readCheckinMessageReward, readCheckinRewardAmount } from '../checkinRewardParser.js';
 import { INVALID_ACCESS_TOKEN, resolveProfileFailureReason } from '../accountVerificationDiagnostics.js';
 import { formatLocalDate } from '../localTimeService.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
@@ -94,12 +94,6 @@ type CheckinAuthRejection = { authFailure: string; status: number };
 /** 调度层通过 HTTP 401 识别凭据过期，是否可重登另由 claimState 决定。 */
 function checkinAuthMessage({ status, authFailure }: CheckinAuthRejection, message = authFailure): string {
   return status === 401 && !message.startsWith('HTTP 401') ? `HTTP 401: ${message}` : message;
-}
-
-function readMessageReward(message: string) {
-  // 只读奖励词后紧邻的数值，排除日期和连续签到天数。
-  const match = message.match(/(?:获得|奖励|\breward(?:ed)?\b|\breceived\b)\s*(?:[:：=为]\s*)?(?:[$¥￥]\s*)?(\+?\d+(?:,\d{3})*(?:\.\d+)?(?:e[+-]?\d+)?)(?![\d/-]|[.,]\d|\s*(?:[年月日天]|days?\b))/i);
-  return readCheckinRewardAmount(match?.[1])?.toString();
 }
 
 function checkinReadError(error: unknown): CheckinResult {
@@ -218,7 +212,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
     const message = this.extractResponseMessage(reply);
     if (siteToken) {
-      return { success: true, message: '签到成功', reward: reward ?? readMessageReward(message) };
+      return { success: true, message: '签到成功', reward: reward ?? readCheckinMessageReward(message)?.toString() };
     }
     return { success: true, message: message || '签到成功', reward };
   }

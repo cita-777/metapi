@@ -7,7 +7,8 @@ let database: typeof import('../db/index.js');
 let service: typeof import('./accountTokenAdminService.js');
 
 const upstream = vi.hoisted(() => ({
-  getApiTokens: vi.fn(), getApiToken: vi.fn(), createApiToken: vi.fn(), deleteApiToken: vi.fn(), refresh: vi.fn(), rebuild: vi.fn(),
+  getApiTokens: vi.fn(), getApiToken: vi.fn(), verifyToken: vi.fn(), createApiToken: vi.fn(), deleteApiToken: vi.fn(),
+  refresh: vi.fn(), rebuild: vi.fn(),
 }));
 vi.mock('./platforms/index.js', () => ({ getAdapter: () => upstream }));
 vi.mock('./modelService.js', () => ({ refreshModelsForAccount: upstream.refresh }));
@@ -63,6 +64,40 @@ describe('账号令牌的身份和默认选择', () => {
     ]);
     expect((await readOwner()).apiToken).toBe(secret);
     expect(upstream.refresh).toHaveBeenCalledWith(11, { expectedIdentityRevision: 3 });
+  });
+
+  it('改名后上游只返回掩码且省略分组，仍按原记录暂停与恢复，不夺回默认项', async () => {
+    await service.setAdminDefaultToken(target);
+    const name = 'renamed';
+    const masked = { name, key: 'sk-tes***88d1' };
+    upstream.getApiTokens.mockResolvedValueOnce([{ name, key: secret }])
+      .mockResolvedValueOnce([{ ...masked, unavailableReason: 'expired', enabled: false }])
+      .mockResolvedValueOnce([{ ...masked, enabled: true }]);
+    await service.syncAdminAccountTokens(owner);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({
+      created: 0, updated: 1, maskedPending: 0, defaultTokenId: 16,
+    });
+    expect((await service.listAdminAccountTokens())[1]).toMatchObject({
+      id: 17, name, tokenGroup: 'paid', enabled: false, isDefault: false, source: 'sync_unavailable',
+    });
+    expect((await readOwner()).apiToken).toBe(other);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created: 0, updated: 1, defaultTokenId: 16 });
+    expect((await service.listAdminAccountTokens())[1]).toMatchObject({ id: 17, tokenGroup: 'paid', enabled: true });
+  });
+
+  it('省略分组时不能按名称推断分组来挑选两个同名同掩码的完整令牌', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.accountTokens).values({
+      id: 19, accountId: 11, accountIdentityRevision: 3, name: 'chosen', tokenGroup: 'chosen', token: 'sk-tes-ambiguous-88d1',
+    }).run();
+    const masked = { name: 'chosen', key: 'sk-tes***88d1', unavailableReason: 'expired', enabled: false };
+    upstream.getApiTokens.mockResolvedValueOnce([masked]).mockResolvedValueOnce([{ ...masked, tokenGroup: 'paid' }]);
+    await service.syncAdminAccountTokens(owner);
+    const enabled = async () => (await service.listAdminAccountTokens())
+      .filter((row) => row.id === 17 || row.id === 19).map((row) => row.enabled);
+    expect(await enabled()).toEqual([true, true]);
+    await service.syncAdminAccountTokens(owner);
+    expect(await enabled()).toEqual([false, true]);
   });
 
   it('过期身份、旧版令牌和停用令牌均不能设为默认或写回', async () => {
@@ -187,6 +222,43 @@ describe('账号令牌的身份和默认选择', () => {
     await expect(service.createAdminUpstreamToken(input)).rejects.toMatchObject({ code: 'unconfirmed' });
     expect(upstream.createApiToken).toHaveBeenCalledTimes(2);
     expect(upstream.getApiTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it('托管 Key 已创建但本地事务失败时返回脱敏名称和清理指引，保留登记且不重发', async () => {
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ platform: 'openrouter' }).run();
+    await db.update(schema.accounts).set({ apiToken: other }).run();
+    upstream.verifyToken.mockResolvedValue({ tokenType: 'session' });
+    upstream.createApiToken.mockResolvedValueOnce({ key: secret, hash: 'fixture-hash' });
+    const input = { ...owner, creationId: '72339b81-11a8-43d8-b324-fc3b886544aa', name: 'report-' + other };
+    await db.run(sql`create trigger fail_local before insert on account_tokens begin select raise(abort, 'private-storage-detail'); end`);
+    try {
+      const saved = await service.createAdminUpstreamToken(input);
+      expect(saved).toMatchObject({
+        committed: true, accountId: 11, id: null, local: 'unconfirmed', coverage: null,
+        keyName: 'report-***', message: expect.stringContaining('请到 OpenRouter 核对并移除该 Key'),
+      });
+      const state = JSON.stringify([saved, await db.select().from(schema.resourceIdentityOperations).all()]);
+      for (const marker of [secret, session, other, 'private-storage-detail']) expect(state).not.toContain(marker);
+      await expect(service.createAdminUpstreamToken(input)).rejects.toMatchObject({ code: 'unconfirmed' });
+      expect(upstream.createApiToken).toHaveBeenCalledOnce();
+      expect(upstream.refresh).not.toHaveBeenCalled();
+      expect(await service.listAdminAccountTokens()).toHaveLength(3);
+    } finally {
+      await db.run(sql`drop trigger fail_local`);
+    }
+  });
+
+  it('任意上游错误不能伪造托管 Key 已创建的回执', async () => {
+    await database.db.update(database.schema.sites).set({ platform: 'openrouter' }).run();
+    upstream.verifyToken.mockResolvedValueOnce({ tokenType: 'session' });
+    upstream.createApiToken.mockRejectedValueOnce(new Error(`OpenRouter 已创建模型 Key「${secret}」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key`));
+    const failure = await service.createAdminUpstreamToken({
+      ...owner, creationId: 'a6e874b5-a297-4465-93d0-54bb1403b7fb',
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ code: 'unconfirmed' });
+    expect(String(failure)).not.toContain(secret);
+    expect(upstream.createApiToken).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])('上游创建 enabled=%s 后，仅对唯一匹配的新记录应用用户选择，刷新异常不改创建结果', async (enabled) => {

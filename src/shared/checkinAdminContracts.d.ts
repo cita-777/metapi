@@ -11,6 +11,7 @@ export type CheckinLogsQueryInput = Pick<CheckinLogsQuery, 'from' | 'to'> & {
   q?: string; status?: CheckinStatus | 'all'; includeDetached?: boolean | '0' | '1' | 'false' | 'true';
 };
 export const listCheckinLogsQuerySchema: z.ZodType<CheckinLogsQuery, CheckinLogsQueryInput>;
+export function checkinLogSecondBoundary(value: string | undefined): string | undefined;
 export type CheckinLog = {
   id: number; accountId: number | null; accountName: string | null; siteId: number | null; siteName: string | null;
   identityRevision: number | null; status: CheckinStatus; message: string | null; reward: string | null;

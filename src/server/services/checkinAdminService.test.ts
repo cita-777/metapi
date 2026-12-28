@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -45,11 +45,15 @@ async function terminal(id: string) {
   return checkinTaskResultSchema.parse(task?.result);
 }
 
+function deferCheckin() {
+  let reply!: (value: { success: boolean; message: string; reward: string }) => void;
+  adapter.checkin.mockReturnValue(new Promise((resolve) => { reply = resolve; }));
+  return reply;
+}
+
 describe('签到执行与观察', () => {
   it('全量和单账号复用各自任务，重叠的实际领取只有一次，反复查看任务和历史不重发', async () => {
-    let reply!: (value: { success: boolean; message: string; reward: string }) => void;
-    const pending = new Promise((resolve) => { reply = resolve; });
-    adapter.checkin.mockReturnValue(pending);
+    const reply = deferCheckin();
     const all = commands.triggerAdminCheckin({});
     expect(commands.triggerAdminCheckin({})).toEqual({ ...all, reused: true });
     await vi.waitFor(() => expect(adapter.checkin).toHaveBeenCalledOnce());
@@ -67,6 +71,61 @@ describe('签到执行与观察', () => {
     }
     expect(adapter.checkin).toHaveBeenCalledOnce();
     expect(tasks.listBackgroundTasks()).toHaveLength(2);
+    const { db, schema } = database;
+    const events = await db.select().from(schema.events).where(eq(schema.events.type, 'checkin')).all();
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ title: '签到汇总' }),
+      expect.objectContaining({ title: '签到成功', relatedId: 7, relatedType: 'account', message: 'current @ Current: ok' }),
+    ]));
+  });
+
+  it.each([{}, { accountIds: [7] }])('新旧批次 %j 只共享账号领取，保持不同任务与返回契约', async (scope) => {
+    const { checkinRoutes } = await import('../routes/api/checkin.js');
+    const app = await createRouteApp(checkinRoutes);
+    const reply = deferCheckin();
+    const admin = commands.triggerAdminCheckin(scope);
+    await vi.waitFor(() => expect(adapter.checkin).toHaveBeenCalledOnce());
+    const legacy = await app.inject({ method: 'POST', url: '/api/checkin/trigger', payload: scope });
+    const { jobId, reused } = legacy.json();
+    reply({ success: true, message: 'ok', reward: '2.5' });
+    const result = await terminal(admin.taskId);
+    await vi.waitFor(() => expect(tasks.getBackgroundTask(jobId)?.finishedAt).toBeTruthy());
+    expect(reused).toBe(false);
+    expect(jobId).not.toBe(admin.taskId);
+    expect(tasks.getBackgroundTask(jobId)?.result).toMatchObject({
+      total: 1, results: [{ accountId: 7, result: { status: 'success', reward: '2.5' } }],
+    });
+    expect(result.results).toMatchObject([{ accountId: 7, status: 'success' }]);
+    expect(adapter.checkin).toHaveBeenCalledOnce();
+    expect(await listCheckinLogs()).toMatchObject({ total: 1, items: [{ balanceReward: 2.5 }] });
+  });
+
+  it.each([
+    ['session-fixture', '2.5000', '2.5'],
+    ['nap_' + 'B'.repeat(43), '0.0000', '0'],
+  ])('回执中的奖励文本与凭据部分重合，展示脱敏后历史仍按实际金额记账（%#）', async (accessToken, digits, amount) => {
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ accessToken, apiToken: digits }).run();
+    adapter.checkin.mockResolvedValueOnce({
+      success: true, message: '已签到 9 天 ' + accessToken, reward: '奖励 ' + digits + ' USD ' + accessToken,
+    });
+    const { checkinAccount } = await import('./checkinService.js');
+    const receipt = await checkinAccount(7, { trigger: 'manual' });
+    expect(receipt).toMatchObject({ status: 'success', reward: '奖励 *** USD ***' });
+    const page = await listCheckinLogs();
+    expect(page.items).toMatchObject([{ reward: amount, balanceReward: Number(amount) }]);
+    const displayed = JSON.stringify([receipt, page, await db.select().from(schema.events).all()]);
+    for (const marker of [accessToken, digits]) expect(displayed).not.toContain(marker);
+  });
+
+  it('旧面板只在消息中写明奖励时，脱敏不能使连续签到天数变成金额', async () => {
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ apiToken: '1.2500' }).run();
+    adapter.checkin.mockResolvedValueOnce({ success: true, message: '连续签到 9 天，奖励 1.2500 USD' });
+    const { checkinAccount } = await import('./checkinService.js');
+    expect(await checkinAccount(7)).toMatchObject({ message: '连续签到 9 天，奖励 *** USD' });
+    expect((await listCheckinLogs()).items).toMatchObject([{ reward: '1.25', balanceReward: 1.25 }]);
   });
 
   it('排序去重批次，区分成功、跳过、失败，自动签到已关闭或已停用的连接不参与批次', async () => {
@@ -213,6 +272,19 @@ describe('L01 签到历史', () => {
     expect(await listCheckinLogs({ status: 'failed' })).toMatchObject({
       items: [{ canRetry: false, balanceReward: 0 }], retryAccountIds: [],
     });
+  });
+
+  it('整秒存储按完整小数秒划定半开区间，亚毫秒非零部分和纯零尾数不混淆', async () => {
+    const from = '2026-01-01T08:00:00.0001+08:00';
+    const to = '2026-01-01T00:00:01.0000000001Z';
+    expect(await listCheckinLogs({ from, to })).toMatchObject({ total: 1, items: [{ id: 2 }] });
+    expect(await listCheckinLogs({ from: '2026-01-01T00:00:00.00000Z', to: from }))
+      .toMatchObject({ total: 1, items: [{ id: 1 }] });
+    expect((await listCheckinLogs({ from, to: '2026-01-01T00:00:00.0002Z' })).total).toBe(0);
+    for (const fraction of ['00010', '0000999']) {
+      await expect(listCheckinLogs({ from, to: `2026-01-01T00:00:00.${fraction}Z` }))
+        .rejects.toMatchObject({ code: 'invalid_input', statusCode: 400 });
+    }
   });
 
   it('拒绝旧 view、无关筛选、宽松强制转换、非法时间和范围，生成可供 OpenAPI 使用的输入及输出结构', async () => {

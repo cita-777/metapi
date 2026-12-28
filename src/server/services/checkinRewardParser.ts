@@ -10,6 +10,12 @@ export function readCheckinRewardAmount(value: unknown): number | undefined {
   return isNonNegativeNumber(amount) ? amount : undefined;
 }
 
+export function readCheckinMessageReward(message: string) {
+  // 只读奖励词后紧邻的数值，排除日期和连续签到天数。
+  const match = message.match(/(?:获得|奖励|\breward(?:ed)?\b|\breceived\b)\s*(?:[:：=为]\s*)?(?:[$¥￥]\s*)?(\+?\d+(?:,\d{3})*(?:\.\d+)?(?:e[+-]?\d+)?)(?![\d/-]|[.,]\d|\s*(?:[年月日天]|days?\b))/i);
+  return readCheckinRewardAmount(match?.[1]);
+}
+
 export function parseCheckinRewardAmount(value: unknown): number {
   return readCheckinRewardAmount(value) ?? 0;
 }

@@ -238,6 +238,30 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toHaveLength(2);
   });
 
+  it('批量签到先提交时，加入的手动调用共用一次领取和一条脱敏账号事件', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    readyToClaim();
+    const claim = deferNextFetch();
+    ok(profile);
+    const batch = checkinAccount(account.id, { trigger: 'batch', scheduleMode: 'cron', skipEvent: true });
+    await claim.started;
+    const first = checkinAccount(account.id, { trigger: 'manual' });
+    const second = checkinAccount(account.id);
+    claim.respond(Response.json({ success: true, message: accessToken, data: { reward: 1.25 } }));
+    for (const result of await Promise.all([batch, first, second])) {
+      expect(result).toMatchObject({ status: 'success', reward: '1.25' });
+    }
+    expect(submitted()).toHaveLength(1);
+    const logs = await account.logs();
+    expect(logs).toMatchObject([{ status: 'success', reward: '1.25' }]);
+    const events = await db.select().from(schema.events).where(eq(schema.events.type, 'checkin')).all();
+    expect(events).toMatchObject([{
+      relatedType: 'account', relatedId: account.id, title: '签到成功', createdAt: logs[0].createdAt,
+    }]);
+    expect(JSON.stringify(events)).not.toContain(accessToken);
+  });
+
   it.each(['同一连接', '同用户另一连接'])('提交期间变更站点地址，%s在新地址独立签到', async (mode) => {
     const { db, schema } = database;
     const account = await fixture();

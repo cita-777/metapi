@@ -27,7 +27,7 @@ import {
 } from './alertRules.js';
 import { recordTokenExpired } from './alertService.js';
 import { refreshBalance } from './balanceService.js';
-import { readCheckinRewardAmount } from './checkinRewardParser.js';
+import { readCheckinMessageReward, readCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   getSub2ApiAuthFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
@@ -167,10 +167,22 @@ type CheckinOptions = {
   scheduleMode?: 'cron' | 'interval';
   trigger?: 'manual' | 'batch';
 };
-type CheckinTask = Promise<CheckinResult & {
+type CheckinReceipt = CheckinResult & {
   status: CheckinOutcome['status'];
   skipped?: boolean;
   reason?: string;
+};
+type AccountCheckinEvent = {
+  accountId: number;
+  success: boolean;
+  title: string;
+  message: string;
+  createdAt: string;
+};
+type CheckinTask = Promise<{
+  receipt: CheckinReceipt;
+  deferredEvent?: AccountCheckinEvent;
+  eventWrite?: Promise<void>;
 }>;
 type PendingClaim = { accountId: number; task: CheckinTask };
 type BoundCheckin = {
@@ -409,7 +421,7 @@ async function resolvePresetOutcome(
   };
 }
 
-function sharedCheckinReceipt(receipt: Awaited<CheckinTask>): CheckinResult {
+function sharedCheckinReceipt({ receipt }: Awaited<CheckinTask>): CheckinResult {
   if (receipt.status === 'success') return { success: true, message: '今日已签到', reward: '0' };
   return { success: false, message: receipt.status === 'skipped' ? receipt.message : '未确认签到成功' };
 }
@@ -420,6 +432,13 @@ type ClaimGroup = {
   owner?: PendingClaim;
 };
 const pendingClaims = new Map<string, ClaimGroup>();
+
+async function writeAccountCheckinEvent({ accountId, success, title, message, createdAt }: AccountCheckinEvent) {
+  await db.insert(schema.events).values({
+    type: 'checkin', title, message, level: success ? 'info' : 'error',
+    relatedType: 'account', relatedId: accountId, createdAt,
+  }).run();
+}
 
 export async function checkinAccount(accountId: number, options?: CheckinOptions) {
   const rows = await db
@@ -435,6 +454,17 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   if (account.status === 'disabled' || (options?.trigger === 'batch' && account.checkinEnabled === false)) {
     return { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' };
   }
+  const completed = await checkinOnce(account, site, options);
+  // 批次只记汇总。加入同一次领取的手动调用共用一条账号事件，沿用领取时的脱敏快照。
+  if (!options?.skipEvent && completed.deferredEvent) {
+    completed.eventWrite ??= writeAccountCheckinEvent(completed.deferredEvent);
+    await completed.eventWrite;
+  }
+  return completed.receipt;
+}
+
+function checkinOnce(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions): CheckinTask {
+  const accountId = account.id;
   if (!usesNewApiAccessToken(site.platform, account.accessToken)) {
     // 预设和旧面板没有跨连接的领取凭据。只合并同一连接、同一身份的重叠操作。
     const key = JSON.stringify([account.id, account.identityRevision, site.id, site.platform, site.url]);
@@ -531,7 +561,7 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
   });
 }
 
-async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions, boundCheckin?: BoundCheckin) {
+async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions, boundCheckin?: BoundCheckin): CheckinTask {
   const accountId = account.id;
   const { username, siteName } = checkinDisplayNames(account, site);
   const identitySnapshot = JSON.stringify({
@@ -547,7 +577,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       outcome = disabledCheckinOutcome();
     } else {
       const adapter = getAdapter(site.platform);
-      if (!adapter) return { success: false, status: 'failed' as const, message: `不支持的平台：${site.platform}` };
+      if (!adapter) return { receipt: { success: false, status: 'failed', message: `不支持的平台：${site.platform}` } };
 
       if (!adapter.supportsCheckinPresets) {
         let result: CheckinResult;
@@ -587,16 +617,22 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     };
   }
 
-  // 已按原回执判断签到结果。健康记录、通知、日志和任务回执都不能保留上游回显的凭据。
-  const hide = hideCredentialEchoes(account.accessToken, account.apiToken, activeAccessToken);
   const { result, status } = outcome;
+  // 先从原始奖励字段取数，明确的零也要保留。脱敏只影响展示，不能让汇总改读消息里的天数。
+  let logReward = readCheckinRewardAmount(result.reward);
+  const messageReward = logReward === undefined && outcome.kind === 'claimed' && !outcome.presetLog
+    ? readCheckinMessageReward(outcome.logMessage) : undefined;
+  const hide = hideCredentialEchoes(account.accessToken, account.apiToken, activeAccessToken);
   const logMessage = hide(outcome.logMessage);
+  // 旧面板只在消息里报告奖励。若保存的文本已无法还原同一金额，单独保留数值。
+  if (messageReward !== undefined && readCheckinRewardAmount(logMessage) !== messageReward) {
+    logReward = messageReward;
+  }
   result.message = hide(result.message);
   if (result.reward) result.reward = hide(result.reward);
   if ('health' in outcome) outcome.health.reason = hide(outcome.health.reason);
   // Keep the legacy timestamp for disabled sites: capture it before the health update.
   const disabledCreatedAt = outcome.kind === 'disabled' ? formatUtcSqlDateTime(new Date()) : undefined;
-  let logReward = boundCheckin ? readCheckinRewardAmount(result.reward)?.toString() : result.reward;
   const notifyExpired = await commitCheckinResult(account, site, outcome);
   const applied = notifyExpired !== null;
   if (applied && 'refreshBalance' in outcome && outcome.refreshBalance) {
@@ -608,12 +644,12 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     }
 
     if (outcome.inferReward && refreshedBalanceInfo && !refreshedBalanceInfo.skipped
-      && readCheckinRewardAmount(logReward) === undefined && readCheckinRewardAmount(result.message) === undefined) {
+      && logReward === undefined && readCheckinRewardAmount(result.message) === undefined) {
       const balanceAge = Date.now() - Date.parse(account.lastBalanceRefresh ?? '');
       const inferredReward = balanceAge >= 0 && balanceAge <= REWARD_BALANCE_MAX_AGE_MS
         ? inferRewardFromBalanceDelta(account.balance, refreshedBalanceInfo.balance)
         : 0;
-      if (inferredReward > 0) logReward = inferredReward.toString();
+      if (inferredReward > 0) logReward = inferredReward;
     }
   }
 
@@ -626,32 +662,22 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     identitySnapshot,
     status,
     message: logMessage,
-    reward: logReward,
+    reward: logReward?.toString(),
     ...outcome.presetLog,
     createdAt,
   }).run();
 
-  if (!options?.skipEvent) {
-    const eventTitle = outcome.kind === 'failed' && outcome.cloudflare
+  const event: AccountCheckinEvent = {
+    accountId, success, createdAt,
+    title: outcome.kind === 'failed' && outcome.cloudflare
       ? '签到失败，被 Cloudflare 验证拦下'
-      : status === 'success'
-        ? '签到成功'
-        : status === 'skipped'
-          ? '跳过签到'
-          : '签到失败';
-    await db.insert(schema.events).values({
-      type: 'checkin',
-      title: eventTitle,
-      message: `${label}: ${logMessage}`,
-      level: success ? 'info' : 'error',
-      relatedId: accountId,
-      relatedType: 'account',
-      createdAt,
-    }).run();
-  }
+      : status === 'success' ? '签到成功' : status === 'skipped' ? '跳过签到' : '签到失败',
+    message: `${label}: ${logMessage}`,
+  };
+  if (!options?.skipEvent) await writeAccountCheckinEvent(event);
 
   if (applied && outcome.presetLog?.verificationState === 'unverified') {
-    await sendNotification('签到奖励未验证', `${label}：${outcome.presetLog.presetId} 报告奖励 ${logReward}，未确认余额增加`, 'warning');
+    await sendNotification('签到奖励未验证', `${label}：${outcome.presetLog.presetId} 报告奖励 ${result.reward}，未确认余额增加`, 'warning');
   }
 
   if (applied && outcome.kind === 'failed') {
@@ -664,11 +690,14 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
   }
 
   return {
-    ...result,
-    success,
-    status,
-    ...(status === 'skipped' ? { skipped: true } : {}),
-    ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
+    receipt: {
+      ...result,
+      success,
+      status,
+      ...(status === 'skipped' ? { skipped: true } : {}),
+      ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
+    },
+    deferredEvent: options?.skipEvent ? event : undefined,
   };
 }
 
