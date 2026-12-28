@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { playgroundSnapshotSchema, stopPlaygroundExecution } from '../../shared/playgroundJobs.js';
 import * as auth from './adminCredentialService.js';
-import { JOB_TTL_MS } from './proxyTestService.js';
-import { runForegroundPlayground } from './playgroundExecutionService.js';
+import { JOB_TTL_MS, openTestProxyResponse, readTestProxyResponse } from './proxyTestService.js';
+import { preparePlaygroundRequest, runForegroundPlayground } from './playgroundExecutionService.js';
 import { PlaygroundJobManager } from './playgroundJobService.js';
 
 const request = { path: '/v1/chat/completions', jsonBody: { model: 'fixture', messages: [{ content: 'private-input' }] } };
@@ -14,8 +14,9 @@ let jobs: PlaygroundJobManager;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 beforeEach(() => {
@@ -35,6 +36,17 @@ function sse(text: string) {
       controller.close();
     },
   }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+}
+
+function interruptedStream(text: string, onInterrupt?: () => void) {
+  const type = text.startsWith('[') ? 'application/json' : 'text/event-stream';
+  return new Response(new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from(text)); },
+    pull(controller) {
+      controller.error(new Error('private-read-error'));
+      onInterrupt?.();
+    },
+  }, { highWaterMark: 0 }), { headers: { 'content-type': type } });
 }
 
 it('恢复作业退订只停读。重连按版本补发唯一终态，不重跑、轮询或广播结果正文', async () => {
@@ -105,6 +117,39 @@ it('页面凭证只允许取消所属作业。主动停止去重，迟到的成�
   expect(events).toHaveBeenCalledTimes(1);
   expect(observer.mock.calls.map(([event]) => [event.status, event.revision])).toEqual([['pending', 1], ['cancelled', 2]]);
   expect(jobs.read({ jobId })).toMatchObject({ snapshot: { status: 'cancelled' }, result: undefined });
+});
+
+it('本页作业并发停止共用一次取消结果，拒绝后仅在再次手动停止时重试', async () => {
+  const ownership = { kind: 'page-owned' as const, jobId: randomUUID(), ownerToken: randomUUID() };
+  const reader = new AbortController();
+  const first = deferred<void>();
+  const cancel = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+  const stop = () => stopPlaygroundExecution({ ...ownership }, reader, cancel);
+  const pending = Promise.allSettled([stop(), stop()]);
+  expect(reader.signal.aborted).toBe(true);
+  const failure = new Error('cancel rejected');
+  first.reject(failure);
+  await expect(pending).resolves.toEqual([
+    { status: 'rejected', reason: failure }, { status: 'rejected', reason: failure },
+  ]);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  await stop();
+  await stop();
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(cancel).toHaveBeenLastCalledWith({ jobId: ownership.jobId, ownerToken: ownership.ownerToken });
+});
+
+it('已停读的本页作业仍可取消，其他凭证的拒绝不清除已确认的取消结果', async () => {
+  const ownership = { kind: 'page-owned' as const, jobId: randomUUID(), ownerToken: randomUUID() };
+  const reader = new AbortController();
+  reader.abort();
+  const cancel = vi.fn(async ({ ownerToken }: { ownerToken: string }) => {
+    if (ownerToken !== ownership.ownerToken) throw new Error('forbidden');
+  });
+  await stopPlaygroundExecution(ownership, reader, cancel);
+  await expect(stopPlaygroundExecution({ ...ownership, ownerToken: randomUUID() }, reader, cancel)).rejects.toThrow('forbidden');
+  await stopPlaygroundExecution(ownership, reader, cancel);
+  expect(cancel).toHaveBeenCalledTimes(2);
 });
 
 it('观察断开和独立后台任务停止观察均不取消执行，已中止的订阅不挂监听', async () => {
@@ -199,18 +244,80 @@ it('请求流式输出却收到 JSON 时，仍须有明确终态', async () => {
 });
 
 it.each([
+  { promptFeedback: { blockReason: 'SAFETY' } },
+  { candidates: [], promptFeedback: { blockReasonMessage: 'Blocked' } },
+  { promptFeedback: { safetyRatings: [{ blocked: true }] } },
+  { candidates: [{ finishReason: 'STOP' }] },
+])('Gemini 请求流式但收到完整 JSON 时保留原始结果 %j', async (result) => {
+  fetchMock.mockResolvedValueOnce(Response.json(result));
+  const input = { path: '/v1beta/models/demo:generateContent', stream: true };
+  await expect(runForegroundPlayground(input, new AbortController().signal)).resolves.toEqual({ status: 'succeeded', result });
+});
+
+it.each([
+  {}, { candidates: [] }, { promptFeedback: { blockReason: ' ', safetyRatings: [{ blocked: false }] } },
+  { candidates: [{ finishReason: 'STOP' }, {}], promptFeedback: { blockReason: 'SAFETY' } },
+  { candidates: [{ finishReason: ' ' }] },
+])('Gemini JSON 没有明确拦截或候选未结束时拒绝成功 %j', async (result) => {
+  fetchMock.mockResolvedValueOnce(Response.json(result));
+  const input = { path: '/v1beta/models/demo:generateContent', stream: true };
+  await expect(runForegroundPlayground(input, new AbortController().signal)).rejects.toMatchObject({ statusCode: 502 });
+});
+
+const completedStreams = [
   ['/v1/chat/completions', 'data: {"choices":[{"index":0,"delta":{"content":"雪"},"finish_reason":"stop"}]}\r\n\r\n', 'succeeded'],
   ['/v1/messages', 'event: message_stop\ndata: {"type":"message_stop"}\n\n', 'succeeded'],
   ['/v1/responses', 'event: response.completed\ndata: {"response":{"status":"completed","usage":{"output_tokens":1}}}\n\n', 'succeeded'],
   ['/v1/responses', 'data: {"type":"response.incomplete","response":{"status":"incomplete"}}\n\n', 'incomplete'],
   ['/v1beta/models/demo:streamGenerateContent?alt=sse', 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n', 'succeeded'],
-])('前台 %s 逐字节分片保留原文和业务终态 %s', async (path, body, expected) => {
+] as const;
+
+it.each(completedStreams)('前台 %s 逐字节分片保留原文和业务终态 %s', async (path, body, expected) => {
   const response = sse(body);
   fetchMock.mockResolvedValueOnce(response);
   const chunks: Uint8Array[] = [];
   const outcome = await runForegroundPlayground({ path, stream: true }, new AbortController().signal, (part) => { chunks.push(part); });
   expect(outcome).toEqual({ status: expected, result: null });
   expect(Buffer.concat(chunks).toString()).toBe(body);
+  expect(response.body?.locked).toBe(false);
+});
+
+it.each([
+  ...completedStreams,
+  ['/v1beta/models/demo:streamGenerateContent', '[{"candidates":[{"finishReason":"STOP"}]}]', 'succeeded'],
+] as const)('%s 完整终帧后的读取异常保留原文和终态 %s', async (path, body, expected) => {
+  const response = interruptedStream(body);
+  fetchMock.mockResolvedValueOnce(response);
+  await expect(runForegroundPlayground({ path, stream: true }, new AbortController().signal))
+    .resolves.toEqual({ status: expected, result: { raw: body } });
+  expect(response.body?.locked).toBe(false);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['/v1/messages', 'data: {"type":"message_stop"}\n'],
+  ['/v1/responses', 'data: {"type":"response.incomplete"}'],
+  ['/v1/chat/completions', 'data: {"choices":[{"delta":{"content":"part"}}]}\n\n'],
+  ['/v1beta/models/demo:streamGenerateContent', '[{"candidates":[{"finishReason":"STOP"}]},'],
+  ['/v1/messages', 'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","input":{}}}\n\n'
+    + 'data: {"type":"message_stop"}\n\n'],
+  ['/v1/messages', 'data: {"type":"message_stop"}\n\nevent: error\ndata: {"error":"private"}\n\n'],
+])('%s 断连时缺少完整终帧或已有错误仍失败', async (path, body) => {
+  fetchMock.mockResolvedValueOnce(interruptedStream(body));
+  await expect(runForegroundPlayground({ path, stream: true }, new AbortController().signal))
+    .rejects.toMatchObject({ statusCode: 502, message: expect.not.stringContaining('private') });
+});
+
+it.each(['abort', 'write'])('收到终帧后主动取消或写出失败不能转为成功 %s', async (action) => {
+  const reader = new AbortController();
+  const response = interruptedStream('data: {"type":"message_stop"}\n\n', () => reader.abort());
+  fetchMock.mockResolvedValueOnce(response);
+  const running = runForegroundPlayground({ path: '/v1/messages', stream: true }, reader.signal, async () => {
+    if (action === 'write') throw new Error('private-write-error');
+  });
+  await expect(running).rejects.toMatchObject(action === 'abort'
+    ? { name: 'AbortError' }
+    : { statusCode: 502, message: expect.not.stringContaining('private') });
   expect(response.body?.locked).toBe(false);
 });
 
@@ -245,6 +352,38 @@ it('关闭前台流会取消 reader、释放锁，提前关闭不会发起请求
   expect(abortJob).not.toHaveBeenCalled();
   await expect(runForegroundPlayground(request, reader.signal)).rejects.toMatchObject({ name: 'AbortError' });
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('文件下载只返回完整内容，释放读取锁和取消监听，中途取消 %s', async (interrupt) => {
+  const waiting = deferred<void>();
+  const cancel = vi.fn();
+  const stream = new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('ab')); },
+    pull(controller) {
+      if (interrupt) return waiting.resolve();
+      controller.enqueue(Buffer.from('cd'));
+      controller.close();
+    },
+    cancel,
+  }, { highWaterMark: 0 });
+  fetchMock.mockResolvedValueOnce(new Response(stream, {
+    headers: { 'content-type': 'text/plain; charset=UTF-8', 'content-disposition': 'attachment; filename="notes.txt"' },
+  }));
+  const envelope = preparePlaygroundRequest({ path: '/v1/files/demo/content', method: 'GET', requestKind: 'empty' });
+  const controller = new AbortController();
+  const response = await openTestProxyResponse(envelope, controller.signal);
+  const download = readTestProxyResponse(envelope, response, controller.signal);
+  if (interrupt) {
+    await waiting.promise;
+    controller.abort();
+    await expect(download).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  } else {
+    await expect(download).resolves.toEqual({ filename: 'notes.txt', mimeType: 'text/plain', data: 'data:text/plain;base64,YWJjZA==' });
+    expect(cancel).not.toHaveBeenCalled();
+  }
+  expect(stream.locked).toBe(false);
+  expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
 });
 
 it('旧路径、混用身份、非白名单和附加凭据在回环前拒绝', () => {
