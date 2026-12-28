@@ -70,7 +70,7 @@ describe('授权会话与连接归属', () => {
     const { state, manual } = callback(start);
     expect(start).not.toHaveProperty('state');
     expect(start.sessionId).not.toBe(state);
-    expect(oauth.getOauthSessionStatus(state)).toBeNull();
+    expect(await oauth.getOauthSessionStatus(state)).toBeNull();
     const events: OAuthSessionEvent[] = [];
     sessions.subscribeOauthSession(start.sessionId, (event) => { events.push(event); });
     const issued = Promise.withResolvers<void>();
@@ -288,6 +288,12 @@ describe('授权会话与连接归属', () => {
     expect(snapshot).toMatchObject({ status: 'error', code: 'authorization_failed' });
     expect(snapshot).not.toHaveProperty('accountId');
     expect(snapshot).not.toHaveProperty('error');
+
+    // 同代次也要核对实际主体，并且不能再提示启用已经启用的连接。
+    await db.update(schema.accounts).set(target ? { oauthProjectId: 'changed' } : { status: 'active' }).run();
+    const changed = await app.inject({ method: 'GET', url: `/api/oauth/sessions/${state}` });
+    expect(changed.json()).not.toHaveProperty('accountId');
+    expect(changed.json().error).toBe(target ? 'OAuth 连接身份已变更' : '连接或站点设置已变更，请重新刷新');
   });
 
   it('换新后另一身份接管连接时，回调仍报告冲突，不给出启用提示或连接编号', async () => {
@@ -301,9 +307,112 @@ describe('授权会话与连接归属', () => {
     });
     await expect(oauth.handleOauthCallback({ provider: 'codex', state: start.state, code: 'code-secret' }))
       .rejects.toMatchObject({ statusCode: 409, message: 'OAuth 连接身份已变更' });
-    expect(oauth.getOauthSessionStatus(start.state)).toMatchObject({ status: 'error', error: 'OAuth 连接身份已变更', accountId: undefined });
+    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({ status: 'error', error: 'OAuth 连接身份已变更', accountId: undefined });
     expect(sessions.getOauthSessionSnapshot(start.sessionId)).toMatchObject({ code: 'identity_conflict' });
     expect(await db.select().from(schema.accounts).get()).toMatchObject({ status: 'active', accessToken: 'other-secret' });
+  });
+
+  it.each(['回滚后重建路由期间', '首次查询后'] as const)('%s确认另一身份，旧回调不再提示启用该编号', async (when) => {
+    const { db, schema } = database;
+    const app = await createRouteApp((await import('../../routes/api/oauth.js')).oauthRoutes);
+    const start = await oauth.startOauthProviderFlow({ provider: 'codex' });
+    const { state, manual } = callback(start);
+    renewOnQuotaRead();
+    mocks.refresh.mockImplementationOnce(async (id) => {
+      await oauth.syncOauthConnectionQuota(id, 1);
+      return { status: 'failed' };
+    });
+    const rebuilding = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    mocks.rebuild.mockImplementationOnce(() => { rebuilding.resolve(); return release.promise; });
+    const url = `/api/oauth/sessions/${state}`;
+    const poll = async () => (await app.inject({ method: 'GET', url })).json();
+    const pending = app.inject({
+      method: 'POST', url: url + '/manual-callback', payload: { callbackUrl: manual.callbackUrl },
+    }).then((response) => response);
+    await rebuilding.promise;
+    try {
+      const account = await db.select().from(schema.accounts).get();
+      expect(account.status).toBe('disabled');
+      const change = await oauth.startOauthSession({
+        provider: 'codex',
+        identityChange: { accountId: account.id, siteId: account.siteId, expectedRevision: 1, adminToken: 'admin-secret' },
+      });
+      mocks.exchange.mockResolvedValueOnce({ ...credentials, accountId: 'user-b', accessToken: 'changed' });
+      expect((await oauth.submitOauthCallback(callback(change).manual)).status).toBe('prepared');
+      if (when === '首次查询后') {
+        release.resolve();
+        expect((await pending).json().message).toContain('启用该连接');
+        expect((await poll()).accountId).toBe(account.id);
+      }
+      await oauth.confirmOauthIdentityChange(change.sessionId, 'admin-secret');
+    } finally {
+      release.resolve();
+    }
+    const response = await pending;
+    if (when === '回滚后重建路由期间') {
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toEqual({ message: 'OAuth 连接身份已变更' });
+      expect(sessions.getOauthSessionSnapshot(start.sessionId)).toMatchObject({ code: 'identity_conflict' });
+    }
+    const result = await poll();
+    expect(result.error).toBe('OAuth 连接身份已变更');
+    expect(result).not.toHaveProperty('accountId');
+    expect(await db.select().from(schema.accounts).get()).toMatchObject({ oauthAccountKey: 'user-b', status: 'disabled' });
+  });
+
+  it.each(['浏览器', '回环'] as const)('%s自动回调跨过期限，只在管理端轮询中保留有时限的恢复提示', async (entry) => {
+    const { db, schema } = database;
+    const app = await createRouteApp((await import('../../routes/api/oauth.js')).oauthRoutes);
+    const local = await import('./localCallbackServer.js');
+    const loopback = entry === '回环'
+      ? await local.startOAuthLoopbackCallbackServer('codex', { host: '127.0.0.1', port: 0 }) : null;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = await oauth.startOauthProviderFlow({ provider: 'codex', proxyUrl: 'http://localhost:9001' });
+      const { state, manual } = callback(start);
+      const deadline = new Date(sessions.getOauthSessionSnapshot(start.sessionId)!.expiresAt);
+      const url = `/api/oauth/sessions/${state}`;
+      const poll = () => app.inject({ method: 'GET', url });
+      renewOnQuotaRead();
+      let during: string | undefined;
+      mocks.refresh.mockImplementationOnce(async (id) => {
+        await oauth.syncOauthConnectionQuota(id, 1);
+        vi.setSystemTime(deadline);
+        // 到期清理也可能由另一个会话触发。管理端若在此时拿到 404 就会停止轮询。
+        sessions.createOauthSession({ provider: 'codex', redirectUri: provider.loopback.redirectUri });
+        during = (await poll()).json().status;
+        return { status: 'success' };
+      });
+      const query = new URL(manual.callbackUrl).search;
+      const html = loopback
+        ? await (await fetch(loopback.origin + loopback.path + query)).text()
+        : (await app.inject({ method: 'GET', url: '/api/oauth/callback/codex' + query })).body;
+      expect(html).toContain('OAuth 授权失败');
+      expect(html).not.toMatch(/启用|保留|连接 #|secret/);
+      expect(html).not.toContain(state);
+      const saved = await db.select().from(schema.accounts).get();
+      expect(saved).toMatchObject({ status: 'disabled', accessToken: 'renewed' });
+      const result = await poll();
+      expect(result.statusCode).toBe(200);
+      expect(result.json()).toEqual({
+        provider: 'codex', state, createdAt: expect.any(String), updatedAt: expect.any(String),
+        accountId: saved.id, status: 'error',
+        error: `OAuth 会话已失效。OAuth 授权未完成，连接 #${saved.id} 已保留换新后的凭据并停用。请到连接列表启用该连接并刷新模型，无需重新创建`,
+      });
+      expect(during).toBe('pending');
+      expect(sessions.getOauthSession(state)).toBeNull();
+      expect(sessions.getOauthSessionSnapshot(start.sessionId)).toBeNull();
+      expect((await app.inject({ method: 'POST', url: url + '/manual-callback', payload: { callbackUrl: manual.callbackUrl } })).statusCode).toBe(404);
+      await expect(oauth.handleOauthCallback({ provider: 'codex', state, code: 'replay' })).rejects.toThrow();
+      await expect(oauth.commitOauthIdentityChange(state, 'admin-secret')).rejects.toMatchObject({ statusCode: 404 });
+      expect(mocks.exchange).toHaveBeenCalledOnce();
+      expect((await poll()).json().error).toBe(result.json().error);
+      vi.setSystemTime(new Date(deadline.getTime() + 600_000));
+      expect((await poll()).statusCode).toBe(404);
+    } finally {
+      if (loopback) await local.stopOAuthLoopbackCallbackServers();
+    }
   });
 
   it('未换新时删除失败的新连接，不能用上游文本伪造已保留提示', async () => {
@@ -313,7 +422,7 @@ describe('授权会话与连接归属', () => {
     });
     await expect(oauth.handleOauthCallback({ provider: 'codex', state: start.state, code: 'code-secret' }))
       .rejects.toMatchObject({ message: 'OAuth 授权失败' });
-    expect(oauth.getOauthSessionStatus(start.state)).toMatchObject({ status: 'error', error: 'OAuth 授权失败', accountId: undefined });
+    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({ status: 'error', error: 'OAuth 授权失败', accountId: undefined });
     expect(await database.db.select().from(database.schema.accounts).all()).toEqual([]);
   });
 
@@ -376,6 +485,58 @@ describe('授权会话与连接归属', () => {
       status: 'active', identityRevision: target ? 2 : 1, accessToken: credentials.accessToken, ...update,
     }]);
   });
+
+  it.each(['原身份', '又换了凭据', '只换了刷新令牌', '换绑', '变更项目', '上游返回另一账号'] as const)(
+    '第二次额度换新已发出，晚于保留新凭据的回滚返回（%s）', async (change) => {
+      const { db, schema } = database;
+      const { account } = await fixture();
+      const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1, proxyUrl: null });
+      const issued = Promise.withResolvers<void>();
+      const exchange = Promise.withResolvers<OAuthProviderExchangeResult>();
+      renewOnQuotaRead();
+      mocks.renew.mockImplementationOnce(() => { issued.resolve(); return exchange.promise; });
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(Response.json({ rate_limit: { primary_window: { used_percent: 8, limit_window_seconds: 18000 } } }));
+      let quota: Promise<unknown> | undefined;
+      mocks.rebuild.mockImplementationOnce(async () => {
+        await oauth.syncOauthConnectionQuota(account.id, 2);
+        quota = oauth.syncOauthConnectionQuota(account.id, 2).catch(() => null);
+        await issued.promise;
+        throw new Error('rebuild-secret');
+      });
+      await expect(oauth.submitOauthCallback(callback(start).manual)).rejects.toThrow('原有设置和模型已恢复');
+      expect(mocks.renew).toHaveBeenLastCalledWith(expect.objectContaining({ refreshToken: 'rotated' }));
+      const restored = await read();
+      expect(restored).toMatchObject({ status: 'active', identityRevision: 3, accessToken: 'renewed' });
+      if (change === '又换了凭据') {
+        mocks.renew.mockResolvedValueOnce({ accountId: 'user-a', accessToken: 'newer', refreshToken: 'newer-refresh' });
+        await oauth.refreshOauthAccessToken(account.id, 3);
+      } else if (change === '只换了刷新令牌') {
+        const config = JSON.parse(restored.extraConfig);
+        config.oauth.refreshToken = 'newer-refresh';
+        await db.update(schema.accounts).set({ extraConfig: JSON.stringify(config) }).run();
+      } else if (change === '换绑') {
+        await db.update(schema.accounts).set({ identityRevision: 4, oauthAccountKey: 'other' }).run();
+      } else if (change === '变更项目') {
+        await db.update(schema.accounts).set({ oauthProjectId: 'other' }).run();
+      }
+      const before = await read();
+      exchange.resolve({ accountId: change === '上游返回另一账号' ? 'other' : 'user-a', accessToken: 'second', refreshToken: 'second-refresh' });
+      const result = await quota;
+      const latest = await read();
+      if (change !== '原身份') {
+        expect(latest).toEqual(before);
+        expect(result).not.toEqual({ status: 'completed' });
+        return;
+      }
+      expect(result).toEqual({ status: 'completed' });
+      expect(latest).toMatchObject({ identityRevision: 3, accessToken: 'second', status: 'active' });
+      expect(JSON.parse(latest.extraConfig)).toMatchObject({
+        proxyUrl: 'http://localhost:9000', oauth: { refreshToken: 'second-refresh' },
+      });
+    },
+  );
 
   it('Codex 导入重建失败时保留激活前的代理更新和激活后的停用', async () => {
     const { db, schema } = database;

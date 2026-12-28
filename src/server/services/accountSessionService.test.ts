@@ -225,6 +225,32 @@ describe('管理端会话保存与初始化', () => {
     expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled: kind !== '已停用' }]);
   });
 
+  it.each(['只有占位', '已有可用', '手动停用', '模型发现补全'] as const)('首次验证没有默认 Key，后台清单只返回掩码（%s）', async (kind) => {
+    const { db, schema } = database;
+    mocks.balance.mockResolvedValueOnce({ balance: 1 });
+    const saved = await accounts.createAccount({ ...createBody(), skipModelFetch: kind !== '模型发现补全' });
+    const accountId = saved.accountId;
+    const key = 'sk-fixture-secret-tail';
+    mocks.getApiTokens.mockResolvedValueOnce([{ name: 'default', key: 'sk-fix***tail', enabled: true }]);
+    if (kind === '已有可用' || kind === '手动停用') {
+      await db.insert(schema.accountTokens).values({ accountId, name: 'default', token: key, enabled: kind === '已有可用' }).run();
+    } else if (kind === '模型发现补全') {
+      mocks.models.mockImplementationOnce(async () => {
+        await (await import('./accountTokenService.js')).syncTokensFromUpstream(accountId, [{ name: 'default', key }], 1);
+        return { status: 'success', refreshed: true };
+      });
+    }
+    const [options, initialize] = mocks.queue.mock.calls[0];
+    const result = await initialize();
+    const warning = kind === '只有占位';
+    expect(result.initialization).toEqual(warning ? { status: 'failed', failedSteps: ['tokens'] } : { status: 'completed' });
+    expect(options.warningMessage({ result })).toEqual(warning ? expect.stringContaining('默认令牌未保存') : '');
+    expect(JSON.stringify(result)).not.toContain('secret');
+    const enabled = kind === '已有可用' || kind === '模型发现补全';
+    expect(await db.select().from(schema.accounts).get()).toMatchObject({ id: accountId, apiToken: enabled ? key : null });
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled, isDefault: enabled }]);
+  });
+
   it('停用换绑时，站点只返回掩码也会报告令牌失败，不把占位写成账号默认 Key', async () => {
     const { db, schema } = database;
     const account = await fixture('disabled');

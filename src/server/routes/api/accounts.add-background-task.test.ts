@@ -158,12 +158,18 @@ describe('accounts background initialization', () => {
     }
   });
 
-  it.each([true, false])('只有打码的 Key 时，任务和事件提示在原连接上恢复（余额已刷新 %s）', async (balance) => {
+  it.each([
+    { source: '验证', balance: true },
+    { source: '验证', balance: false },
+    { source: '后台清单', balance: true },
+  ])('仅在$source取得打码 Key，任务和事件提示在原连接上恢复（余额已刷新 $balance）', async ({ source, balance }) => {
     const site = await db.insert(schema.sites).values({
       name: 'Session Site', url: 'http://127.0.0.1:8000', platform: 'new-api',
     }).returning().get();
-    verifyTokenMock.mockResolvedValue({ tokenType: 'session', apiToken: 'sk-masked-secret***tail' });
-    getApiTokensMock.mockResolvedValue([]);
+    const key = 'sk-masked-secret***tail';
+    verifyTokenMock.mockResolvedValue({ tokenType: 'session', ...(source === '验证' && { apiToken: key }) });
+    getApiTokensMock.mockResolvedValue(source === '验证' ? [] : [{ name: 'default', key }]);
+    syncTokensFromUpstreamMock.mockResolvedValue({ maskedPending: 1, defaultTokenId: null });
     if (balance) refreshBalanceMock.mockResolvedValue({ balance: 1 });
     else refreshBalanceMock.mockRejectedValue(new Error('balance-secret'));
     const response = await app.inject({

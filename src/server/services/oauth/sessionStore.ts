@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, webcrypto } from 'node:crypto';
 import type { OAuthSessionEvent, OAuthSessionSnapshot } from '../../../shared/oauthSession.js';
 import { nowIso } from '../../shared/dateTime.js';
 import type { OAuthProviderExchangeResult } from './providers.js';
@@ -41,6 +41,49 @@ export type OAuthSessionRecord = SessionInput & Partial<Success> & {
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const byState = new Map<string, OAuthSessionRecord>();
 const byId = new Map<string, OAuthSessionRecord>();
+
+export type OauthRecovery = {
+  accountId: number;
+  identityRevision: number;
+  identityFingerprint: string;
+  created: boolean;
+  sessionInvalid: boolean;
+};
+
+// 旧管理端遇到 404 就会停止轮询。只为已进入保存阶段的回调保留进度和恢复结果，
+// 不保存 state 原文、回调参数或会话对象。授权、回填和确认仍只查 byState / byId。
+type CallbackProgress = Pick<OAuthSessionRecord, 'provider' | 'createdAt' | 'updatedAt'> & {
+  recovery?: OauthRecovery;
+  expiresAt?: number;
+};
+const callbackProgress = new Map<string, CallbackProgress>();
+
+function progressKey(state: string) {
+  return createHash('sha256').update(state).digest('hex');
+}
+
+export function trackOauthCallback(session: OAuthSessionRecord) {
+  if (session.intent || session.provider !== 'codex' || session.identityChange) return;
+  const { provider, createdAt, updatedAt } = session;
+  const key = progressKey(session.state);
+  const pending = { provider, createdAt, updatedAt };
+  callbackProgress.set(key, pending);
+  return (recovery?: OauthRecovery) => {
+    if (callbackProgress.get(key) !== pending) return;
+    if (!recovery) callbackProgress.delete(key);
+    else callbackProgress.set(key, { ...pending, updatedAt: nowIso(), recovery, expiresAt: Date.now() + SESSION_TTL_MS });
+  };
+}
+
+function currentProgress(key: string) {
+  const result = callbackProgress.get(key);
+  if (result?.expiresAt === undefined || result.expiresAt > Date.now()) return result;
+  callbackProgress.delete(key);
+}
+
+export function getOauthCallbackProgress(state: string) {
+  return currentProgress(progressKey(state));
+}
 
 type Subscription = {
   send(event: OAuthSessionEvent): void;
@@ -91,6 +134,7 @@ function current(record: OAuthSessionRecord | undefined) {
 
 export function createOauthSession(input: SessionInput): OAuthSessionRecord {
   for (const record of byId.values()) current(record);
+  for (const key of callbackProgress.keys()) currentProgress(key);
   const createdAt = nowIso();
   const record: OAuthSessionRecord = {
     ...input, status: 'pending', revision: 1, sessionId: randomUUID(),
@@ -120,7 +164,7 @@ export function getOauthSessionSnapshot(sessionId: string) {
 type Transition =
   | { status: 'prepared'; preparedExchange: OAuthProviderExchangeResult }
   | ({ status: 'success' } & Success)
-  | { status: 'error'; error: string; failureCode: FailureCode; accountId?: number };
+  | { status: 'error'; error: string; failureCode: FailureCode };
 
 function transition(state: string, next: Transition) {
   const record = getOauthSession(state);
@@ -147,8 +191,8 @@ export function markOauthSessionSuccess(state: string, { accountId, siteId, iden
   return transition(state, { status: 'success', accountId, siteId, identityRevision });
 }
 
-export function markOauthSessionError(state: string, error: string, failureCode: FailureCode = 'authorization_failed', accountId?: number) {
-  return transition(state, { status: 'error', failureCode, error: error.trim() || 'OAuth 授权失败', accountId });
+export function markOauthSessionError(state: string, error: string, failureCode: FailureCode = 'authorization_failed') {
+  return transition(state, { status: 'error', failureCode, error: error.trim() || 'OAuth 授权失败' });
 }
 
 /** 每位观察者有独立的发送队列。取消只停止观察，不中断已发出的授权请求。 */
@@ -214,4 +258,5 @@ export function shutdownOauthSessions() {
   }
   byId.clear();
   byState.clear();
+  callbackProgress.clear();
 }

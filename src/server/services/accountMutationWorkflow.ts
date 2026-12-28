@@ -155,9 +155,11 @@ export async function convergeAccountMutation(input: {
     }
   }
 
-  // 站点只给了占位时，同步、模型发现或用户手动补全都可能已经提供了可用令牌。
-  // 如果完整令牌写入抛错，即使后来选出了其他令牌也要报告原错误。
-  if (maskedDefault) {
+  // 首次验证可能没读到 Key，直到后台同步才拿到占位。已匹配到手动停用的完整令牌不属于待补全。
+  // 模型发现或用户可能已补全，按最终可用令牌判断。完整令牌的写入错误仍单独报告。
+  const needsCompleteToken = maskedDefault
+    || (input.initializing && !preferredApiToken?.trim() && (result.tokenSync?.maskedPending ?? 0) > 0);
+  if (needsCompleteToken) {
     const fallback = await runStep('getPreferredAccountToken', () => getPreferredAccountToken(input.accountId));
     result.defaultTokenId = fallback?.token.trim()
       && (expectedIdentityRevision === undefined || fallback.accountIdentityRevision === expectedIdentityRevision)
@@ -165,7 +167,7 @@ export async function convergeAccountMutation(input: {
   }
   return {
     ...result,
-    defaultTokenSaveFailed: maskedDefault
+    defaultTokenSaveFailed: needsCompleteToken
       ? result.defaultTokenId === null
       : Boolean(preferredApiToken?.trim()) && !defaultTokenSaveCompleted,
     ...(balanceWarning && { balanceWarning }),
