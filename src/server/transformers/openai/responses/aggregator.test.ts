@@ -199,6 +199,56 @@ describe('serializeConvertedResponsesEvents', () => {
     ]);
   });
 
+  it('空终帧按到达顺序排空连续待确认的消息', () => {
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'B' },
+      { type: 'response.output_text.delta', item_id: 'c', delta: 'C' },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'ABC', output: [
+      { id: 'msg_0', content: [{ text: 'A' }] },
+      { id: 'b', content: [{ text: 'B' }] },
+      { id: 'c', content: [{ text: 'C' }] },
+    ] } });
+    expect(events.filter((e) => e.type === 'response.output_text.delta').map((e) => e.delta)).toEqual(['A', 'B', 'C']);
+  });
+
+  it.each(['AB', 'B'])('工具和进度事件不越过待确认的正文，完成快照为 %s', (text) => {
+    const tool = { type: 'function_call', id: 'tool', name: 'read', call_id: 'call', arguments: '{}' };
+    const messages = text === 'AB'
+      ? [{ id: 'msg_0', content: [{ text }] }]
+      : [{ id: 'msg_0', content: [{ text: 'A' }] }, { id: 'b', content: [{ text }] }];
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A', sequence_number: 1 },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'B', sequence_number: 2 },
+      { type: 'response.in_progress', sequence_number: 3 },
+      { type: 'response.output_item.added', output_index: 1, item: tool, sequence_number: 4 },
+      { type: 'response.output_text.done', item_id: 'b', text, sequence_number: 5 },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.map((e) => e.sequence_number).filter(Boolean)).toEqual([1, 2, 3, 4, 5]);
+    expect(events.find((e) => e.sequence_number === 4)).toMatchObject({ output_index: messages.length, item: { id: tool.id } });
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'AB', output: [...messages, { id: tool.id }] } });
+  });
+
+  it('确认同一消息时只比较它自己的增量，交错的另一条消息保持原位', () => {
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'B' },
+      { type: 'response.output_text.delta', item_id: 'c', delta: 'C' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'D' },
+      { type: 'response.output_item.done', item_id: 'b', item: {
+        type: 'message', content: [{ type: 'output_text', text: 'ABD' }],
+      } },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.filter((e) => e.type === 'response.output_text.delta').map((e) => e.delta)).toEqual(['A', 'B', 'C', 'D']);
+    expect(events.at(-1)).toMatchObject({ response: { output: [
+      { id: 'msg_0', content: [{ text: 'ABD' }] }, { id: 'c', content: [{ text: 'C' }] },
+    ] } });
+  });
+
   it.each([
     { source: 'output_text.done', idFirst: false, withDelta: false },
     { source: 'output_item.done', idFirst: false, withDelta: true },
@@ -354,7 +404,7 @@ describe('serializeConvertedResponsesEvents', () => {
     ]);
   });
 
-  it('失败入口在交付暂存正文前读取原生失败快照，保留错误和序号', () => {
+  it.each(['response.failed', 'error', 'response'])('失败入口在交付暂存正文前读取 %s 快照，保留错误和原生序号', (source) => {
     const state = createOpenAiResponsesAggregateState('test');
     const streamContext = createStreamTransformContext('test');
     const usage = { promptTokens: 1, completionTokens: 2, totalTokens: 3 };
@@ -366,11 +416,12 @@ describe('serializeConvertedResponsesEvents', () => {
     }
     const item = { type: 'message', id: 'late', content: [{ type: 'output_text', text: 'Hello World' }] };
     const error = { message: 'interrupted' };
-    const events = parseSsePayloads(failResponsesStream(state, streamContext, usage, {
-      type: 'response.failed', sequence_number: 9, response: { status: 'failed', error, output: [item] },
-    }));
+    const response = { object: 'response', status: 'failed', error, output: [item] };
+    const payload = source === 'response' ? response : source === 'error'
+      ? { type: source, response, error } : { type: source, sequence_number: 9, response };
+    const events = parseSsePayloads(failResponsesStream(state, streamContext, usage, payload));
     expect(events.at(-1)).toMatchObject({
-      type: 'response.failed', sequence_number: 9,
+      type: 'response.failed', ...(source === 'response.failed' && { sequence_number: 9 }),
       response: { status: 'failed', error, output_text: 'Hello World', output: [{ ...item, id: 'msg_0' }] },
     });
   });

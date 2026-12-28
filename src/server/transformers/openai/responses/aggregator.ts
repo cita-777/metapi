@@ -37,6 +37,7 @@ type ResponsesUsageSummary = {
 const emptyArgumentsPlaceholder = Symbol('responses.function_call.empty_arguments');
 type AggregateOutputItem = Record<string, unknown> & { [emptyArgumentsPlaceholder]?: true };
 type AggregateOutputMetaCarrier = AggregateOutputItem & { [key: symbol]: true | undefined };
+type SparseText = { id: string; index: number; first: number };
 
 const generatedMessageId = Symbol('responses.message.generated_id');
 const outputTextDoneMarker = Symbol('responses.output_text.done');
@@ -57,7 +58,7 @@ export type OpenAiResponsesAggregateState = {
   unboundTextIndices: Set<number>;
   unindexedTextIndices: Set<number>;
   textIndexAliases?: Map<number, number>;
-  pendingText?: { id: string; index: number; first: number; frames: Record<string, unknown>[] };
+  pendingText?: SparseText & { frames: Record<string, unknown>[] };
   reasoningIndexById: Record<string, number>;
   functionIndexById: Record<string, number>;
   customToolIndexById: Record<string, number>;
@@ -696,31 +697,68 @@ function mergeImageGenerationFields(
   }
 }
 
-// 第二种标识出现时先独立暂存。过早发送 added 无法撤销，交错的增量也必须按原顺序交付。
-function deferSparseText(state: OpenAiResponsesAggregateState, payload: Record<string, unknown>): boolean {
-  if (state.pendingText && payload.type === 'response.in_progress') {
-    state.pendingText.frames.push(payload);
-    return true;
-  }
-  if (!opensOutputText(payload)) return false;
+function sparseTextCandidate(state: OpenAiResponsesAggregateState, payload: Record<string, unknown>): SparseText | undefined {
+  if (!opensOutputText(payload)) return;
   const id = asTrimmedString(payload.item_id);
   const index = typeof payload.output_index === 'number' ? payload.output_index : undefined;
-  if ((id && index !== undefined) || (!id && index === undefined)) return false;
-  if (!state.pendingText) {
-    if (id && state.outputIndexById[id] === undefined) {
-      const first = unboundResponsesTextIndex(state.unboundTextIndices);
-      if (first !== undefined) state.pendingText = { id, index: first, first, frames: [] };
-    } else if (index !== undefined) {
-      const first = unboundResponsesTextIndex(state.unindexedTextIndices);
-      if (first !== undefined && (first === index || !state.outputItems[index])) {
-        state.pendingText = { id: asTrimmedString(state.outputItems[first]?.id), index, first, frames: [] };
-      }
+  if (id && index === undefined && state.outputIndexById[id] === undefined) {
+    const first = unboundResponsesTextIndex(state.unboundTextIndices);
+    if (first !== undefined) return { id, index: first, first };
+  } else if (!id && index !== undefined && !state.textIndexAliases?.has(index)) {
+    const first = unboundResponsesTextIndex(state.unindexedTextIndices);
+    if (first !== undefined && (first === index || !state.outputItems[index])) {
+      return { id: asTrimmedString(state.outputItems[first]?.id), index, first };
     }
   }
-  const pending = state.pendingText;
-  if (!pending || (pending.id !== id && pending.index !== index)) return false;
-  pending.frames.push(payload);
-  return true;
+}
+
+function outputEventItemId(payload?: Record<string, unknown>): string {
+  return asTrimmedString(payload?.item_id ?? (isRecord(payload?.item) ? payload.item.id : undefined));
+}
+
+function resolvesSparseText(pending: SparseText, payload?: Record<string, unknown>): boolean {
+  if (!payload || payload.type === 'response.completed'
+    || payload.type === 'response.incomplete' || payload.type === 'response.failed') return true;
+  const id = outputEventItemId(payload);
+  return (id === pending.id || payload.output_index === pending.index)
+    && ((!!id && typeof payload.output_index === 'number')
+      || payload.type === 'response.output_text.done' || payload.type === 'response.output_item.done');
+}
+
+function bindSparseText(
+  state: OpenAiResponsesAggregateState, { first, id, index }: SparseText,
+  frames: Record<string, unknown>[], start: number, end: number, payload?: Record<string, unknown>,
+): boolean {
+  const eventId = outputEventItemId(payload);
+  let together = eventId === id && payload?.output_index === index;
+  const single = eventId ? eventId === id && payload?.output_index == null : payload?.output_index === index;
+  const contentIndex = typeof frames[start].content_index === 'number' ? frames[start].content_index : 0;
+  let snapshot: unknown;
+  if (single && payload?.type === 'response.output_text.done') snapshot = payload.text;
+  if (single && payload?.type === 'response.output_item.done' && isRecord(payload.item)) {
+    snapshot = messageText(payload.item, contentIndex);
+  }
+  if (isRecord(payload?.response) && Array.isArray(payload.response.output)) {
+    const message = payload.response.output.find((entry) => isRecord(entry) && entry.type === 'message' && entry.id === id);
+    snapshot = messageText(message, contentIndex);
+  }
+  const prefix = messageText(state.outputItems[first], contentIndex);
+  if (!together && prefix && typeof snapshot === 'string' && snapshot.startsWith(prefix)) {
+    const deltas = frames.slice(start, end).filter((frame) =>
+      frame.type === 'response.output_text.delta' && (frame.content_index ?? 0) === contentIndex
+      && (asTrimmedString(frame.item_id) === id || frame.output_index === index));
+    together = snapshot.startsWith(deltas.map((frame) => frame.delta).join(''), prefix.length);
+  }
+  // 仅带 ID 的消息可能先占用了同号槽位；若是两条消息，给后到的下标另开一项。
+  const separateIndex = state.unindexedTextIndices.has(first) && first === index ? state.outputItems.length : index;
+  const target = together ? first : separateIndex;
+  if (target !== index) (state.textIndexAliases ??= new Map()).set(index, target);
+  if (together) {
+    state.outputIndexById[id] = first;
+    state.unboundTextIndices.delete(first);
+    state.unindexedTextIndices.delete(first);
+  }
+  return together;
 }
 
 function flushSparseText(
@@ -730,37 +768,27 @@ function flushSparseText(
   payload?: Record<string, unknown>,
 ): string[] {
   const pending = state.pendingText;
-  if (!pending) return [];
-  const { first, id, index, frames } = pending;
-  const item = isRecord(payload?.item) ? payload.item : undefined;
-  const eventId = asTrimmedString(payload?.item_id ?? item?.id);
-  const terminal = payload?.type === 'response.completed'
-    || payload?.type === 'response.incomplete' || payload?.type === 'response.failed';
-  if (payload && !terminal && eventId !== id && payload.output_index !== index) return [];
+  if (!pending || !resolvesSparseText(pending, payload)) return [];
   delete state.pendingText;
-  const paired = eventId === id && payload?.output_index === index;
-  const single = eventId ? eventId === id && payload?.output_index == null : payload?.output_index === index;
-  const contentIndex = typeof frames[0]?.content_index === 'number' ? frames[0].content_index : 0;
-  let snapshot: unknown;
-  if (single && payload?.type === 'response.output_text.done') snapshot = payload.text;
-  if (single && payload?.type === 'response.output_item.done') snapshot = messageText(item, contentIndex);
-  if (terminal && isRecord(payload.response) && Array.isArray(payload.response.output)) {
-    const message = payload.response.output.find((entry) => isRecord(entry) && entry.type === 'message' && entry.id === id);
-    snapshot = messageText(message, contentIndex);
+  const lines: string[] = [];
+  const { frames } = pending;
+  // 逐帧重放。后续消息可以由队内的配对事件确认，也可以由同一个终帧排空。
+  for (const [start, frame] of frames.entries()) {
+    const candidate = start === 0 ? pending : sparseTextCandidate(state, frame);
+    if (candidate) {
+      let end = start + 1;
+      while (end < frames.length && !resolvesSparseText(candidate, frames[end])) end++;
+      const evidence = frames[end] ?? payload;
+      if (!resolvesSparseText(candidate, evidence)) {
+        state.pendingText = { ...candidate, frames: frames.slice(start) };
+        break;
+      }
+      const together = bindSparseText(state, candidate, frames, start, end, evidence);
+      if (together && frame.type === 'response.content_part.added') continue;
+    }
+    lines.push(...applyOriginalResponsesPayload(state, String(frame.type), frame, context, usage));
   }
-  const prefix = messageText(state.outputItems[first], contentIndex);
-  const together = paired || (prefix && typeof snapshot === 'string'
-    && snapshot.startsWith(prefix + frames.map((frame) => frame.delta).join('')));
-  // 仅带 ID 的消息可能先占用了同号槽位；若是两条消息，给后到的下标另开一项。
-  const separateIndex = state.unindexedTextIndices.has(first) && first === index ? state.outputItems.length : index;
-  const target = together ? first : separateIndex;
-  if (target !== index) (state.textIndexAliases ??= new Map()).set(index, target);
-  return frames.flatMap((frame) => {
-    if (together && frame.type === 'response.content_part.added') return [];
-    const resolved = together && frame.type === 'response.output_text.delta'
-      ? { ...frame, output_index: first, item_id: id } : frame;
-    return applyOriginalResponsesPayload(state, String(frame.type), resolved, context, usage);
-  });
+  return lines;
 }
 
 function finishFunctionArguments(item: AggregateOutputItem) {
@@ -780,12 +808,14 @@ function applyOriginalResponsesPayload(
     case 'response.output_item.added':
     case 'response.output_item.done': {
       const item = cloneRecord(payload.item) || {};
-      const outputIndex = resolveOutputIndex(state, item.type === 'message'
-        ? messageOutputIndex(state, asTrimmedString(item.id), payload.output_index,
+      const itemType = asTrimmedString(item.type).toLowerCase();
+      const id = outputEventItemId(payload);
+      // 先到的无下标正文可能已占用工具声明的下标，后续事件沿用实际分配的位置。
+      const outputIndex = resolveCompatibleOutputIndex(state, itemType, itemType === 'message'
+        ? messageOutputIndex(state, id, payload.output_index,
           eventType === 'response.output_item.done' ? messageText(item) : undefined)
-        : payload.output_index, item.id);
+        : state.outputIndexById[id] ?? payload.output_index, id);
       if (Object.keys(item).length > 0) {
-        const itemType = asTrimmedString(item.type).toLowerCase();
         if (itemType === 'reasoning') {
           const reasoningState = ensureReasoningItem(state, item.id, outputIndex);
           const preservedSummary = !Array.isArray(item.summary) || item.summary.length === 0
@@ -865,7 +895,7 @@ function applyOriginalResponsesPayload(
           : []),
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
-          ...(stored?.type === 'message' && { output_index: outputIndex }),
+          ...((stored?.type === 'message' || typeof payload.output_index === 'number') && { output_index: outputIndex }),
           item: state.outputItems[outputIndex] ?? payload.item,
         }),
       ];
@@ -1348,11 +1378,14 @@ export function serializeConvertedResponsesEvents(input: {
 
   if (event.responsesEventType && event.responsesPayload) {
     state.nativeResponses = true;
-    if (deferSparseText(state, event.responsesPayload)) return [];
-    return [
-      ...flushSparseText(state, streamContext, usage, event.responsesPayload),
-      ...applyOriginalResponsesPayload(state, event.responsesEventType, event.responsesPayload, streamContext, usage),
-    ];
+    const lines = flushSparseText(state, streamContext, usage, event.responsesPayload);
+    if (!state.pendingText) {
+      const candidate = sparseTextCandidate(state, event.responsesPayload);
+      if (candidate) state.pendingText = { ...candidate, frames: [] };
+    }
+    if (state.pendingText) state.pendingText.frames.push(event.responsesPayload);
+    else lines.push(...applyOriginalResponsesPayload(state, event.responsesEventType, event.responsesPayload, streamContext, usage));
+    return lines;
   }
 
   // 累计快照在归一化时已补差。这里的增量即使与上一段重叠也要完整追加。
@@ -1482,7 +1515,13 @@ export function failResponsesStream(
 ): string[] {
   if (state.failed) return [];
   const errorPayload = cloneRecord(payload);
-  const failedFrame = errorPayload?.type === 'response.failed' ? errorPayload : undefined;
+  // 整包失败直接返回响应对象，流式错误则可能把同一份快照放在 response 中。
+  const response = cloneRecord(errorPayload?.response) ?? (
+    errorPayload?.object === 'response' || errorPayload?.status === 'failed' || Array.isArray(errorPayload?.output)
+      ? errorPayload : null
+  );
+  const failedFrame = errorPayload?.type === 'response.failed' ? errorPayload
+    : response ? { type: 'response.failed', response } : undefined;
   const pendingLines = flushSparseText(state, streamContext, usage, failedFrame);
   if (state.nativeResponses && typeof failedFrame?.sequence_number === 'number') {
     return [
@@ -1491,11 +1530,6 @@ export function failResponsesStream(
       serializeDone(),
     ];
   }
-  // 整包失败直接返回响应对象，流式错误则可能把同一份快照放在 response 中。
-  const response = cloneRecord(errorPayload?.response) ?? (
-    errorPayload?.object === 'response' || errorPayload?.status === 'failed' || Array.isArray(errorPayload?.output)
-      ? errorPayload : null
-  );
   mergeUsageExtras(state, response?.usage ?? errorPayload?.usage);
   hydrateStateFromTerminalResponseOutput(state, response);
   const message = getResponsesStreamFailureMessage(errorPayload);

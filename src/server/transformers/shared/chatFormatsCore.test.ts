@@ -56,6 +56,44 @@ describe('chatFormatsCore inline think parsing', () => {
     expect(events.map((event) => event.contentDelta).filter(Boolean)).toEqual([...parts, '!']);
   });
 
+  it.each([
+    { status: 'completed', id: 'msg', expected: '!' },
+    { status: 'incomplete', id: 'msg', expected: '!' },
+    { status: 'completed', id: 'other', expected: 'Hello!' },
+    { status: 'completed', id: '', expected: 'Hello!' },
+    { status: 'completed', id: '', output_text: 'Hello!', expected: '!' },
+  ])('仅有下标的完成快照等待 $status 确认归属，ID=$id，扁平正文=$output_text', ({ status, id, output_text, expected }) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', id, content: [{ type: 'output_text', text: 'Hello!' }] };
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_text.done', output_index: 0, text: 'Hello!' },
+      { type: 'response.' + status, response: { output: id ? [item] : [], output_text } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta)).toEqual(['Hello', undefined, expected]);
+  });
+
+  it.each(['msg', 'other'])('仅有下标的 output_item.done 在配对事件确认 ID 为 %s 时交付一次', (id) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', content: [{ type: 'output_text', text: 'Hello!' }] };
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id, content: [] } },
+      { type: 'response.completed', response: { output: [{ ...item, id }] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta)).toEqual(['Hello', undefined, id === 'msg' ? '!' : 'Hello!', undefined]);
+  });
+
+  it('仅有下标的完成快照没有匹配的正文前缀时立即交付', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_text.done', output_index: 0, text: 'World' },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta)).toEqual(['Hello', 'World']);
+  });
+
   it('交错的正文仅在扁平终帧确认时，按实际到达顺序补差', () => {
     const context = createStreamTransformContext('test');
     const events = [

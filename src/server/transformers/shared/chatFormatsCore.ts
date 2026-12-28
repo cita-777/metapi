@@ -56,6 +56,7 @@ export type StreamTransformContext = {
   responsesText: Map<string | number, ResponsesTextPart>;
   nextResponsesTextSeq: number;
   unboundTextIndices?: Set<number>;
+  pendingTextSnapshots?: Map<number, string>;
   responsesReasoningByIndex: Record<number, string>;
   thinkTagParser: ThinkTagParserState;
   chatChoiceIndex?: number;
@@ -597,17 +598,24 @@ function joinResponsesFragments(parts: ResponsesTextPart[]): string {
 }
 
 function responsesTextDelta(
-  context: StreamTransformContext, text: string, itemId: unknown, index: number, incremental = false,
+  context: StreamTransformContext, text: string, itemId: unknown, index: number,
+  source: 'delta' | 'done' | 'snapshot' = 'snapshot',
 ): string {
   let id = asTrimmedString(itemId);
   const key = index >= 0 ? index : id || 0;
   const parts = context.responsesText;
   const unbound = context.unboundTextIndices;
   let part = (id ? parts.get(id) : undefined) ?? parts.get(key);
+  // 前缀相同不能证明是同一条消息。只暂存尚未交付的下标快照，等配对或终帧确认。
+  if (source === 'done' && !id && index >= 0 && (!part || (!part.text && unbound?.has(index)))
+    && [...parts.values()].some((entry) => entry.index === undefined && entry.text && text.startsWith(entry.text))) {
+    (context.pendingTextSnapshots ??= new Map()).set(index, text);
+    return '';
+  }
   // 只有下标的增量与只有 ID 的增量也可能属于不同消息。等两者同时出现，
   // 或完整快照证实唯一未绑定的前缀后，再把两段已交付的正文合在一起补差。
   const paired = !!id && index >= 0;
-  if (unbound?.size && (paired || !incremental)) {
+  if (unbound?.size && (paired || source !== 'delta')) {
     const candidate = unboundResponsesTextIndex(unbound, index);
     const prefix = candidate !== undefined ? parts.get(candidate) : undefined;
     let alias = id;
@@ -638,7 +646,14 @@ function responsesTextDelta(
     }
   }
   parts.set(key, part);
-  const delta = incremental ? text : computeNovelResponsesDelta(part.text, text);
+  let delta = source === 'delta' ? text : computeNovelResponsesDelta(part.text, text);
+  const snapshot = paired && context.pendingTextSnapshots?.get(index);
+  if (snapshot) {
+    context.pendingTextSnapshots?.delete(index);
+    const missing = computeNovelResponsesDelta(part.text, snapshot);
+    if (missing.startsWith(delta)) delta = missing;
+    else if (!delta.startsWith(missing)) delta = missing + delta;
+  }
   part.text += delta;
   if (delta && (part.index === undefined || context.unboundTextIndices?.has(part.index))) {
     (part.fragments ??= []).push({ seq: context.nextResponsesTextSeq++, text: delta });
@@ -648,32 +663,38 @@ function responsesTextDelta(
 
 function terminalResponsesTextDelta(response: Record<string, unknown>, context: StreamTransformContext): string {
   const deltas: string[] = [];
+  const pending = context.pendingTextSnapshots;
   if (Array.isArray(response.output)) {
     for (const [position, item] of response.output.entries()) {
       if (!isRecord(item) || item.type !== 'message') continue;
       const text = extractResponsesItemText(item);
-      if (!text) continue;
-      // 稀疏终帧的数组位置不是显式下标，已知 ID 仍需用正文确认别名。
+      // 终帧的位置可以确认暂存快照，但不能覆盖此前已绑定的下标。
       const id = asTrimmedString(item.id);
+      const named = context.responsesText.get(id);
       const indexed = context.responsesText.get(position);
-      const matches = !id || (!context.responsesText.has(id) && (!indexed || text.startsWith(indexed.text)));
+      const matches = !id || (pending?.has(position) && named?.index === undefined)
+        || (!named && (!indexed || text.startsWith(indexed.text)));
       const index = extractResponsesOutputIndex(item, matches ? position : -1);
+      if (!text && !pending?.has(index)) continue;
       deltas.push(responsesTextDelta(context, text, item.id, index));
     }
   }
-  if (deltas.length) return deltas.join('');
-
-  const text = parseResponsesOutputText(response);
-  if (!text) return '';
+  const text = deltas.length ? '' : parseResponsesOutputText(response);
+  // 终帧未列出该项，且扁平正文也没有确认快照时，保留这条独立消息。
+  for (const [index, snapshot] of pending ?? []) {
+    if (!text.startsWith(snapshot)) deltas.push(responsesTextDelta(context, snapshot, undefined, index));
+  }
+  pending?.clear();
+  if (!text) return deltas.join('');
   const parts = [...new Set(context.responsesText.values())];
   if (parts.every((part) => part.index !== undefined)) {
     parts.sort((a, b) => a.index! - b.index!);
   } else if (parts.every((part) => part.fragments)) {
     // 扁平终帧没有标识可供绑定，只在它确认到达顺序时才按该顺序补差。
     const combined = joinResponsesFragments(parts);
-    if (text.startsWith(combined)) return text.slice(combined.length);
+    if (text.startsWith(combined)) return deltas.join('') + text.slice(combined.length);
   }
-  return computeNovelResponsesDelta(parts.map((part) => part.text).join(''), text);
+  return deltas.join('') + computeNovelResponsesDelta(parts.map((part) => part.text).join(''), text);
 }
 
 function rememberResponsesToolCallIndex(
@@ -1470,13 +1491,15 @@ function parseUpstreamStreamEvent(
   }
 
   const type = typeof payload.type === 'string' ? payload.type : '';
-  if (type.startsWith('response.output_text')) {
+  if (type.startsWith('response.output_text') || (type.startsWith('response.content_part.')
+    && payload.item_id && context.pendingTextSnapshots?.has(extractResponsesOutputIndex(payload, -1)))) {
     const outputIndex = extractResponsesOutputIndex(payload, -1);
     const rawText = typeof payload.delta === 'string'
       ? payload.delta
       : (typeof (payload as any).text === 'string' ? (payload as any).text : '');
     // .done 和 .completed 会重新携带标签。先在原文上补差，只把新增的字符交给解析器。
-    const delta = responsesTextDelta(context, rawText, payload.item_id, outputIndex, type !== 'response.output_text.done');
+    const delta = responsesTextDelta(context, rawText, payload.item_id, outputIndex,
+      type === 'response.output_text.done' ? 'done' : 'delta');
     const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
       contentDelta: parsed.content || undefined,
@@ -1509,7 +1532,7 @@ function parseUpstreamStreamEvent(
 
   if (type === 'response.incomplete') {
     const responsePayload = isNonNullObject(payload.response) ? payload.response : null;
-    const delta = responsePayload ? terminalResponsesTextDelta(responsePayload, context) : '';
+    const delta = terminalResponsesTextDelta(responsePayload ?? {}, context);
     const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
       ...(parsed.content ? { contentDelta: parsed.content } : {}),
@@ -1543,7 +1566,8 @@ function parseUpstreamStreamEvent(
     }
     if (item.type === 'message') {
       const fullText = extractResponsesItemText(item);
-      const novelDelta = responsesTextDelta(context, fullText, item.id, extractResponsesOutputIndex(payload, -1));
+      const novelDelta = responsesTextDelta(context, fullText, item.id ?? payload.item_id, extractResponsesOutputIndex(payload, -1),
+        type === 'response.output_item.done' ? 'done' : 'snapshot');
       const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
         role: item.role === 'assistant' ? 'assistant' : undefined,
