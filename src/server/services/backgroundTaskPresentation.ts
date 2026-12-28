@@ -5,12 +5,17 @@ import { isCredentialHeader } from '../shared/headers.js';
 type Result = BackgroundTaskSnapshot['result'];
 
 // 面板令牌可嵌在任意报错文本中，不能只对整段文字做等值校验。
-const credentialValue = /nap_[0-9A-Za-z]{43}|\bbearer\s+\S|\b(?:sk-|sess-|eyJ[\w-]+\.|AIza)[\w.-]+/i;
+const credentialValue = /nap_[0-9A-Za-z]{43}|\bbearer\s+\S|\b(?:sk-|sess-|AIza)[\w.-]/i;
 const credentialAssignment = /(?:\b(?:auth(?:orization)?|(?:api)?key|(?:access|refresh|auth|jwt)?token|jwt|password|passwd|secret|cookie|session(?:[- ]?id)?|credentials?)(?:[- ]?(?:header|value))?|密钥|令牌)['"]?\s*[:=：]/i;
 const diagnosticPayload = /:\/\/|failed query:|params:/i;
 
 function isSensitiveText(text: string): boolean {
   if (credentialValue.test(text) || diagnosticPayload.test(text)) return true;
+  // 同一段里的 eyJ 前缀共享结束位置。先匹配完整段再检查点号，缺少点号时也只扫描一次。
+  for (const match of text.matchAll(/\beyJ[\w-]+/gi)) {
+    const end = match.index + match[0].length;
+    if (text[end] === '.' && /[\w.-]/.test(text.charAt(end + 1))) return true;
+  }
   // Authorization 头由下方的赋值规则覆盖。单独出现的 Basic 也可能是套餐名，只遮住编码后的用户名和口令。
   for (const [, encoded] of text.matchAll(/\bbasic\s+([a-z0-9+/]+={0,2})/gi)) {
     if (Buffer.from(encoded, 'base64').includes(':')) return true;

@@ -6,6 +6,7 @@ import {
   type BackgroundTaskEvent,
 } from '../../shared/backgroundTaskEvents.js';
 import { BackgroundTaskSubscriptions } from './backgroundTaskSubscriptions.js';
+import { taskErrorText } from './backgroundTaskPresentation.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { record, notify } = vi.hoisted(() => ({ record: vi.fn(), notify: vi.fn() }));
@@ -307,12 +308,12 @@ describe('任务快照与补发', () => {
 });
 
 describe('服务端等待与释放', () => {
-  it('等待期间没有周期读取和计时器，旧轮询间隔参数仍可传入', async () => {
+  it('等待只有一个截止计时器，没有周期读取，旧轮询间隔参数仍可传入', async () => {
     const gate = Promise.withResolvers<boolean>();
     const { task } = startBackgroundTask(options, () => gate.promise);
     const waiting = waitForBackgroundTaskCompletion(task.id, 25);
     expect(subscriberCount()).toBe(1);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
     const reads = vi.spyOn(Map.prototype, 'get');
     await vi.advanceTimersByTimeAsync(60_000);
     const taskReads = reads.mock.calls.filter(([key]) => key === task.id);
@@ -322,6 +323,23 @@ describe('服务端等待与释放', () => {
     expect((await waiting)?.status).toBe('succeeded');
     expect(subscriberCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('默认等待沿用任务创建时的期限，日志和复用不续期，超时不取消任务或放开去重', async () => {
+    const gate = Promise.withResolvers<boolean>();
+    const { task } = startBackgroundTask(options, () => gate.promise);
+    const waiting = waitForBackgroundTaskCompletion(task.id);
+    vi.advanceTimersByTime(6 * 60 * 60 * 1000 - 1);
+    appendBackgroundTaskLog(task.id, '仍在执行');
+    const late = waitForBackgroundTaskCompletion(task.id);
+    expect(subscriberCount()).toBe(2);
+    vi.advanceTimersByTime(1);
+    expect(subscriberCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await Promise.all([waiting, late])).toEqual([null, null]);
+    expect(startBackgroundTask(options, vi.fn())).toMatchObject({ reused: true, task: { id: task.id, status: 'running' } });
+    gate.resolve(true);
+    expect((await waitForBackgroundTaskCompletion(task.id))?.status).toBe('succeeded');
   });
 
   it('超时和中止只释放各自的等待，预先中止的订阅不会收到初值', async () => {
@@ -448,6 +466,23 @@ describe('可展示的任务数据', () => {
 
 describe('后台任务的敏感值和异常边界', () => {
   const panelToken = `nap_${'aB7'.repeat(14)}X`;
+
+  it('重复的 eyJ 前缀不会反复扫描后缀，仍能发现长文本末尾的 JWT', () => {
+    const prefix = 'eyJ-'.repeat(16_000);
+    const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmaXh0dXJlIn0.' + 'A'.repeat(43);
+    const mixed = new Error(`${prefix} ${jwt}`);
+    // 只计算当前线程的 CPU 时间，避免机器负载和虚拟时钟影响断言。
+    const start = process.threadCpuUsage();
+    const safe = taskErrorText(prefix);
+    const masked = taskErrorText(mixed);
+    const { user, system } = process.threadCpuUsage(start);
+    expect(user + system).toBeLessThan(50_000);
+    expect(safe).toBe(prefix);
+    expect(masked).toBe('敏感内容已隐藏');
+    expect(taskErrorText(`${prefix}${jwt}`)).toBe('敏感内容已隐藏');
+    expect(taskErrorText('片段 EYJa.b')).toBe('敏感内容已隐藏');
+    expect(taskErrorText('eyJa.')).toBe('eyJa.');
+  });
 
   it('保留 Basic 套餐名称，同时隐藏独立的 Basic 凭据和鉴权头', async () => {
     const { task } = startBackgroundTask({

@@ -296,18 +296,27 @@ export function waitForBackgroundTaskCompletion(
   return new Promise((resolve, reject) => {
     let finished: BackgroundTask | null = null;
     let timedOut = false;
-    const timer = timeoutMs && timeoutMs > 0 ? setTimeout(() => {
-      timedOut = true;
-      unsubscribe();
-    }, timeoutMs).unref() : undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = subscriptions.observe(taskId, task => {
-      if (task && isTerminalBackgroundTask(task.status)) finished = task;
+      if (!task || isTerminalBackgroundTask(task.status)) {
+        finished = task;
+        return;
+      }
+      if (timer) return;
+      // 沿用原先任务到期时等待返回 null 的边界，避免卡住设置写队列。执行器和去重键继续保留。
+      const waitMs = timeoutMs ?? Math.max(1, task.expiresAtMs - Date.now());
+      if (waitMs > 0) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          unsubscribe();
+        }, Math.min(waitMs, 2_147_483_647)).unref();
+      }
     }, {
       signal,
       onComplete() {
         clearTimeout(timer);
         if (signal?.aborted) reject(signal.reason);
-        else if (timedOut) reject(new DOMException('等待后台任务超时', 'TimeoutError'));
+        else if (timedOut && timeoutMs !== undefined) reject(new DOMException('等待后台任务超时', 'TimeoutError'));
         else resolve(finished);
       },
     });
