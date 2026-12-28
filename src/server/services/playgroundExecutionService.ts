@@ -4,7 +4,8 @@ import { matchingConversationEndpoint } from '../proxy-core/originalContent.js';
 import { originalJsonFailure } from '../proxy-core/originalResponse.js';
 import { createOriginalStreamObserver } from '../proxy-core/originalStreamObserver.js';
 import { cancelReaderOnAbort } from '../shared/async.js';
-import { isRecord, parseRecordOrEmpty } from '../shared/values.js';
+import { isNonEmptyString, isRecord, parseRecordOrEmpty } from '../shared/values.js';
+import { hasBlockingFeedback } from '../transformers/shared/normalized.js';
 import { adminSessionSignal } from './adminCredentialService.js';
 import { AdminOperationError, parseAdminInput } from './adminOperationGuard.js';
 import { normalizeProxyEnvelope, openTestProxyResponse, readTestProxyResponse, UpstreamProxyError, type ValidatedProxyTestEnvelope } from './proxyTestService.js';
@@ -35,8 +36,12 @@ function finishedJsonStream(protocol: string, value: unknown, envelope: Validate
   if (!isRecord(value)) return false;
   if (protocol === 'responses') return value.status === 'completed' || value.status === 'incomplete';
   if (protocol === 'messages') return !!value.stop_reason;
-  if (protocol === 'gemini') return Array.isArray(value.candidates) && value.candidates.length > 0
-    && value.candidates.every((candidate) => isRecord(candidate) && !!candidate.finishReason);
+  if (protocol === 'gemini') {
+    const { candidates = [] } = value;
+    if (!Array.isArray(candidates)) return false;
+    if (!candidates.length) return hasBlockingFeedback(value.promptFeedback);
+    return candidates.every((candidate) => isRecord(candidate) && isNonEmptyString(candidate.finishReason));
+  }
   return Array.isArray(value.choices) && value.choices.length >= expectedChoices(envelope)
     && value.choices.every((choice) => isRecord(choice) && !!choice.finish_reason);
 }
@@ -74,15 +79,22 @@ async function readStream(
     }, expectedChoices(envelope));
     // 前台流逐块传送并等待下游可写，临时作业才保留最终内容供按编号读取。
     const chunks: Uint8Array[] = [];
+    let interrupted = false;
     while (true) {
-      const part = await reader.read();
+      // 只有读取异常可以沿用已确认的终帧。取消和写出失败仍须向调用方报告。
+      let part;
+      try {
+        part = await reader.read();
+      } catch {
+        interrupted = true;
+      }
       signal.throwIfAborted();
-      if (part.done) break;
+      if (!part || part.done) break;
       observer.push(part.value);
       if (write) await writeChunk(write, part.value, signal);
       else chunks.push(part.value);
     }
-    if (!observer.finish().confirmed) throw new AdminOperationError('UPSTREAM_FAILED', '流式响应已中断');
+    if (!observer.finish({ interrupted }).confirmed) throw new AdminOperationError('UPSTREAM_FAILED', '流式响应已中断');
     return {
       status: incomplete ? 'incomplete' : 'succeeded',
       result: write ? null : { raw: Buffer.concat(chunks).toString('utf8') },

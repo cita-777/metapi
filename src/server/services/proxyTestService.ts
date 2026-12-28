@@ -575,9 +575,17 @@ export async function readTestProxyResponse(
     if (reader) {
       cancelReaderOnAbort(reader, signal);
       try {
-        for (;;) { const part = await reader.read(); if (part.done) break; chunks.push(part.value); }
-      } finally { reader.releaseLock(); }
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          chunks.push(part.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
     }
+    // reader.cancel() 也会让正在等待的 read() 返回 done，不能把已读片段当成完整文件。
+    signal?.throwIfAborted();
     const mimeType = contentType.split(';')[0] || 'application/octet-stream';
     const disposition = upstream.headers.get('content-disposition') ?? '';
     const filename = disposition.match(/filename="([^"]*)"/)?.[1] ?? null;
