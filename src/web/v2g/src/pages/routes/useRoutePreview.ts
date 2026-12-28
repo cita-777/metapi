@@ -30,8 +30,25 @@ interface Answer {
   shares: ReadonlyMap<string, number> | null;
   /** 同样的权重在每条通道上值多少。 */
   rates: Rates;
+  /** 打开时可用的列表快照。收到预览结果后不再读列表里的判断。 */
+  listed?: RouteItem['decision'];
   basis?: Basis;
-  error?: string | Error;
+  /** 失败只属于这次请求，不能把上次成功的结果标成这次的。 */
+  error?: { key: string; reason: string | Error };
+}
+
+const UNKNOWN: Answer = { key: null, shape: null, shares: null, rates: new Map() };
+
+/** 只改权重时通道资格仍有效，但最终选择和可用通道的原因里可能写着旧概率。 */
+function eligibilityOf(decision: RouteItem['decision']): RouteItem['decision'] {
+  if (!decision) return undefined;
+  const candidates = decision.candidates.flatMap((candidate) => {
+    if (!candidate.eligible || candidate.protocolDisposition || candidate.avoidedByRecentFailure) return [candidate];
+    return candidate.recentlyFailed ? [{ ...candidate, reason: '' }] : [];
+  });
+  if (!candidates.length) return undefined;
+  const { requestedModel, actualModel, matched } = decision;
+  return { requestedModel, actualModel, matched, candidates, summary: [] };
 }
 
 function requestOf(
@@ -106,7 +123,7 @@ function standbyOf(route: RouteItem): RouteItem[] {
 }
 
 /**
- * 正在编辑的路由会怎么分配请求。只改权重时当场就能算出来；其余的改动先估计，再按服务端算的为准。
+ * 正在编辑的路由会怎么分配请求。只改权重时当场就能算出来，其余改动等服务端重新判断通道资格。
  * 只计算，不会发出请求，也不会保存。
  */
 export function useRoutePreview({
@@ -146,22 +163,25 @@ export function useRoutePreview({
   const shape = signature(false);
   /** 抽屉开始关上就不用再算了，不等退场播完。 */
   const open = useIsPresent();
-  // 列表已经算过的先用着。匹配规则在列表里算的是所有模型，和单个模型的不同。
+  // 列表没有指定协议，匹配规则算的也是所有模型。只有适用的快照才能在打开时先用着。
   const [answer, setAnswer] = useState<Answer>(() => {
-    const listed = routeKind(route) !== 'rule' && route.decision;
+    if (!request || protocol) return { ...UNKNOWN, protocol };
+    const listed = routeKind(route) !== 'rule' && route.decision?.requestedModel === model ? route.decision : undefined;
     const shares = listed ? drawnOf(route, { decision: listed }) : new Map<string, number>();
-    return { key, shape, shares, rates: route.strategy === 'weighted' ? ratesOf(route.channels, shares) : new Map() };
+    return {
+      key, shape, listed, shares,
+      rates: route.strategy === 'weighted' ? ratesOf(route.channels, shares) : new Map(),
+    };
   });
-  // 列表快照没有指定协议。换协议后连可用的通道都可能不同，不能沿用之前的原因、占比和倍率。
   if (answer.protocol !== protocol) {
-    setAnswer({ protocol, key: null, shape: null, shares: null, rates: new Map() });
+    setAnswer({ ...UNKNOWN, protocol });
   }
   const [attempt, setAttempt] = useState(0);
   /** 备用档的倍率都能反推出来时，后续只改权重就不用再问。 */
   const standbyCache = useRef<{ shape: string | null; data: unknown; rates: Rates } | null>(null);
 
   useEffect(() => {
-    if (!request || !open) return;
+    if (!key || !open) return;
     const controller = new AbortController();
     const ask = async () => {
       const cached = standbyCache.current;
@@ -212,9 +232,7 @@ export function useRoutePreview({
         if (controller.signal.aborted || isAbortError(error)) return;
         setAnswer((previous) => ({
           ...previous,
-          key,
-          shape,
-          error: error instanceof Error ? error : '操作失败',
+          error: { key, reason: error instanceof Error ? error : '操作失败' },
         }));
       }
     };
@@ -226,11 +244,14 @@ export function useRoutePreview({
     // key 里已经有影响结果的全部内容。
   }, [key, data, attempt, settled, open]);
 
-  const { rates, shares } = answer;
+  const { rates, shares, basis, listed } = shape !== null && answer.shape === shape ? answer : UNKNOWN;
   const stale = answer.key !== key;
+  const error = answer.error?.key === key ? answer.error.reason : undefined;
+  const source = basis?.decision ?? listed;
+  const decision = stale ? eligibilityOf(source) : source;
+  const previewRoute: RouteItem = { ...route, decision, previewChannelIds: decision && basis?.previewChannelIds };
   return {
-    /** 通道状态、详情和选路依据只用当前协议的结果。 */
-    route: shares ? { ...route, ...answer.basis } : { ...route, decision: undefined, previewChannelIds: undefined },
+    route: previewRoute,
     rates,
     /** 一档里能用的几条通道各分到百分之几。还不知道时是 null。 */
     mixOf: (channels: readonly RouteChannel[]): ReadonlyMap<string, number> | null => {
@@ -238,7 +259,7 @@ export function useRoutePreview({
       if (route.strategy === 'round_robin') return new Map(channels.map(({ id }) => [id, 100 / channels.length]));
       if (route.strategy === 'weighted') {
         // 舍入后的 0 只用于展示，不能用它反推权重。未知的通道仍按默认倍率估算。
-        if (stale || answer.error || !channels.some(({ id }) => shares.get(id) === 0)) return sharesOf(channels, rates);
+        if (stale || error || !channels.some(({ id }) => shares.get(id) === 0)) return sharesOf(channels, rates);
         const positive = channels.filter(({ id }) => shares.get(id) !== 0);
         if (!positive.length) return sharesOf(channels, rates);
         const mix = sharesOf(positive, rates);
@@ -247,12 +268,12 @@ export function useRoutePreview({
       const total = channels.reduce((sum, { id }) => sum + (shares.get(id) ?? 0), 0);
       return total > 0 ? new Map(channels.map(({ id }) => [id, ((shares.get(id) ?? 0) / total) * 100])) : null;
     },
-    /** 现在的比例是估计的，正在重新计算。 */
-    guessing: answer.shape !== shape,
+    /** 草稿的通道资格待重新计算。 */
+    guessing: shape !== null && !error && answer.shape !== shape,
     /** 算出来一条能用的都没有。 */
     unavailable:
-      !stale && !answer.error && answer.basis?.decision?.candidates.some(({ eligible }) => eligible) === false,
-    error: stale ? undefined : answer.error,
+      !stale && !error && basis?.decision?.candidates.some(({ eligible }) => eligible) === false,
+    error,
     retry: () => setAttempt((count) => count + 1),
   };
 }

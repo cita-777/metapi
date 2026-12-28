@@ -753,7 +753,7 @@ export const routingTranslations: Record<string, string> = {
   '延迟最低': 'Lowest latency',
   '价格从低到高': 'Price: low to high',
   '价格从高到低': 'Price: high to low',
-  '这个站点的所有连接都不再提供它，相关通道会立即移除。可以在“按站点禁用模型”里恢复。': 'All connections on this site will stop offering it, and the related channels are removed immediately. You can restore it in "Disable models by site".',
+  '这个站点的所有连接都会立即停止自动匹配该模型。重新生成路由后，还需保存当前路由才能移除其中保留的相关手动通道。': 'This immediately stops automatic matching for this model on all connections at this site. Save this route to remove any matching manual channels that remain after routes are regenerated.',
   '在这个站点禁用此模型': 'Disable on this site',
   '{0} 次成功': '{0} succeeded',
   '，{0} 次失败': ', {0} failed',

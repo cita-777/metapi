@@ -65,6 +65,10 @@ function signatureOf(route: RouteItem): string {
   return JSON.stringify({ ...routePayload(route), channels: route.channels });
 }
 
+function withoutChannels(route: RouteItem, ids: ReadonlySet<string>): RouteItem {
+  return { ...route, channels: route.channels.filter(({ id }) => !ids.has(id)) };
+}
+
 /** 刚加进来、还没有保存过的通道。 */
 const newChannel = (connection: RouteConnection, sortOrder: number): RouteChannel => ({
   id: createUuid(),
@@ -110,16 +114,22 @@ export function RouteInspector({
   const exclusion = useResourceAction({ floating: true });
   const [saving, setSaving] = useState(false);
   useEffect(() => () => operation.current?.abort(), []);
-  /** 打开时的样子。`from` 是读到的那一份，读到新的才跟着换。 */
-  const [opened, setOpened] = useState({ from: initial, route: initial, connById });
+  const [opened, setOpened] = useState({ route: initial, connById });
   const [draft, setDraft] = useState(initial);
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   const [typed, setTyped] = useState(() => typedOf(initial));
-  const changed = signatureOf(draft) !== signatureOf(opened.route);
-  // 没有改过时，重新读到什么就显示什么；改过的留着，等保存。
-  if (initial !== opened.from && !changed && !saving) {
-    setOpened({ from: initial, route: initial, connById });
-    setDraft(initial);
-    setTyped(typedOf(initial, typed));
+  const signature = signatureOf(draft);
+  const changed = signature !== signatureOf(opened.route);
+  if (initial !== opened.route && !saving) {
+    // 只禁用了站点模型时，回读确认相关通道都已移除才跟随刷新。其他编辑仍留在草稿里。
+    const confirmed = excluded.size > 0 && !initial.channels.some(({ id }) => excluded.has(id))
+      && signature === signatureOf(withoutChannels(opened.route, excluded));
+    if (!changed || confirmed) {
+      setOpened({ route: initial, connById });
+      setDraft(initial);
+      setExcluded(new Set());
+      setTyped(typedOf(initial, typed));
+    }
   }
   const [error, setError] = useState<string | Error>();
   const [issue, setIssue] = useState<RouteIssue | null>(null);
@@ -287,22 +297,20 @@ export function RouteInspector({
 
   const siteOf = (channel: RouteChannel) => connectionOf(channel)?.record?.siteId;
   const excludeModel = async (siteId: number, model: string) => {
+    const targets = new Set(draft.channels
+      .filter((channel) => siteOf(channel) === siteId && modelOf(channel) === model)
+      .map(({ id }) => id));
     const done = await exclusion.run(
       (options) => inTurn(() => setSiteModelsDisabled(siteId, [model], true, options)),
       ['sites', 'models', 'routes'],
       '模型已在这个站点禁用',
     );
     if (!done) return;
-    // 这几条通道服务器已经删掉了，不算没有保存的改动。
-    const remaining = (route: RouteItem): RouteItem => ({
-      ...route,
-      channels: route.channels.filter((channel) => siteOf(channel) !== siteId || modelOf(channel) !== model),
-    });
-    setOpened((prev) => ({ ...prev, route: remaining(prev.route) }));
-    // settled() 的等待者可能先于这次渲染恢复，先把同一份移除结果交给保存操作。
-    latest.current.draft = remaining(latest.current.draft);
-    latest.current.original = remaining(latest.current.original);
-    setDraft(remaining);
+    // 重建会保留手动通道。只改草稿，保存时对照原始通道核实哪些还要删除。
+    setExcluded((prev) => new Set([...prev, ...targets]));
+    // 等待 settled() 的保存操作可能先于这次渲染恢复。
+    latest.current.draft = withoutChannels(latest.current.draft, targets);
+    setDraft((prev) => withoutChannels(prev, targets));
   };
   const excludeActionFor = (channel: RouteChannel) => {
     const siteId = siteOf(channel);

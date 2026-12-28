@@ -106,7 +106,7 @@ export function ChannelDetails({
             variant="ghost"
             className="-ml-3"
             title={<>{beforeSite}<span translate="no">{connection.site}</span>{afterSite}</>}
-            description="这个站点的所有连接都不再提供它，相关通道会立即移除。可以在“按站点禁用模型”里恢复。"
+            description="这个站点的所有连接都会立即停止自动匹配该模型。重新生成路由后，还需保存当前路由才能移除其中保留的相关手动通道。"
             confirmLabel="禁用模型"
             onConfirm={onExcludeModel}
           >

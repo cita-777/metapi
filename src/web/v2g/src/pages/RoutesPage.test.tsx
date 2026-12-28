@@ -1140,54 +1140,117 @@ describe('编辑路由', () => {
     expect(changes()).toEqual(['PUT /api/routes/7', 'DELETE /api/channels/11', 'PUT /api/routes/7', 'DELETE /api/channels/21']);
   });
 
-  it('在通道的站点禁用模型：保留原来的名单，然后重新生成', async () => {
-    const routes = [three()];
-    serve(routes);
+  async function disableModelOnSite() {
+    openChannel('user-1');
+    press('在这个站点禁用此模型');
+    fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
+  }
+
+  it('在站点禁用模型时保留原来的名单，回读不覆盖新编辑，改回原样后跟随重建结果刷新', async () => {
+    const reading = deferred<ManagedRoute[]>();
+    serve([three({ channels: channels(7, { id: 1 }, { id: 2 }, { id: 3 }) })]);
     server.on({
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-old'] },
       'PUT /api/sites/:id/disabled-models': {},
-      'POST /api/routes/rebuild': () => {
-        routes[0] = three({ channels: three().channels.slice(1) });
-        return { success: true };
-      },
+      'POST /api/routes/rebuild': { success: true },
     });
-    await openEditor('/routes?edit=7');
-    openChannel('user-1');
-    fireEvent.click(screen.getByRole('button', { name: '在这个站点禁用此模型' }));
-    fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
+    const { editor } = await openEditor('/routes?edit=7');
+    server.on({ 'GET /api/routes': () => reading.promise });
+    await disableModelOnSite();
     expect(await screen.findByText('模型已在这个站点禁用')).toBeTruthy();
     expect(server.requests('PUT /api/sites/:id/disabled-models')[0]!.body).toEqual({ models: ['model-old', 'model-a'] });
     expect(server.requests('POST /api/routes/rebuild')[0]!.body).toEqual({ refreshModels: false, wait: true });
-    expect(shownTiers()).toEqual([['user-2'], ['user-3']]);
+    const weight = () => editor.getByRole('spinbutton', { name: 'user-2 权重' });
+    fireEvent.change(weight(), { target: { value: '30' } });
+    await act(async () => {
+      reading.resolve([three({ channels: channels(7, { id: 2 }, { id: 3 }, { id: 4 }) })]);
+    });
+    expect(weight()).toHaveProperty('value', '30');
+    fireEvent.change(weight(), { target: { value: '10' } });
+    await waitFor(() => expect(shownTiers()).toEqual([['user-2', 'user-3', 'user-4']]));
+    expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
+    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild']);
   });
 
-  it('在站点禁用模型尚未完成时保存，保留新权重且不补回已移除的通道', async () => {
-    const routes = [three()];
+  it.each([
+    ['不补回已移除的自动通道', false],
+    ['移除重建时保留的手动通道', true],
+  ] as const)('在站点禁用模型尚未完成时保存，保留其他站点的新权重，%s', async (_, manualOverride) => {
+    const item = three({ channels: channels(7, { id: 1, manualOverride }, { id: 2 }, { id: 3 }) });
     const rebuild = deferred<{ success: boolean }>();
-    serve(routes);
+    serve([item]);
     server.on({
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
       'PUT /api/sites/:id/disabled-models': {},
       'POST /api/routes/rebuild': () => rebuild.promise,
       'PUT /api/routes/:id': {},
       'PUT /api/channels/:id': {},
-      'POST /api/routes/:id/channels': { id: 40 },
+      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
+        item.channels = item.channels.filter((entry) => entry.id !== Number(params.id));
+        return {};
+      },
     });
     await openEditor('/routes?edit=7');
     fireEvent.change(screen.getByRole('spinbutton', { name: 'user-2 权重' }), { target: { value: '30' } });
-    openChannel('user-1');
-    press('在这个站点禁用此模型');
-    fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
+    await disableModelOnSite();
     await vi.waitFor(() => expect(server.requests('POST /api/routes/rebuild')).toHaveLength(1));
     save();
     expect(server.requests('PUT /api/routes/:id')).toHaveLength(0);
-    routes[0] = three({ channels: three().channels.slice(1) });
+    if (!manualOverride) item.channels = item.channels.slice(1);
     rebuild.resolve({ success: true });
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(changes()).toEqual([
       'PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild', 'PUT /api/routes/7', 'PUT /api/channels/2',
+      ...(manualOverride ? ['DELETE /api/channels/1'] : []),
     ]);
     expect(server.requests('PUT /api/channels/:id')[0]!.body).toEqual({ weight: 30 });
+    expect(item.channels.map(({ id }) => id)).toEqual([2, 3]);
+  });
+
+  it('禁用模型后只需保存重建保留的手动通道，删除失败可重试', async () => {
+    const sameSite = channel().site;
+    const item = three({
+      channels: channels(7,
+        { id: 1, manualOverride: true }, { id: 2 },
+        { id: 3, site: sameSite, sourceModel: 'model-b' }, { id: 4, site: sameSite },
+      ),
+    });
+    serve([item]);
+    server.on({
+      'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
+      'PUT /api/sites/:id/disabled-models': {},
+      'POST /api/routes/rebuild': () => {
+        item.channels = item.channels.filter(({ id }) => id !== 4);
+        return { success: true };
+      },
+      'PUT /api/routes/:id': {},
+      'DELETE /api/channels/:id': reply(409, { message: '通道仍在使用' }),
+    });
+    const { editor } = await openEditor('/routes?edit=7');
+    openChannel('user-1');
+    press('在这个站点禁用此模型');
+    expect(await screen.findByText(/所有连接都会立即停止自动匹配.*保存当前路由才能移除.*手动通道/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
+    expect(await screen.findByText('模型已在这个站点禁用')).toBeTruthy();
+    expect(shownTiers()).toEqual([['user-2', 'user-3 model-b']]);
+    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild']);
+    save();
+    expect((await editor.findByRole('alert')).textContent).toMatch(/通道仍在使用.*保留草稿/);
+    expect(screen.queryByText('路由已保存')).toBeNull();
+    expect(shownTiers()).toEqual([['user-2', 'user-3 model-b']]);
+    server.on({
+      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
+        item.channels = item.channels.filter((entry) => entry.id !== Number(params.id));
+        return {};
+      },
+    });
+    save();
+    expect(await screen.findByText('路由已保存')).toBeTruthy();
+    expect(changes()).toEqual([
+      'PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild',
+      'PUT /api/routes/7', 'DELETE /api/channels/1', 'PUT /api/routes/7', 'DELETE /api/channels/1',
+    ]);
+    expect(item.channels.map(({ id }) => id)).toEqual([2, 3]);
   });
 
   it('可以换图标', async () => {
