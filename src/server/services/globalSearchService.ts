@@ -1,3 +1,5 @@
+import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQuery } from '../../shared/adminDataContract.js';
+import { sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { platformForSearch } from './sitePlatformAliases.js';
 import { and, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema, type RuntimeDbDialect } from '../db/index.js';
@@ -76,13 +78,13 @@ function resolveSegment(account: Pick<Account, 'accessToken' | 'extraConfig'>): 
 function projectAccount({ account, siteName }: AccountRow) {
   return {
     id: account.id,
-    username: account.username,
-    displayName: getAccountDisplayMetadata(account.extraConfig).displayName.trim() || null,
+    username: sanitizeDisplayText(account.username),
+    displayName: sanitizeDisplayText(getAccountDisplayMetadata(account.extraConfig).displayName.trim() || null),
     status: account.status,
     balance: account.balance,
     isOauth: hasOauthProvider(account),
     segment: resolveSegment(account),
-    site: { name: siteName },
+    site: { name: sanitizeDisplayText(siteName) },
   };
 }
 
@@ -195,9 +197,9 @@ async function searchAccountTokens(query: string, limit: number) {
     .limit(limit)
     .all();
   return rows.map(({ token, account, siteName }) => ({
-    ...token,
-    account: { username: account.username, segment: resolveSegment(account) },
-    site: { name: siteName },
+    ...token, name: sanitizeDisplayText(token.name), tokenGroup: sanitizeDisplayText(token.tokenGroup),
+    account: { username: sanitizeDisplayText(account.username), segment: resolveSegment(account) },
+    site: { name: sanitizeDisplayText(siteName) },
   }));
 }
 
@@ -210,7 +212,9 @@ async function searchCheckinLogs(query: string, limit: number) {
     .orderBy(desc(schema.checkinLogs.createdAt))
     .limit(limit)
     .all();
-  return rows.map(({ log, username }) => ({ ...log, account: { username } }));
+  return rows.map(({ log, username }) => ({
+    ...log, message: sanitizeDisplayText(log.message), account: { username: sanitizeDisplayText(username) },
+  }));
 }
 
 function searchProxyLogs(query: string, limit: number): Promise<Pick<ProxyLog, keyof typeof proxyLogFields>[]> {
@@ -238,7 +242,10 @@ async function searchModels(query: string, limit: number) {
       eq(schema.tokenModelAvailability.available, true),
       eq(schema.accountTokens.enabled, true),
       eq(schema.accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
+      eq(schema.accountTokens.identityStatus, 'active'),
+      eq(schema.accountTokens.accountIdentityRevision, schema.accounts.identityRevision),
       eq(schema.accounts.status, 'active'),
+      eq(schema.sites.status, 'active'),
     ))
     .limit(limit * 20)
     .all();
@@ -302,9 +309,18 @@ export async function searchManagementRecords(input: { query?: string; limit?: n
   return {
     accounts: await searchAccounts(query, limit),
     accountTokens: await searchAccountTokens(query, limit),
-    sites: await searchSites(query, limit),
+    sites: (await searchSites(query, limit)).map(row => ({
+      ...row, name: sanitizeDisplayText(row.name), url: sanitizeDisplayText(row.url),
+    })),
     checkinLogs: await searchCheckinLogs(query, limit),
-    proxyLogs: await searchProxyLogs(query, limit),
-    models: await searchModels(query, limit),
+    proxyLogs: (await searchProxyLogs(query, limit)).map(row => ({
+      ...row, modelRequested: sanitizeDisplayText(row.modelRequested),
+    })),
+    models: (await searchModels(query, limit)).filter(row => sanitizeDisplayText(row.name) === row.name),
   };
+}
+
+export async function queryGlobalSearch(input: GlobalSearchQuery) {
+  const query = globalSearchQuerySchema.parse(input);
+  return withAdminDataErrors(async () => globalSearchResultSchema.parse(await searchManagementRecords(query)));
 }

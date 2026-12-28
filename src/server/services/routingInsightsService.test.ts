@@ -103,8 +103,11 @@ describe('routing insights persisted facts', () => {
     ]).run();
     for (const search of ['codex', 'turn-x', 'responses', '/messages', 'self-log', 'HTTP 502', '[wire:provider]', 'gateway']) {
       const page = await query.queryInsightLogs({ search, limit: 1, offset: 1 });
+      const message = page.items[0]?.errorMessage;
+      expect(message).not.toContain('turn-x');
+      expect(message?.replace(/\[session:[a-f0-9]+\]/, '[session:turn-x]')).toBe(`${legacy} ${error}`);
       expect(page, search).toMatchObject({
-        items: [{ modelRequested: 'beta', errorMessage: `${legacy} ${error}` }],
+        items: [{ modelRequested: 'beta' }],
         total: 2, summary: { totalCount: 2, failedCount: 2, successCount: 0 },
       });
     }

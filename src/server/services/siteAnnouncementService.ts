@@ -1,22 +1,15 @@
+import type { AnnouncementSyncResult } from '../../shared/adminDataContract.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { sanitizeDisplayText } from './adminDataSupport.js';
 import { and, asc, eq } from 'drizzle-orm';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import type { SiteAnnouncement } from './platforms/base.js';
 
-export type SiteAnnouncementSyncResult = {
-  scannedSites: number;
-  inserted: number;
-  updated: number;
-  unsupported: number;
-  notifications: number;
-  events: number;
-  failed: number;
-  failedSites: Array<{ siteId: number; siteName: string; message: string }>;
-};
+export type SiteAnnouncementSyncResult = Omit<AnnouncementSyncResult, 'unread'>;
 
 function toStoredPayload(rawPayload: unknown): string | null {
   if (rawPayload === undefined) return null;
@@ -76,6 +69,7 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
     updated: 0,
     unsupported: 0,
     notifications: 0,
+    notificationFailures: 0,
     events: 0,
     failed: 0,
     failedSites: [],
@@ -97,15 +91,6 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
       const seenAt = formatUtcSqlDateTime(new Date());
 
       for (const announcement of announcements) {
-        const existing = await db.select()
-          .from(schema.siteAnnouncements)
-          .where(and(
-            eq(schema.siteAnnouncements.siteId, site.id),
-            eq(schema.siteAnnouncements.sourceKey, announcement.sourceKey),
-          ))
-          .limit(1)
-          .get();
-
         const patch = {
           platform: normalizePlatformAlias(site.platform),
           title: announcement.title,
@@ -120,49 +105,49 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
           rawPayload: toStoredPayload(announcement.rawPayload),
         };
 
-        if (existing) {
-          await db.update(schema.siteAnnouncements)
-            .set(patch)
-            .where(eq(schema.siteAnnouncements.id, existing.id))
-            .run();
+        const title = `站点公告：${sanitizeDisplayText(site.name)}`;
+        const message = sanitizeDisplayText(buildAnnouncementMessage(announcement));
+        const created = await db.transaction(async (tx: typeof db) => {
+          const table = schema.siteAnnouncements;
+          const query = tx.select({ id: table.id }).from(table).where(and(
+            eq(table.siteId, site.id), eq(table.sourceKey, announcement.sourceKey),
+          ));
+          const existing = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+          if (existing) {
+            await tx.update(table).set(patch).where(eq(table.id, existing.id)).run();
+            return false;
+          }
+          const inserted = await tx.insert(table).values({
+            siteId: site.id, sourceKey: announcement.sourceKey, firstSeenAt: seenAt, ...patch,
+          }).run();
+          const announcementId = requireInsertedRowId(inserted, `保存站点 #${site.id} 的公告失败`);
+          await tx.insert(schema.events).values({
+            type: 'site_notice', title, message, level: announcement.level,
+            relatedId: announcementId, relatedType: 'site_announcement', createdAt: seenAt,
+          }).run();
+          return true;
+        });
+        if (!created) {
           result.updated += 1;
           continue;
         }
-
-        const inserted = await db.insert(schema.siteAnnouncements).values({
-          siteId: site.id,
-          sourceKey: announcement.sourceKey,
-          firstSeenAt: seenAt,
-          ...patch,
-        }).run();
-        const announcementId = requireInsertedRowId(
-          inserted,
-          `保存站点 #${site.id} 的公告失败`,
-        );
         result.inserted += 1;
-
-        const title = `站点公告：${site.name}`;
-        const message = buildAnnouncementMessage(announcement);
-        await db.insert(schema.events).values({
-          type: 'site_notice',
-          title,
-          message,
-          level: announcement.level,
-          relatedId: announcementId,
-          relatedType: 'site_announcement',
-          createdAt: seenAt,
-        }).run();
         result.events += 1;
-
-        await sendNotification(title, message, announcement.level);
-        result.notifications += 1;
+        // 公告和事件已提交。通知失败不能改写同步结果或重复写入公告。
+        try {
+          const delivery = await sendNotification(title, message, announcement.level);
+          result.notifications += 1;
+          if (delivery?.failed) result.notificationFailures += 1;
+        } catch {
+          result.notificationFailures += 1;
+        }
       }
-    } catch (error) {
+    } catch {
       result.failed += 1;
       result.failedSites.push({
         siteId: site.id,
-        siteName: site.name,
-        message: error instanceof Error && error.message ? error.message : '未知错误',
+        siteName: sanitizeDisplayText(site.name),
+        message: '无法完成该站点的公告同步，请刷新后核实',
       });
     }
   }
