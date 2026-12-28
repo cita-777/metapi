@@ -166,22 +166,20 @@ function bindOutputIdentity(
   state: OpenAiResponsesAggregateState, index: number, item: AggregateOutputItem, identity: OutputIdentity,
 ) {
   const itemType = asTrimmedString(item.type).toLowerCase();
-  if (itemType === 'message') {
-    const id = asTrimmedString(identity.itemId);
-    if (id) state.outputIndexById[id] = index;
-    state.messageIndex ??= index;
-    return;
-  }
   // 只索引上游实际给出的字段。已发出的 item.id 保持不变，迟到的 ID 仅用作别名。
   const indices = outputIndicesForType(state, itemType);
   const itemId = asTrimmedString(identity.itemId);
-  const callId = asTrimmedString(identity.callId);
   if (itemId) {
     item[explicitItemId] ??= itemId;
     if (!asTrimmedString(item.id)) item.id = allocateOutputId(state.emittedItemIds, itemId);
     state.outputIndexById[itemId] = index;
     if (indices) indices[itemId] = index;
   }
+  if (itemType === 'message') {
+    state.messageIndex ??= index;
+    return;
+  }
+  const callId = asTrimmedString(identity.callId);
   if (callId) {
     item[explicitCallId] = callId;
     item.call_id = callId;
@@ -467,10 +465,6 @@ function ensureMessageItem(
     status: 'in_progress',
     content: [],
   }), { itemId });
-  if (itemId) {
-    if (!item.id) item.id = allocateOutputId(state.emittedItemIds, itemId);
-    state.outputIndexById[itemId] = index;
-  }
   if (created && opensOutputText(payload)) {
     if (!itemId) state.unboundTextIndices.add(index);
     else if (payload?.output_index == null) state.unindexedTextIndices.add(index);
@@ -720,7 +714,8 @@ function sparseTextCandidate(state: OpenAiResponsesAggregateState, payload: Reco
   } else if (!id && index !== undefined && !state.textIndexAliases?.has(index)) {
     const first = unboundResponsesTextIndex(state.unindexedTextIndices);
     if (first !== undefined && (first === index || !state.outputItems[index])) {
-      return { id: asTrimmedString(state.outputItems[first]?.id), index, first };
+      const item = state.outputItems[first];
+      return { id: item?.[explicitItemId] ?? asTrimmedString(item?.id), index, first };
     }
   }
 }

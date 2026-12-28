@@ -28,7 +28,9 @@ export { pullSseEventsWithDone, type ParsedSseEvent } from './streamEvents.js';
 
 type ResponsesItemState = {
   id?: string;
-  refusals?: Map<number, string>;
+  index?: number;
+  refusals?: Map<number, ResponsesTextPart>;
+  reasoning?: string;
   signature?: string;
 };
 
@@ -60,7 +62,6 @@ export type StreamTransformContext = {
   nextResponsesTextSeq: number;
   unboundTextIndices?: Set<number>;
   pendingTextSnapshots?: Map<number, string>;
-  responsesReasoningByIndex: Record<number, string>;
   responsesItems?: Map<string | number, ResponsesItemState>;
   thinkTagParser: ThinkTagParserState;
   chatChoiceIndex?: number;
@@ -135,23 +136,6 @@ function ensureIntegerTimestamp(value: unknown, fallback: number): number {
   return Math.trunc(n);
 }
 
-function joinIndexedResponsesText(partsByIndex: Record<number, string>): string {
-  const indexedParts = Object.entries(partsByIndex)
-    .map(([rawIndex, text]) => ({
-      index: Number(rawIndex),
-      text,
-    }))
-    .filter((entry) => entry.index >= 0 && entry.text.length > 0)
-    .sort((left, right) => left.index - right.index)
-    .map((entry) => entry.text);
-
-  if (indexedParts.length > 0) {
-    return indexedParts.join('\n\n');
-  }
-
-  return partsByIndex[-1] ?? '';
-}
-
 // 推理字段单独读取，不能把整条消息交给正文的跨块标签解析器。
 export function getChatMessageContent(message: unknown): unknown {
   if (!isNonNullObject(message)) return '';
@@ -222,7 +206,6 @@ export function createStreamTransformContext(modelName: string): StreamTransform
     nextResponsesToolCallIndex: 0,
     responsesText: new Map(),
     nextResponsesTextSeq: 0,
-    responsesReasoningByIndex: {},
     thinkTagParser: createThinkTagParserState(),
   };
 }
@@ -274,7 +257,7 @@ function parseResponsesOutputText(payload: Record<string, unknown>): string {
   return parts.join('\n\n');
 }
 
-function parseResponsesReasoning(payload: Record<string, unknown>): {
+function parseResponsesReasoning(payload: Record<string, unknown>, context?: StreamTransformContext): {
   reasoningContent: string;
   reasoningSignature?: string;
 } {
@@ -282,17 +265,14 @@ function parseResponsesReasoning(payload: Record<string, unknown>): {
   const reasoningParts: string[] = [];
   let reasoningSignature = '';
 
-  for (const item of output) {
+  for (const [index, item] of output.entries()) {
     if (!isNonNullObject(item)) continue;
     if (asTrimmedString(item.type).toLowerCase() !== 'reasoning') continue;
 
-    const text = extractResponsesItemText(item);
-    if (text) reasoningParts.push(text);
-
-    const encrypted = asTrimmedString(item.encrypted_content);
-    if (!reasoningSignature && encrypted) {
-      reasoningSignature = encrypted;
-    }
+    const state = context ? responsesItemState(context, item.id, item, index) : undefined;
+    const delta = responsesReasoningItemDelta(item, state);
+    if (delta.reasoningDelta) reasoningParts.push(delta.reasoningDelta);
+    reasoningSignature ||= asTrimmedString(delta.reasoningSignature);
   }
 
   return {
@@ -599,56 +579,70 @@ function extractResponsesOutputIndex(payload: Record<string, unknown>, fallback 
 }
 
 // 拒答和签名快照按输出项定位。下标与 ID 可以分帧到达，相同文本的不同项不能相互去重。
-function responsesItemState(context: StreamTransformContext, itemId: unknown, index: number) {
+export function responsesItemState(
+  context: StreamTransformContext, itemId: unknown, source: Record<string, unknown>, position?: number,
+): ResponsesItemState {
   const items = context.responsesItems ??= new Map<string | number, ResponsesItemState>();
   const id = asTrimmedString(itemId);
+  const named = items.get(id);
+  const index = extractResponsesOutputIndex(source, named?.index ?? position ?? (id ? -1 : 0));
   const indexed = items.get(index);
-  const state = items.get(id) ?? (id && indexed?.id && indexed.id !== id ? undefined : indexed) ?? {};
+  const state = named ?? (id && indexed?.id && indexed.id !== id ? undefined : indexed) ?? {};
+  if (id && index >= 0 && (!state.id || state.index === undefined)) {
+    // ID 和下标分别出现过。配对后按到达顺序还原每个内容块，不能丢掉其中一侧。
+    if (indexed && indexed !== state && !indexed.id) {
+      state.reasoning ??= indexed.reasoning;
+      state.signature ??= indexed.signature;
+      for (const [contentIndex, part] of indexed.refusals ?? []) {
+        const parts = state.refusals ??= new Map<number, ResponsesTextPart>();
+        const previous = parts.get(contentIndex);
+        parts.set(contentIndex, previous ? { text: joinResponsesFragments([previous, part]) } : part);
+      }
+    }
+    for (const part of state.refusals?.values() ?? []) delete part.fragments;
+  }
   if (id) {
     state.id = id;
     items.set(id, state);
   }
-  if (index >= 0 || !id) items.set(index, state);
+  if (index >= 0) {
+    state.index = index;
+    items.set(index, state);
+  }
   return state;
 }
 
 function responsesRefusalDelta(
-  state: ResponsesItemState, contentIndex: number, raw: unknown, incremental = false,
+  context: StreamTransformContext, state: ResponsesItemState, contentIndex: number, raw: unknown, incremental = false,
 ): string {
   if (typeof raw !== 'string' || !raw) return '';
-  const parts = state.refusals ??= new Map<number, string>();
-  const previous = parts.get(contentIndex) ?? '';
-  const delta = incremental ? raw : computeNovelResponsesDelta(previous, raw);
-  parts.set(contentIndex, previous + delta);
+  const parts = state.refusals ??= new Map<number, ResponsesTextPart>();
+  const part = parts.get(contentIndex) ?? { text: '' };
+  parts.set(contentIndex, part);
+  const delta = incremental ? raw : computeNovelResponsesDelta(part.text, raw);
+  appendResponsesFragment(context, part, delta, !state.id || state.index === undefined);
   return delta;
 }
 
-function responsesSignature(
-  context: StreamTransformContext, item: Record<string, unknown>, index: number,
-): string | undefined {
-  if (!isNonEmptyString(item.encrypted_content)) return;
-  const state = responsesItemState(context, item.id, index);
-  if (state.signature === item.encrypted_content) return;
-  state.signature = item.encrypted_content;
-  return state.signature;
-}
-
 export function responsesReasoningItemDelta(
-  context: StreamTransformContext, item: Record<string, unknown>, index: number,
+  item: Record<string, unknown>, state: ResponsesItemState = {},
 ): NormalizedStreamEvent {
   const text = extractResponsesItemText(item);
-  const previous = context.responsesReasoningByIndex[index] ?? '';
+  const previous = state.reasoning ?? '';
   const delta = computeNovelResponsesDelta(previous, text);
-  if (delta) context.responsesReasoningByIndex[index] = previous + delta;
+  if (delta) state.reasoning = previous + delta;
+  const signature = item.encrypted_content;
+  const changed = isNonEmptyString(signature) && state.signature !== signature;
+  if (changed) state.signature = signature;
   return {
-    reasoningSignature: responsesSignature(context, item, index),
+    reasoningSignature: changed ? signature : undefined,
     reasoningDelta: delta || undefined,
   };
 }
 
 // 保留同一快照内拒答、正文与工具的相对位置。流式只交付尚未发送的快照后缀。
 function responsesContentBlocks(
-  output: unknown, context?: StreamTransformContext, firstIndex = 0,
+  output: unknown, context?: StreamTransformContext, singleItem?: ResponsesItemState,
 ): ContentBlock[] {
   const blocks: ContentBlock[] = [];
   if (!Array.isArray(output)) return blocks;
@@ -662,7 +656,7 @@ function responsesContentBlocks(
         if (!isRecord(part)) continue;
         if (part.type === 'refusal' && typeof part.refusal === 'string') {
           const text = context ? responsesRefusalDelta(
-            responsesItemState(context, item.id, extractResponsesOutputIndex(item, firstIndex + position)), index, part.refusal,
+            context, singleItem ?? responsesItemState(context, item.id, item, position), index, part.refusal,
           ) : part.refusal;
           if (text) blocks.push({ type: 'refusal', text });
         } else if (typeof part.text === 'string' && part.text) {
@@ -679,9 +673,9 @@ function refusalText(blocks: ContentBlock[]) {
 }
 
 function snapshotRefusal(
-  context: StreamTransformContext, output: unknown, text: string, firstIndex = 0, changedTools?: Set<number>,
+  context: StreamTransformContext, output: unknown, text: string, singleItem?: ResponsesItemState, changedTools?: Set<number>,
 ) {
-  const blocks = responsesContentBlocks(output, context, firstIndex);
+  const blocks = responsesContentBlocks(output, context, singleItem);
   const refusalDelta = refusalText(blocks);
   if (!refusalDelta) return {};
   const fullText = blocks.map((block) => block.type === 'text' ? block.text : '').join('');
@@ -720,6 +714,13 @@ export function unboundResponsesTextIndex(indices?: Set<number>, index = -1): nu
   if (!indices?.size) return undefined;
   if (index >= 0) return indices.has(index) ? index : undefined;
   return indices.size === 1 ? indices.values().next().value : undefined;
+}
+
+function appendResponsesFragment(
+  context: StreamTransformContext, part: ResponsesTextPart, delta: string, unbound: boolean,
+) {
+  part.text += delta;
+  if (delta && unbound) (part.fragments ??= []).push({ seq: context.nextResponsesTextSeq++, text: delta });
 }
 
 function joinResponsesFragments(parts: ResponsesTextPart[]): string {
@@ -784,10 +785,7 @@ function responsesTextDelta(
     if (missing.startsWith(delta)) delta = missing;
     else if (!delta.startsWith(missing)) delta = missing + delta;
   }
-  part.text += delta;
-  if (delta && (part.index === undefined || context.unboundTextIndices?.has(part.index))) {
-    (part.fragments ??= []).push({ seq: context.nextResponsesTextSeq++, text: delta });
-  }
+  appendResponsesFragment(context, part, delta, part.index === undefined || !!context.unboundTextIndices?.has(part.index));
   return delta;
 }
 
@@ -1648,8 +1646,9 @@ function parseUpstreamStreamEvent(
     || (type.startsWith('response.content_part.') && isRecord(payload.part) && payload.part.type === 'refusal')) {
     const incremental = type === 'response.refusal.delta';
     const raw = incremental ? payload.delta : isRecord(payload.part) ? payload.part.refusal : payload.refusal;
-    const state = responsesItemState(context, payload.item_id, extractResponsesOutputIndex(payload, payload.item_id ? -1 : 0));
-    const refusalDelta = responsesRefusalDelta(state, typeof payload.content_index === 'number' ? payload.content_index : 0, raw, incremental);
+    const state = responsesItemState(context, payload.item_id, payload);
+    const contentIndex = typeof payload.content_index === 'number' ? payload.content_index : 0;
+    const refusalDelta = responsesRefusalDelta(context, state, contentIndex, raw, incremental);
     return refusalDelta ? { refusalDelta } : {};
   }
 
@@ -1670,13 +1669,13 @@ function parseUpstreamStreamEvent(
   }
 
   if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_summary_text.done') {
-    const outputIndex = extractResponsesOutputIndex(payload);
+    const state = responsesItemState(context, payload.item_id, payload);
     const done = type === 'response.reasoning_summary_text.done';
     const raw = done ? payload.text : payload.delta;
     const text = typeof raw === 'string' ? raw : readRawMessageText(raw).content;
-    const previous = context.responsesReasoningByIndex[outputIndex] ?? '';
+    const previous = state.reasoning ?? '';
     const delta = done ? computeNovelResponsesDelta(previous, text) : text;
-    if (delta) context.responsesReasoningByIndex[outputIndex] = previous + delta;
+    if (delta) state.reasoning = previous + delta;
     return { reasoningDelta: delta || undefined };
   }
 
@@ -1712,21 +1711,22 @@ function parseUpstreamStreamEvent(
   if ((type === 'response.output_item.added' || type === 'response.output_item.done') && isNonNullObject((payload as any).item)) {
     const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
     const item = (payload as any).item as Record<string, unknown>;
-    if (item.type === 'reasoning' && isNonEmptyString(item.encrypted_content)) {
-      return responsesReasoningItemDelta(context, item, outputIndex);
+    if (item.type === 'reasoning') {
+      return responsesReasoningItemDelta(item, responsesItemState(context, item.id ?? payload.item_id, payload));
     }
     const toolCallEvent = buildResponsesToolCallDeltaFromItem(item, outputIndex, context, type === 'response.output_item.done');
     if (toolCallEvent) {
       return toolCallEvent;
     }
     if (item.type === 'message') {
+      const state = responsesItemState(context, item.id ?? payload.item_id, payload);
       const fullText = extractResponsesItemText(item);
       const novelDelta = responsesTextDelta(context, fullText, item.id ?? payload.item_id, extractResponsesOutputIndex(payload, -1),
         type === 'response.output_item.done' ? 'done' : 'snapshot');
       const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
         role: item.role === 'assistant' ? 'assistant' : undefined,
-        ...snapshotRefusal(context, [item], parsed.content, outputIndex),
+        ...snapshotRefusal(context, [item], parsed.content, state),
         contentDelta: parsed.content || undefined,
         reasoningDelta: parsed.reasoning || undefined,
       };
@@ -1775,21 +1775,9 @@ function parseUpstreamStreamEvent(
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
     const delta = terminalResponsesTextDelta(responsePayload, context);
     const { content: contentDelta, reasoning } = consumeThinkTaggedText(context.thinkTagParser, delta);
-    const responsesReasoning = parseResponsesReasoning(responsePayload);
-    const reasoningDelta = computeNovelResponsesDelta(
-      joinIndexedResponsesText(context.responsesReasoningByIndex),
-      responsesReasoning.reasoningContent,
-    ) || reasoning;
-    if (responsesReasoning.reasoningContent) {
-      context.responsesReasoningByIndex = {
-        ...context.responsesReasoningByIndex,
-        [-1]: responsesReasoning.reasoningContent,
-      } as Record<number, string>;
-    }
-    const signatureIndex = Array.isArray(responsePayload.output)
-      ? responsePayload.output.findIndex((item) => item?.type === 'reasoning' && isNonEmptyString(item.encrypted_content)) : -1;
-    const signature = signatureIndex >= 0 && Array.isArray(responsePayload.output)
-      ? responsesSignature(context, responsePayload.output[signatureIndex], signatureIndex) : undefined;
+    const responsesReasoning = parseResponsesReasoning(responsePayload, context);
+    const reasoningDelta = responsesReasoning.reasoningContent || reasoning;
+    const signature = responsesReasoning.reasoningSignature;
     const toolCalls = collectIndexedToolCallsFromResponsesPayload(responsePayload);
     const changedTools = new Set<number>();
     const toolCallDeltas = toolCalls
@@ -1831,7 +1819,7 @@ function parseUpstreamStreamEvent(
     }
     const hasKnownToolCalls = toolCalls.length > 0 || context.nextResponsesToolCallIndex > 0;
     return {
-      ...snapshotRefusal(context, responsePayload.output, contentDelta, 0, changedTools),
+      ...snapshotRefusal(context, responsePayload.output, contentDelta, undefined, changedTools),
       ...(contentDelta || reasoningDelta ? { role: 'assistant' as const } : {}),
       ...(contentDelta ? { contentDelta } : {}),
       ...(reasoningDelta ? { reasoningDelta } : {}),

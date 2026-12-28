@@ -9,6 +9,7 @@ import {
   createStreamTransformContext,
   normalizeStopReason,
   normalizeUpstreamStreamEvent,
+  responsesItemState,
   responsesReasoningItemDelta,
   pullSseEventsWithDone,
   type ClaudeDownstreamContext,
@@ -37,24 +38,27 @@ type NativeBlock = {
   hasInitialInput?: boolean;
   input?: string;
 };
-type MessagesStreamEvent = AnthropicExtendedStreamEvent & {
+type ReasoningEvent = Pick<NormalizedStreamEvent, 'reasoningDelta' | 'reasoningSignature'> & {
+  reasoningItem?: ReturnType<typeof responsesItemState>;
+  closeReasoning?: boolean;
+};
+type MessagesStreamEvent = AnthropicExtendedStreamEvent & ReasoningEvent & {
   nativeFrame?: NativeFrame;
   nativeStopReason?: string;
-  closeReasoning?: boolean;
-  reasoningItems?: NormalizedStreamEvent[];
+  reasoningItems?: ReasoningEvent[];
 };
 type MessagesStreamContext = StreamTransformContext & {
   nativeBlocks?: Map<number, NativeBlock>;
   observeNativeInput?: () => ObservedToolInput;
   nativeStopReason?: string;
 };
-type ContentEvent = Pick<AnthropicExtendedStreamEvent,
-  'anthropic' | 'contentDelta' | 'reasoningDelta' | 'reasoningSignature' | 'redactedReasoningContent'
-> & { native?: NativeBlock; closeReasoning?: boolean };
+type ContentEvent = Pick<AnthropicExtendedStreamEvent, 'anthropic' | 'contentDelta' | 'redactedReasoningContent'>
+  & ReasoningEvent & { native?: NativeBlock };
 
 type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   thinkingBlockIndex?: number | null;
   thinkingSourceIndex?: number | null;
+  thinkingItem?: ReasoningEvent['reasoningItem'];
   redactedBlockIndex?: number | null;
   redactedSourceIndex?: number | null;
   textSourceIndex?: number | null;
@@ -194,6 +198,7 @@ function closeThinkingBlock(context: ExtendedClaudeDownstreamContext): string[] 
   ];
   context.thinkingBlockIndex = null;
   context.thinkingSourceIndex = null;
+  context.thinkingItem = undefined;
   return events;
 }
 
@@ -470,12 +475,16 @@ function emitContent(context: ExtendedClaudeDownstreamContext, event: ContentEve
   const index = normalizeBlockIndex(start?.index);
   const redacted = event.anthropic?.redactedThinkingData ?? event.redactedReasoningContent;
   const signature = cleanAnthropicReasoningSignature(event.anthropic?.signatureDelta ?? event.reasoningSignature);
+  if (event.reasoningItem && context.thinkingItem && event.reasoningItem !== context.thinkingItem) {
+    events.push(...closeThinkingBlock(context));
+  }
   if (redacted != null) {
     events.push(...closeTextBlock(context), ...closeThinkingBlock(context), ...closeRedactedBlock(context));
     events.push(...ensureRedactedBlockStart(context, redacted, index));
   }
   if (start?.kind === 'thinking' || event.reasoningDelta || signature) {
     events.push(...closeRedactedBlock(context), ...closeTextBlock(context), ...ensureThinkingBlockStart(context, index));
+    if (event.reasoningItem) context.thinkingItem = event.reasoningItem;
     if (signature) bufferPendingSignature(context, signature);
     if (event.reasoningDelta) {
       events.push(serializeSse('content_block_delta', {
@@ -529,10 +538,14 @@ function flushOutput(
       events.push(...emitToolInput(block.contentIndex, delta.argumentsDelta));
     }
   }
-  for (const item of event.reasoningItems ?? []) queue.add({ ...item, closeReasoning: true });
-  if (event.closeReasoning || reasoningDelta || reasoningSignature || redactedReasoningContent
+  // 先补仍打开的思考块。已关闭的块无法再写入，迟到的签名单独交付。
+  const active = event.reasoningItems?.find((item) => item.reasoningItem === context.thinkingItem);
+  if (active) queue.add(active);
+  for (const item of event.reasoningItems ?? []) queue.add(item);
+  const { reasoningItem, closeReasoning } = event;
+  if (reasoningItem || closeReasoning || reasoningDelta || reasoningSignature || redactedReasoningContent
     || (anthropic && start?.kind !== 'tool_use' && !toolStop)) {
-    queue.add({ anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent, closeReasoning: event.closeReasoning });
+    queue.add({ anthropic, reasoningDelta, reasoningSignature, redactedReasoningContent, reasoningItem, closeReasoning });
   }
   if (contentDelta) queue.add({ contentDelta });
   if (event.refusalDelta) queue.add({ contentDelta: event.refusalDelta });
@@ -1016,20 +1029,28 @@ export const anthropicMessagesStream = {
       if (anthropicEvent) return anthropicEvent;
     }
     // 有些上游直到终帧才给出各项签名。先按项补差，避免扁平摘要把不同签名拼成一条。
-    const reasoningItems: NormalizedStreamEvent[] = [];
+    const reasoningItems: ReasoningEvent[] = [];
     if (isRecord(payload) && payload.type === 'response.completed' && isRecord(payload.response)
       && Array.isArray(payload.response.output)) {
       for (const [index, item] of payload.response.output.entries()) {
-        if (isRecord(item) && item.type === 'reasoning' && item.encrypted_content) {
-          const delta = responsesReasoningItemDelta(context, item, index);
-          if (delta.reasoningSignature || delta.reasoningDelta) reasoningItems.push(delta);
+        if (isRecord(item) && item.type === 'reasoning') {
+          const reasoningItem = responsesItemState(context, item.id, item, index);
+          const delta = responsesReasoningItemDelta(item, reasoningItem);
+          if (delta.reasoningSignature || delta.reasoningDelta) {
+            reasoningItems.push({ ...delta, reasoningItem, closeReasoning: true });
+          }
         }
       }
     }
     const event: MessagesStreamEvent = normalizeUpstreamStreamEvent(payload, context, modelName);
-    // 一个推理项结束后交付它的签名，不能和下一项合并。真实的签名增量仍在块内拼接。
-    if (isRecord(payload) && payload.type === 'response.output_item.done' && isRecord(payload.item)
-      && payload.item.type === 'reasoning') event.closeReasoning = true;
+    if (isRecord(payload)) {
+      const item = isRecord(payload.item) && payload.item.type === 'reasoning' ? payload.item : undefined;
+      if (item || payload.type === 'response.reasoning_summary_text.delta' || payload.type === 'response.reasoning_summary_text.done') {
+        event.reasoningItem = responsesItemState(context, item?.id ?? payload.item_id, payload);
+        // 无签名时保持当前块打开，直到收到签名、切换输出项或消息结束。
+        event.closeReasoning = payload.type === 'response.output_item.done' && !!event.reasoningItem.signature;
+      }
+    }
     if (reasoningItems.length) event.reasoningItems = reasoningItems;
     if (event.contentDelta || event.refusalDelta || event.reasoningDelta || event.reasoningSignature || event.toolCallDeltas?.length) {
       context.nativeBlocks ??= new Map<number, NativeBlock>();

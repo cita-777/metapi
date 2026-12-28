@@ -19,6 +19,7 @@ export {
   normalizeUpstreamStreamEvent,
   orderedContentBlocks,
   orderedStreamEvents,
+  responsesItemState,
   responsesReasoningItemDelta,
   parseDownstreamChatRequest,
   pullSseEventsWithDone,

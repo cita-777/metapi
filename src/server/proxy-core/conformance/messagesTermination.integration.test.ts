@@ -186,22 +186,29 @@ it.each([
   expect((await test.check('upstream_error', 1)).errorMessage).toContain('stream closed before ' + marker);
 });
 
-it.each(['gemini', 'openai'] as const)('收到 Messages 结束帧后才发送用量，客户端和账单都只完成一次 %s', async (platform) => {
+it.each([
+  ['gemini', undefined], ['openai', undefined], ['openai', 'content_filter'], ['openai', 'max_output_tokens'],
+] as const)('收到 Messages 结束帧后才发送用量，客户端和账单都只完成一次 %s %s', async (platform, reason) => {
   const test = await fixture(platform, (raw) => {
     if (platform === 'openai') {
-      raw.write(frame('response.output_text.delta', { delta: 'partial' })
-        + frame('response.completed', { response: { status: 'completed' } }));
+      const response = reason ? { status: 'incomplete', incomplete_details: { reason } } : { status: 'completed' };
+      raw.write(frame('response.output_text.delta', { delta: 'partial' }) + frame('response.' + response.status, { response }));
       return;
     }
     raw.write('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]}\n\n');
   });
   const response = await test.send();
-  const reader = response.body!.getReader();
-  let raw = await readUntil(reader, 'event: message_stop');
+  // 强制把结束帧的事件名、数据和分隔空行拆开，避免依赖 HTTP 合并写入。
+  const reader = response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      for (const byte of chunk) controller.enqueue(Uint8Array.of(byte));
+    },
+  })).getReader();
+  const raw = await readUntil(reader, stop);
   expect(sseData(raw).at(-2).usage.output_tokens).toBe(0);
+  expect((await reader.read()).done).toBe(true);
   (await test.arrived).end(platform === 'openai' ? frame('response.usage', { usage: { input_tokens: 3, output_tokens: 1 } })
     : 'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}\n\ndata: [DONE]\n\n');
-  raw += await readUntil(reader);
   expect(sseData(raw).map((event) => event.type)).toEqual([
     'message_start', 'content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop',
   ]);
@@ -218,7 +225,7 @@ it.each(['abort', 'deadline', 'read', 'error'])('Chat 等待用量期间 %s 不�
   onTestFinished(() => { vi.useRealTimers(); });
   const response = await test.send();
   const reader = response.body!.getReader();
-  await readUntil(reader, 'event: message_stop');
+  await readUntil(reader, stop);
   const upstream = await test.arrived;
   if (mode === 'abort') test.controller.abort();
   if (mode === 'read') upstream.destroy();

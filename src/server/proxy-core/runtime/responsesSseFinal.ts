@@ -1,4 +1,5 @@
 import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
+import { getResponsesStreamFailureMessage } from '../../transformers/openai/responses/aggregator.js';
 import { ensureResponseId } from '../../transformers/openai/responses/responseId.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
 import { buildResponsesUsage } from '../../transformers/openai/usage.js';
@@ -16,16 +17,6 @@ function parseResponsesSsePayload(data: string): Record<string, unknown> | null 
   } catch {
     return null;
   }
-}
-
-function getResponsesFailureMessage(payload: Record<string, unknown>): string {
-  if (isNonNullObject(payload.error) && typeof payload.error.message === 'string' && payload.error.message.trim()) {
-    return payload.error.message.trim();
-  }
-  if (typeof payload.message === 'string' && payload.message.trim()) {
-    return payload.message.trim();
-  }
-  return 'upstream stream failed';
 }
 
 function hasMeaningfulMessageContent(content: unknown): boolean {
@@ -249,6 +240,7 @@ export function collectResponsesFinalPayloadFromSseText(
   let usage = parseProxyUsage(null);
   let upstreamUsagePresent = false;
   let terminalSeen = false;
+  let failureReason: string | undefined;
   let completedPayload: Record<string, unknown> | null = null;
   let terminalStatus: ResponsesTerminalStatus = 'completed';
 
@@ -257,9 +249,6 @@ export function collectResponsesFinalPayloadFromSseText(
     payload: Record<string, unknown>,
   ) => {
     if (completedPayload) return;
-    if (eventType === 'response.failed' || eventType === 'error') {
-      throw new Error(getResponsesFailureMessage(payload));
-    }
     if (eventType !== 'response.completed' && eventType !== 'response.incomplete') {
       return;
     }
@@ -295,12 +284,16 @@ export function collectResponsesFinalPayloadFromSseText(
 
     const payloadType = typeof payload.type === 'string' ? payload.type : '';
     const eventType = payloadType || event.event;
-    const terminal = classifyResponsesStreamEvent(event, payload);
-    if (!terminalSeen && terminal.isFailureEvent) throw new Error(getResponsesFailureMessage(payload));
-    terminalSeen ||= terminal.isCompletedEvent || terminal.isIncompleteEvent;
     upstreamUsagePresent ||= hasProxyUsagePayload(payload);
-    rememberStreamResponseEnvelope(streamContext, payload);
     usage = mergeProxyUsage(usage, parseProxyUsage(payload));
+    const terminal = classifyResponsesStreamEvent(event, payload);
+    if (terminal.isFailureEvent) {
+      if (terminalSeen) continue;
+      failureReason = getResponsesStreamFailureMessage(payload);
+      break;
+    }
+    terminalSeen ||= terminal.isCompletedEvent || terminal.isIncompleteEvent;
+    rememberStreamResponseEnvelope(streamContext, payload);
     captureCompletedPayloadFromEvent(eventType, payload);
     if (completedPayload) {
       continue;
@@ -319,10 +312,10 @@ export function collectResponsesFinalPayloadFromSseText(
   }
 
   if (!terminalSeen) {
-    // 缺失终帧时保留已收到的计量，交给原有失败结算路径。不能用聚合内容补出成功响应。
+    // 失败终帧和提前断流都要把已报告的用量交给调用方结算。
     return {
       payload: {} as Record<string, unknown>, rawText, parsedUsage: usage, upstreamUsagePresent,
-      failure: { status: 502, reason: 'stream disconnected before terminal responses event' },
+      failure: { status: 502, reason: failureReason ?? 'stream disconnected before terminal responses event' },
     };
   }
   const materialized = materializeTerminalPayloadFromAggregate(aggregateState, streamContext, usage, terminalStatus);

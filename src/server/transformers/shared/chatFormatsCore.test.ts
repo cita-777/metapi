@@ -24,6 +24,47 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
 }
 
 describe('chatFormatsCore inline think parsing', () => {
+  it.each([
+    { order: ['id', 'index'], parts: ['No ', 'way'], end: 'done' },
+    { order: ['index', 'id'], parts: ['No ', 'way'], end: 'done' },
+    { order: ['id', 'index', 'id', 'index'], parts: ['N', 'o ', 'wa', 'y'], end: 'completed' },
+  ])('Responses 拒答按到达顺序合并独立分片 $order，归属由 $end 确认', ({ order, parts, end }) => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      ...order.map((key, i) => ({
+        type: 'response.refusal.delta', ...(key === 'id' ? { item_id: 'msg' } : { output_index: 0 }), delta: parts[i],
+      })),
+      ...(end === 'done' ? [{ type: 'response.refusal.done', item_id: 'msg', output_index: 0, refusal: 'No way' }] : []),
+      { type: 'response.completed', response: { output: [
+        { type: 'message', id: 'msg', content: [{ type: 'refusal', refusal: 'No way' }] },
+      ] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.refusalDelta).filter(Boolean)).toEqual(parts);
+  });
+
+  it('拒答按消息和内容块分别补差，相同的显式增量都要交付', () => {
+    const context = createStreamTransformContext('test');
+    const delta = { type: 'response.refusal.delta', item_id: 'a', delta: 'No' };
+    const done = { type: 'response.refusal.done', item_id: 'a', output_index: 0, refusal: 'NoNo!' };
+    const events = [
+      delta, delta, { ...delta, content_index: 1 }, { type: delta.type, output_index: 1, delta: 'No' },
+      done, { ...done, content_index: 1, refusal: 'No?' }, { ...done, item_id: 'b', output_index: 1, refusal: 'No.' },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.refusalDelta)).toEqual(['No', 'No', 'No', 'No', '!', '?', '.']);
+  });
+
+  it('仅带 ID 的拒答快照不会抢占另一条消息的下标 0', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.refusal.delta', output_index: 0, delta: 'No' },
+      { type: 'response.refusal.delta', item_id: 'b', delta: 'No' },
+      { type: 'response.output_item.done', item: { type: 'message', id: 'b', content: [{ type: 'refusal', refusal: 'No' }] } },
+      { type: 'response.refusal.done', item_id: 'a', output_index: 0, refusal: 'No.' },
+      { type: 'response.refusal.done', item_id: 'b', output_index: 1, refusal: 'No?' },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.refusalDelta)).toEqual(['No', 'No', undefined, '.', '?']);
+  });
+
   it.each(['output_text.done', 'output_item.done', 'completed'])('Responses %s 合并先有下标后有 ID 的同一段正文', (source) => {
     const context = createStreamTransformContext('test');
     const item = { type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'Hello World!' }] };

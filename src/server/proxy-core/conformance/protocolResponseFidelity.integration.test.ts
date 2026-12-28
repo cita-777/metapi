@@ -317,6 +317,37 @@ it.each(modes)('Responses 保留同一 Chat 回复的正文、拒答和工具 %s
   expect(final.output_text).toBe('开头');
 });
 
+it.each(['responses', 'chat', 'messages'] as const)('%s 聚合失败的 Responses 终帧时只按实报结算一次', async (downstream) => {
+  withConfig({ proxyMaxChannelAttempts: 1 });
+  const { raw, log, paths } = await harness.replay({
+    downstream, platform: 'openai', stream: false, expectedStatus: 502,
+    upstream: [
+      { type: 'response.output_text.delta', ...pos, delta: word },
+      { type: 'response.completed', response: { status: 'failed', output: [], usage: counts(false).responses } },
+    ],
+  });
+  expect(paths).toEqual(['/v1/responses']);
+  expect(JSON.parse(raw)).toMatchObject({ error: { type: 'upstream_error' } });
+  expect(log).toMatchObject({ status: 'failed', httpStatus: 502, retryCount: 0, ...counts(false).log });
+  expect(parseProxyLogMetadata(log.errorMessage!).usageSource).toBe('upstream');
+  expect(log.estimatedCost).toBeGreaterThan(0);
+  expect(JSON.parse(log.billingDetails!)).toMatchObject({ usage: counts(false).log, breakdown: { totalCost: log.estimatedCost } });
+});
+
+it.each([
+  ['content_filter', 'refusal'], ['max_output_tokens', 'max_tokens'],
+])('Responses %s 后补报的用量只计入账单，不重复结束 Messages', async (reason, stop_reason) => {
+  const { raw, log } = await replay('messages', 'responses', 'stream', [
+    { type: 'response.incomplete', response: { ...filtered.responses, incomplete_details: { reason } } },
+    { type: 'response.usage', usage: counts(false).responses },
+  ]);
+  const events = sseData(raw);
+  expect(events.filter((e) => e.type === 'message_delta')).toMatchObject([{ delta: { stop_reason }, usage: { output_tokens: 0 } }]);
+  expect(events.filter((e) => e.type === 'message_stop')).toHaveLength(1);
+  expect(log).toMatchObject({ ...counts(false).log, status: 'success' });
+  expect(parseProxyLogMetadata(log.errorMessage!).usageSource).toBe('upstream');
+});
+
 it('Gemini 后续补报的用量仅用于结算，不能覆盖已经结束的 Messages', async () => {
   const { raw, log } = await replay('messages', 'gemini', 'stream', [
     { ...gemini(word, 'STOP'), usageMetadata: { candidatesTokenCount: 2 } },

@@ -220,6 +220,24 @@ describe('serializeConvertedResponsesEvents', () => {
     expect(events.at(-1)).toMatchObject({ response: { output: items } });
   });
 
+  it('消息与工具生成的 ID 撞号后，仍按上游原始 ID 配对稀疏正文', () => {
+    const type = 'response.output_text.delta';
+    const events = aggregateNative([
+      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{}' },
+      { type, item_id: 'fc_0', delta: 'A' },
+      { type, output_index: 1, delta: 'B' },
+      { type: 'response.output_text.done', item_id: 'fc_0', output_index: 1, text: 'AB' },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.filter((e) => e.type === type)).toMatchObject([
+      { output_index: 1, item_id: 'fc_0_1', delta: 'A' }, { output_index: 1, item_id: 'fc_0_1', delta: 'B' },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'AB', output: [
+      { type: 'function_call', id: 'fc_0', arguments: '{}' },
+      { type: 'message', id: 'fc_0_1', content: [{ text: 'AB' }] },
+    ] } });
+  });
+
   it('其他项生成的 call_id 不会截走上游同名调用的参数', () => {
     const type = 'response.function_call_arguments.delta';
     const events = aggregateNative([

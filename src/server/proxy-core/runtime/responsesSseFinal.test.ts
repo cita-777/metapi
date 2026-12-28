@@ -29,9 +29,31 @@ describe('collectResponsesFinalPayloadFromSse', () => {
       '',
     ].join('\n'));
 
-    await expect(collectResponsesFinalPayloadFromSse(upstream, 'gpt-5.4'))
-      .rejects
-      .toThrow('quota exceeded');
+    await expect(collectResponsesFinalPayloadFromSse(upstream, 'gpt-5.4')).resolves.toMatchObject({
+      failure: { status: 502, reason: 'quota exceeded' }, upstreamUsagePresent: false,
+    });
+  });
+
+  it.each(['response.completed', 'response.failed', 'response.incomplete'])(
+    '%s 声明失败时合并早先和终帧的用量，不能补成成功响应', async (type) => {
+      const upstream = new Response([
+        { type: 'response.created', response: { usage: { input_tokens: 3 } } },
+        { type: 'response.output_text.delta', delta: 'partial' },
+        { type, response: { status: 'failed', output: [], usage: { output_tokens: 2 } } },
+      ].map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+      await expect(collectResponsesFinalPayloadFromSse(upstream, 'test')).resolves.toMatchObject({
+        payload: {}, failure: { status: 502 }, upstreamUsagePresent: true,
+        parsedUsage: { promptTokens: 3, completionTokens: 2, totalTokens: 5 },
+      });
+    },
+  );
+
+  it('失败帧没有用量时仍保留此前上报的显式零', async () => {
+    const upstream = new Response('data: {"type":"response.created","response":{"usage":{"input_tokens":0}}}\n\n'
+      + 'data: {"type":"response.failed"}\n\n');
+    await expect(collectResponsesFinalPayloadFromSse(upstream, 'test')).resolves.toMatchObject({
+      failure: { status: 502 }, upstreamUsagePresent: true, parsedUsage: { totalTokens: 0 },
+    });
   });
 
   it('prefers aggregated stream content when response.completed only carries an empty output array', async () => {

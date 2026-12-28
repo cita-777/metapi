@@ -21,6 +21,39 @@ function collectSerializedEvents(events: Array<Record<string, unknown>>): Serial
 }
 
 describe('anthropicMessagesStream.serializeEvent', () => {
+  it.each(['单项', '两项', '第二项已有签名', '仅 ID', '稀疏下标'])('Responses 迟到签名写入仍打开的所属思考块，%s', (mode) => {
+    const stream = anthropicMessagesTransformer.createStreamContext('test');
+    const downstream = anthropicMessagesTransformer.createDownstreamContext();
+    const send = (payload: object) => {
+      const event = anthropicMessagesTransformer.transformStreamEvent(payload, stream, 'test');
+      const lines = anthropicMessagesTransformer.serializeStreamEvent(event, stream, downstream);
+      return anthropicMessagesTransformer.pullSseEvents(lines.join('')).events.map((e) => JSON.parse(e.data));
+    };
+    const items = (mode === '单项' ? ['first'] : ['first', 'second']).map((text) => ({
+      type: 'reasoning', id: 'rs_' + text, summary: [{ type: 'summary_text', text }], encrypted_content: 'sig-' + text,
+    }));
+    const events = items.flatMap((item, index) => {
+      const output_index = mode === '仅 ID' ? undefined : mode === '稀疏下标' ? index + 3 : index;
+      const signed = index === 1 && mode === '第二项已有签名';
+      const summary = send({
+        type: 'response.reasoning_summary_text.delta', output_index, item_id: item.id, delta: item.summary[0].text,
+      });
+      const done = send({
+        type: 'response.output_item.done', output_index, item: signed ? item : { ...item, encrypted_content: null },
+      });
+      expect(done.map((e) => e.delta?.type ?? e.type)).toEqual(signed ? ['signature_delta', 'content_block_stop'] : []);
+      return [...summary, ...done];
+    });
+    events.push(...send({ type: 'response.completed', response: { status: 'completed', output: items } }));
+    const blocks = events.filter((e) => e.type === 'content_block_start');
+    expect(blocks.map((e) => e.content_block.type)).toEqual(mode === '单项' ? ['thinking'] : ['thinking', 'thinking', 'thinking']);
+    expect(events.filter((e) => e.type === 'content_block_stop').map((e) => e.index)).toEqual(blocks.map((e) => e.index));
+    expect(events.filter((e) => e.type === 'content_block_delta').map((e) =>
+      [e.index, e.delta.thinking ?? e.delta.signature])).toEqual(mode === '单项'
+      ? [[0, 'first'], [0, 'sig-first']]
+      : [[0, 'first'], [1, 'second'], [1, 'sig-second'], [2, 'sig-first']]);
+  });
+
   it('buffers signature deltas until the active thinking block closes', () => {
     const events = collectSerializedEvents([
       {

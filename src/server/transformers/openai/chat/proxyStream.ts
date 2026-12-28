@@ -429,8 +429,9 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         }
         if (messages && (normalizedEvent.done || normalizedEvent.finishReason)) {
           finishMessages();
-          if (claudeContext.doneSent && (geminiStream
-            || ((nativeChat && Array.isArray(record.choices) || type === 'response.completed') && !hasChatUsage(record)))) {
+          const mayReportUsage = (nativeChat && Array.isArray(record.choices))
+            || terminal.isCompletedEvent || terminal.isIncompleteEvent;
+          if (claudeContext.doneSent && (geminiStream || (mayReportUsage && !hasChatUsage(record)))) {
             return 'usage';
           }
           return true;
