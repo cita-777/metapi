@@ -232,6 +232,13 @@ describe('L01 签到历史', () => {
     await db.delete(schema.accounts).where(eq(schema.accounts.id, 8)).run();
   });
 
+  it.each(['签到成功，获得了 1.25 USD', 'checkin success, reward is $1.25'])('从旧面板成功日志还原余额奖励（%s）', async (message) => {
+    const { db, schema } = database;
+    await db.update(schema.checkinLogs).set({ message }).where(eq(schema.checkinLogs.id, 1)).run();
+    const page = await listCheckinLogs({ status: 'success' });
+    expect(page.items.find((entry) => entry.id === 1)).toMatchObject({ rewardKind: null, balanceReward: 1.25 });
+  });
+
   it('默认在分页、汇总、重试前排除已移除账号，显式包含时保留原快照且永不重试', async () => {
     const page = await listCheckinLogs({ limit: '1' });
     expect(page).toMatchObject({

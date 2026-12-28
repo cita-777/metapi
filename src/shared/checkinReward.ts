@@ -11,8 +11,8 @@ export function readCheckinRewardAmount(value: unknown): number | undefined {
 }
 
 export function readCheckinMessageReward(message: string) {
-  // 只读奖励词后紧邻的数值，排除日期和连续签到天数。
-  const match = message.match(/(?:获得|奖励|\breward(?:ed)?\b|\breceived\b)\s*(?:[:：=为]\s*)?(?:[$¥￥]\s*)?(\+?\d+(?:,\d{3})*(?:\.\d+)?(?:e[+-]?\d+)?)(?![\d/-]|[.,]\d|\s*(?:[年月日天]|days?\b))/i);
+  // 只接受旧面板的明确奖励词和连接词，避免跨过其他文案读到日期或连续签到天数。
+  const match = message.match(/(?:获得了?|奖励|\breward(?:ed|\s+is)?\b|\breceived\b)\s*(?:[:：=为]\s*)?(?:[$¥￥]\s*)?(\+?\d+(?:,\d{3})*(?:\.\d+)?(?:e[+-]?\d+)?)(?![\d/-]|[.,]\d|\s*(?:[年月日天]|days?\b))/i);
   return readCheckinRewardAmount(match?.[1]);
 }
 

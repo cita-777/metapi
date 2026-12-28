@@ -27,6 +27,14 @@ describe('签到结果', () => {
     expect(balanceReward(record({ ...reward, verificationState: 'unverified' }))).toBe(0);
   });
 
+  it('旧日志从中英文消息读到账金额，保留明确的零和未核实状态', () => {
+    const message = '签到成功，获得了 1.25 USD';
+    expect(balanceReward(record({ message }))).toBe(1.25);
+    expect(balanceReward(record({ message: 'checkin success, reward is $1.25' }))).toBe(1.25);
+    expect(balanceReward(record({ message, reward: '0' }))).toBe(0);
+    expect(balanceReward(record({ message, verificationState: 'unverified' }))).toBe(0);
+  });
+
   it('只有开启签到、能签到并且没有停用的连接才参加', () => {
     const base = member(1);
     expect(checksIn(base)).toBe(true);
