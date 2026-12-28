@@ -57,12 +57,6 @@ export const backgroundTaskEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('not_found'), taskId: z.string() }),
 ]);
 
-export type BackgroundTaskCursor = z.infer<typeof backgroundTaskCursorSchema>;
-export type BackgroundTaskLogEntry = z.infer<typeof backgroundTaskLogEntrySchema>;
-export type BackgroundTaskSnapshot = z.infer<typeof backgroundTaskSnapshotSchema>;
-export type BackgroundTaskEvent = z.infer<typeof backgroundTaskEventSchema>;
-export type BackgroundTaskStatus = z.infer<typeof statusSchema>;
-
-export function isTerminalBackgroundTask(status: BackgroundTaskStatus): boolean {
+export function isTerminalBackgroundTask(status) {
   return status === 'succeeded' || status === 'failed';
 }

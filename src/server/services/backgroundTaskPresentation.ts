@@ -1,10 +1,12 @@
+import type { BackgroundTaskSnapshot } from '../../shared/backgroundTaskEvents.js';
+import { errorMessage } from '../shared/errors.js';
 import { isCredentialHeader } from '../shared/headers.js';
-import type { BackgroundTaskSnapshot } from './shared/backgroundTaskEvents.js';
 
 type Result = BackgroundTaskSnapshot['result'];
 
-const credentialValue = /\b(?:bearer|basic)\s+\S|\b(?:sk-|sess-|eyJ[\w-]+\.|AIza)[\w.-]+/i;
-const credentialAssignment = /(?:authorization|key|token(?:[-_ ]?value)?|password|passwd|secret|cookie|session(?:[-_ ]?id)?|credential|密钥|令牌)['"]?\s*[:=：]/i;
+// 面板令牌可嵌在任意报错文本中，不能只对整段文字做等值校验。
+const credentialValue = /nap_[0-9A-Za-z]{43}|\b(?:bearer|basic)\s+\S|\b(?:sk-|sess-|eyJ[\w-]+\.|AIza)[\w.-]+/i;
+const credentialAssignment = /(?:auth|key|token|password|passwd|secret|cookie|session|credential|密钥|令牌)[\w-]{0,32}(?: (?:id|header|value))?['"]?\s*[:=：]/i;
 const diagnosticPayload = /:\/\/|failed query:|params:/i;
 
 function isSensitiveText(text: string): boolean {
@@ -17,18 +19,21 @@ export function taskDisplayText(text: string): string {
 
 export function taskErrorText(error: unknown): string {
   // 数据库错误常含完整 SQL 和参数，任意抛出对象也不能直接序列化。
-  const message = error instanceof Error ? error.message : error;
-  return typeof message === 'string' && message.trim() ? taskDisplayText(message.trim()) : '未知错误';
+  const message = typeof error === 'string' ? error : errorMessage(error, '未知错误');
+  return taskDisplayText(message.trim() || '未知错误');
 }
 
 function isPrivateField(key: string, value: unknown): boolean {
   if (isSensitiveText(key) || /^(?:auth|sql|stack|__proto__|constructor|prototype)$/i.test(key)) return true;
-  // 例如 discoveredApiToken / discoveredByCredential 是业务标记。
-  if (typeof value === 'boolean') return false;
-  const name = key.replace(/[_-]/g, '');
+  const name = key.replace(/[^a-z0-9]/gi, '');
+  // 同步回执中的标记、计数、ID 和状态可以展示，但不能按字段名放行任意嵌套内容。
+  if (typeof value === 'boolean' || value === null) return false;
+  if (typeof value === 'number' && /(?:id|count|scanned|total|tokens|keys)$/i.test(name)) return false;
+  if (Array.isArray(value) && /(?:token|key|credential)ids$/i.test(name) && value.every(Number.isSafeInteger)) return false;
+  if (typeof value === 'string' && /(?:token|key|credential)(?:status|state|type)$/i.test(name)) return false;
   return isCredentialHeader(key)
-    || /(?:keys?|tokens?|secret|password|cookie|session(?:id)?|credentials?|authorization|headers|url|body|params|extraconfig)$/i.test(name)
-    || /(?:apiKey|accessToken|refreshToken|tokenValue|privateKey|sessionCookie|clientSecret)/i.test(name);
+    || /(?:passwd|password|cookie|authorization|authheader|session|token|secret|key|credential)/i.test(name)
+    || /(?:headers|url|body|params|extraconfig)$/i.test(name);
 }
 
 function copyResult(value: unknown, seen: WeakSet<object>): Result {

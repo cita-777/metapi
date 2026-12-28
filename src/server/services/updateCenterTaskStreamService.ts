@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events';
 import { subscribeToBackgroundTask, type BackgroundTask } from './backgroundTaskService.js';
-import { BACKGROUND_TASK_LOG_LIMIT, isTerminalBackgroundTask, type BackgroundTaskLogEntry } from './shared/backgroundTaskEvents.js';
+import { BACKGROUND_TASK_LOG_LIMIT, isTerminalBackgroundTask, type BackgroundTaskLogEntry } from '../../shared/backgroundTaskEvents.js';
 
 export type SseRawResponse = NodeJS.WritableStream & {
   writableEnded?: boolean;

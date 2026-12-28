@@ -125,7 +125,8 @@ describe('任务快照与补发', () => {
     }, async () => ({ saved: true }));
     record.mockRejectedValueOnce(new Error('db error'));
     subscribeToBackgroundTask(task.id, () => { throw new Error('listener error'); });
-    subscribeToBackgroundTask(task.id, async () => { throw new Error('reader error'); });
+    const listenerClosed = Promise.withResolvers<void>();
+    subscribeToBackgroundTask(task.id, async () => { throw new Error('reader error'); }, { onComplete: listenerClosed.resolve });
     const observed = vi.fn();
     subscribeToBackgroundTask(task.id, observed);
     const finished = await waitForBackgroundTaskCompletion(task.id);
@@ -138,6 +139,7 @@ describe('任务快照与补发', () => {
     }));
     expect(notify).toHaveBeenCalledExactlyOnceWith('测试任务 部分完成', finished?.message, 'warning');
     expect(getRunningTaskByDedupeKey(options.dedupeKey)).toBeNull();
+    await listenerClosed.promise;
     expect(subscriberCount()).toBe(0);
     notification.resolve({ failed: 1 });
     await notification.promise;
@@ -400,5 +402,275 @@ describe('可展示的任务数据', () => {
     for (const patch of [{ finishedAt: null }, { error: '失败' }, { dedupeKey: '内部' }]) {
       expect(backgroundTaskEventSchema.safeParse({ ...event, snapshot: { ...event.snapshot, ...patch } }).success).toBe(false);
     }
+  });
+});
+
+describe('后台任务的敏感值和异常边界', () => {
+  const panelToken = `nap_${'aB7'.repeat(14)}X`;
+
+  it('在任务、订阅、事件和通知中清除面板令牌、口令和嵌套凭据，保留安全统计', async () => {
+    const counts = {
+      tokenId: 9, defaultTokenId: null, pendingTokenIds: [8, 9], apiKeyId: 4,
+      syncedTokenCount: 2, tokenScanned: 3, keyCount: 0, discoveredApiToken: true, tokenStatus: 'active',
+    };
+    const { task } = startBackgroundTask({
+      ...options,
+      title: `连接 ${panelToken}`,
+      warningMessage: `警告 ${panelToken}`,
+      notifyOnSuccess: true,
+    }, async () => ({
+      ...counts,
+      details: [{
+        passwd: 'private-password', cookieHeader: 'private-cookie', rawCookieData: 'private-cookie-data',
+        authHeader: 'private-header', proxyAuthorizationValue: 'private-auth', clientSecretValue: 'private-secret',
+        upstreamTokenText: 'private-token', rawKeyMaterial: 'private-key', nested: [`面板 ${panelToken}`],
+      }],
+    }));
+    const received = vi.fn();
+    subscribeToBackgroundTask(task.id, received);
+    appendBackgroundTaskLog(task.id, `读取 ${panelToken} 失败`);
+    appendBackgroundTaskLog(task.id, 'cookieHeader=private-log');
+    const finished = await waitForBackgroundTaskCompletion(task.id);
+    expect(finished?.result).toMatchObject(counts);
+    expect(finished?.logs).toHaveLength(2);
+    expect(finished?.warning).toBeTruthy();
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledOnce();
+    for (const output of [task, finished, received.mock.calls, record.mock.calls, notify.mock.calls]) {
+      expect(JSON.stringify(output)).not.toContain(panelToken);
+      expect(JSON.stringify(output)).not.toContain('private-');
+    }
+  });
+
+  it('执行器和模板异常中的面板令牌与鉴权头均不写入失败提示和通知', async () => {
+    const { task } = startBackgroundTask({
+      ...options,
+      failureTitle: 'authHeader=private-header',
+      failureMessage: current => `失败 ${current.error}，原始值 ${panelToken}`,
+    }, async () => { throw new Error(`无法访问 ${panelToken}`); });
+    const received = vi.fn();
+    subscribeToBackgroundTask(task.id, received);
+    const finished = await waitForBackgroundTaskCompletion(task.id);
+    expect(finished?.status).toBe('failed');
+    expect(notify).toHaveBeenCalledOnce();
+    const output = JSON.stringify([finished, received.mock.calls, record.mock.calls, notify.mock.calls]);
+    expect(output).not.toContain(panelToken);
+    expect(output).not.toContain('private-header');
+  });
+
+  it('执行器和监听器抛出无法读取属性的错误时仍发布失败终态，释放等待器和去重键', async () => {
+    const inaccessible = Object.defineProperties(new Error(), {
+      message: { get() { throw new Error('读取 message 失败'); } },
+      code: { get() { throw new Error('读取 code 失败'); } },
+    });
+    const { task } = startBackgroundTask(options, async () => { throw inaccessible; });
+    subscribeToBackgroundTask(task.id, event => {
+      if (event.type === 'snapshot' && event.snapshot.status === 'failed') throw inaccessible;
+    });
+    const received = vi.fn();
+    subscribeToBackgroundTask(task.id, received);
+    const waiting = waitForBackgroundTaskCompletion(task.id, { timeoutMs: 500 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBackgroundTask(task.id)).toMatchObject({ status: 'failed', error: '未知错误' });
+    expect(received).toHaveBeenLastCalledWith(expect.objectContaining({
+      snapshot: expect.objectContaining({ status: 'failed', error: '未知错误' }),
+    }));
+    expect(subscriberCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await waiting).toBe(getBackgroundTask(task.id));
+    expect(startBackgroundTask(options, async () => true).reused).toBe(false);
+  });
+
+  it('监听器抛出无法读取 code 的错误时，其他订阅和等待器照常结束', async () => {
+    // 让该次异常通过诊断限频。
+    vi.advanceTimersByTime(60_000);
+    const { task } = startBackgroundTask(options, async () => true);
+    subscribeToBackgroundTask(task.id, event => {
+      if (event.type === 'snapshot' && event.snapshot.status === 'succeeded') {
+        throw { get code() { throw new Error('读取 code 失败'); } };
+      }
+    });
+    const received = vi.fn();
+    subscribeToBackgroundTask(task.id, received);
+    const waiting = waitForBackgroundTaskCompletion(task.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toHaveBeenLastCalledWith(expect.objectContaining({
+      snapshot: expect.objectContaining({ status: 'succeeded', result: true }),
+    }));
+    expect(subscriberCount()).toBe(0);
+    expect((await waiting)?.status).toBe('succeeded');
+    expect(getRunningTaskByDedupeKey(options.dedupeKey)).toBeNull();
+  });
+});
+
+describe('异步任务订阅', () => {
+  it('异步写入按初值、进度、终态的顺序串行完成，最后才关闭', async () => {
+    const initial = Promise.withResolvers<void>();
+    const terminal = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    const order: Array<number | string> = [];
+    const { task } = startBackgroundTask(options, async () => true);
+    subscribeToBackgroundTask(task.id, async event => {
+      if (event.type !== 'snapshot') return;
+      if (event.snapshot.revision === 2) await initial.promise;
+      if (event.snapshot.status === 'succeeded') await terminal.promise;
+      order.push(event.snapshot.revision);
+    }, {
+      onComplete() {
+        order.push('complete');
+        finished.resolve();
+      },
+    });
+    appendBackgroundTaskLog(task.id, '第一条');
+    expect((await waitForBackgroundTaskCompletion(task.id))?.status).toBe('succeeded');
+    expect(order).toEqual([]);
+    initial.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual([2, 3]);
+    terminal.resolve();
+    await finished.promise;
+    expect(order).toEqual([2, 3, 4, 'complete']);
+    expect(subscriberCount()).toBe(0);
+  });
+
+  it('阻塞时 205 条日志只挂起一次写入，恢复后补发当前窗口和缺口', async () => {
+    const gate = Promise.withResolvers<void>();
+    const completed = Promise.withResolvers<void>();
+    const received: BackgroundTaskEvent[] = [];
+    const { task } = startBackgroundTask(options, async () => true);
+    subscribeToBackgroundTask(task.id, async event => {
+      received.push(event);
+      await gate.promise;
+    }, { onComplete: completed.resolve });
+    for (let seq = 1; seq <= 205; seq++) appendBackgroundTaskLog(task.id, `进度 ${seq}`);
+    const finished = await waitForBackgroundTaskCompletion(task.id);
+    expect(received).toHaveLength(1);
+    gate.resolve();
+    await completed.promise;
+    expect(received).toHaveLength(3);
+    expect(received[1]).toMatchObject({
+      snapshot: { firstLogSeq: 6, lastLogSeq: 205 }, logGap: true, logs: finished?.logs,
+    });
+    expect(received[2]).toMatchObject({ snapshot: { status: 'succeeded' }, logGap: false, logs: [] });
+    expect(subscriberCount()).toBe(0);
+  });
+
+  it.each(['abort', 'unsubscribe', 'shutdown'])('写入仍挂起时 %s 立即结束，不再交付排队的版本', async mode => {
+    const gate = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const listener = vi.fn(() => gate.promise);
+    const onComplete = vi.fn();
+    const { task } = startBackgroundTask(options, async () => true);
+    const stop = subscribeToBackgroundTask(task.id, listener, { signal: controller.signal, onComplete });
+    appendBackgroundTaskLog(task.id, '待交付');
+    if (mode === 'abort') controller.abort();
+    if (mode === 'unsubscribe') stop();
+    if (mode === 'shutdown') shutdownBackgroundTaskSubscriptions();
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(subscriberCount()).toBe(0);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(onComplete).toHaveBeenCalledOnce();
+  });
+
+  it('异步 not_found 回调返回前不关闭订阅', async () => {
+    const gate = Promise.withResolvers<void>();
+    const onComplete = vi.fn();
+    subscribeToBackgroundTask('missing', () => gate.promise, { onComplete });
+    expect(onComplete).not.toHaveBeenCalled();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(subscriberCount()).toBe(0);
+  });
+
+  it('关闭回调中同步注册新等待器及监听时不遗留计时器，之后仍可正常订阅', async () => {
+    const { signal } = new AbortController();
+    const { task } = startBackgroundTask(options, async () => true);
+    const nested = vi.fn();
+    let waiting: ReturnType<typeof waitForBackgroundTaskCompletion> | undefined;
+    subscribeToBackgroundTask(task.id, vi.fn(), {
+      onComplete() {
+        subscribeToBackgroundTask(task.id, nested, { signal });
+        waiting = waitForBackgroundTaskCompletion(task.id, { timeoutMs: 500, signal });
+      },
+    });
+    shutdownBackgroundTaskSubscriptions();
+    expect(subscriberCount()).toBe(0);
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(nested).not.toHaveBeenCalled();
+    expect(await waiting).toBeNull();
+    expect((await waitForBackgroundTaskCompletion(task.id))?.status).toBe('succeeded');
+  });
+});
+
+describe('日志游标与旧订阅接口', () => {
+  it('运行中尚无日志，版本相同但日志游标超前时仍纠正快照', () => {
+    const { task } = startBackgroundTask(options, async () => true);
+    const received = vi.fn();
+    const stop = subscribeToBackgroundTask(task.id, received, { sinceRevision: 2, sinceLogSeq: 1 });
+    expect(received).toHaveBeenCalledExactlyOnceWith({
+      type: 'snapshot', snapshot: expect.objectContaining({ revision: 2, lastLogSeq: 0 }), logs: [], logGap: false,
+    });
+    stop();
+  });
+
+  it('一批补发两条日志，在第一条中退订立即停止交付', () => {
+    const { task } = startBackgroundTask(options, async () => true);
+    const logs: number[] = [];
+    subscribeToBackgroundTaskLogs(task.id, entry => {
+      if (entry.seq === 1) appendBackgroundTaskLog(task.id, '第二条');
+    });
+    const stop = subscribeToBackgroundTaskLogs(task.id, entry => {
+      logs.push(entry.seq);
+      stop();
+    });
+    appendBackgroundTaskLog(task.id, '第一条');
+    expect(logs).toEqual([1]);
+  });
+
+  it('异步日志写入依次完成，退订后不会恢复未写完的批次', async () => {
+    const { task } = startBackgroundTask(options, async () => true);
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const logs: number[] = [];
+    const stop = subscribeToBackgroundTaskLogs(task.id, async entry => {
+      logs.push(entry.seq);
+      if (entry.seq === 1) await first.promise;
+      if (entry.seq === 2) await second.promise;
+    });
+    for (const text of ['第一条', '第二条', '第三条']) appendBackgroundTaskLog(task.id, text);
+    expect(logs).toEqual([1]);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logs).toEqual([1, 2]);
+    stop();
+    second.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(logs).toEqual([1, 2]);
+    expect(subscriberCount()).toBe(0);
+  });
+
+  it.each(['running', 'succeeded'])('初次读到 %s 期间收到末条日志和终态，仅交付注册后新增的日志', async status => {
+    const { task } = startBackgroundTask(options, async () => true);
+    appendBackgroundTaskLog(task.id, '旧日志');
+    const running = getBackgroundTask(task.id)!;
+    const last = appendBackgroundTaskLog(task.id, '末条日志');
+    const progress = getBackgroundTask(task.id)!;
+    const finished = (await waitForBackgroundTaskCompletion(task.id))!;
+    const source = new BackgroundTaskSubscriptions(() => {
+      source.publish(progress, running.lastLogSeq);
+      source.publish(finished, progress.lastLogSeq);
+      return status === 'running' ? running : finished;
+    });
+    const received = vi.fn();
+    source.subscribeLogs(task.id, received);
+    expect(received).toHaveBeenCalledExactlyOnceWith(last);
+    expect(source.size).toBe(0);
+    subscribeToBackgroundTaskLogs(task.id, received);
+    expect(received).toHaveBeenCalledOnce();
   });
 });

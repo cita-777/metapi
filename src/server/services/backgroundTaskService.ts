@@ -11,7 +11,7 @@ import {
   type BackgroundTaskEvent,
   type BackgroundTaskLogEntry,
   type BackgroundTaskSnapshot,
-} from './shared/backgroundTaskEvents.js';
+} from '../../shared/backgroundTaskEvents.js';
 
 export type { BackgroundTaskSubscriptionOptions } from './backgroundTaskSubscriptions.js';
 export type {
@@ -20,7 +20,7 @@ export type {
   BackgroundTaskLogEntry,
   BackgroundTaskSnapshot,
   BackgroundTaskStatus,
-} from './shared/backgroundTaskEvents.js';
+} from '../../shared/backgroundTaskEvents.js';
 
 export type BackgroundTask = BackgroundTaskSnapshot & {
   dedupeKey: string | null;
@@ -80,7 +80,7 @@ function commitTaskUpdate(taskId: string, patch: TaskUpdate): BackgroundTask | n
     updatedAt: 'finishedAt' in patch ? patch.finishedAt : nowIso(),
   });
   tasks.set(taskId, next);
-  subscriptions.publish(next);
+  subscriptions.publish(next, current.lastLogSeq);
   return next;
 }
 
