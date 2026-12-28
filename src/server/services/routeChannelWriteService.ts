@@ -4,11 +4,11 @@ import { runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
 import { isUsableAccountToken } from './accountTokenService.js';
-import { buildChannelPairKey, isExactSourceRoute } from './patternRouteChannelSyncService.js';
+import { buildChannelPairKey, isExactSourceRoute, isPatternGroupRoute } from './patternRouteChannelSyncService.js';
 import {
   commitRouteWrites, fitsRouteLookup, lockRoutes, type ChannelRow, type PrimaryWrite, type RouteRow, type RouteTx, type RouteWriteResult,
 } from './routeWriteTransaction.js';
-import { normalizeModelAlias, resolveMappedModel } from './tokenRouter.js';
+import { matchesModelPattern, normalizeModelAlias, resolveMappedModel } from './tokenRouter.js';
 
 export type ChannelPatch = {
   tokenId?: number | null;
@@ -150,6 +150,27 @@ export async function createRouteChannel(routeId: number, input: Omit<ChannelCre
   return { ...saved, channel: channels[routeId] ?? null };
 }
 
+// 按锁定后的同路由通道建立索引。每次成功换令牌或来源模型后立即释放旧身份并保留新身份。
+function trackChannelIdentities(channels: Iterable<ChannelRow>) {
+  const keyOf = (row: ChannelRow) => row.routeId + '/' + buildChannelPairKey(row);
+  const occupied = new Map<string, Set<number>>();
+  for (const row of channels) {
+    const key = keyOf(row);
+    const owners = occupied.get(key) ?? new Set<number>();
+    owners.add(row.id);
+    occupied.set(key, owners);
+  }
+  return (row: ChannelRow, updated: ChannelRow) => {
+    const previous = keyOf(row);
+    const key = keyOf(updated);
+    if (previous === key) return true;
+    if (occupied.get(key)?.size) return false;
+    occupied.get(previous)?.delete(row.id);
+    occupied.set(key, new Set([row.id]));
+    return true;
+  };
+}
+
 export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Promise<RouteWriteResult> {
   const { ids, requests } = distinctBatchItems(updates);
   return commitRouteWrites(ids, async (tx) => {
@@ -162,27 +183,41 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
     const resolveToken = await lockChannelOwners(tx, refs.map((ref) => ref.accountId), [
       ...refs.map((ref) => ref.tokenId), ...requests.map((item) => item.tokenId),
     ]);
-    const channels = await lockChannels(tx, ids);
+    const changesIdentity = requests.some((item) => item.tokenId !== undefined || item.sourceModel !== undefined);
+    const channels = changesIdentity ? await lockChannels(tx, [...routes.keys()], true) : await lockChannels(tx, ids);
+    const claimIdentity = changesIdentity ? trackChannelIdentities(channels.values()) : undefined;
+
+    // 先确定哪些来源实际发生变化，再判断同批的自动副本是否会被回收或覆盖。回执仍按请求顺序。
+    const ordered = requests.map((patch, index) => {
+      const row = channels.get(patch.id);
+      const route = row && routes.get(row.routeId);
+      return { patch, index, row, route, source: !!route && isExactSourceRoute(route) };
+    }).sort((a, b) => Number(b.source) - Number(a.source));
+    const changedSources = new Map<string, Set<string>>();
     const writes: PrimaryWrite[] = [];
-    for (const patch of requests) {
+    for (const { patch, index, row, route, source } of ordered) {
       const { id } = patch;
-      const row = channels.get(id);
       if (!row) {
-        writes.push({ id, write: 'failed', reason: 'channelNotFound' });
+        writes[index] = { id, write: 'failed', reason: 'channelNotFound' };
         continue;
       }
-      const route = routes.get(row.routeId);
       if (!route || (patch.expectedRouteId !== undefined && patch.expectedRouteId !== row.routeId)) {
-        writes.push({ id, write: 'failed', reason: 'routeChanged' });
+        writes[index] = { id, write: 'failed', reason: 'routeChanged' };
         continue;
       }
       if (route.routeMode === 'explicit_group') {
-        writes.push({ id, write: 'failed', reason: 'groupChannelsReadOnly' });
+        writes[index] = { id, write: 'failed', reason: 'groupChannelsReadOnly' };
+        continue;
+      }
+      const affected = changedSources.get(buildChannelPairKey(row));
+      if (affected && !row.manualOverride && isPatternGroupRoute(route)
+        && [...affected].some((model) => matchesModelPattern(model, route.modelPattern))) {
+        writes[index] = { id, write: 'failed', reason: 'channelConflict' };
         continue;
       }
       const token = resolveToken(route, row.accountId, patch, row);
       if (token.reason) {
-        writes.push({ id, write: 'failed', reason: token.reason });
+        writes[index] = { id, write: 'failed', reason: token.reason };
         continue;
       }
       const next = {
@@ -193,12 +228,25 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
       };
       const keys = Object.keys(next) as (keyof typeof next)[];
       if (keys.every((key) => next[key] === row[key])) {
-        writes.push({ id, write: 'unchanged' });
+        writes[index] = { id, write: 'unchanged' };
+        continue;
+      }
+      const updated = { ...row, ...next };
+      if (claimIdentity && !claimIdentity(row, updated)) {
+        writes[index] = { id, write: 'failed', reason: 'channelConflict' };
         continue;
       }
       await tx.update(routeChannels).set({ ...next, manualOverride: true }).where(eq(routeChannels.id, id)).run();
-      const retire = !next.enabled || next.tokenId !== row.tokenId || next.sourceModel !== row.sourceModel;
-      writes.push({ id, write: 'updated', routeId: route.id, source: route, retiredChannels: retire ? [row] : [] });
+      if (source && keys.some((key) => key !== 'sortOrder' && next[key] !== row[key])) {
+        for (const channel of [row, updated]) {
+          const key = buildChannelPairKey(channel, route.modelPattern);
+          const models = changedSources.get(key) ?? new Set<string>();
+          models.add(route.modelPattern);
+          changedSources.set(key, models);
+        }
+      }
+      const retire = (row.enabled && !next.enabled) || next.tokenId !== row.tokenId || next.sourceModel !== row.sourceModel;
+      writes[index] = { id, write: 'updated', routeId: route.id, source: route, retiredChannels: retire ? [row] : [] };
     }
     return writes;
   });

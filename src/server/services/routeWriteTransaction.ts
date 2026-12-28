@@ -1,11 +1,11 @@
-import { and, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { batchIdsSchema, makeBatchResult, type BatchOutcome, type BatchResult } from '../../shared/batchWrite.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import {
   automaticChannelCondition, buildChannelPairKey, invalidateRouteSnapshotsInTransaction, isExactSourceRoute, isPatternGroupRoute,
   rebuildAutomaticRouteChannelsByModelPattern, updatePatternModelExclusions, withPatternRouteMutation,
 } from './patternRouteChannelSyncService.js';
-import { invalidateTokenRouterCache, matchesModelPattern, normalizeModelAlias } from './tokenRouter.js';
+import { invalidateTokenRouterCache, matchesModelPattern } from './tokenRouter.js';
 
 export type RouteRow = typeof schema.tokenRoutes.$inferSelect;
 export type ChannelRow = typeof schema.routeChannels.$inferSelect;
@@ -54,18 +54,30 @@ export async function dependentGroupIds(tx: RouteTx, ids: number[]): Promise<num
 // 一个通配路由可能覆盖同一批的多个来源。只重建一次，按实际依赖关系分摊同步回执。
 type SyncTargets = Map<number, Set<number>>;
 
-type Revocations = { models: Set<string>; pairs: Set<string> };
-
-async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, Revocations>) {
+async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, Set<string>>, routes: (Source & { id: number })[]) {
   if (!byRoute.size) return;
   const { routeChannels } = schema;
   const automatic = automaticChannelCondition();
   const copies: ChannelRow[] = await tx.select().from(routeChannels)
     .where(and(inArray(routeChannels.routeId, [...byRoute.keys()]), automatic)).all();
-  const stale = copies.filter((channel) => {
-    const rules = byRoute.get(channel.routeId)!;
-    return rules.pairs.has(buildChannelPairKey(channel)) || rules.models.has(normalizeModelAlias(channel.sourceModel ?? ''));
-  });
+  const revoked = (channel: ChannelRow) => byRoute.get(channel.routeId)?.has(buildChannelPairKey(channel));
+  const affected = copies.filter(revoked);
+  if (!affected.length) return;
+
+  // 多个精确路由可以映射到同一账号、令牌和来源模型。该副本还有匹配的启用来源时仍需保留。
+  const routesById = new Map(routes.map((route) => [route.id, route]));
+  const accountIds = [...new Set(affected.map((channel) => channel.accountId))];
+  const remaining: ChannelRow[] = await tx.select().from(routeChannels)
+    .where(and(inArray(routeChannels.accountId, accountIds), eq(routeChannels.enabled, true))).all();
+  for (const channel of remaining) {
+    const source = routesById.get(channel.routeId);
+    if (!source?.enabled || !isExactSourceRoute(source)) continue;
+    const pair = buildChannelPairKey(channel, source.modelPattern);
+    for (const [target, pairs] of byRoute) {
+      if (pairs.has(pair) && matchesModelPattern(source.modelPattern, routesById.get(target)!.modelPattern)) pairs.delete(pair);
+    }
+  }
+  const stale = affected.filter(revoked);
   if (stale.length) {
     await tx.delete(routeChannels).where(and(inArray(routeChannels.id, stale.map((row) => row.id)), automatic)).run();
   }
@@ -74,7 +86,7 @@ async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, Revocations
 async function prepareSync(tx: RouteTx, writes: PrimaryWrite[]): Promise<SyncTargets> {
   const targets: SyncTargets = new Map();
   const snapshots = new Set<number>();
-  const sources = new Map<string, { ids: Set<number>; retired: boolean; pairs: Set<string> }>();
+  const sources = new Map<string, { ids: Set<number>; pairs: Set<string> }>();
   const current = new Set<string>();
   const removed: Source[] = [];
 
@@ -85,15 +97,14 @@ async function prepareSync(tx: RouteTx, writes: PrimaryWrite[]): Promise<SyncTar
     if (change.rematch) targets.set(change.routeId, new Set([change.id]));
     for (const route of [change.source, change.removed]) {
       if (!route || !isExactSourceRoute(route)) continue;
-      const source = sources.get(route.modelPattern) ?? { ids: new Set<number>(), retired: false, pairs: new Set<string>() };
+      const source = sources.get(route.modelPattern) ?? { ids: new Set<number>(), pairs: new Set<string>() };
       source.ids.add(change.id);
       sources.set(route.modelPattern, source);
       if (route === change.removed) removed.push(route);
       else current.add(route.modelPattern);
-      if (!route.enabled || route === change.removed) source.retired = true;
       if (route === (change.removed ?? change.source)) {
         for (const channel of change.retiredChannels ?? []) {
-          source.pairs.add(buildChannelPairKey({ ...channel, sourceModel: channel.sourceModel || route.modelPattern }));
+          source.pairs.add(buildChannelPairKey(channel, route.modelPattern));
         }
       }
     }
@@ -106,26 +117,25 @@ async function prepareSync(tx: RouteTx, writes: PrimaryWrite[]): Promise<SyncTar
     const routes: (Source & { id: number })[] = await tx.select({
       id: tokenRoutes.id, modelPattern: tokenRoutes.modelPattern, routeMode: tokenRoutes.routeMode, enabled: tokenRoutes.enabled,
     }).from(tokenRoutes).all();
-    const revoked = new Map<number, Revocations>();
+    const revoked = new Map<number, Set<string>>();
     for (const route of routes) {
       if (!isPatternGroupRoute(route)) continue;
       const requestIds = targets.get(route.id) ?? new Set<number>();
-      const rules: Revocations = { models: new Set(), pairs: new Set() };
+      const pairs = new Set<string>();
       for (const [model, source] of sources) {
         if (!matchesModelPattern(model, route.modelPattern)) continue;
         for (const id of source.ids) requestIds.add(id);
-        if (source.retired) rules.models.add(normalizeModelAlias(model));
-        for (const pair of source.pairs) rules.pairs.add(pair);
+        for (const pair of source.pairs) pairs.add(pair);
       }
       if (!requestIds.size) continue;
       snapshots.add(route.id);
-      if (rules.models.size || rules.pairs.size) revoked.set(route.id, rules);
+      if (pairs.size) revoked.set(route.id, pairs);
       if (route.enabled) targets.set(route.id, requestIds);
     }
 
     // 精确来源的副本没有外键。禁用、换令牌、删除或改名时必须同时撤下旧副本，
     // 不能等提交后的重建。显式维护的通道和其他模型的通道不受影响。
-    await removeRevokedCopies(tx, revoked);
+    await removeRevokedCopies(tx, revoked, routes);
   }
   await invalidateRouteSnapshotsInTransaction(tx, [...snapshots]);
   return targets;
@@ -170,7 +180,10 @@ export async function commitRouteWrites(
   const retryRouteIds: number[] = [];
   const synced = new Map<number, boolean>();
   for (const [routeId, ids] of targets) {
-    const ok = (await syncTarget(routeId)).sync === 'succeeded';
+    const { sync } = await syncTarget(routeId);
+    // 主写提交后目标可能已经删除或转换为精确路由，此时来源无需再同步。
+    if (sync === 'notRequired') continue;
+    const ok = sync === 'succeeded';
     if (!ok) retryRouteIds.push(routeId);
     for (const id of ids) synced.set(id, ok && synced.get(id) !== false);
   }

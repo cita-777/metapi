@@ -4,11 +4,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { BatchResult } from '../../shared/batchWrite.js';
 
 // 在驱动执行完语句、事务尚未提交时注入异常。查询、行锁、提交和回滚均使用实际数据库。
-let afterSql: ((sql: string) => void) | undefined;
+let afterSql: ((sql: string) => void | Promise<void>) | undefined;
 function observe<T extends unknown[], R>(execute: (sql: string, ...args: T) => Promise<R>) {
   return async (sql: string, ...args: T) => {
     const result = await execute(sql, ...args);
-    afterSql?.(sql.replace(/["`]/g, '').toLowerCase());
+    if (afterSql) await afterSql(sql.replace(/["`]/g, '').toLowerCase());
     return result;
   };
 }
@@ -174,6 +174,208 @@ for (const [dialect, url] of [
         await channels.updateRouteChannel(101, { enabled: true });
         expect((await engine.selectChannel('wildcard'))?.channel.routeId).toBe(20);
       }
+    });
+
+    it.each([
+      ['route', 'model-a'], ['route', 'group'], ['channel', 'model-a'], ['channel', 'group'],
+    ])('cannot refill caches after disabling a %s while loading %s', async (kind, model) => {
+      await seed();
+      const engine = new router.TokenRouter();
+      const loaded = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      afterSql = (sql) => {
+        const fragment = kind === 'route' ? 'from token_routes where token_routes.enabled' : 'from route_channels inner join accounts';
+        if (!sql.includes(fragment)) return;
+        afterSql = undefined;
+        loaded.resolve();
+        return resume.promise;
+      };
+      vi.spyOn(sync, 'rebuildAutomaticRouteChannelsByModelPattern').mockRejectedValue(new Error('sync failure'));
+      const pending = engine.previewSelectedChannel(model);
+      try {
+        await Promise.race([loaded.promise, pending.then(() => { throw new Error('routing query did not pause'); })]);
+        const saved = kind === 'route'
+          ? await routes.setRoutesEnabled([10], false)
+          : await channels.updateRouteChannel(101, { enabled: false });
+        expect(saved.retryRouteIds).toEqual([20]);
+      } finally {
+        resume.resolve();
+        await pending;
+      }
+      for (const name of [model, 'group', 'model-a', 'wildcard']) expect(await engine.selectChannel(name), name).toBeNull();
+    });
+
+    it.each(['route', 'channel'])('keeps fresh reads safe when parallel queries race a %s disable and failed sync', async (kind) => {
+      await seed();
+      const engine = new router.TokenRouter();
+      vi.spyOn(sync, 'rebuildAutomaticRouteChannelsByModelPattern').mockRejectedValue(new Error('sync failure'));
+      const [saved] = await Promise.all([
+        kind === 'route' ? routes.setRoutesEnabled([10], false) : channels.updateRouteChannel(101, { enabled: false }),
+        engine.previewSelectedChannel('model-a'), engine.previewSelectedChannel('group'), engine.previewSelectedChannel('wildcard'),
+      ]);
+      expect(saved.retryRouteIds).toEqual([20]);
+      for (const name of ['group', 'model-a', 'wildcard']) expect(await engine.selectChannel(name), name).toBeNull();
+    });
+
+    it.each(['site model', 'allowlist', 'brand', 'site', 'account', 'token policy', 'stale token'])(
+      'honors the %s filter during rebuild, wildcard re-enable and recovery', async (filter) => {
+        await seed();
+        const { config } = await import('../config.js');
+        const { rebuildTokenRoutesFromAvailability } = await import('./modelService.js');
+        const modelName = 'gpt-4o';
+        const engine = new router.TokenRouter();
+        await db.update(s.tokenRoutes).set({ modelPattern: 'gpt-*' }).where(eq(s.tokenRoutes.id, 50)).run();
+        await db.insert(s.accountTokens).values({
+          id: 9, accountId: 1, name: 'test', token: 'test-token',
+          modelAllowlist: filter === 'token policy' ? '["another-model"]' : null,
+          accountIdentityRevision: filter === 'stale token' ? 7 : 1,
+        }).run();
+        await db.insert(s.tokenModelAvailability).values({ tokenId: 9, modelName, available: true }).run();
+        if (filter === 'site model') await db.insert(s.siteDisabledModels).values({ siteId: 1, modelName: 'GPT-4o' }).run();
+        if (filter === 'site') await db.update(s.sites).set({ status: 'disabled' }).run();
+        if (filter === 'account') await db.update(s.accounts).set({ status: 'disabled' }).run();
+        const { globalAllowedModels, globalBlockedBrands } = config;
+        const check = async () => {
+          expect(await routeChannels(50)).toEqual([]);
+          expect(await engine.previewSelectedChannel(modelName)).toBeNull();
+        };
+        try {
+          if (filter === 'allowlist') config.globalAllowedModels = ['another-model'];
+          if (filter === 'brand') config.globalBlockedBrands = ['OpenAI'];
+          await rebuildTokenRoutesFromAvailability({ rebuildPatternRoutes: true });
+          await check();
+          await routes.setRoutesEnabled([50], false);
+          expect((await routes.setRoutesEnabled([50], true)).result.items[0].sync).toBe('succeeded');
+          await check();
+          expect((await routes.retryRouteChannelSync([50])).items[0].sync).toBe('succeeded');
+          await check();
+        } finally {
+          Object.assign(config, { globalAllowedModels, globalBlockedBrands });
+        }
+      },
+    );
+
+    it('rechecks the policy of exact sources on recovery and restores eligible copies alongside manual channels', async () => {
+      await seed();
+      await db.insert(s.routeChannels).values({
+        id: 103, routeId: 20, accountId: 1, sourceModel: 'special', manualOverride: true, enabled: false,
+      }).run();
+      await db.insert(s.siteDisabledModels).values({ siteId: 1, modelName: 'custom' }).run();
+      await routes.retryRouteChannelSync([20]);
+      expect(await routeChannels(20)).toMatchObject([{ id: 103, enabled: false }]);
+      expect(await new router.TokenRouter().previewSelectedChannel('wildcard')).toBeNull();
+      await db.delete(s.siteDisabledModels).run();
+      await routes.retryRouteChannelSync([20]);
+      expect(await routeChannels(20)).toHaveLength(2);
+      expect(await readChannel(103)).toMatchObject({ enabled: false, manualOverride: true });
+      expect((await new router.TokenRouter().previewSelectedChannel('wildcard'))?.channel.sourceModel).toBe('custom');
+    });
+
+    it.each([true, false])('rejects a conflicting auto copy regardless of request order (source first: %s)', async (sourceFirst) => {
+      await seed();
+      const edits = [{ id: 101, enabled: false }, { id: 102, enabled: true }];
+      const { result } = await channels.updateRouteChannels(sourceFirst ? edits : edits.reverse());
+      expect(result.items).toEqual(edits.map(({ id }) => id === 101
+        ? { id, write: 'updated', sync: 'succeeded' }
+        : { id, write: 'failed', reason: 'channelConflict', sync: 'notRequired' }));
+      expect(await readChannel(101)).toMatchObject({ enabled: false });
+      expect(await routeChannels(20)).toMatchObject([{ enabled: false, manualOverride: false }]);
+    });
+
+    it('rejects token collisions with existing channels and earlier claims in the same batch', async () => {
+      await seed();
+      for (const id of [21, 22]) {
+        await db.insert(s.accountTokens).values({ id, accountId: 1, name: 'test-' + id, token: 'test-token-' + id }).run();
+        await db.insert(s.tokenModelAvailability).values({ tokenId: id, modelName: 'custom', available: true }).run();
+      }
+      await db.insert(s.routeChannels).values({ id: 103, accountId: 1, routeId: 10, sourceModel: 'custom', tokenId: 21 }).run();
+      const single = await channels.updateRouteChannel(101, { tokenId: 21 });
+      expect(single.result.items).toEqual([{ id: 101, write: 'failed', reason: 'channelConflict', sync: 'notRequired' }]);
+      expect(await readChannel(101)).toMatchObject({ tokenId: null });
+      const batch = await channels.updateRouteChannels([{ id: 103, tokenId: 22 }, { id: 101, tokenId: 22 }]);
+      expect(batch.result.items).toEqual([
+        { id: 103, write: 'updated', sync: 'succeeded' },
+        { id: 101, write: 'failed', reason: 'channelConflict', sync: 'notRequired' },
+      ]);
+      expect(await readChannel(101)).toMatchObject({ tokenId: null });
+      expect(await readChannel(103)).toMatchObject({ tokenId: 22 });
+    });
+
+    it('preserves automatic channel identity, counters and cooldown across retries and configuration changes', async () => {
+      await seed();
+      await routes.retryRouteChannelSync([20]);
+      const [{ id }] = await routeChannels(20);
+      const stats = { successCount: 9, failCount: 4, cooldownUntil: '2099-01-01T00:00:00.000Z' };
+      await db.update(s.routeChannels).set(stats).where(eq(s.routeChannels.id, id)).run();
+      router.invalidateTokenRouterCache();
+      const engine = new router.TokenRouter();
+      expect((await routes.retryRouteChannelSync([20])).items[0].sync).toBe('succeeded');
+      expect(await routeChannels(20)).toMatchObject([{ id, ...stats, priority: 3 }]);
+      expect(await engine.previewSelectedChannel('wildcard')).toBeNull();
+      await channels.updateRouteChannel(101, { priority: 7, weight: 42 });
+      expect(await routeChannels(20)).toMatchObject([{ id, ...stats, priority: 7, weight: 42 }]);
+      expect(await engine.previewSelectedChannel('wildcard')).toBeNull();
+    });
+
+    it('rolls back configuration-only recovery with its snapshot, then invalidates cached configuration on commit', async () => {
+      await seed();
+      await db.update(s.routeChannels).set({ weight: 42 }).where(eq(s.routeChannels.id, 101)).run();
+      const engine = new router.TokenRouter();
+      const previous = (await engine.previewSelectedChannel('wildcard'))!.channel.weight;
+      afterSql = (sql) => {
+        if (sql.startsWith('update token_routes') && sql.includes('decision_snapshot')) throw new Error('snapshot failure');
+      };
+      expect((await routes.retryRouteChannelSync([20])).items[0].sync).toBe('failed');
+      expect(await readChannel(102)).toMatchObject({ weight: previous });
+      expect(await readRoute(20)).toMatchObject(snapshot);
+      afterSql = undefined;
+      expect((await routes.retryRouteChannelSync([20])).items[0].sync).toBe('succeeded');
+      expect(await readRoute(20)).toMatchObject(cleared);
+      expect((await engine.previewSelectedChannel('wildcard'))?.channel).toMatchObject({ id: 102, weight: 42 });
+    });
+
+    it('keeps a shared automatic copy until its final matching exact source is disabled', async () => {
+      await seed();
+      await db.update(s.tokenRoutes).set({ enabled: true }).where(eq(s.tokenRoutes.id, 40)).run();
+      await db.insert(s.routeChannels).values({ id: 103, routeId: 40, accountId: 1, sourceModel: 'custom' }).run();
+      expect((await channels.updateRouteChannel(101, { enabled: false })).retryRouteIds).toEqual([]);
+      expect(await routeChannels(20)).toMatchObject([{ id: 102, enabled: true }]);
+      await channels.updateRouteChannel(101, { enabled: true });
+      vi.spyOn(sync, 'rebuildAutomaticRouteChannelsByModelPattern').mockRejectedValue(new Error('sync failure'));
+      expect((await routes.setRoutesEnabled([10], false)).retryRouteIds).toEqual([20]);
+      expect(await routeChannels(20)).toMatchObject([{ id: 102, enabled: true }]);
+      expect((await routes.setRoutesEnabled([40], false)).retryRouteIds).toEqual([20]);
+      expect(await routeChannels(20)).toEqual([]);
+    });
+
+    it('revokes only the retired account and provider when exact models share an alias', async () => {
+      await seed();
+      await db.insert(s.accounts).values({ id: 2, siteId: 1, accessToken: 'second', apiToken: 'second-api' }).run();
+      await db.update(s.tokenRoutes).set({ modelPattern: 'x/model-a', modelMapping: null }).where(eq(s.tokenRoutes.id, 10)).run();
+      await db.update(s.tokenRoutes).set({ modelPattern: '*' }).where(eq(s.tokenRoutes.id, 20)).run();
+      await db.update(s.routeChannels).set({ sourceModel: 'x/model-a' }).run();
+      await db.insert(s.tokenRoutes).values({ id: 60, modelPattern: 'y/model-a' }).run();
+      await db.insert(s.routeChannels).values([
+        { id: 103, routeId: 60, accountId: 2, sourceModel: 'y/model-a' },
+        { id: 104, routeId: 20, accountId: 2, sourceModel: 'y/model-a' },
+      ]).run();
+      vi.spyOn(sync, 'rebuildAutomaticRouteChannelsByModelPattern').mockRejectedValue(new Error('sync failure'));
+      const saved = await routes.setRoutesEnabled([10], false);
+      expect(saved.retryRouteIds).toEqual([20]);
+      expect(await routeChannels(20)).toMatchObject([{ id: 104 }]);
+      expect((await new router.TokenRouter().previewSelectedChannel('wildcard'))?.channel.id).toBe(104);
+    });
+
+    it.each(['deleted', 'converted'])('does not suggest retrying a concurrently %s target', async (change) => {
+      await seed();
+      const [source, target] = await Promise.all([
+        routes.setRoutesEnabled([10], false),
+        change === 'deleted' ? routes.deleteRoute(20) : routes.updateRoute(20, { modelPattern: 'replacement' }),
+      ]);
+      expect(target.result.items[0].write).toBe('updated');
+      expect(source.retryRouteIds).toEqual([]);
+      expect(source.result.items).toEqual([{ id: 10, write: 'updated', sync: 'notRequired' }]);
+      expect((await routes.retryRouteChannelSync([20])).items[0].reason).toBe('patternRouteNotFound');
     });
 
     it('skips stale writes, preserves the first duplicate and serializes concurrent edits', async () => {
