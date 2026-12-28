@@ -18,7 +18,7 @@ function harness() {
   const isCurrent = vi.fn(async () => true);
   const probe = vi.fn(async (_target: Target, _signal: AbortSignal) => supported);
   const write = vi.fn(async (_target: Target, _available: boolean) => true);
-  const rebuildRoutes = vi.fn(async () => {});
+  const rebuildRoutes = vi.fn(async (_signal: AbortSignal) => {});
   const executor = createModelProbeExecutor({ listAccountIds, loadAccount, claim, isCurrent, probe, write, rebuildRoutes });
   const controller = new AbortController();
   const run = (concurrency = 2) => executor.execute({ concurrency, signal: controller.signal });
@@ -111,6 +111,7 @@ describe('模型可用性批次执行器', () => {
     await stopped.promise;
     expect(committed).toEqual([1]);
     expect(h.release).not.toHaveBeenCalled();
+    expect(h.rebuildRoutes).not.toHaveBeenCalled();
     finish.resolve();
     const result = await pending;
     expect(result.outcome).toBe('infrastructure_error');
@@ -119,10 +120,52 @@ describe('模型可用性批次执行器', () => {
     ]);
     expect(result.summary.updatedRows).toBe(2);
     expect(committed).toEqual([1, 2]);
+    expect(h.rebuildRoutes).toHaveBeenCalledTimes(1);
     expect(h.loadAccount.mock.calls).toEqual([[1]]);
     expect(h.probe).toHaveBeenCalledTimes(3);
     expect(h.release).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(result)).not.toContain('private-token');
+  });
+
+  it.each(['completed', 'failed'])('首项变更已提交、次项写入异常时只重建一次，重建结果 %s 不覆盖批次故障', async (rebuild) => {
+    const h = harness();
+    h.write.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('database'));
+    if (rebuild === 'failed') h.rebuildRoutes.mockRejectedValueOnce(new Error('private-token'));
+    const result = await h.run(1);
+    expect(result).toMatchObject({
+      outcome: 'infrastructure_error', rebuild,
+      summary: { updatedRows: 1, failed: 1, rebuiltRoutes: rebuild === 'completed' },
+      results: [{ items: [
+        { status: 'supported' }, { status: 'write_unconfirmed' }, { status: 'not_started' }, { status: 'not_started' },
+      ] }],
+    });
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    expect(h.write).toHaveBeenCalledTimes(2);
+    expect(h.probe.mock.calls[0][1].aborted).toBe(true);
+    expect(h.rebuildRoutes).toHaveBeenCalledTimes(1);
+    expect(h.rebuildRoutes.mock.calls[0][0].aborted).toBe(false);
+    expect(h.release).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(result)).not.toContain('private-token');
+  });
+
+  it.each(['cancel', 'shutdown'])('已有变更，后续写入期间发生 %s 和数据库异常时不启动重建', async (stop) => {
+    const h = harness();
+    const writing = Promise.withResolvers<void>();
+    const write = Promise.withResolvers<boolean>();
+    h.write.mockResolvedValueOnce(true).mockImplementationOnce(() => {
+      writing.resolve();
+      return write.promise;
+    });
+    const pending = h.run(1);
+    await writing.promise;
+    const stopping = stop === 'shutdown' ? h.stop() : h.controller.abort();
+    write.reject(new Error('database'));
+    await stopping;
+    expect(await pending).toMatchObject({
+      outcome: 'infrastructure_error', rebuild: 'needs_verification', summary: { updatedRows: 1 },
+    });
+    expect(h.rebuildRoutes).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledTimes(1);
   });
 
   it('读取下一组目标失败时释放账号，保留前组结果并停止加载后续账号', async () => {
@@ -177,7 +220,7 @@ describe('模型可用性批次执行器', () => {
     });
     const result = await h.run(1);
     expect(result).toMatchObject({
-      outcome: 'infrastructure_error', rebuild: 'deferred',
+      outcome: 'infrastructure_error', rebuild: 'completed',
       summary: { updatedRows: 1, failed: 1 },
       results: [{ status: 'failed', items: [
         { status: 'supported' }, { status: 'failed' }, { status: 'not_started' }, { status: 'not_started' },
@@ -185,7 +228,7 @@ describe('模型可用性批次执行器', () => {
     });
     expect(h.probe).toHaveBeenCalledTimes(2);
     expect(h.write).toHaveBeenCalledTimes(1);
-    expect(h.rebuildRoutes).not.toHaveBeenCalled();
+    expect(h.rebuildRoutes).toHaveBeenCalledTimes(1);
     expect(h.release).toHaveBeenCalledTimes(1);
   });
 

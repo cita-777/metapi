@@ -75,7 +75,7 @@ describe('modelAvailabilityProbeService', () => {
     withSiteRecordProxyRequestInitMock.mockReset();
     rebuildRoutesOnlyMock.mockReset();
     rebuildRoutesOnlyMock.mockResolvedValue(undefined);
-    sendNotificationMock.mockReset();
+    sendNotificationMock.mockReset().mockResolvedValue({ failed: 0 });
     resetProbeExecutionState();
 
     resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
@@ -153,7 +153,7 @@ describe('modelAvailabilityProbeService', () => {
     return account.id;
   }
 
-  it('并发提交复用同一任务，退订不取消，重建失败仍保留逐项写入结果', async () => {
+  it('并发提交复用同一任务，退订不取消，单项失败仍保留其余写入和重建结果', async () => {
     const accountId = await seedAccount(['gpt-1', 'gpt-2', 'gpt-3', 'gpt-4']);
     withConfig({ modelAvailabilityProbeConcurrency: 2 });
     const release = Promise.withResolvers<void>();
@@ -166,7 +166,6 @@ describe('modelAvailabilityProbeService', () => {
       }
       return new Response('OK');
     });
-    rebuildRoutesOnlyMock.mockRejectedValue(new Error('private-account-token'));
     try {
       const first = probeModule.queueModelAvailabilityProbeTask({ accountId });
       const duplicate = probeModule.queueModelAvailabilityProbeTask({ accountId });
@@ -179,10 +178,10 @@ describe('modelAvailabilityProbeService', () => {
       const task = await tasks.waitForBackgroundTaskCompletion(first.task.id);
       expect(task).toMatchObject({
         status: 'succeeded',
-        message: expect.stringContaining('路由重建失败'),
+        message: expect.stringContaining('存在部分失败'),
         result: {
-          outcome: 'completed', rebuild: 'failed',
-          summary: { scanned: 4, updatedRows: 3, failed: 1, rebuiltRoutes: false },
+          outcome: 'completed', rebuild: 'completed',
+          summary: { scanned: 4, updatedRows: 3, failed: 1, rebuiltRoutes: true },
           results: [{ accountId, items: [
             { modelName: 'gpt-1', status: 'supported' },
             { modelName: 'gpt-2', status: 'failed' },
@@ -205,6 +204,43 @@ describe('modelAvailabilityProbeService', () => {
   function manualProbe(accountId: number) {
     return app.inject({ method: 'POST', url: '/api/models/probe', payload: { accountId, wait: true } });
   }
+
+  // 观察同一次执行的拒绝和对外状态，不为读取错误回执重跑探测。
+  function observeProbeFailure() {
+    const start = tasks.startBackgroundTask;
+    let execution: Promise<unknown> | undefined;
+    vi.spyOn(tasks, 'startBackgroundTask').mockImplementationOnce((options, run) => start(options, () => {
+      execution = run();
+      return execution;
+    }));
+    return async () => {
+      await expect(execution).rejects.toBeInstanceOf(probeModule.ModelAvailabilityProbeBatchError);
+      const error = await execution?.catch((reason) => reason);
+      expect(Object.getOwnPropertyDescriptor(error, 'taskResult')?.value).toBe(error.result);
+      return error;
+    };
+  }
+
+  it('等待探测写入成功但重建失败时保留 500 和已提交回执，只提示单独重建', async () => {
+    const accountId = await seedAccount();
+    const failure = observeProbeFailure();
+    rebuildRoutesOnlyMock.mockRejectedValueOnce(new Error('private-database-detail'));
+    const response = await manualProbe(accountId);
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toMatchObject({
+      status: 'failed', success: false, message: expect.stringMatching(/已确认写入 1 项.*路由重建失败.*单独重建/),
+    });
+    const error = await failure();
+    expect(error.taskResult).toMatchObject({
+      outcome: 'completed', rebuild: 'failed',
+      summary: { updatedRows: 1, rebuiltRoutes: false },
+      results: [{ accountId, items: [{ status: 'supported' }] }],
+    });
+    expect(JSON.stringify([error, response.json()])).not.toContain('private-');
+    expect((await db.select().from(schema.modelAvailability).get()).available).toBe(true);
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
+    expect(rebuildRoutesOnlyMock).toHaveBeenCalledTimes(1);
+  });
 
   function holdFirstRequest() {
     const entered = Promise.withResolvers<AbortSignal>();
@@ -511,13 +547,7 @@ describe('modelAvailabilityProbeService', () => {
     await db.run(sql`CREATE TRIGGER reject_probe BEFORE UPDATE ON model_availability
       WHEN NEW.model_name = ${model} BEGIN SELECT RAISE(ABORT, 'private-database-detail'); END`);
     try {
-      // 观察同一次任务的拒绝和对外状态，不为读取错误回执重跑探测。
-      const start = tasks.startBackgroundTask;
-      let execution: Promise<unknown> | undefined;
-      vi.spyOn(tasks, 'startBackgroundTask').mockImplementationOnce((options, run) => start(options, () => {
-        execution = run();
-        return execution;
-      }));
+      const failure = observeProbeFailure();
       const response = await manualProbe(accountId);
       const receipt = response.json();
       expect(response.statusCode).toBe(500);
@@ -533,18 +563,17 @@ describe('modelAvailabilityProbeService', () => {
       const statuses = failAt === 1
         ? ['write_unconfirmed', 'not_started', 'not_started']
         : ['supported', 'write_unconfirmed', 'not_started'];
-      await expect(execution).rejects.toBeInstanceOf(probeModule.ModelAvailabilityProbeBatchError);
-      const error = await execution?.catch((reason) => reason);
+      const error = await failure();
       expect(error).toMatchObject({
         result: {
-          outcome: 'infrastructure_error', rebuild: 'needs_verification',
-          summary: { failed: 1, updatedRows: failAt - 1, scanned: failAt },
+          outcome: 'infrastructure_error', rebuild: failAt === 1 ? 'needs_verification' : 'completed',
+          summary: { failed: 1, updatedRows: failAt - 1, scanned: failAt, rebuiltRoutes: failAt === 2 },
           results: [{ accountId, status: 'failed', items: statuses.map((status) => ({ status })) }],
         },
       });
       expect(JSON.stringify([error, finished, receipt, events, sendNotificationMock.mock.calls])).not.toContain('private-');
       expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(failAt);
-      expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
+      expect(rebuildRoutesOnlyMock).toHaveBeenCalledTimes(failAt - 1);
       const rows = await db.select().from(schema.modelAvailability).orderBy(schema.modelAvailability.id).all();
       expect(rows.map((row) => row.available)).toEqual([failAt === 2, false, false]);
     } finally {

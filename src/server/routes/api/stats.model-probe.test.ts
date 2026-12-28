@@ -42,6 +42,8 @@ describe('/api/models/probe', () => {
     getBackgroundTaskMock.mockReset();
     getRunningTaskByDedupeKeyMock.mockReset();
     waitForBackgroundTaskCompletionMock.mockReset();
+    getRunningTaskByDedupeKeyMock.mockReturnValue(null);
+    queueModelAvailabilityProbeTaskMock.mockReturnValue({ task: { id: 'task-7' }, reused: false });
   });
 
   it('rejects non-object request bodies instead of defaulting to a full probe', async () => {
@@ -82,6 +84,27 @@ describe('/api/models/probe', () => {
 
     expect(response.statusCode).toBe(400);
     expect(queueModelAvailabilityProbeTaskMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('等待失败时保持 500 和错误消息，按任务结果附带完整诊断回执（有回执 %s）', async (hasResult) => {
+    const result = hasResult ? {
+      outcome: 'infrastructure_error', rebuild: 'completed',
+      summary: { totalAccounts: 1, failed: 1, updatedRows: 1, rebuiltRoutes: true },
+      results: [{ accountId: 7, items: [
+        { status: 'supported' }, { status: 'write_unconfirmed' }, { status: 'not_started' },
+      ] }],
+    } : null;
+    waitForBackgroundTaskCompletionMock.mockResolvedValue({
+      id: 'task-7', status: 'failed', error: '模型探测中断', result,
+    });
+    const response = await app.inject({
+      method: 'POST', url: '/api/models/probe', payload: { accountId: 7, wait: true },
+    });
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toEqual({
+      success: false, status: 'failed', reused: false, jobId: 'task-7', message: '模型探测中断',
+      ...(hasResult ? { result } : {}),
+    });
   });
 
   it('reuses the running deduped task for wait=true requests', async () => {

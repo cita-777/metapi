@@ -16,14 +16,19 @@ export type { ModelAvailabilityProbeAccountResult, ModelAvailabilityProbeExecuti
 
 export class ModelAvailabilityProbeBatchError extends Error {
   readonly result: ModelAvailabilityProbeExecutionResult;
+  readonly taskResult: ModelAvailabilityProbeExecutionResult;
 
   constructor(result: ModelAvailabilityProbeExecutionResult) {
-    const reason = result.outcome === 'cancelled' ? '服务关闭，模型探测已取消' : '模型探测中断';
-    const followUp = result.rebuild === 'needs_verification' ? '，请核实写入结果和路由'
-      : result.rebuild === 'deferred' ? '，路由尚未重建' : '';
+    const reason = result.outcome === 'cancelled' ? '服务关闭，模型探测已取消'
+      : result.outcome === 'completed' ? '模型可用性探测完成' : '模型探测中断';
+    const unconfirmed = result.results.some((account) => account.items.some((item) => item.status === 'write_unconfirmed'));
+    const followUp = result.rebuild === 'failed' ? '，路由重建失败，请单独重建路由'
+      : result.rebuild === 'deferred' ? '，路由尚未重建'
+      : unconfirmed ? '，请核实写入结果和路由' : '';
     super(`${reason}，已确认写入 ${result.summary.updatedRows} 项${followUp}`);
     this.name = 'ModelAvailabilityProbeBatchError';
     this.result = result;
+    this.taskResult = result;
   }
 }
 
@@ -235,8 +240,7 @@ export function queueModelAvailabilityProbeTask(input: {
         return `${title}完成：探测 ${summary.scanned}，可用 ${summary.supported}，不可用 ${summary.unsupported}，不确定 ${summary.inconclusive}`;
       },
       warningMessage: (task) => {
-        const { rebuild, summary } = task.result as ModelAvailabilityProbeExecutionResult;
-        if (rebuild === 'failed') return `${title}已写入 ${summary.updatedRows} 项，路由重建失败，请单独重建路由`;
+        const { summary } = task.result as ModelAvailabilityProbeExecutionResult;
         if (summary.failed) return `${title}存在部分失败，已写入 ${summary.updatedRows} 项`;
         return '';
       },
@@ -244,8 +248,8 @@ export function queueModelAvailabilityProbeTask(input: {
     },
     async () => {
       const result = await executeModelAvailabilityProbe({ accountId: accountId ?? undefined });
-      // 通用任务没有取消终态，关停中断的批次不能按成功通知。
-      if (result.outcome === 'cancelled') throw new ModelAvailabilityProbeBatchError(result);
+      // 等待接口约定重建失败时整项操作失败，回执单独保留探测和已提交写入的结果。
+      if (result.outcome === 'cancelled' || result.rebuild === 'failed') throw new ModelAvailabilityProbeBatchError(result);
       return result;
     },
   );

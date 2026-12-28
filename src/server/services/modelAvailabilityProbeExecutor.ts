@@ -63,7 +63,7 @@ type ProbeOperations<T extends ModelProbeTarget> = {
   isCurrent(target: T): Promise<boolean>;
   probe(target: T, signal: AbortSignal): Promise<RuntimeModelProbeResult>;
   write(target: T, available: boolean, latencyMs: number | null): Promise<boolean>;
-  rebuildRoutes(): Promise<unknown>;
+  rebuildRoutes(signal: AbortSignal): Promise<unknown>;
 };
 
 function accountResult(
@@ -119,7 +119,8 @@ async function runProbeBatch<T extends ModelProbeTarget>(
   ops: ProbeOperations<T>, input: ProbeInput, shutdown: AbortSignal,
 ): Promise<ModelAvailabilityProbeExecutionResult> {
   const failure = new AbortController();
-  const signal = AbortSignal.any([failure.signal, shutdown, ...(input.signal ? [input.signal] : [])]);
+  const cancellation = input.signal ? AbortSignal.any([shutdown, input.signal]) : shutdown;
+  const signal = AbortSignal.any([failure.signal, cancellation]);
   const results: ModelAvailabilityProbeAccountResult[] = [];
   let changed = false;
   let needsVerification = false;
@@ -193,15 +194,16 @@ async function runProbeBatch<T extends ModelProbeTarget>(
   }
 
   let rebuild: RebuildOutcome = needsVerification ? 'needs_verification' : changed ? 'deferred' : 'unchanged';
-  if (changed && input.rebuildRoutes !== false && !signal.aborted) {
+  // 内部故障只停止派发。已开始的写入全部结算后，仍要为确认的变更重建一次路由。
+  if (changed && input.rebuildRoutes !== false && !cancellation.aborted) {
     try {
-      await ops.rebuildRoutes();
+      await ops.rebuildRoutes(cancellation);
       rebuild = 'completed';
     } catch {
       rebuild = 'failed';
     }
   }
-  const outcome = failure.signal.aborted ? 'infrastructure_error' : signal.aborted ? 'cancelled' : 'completed';
+  const outcome = failure.signal.aborted ? 'infrastructure_error' : cancellation.aborted ? 'cancelled' : 'completed';
   return summarizeProbeResults(results, outcome, rebuild);
 }
 

@@ -209,6 +209,50 @@ describe('probeRuntimeModel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('请求前的资格查询超时后才报错，整批仍按基础设施故障停止派发', async () => {
+    const { createModelProbeExecutor } = await import('./modelAvailabilityProbeExecutor.js');
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    vi.useFakeTimers();
+    resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
+    const started = Promise.withResolvers<void>();
+    const check = Promise.withResolvers<boolean>();
+    const beforeRequest = vi.fn().mockResolvedValue(true).mockImplementationOnce(() => {
+      started.resolve();
+      return check.promise;
+    });
+    const release = vi.fn();
+    const executor = createModelProbeExecutor({
+      listAccountIds: async () => [account.id],
+      loadAccount: async () => ({
+        siteId: site.id,
+        loadTargets: async () => [1, 2].map((rowId) => ({
+          kind: 'account' as const, rowId, modelName: `gpt-${rowId}`, lastKnownAvailable: false,
+        })),
+      }),
+      claim: () => release,
+      isCurrent: async () => true,
+      probe: ({ modelName }, signal) => probeRuntimeModel({ site, account, modelName, signal, timeoutMs: 30, beforeRequest }),
+      write: vi.fn(),
+      rebuildRoutes: vi.fn(),
+    });
+    const pending = executor.execute({ concurrency: 1 });
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(31);
+    expect(release).not.toHaveBeenCalled();
+    check.reject(new Error('private-database-detail'));
+    const result = await pending;
+    expect(result).toMatchObject({
+      outcome: 'infrastructure_error', summary: { failed: 1, updatedRows: 0 },
+      results: [{ items: [{ status: 'failed' }, { status: 'not_started' }] }],
+    });
+    expect(beforeRequest).toHaveBeenCalledTimes(1);
+    expect(resolveUpstreamEndpointCandidatesMock).toHaveBeenCalledTimes(1);
+    expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain('private-database-detail');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(['cancelled', 'timeout'] as const)('底层延迟响应时保留最先发生的中止原因 %s', async (first) => {
     const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
     vi.useFakeTimers();

@@ -186,7 +186,7 @@ export async function probeRuntimeModel(input: {
       try {
         eligible = await input.beforeRequest();
       } catch {
-        signal.throwIfAborted();
+        // 资格查询失败意味着无法继续派发，即使等待期间单项时限已过。
         return { status: 'inconclusive', failure: 'infrastructure', latencyMs: null, reason: '无法核实模型探测条件' };
       }
       checkDeadline();
