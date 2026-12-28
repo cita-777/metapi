@@ -9,6 +9,7 @@ import { useDomainResource } from '@/app/domainResources';
 import { useSearchable } from '@/components/shared/useSearchable';
 import { useFilters } from '@/components/shared/address';
 import { Drawers } from '@/components/shared/Drawers';
+import { RefreshInterval } from '@/components/shared/RefreshInterval';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { TileWall } from '@/components/shared/Ledger';
 import {
@@ -47,10 +48,11 @@ type View = (typeof FILTERS.view)[number];
 const NO_ACCOUNTS: ManagementAccount[] = [];
 
 export default function OAuthPage() {
+  const [refreshSeconds, setRefreshSeconds] = useState(0);
   const navigate = useNavigate();
   const { t } = useI18n();
   const { isNarrow } = useSidebar();
-  const resource = useAccounts();
+  const resource = useAccounts(refreshSeconds * 1000);
   const sites = useSites();
   // 尚未创建账号的授权站点也能独立恢复，不依赖当前订阅列表的筛选或分页。
   const disabledSites = disabledOAuthSites(sites.data);
@@ -87,7 +89,7 @@ export default function OAuthPage() {
       }, { signal });
       return { ...result, site };
     },
-    { resourceKey: JSON.stringify([site, offset]) },
+    { resourceKey: JSON.stringify([site, offset]), pollIntervalMs: refreshSeconds * 1000 },
   );
   useEffect(() => {
     // 删除后末批可能已不存在。只回退当前站点、当前批次，避免覆盖新的筛选或翻页操作。
@@ -210,6 +212,7 @@ export default function OAuthPage() {
         count={oauth.data?.total}
         action={
           <>
+            <RefreshInterval seconds={refreshSeconds} onChange={setRefreshSeconds} options={[5, 10, 15, 30]} />
             <Button variant="secondary" size="sm" onClick={() => setImporting(true)}>
               导入凭据
             </Button>

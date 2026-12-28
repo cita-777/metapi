@@ -681,7 +681,7 @@ export default function SitesPage() {
           />
         )}
         {testing && (
-          <ModelTest site={testing} accounts={accountsOf.get(testing.id) ?? []} onClose={test.close} />
+          <ModelTest key={testing.id} site={testing} accounts={accountsOf.get(testing.id) ?? []} onClose={test.close} />
         )}
       </Drawers>
     </div>

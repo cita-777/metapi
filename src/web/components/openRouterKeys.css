@@ -1,6 +1,6 @@
 .upstream-keys {
-  --keys-muted: var(--cb-muted, var(--color-text-secondary));
-  --keys-danger: var(--cb-down, var(--color-danger));
+  --keys-muted: var(--cb-muted);
+  --keys-danger: var(--cb-down);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -22,7 +22,7 @@
 .upstream-key {
   padding: 16px;
   border-radius: var(--radius-lg, 16px);
-  background: var(--cb-well, var(--color-bg));
+  background: var(--cb-well);
 }
 .upstream-actions {
   display: flex;
@@ -63,5 +63,5 @@
   top: 0;
   z-index: 1;
   padding-block: 8px;
-  background: var(--cb-surface, var(--color-bg-card));
+  background: var(--cb-surface);
 }

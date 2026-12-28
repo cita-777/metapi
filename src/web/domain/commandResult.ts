@@ -31,7 +31,7 @@ export function commandWarnings(result: Record<string, unknown>, options?: { exc
   return commandFailures(result, options).map(({ name, error }) => name === undefined ? error : `${name}: ${error}`);
 }
 
-/** 同一份失败明细供浮动提示逐条列出，也供旧页面合并成文字。 */
+/** 同一份失败明细供浮动提示逐条列出，也供表单合并成文字。 */
 export function commandFailures(result: Record<string, unknown>, options?: { excludeBalance: boolean }): Failure[] {
   const lists = [result.failedItems, result.items, result.results];
   const rows = lists.flatMap((list) => Array.isArray(list) ? list : []);

@@ -72,7 +72,7 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function workspace(files: Record<string, string | null> = {}, version = '1.5.0') {
+function workspace(files: Record<string, string | null> = {}, version = '2.5.0') {
   const root = mkdtempSync(join(tmpdir(), 'metapi-release-preflight-'));
   directories.push(root);
   const defaults: Record<string, string> = {
@@ -94,7 +94,7 @@ function workspace(files: Record<string, string | null> = {}, version = '1.5.0')
 }
 
 /** 一个发版条件全部满足的仓库：上一个 tag 之后只改了版本号和一个服务端文件。 */
-function scenario({ tag = 'v1.5.0', baseline = 'v1.4.0', overrides = {} as Record<string, Response> } = {}) {
+function scenario({ tag = 'v2.5.0', baseline = 'v1.4.0', overrides = {} as Record<string, Response> } = {}) {
   const version = tag.slice(1);
   return {
     'git rev-parse --verify HEAD^{commit}': `${HEAD}\n`,
@@ -104,15 +104,15 @@ function scenario({ tag = 'v1.5.0', baseline = 'v1.4.0', overrides = {} as Recor
     'git rev-parse -q --verify refs/heads/main^{commit}': `${HEAD}\n`,
     'git ls-remote --heads origin refs/heads/main': `${HEAD}\trefs/heads/main\n`,
     [GH_KEY]: JSON.stringify([ciRun()]),
-    'git tag --merged HEAD --list v*': 'v1.2\nv1.3.0\nv1.4.0\nv1.5.0-dev.1\n',
+    'git tag --merged HEAD --list v*': 'v1.2\nv1.3.0\nv1.4.0\nv2.5.0-dev.1\n',
     [`git diff --name-status --no-renames -z ${baseline} HEAD`]: 'M\0package.json\0M\0package-lock.json\0M\0src/server/index.ts\0',
     [`git show ${baseline}:package.json`]: pkg('1.4.0'),
     'git show HEAD:package.json': pkg(version),
     [`git show ${baseline}:package-lock.json`]: lock('1.4.0'),
     'git show HEAD:package-lock.json': lock(version),
     [`git show ${baseline}:drizzle/meta/_journal.json`]: journal(['0000_init', '0001_next']),
-    'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
-    'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0src/server/index.ts\0',
+    'git show v2.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
+    'git diff --name-status --no-renames -z v2.5.0-dev.1 HEAD': 'M\0src/server/index.ts\0',
     'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
     ...overrides,
   };
@@ -130,7 +130,7 @@ function fakeRun(responses: Record<string, Response>) {
   return { run, calls };
 }
 
-function preflight({ input = '1.5.0', files = {} as Record<string, string | null>, responses = scenario(), version = '1.5.0' } = {}) {
+function preflight({ input = '2.5.0', files = {} as Record<string, string | null>, responses = scenario(), version = '2.5.0' } = {}) {
   const { run, calls } = fakeRun(responses);
   const report = runPreflight({ input, root: workspace(files, version), branch: 'main', run });
   const row = (item: string) => report.rows.find((entry: { item: string }) => entry.item === item);
@@ -187,7 +187,7 @@ describe('release gate table', () => {
       expect(preflight({ files }).row(item)).toMatchObject({
         verdict: 'needs a human', detail: expect.stringContaining('npm run e2e:live'),
       });
-      const version = '1.5.0-dev.2';
+      const version = '2.5.0-dev.2';
       expect(preflight({ files, input: version, version, responses: scenario({ tag: 'v' + version }) }).row(item)).toBeUndefined();
       expect(() => parseReleaseGates(spec.replaceAll('`@stable`', '`src/**`'))).toThrow('格式不对');
     });
@@ -209,12 +209,12 @@ describe('release gate table', () => {
 
 describe('release preflight helpers', () => {
   it('selects the highest canonical tag below the target', () => {
-    const tags = ['v1.0', 'v1.2.3', 'v01.3.0', '1.4.1', 'v1.4.0', 'v1.5.0-dev.1', 'v1.5.0', 'v2.0.0'];
-    expect(selectBaselineTag(tags, resolveReleaseTarget('1.5.0'))).toBe('v1.4.0');
-    expect(selectBaselineTag(tags, resolveReleaseTarget('1.5.1'))).toBe('v1.5.0');
-    expect(selectBaselineTag(tags, resolveReleaseTarget('1.5.0-dev.2'))).toBe('v1.5.0-dev.1');
-    expect(selectBaselineTag(tags, resolveReleaseTarget('1.5.0-dev.1'))).toBe('v1.4.0');
-    expect(selectBaselineTag(['v1.0', 'v1.1'], resolveReleaseTarget('1.5.0'))).toBeNull();
+    const tags = ['v1.0', 'v1.2.3', 'v01.3.0', '1.4.1', 'v1.4.0', 'v2.5.0-dev.1', 'v2.5.0', 'v2.6.0'];
+    expect(selectBaselineTag(tags, resolveReleaseTarget('2.5.0'))).toBe('v1.4.0');
+    expect(selectBaselineTag(tags, resolveReleaseTarget('2.5.1'))).toBe('v2.5.0');
+    expect(selectBaselineTag(tags, resolveReleaseTarget('2.5.0-dev.2'))).toBe('v2.5.0-dev.1');
+    expect(selectBaselineTag(tags, resolveReleaseTarget('2.5.0-dev.1'))).toBe('v1.4.0');
+    expect(selectBaselineTag(['v1.0', 'v1.1'], resolveReleaseTarget('2.5.0'))).toBeNull();
   });
 
   it('parses name-status output and ignores version-only manifest changes', () => {
@@ -224,10 +224,10 @@ describe('release preflight helpers', () => {
       { status: 'D', path: 'old.ts' },
     ]);
     expect(parseNameStatus('')).toEqual([]);
-    expect(isVersionOnlyChange(lock('1.4.0'), lock('1.5.0'))).toBe(true);
-    expect(isVersionOnlyChange(pkg('1.4.0'), pkg('1.5.0'))).toBe(true);
-    expect(isVersionOnlyChange(lock('1.4.0'), lock('1.5.0', '^5.1.0'))).toBe(false);
-    expect(isVersionOnlyChange('{', lock('1.5.0'))).toBe(false);
+    expect(isVersionOnlyChange(lock('1.4.0'), lock('2.5.0'))).toBe(true);
+    expect(isVersionOnlyChange(pkg('1.4.0'), pkg('2.5.0'))).toBe(true);
+    expect(isVersionOnlyChange(lock('1.4.0'), lock('2.5.0', '^5.1.0'))).toBe(false);
+    expect(isVersionOnlyChange('{', lock('2.5.0'))).toBe(false);
   });
 
   it('requires the journal and the SQL files to match one to one', () => {
@@ -284,7 +284,7 @@ describe('release preflight', () => {
       '版本号', '版本号同步', '工作树', '本地 tag', '远端 tag', '分支同步', 'CI', '其他 push workflow',
       '迁移登记', '上一个 tag', '已发布迁移', '发布说明', 'gate：数据库迁移（database）', 'gate：桌面打包（desktop）',
     ]);
-    expect(formatReport(report).at(-1)).toBe('结论：stop 0 项，needs a human 0 项，pass 14 项。全部 pass，可以打 tag v1.5.0');
+    expect(formatReport(report).at(-1)).toBe('结论：stop 0 项，needs a human 0 项，pass 14 项。全部 pass，可以打 tag v2.5.0');
   });
 
   it('stops on an invalid version without running any command', () => {
@@ -297,15 +297,15 @@ describe('release preflight', () => {
   it.each([
     ['版本号同步', { files: { 'package-lock.json': lock('1.4.0') } }, 'package-lock.json 的 version 为 1.4.0'],
     ['工作树', { responses: scenario({ overrides: { 'git status --porcelain --untracked-files=normal': ' M src/a.ts\n?? tmp.txt\n' } }) }, '2 个文件有未提交的改动，例如 src/a.ts、tmp.txt'],
-    ['本地 tag', { responses: scenario({ overrides: { 'git rev-parse -q --verify refs/tags/v1.5.0': `${OTHER}\n` } }) }, '本地已有 v1.5.0'],
-    ['远端 tag', { responses: scenario({ overrides: { 'git ls-remote --tags origin refs/tags/v1.5.0': `${OTHER}\trefs/tags/v1.5.0\n` } }) }, 'origin 上已有 v1.5.0'],
+    ['本地 tag', { responses: scenario({ overrides: { 'git rev-parse -q --verify refs/tags/v2.5.0': `${OTHER}\n` } }) }, '本地已有 v2.5.0'],
+    ['远端 tag', { responses: scenario({ overrides: { 'git ls-remote --tags origin refs/tags/v2.5.0': `${OTHER}\trefs/tags/v2.5.0\n` } }) }, 'origin 上已有 v2.5.0'],
     ['分支同步', { responses: scenario({ overrides: { 'git rev-parse -q --verify refs/heads/main^{commit}': `${OTHER}\n` } }) }, '不是 main'],
     ['分支同步', { responses: scenario({ overrides: { 'git ls-remote --heads origin refs/heads/main': '' } }) }, 'origin 上没有 main 分支'],
     ['CI', { responses: scenario({ overrides: { [GH_KEY]: JSON.stringify([ciRun({ conclusion: 'failure' })]) } }) }, 'CI push 运行结论为 failure'],
     ['迁移登记', { files: { 'drizzle/0002_orphan.sql': 'SELECT 1;\n' } }, 'drizzle/0002_orphan.sql 没有登记到 journal'],
     ['已发布迁移', { responses: scenario({ overrides: { 'git diff --name-status --no-renames -z v1.4.0 HEAD': 'M\0drizzle/0000_init.sql\0' } }) }, 'drizzle/0000_init.sql 已发布，不能修改'],
     ['已发布迁移', { responses: scenario({ overrides: { 'git show v1.4.0:drizzle/meta/_journal.json': journal(['0000_init', '0001_old']) } }) }, '0001_old 在当前 journal 中变成了 0001_next'],
-    ['发布说明', { files: { 'docs/releases/v1.5.0.md': null } }, '既没有 docs/releases/v1.5.0.md，也没有待合成的片段'],
+    ['发布说明', { files: { 'docs/releases/v2.5.0.md': null } }, '既没有 docs/releases/v2.5.0.md，也没有待合成的片段'],
     ['gate 表', { files: { [GATE_SPEC_PATH]: '# 表格被删掉了\n' } }, '没有找到'],
   ])('stops on %s', (item, options, detail) => {
     const { report, row } = preflight(options as Parameters<typeof preflight>[0]);
@@ -331,7 +331,7 @@ describe('release preflight', () => {
     ['CI', { [GH_KEY]: { status: 1, stderr: 'To get started with GitHub CLI, please run:  gh auth login\n' } }, 'gh 查询失败：To get started'],
     ['CI', { [GH_KEY]: '[]' }, 'HEAD 没有 CI 的 push 运行记录'],
     ['其他 push workflow', { [GH_KEY]: JSON.stringify([ciRun(), ciRun({ workflowName: 'Docs Pages', status: 'in_progress', conclusion: '' })]) }, 'Docs Pages in_progress'],
-    ['远端 tag', { 'git ls-remote --tags origin refs/tags/v1.5.0': { status: 128, stderr: "fatal: unable to access 'https://user:secret@example.invalid/x.git/'\n" } }, '无法查询 origin'],
+    ['远端 tag', { 'git ls-remote --tags origin refs/tags/v2.5.0': { status: 128, stderr: "fatal: unable to access 'https://user:secret@example.invalid/x.git/'\n" } }, '无法查询 origin'],
     ['分支同步', { 'git ls-remote --heads origin refs/heads/main': { status: 128, stderr: 'fatal: could not read from remote\n' } }, '请确认 main 已推送'],
   ])('asks for a human on %s', (item, overrides, detail) => {
     const { report, row } = preflight({ responses: scenario({ overrides: overrides as Record<string, Response> }) });
@@ -343,7 +343,7 @@ describe('release preflight', () => {
   it('lists triggered gates, but not for version-only manifest changes', () => {
     const triggered = preflight({ responses: scenario({ overrides: {
       'git diff --name-status --no-renames -z v1.4.0 HEAD': 'A\0drizzle/0002_new.sql\0M\0package-lock.json\0',
-      'git show HEAD:package-lock.json': lock('1.5.0', '^5.1.0'),
+      'git show HEAD:package-lock.json': lock('2.5.0', '^5.1.0'),
     } }) });
     expect(triggered.row('gate：数据库迁移（database）')).toMatchObject({ verdict: 'needs a human', detail: expect.stringContaining('1 个改动文件命中，例如 drizzle/0002_new.sql') });
     expect(triggered.row('gate：桌面打包（desktop）')).toMatchObject({ verdict: 'needs a human', detail: expect.stringContaining('package-lock.json') });
@@ -362,15 +362,15 @@ describe('release preflight', () => {
   it('checks release notes against leftover fragments by channel', () => {
     const fragment = { 'changelog.d/fix-a.md': '### 修复\n- 修复 A\n' };
     expect(preflight({ files: fragment }).row('发布说明')).toMatchObject({ verdict: 'needs a human', detail: expect.stringContaining('还有 1 个片段不会进入本次说明') });
-    expect(preflight({ files: { ...fragment, 'docs/releases/v1.5.0.md': null } }).row('发布说明'))
-      .toMatchObject({ verdict: 'needs a human', detail: expect.stringContaining('先运行 npm run release:prepare -- 1.5.0') });
+    expect(preflight({ files: { ...fragment, 'docs/releases/v2.5.0.md': null } }).row('发布说明'))
+      .toMatchObject({ verdict: 'needs a human', detail: expect.stringContaining('先运行 npm run release:prepare -- 2.5.0') });
     const development = preflight({
-      input: '1.5.0-dev.2',
-      version: '1.5.0-dev.2',
+      input: '2.5.0-dev.2',
+      version: '2.5.0-dev.2',
       files: fragment,
       responses: scenario({
-        tag: 'v1.5.0-dev.2',
-        baseline: 'v1.5.0-dev.1',
+        tag: 'v2.5.0-dev.2',
+        baseline: 'v2.5.0-dev.1',
         overrides: {
           'git diff --name-status --no-renames -z v1.4.0 HEAD': '',
           'git show v1.4.0:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
@@ -378,7 +378,7 @@ describe('release preflight', () => {
       }),
     });
     expect(development.row('发布说明')).toMatchObject({ verdict: 'pass', detail: expect.stringContaining('开发版保留 1 个片段') });
-    expect(development.row('上一个 tag')?.detail).toContain('v1.5.0-dev.1');
+    expect(development.row('上一个 tag')?.detail).toContain('v2.5.0-dev.1');
     expect(development.report.exitCode).toBe(0);
   });
 
@@ -387,8 +387,8 @@ describe('release preflight', () => {
       responses: scenario({
         overrides: {
           'git diff --name-status --no-renames -z v1.4.0 HEAD': 'A\0drizzle/0002_dev.sql\0',
-          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
-          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git diff --name-status --no-renames -z v2.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
+          'git show v2.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
           'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
         },
       }),
@@ -400,8 +400,8 @@ describe('release preflight', () => {
       responses: scenario({
         overrides: {
           'git diff --name-status --no-renames -z v1.4.0 HEAD': 'A\0drizzle/0002_dev.sql\0',
-          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': '',
-          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git diff --name-status --no-renames -z v2.5.0-dev.1 HEAD': '',
+          'git show v2.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
           'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
         },
       }),
@@ -411,13 +411,13 @@ describe('release preflight', () => {
     const rewrittenAcrossDev = preflight({
       responses: scenario({
         overrides: {
-          'git tag --merged HEAD --list v*': 'v1.4.0\nv1.5.0-dev.1\nv1.5.0-dev.2',
+          'git tag --merged HEAD --list v*': 'v1.4.0\nv2.5.0-dev.1\nv2.5.0-dev.2',
           'git diff --name-status --no-renames -z v1.4.0 HEAD': '',
-          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
-          'git diff --name-status --no-renames -z v1.5.0-dev.2 HEAD': '',
+          'git diff --name-status --no-renames -z v2.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
+          'git diff --name-status --no-renames -z v2.5.0-dev.2 HEAD': '',
           'git show v1.4.0:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
-          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
-          'git show v1.5.0-dev.2:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show v2.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show v2.5.0-dev.2:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
           'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
         },
       }),
@@ -428,19 +428,19 @@ describe('release preflight', () => {
     });
 
     const dev3Rewritten = preflight({
-      input: '1.5.0-dev.3',
-      version: '1.5.0-dev.3',
+      input: '2.5.0-dev.3',
+      version: '2.5.0-dev.3',
       responses: scenario({
-        tag: 'v1.5.0-dev.3',
-        baseline: 'v1.5.0-dev.2',
+        tag: 'v2.5.0-dev.3',
+        baseline: 'v2.5.0-dev.2',
         overrides: {
-          'git tag --merged HEAD --list v*': 'v1.4.0\nv1.5.0-dev.1\nv1.5.0-dev.2\n',
+          'git tag --merged HEAD --list v*': 'v1.4.0\nv2.5.0-dev.1\nv2.5.0-dev.2\n',
           'git diff --name-status --no-renames -z v1.4.0 HEAD': '',
-          'git diff --name-status --no-renames -z v1.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
-          'git diff --name-status --no-renames -z v1.5.0-dev.2 HEAD': '',
+          'git diff --name-status --no-renames -z v2.5.0-dev.1 HEAD': 'M\0drizzle/0002_dev.sql\0',
+          'git diff --name-status --no-renames -z v2.5.0-dev.2 HEAD': '',
           'git show v1.4.0:drizzle/meta/_journal.json': journal(['0000_init', '0001_next']),
-          'git show v1.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
-          'git show v1.5.0-dev.2:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show v2.5.0-dev.1:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
+          'git show v2.5.0-dev.2:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
           'git show HEAD:drizzle/meta/_journal.json': journal(['0000_init', '0001_next', '0002_dev']),
         },
       }),
@@ -456,14 +456,14 @@ describe('release:preflight CLI', () => {
   it('prints the verdict table and exits by the worst verdict', () => {
     const out: string[] = [];
     const { run } = fakeRun(scenario({ overrides: { 'git status --porcelain --untracked-files=normal': '?? a|b.txt\n' } }));
-    const code = runCli(['v1.5.0', '--branch', 'main'], { root: workspace(), run, log: (line: string) => out.push(line), error: () => {} });
+    const code = runCli(['v2.5.0', '--branch', 'main'], { root: workspace(), run, log: (line: string) => out.push(line), error: () => {} });
     expect(code).toBe(1);
-    expect(out[0]).toBe(`release:preflight v1.5.0，发版分支 main，HEAD ${HEAD.slice(0, 10)}`);
+    expect(out[0]).toBe(`release:preflight v2.5.0，发版分支 main，HEAD ${HEAD.slice(0, 10)}`);
     expect(out).toContain('| 结论 | 检查项 | 说明 |');
     expect(out).toContain('| stop | 工作树 | 1 个文件有未提交的改动，例如 a\\|b.txt |');
   });
 
-  it.each([[[]], [['1.5.0', '1.6.0']], [['1.5.0', '--branch']], [['1.5.0', '--branch', '-x']], [['1.5.0', '--branch=a..b']], [['--force', '1.5.0']]])(
+  it.each([[[]], [['2.5.0', '2.6.0']], [['2.5.0', '--branch']], [['2.5.0', '--branch', '-x']], [['2.5.0', '--branch=a..b']], [['--force', '2.5.0']]])(
     'rejects usage %j',
     (args) => {
       const errors: string[] = [];

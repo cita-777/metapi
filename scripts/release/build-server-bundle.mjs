@@ -21,7 +21,7 @@ function parseArgs(argv) {
     else if (arg === '--out-dir') options.outDir = resolve(String(argv[++index] || options.outDir));
     else if (arg === '--allow-cross-arch') options.allowCrossArch = true;
     else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: node scripts/release/build-server-bundle.mjs [--version 1.2.3] [--arch amd64|arm64] [--out-dir path] [--allow-cross-arch]');
+      console.log('Usage: node scripts/release/build-server-bundle.mjs [--version 2.0.0] [--arch amd64|arm64] [--out-dir path] [--allow-cross-arch]');
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
@@ -45,7 +45,7 @@ function assertNativeBuildTarget(arch, allowCrossArch, platform = process.platfo
 function normalizeVersion(input) {
   const parsed = parseReleaseVersion(input);
   if (!parsed) throw new Error(`Invalid release version: ${input}`);
-  return parsed.normalized;
+  return resolveWebRelease(parsed.normalized).normalized;
 }
 
 function normalizeArch(input) {

@@ -112,7 +112,8 @@ export function CollectionToolbar<V extends string>({
 interface CollectionProps<T extends { id: string }, V extends string> {
   rows: T[];
   label: string;
-  searchText: (row: T) => string;
+  /** 需要搜索卡片上看不到的字段时，少量记录也显示搜索框。 */
+  alwaysShowSearch?: boolean;
   /** 数据到位前不显示“没有记录”；读取失败的原因由页面上方的 ResourceFeedback 给出。 */
   status?: ListStatus;
   views?: CollectionViews<V>;
@@ -133,12 +134,21 @@ interface CollectionProps<T extends { id: string }, V extends string> {
 /** 没有在批量选择。 */
 const NOTHING = { selection: [], picking: false };
 
+type CollectionSearch<T> = ReturnType<typeof useAddressQuery> & { matches?: (row: T) => boolean };
+
+function useTextSearch<T>(searchText: (row: T) => string): CollectionSearch<T> {
+  const search = useAddressQuery();
+  const query = search.needle.trim().toLowerCase();
+  const matches = useMemo(() => query ? (row: T) => searchText(row).toLowerCase().includes(query) : undefined, [query, searchText]);
+  return { ...search, matches };
+}
+
 /** 列表和卡片墙共用的搜索、分段、批量选择和翻页。搜索词和页码在地址里，后退回来还在原处。 */
 function useCollection<T extends { id: string }, V extends string>(
   {
     rows,
     label,
-    searchText,
+    alwaysShowSearch = false,
     status = 'ready',
     views,
     filters,
@@ -150,33 +160,41 @@ function useCollection<T extends { id: string }, V extends string>(
     onClearFilters,
   }: CollectionProps<T, V>,
   pageSizes: number[],
+  search: CollectionSearch<T>,
 ) {
   const top = useRef<HTMLDivElement>(null);
   const pick = useRef<HTMLButtonElement>(null);
-  const search = useAddressQuery();
   const { page, size, setPage, setSize } = usePaging(pageSizes);
   const query = search.needle.trim().toLowerCase();
   const [{ selection, picking }, setPicked] = useState<{ selection: readonly string[]; picking: boolean }>(NOTHING);
-  const filtered = useMemo(
-    () => (query ? rows.filter((row) => searchText(row).toLowerCase().includes(query)) : rows),
-    [rows, query, searchText],
-  );
+  const { matches } = search;
+  const filtered = useMemo(() => matches ? rows.filter(matches) : rows, [rows, matches]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / size));
   // 正在输入的搜索词还没写进地址，页码也还没回到第一页。
   const current = search.ahead ? 1 : Math.min(page, pageCount);
   const visible = filtered.slice((current - 1) * size, current * size);
+  // 搜索和翻页只改变展示。页面筛选从 rows 移除的记录要同时取消选择。
   const selectable = new Set<string>();
+  const covered = new Set<string>();
   if (selection.length > 0)
     for (const row of rows) {
       const whole = canPickRow?.(row) !== false;
       if (whole) selectable.add(row.id);
-      // 整行选中后，里面的记录跟着它走，不再单独计数。
-      if (!whole || !selection.includes(row.id)) for (const id of itemIds?.(row) ?? []) selectable.add(id);
+      if (!itemIds) continue;
+      // 整行选中后，里面的记录保留选择，但不再单独计数。
+      const picked = whole && selection.includes(row.id);
+      for (const id of itemIds(row)) {
+        selectable.add(id);
+        if (picked) covered.add(id);
+      }
     }
   const visibleIds = visible.flatMap((row) => canPickRow?.(row) === false ? itemIds?.(row) ?? [] : [row.id]);
-  const ids = selection.filter((id) => selectable.has(id));
+  const retained = selection.filter((id) => selectable.has(id));
+  if (status === 'ready' && retained.length !== selection.length) setPicked({ selection: retained, picking });
+  const ids = covered.size ? retained.filter((id) => !covered.has(id)) : retained;
   const narrowed = search.text !== '' || hasFilters;
   const searchable = useSearchable(status === 'ready' ? rows.length : undefined, narrowed);
+  const blank = rows.length === 0 && status === 'ready' && !narrowed ? empty : undefined;
   const setSelection = (change: (selection: readonly string[]) => readonly string[]) =>
     setPicked((prev) => ({ ...prev, selection: change(prev.selection) }));
   const drop = (done: readonly string[]) => {
@@ -207,13 +225,13 @@ function useCollection<T extends { id: string }, V extends string>(
       {!compact && '批量选择'}
     </Button>
   );
-  const toolbar = (searchable || filters) && (
+  const toolbar = (alwaysShowSearch || searchable || filters) && (
     <CollectionToolbar
       label={label}
       query={search.text}
       onQueryChange={search.setText}
-      searchable={searchable}
-      views={views}
+      searchable={alwaysShowSearch || searchable}
+      views={searchable ? views : undefined}
       filters={filters}
       actions={pickButton(true)}
     />
@@ -222,10 +240,10 @@ function useCollection<T extends { id: string }, V extends string>(
   return {
     top,
     toolbar,
+    filtered,
     visible,
     query,
-    /** 一条数据都没有时，搜索框用不上，只留说明和下一步。 */
-    blank: rows.length === 0 && status === 'ready' && !narrowed ? empty : undefined,
+    blank: alwaysShowSearch ? undefined : blank,
     failed: rows.length === 0 && status === 'error',
     loading: rows.length === 0 && status === 'loading',
     picking: picking || ids.length > 0,
@@ -243,7 +261,7 @@ function useCollection<T extends { id: string }, V extends string>(
           className="grid size-10 place-items-center rounded-full border-0 bg-transparent! before:size-5.5 before:rounded-full before:border-[1.5px] before:border-[var(--cb-faint)] before:content-[''] after:inset-0 data-checked:before:hidden [&_[data-slot=checkbox-indicator]]:size-5.5 [&_[data-slot=checkbox-indicator]]:rounded-full [&_[data-slot=checkbox-indicator]]:bg-primary"
         />
       ),
-    nothing: (
+    nothing: blank ?? (
       <EmptyMessage
         action={
           narrowed && (
@@ -472,16 +490,18 @@ export function LedgerSkeleton({ rows = 6 }: { rows?: number }) {
 /** 管理列表：一块纸面，一行一条记录。没有表头，每一栏的内容自己说明自己。 */
 export function Ledger<T extends { id: string }, V extends string = string>({
   line,
+  searchText,
   openId,
   pageSizes = [20, 50, 100],
   ...props
 }: CollectionProps<T, V> & {
   line: (row: T) => LedgerLine;
+  searchText: (row: T) => string;
   /** 详情正开着的那一条。 */
   openId?: string | number | null;
   pageSizes?: number[];
 }) {
-  const list = useCollection(props, pageSizes);
+  const list = useCollection(props, pageSizes, useTextSearch(searchText));
   if (list.failed) return null;
   if (list.blank) return <div className="cb-pane">{list.blank}</div>;
   return (
@@ -525,29 +545,43 @@ export interface TileSlot {
   isItemPicked: (id: string) => boolean;
 }
 
-/** 卡片墙：每条记录一张卡片，工具栏直接放在画布上。 */
-export function TileWall<T extends { id: string }, V extends string = string>({
-  tile,
-  nameOf,
-  openId,
-  className,
-  pageSizes = [24, 48, 96],
-  ...props
-}: CollectionProps<T, V> & {
+type TileWallProps<T extends { id: string }, V extends string> = CollectionProps<T, V> & {
   tile: (row: T, slot: TileSlot) => ReactNode;
+  /** 和列表使用同一组搜索结果，在分页前统计。 */
+  summary?: (rows: readonly T[]) => ReactNode;
   nameOf: (row: T) => string;
   /** 详情正开着的那一条。 */
   openId?: string | number | null;
   /** 网格的列数，按卡片墙自身的宽度（@container/wall）断点。 */
   className?: string;
   pageSizes?: number[];
-}) {
-  const list = useCollection(props, pageSizes);
+};
+
+/** 卡片墙：每条记录一张卡片，工具栏直接放在画布上。 */
+export function TileWall<T extends { id: string }, V extends string = string>({
+  searchText, ...props
+}: TileWallProps<T, V> & { searchText: (row: T) => string }) {
+  return <TileWallWithSearch {...props} search={useTextSearch(searchText)} />;
+}
+
+/** 搜索词也参与其他筛选时，由页面解析一次，卡片和汇总共用匹配结果。 */
+export function TileWallWithSearch<T extends { id: string }, V extends string = string>({
+  tile,
+  summary,
+  nameOf,
+  openId,
+  className,
+  search,
+  pageSizes = [24, 48, 96],
+  ...props
+}: TileWallProps<T, V> & { search: CollectionSearch<T> }) {
+  const list = useCollection(props, pageSizes, search);
   if (list.failed) return null;
   if (list.blank) return <div className="cb-pane">{list.blank}</div>;
   return (
     <div ref={list.top} className="@container/wall min-w-0 scroll-mt-(--shell-top)">
       {list.toolbar && <div className={cn(TOOLBAR, 'mb-4')}>{list.toolbar}</div>}
+      {list.filtered.length > 0 && summary?.(list.filtered)}
       {list.visible.length > 0 && (
         <ul aria-label={props.label} className={cn('grid gap-3.5', className ?? '@xl/wall:grid-cols-2 @4xl/wall:grid-cols-3')}>
           {list.visible.map((row) => (
