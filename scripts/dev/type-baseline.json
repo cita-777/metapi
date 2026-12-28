@@ -30,7 +30,7 @@
     "src/server/services/defaultSiteSeedService.ts": 1,
     "src/server/services/downstreamApiKeyService.ts": 3,
     "src/server/services/modelAvailabilityProbeService.ts": 1,
-    "src/server/services/modelService.ts": 10,
+    "src/server/services/modelService.ts": 9,
     "src/server/services/oauth/routeUnitService.ts": 5,
     "src/server/services/oauth/service.ts": 2,
     "src/server/services/operationsRecordService.ts": 2,

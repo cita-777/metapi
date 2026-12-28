@@ -5,6 +5,7 @@ import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
 import { probeMessage, readProbeResult, siteProbeStream } from './domain/siteProbe.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
+import { isRecord } from './valueHelpers.js';
 import {
   type SiteProbeDetail, keySummarySchema,
   runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema,
@@ -95,6 +96,9 @@ async function requestRpc<T>(
           if (!response.ok) throw await responseError(response);
           // 正文也要在会话和超时保护内读完。
           const data: unknown = await response.json();
+          if (!isRecord(data) || !isRecord(data.result) || !Object.hasOwn(data.result, 'data')) {
+            throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+          }
           return { ok: true, json: async () => data };
         });
       },

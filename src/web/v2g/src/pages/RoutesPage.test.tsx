@@ -537,6 +537,45 @@ describe('新建路由', () => {
     expect(editor.getByRole('tab', { name, selected: true })).toBeTruthy();
   });
 
+  it('新建时读不到默认预设，仍能查看和修改已有路由的通道', async () => {
+    serve([route({ id: 7, modelPattern: 'model-a', channels: channels(7, { id: 1 }, { id: 2 }) })]);
+    server.on({
+      'GET /api/trpc/routes.defaults': reply(500, { error: { message: '服务器内部错误（HTTP 500），请稍后重试' } }),
+      'PUT /api/routes/:id': {},
+      'PUT /api/channels/:id': {},
+    });
+    renderPage(<RoutesPage />, { path: '/routes' });
+    await list(1);
+    expect(server.requests('GET /api/trpc/routes.defaults')).toHaveLength(0);
+    press('新建路由');
+    expect((await screen.findByRole('alert')).textContent).toContain('HTTP 500');
+    press('关闭新建路由的默认偏好');
+    await list(1);
+    await chooseFromMenu('model-a', '编辑');
+    const editor = within(await screen.findByRole('dialog', { name: 'model-a' }));
+    fireEvent.change(await editor.findByRole('spinbutton', { name: 'user-1 权重' }), { target: { value: '30' } });
+    save();
+    expect(await screen.findByText('路由已保存')).toBeTruthy();
+    expect(changes()).toEqual(['PUT /api/routes/7', 'PUT /api/channels/1']);
+    expect(server.requests('GET /api/trpc/routes.defaults')).toHaveLength(1);
+  });
+
+  it('读不到默认预设时阻止创建，只重试预设查询并采用恢复后的值', async () => {
+    serve([]);
+    server.on({ 'GET /api/trpc/routes.defaults': reply(500, { error: { message: '服务器内部错误（HTTP 500），请稍后重试' } }) });
+    renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
+    const alert = await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: '创建路由' })).toBeNull();
+    server.on({ 'GET /api/trpc/routes.defaults': { result: { data: { preset: 'stable' } } } });
+    fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
+    const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
+    expect(editor.getByRole('tab', { name: '稳定优先', selected: true })).toBeTruthy();
+    expect(server.requests('GET /api/trpc/routes.defaults')).toHaveLength(2);
+    expect(server.requests('GET /api/routes')).toHaveLength(1);
+    expect(server.requests('GET /api/accounts')).toHaveLength(1);
+    expect(changes()).toEqual([]);
+  });
+
   it('从模型广场带入模型，创建后打开服务端匹配的通道，再按真实通道 ID 调整权重', async () => {
     const routes: ManagedRoute[] = [];
     serve(routes, { models: [marketplaceModel('model-a')] });
@@ -1176,8 +1215,10 @@ describe('编辑路由', () => {
     });
     expect(weight()).toHaveProperty('value', '30');
     fireEvent.change(weight(), { target: { value: '10' } });
-    await waitFor(() => expect(shownTiers()).toEqual([['user-2', 'user-3', 'user-4']]));
-    expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
+    await waitFor(() => {
+      expect(shownTiers()).toEqual([['user-2', 'user-3', 'user-4']]);
+      expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
+    });
     expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild']);
   });
 

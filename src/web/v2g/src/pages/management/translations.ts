@@ -247,6 +247,7 @@ export const managementTranslations: Record<string, string> = {
   '次请求': 'requests',
   '正在准备授权…': 'Preparing authorization…',
   '正在读取服务器数据…': 'Loading server data…',
+  '不支持的请求内容类型（HTTP 415）': 'Unsupported request content type (HTTP 415)',
   '每行一个 HTTP(S) 地址。已有端点开关和顺序会保留。': 'Enter one HTTP(S) URL per line. Existing endpoint order and enabled states are kept.',
   '每行一个实际模型名。': 'Enter one actual model name per line.',
   '每页': 'Per page',

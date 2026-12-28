@@ -340,13 +340,17 @@ const routeSwitch = {
 /** `view` 是当前的筛选、排序和页码，`inspected` 是正在编辑的路由。 */
 export function useRoutesResources({ view, inspected }: { view: string; inspected: string | null }) {
   const { t } = useI18n();
+  const defaults = useDomainResource(
+    ['settings'],
+    (signal) => api.routes.defaults({ signal }),
+    { enabled: inspected === 'create' },
+  );
   const resource = useDomainResource(
     ['routes', 'models', 'accounts', 'tokens', 'oauth', 'sites', 'settings'],
     async (signal) => {
-      const [routes, marketplace, defaults, connections] = await Promise.all([
+      const [routes, marketplace, connections] = await Promise.all([
         api.getManagementRoutes({ signal }),
         api.getModelsMarketplace({ scope: 'known' }, { signal }),
-        api.routes.defaults({ signal }),
         readConnections({ signal }),
       ]);
       const decisions: Record<string, RouteDecision> = {};
@@ -358,7 +362,7 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
         );
         Object.assign(decisions, result.decisions);
       }
-      return { routes, decisions, models: marketplace.models, defaultPreset: defaults.preset, connections };
+      return { routes, decisions, models: marketplace.models, connections };
     },
   );
   const nameOf = useMemo(() => connectionNamer(resource.data?.connections ?? [], t), [resource.data, t]);
@@ -403,7 +407,7 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
     nameOf,
     routeSwitches,
     connectionSwitches,
-    defaultPreset: resource.data?.defaultPreset ?? 'balanced',
+    defaults,
   };
 }
 

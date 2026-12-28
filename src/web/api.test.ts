@@ -3,7 +3,7 @@ import type { TRPCClient } from '@trpc/client';
 import type { AppRouter } from '../server/trpc/router.js';
 import { ApiError, api, type ProxyTestRequestEnvelope } from './api.js';
 import { clearAuthSession, getAuthToken, persistAuthSession } from './authSession.js';
-import { NETWORK_ERROR_MESSAGE } from './domain/errorMessage.js';
+import { NETWORK_ERROR_MESSAGE, ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { resolveLoginErrorMessage } from './loginError.js';
 
 function createMemoryStorage() {
@@ -742,6 +742,20 @@ describe('routes.defaults', () => {
     expect(url).toBe('/api/trpc/routes.defaults');
     expect(new Headers(options?.headers).get('authorization')).toBe('Bearer test-token');
     expect(options?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each([null, {}, [], { result: null }, { result: {} }].map((body) => ({ body })))(
+    'HTTP 200 缺少有效的 tRPC 响应结构时提示刷新或检查版本，响应为 $body',
+    async ({ body }) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)));
+      await expect(api.routes.defaults()).rejects.toThrow(ZOD_RESPONSE_ERROR_MESSAGE);
+      expect(getAuthToken()).toBe('test-token');
+    },
+  );
+
+  it('保留传输层识别的网络故障', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(api.routes.defaults()).rejects.toThrow(NETWORK_ERROR_MESSAGE);
   });
 
   it.each([401, 403])('当前会话收到 %s 时保留状态码并清除认证', async (status) => {
