@@ -1,4 +1,6 @@
 import '../test-fixtures/isolatedDb.js';
+import { dataDir } from '../test-fixtures/tempDb.js';
+import { join } from 'node:path';
 import currentContractJson from '../db/generated/schemaContract.json' with { type: 'json' };
 import type { SchemaContract } from '../db/schemaContract.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -983,7 +985,7 @@ describe('databaseMigrationService', () => {
 
     const client = {
       dialect: 'sqlite',
-      connectionString: ':memory:',
+      connectionString: join(dataDir, 'announcements.db'),
       ssl: false,
       begin: vi.fn(async () => {}),
       commit: vi.fn(async () => {}),
@@ -1004,7 +1006,7 @@ describe('databaseMigrationService', () => {
       const { migrateCurrentDatabase } = await import('./databaseMigrationService.js');
       const summary = await migrateCurrentDatabase({
         dialect: 'sqlite',
-        connectionString: ':memory:',
+        connectionString: client.connectionString,
         overwrite: true,
       });
 

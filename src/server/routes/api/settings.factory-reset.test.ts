@@ -2,7 +2,7 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 type ConfigModule = typeof import('../../config.js');
@@ -28,6 +28,7 @@ describe('settings factory reset api', () => {
     await db.delete(schema.tokenModelAvailability).run();
     await db.delete(schema.modelAvailability).run();
     await db.delete(schema.proxyLogs).run();
+    await db.delete(schema.analyticsProjectionCheckpoints).run();
     await db.delete(schema.proxyVideoTasks).run();
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.accountTokens).run();
@@ -62,6 +63,18 @@ describe('settings factory reset api', () => {
     } finally {
       await db.delete(schema.analyticsProjectionCheckpoints).run();
     }
+  });
+
+  it('写回基础设置失败时回滚，错误响应不包含批量写入的凭据', async () => {
+    await db.insert(schema.settings).values({ key: 'workspace_name', value: '"before"' }).run();
+    await db.run(sql`CREATE TRIGGER block_reset BEFORE INSERT ON settings
+      WHEN new.key = 'db_type' BEGIN SELECT RAISE(ABORT, 'private-driver-detail'); END`);
+    try {
+      const response = await app.inject({ method: 'POST', url: '/api/settings/maintenance/factory-reset' });
+      expect(response.statusCode).toBe(500);
+      expect(response.body).not.toMatch(/before-reset-token|private-driver-detail|INSERT INTO/i);
+      expect(await db.select().from(schema.settings).all()).toEqual([{ key: 'workspace_name', value: '"before"' }]);
+    } finally { await db.run(sql`DROP TRIGGER block_reset`); }
   });
 
   it('clears business data while preserving infrastructure settings', async () => {

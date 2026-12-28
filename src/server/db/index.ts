@@ -1060,8 +1060,7 @@ function resetSchemaCapabilityCache() {
   proxyLogStreamTimingColumnsAvailable = null;
 }
 
-async function sqliteProxyQuery(sqlText: string, params: unknown[], method: SqlMethod) {
-  const sqlite = requireSqliteConnection();
+async function sqliteProxyQuery(sqlite: Database.Database, sqlText: string, params: unknown[], method: SqlMethod) {
   const statement = sqlite.prepare(sqlText);
   if (method === 'run' || method === 'execute') {
     const result = statement.run(...params);
@@ -1325,7 +1324,8 @@ function initSqliteDb() {
   const enqueue = createSqliteQueryQueue();
   const rawDb = drizzleSqliteProxy(
     (sqlText, params, method) => {
-      const execute = () => sqliteProxyQuery(sqlText, params, method as SqlMethod);
+      // 已排队的语句和事务始终属于创建这个客户端的连接，不能跟随运行库切换。
+      const execute = () => sqliteProxyQuery(sqlite, sqlText, params, method as SqlMethod);
       return transactionContext.getStore()?.active ? execute() : enqueue(execute);
     },
     { schema },
@@ -1443,14 +1443,28 @@ export async function closeDbConnections(): Promise<void> {
   }
 }
 
-export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean): Promise<void> {
+type SqliteHandover = {
+  initializeTarget: () => Promise<void>;
+  retireSource: (source: typeof db) => Promise<void>;
+};
+
+export async function switchRuntimeDatabase(
+  nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean, handover?: SqliteHandover,
+): Promise<void> {
   await prepareUpdateCenterDatabaseAttempt({ dialect: nextDialect, connectionString: nextDbUrl, dataDir: config.dataDir });
   const previousDialect = runtimeDbDialect;
   const previousDbUrl = config.dbUrl;
   const previousConfigDialect = config.dbType;
   const previousDbSsl = config.dbSsl;
 
-  await closeDbConnections();
+  // 跨库重置只会从 SQLite 切出。保留原客户端及其队列，目标初始化失败时直接交还原连接。
+  const source = handover && { sqlite: requireSqliteConnection(), client: activeDb };
+  if (source) {
+    resetSchemaCapabilityCache();
+    sqliteConnection = null;
+  } else {
+    await closeDbConnections();
+  }
 
   runtimeDbDialect = nextDialect;
   config.dbType = nextDialect;
@@ -1466,14 +1480,31 @@ export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextD
       connectionString: nextDbUrl,
       ssl: config.dbSsl,
     });
+    // 新 SQLite 文件在 initDb 时还没有 proxy_logs，未登记进 journal 的 0005 要在建表后补齐。
+    if (nextDialect === 'sqlite') ensureProxyLogBillingDetailsSchema();
+    await handover?.initializeTarget();
   } catch (error) {
-    await closeDbConnections();
-    runtimeDbDialect = previousDialect;
-    config.dbType = previousConfigDialect;
-    config.dbUrl = previousDbUrl;
-    config.dbSsl = previousDbSsl;
-    activeDb = initDb();
+    try {
+      await closeDbConnections();
+    } finally {
+      runtimeDbDialect = previousDialect;
+      config.dbType = previousConfigDialect;
+      config.dbUrl = previousDbUrl;
+      config.dbSsl = previousDbSsl;
+      if (source) {
+        sqliteConnection = source.sqlite;
+        activeDb = source.client;
+      } else {
+        activeDb = initDb();
+      }
+    }
     throw error;
+  }
+
+  // 初始化一旦提交，原库清理失败也不能把它重新设为运行库。
+  if (handover && source) {
+    try { await handover.retireSource(source.client); }
+    finally { source.sqlite.close(); }
   }
 }
 

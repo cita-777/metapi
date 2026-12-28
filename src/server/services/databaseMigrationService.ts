@@ -7,6 +7,7 @@ import { db, schema } from '../db/index.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { usageInteger } from '../db/usageInteger.js';
 import { prepareUpdateCenterDatabaseAttempt } from './updateCenterDatabaseCompatibility.js';
+import { isCurrentDatabase } from './runtimeDatabaseIdentity.js';
 import {
   createLegacySchemaInspector,
   createRuntimeSchemaClient,
@@ -231,7 +232,7 @@ async function createClient(input: NormalizedDatabaseMigrationInput): Promise<Sq
   return createRuntimeSchemaClient(input);
 }
 
-export class DatabaseTargetNotEmptyError extends Error {}
+export class DatabaseTargetConflictError extends Error {}
 
 async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise<void> {
   if (overwrite) return;
@@ -239,7 +240,7 @@ async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise
   for (const table of ['settings', ...migrationTables.map((key) => getTableName(schema[key]))]) {
     if (!await inspector.tableExists(table)) continue;
     const hasRows = await client.queryScalar(`SELECT 1 FROM ${quoteIdent(client.dialect, table)} LIMIT 1`);
-    if (hasRows) throw new DatabaseTargetNotEmptyError('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
+    if (hasRows) throw new DatabaseTargetConflictError('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
   }
 }
 
@@ -325,6 +326,9 @@ export async function bootstrapRuntimeDatabaseSchema(input: Pick<NormalizedDatab
 
 export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Promise<DatabaseMigrationSummary> {
   const normalized = normalizeMigrationInput(input);
+  if (isCurrentDatabase(normalized.dialect, normalized.connectionString, normalized.ssl)) {
+    throw new DatabaseTargetConflictError('不能将当前数据库迁移到自身');
+  }
   const snapshot = await toBackupSnapshot();
   const client = await createClient(normalized);
 

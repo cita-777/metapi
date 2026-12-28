@@ -1,21 +1,19 @@
 import { setLegacyPayloadSites } from './payloadRules.js';
 import { buildConfig, config } from '../config.js';
 import { db, schema, switchRuntimeDatabase } from '../db/index.js';
-import { upsertSetting } from '../db/upsertSetting.js';
 import { AdminOperationError } from './adminOperationGuard.js';
-import { updateBalanceRefreshCron, updateCheckinCron, updateLogCleanupSettings } from './checkinScheduler.js';
+import { updateBalanceRefreshCron, updateCheckinSchedule, updateLogCleanupSettings } from './checkinScheduler.js';
 import { ensureDefaultSitesSeeded } from './defaultSiteSeedService.js';
 import { invalidateOriginalContentSites } from './originalContentSites.js';
 import { startProxyLogRetentionService } from './proxyLogRetentionService.js';
 import { isCurrentDatabase } from './runtimeDatabaseIdentity.js';
 import { invalidateSiteProxyCache } from './siteProxy.js';
-import { clearUsageAggregationData, runWithUsageAggregationMaintenance } from './usageAggregationService.js';
+import { clearUsageAggregationData, serializeUsageAggregationMaintenance } from './usageAggregationService.js';
 
 export const FACTORY_RESET_ADMIN_TOKEN = 'change-me-admin-token';
 
 type FactoryResetDependencies = {
   switchRuntimeDatabase?: typeof switchRuntimeDatabase;
-  runSqliteMigrations?: () => Promise<void> | void;
   ensureDefaultSitesSeeded?: typeof ensureDefaultSitesSeeded;
 };
 
@@ -80,7 +78,9 @@ function initialRuntimeConfig(preserved: PreservedInfrastructureState) {
 }
 
 function restartRuntimeSchedulers() {
-  updateCheckinCron(config.checkinCron);
+  updateCheckinSchedule({
+    mode: config.checkinScheduleMode, cronExpr: config.checkinCron, intervalHours: config.checkinIntervalHours,
+  });
   updateBalanceRefreshCron(config.balanceRefreshCron);
   updateLogCleanupSettings({
     cronExpr: config.logCleanupCron,
@@ -89,65 +89,72 @@ function restartRuntimeSchedulers() {
     retentionDays: config.logCleanupRetentionDays,
   });
   startProxyLogRetentionService();
-  invalidateSiteProxyCache();
 }
 
 async function restoreInfrastructureSettings(tx: typeof db, state: PreservedInfrastructureState) {
-  await upsertSetting('auth_token', state.authToken || FACTORY_RESET_ADMIN_TOKEN, tx);
-  await upsertSetting('proxy_token', state.proxyToken, tx);
-  await upsertSetting('system_proxy_url', state.systemProxyUrl, tx);
-  await upsertSetting('db_type', state.dbType, tx);
-  await upsertSetting('db_url', state.dbUrl, tx);
-  await upsertSetting('db_ssl', state.dbSsl, tx);
-}
-
-async function runDefaultSqliteMigrations() {
-  const migrateModule = await import('../db/migrate.js');
-  migrateModule.runSqliteMigrations();
+  // 两边都已在本事务清空 settings，直接写入，避免用目标库方言判断原库的冲突语法。
+  try {
+    await tx.insert(schema.settings).values([
+      { key: 'auth_token', value: JSON.stringify(state.authToken || FACTORY_RESET_ADMIN_TOKEN) },
+      { key: 'proxy_token', value: JSON.stringify(state.proxyToken) },
+      { key: 'system_proxy_url', value: JSON.stringify(state.systemProxyUrl) },
+      { key: 'db_type', value: JSON.stringify(state.dbType) },
+      { key: 'db_url', value: JSON.stringify(state.dbUrl) },
+      { key: 'db_ssl', value: JSON.stringify(state.dbSsl) },
+    ]).run();
+  } catch {
+    // Drizzle 的错误消息包含整批参数，不能把凭据带到返回错误消息的 HTTP 入口。
+    throw new AdminOperationError('OPERATION_FAILED', '写入基础设置失败，请核实重置结果');
+  }
 }
 
 export async function performFactoryReset(deps: FactoryResetDependencies = {}): Promise<void> {
   const switchRuntimeDatabaseImpl = deps.switchRuntimeDatabase ?? switchRuntimeDatabase;
-  const runSqliteMigrationsImpl = deps.runSqliteMigrations ?? runDefaultSqliteMigrations;
   const ensureDefaultSitesSeededImpl = deps.ensureDefaultSitesSeeded ?? ensureDefaultSitesSeeded;
-  const preserved = captureInfrastructureState();
+  await serializeUsageAggregationMaintenance(async (maintain) => {
+    const preserved = captureInfrastructureState();
+    const next = initialRuntimeConfig(preserved);
+    const sameDatabase = isCurrentDatabase(next.dbType, next.dbUrl, next.dbSsl);
+    // 先检查原库租约，初始化目标时不长时间占有原库写锁。
+    await maintain(async () => {});
 
-  const next = initialRuntimeConfig(preserved);
-  const sameDatabase = isCurrentDatabase(next.dbType, next.dbUrl);
-  const connect = (state: PreservedInfrastructureState) => switchRuntimeDatabaseImpl(state.dbType, state.dbUrl, state.dbSsl);
-  // 先检查原库租约。目标库未完成连接、迁移、恢复凭据和默认站点前，不能清空原库。
-  await runWithUsageAggregationMaintenance(async () => {});
-  await connect(next);
-  try {
-    if (next.dbType === 'sqlite') await runSqliteMigrationsImpl();
-    await runWithUsageAggregationMaintenance(async (tx) => {
+    // switchRuntimeDatabase 在调用这里之前已经完成契约检查和迁移。
+    const initializeTarget = () => maintain(async (tx) => {
       await clearAllBusinessData(tx);
       await restoreInfrastructureSettings(tx, next);
       await ensureDefaultSitesSeededImpl(tx);
     });
-  } catch (error) {
-    if (!sameDatabase) await connect(preserved);
-    throw error;
-  }
 
-  if (!sameDatabase) {
-    // 自定义 SQLite 切回环境默认库时，两库无法共享事务。清原库和重连都不能重放目标库的提交。
-    try {
-      await connect(preserved);
-      try {
-        await runWithUsageAggregationMaintenance(async (tx) => {
-          await clearAllBusinessData(tx);
-          await restoreInfrastructureSettings(tx, preserved);
-        });
-      } finally {
-        await connect(next);
+    // 此后目标已提交。运行配置必须随目标生效，原库清理另行报告，不能重放重置。
+    const activateTarget = async (source?: typeof db) => {
+      Object.assign(config, next);
+      invalidateOriginalContentSites();
+      setLegacyPayloadSites([]);
+      invalidateSiteProxyCache();
+      const warnings: string[] = [];
+      try { restartRuntimeSchedulers(); } catch { warnings.push('调度未完全生效，请重启服务'); }
+
+      if (source) {
+        try {
+          await maintain(async (tx) => {
+            await clearAllBusinessData(tx);
+            await restoreInfrastructureSettings(tx, preserved);
+          }, { database: source, dialect: 'sqlite' });
+        } catch {
+          warnings.push('请核实原库清理结果');
+        }
       }
-    } catch {
-      throw new AdminOperationError('OPERATION_FAILED', '目标库已重置，请核实原库清理结果和当前连接');
+      if (warnings.length) {
+        throw new AdminOperationError('OPERATION_FAILED', `目标库已重置，${warnings.join('。')}`);
+      }
+    };
+
+    if (sameDatabase) {
+      await switchRuntimeDatabaseImpl(next.dbType, next.dbUrl, next.dbSsl);
+      await initializeTarget();
+      await activateTarget();
+    } else {
+      await switchRuntimeDatabaseImpl(next.dbType, next.dbUrl, next.dbSsl, { initializeTarget, retireSource: activateTarget });
     }
-  }
-  Object.assign(config, next);
-  invalidateOriginalContentSites();
-  setLegacyPayloadSites([]);
-  restartRuntimeSchedulers();
+  });
 }

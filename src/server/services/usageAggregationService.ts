@@ -164,7 +164,10 @@ async function readProjectionCheckpoint(): Promise<ProjectionCheckpointRow> {
   return row || emptyCheckpoint();
 }
 
-async function ensureProjectionCheckpointExists() {
+type ProjectionDatabase = { database: typeof db; dialect: typeof runtimeDbDialect };
+type ProjectionLease = ProjectionDatabase & { token: string };
+
+async function ensureProjectionCheckpointExists({ database, dialect }: ProjectionDatabase) {
   const nowIso = new Date().toISOString();
   const values = {
     projectorKey: USAGE_PROJECTOR_KEY,
@@ -174,8 +177,8 @@ async function ensureProjectionCheckpointExists() {
     updatedAt: nowIso,
   };
 
-  if (runtimeDbDialect === 'mysql') {
-    await (db.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
+  if (dialect === 'mysql') {
+    await (database.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
       .onDuplicateKeyUpdate({
         set: {
           projectorKey: sql`${schema.analyticsProjectionCheckpoints.projectorKey}`,
@@ -185,19 +188,21 @@ async function ensureProjectionCheckpointExists() {
     return;
   }
 
-  await (db.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
+  await (database.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
     .onConflictDoNothing({
       target: schema.analyticsProjectionCheckpoints.projectorKey,
     })
     .run();
 }
 
-async function tryAcquireProjectionLease(): Promise<string | null> {
-  await ensureProjectionCheckpointExists();
+async function tryAcquireProjectionLease(
+  scope: ProjectionDatabase = { database: db, dialect: runtimeDbDialect },
+): Promise<ProjectionLease | null> {
+  await ensureProjectionCheckpointExists(scope);
   const nowIso = new Date().toISOString();
   const token = randomUUID();
 
-  const result = await db
+  const result = await scope.database
     .update(schema.analyticsProjectionCheckpoints)
     .set({
       leaseOwner: buildProjectionLeaseOwner(),
@@ -216,16 +221,16 @@ async function tryAcquireProjectionLease(): Promise<string | null> {
     )
     .run();
 
-  return result.changes > 0 ? token : null;
+  return result.changes > 0 ? { ...scope, token } : null;
 }
 
-function ownedProjectionLease(token: string) {
+function ownedProjectionLease({ token, dialect }: ProjectionLease) {
   const table = schema.analyticsProjectionCheckpoints;
-  return and(eq(table.projectorKey, USAGE_PROJECTOR_KEY), exactTextMatch(table.leaseToken, token, runtimeDbDialect));
+  return and(eq(table.projectorKey, USAGE_PROJECTOR_KEY), exactTextMatch(table.leaseToken, token, dialect));
 }
 
-async function releaseProjectionLease(token: string, options?: { error?: unknown }) {
-  await db.update(schema.analyticsProjectionCheckpoints)
+async function releaseProjectionLease(lease: ProjectionLease, options?: { error?: unknown }) {
+  await lease.database.update(schema.analyticsProjectionCheckpoints)
     .set({
       leaseOwner: null,
       leaseToken: null,
@@ -233,22 +238,22 @@ async function releaseProjectionLease(token: string, options?: { error?: unknown
       lastError: options ? backgroundErrorSummary(options.error) : null,
       updatedAt: new Date().toISOString(),
     })
-    .where(ownedProjectionLease(token))
+    .where(ownedProjectionLease(lease))
     .run();
 }
 
 // 投影和维护都先锁用量检查点，避免与清理事务的锁顺序相反。即使租约中途到期，锁也会持有到提交。
-async function runUnderProjectionLease<T>(token: string, operation: (tx: typeof db) => Promise<T>): Promise<T> {
-  return db.transaction(async (tx: typeof db) => {
+async function runUnderProjectionLease<T>(lease: ProjectionLease, operation: (tx: typeof db) => Promise<T>): Promise<T> {
+  return lease.database.transaction(async (tx: typeof db) => {
     const table = schema.analyticsProjectionCheckpoints;
     const result = await tx.update(table).set({ leaseExpiresAt: buildProjectionLeaseExpiry() })
-      .where(ownedProjectionLease(token)).run();
+      .where(ownedProjectionLease(lease)).run();
     if (!result.changes) {
       // MySQL 同值更新可能返回零行，用锁定读取区分同毫秒续期和已被接管。
-      if (runtimeDbDialect !== 'mysql') throw new ProjectionLeaseConflictError();
+      if (lease.dialect !== 'mysql') throw new ProjectionLeaseConflictError();
       const row = await tx.select({ leaseToken: table.leaseToken }).from(table)
         .where(eq(table.projectorKey, USAGE_PROJECTOR_KEY)).for('update').get();
-      if (row?.leaseToken !== token) throw new ProjectionLeaseConflictError();
+      if (row?.leaseToken !== lease.token) throw new ProjectionLeaseConflictError();
     }
     return operation(tx);
   });
@@ -636,27 +641,46 @@ export async function runUsageAggregationProjectionPass(
   return projectionInFlight;
 }
 
-/** 清空和保留期清理共用投影租约，避免已经读取的旧批次在删除后回写。 */
-export function runWithUsageAggregationMaintenance<T>(operation: (tx: typeof db) => Promise<T>): Promise<T> {
+async function runMaintenanceTransaction<T>(
+  operation: (tx: typeof db) => Promise<T>, scope?: ProjectionDatabase,
+): Promise<T> {
+  const lease = await tryAcquireProjectionLease(scope);
+  if (!lease) throw new ProjectionLeaseConflictError();
+  try {
+    const result = await runUnderProjectionLease(lease, async (tx) => {
+      const value = await operation(tx);
+      // 成功时与业务写入一起释放，不能在提交后再因释放失败把整个事务当成失败。
+      await releaseProjectionLease({ ...lease, database: tx });
+      return value;
+    });
+    clearSnapshotCache();
+    return result;
+  } catch (error) {
+    await releaseProjectionLease(lease);
+    throw error;
+  }
+}
+
+/** 切库期间也要排除进程内投影。每个库仍在自己的短事务里取得并核实租约。 */
+export function serializeUsageAggregationMaintenance<T>(
+  operation: (maintain: typeof runMaintenanceTransaction) => Promise<T>,
+): Promise<T> {
   const previousMaintenance = maintenanceInFlight;
   const previousProjection = projectionInFlight;
   const result = (async () => {
     await previousMaintenance;
     try { await previousProjection; } catch { /* 已结束的失败投影不阻止用户清理数据。 */ }
-    const lease = await tryAcquireProjectionLease();
-    if (!lease) throw new ProjectionLeaseConflictError();
-    try {
-      const value = await runUnderProjectionLease(lease, operation);
-      clearSnapshotCache();
-      return value;
-    } finally {
-      await releaseProjectionLease(lease);
-    }
+    return operation(runMaintenanceTransaction);
   })();
   const settled = result.then(() => undefined, () => undefined);
   maintenanceInFlight = settled;
   void settled.then(() => { if (maintenanceInFlight === settled) maintenanceInFlight = null; });
   return result;
+}
+
+/** 清空和保留期清理共用投影租约，避免已经读取的旧批次在删除后回写。 */
+export function runWithUsageAggregationMaintenance<T>(operation: (tx: typeof db) => Promise<T>): Promise<T> {
+  return serializeUsageAggregationMaintenance((maintain) => maintain(operation));
 }
 
 /** 调用方必须持有维护租约，并与原始日志删除处于同一事务。 */

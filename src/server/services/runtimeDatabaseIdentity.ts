@@ -1,14 +1,13 @@
 import { statSync } from 'node:fs';
-import { databaseFloorPath, resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
+import { externalDatabaseIdentity, resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
 import { config } from '../config.js';
 
-// 选库、迁移和清理都要识别指向当前库的别名。外部库沿用升级保护的身份规则。
-export function isCurrentDatabase(dialect: typeof config.dbType, url: string) {
+// 迁移和清理都要识别指向当前库的别名。
+export function isCurrentDatabase(dialect: typeof config.dbType, url: string, ssl = false) {
   if (dialect !== config.dbType) return false;
-  if (url === config.dbUrl) return true;
+  if (url === config.dbUrl && ssl === config.dbSsl) return true;
   if (dialect !== 'sqlite') {
-    const identity = (DB_URL: string) => databaseFloorPath({ ...process.env, DB_TYPE: dialect, DB_URL, DATA_DIR: config.dataDir });
-    return identity(url) === identity(config.dbUrl);
+    return externalDatabaseIdentity(dialect, url, ssl) === externalDatabaseIdentity(dialect, config.dbUrl, config.dbSsl);
   }
   const active = resolveRuntimeSqlitePath(config.dbUrl, config.dataDir);
   const target = resolveRuntimeSqlitePath(url, config.dataDir);
