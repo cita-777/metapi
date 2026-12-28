@@ -1,0 +1,252 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { eq, sql } from 'drizzle-orm';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { maskedAccountTokenSchema } from '../../shared/keyAdminContracts.js';
+
+let database: typeof import('../db/index.js');
+let service: typeof import('./accountTokenAdminService.js');
+
+const upstream = vi.hoisted(() => ({
+  getApiTokens: vi.fn(), getApiToken: vi.fn(), createApiToken: vi.fn(), deleteApiToken: vi.fn(), refresh: vi.fn(), rebuild: vi.fn(),
+}));
+vi.mock('./platforms/index.js', () => ({ getAdapter: () => upstream }));
+vi.mock('./modelService.js', () => ({ refreshModelsForAccount: upstream.refresh }));
+vi.mock('./routeRefreshWorkflow.js', () => ({ rebuildRoutesOnly: upstream.rebuild }));
+vi.mock('./tokenRouter.js', () => ({ invalidateTokenRouterCache: vi.fn() }));
+
+const session = 'session-SYNTHETIC-71af';
+const secret = 'sk-test-SYNTHETIC-88d1';
+const other = 'sk-test-SYNTHETIC-02b8';
+const owner = { accountId: 11, expectedIdentityRevision: 3 };
+const target = { ...owner, id: 17, expectedRevision: 2 };
+
+beforeAll(async () => {
+  database = await migrateTestDb();
+  service = await import('./accountTokenAdminService.js');
+});
+beforeEach(async () => {
+  const { db, schema } = database;
+  vi.resetAllMocks();
+  upstream.refresh.mockResolvedValue({ status: 'success' });
+  upstream.getApiTokens.mockResolvedValue([]);
+  await db.delete(schema.events).run();
+  await db.delete(schema.resourceIdentityOperations).run();
+  await db.delete(schema.sites).run();
+  await db.insert(schema.sites).values({
+    id: 1, platform: 'new-api', name: 'Panel', url: 'https://panel.example.test',
+  }).run();
+  await db.insert(schema.accounts).values({ id: 11, siteId: 1, username: 'owner', identityRevision: 3, accessToken: session }).run();
+  await db.insert(schema.accountTokens).values([
+    { id: 16, accountId: 11, accountIdentityRevision: 3, token: other, name: 'first', isDefault: true },
+    { id: 17, accountId: 11, accountIdentityRevision: 3, token: secret, name: 'chosen', tokenGroup: 'paid', revision: 2 },
+    { id: 18, accountId: 11, accountIdentityRevision: 3, token: 'sk-off-fixture', name: 'off', tokenGroup: 'trial', enabled: false },
+  ]).run();
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
+const readOwner = () => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, owner.accountId)).get();
+
+describe('账号令牌的身份和默认选择', () => {
+  it('保留指定的默认令牌和手动停用项，只有上游提供分组时才采用新分组', async () => {
+    await service.setAdminDefaultToken(target);
+    upstream.getApiTokens.mockResolvedValueOnce([
+      { key: other, name: 'first', enabled: true },
+      { key: secret, name: 'chosen', enabled: true },
+      { key: 'sk-off-fixture', name: 'off', tokenGroup: 'updated', enabled: true },
+    ]);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ status: 'synced', defaultTokenId: 17, created: 0, updated: 3 });
+    upstream.getApiToken.mockResolvedValueOnce(secret);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ status: 'synced', defaultTokenId: 17 });
+    expect(await service.listAdminAccountTokens()).toMatchObject([
+      { id: 16, isDefault: false }, { id: 17, isDefault: true, name: 'chosen', tokenGroup: 'paid' },
+      { id: 18, enabled: false, isDefault: false, tokenGroup: 'updated' },
+    ]);
+    expect((await readOwner()).apiToken).toBe(secret);
+    expect(upstream.refresh).toHaveBeenCalledWith(11, { expectedIdentityRevision: 3 });
+  });
+
+  it('过期身份、旧版令牌和停用令牌均不能设为默认或写回', async () => {
+    const stale = { ...owner, expectedIdentityRevision: 2 };
+    await expect(service.setAdminDefaultToken({ ...target, ...stale })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(service.setAdminDefaultToken({ ...target, expectedRevision: 1 })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(service.setAdminDefaultToken({ ...owner, id: 18, expectedRevision: 1 })).rejects.toMatchObject({ code: 'disabled' });
+    await expect(service.saveAdminAccountToken({ ...stale, token: secret })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await service.syncAdminAccountTokens(stale)).toMatchObject({ status: 'failed', reason: 'conflict', coverage: null });
+    expect(upstream.getApiTokens).not.toHaveBeenCalled();
+    expect(await service.listAdminAccountTokens()).toMatchObject([{ isDefault: true }, { isDefault: false }, { enabled: false }]);
+  });
+
+  it('旧账号字段落后于手动选择时，恢复默认项采用锁内仍然可用的选择', async () => {
+    const { db, schema } = database;
+    await service.setAdminDefaultToken(target);
+    await db.update(schema.accounts).set({
+      apiToken: other, accessToken: '', extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).run();
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ status: 'synced', defaultTokenId: 17 });
+    expect((await readOwner()).apiToken).toBe(secret);
+    expect(upstream.getApiTokens).not.toHaveBeenCalled();
+  });
+
+  it.each(['identity', 'site'])('上游返回前变更 %s，拒绝旧结果且不启动刷新', async (change) => {
+    upstream.getApiTokens.mockImplementationOnce(async () => {
+      if (change === 'identity') await database.db.update(database.schema.accounts).set({ identityRevision: 4 }).run();
+      else await database.db.update(database.schema.sites).set({ url: 'https://changed.example.test' }).run();
+      return [{ name: 'late', key: 'sk-too-late' }];
+    });
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ status: 'failed', reason: 'conflict', coverage: null });
+    expect(await service.listAdminAccountTokens()).toHaveLength(3);
+    expect(upstream.refresh).not.toHaveBeenCalled();
+  });
+
+  it('全量同步只读取仍活跃的连接，跳过停用站点和管理 Key，重建一次', async () => {
+    await database.db.insert(database.schema.sites).values([
+      { id: 2, platform: 'openrouter', name: 'managed', url: 'https://openrouter.ai' },
+      { id: 3, platform: 'new-api', name: 'off', url: 'https://offline.example.test', status: 'disabled' },
+    ]).run();
+    await database.db.insert(database.schema.accounts).values([
+      { id: 12, siteId: 1, status: 'disabled', accessToken: session },
+      { id: 13, siteId: 2, accessToken: session },
+      { id: 14, siteId: 3, accessToken: session },
+    ]).run();
+    upstream.getApiTokens.mockResolvedValueOnce([{ key: secret, name: 'chosen', tokenGroup: 'paid' }]);
+    expect(await service.syncAllAdminAccountTokens()).toMatchObject({
+      results: [
+        { accountId: 11, status: 'synced' }, { accountId: 13, status: 'skipped', reason: 'metadata_only' },
+        { accountId: 14, status: 'skipped', reason: 'site_disabled' },
+      ],
+      coverage: { refresh: [{ accountId: 11, status: 'success' }], rebuild: 'success' },
+    });
+    expect(upstream.getApiTokens).toHaveBeenCalledTimes(1);
+    expect(upstream.rebuild).toHaveBeenCalledTimes(1);
+    const controller = new AbortController();
+    controller.abort();
+    expect((await service.syncAllAdminAccountTokens(controller.signal)).results.map((row) => row.status)).toEqual(Array(3).fill('cancelled'));
+    expect(upstream.getApiTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('令牌归属验证使用目标身份代次并复用已提交登记，不覆盖目标的默认选择', async () => {
+    await database.db.insert(database.schema.accounts).values({ id: 12, siteId: 1, accessToken: 'second-session', identityRevision: 4 }).run();
+    await database.db.insert(database.schema.accountTokens).values({
+      id: 19, accountId: 12, accountIdentityRevision: 4, name: 'other', token: 'sk-other-default', isDefault: true,
+    }).run();
+    const input = {
+      id: 17, expectedRevision: 2, accountId: 12, targetIdentityRevision: 4,
+      token: secret, operationKey: '33bc8167-6949-473e-8866-586548ada5c6',
+    };
+    await expect(service.reassignAdminAccountToken({ ...input, targetIdentityRevision: 3 })).rejects.toMatchObject({ code: 'conflict' });
+    expect(upstream.getApiTokens).not.toHaveBeenCalled();
+    upstream.getApiTokens.mockResolvedValueOnce([{ key: secret, tokenGroup: 'moved', name: 'target' }]);
+    const receipt = await service.reassignAdminAccountToken(input);
+    expect(receipt).toMatchObject({ committed: true, id: 17, revision: 3, coverage: 'pending' });
+    expect(await service.reassignAdminAccountToken(input)).toEqual(receipt);
+    expect(upstream.getApiTokens).toHaveBeenCalledTimes(1);
+    expect(await service.listAdminAccountTokens({ accountId: 12 })).toMatchObject([
+      { id: 17, accountIdentityRevision: 4, isDefault: false, tokenGroup: 'moved' },
+      { id: 19, isDefault: true },
+    ]);
+    expect(JSON.stringify(await database.db.select().from(database.schema.resourceIdentityOperations).all())).not.toContain(secret);
+  });
+
+  it('令牌写入与默认项一起回滚，不发布保存回执', async () => {
+    await database.db.run(sql`create trigger reject_default before update of api_token on accounts begin select raise(abort, 'rejected'); end`);
+    try {
+      await expect(service.saveAdminAccountToken({ ...owner, token: 'sk-new-fixture', isDefault: true })).rejects.toMatchObject({ code: 'unconfirmed' });
+      expect(await service.listAdminAccountTokens()).toMatchObject([{ isDefault: true }, { isDefault: false }, { isDefault: false }]);
+      expect(upstream.refresh).not.toHaveBeenCalled();
+    } finally {
+      await database.db.run(sql`drop trigger reject_default`);
+    }
+  });
+
+  it('模型和路由刷新失败不撤回写入，单独恢复不再新建令牌', async () => {
+    upstream.refresh.mockRejectedValueOnce(new Error(secret));
+    upstream.rebuild.mockRejectedValueOnce(new Error(session));
+    const saved = await service.saveAdminAccountToken({ ...owner, token: 'sk-new-fixture', name: 'fresh', enabled: false, group: 'test' });
+    expect(saved).toMatchObject({ committed: true, accountId: 11, coverage: { refresh: [{ status: 'failed' }], rebuild: 'failed' } });
+    expect(await service.refreshAdminTokenCoverage(owner)).toEqual({ refresh: [{ accountId: 11, status: 'success' }], rebuild: 'success' });
+    expect((await service.listAdminAccountTokens()).filter((row) => row.name === 'fresh')).toMatchObject([
+      { id: saved.id, enabled: false, tokenGroup: 'test' },
+    ]);
+    expect(upstream.getApiTokens).not.toHaveBeenCalled();
+    expect(JSON.stringify(saved)).not.toContain(secret);
+    expect(JSON.stringify(saved)).not.toContain(session);
+  });
+
+  it('上游已创建但读取失败，只允许通过同步核对；未确认的上游提交不会在服务内重试', async () => {
+    const input = { ...owner, name: 'Requested', group: 'team', unlimitedQuota: false, remainQuota: 500 };
+    upstream.createApiToken.mockResolvedValueOnce(true);
+    upstream.getApiTokens.mockRejectedValueOnce(new Error(session));
+    expect(await service.createAdminUpstreamToken(input)).toEqual({
+      committed: true, accountId: 11, id: null, local: 'unconfirmed', coverage: null,
+    });
+    expect(upstream.refresh).not.toHaveBeenCalled();
+    upstream.getApiTokens.mockResolvedValueOnce([{ name: input.name, tokenGroup: 'team', key: 'sk-remote-fixture' }]);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ status: 'synced', created: 1 });
+    expect(upstream.createApiToken).toHaveBeenCalledOnce();
+    upstream.createApiToken.mockRejectedValueOnce(new Error(session));
+    await expect(service.createAdminUpstreamToken(input)).rejects.toMatchObject({ code: 'unconfirmed' });
+    expect(upstream.createApiToken).toHaveBeenCalledTimes(2);
+    expect(upstream.getApiTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('上游创建 enabled=%s 后，仅对唯一匹配的新记录应用用户选择，刷新异常不改创建结果', async (enabled) => {
+    upstream.createApiToken.mockResolvedValueOnce(true);
+    upstream.getApiTokens.mockResolvedValueOnce([
+      { name: 'Requested', tokenGroup: 'team', key: 'sk-remote-fixture', enabled: true },
+      { name: 'Requested', tokenGroup: 'other', key: 'sk-unrelated-fixture', enabled: true },
+    ]);
+    upstream.refresh.mockResolvedValueOnce({ status: 'failed', errorMessage: session });
+    const result = await service.createAdminUpstreamToken({
+      ...owner, name: 'Requested', group: 'team', enabled, isDefault: enabled, modelAllowlist: ['picked'],
+    });
+    expect(result).toMatchObject({ committed: true, local: 'saved', coverage: { refresh: [{ status: 'failed' }] } });
+    expect(JSON.stringify(result)).not.toContain(session);
+    expect((await service.listAdminAccountTokens()).slice(3)).toMatchObject([
+      { id: result.id, enabled, isDefault: enabled, tokenGroup: 'team', modelAllowlist: ['picked'] },
+      { enabled: true, isDefault: false, tokenGroup: 'other', modelAllowlist: null },
+    ]);
+    expect(upstream.createApiToken).toHaveBeenCalledOnce();
+  });
+
+  it('批量停用默认项后修复默认选择，隔离项与待补全项不能启用，删除结果不明不重试', async () => {
+    await database.db.insert(database.schema.accountTokens).values([
+      { id: 21, accountId: 11, accountIdentityRevision: 3, name: 'masked', token: 'sk-***', enabled: false },
+      { id: 22, accountId: 11, accountIdentityRevision: 2, name: 'past', token: 'sk-past', enabled: false },
+    ]).run();
+    expect(await service.maintainAccountTokens({ ids: [16, 99, 16], action: 'disable' })).toMatchObject({
+      outcomes: [{ id: 16, status: 'updated' }, { id: 99, status: 'failed', code: 'not_found' }],
+    });
+    expect((await readOwner()).apiToken).toBe(secret);
+    expect(await service.maintainAccountTokens({ ids: [16, 17, 21, 22], action: 'enable' })).toMatchObject({
+      outcomes: [{ id: 16, status: 'updated' }, { id: 17, status: 'unchanged' },
+        { id: 21, status: 'failed', code: 'masked_pending' }, { id: 22, status: 'failed', code: 'conflict' }],
+    });
+    upstream.deleteApiToken.mockRejectedValueOnce(new Error(secret));
+    expect((await service.maintainAccountTokens({ ids: [17, 17], action: 'delete' })).outcomes).toMatchObject([{ id: 17, status: 'unconfirmed' }]);
+    expect(upstream.deleteApiToken).toHaveBeenCalledTimes(1);
+    expect((await readOwner()).apiToken).toBe(secret);
+  });
+});
+
+it('脱敏列表、错误、事件和控制台不出现凭据，明文只在明确授权下读取，拒绝过期或受管身份', async () => {
+  const writes = (['log', 'info', 'error', 'warn', 'debug'] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => {}));
+  const access = { canReadSecret: vi.fn(() => true), preventCaching: vi.fn() };
+  const { db, schema } = database;
+  await db.update(schema.accountTokens).set({ name: 'echo ' + secret, tokenGroup: session }).where(eq(schema.accountTokens.id, 17)).run();
+  const list = await service.listAdminAccountTokens();
+  expect(list[1]).toMatchObject({ tokenMasked: expect.stringContaining('***'), account: { identityRevision: 3 } });
+  expect(maskedAccountTokenSchema.safeParse({ ...list[1], token: secret }).success).toBe(false);
+  expect(await service.readAccountTokenSecret(target, access)).toEqual({ id: 17, value: secret });
+  expect(access.preventCaching).toHaveBeenCalledOnce();
+  access.canReadSecret.mockReturnValueOnce(true).mockReturnValueOnce(false);
+  await expect(service.readAccountTokenSecret(target, access)).rejects.toMatchObject({ code: 'forbidden' });
+  await expect(service.readAccountTokenSecret({ ...target, expectedIdentityRevision: 2 }, access)).rejects.toMatchObject({ code: 'conflict' });
+  upstream.getApiTokens.mockRejectedValueOnce(new Error(session + secret));
+  const failed = await service.syncAdminAccountTokens(owner);
+  expect(failed).toMatchObject({ reason: 'upstream_failed' });
+  await database.db.update(database.schema.sites).set({ platform: 'openrouter' }).run();
+  await expect(service.readAccountTokenSecret(target, access)).rejects.toMatchObject({ code: 'unsupported' });
+  const observed = JSON.stringify([list, failed, await database.db.select().from(database.schema.events).all(),
+    writes.map((spy) => spy.mock.calls), access.canReadSecret.mock.calls]);
+  for (const marker of [secret, session, other]) expect(observed).not.toContain(marker);
+});

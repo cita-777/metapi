@@ -1,4 +1,5 @@
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
+import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
 import { backgroundErrorSummary } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
@@ -156,6 +157,11 @@ function inferRewardFromBalanceDelta(previousBalance: unknown, latestBalance: un
 
 type CheckinAccountRecord = typeof schema.accounts.$inferSelect;
 type CheckinSiteRecord = typeof schema.sites.$inferSelect;
+function checkinDisplayNames(account: CheckinAccountRecord, site: CheckinSiteRecord) {
+  const hide = hideCredentialEchoes(account.accessToken, account.apiToken);
+  return { username: account.username && hide(account.username), siteName: hide(site.name) };
+}
+
 type CheckinOptions = {
   skipEvent?: boolean;
   scheduleMode?: 'cron' | 'interval';
@@ -243,7 +249,7 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
     }
   }
 
-  return result;
+  return { result, activeAccessToken };
 }
 
 /** Resolve the site's explicit setting and map the preset result without legacy text heuristics. */
@@ -426,8 +432,17 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   if (rows.length === 0) return { success: false, message: '没有找到这个连接，请刷新页面' };
 
   const { accounts: account, sites: site } = rows[0];
+  if (account.status === 'disabled' || (options?.trigger === 'batch' && account.checkinEnabled === false)) {
+    return { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' };
+  }
   if (!usesNewApiAccessToken(site.platform, account.accessToken)) {
-    return runAccountCheckin(account, site, options);
+    // 预设和旧面板没有跨连接的领取凭据。只合并同一连接、同一身份的重叠操作。
+    const key = JSON.stringify([account.id, account.identityRevision, site.id, site.platform, site.url]);
+    const pending = pendingCheckins.get(key);
+    if (pending) return pending;
+    const task = runAccountCheckin(account, site, options).finally(() => pendingCheckins.delete(key));
+    pendingCheckins.set(key, task);
+    return task;
   }
 
   // 手动和自动签到可能重叠。共享整个操作，避免重复提交、记录奖励或发出通知。
@@ -481,8 +496,7 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
       return recordTokenExpired(tx, {
         accountId: account.id,
         expectedIdentityRevision: account.identityRevision,
-        username: account.username,
-        siteName: site.name,
+        ...checkinDisplayNames(account, site),
         detail: outcome.result.message,
       });
     }
@@ -519,11 +533,14 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
 
 async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions, boundCheckin?: BoundCheckin) {
   const accountId = account.id;
+  const { username, siteName } = checkinDisplayNames(account, site);
   const identitySnapshot = JSON.stringify({
     ...captureProxySourceSnapshot({ account, site, token: null }),
     accountId: account.id,
-    accountName: account.username,
+    accountName: username,
+    siteName,
   });
+  let activeAccessToken = account.accessToken;
   let outcome: CheckinOutcome;
   try {
     if (isSiteDisabled(site.status)) {
@@ -533,9 +550,12 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       if (!adapter) return { success: false, status: 'failed' as const, message: `不支持的平台：${site.platform}` };
 
       if (!adapter.supportsCheckinPresets) {
-        const result = boundCheckin
-          ? await runBoundCheckin(account, site, adapter, boundCheckin, options)
-          : await runLegacyCheckin(account, site, adapter);
+        let result: CheckinResult;
+        if (boundCheckin) {
+          result = await runBoundCheckin(account, site, adapter, boundCheckin, options);
+        } else {
+          ({ result, activeAccessToken } = await runLegacyCheckin(account, site, adapter));
+        }
         const shared = boundCheckin?.shared;
         if (shared?.accountId === accountId) return shared.task;
         // 不同连接分别更新状态与重试记录，共享的奖励只记在实际提交的连接上。
@@ -567,7 +587,13 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     };
   }
 
-  const { result, logMessage, status } = outcome;
+  // 已按原回执判断签到结果。健康记录、通知、日志和任务回执都不能保留上游回显的凭据。
+  const hide = hideCredentialEchoes(account.accessToken, account.apiToken, activeAccessToken);
+  const { result, status } = outcome;
+  const logMessage = hide(outcome.logMessage);
+  result.message = hide(result.message);
+  if (result.reward) result.reward = hide(result.reward);
+  if ('health' in outcome) outcome.health.reason = hide(outcome.health.reason);
   // Keep the legacy timestamp for disabled sites: capture it before the health update.
   const disabledCreatedAt = outcome.kind === 'disabled' ? formatUtcSqlDateTime(new Date()) : undefined;
   let logReward = boundCheckin ? readCheckinRewardAmount(result.reward)?.toString() : result.reward;
@@ -593,7 +619,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
 
   const createdAt = disabledCreatedAt ?? formatUtcSqlDateTime(new Date());
   const success = status !== 'failed';
-  const label = `${account.username || 'ID:' + accountId} @ ${site.name}`;
+  const label = `${username || 'ID:' + accountId} @ ${siteName}`;
   await db.insert(schema.checkinLogs).values({
     // 领取或后续刷新期间连接都可能被删除。插入时再关联仍存在的账号，始终保留发起时的快照。
     accountId: sql`(select ${schema.accounts.id} from ${schema.accounts} where ${eq(schema.accounts.id, accountId)})`,
@@ -678,10 +704,11 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
         skipEvent: true,
         scheduleMode: options?.scheduleMode,
       });
+      const { username, siteName } = checkinDisplayNames(row.accounts, row.sites);
       results.push({
         accountId: row.accounts.id,
-        username: row.accounts.username,
-        site: row.sites.name,
+        username,
+        site: siteName,
         result: r,
       });
     }

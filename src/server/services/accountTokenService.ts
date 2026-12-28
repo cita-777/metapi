@@ -281,6 +281,14 @@ async function ensureDefaultTokenForAccountInTransaction(
     .all();
 
   const currentTokens: AccountTokenRow[] = tokens.filter((token: AccountTokenRow) => isAccountTokenCurrentIdentity(token, owner));
+  // 旧账号字段可能是排队前的快照。恢复旧数据时优先采用锁内读到的手动默认选择。
+  if (options?.source === 'legacy' && !options.chosenByUser) {
+    const selected = currentTokens.find((token) => token.isDefault && isUsableAccountToken(token));
+    if (selected) {
+      await updateAccountApiToken(accountId, selected.token, database);
+      return selected.id;
+    }
+  }
   let target = currentTokens.find((t) => t.token === normalizedToken) || null;
   if (options?.rejectDisabled && target && !target.enabled) {
     throw new AccountUpdateConflictError('该模型 Key 已停用，请先在令牌管理中启用');
@@ -352,7 +360,8 @@ export async function savePastedModelKey(
   if (id == null) throw new Error('创建令牌失败');
 }
 
-async function setDefaultInTransaction(database: typeof db, token: AccountTokenRow) {
+/** 调用方持有连接身份锁，且已复核令牌归属、代次和可用性。 */
+export async function setDefaultInTransaction(database: typeof db, token: AccountTokenRow) {
   const now = new Date().toISOString();
   await database.update(schema.accountTokens).set({ isDefault: false, updatedAt: now }).where(eq(schema.accountTokens.accountId, token.accountId)).run();
   await database.update(schema.accountTokens).set({ isDefault: true, enabled: true, updatedAt: now }).where(eq(schema.accountTokens.id, token.id)).run();
@@ -449,7 +458,7 @@ export async function setDefaultToken(tokenId: number): Promise<boolean> {
   });
 }
 
-export async function repairDefaultTokenForDatabase(accountId: number, database: typeof db) {
+export async function repairDefaultTokenForDatabase(accountId: number, database: typeof db): Promise<AccountTokenRow | null> {
   const tokens = await database.select()
     .from(schema.accountTokens)
     .where(eq(schema.accountTokens.accountId, accountId))
@@ -481,7 +490,8 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
   return currentDefault;
 }
 
-async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
+/** 站点复核和令牌导入共用调用方持有的连接身份锁。 */
+export async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
   const now = new Date().toISOString();
   const query = database.select()
     .from(schema.accountTokens)
@@ -537,8 +547,9 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
         && sameTokenGroup(row.tokenGroup, row.name, tokenGroup, tokenName)
       )) : [];
       const updates = {
-        // 回退接口只返回一个 Key，保留名称与分组，供下次打码列表精确匹配。
-        ...(upstream.name?.trim() || upstream.tokenGroup?.trim() ? { name: tokenName, tokenGroup } : {}),
+        // 名称和分组可以只返回其一。不能用推断的分组覆盖已有选择，也不能把缺失名称改成默认名。
+        ...(upstream.name?.trim() ? { name: tokenName } : {}),
+        ...(upstream.tokenGroup?.trim() || (!ready.tokenGroup && upstream.name?.trim()) ? { tokenGroup } : {}),
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         ...syncedReadyTokenState(ready, upstream, upstreamTokens),
         updatedAt: now,

@@ -158,6 +158,18 @@ describe('checkinService auto relogin', () => {
     adapterMock.login.mockResolvedValue({ success: true, accessToken: 'session=fresh' });
   }
 
+  it('重登后上游要求手动签到，跳过回执和事件都不保留新旧会话', async () => {
+    prepareNewApiRelogin();
+    adapterMock.checkin
+      .mockResolvedValueOnce({ success: false, message: 'access token expired', claimState: 'not_accepted' })
+      .mockResolvedValueOnce({ success: false, message: 'Turnstile token required session=expired session=fresh' });
+    const { checkinAccount } = await import('./checkinService.js');
+    const result = await checkinAccount(23);
+    expect(adapterMock.checkin).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ status: 'skipped', message: 'Turnstile token required *** ***' });
+    expect(JSON.stringify([result, insertValuesMock.mock.calls, notifyMock.mock.calls])).not.toContain('session=');
+  });
+
   it.each([
     { legacy: true, success: true },
     { legacy: true, success: false },
@@ -886,7 +898,7 @@ describe('checkinService auto relogin', () => {
     const message = 'Check-in is not supported: already checked in; Turnstile token required';
     selectAllMock.mockReturnValue([
       {
-        accounts: { id: 24, username: 'legacy-user', accessToken: 'token', status: 'active', extraConfig: null },
+        accounts: { id: 24, username: 'legacy-user', accessToken: 'fixture-24', status: 'active', extraConfig: null },
         sites: { id: 24, name: 'demo', url: 'https://example.com', platform: 'new-api' },
       },
     ]);
@@ -913,7 +925,7 @@ describe('checkinService auto relogin', () => {
     const message = 'Turnstile token required';
     selectAllMock.mockReturnValue([
       {
-        accounts: { id: 26, username: 'legacy-user', accessToken: 'token', status: 'active', balance: 10, lastBalanceRefresh: new Date().toISOString(), extraConfig: null },
+        accounts: { id: 26, username: 'legacy-user', accessToken: 'fixture-26', status: 'active', balance: 10, lastBalanceRefresh: new Date().toISOString(), extraConfig: null },
         sites: { id: 26, name: 'demo', url: 'https://example.com', platform: 'new-api' },
       },
     ]);
