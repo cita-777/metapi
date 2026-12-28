@@ -1,10 +1,11 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import { batchIdsSchema, makeBatchResult, type BatchOutcome, type BatchResult } from '../../shared/batchWrite.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import {
   automaticChannelCondition, buildChannelPairKey, invalidateRouteSnapshotsInTransaction, isExactSourceRoute, isPatternGroupRoute,
   rebuildAutomaticRouteChannelsByModelPattern, updatePatternModelExclusions, withPatternRouteMutation,
 } from './patternRouteChannelSyncService.js';
+import { routeChannelOwnerIds } from './routeCandidateEligibility.js';
 import { invalidateTokenRouterCache, matchesModelPattern } from './tokenRouter.js';
 
 export type RouteRow = typeof schema.tokenRoutes.$inferSelect;
@@ -70,11 +71,14 @@ async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, RevokedSour
   const affected = copies.filter(revoked);
   if (!affected.length) return;
 
-  // 多个精确路由可以映射到同一账号、令牌和来源模型。该副本还有匹配的启用来源时仍需保留。
+  // 多个精确来源可共享副本。池的代表账号可以不同，查找范围要和 buildChannelPairKey 的身份一致。
   const routesById = new Map(routes.map((route) => [route.id, route]));
-  const accountIds = [...new Set(affected.map((channel) => channel.accountId))];
+  const { accountIds, unitIds } = routeChannelOwnerIds(affected);
   const remaining: ChannelRow[] = await tx.select().from(routeChannels)
-    .where(and(inArray(routeChannels.accountId, accountIds), eq(routeChannels.enabled, true))).all();
+    .where(and(eq(routeChannels.enabled, true), or(
+      inArray(routeChannels.accountId, accountIds),
+      inArray(routeChannels.oauthRouteUnitId, unitIds),
+    ))).all();
   for (const channel of remaining) {
     const source = routesById.get(channel.routeId);
     if (!source?.enabled || !isExactSourceRoute(source)) continue;

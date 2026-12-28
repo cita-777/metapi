@@ -47,10 +47,11 @@ export async function setRoutesEnabled(routeIds: readonly number[], enabled: boo
     const rows = await lockRoutes(tx, ids);
     const changed = [...rows.values()].filter((route) => route.enabled !== enabled);
     const retired = await sourceChannels(tx, enabled ? [] : changed);
-    if (enabled) await pruneIneligiblePatternChannelsInTransaction(tx, changed.filter(isPatternGroupRoute).map((route) => route.id));
     if (changed.length) {
       await tx.update(schema.tokenRoutes).set({ enabled, updatedAt: nextRouteTimestamp(changed) })
         .where(inArray(schema.tokenRoutes.id, changed.map((route) => route.id))).run();
+      // 同批启用的精确来源也能支持旧副本，先写完再按事务内的最终状态裁剪。
+      if (enabled) await pruneIneligiblePatternChannelsInTransaction(tx, changed.filter(isPatternGroupRoute));
     }
     return ids.map((id): PrimaryWrite => {
       const route = rows.get(id);
@@ -173,19 +174,19 @@ export async function updateRoute(
     const renamed = modelPattern !== stored.modelPattern;
     const toggled = next.enabled !== stored.enabled;
     const retired = await sourceChannels(tx, renamed || (toggled && !next.enabled) ? [stored] : []);
-    if (toggled && next.enabled && !renamed && isPatternGroupRoute(stored)) {
-      await pruneIneligiblePatternChannelsInTransaction(tx, [id]);
-    }
     await tx.update(tokenRoutes).set({ ...next, updatedAt: nextRouteTimestamp([stored]) }).where(eq(tokenRoutes.id, id)).run();
     const source = { modelPattern, routeMode, enabled: next.enabled };
-    if (renamed && !group) {
+    const rematch = isPatternGroupRoute(source) && (renamed || toggled && !!next.enabled);
+    if (rematch && isPatternGroupRoute(stored)) {
+      await pruneIneligiblePatternChannelsInTransaction(tx, [{ id, modelPattern }]);
+    } else if (renamed && !group) {
       await removeAutomaticChannelsInTransaction(tx, id);
       if (isExactSourceRoute(source)) await populateRouteChannelsInTransaction(tx, id, modelPattern);
     }
     return [{
       id, write: 'updated', routeId: id, invalidateAlso,
       source: renamed || toggled ? source : undefined, removed: renamed ? stored : undefined,
-      retiredChannels: retired.get(id), rematch: isPatternGroupRoute(source) && (renamed || toggled && !!next.enabled),
+      retiredChannels: retired.get(id), rematch,
     }];
   });
 }

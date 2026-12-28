@@ -235,8 +235,6 @@ export function buildChannelPairKey(input: {
 }
 
 async function getPatternTokenCandidates(
-  modelPattern: string,
-  excludedExactModelNames: Set<string>,
   allowedModelKeys: Set<string> | undefined,
   allowedAvailabilityCandidateKeys: Set<string> | undefined,
   isModelAllowed: ModelFilter,
@@ -248,14 +246,12 @@ async function getPatternTokenCandidates(
     if (!isEligibleRouteToken(row)) continue;
     const modelName = row.token_model_availability.modelName?.trim();
     if (!modelName || !isModelAllowed(row.accounts.siteId, modelName)) continue;
-    if (excludedExactModelNames.has(normalizeModelKey(modelName))) continue;
     if (allowedModelKeys && !allowedModelKeys.has(normalizeModelKey(modelName))) continue;
     if (allowedAvailabilityCandidateKeys && !allowedAvailabilityCandidateKeys.has(buildAvailabilityCandidateKey({
       accountId: row.accounts.id,
       tokenId: row.account_tokens.id,
       modelName,
     }))) continue;
-    if (!matchesModelPattern(modelName, modelPattern)) continue;
     candidates.push({
       tokenId: row.account_tokens.id,
       accountId: row.accounts.id,
@@ -270,31 +266,27 @@ async function getPatternTokenCandidates(
   return candidates;
 }
 
+type RoutePattern = { id: number; modelPattern: string };
+
+function matchesSource(source: RoutePattern, target: RoutePattern) {
+  // 原有接口会先改名再重建，此时目标上仍有只支持旧模型的自动通道。
+  return source.id !== target.id && matchesModelPattern(source.modelPattern, target.modelPattern);
+}
+
 async function getMatchedExactRouteChannelCandidates(
-  targetRouteId: number,
-  modelPattern: string,
-  excludedExactModelNames: Set<string>,
+  targets: RoutePattern[],
   isModelAllowed: ModelFilter,
   database: DbExecutor,
 ): Promise<{
-  candidates: PatternRouteChannelCandidate[];
-  exactModelNames: Set<string>;
+  routes: RoutePattern[];
+  candidates: { routeId: number; candidate: PatternRouteChannelCandidate }[];
 }> {
-  const matchedExactRoutes = (await database.select().from(schema.tokenRoutes).all())
-    .filter((route) => (
-      // 原有接口会先改名再重建，此时目标上仍有只支持旧模型的自动通道。
-      route.id !== targetRouteId && isExactSourceRoute(route)
-      && matchesModelPattern(route.modelPattern, modelPattern)
-    ));
-
-  const exactModelNames = new Set<string>(excludedExactModelNames);
-  for (const route of matchedExactRoutes) {
-    exactModelNames.add(normalizeModelKey(route.modelPattern));
-  }
-
+  const { id, modelPattern, routeMode, enabled } = schema.tokenRoutes;
+  const matchedExactRoutes = (await database.select({ id, modelPattern, routeMode, enabled }).from(schema.tokenRoutes).all())
+    .filter((route) => isExactSourceRoute(route) && targets.some((target) => matchesSource(route, target)));
   const enabledRoutes = matchedExactRoutes.filter((route) => route.enabled);
   if (enabledRoutes.length === 0) {
-    return { candidates: [], exactModelNames };
+    return { routes: matchedExactRoutes, candidates: [] };
   }
 
   const routeMap = new Map<number, typeof enabledRoutes[number]>();
@@ -306,66 +298,80 @@ async function getMatchedExactRouteChannelCandidates(
   const isEligible = await loadRouteChannelFilter(database, channels, isModelAllowed);
 
   return {
-    exactModelNames,
+    routes: matchedExactRoutes,
     candidates: channels.map((channel) => {
       const sourceModel = (channel.sourceModel || routeMap.get(channel.routeId)?.modelPattern || '').trim();
       if (!isEligible(channel, sourceModel)) return null;
       return {
-        tokenId: channel.tokenId ?? null,
-        accountId: channel.accountId,
-        oauthRouteUnitId: channel.oauthRouteUnitId ?? null,
-        sourceModel,
-        priority: channel.priority ?? 0,
-        weight: channel.weight ?? 10,
-        enabled: !!channel.enabled,
+        routeId: channel.routeId,
+        candidate: {
+          tokenId: channel.tokenId ?? null,
+          accountId: channel.accountId,
+          oauthRouteUnitId: channel.oauthRouteUnitId ?? null,
+          sourceModel,
+          priority: channel.priority ?? 0,
+          weight: channel.weight ?? 10,
+          enabled: !!channel.enabled,
+        },
       };
     }).filter((candidate) => candidate !== null),
   };
 }
 
-async function collectPatternCandidates(
-  routeId: number,
-  modelPattern: string,
+// 同批的通配路由共用一次来源和策略查询。按目标分别匹配，避免一个模式的精确来源遮住另一模式的可用模型。
+async function loadPatternCandidates(
+  targets: RoutePattern[],
   options: RebuildPatternRouteOptions,
   database: DbExecutor,
 ) {
   const isModelAllowed = await loadRouteModelFilter(database);
-  const excludedExactModelNames = new Set(
-    (options.excludeExactModelPatterns || [])
-      .map(normalizeModelKey)
-      .filter(Boolean),
-  );
-  if (!isExactTokenRouteModelPattern(modelPattern)) {
-    for (const modelName of await getPersistedModelExclusions(database)) {
-      excludedExactModelNames.add(modelName);
-    }
-  }
-  const routeCandidates = await getMatchedExactRouteChannelCandidates(
-    routeId, modelPattern, excludedExactModelNames, isModelAllowed, database,
-  );
-  const availabilityExclusions = isExactTokenRouteModelPattern(modelPattern)
-    ? excludedExactModelNames
-    : routeCandidates.exactModelNames;
-  const availabilityCandidates = await getPatternTokenCandidates(
-    modelPattern,
-    availabilityExclusions,
+  const excluded = new Set((options.excludeExactModelPatterns || []).map(normalizeModelKey).filter(Boolean));
+  const deleted = targets.some((target) => !isExactTokenRouteModelPattern(target.modelPattern))
+    ? await getPersistedModelExclusions(database) : [];
+  const exact = await getMatchedExactRouteChannelCandidates(targets, isModelAllowed, database);
+  const availability = await getPatternTokenCandidates(
     normalizeAllowedModelKeys(options.allowedModelNames),
     normalizeAllowedAvailabilityCandidateKeys(options.allowedAvailabilityCandidateKeys),
     isModelAllowed,
     database,
   );
-  const pending = new Map<string, PatternRouteChannelCandidate>();
-  for (const candidate of routeCandidates.candidates) {
-    const key = buildChannelPairKey(candidate);
-    // 多个精确路由共享副本时，只要仍有启用的来源，副本就应保留。
-    const current = pending.get(key);
-    if (!current || (!current.enabled && candidate.enabled)) pending.set(key, candidate);
-  }
-  for (const candidate of availabilityCandidates) {
-    const key = buildChannelPairKey(candidate);
-    if (!pending.has(key)) pending.set(key, candidate);
-  }
-  return pending;
+  return (target: RoutePattern) => {
+    const pending = new Map<string, PatternRouteChannelCandidate>();
+    const matchedSourceIds = new Set<number>();
+    const wildcard = !isExactTokenRouteModelPattern(target.modelPattern);
+    const availabilityExclusions = new Set(excluded);
+    if (wildcard) {
+      for (const name of deleted) availabilityExclusions.add(name);
+    }
+    for (const route of exact.routes) {
+      if (!matchesSource(route, target)) continue;
+      matchedSourceIds.add(route.id);
+      // 停用的精确来源也占用模型名，不能通过令牌可用性绕过停用。
+      if (wildcard) availabilityExclusions.add(normalizeModelKey(route.modelPattern));
+    }
+    for (const { routeId, candidate } of exact.candidates) {
+      if (!matchedSourceIds.has(routeId)) continue;
+      const key = buildChannelPairKey(candidate);
+      // 多个精确路由共享副本时，只要仍有启用的来源，副本就应保留。
+      const current = pending.get(key);
+      if (!current || (!current.enabled && candidate.enabled)) pending.set(key, candidate);
+    }
+    for (const candidate of availability) {
+      if (availabilityExclusions.has(normalizeModelKey(candidate.sourceModel))) continue;
+      if (!matchesModelPattern(candidate.sourceModel, target.modelPattern)) continue;
+      const key = buildChannelPairKey(candidate);
+      if (!pending.has(key)) pending.set(key, candidate);
+    }
+    return pending;
+  };
+}
+
+async function collectPatternCandidates(
+  routeId: number, modelPattern: string, options: RebuildPatternRouteOptions, database: DbExecutor,
+) {
+  const target = { id: routeId, modelPattern };
+  const candidatesFor = await loadPatternCandidates([target], options, database);
+  return candidatesFor(target);
 }
 
 async function insertMissingChannels(
@@ -459,22 +465,35 @@ export function automaticChannelCondition() {
   return or(eq(manualOverride, false), isNull(manualOverride));
 }
 
-// 停用期间常规重建会跳过通配路由。重新启用前只撤下已失去资格的副本，
-// 其余通道的统计和冷却保持原状，补齐缺项仍交给提交后的同步。
-export async function pruneIneligiblePatternChannelsInTransaction(tx: DbExecutor, routeIds: number[]) {
-  if (!routeIds.length) return;
+// 改名、重新启用时只撤下失去来源授权的自动副本。其余副本保留统计和冷却，补齐和配置更新交给提交后的同步。
+export async function pruneIneligiblePatternChannelsInTransaction(tx: DbExecutor, targets: RoutePattern[]) {
+  if (!targets.length) return;
   const { routeChannels } = schema;
-  const { id, accountId, oauthRouteUnitId, sourceModel } = routeChannels;
-  const query = tx.select({ id, accountId, oauthRouteUnitId, sourceModel }).from(routeChannels)
-    .where(and(inArray(routeChannels.routeId, routeIds), automaticChannelCondition())).orderBy(id);
-  type Copy = Pick<typeof routeChannels.$inferSelect, 'id' | 'accountId' | 'oauthRouteUnitId' | 'sourceModel'>;
+  const { id, routeId, accountId, tokenId, oauthRouteUnitId, sourceModel } = routeChannels;
+  const fields = { id, routeId, accountId, tokenId, oauthRouteUnitId, sourceModel };
+  const query = tx.select(fields).from(routeChannels)
+    .where(and(inArray(routeId, targets.map((target) => target.id)), automaticChannelCondition())).orderBy(id);
+  type Copy = Pick<typeof routeChannels.$inferSelect, keyof typeof fields>;
   const channels: Copy[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
   if (!channels.length) return;
-  const isEligible = await loadRouteChannelFilter(tx, channels, await loadRouteModelFilter(tx));
-  const stale = channels.filter((channel) => !isEligible(channel, channel.sourceModel?.trim() ?? ''));
+  const byRoute = new Map<number, Copy[]>();
+  for (const channel of channels) {
+    const copies = byRoute.get(channel.routeId) ?? [];
+    copies.push(channel);
+    byRoute.set(channel.routeId, copies);
+  }
+  const candidatesFor = await loadPatternCandidates(targets.filter((target) => byRoute.has(target.id)), {}, tx);
+  const stale: number[] = [];
+  for (const target of targets) {
+    const copies = byRoute.get(target.id);
+    if (!copies) continue;
+    const candidates = candidatesFor(target);
+    for (const copy of copies) {
+      if (!candidates.get(buildChannelPairKey(copy))?.enabled) stale.push(copy.id);
+    }
+  }
   if (stale.length) {
-    await tx.delete(routeChannels)
-      .where(and(inArray(routeChannels.id, stale.map((row) => row.id)), automaticChannelCondition())).run();
+    await tx.delete(routeChannels).where(and(inArray(routeChannels.id, stale), automaticChannelCondition())).run();
   }
 }
 

@@ -97,7 +97,7 @@ export async function createRouteChannels(routeId: number, candidates: readonly 
     }
     const resolveToken = await lockChannelOwners(tx, requests.map((item) => item.accountId), requests.map((item) => item.tokenId));
     const existing = await lockChannels(tx, [routeId], true);
-    const pairs = new Map<string, Pick<ChannelRow, 'id' | 'enabled' | 'weight' | 'priority' | 'sortOrder'>>();
+    const pairs = new Map<string, Pick<ChannelRow, 'id' | 'sourceModel' | 'enabled' | 'weight' | 'priority' | 'sortOrder'>>();
     let nextPriority = 0;
     for (const row of existing.values()) {
       pairs.set(buildChannelPairKey(row, route.modelPattern), row);
@@ -117,7 +117,9 @@ export async function createRouteChannels(routeId: number, candidates: readonly 
       const key = buildChannelPairKey(pair, route.modelPattern);
       const duplicate = pairs.get(key);
       if (duplicate) {
-        if ((item.priority !== undefined && item.priority !== duplicate.priority)
+        // 同一个精确路由的逻辑键可能相同，但按显示名请求时显式来源会覆盖模型映射。
+        if ((duplicate.sourceModel ?? null) !== (pair.sourceModel ?? null)
+          || (item.priority !== undefined && item.priority !== duplicate.priority)
           || (item.sortOrder !== undefined && item.sortOrder !== duplicate.sortOrder)
           || (item.weight !== undefined && item.weight !== duplicate.weight)
           || (item.enabled ?? true) !== duplicate.enabled) {
@@ -136,7 +138,7 @@ export async function createRouteChannels(routeId: number, candidates: readonly 
       const channelId = batchIdSchema.parse(requireInsertedRowId(inserted, '创建通道失败'));
       channels[id] = { id: channelId, tokenId: token.tokenId };
       nextPriority = Math.max(nextPriority, priority + 1);
-      pairs.set(key, { ...config, id: channelId });
+      pairs.set(key, { ...config, id: channelId, sourceModel });
       writes.push({ id, write: 'updated', routeId, source: route });
     }
     return writes;
@@ -230,7 +232,8 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
         weight: patch.weight ?? row.weight, enabled: patch.enabled ?? row.enabled,
       };
       const keys = Object.keys(next) as (keyof typeof next)[];
-      if (keys.every((key) => next[key] === row[key])) {
+      const takeOwnership = !row.manualOverride && keys.some((key) => patch[key] !== undefined);
+      if (!takeOwnership && keys.every((key) => next[key] === row[key])) {
         writes[index] = { id, write: 'unchanged' };
         continue;
       }

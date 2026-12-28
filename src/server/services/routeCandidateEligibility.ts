@@ -59,33 +59,37 @@ export async function loadRouteModelFilter(database: Reader) {
 
 type ChannelOwner = Pick<typeof schema.routeChannels.$inferSelect, 'accountId' | 'oauthRouteUnitId'>;
 
-// 复用同一套规则检查精确来源和待启用的旧副本。池通道的 accountId 只是代表账号，
-// 是否可用取决于启用池中是否仍有符合站点和模型规则的成员。
-export async function loadRouteChannelFilter(
-  database: Reader, channels: ChannelOwner[], isModelAllowed: Awaited<ReturnType<typeof loadRouteModelFilter>>,
-) {
-  const { accounts, sites, oauthRouteUnits, oauthRouteUnitMembers } = schema;
+// 池通道的 accountId 只是代表账号。查找存活来源和核对可用成员都要按池身份进行。
+export function routeChannelOwnerIds(channels: ChannelOwner[]) {
   const accountIds = new Set<number>();
   const unitIds = new Set<number>();
   for (const channel of channels) {
     if (channel.oauthRouteUnitId) unitIds.add(channel.oauthRouteUnitId);
     else accountIds.add(channel.accountId);
   }
+  return { accountIds: [...accountIds], unitIds: [...unitIds] };
+}
+
+export async function loadRouteChannelFilter(
+  database: Reader, channels: ChannelOwner[], isModelAllowed: Awaited<ReturnType<typeof loadRouteModelFilter>>,
+) {
+  const { accounts, sites, oauthRouteUnits, oauthRouteUnitMembers } = schema;
+  const { accountIds, unitIds } = routeChannelOwnerIds(channels);
   const accountSites = new Map<number, number>();
-  if (accountIds.size) {
+  if (accountIds.length) {
     const rows = await database.select({ accountId: accounts.id, siteId: accounts.siteId })
       .from(accounts).innerJoin(sites, eq(accounts.siteId, sites.id))
-      .where(and(inArray(accounts.id, [...accountIds]), activeRouteOwner())).all();
+      .where(and(inArray(accounts.id, accountIds), activeRouteOwner())).all();
     for (const row of rows) accountSites.set(row.accountId, row.siteId);
   }
   const unitSites = new Map<number, Set<number>>();
-  if (unitIds.size) {
+  if (unitIds.length) {
     const members = await database.select({ unitId: oauthRouteUnits.id, siteId: accounts.siteId })
       .from(oauthRouteUnitMembers)
       .innerJoin(oauthRouteUnits, eq(oauthRouteUnitMembers.unitId, oauthRouteUnits.id))
       .innerJoin(accounts, eq(oauthRouteUnitMembers.accountId, accounts.id))
       .innerJoin(sites, eq(accounts.siteId, sites.id))
-      .where(and(inArray(oauthRouteUnits.id, [...unitIds]), eq(oauthRouteUnits.enabled, true), activeRouteOwner())).all();
+      .where(and(inArray(oauthRouteUnits.id, unitIds), eq(oauthRouteUnits.enabled, true), activeRouteOwner())).all();
     for (const { unitId, siteId } of members) {
       const siteIds = unitSites.get(unitId) ?? new Set<number>();
       siteIds.add(siteId);
