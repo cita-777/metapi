@@ -97,7 +97,7 @@ export function saveRuntimeSettings(input: unknown, currentAdminIp: string) {
   });
 }
 
-function serializeRuntimeSettingsWrite<T>(operation: () => Promise<T>): Promise<T> {
+export function serializeRuntimeSettingsWrite<T>(operation: () => Promise<T>): Promise<T> {
   const result = writeQueue.current.then(operation);
   writeQueue.current = result.then(() => undefined, () => undefined);
   return result;

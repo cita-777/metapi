@@ -238,6 +238,7 @@ export interface BackupImportResult {
   success: boolean;
   outcome: 'complete' | 'partial' | 'failed';
   committedSections: Array<'accounts' | 'preferences'>;
+  routeRefresh?: { taskId: string; reused: boolean } | null;
   sectionResults: Record<'accounts' | 'preferences', 'notRequested' | 'committed' | 'failed' | 'notStarted'>;
   application: { state: 'applied' | 'pending' | 'failed'; appliedFields: string[]; pendingFields: string[]; restartRequired: boolean };
   message: string;
@@ -1230,20 +1231,25 @@ function resolveBackupWebdavAuthHeader(config: BackupWebdavConfig): string | nul
   return `Basic ${Buffer.from(`${config.username}:${config.password}`).toString('base64')}`;
 }
 
+export class BackupWebdavConfigError extends Error {}
+
 function validateBackupWebdavConfig(config: BackupWebdavConfig) {
   if (config.enabled && !isValidHttpUrl(config.fileUrl)) {
-    throw new Error('WebDAV 文件地址无效，请填写 http/https 文件 URL');
+    throw new BackupWebdavConfigError('WebDAV 文件地址无效，请填写 http/https 文件 URL');
   }
   if (!isValidBackupExportType(config.exportType)) {
-    throw new Error('WebDAV 导出类型无效，仅支持 all/accounts/preferences');
+    throw new BackupWebdavConfigError('WebDAV 导出类型无效，仅支持 all/accounts/preferences');
   }
   if (!cron.validate(config.autoSyncCron)) {
-    throw new Error('WebDAV 自动同步 Cron 表达式无效');
+    throw new BackupWebdavConfigError('WebDAV 自动同步 Cron 表达式无效');
   }
   if (config.autoSyncEnabled && !config.enabled) {
-    throw new Error('启用自动同步前请先启用 WebDAV 备份');
+    throw new BackupWebdavConfigError('启用自动同步前请先启用 WebDAV 备份');
   }
 }
+
+// 只有本地生成的、无请求正文和凭据的错误可以持久化为同步状态。
+class WebdavRequestError extends Error {}
 
 async function fetchBackupWebdav(url: string, init: RequestInit): Promise<Response> {
   const controller = new AbortController();
@@ -1254,17 +1260,18 @@ async function fetchBackupWebdav(url: string, init: RequestInit): Promise<Respon
   try {
     return await fetch(url, {
       ...init,
+      redirect: 'error',
       signal: controller.signal,
     });
   } catch (error: any) {
     if (error?.name === 'AbortError') {
-      throw new Error(`WebDAV 请求超时（${Math.max(1, Math.round(BACKUP_WEBDAV_FETCH_TIMEOUT_MS / 1000))}s）`);
+      throw new WebdavRequestError(`WebDAV 请求超时（${Math.max(1, Math.round(BACKUP_WEBDAV_FETCH_TIMEOUT_MS / 1000))}s）`);
     }
     if (error?.message === 'fetch failed') {
-      const code = typeof error.cause?.code === 'string' ? `（${error.cause.code}）` : '';
-      throw new Error(`连不上 WebDAV 服务器${code}，请检查地址和网络`, { cause: error });
+      const code = ['ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN'].includes(error.cause?.code) ? `（${error.cause.code}）` : '';
+      throw new WebdavRequestError(`连不上 WebDAV 服务器${code}，请检查地址和网络`);
     }
-    throw error;
+    throw new WebdavRequestError('连不上 WebDAV 服务器，请检查地址和网络');
   } finally {
     if (timeoutHandle) {
       clearTimeout(timeoutHandle);
@@ -1353,7 +1360,7 @@ function ensureBalanceRate(settings: PreferencesBackupSection['settings']) {
 
 async function exportPreferencesSection(): Promise<PreferencesBackupSection> {
   const settings = (await db.select().from(schema.settings).all() as SettingRow[])
-    .filter((row) => !EXCLUDED_SETTING_KEYS.has(row.key))
+    .filter((row) => !EXCLUDED_SETTING_KEYS.has(row.key.toLowerCase()))
     .map((row) => ({
       key: row.key,
       value: parseSettingValue(row.value),
@@ -1447,7 +1454,7 @@ function coercePreferencesSection(input: unknown): PreferencesBackupSection | nu
       if (!isRecord(row) || typeof row.key !== 'string' || !('value' in row)) throw new Error('设置备份条目必须包含 key 和 value');
       const key = typeof row.key === 'string' ? row.key.trim() : '';
       if (!key) throw new Error('设置备份 key 不能为空');
-      if (EXCLUDED_SETTING_KEYS.has(key)) return null;
+      if (EXCLUDED_SETTING_KEYS.has(key.toLowerCase())) return null;
       return { key, value: row.value };
     })
     .filter((row): row is { key: string; value: unknown } => !!row);
@@ -1485,6 +1492,7 @@ function detectPreferencesSection(data: RawBackupData): PreferencesBackupSection
   if ('preferences' in data) {
     const nested = coercePreferencesSection(data.preferences);
     if (nested) return nested;
+    if (isRecord(data.preferences) && 'settings' in data.preferences) return null;
   }
 
   if (isRecord(data.data) && 'preferences' in data.data) {
@@ -1973,7 +1981,17 @@ export async function importBackup(data: RawBackupData): Promise<BackupImportRes
     }
   } finally {
     // 备份里没有模型列表，连接恢复后要重新读取才能调用。设置段失败时，已恢复的连接同样需要。
-    if (state.sections.accounts) routeRefreshWorkflow.queueModelRefreshAndRouteRebuild();
+    if (state.sections.accounts) {
+      try {
+        const { task, reused } = routeRefreshWorkflow.queueModelRefreshAndRouteRebuild();
+        state.routeRefresh = { taskId: task.id, reused };
+      } catch {
+        // 入队失败不能覆盖已经提交的段或设置段的原始错误。
+        state.routeRefresh = null;
+        state.application.state = 'pending';
+        state.application.pendingFields.push('routeRefresh');
+      }
+    }
   }
   if (state.appliedSettings.some((row) => row.key === BACKUP_WEBDAV_CONFIG_SETTING_KEY)) {
     try { await reloadBackupWebdavScheduler(); } catch { state.application.state = 'pending'; state.application.pendingFields.push(BACKUP_WEBDAV_CONFIG_SETTING_KEY); state.application.restartRequired = true; }
@@ -2048,17 +2066,19 @@ export async function exportBackupToWebdav(type?: BackupExportType) {
       body: JSON.stringify(payload, null, 2),
     });
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`WebDAV 导出失败：HTTP ${response.status}${text ? ` ${text.slice(0, 120)}` : ''}`);
+      await response.body?.cancel().catch(() => {});
+      throw new WebdavRequestError(`WebDAV 导出失败：HTTP ${response.status}`);
     }
 
+    await response.body?.cancel().catch(() => {});
     const syncedAt = new Date().toISOString();
-    await writeBackupWebdavState({
-      lastSyncAt: syncedAt,
-      lastError: null,
-    });
+    // 远端已确认 PUT。只报告本地同步状态是否写入，不能再上传一次。
+    let stateSaved = true;
+    try { await writeBackupWebdavState({ lastSyncAt: syncedAt, lastError: null }); }
+    catch { stateSaved = false; }
     return {
       success: true,
+      stateSaved,
       fileUrl: config.fileUrl,
       exportType,
       syncedAt,
@@ -2069,7 +2089,7 @@ export async function exportBackupToWebdav(type?: BackupExportType) {
     const previousState = await loadBackupWebdavState();
     await writeBackupWebdavState({
       lastSyncAt: previousState.lastSyncAt,
-      lastError: errorMessage(error, 'WebDAV 导出失败'),
+      lastError: error instanceof WebdavRequestError ? error.message : 'WebDAV 导出失败',
     });
     throw error;
   }
@@ -2095,12 +2115,14 @@ export async function importBackupFromWebdav() {
       headers,
     });
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new Error(`WebDAV 导入失败：HTTP ${response.status}${text ? ` ${text.slice(0, 120)}` : ''}`);
+      await response.body?.cancel().catch(() => {});
+      throw new WebdavRequestError(`WebDAV 导入失败：HTTP ${response.status}`);
     }
 
     const raw = await response.text();
-    const parsed = JSON.parse(raw) as RawBackupData;
+    let parsed: RawBackupData;
+    try { parsed = JSON.parse(raw) as RawBackupData; }
+    catch { throw new WebdavRequestError('备份校验失败'); }
     const result = await importBackup(parsed);
     const syncedAt = new Date().toISOString();
     try { await writeBackupWebdavState({ lastSyncAt: syncedAt, lastError: null }); }
@@ -2116,7 +2138,7 @@ export async function importBackupFromWebdav() {
   } catch (error) {
     try {
       const previousState = await loadBackupWebdavState();
-      await writeBackupWebdavState({ lastSyncAt: previousState.lastSyncAt, lastError: error instanceof BackupImportError ? error.message : 'WebDAV 导入失败' });
+      await writeBackupWebdavState({ lastSyncAt: previousState.lastSyncAt, lastError: error instanceof WebdavRequestError ? error.message : 'WebDAV 导入失败' });
     } catch { /* 不覆盖导入服务的已提交结果。 */ }
     throw error;
   }
@@ -2136,7 +2158,7 @@ export async function reloadBackupWebdavScheduler() {
 
   backupWebdavTask = cron.schedule(config.autoSyncCron, () => {
     void exportBackupToWebdav(config.exportType).catch((error) => {
-      console.warn(`[backup/webdav] auto sync failed: ${errorMessage(error, 'unknown error')}`);
+      console.warn('[backup/webdav] auto sync failed', error instanceof WebdavRequestError ? error.message : 'WebDAV 导出失败');
     });
   });
 }

@@ -57,8 +57,8 @@ async function writeSeedMarker(tx: typeof db) {
   await upsertSetting(DEFAULT_SITE_SEED_SETTING_KEY, true, tx);
 }
 
-export async function ensureDefaultSitesSeeded(): Promise<SeedSummary> {
-  return db.transaction(async (tx) => {
+export async function ensureDefaultSitesSeeded(database?: typeof db): Promise<SeedSummary> {
+  async function seed(tx: typeof db): Promise<SeedSummary> {
     const marker = await tx.select({ key: schema.settings.key })
       .from(schema.settings)
       .where(eq(schema.settings.key, DEFAULT_SITE_SEED_SETTING_KEY))
@@ -93,5 +93,6 @@ export async function ensureDefaultSitesSeeded(): Promise<SeedSummary> {
       alreadyMarked: false,
       hadExistingSites: false,
     };
-  });
+  }
+  return database ? seed(database) : db.transaction(async (tx) => seed(tx));
 }

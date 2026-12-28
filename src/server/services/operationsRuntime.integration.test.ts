@@ -6,7 +6,11 @@ import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vites
 const effects = vi.hoisted(() => ({ checkin:vi.fn(), balance:vi.fn(), cleanup:vi.fn() }));
 vi.mock('./checkinScheduler.js',()=>({updateCheckinSchedule:effects.checkin,updateBalanceRefreshCron:effects.balance,updateLogCleanupSettings:effects.cleanup}));
 vi.mock('./modelAvailabilityProbeService.js',()=>({startModelAvailabilityProbeScheduler:vi.fn(),stopModelAvailabilityProbeScheduler:vi.fn()}));
-vi.mock('./routeRefreshWorkflow.js',()=>({refreshModelsAndRebuildRoutes:vi.fn(),rebuildRoutesOnly:vi.fn(),queueModelRefreshAndRouteRebuild:vi.fn()}));
+vi.mock('./routeRefreshWorkflow.js', () => ({
+  refreshModelsAndRebuildRoutes: vi.fn(),
+  rebuildRoutesOnly: vi.fn(),
+  queueModelRefreshAndRouteRebuild: vi.fn(() => ({ task: { id: 'fixture-refresh' }, reused: true })),
+}));
 let database: typeof import('../db/index.js');
 let config: typeof import('../config.js')['config'];
 let runtime: typeof import('./runtimeSettingsService.js');
@@ -185,6 +189,7 @@ describe('operations runtime persistence',()=>{
     await db.insert(schema.proxyLogs).values({accountId:1,errorMessage,status:'failed',accessTypeSnapshot:'account',terminationReason:'timeout',sourceSnapshot:'{"version":1}',isStream:true,firstByteLatencyMs:30}).run();
     await db.insert(schema.insightDayUsage).values({localDay:'2026-12-01',model:'model-one',accessType:'account',successCount:4}).run();
     const exported=await backup.exportBackup('accounts');const result=await backup.importBackup(exported as unknown as Record<string,unknown>);expect(result.success).toBe(true);
+    expect(result.routeRefresh).toEqual({ taskId: 'fixture-refresh', reused: true });
     expect(await db.select().from(schema.accountTokens).get()).toMatchObject({revision:2,accountIdentityRevision:1,identityStatus:'quarantined',enabled:false,isDefault:false,modelAllowlist:'["model-one"]'});
     expect(await db.select().from(schema.accounts).get()).toMatchObject({identityRevision:3});expect(await db.select().from(schema.tokenRoutes).get()).toMatchObject({routingConfig});expect(await db.select().from(schema.routeChannels).get()).toMatchObject({sortOrder:7,oauthRouteUnitId:1,enabled:false});
     expect(await db.select().from(schema.oauthRouteUnits).orderBy(schema.oauthRouteUnits.id).all()).toMatchObject([
