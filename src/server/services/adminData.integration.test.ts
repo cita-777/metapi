@@ -412,6 +412,45 @@ for (const [dialect, url] of [
       expect((await search.queryGlobalSearch({ query: 'target' })).models).toEqual([]);
     });
 
+    it('模型搜索跨页合并同名令牌和直连来源，只按可用账号和令牌数排序、截取', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.sites).values({ id: 2, name: 'Other', url: 'https://other.invalid', platform: 'new-api' }).run();
+      await db.insert(s.accounts).values([
+        { id: 2, siteId: 1, accessToken: '', apiToken: 'private-direct' },
+        { id: 3, siteId: 2, accessToken: 'private-oauth', oauthProvider: 'codex' },
+        { id: 4, siteId: 2, accessToken: '', apiToken: 'private-disabled', status: 'disabled' },
+      ]).run();
+      const tokens = Array.from({ length: 260 }, (_, i) => ({ id: i + 1, accountId: 1, name: 'main', token: 'fixture-' + i }));
+      const other = { accountId: 2, name: 'other', token: 'fixture' };
+      await db.insert(s.accountTokens).values([
+        ...tokens, { ...other, id: 301 }, { ...other, id: 302, enabled: false },
+        { ...other, id: 303, accountIdentityRevision: 2 }, { ...other, id: 304, identityStatus: 'quarantined' },
+        { ...other, id: 305, valueStatus: 'masked_pending' },
+        { ...other, id: 306, modelAllowlist: JSON.stringify(['sk-other']) },
+      ]).run();
+      await db.insert(s.tokenModelAvailability).values([
+        ...tokens.map(({ id }) => ({ tokenId: id, modelName: 'sk-many-tokens', available: true })),
+        ...[1, 301, 302, 303, 304, 305, 306].map(tokenId => ({ tokenId, modelName: 'sk-shared', available: true })),
+        { tokenId: 2, modelName: 'sk-shared', available: false },
+        { tokenId: 3, modelName: 'sk-Shared', available: true },
+      ]).run();
+      await db.insert(s.modelAvailability).values([
+        // 让同一账号的 sk-shared 直连和令牌落在相邻的两页上。
+        ...Array.from({ length: 246 }, (_, i) => ({ accountId: 2, modelName: 'sk-' + String(i).padStart(24, '0'), available: true })),
+        ...[1, 2, 3, 4].map(accountId => ({ accountId, modelName: 'sk-shared', available: true })),
+        { accountId: 1, modelName: 'sk-session', available: true },
+        { accountId: 3, modelName: 'sk-direct', available: true },
+      ]).run();
+      const shared = { name: 'sk-shared', accountCount: 3, tokenCount: 2, siteCount: 2 };
+      expect((await search.queryGlobalSearch({ query: 'sk-', limit: 6 })).models).toEqual([shared]);
+      expect((await search.queryGlobalSearch({ query: 'sk-', limit: 60 })).models).toEqual([
+        shared,
+        { name: 'sk-many-tokens', accountCount: 1, tokenCount: tokens.length, siteCount: 1 },
+        { name: 'sk-Shared', accountCount: 1, tokenCount: 1, siteCount: 1 },
+        { name: 'sk-direct', accountCount: 1, tokenCount: 0, siteCount: 1 },
+      ]);
+    });
+
     it('提交前失败时回滚清空、批量已读和公告关联事件，不发送通知', async () => {
       const { db, schema: s } = database;
       await db.insert(s.events).values({ id: 100, type: 'status', title: 'fixture' }).run();

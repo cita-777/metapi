@@ -1,7 +1,7 @@
-import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQuery } from '../../shared/adminDataContract.js';
+import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQuery, type GlobalSearchResult } from '../../shared/adminDataContract.js';
 import { containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { platformForSearch } from './sitePlatformAliases.js';
-import { and, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema, type RuntimeDbDialect } from '../db/index.js';
 import {
   getAccountDisplayMetadata,
@@ -10,6 +10,8 @@ import {
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
 import { ACCOUNT_TOKEN_VALUE_STATUS_READY } from './accountTokenService.js';
+import { isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
+import { activeRouteOwner } from './routeCandidateEligibility.js';
 
 type Account = typeof schema.accounts.$inferSelect;
 type AccountToken = typeof schema.accountTokens.$inferSelect;
@@ -64,12 +66,16 @@ type CheckinLogRow = {
   log: Pick<CheckinLog, keyof typeof checkinLogFields>;
   username: string | null;
 };
-type TokenModelRow = { modelName: string; tokenId: number; accountId: number; siteId: number };
-type DirectModelRow = {
+type ModelRow = {
+  id: number;
   modelName: string;
   siteId: number;
-  account: Pick<Account, 'id' | 'accessToken' | 'apiToken' | 'oauthProvider' | 'extraConfig'>;
+  accountId: number;
+  tokenId: number; // 直连用 0 排在同账号的令牌之前，三库对 NULL 的默认排序不同。
+  modelAllowlist: string | null;
 };
+type DirectAccount = Pick<Account, 'id' | 'accessToken' | 'apiToken' | 'oauthProvider' | 'extraConfig'>;
+type ModelMatch = GlobalSearchResult['models'][number];
 
 function resolveSegment(account: Pick<Account, 'accessToken' | 'extraConfig'>): 'session' | 'apikey' {
   return isApiKeyConnection(account) ? 'apikey' : 'session';
@@ -225,77 +231,120 @@ function searchProxyLogs(query: string, limit: number): Promise<Pick<ProxyLog, k
     .all();
 }
 
-/** 只统计当前可以参与路由的模型。 */
-async function searchModels(query: string, limit: number) {
-  const tokenRows: TokenModelRow[] = await db.select({
-    modelName: schema.tokenModelAvailability.modelName,
-    tokenId: schema.accountTokens.id,
-    accountId: schema.accounts.id,
-    siteId: schema.sites.id,
-  })
-    .from(schema.tokenModelAvailability)
-    .innerJoin(schema.accountTokens, eq(schema.tokenModelAvailability.tokenId, schema.accountTokens.id))
-    .innerJoin(schema.accounts, eq(schema.accountTokens.accountId, schema.accounts.id))
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(and(
-      buildContainsIgnoreCaseCondition(schema.tokenModelAvailability.modelName, query),
-      eq(schema.tokenModelAvailability.available, true),
-      eq(schema.accountTokens.enabled, true),
-      eq(schema.accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
-      eq(schema.accountTokens.identityStatus, 'active'),
-      eq(schema.accountTokens.accountIdentityRevision, schema.accounts.identityRevision),
-      eq(schema.accounts.status, 'active'),
-      eq(schema.sites.status, 'active'),
-    ))
-    .limit(limit * 20)
-    .all();
-  const directRows: DirectModelRow[] = await db.select({
-    modelName: schema.modelAvailability.modelName,
-    siteId: schema.sites.id,
-    account: {
-      id: schema.accounts.id,
-      accessToken: schema.accounts.accessToken,
-      apiToken: schema.accounts.apiToken,
-      oauthProvider: schema.accounts.oauthProvider,
-      extraConfig: schema.accounts.extraConfig,
-    },
-  })
-    .from(schema.modelAvailability)
-    .innerJoin(schema.accounts, eq(schema.modelAvailability.accountId, schema.accounts.id))
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(and(
-      buildContainsIgnoreCaseCondition(schema.modelAvailability.modelName, query),
-      eq(schema.modelAvailability.available, true),
-      eq(schema.accounts.status, 'active'),
-      eq(schema.sites.status, 'active'),
-    ))
-    .limit(limit * 20)
-    .all();
+const MODEL_PAGE_SIZE = 256;
 
-  const models = new Map<string, { tokenIds: Set<number>; accountIds: Set<number>; siteIds: Set<number> }>();
-  const collect = (modelName: string, accountId: number, siteId: number, tokenId?: number) => {
-    if (containsModelCredential(modelName)) return;
-    const entry = models.get(modelName) ?? { tokenIds: new Set(), accountIds: new Set(), siteIds: new Set() };
-    models.set(modelName, entry);
-    entry.accountIds.add(accountId);
-    entry.siteIds.add(siteId);
-    if (tokenId !== undefined) entry.tokenIds.add(tokenId);
-  };
-  for (const row of tokenRows) collect(row.modelName, row.accountId, row.siteId, row.tokenId);
-  for (const row of directRows) {
-    if (supportsDirectAccountRoutingConnection(row.account)) collect(row.modelName, row.account.id, row.siteId);
-  }
+function modelPage(tx: typeof db, query: string, cursor?: ModelRow): Promise<ModelRow[]> {
+  const { tokenModelAvailability, modelAvailability, accountTokens, accounts, sites } = schema;
+  // 搜索忽略大小写，聚合和翻页必须按原名区分。游标只传编号，避免疑似凭据进入下一次查询的参数。
+  const modelKey = (name: SQLWrapper) => runtimeDbDialect === 'mysql' ? sql`cast(${name} as binary)` : name;
+  const source = cursor?.tokenId === 0 ? modelAvailability : tokenModelAvailability;
+  const lastName = cursor && tx.select({ name: modelKey(source.modelName) }).from(source).where(eq(source.id, cursor.id));
+  const after = (name: SQLWrapper, accountId: SQLWrapper, tokenId: SQLWrapper) => cursor && sql`
+    (${modelKey(name)}, ${accounts.siteId}, ${accountId}, ${tokenId})
+      > (${lastName}, ${cursor.siteId}, ${cursor.accountId}, ${cursor.tokenId})`;
 
-  return [...models]
-    .map(([name, entry]) => ({
-      name,
-      accountCount: entry.accountIds.size,
-      tokenCount: entry.tokenIds.size,
-      siteCount: entry.siteIds.size,
-    }))
-    .sort((a, b) =>
-      b.accountCount - a.accountCount || b.tokenCount - a.tokenCount || a.name.localeCompare(b.name))
-    .slice(0, limit);
+  // CROSS JOIN 固定 SQLite 的查表顺序，coalesce 避免优先走 available 索引。
+  // 这样两边都能从模型名索引继续读，避免每一页都重新关联、排序全部候选。
+  const tokens = tx.select({
+    id: tokenModelAvailability.id,
+    modelName: tokenModelAvailability.modelName,
+    siteId: accounts.siteId,
+    accountId: accountTokens.accountId,
+    tokenId: tokenModelAvailability.tokenId,
+    modelAllowlist: accountTokens.modelAllowlist,
+  })
+    .from(tokenModelAvailability)
+    .crossJoin(accountTokens)
+    .crossJoin(accounts)
+    .crossJoin(sites)
+    .where(and(
+      eq(tokenModelAvailability.tokenId, accountTokens.id),
+      eq(accountTokens.accountId, accounts.id),
+      eq(accounts.siteId, sites.id),
+      after(tokenModelAvailability.modelName, accountTokens.accountId, tokenModelAvailability.tokenId),
+      buildContainsIgnoreCaseCondition(tokenModelAvailability.modelName, query),
+      sql`coalesce(${tokenModelAvailability.available}, false) = true`,
+      eq(accountTokens.enabled, true),
+      eq(accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
+      eq(accountTokens.identityStatus, 'active'),
+      eq(accountTokens.accountIdentityRevision, accounts.identityRevision),
+      activeRouteOwner(),
+    ));
+  const direct = tx.select({
+    id: modelAvailability.id,
+    modelName: modelAvailability.modelName,
+    siteId: accounts.siteId,
+    accountId: modelAvailability.accountId,
+    tokenId: sql`0`,
+    modelAllowlist: sql`null`,
+  })
+    .from(modelAvailability)
+    .crossJoin(accounts)
+    .crossJoin(sites)
+    .where(and(
+      eq(modelAvailability.accountId, accounts.id),
+      eq(accounts.siteId, sites.id),
+      after(modelAvailability.modelName, modelAvailability.accountId, sql`0`),
+      buildContainsIgnoreCaseCondition(modelAvailability.modelName, query),
+      sql`coalesce(${modelAvailability.available}, false) = true`,
+      activeRouteOwner(),
+    ));
+  return tokens.unionAll(direct)
+    .orderBy(modelKey(sql`model_name`), sql`site_id`, sql`account_id`, sql`token_id`)
+    .limit(MODEL_PAGE_SIZE).all();
+}
+
+async function directAccountIds(tx: typeof db, rows: ModelRow[]) {
+  const ids = new Set(rows.filter(row => row.tokenId === 0).map(row => row.accountId));
+  if (!ids.size) return ids;
+  const { accounts } = schema;
+  const owners: DirectAccount[] = await tx.select({
+    id: accounts.id,
+    accessToken: accounts.accessToken,
+    apiToken: accounts.apiToken,
+    oauthProvider: accounts.oauthProvider,
+    extraConfig: accounts.extraConfig,
+  }).from(accounts).where(inArray(accounts.id, [...ids])).all();
+  return new Set(owners.filter(supportsDirectAccountRoutingConnection).map(account => account.id));
+}
+
+/** 两种来源按模型、站点、账号连续排列，跨页只保留当前模型的计数和已完成的前几名。 */
+function searchModels(query: string, limit: number): Promise<ModelMatch[]> {
+  return db.transaction(async (tx: typeof db) => {
+    const best: ModelMatch[] = [];
+    let current: ModelMatch | undefined;
+    let previous: ModelRow | undefined;
+    const finishModel = () => {
+      if (!current) return;
+      best.push(current);
+      best.sort((a, b) => b.accountCount - a.accountCount || b.tokenCount - a.tokenCount || a.name.localeCompare(b.name));
+      if (best.length > limit) best.pop();
+    };
+    let cursor: ModelRow | undefined;
+    for (;;) {
+      const page = await modelPage(tx, query, cursor);
+      cursor = page.at(-1);
+      const visible = page.filter(row => !containsModelCredential(row.modelName)
+        && isAccountTokenModelAllowed(row.modelAllowlist, row.modelName));
+      const direct = await directAccountIds(tx, visible);
+      for (const row of visible) {
+        if (row.tokenId === 0 && !direct.has(row.accountId)) continue;
+        if (current?.name !== row.modelName) {
+          finishModel();
+          current = { name: row.modelName, accountCount: 0, tokenCount: 0, siteCount: 0 };
+          previous = undefined;
+        }
+        if (previous?.siteId !== row.siteId) current.siteCount++;
+        if (previous?.accountId !== row.accountId) current.accountCount++;
+        // 同一令牌和模型只有一条可用性记录。
+        if (row.tokenId !== 0) current.tokenCount++;
+        previous = row;
+      }
+      if (page.length < MODEL_PAGE_SIZE) break;
+    }
+    finishModel();
+    return best;
+  }, { isolationLevel: 'repeatable read' });
 }
 
 export async function searchManagementRecords(input: { query?: string; limit?: number }) {
