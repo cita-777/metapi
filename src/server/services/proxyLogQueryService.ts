@@ -253,8 +253,10 @@ export async function queryUsageLogs(input: UsageLogQuery): Promise<UsageLogPage
 // 现有 HTTP 客户端以样本数区分已知小计与未知值。迁移时只需删除这层旧格式转换。
 export async function queryInsightLogs(query: InsightLogQuery): Promise<InsightLogsResponse> {
   const { export: exporting, limit = 50, offset = 0, ...filter } = query;
+  // 旧列表允许未来起点。复用空快照，确保空页和汇总仍采用相同的口径。
+  const scope = filter.from && Date.parse(filter.from) >= Date.now() ? { maxId: 0 } : filter;
   const page = await withAdminDataErrors(() =>
-    readPage(filter, exporting ? USAGE_LOG_EXPORT_LIMIT : limit, exporting ? 0 : offset));
+    readPage(scope, exporting ? USAGE_LOG_EXPORT_LIMIT : limit, exporting ? 0 : offset));
   const { summary, items, total } = page;
   return {
     items, total,
@@ -265,7 +267,7 @@ export async function queryInsightLogs(query: InsightLogQuery): Promise<InsightL
 }
 
 export async function getInsightLogDetail(id: number) {
-  recordIdSchema.parse(id);
+  if (!recordIdSchema.safeParse(id).success) return null;
   return withAdminDataErrors(async () => {
     const row: Row | undefined = await selectLogs(db, eq(schema.proxyLogs.id, id), true).get();
     return row ? usageLogDetailSchema.parse(projectInsightLog(row.log, row.username, true)) : null;
@@ -319,19 +321,22 @@ async function* streamCsv(
   where: SQL | undefined, count: number, timezone: string, signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const format = wallClockFormatter(timezone);
+  const format = wallClockFormatter(timezone, { includeOffset: true });
   yield `\ufeff${[...csvFields, ...protocolCsvFields].join(',')}\r\n`;
   const { createdAt, id } = schema.proxyLogs;
   let cursor: SQL | undefined;
   let remaining = count;
   // 不预取，也不在等待下载端时持有事务或游标。每块使用最后一条记录的原始时间和 ID 继续。
-  while (remaining > 0) {
+  do {
     signal?.throwIfAborted();
     const size = Math.min(remaining, 1000);
+    // 低 ID 事务可能在计数后才提交。尾批多读一行，连原本为空的结果也检查。
+    const limit = size === remaining ? size + 1 : size;
     const rows: Row[] = await withAdminDataErrors(() =>
-      selectLogs(db, and(where, cursor)).orderBy(asc(createdAt), asc(id)).limit(size).all());
+      selectLogs(db, and(where, cursor)).orderBy(asc(createdAt), asc(id)).limit(limit).all());
     signal?.throwIfAborted();
     if (rows.length !== size) throw new InsightLogExportError('日志已变动，请重新查询后导出');
+    if (size === 0) return;
     const last = rows[size - 1].log;
     if (!last.createdAt) throw new InsightLogExportError('日志时间无效，无法完成导出');
     cursor = or(gt(createdAt, last.createdAt), and(eq(createdAt, last.createdAt), gt(id, last.id)));
@@ -346,7 +351,7 @@ async function* streamCsv(
       signal?.removeEventListener('abort', release);
     }
     remaining -= size;
-  }
+  } while (remaining > 0);
   signal?.throwIfAborted();
 }
 

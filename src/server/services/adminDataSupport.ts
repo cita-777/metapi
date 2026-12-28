@@ -25,12 +25,71 @@ export function utcSecondBoundary(instant: string) {
   return formatUtcSqlDateTime(new Date(Math.ceil(Date.parse(instant) / 1000) * 1000));
 }
 
-export function wallClockFormatter(timezone: string) {
-  const formatter = new Intl.DateTimeFormat('sv-SE', {
+export function wallClockFormatter(timezone: string, { includeOffset = false } = {}) {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    timeZoneName: includeOffset ? 'longOffset' : undefined,
   });
-  return (value: Date) => formatter.format(value);
+  return (value: Date) => {
+    const parts = Object.fromEntries(formatter.formatToParts(value).map(({ type, value }) => [type, value]));
+    const date = [parts.year, parts.month, parts.day].join('-');
+    const time = [parts.hour, parts.minute, parts.second].join(':');
+    // 回拨日同一时分秒可能有两个偏移，必须逐行取日志发生时的偏移。
+    const offset = parts.timeZoneName?.replace('GMT', '') || '+00:00';
+    return includeOffset ? date + 'T' + time + offset : date + ' ' + time;
+  };
+}
+
+const userInfo = /(https?:\/\/)[^/\s@]+@/gi;
+const authScheme = /\b(?:bearer|basic)\s+[^\s"',;\]}]+/gi;
+// JWT 和自定义请求头的可变长部分允许连字符，限制起点以免从每个连字符重新扫描后缀。
+const rawKey = /\bAIza[\w-]{20,}|(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/g;
+const credentialField = /\b(authorization|(?:set-)?cookie|(?:x-)?(?:(?:api|private)[-_]?)?key|(?:api|access|refresh|id|auth|session)?[-_]?token|session(?:[-_]?id)?|password|secret|client[-_]?secret|(?<!-)x-metapi-[\w-]+)(?:\\*["'])?\s*[:=]\s*/gi;
+
+// 模型标识用于精确跳转。短的 sk- 前缀也用于模型命名，不能套用自由文本的宽松掩码。
+export function containsModelCredential(value: string) {
+  return /\bsk-(?:\w{20,}|(?:proj|svcacct|ant|admin)-[\w-]{16,})/.test(value)
+    || [rawKey, authScheme, userInfo, credentialField].some(pattern => value.search(pattern) >= 0);
+}
+
+function credentialEnd(value: string, start: number, field: string) {
+  if (field.endsWith('cookie')) {
+    let end = start;
+    while (end < value.length && !/[\r\n]/.test(value[end])) end++;
+    return end;
+  }
+  // 先跳过认证方案，后面的凭据本身也可能带引号。
+  const scheme = field === 'authorization' ? /[a-z][\w.+-]*[ \t]+/iy : /(?:bearer|basic)[ \t]+/iy;
+  scheme.lastIndex = start;
+  const begin = scheme.test(value) ? scheme.lastIndex : start;
+  let end = begin;
+  while (value[end] === '\\') end++;
+  const quote = value[end];
+  if (quote !== '"' && quote !== "'") {
+    while (end < value.length && !/[\s"',;&\]}]/.test(value[end])) end++;
+    return end;
+  }
+
+  // 原始 JSON 和日志里再次转义的 JSON 都只向前扫描到同一层的闭引号。
+  const escapes = end - begin;
+  let slashes = 0;
+  while (++end < value.length) {
+    if (value[end] === quote && slashes === escapes) return end + 1;
+    slashes = value[end] === '\\' ? slashes + 1 : 0;
+  }
+  return end;
+}
+
+function redactFields(value: string) {
+  const parts: string[] = [];
+  let start = 0;
+  for (let match; (match = credentialField.exec(value));) {
+    parts.push(value.slice(start, match.index), '[redacted]');
+    start = credentialEnd(value, credentialField.lastIndex, match[1].toLowerCase());
+    credentialField.lastIndex = start;
+  }
+  return parts.length ? parts.join('') + value.slice(start) : value;
 }
 
 // 即使是历史数据，凭据也可能混在上游报错、模型名、站点地址或通知正文中。
@@ -38,10 +97,9 @@ export function sanitizeDisplayText(value: string): string;
 export function sanitizeDisplayText(value: string | null): string | null;
 export function sanitizeDisplayText(value: string | null): string | null {
   if (!value) return value;
-  return value
-    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
-    .replace(/\b(?:set-)?cookie["']?\s*[:=][^\r\n]*/gi, 'Cookie: [redacted]')
-    .replace(/\b(?:bearer|basic)\s+[^\s"',;\]}]+/gi, '[redacted]')
-    .replace(/\b(?:authorization|(?:x-)?(?:api[-_]?)?key|(?:api|access|refresh|id|auth)?[-_]?token|session(?:[-_]?id)?|password|secret|client[-_]?secret|x-metapi-[\w-]+)["']?\s*[:=]\s*["']?[^\s"',;&\]}]+/gi, '[redacted]')
-    .replace(/\b(?:sk-[\w.-]{5,}|AIza[\w-]{20,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g, '[redacted]');
+  return redactFields(value)
+    .replace(userInfo, '$1[redacted]@')
+    .replace(authScheme, '[redacted]')
+    .replace(rawKey, '[redacted]')
+    .replace(/\bsk-[\w.-]{5,}/g, '[redacted]');
 }

@@ -132,11 +132,25 @@ for (const [dialect, url] of [
       expect(file).toMatchObject({ maxId: 7, count: 3, limit: 3, timezone: window.timezone, currency: 'USD' });
       const [, ...rows] = await collect(file.csv);
       expect(rows.map(row => Number(row.split(',')[0].replaceAll('"', '')))).toEqual([2, 3, 4]);
-      expect(rows[0]).toContain('"2026-03-08 00:00:00"');
-      expect(rows[2]).toContain('"2026-03-08 23:59:59"');
+      expect(rows[0]).toContain('"2026-03-08T00:00:00-08:00"');
+      expect(rows[2]).toContain('"2026-03-08T23:59:59-07:00"');
       expect(rows.map(row => row.split(',').slice(13, 15))).toEqual([
         ['"3000000000"', '"123456.000001"'], ['"0"', '"0.000000"'], ['""', '""'],
       ]);
+    });
+
+    it('夏令时回拨后同名的本地时间能从 CSV 单独还原为不同的绝对时刻', async () => {
+      const { db, schema: s } = database;
+      const times = ['2025-11-02 08:30:00', '2025-11-02 09:30:00'];
+      await db.insert(s.proxyLogs).values(times.map(createdAt => ({ ...log, createdAt }))).run();
+      const range = { from: '2025-11-02T08:00:00Z', to: '2025-11-02T10:00:00Z' };
+      const file = await logs.prepareUsageLogExport({ ...range, timezone: window.timezone });
+      const [, ...rows] = await collect(file.csv);
+      const stamps = rows.map(row => row.split(',')[1].slice(1, -1));
+      expect(stamps).toEqual(['2025-11-02T01:30:00-07:00', '2025-11-02T01:30:00-08:00']);
+      expect(stamps.map(Date.parse)).toEqual(times.map(time => Date.parse(time.replace(' ', 'T') + 'Z')));
+      const utc = await logs.prepareUsageLogExport(range);
+      expect((await collect(utc.csv))[1]).toContain('"2025-11-02T08:30:00+00:00"');
     });
 
     it('独立核算缺失的费用和用量，跨秒边界不丢记录，安全整数越界时报错', async () => {
@@ -156,7 +170,7 @@ for (const [dialect, url] of [
       });
       const parts = await collect((await logs.prepareUsageLogExport(after.snapshot)).csv);
       expect(parts).toHaveLength(3);
-      expect(parts[1]).toContain('2026-03-08 13:45:01');
+      expect(parts[1]).toContain('2026-03-08T13:45:01+05:45');
       await db.update(s.proxyLogs).set({ totalTokens: Number.MAX_SAFE_INTEGER }).where(eq(s.proxyLogs.id, 2)).run();
       await expect(logs.summarizeUsageLogs(window)).rejects.toMatchObject({ code: 'READ_FAILED' });
     });
@@ -165,13 +179,17 @@ for (const [dialect, url] of [
       const { db, schema: s } = database;
       await db.insert(s.proxyLogs).values({
         ...log, id: 1, modelRequested: ' =HYPERLINK("bad")', modelActual: 'sk-test-private-model',
-        errorMessage: '[wire:1|chat|http||/v1/messages,http,] [session:private-session] [usage:upstream] HTTP 401 Bearer private-bearer https://example.invalid/?key=private-url\nCookie: sid=private-cookie\n{"access_token":"private-token"}',
+        errorMessage: '[wire:1|chat|http||/v1/messages,http,] [session:private-session] [usage:upstream] HTTP 401 Bearer private-bearer https://example.invalid/?key=private-url\nCookie: sid=private-cookie\n{"access_token":"private-token"}'
+          + '\n{\\"access_token\\":\\"private-escaped\\"} session_token=private-environment {"sessionToken":"private-json"}'
+          + '\nAuthorization: Token private-authorization\nmax_tokens: 4096',
+        sourceSnapshot: source.replace('Frozen site', 'private_key=private-site'),
         billingDetails: JSON.stringify({ usage: { totalTokens: 1, secret: 'private-usage' }, request: { authorization: 'private-request' } }),
       }).run();
       const page = await logs.queryUsageLogs(window);
       const detail = await logs.getInsightLogDetail(1);
       expect(detail).toMatchObject({ billingDetails: { usage: { totalTokens: 1 } }, protocol: { upstreamProtocol: 'messages' } });
       expect(detail?.errorMessage).toContain('HTTP 401');
+      expect(detail?.errorMessage).toContain('max_tokens: 4096');
       expect(detail?.errorMessage).toMatch(/\[session:[a-f0-9]+\]/);
       expect(page.items[0].errorMessage).toBe(detail?.errorMessage);
       expect(page.items[0]).not.toHaveProperty('billingDetails');
@@ -223,6 +241,26 @@ for (const [dialect, url] of [
       expect(reads).toHaveBeenCalledTimes(1);
       await db.insert(s.proxyLogs).values({ ...log, id: 1002 }).run();
       expect((await logs.summarizeUsageLogs(window)).summary.totalCount).toBe(1002);
+    });
+
+    it('导出计数后才可见的低 ID 记录不能挤掉尾行，空结果也检查新增匹配项', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.proxyLogs).values(Array.from({ length: 1001 }, (_, index) => ({
+        id: index === 1000 ? 1002 : index + 1, createdAt,
+      }))).run();
+      const file = await logs.prepareUsageLogExport({ ...window, limit: 1001 });
+      const empty = await logs.prepareUsageLogExport({ ...window, search: 'late' });
+      expect([file.count, empty.count]).toEqual([1001, 0]);
+      await empty.csv.next();
+      await file.csv.next();
+      for (let index = 0; index < 1000; index++) await file.csv.next();
+      await db.insert(s.proxyLogs).values({ ...log, id: 1001, modelRequested: 'late' }).run();
+      for (const { csv } of [file, empty]) {
+        await expect(csv.next()).rejects.toMatchObject({
+          name: 'InsightLogExportError', message: '日志已变动，请重新查询后导出',
+        });
+        expect((await csv.next()).done).toBe(true);
+      }
     });
 
     it('分页导出遇到清理后不能提前报告成功，消费端提前结束时释放监听', async () => {
@@ -294,8 +332,15 @@ for (const [dialect, url] of [
       getAnnouncements.mockResolvedValue([{ sourceKey: 'announcement:4', title: 'Notice', level: 'info', content: 'News' }]);
       notify.mockRejectedValue(new Error('private-failure'));
       const result = await messages.syncAnnouncements({ siteId: 1 });
-      expect(result).toMatchObject({ inserted: 1, events: 1, failed: 0, notificationFailures: 1, unread: { announcements: 1, events: 1 } });
-      expect(await messages.syncAnnouncements({ siteId: 1 })).toMatchObject({ updated: 1, inserted: 0 });
+      expect(result).toMatchObject({
+        inserted: 1, events: 1, failed: 0, notificationFailures: 1, unread: { announcements: 1, events: 1 },
+        warning: expect.stringContaining('通知'),
+      });
+      expect(result).not.toHaveProperty('summary');
+      expect(JSON.stringify(result)).not.toContain('private-failure');
+      const next = await messages.syncAnnouncements({ siteId: 1 });
+      expect(next).toMatchObject({ updated: 1, inserted: 0, notificationFailures: 0 });
+      expect(next).not.toHaveProperty('warning');
       expect(notify).toHaveBeenCalledTimes(1);
     });
 

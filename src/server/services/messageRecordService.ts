@@ -143,7 +143,7 @@ export async function listAnnouncements(input: AnnouncementQuery) {
 }
 
 export async function readAnnouncement(id: number) {
-  recordIdSchema.parse(id);
+  if (!recordIdSchema.safeParse(id).success) return null;
   return withAdminDataErrors(async () => {
     const table = tables.announcements;
     const row = await db.select(getSiteAnnouncementListSelectFields()).from(table).where(eq(table.id, id)).get();
@@ -198,7 +198,7 @@ export function clearRecords(kind: RecordKind) {
 export async function syncAnnouncements(input: AnnouncementSyncInput) {
   const scope = announcementSyncInputSchema.parse(input);
   return withAdminDataErrors(async () => {
-    const result = await syncSiteAnnouncements(scope);
+    const { summary: _legacyTaskSummary, ...result } = await syncSiteAnnouncements(scope);
     return announcementSyncResultSchema.parse({ ...result, unread: await readUnreadCounts() });
   }, true);
 }

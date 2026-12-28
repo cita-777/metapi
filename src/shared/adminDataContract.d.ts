@@ -85,7 +85,7 @@ export type MessagePage<T> = Page<T> & { globalUnread: number };
 export type AnnouncementSyncInput = { siteId?: number };
 export type AnnouncementSyncResult = {
   scannedSites: number; inserted: number; updated: number; unsupported: number; notifications: number; notificationFailures: number; events: number;
-  failed: number; failedSites: Array<{ siteId: number; siteName: string; message: string }>; unread: UnreadCounts;
+  failed: number; failedSites: Array<{ siteId: number; siteName: string; message: string }>; warning?: string; unread: UnreadCounts;
 };
 export const eventQuerySchema: Contract<EventQuery>;
 export const announcementQuerySchema: Contract<AnnouncementQuery>;

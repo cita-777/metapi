@@ -1,5 +1,5 @@
 import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQuery } from '../../shared/adminDataContract.js';
-import { sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
+import { containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { platformForSearch } from './sitePlatformAliases.js';
 import { and, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema, type RuntimeDbDialect } from '../db/index.js';
@@ -274,6 +274,7 @@ async function searchModels(query: string, limit: number) {
 
   const models = new Map<string, { tokenIds: Set<number>; accountIds: Set<number>; siteIds: Set<number> }>();
   const collect = (modelName: string, accountId: number, siteId: number, tokenId?: number) => {
+    if (containsModelCredential(modelName)) return;
     const entry = models.get(modelName) ?? { tokenIds: new Set(), accountIds: new Set(), siteIds: new Set() };
     models.set(modelName, entry);
     entry.accountIds.add(accountId);
@@ -316,7 +317,7 @@ export async function searchManagementRecords(input: { query?: string; limit?: n
     proxyLogs: (await searchProxyLogs(query, limit)).map(row => ({
       ...row, modelRequested: sanitizeDisplayText(row.modelRequested),
     })),
-    models: (await searchModels(query, limit)).filter(row => sanitizeDisplayText(row.name) === row.name),
+    models: await searchModels(query, limit),
   };
 }
 

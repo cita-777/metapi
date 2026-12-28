@@ -144,7 +144,7 @@ export const announcementSyncInputSchema = z.strictObject({ siteId: recordIdSche
 export const announcementSyncResultSchema = z.strictObject({
   scannedSites: count, inserted: count, updated: count, unsupported: count, notifications: count, notificationFailures: count, events: count,
   failed: count, failedSites: z.array(z.strictObject({ siteId: recordIdSchema, siteName: z.string(), message: z.string() })),
-  unread: unreadCountsSchema,
+  warning: z.string().min(1).optional(), unread: unreadCountsSchema,
 });
 
 export const globalSearchQuerySchema = z.strictObject({
