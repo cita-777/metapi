@@ -408,15 +408,13 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       const isDirectGeminiFamily = isDirectGeminiFamilyPlatform(selected.site.platform)
         || selected.protocolSupport === 'supported';
       const body = isGeminiCliDownstream ? unwrapGeminiCliRequest(request.body) : request.body;
-      const normalizedBody = isCountTokensAction
-        ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
-        : geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, isDirectGeminiFamily ? 'gemini' : 'compatible');
+      // normalizeRequest 会深拷贝生成配置，先在原始请求上检查输出约束。
       if (!isCountTokensAction) {
         const { validateOutputFormat } = geminiGenerateContentTransformer.inbound;
-        const error = validateOutputFormat(normalizedBody, isDirectGeminiFamily);
+        const error = validateOutputFormat(body, isDirectGeminiFamily);
         if (error) {
           // 兼容端点都无法表达这份约束。后续只选原生通道，避免逐个跳过兼容通道耗尽重试次数。
-          if (!isDirectGeminiFamily && !validateOutputFormat(normalizedBody, true)
+          if (!isDirectGeminiFamily && !validateOutputFormat(body, true)
             && canRetryChannelSelection(retryCount, forcedChannelId)) {
             policy = { ...policy, protocolRouting: { ...policy.protocolRouting, protocol: 'gemini', mode: 'strict' } };
             lastStatus = error.statusCode;
@@ -429,6 +427,9 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           return reply.code(error.statusCode).send(error.payload);
         }
       }
+      const normalizedBody = isCountTokensAction
+        ? geminiGenerateContentTransformer.inbound.normalizeCountTokensRequest(body, actualModel, isInternalGemini)
+        : geminiGenerateContentTransformer.inbound.normalizeRequest(body, actualModel, isDirectGeminiFamily ? 'gemini' : 'compatible');
       let oauth = getOauthInfoFromAccount(selected.account);
       const firstByteTimeoutMs = Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000));
       let upstreamPath = '';
@@ -1047,14 +1048,16 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         }
         parsedUsage = parseProxyUsage(upstreamData);
         upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
-        const normalizedFinal = normalizeUpstreamFinalResponse(upstreamData, actualModel, rawText);
+        const invalid = originalJsonFailure(upstreamData);
+        if (invalid) {
+          await settle(invalid.status, invalid.reason);
+          await finalizeDebugFailure(invalid.status, invalidResponse, upstreamPath);
+          return reply.code(invalid.status).send(invalidResponse);
+        }
+        const normalizedFinal = normalizeUpstreamFinalResponse(upstreamData, actualModel);
         const geminiResponse = geminiGenerateContentTransformer.compatibility.serializeNormalizedFinalToGemini({
           normalized: normalizedFinal,
-          usage: {
-            promptTokens: parsedUsage.promptTokens,
-            completionTokens: parsedUsage.completionTokens,
-            totalTokens: parsedUsage.totalTokens,
-          },
+          usage: upstreamUsagePresent ? parsedUsage : undefined,
         });
         await settle(upstream.status, undefined, { transport: wantsSseEnvelope ? 'sse' : 'http' });
         const downstreamPayload = isGeminiCliDownstream

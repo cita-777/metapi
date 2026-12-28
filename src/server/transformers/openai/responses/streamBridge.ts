@@ -121,15 +121,6 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
     usage,
     serializationMode: 'response',
   });
-  // Chat 的拒答有专用增量，不能当作普通正文拆流。
-  const message = isRecord(payload) && Array.isArray(payload.choices) ? payload.choices[0]?.message : undefined;
-  if (typeof message?.refusal === 'string' && message.refusal && !message.content && Array.isArray(streamPayload.output)) {
-    const item = streamPayload.output.find((entry) => entry.type === 'message');
-    if (item) {
-      item.content = [{ type: 'refusal', refusal: message.refusal }];
-      streamPayload.output_text = '';
-    }
-  }
   const payloadType = (isNonNullObject(payload) && typeof payload.type === 'string')
     ? payload.type
     : '';
@@ -174,7 +165,6 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
 }
 
 export type OpenAiResponsesStreamEvent = NormalizedStreamEvent & {
-  refusalDelta?: string;
   responsesEventType?: string;
   responsesPayload?: Record<string, unknown>;
   usagePayload?: Record<string, unknown>;
@@ -216,10 +206,6 @@ export const openAiResponsesStream = {
     if (isNonNullObject(payload) && typeof payload.type === 'string' && payload.type.startsWith('response.')) {
       normalized.responsesEventType = payload.type;
       normalized.responsesPayload = payload;
-    }
-    if (isRecord(payload) && Array.isArray(payload.choices)) {
-      const choice = payload.choices.find((item, index) => (item?.index ?? index) === context.chatChoiceIndex);
-      if (typeof choice?.delta?.refusal === 'string') normalized.refusalDelta = choice.delta.refusal;
     }
     if (isNonNullObject(payload) && isNonNullObject(payload.usage)) {
       normalized.usagePayload = payload.usage;

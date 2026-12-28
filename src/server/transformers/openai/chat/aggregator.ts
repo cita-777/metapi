@@ -72,7 +72,7 @@ function applyChoiceDelta(choice: ChoiceAggregate, event: OpenAiChatChoiceDelta)
   if (event.role) choice.role = event.role;
   if (event.contentDelta) choice.content.push(event.contentDelta);
   if (event.reasoningDelta) choice.reasoning.push(event.reasoningDelta);
-  choice.hasRefusalOrAudio ||= hasChatRefusalOrAudio(event.source?.delta ?? event.source?.message);
+  choice.hasRefusalOrAudio ||= !!event.refusalDelta?.trim() || hasChatRefusalOrAudio(event.source?.delta ?? event.source?.message);
   if (event.finishReason) choice.finishReason = event.finishReason;
   if (event.toolCallDeltas) {
     for (const delta of event.toolCallDeltas) {
@@ -119,6 +119,7 @@ export function applyOpenAiChatStreamEvent(
     index: event.choiceIndex ?? 0,
     role: event.role,
     contentDelta: event.contentDelta,
+    refusalDelta: event.refusalDelta,
     reasoningDelta: event.reasoningDelta,
     toolCallDeltas: event.toolCallDeltas,
     finishReason: event.finishReason,

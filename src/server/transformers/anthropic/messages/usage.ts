@@ -298,10 +298,11 @@ export function toAnthropicUsagePayload(usage: unknown): Record<string, unknown>
     output_tokens: summary.completionTokens,
   };
 
-  if (summary.cacheReadInputTokens > 0) {
+  const reported = isRecord(usage) && isRecord(usage.reportedCache) ? usage.reportedCache : undefined;
+  if (summary.cacheReadInputTokens > 0 || reported?.read === 0) {
     payload.cache_read_input_tokens = summary.cacheReadInputTokens;
   }
-  if (summary.cacheCreationInputTokens > 0) {
+  if (summary.cacheCreationInputTokens > 0 || reported?.creation === 0) {
     payload.cache_creation_input_tokens = summary.cacheCreationInputTokens;
   }
   if (summary.ephemeral5mInputTokens > 0 || summary.ephemeral1hInputTokens > 0) {

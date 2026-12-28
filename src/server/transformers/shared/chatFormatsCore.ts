@@ -24,9 +24,12 @@ import {
 
 export type DownstreamFormat = 'openai' | 'claude';
 
-export type ParsedSseEvent = {
-  event: string;
-  data: string;
+export { pullSseEventsWithDone, type ParsedSseEvent } from './streamEvents.js';
+
+type ResponsesItemState = {
+  id?: string;
+  refusals?: Map<number, string>;
+  signature?: string;
 };
 
 type ResponsesTextPart = {
@@ -58,11 +61,13 @@ export type StreamTransformContext = {
   unboundTextIndices?: Set<number>;
   pendingTextSnapshots?: Map<number, string>;
   responsesReasoningByIndex: Record<number, string>;
+  responsesItems?: Map<string | number, ResponsesItemState>;
   thinkTagParser: ThinkTagParserState;
   chatChoiceIndex?: number;
 };
 
 export type ClaudeDownstreamContext = {
+  usage?: Record<string, unknown>;
   messageStarted: boolean;
   contentBlockStarted: boolean;
   doneSent: boolean;
@@ -80,6 +85,8 @@ export type NormalizedStreamEvent = {
   role?: 'assistant';
   openedToolIndex?: number;
   contentDelta?: string;
+  refusalDelta?: string;
+  contentBlocks?: ContentBlock[];
   reasoningDelta?: string;
   reasoningSignature?: string;
   redactedReasoningContent?: string;
@@ -94,11 +101,12 @@ export type NormalizedStreamEvent = {
   done?: boolean;
 };
 
-type ContentBlock = { type: 'text'; text: string } | { type: 'tool'; index: number };
+type ContentBlock = { type: 'text' | 'refusal'; text: string; thought?: true } | { type: 'tool'; index: number };
 
 export type NormalizedFinalResponse = {
   // 支持有序块的协议按此顺序读取。Chat 仍使用合并的 content 和独立的 toolCalls。
   contentBlocks?: ContentBlock[];
+  refusal?: string;
   id: string;
   model: string;
   created: number;
@@ -185,7 +193,7 @@ export function normalizeStopReason(raw: unknown): string | null {
     return 'tool_calls';
   }
 
-  if (value === 'content_filter' || value === 'safety' || value === 'refusal') {
+  if (value === 'content_filter' || value === 'safety' || value === 'recitation' || value === 'refusal') {
     return 'content_filter';
   }
 
@@ -194,6 +202,7 @@ export function normalizeStopReason(raw: unknown): string | null {
 
 export function toClaudeStopReason(finishReason: string | null | undefined): string {
   const value = normalizeStopReason(finishReason);
+  if (value === 'content_filter') return 'refusal';
   if (value === 'length') return 'max_tokens';
   if (value === 'tool_calls') return 'tool_use';
   return 'end_turn';
@@ -307,6 +316,7 @@ function responsesStatusToChatFinishReason(
         ? asTrimmedString(incompleteDetails.reason).toLowerCase()
         : ''
     );
+    if (reason === 'content_filter') return 'content_filter';
     return reason === 'max_output_tokens' ? 'length' : 'stop';
   }
   if (normalizedStatus === 'failed') {
@@ -385,15 +395,31 @@ function collectToolCallsFromOpenAiChoice(choice: any): Array<{ id: string; name
   return toolCalls;
 }
 
-export function orderedContentBlocks(normalized: NormalizedFinalResponse): ContentBlock[] {
+export function orderedContentBlocks(normalized: {
+  contentBlocks?: ContentBlock[]; content: string; refusal?: string; toolCalls: readonly unknown[];
+}): ContentBlock[] {
   if (normalized.contentBlocks) return normalized.contentBlocks;
   const blocks: ContentBlock[] = [];
   if (normalized.content) blocks.push({ type: 'text', text: normalized.content });
+  if (normalized.refusal) blocks.push({ type: 'refusal', text: normalized.refusal });
   for (const index of normalized.toolCalls.keys()) blocks.push({ type: 'tool', index });
   return blocks;
 }
 
-export function allocateGeminiCallId(used: Set<string>, fallback: string): string {
+// 只有快照与本次增量一一对应时才按块拆开。已经交付的工具不能随终帧再次发出。
+export function orderedStreamEvents(event: NormalizedStreamEvent): NormalizedStreamEvent[] {
+  if (!event.contentBlocks || event.contentBlocks.length < 2) return [event];
+  const { contentBlocks, contentDelta, refusalDelta, toolCallDeltas = [], finishReason, done, ...start } = event;
+  if (contentBlocks.filter((part) => part.type === 'tool').length !== toolCallDeltas.length) return [event];
+  return contentBlocks.map((part, index) => ({
+    ...(index === 0 && start),
+    ...(part.type === 'tool' ? { toolCallDeltas: [toolCallDeltas[part.index]] }
+      : part.type === 'refusal' ? { refusalDelta: part.text } : { contentDelta: part.text }),
+    ...(index === contentBlocks.length - 1 && { finishReason, done }),
+  }));
+}
+
+export function allocateOutputId(used: Set<string>, fallback: string): string {
   let id = fallback;
   for (let suffix = 1; used.has(id); suffix++) id = `${fallback}_${suffix}`;
   used.add(id);
@@ -437,7 +463,7 @@ function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mo
       // 流式帧的局部下标会重置，缺失的 ID 留给持有整条流状态的调用方分配。
       let id = asTrimmedString(call.id);
       if (!id && source === 'messages') id = `toolu_${index}`;
-      if (!id && geminiIds) id = allocateGeminiCallId(geminiIds, `call_${index}`);
+      if (!id && geminiIds) id = allocateOutputId(geminiIds, `call_${index}`);
       toolCalls.push({
         id,
         name: asTrimmedString(call.name),
@@ -570,6 +596,110 @@ function extractResponsesOutputIndex(payload: Record<string, unknown>, fallback 
       ? Math.max(0, Math.trunc(payload.output_index))
       : fallback
   );
+}
+
+// 拒答和签名快照按输出项定位。下标与 ID 可以分帧到达，相同文本的不同项不能相互去重。
+function responsesItemState(context: StreamTransformContext, itemId: unknown, index: number) {
+  const items = context.responsesItems ??= new Map<string | number, ResponsesItemState>();
+  const id = asTrimmedString(itemId);
+  const indexed = items.get(index);
+  const state = items.get(id) ?? (id && indexed?.id && indexed.id !== id ? undefined : indexed) ?? {};
+  if (id) {
+    state.id = id;
+    items.set(id, state);
+  }
+  if (index >= 0 || !id) items.set(index, state);
+  return state;
+}
+
+function responsesRefusalDelta(
+  state: ResponsesItemState, contentIndex: number, raw: unknown, incremental = false,
+): string {
+  if (typeof raw !== 'string' || !raw) return '';
+  const parts = state.refusals ??= new Map<number, string>();
+  const previous = parts.get(contentIndex) ?? '';
+  const delta = incremental ? raw : computeNovelResponsesDelta(previous, raw);
+  parts.set(contentIndex, previous + delta);
+  return delta;
+}
+
+function responsesSignature(
+  context: StreamTransformContext, item: Record<string, unknown>, index: number,
+): string | undefined {
+  if (!isNonEmptyString(item.encrypted_content)) return;
+  const state = responsesItemState(context, item.id, index);
+  if (state.signature === item.encrypted_content) return;
+  state.signature = item.encrypted_content;
+  return state.signature;
+}
+
+export function responsesReasoningItemDelta(
+  context: StreamTransformContext, item: Record<string, unknown>, index: number,
+): NormalizedStreamEvent {
+  const text = extractResponsesItemText(item);
+  const previous = context.responsesReasoningByIndex[index] ?? '';
+  const delta = computeNovelResponsesDelta(previous, text);
+  if (delta) context.responsesReasoningByIndex[index] = previous + delta;
+  return {
+    reasoningSignature: responsesSignature(context, item, index),
+    reasoningDelta: delta || undefined,
+  };
+}
+
+// 保留同一快照内拒答、正文与工具的相对位置。流式只交付尚未发送的快照后缀。
+function responsesContentBlocks(
+  output: unknown, context?: StreamTransformContext, firstIndex = 0,
+): ContentBlock[] {
+  const blocks: ContentBlock[] = [];
+  if (!Array.isArray(output)) return blocks;
+  let toolIndex = 0;
+  for (const [position, item] of output.entries()) {
+    if (!isRecord(item)) continue;
+    if (item.type === 'function_call' || item.type === 'custom_tool_call') {
+      blocks.push({ type: 'tool', index: toolIndex++ });
+    } else if (item.type === 'message' && Array.isArray(item.content)) {
+      for (const [index, part] of item.content.entries()) {
+        if (!isRecord(part)) continue;
+        if (part.type === 'refusal' && typeof part.refusal === 'string') {
+          const text = context ? responsesRefusalDelta(
+            responsesItemState(context, item.id, extractResponsesOutputIndex(item, firstIndex + position)), index, part.refusal,
+          ) : part.refusal;
+          if (text) blocks.push({ type: 'refusal', text });
+        } else if (typeof part.text === 'string' && part.text) {
+          blocks.push({ type: 'text', text: part.text });
+        }
+      }
+    }
+  }
+  return blocks;
+}
+
+function refusalText(blocks: ContentBlock[]) {
+  return blocks.map((block) => block.type === 'refusal' ? block.text : '').join('');
+}
+
+function snapshotRefusal(
+  context: StreamTransformContext, output: unknown, text: string, firstIndex = 0, changedTools?: Set<number>,
+) {
+  const blocks = responsesContentBlocks(output, context, firstIndex);
+  const refusalDelta = refusalText(blocks);
+  if (!refusalDelta) return {};
+  const fullText = blocks.map((block) => block.type === 'text' ? block.text : '').join('');
+  if (!fullText.endsWith(text)) return { refusalDelta };
+  // 正文可能只补一个后缀，工具也可能只剩部分槽位有新增参数。按快照位置裁掉已发出的部分。
+  let skip = fullText.length - text.length;
+  let toolIndex = 0;
+  const contentBlocks: ContentBlock[] = [];
+  for (const block of blocks) {
+    if (block.type === 'tool') {
+      if (changedTools?.has(block.index)) contentBlocks.push({ type: 'tool', index: toolIndex++ });
+    } else if (block.type === 'text' && skip) {
+      const remaining = block.text.slice(skip);
+      skip = Math.max(0, skip - block.text.length);
+      if (remaining) contentBlocks.push({ type: 'text', text: remaining });
+    } else contentBlocks.push(block);
+  }
+  return { refusalDelta, contentBlocks };
 }
 
 function extractResponsesItemText(item: Record<string, unknown>): string {
@@ -1295,11 +1425,17 @@ export function parseDownstreamChatRequest(
   };
 }
 
+export function hasBlockingFeedback(feedback: unknown): boolean {
+  if (!isRecord(feedback)) return false;
+  if (isNonEmptyString(feedback.blockReason) || isNonEmptyString(feedback.blockReasonMessage)) return true;
+  return Array.isArray(feedback.safetyRatings)
+    && feedback.safetyRatings.some((rating) => isRecord(rating) && rating.blocked === true);
+}
+
 export function normalizeGeminiCandidate(
   payload: Record<string, unknown>,
   fallbackModel: string,
   mode: 'chunk' | 'final',
-  fallbackText = '',
 ): NormalizedFinalResponse {
   const candidate = Array.isArray(payload.candidates) ? payload.candidates[0] : undefined;
   const parts = candidate?.content?.parts ?? candidate?.content;
@@ -1310,10 +1446,10 @@ export function normalizeGeminiCandidate(
     model: isNonEmptyString(payload.modelVersion) ? payload.modelVersion : fallbackModel,
     created: Math.floor(Date.now() / 1000),
     ...parsed,
-    content: parsed.content || (parsed.reasoningContent || parsed.toolCalls.length ? '' : fallbackText),
     finishReason: parsed.toolCalls.length > 0
       ? 'tool_calls'
-      : (normalizeStopReason(candidate?.finishReason || payload.finishReason) || 'stop'),
+      : !candidate && hasBlockingFeedback(payload.promptFeedback) ? 'content_filter'
+        : (normalizeStopReason(candidate?.finishReason || payload.finishReason) || 'stop'),
   };
 }
 
@@ -1328,7 +1464,7 @@ export function normalizeUpstreamFinalResponse(
   if (isNonNullObject(payload)) {
     const terminalResponsesPayload = unwrapTerminalResponsesEnvelope(payload);
     if (terminalResponsesPayload) {
-      return normalizeUpstreamFinalResponse(terminalResponsesPayload, fallbackModel, fallbackText);
+      return normalizeUpstreamFinalResponse({ object: 'response', ...terminalResponsesPayload }, fallbackModel);
     }
   }
 
@@ -1343,7 +1479,8 @@ export function normalizeUpstreamFinalResponse(
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: ensureIntegerTimestamp(payload.created, now),
-      content: content || (parsed.hasText || fallback.hasText || reasoning || toolCalls.length > 0 ? '' : fallbackText),
+      content,
+      ...(typeof choice.message?.refusal === 'string' && choice.message.refusal && { refusal: choice.message.refusal }),
       reasoningContent: reasoning,
       finishReason: toolCalls.length > 0
         ? 'tool_calls'
@@ -1359,21 +1496,24 @@ export function normalizeUpstreamFinalResponse(
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: now,
       ...parsed,
-      content: parsed.content || (parsed.reasoningContent || parsed.toolCalls.length ? '' : fallbackText),
       finishReason: parsed.toolCalls.length > 0 ? 'tool_calls' : (normalizeStopReason(payload.stop_reason) || 'stop'),
     };
   }
 
-  if (isNonNullObject(payload) && ((payload as any).object === 'response' || Array.isArray((payload as any).output))) {
+  if (isNonNullObject(payload) && (payload.object === 'response' || Array.isArray(payload.output)
+    || (payload.status === 'incomplete' && isRecord(payload.incomplete_details)))) {
     const toolCalls = collectToolCallsFromResponsesPayload(payload);
     const responsesReasoning = parseResponsesReasoning(payload);
+    const blocks = responsesContentBlocks(payload.output);
+    const refusal = refusalText(blocks);
     const rawText = parseResponsesOutputText(payload);
     const parsed = extractInlineThinkTags(rawText);
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: ensureIntegerTimestamp((payload as any).created_at ?? payload.created, now),
-      content: rawText || toolCalls.length || responsesReasoning.reasoningContent ? parsed.content : fallbackText,
+      content: parsed.content,
+      ...(refusal && { refusal, ...(!parsed.reasoning && { contentBlocks: blocks }) }),
       reasoningContent: responsesReasoning.reasoningContent || parsed.reasoning,
       ...(responsesReasoning.reasoningSignature ? { reasoningSignature: responsesReasoning.reasoningSignature } : {}),
       finishReason: responsesStatusToChatFinishReason(
@@ -1385,8 +1525,8 @@ export function normalizeUpstreamFinalResponse(
     };
   }
 
-  if (isNonNullObject(payload) && Array.isArray(payload.candidates)) {
-    return normalizeGeminiCandidate(payload, fallbackModel, 'final', fallbackText);
+  if (isNonNullObject(payload) && (Array.isArray(payload.candidates) || isRecord(payload.promptFeedback))) {
+    return normalizeGeminiCandidate(payload, fallbackModel, 'final');
   }
 
   if (typeof payload === 'string' && payload.trim()) {
@@ -1405,7 +1545,7 @@ export function normalizeUpstreamFinalResponse(
     id: fallbackId,
     model: fallbackModel,
     created: now,
-    content: fallbackText,
+    content: isNonNullObject(payload) ? '' : fallbackText,
     reasoningContent: '',
     finishReason: 'stop',
     toolCalls: [],
@@ -1457,11 +1597,16 @@ export function normalizeChatStreamChoice(
       })
       .filter((item): item is NonNullable<typeof item> => !!item);
 
+    const refusalDelta = typeof delta.refusal === 'string' ? delta.refusal : '';
     return {
       role: delta.role === 'assistant' ? 'assistant' : undefined,
       contentDelta: parsed.content || undefined,
       reasoningDelta: parsed.reasoning || undefined,
       reasoningSignature,
+      ...(refusalDelta && { refusalDelta }),
+      ...(!nativeChat && refusalDelta && toolCallDeltas.length > 0 && {
+        contentBlocks: orderedContentBlocks({ content: parsed.content, refusal: refusalDelta, toolCalls: toolCallDeltas }),
+      }),
       toolCallDeltas: toolCallDeltas.length > 0 ? toolCallDeltas : undefined,
       finishReason: normalizeStopReason(choice.finish_reason),
     };
@@ -1499,6 +1644,15 @@ function parseUpstreamStreamEvent(
   }
 
   const type = typeof payload.type === 'string' ? payload.type : '';
+  if (type === 'response.refusal.delta' || type === 'response.refusal.done'
+    || (type.startsWith('response.content_part.') && isRecord(payload.part) && payload.part.type === 'refusal')) {
+    const incremental = type === 'response.refusal.delta';
+    const raw = incremental ? payload.delta : isRecord(payload.part) ? payload.part.refusal : payload.refusal;
+    const state = responsesItemState(context, payload.item_id, extractResponsesOutputIndex(payload, payload.item_id ? -1 : 0));
+    const refusalDelta = responsesRefusalDelta(state, typeof payload.content_index === 'number' ? payload.content_index : 0, raw, incremental);
+    return refusalDelta ? { refusalDelta } : {};
+  }
+
   if (type.startsWith('response.output_text') || (type.startsWith('response.content_part.')
     && payload.item_id && context.pendingTextSnapshots?.has(extractResponsesOutputIndex(payload, -1)))) {
     const outputIndex = extractResponsesOutputIndex(payload, -1);
@@ -1543,6 +1697,7 @@ function parseUpstreamStreamEvent(
     const delta = terminalResponsesTextDelta(responsePayload ?? {}, context);
     const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
+      ...snapshotRefusal(context, responsePayload?.output, parsed.content),
       ...(parsed.content ? { contentDelta: parsed.content } : {}),
       ...(parsed.reasoning ? { reasoningDelta: parsed.reasoning } : {}),
       finishReason: responsesStatusToChatFinishReason(
@@ -1558,15 +1713,7 @@ function parseUpstreamStreamEvent(
     const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
     const item = (payload as any).item as Record<string, unknown>;
     if (item.type === 'reasoning' && isNonEmptyString(item.encrypted_content)) {
-      const reasoningText = extractResponsesItemText(item);
-      const novelReasoning = computeNovelResponsesDelta(context.responsesReasoningByIndex[outputIndex] || '', reasoningText);
-      if (reasoningText) {
-        context.responsesReasoningByIndex[outputIndex] = reasoningText;
-      }
-      return {
-        reasoningSignature: item.encrypted_content,
-        reasoningDelta: novelReasoning || undefined,
-      };
+      return responsesReasoningItemDelta(context, item, outputIndex);
     }
     const toolCallEvent = buildResponsesToolCallDeltaFromItem(item, outputIndex, context, type === 'response.output_item.done');
     if (toolCallEvent) {
@@ -1579,6 +1726,7 @@ function parseUpstreamStreamEvent(
       const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
         role: item.role === 'assistant' ? 'assistant' : undefined,
+        ...snapshotRefusal(context, [item], parsed.content, outputIndex),
         contentDelta: parsed.content || undefined,
         reasoningDelta: parsed.reasoning || undefined,
       };
@@ -1638,9 +1786,14 @@ function parseUpstreamStreamEvent(
         [-1]: responsesReasoning.reasoningContent,
       } as Record<number, string>;
     }
+    const signatureIndex = Array.isArray(responsePayload.output)
+      ? responsePayload.output.findIndex((item) => item?.type === 'reasoning' && isNonEmptyString(item.encrypted_content)) : -1;
+    const signature = signatureIndex >= 0 && Array.isArray(responsePayload.output)
+      ? responsesSignature(context, responsePayload.output[signatureIndex], signatureIndex) : undefined;
     const toolCalls = collectIndexedToolCallsFromResponsesPayload(responsePayload);
+    const changedTools = new Set<number>();
     const toolCallDeltas = toolCalls
-      .map((toolCall) => {
+      .map((toolCall, position) => {
         // 终帧可省略其他调用，不能用压缩后的数组位置覆盖已知 ID。
         const canonicalIndex = context.responsesToolCallIndexById[`call:${toolCall.id}`]
           ?? context.responsesToolCallIndexById[`item:${toolCall.id}`]
@@ -1659,6 +1812,7 @@ function parseUpstreamStreamEvent(
         if (!argumentsDelta && !shouldBackfillId && !shouldBackfillName) {
           return null;
         }
+        changedTools.add(position);
         return {
           index: canonicalIndex,
           ...(shouldBackfillId && toolCall.id ? { id: toolCall.id } : {}),
@@ -1677,10 +1831,11 @@ function parseUpstreamStreamEvent(
     }
     const hasKnownToolCalls = toolCalls.length > 0 || context.nextResponsesToolCallIndex > 0;
     return {
+      ...snapshotRefusal(context, responsePayload.output, contentDelta, 0, changedTools),
       ...(contentDelta || reasoningDelta ? { role: 'assistant' as const } : {}),
       ...(contentDelta ? { contentDelta } : {}),
       ...(reasoningDelta ? { reasoningDelta } : {}),
-      ...(responsesReasoning.reasoningSignature ? { reasoningSignature: responsesReasoning.reasoningSignature } : {}),
+      ...(signature ? { reasoningSignature: signature } : {}),
       ...(toolCallDeltas.length > 0 ? { toolCallDeltas } : {}),
       finishReason: hasKnownToolCalls
         ? 'tool_calls'
@@ -1826,10 +1981,10 @@ function buildOpenAiStreamChunk(
     !context.roleSent
     && event.role === 'assistant'
     && !normalizedContentDelta
-    && !normalizedReasoningDelta
+    && !normalizedReasoningDelta && !event.refusalDelta
   );
 
-  if (!context.roleSent && (event.role === 'assistant' || normalizedContentDelta || normalizedReasoningDelta)) {
+  if (!context.roleSent && (event.role === 'assistant' || normalizedContentDelta || normalizedReasoningDelta || event.refusalDelta)) {
     delta.role = 'assistant';
     context.roleSent = true;
   } else if (event.role === 'assistant') {
@@ -1837,6 +1992,7 @@ function buildOpenAiStreamChunk(
     context.roleSent = true;
   }
 
+  if (event.refusalDelta) delta.refusal = event.refusalDelta;
   if (normalizedContentDelta) {
     delta.content = normalizedContentDelta;
   }
@@ -2124,7 +2280,7 @@ function toOpenAiToolCalls(
 
 export function toClaudeTextAndToolBlocks(normalized: NormalizedFinalResponse): Record<string, unknown>[] {
   return orderedContentBlocks(normalized).map((block) => {
-    if (block.type === 'text') return { ...block };
+    if (block.type !== 'tool') return { type: 'text', text: block.text };
     const { index } = block;
     const tool = normalized.toolCalls[index];
     return {
@@ -2190,6 +2346,7 @@ export function serializeFinalResponse(
     role: 'assistant',
     content: normalized.content,
   };
+  if (normalized.refusal) message.refusal = normalized.refusal;
   if (normalized.reasoningContent) {
     message.reasoning_content = normalized.reasoningContent;
   }
@@ -2232,82 +2389,29 @@ export function buildSyntheticOpenAiChunks(normalized: NormalizedFinalResponse):
       : (normalizeStopReason(normalized.finishReason) || 'stop')
   );
 
-  const startDelta: Record<string, unknown> = {
+  const base = {
+    id: normalized.id, object: 'chat.completion.chunk', created: normalized.created, model: normalized.model,
+  };
+  const start = {
     role: 'assistant',
-    content: normalized.content,
+    ...(normalized.reasoningContent && { reasoning_content: normalized.reasoningContent }),
+    ...(normalized.reasoningSignature?.trim() && { reasoning_signature: normalized.reasoningSignature.trim() }),
   };
-  if (normalized.reasoningContent) {
-    startDelta.reasoning_content = normalized.reasoningContent;
-  }
-  if (normalized.reasoningSignature?.trim()) {
-    startDelta.reasoning_signature = normalized.reasoningSignature.trim();
-  }
-  if (toolCalls.length > 0) {
-    startDelta.tool_calls = toOpenAiToolCalls(toolCalls);
-  }
-
-  const startChunk: Record<string, unknown> = {
-    id: normalized.id,
-    object: 'chat.completion.chunk',
-    created: normalized.created,
-    model: normalized.model,
-    choices: [{
-      index: 0,
-      delta: startDelta,
-      finish_reason: null,
-    }],
-  };
-
-  const endChunk = {
-    id: normalized.id,
-    object: 'chat.completion.chunk',
-    created: normalized.created,
-    model: normalized.model,
-    choices: [{
-      index: 0,
-      delta: {},
-      finish_reason: finishReason,
-    }],
-  };
-
-  return [startChunk, endChunk];
-}
-
-export function pullSseEventsWithDone(buffer: string): { events: ParsedSseEvent[]; rest: string } {
-  const normalized = buffer.replace(/\r\n/g, '\n');
-  const events: ParsedSseEvent[] = [];
-  let rest = normalized;
-
-  while (true) {
-    const boundary = rest.indexOf('\n\n');
-    if (boundary < 0) break;
-
-    const block = rest.slice(0, boundary);
-    rest = rest.slice(boundary + 2);
-
-    if (!block.trim()) continue;
-
-    const lines = block.split('\n');
-    let eventName = '';
-    const dataLines: string[] = [];
-
-    for (const line of lines) {
-      if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-        continue;
-      }
-      if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-
-    if (dataLines.length <= 0) continue;
-
-    events.push({
-      event: eventName,
-      data: dataLines.join('\n').trim(),
-    });
-  }
-
-  return { events, rest };
+  const calls = toOpenAiToolCalls(toolCalls);
+  const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
+    ...base, choices: [{ index: 0, delta, finish_reason }],
+  });
+  const blocks = normalized.contentBlocks;
+  const chunks = normalized.refusal && blocks && blocks.length > 1
+    ? blocks.map((part, index) => chunk({
+      ...(index === 0 && start),
+      ...(part.type === 'tool' ? { tool_calls: [calls[part.index]] }
+        : part.type === 'refusal' ? { refusal: part.text } : { content: part.text }),
+    }))
+    : [chunk({
+      ...start, content: normalized.content,
+      ...(normalized.refusal && { refusal: normalized.refusal }),
+      ...(calls.length > 0 && { tool_calls: calls }),
+    })];
+  return [...chunks, chunk({}, finishReason)];
 }

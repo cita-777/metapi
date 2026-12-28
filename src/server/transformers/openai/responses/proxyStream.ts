@@ -1,6 +1,6 @@
 import { isNonNullObject, parseJsonSafe } from '../../../shared/values.js';
 import { createGeminiStreamNormalizer } from '../../gemini/generate-content/streamBridge.js';
-import { classifyResponsesStreamEvent, createProxyStreamLifecycle, createUpstreamStreamCompletion, hasPartialToolArguments } from '../../shared/protocolLifecycle.js';
+import { classifyResponsesStreamEvent, createProxyStreamLifecycle, createUpstreamStreamCompletion, finalResponseFailure, hasPartialToolArguments } from '../../shared/protocolLifecycle.js';
 import { type ParsedSseEvent } from '../../shared/normalized.js';
 import { completeResponsesStream, createOpenAiResponsesAggregateState, failResponsesStream, flushPendingResponsesText, getResponsesStreamFailureMessage, serializeConvertedResponsesEvents } from './aggregator.js';
 import {
@@ -177,10 +177,8 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
         input.onParsedPayload?.(payload);
       }
 
-      const payloadType = (isNonNullObject(payload) && typeof payload.type === 'string')
-        ? payload.type
-        : '';
-      if (payloadType === 'error' || payloadType === 'response.failed' || (isNonNullObject(payload) && (payload.error || payload.status === 'failed'))) {
+      const failure = finalResponseFailure(payload);
+      if (failure) {
         fail(payload);
         response?.end();
         return terminalResult;

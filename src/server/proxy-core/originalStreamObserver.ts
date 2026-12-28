@@ -1,3 +1,4 @@
+import { createSseBoundaryScanner, parseSseBlock } from '../transformers/shared/streamEvents.js';
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
 import { config } from '../config.js';
 import { captureGeminiUsage, hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../services/proxyUsageParser.js';
@@ -11,7 +12,7 @@ import { getResponsesStreamFailureMessage } from '../transformers/openai/respons
 import { classifyResponsesStreamEvent, shouldFailEmptyResponsesCompletion } from '../transformers/openai/responses/proxyStream.js';
 import { hasMeaningfulResponsesOutputItem } from '../transformers/openai/responses/streamBridge.js';
 import {
-  createClaudeDownstreamContext, createStreamTransformContext, normalizeStopReason, pullSseEventsWithDone, type ParsedSseEvent,
+  createClaudeDownstreamContext, createStreamTransformContext, normalizeStopReason, type ParsedSseEvent,
 } from '../transformers/shared/normalized.js';
 
 // 暂存只为首段重试。观察单个事件另留出完整工具回显和内嵌图片的空间，均不限制实际转发。
@@ -58,8 +59,7 @@ function createFrameReader(array: boolean, consume: (text: string, interruptedTa
   const pending = new BoundedBytes(ORIGINAL_EVENT_LIMIT);
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let skipping = false;
-  let lineBytes = 0;
-  let previous = -1;
+  const scanSse = createSseBoundaryScanner();
   let depth = 0;
   let quoted = false;
   let trailingEscape = false;
@@ -82,22 +82,14 @@ function createFrameReader(array: boolean, consume: (text: string, interruptedTa
     items++;
   };
 
-  // 跳过超大帧时也跟踪边界。SSE 用原生字节搜索跳过整行，跨块只记未结束行长度和最后一个字节。
+  // 即使丢弃超大帧，也继续扫描原始字节，避免截断下一帧。
   const pushSse = (chunk: Uint8Array) => {
     let start = 0;
-    let cursor = 0;
-    for (let lf = chunk.indexOf(10); lf !== -1; lf = chunk.indexOf(10, cursor)) {
-      const length = lineBytes + lf - cursor;
-      if (length === 0 || (length === 1 && (lf ? chunk[lf - 1] : previous) === 13)) {
-        append(chunk.subarray(start, lf + 1));
-        flush();
-        start = lf + 1;
-      }
-      lineBytes = 0;
-      cursor = lf + 1;
-    }
-    lineBytes += chunk.length - cursor;
-    if (chunk.length) previous = chunk[chunk.length - 1];
+    scanSse(chunk, (end) => {
+      append(chunk.subarray(start, end));
+      flush();
+      start = end;
+    });
     append(chunk.subarray(start));
   };
   const pushArray = (chunk: Uint8Array) => {
@@ -292,8 +284,8 @@ export function createOriginalStreamObserver(
       ready = true;
       return;
     }
-    const terminated = text.endsWith('\n\n') || text.endsWith('\r\n\r\n');
-    for (const event of pullSseEventsWithDone(terminated ? text : text + '\n\n').events) observeEvent(event, interruptedTail);
+    const { event, data } = parseSseBlock(text);
+    if (data !== undefined) observeEvent({ event, data }, interruptedTail);
   }, () => { gap ??= observationLimit; });
 
   const stop = (error: unknown) => {

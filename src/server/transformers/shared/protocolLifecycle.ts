@@ -24,8 +24,25 @@ export function classifyResponsesStreamEvent(event: ParsedSseEvent | null, paylo
     || (isIncompleteEvent && !!status && status !== 'incomplete');
   return {
     isFailureEvent, isCompletedEvent, isIncompleteEvent,
+    filtered: isIncompleteEvent && details?.reason === 'content_filter',
     maxOutputTokens: isIncompleteEvent && details?.reason === 'max_output_tokens',
   };
+}
+
+// 整包与整包拆流必须先判断错误，再处理空正文或拒答。只检查协议字段，不进入工具结果。
+export function finalResponseFailure(payload: unknown) {
+  if (!isRecord(payload)) return null;
+  const response = asRecord(payload.response) ?? payload;
+  if (response.status === 'failed' || response.error || classifyResponsesStreamEvent(null, payload).isFailureEvent) {
+    return { status: 502, reason: 'Upstream returned an error response' };
+  }
+  const broken = (Array.isArray(response.output) && response.output.some((item) =>
+    item?.type === 'function_call' && hasPartialToolArguments(item.arguments)))
+    || (Array.isArray(payload.choices) && payload.choices.some((choice) => {
+      const calls = choice?.message?.tool_calls;
+      return Array.isArray(calls) && calls.some((call) => hasPartialToolArguments(call?.function?.arguments));
+    }));
+  return broken ? { status: 502, reason: 'Incomplete upstream tool input' } : null;
 }
 
 // 只观察原始上游事件。转换后的 stop、工具调用和下游 [DONE] 都不能作为结束证据。

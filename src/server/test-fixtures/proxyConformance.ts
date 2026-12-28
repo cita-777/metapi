@@ -66,6 +66,19 @@ export function streamedText(format: DownstreamFormat, raw: string): string {
   }
 }
 
+// 携带已配对的调用历史，确保走 Gemini 原生端点。
+export function geminiHistory(format: DownstreamFormat) {
+  const user = { role: 'user', content: 'ping' };
+  const tool = { type: 'tool_use', name: 'read', input: {} };
+  const previous = { name: 'read', arguments: '{}' };
+  if (format === 'responses') return { input: [user, { type: 'function_call', call_id: 'old', ...previous },
+    { type: 'function_call_output', call_id: 'old', output: 'ok' }, user] };
+  if (format === 'messages') return { messages: [user, { role: 'assistant', content: [{ ...tool, id: 'old' }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: 'ok' }] }, user] };
+  return { messages: [user, { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'old', function: previous }] },
+    { role: 'tool', tool_call_id: 'old', content: 'ok' }, user] };
+}
+
 export function useProxyConformance() {
   const app = Fastify({ forceCloseConnections: true });
   let database: Awaited<ReturnType<typeof migrateTestDb>>;
@@ -189,6 +202,8 @@ export function useProxyConformance() {
     body?: Record<string, unknown>;
     upstream: Record<string, unknown> | unknown[];
     disconnect?: boolean;
+    expectedStatus?: number;
+    encodeSse?: (frames: unknown[]) => string;
   }) {
     const upstream = Fastify({ forceCloseConnections: true });
     const paths: string[] = [];
@@ -197,7 +212,7 @@ export function useProxyConformance() {
     upstream.post('/*', async (request, reply) => {
       paths.push(request.url.split('?')[0]);
       if (!Array.isArray(input.upstream)) return input.upstream;
-      const text = input.upstream.map((payload) =>
+      const text = input.encodeSse?.(input.upstream) ?? input.upstream.map((payload) =>
         'data: ' + (payload === '[DONE]' ? payload : JSON.stringify(payload)) + '\n\n').join('');
       if (!input.disconnect) return reply.type('text/event-stream').send(text);
       // 完整 SSE 事件已发送，但 HTTP 正文还差一个字节就断开。
@@ -213,8 +228,22 @@ export function useProxyConformance() {
     try {
       const created = await fixture(input.platform, [{ url, sourceModel }, { url: url + '/backup', sourceModel }]);
       const response = await send(input.downstream, created.model, created.key.key, input.stream, { body: input.body });
-      const raw = await response.text();
-      expect(response.status, raw).toBe(200);
+      let raw = '';
+      if (input.disconnect && input.downstream === 'gemini') {
+        // Gemini 已开始写入时通过断连表达读取失败，保留终止前到达的帧供断言。
+        const decoder = new TextDecoder();
+        const reader = response.body!.getReader();
+        await expect((async () => {
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            raw += decoder.decode(chunk.value, { stream: true });
+          }
+        })()).rejects.toThrow('terminated');
+      } else {
+        raw = await response.text();
+      }
+      expect(response.status, raw).toBe(input.expectedStatus ?? 200);
       const logs = await vi.waitFor(async () => {
         const entries = await created.logs();
         expect(entries).toHaveLength(1);

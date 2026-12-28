@@ -1,5 +1,5 @@
 import { ensureResponseId } from './responseId.js';
-import { geminiUsageDetails } from '../usage.js';
+import { openAiUsageDetails } from '../usage.js';
 import { asTrimmedString, isNonNullObject, cloneJsonValue } from '../../../shared/values.js';
 import {
   normalizeStopReason,
@@ -42,6 +42,7 @@ export type ResponsesUsageSummary = {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  upstreamUsagePresent?: boolean;
   inputTokensDetails?: Record<string, unknown>;
   outputTokensDetails?: Record<string, unknown>;
 };
@@ -262,7 +263,7 @@ function buildResponsesUsagePayload(
     input_tokens: usage.promptTokens,
     output_tokens: usage.completionTokens,
     total_tokens: usage.totalTokens,
-    ...geminiUsageDetails(usage, 'responses'),
+    ...openAiUsageDetails(usage, 'responses'),
     ...(usage.inputTokensDetails ?? syntheticUsageDetails.inputTokensDetails
       ? { input_tokens_details: cloneJsonValue(usage.inputTokensDetails ?? syntheticUsageDetails.inputTokensDetails) }
       : {}),
@@ -298,14 +299,16 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
   const sourceReason = Array.isArray(source.choices) ? source.choices[0]?.finish_reason
     : Array.isArray(source.candidates) ? source.candidates[0]?.finishReason : source.stop_reason;
   const limited = normalized.finishReason === 'length' || normalizeStopReason(sourceReason) === 'length';
-  const status = limited ? 'incomplete' : 'completed';
+  const filtered = normalized.finishReason === 'content_filter' || normalizeStopReason(sourceReason) === 'content_filter';
+  const reason = filtered ? 'content_filter' : limited ? 'max_output_tokens' : undefined;
+  const status = reason ? 'incomplete' : 'completed';
   const normalizedId = normalized.id.trim() || createSyntheticId('resp');
   const responseId = ensureResponseId(normalizedId, () => createSyntheticId('resp'));
   const messageId = ensureMessageId(normalizedId);
   const syntheticOutput = extractSyntheticOutputItemsFromUpstream(upstreamPayload);
   const syntheticUsageDetails = extractSyntheticUsageDetails(upstreamPayload);
   const toolCalls = (() => {
-    if (normalized.contentBlocks) return normalized.toolCalls;
+    if (normalized.contentBlocks || normalized.refusal) return normalized.toolCalls;
     const extracted = extractToolCallsFromUpstream(upstreamPayload);
     if (extracted.length > 0) return extracted;
     return extractToolCallsFromNormalized(normalized);
@@ -351,10 +354,16 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
   if (!blocks.length && !output.length) blocks.push({ type: 'text', text: '' });
   let messageCount = 0;
   for (const block of blocks) {
-    if (block.type === 'text') {
+    if (block.type !== 'tool') {
       if (hasMessageItem) continue;
-      const textPart: Record<string, unknown> = { type: 'output_text', text: block.text };
-      if (annotations.length > 0 && !messageCount) textPart.annotations = annotations;
+      const textPart: Record<string, unknown> = block.type === 'refusal'
+        ? { type: 'refusal', refusal: block.text } : { type: 'output_text', text: block.text };
+      if (block.type === 'text' && annotations.length > 0 && !messageCount) textPart.annotations = annotations;
+      const previous = output.at(-1);
+      if (previous?.type === 'message' && Array.isArray(previous.content)) {
+        previous.content.push(textPart);
+        continue;
+      }
       output.push({
         id: messageCount ? `${messageId}_${messageCount}` : messageId,
         type: 'message',
@@ -378,7 +387,7 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
     });
   }
 
-  const usagePayload = buildResponsesUsagePayload(usage, syntheticUsageDetails);
+  const usagePayload = usage.upstreamUsagePresent === false ? null : buildResponsesUsagePayload(usage, syntheticUsageDetails);
   if (serializationMode === 'compact') {
     return {
       id: responseId,
@@ -394,7 +403,7 @@ export function buildNormalizedFinalToOpenAiResponsesPayload(input: {
     object: 'response',
     created_at: normalized.created,
     status,
-    ...(limited ? { incomplete_details: { reason: 'max_output_tokens' } } : {}),
+    ...(reason ? { incomplete_details: { reason } } : {}),
     model: normalized.model,
     output,
     output_text: normalized.content || collectOutputTextFromItems(output),

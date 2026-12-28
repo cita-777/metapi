@@ -186,14 +186,21 @@ it.each([
   expect((await test.check('upstream_error', 1)).errorMessage).toContain('stream closed before ' + marker);
 });
 
-it('收到 Messages 结束帧后才发送 Chat 用量，客户端和账单都只完成一次', async () => {
-  const test = await fixture('gemini', (raw) => {
+it.each(['gemini', 'openai'] as const)('收到 Messages 结束帧后才发送用量，客户端和账单都只完成一次 %s', async (platform) => {
+  const test = await fixture(platform, (raw) => {
+    if (platform === 'openai') {
+      raw.write(frame('response.output_text.delta', { delta: 'partial' })
+        + frame('response.completed', { response: { status: 'completed' } }));
+      return;
+    }
     raw.write('data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]}\n\n');
   });
   const response = await test.send();
   const reader = response.body!.getReader();
   let raw = await readUntil(reader, 'event: message_stop');
-  (await test.arrived).end('data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}\n\ndata: [DONE]\n\n');
+  expect(sseData(raw).at(-2).usage.output_tokens).toBe(0);
+  (await test.arrived).end(platform === 'openai' ? frame('response.usage', { usage: { input_tokens: 3, output_tokens: 1 } })
+    : 'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}\n\ndata: [DONE]\n\n');
   raw += await readUntil(reader);
   expect(sseData(raw).map((event) => event.type)).toEqual([
     'message_start', 'content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop',

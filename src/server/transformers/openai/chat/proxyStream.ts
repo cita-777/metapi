@@ -1,10 +1,11 @@
 import { withTimeout } from '../../../shared/async.js';
 import { asRecord, asTrimmedString, isRecord, parseJsonSafe } from '../../../shared/values.js';
+import { toAnthropicUsagePayload } from '../../anthropic/messages/usage.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
 import { createGeminiStreamNormalizer } from '../../gemini/generate-content/streamBridge.js';
-import { classifyResponsesStreamEvent, createProxyStreamLifecycle, createUpstreamStreamCompletion } from '../../shared/protocolLifecycle.js';
+import { classifyResponsesStreamEvent, createProxyStreamLifecycle, createUpstreamStreamCompletion, finalResponseFailure } from '../../shared/protocolLifecycle.js';
 import { hasChatRefusalOrAudio } from '../../shared/messageText.js';
-import { normalizeStopReason, type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
+import { normalizeStopReason, orderedStreamEvents, type DownstreamFormat, type ParsedSseEvent, type StreamTransformContext } from '../../shared/normalized.js';
 import { createOpenAiChatAggregateState, applyOpenAiChatStreamEvent, hasIncompleteChatTool, unfinishedChatChoices } from './aggregator.js';
 import {
   buildNormalizedFinalToOpenAiChatChunks,
@@ -12,7 +13,7 @@ import {
 } from './responseBridge.js';
 import type { OpenAiChatNormalizedStreamEvent } from './model.js';
 import { openAiChatStream } from './streamBridge.js';
-import { geminiUsageDetails } from '../usage.js';
+import { openAiUsageDetails } from '../usage.js';
 import { config } from '../../../config.js';
 
 type StreamReader = {
@@ -41,11 +42,12 @@ type ChatProxyStreamResult = {
   errorMessage: string | null;
 };
 
-// Chat 和 Gemini 的用量可能紧跟结束帧。只给相邻帧留出短暂的传输时间，避免长连接占住通道。
+// Chat、Responses 和 Gemini 的用量可能紧跟结束帧。只给相邻帧留出短暂的传输时间，避免长连接占住通道。
 const CHAT_USAGE_TAIL_MS = 250;
 
 function hasChatUsage(payload: Record<string, unknown>): boolean {
-  return isRecord(payload.usage) && Object.keys(payload.usage).length > 0;
+  const usage = payload.usage ?? asRecord(payload.response)?.usage;
+  return isRecord(usage) && Object.keys(usage).length > 0;
 }
 
 // 整包转流时，只在上游明确完成后发送单独的 Chat 用量块。
@@ -75,7 +77,7 @@ export function hasMeaningfulChatAggregateOutput(chatAggregateState: ReturnType<
   for (const choice of chatAggregateState.choices.values()) {
     if (choice.content.length > 0) return true;
     if (choice.reasoning.length > 0) return true;
-    if (choice.hasRefusalOrAudio) return true;
+    if (choice.finishReason === 'content_filter' || choice.hasRefusalOrAudio) return true;
     if (choice.toolCalls.size > 0) return true;
   }
   return false;
@@ -99,6 +101,10 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
   const streamContext = downstreamTransformer.createStreamContext(input.modelName);
   const adaptGemini = geminiStream ? createGeminiStreamNormalizer(streamContext) : null;
   const claudeContext = anthropicMessagesTransformer.createDownstreamContext();
+  const updateMessagesUsage = () => {
+    const usage = input.getStreamUsage?.();
+    if (usage) claudeContext.usage = toAnthropicUsagePayload(usage);
+  };
   const chatAggregateState = input.downstreamFormat === 'openai'
     ? createOpenAiChatAggregateState()
     : null;
@@ -139,6 +145,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
   const hasMeaningfulNormalizedFinalOutput = (): boolean => {
     if (!terminalNormalizedFinal) return false;
+    if (terminalNormalizedFinal.finishReason === 'content_filter' || terminalNormalizedFinal.refusal?.trim()) return true;
     if (terminalNormalizedFinal.choices) {
       return terminalNormalizedFinal.choices.some((choice) => (
         choice.content.length > 0
@@ -268,7 +275,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
             prompt_tokens: usage.promptTokens,
             completion_tokens: usage.completionTokens,
             total_tokens: usage.totalTokens,
-            ...geminiUsageDetails(usage, 'chat'),
+            ...openAiUsageDetails(usage, 'chat'),
           },
         }, streamContext));
       }
@@ -358,7 +365,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       const terminal = messages && !geminiStream
         ? classifyResponsesStreamEvent(eventBlock, record)
         : completion.observe(record, eventBlock);
-      const incompleteResponse = terminal.isIncompleteEvent && !terminal.maxOutputTokens;
+      const incompleteResponse = terminal.isIncompleteEvent && !terminal.maxOutputTokens && !terminal.filtered;
       const isFailurePayload = terminal.isFailureEvent || incompleteResponse;
       if (isFailurePayload) {
         markFailed(parsedPayload, incompleteResponse ? 'Incomplete upstream response' : undefined);
@@ -372,12 +379,13 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       if (!record.type && type && (type.startsWith('response.') || completion.protocol === 'messages')) {
         parsedPayload = { ...record, type };
       }
+      if (messages && completion.protocol !== 'messages') updateMessagesUsage();
       const events: OpenAiChatNormalizedStreamEvent[] = isFailurePayload
         ? [{ finishReason: 'error', done: true }]
         : adaptGemini ? adaptGemini(record, completion.confirmed)
-          : [downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName)];
+          : orderedStreamEvents(downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName));
       for (const normalizedEvent of events) {
-        if (messages && type === 'response.completed') normalizedEvent.done = true;
+        if (messages && type === 'response.completed' && normalizedEvent === events.at(-1)) normalizedEvent.done = true;
         // message_delta 只给出停止原因，直到 message_stop 才能把它交给 Chat。
         if (!messages && type === 'message_delta' && !isFailurePayload) {
           pendingMessageFinish = normalizedEvent.finishReason ?? pendingMessageFinish;
@@ -421,7 +429,8 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         }
         if (messages && (normalizedEvent.done || normalizedEvent.finishReason)) {
           finishMessages();
-          if (claudeContext.doneSent && (geminiStream || (nativeChat && Array.isArray(record.choices) && !hasChatUsage(record)))) {
+          if (claudeContext.doneSent && (geminiStream
+            || ((nativeChat && Array.isArray(record.choices) || type === 'response.completed') && !hasChatUsage(record)))) {
             return 'usage';
           }
           return true;
@@ -449,11 +458,13 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         input.onParsedPayload?.(payload);
       }
       if (isRecord(payload)) {
-        const payloadType = payload.type;
-        upstreamCompleted = hasFinalPayloadCompletion(payload);
-        if (payloadType === 'response.failed' || payloadType === 'error') {
-          markFailed(payload);
+        const failure = finalResponseFailure(payload);
+        if (failure) {
+          markFailed(null, failure.reason);
+          response?.end();
+          return terminalResult;
         }
+        upstreamCompleted = hasFinalPayloadCompletion(payload);
       }
       if (input.downstreamFormat === 'openai') {
         const normalizedFinal = normalizeOpenAiChatFinalToNormalized(payload, input.modelName, fallbackText);
@@ -467,6 +478,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           { meaningful: hasMeaningfulNormalizedFinalOutput() },
         );
       } else {
+        updateMessagesUsage();
         emitLines(
           anthropicMessagesTransformer.serializeUpstreamFinalAsStream(
             payload,
@@ -489,7 +501,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         ? withTimeout(operation, Math.max(0, usageDeadline - Date.now()), 'Chat usage tail timeout')
         : operation();
       const lifecycle = createProxyStreamLifecycle<ParsedSseEvent>({
-        reader: reader && messages && (nativeChat || geminiStream) ? {
+        reader: reader && messages ? {
           read: () => bounded(() => {
             if (usageDeadline && Date.now() >= usageDeadline) throw new Error('Chat usage tail timeout');
             return reader.read();

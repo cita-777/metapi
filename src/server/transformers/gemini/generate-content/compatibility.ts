@@ -3,13 +3,13 @@ import { readGeminiFormat, toChatFormat } from '../../canonical/outputFormat.js'
 import { toChatToolResult } from '../../canonical/toolResults.js';
 import { toOpenAiChatFileBlock } from '../../shared/inputFile.js';
 import {
-  accumulateToolCallDelta, createStreamTransformContext, normalizeUpstreamStreamEvent, orderedContentBlocks, pullSseEventsWithDone,
+  accumulateToolCallDelta, createStreamTransformContext, normalizeUpstreamStreamEvent, orderedContentBlocks, orderedStreamEvents, pullSseEventsWithDone,
   type NormalizedFinalResponse, type NormalizedStreamEvent,
 } from '../../shared/normalized.js';
-import { createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
+import { classifyResponsesStreamEvent, createProxyStreamLifecycle } from '../../shared/protocolLifecycle.js';
 import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import {
-  applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate,
+  applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate, hasIncompleteChatTool,
 } from '../../openai/chat/aggregator.js';
 import { extractReasoningMetadataFromGeminiRequest } from './convert.js';
 import { selectGeminiRequestFields } from './inbound.js';
@@ -337,19 +337,25 @@ function mapFinishReason(finishReason: string): string {
   return normalized.toUpperCase().replace(/[^A-Z0-9_]+/g, '_');
 }
 
-function buildUsageMetadata(usage?: {
+type CompatibleUsage = {
   promptTokens?: number | null;
   completionTokens?: number | null;
   totalTokens?: number | null;
-}): Record<string, number> | undefined {
+  reasoningTokens?: number;
+  reportedCache?: { read?: number };
+};
+
+function buildUsageMetadata(usage?: CompatibleUsage): Record<string, number> | undefined {
   if (!usage) return undefined;
   const metadata: Record<string, number> = {};
   if (typeof usage.promptTokens === 'number' && Number.isFinite(usage.promptTokens)) {
     metadata.promptTokenCount = usage.promptTokens;
   }
   if (typeof usage.completionTokens === 'number' && Number.isFinite(usage.completionTokens)) {
-    metadata.candidatesTokenCount = usage.completionTokens;
+    metadata.candidatesTokenCount = Math.max(0, usage.completionTokens - (usage.reasoningTokens ?? 0));
   }
+  if (usage.reasoningTokens !== undefined) metadata.thoughtsTokenCount = usage.reasoningTokens;
+  if (usage.reportedCache?.read !== undefined) metadata.cachedContentTokenCount = usage.reportedCache.read;
   if (typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens)) {
     metadata.totalTokenCount = usage.totalTokens;
   }
@@ -360,11 +366,7 @@ export function serializeNormalizedFinalToGemini(input: {
   normalized: NormalizedFinalResponse;
   partial?: boolean;
   omitEmptyArgs?: (index: number) => boolean;
-  usage?: {
-    promptTokens?: number | null;
-    completionTokens?: number | null;
-    totalTokens?: number | null;
-  };
+  usage?: CompatibleUsage;
 }): Record<string, unknown> {
   const parts: Array<Record<string, unknown>> = [];
 
@@ -375,8 +377,8 @@ export function serializeNormalizedFinalToGemini(input: {
     });
   }
   for (const block of orderedContentBlocks(input.normalized)) {
-    if (block.type === 'text') {
-      parts.push({ text: block.text });
+    if (block.type !== 'tool') {
+      parts.push({ text: block.text, ...(block.thought && { thought: true }) });
       continue;
     }
     const toolCall = input.normalized.toolCalls[block.index];
@@ -429,9 +431,19 @@ export async function streamCompatibleGemini(input: {
   let finished = false;
   // 按工具首次出现的位置排队。块正常关闭就立即发送，缺少关闭事件时后续正文不能越过它。
   const pendingBlocks: NormalizedStreamEvent[] = [];
-  const writeDelta = (delta: NormalizedStreamEvent) => {
-    if (delta.openedToolIndex !== undefined || delta.contentDelta || delta.reasoningDelta) pendingBlocks.push(delta);
-    if (!pendingBlocks.length || context.messageToolInputs?.size) return;
+  const deferred = new Set<number>();
+  const writeDelta = (delta: NormalizedStreamEvent, messageBlock = false) => {
+    for (const part of orderedStreamEvents(delta)) {
+      if (part.openedToolIndex !== undefined || part.contentDelta || part.reasoningDelta) pendingBlocks.push(part);
+      if (part.refusalDelta) pendingBlocks.push({ contentDelta: part.refusalDelta });
+      if (messageBlock) continue;
+      for (const tool of part.toolCallDeltas ?? []) {
+        if (deferred.has(tool.index)) continue;
+        deferred.add(tool.index);
+        pendingBlocks.push({ openedToolIndex: tool.index });
+      }
+    }
+    if (!pendingBlocks.length || context.messageToolInputs?.size || deferred.size) return;
     for (const block of pendingBlocks) {
       const toolCalls: NormalizedFinalResponse['toolCalls'] = [];
       if (block.openedToolIndex !== undefined) {
@@ -457,7 +469,7 @@ export async function streamCompatibleGemini(input: {
   const finish = () => {
     flushPending();
     // 没有任何终止标记就断开时属于截断，不能伪造 STOP 让客户端以为已完成。
-    if (!finished || context.messageToolInputs?.size) throw new Error('Incomplete upstream stream');
+    if (!finished || hasIncompleteChatTool(aggregate, context)) throw new Error('Incomplete upstream stream');
     // 兼容 Chat 原有的单候选 [DONE]。多个下标必须分别收到结束原因。
     if (state.completion.candidates.size > 1) {
       const failure = stream.getStreamFailure(state);
@@ -467,10 +479,26 @@ export async function streamCompatibleGemini(input: {
       id: context.id, model: context.model, created: context.created,
       content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop',
     });
+    // 上游槽位可以稀疏且乱序。按首次出现的位置引用完整调用，不把原始下标当成数组位置。
+    const slots: number[] = [];
+    if (deferred.size) {
+      normalized.contentBlocks = [];
+      normalized.toolCalls = [];
+      for (const block of pendingBlocks) {
+        if (block.openedToolIndex !== undefined) {
+          const call = context.toolCalls[block.openedToolIndex];
+          slots.push(block.openedToolIndex);
+          normalized.contentBlocks.push({ type: 'tool', index: normalized.toolCalls.length });
+          normalized.toolCalls.push({ id: call.id ?? '', name: call.name ?? '', arguments: call.arguments ?? '' });
+        }
+        if (block.reasoningDelta) normalized.contentBlocks.push({ type: 'text', text: block.reasoningDelta, thought: true });
+        if (block.contentDelta) normalized.contentBlocks.push({ type: 'text', text: block.contentDelta });
+      }
+    }
     input.write(serializeNormalizedFinalToGemini({
       normalized, usage: input.usage(),
       // Responses 的无参声明已由完成事件补齐，仍为空的函数没有声明参数。
-      omitEmptyArgs: (index) => context.nextResponsesToolCallIndex > 0 && !context.responsesCustomTools?.[index],
+      omitEmptyArgs: (index) => context.nextResponsesToolCallIndex > 0 && !context.responsesCustomTools?.[slots[index]],
     }));
   };
   await createProxyStreamLifecycle({
@@ -502,7 +530,7 @@ export async function streamCompatibleGemini(input: {
       }
       if (!payload || typeof payload !== 'object') return false;
       input.onPayload(payload);
-      if (event === 'error' || payload.type === 'error' || payload.type === 'response.failed' || payload.error) {
+      if (classifyResponsesStreamEvent({ event, data }, payload).isFailureEvent) {
         const message = payload.response?.error?.message || payload.error?.message || 'Upstream stream failed';
         flushPending();
         input.onUpstreamError?.(message);
@@ -521,7 +549,7 @@ export async function streamCompatibleGemini(input: {
           : {}),
       });
       finished ||= type === 'message_stop' || (type !== 'message_delta' && Boolean(delta.finishReason || delta.done));
-      writeDelta(delta);
+      writeDelta(delta, type.startsWith('content_block_'));
     },
     onEof: finish,
   }).run();

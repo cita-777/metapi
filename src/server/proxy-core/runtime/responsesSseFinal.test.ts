@@ -259,3 +259,18 @@ describe('collectResponsesFinalPayloadFromSse', () => {
       });
   });
 });
+
+it('聚合单 CR 流时未报告的用量不会变成零', async () => {
+  const { payload } = await collectResponsesFinalPayloadFromSse(new Response(
+    'data: {"type":"response.refusal.delta","delta":"拒答"}\r\r'
+    + 'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\r\r',
+  ), 'model');
+  expect(payload.output).toMatchObject([{ content: [{ type: 'refusal', refusal: '拒答' }] }]);
+  expect(payload.usage).toBeUndefined();
+});
+
+it('没有 Responses 终帧时不能把已有正文补成成功的整包', async () => {
+  await expect(collectResponsesFinalPayloadFromSse(new Response(
+    'data: {"type":"response.output_text.delta","delta":"片段"}\r\rdata: [DONE]\r\r',
+  ), 'model')).resolves.toMatchObject({ failure: { status: 502 }, upstreamUsagePresent: false });
+});

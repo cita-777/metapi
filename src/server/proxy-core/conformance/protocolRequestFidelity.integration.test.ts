@@ -292,7 +292,12 @@ it.each([
   expect(upstream.requests).toHaveLength(0);
 });
 
+const oversized = { enum: Array(10000).fill(0) };
 it.each([
+  { source: 'chat', body: { response_format: { type: 'json_schema', json_schema: { name, schema: oversized } } } },
+  { source: 'responses', body: { text: { format: { type: 'json_schema', name, schema: oversized } } } },
+  { source: 'messages', body: { output_config: { format: { type: 'json_schema', schema: oversized } } } },
+  { source: 'gemini', body: { generationConfig: { responseSchema: oversized } } },
   { source: 'chat', body: { response_format: { type: 'json_schema', json_schema: { name } } } },
   { source: 'chat', body: { response_format: { type: 'json_schema', json_schema: { name, schema: { type: 'bogus' } } } } },
   { source: 'responses', body: { text: { format: { type: 'json_schema', name, schema: [] } } } },

@@ -159,6 +159,7 @@ describe('proxyUsageParser', () => {
     expect(usage).toEqual({
       promptTokens: 10,
       completionTokens: 20,
+      reasoningTokens: 20,
       totalTokens: 30,
       cacheReadTokens: 3,
       cacheCreationTokens: 0,
@@ -282,6 +283,12 @@ describe('proxyUsageParser', () => {
         },
       },
     })).toBe(true);
+  });
+
+  it('单 CR、跨块 CRLF 与空行共存时完整提取计量事件', () => {
+    const first = pullSseDataEvents('data: {"a":1}\r\rdata: {"b":\r');
+    expect(first.events).toEqual(['{"a":1}']);
+    expect(pullSseDataEvents(first.rest + '\ndata: 2}\n\rdata: [DONE]\r\r').events).toEqual(['{"b":\n2}']);
   });
 
   it('pulls SSE data events across chunk boundaries', () => {

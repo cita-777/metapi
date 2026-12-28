@@ -1066,11 +1066,11 @@ describe('转换为 Chat 的流式用量', () => {
     ...['completed', 'incomplete', 'cancelled', 'in_progress', 'failed', 'queued', undefined].flatMap((status) => {
       const body = status ? { ...response, status } : response;
       return [body, { response: body }].map((payload) => ({
-        path: '/v1/responses', payload, completed: status === 'completed',
+        path: '/v1/responses', payload, completed: status === 'completed', failed: status === 'failed',
       }));
     }),
     { path: '/v1/responses', payload: { type: 'response.completed', response }, completed: true },
-    { path: '/v1/responses', payload: { type: 'response.completed', response: { ...response, status: 'incomplete' } }, completed: false },
+    { path: '/v1/responses', payload: { type: 'response.completed', response: { ...response, status: 'incomplete' } }, completed: false, failed: true },
     { path: '/v1/responses', payload: { type: 'response.incomplete', response }, completed: false },
     { path: '/v1/messages', payload: { ...message, stop_reason: 'end_turn' }, completed: true },
     { path: '/v1/messages', payload: { ...message, stop_reason: null }, completed: false },
@@ -1078,14 +1078,19 @@ describe('转换为 Chat 的流式用量', () => {
     { path: gemini, payload: { candidates: [candidate] }, completed: false },
     { path: gemini, payload: { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }, completed: true },
     { path: gemini, payload: { choices: [{ message: { content: 'ok' }, finish_reason: null }] }, completed: false },
-  ])('整包 JSON 转流按上游完成信号决定是否补用量 $path %#', ({ path, payload, completed }) => {
+  ])('整包 JSON 转流按上游完成信号决定是否补用量 $path %#', ({ path, payload, completed, failed }) => {
     const writes: string[] = [];
     const session = createChatProxyStreamSession({
       downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: path,
       getStreamUsage: () => streamUsage,
       writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
     });
-    session.consumeUpstreamFinalPayload(payload, JSON.stringify(payload));
+    const result = session.consumeUpstreamFinalPayload(payload, JSON.stringify(payload));
+    if (failed) {
+      expect(result.status).toBe('failed');
+      expect(writes).toEqual([]);
+      return;
+    }
     expect(writes.at(-1)?.trim()).toBe('data: [DONE]');
     const chunks = writes.slice(0, -1).map((line) => JSON.parse(line.slice(6)));
     expect(chunks.filter((chunk) => chunk.usage)).toHaveLength(completed ? 1 : 0);

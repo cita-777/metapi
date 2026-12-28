@@ -1,5 +1,5 @@
 import { asRecord, isRecord } from '../../../shared/values.js';
-import { geminiUsageDetails } from '../usage.js';
+import { openAiUsageDetails } from '../usage.js';
 import {
   buildSyntheticOpenAiChunks,
   mergeOpenAiToolCall,
@@ -42,6 +42,7 @@ function serializeChatChoice(choice: OpenAiChatChoice, stream: boolean) {
   const message: Record<string, unknown> = {
     role: choice.role || 'assistant',
     content: choice.content,
+    ...(choice.refusal && { refusal: choice.refusal }),
   };
   if (choice.reasoningContent) {
     message.reasoning_content = choice.reasoningContent;
@@ -94,6 +95,7 @@ export function buildNormalizedFinalToOpenAiChatPayload(
   const choices: OpenAiChatChoice[] = chatNormalized.choices ?? [{
     index: 0,
     content: normalized.content,
+    refusal: normalized.refusal,
     reasoningContent: normalized.reasoningContent,
     toolCalls: normalized.toolCalls,
     finishReason: normalized.toolCalls.length > 0 ? 'tool_calls' : normalized.finishReason,
@@ -108,11 +110,11 @@ export function buildNormalizedFinalToOpenAiChatPayload(
     payload.citations = chatNormalized.citations;
   }
 
-  if (chatNormalized.chatPayload && (!normalizedUsage || chatNormalized.chatPayload.usage === null)) {
+  if (!normalizedUsage || chatNormalized.chatPayload?.usage === null) {
     // 没有解析后的计数时，沿用上游值或缺省状态，避免默认零值覆盖原始用量。
     delete payload.usage;
   } else {
-    payload.usage = mergeUsagePayload({ ...asRecord(payload.usage), ...geminiUsageDetails(usage, 'chat') }, chatNormalized);
+    payload.usage = mergeUsagePayload({ ...asRecord(payload.usage), ...openAiUsageDetails(usage, 'chat') }, chatNormalized);
   }
 
   return { ...chatNormalized.chatPayload, ...payload };

@@ -1,7 +1,10 @@
 import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
 import { ensureResponseId } from '../../transformers/openai/responses/responseId.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
-import { mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { buildResponsesUsage } from '../../transformers/openai/usage.js';
+import { pullSseEventsWithDone } from '../../transformers/shared/streamEvents.js';
+import { classifyResponsesStreamEvent } from '../../transformers/shared/protocolLifecycle.js';
+import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { readRuntimeResponseText, type RuntimeResponse } from '../executors/types.js';
 
 type ResponsesTerminalStatus = 'completed' | 'incomplete';
@@ -63,16 +66,6 @@ function hasCompleteFinalResponsesPayload(payload: Record<string, unknown>): boo
   );
 }
 
-function hasMeaningfulFinalResponsesPayload(payload: Record<string, unknown>): boolean {
-  if (payload.object === 'response.compaction') {
-    return Array.isArray(payload.output) && payload.output.length > 0;
-  }
-  if (typeof payload.output_text === 'string' && payload.output_text.length > 0) {
-    return true;
-  }
-  return hasMeaningfulResponsesOutput(payload.output);
-}
-
 function collectResponsesOutputText(payload: Record<string, unknown>): string {
   const output = Array.isArray(payload.output) ? payload.output : [];
   const parts: string[] = [];
@@ -117,19 +110,6 @@ function rememberStreamResponseEnvelope(
   }
 }
 
-function buildUsagePayload(usage: ReturnType<typeof parseProxyUsage>): Record<string, unknown> {
-  const payload: Record<string, unknown> = {
-    input_tokens: usage.promptTokens,
-    output_tokens: usage.completionTokens,
-    total_tokens: usage.totalTokens,
-  };
-  const inputDetails: Record<string, unknown> = {};
-  if (usage.cacheReadTokens > 0) inputDetails.cached_tokens = usage.cacheReadTokens;
-  if (usage.cacheCreationTokens > 0) inputDetails.cache_creation_tokens = usage.cacheCreationTokens;
-  if (Object.keys(inputDetails).length > 0) payload.input_tokens_details = inputDetails;
-  return payload;
-}
-
 function cloneAggregateOutputItem(
   item: unknown,
   terminalStatus: ResponsesTerminalStatus,
@@ -152,7 +132,7 @@ function materializeTerminalPayloadFromAggregate(
   const output = aggregateState.outputItems
     .map((item) => cloneAggregateOutputItem(item, terminalStatus))
     .filter((item): item is Record<string, unknown> => !!item);
-  const usagePayload = buildUsagePayload(usage);
+  const usagePayload = buildResponsesUsage(usage);
   const usageWithExtras = Object.keys(aggregateState.usageExtras).length > 0
     ? { ...usagePayload, ...structuredClone(aggregateState.usageExtras) }
     : usagePayload;
@@ -179,34 +159,20 @@ function materializeTerminalPayloadFromAggregate(
 
 function enrichTerminalPayload(
   payload: Record<string, unknown>,
-  aggregateState: ReturnType<typeof openAiResponsesTransformer.aggregator.createState>,
-  streamContext: ReturnType<typeof openAiResponsesTransformer.createStreamContext>,
-  usage: ReturnType<typeof parseProxyUsage>,
-  terminalStatus: ResponsesTerminalStatus,
+  materialized: Record<string, unknown>,
 ): Record<string, unknown> {
   const next = structuredClone(payload);
-  const materialized = materializeTerminalPayloadFromAggregate(
-    aggregateState,
-    streamContext,
-    usage,
-    terminalStatus,
-  );
-
-  if (!hasMeaningfulResponsesOutput(next.output) && materialized && hasMeaningfulResponsesOutput(materialized.output)) {
+  if (!hasMeaningfulResponsesOutput(next.output) && hasMeaningfulResponsesOutput(materialized.output)) {
     next.output = materialized.output;
   }
 
   const currentOutputText = typeof next.output_text === 'string' ? next.output_text : '';
   if (!currentOutputText) {
     const derivedOutputText = collectResponsesOutputText(next)
-      || (materialized && typeof materialized.output_text === 'string' ? materialized.output_text : '');
+      || (typeof materialized.output_text === 'string' ? materialized.output_text : '');
     if (derivedOutputText) {
       next.output_text = derivedOutputText;
     }
-  }
-
-  if (materialized && next.usage === undefined && materialized.usage !== undefined) {
-    next.usage = materialized.usage;
   }
 
   return next;
@@ -241,7 +207,7 @@ function mergeMissingResponsesTerminalFields(
 }
 
 export function looksLikeResponsesSseText(rawText: string): boolean {
-  const { events, rest } = openAiResponsesTransformer.pullSseEvents(rawText);
+  const { events, rest } = pullSseEventsWithDone(rawText, true);
   if (events.length === 0 || rest.trim().length > 0) return false;
   return events.some((event) => {
     if (event.data === '[DONE]') return true;
@@ -277,10 +243,12 @@ export function collectResponsesFinalPayloadFromSseText(
   rawText: string,
   modelName: string,
 ) {
-  const { events } = openAiResponsesTransformer.pullSseEvents(rawText);
+  const { events } = pullSseEventsWithDone(rawText, true);
   const streamContext = openAiResponsesTransformer.createStreamContext(modelName);
   const aggregateState = openAiResponsesTransformer.aggregator.createState(modelName);
   let usage = parseProxyUsage(null);
+  let upstreamUsagePresent = false;
+  let terminalSeen = false;
   let completedPayload: Record<string, unknown> | null = null;
   let terminalStatus: ResponsesTerminalStatus = 'completed';
 
@@ -327,6 +295,10 @@ export function collectResponsesFinalPayloadFromSseText(
 
     const payloadType = typeof payload.type === 'string' ? payload.type : '';
     const eventType = payloadType || event.event;
+    const terminal = classifyResponsesStreamEvent(event, payload);
+    if (!terminalSeen && terminal.isFailureEvent) throw new Error(getResponsesFailureMessage(payload));
+    terminalSeen ||= terminal.isCompletedEvent || terminal.isIncompleteEvent;
+    upstreamUsagePresent ||= hasProxyUsagePayload(payload);
     rememberStreamResponseEnvelope(streamContext, payload);
     usage = mergeProxyUsage(usage, parseProxyUsage(payload));
     captureCompletedPayloadFromEvent(eventType, payload);
@@ -342,62 +314,30 @@ export function collectResponsesFinalPayloadFromSseText(
       state: aggregateState,
       streamContext,
       event: normalizedEvent,
-      usage,
+      usage: { ...usage, upstreamUsagePresent },
     }));
   }
 
-  if (
-    completedPayload
-    && !hasMeaningfulFinalResponsesPayload(completedPayload)
-    && hasMeaningfulResponsesOutput(aggregateState.outputItems)
-  ) {
-    completedPayload = mergeMissingResponsesTerminalFields(
-      completedPayload,
-      materializeTerminalPayloadFromAggregate(
-        aggregateState,
-        streamContext,
-        usage,
-        terminalStatus,
-      ),
-    );
-  }
-
-  if (completedPayload) {
-    completedPayload = mergeMissingResponsesTerminalFields(
-      completedPayload,
-      materializeTerminalPayloadFromAggregate(
-        aggregateState,
-        streamContext,
-        usage,
-        terminalStatus,
-      ),
-    );
-  }
-
-  if (!completedPayload) {
-    const materialized = materializeTerminalPayloadFromAggregate(
-      aggregateState,
-      streamContext,
-      usage,
-      terminalStatus,
-    );
-    if (materialized) {
-      completedPayload = materialized;
-    }
-  }
-
-  if (completedPayload) {
-    const payload = enrichTerminalPayload(completedPayload, aggregateState, streamContext, usage, terminalStatus);
-    // 终帧可能省略早先帧里的缓存明细。仅把这些分项传给账单匹配，保留原响应和计费口径。
-    const parsedUsage = parseProxyUsage(payload);
-    parsedUsage.reportedCache = {
-      ...usage.reportedCache,
-      includedInPrompt: usage.promptTokensIncludeCache ?? usage.reportedCache?.includedInPrompt,
+  if (!terminalSeen) {
+    // 缺失终帧时保留已收到的计量，交给原有失败结算路径。不能用聚合内容补出成功响应。
+    return {
+      payload: {} as Record<string, unknown>, rawText, parsedUsage: usage, upstreamUsagePresent,
+      failure: { status: 502, reason: 'stream disconnected before terminal responses event' },
     };
-    return { payload, rawText, parsedUsage };
   }
-
-  throw new Error('stream disconnected before terminal responses event');
+  const materialized = materializeTerminalPayloadFromAggregate(aggregateState, streamContext, usage, terminalStatus);
+  const payload = completedPayload
+    ? enrichTerminalPayload(mergeMissingResponsesTerminalFields(completedPayload, materialized), materialized)
+    : materialized;
+  if (!upstreamUsagePresent && payload.usage !== null) delete payload.usage;
+  // 终帧可能省略早先帧里的用量明细。保留上游原始终帧，分项仅用于转换和计量。
+  const parsedUsage = parseProxyUsage(payload);
+  parsedUsage.reportedCache = {
+    ...usage.reportedCache,
+    includedInPrompt: usage.promptTokensIncludeCache ?? usage.reportedCache?.includedInPrompt,
+  };
+  if (usage.reasoningTokens !== undefined) parsedUsage.reasoningTokens = usage.reasoningTokens;
+  return { payload, rawText, parsedUsage, upstreamUsagePresent };
 }
 
 export async function collectResponsesFinalPayloadFromSse(
