@@ -1,13 +1,14 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { and, desc, eq, gte, lt, sql, inArray, isNull, isNotNull, or, type SQL } from 'drizzle-orm';
+import { recordIdSchema, type RecordKind } from '../../shared/adminDataContract.js';
+import { and, desc, eq, gte, lt, sql, inArray, isNotNull, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
-import { getSiteAnnouncementListSelectFields } from './siteAnnouncementStore.js';
+import { listEvents, readAnnouncementPage, readUnreadCounts, markRecordsRead as markRead } from './messageRecordService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
-import { NOTICE_TITLE } from '../../shared/generatedAnnouncementTitle.js';
-import { matchCheckinEventTitles } from '../../shared/checkinEventTitles.js';
+export { recordIdsSchema } from '../../shared/adminDataContract.js';
+export { readAnnouncement } from './messageRecordService.js';
 
 export const operationsQuerySchema = z.object({
   view: z.string().optional(), q: z.string().max(200).default(''), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).default(0),
@@ -66,80 +67,27 @@ export async function queryCheckinLogs(query: OperationsQuery, { includeDetached
     summary: { success: Number(totals.success), failed: Number(totals.failed), skipped: Number(totals.skipped) }, retryAccountIds: latest.slice(0,500).filter(canRetry).map((row) => row.accountId), retryLimitReached: latest.length > 500 };
 }
 
-export async function queryEvents(query: OperationsQuery) {
-  const filters: SQL[] = [];
-  if (query.type) filters.push(eq(schema.events.type, query.type));
-  if (query.level !== 'all') filters.push(eq(schema.events.level, query.level));
-  if (query.read !== 'all') filters.push(eq(schema.events.read, query.read === 'true'));
-  if (query.q) {
-    const needle = `%${query.q.toLowerCase()}%`;
-    const titles = matchCheckinEventTitles(query.q);
-    filters.push(or(
-      sql`lower(${schema.events.title}) like ${needle}`,
-      sql`lower(${schema.events.message}) like ${needle}`,
-      titles.length > 0 ? inArray(schema.events.title, titles) : undefined,
-    ) as SQL);
-  }
-  if (query.from) filters.push(gte(schema.events.createdAt, formatUtcSqlDateTime(new Date(query.from))));
-  if (query.to) filters.push(lt(schema.events.createdAt, formatUtcSqlDateTime(new Date(query.to))));
-  const condition = and(...filters);
-  const [items, total, globalUnread] = await Promise.all([
-    db.select().from(schema.events).where(condition).orderBy(desc(schema.events.createdAt), desc(schema.events.id)).limit(query.limit).offset(query.offset).all(),
-    db.select({ count: sql<number>`count(*)` }).from(schema.events).where(condition).get(),
-    db.select({ count: sql<number>`count(*)` }).from(schema.events).where(eq(schema.events.read, false)).get(),
-  ]);
-  return { items, total: Number(total?.count ?? 0), globalUnread: Number(globalUnread?.count ?? 0), limit: query.limit, offset: query.offset };
+// 旧接口允许传入没有匹配项的区间或站点，空页仍需带上未读数。
+async function emptyMessagePage(kind: RecordKind, limit: number, offset: number) {
+  return { items: [], total: 0, globalUnread: (await readUnreadCounts())[kind], limit, offset };
 }
 
-export async function readAnnouncement(id: number) {
-  return db.select(getSiteAnnouncementListSelectFields()).from(schema.siteAnnouncements).where(eq(schema.siteAnnouncements.id,id)).get();
+export function queryEvents({ type, level, read, q, from, to, limit, offset }: OperationsQuery) {
+  if (from && to && Date.parse(from) >= Date.parse(to)) return emptyMessagePage('events', limit, offset);
+  return listEvents({ type, level, q, from, to, limit, offset, read: read === 'all' ? undefined : read === 'true' });
 }
 
-export async function queryAnnouncements(query: OperationsQuery) {
-  const table = schema.siteAnnouncements;
-  const filters: SQL[] = [];
-  if (query.siteId) filters.push(eq(table.siteId,query.siteId));
-  if (query.read === 'true') filters.push(isNotNull(table.readAt));
-  if (query.read === 'false') filters.push(isNull(table.readAt));
-  if (query.status === 'dismissed') filters.push(isNotNull(table.dismissedAt));
-  const now = new Date().toISOString();
-  if (query.status === 'expired') filters.push(and(isNull(table.dismissedAt),lt(table.endsAt,now)) as SQL);
-  if (query.status === 'active') filters.push(and(isNull(table.dismissedAt),or(isNull(table.endsAt),gte(table.endsAt,now))) as SQL);
-  if (query.q.trim()) {
-    const text = query.q.trim().toLowerCase();
-    const needle = `%${text}%`;
-    const matches = [sql`lower(${table.title}) like ${needle}`, sql`lower(${table.content}) like ${needle}`];
-    // 自动起的标题按界面语言显示，中英文两种写法都要能搜到。
-    if (Object.values(NOTICE_TITLE).some((title) => title.toLowerCase().includes(text))) {
-      matches.push(sql`(${table.sourceKey} like 'notice:%' and ${inArray(table.title, Object.values(NOTICE_TITLE))})`);
-    }
-    const zh = sql`replace(${table.sourceKey}, 'announcement:', '公告 ')`;
-    const en = sql`replace(${table.sourceKey}, 'announcement:', 'announcement ')`;
-    matches.push(sql`(${table.sourceKey} like 'announcement:%' and lower(${table.title}) in (${zh}, ${en}) and (${zh} like ${needle} or ${en} like ${needle}))`);
-    filters.push(or(...matches) as SQL);
-  }
-  const condition = and(...filters);
-  const [items,total,globalUnread] = await Promise.all([
-    db.select(getSiteAnnouncementListSelectFields()).from(table).where(condition).orderBy(desc(table.firstSeenAt),desc(table.id)).limit(query.limit).offset(query.offset).all(),
-    db.select({count:sql<number>`count(*)`}).from(table).where(condition).get(),
-    db.select({count:sql<number>`count(*)`}).from(table).where(isNull(table.readAt)).get(),
-  ]);
-  return {items,total:Number(total?.count ?? 0),globalUnread:Number(globalUnread?.count ?? 0),limit:query.limit,offset:query.offset};
+export function queryAnnouncements({ siteId, status, read, q, limit, offset }: OperationsQuery) {
+  if (siteId !== undefined && !recordIdSchema.safeParse(siteId).success) return emptyMessagePage('announcements', limit, offset);
+  return readAnnouncementPage({
+    siteId, q, limit, offset, read: read === 'all' ? undefined : read === 'true',
+    status: status === 'dismissed' || status === 'active' || status === 'expired' ? status : 'all',
+  });
 }
-
-export const recordIdsSchema = z.object({ ids: z.array(z.number().int().positive()).min(1).max(500) }).strict();
 
 export async function markRecordsRead(kind: 'events' | 'announcements', ids: number[]) {
-  const successIds: number[] = [];
-  const failedItems: Array<{ id: number; message: string }> = [];
-  for (const id of new Set(ids)) {
-    try {
-      const result = kind === 'events'
-        ? await db.update(schema.events).set({ read: true }).where(eq(schema.events.id, id)).run()
-        : await db.update(schema.siteAnnouncements).set({ readAt: formatUtcSqlDateTime(new Date()) }).where(eq(schema.siteAnnouncements.id, id)).run();
-      if (result.changes > 0) { successIds.push(id); continue; }
-      failedItems.push({ id, message: '记录不存在' });
-    } catch { failedItems.push({ id, message: '已读状态保存失败' }); }
-  }
+  const { items } = await markRead(kind, { ids });
+  const successIds = items.filter(item => item.status !== 'missing').map(item => item.id);
+  const failedItems = items.filter(item => item.status === 'missing').map(({ id }) => ({ id, message: '记录不存在' }));
   return { success: failedItems.length === 0, successIds, failedItems };
 }
