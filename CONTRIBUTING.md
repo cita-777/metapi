@@ -172,7 +172,7 @@ Follow the [template](.github/pull_request_template.md) and delete sections that
 - **Show that it works.** "Tests pass" is not enough. Say what you did and what you saw. For a bug, show that it reproduces before the fix and not after. / **证明它有效。** 只写“测试通过”不够，要写做了什么、看到了什么。修 bug 时说明修复前能复现，修复后不再出现。
 - **UI changes need before and after images,** plus a short video when motion or timing matters. Use synthetic data and upload the files to the PR instead of committing them. / **界面改动附前后对比图，** 涉及动效或时序时附短视频。只用合成数据，直接上传到 PR，不提交到仓库。
 - **Say what you did not check.** / **写明没有验证的部分。**
-- **Credit AI assistance.** End the PR description with the attribution lines from the commits, using the format below. For joint work, identify the authors and reviewers before those lines. / **注明 AI 协助。** 在 PR 描述末尾汇总各次提交的署名，格式见下文。协作时在署名前写明谁编写、谁复核。
+- **Credit AI assistance.** End the PR with a sentence or two naming who wrote or reviewed the change. Include each model, reasoning effort and tool from the session records. Update the credit if others contribute later. / **注明 AI 协助。** 在 PR 正文末尾用一两句话写清谁编写、谁复核。按会话记录写出各自的模型、推理强度和工具。后续有人接手或复核时，更新这句话。
 
 ### Commit Messages / 提交信息
 
@@ -185,7 +185,7 @@ Types / 类型: `[feature]`、`[fix]`、`[docs]`、`[refactor]`、`[perf]`、`[t
 [docs] 更新 Docker 部署说明
 ```
 
-If AI helped write or edit a change, end each affected commit message and the PR description with one line per combination of coding tool, provider, model and reasoning effort. Use the actual values from the session. Keep these lines when squashing. / 用 AI 编写或修改内容时，必须在每条相关提交信息和 PR 描述的末尾署名。按会话记录填写编码工具、供应商、模型和推理强度，每种组合一行。Squash 合并时保留署名。
+If AI helped write or edit a change, end each affected commit message with one line per combination of coding tool, provider, model and reasoning effort. Use the actual values from the session. Keep these lines when squashing. / 用 AI 编写或修改内容时，必须在每条相关提交信息末尾署名。按会话记录填写编码工具、供应商、模型和推理强度，每种组合一行。Squash 合并时保留署名。
 
 ```text
 assisted-by: {agent_name}: {provider}/{model} ({reasoning_effort})
