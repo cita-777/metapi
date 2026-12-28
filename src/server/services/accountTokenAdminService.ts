@@ -16,7 +16,7 @@ import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTra
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist, serializeAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import {
   AccountTokenSyncBusyError, ensureDefaultTokenForAccount,
-  externalAccountTokenSource, insertManualAccountToken, type NewAccountTokenOptions,
+  externalAccountTokenSource, hasPanelTokenRestrictions, insertManualAccountToken, type NewAccountTokenOptions,
   isMaskedPendingAccountToken, isMaskedTokenValue, isUsableAccountToken, maskToken, normalizeTokenForDisplay,
   repairDefaultTokenForDatabase, resolveAccountTokenValueStatus, setDefaultInTransaction,
   syncTokensFromUpstreamInTransaction, tokenVersionWhere, updateManualAccountToken, withAccountTokenSyncLock,
@@ -25,7 +25,7 @@ import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { verifyModelKey } from './accountTokenVerification.js';
 import { KeyAdminError, parseKeyInput, readKeyData, readKeySecret, runKeyBatch, type SecretReadAccess } from './keyAdminAccess.js';
 import { createManagedModelKey, ManagedModelKeySaveError, requireModelKeyCreationOptions } from './managedModelKeyService.js';
-import { createPanelToken } from './panelTokenCreation.js';
+import { createPanelToken, withPanelTokenOwner } from './panelTokenCreation.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type PlatformAdapter } from './platforms/base.js';
 import { refreshModelsForAccount } from './modelService.js';
 import { restoreOpenRouterToken } from './openRouterKeyManagement.js';
@@ -231,8 +231,12 @@ async function syncFromPanel(
   const read = <T>(operation: () => Promise<T>) => withTimeout(
     () => withAccountProxyOverride(proxy, operation), 15_000, '令牌同步失败',
   ).catch(() => { throw new KeyAdminError('upstream_failed'); });
-  let tokens = await read(() => adapter.getApiTokens(site.url, account.accessToken, userId));
-  if (!tokens.length) {
+  const keepRestrictions = hasPanelTokenRestrictions(requested);
+  let tokens = await read(() => adapter.getApiTokens(site.url, account.accessToken, userId)).catch((error) => {
+    if (!keepRestrictions) throw error;
+    return [];
+  });
+  if (!tokens.length && !keepRestrictions) {
     const fallback = requested ? null : await read(() => adapter.getApiToken(site.url, account.accessToken, userId));
     if (!fallback?.trim() || isMaskedTokenValue(fallback)) return {
       accountId: account.id, status: 'skipped' as const, reason: 'no_upstream_tokens' as const,
@@ -240,12 +244,7 @@ async function syncFromPanel(
     tokens = [{ name: '', key: fallback, availabilityInferred: true }];
   }
 
-  const imported: Awaited<ReturnType<typeof syncTokensFromUpstreamInTransaction>> = await db.transaction(async (tx: typeof db) => {
-    await requireUnchangedSite(tx, site, site.status);
-    const current = await lockAccountIdentity(tx, account.id, account.identityRevision);
-    if (current.siteId !== site.id || current.status !== account.status || current.accessToken !== account.accessToken
-      || getProxyUrlFromExtraConfig(current.extraConfig) !== proxy
-      || resolvePlatformUserId(current.extraConfig, current.username) !== userId) throw new KeyAdminError('conflict');
+  const imported = await withPanelTokenOwner(account, site, async (tx, current) => {
     const synced = await syncTokensFromUpstreamInTransaction(account.id, tokens, tx, current, requested);
     if (requested && requested.enabled !== false && synced.createdTokenIds?.length === 1) {
       const token = await tx.select({ enabled: schema.accountTokens.enabled }).from(schema.accountTokens)

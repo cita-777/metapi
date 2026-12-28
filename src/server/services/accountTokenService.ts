@@ -518,19 +518,29 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
   return currentDefault;
 }
 
-function identifyCreatedTokens(tokens: UpstreamApiToken[], requested: NewAccountTokenOptions, existing: AccountTokenRow[]) {
+export function hasPanelTokenRestrictions(requested?: NewAccountTokenOptions) {
+  return !!requested && 'returnedKey' in requested.evidence && (requested.enabled === false || !!requested.modelAllowlist);
+}
+
+function identifyCreatedTokens(
+  tokens: UpstreamApiToken[], requested: NewAccountTokenOptions, existing: AccountTokenRow[], accountKey: string | null,
+) {
   const { evidence, name, group } = requested;
   const matches = (token: UpstreamApiToken) => token.name?.trim() === name
     && (!group || !token.tokenGroup?.trim() || token.tokenGroup.trim() === group);
   if ('returnedKey' in evidence) {
     const key = normalizeTokenForDisplay(evidence.returnedKey);
+    // 创建前已见过的完整值不能认作新项，也不能用请求中的名称和策略覆盖本地记录。
+    if (normalizeTokenForDisplay(accountKey) === key
+      || evidence.previousTokens?.some((token) => normalizeTokenForDisplay(token.key) === key)
+      || existing.some((row) => normalizeTokenForDisplay(row.token) === key)) return { tokens, candidates: [] };
     const exact = tokens.filter((token) => normalizeTokenForDisplay(token.key) === key);
     if (exact.length) return { tokens, candidates: exact };
 
     // 回执能证明新 Key 的身份。要采用清单里的状态，还要保证掩码和完整值双向唯一。
     const masks = tokens.filter((token) => matches(token) && isMaskedTokenValue(token.key)
       && (!hasVisibleTokenPart(token.key) || matchesMaskedTokenValue(key, token.key)));
-    if (!masks.length) return { tokens, candidates: [] };
+    if (!masks.length && !hasPanelTokenRestrictions(requested)) return { tokens, candidates: [] };
     const [mask] = masks;
     const couldBeAnother = (token: UpstreamApiToken) => token.name?.trim() === name
       && (!mask.tokenGroup?.trim() || !token.tokenGroup?.trim() || token.tokenGroup.trim() === mask.tokenGroup.trim())
@@ -539,7 +549,7 @@ function identifyCreatedTokens(tokens: UpstreamApiToken[], requested: NewAccount
       && !tokens.some((token) => token !== mask && couldBeAnother(token))
       && !evidence.previousTokens?.some(couldBeAnother)
       && !existing.some((row) => matchesMaskedUpstream(row, mask, name));
-    // 有歧义时只保存回执确认的完整值和用户限制，保持停用，避免下次同步把它当作无限制的新项。
+    // 清单缺失或有歧义时，只按回执保存完整值和用户限制。保持停用，下次同步也不会无限制地启用。
     const resolved: UpstreamApiToken = unique
       ? { ...mask, key: evidence.returnedKey }
       : { name, tokenGroup: group, key: evidence.returnedKey, enabled: false };
@@ -576,7 +586,8 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
 
   const insertedRows: AccountTokenRow[] = [];
   let createdToken: AccountTokenRow | undefined;
-  const creation = newTokenOptions && identifyCreatedTokens(upstreamTokens, newTokenOptions, existing);
+  const receiptOnly = newTokenOptions && !upstreamTokens.length;
+  const creation = newTokenOptions && identifyCreatedTokens(upstreamTokens, newTokenOptions, existing, owner.apiToken);
   if (creation) upstreamTokens = creation.tokens;
   const matchPendingToken = createPendingTokenMatcher(existing, upstreamTokens);
   const { complete, masked } = partitionUpstreamTokens(upstreamTokens);
@@ -734,7 +745,10 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
   }
 
   let repaired: AccountTokenRow | null;
-  if (createdToken?.enabled && newTokenOptions?.isDefault) {
+  if (receiptOnly) {
+    // 没有上游清单时，不修复或改写现有默认令牌和账号凭据。
+    repaired = existing.find((row) => row.isDefault) ?? null;
+  } else if (createdToken?.enabled && newTokenOptions?.isDefault) {
     await setDefaultInTransaction(database, createdToken);
     repaired = createdToken;
   } else {

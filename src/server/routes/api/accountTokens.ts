@@ -20,6 +20,7 @@ import {
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   externalAccountTokenSource,
+  hasPanelTokenRestrictions,
   insertManualAccountToken,
   isMaskedPendingAccountToken,
   isMaskedTokenValue,
@@ -31,13 +32,14 @@ import {
   resolveAccountTokenValueStatus,
   setDefaultToken,
   staleTokenMessage,
+  syncTokensFromUpstreamInTransaction,
   tokenVersionWhere,
   updateManualAccountToken,
   withAccountTokenSyncLock,
   AccountTokenSyncBusyError,
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
-import { createPanelToken } from '../../services/panelTokenCreation.js';
+import { createPanelToken, withPanelTokenOwner } from '../../services/panelTokenCreation.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME } from '../../services/platforms/base.js';
 import {
   getProxyUrlFromExtraConfig,
@@ -324,9 +326,12 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
         () => adapter.getApiTokens(row.sites.url, row.accounts.accessToken, platformUserId)),
       TOKEN_SYNC_TIMEOUT_MS,
       `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
-    );
+    ).catch((error) => {
+      if (!newTokenOptions) throw error;
+      return null;
+    });
 
-    if (tokens.length === 0 && !newTokenOptions) {
+    if (tokens?.length === 0 && !newTokenOptions) {
       const fallback = await withTimeout(
         () => withAccountProxyOverride(accountProxyUrl,
           () => adapter.getApiToken(row.sites.url, row.accounts.accessToken, platformUserId)),
@@ -339,6 +344,12 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       }
     }
 
+    const imported = newTokenOptions && (tokens?.length || hasPanelTokenRestrictions(newTokenOptions))
+      ? await withPanelTokenOwner(row.accounts, row.sites, (tx, current) =>
+        syncTokensFromUpstreamInTransaction(accountId, tokens ?? [], tx, current, newTokenOptions))
+      : null;
+    // 仅保存回执上的限制不能证明清单同步成功。
+    if (!tokens) throw new Error('令牌同步失败');
     if (tokens.length === 0) {
       return {
         ...base,
@@ -353,14 +364,12 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       };
     }
 
-    const convergence = await convergeAccountMutation({
+    const synced = imported ?? (await convergeAccountMutation({
       accountId,
       expectedIdentityRevision: row.accounts.identityRevision,
       holdsTokenSyncLock: true,
       upstreamTokens: tokens,
-      newTokenOptions,
-    });
-    const synced = convergence.tokenSync!;
+    })).tokenSync!;
     if ((synced.maskedPending || 0) > 0) {
       return {
         ...base,
@@ -382,7 +391,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       ...base,
       status: 'failed',
       reason: 'sync_error',
-      message: error?.message || '令牌同步失败',
+      message: newTokenOptions ? '令牌同步失败' : error?.message || '令牌同步失败',
       synced: false,
       created: 0,
       updated: 0,

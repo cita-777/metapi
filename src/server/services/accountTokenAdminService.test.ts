@@ -595,6 +595,74 @@ describe('账号令牌的身份和默认选择', () => {
     for (const marker of [session, created.key.slice(3)]) expect(outputs).not.toContain(marker);
   });
 
+  it.each(['空清单', '只有其他令牌', '读取失败', '同名旧项'])('完整创建回执在回读%s时保留限制，后续普通同步不启用', async (scenario) => {
+    const created = { name: 'Requested', key: 'sk-created-SYNTHETIC-late', enabled: true };
+    const old = { ...created, name: scenario === '同名旧项' ? created.name : 'Other', key: 'sk-existing' };
+    const listed = scenario === '同名旧项' || scenario === '只有其他令牌' ? [old] : [];
+    beforeCreation(scenario === '同名旧项' ? [old] : []);
+    upstream.createApiToken.mockResolvedValueOnce({ key: created.key });
+    if (scenario === '读取失败') upstream.getApiTokens.mockRejectedValueOnce(new Error(session));
+    else upstream.getApiTokens.mockResolvedValueOnce(listed);
+    expect(await service.createAdminUpstreamToken({ ...owner, name: created.name, enabled: false, modelAllowlist: ['picked'] }))
+      .toEqual({ committed: true, accountId: 11, local: 'unconfirmed', id: null, coverage: null });
+    expect(upstream.getApiToken).not.toHaveBeenCalled();
+    expect(upstream.refresh).not.toHaveBeenCalled();
+    upstream.getApiTokens.mockResolvedValueOnce([...listed, created]);
+    const synced = await service.syncAdminAccountTokens(owner);
+    const { db, schema } = database;
+    const rows = await db.select().from(schema.accountTokens).all();
+    expect(rows.filter((row) => row.token === created.key)).toMatchObject([
+      { name: created.name, enabled: false, isDefault: false, modelAllowlist: '["picked"]' },
+    ]);
+    if (listed.length) expect(rows.find((row) => row.token === old.key)).toMatchObject({ enabled: true, isDefault: false, modelAllowlist: null });
+    expect(synced).toMatchObject({ status: 'synced', created: 0, defaultTokenId: 16 });
+    expect((await readOwner()).apiToken).toBe(other);
+    expect(upstream.createApiToken).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { policy: { enabled: false }, expected: [{ enabled: false, isDefault: false, modelAllowlist: null }] },
+    { policy: { isDefault: true, modelAllowlist: ['picked'] }, expected: [{ enabled: false, isDefault: false, modelAllowlist: ['picked'] }] },
+    { policy: {}, expected: [] },
+  ])('回读为空时只保留完整回执上的明确限制，不改变默认项（%#）', async ({ policy, expected }) => {
+    beforeCreation();
+    upstream.createApiToken.mockResolvedValueOnce({ key: 'sk-created-SYNTHETIC' });
+    expect(await service.createAdminUpstreamToken({ ...owner, name: 'Requested', ...policy }))
+      .toMatchObject({ committed: true, local: 'unconfirmed', id: null });
+    const rows = await service.listAdminAccountTokens();
+    expect(rows.slice(3)).toMatchObject(expected);
+    expect(rows.find((row) => row.isDefault)?.id).toBe(16);
+  });
+
+  it.each(['已在上游', '已在本地', '旧版账号默认值', '回读仍是旧值'])('已存在的完整值不能套用创建限制（%s）', async (scenario) => {
+    const old = { name: 'first', key: scenario === '已在本地' ? other : 'sk-old-SYNTHETIC', enabled: true };
+    if (scenario === '旧版账号默认值') await database.db.update(database.schema.accounts).set({ apiToken: old.key }).run();
+    beforeCreation(scenario === '已在上游' || scenario === '回读仍是旧值' ? [old] : [], false);
+    upstream.createApiToken.mockResolvedValueOnce({ key: old.key.slice(3) });
+    upstream.getApiTokens.mockResolvedValueOnce(scenario === '回读仍是旧值' ? [old] : []);
+    expect(await service.createAdminUpstreamToken({ ...owner, name: 'Requested', enabled: false, modelAllowlist: ['picked'] }))
+      .toMatchObject({ committed: true, local: 'unconfirmed', id: null });
+    const rows = await service.listAdminAccountTokens();
+    expect(rows).toHaveLength(scenario === '回读仍是旧值' ? 4 : 3);
+    expect(rows.find((row) => row.id === 16)).toMatchObject({ name: 'first', enabled: true, isDefault: true });
+    expect(rows.some((row) => row.modelAllowlist || row.name === 'Requested')).toBe(false);
+    if (scenario === '旧版账号默认值') expect((await readOwner()).apiToken).toBe(old.key);
+  });
+
+  it.each(['站点', '身份', '会话'])('创建后回读期间更换%s，不向新连接写入完整回执和策略', async (change) => {
+    const { db, schema } = database;
+    beforeCreation();
+    upstream.createApiToken.mockResolvedValueOnce({ key: 'sk-created-SYNTHETIC' });
+    upstream.getApiTokens.mockImplementationOnce(async () => {
+      if (change === '站点') await db.update(schema.sites).set({ url: 'https://changed.example.test' }).run();
+      else await db.update(schema.accounts).set(change === '身份' ? { identityRevision: 4 } : { accessToken: 'replacement' }).run();
+      return [];
+    });
+    expect(await service.createAdminUpstreamToken({ ...owner, name: 'Requested', enabled: false }))
+      .toMatchObject({ committed: true, local: 'unconfirmed', id: null });
+    expect(await db.select().from(schema.accountTokens).all()).toHaveLength(3);
+  });
+
   it('完整值优先于同名掩码，旧占位的停用选择和模型范围不转移', async () => {
     const label = { name: 'Requested', group: 'team' };
     const pending = await service.saveAdminAccountToken({ ...owner, ...label, token: 'sk-old***tail', enabled: false, modelAllowlist: ['old'] });

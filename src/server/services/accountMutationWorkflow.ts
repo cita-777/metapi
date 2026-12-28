@@ -5,7 +5,6 @@ import {
   ensureDefaultTokenForAccount,
   syncTokensFromUpstream,
   withAccountTokenSyncLock,
-  type NewAccountTokenOptions,
   type UpstreamApiToken,
 } from './accountTokenService.js';
 import {
@@ -25,7 +24,6 @@ export async function rebuildRoutesBestEffort(): Promise<boolean> {
 export async function convergeAccountMutation(input: {
   accountId: number;
   expectedIdentityRevision?: number;
-  newTokenOptions?: NewAccountTokenOptions;
   /** 调用方已经持有 `withAccountTokenSyncLock`。 */
   holdsTokenSyncLock?: boolean;
   preferredApiToken?: string | null;
@@ -93,10 +91,10 @@ export async function convergeAccountMutation(input: {
     if (input.ensurePreferredTokenBeforeSync) await ensurePreferredToken();
     if (upstreamTokens?.length) {
       const tokenSync = await runStep('syncTokensFromUpstream', () => {
-        if (expectedIdentityRevision === undefined && !input.newTokenOptions) {
+        if (expectedIdentityRevision === undefined) {
           return syncTokensFromUpstream(input.accountId, upstreamTokens);
         }
-        return syncTokensFromUpstream(input.accountId, upstreamTokens, expectedIdentityRevision, input.newTokenOptions);
+        return syncTokensFromUpstream(input.accountId, upstreamTokens, expectedIdentityRevision);
       });
       if (tokenSync) {
         result.tokenSync = tokenSync;

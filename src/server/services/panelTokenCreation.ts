@@ -3,10 +3,10 @@ import { db, schema } from '../db/index.js';
 import { withTimeout } from '../shared/async.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { getProxyUrlFromExtraConfig, resolvePlatformUserId } from './accountExtraConfig.js';
-import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
+import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
 import type { ApiTokenInfo, CreateApiTokenOptions, PlatformAdapter } from './platforms/base.js';
 import { withAccountProxyOverride } from './siteProxy.js';
-import { matchesSiteSnapshot } from './siteWriteScope.js';
+import { matchesSiteSnapshot, requireUnchangedSite } from './siteWriteScope.js';
 
 type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
@@ -15,6 +15,23 @@ type Site = typeof schema.sites.$inferSelect;
 export type PanelTokenEvidence =
   | { returnedKey: string; previousTokens?: ApiTokenInfo[] }
   | { previousKeys: string[] | null };
+
+function samePanelAccount(current: Account, account: Account) {
+  return current.siteId === account.siteId && current.identityRevision === account.identityRevision
+    && current.status === account.status && current.accessToken === account.accessToken
+    && getProxyUrlFromExtraConfig(current.extraConfig) === getProxyUrlFromExtraConfig(account.extraConfig)
+    && resolvePlatformUserId(current.extraConfig, current.username) === resolvePlatformUserId(account.extraConfig, account.username);
+}
+
+/** 清单和完整创建回执都只属于发起请求时的站点与连接。 */
+export function withPanelTokenOwner<T>(account: Account, site: Site, save: (tx: typeof db, current: Account) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx: typeof db) => {
+    await requireUnchangedSite(tx, site, site.status);
+    const current = await lockAccountIdentity(tx, account.id, account.identityRevision);
+    if (current.siteId !== site.id || !samePanelAccount(current, account)) throw new AccountUpdateConflictError('连接身份已变更，请重新读取');
+    return save(tx, current);
+  });
+}
 
 export async function createPanelToken(
   account: Account, site: Site, adapter: PlatformAdapter, options: CreateApiTokenOptions,
@@ -34,9 +51,7 @@ export async function createPanelToken(
   const current = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id)).where(eq(schema.accounts.id, account.id)).get();
   if (!current || !matchesSiteSnapshot(current.sites, site) || current.sites.status !== site.status
-    || current.accounts.identityRevision !== account.identityRevision || current.accounts.accessToken !== account.accessToken
-    || current.accounts.status !== account.status || getProxyUrlFromExtraConfig(current.accounts.extraConfig) !== proxy
-    || resolvePlatformUserId(current.accounts.extraConfig, current.accounts.username) !== userId) {
+    || !samePanelAccount(current.accounts, account)) {
     throw new AccountUpdateConflictError('创建前连接或站点已变更，未提交创建请求');
   }
   const result = await withAccountProxyOverride(proxy,
