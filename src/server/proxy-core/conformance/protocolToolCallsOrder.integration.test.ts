@@ -35,12 +35,13 @@ function history(format: DownstreamFormat) {
     { role: 'tool', tool_call_id: 'old', content: 'ok' }, user] };
 }
 
-async function replay(downstream: DownstreamFormat, source: 'gemini' | 'messages' | 'responses',
+async function replay(downstream: DownstreamFormat, source: DownstreamFormat,
   upstream: unknown[] | Record<string, unknown>, body = source === 'gemini' ? history(downstream) : {}) {
   const stream = Array.isArray(upstream);
-  const platform = { messages: 'claude', gemini: 'gemini', responses: 'openai' }[source];
+  const platform = { chat: 'gemini', messages: 'claude', gemini: 'gemini', responses: 'openai' }[source];
   const result = await harness.replay({ downstream, platform, upstream, stream, body });
-  expect(result.paths).toEqual([downstreamPath(source, 'matrix-answer', stream).split('?')[0]]);
+  const path = source === 'chat' ? '/v1beta/openai/chat/completions' : downstreamPath(source, 'matrix-answer', stream).split('?')[0];
+  expect(result.paths).toEqual([path]);
   return result;
 }
 
@@ -71,6 +72,31 @@ function responseOutput(events: ReturnType<typeof sseData>) {
   }
   return output;
 }
+
+it('Chat 转 Responses 时迟到的工具 ID 补全同一个调用，代理正常收尾', async () => {
+  const { raw, log } = await replay('responses', 'chat', [
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, type: 'function', function: { name: 'read', arguments: '{"q":' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_real', function: { arguments: '"x"}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+  ]);
+  expect(raw).not.toContain('Incomplete upstream tool input');
+  expect(log).toMatchObject({ status: 'success', terminationReason: 'completed' });
+  const events = sseData(raw);
+  const added = events.filter((e) => e.type === 'response.output_item.added');
+  expect(added).toHaveLength(1);
+  const id = added[0].item.id;
+  const item = { id, type: 'function_call', name: 'read', call_id: 'call_real', arguments: '{"q":"x"}' };
+  expect(events.filter((e) => e.type?.startsWith('response.function_call_arguments.'))).toMatchObject([
+    { type: 'response.function_call_arguments.delta', output_index: 0, item_id: id, delta: '{"q":' },
+    { type: 'response.function_call_arguments.delta', output_index: 0, item_id: id, call_id: item.call_id, delta: '"x"}' },
+    { type: 'response.function_call_arguments.done', output_index: 0, item_id: id, call_id: item.call_id, arguments: item.arguments },
+  ]);
+  expect(events.slice(-3)).toMatchObject([
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: { output: [item] } },
+    '[DONE]',
+  ]);
+});
 
 it.each([{}, call.args])('Responses 保留 Gemini 调用的原始 ID，流式参数与整包一致 %j', async (args) => {
   const functionCall = { ...call, id: 'opaque-id', args };

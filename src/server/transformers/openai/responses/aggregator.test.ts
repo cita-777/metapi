@@ -135,6 +135,83 @@ describe('serializeConvertedResponsesEvents', () => {
     if (status === 'failed') expect(events.some((event) => event.type === 'response.function_call_arguments.done')).toBe(false);
   });
 
+  it.each([
+    { first: {}, later: { item_id: 'fc_real', call_id: 'call_real' } },
+    { first: { call_id: 'call_real' }, later: { item_id: 'fc_real' } },
+    { first: { item_id: 'fc_real' }, later: { call_id: 'call_real' } },
+  ])('原生函数参数从 $first 补齐 $later 时沿用已声明的输出项', ({ first, later }) => {
+    const delta = 'response.function_call_arguments.delta';
+    const events = aggregateNative([
+      { type: delta, output_index: 0, ...first, delta: '{"q":' },
+      { type: delta, output_index: 0, ...later, delta: '"x"}' },
+      { type: 'response.function_call_arguments.done', item_id: 'fc_real' },
+      { type: 'response.completed', response: { output: [{ type: 'function_call', id: 'fc_real', call_id: 'call_real' }] } },
+    ]);
+    const id = (events[0].item as { id: string }).id;
+    const position = { output_index: 0, item_id: id, call_id: 'call_real' };
+    const item = { type: 'function_call', id, call_id: 'call_real', arguments: '{"q":"x"}' };
+    expect(events).toMatchObject([
+      { type: 'response.output_item.added', output_index: 0, item: { id: expect.any(String) } },
+      { type: delta, output_index: 0, item_id: id, delta: '{"q":' },
+      { type: delta, ...position, delta: '"x"}' },
+      { type: 'response.function_call_arguments.done', ...position, arguments: item.arguments },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+  });
+
+  it.each([
+    { type: 'custom_tool_call', update: 'custom_tool_call_input.delta', expected: { input: 'AB' } },
+    { type: 'reasoning', update: 'reasoning_summary_text.delta', expected: { summary: [{ text: 'AB' }] } },
+    { type: 'image_generation_call', update: 'image_generation_call.partial_image',
+      expected: { partial_images: [{ partial_image_b64: 'A' }, { partial_image_b64: 'B' }] } },
+  ])('稀疏 $type 迟到的 item_id 能单独定位已声明的输出项', ({ type, update, expected }) => {
+    const event = 'response.' + update;
+    const part = (text: string) => type === 'image_generation_call' ? { partial_image_b64: text } : { delta: text };
+    const events = aggregateNative([
+      { type: event, output_index: 0, ...part('A') },
+      { type: event, output_index: 0, item_id: 'late', ...part('B') },
+      { type: 'response.output_item.done', item_id: 'late', item: { type, id: 'late' } },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    const id = (events[0].item as { id: string }).id;
+    const item = { type, id, ...expected };
+    expect(events.filter((e) => e.type === 'response.output_item.added')).toHaveLength(1);
+    expect(events.filter((e) => e.type === event).map((e) => e.item_id)).toEqual([id, id]);
+    expect(events.slice(-2)).toMatchObject([
+      { type: 'response.output_item.done', output_index: 0, item_id: id, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+  });
+
+  it.each(['item_id', 'call_id'])('同一下标的两个显式 %s 不同，参数分别归入原调用', (field) => {
+    const type = 'response.function_call_arguments.delta';
+    const first = field === 'item_id' ? 'fc_0' : 'call_0';
+    const events = aggregateNative([
+      { type, output_index: 0, [field]: first, delta: '{"a":' },
+      { type, output_index: 0, [field]: 'second', delta: '{"b":' },
+      { type, [field]: first, delta: '1}' },
+      { type, output_index: 0, delta: '2}' },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.filter((e) => e.type === type).map((e) => e.output_index)).toEqual([0, 1, 0, 1]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [{ arguments: '{"a":1}' }, { arguments: '{"b":2}' }] } });
+  });
+
+  it('其他项生成的 call_id 不会截走上游同名调用的参数', () => {
+    const type = 'response.function_call_arguments.delta';
+    const events = aggregateNative([
+      { type, output_index: 0, delta: '{"a":' },
+      { type, output_index: 1, item_id: 'fc_other', call_id: 'call_0', delta: '{"b":2}' },
+      { type, output_index: 0, call_id: 'call_real', delta: '1}' },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [
+      { id: 'fc_0', call_id: 'call_real', arguments: '{"a":1}' },
+      { id: 'fc_other', call_id: 'call_0', arguments: '{"b":2}' },
+    ] } });
+  });
+
   it('原生自定义工具的空对象是原文，只有 item_id 的增量仍保留 call_id', () => {
     const item = { type: 'custom_tool_call', id: 'ct_one', call_id: 'call_one', name: 'patch', input: '{}' };
     const events = aggregateNative([
@@ -267,6 +344,51 @@ describe('serializeConvertedResponsesEvents', () => {
     expect(events.at(-1)).toMatchObject({ response: { output: [
       { id: 'msg_0', content: [{ text: 'A' }] }, { id: 'b', content: [{ text: 'B' }] },
       { ...first, [field]: '{"a":1}' }, { ...second, [field]: '{"b":2}' },
+    ] } });
+  });
+
+  it('重排后第二个函数的无 ID 首片不能发给占用该下标的第一个函数', () => {
+    const type = 'response.function_call_arguments.delta';
+    const first = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'first' };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'B' },
+      { type: 'response.output_item.added', output_index: 1, item: first },
+      { type, output_index: 2, delta: '{"x":' },
+      { type: 'response.output_text.done', item_id: 'b', text: 'B' },
+      { type, output_index: 2, item_id: 'fc_2', call_id: 'call_2', delta: '"1"}' },
+      { type, output_index: 1, delta: '{"a":1}' },
+      { type: 'response.completed', response: { output: [{ type: 'function_call', id: 'fc_2' }] } },
+    ]);
+    expect(events.filter((e) => e.type === type)).toMatchObject([
+      { output_index: 3, item_id: 'fc_3', call_id: 'call_3', delta: '{"x":' },
+      { output_index: 3, item_id: 'fc_3', call_id: 'call_2', delta: '"1"}' },
+      { output_index: 2, item_id: first.id, call_id: first.call_id, delta: '{"a":1}' },
+    ]);
+    expect(events.filter((e) => e.type === 'response.function_call_arguments.done')).toMatchObject([
+      { output_index: 2, item_id: first.id, call_id: first.call_id, arguments: '{"a":1}' },
+      { output_index: 3, item_id: 'fc_3', call_id: 'call_2', arguments: '{"x":"1"}' },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [
+      { id: 'msg_0' }, { id: 'b' }, { ...first, arguments: '{"a":1}' },
+      { type: 'function_call', id: 'fc_3', call_id: 'call_2', arguments: '{"x":"1"}' },
+    ] } });
+  });
+
+  it.each([false, true])('终帧补全重排后的匿名函数，仅显式下标经过上游映射，显式下标=%s', (indexed) => {
+    const type = 'response.function_call_arguments.delta';
+    const first = { type: 'function_call', arguments: '{"a":1}' };
+    const second = { type: 'function_call', arguments: '{"b":2}' };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'A' },
+      { type, output_index: 0, delta: '{"a":' },
+      { type, output_index: 1, delta: '{"b":' },
+      { type: 'response.completed', response: { output: indexed
+        ? [{ ...second, output_index: 1 }, { ...first, output_index: 0 }]
+        : [{ type: 'message', id: 'msg' }, first, second] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [
+      { id: 'msg' }, { id: 'fc_1', arguments: '{"a":1}' }, { id: 'fc_2', arguments: '{"b":2}' },
     ] } });
   });
 
