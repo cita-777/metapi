@@ -1075,6 +1075,8 @@ type RouteMatchCacheSnapshot = {
   match: RouteMatch;
 };
 
+// 缓存失效时，先前已读到旧行的请求可能仍在等待其他查询完成。
+let routeCacheGeneration = 0;
 let routeCacheSnapshot: RouteCacheSnapshot = {
   loadedAt: 0,
   routes: [],
@@ -1096,6 +1098,7 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<EnabledRoute[]> {
     return routeCacheSnapshot.routes;
   }
 
+  const generation = routeCacheGeneration;
   // 随路由缓存通道是否存在。停用、冷却等只影响通道资格，不能改变路由优先级。
   const rawRoutes: Array<{ route: typeof schema.tokenRoutes.$inferSelect; hasChannels: boolean }> = await db.select({
     route: schema.tokenRoutes,
@@ -1122,10 +1125,7 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<EnabledRoute[]> {
     routeMode: normalizeTokenRouteMode(route.routeMode),
     sourceRouteIds: Array.from(new Set(sourceIdsByRouteId.get(route.id) ?? [])),
   }));
-  routeCacheSnapshot = {
-    loadedAt: nowMs,
-    routes,
-  };
+  if (generation === routeCacheGeneration) routeCacheSnapshot = { loadedAt: nowMs, routes };
   return routes;
 }
 
@@ -1134,6 +1134,7 @@ async function loadRouteMatches(
   routes: RouteRow[], enabledRoutes: RouteRow[], reloadChannels = false,
 ): Promise<Map<number, RouteMatch>> {
   const nowMs = Date.now();
+  const generation = routeCacheGeneration;
   const matches = new Map<number, RouteMatch>();
   const pending = routes.filter((route) => {
     const cached = routeMatchCache.get(route.id);
@@ -1233,7 +1234,10 @@ async function loadRouteMatches(
     const configuredSourceModels = channelRows.flatMap(({ route_channels: channel }) =>
       channel.enabled && channel.sourceModel ? [normalizeChannelSourceModel(channel.sourceModel)] : []);
     const match = { route, channels: mapped, configuredSourceModels };
-    routeMatchCache.set(route.id, { loadedAt: nowMs, match });
+    // 旧的来源列表也可能在失效后才进入本次查询，尤其是引用精确路由的群组。
+    if (generation === routeCacheGeneration && enabledRoutes === routeCacheSnapshot.routes) {
+      routeMatchCache.set(route.id, { loadedAt: nowMs, match });
+    }
     matches.set(route.id, match);
   }
   return matches;
@@ -1277,11 +1281,13 @@ function clearStableFirstCachesForRoute(routeId: number): void {
 
 function invalidateRouteScopedCache(routeId: number): void {
   if (!Number.isFinite(routeId) || routeId <= 0) return;
+  routeCacheGeneration++;
   routeMatchCache.delete(routeId);
   clearStableFirstCachesForRoute(routeId);
 }
 
 export function invalidateTokenRouterCache(): void {
+  routeCacheGeneration++;
   routeCacheSnapshot = {
     loadedAt: 0,
     routes: [],

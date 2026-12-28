@@ -4,7 +4,6 @@ import { isSiteDisabled } from '../shared/siteStatus.js';
 import { withTimeout } from '../shared/async.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { resolveNewRouteRouting } from './routeRoutingPreset.js';
-import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
 import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
@@ -14,7 +13,6 @@ import { db, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import { getAdapter } from './platforms/index.js';
 import {
-  ACCOUNT_TOKEN_VALUE_STATUS_READY,
   ensureDefaultTokenForAccount,
   getPreferredAccountToken,
   isMaskedPendingAccountToken,
@@ -33,7 +31,9 @@ import {
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
 import { invalidateTokenRouterCache, normalizeModelAlias } from './tokenRouter.js';
-import { getBlockedBrandRules, isModelBlockedByBrand } from './brandMatcher.js';
+import {
+  activeRouteOwner, isEligibleRouteToken, loadRouteModelFilter, loadRouteTokenAvailability,
+} from './routeCandidateEligibility.js';
 import { config } from '../config.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { clearAllRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
@@ -1405,67 +1405,16 @@ async function deleteUnusedExactRoute(routeId: number, modelName: string, ownerD
 export async function rebuildTokenRoutesFromAvailability(
   options: RebuildTokenRoutesOptions = {},
 ) {
-  const tokenRows = await db.select().from(schema.tokenModelAvailability)
-    .innerJoin(schema.accountTokens, eq(schema.tokenModelAvailability.tokenId, schema.accountTokens.id))
-    .innerJoin(schema.accounts, eq(schema.accountTokens.accountId, schema.accounts.id))
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(
-      and(
-        eq(schema.tokenModelAvailability.available, true),
-        eq(schema.accountTokens.enabled, true),
-        eq(schema.accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
-        eq(schema.accounts.status, 'active'),
-        eq(schema.sites.status, 'active'),
-      ),
-    )
-    .all();
-  const usableTokenRows = tokenRows.filter((row) => (
-    isUsableAccountToken(row.account_tokens)
-    && requiresManagedAccountTokens(row.accounts)
-  ));
+  const tokenRows = await loadRouteTokenAvailability(db);
+  const usableTokenRows = tokenRows.filter((row) => isEligibleRouteToken(row));
 
   const accountRows = await db.select().from(schema.modelAvailability)
     .innerJoin(schema.accounts, eq(schema.modelAvailability.accountId, schema.accounts.id))
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(
-      and(
-        eq(schema.modelAvailability.available, true),
-        eq(schema.accounts.status, 'active'),
-        eq(schema.sites.status, 'active'),
-      ),
-    )
+    .where(and(eq(schema.modelAvailability.available, true), activeRouteOwner()))
     .all();
 
-  // Load site-level disabled models
-  const disabledModelRows = await db.select().from(schema.siteDisabledModels).all();
-  const disabledModelsBySite = new Map<number, Set<string>>();
-  for (const row of disabledModelRows) {
-    const disabled = disabledModelsBySite.get(row.siteId);
-    const model = row.modelName.toLowerCase();
-    if (disabled) disabled.add(model);
-    else disabledModelsBySite.set(row.siteId, new Set([model]));
-  }
-
-  function isModelDisabledForSite(siteId: number, modelName: string): boolean {
-    const disabled = disabledModelsBySite.get(siteId);
-    return !!disabled && disabled.has(modelName.toLowerCase());
-  }
-
-  // Load global brand filter
-  const blockedBrandRules = getBlockedBrandRules(config.globalBlockedBrands);
-
-  // Load global allowed models whitelist
-  const globalAllowedModels = new Set(
-    config.globalAllowedModels.map((m) => m.toLowerCase().trim()).filter(Boolean),
-  );
-
-  function isModelAllowedByWhitelist(modelName: string): boolean {
-    // If whitelist is empty, allow all models (backward compatible)
-    if (globalAllowedModels.size === 0) return true;
-    // Check if model is in whitelist (case-insensitive)
-    return globalAllowedModels.has(modelName.toLowerCase().trim());
-  }
-
+  const isModelAllowed = await loadRouteModelFilter(db);
   const enabledOauthRouteUnits = await listEnabledOauthRouteUnitsWithMembers();
   const routeUnitByAccountId = new Map<number, {
     routeUnitId: number;
@@ -1509,10 +1458,7 @@ export async function rebuildTokenRoutesFromAvailability(
     oauthRouteUnitId: number | null = null,
   ) => {
     const modelName = (modelNameRaw || '').trim();
-    if (!modelName) return;
-    if (!isModelAllowedByWhitelist(modelName)) return;
-    if (isModelDisabledForSite(siteId, modelName)) return;
-    if (blockedBrandRules.length > 0 && isModelBlockedByBrand(modelName, blockedBrandRules)) return;
+    if (!isModelAllowed(siteId, modelName)) return;
     const candidate = { accountId, tokenId, oauthRouteUnitId };
     const key = buildCandidateKey(candidate);
     const candidates = modelCandidates.get(modelName);
@@ -1521,8 +1467,6 @@ export async function rebuildTokenRoutesFromAvailability(
   };
 
   for (const row of usableTokenRows) {
-    if (!isAccountTokenCurrentIdentity(row.account_tokens, row.accounts)) continue;
-    if (!isAccountTokenModelAllowed(row.account_tokens.modelAllowlist, row.token_model_availability.modelName)) continue;
     addModelCandidate(row.token_model_availability.modelName, row.accounts.id, row.account_tokens.id, row.accounts.siteId);
   }
 
