@@ -4,6 +4,7 @@ import type { AccountVerificationFailureReason } from '../accountVerificationDia
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { parseFiniteNumber } from '../../shared/numbers.js';
+import { asRecordOrEmpty, asTrimmedString } from '../../shared/values.js';
 import { withSiteProxyRequestInit, withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from '../siteProxy.js';
 
 export interface CheckinResult {
@@ -115,7 +116,7 @@ export interface ApiTokenInfo {
   tokenGroup?: string | null;
 }
 
-/** 仅供本次换绑核对，未明确确认的列表不能用来推断缺失。 */
+/** 仅供本次换绑或创建核对，未明确确认的列表不能用来推断缺失。 */
 export type ApiTokenListObserver = (tokens: ApiTokenInfo[], canConfirmAbsence: boolean) => void;
 
 export interface TokenVerificationOptions {
@@ -156,6 +157,15 @@ export type CreateApiTokenResult = boolean | { key: string; hash?: string };
 /** 仅当适配器明确确认未创建时，才允许释放本次操作的登记。 */
 export class ApiTokenCreationError extends Error {
   constructor(readonly outcome: 'not_created' | 'unknown', message: string) { super(message); }
+}
+
+export function unconfirmedTokenCreation() {
+  return new ApiTokenCreationError('unknown', '未确认上游创建结果，请先同步核对，勿重复创建');
+}
+
+export function panelTokenReceipt(data: unknown): CreateApiTokenResult {
+  const key = asTrimmedString(asRecordOrEmpty(data).key);
+  return key && !isMaskedTokenValue(key) ? { key } : true;
 }
 
 export interface CreateApiTokenOptions {
@@ -352,6 +362,22 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     _platformUserId?: number,
   ): Promise<boolean> {
     return false;
+  }
+
+  /** 普通面板创建只发一次。断线、超时、服务异常或重定向都不能触发备用凭据或路径。 */
+  protected async submitPanelToken(url: string, headers: Record<string, string>, body: string) {
+    try {
+      const response = await this.fetchJsonResponse(url, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000), headers, body,
+      });
+      const { status, ok } = response;
+      const data = asRecordOrEmpty(await response.json().catch(() => null));
+      if (status >= 500 || status === 408 || status === 429
+        || (!ok && (data.success === true || data.code === 0))) throw unconfirmedTokenCreation();
+      return { status, ok, data };
+    } catch {
+      throw unconfirmedTokenCreation();
+    }
   }
 
   /** 需要同时判断 HTTP 状态与业务错误码时，由调用方读取一次响应体。 */

@@ -191,7 +191,7 @@ describe('resource identity operations', () => {
     const tokens = await database.db.select().from(database.schema.accountTokens).all();
     expect(tokens.find((entry) => entry.token === 'sk-new')).toMatchObject({ accountIdentityRevision: 2 });
     expect(tokens.some((entry) => entry.token === 'sk-stale')).toBe(false);
-    await tokenService.syncTokensFromUpstream(source.id, [{ key: 'sk-creating', name: 'creating' }], 2, { name: 'creating', modelAllowlist: '["gpt-limited"]', keepDisabled: false });
+    await tokenService.syncTokensFromUpstream(source.id, [{ key: 'sk-creating', name: 'creating' }], 2, { name: 'creating', modelAllowlist: '["gpt-limited"]', evidence: { returnedKey: 'sk-creating' }, enabled: false });
     const creating = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.token, 'sk-creating')).get();
     expect(creating).toMatchObject({ modelAllowlist: '["gpt-limited"]', enabled: false, isDefault: false });
   });

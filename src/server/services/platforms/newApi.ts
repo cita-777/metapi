@@ -22,12 +22,15 @@ import { formatLocalDate } from '../localTimeService.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import {
   BasePlatformAdapter,
+  panelTokenReceipt,
+  unconfirmedTokenCreation,
   selectApiTokenKey,
   type ApiTokenInfo,
   type ApiTokenListObserver,
   type BalanceInfo,
   type CheckinResult,
   type CreateApiTokenOptions,
+  type CreateApiTokenResult,
   type LoginResult,
   type SiteAnnouncement,
   type TokenVerificationOptions,
@@ -558,7 +561,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return result.data;
   }
 
-  /** 面板读取按实际内容识别验证页。写操作沿用原有凭据策略。 */
+  /** 面板读取按实际内容识别验证页。 */
   private fetchPanelJson<T>(accessToken: string, url: string, options?: UndiciRequestInit): Promise<T | null> {
     return isNewApiAccessToken(accessToken) || !options?.method || options.method === 'GET'
       ? this.fetchJsonRaw<T>(url, options)
@@ -1216,34 +1219,25 @@ export class NewApiAdapter extends BasePlatformAdapter {
     accessToken: string,
     platformUserId?: number,
     options?: CreateApiTokenOptions,
-  ): Promise<boolean> {
+  ): Promise<CreateApiTokenResult> {
     const payload = JSON.stringify(buildNewApiTokenPayload(options));
-    const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
-
-    try {
-      const res = await this.fetchPanelJson<any>(accessToken, `${baseUrl}/api/token/`, {
-        method: 'POST',
-        headers: this.authHeaders(accessToken, resolvedUserId || undefined),
-        body: payload,
-      });
-      if (res?.success) return true;
-    } catch {}
-
-    const cookieUserId = resolvedUserId || await this.probeUserIdByCookie(baseUrl, accessToken);
-    for (const cookie of this.buildCookieCandidates(accessToken)) {
-      try {
-        const headers: Record<string, string> = { Cookie: cookie };
-        this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/`, {
-          method: 'POST',
-          headers,
-          body: payload,
-        });
-        if (res?.success) return true;
-      } catch {}
+    const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
+    const cookies = this.buildCookieCandidates(accessToken);
+    let headers = this.authHeaders(accessToken, userId || undefined);
+    let cookieUserId = userId;
+    for (;;) {
+      const { ok, status, data } = await this.submitPanelToken(`${baseUrl}/api/token/`, headers, payload);
+      if (ok && data.success === true) return panelTokenReceipt(data.data);
+      if (ok && data.success !== false) throw unconfirmedTokenCreation();
+      // 部分旧面板只接受会话 Cookie，必须先收到明确的鉴权拒绝。
+      const rejected = status === 401 || status === 403
+        || (ok && this.isCookieSessionFailureMessage(newApiResponseMessage(data)));
+      const cookie = rejected && cookies.shift();
+      if (!cookie) return false;
+      cookieUserId ??= await this.probeUserIdByCookie(baseUrl, accessToken);
+      headers = { Cookie: cookie };
+      this.appendUserIdCompatibilityHeaders(headers, cookieUserId);
     }
-
-    return false;
   }
 
   async getUserGroups(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string[]> {

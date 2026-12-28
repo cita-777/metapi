@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { ApiTokenListObserver } from '../../services/platforms/base.js';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
@@ -9,6 +10,13 @@ const getApiTokenMock = vi.fn();
 const createApiTokenMock = vi.fn();
 const getUserGroupsMock = vi.fn();
 const deleteApiTokenMock = vi.fn();
+
+function emptyListBeforeCreation() {
+  getApiTokensMock.mockImplementationOnce(async (_url, _token, _userId, observe: ApiTokenListObserver) => {
+    observe([], true);
+    return [];
+  });
+}
 
 type AccountTokenServiceModule = typeof import('../../services/accountTokenService.js');
 
@@ -268,12 +276,14 @@ describe('account tokens sync routes with site status', () => {
   it('上游新建回执不能把首次读取时已无额度的记录启用', async () => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValue([{ key: 'fixture-new', name: 'new', enabled: false, unavailableReason: 'quota_exhausted' }]);
     const create = await app.inject({
       method: 'POST', url: '/api/account-tokens?view=management',
       payload: { accountId: account.id, name: 'new', enabled: true },
     });
-    expect(create.statusCode).toBe(200);
+    expect(create.statusCode).toBe(409);
+    expect(create.json()).toMatchObject({ committed: true, createdViaUpstream: true });
     expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled: false, isDefault: false }]);
   });
 
@@ -868,6 +878,7 @@ describe('account tokens sync routes with site status', () => {
     await db.insert(schema.accountTokens).values({
       accountId: account.id, token: 'sk-existing-default', name: 'Original', enabled: true, isDefault: true,
     }).run();
+    emptyListBeforeCreation();
     createApiTokenMock.mockImplementationOnce(async () => {
       await db.insert(schema.accountTokens).values({
         accountId: account.id, token: 'sk-independent-local', name: 'Requested', enabled: true, source: 'manual',
@@ -891,6 +902,7 @@ describe('account tokens sync routes with site status', () => {
   it('leaves ambiguous or masked upstream creations disabled', async () => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValueOnce([
       { name: 'Shared', key: 'sk-first-witness', enabled: true },
       { name: 'Shared', key: 'sk-second-witness', enabled: true },
@@ -902,9 +914,11 @@ describe('account tokens sync routes with site status', () => {
     const ambiguous = await create('Shared');
     expect(ambiguous.statusCode).toBe(409);
     expect(ambiguous.json()).toMatchObject({ success: false, committed: true, createdViaUpstream: true });
+    emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValueOnce([{ name: 'Masked', key: 'sk-mask***tail', enabled: true }]);
     const masked = await create('Masked');
-    expect(masked.statusCode, masked.body).toBe(200);
+    expect(masked.statusCode, masked.body).toBe(409);
+    expect(masked.json()).toMatchObject({ committed: true, createdViaUpstream: true });
     expect(masked.body).not.toContain('sk-mask');
     const tokens = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
     expect(tokens).toHaveLength(3);
@@ -918,13 +932,14 @@ describe('account tokens sync routes with site status', () => {
   ])('创建时 enabled=%s（%s），先读到打码的 Key，之后读到完整 Key 时 enabled=%s', async (requested, view, expected) => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     const masked = [{ name: 'Later', key: 'sk-mask***tail', enabled: true }];
     getApiTokensMock.mockResolvedValueOnce(masked);
     const created = await app.inject({
       method: 'POST', url: `/api/account-tokens${view}`,
       payload: { accountId: account.id, name: 'Later', enabled: requested },
     });
-    expect(created.statusCode, created.body).toBe(200);
+    expect(created.statusCode, created.body).toBe(requested ? 409 : 200);
     const id = created.json().id ?? created.json().token.id;
 
     const sync = async (tokens: unknown[]) => {
@@ -941,6 +956,7 @@ describe('account tokens sync routes with site status', () => {
   it('创建停用的令牌时，同步写入那一刻就记下停用；同时发现的其他令牌不受影响', async () => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     // 没有填名称时，站点上用的是 metapi。
     getApiTokensMock.mockResolvedValueOnce([
       { name: 'metapi', key: 'sk-mask***tail', enabled: true },
@@ -970,6 +986,7 @@ describe('account tokens sync routes with site status', () => {
   it.each([{ enabled: false }, { modelAllowlist: ['chosen'] }, {}])('新建令牌的选项 %o 只用在这个令牌上，同时发现的其他令牌按站点状态导入', async (options) => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValueOnce([
       { name: 'Other', key: 'sk-other-full', enabled: true },
       { name: 'Off', key: 'sk-off-full', enabled: false },
@@ -986,9 +1003,10 @@ describe('account tokens sync routes with site status', () => {
     ]);
   });
 
-  it.each([{ name: 'Wanted' }, {}])('站点列表里找不到新建的令牌（%o）时，本次新增的令牌都先停用，但不写入模型范围', async (requested) => {
+  it.each([{ name: 'Wanted' }, {}])('站点列表里找不到新建的令牌（%o）时，其他新发现的令牌沿用上游状态', async (requested) => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     const upstream = [
       { name: 'First', key: 'sk-first-full', enabled: true },
       { name: 'Second', key: 'sk-seco***tail', enabled: true },
@@ -1000,8 +1018,8 @@ describe('account tokens sync routes with site status', () => {
     });
     expect(created.statusCode).toBe(409);
     const expected = [
-      { name: 'First', enabled: false, modelAllowlist: null, source: 'sync' },
-      { name: 'Second', enabled: false, modelAllowlist: null, source: 'created_disabled' },
+      { name: 'First', enabled: true, modelAllowlist: null, source: 'sync' },
+      { name: 'Second', enabled: false, modelAllowlist: null, source: 'sync' },
     ];
     expect(await read()).toMatchObject(expected);
 
@@ -1179,6 +1197,7 @@ describe('account tokens sync routes with site status', () => {
     const upstream = [{ name: 'Fresh', key: 'sk-fresh-full-key', enabled: true }];
     getApiTokensMock.mockImplementation(async () => (createApiTokenMock.mock.calls.length ? upstream : []));
     let other: Promise<unknown> | undefined;
+    emptyListBeforeCreation();
     createApiTokenMock.mockImplementationOnce(async () => {
       other = app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` }).then((response) => response.json());
       // 让出执行机会：没有排队时，另一次同步会在这里先把新令牌导入。
@@ -1198,6 +1217,7 @@ describe('account tokens sync routes with site status', () => {
   it('creates token via upstream api and syncs into local store when manual token is omitted', async () => {
     const { account, site } = await seedAccount({ siteStatus: 'active' });
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValue([
       { name: 'created-from-upstream', key: 'sk-created-upstream-token', enabled: true },
     ]);
@@ -1212,6 +1232,7 @@ describe('account tokens sync routes with site status', () => {
     });
 
     expect(response.statusCode).toBe(200);
+    expect(response.body).not.toContain('sk-created-upstream-token');
     expect(response.json()).toMatchObject({
       success: true,
       createdViaUpstream: true,
@@ -1236,8 +1257,9 @@ describe('account tokens sync routes with site status', () => {
   it('passes token creation options to upstream adapter', async () => {
     const { account } = await seedAccount({ siteStatus: 'active' });
     createApiTokenMock.mockResolvedValue(true);
+    emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValue([
-      { name: 'custom-token', key: 'sk-created-upstream-token', enabled: true },
+      { name: 'custom-token', tokenGroup: 'vip', key: 'sk-created-upstream-token', enabled: true },
     ]);
 
     const response = await app.inject({
@@ -1255,6 +1277,7 @@ describe('account tokens sync routes with site status', () => {
     });
 
     expect(response.statusCode).toBe(200);
+    expect(response.body).not.toContain('sk-created-upstream-token');
     expect(createApiTokenMock).toHaveBeenCalledTimes(1);
     expect(createApiTokenMock.mock.calls[0][3]).toMatchObject({
       name: 'custom-token',

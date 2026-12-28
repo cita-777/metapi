@@ -11,7 +11,7 @@ import { invalidateTokenRouterCache } from '../../services/tokenRouter.js';
 import { parseTokenReassign } from '../../contracts/resourceIdentityPayloads.js';
 import { reassignAccountToken, ResourceIdentityError } from '../../services/accountIdentityService.js';
 import { isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } from '../../services/accountTokenModelPolicy.js';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../../db/index.js';
 import { exactTextMatch } from '../../db/textComparison.js';
 import { AccountUpdateConflictError } from '../../services/accountIdentityTransaction.js';
@@ -22,7 +22,6 @@ import {
   externalAccountTokenSource,
   insertManualAccountToken,
   isMaskedPendingAccountToken,
-  isReadyAccountToken,
   isMaskedTokenValue,
   listTokensWithRelations,
   normalizeTokenForDisplay,
@@ -38,7 +37,8 @@ import {
   AccountTokenSyncBusyError,
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
-import { DEFAULT_API_TOKEN_NAME } from '../../services/platforms/base.js';
+import { createPanelToken } from '../../services/panelTokenCreation.js';
+import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME } from '../../services/platforms/base.js';
 import {
   getProxyUrlFromExtraConfig,
   resolvePlatformUserId,
@@ -326,7 +326,7 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       `令牌同步超时（${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s）`,
     );
 
-    if (tokens.length === 0) {
+    if (tokens.length === 0 && !newTokenOptions) {
       const fallback = await withTimeout(
         () => withAccountProxyOverride(accountProxyUrl,
           () => adapter.getApiToken(row.sites.url, row.accounts.accessToken, platformUserId)),
@@ -661,42 +661,31 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       return reply.code(400).send({ success: false, message: 'modelLimitsEnabled 参数无效' });
     }
 
-    const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
     const name = asNonEmptyString(body.name);
     const group = asNonEmptyString(body.group);
     const managementView = request.query.view === 'management';
-    const needsReceipt = managementView || body.modelAllowlist !== undefined || body.enabled === false;
     const syncing = withAccountTokenSyncLock(account.id, async () => {
-      const createdViaUpstream = await withAccountProxyOverride(
-        getProxyUrlFromExtraConfig(account.extraConfig),
-        () => adapter.createApiToken(
-          site.url,
-          account.accessToken,
-          platformUserId,
-          {
-            name,
-            group,
-            unlimitedQuota,
-            remainQuota,
-            expiredTime,
-            allowIps: asNonEmptyString(body.allowIps),
-            modelLimitsEnabled,
-            modelLimits: asNonEmptyString(body.modelLimits),
-          },
-        ),
-      );
-      if (!createdViaUpstream) return null;
-      return syncAccountTokens(row, needsReceipt ? {
+      const evidence = await createPanelToken(account, site, adapter, {
+        name, group, unlimitedQuota, remainQuota, expiredTime,
+        allowIps: asNonEmptyString(body.allowIps), modelLimitsEnabled, modelLimits: asNonEmptyString(body.modelLimits),
+      });
+      if (!evidence) return null;
+      return syncAccountTokens(row, {
+        evidence,
         name: name ?? DEFAULT_API_TOKEN_NAME,
         group,
         modelAllowlist: serializeAccountTokenModelAllowlist(body.modelAllowlist ?? null),
-        keepDisabled: body.enabled === false,
-      } : undefined);
+        enabled: body.enabled !== false, isDefault: body.isDefault,
+      });
     });
     let syncResult: SyncExecutionResult | null;
     try {
       syncResult = await syncing;
     } catch (error) {
+      if (error instanceof AccountUpdateConflictError) return reply.code(409).send({ success: false, message: error.message });
+      if (error instanceof ApiTokenCreationError) {
+        return reply.code(502).send({ success: false, message: '未确认上游创建结果，请先同步核对，勿重复创建' });
+      }
       if (!(error instanceof AccountTokenSyncBusyError)) throw error;
       return reply.code(409).send({ success: false, message: '这个账号正在新建或同步令牌，本次没有新建，请稍后再试' });
     }
@@ -707,64 +696,38 @@ export async function accountTokensRoutes(app: FastifyInstance) {
 
     if (syncResult.status !== 'synced') {
       const message = syncResult.message || (syncResult.status === 'failed' ? '同步站点令牌失败' : '站点未返回可用令牌');
-      return reply.code(502).send(needsReceipt
-        ? { success: false, committed: true, createdViaUpstream: true, message: `${message}；上游已创建，请先同步核对，勿重复创建` }
-        : { success: false, message });
+      return reply.code(502).send({
+        success: false, committed: true, createdViaUpstream: true, message: `${message}；上游已创建，请先同步核对，勿重复创建`,
+      });
     }
 
     invalidateTokenRouterCache();
-    let createdToken: AccountTokenRow | undefined;
-    if (needsReceipt) {
-      // 只对本次同步事务实际插入的令牌应用创建指令。
-      const ids = syncResult.createdTokenIds ?? [];
-      const rows: AccountTokenRow[] = ids.length ? await db.select().from(schema.accountTokens).where(and(
-        inArray(schema.accountTokens.id, ids),
-        eq(schema.accountTokens.accountId, account.id),
-        eq(schema.accountTokens.accountIdentityRevision, account.identityRevision),
-        eq(schema.accountTokens.identityStatus, 'active'),
-      )).all() : [];
-      const matches = rows.filter((token) => (!body.name || token.name === body.name.trim())
-        && (!body.group || token.tokenGroup === body.group.trim()));
-      if (matches.length !== 1) {
-        return reply.code(409).send({
-          success: false, committed: true, createdViaUpstream: true,
-          message: '上游已创建，但无法唯一定位新令牌。请同步并核对后启用，勿重复创建。',
-        });
-      }
-      createdToken = matches[0];
-      if (isReadyAccountToken(createdToken) && createdToken.source !== ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED && body.enabled !== false) {
-        const updated = await db.update(schema.accountTokens).set({ enabled: true }).where(tokenVersionWhere(createdToken)).run();
-        if (updated.changes !== 1) {
-          return reply.code(409).send({ success: false, committed: true, createdViaUpstream: true, message: staleTokenMessage });
-        }
-        try {
-          if (body.isDefault) await setDefaultToken(createdToken.id);
-          else await repairDefaultToken(account.id);
-        } finally {
-          invalidateTokenRouterCache();
-        }
-      }
+    const ids = syncResult.createdTokenIds ?? [];
+    const createdToken: AccountTokenRow | undefined = ids.length === 1 ? await db.select().from(schema.accountTokens).where(and(
+      eq(schema.accountTokens.id, ids[0]),
+      eq(schema.accountTokens.accountId, account.id),
+      eq(schema.accountTokens.accountIdentityRevision, account.identityRevision),
+      eq(schema.accountTokens.identityStatus, 'active'),
+    )).get() : undefined;
+    if (!createdToken) {
+      return reply.code(409).send({
+        success: false, committed: true, createdViaUpstream: true,
+        message: '上游已创建，但无法唯一定位新令牌。请同步并核对后启用，勿重复创建。',
+      });
+    }
+    if (body.enabled !== false && !createdToken.enabled) {
+      return reply.code(409).send({
+        success: false, committed: true, createdViaUpstream: true, id: createdToken.id,
+        message: '上游已创建，但令牌尚不可用，未能启用或设为默认。请同步核对，勿重复创建。',
+      });
     }
     const coverageRefresh = await refreshCoverageForAccounts([account.id]);
-    if (managementView && createdToken) {
+    if (managementView) {
       return { ...managementTokenReceipt(createdToken), committed: true, createdViaUpstream: true, coverageRefresh };
     }
-    let token: AccountTokenRow | null;
-    if (createdToken) {
-      token = await db.select().from(schema.accountTokens).where(tokenVersionWhere(createdToken)).get() ?? null;
-      if (!token) return reply.code(409).send({ success: false, committed: true, createdViaUpstream: true, message: staleTokenMessage });
-    } else {
-      const tokens: AccountTokenRow[] = await db.select().from(schema.accountTokens)
-        .where(eq(schema.accountTokens.accountId, account.id)).all();
-      token = tokens.find((item) => item.isDefault) ?? tokens.at(-1) ?? null;
-    }
-
     return {
-      success: true,
-      createdViaUpstream: true,
-      ...syncResult,
-      coverageRefresh,
-      token,
+      success: true, committed: true, createdViaUpstream: true, ...syncResult, coverageRefresh,
+      token: { id: createdToken.id, accountId: account.id, revision: createdToken.revision, tokenMasked: maskToken(createdToken.token) },
     };
   });
 

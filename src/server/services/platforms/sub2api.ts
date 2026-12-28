@@ -11,6 +11,9 @@ import {
   requireBalanceNumber,
   ApiTokenInfo,
   type ApiTokenListObserver,
+  type CreateApiTokenResult,
+  panelTokenReceipt,
+  unconfirmedTokenCreation,
   selectApiTokenKey,
   BasePlatformAdapter,
   CheckinResult,
@@ -1024,7 +1027,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     accessToken: string,
     _platformUserId?: number,
     options?: CreateApiTokenOptions,
-  ): Promise<boolean> {
+  ): Promise<CreateApiTokenResult> {
     const normalizedBase = stripTrailingSlashes(baseUrl);
     const payload: Record<string, unknown> = {
       name: (options?.name || '').trim() || DEFAULT_API_TOKEN_NAME,
@@ -1047,17 +1050,13 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const endpoints = ['/api/v1/keys', '/api/v1/api-keys'];
     const headers = this.buildAuthHeader(accessToken);
     for (const endpoint of endpoints) {
-      try {
-        const res = await this.fetchJson<any>(`${normalizedBase}${endpoint}`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-        });
-        this.parseSub2ApiEnvelope<any>(res, endpoint);
-        return true;
-      } catch {}
+      const { ok, status, data } = await this.submitPanelToken(normalizedBase + endpoint, headers, JSON.stringify(payload));
+      if (status === 404 || status === 405) continue;
+      if (!ok) return false;
+      if (typeof data.code !== 'number' || (data.code === 0 && data.data === undefined)) throw unconfirmedTokenCreation();
+      if (data.code !== 0 || data.data === false || (isRecord(data.data) && data.data.success === false)) return false;
+      return panelTokenReceipt(data.data);
     }
-
     return false;
   }
 

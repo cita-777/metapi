@@ -6,6 +6,7 @@ import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTra
 import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import type { ApiTokenInfo } from './platforms/base.js';
+import type { PanelTokenEvidence } from './panelTokenCreation.js';
 import { getInsertedRowId, insertAndGetById } from '../db/insertHelpers.js';
 import { isApiKeyConnection } from './accountExtraConfig.js';
 
@@ -17,14 +18,16 @@ export type UpstreamApiToken = Pick<ApiTokenInfo, 'unavailableReason' | 'availab
 };
 
 /**
- * 刚在站点新建的令牌：按名称和分组找到它，先停用并写好模型范围，由调用方确认后再启用。
- * 同一次同步里发现的其他令牌按站点状态导入。`keepDisabled` 表示用户创建时选择停用，读到完整 Key 后也不启用。
+ * 通过创建回执或创建前的完整清单核对新令牌，在同一事务中应用用户选择。
+ * 同一次同步里发现的其他令牌按站点状态导入。用户选择停用时，读到完整 Key 后也不启用。
  */
 export type NewAccountTokenOptions = {
+  evidence: PanelTokenEvidence;
   name: string;
   group?: string;
   modelAllowlist: string | null;
-  keepDisabled: boolean;
+  enabled: boolean;
+  isDefault?: boolean;
 };
 
 type AccountTokenRow = typeof schema.accountTokens.$inferSelect;
@@ -112,7 +115,7 @@ function normalizeMaskedTokenForCompare(token: string | null | undefined): strin
   return normalizeTokenForDisplay(token).replace(/•/g, '*');
 }
 
-function hasVisibleTokenPart(token: string) {
+function hasVisibleTokenPart(token: string | null | undefined) {
   return /[^*]/.test(normalizeMaskedTokenForCompare(token).replace(/^sk-/i, ''));
 }
 
@@ -515,6 +518,32 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
   return currentDefault;
 }
 
+function identifyCreatedTokens(tokens: UpstreamApiToken[], requested: NewAccountTokenOptions) {
+  const { evidence, name, group } = requested;
+  if ('returnedKey' in evidence) {
+    const key = normalizeTokenForDisplay(evidence.returnedKey);
+    return { tokens, candidates: tokens.filter((token) => normalizeTokenForDisplay(token.key) === key) };
+  }
+  const matches = (token: UpstreamApiToken) => token.name?.trim() === name
+    && (!group || !token.tokenGroup?.trim() || token.tokenGroup.trim() === group);
+  const { previousKeys } = evidence;
+  if (!previousKeys) {
+    // 不能排除同名旧项，也不能把潜在的新项作为无限制的令牌启用。只同步无关项。
+    return { tokens: tokens.filter((token) => !matches(token)), candidates: [] };
+  }
+  const previous = new Set(previousKeys.map((key) => normalizeTokenForDisplay(key)));
+  const candidates = tokens.filter(matches).filter(({ key }) => {
+    if (!key?.trim()) return false;
+    if (!isMaskedTokenValue(key)) return !previous.has(normalizeTokenForDisplay(key));
+    return !previousKeys.some((value) => !hasVisibleTokenPart(key) || matchesMaskedTokenValue(value, key));
+  });
+  if (group && candidates.some((token) => !token.tokenGroup?.trim())) {
+    // 缺少分组的同名项也可能是刚创建的 Key，不能认领另一项或绕过停用与模型限制。
+    return { tokens: tokens.filter((token) => !candidates.includes(token)), candidates: [] };
+  }
+  return { tokens, candidates };
+}
+
 /** 站点复核和令牌导入共用调用方持有的连接身份锁。 */
 export async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
   const now = new Date().toISOString();
@@ -526,6 +555,9 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
   const existing: AccountTokenRow[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
 
   const insertedRows: AccountTokenRow[] = [];
+  let createdToken: AccountTokenRow | undefined;
+  const creation = newTokenOptions && identifyCreatedTokens(upstreamTokens, newTokenOptions);
+  if (creation) upstreamTokens = creation.tokens;
   const matchPendingToken = createPendingTokenMatcher(existing, upstreamTokens);
   const { complete, masked } = partitionUpstreamTokens(upstreamTokens);
   const exactKeys = new Set(complete.map(({ tokenValue }) => normalizeTokenForDisplay(tokenValue)));
@@ -644,6 +676,10 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       continue;
     }
 
+    // 同名新项无法区分时都暂不启用，不把任何一项的模型范围或默认选择套到其他项上。
+    const candidate = creation?.candidates.includes(upstream);
+    const selected = candidate && creation?.candidates.length === 1 ? newTokenOptions : undefined;
+    const allow = enabled && (!candidate || selected?.enabled === true);
     const inserted = await database.insert(schema.accountTokens)
       .values({
         accountId,
@@ -652,8 +688,9 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
         token: tokenValue,
         tokenGroup,
         valueStatus: nextValueStatus,
-        source: enabled ? 'sync' : ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
-        enabled: nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY && enabled,
+        source: allow ? 'sync' : ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
+        enabled: nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY && allow,
+        modelAllowlist: selected?.modelAllowlist,
         isDefault: false,
         createdAt: now,
         updatedAt: now,
@@ -666,6 +703,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
 
     existing.push(createdRow);
     insertedRows.push(createdRow);
+    if (selected) createdToken = createdRow;
     index++;
     if (nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING) {
       maskedPending++;
@@ -673,30 +711,17 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     }
   }
 
-  let createdTokenIds: number[] | undefined;
-  if (newTokenOptions) {
-    const { name, group, modelAllowlist, keepDisabled } = newTokenOptions;
-    const isRequested = (tokenName: string | null | undefined, tokenGroup: string | null) => (
-      tokenName?.trim() === name && (!group || group === tokenGroup)
-    );
-    // 站点列表里没有这个名称时，无法排除是哪一个：本次新增的都先停用，等用户核对，但不写模型范围，也不算作已找到。
-    const listed = upstreamTokens.some((token) => isRequested(token.name, normalizeTokenGroup(token.tokenGroup, token.name)));
-    const targets = listed ? insertedRows.filter((row) => isRequested(row.name, row.tokenGroup)) : insertedRows;
-    for (const row of targets) {
-      await database.update(schema.accountTokens).set({
-        ...(listed ? { modelAllowlist } : {}),
-        enabled: false,
-        ...(keepDisabled && isMaskedPendingAccountToken(row) ? { source: ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED } : {}),
-      }).where(eq(schema.accountTokens.id, row.id)).run();
-    }
-    createdTokenIds = listed ? targets.map((row) => row.id) : [];
+  let repaired: AccountTokenRow | null;
+  if (createdToken?.enabled && newTokenOptions?.isDefault) {
+    await setDefaultInTransaction(database, createdToken);
+    repaired = createdToken;
+  } else {
+    repaired = await repairDefaultTokenForDatabase(accountId, database);
   }
-
-  const repaired = await repairDefaultTokenForDatabase(accountId, database);
 
   return {
     created: insertedRows.length,
-    ...(createdTokenIds ? { createdTokenIds } : {}),
+    ...(newTokenOptions ? { createdTokenIds: createdToken ? [createdToken.id] : [] } : {}),
     updated,
     maskedPending,
     pendingTokenIds,

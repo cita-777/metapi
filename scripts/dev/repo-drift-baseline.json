@@ -213,13 +213,13 @@
       "any": 4
     },
     "src/server/services/platforms/newApi.ts": {
-      "any": 16
+      "any": 14
     },
     "src/server/services/platforms/sub2api.test.ts": {
       "any": 1
     },
     "src/server/services/platforms/sub2api.ts": {
-      "any": 26
+      "any": 24
     },
     "src/server/services/proxyFailureJudge.test.ts": {
       "any": 1

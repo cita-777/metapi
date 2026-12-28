@@ -15,8 +15,8 @@ import { reassignAccountToken, ResourceIdentityError } from './accountIdentitySe
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist, serializeAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import {
-  ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED, AccountTokenSyncBusyError, ensureDefaultTokenForAccount,
-  externalAccountTokenSource, insertManualAccountToken, isReadyAccountToken, type NewAccountTokenOptions,
+  AccountTokenSyncBusyError, ensureDefaultTokenForAccount,
+  externalAccountTokenSource, insertManualAccountToken, type NewAccountTokenOptions,
   isMaskedPendingAccountToken, isMaskedTokenValue, isUsableAccountToken, maskToken, normalizeTokenForDisplay,
   repairDefaultTokenForDatabase, resolveAccountTokenValueStatus, setDefaultInTransaction,
   syncTokensFromUpstreamInTransaction, tokenVersionWhere, updateManualAccountToken, withAccountTokenSyncLock,
@@ -25,6 +25,7 @@ import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { verifyModelKey } from './accountTokenVerification.js';
 import { KeyAdminError, parseKeyInput, readKeyData, readKeySecret, runKeyBatch, type SecretReadAccess } from './keyAdminAccess.js';
 import { createManagedModelKey, ManagedModelKeySaveError, requireModelKeyCreationOptions } from './managedModelKeyService.js';
+import { createPanelToken } from './panelTokenCreation.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type PlatformAdapter } from './platforms/base.js';
 import { refreshModelsForAccount } from './modelService.js';
 import { restoreOpenRouterToken } from './openRouterKeyManagement.js';
@@ -223,7 +224,7 @@ async function importAccountTokens(owner: TokenOwner, activeOnly: boolean) {
 type Creation = z.output<typeof upstreamTokenCreateSchema>;
 
 async function syncFromPanel(
-  account: Account, site: Site, adapter: PlatformAdapter, requested?: NewAccountTokenOptions & { isDefault?: boolean },
+  account: Account, site: Site, adapter: PlatformAdapter, requested?: NewAccountTokenOptions,
 ) {
   const userId = resolvePlatformUserId(account.extraConfig, account.username);
   const proxy = getProxyUrlFromExtraConfig(account.extraConfig);
@@ -232,7 +233,7 @@ async function syncFromPanel(
   ).catch(() => { throw new KeyAdminError('upstream_failed'); });
   let tokens = await read(() => adapter.getApiTokens(site.url, account.accessToken, userId));
   if (!tokens.length) {
-    const fallback = await read(() => adapter.getApiToken(site.url, account.accessToken, userId));
+    const fallback = requested ? null : await read(() => adapter.getApiToken(site.url, account.accessToken, userId));
     if (!fallback?.trim() || isMaskedTokenValue(fallback)) return {
       accountId: account.id, status: 'skipped' as const, reason: 'no_upstream_tokens' as const,
     };
@@ -246,15 +247,10 @@ async function syncFromPanel(
       || getProxyUrlFromExtraConfig(current.extraConfig) !== proxy
       || resolvePlatformUserId(current.extraConfig, current.username) !== userId) throw new KeyAdminError('conflict');
     const synced = await syncTokensFromUpstreamInTransaction(account.id, tokens, tx, current, requested);
-    // 导入时先停用可能匹配的新记录。只在唯一匹配、完整且上游可用时应用创建者的启用选择。
-    if (requested && !requested.keepDisabled && synced.createdTokenIds?.length === 1) {
-      const token: Token = await tx.select().from(schema.accountTokens)
+    if (requested?.enabled && synced.createdTokenIds?.length === 1) {
+      const token = await tx.select({ enabled: schema.accountTokens.enabled }).from(schema.accountTokens)
         .where(eq(schema.accountTokens.id, synced.createdTokenIds[0])).get();
-      if (isReadyAccountToken(token) && token.source !== ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED) {
-        await tx.update(schema.accountTokens).set({ enabled: true }).where(tokenVersionWhere(token)).run();
-        if (requested.isDefault) await setDefaultInTransaction(tx, token);
-        else await repairDefaultTokenForDatabase(current.id, tx);
-      }
+      if (!token?.enabled) return { ...synced, createdTokenIds: [] };
     }
     return synced;
   });
@@ -284,14 +280,13 @@ async function createUpstream(command: Creation) {
   }
 
   if (command.limitUsd !== undefined || command.creationId !== undefined) throw new KeyAdminError('invalid_input');
-  const userId = resolvePlatformUserId(account.extraConfig, account.username);
-  const created = await withAccountProxyOverride(proxy, () => adapter.createApiToken(site.url, account.accessToken, userId, {
+  const evidence = await createPanelToken(account, site, adapter, {
     name, group, unlimitedQuota, remainQuota, expiredTime, allowIps, modelLimitsEnabled, modelLimits,
-  }));
-  if (!created) throw new KeyAdminError('upstream_failed');
+  });
+  if (!evidence) throw new KeyAdminError('upstream_failed');
   // 上游已创建。即使读取、提交或唯一匹配失败，也只能提示单独同步核对。
   const synced = await syncFromPanel(account, site, adapter, {
-    name: name ?? DEFAULT_API_TOKEN_NAME, group, modelAllowlist, keepDisabled: enabled === false, isDefault,
+    evidence, name: name ?? DEFAULT_API_TOKEN_NAME, group, modelAllowlist, enabled: enabled !== false, isDefault,
   }).catch(() => null);
   return synced?.status === 'synced' && synced.createdTokenIds?.length === 1 ? synced.createdTokenIds[0] : null;
 }
