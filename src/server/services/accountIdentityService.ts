@@ -74,7 +74,7 @@ export async function changeAccountIdentity(accountId: number, input: AccountIde
       return { username: null, apiToken: input.accessToken, accessToken: '', platformUserId: input.platformUserId };
     }
     const result = await runWithSiteApiEndpointPool(target, (endpoint) =>
-      prepareAccountTokenVerification({ ...target, url: endpoint.baseUrl }, adapter, input.accessToken, input.platformUserId)
+      prepareAccountTokenVerification({ ...target, url: endpoint.baseUrl }, adapter, input.accessToken, input.platformUserId, input.platformUserId)
         .verifyReplacement())
       .catch((error: unknown) => {
         if (error instanceof AccountVerificationError) throw error;
@@ -95,6 +95,8 @@ export async function commitVerifiedAccountIdentity(
   source: typeof schema.accounts.$inferSelect,
   target: typeof schema.sites.$inferSelect,
   input: {
+    /** 锁等待可能跨过授权期限，此时整笔身份变更必须回滚。 */
+    assertAuthorizationCurrent?: () => void;
     managementPrincipal?: string;
     expectedRevision: number; operationKey: string; credentialMode: 'session' | 'apikey';
     accessToken: string; apiToken: string | null; username: string | null; platformUserId?: number;
@@ -114,6 +116,7 @@ export async function commitVerifiedAccountIdentity(
   const managed = usesManagementKey(target.platform);
   const result = await db.transaction(async (tx) => {
     await requireUnchangedSite(tx, target, 'active');
+    input.assertAuthorizationCurrent?.();
     const update = await tx.update(schema.accounts).set({
       siteId: target.id, username: input.username, accessToken: input.accessToken, apiToken: input.apiToken,
       status: input.status || (source.status === 'expired' ? 'active' : source.status),
@@ -142,6 +145,7 @@ export async function commitVerifiedAccountIdentity(
     }
     const committed: IdentityResult = { committed: true, resourceId: accountId, revision: nextRevision, quarantinedTokens: tokens.changes, disabledChannels: channels.changes, detachedOAuthUnits: units.changes, coverage: 'pending' };
     await tx.insert(schema.resourceIdentityOperations).values({ operationKey: input.operationKey, resourceType: 'account', resourceId: accountId, expectedRevision: input.expectedRevision, beforeIdentity: JSON.stringify(accountIdentity(source)), afterIdentity: JSON.stringify({ siteId: target.id, credentialMode: input.credentialMode, provider: input.oauthProvider ?? null, identityRevision: nextRevision }), result: JSON.stringify(committed) }).run();
+    input.assertAuthorizationCurrent?.();
     return committed;
   });
   clearModelContextLengthCache(buildAccountModelContextLengthScope(accountId));

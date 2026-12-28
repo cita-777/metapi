@@ -25,6 +25,7 @@ type AccountUpdateWorkflowInput = {
   preferredApiToken?: string | null;
   preferredApiTokenChosenByUser?: boolean;
   refreshModels: boolean;
+  refreshBalance?: boolean;
   preserveExpiredStatus?: boolean;
   allowInactiveModelRefresh?: boolean;
   reactivateAfterSuccessfulModelRefresh?: boolean;
@@ -119,6 +120,7 @@ export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInp
     ...(input.preferredApiTokenChosenByUser ? { preferredApiTokenChosenByUser: true } : {}),
     defaultTokenSource: 'manual',
     refreshModels: input.refreshModels,
+    ...(input.refreshBalance ? { refreshBalance: true, initializing: true } : {}),
     allowInactiveModelRefresh: input.allowInactiveModelRefresh,
     rebuildRoutes: false,
     continueOnError: input.continueOnError,
@@ -139,9 +141,7 @@ export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInp
 
   const shouldRebuildRoutes = !isExpiredApiKeyRecoveryFlow
     || convergence.modelRefreshResult?.status === 'success';
-  if (shouldRebuildRoutes) {
-    await rebuildRoutesBestEffort();
-  }
+  const rebuiltRoutes = shouldRebuildRoutes && await rebuildRoutesBestEffort();
 
   const account: typeof schema.accounts.$inferSelect | undefined = await db.select()
     .from(schema.accounts)
@@ -152,6 +152,6 @@ export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInp
 
   return {
     account,
-    convergence,
+    convergence: { ...convergence, rebuiltRoutes },
   };
 }

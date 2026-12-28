@@ -301,22 +301,26 @@ export async function replaceSiteDisabledModels(id: number, models: string[], or
 }
 
 async function propagateSiteStatus(tx: typeof db, siteId: number, status: SiteStatus) {
+  // 整站开关已持有站点锁。授权宿主及带旧授权记录的共享站点不级联账号开关。
+  const site = await lockSiteForWrite(tx, siteId);
+  if (!site || findOauthProviderForSite(site) || await siteHasOAuthAccounts(siteId, tx)) return false;
   await tx.update(schema.accounts)
     .set({ status, updatedAt: new Date().toISOString() })
     .where(and(eq(schema.accounts.siteId, siteId), status === 'disabled' ? undefined : eq(schema.accounts.status, 'disabled')))
     .run();
+  return true;
 }
 
 async function logSiteStatusChange(siteId: number, siteName: string, status: SiteStatus, { accountsUnchanged = false } = {}) {
   const disabled = status === 'disabled';
-  const enabledMessage = accountsUnchanged
-    ? `${siteName} 已启用，关联账号状态不变`
-    : `${siteName} 已启用，关联禁用账号已恢复为活跃`;
+  const message = accountsUnchanged
+    ? disabled ? `${siteName} 已禁用，关联账号状态不变` : `${siteName} 已启用，关联账号状态不变`
+    : disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : `${siteName} 已启用，关联禁用账号已恢复为活跃`;
   try {
     await writeSite((tx) => tx.insert(schema.events).values({
       type: 'status',
       title: disabled ? '站点已禁用' : '站点已启用',
-      message: disabled ? `${siteName} 已禁用，关联账号已全部置为禁用` : enabledMessage,
+      message,
       level: disabled ? 'warning' : 'info',
       relatedId: siteId,
       relatedType: 'site',
@@ -328,7 +332,11 @@ async function logSiteStatusChange(siteId: number, siteName: string, status: Sit
 }
 
 /** 恢复授权宿主只修改站点开关。账号可能在站点停用前就已单独停用。 */
-export async function restoreOauthProviderSite(id: number): Promise<SiteResult<{ id: number }>> {
+export function restoreOauthProviderSite(id: number) {
+  return setOauthProviderSiteStatus(id, 'active');
+}
+
+export async function setOauthProviderSiteStatus(id: number, status: SiteStatus): Promise<SiteResult<{ id: number; status: SiteStatus }>> {
   const result = await writeSite(async (tx) => {
     const sites = schema.sites;
     const query = tx.select({ name: sites.name, platform: sites.platform, url: sites.url, status: sites.status })
@@ -336,18 +344,18 @@ export async function restoreOauthProviderSite(id: number): Promise<SiteResult<{
     const site = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
     if (!site) return siteError('not-found', '没有找到这个站点，请刷新页面');
     if (!findOauthProviderForSite(site)) return siteError('conflict', '该站点与 OAuth 提供方登记的地址或平台不匹配');
-    if (site.status === 'active') return { success: true as const, changed: false, name: site.name };
-    const updated = await tx.update(sites).set({ status: 'active', updatedAt: new Date().toISOString() })
-      .where(and(eq(sites.id, id), eq(sites.status, 'disabled'))).run();
+    if (site.status === status) return { success: true as const, changed: false, name: site.name };
+    const updated = await tx.update(sites).set({ status, updatedAt: new Date().toISOString() })
+      .where(and(eq(sites.id, id), eq(sites.status, site.status))).run();
     if (updated.changes !== 1) return siteError('conflict', '站点配置已被修改，请刷新页面后重试');
     return { success: true as const, changed: true, name: site.name };
   });
   if (!result.success) return result;
   if (result.changed) {
     invalidateSiteCaches();
-    await logSiteStatusChange(id, result.name, 'active', { accountsUnchanged: true });
+    await logSiteStatusChange(id, result.name, status, { accountsUnchanged: true });
   }
-  return { success: true, data: { id } };
+  return { success: true, data: { id, status } };
 }
 
 async function deleteSiteRow(tx: typeof db, id: number) {
@@ -384,6 +392,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
   for (const id of ids) {
     try {
       let sourceIds: number[] = [];
+      let accountsUnchanged = false;
       const name = await writeSite(async (tx) => {
         const site = await tx.select({ name: schema.sites.name }).from(schema.sites).where(eq(schema.sites.id, id)).get();
         if (!site) return undefined;
@@ -395,7 +404,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
             .set({ ...(status ? { status } : { useSystemProxy: action === 'enableSystemProxy' }), updatedAt: new Date().toISOString() })
             .where(eq(schema.sites.id, id)).run();
           if (!result.changes) return undefined;
-          if (status) await propagateSiteStatus(tx, id, status);
+          if (status) accountsUnchanged = !await propagateSiteStatus(tx, id, status);
         }
         return site.name as string;
       });
@@ -407,7 +416,7 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
         forgetLegacyPayloadSite(id);
         for (const sourceId of sourceIds) deletedOwnerSourceIds.add(sourceId);
       }
-      if (status) await logSiteStatusChange(id, name, status);
+      if (status) await logSiteStatusChange(id, name, status, { accountsUnchanged });
       successIds.push(id);
     } catch (error) {
       failedItems.push({ id, message: error instanceof Error ? error.message : '批量操作失败' });
@@ -523,6 +532,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     updatedAt: new Date().toISOString(),
   };
 
+  let accountsUnchanged = false;
   try {
     const saved = await writeSite(async (tx) => {
       if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return 'shared';
@@ -553,7 +563,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
         await tx.delete(schema.siteApiEndpoints).where(eq(schema.siteApiEndpoints.siteId, id)).run();
         await insertApiEndpoints(tx, id, apiEndpoints);
       }
-      if (status) await propagateSiteStatus(tx, id, status);
+      if (status) accountsUnchanged = !await propagateSiteStatus(tx, id, status);
       return true;
     });
     if (saved === 'key-role') return siteError('conflict', '已有连接的站点不能直接切换管理 Key 类型，请新建站点');
@@ -571,7 +581,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
   }
 
   invalidateSiteCaches();
-  if (status) await logSiteStatusChange(id, existing.name, status);
+  if (status) await logSiteStatusChange(id, existing.name, status, { accountsUnchanged });
   const site = await loadSiteWithApiEndpoints(id);
   return site ? { success: true, data: site } : siteError('not-found', '没有找到这个站点，请刷新页面');
 }

@@ -74,8 +74,8 @@ async function postClaudeToken(
     body: JSON.stringify(body),
   }));
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(text || `Claude 令牌交换失败（HTTP ${response.status}）`);
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`Claude 令牌交换失败（HTTP ${response.status}）`);
   }
   return parseClaudeTokenPayload(await response.json());
 }
