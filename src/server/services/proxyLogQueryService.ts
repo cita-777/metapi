@@ -8,7 +8,6 @@ import {
 } from '../../shared/adminDataContract.js';
 import { usageInteger } from '../db/usageInteger.js';
 import { AdminDataError, sanitizeDisplayText, utcSecondBoundary, wallClockFormatter, withAdminDataErrors } from './adminDataSupport.js';
-import { toRoundedMicroNumber } from './statsShared.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, asc, desc, eq, getTableColumns, gt, gte, isNull, like, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -196,9 +195,8 @@ async function aggregateLogs(client: typeof db, where: SQL | undefined): Promise
   const tokenSamples = usageInteger(row.tokenSamples);
   const costSamples = usageInteger(row.costSamples);
   const knownTokens = row.totalTokens == null ? null : usageInteger(row.totalTokens);
-  const cost = row.estimatedCost == null ? null : Number(row.estimatedCost);
-  if (cost !== null && !Number.isFinite(cost)) throw new RangeError();
-  const knownCostUsd = cost === null ? null : toRoundedMicroNumber(cost);
+  const knownCostUsd = row.estimatedCost == null ? null : Number(row.estimatedCost);
+  if (knownCostUsd !== null && !Number.isFinite(knownCostUsd)) throw new RangeError();
   return {
     totalCount,
     successCount: usageInteger(row.successCount ?? 0),

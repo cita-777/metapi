@@ -75,7 +75,10 @@ it('模型快捷入口保留 sk- 开头的合法名称，疑似真实密钥不�
   await db.insert(s.accounts).values({ id: 1, siteId: 1, accessToken: 'fixture' }).run();
   await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'primary', token: 'fixture' }).run();
   const credential = 'sk-0123456789abcdefghijklmnopqrstuvwxyz';
-  const names = [credential, 'sk-model-v1', 'session_token=sk-private', 'sk-proj-0123456789abcdef012345', 'sk-vision-model-instruct-v2'];
+  const names = [
+    credential, 'sk-model-v1', 'session_token=sk-private', 'sk-proj-0123456789abcdef012345', 'sk-vision-model-instruct-v2',
+    'sk-or-v1-' + 'a123'.repeat(8), 'sk-prefix-eyJheader.payload.signature',
+  ];
   await db.insert(s.tokenModelAvailability).values(names.map(
     modelName => ({ tokenId: 1, modelName, available: true }),
   )).run();

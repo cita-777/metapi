@@ -43,13 +43,19 @@ export function wallClockFormatter(timezone: string, { includeOffset = false } =
 
 const userInfo = /(https?:\/\/)[^/\s@]+@/gi;
 const authScheme = /\b(?:bearer|basic)\s+[^\s"',;\]}]+/gi;
-// JWT 和自定义请求头的可变长部分允许连字符，限制起点以免从每个连字符重新扫描后缀。
-const rawKey = /\bAIza[\w-]{20,}|(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/g;
+const rawKey = /\bAIza[\w-]{20,}/g;
+// 连字符既能分隔前缀，也能出现在 JWT 内。先匹配最多三段，缺段时也不会从每个 -eyJ 重新扫描后缀。
+const jwtCandidate = /\beyJ[\w-]+(?:\.[\w-]+){0,2}/g;
+function isJwt(candidate: string) {
+  return candidate.indexOf('.') !== candidate.lastIndexOf('.');
+}
+
 const credentialField = /\b(authorization|(?:set-)?cookie|(?:x-)?(?:(?:api|private)[-_]?)?key|(?:api|access|refresh|id|auth|session)?[-_]?token|session(?:[-_]?id)?|password|secret|client[-_]?secret|(?<!-)x-metapi-[\w-]+)(?:\\*["'])?\s*[:=]\s*/gi;
 
 // 模型标识用于精确跳转。短的 sk- 前缀也用于模型命名，不能套用自由文本的宽松掩码。
 export function containsModelCredential(value: string) {
-  return /\bsk-(?:\w{20,}|(?:proj|svcacct|ant|admin)-[\w-]{16,})/.test(value)
+  return /\bsk-(?:\w{20,}|(?:proj|svcacct|ant|admin)-[\w-]{16,}|or-v1-[0-9a-fA-F]{32,})/.test(value)
+    || (value.match(jwtCandidate)?.some(isJwt) ?? false)
     || [rawKey, authScheme, userInfo, credentialField].some(pattern => value.search(pattern) >= 0);
 }
 
@@ -100,6 +106,7 @@ export function sanitizeDisplayText(value: string | null): string | null {
   return redactFields(value)
     .replace(userInfo, '$1[redacted]@')
     .replace(authScheme, '[redacted]')
+    .replace(jwtCandidate, candidate => isJwt(candidate) ? '[redacted]' : candidate)
     .replace(rawKey, '[redacted]')
     .replace(/\bsk-[\w.-]{5,}/g, '[redacted]');
 }

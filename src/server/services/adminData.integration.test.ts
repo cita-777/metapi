@@ -9,6 +9,7 @@ let messages: typeof import('./messageRecordService.js');
 let search: typeof import('./globalSearchService.js');
 const reads = vi.fn();
 const beforeCommit = vi.fn();
+const afterCommit = vi.fn();
 // 不替代真实驱动。记录查询的发起次数，验证慢消费者和中止都不会触发预取。
 vi.mock('../db/index.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../db/index.js')>();
@@ -18,12 +19,15 @@ vi.mock('../db/index.js', async importOriginal => {
     db: new Proxy(actual.db, {
       get(target, key) {
         if (key === 'transaction') {
-          return (operation: (tx: typeof actual.db) => Promise<unknown>, options: unknown) =>
-            target.transaction(async (tx: typeof actual.db) => {
+          return async (operation: (tx: typeof actual.db) => Promise<unknown>, options: unknown) => {
+            const committed = await target.transaction(async (tx: typeof actual.db) => {
               const result = await operation(tx);
               beforeCommit();
               return result;
             }, options);
+            afterCommit();
+            return committed;
+          };
         }
         if (key !== 'select') return Reflect.get(target, key);
         return (...args: unknown[]) => {
@@ -73,6 +77,7 @@ for (const [dialect, url] of [
     beforeEach(async () => {
       vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-10T00:00:00Z'));
       beforeCommit.mockReset();
+      afterCommit.mockReset();
       getAnnouncements.mockReset();
       notify.mockReset();
       const { db, schema: s } = database;
@@ -153,6 +158,24 @@ for (const [dialect, url] of [
       expect((await collect(utc.csv))[1]).toContain('"2025-11-02T08:30:00+00:00"');
     });
 
+    it('小于一微美元的费用在新旧汇总、明细和 CSV 中保持一致', async () => {
+      const { db, schema: s } = database;
+      const estimatedCost = 0.0000001;
+      await db.insert(s.proxyLogs).values({ ...log, estimatedCost }).run();
+      const page = await logs.queryUsageLogs(window);
+      expect(page.items[0].estimatedCost).toBe(estimatedCost);
+      expect(page.summary).toMatchObject({ knownCostUsd: estimatedCost, estimatedCost, costSamples: 1 });
+      expect((await logs.summarizeUsageLogs(page.snapshot)).summary).toEqual(page.summary);
+      const legacy = await logs.queryInsightLogs({ from: window.from, to: window.to });
+      expect(legacy.summary.estimatedCost).toBe(estimatedCost);
+      const [, row] = await collect((await logs.prepareUsageLogExport(page.snapshot)).csv);
+      expect(Number(row.split(',')[14].slice(1, -1))).toBe(estimatedCost);
+      await db.insert(s.proxyLogs).values({ ...log, estimatedCost: null }).run();
+      expect((await logs.summarizeUsageLogs(window)).summary).toMatchObject({
+        knownCostUsd: estimatedCost, estimatedCost: null, unknownCostCount: 1,
+      });
+    });
+
     it('独立核算缺失的费用和用量，跨秒边界不丢记录，安全整数越界时报错', async () => {
       const { db, schema: s } = database;
       await db.insert(s.proxyLogs).values([
@@ -162,7 +185,7 @@ for (const [dialect, url] of [
       ]).run();
       const before = await logs.queryUsageLogs({ to: '2026-03-08T08:00:01.500Z' });
       expect(before.summary).toMatchObject({
-        totalCount: 2, tokenSamples: 1, totalTokens: null, knownTokens: 5, estimatedCost: 0.3, unknownCostCount: 0,
+        totalCount: 2, tokenSamples: 1, totalTokens: null, knownTokens: 5, estimatedCost: 0.1 + 0.2, unknownCostCount: 0,
       });
       const after = await logs.queryUsageLogs({ from: '2026-03-08T08:00:00.500Z', timezone: '+05:45' });
       expect(after.summary).toMatchObject({
@@ -208,7 +231,10 @@ for (const [dialect, url] of [
       }
       const page = await logs.queryUsageLogs({ ...window, offset: 9999 });
       expect(page.items.map(row => row.id)).toEqual([1]);
-      expect(page.summary).toMatchObject({ totalCount: 10_000, totalTokens: 10_000, estimatedCost: 0.01 });
+      // 各方言累加浮点数的末位可能不同，服务须原样保留数据库的合计。
+      const sum = await db.select({ cost: sql`sum(${s.proxyLogs.estimatedCost})` }).from(s.proxyLogs).get();
+      expect(page.summary).toMatchObject({ totalCount: 10_000, totalTokens: 10_000, estimatedCost: Number(sum.cost) });
+      expect(page.summary.estimatedCost).toBeCloseTo(0.01, 14);
       await db.insert(s.proxyLogs).values({ id: 10_001, createdAt }).run();
       await expect(logs.prepareUsageLogExport(window)).rejects.toThrow('10000');
       const file = await logs.prepareUsageLogExport(page.snapshot);
@@ -371,12 +397,34 @@ for (const [dialect, url] of [
       await expect(messages.clearRecords('events')).rejects.toMatchObject({ code: 'WRITE_UNCONFIRMED' });
       getAnnouncements.mockResolvedValue([{ sourceKey: 'announcement:8', title: 'Notice', level: 'info', content: 'News' }]);
       beforeCommit.mockImplementationOnce(fail);
-      const result = await messages.syncAnnouncements({ siteId: 1 });
-      expect(result).toMatchObject({ inserted: 0, events: 0, failed: 1, unread: { announcements: 0, events: 1 } });
-      expect(JSON.stringify(result)).not.toContain('private-failure');
+      await expect(messages.syncAnnouncements({ siteId: 1 })).rejects.toMatchObject({
+        code: 'WRITE_UNCONFIRMED', message: expect.not.stringMatching(/private-failure|SQL/i),
+      });
       expect(notify).not.toHaveBeenCalled();
       expect(await messages.listAnnouncements({})).toMatchObject({ items: [], total: 0 });
       expect(await messages.listEvents({})).toMatchObject({ items: [{ id: 100, read: false }], total: 1 });
+    });
+
+    it('公告和事件已提交但回执丢失时中止同步，不重试、不通知、不继续拉取其他站点', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.sites).values({ id: 2, name: 'Other', url: 'https://other.invalid', platform: 'new-api' }).run();
+      getAnnouncements.mockResolvedValue([
+        { sourceKey: 'notice:1', title: 'First', level: 'info', content: 'News' },
+        { sourceKey: 'notice:2', title: 'Next', level: 'info', content: 'News' },
+      ]);
+      afterCommit.mockImplementationOnce(() => { throw new Error('SQL private-failure'); });
+      const { syncSiteAnnouncements } = await import('./siteAnnouncementService.js');
+      await expect(syncSiteAnnouncements()).rejects.toMatchObject({
+        code: 'WRITE_UNCONFIRMED', message: expect.not.stringMatching(/private-failure|SQL/i),
+      });
+      expect(afterCommit).toHaveBeenCalledTimes(1);
+      expect(getAnnouncements).toHaveBeenCalledTimes(1);
+      expect(notify).not.toHaveBeenCalled();
+      const saved = await messages.listAnnouncements({});
+      expect(saved).toMatchObject({ items: [{ title: 'First' }], total: 1, globalUnread: 1 });
+      expect(await messages.listEvents({})).toMatchObject({
+        items: [{ relatedId: saved.items[0].id, relatedType: 'site_announcement' }], total: 1, globalUnread: 1,
+      });
     });
 
     if (dialect === 'sqlite') it('已读事务遇到数据库错误时全部回滚且不暴露内部错误', async () => {
