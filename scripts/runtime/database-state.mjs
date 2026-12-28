@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { withRuntimeFileLockAsync, writeJsonAtomicAsync } from './runtime-state-async.mjs';
@@ -54,6 +54,11 @@ export function externalDatabaseIdentity(dialect, url, ssl = false, env = proces
     if (typeof socket === 'string' && socket && !socket.includes('\0')
       && !(process.platform === 'win32' && /^\\\\[.?]\\pipe\\/i.test(socket))) {
       try { socket = realpathSync.native(socket); } catch { socket = resolve(socket); }
+      // 硬链接没有共同的规范路径。设备号和 inode 只用于本次比较，不能持久化到高水位。
+      try {
+        const { dev, ino } = statSync(socket, { bigint: true });
+        if (dev > 0n && ino > 0n) socket = `file:${dev}:${ino}`;
+      } catch { /* 无法取得文件标识时沿用规范化路径。 */ }
     }
     endpoint = [socket || host || 'localhost', socket ? null : databasePort(address.port || 3306), decodeURIComponent(path)];
   }

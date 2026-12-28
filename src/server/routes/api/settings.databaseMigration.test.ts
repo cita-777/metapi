@@ -1,8 +1,12 @@
 ﻿import { createRouteApp, dataDir, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { linkSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import { createTempDir } from '../../test-fixtures/tempDir.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 
 type DbModule = typeof import('../../db/index.js');
@@ -46,26 +50,46 @@ describe('settings database migration api', () => {
     expect(body.dialect).toBe('sqlite');
   });
 
-  const socketQuery = (path: string) => `?socketPath=${encodeURIComponent(`${dataDir}/${path}`)}`;
+  const socketQuery = (path: string) => `?socketPath=${encodeURIComponent(path)}`;
   it.each([
     ['postgres', '编码库名', '', ''],
     ['mysql', '编码库名', '', ''],
-    ['mysql', 'socket 点路径', socketQuery('mysql.sock'), socketQuery('./mysql.sock')],
-  ] as const)('%s 两个迁移入口都在打开目标前拒绝覆盖当前库（%s）', async (dialect, _, source, target) => {
+    ['mysql', 'socket 点路径', socketQuery(`${dataDir}/mysql.sock`), socketQuery(`${dataDir}/./mysql.sock`)],
+  ] as const)('%s 两个迁移入口都在读取快照和打开目标前拒绝覆盖当前库（%s）', async (dialect, _, source, target) => {
+    await expectSelfMigrationRejected(dialect, source, target);
+  });
+
+  it.runIf(process.platform === 'linux')('两个迁移入口都拒绝通过 MySQL socket 的硬链接覆盖当前库', async () => {
+    const dir = createTempDir('metapi-sock-');
+    const socket = join(dir, 'source.sock');
+    const alias = join(dir, 'alias.sock');
+    await using server = createServer();
+    await once(server.listen(socket), 'listening');
+    linkSync(socket, alias);
+    await expectSelfMigrationRejected('mysql', socketQuery(socket), socketQuery(alias));
+  });
+
+  async function expectSelfMigrationRejected(dialect: 'postgres' | 'mysql', source: string, target: string) {
     const { migrateRuntimeDatabase } = await import('../../services/adminDatabaseService.js');
+    const database = await import('../../db/index.js');
     const bootstrap = await import('../../db/runtimeSchemaBootstrap.js');
+    const transaction = vi.fn().mockRejectedValue(new Error('unexpected snapshot'));
+    const sourceDb = vi.spyOn(database, 'db', 'get').mockReturnValue({ transaction });
     const create = vi.spyOn(bootstrap, 'createRuntimeSchemaClient').mockRejectedValue(new Error('unexpected connection'));
     withConfig({ dbType: dialect, dbUrl: `${dialect}://app@localhost/metapi${source}` });
     const payload = { dialect, connectionString: `${dialect}://other@localhost/%6Detapi${target}`, overwrite: true };
     try {
       const response = await app.inject({ method: 'POST', url: '/api/settings/database/migrate', payload });
-      expect(response.json()).toEqual({ success: false, message: '不能将当前数据库迁移到自身' });
-      await expect(migrateRuntimeDatabase(payload)).rejects.toMatchObject({ statusCode: 409, message: '不能将当前数据库迁移到自身' });
+      expect(response.statusCode).toBe(400);
+      expect.soft(response.json()).toEqual({ success: false, message: '不能将当前数据库迁移到自身' });
+      await expect.soft(migrateRuntimeDatabase(payload)).rejects.toMatchObject({ statusCode: 409, message: '不能将当前数据库迁移到自身' });
+      expect(transaction).not.toHaveBeenCalled();
       expect(create).not.toHaveBeenCalled();
     } finally {
+      sourceDb.mockRestore();
       create.mockRestore();
     }
-  });
+  }
 
   it('migrates current sqlite data to another sqlite file via settings api', async () => {
     const site = await db.insert(schema.sites).values({

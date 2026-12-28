@@ -71,9 +71,12 @@ it('MySQL 按实际文件识别 socket 的相对路径和符号链接，仍区�
   symlinkSync(dir, alias, 'junction');
   const socket = join(dir, 'mysql.sock');
   writeFileSync(socket, '');
+  writeFileSync(join(dir, 'other.sock'), '');
   const uri = (path: string, db = 'metapi') => `mysql://localhost/${db}?socketPath=${encodeURIComponent(path)}`;
   withConfig({ dbType: 'mysql', dbUrl: uri(socket) });
   expect(isCurrentDatabase('mysql', uri(relative(process.cwd(), socket)))).toBe(true);
+  expect(isCurrentDatabase('mysql', uri(`${dir}/./mysql.sock`))).toBe(true);
+  expect(isCurrentDatabase('mysql', uri(`${dir}/missing/../mysql.sock`))).toBe(true);
   expect(isCurrentDatabase('mysql', uri(JSON.stringify(join(alias, 'mysql.sock'))))).toBe(true);
   expect(isCurrentDatabase('mysql', uri(socket, 'other'))).toBe(false);
   expect(isCurrentDatabase('mysql', uri(join(dir, 'other.sock')))).toBe(false);
