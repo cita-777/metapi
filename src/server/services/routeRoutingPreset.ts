@@ -1,3 +1,4 @@
+import { routingPresetSchema, type RouteDefaults } from '../../shared/routeDefaults.js';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../db/index.js';
@@ -104,5 +105,13 @@ export async function resolveNewRouteRouting(input: RoutingInput = {}) {
     .where(eq(schema.settings.key, 'default_route_preset'))
     .get();
   const value = parseSettingValue(row?.value ?? null);
-  return resolveRoutingPreset(input, value === 'stable' || value === 'cost' ? value : 'balanced');
+  if (value === null || (typeof value === 'string' && !value.trim())) return resolveRoutingPreset(input);
+  const preset = routingPresetSchema.safeParse(value);
+  if (!preset.success) throw new Error('默认路由预设无效');
+  return resolveRoutingPreset(input, preset.data);
+}
+
+export async function readRouteDefaults(): Promise<RouteDefaults> {
+  const routing = await resolveNewRouteRouting();
+  return { preset: routing.routingConfig ? 'cost' : routing.routingStrategy === 'stable_first' ? 'stable' : 'balanced' };
 }

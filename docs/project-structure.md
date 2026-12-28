@@ -39,6 +39,7 @@ src/server/
 ├── desktop.ts            # 桌面模式下的静态资源与公开路由适配
 ├── nativeModuleGuard.ts  # better-sqlite3 ABI 兼容检查
 ├── contracts/            # 管理 API 请求载荷的校验与类型
+├── trpc/                 # 管理端内部过程、请求上下文与错误映射
 ├── db/                   # schema、连接、迁移、兼容列修复
 ├── middleware/           # 认证等通用中间件
 ├── proxy-core/           # 代理请求编排、重试、运行时与结算
@@ -50,7 +51,8 @@ src/server/
 └── transformers/         # 协议转换与共享归一化层
 ```
 
-- 新的管理接口优先放在 `routes/api/`。
+- 管理端内部操作放在 `trpc/`，由 `src/web/api.ts` 通过统一的会话传输调用。前后端共用的运行时校验和纯函数放在 `src/shared/`。
+- 提供给脚本的管理操作在 `routes/api/adminHttp.ts` 登记，管理端也走同一个 HTTP 入口。每个操作在 `scripts/dev/admin-http-contract.ts` 提供隔离的成功请求样例。运行 `npm run admin:contract:generate` 生成 OpenAPI 3.1 和客户端类型，再用 `npm run admin:contract:check` 核对注册、生成物和 Fastify 实际发出的响应。
 - 新的 `/v1/*` 路由在 `routes/proxy/` 注册、解析请求并委托给 `proxy-core/`。端点回退由 `src/server/proxy-core/orchestration/endpointFlow.ts` 中的 `executeEndpointFlow()` 负责。
 - 协议格式转换或跨协议共享归一化，优先落在 `transformers/` 而不是路由文件里。
 

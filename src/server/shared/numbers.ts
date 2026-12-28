@@ -1,14 +1,5 @@
-export function asFiniteNumber(value: unknown): number | undefined;
-export function asFiniteNumber(value: unknown, fallback: null): number | null;
-export function asFiniteNumber(value: unknown, fallback: number): number;
-export function asFiniteNumber(value: unknown, fallback?: number | null): number | null | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-export function parseFiniteNumber(value: unknown): number | undefined {
-  if (typeof value === 'string' && value.trim().length > 0) return asFiniteNumber(Number(value));
-  return asFiniteNumber(value);
-}
+import { asFiniteNumber } from '../../shared/numbers.js';
+export { asFiniteNumber, parseFiniteNumber, isNonNegativeNumber, parseDistinctBatchIds } from '../../shared/numbers.js';
 
 export function parseFloatPrefix(value: unknown): number | undefined {
   return asFiniteNumber(typeof value === 'string' ? Number.parseFloat(value.trim()) : value);
@@ -58,27 +49,9 @@ export function roundPercent(value: number, precision: 1 | 2): number {
   return Math.round(value * scale) / scale;
 }
 
-export function isNonNegativeNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
 export function parseBatchIds(input: unknown): number[] {
   if (!Array.isArray(input)) return [];
   return input
     .map((item) => Number.parseInt(String(item), 10))
     .filter((id) => Number.isFinite(id) && id > 0);
-}
-
-export function parseDistinctBatchIds(raw: unknown): number[] {
-  const values = Array.isArray(raw) ? raw : [];
-  const ids: number[] = [];
-  for (const item of values) {
-    const parsed = Number(item);
-    if (!Number.isFinite(parsed)) continue;
-    const id = Math.trunc(parsed);
-    if (id <= 0 || ids.includes(id)) continue;
-    ids.push(id);
-    if (ids.length >= 500) break;
-  }
-  return ids;
 }

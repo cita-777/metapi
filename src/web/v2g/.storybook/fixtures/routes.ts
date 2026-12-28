@@ -8,7 +8,7 @@ export function routes(scenario: Scenario) {
   const { model, record, catalogModel } = routeFixture(scenario);
   mockRequests({
     '/api/routes': () => [record],
-    '/api/routes/defaults': () => ({ preset: 'balanced' }),
+    '/api/trpc/routes.defaults': () => ({ result: { data: { preset: 'balanced' } } }),
     '/api/routes/decision/route-wide/batch': () => ({ success: true, decisions: {} }),
     '/api/routes/preview': (_, body) => {
       const draft = body as RouteDraftPreview | undefined;

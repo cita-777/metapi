@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { TRPCClient } from '@trpc/client';
+import type { AppRouter } from '../server/trpc/router.js';
 import { ApiError, api, type ProxyTestRequestEnvelope } from './api.js';
 import { clearAuthSession, getAuthToken, persistAuthSession } from './authSession.js';
-import { NETWORK_ERROR_MESSAGE } from './domain/errorMessage.js';
+import { NETWORK_ERROR_MESSAGE, ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { resolveLoginErrorMessage } from './loginError.js';
 
 function createMemoryStorage() {
@@ -716,4 +718,94 @@ describe('api proxy test timeout handling', () => {
       resolveLoginErrorMessage((tokenFailure as ApiError).status, (tokenFailure as ApiError).message),
     ).toBe('登录令牌无效');
   });
+});
+
+describe('routes.defaults', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal('localStorage', createMemoryStorage());
+    persistAuthSession(undefined, 'test-token');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('通过统一请求层发送一次带管理认证的查询，拒绝无效枚举', async () => {
+    const request = vi.fn(async (_input: RequestInfo | URL, _options?: RequestInit) =>
+      Response.json({ result: { data: { preset: 'unknown' } } }));
+    vi.stubGlobal('fetch', request);
+    await expect(api.routes.defaults()).rejects.toThrow('服务器返回的数据格式不正确');
+    expect(request).toHaveBeenCalledOnce();
+    const [url, options] = request.mock.calls[0]!;
+    expect(url).toBe('/api/trpc/routes.defaults');
+    expect(new Headers(options?.headers).get('authorization')).toBe('Bearer test-token');
+    expect(options?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it.each([null, {}, [], { result: null }, { result: {} }].map((body) => ({ body })))(
+    'HTTP 200 缺少有效的 tRPC 响应结构时提示刷新或检查版本，响应为 $body',
+    async ({ body }) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)));
+      await expect(api.routes.defaults()).rejects.toThrow(ZOD_RESPONSE_ERROR_MESSAGE);
+      expect(getAuthToken()).toBe('test-token');
+    },
+  );
+
+  it('保留传输层识别的网络故障', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(api.routes.defaults()).rejects.toThrow(NETWORK_ERROR_MESSAGE);
+  });
+
+  it.each([401, 403])('当前会话收到 %s 时保留状态码并清除认证', async (status) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: '拒绝访问' }, { status })));
+    await expect(api.routes.defaults()).rejects.toMatchObject({ name: 'ApiError', status, message: '拒绝访问' });
+    expect(getAuthToken()).toBeNull();
+  });
+
+  it('业务拒绝保留错误分类和可展示文案，不清除会话或重放请求', async () => {
+    const message = '请求冲突（HTTP 409），请刷新后重试';
+    const payload = { error: { code: -32009, message, data: { code: 'CONFLICT', httpStatus: 409 } } };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(payload, { status: 409 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.routes.defaults()).rejects.toMatchObject({ name: 'ApiError', status: 409, message, payload });
+    expect(getAuthToken()).toBe('test-token');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('过期会话不能发起请求，排队时更换会话也不能用新身份发送', async () => {
+    const request = installPendingFetch();
+    persistAuthSession(undefined, 'expired', 1, 0);
+    await expect(api.routes.defaults()).rejects.toMatchObject({ status: 401 });
+    persistAuthSession(undefined, 'old');
+    const pending = api.routes.defaults();
+    persistAuthSession(undefined, 'new');
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('读取正文仍受超时保护，禁用超时仍可取消', async () => {
+    installPendingBody();
+    const timed = api.routes.defaults({ timeoutMs: 100 }).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(timed).resolves.toMatchObject({ name: 'TimeoutError' });
+    const controller = new AbortController();
+    const cancelled = api.routes.defaults({ timeoutMs: 0, signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(60_000);
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it('保留路由默认预设的输入和输出类型', () => {
+  type Query = TRPCClient<AppRouter>['routes']['defaults']['query'];
+  type Defaults = typeof api.routes.defaults;
+  type Result = Awaited<ReturnType<Defaults>>;
+  expectTypeOf<Awaited<ReturnType<Query>>>().toEqualTypeOf<Result>();
+  expectTypeOf<{ preset: 'cost' }>().not.toMatchTypeOf<Parameters<Query>[0]>();
+  expectTypeOf<Result>().toEqualTypeOf<{ preset: 'balanced' | 'cost' | 'stable' }>();
+  expectTypeOf<{ preset: 'unknown' }>().not.toMatchTypeOf<Result>();
+  expectTypeOf<{ preset: 'cost' }>().not.toMatchTypeOf<NonNullable<Parameters<Defaults>[0]>>();
 });

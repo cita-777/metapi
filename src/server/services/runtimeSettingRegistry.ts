@@ -1,3 +1,4 @@
+import { routingPresetSchema } from '../../shared/routeDefaults.js';
 import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 import { protocolRoutingModes } from '../../shared/tokenRouteContract.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
@@ -61,7 +62,7 @@ function define<K extends keyof Config>(
 const definitions: SettingDefinition[] = [
   define('workspaceName', text.min(1).max(80)),
   define('checkinEnabled', flag, { effect: 'checkin' }),
-  define('defaultRoutePreset', z.enum(['balanced', 'stable', 'cost'])),
+  define('defaultRoutePreset', routingPresetSchema),
   define('notifyEnabled', flag), define('notifyErrors', flag), define('notifyBalance', flag),
   define('notifyBalanceThresholdUsd', z.number().finite().min(0)),
   define('proxyRequestTimeoutSec', z.number().int().refine((value) => value === 0 || (value >= 5 && value <= 600), '应为 0 或 5–600 秒')),

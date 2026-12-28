@@ -29,6 +29,62 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     await db.delete(schema.sites).run();
   });
 
+  it('默认预设无效时不会先写入已有路由的通道，修正后再一起重建并清理过期路由', async () => {
+    const { upsertSetting } = await import('../db/upsertSetting.js');
+    const site = await db.insert(schema.sites).values({
+      name: 'source', url: 'http://127.0.0.1', platform: 'new-api',
+    }).returning().get();
+    // 令牌候选先于直连候选处理，前者需要补通道，后者需要新建路由。
+    const managed = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'session' }).returning().get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: managed.id, name: 'default', token: 'sk-mock', isDefault: true,
+    }).returning().get();
+    await db.insert(schema.tokenModelAvailability).values({
+      tokenId: token.id, modelName: 'model-existing', available: true,
+    }).run();
+    const direct = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: '', apiToken: 'mock-key', extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({
+      accountId: direct.id, modelName: 'model-new', available: true,
+    }).run();
+    const existing = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'model-existing', decisionSnapshot: '{"selectedChannelId":1}',
+    }).returning().get();
+    const stale = await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-stale' }).returning().get();
+    const pattern = await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-*' }).returning().get();
+    await db.insert(schema.routeChannels).values({ routeId: stale.id, accountId: managed.id, tokenId: token.id }).run();
+    const routes = () => db.select().from(schema.tokenRoutes).orderBy(schema.tokenRoutes.id).all();
+    const channels = () => db.select().from(schema.routeChannels).orderBy(schema.routeChannels.id).all();
+    const beforeRoutes = await routes();
+    const beforeChannels = await channels();
+
+    await upsertSetting('default_route_preset', 'invalid');
+    await expect(rebuildTokenRoutesFromAvailability()).rejects.toThrow('默认路由预设无效');
+    expect(await routes()).toEqual(beforeRoutes);
+    expect(await channels()).toEqual(beforeChannels);
+
+    await upsertSetting('default_route_preset', 'stable');
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject({ createdRoutes: 1, removedRoutes: 1 });
+    expect(await routes()).toMatchObject([
+      { id: existing.id, decisionSnapshot: null },
+      { id: pattern.id },
+      { modelPattern: 'model-new', routingStrategy: 'stable_first' },
+    ]);
+    const rebuilt = await channels();
+    expect(rebuilt).toContainEqual(expect.objectContaining({ routeId: existing.id, tokenId: token.id }));
+    expect(rebuilt.filter((row) => row.routeId === pattern.id).map((row) => row.sourceModel).sort())
+      .toEqual(['model-existing', 'model-new']);
+  });
+
+  it('只清理过期路由时不受新建路由的预设影响', async () => {
+    const { upsertSetting } = await import('../db/upsertSetting.js');
+    await upsertSetting('default_route_preset', 'invalid');
+    await db.insert(schema.tokenRoutes).values({ modelPattern: 'model-stale' }).run();
+    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject({ createdRoutes: 0, removedRoutes: 1 });
+    expect(await db.select().from(schema.tokenRoutes).all()).toEqual([]);
+  });
+
   it('creates an exact route with an account-direct channel for apikey model availability', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'apikey-site',

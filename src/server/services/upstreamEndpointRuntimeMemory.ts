@@ -1,4 +1,4 @@
-import { isClaudeFamilyModel } from '../shared/modelBrand.js';
+import { isClaudeFamilyModel } from '../../shared/modelBrand.js';
 import { classifyProxyEndpoint } from '../../shared/proxyLogMeta.js';
 import { createHash } from 'node:crypto';
 import type { ConversationFileInputSummary } from '../proxy-core/capabilities/conversationFileCapabilities.js';

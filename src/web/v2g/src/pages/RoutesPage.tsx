@@ -20,6 +20,7 @@ import { Ledger } from '@/components/shared/Ledger';
 import {
   ConfirmButton,
   CreateButton,
+  Editor,
   EmptyMessage,
   PageHeading,
   listStatus,
@@ -141,17 +142,18 @@ export function RoutesPage() {
     view: `${filters.place} ${modelParam ?? ''}`,
     inspected: createFlag ? 'create' : editId,
   });
-  const { resource, routes, accounts, connById, readConnById, modelById, routeSwitches, defaultPreset } = resources;
+  const { resource, routes, accounts, connById, readConnById, modelById, routeSwitches, defaults } = resources;
   const { missingTokens, endpointsByModel } = useRouteHints(Boolean(resource.data));
   const action = useResourceAction({ floating: true });
   const maintenance = useOperationsAction({ floating: true });
 
   // 草稿只在打开新建或换了预填的模型时生成一次，编辑到一半重新读取数据也不会丢。
-  const createKey = createFlag && resource.data ? `create:${modelParam ?? ''}` : null;
-  const buildDraft = () =>
-    createKey === null ? null : { key: createKey, route: buildDraftNewRoute(modelParam ?? '', defaultPreset) };
+  const creation = createFlag && resource.data && defaults.data
+    ? { key: `create:${modelParam ?? ''}`, preset: defaults.data.preset }
+    : null;
+  const buildDraft = () => creation && { key: creation.key, route: buildDraftNewRoute(modelParam ?? '', creation.preset) };
   const [draftEntry, setDraftEntry] = useState<{ key: string; route: RouteItem } | null>(buildDraft);
-  if (createKey !== (draftEntry?.key ?? null)) setDraftEntry(buildDraft());
+  if (creation?.key !== draftEntry?.key) setDraftEntry(buildDraft());
 
   const editingRoute = createFlag ? draftEntry?.route : routes.find((route) => route.id === editId);
 
@@ -600,6 +602,11 @@ export function RoutesPage() {
         }}
       />
       <Drawers>
+        {createFlag && resource.data && !defaults.data && (
+          <Editor title="新建路由的默认偏好" onClose={closeEditor}>
+            <ResourceFeedback loading={defaults.loading} error={defaults.error} retry={() => void defaults.reload()} />
+          </Editor>
+        )}
         {editingRoute && (
           <RouteInspector
             key={editingRoute.id}

@@ -6,9 +6,14 @@ const sharedValidationModules = ['dateTime', 'numbers', 'values'];
 const sharedValidationImports = sharedValidationModules.map((name) => `../../shared/${name}.js`);
 
 it('共享校验模块的依赖限于纯解析工具', () => {
-  const pureImports = new Set(sharedValidationModules.map((name) => `./${name}.js`));
-  for (const name of sharedValidationModules) {
-    const source = readFileSync(new URL(`../../shared/${name}.ts`, import.meta.url), 'utf8');
+  const serverShared = new URL('../../shared/', import.meta.url);
+  const pureImports = new Set([
+    ...sharedValidationModules.map((name) => `./${name}.js`),
+    '../../shared/numbers.js',
+    '../../shared/values.js',
+  ]);
+  for (const file of pureImports) {
+    const source = readFileSync(new URL(file.replace(/\.js$/, '.ts'), serverShared), 'utf8');
     const imports = ts.preProcessFile(source).importedFiles.map(({ fileName }) => fileName);
     expect(imports.filter((file) => !pureImports.has(file))).toEqual([]);
     expect(source).not.toMatch(/\b(?:fetch|requestPreset)\s*\(/);

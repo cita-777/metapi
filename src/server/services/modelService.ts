@@ -1544,6 +1544,17 @@ export async function rebuildTokenRoutesFromAvailability(
 
   const routes = await db.select().from(schema.tokenRoutes).all();
   const channels = await db.select().from(schema.routeChannels).all();
+  const routesByModel = new Map<string, typeof schema.tokenRoutes.$inferSelect>();
+  for (const route of routes) {
+    if (route.routeMode !== 'explicit_group' && !routesByModel.has(route.modelPattern)) {
+      routesByModel.set(route.modelPattern, route);
+    }
+  }
+  // 需要新建路由时，先校验本轮共用的预设，避免中途失败只写入一部分通道。
+  const modelNames = [...modelCandidates.keys()];
+  const newRouteRouting = modelNames.some((name) => !routesByModel.has(name))
+    ? await resolveNewRouteRouting()
+    : undefined;
 
   let createdRoutes = 0;
   let createdChannels = 0;
@@ -1572,11 +1583,11 @@ export async function rebuildTokenRoutesFromAvailability(
   }
 
   for (const [modelName, candidateMap] of modelCandidates.entries()) {
-    let route = routes.find((r) => (r.routeMode || 'pattern') !== 'explicit_group' && r.modelPattern === modelName);
+    let route = routesByModel.get(modelName);
     if (!route) {
       const inserted = await db.insert(schema.tokenRoutes).values({
         modelPattern: modelName,
-        ...await resolveNewRouteRouting(),
+        ...newRouteRouting,
         enabled: true,
       }).run();
       const insertedId = getInsertedRowId(inserted);
@@ -1664,7 +1675,7 @@ export async function rebuildTokenRoutesFromAvailability(
     ? await syncPatternRouteChannelsAfterAffectedRouteChanges({
       affectedRouteIds: [...affectedExactRouteIds],
       removedRoutes: removedExactRouteSnapshots,
-      allowedModelNames: [...modelCandidates.keys()],
+      allowedModelNames: modelNames,
       allowedAvailabilityCandidateKeys: Array.from(modelCandidates.entries()).flatMap(([modelName, candidates]) => (
         Array.from(candidates.values())
           .filter((candidate) => candidate.tokenId != null)

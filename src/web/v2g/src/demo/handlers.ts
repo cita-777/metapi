@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw';
-import { parseDistinctBatchIds } from '../../../../server/shared/numbers.js';
+import { parseDistinctBatchIds } from '../../../../shared/numbers.js';
 import {
   isTokenRouteRegexPattern,
   matchesTokenRouteModelPattern,
@@ -233,7 +233,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
 
     http.get(at('/api/routes'), () => HttpResponse.json(dataset.routes)),
     http.get(at('/api/routes/summary'), () => HttpResponse.json(dataset.routeSummaries)),
-    http.get(at('/api/routes/defaults'), () => HttpResponse.json({ preset: 'balanced' })),
+    http.get(at('/api/trpc/routes.defaults'), () => HttpResponse.json({ result: { data: { preset: settings.defaultRoutePreset } } })),
     // 与服务端 /api/routes/match-models 使用同一套模式匹配规则。
     http.get(at('/api/routes/match-models'), ({ request }) => {
       const pattern = paramsOf(request).get('pattern') ?? '';

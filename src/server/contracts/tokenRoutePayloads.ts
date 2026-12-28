@@ -1,3 +1,4 @@
+import { routingPresetSchema } from '../../shared/routeDefaults.js';
 import { z } from 'zod';
 import { normalizeRouteRoutingStrategy } from '../services/routeRoutingStrategy.js';
 import { createPayloadParser } from './payloadParser.js';
@@ -37,7 +38,7 @@ const tokenRoutePayloadSchema = z.object({
   displayIcon: z.union([z.string(), z.null()]).optional(),
   modelMapping: z.union([z.string(), z.null()]).optional(),
   routingStrategy: z.string().optional(),
-  routingPreset: z.enum(['balanced', 'stable', 'cost']).optional(),
+  routingPreset: routingPresetSchema.optional(),
   enabled: z.boolean().optional(),
   sourceRouteIds: z.array(z.number().int().positive()).optional(),
 }).passthrough().transform((body) => (

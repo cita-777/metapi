@@ -1,3 +1,6 @@
+import { asTrimmedString } from '../../shared/values.js';
+export { asTrimmedString };
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -12,10 +15,6 @@ export function asRecord(value: unknown): Record<string, unknown> | null {
 
 export function asRecordOrEmpty(value: unknown): Record<string, unknown> {
   return asRecord(value) ?? {};
-}
-
-export function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
 }
 
 export function asNonEmptyString(value: unknown): string | undefined {

@@ -1,3 +1,4 @@
+import { routingPresetSchema } from '../../shared/routeDefaults.js';
 import { z } from 'zod';
 import { conversationProtocols } from '../../shared/tokenRouteContract.js';
 
@@ -25,7 +26,7 @@ export const routePreviewPayloadSchema = z
         routeMode: z.enum(['pattern', 'explicit_group']).default('pattern'),
         sourceRouteIds: z.array(z.number().int().positive()).max(500).default([]),
         routingStrategy: z.enum(['weighted', 'round_robin', 'stable_first']).optional(),
-        routingPreset: z.enum(['balanced', 'stable', 'cost']).optional(),
+        routingPreset: routingPresetSchema.optional(),
         enabled: z.boolean(),
         channels: z.array(previewChannel).max(2000),
       })

@@ -1,7 +1,11 @@
+import { createTRPCClient, httpLink, isTRPCClientError, type TRPCClient } from '@trpc/client';
+import type { AppRouter } from '../server/trpc/router.js';
+import { routeDefaultsSchema } from '../shared/routeDefaults.js';
 import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
 import { probeMessage, readProbeResult, siteProbeStream } from './domain/siteProbe.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
+import { isRecord } from './valueHelpers.js';
 import {
   type SiteProbeDetail, keySummarySchema,
   runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema,
@@ -70,6 +74,48 @@ async function request<T = any>(
     }
     return res.json() as Promise<T>;
   });
+}
+
+async function requestRpc<T>(
+  options: ApiRequestOptions,
+  call: (client: TRPCClient<AppRouter>) => Promise<T>,
+): Promise<T> {
+  // httpLink 会先异步准备请求头，必须在这个间隙之前确定会话代次。
+  const session = getAuthSession();
+  const assertCurrent = () => {
+    if (options.signal?.aborted || !isCurrentAuthSession(session)) {
+      throw new DOMException('请求已取消', 'AbortError');
+    }
+  };
+  const client = createTRPCClient<AppRouter>({
+    links: [httpLink({
+      url: '/api/trpc',
+      fetch: (url, init) => {
+        assertCurrent();
+        return withApiResponse(String(url), { ...init, ...options }, async (response) => {
+          if (!response.ok) throw await responseError(response);
+          // 正文也要在会话和超时保护内读完。
+          const data: unknown = await response.json();
+          if (!isRecord(data) || !isRecord(data.result) || !Object.hasOwn(data.result, 'data')) {
+            throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+          }
+          return { ok: true, json: async () => data };
+        });
+      },
+    })],
+  });
+  try {
+    const result = await call(client);
+    assertCurrent();
+    return result;
+  } catch (error) {
+    const cause = isTRPCClientError(error) ? error.cause : error;
+    // 认证拒绝会由 transport 主动结束原会话，仍须向调用方保留状态码。
+    if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) throw cause;
+    assertCurrent();
+    if (cause instanceof Error && !(cause instanceof SyntaxError)) throw cause;
+    throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+  }
 }
 
 /** 创建账号或令牌时都只提交一次。断线时无法判断上游是否已创建模型 Key。 */
@@ -1199,7 +1245,13 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  getRouteDefaults: (requestOptions: ApiRequestOptions = {}) => request<{ preset: 'balanced' | 'stable' | 'cost' }>('/api/routes/defaults', requestOptions),
+  routes: {
+    defaults: async (options: ApiRequestOptions = {}) => parseContract(
+      routeDefaultsSchema,
+      await requestRpc(options, (client) => client.routes.defaults.query()),
+      ZOD_RESPONSE_ERROR_MESSAGE,
+    ),
+  },
   matchRouteModels: (pattern: string, requestOptions: ApiRequestOptions = {}) => request<{ matches: string[]; error?: string }>(`/api/routes/match-models?pattern=${encodeURIComponent(pattern)}`, requestOptions),
   copyRoute: (id: number, requestOptions: ApiRequestOptions = {}) =>
     request<{ success: boolean; id: number }>(`/api/routes/${id}/copy`, { ...requestOptions, method: 'POST' }),

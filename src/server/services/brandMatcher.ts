@@ -1,4 +1,4 @@
-import { getAllBrandNames as getSharedBrandNames, getMatchingBrandNames } from '../shared/modelBrand.js';
+import { getAllBrandNames as getSharedBrandNames, getMatchingBrandNames } from '../../shared/modelBrand.js';
 
 export type BlockedBrandRule = string;
 

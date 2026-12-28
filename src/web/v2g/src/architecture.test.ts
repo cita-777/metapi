@@ -245,3 +245,46 @@ describe('演示模式边界', () => {
     }
   });
 });
+
+describe('管理端 tRPC 与服务端依赖边界', () => {
+  it('只有公共 API 创建 RPC 客户端，所有 HTTP link 通过会话传输读取正文', () => {
+    const file = resolve(repositoryRoot, 'src/web/api.ts');
+    const source = readFileSync(file, 'utf8');
+    expect(source).toMatch(/import type \{ AppRouter \} from ['"]\.\.\/server\/trpc\/router\.js['"]/);
+    const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    let links = 0;
+    function visit(node: ts.Node) {
+      if (ts.isCallExpression(node) && node.expression.getText(syntax) === 'httpLink') {
+        links++;
+        const options = node.arguments[0];
+        const transport = ts.isObjectLiteralExpression(options)
+          && options.properties.find((field) => field.name?.getText(syntax) === 'fetch');
+        expect(transport && transport.getText(syntax)).toMatch(/\bwithApiResponse\(/);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(syntax);
+    expect(links).toBeGreaterThan(0);
+  });
+
+  it('正式入口和演示模式的运行时依赖不含服务实现、数据库和 Effect', () => {
+    const pending = [resolve(sourceRoot, 'main.tsx')];
+    const visited = new Set<string>();
+    const rpcClients = new Set<string>();
+    while (pending.length) {
+      const file = pending.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const name = relativeFile(file);
+      expect(name).not.toMatch(/^src\/server\//);
+      if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+      for (const specifier of runtimeImports(readFileSync(file, 'utf8'), file)) {
+        expect(specifier, name).not.toMatch(/^(?:@trpc\/server|fastify|@fastify|effect|@effect|drizzle-orm|better-sqlite3|mysql2|pg|@db|@services)(?:\/|$)/);
+        if (/^@trpc\/client(?:\/|$)/.test(specifier)) rpcClients.add(name);
+        const imported = resolveLocalImport(file, specifier);
+        if (imported) pending.push(imported);
+      }
+    }
+    expect([...rpcClients]).toEqual(['src/web/api.ts']);
+  }, 15_000);
+});
