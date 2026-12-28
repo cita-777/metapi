@@ -1,8 +1,9 @@
+import { setImmediate } from 'node:timers/promises';
 import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQuery, type GlobalSearchResult } from '../../shared/adminDataContract.js';
 import { containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { platformForSearch } from './sitePlatformAliases.js';
-import { and, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { db, runtimeDbDialect, schema, type RuntimeDbDialect } from '../db/index.js';
+import { and, desc, eq, gt, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema, withReadSnapshot, type RuntimeDbDialect } from '../db/index.js';
 import {
   getAccountDisplayMetadata,
   hasOauthProvider,
@@ -65,14 +66,6 @@ type TokenRow = {
 type CheckinLogRow = {
   log: Pick<CheckinLog, keyof typeof checkinLogFields>;
   username: string | null;
-};
-type ModelRow = {
-  id: number;
-  modelName: string;
-  siteId: number;
-  accountId: number;
-  tokenId: number; // 直连用 0 排在同账号的令牌之前，三库对 NULL 的默认排序不同。
-  modelAllowlist: string | null;
 };
 type DirectAccount = Pick<Account, 'id' | 'accessToken' | 'apiToken' | 'oauthProvider' | 'extraConfig'>;
 type ModelMatch = GlobalSearchResult['models'][number];
@@ -232,122 +225,96 @@ function searchProxyLogs(query: string, limit: number): Promise<Pick<ProxyLog, k
 }
 
 const MODEL_PAGE_SIZE = 256;
+type Candidate = { id: number; ownerId: number; name: string | null };
+type Source = 'token' | 'direct';
 
-function modelPage(tx: typeof db, query: string, cursor?: ModelRow): Promise<ModelRow[]> {
-  const { tokenModelAvailability, modelAvailability, accountTokens, accounts, sites } = schema;
-  // 搜索忽略大小写，聚合和翻页必须按原名区分。游标只传编号，避免疑似凭据进入下一次查询的参数。
-  const modelKey = (name: SQLWrapper) => runtimeDbDialect === 'mysql' ? sql`cast(${name} as binary)` : name;
-  const source = cursor?.tokenId === 0 ? modelAvailability : tokenModelAvailability;
-  const lastName = cursor && tx.select({ name: modelKey(source.modelName) }).from(source).where(eq(source.id, cursor.id));
-  const after = (name: SQLWrapper, accountId: SQLWrapper, tokenId: SQLWrapper) => cursor && sql`
-    (${modelKey(name)}, ${accounts.siteId}, ${accountId}, ${tokenId})
-      > (${lastName}, ${cursor.siteId}, ${cursor.accountId}, ${cursor.tokenId})`;
-
-  // CROSS JOIN 固定 SQLite 的查表顺序，coalesce 避免优先走 available 索引。
-  // 这样两边都能从模型名索引继续读，避免每一页都重新关联、排序全部候选。
-  const tokens = tx.select({
-    id: tokenModelAvailability.id,
-    modelName: tokenModelAvailability.modelName,
-    siteId: accounts.siteId,
-    accountId: accountTokens.accountId,
-    tokenId: tokenModelAvailability.tokenId,
-    modelAllowlist: accountTokens.modelAllowlist,
-  })
-    .from(tokenModelAvailability)
-    .crossJoin(accountTokens)
-    .crossJoin(accounts)
-    .crossJoin(sites)
-    .where(and(
-      eq(tokenModelAvailability.tokenId, accountTokens.id),
-      eq(accountTokens.accountId, accounts.id),
-      eq(accounts.siteId, sites.id),
-      after(tokenModelAvailability.modelName, accountTokens.accountId, tokenModelAvailability.tokenId),
-      buildContainsIgnoreCaseCondition(tokenModelAvailability.modelName, query),
-      sql`coalesce(${tokenModelAvailability.available}, false) = true`,
-      eq(accountTokens.enabled, true),
-      eq(accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
-      eq(accountTokens.identityStatus, 'active'),
-      eq(accountTokens.accountIdentityRevision, accounts.identityRevision),
-      activeRouteOwner(),
-    ));
-  const direct = tx.select({
-    id: modelAvailability.id,
-    modelName: modelAvailability.modelName,
-    siteId: accounts.siteId,
-    accountId: modelAvailability.accountId,
-    tokenId: sql`0`,
-    modelAllowlist: sql`null`,
-  })
-    .from(modelAvailability)
-    .crossJoin(accounts)
-    .crossJoin(sites)
-    .where(and(
-      eq(modelAvailability.accountId, accounts.id),
-      eq(accounts.siteId, sites.id),
-      after(modelAvailability.modelName, modelAvailability.accountId, sql`0`),
-      buildContainsIgnoreCaseCondition(modelAvailability.modelName, query),
-      sql`coalesce(${modelAvailability.available}, false) = true`,
-      activeRouteOwner(),
-    ));
-  return tokens.unionAll(direct)
-    .orderBy(modelKey(sql`model_name`), sql`site_id`, sql`account_id`, sql`token_id`)
-    .limit(MODEL_PAGE_SIZE).all();
+// 分别按两张可用性表的主键前进。先确定本批，再按主键核对资格，不能让关联顺序、
+// 同名组大小或 MySQL 对名称的排序规则影响翻页。游标只携带数字，不回传疑似凭据。
+function modelPage(tx: typeof db, source: Source, query: string, cursor?: number): Promise<Candidate[]> {
+  const table = source === 'token' ? schema.tokenModelAvailability : schema.modelAvailability;
+  const ownerId = source === 'token' ? schema.tokenModelAvailability.tokenId : schema.modelAvailability.accountId;
+  const after = cursor === undefined ? undefined : gt(table.id, cursor);
+  const match = and(eq(table.available, true), buildContainsIgnoreCaseCondition(table.modelName, query));
+  // SQLite 是同步驱动。即便关键词完全没有命中，每次也最多扫描一批就让出事件循环。
+  const sqlite = runtimeDbDialect === 'sqlite';
+  const name = sqlite ? sql`case when ${match} then ${table.modelName} end` : table.modelName;
+  return tx.select({ id: table.id, ownerId, name }).from(table)
+    .where(sqlite ? after : and(after, match)).orderBy(table.id).limit(MODEL_PAGE_SIZE).all();
 }
 
-async function directAccountIds(tx: typeof db, rows: ModelRow[]) {
-  const ids = new Set(rows.filter(row => row.tokenId === 0).map(row => row.accountId));
-  if (!ids.size) return ids;
-  const { accounts } = schema;
-  const owners: DirectAccount[] = await tx.select({
-    id: accounts.id,
-    accessToken: accounts.accessToken,
-    apiToken: accounts.apiToken,
-    oauthProvider: accounts.oauthProvider,
-    extraConfig: accounts.extraConfig,
-  }).from(accounts).where(inArray(accounts.id, [...ids])).all();
-  return new Set(owners.filter(supportsDirectAccountRoutingConnection).map(account => account.id));
+type Owner = { accountId: number; siteId: number; modelAllowlist: string | null };
+
+async function modelOwners(tx: typeof db, source: Source, ids: number[]): Promise<Map<number, Owner>> {
+  const { accountTokens, accounts, sites } = schema;
+  if (source === 'direct') {
+    const rows: Array<DirectAccount & { siteId: number }> = await tx.select({
+      id: accounts.id, siteId: accounts.siteId, accessToken: accounts.accessToken, apiToken: accounts.apiToken,
+      oauthProvider: accounts.oauthProvider, extraConfig: accounts.extraConfig,
+    }).from(accounts).innerJoin(sites, eq(accounts.siteId, sites.id))
+      .where(and(inArray(accounts.id, ids), activeRouteOwner())).all();
+    return new Map(rows.filter(supportsDirectAccountRoutingConnection).map(row => [
+      row.id, { accountId: row.id, siteId: row.siteId, modelAllowlist: null },
+    ]));
+  }
+  const rows: Array<Owner & { id: number }> = await tx.select({
+    id: accountTokens.id, accountId: accounts.id, siteId: accounts.siteId, modelAllowlist: accountTokens.modelAllowlist,
+  }).from(accountTokens)
+    .innerJoin(accounts, eq(accountTokens.accountId, accounts.id))
+    .innerJoin(sites, eq(accounts.siteId, sites.id))
+    .where(and(
+      inArray(accountTokens.id, ids), eq(accountTokens.enabled, true),
+      eq(accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY), eq(accountTokens.identityStatus, 'active'),
+      eq(accountTokens.accountIdentityRevision, accounts.identityRevision), activeRouteOwner(),
+    )).all();
+  return new Map(rows.map(row => [row.id, row]));
 }
 
-/** 两种来源按模型、站点、账号连续排列，跨页只保留当前模型的计数和已完成的前几名。 */
-function searchModels(query: string, limit: number): Promise<ModelMatch[]> {
-  return db.transaction(async (tx: typeof db) => {
-    const best: ModelMatch[] = [];
-    let current: ModelMatch | undefined;
-    let previous: ModelRow | undefined;
-    const finishModel = () => {
-      if (!current) return;
-      best.push(current);
-      best.sort((a, b) => b.accountCount - a.accountCount || b.tokenCount - a.tokenCount || a.name.localeCompare(b.name));
-      if (best.length > limit) best.pop();
-    };
-    let cursor: ModelRow | undefined;
-    for (;;) {
-      const page = await modelPage(tx, query, cursor);
-      cursor = page.at(-1);
-      const visible = page.filter(row => !containsModelCredential(row.modelName)
-        && isAccountTokenModelAllowed(row.modelAllowlist, row.modelName));
-      const direct = await directAccountIds(tx, visible);
-      for (const row of visible) {
-        if (row.tokenId === 0 && !direct.has(row.accountId)) continue;
-        if (current?.name !== row.modelName) {
-          finishModel();
-          current = { name: row.modelName, accountCount: 0, tokenCount: 0, siteCount: 0 };
-          previous = undefined;
+async function searchModels(query: string, limit: number, signal?: AbortSignal): Promise<ModelMatch[]> {
+  // 原名按 JS 字符串精确分组。只保留去重所需的编号，不累积原始行、凭据或令牌策略。
+  const groups = new Map<string, { accounts: Set<number>; sites: Set<number>; tokens: number }>();
+  await withReadSnapshot(async tx => {
+    for (const source of ['token', 'direct'] as const) {
+      let cursor: number | undefined;
+      for (;;) {
+        signal?.throwIfAborted();
+        const page = await modelPage(tx, source, query, cursor);
+        signal?.throwIfAborted();
+        const visible = page.filter((row): row is Candidate & { name: string } =>
+          row.name !== null && !containsModelCredential(row.name));
+        if (visible.length) {
+          const owners = await modelOwners(tx, source, [...new Set(visible.map(row => row.ownerId))]);
+          for (const { ownerId, name } of visible) {
+            const owner = owners.get(ownerId);
+            if (!owner || !isAccountTokenModelAllowed(owner.modelAllowlist, name)) continue;
+            let group = groups.get(name);
+            if (!group) {
+              group = { accounts: new Set(), sites: new Set(), tokens: 0 };
+              groups.set(name, group);
+            }
+            group.accounts.add(owner.accountId);
+            group.sites.add(owner.siteId);
+            // 数据库对 (token_id, model_name) 有唯一约束。
+            if (source === 'token') group.tokens++;
+          }
         }
-        if (previous?.siteId !== row.siteId) current.siteCount++;
-        if (previous?.accountId !== row.accountId) current.accountCount++;
-        // 同一令牌和模型只有一条可用性记录。
-        if (row.tokenId !== 0) current.tokenCount++;
-        previous = row;
+        if (page.length < MODEL_PAGE_SIZE) break;
+        cursor = page[page.length - 1].id;
+        if (runtimeDbDialect === 'sqlite') await setImmediate();
       }
-      if (page.length < MODEL_PAGE_SIZE) break;
     }
-    finishModel();
-    return best;
-  }, { isolationLevel: 'repeatable read' });
+  });
+  signal?.throwIfAborted();
+  const best: ModelMatch[] = [];
+  for (const [name, group] of groups) {
+    best.push({ name, accountCount: group.accounts.size, tokenCount: group.tokens, siteCount: group.sites.size });
+    best.sort((a, b) => b.accountCount - a.accountCount || b.tokenCount - a.tokenCount || a.name.localeCompare(b.name));
+    if (best.length > limit) best.pop();
+  }
+  return best;
 }
 
-export async function searchManagementRecords(input: { query?: string; limit?: number }) {
+export async function searchManagementRecords(input: { query?: string; limit?: number }, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   if (!query) {
     return { accounts: [], accountTokens: [], sites: [], checkinLogs: [], proxyLogs: [], models: [] };
@@ -366,11 +333,11 @@ export async function searchManagementRecords(input: { query?: string; limit?: n
     proxyLogs: (await searchProxyLogs(query, limit)).map(row => ({
       ...row, modelRequested: sanitizeDisplayText(row.modelRequested),
     })),
-    models: await searchModels(query, limit),
+    models: await searchModels(query, limit, signal),
   };
 }
 
-export async function queryGlobalSearch(input: GlobalSearchQuery) {
+export async function queryGlobalSearch(input: GlobalSearchQuery, signal?: AbortSignal) {
   const query = globalSearchQuerySchema.parse(input);
-  return withAdminDataErrors(async () => globalSearchResultSchema.parse(await searchManagementRecords(query)));
+  return withAdminDataErrors(async () => globalSearchResultSchema.parse(await searchManagementRecords(query, signal)));
 }

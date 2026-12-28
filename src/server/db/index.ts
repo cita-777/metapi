@@ -1060,8 +1060,7 @@ function resetSchemaCapabilityCache() {
   proxyLogStreamTimingColumnsAvailable = null;
 }
 
-async function sqliteProxyQuery(sqlText: string, params: unknown[], method: SqlMethod) {
-  const sqlite = requireSqliteConnection();
+async function sqliteProxyQuery(sqlite: Database.Database, sqlText: string, params: unknown[], method: SqlMethod) {
   const statement = sqlite.prepare(sqlText);
   if (method === 'run' || method === 'execute') {
     const result = statement.run(...params);
@@ -1325,7 +1324,8 @@ function initSqliteDb() {
   const enqueue = createSqliteQueryQueue();
   const rawDb = drizzleSqliteProxy(
     (sqlText, params, method) => {
-      const execute = () => sqliteProxyQuery(sqlText, params, method as SqlMethod);
+      // 已排队的语句和事务始终属于创建这个客户端的连接，不能跟随运行库切换。
+      const execute = () => sqliteProxyQuery(sqlite, sqlText, params, method as SqlMethod);
       return transactionContext.getStore()?.active ? execute() : enqueue(execute);
     },
     { schema },
@@ -1426,6 +1426,29 @@ export const db: any = new Proxy({}, {
   },
 });
 export { schema };
+
+/** 长扫描使用独立的只读快照。不能在 SQLite 主连接的事务队列中等待事件循环。 */
+export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): Promise<T> {
+  if (runtimeDbDialect !== 'sqlite' || requireSqliteConnection().memory) {
+    // 内存库无法从另一个连接打开，沿用同一连接的事务。
+    return db.transaction(read, { isolationLevel: 'repeatable read' });
+  }
+  const active = requireSqliteConnection();
+  const reader = new Database(active.name, { readonly: true });
+  try {
+    reader.exec('BEGIN');
+    const tx = drizzleSqliteProxy((sqlText, params, method) => {
+      if (sqliteConnection !== active) throw new Error('数据库已切换');
+      return sqliteProxyQuery(reader, sqlText, params, method);
+    }, { schema });
+    const result = await read(tx);
+    if (sqliteConnection !== active) throw new Error('数据库已切换');
+    return result;
+  } finally {
+    // close 结束只读事务，异常和取消时也立即释放 WAL 快照。
+    reader.close();
+  }
+}
 
 export async function closeDbConnections(): Promise<void> {
   resetSchemaCapabilityCache();

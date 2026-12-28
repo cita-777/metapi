@@ -435,7 +435,7 @@ for (const [dialect, url] of [
         { tokenId: 3, modelName: 'sk-Shared', available: true },
       ]).run();
       await db.insert(s.modelAvailability).values([
-        // 让同一账号的 sk-shared 直连和令牌落在相邻的两页上。
+        // 让同一账号的 sk-shared 直连和令牌分散在不同批次。
         ...Array.from({ length: 246 }, (_, i) => ({ accountId: 2, modelName: 'sk-' + String(i).padStart(24, '0'), available: true })),
         ...[1, 2, 3, 4].map(accountId => ({ accountId, modelName: 'sk-shared', available: true })),
         { accountId: 1, modelName: 'sk-session', available: true },
@@ -449,6 +449,27 @@ for (const [dialect, url] of [
         { name: 'sk-Shared', accountCount: 1, tokenCount: 1, siteCount: 1 },
         { name: 'sk-direct', accountCount: 1, tokenCount: 0, siteCount: 1 },
       ]);
+    });
+
+    it('SQLite 分批扫描时可执行其他查询，快照仍一致，取消不返回前几批的计数', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'main', token: 'fixture' }).run();
+      const entries = Array.from({ length: 520 }, (_, i) => ({ tokenId: 1, modelName: 'demo-' + i, available: true }));
+      await db.insert(s.tokenModelAvailability).values(entries).run();
+      const controller = new AbortController();
+      const pending = search.queryGlobalSearch({ query: 'demo-' }, controller.signal);
+      if (dialect === 'sqlite') await new Promise<void>(resolve => setImmediate(resolve));
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      if (dialect !== 'sqlite') return;
+      const result = search.queryGlobalSearch({ query: 'demo-' });
+      let settled = false;
+      void result.then(() => { settled = true; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await db.update(s.sites).set({ status: 'disabled' }).where(eq(s.sites.id, 1)).run();
+      expect(settled).toBe(false);
+      expect((await result).models.map(model => model.name)).toEqual(['demo-0', 'demo-1', 'demo-10', 'demo-100']);
+      expect((await search.queryGlobalSearch({ query: 'demo-' })).models).toEqual([]);
     });
 
     it('提交前失败时回滚清空、批量已读和公告关联事件，不发送通知', async () => {
