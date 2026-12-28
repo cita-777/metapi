@@ -449,6 +449,36 @@ describe('可展示的任务数据', () => {
 describe('后台任务的敏感值和异常边界', () => {
   const panelToken = `nap_${'aB7'.repeat(14)}X`;
 
+  it('保留 Basic 套餐名称，同时隐藏独立的 Basic 凭据和鉴权头', async () => {
+    const { task } = startBackgroundTask({
+      ...options, successMessage: 'Basic plan 同步完成', notifyOnSuccess: true,
+    }, async () => ({ accountName: 'Basic plan', siteName: 'Basic hosting' }));
+    for (const text of ['Basic plan', 'Basic dXNlcjpwYXNz', 'basic YTpi', 'Authorization: Basic invalid']) {
+      appendBackgroundTaskLog(task.id, text);
+    }
+    const finished = await waitForBackgroundTaskCompletion(task.id);
+    expect(finished?.result).toEqual({ accountName: 'Basic plan', siteName: 'Basic hosting' });
+    expect(finished?.logs.map(log => log.message)).toEqual([
+      'Basic plan', '敏感内容已隐藏', '敏感内容已隐藏', '敏感内容已隐藏',
+    ]);
+    expect(finished?.message).toBe('Basic plan 同步完成');
+    expect(notify).toHaveBeenCalledExactlyOnceWith('测试任务 已完成', 'Basic plan 同步完成', 'info');
+  });
+
+  it('更新结果只保留指定的候选版本标识，仍过滤凭据字段和标识中夹带的敏感值', async () => {
+    const state = {
+      lastResolvedCandidateKey: 'github-release:v2.1.0',
+      lastNotifiedCandidateKey: 'github-release:v2.0.0',
+      pendingNotification: { candidateKey: 'github-release:v2.1.0' },
+    };
+    const { task } = startBackgroundTask({ type: 'update-center.update', title: '应用升级' }, async () => ({
+      state, apiKey: 'private-api', secretKey: 'private-secret', privateKey: 'private-key', accessKey: 'private-access',
+      otherCandidateKey: 'private-other', candidateKey: 'Bearer private-token', nested: { candidateKey: { data: 'private' } },
+    }));
+    const finished = await waitForBackgroundTaskCompletion(task.id);
+    expect(finished?.result).toEqual({ state, candidateKey: '敏感内容已隐藏', nested: {} });
+  });
+
   it('隐藏 JWT 字段、凭据赋值和请求头，嵌套结果与各展示出口保持一致', async () => {
     const { task } = startBackgroundTask({
       ...options, warningMessage: 'jwt: private-warning', notifyOnSuccess: true,

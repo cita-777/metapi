@@ -134,15 +134,36 @@ describe('update center task SSE lifecycle', () => {
     expectReleased(request, raw);
   });
 
-  it('写入积压超过日志窗口时关闭读流，不发送虚假完成帧', () => {
-    const { request, raw, task, write, end } = streams();
+  it('晚连接先收到日志缺口，再按序回放保留的窗口并正常结束', async () => {
+    const { request, raw, task, write, gate, end } = streams();
+    for (let seq = 1; seq <= 205; seq++) appendBackgroundTaskLog(task.id, '进度 ' + seq);
+    gate.resolve();
+    const finished = (await waitForBackgroundTaskCompletion(task.id))!;
+    streamUpdateCenterTask(task.id, finished, request, raw);
+    expect(write.mock.calls.map(([chunk]) => chunk)).toEqual([
+      'event: log-gap\ndata: {"firstLogSeq":6}\n\n',
+      ...finished.logs.map(entry => 'event: log\ndata: ' + JSON.stringify(entry) + '\n\n'),
+      'event: done\ndata: {"status":"succeeded"}\n\n',
+    ]);
+    expect(end).toHaveBeenCalledOnce();
+    expectReleased(request, raw);
+  });
+
+  it('写入积压超过日志窗口时在关闭前发送错误帧，不发送虚假完成帧或取消任务', async () => {
+    const { request, raw, task, write, end, gate } = streams();
     streamUpdateCenterTask(task.id, task, request, raw);
     raw.writableNeedDrain = true;
-    for (let index = 0; index < 201; index++) appendBackgroundTaskLog(task.id, '进度');
+    for (let index = 0; index < 200; index++) appendBackgroundTaskLog(task.id, '进度');
     expect(write).not.toHaveBeenCalled();
+    appendBackgroundTaskLog(task.id, '超出窗口');
+    expect(write).toHaveBeenCalledExactlyOnceWith('event: error\ndata: {"code":"log_backpressure"}\n\n');
+    expect(write).toHaveBeenCalledBefore(end);
     expect(end).toHaveBeenCalledOnce();
     expect(getBackgroundTask(task.id)?.status).toBe('running');
     expectReleased(request, raw);
+    gate.resolve();
+    expect((await waitForBackgroundTaskCompletion(task.id))?.status).toBe('succeeded');
+    expect(write).toHaveBeenCalledOnce();
   });
 
   it('存在性检查后过期只发送 unknown', async () => {

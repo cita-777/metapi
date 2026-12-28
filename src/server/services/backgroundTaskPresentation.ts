@@ -5,12 +5,16 @@ import { isCredentialHeader } from '../shared/headers.js';
 type Result = BackgroundTaskSnapshot['result'];
 
 // 面板令牌可嵌在任意报错文本中，不能只对整段文字做等值校验。
-const credentialValue = /nap_[0-9A-Za-z]{43}|\b(?:bearer|basic)\s+\S|\b(?:sk-|sess-|eyJ[\w-]+\.|AIza)[\w.-]+/i;
+const credentialValue = /nap_[0-9A-Za-z]{43}|\bbearer\s+\S|\b(?:sk-|sess-|eyJ[\w-]+\.|AIza)[\w.-]+/i;
 const credentialAssignment = /(?:\b(?:auth(?:orization)?|(?:api)?key|(?:access|refresh|auth|jwt)?token|jwt|password|passwd|secret|cookie|session(?:[- ]?id)?|credentials?)(?:[- ]?(?:header|value))?|密钥|令牌)['"]?\s*[:=：]/i;
 const diagnosticPayload = /:\/\/|failed query:|params:/i;
 
 function isSensitiveText(text: string): boolean {
   if (credentialValue.test(text) || diagnosticPayload.test(text)) return true;
+  // Authorization 头由下方的赋值规则覆盖。单独出现的 Basic 也可能是套餐名，只遮住编码后的用户名和口令。
+  for (const [, encoded] of text.matchAll(/\bbasic\s+([a-z0-9+/]+={0,2})/gi)) {
+    if (Buffer.from(encoded, 'base64').includes(':')) return true;
+  }
   if (!/[:=：]/.test(text)) return false;
   // 先按完整词匹配大小写混用的头，再拆驼峰字段，避免误遮 tokenId、syncedTokenCount 和 Unauthorized。
   const words = text.replaceAll('_', ' ');
@@ -35,6 +39,7 @@ function isPrivateField(key: string, value: unknown): boolean {
   if (typeof value === 'number' && /(?:id|count|scanned|total|tokens|keys)$/i.test(name)) return false;
   if (Array.isArray(value) && /(?:token|key|credential)ids$/i.test(name) && value.every(Number.isSafeInteger)) return false;
   if (typeof value === 'string' && /(?:token|key|credential)(?:status|state|type)$/i.test(name)) return false;
+  if (typeof value === 'string' && ['candidateKey', 'lastResolvedCandidateKey', 'lastNotifiedCandidateKey'].includes(key)) return false;
   return isCredentialHeader(key)
     || /(?:passwd|password|cookie|authorization|authheader|session|token|jwt|secret|key|credential)/i.test(name)
     || /(?:headers|url|body|params|extraconfig)$/i.test(name);

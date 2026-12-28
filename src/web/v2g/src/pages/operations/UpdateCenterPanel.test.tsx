@@ -142,6 +142,38 @@ describe('安装和换回', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '开始安装' }));
   };
 
+  it('晚连接提示历史日志不完整，并显示后续日志', async () => {
+    serve({ runningTask: { id: 'task-1', status: 'running' }, updateState: 'downloading' });
+    server.on({
+      'GET /api/update-center/tasks/:id/stream': () => stream(
+        'event: log-gap\ndata: {"firstLogSeq":6}\n\nevent: log\ndata: {"seq":6,"message":"正在下载安装包"}\n\n',
+      ),
+    });
+    renderPage(<UpdateCenterPanel />);
+    expect(await screen.findByText('正在下载安装包')).toBeTruthy();
+    expect(screen.getByText('较早的日志已清除，仅显示最近的记录')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('慢连接中断日志时保留已有内容，继续核实更新状态，不重发安装', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve({ runningTask: { id: 'task-1', status: 'running' }, updateState: 'downloading' });
+    server.on({
+      'GET /api/update-center/tasks/:id/stream': () => stream(
+        'event: log\ndata: {"message":"开始下载"}\n\nevent: error\ndata: {"code":"log_backpressure"}\n\n',
+      ),
+    });
+    renderPage(<UpdateCenterPanel />);
+    expect(await screen.findByText('连接较慢，实时日志已中断，更新状态仍会刷新')).toBeTruthy();
+    expect(screen.getByText('开始下载')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    const checks = server.requests('GET /api/update-center/status').length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(server.requests('GET /api/update-center/status').length).toBeGreaterThan(checks);
+    expect(server.writes()).toEqual([]);
+  });
+
   it('安装时显示实时日志，新版本运行起来以后提示刷新', async () => {
     server.on({
       'POST /api/update-center/deploy': () => {

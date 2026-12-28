@@ -61,8 +61,14 @@ export function streamUpdateCenterTask(taskId: string, _task: BackgroundTask, re
   // 路由检查存在性后任务可能已更新，回放与实时日志均从订阅取得。
   subscribeToBackgroundTask(taskId, event => {
     if (event.type === 'snapshot') {
-      // 慢连接已落后整个窗口时中断读流，不能把缺失的日志当作完整历史发送。
-      if (pending.length + event.logs.length > BACKGROUND_TASK_LOG_LIMIT) return stopWriting();
+      // 积压超限只中断读流。即使正在等 drain，也交给响应最后一帧说明原因，由 end 冲刷。
+      if (pending.length + event.logs.length > BACKGROUND_TASK_LOG_LIMIT) {
+        writeSseEvent({ raw }, 'error', { code: 'log_backpressure' });
+        return stopWriting();
+      }
+      if (event.logGap && !writeSseEvent({ raw }, 'log-gap', { firstLogSeq: event.snapshot.firstLogSeq })) {
+        return stopWriting();
+      }
       pending.push(...event.logs);
       const terminal = isTerminalBackgroundTask(event.snapshot.status);
       flush(terminal);

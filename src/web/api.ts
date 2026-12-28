@@ -115,14 +115,18 @@ async function readSse(
   }
 }
 
-async function streamSse(
-  url: string,
-  handlers: {
-    onLog?: (entry: any) => void;
-    onDone?: (payload: any) => void;
-    signal?: AbortSignal;
-  },
-) {
+type UpdateCenterTaskStreamHandlers = {
+  onLog?: (entry: { message?: string; seq?: number; createdAt?: string }) => void;
+  onLogGap?: (gap: { firstLogSeq: number }) => void;
+  onDone?: (payload: { status?: string }) => void;
+  signal?: AbortSignal;
+};
+
+export class UpdateCenterLogOverflowError extends Error {
+  override name = "UpdateCenterLogOverflowError";
+}
+
+async function streamSse(url: string, handlers: UpdateCenterTaskStreamHandlers) {
   const session = getAuthSession();
   const response = await fetchApiResponse(url, {
     method: "GET",
@@ -138,7 +142,11 @@ async function streamSse(
       // 更新日志也可能直接发送文本。
     }
     if (event === "log") handlers.onLog?.(payload);
+    else if (event === "log-gap") handlers.onLogGap?.(payload);
     else if (event === "done") handlers.onDone?.(payload);
+    else if (event === "error" && payload?.code === "log_backpressure") {
+      throw new UpdateCenterLogOverflowError("连接较慢，实时日志已中断");
+    }
   });
 }
 
@@ -1753,15 +1761,7 @@ export const api = {
     }),
   streamUpdateCenterTaskLogs: (
     taskId: string,
-    handlers: {
-      onLog?: (entry: {
-        message?: string;
-        seq?: number;
-        createdAt?: string;
-      }) => void;
-      onDone?: (payload: { status?: string }) => void;
-      signal?: AbortSignal;
-    },
+    handlers: UpdateCenterTaskStreamHandlers,
   ) =>
     streamSse(
       `/api/update-center/tasks/${encodeURIComponent(taskId)}/stream`,
