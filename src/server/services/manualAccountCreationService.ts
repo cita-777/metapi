@@ -141,7 +141,8 @@ async function initializeAccountInBackground({
     : null;
   const initialization = accountInitializationResult(convergence, {
     balance, models: refreshRequested,
-    tokenSyncFailed: tokenSyncFailed || (fetchedUpstreamTokens.length > 0 && !convergence.tokenSync),
+    tokenSyncFailed: tokenSyncFailed || convergence.defaultTokenSaveFailed
+      || (fetchedUpstreamTokens.length > 0 && !convergence.tokenSync),
   });
   return { ...summary, initialization, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning) };
 }

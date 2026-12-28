@@ -126,6 +126,8 @@ export async function replaceAccountSession(accountId: number, input: ReplaceSes
   const refresh = status === 'active';
   return adminAccountSchemas.replaceAccountSession.response.parse({
     accountId, identityRevision: account.identityRevision, status: account.status,
-    initialization: accountInitializationResult(convergence, { balance: refresh, models: refresh }),
+    initialization: accountInitializationResult(convergence, {
+      balance: refresh, models: refresh, tokenSyncFailed: convergence.defaultTokenSaveFailed,
+    }),
   });
 }

@@ -42,10 +42,12 @@ export async function convergeAccountMutation(input: {
   continueOnError?: boolean;
 }): Promise<{
   defaultTokenId: number | null;
+  defaultTokenSaveFailed: boolean;
   tokenSync: Awaited<ReturnType<typeof syncTokensFromUpstream>> | null;
   refreshedBalance: boolean;
   balanceWarning?: string;
   refreshedModels: boolean;
+  routeRebuildRequested: boolean;
   rebuiltRoutes: boolean;
   balanceResult: Awaited<ReturnType<typeof refreshBalance>> | null;
   modelRefreshResult: ModelRefreshResult | null;
@@ -56,6 +58,7 @@ export async function convergeAccountMutation(input: {
     tokenSync: null as Awaited<ReturnType<typeof syncTokensFromUpstream>> | null,
     refreshedBalance: false,
     refreshedModels: false,
+    routeRebuildRequested: input.rebuildRoutes === true,
     rebuiltRoutes: false,
     balanceResult: null as Awaited<ReturnType<typeof refreshBalance>> | null,
     modelRefreshResult: null as ModelRefreshResult | null,
@@ -76,14 +79,15 @@ export async function convergeAccountMutation(input: {
     }
   };
 
+  let defaultTokenSaveCompleted = false;
   const ensurePreferredToken = async () => {
     if (!preferredApiToken?.trim()) return;
-    const defaultTokenId = await runStep('ensureDefaultTokenForAccount', () => ensureDefaultTokenForAccount(
-      input.accountId,
-      preferredApiToken,
-      defaultTokenOptions,
-    ));
-    if (defaultTokenId != null) result.defaultTokenId = defaultTokenId;
+    await runStep('ensureDefaultTokenForAccount', async () => {
+      const id = await ensureDefaultTokenForAccount(input.accountId, preferredApiToken, defaultTokenOptions);
+      // 保留用户停用选择时允许返回 null，之后的同步也可能另选默认令牌。
+      defaultTokenSaveCompleted = true;
+      if (id != null) result.defaultTokenId = id;
+    });
   };
   const importTokens = async () => {
     if (input.ensurePreferredTokenBeforeSync) await ensurePreferredToken();
@@ -139,7 +143,7 @@ export async function convergeAccountMutation(input: {
     }
   }
 
-  if (input.rebuildRoutes) {
+  if (result.routeRebuildRequested) {
     const rebuildResult = await runStep('rebuildRoutesOnly', () => routeRefreshWorkflow.rebuildRoutesOnly());
     if (rebuildResult) {
       result.rebuildResult = rebuildResult;
@@ -147,7 +151,11 @@ export async function convergeAccountMutation(input: {
     }
   }
 
-  return balanceWarning ? { ...result, balanceWarning } : result;
+  return {
+    ...result,
+    defaultTokenSaveFailed: Boolean(preferredApiToken?.trim()) && !defaultTokenSaveCompleted,
+    ...(balanceWarning && { balanceWarning }),
+  };
 }
 
 export async function refreshAccountCoverageBatch<TFailure>(input: {

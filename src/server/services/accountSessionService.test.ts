@@ -5,9 +5,13 @@ import { adminAccountSchemas } from '../../shared/adminAccountSchemas.js';
 
 const mocks = vi.hoisted(() => ({
   login: vi.fn(), catalog: vi.fn(), verify: vi.fn(), balance: vi.fn(), models: vi.fn(), rebuild: vi.fn(), queue: vi.fn(),
+  getApiToken: vi.fn(), getApiTokens: vi.fn(),
 }));
 vi.mock('./platforms/index.js', () => ({
-  getAdapter: () => ({ platformName: 'new-api', login: mocks.login, verifyToken: mocks.verify, getModels: mocks.catalog, getApiTokens: async () => [] }),
+  getAdapter: () => ({
+    platformName: 'new-api', login: mocks.login, verifyToken: mocks.verify, getModels: mocks.catalog,
+    getApiToken: mocks.getApiToken, getApiTokens: mocks.getApiTokens,
+  }),
 }));
 vi.mock('./modelService.js', () => ({ refreshModelsForAccount: mocks.models }));
 vi.mock('./balanceService.js', () => ({ refreshBalance: mocks.balance }));
@@ -30,6 +34,9 @@ beforeEach(async () => {
     name: 'fixture', platform: 'new-api', url: 'https://panel.example.test', customHeaders: '{"key":"header-secret"}',
   }).returning().get();
   siteId = site.id;
+  mocks.login.mockReset();
+  mocks.getApiToken.mockReset().mockResolvedValue(null);
+  mocks.getApiTokens.mockReset().mockResolvedValue([]);
   mocks.catalog.mockReset().mockResolvedValue(['fixture-model']);
   mocks.verify.mockReset().mockResolvedValue(verified);
   mocks.queue.mockReset().mockReturnValue({ task: { id: 'task' }, reused: false });
@@ -75,9 +82,12 @@ describe('管理端会话保存与初始化', () => {
     await expect(loginAndPersistAccount({ ...input, accountId: account.id, expectedIdentityRevision: 2 }))
       .rejects.toMatchObject({ statusCode: 409 });
     expect(mocks.login).not.toHaveBeenCalled();
-    await expect(loginAndPersistAccount({ ...input, accountId: account.id, expectedIdentityRevision: 1 }))
-      .rejects.toMatchObject({ statusCode: 409 });
-    await expect(loginAndPersistAccount(input)).rejects.toMatchObject({ statusCode: 409 });
+    for (const request of [{ ...input, accountId: account.id, expectedIdentityRevision: 1 }, input]) {
+      await expect(loginAndPersistAccount(request)).rejects.toMatchObject({ statusCode: 409 });
+      expect(mocks.getApiToken).not.toHaveBeenCalled();
+      expect(mocks.getApiTokens).not.toHaveBeenCalled();
+    }
+    expect(mocks.login).toHaveBeenCalledTimes(2);
     expect(await database.db.select().from(database.schema.accounts).all()).toEqual([account]);
   });
 
@@ -121,6 +131,28 @@ describe('管理端会话保存与初始化', () => {
     expect(await database.db.select().from(database.schema.accounts).all()).toMatchObject([{ id: result.accountId }]);
   });
 
+  it('上游令牌列表为空时，默认令牌保存失败仍须单独报告，账号保留', async () => {
+    const tokens = await import('./accountTokenService.js');
+    const save = vi.spyOn(tokens, 'ensureDefaultTokenForAccount').mockRejectedValueOnce(new Error('token-secret'));
+    mocks.balance.mockResolvedValueOnce({ balance: 1 });
+    try {
+      const saved = await accounts.createAccount({ ...createBody(), apiToken: 'key-secret', skipModelFetch: true });
+      expect(saved).toMatchObject({ identityRevision: 1, initialization: { status: 'queued' } });
+      const report = await mocks.queue.mock.calls[0][1]();
+      expect(mocks.getApiTokens).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledOnce();
+      expect(report).toMatchObject({
+        accountId: saved.accountId, refreshedBalance: true, initialization: { status: 'failed', failedSteps: ['tokens'] },
+      });
+      expect(JSON.stringify([saved, report])).not.toContain('secret');
+      expect(mocks.models).not.toHaveBeenCalled();
+      expect(mocks.rebuild).not.toHaveBeenCalled();
+      expect(await database.db.select().from(database.schema.accounts).all()).toMatchObject([{ id: saved.accountId }]);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
   it('调度失败只报告初始化失败，不把已保存的账号误报为创建失败', async () => {
     mocks.queue.mockImplementationOnce(() => { throw new Error('queue-secret'); });
     const result = await accounts.createAccount(createBody());
@@ -138,6 +170,21 @@ describe('管理端会话保存与初始化', () => {
     });
     expect(await accounts.replaceAccountSession(account.id, replaceBody))
       .toMatchObject({ status: 'disabled', identityRevision: 2 });
+  });
+
+  it('停用换绑仍单独报告路由重建失败，不触发余额和模型刷新', async () => {
+    const account = await fixture();
+    mocks.rebuild.mockResolvedValueOnce(false);
+    const saved = await accounts.replaceAccountSession(account.id, { ...replaceBody, status: 'disabled' });
+    expect(saved).toEqual({
+      accountId: account.id, identityRevision: 2, status: 'disabled',
+      initialization: { status: 'failed', failedSteps: ['routes'] },
+    });
+    expect(mocks.rebuild).toHaveBeenCalledOnce();
+    expect(mocks.balance).not.toHaveBeenCalled();
+    expect(mocks.models).not.toHaveBeenCalled();
+    expect(await database.db.select().from(database.schema.accounts).get())
+      .toMatchObject({ identityRevision: 2, status: 'disabled', accessToken: replaceBody.accessToken });
   });
 
   it.each(['disabled', 'active'] as const)('按选择换绑为 %s，失败的刷新不能掩盖已提交的凭据', async (status) => {

@@ -1,5 +1,5 @@
 import { adminAccountSchemas, type AccountInitialization } from '../../../shared/adminAccountSchemas.js';
-import { asNonEmptyString, isRecord } from '../../shared/values.js';
+import { asNonEmptyString, isRecord, parseRecordOrEmpty } from '../../shared/values.js';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { mapWithConcurrency } from '../../shared/async.js';
 import { decodeOauthJwtClaims } from './providerPayload.js';
@@ -391,6 +391,9 @@ function withRenewedCredentials(previous: OauthAccount, accessToken: string, ren
 
 async function revertPersistedOauthAccount(tx: typeof db, input: {
   account: OauthAccount;
+  latest: OauthAccount;
+  stagedConfig: OauthAccount['extraConfig'];
+  keepDisabled: boolean;
   keepRenewedCredentials: boolean;
   previousAccount: OauthAccount | null;
   previousTokensRevision: number | null;
@@ -410,6 +413,10 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
   const previousAccount = input.keepRenewedCredentials
     ? withRenewedCredentials(input.previousAccount, input.account.accessToken, getOauthInfoFromAccount(input.account))
     : input.previousAccount;
+  // 代理设置可以在同一身份代次单独修改。与本次最初写入的值比较，激活时读回的行可能已包含用户的新选择。
+  const staged = parseRecordOrEmpty(input.stagedConfig);
+  const { proxyUrl, useSystemProxy } = parseRecordOrEmpty(input.latest.extraConfig);
+  const proxyChanged = proxyUrl !== staged.proxyUrl || useSystemProxy !== staged.useSystemProxy;
   const restoredRevision = previousAccount.identityRevision === identityRevision ? identityRevision : identityRevision + 1;
   const restored = await tx.update(schema.accounts).set({
     identityRevision: restoredRevision,
@@ -418,12 +425,12 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
     accessToken: previousAccount.accessToken,
     apiToken: previousAccount.apiToken,
     checkinEnabled: previousAccount.checkinEnabled,
-    status: previousAccount.status,
+    status: input.keepDisabled ? 'disabled' : previousAccount.status,
     oauthProvider: previousAccount.oauthProvider,
     oauthAccountKey: previousAccount.oauthAccountKey,
     oauthProjectId: previousAccount.oauthProjectId,
-    extraConfig: previousAccount.extraConfig,
-    updatedAt: previousAccount.updatedAt,
+    extraConfig: proxyChanged ? mergeAccountExtraConfig(previousAccount.extraConfig, { proxyUrl, useSystemProxy }) : previousAccount.extraConfig,
+    updatedAt: input.keepDisabled || proxyChanged ? input.latest.updatedAt : previousAccount.updatedAt,
   }).where(match).run();
   if (restored.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
   if (input.previousTokensRevision != null && input.previousTokensRevision !== restoredRevision) {
@@ -512,7 +519,8 @@ function reconcileCodexCredentials(credentials: OauthUpsertAttempt['credentials'
   const previous = credentials.account;
   const before = getOauthInfoFromAccount(previous);
   const current = getOauthInfoFromAccount(latest);
-  if (previous.identityRevision !== latest.identityRevision || previous.status !== latest.status
+  const disabledAfterActivation = previous.status === 'active' && latest.status === 'disabled';
+  if (previous.identityRevision !== latest.identityRevision || (previous.status !== latest.status && !disabledAfterActivation)
     || previous.siteId !== latest.siteId || before?.provider !== 'codex' || current?.provider !== 'codex'
     || codexAccountsConflict(before, current)) {
     throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
@@ -553,7 +561,7 @@ async function activatePersistedOauthAccount(input: OauthActivation) {
     throw new Error('保存 OAuth 连接失败');
   }
 
-  const { id, identityRevision } = persisted.account;
+  const { id, identityRevision, extraConfig: stagedConfig } = persisted.account;
   restoredOauthRevisionByAccountId.delete(id);
   const pending = latestOauthUpsertByAccountId.get(id);
   // 下一次导入看到的 disabled 可能只是第一次导入的暂存状态。
@@ -581,12 +589,12 @@ async function activatePersistedOauthAccount(input: OauthActivation) {
   const assertCurrent = () => {
     if (!isCurrent()) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
   };
-  const writeCurrent = <T>(write: (tx: typeof db) => Promise<T>) => {
+  const writeCurrent = <T>(write: (tx: typeof db, latest: OauthAccount) => Promise<T>) => {
     assertCurrent();
     return withAccountIdentityTransaction(id, identityRevision, (tx, latest) => {
       assertCurrent();
       if (codexImport) reconcileCodexCredentials(credentials, latest);
-      return write(tx);
+      return write(tx, latest);
     });
   };
   const previousOauth = codexImport ? getOauthInfoFromAccount(previousAccount) : null;
@@ -636,18 +644,21 @@ async function activatePersistedOauthAccount(input: OauthActivation) {
         if (activated.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
         return tx.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get();
       });
-      attempt.staged = false;
       if (persisted.account) credentials.account = persisted.account;
     }
 
+    // 路由重建和最终会话校验都可能触发回滚，这期间仍需记录手动停用。
     await routeRefreshWorkflow.rebuildRoutesOnly();
     assertSessionCurrent(input.session);
   } catch (error) {
-    const restored = await writeCurrent((tx) => revertPersistedOauthAccount(tx, {
+    const restored = await writeCurrent((tx, latest) => revertPersistedOauthAccount(tx, {
       account: credentials.account,
+      latest,
+      stagedConfig,
+      // 暂存行本身也可能是 disabled。另一个进程在激活后停用时，只能从锁内最新状态辨别。
+      keepDisabled: rollback.keepDisabled || (latest.status === 'disabled' && persisted.account?.status !== 'disabled'),
       keepRenewedCredentials: credentials.renewed,
-      previousAccount: rollback.keepDisabled && rollback.account
-        ? { ...rollback.account, status: 'disabled' } : rollback.account,
+      previousAccount: rollback.account,
       previousTokensRevision: persisted.previousTokensRevision,
       // Codex 目录与发现状态一起提交。只有提交之后的失败才需要恢复旧目录。
       previousModelAvailability: codex && !rollback.modelsReplaced ? undefined : rollback.models,

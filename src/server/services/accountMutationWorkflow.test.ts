@@ -86,6 +86,25 @@ describe('accountMutationWorkflow', () => {
     });
     expect(result.defaultTokenId).toBe(22);
     expect(result.tokenSync).toBeNull();
+    expect(result.defaultTokenSaveFailed).toBe(false);
+  });
+
+  it('后续同步选出默认令牌也不能掩盖先前的保存错误', async () => {
+    ensureDefaultTokenForAccountMock.mockRejectedValueOnce(new Error('fixture'));
+    syncTokensFromUpstreamMock.mockResolvedValueOnce({ defaultTokenId: 17 });
+    const { convergeAccountMutation } = await import('./accountMutationWorkflow.js');
+    const result = await convergeAccountMutation({
+      accountId: 2, preferredApiToken: 'preferred', ensurePreferredTokenBeforeSync: true,
+      upstreamTokens: [{ key: 'other' }], continueOnError: true,
+    });
+    expect(result).toMatchObject({ defaultTokenId: 17, defaultTokenSaveFailed: true });
+  });
+
+  it('保留原有停用选择时没有默认令牌，不误报保存异常', async () => {
+    ensureDefaultTokenForAccountMock.mockResolvedValueOnce(null);
+    const { convergeAccountMutation } = await import('./accountMutationWorkflow.js');
+    const result = await convergeAccountMutation({ accountId: 2, preferredApiToken: 'disabled', continueOnError: true });
+    expect(result).toMatchObject({ defaultTokenId: null, defaultTokenSaveFailed: false });
   });
 
   it('continues through later refresh steps when continueOnError is enabled', async () => {

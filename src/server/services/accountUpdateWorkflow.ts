@@ -152,6 +152,6 @@ export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInp
 
   return {
     account,
-    convergence: { ...convergence, rebuiltRoutes },
+    convergence: { ...convergence, routeRebuildRequested: shouldRebuildRoutes, rebuiltRoutes },
   };
 }

@@ -47,6 +47,26 @@ describe('OAuth 站点开关与账号开关相互独立', () => {
     expect(await sites.restoreOauthProviderSite(site.id)).toMatchObject({ reason: 'conflict' });
     expect(await db.select().from(schema.sites).get()).toMatchObject({ status: 'disabled' });
   });
+
+  it.each(['编辑', '批量'] as const)('%s 启停非内置的共享站点时保留订阅和普通账号的全部字段', async (entry) => {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({
+      name: 'shared', platform: 'openai', url: 'https://shared.example.test',
+    }).returning().get();
+    const accounts = await db.insert(schema.accounts).values([
+      { siteId: site.id, status: 'active', accessToken: 'subscription', oauthProvider: 'codex' },
+      { siteId: site.id, status: 'disabled', accessToken: 'manual' },
+      { siteId: site.id, status: 'active', accessToken: 'ordinary' },
+    ]).returning().all();
+    expect(await sites.restoreOauthProviderSite(site.id)).toMatchObject({ reason: 'conflict' });
+    for (const status of ['disabled', 'active'] as const) {
+      const result = entry === '编辑' ? await sites.updateSiteConfiguration(site.id, { status })
+        : await sites.batchUpdateSiteConfigurations([site.id], status === 'active' ? 'enable' : 'disable');
+      expect(result.success).toBe(true);
+      expect(await db.select().from(schema.sites).get()).toMatchObject({ status });
+      expect(await db.select().from(schema.accounts).orderBy(schema.accounts.id).all()).toEqual(accounts);
+    }
+  });
 });
 
 describe('账号快照', () => {

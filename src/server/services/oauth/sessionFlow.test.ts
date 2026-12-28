@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OAuthProviderExchangeResult } from './providers.js';
@@ -7,7 +7,9 @@ import type { OAuthSessionEvent } from '../../../shared/oauthSession.js';
 
 const mocks = vi.hoisted(() => ({ exchange: vi.fn(), refresh: vi.fn(), rebuild: vi.fn() }));
 vi.mock('../modelService.js', () => ({ refreshModelsForAccount: mocks.refresh, MODEL_DISCOVERY_TIMEOUT_MS: 12000 }));
-vi.mock('../routeRefreshWorkflow.js', () => ({ rebuildRoutesOnly: mocks.rebuild, listOwnerSourceRouteIds: async () => [] }));
+vi.mock('../routeRefreshWorkflow.js', () => ({
+  rebuildRoutesOnly: mocks.rebuild, rebuildRoutesBestEffort: async () => true, listOwnerSourceRouteIds: async () => [],
+}));
 vi.mock('../siteConfigurationService.js', () => ({ invalidateSiteCaches: vi.fn() }));
 vi.mock('./requestProxy.js', () => ({ resolveOauthProviderProxyUrl: async () => null }));
 let database: typeof import('../../db/index.js');
@@ -138,6 +140,79 @@ describe('授权会话与连接归属', () => {
     expect(await database.db.select().from(database.schema.accounts).get())
       .toMatchObject({ status: 'disabled', accessToken: credentials.accessToken });
     expect((await oauth.listAdminOauthConnections({ accountId: account.id })).items[0].hasProxy).toBe(false);
+  });
+
+  it.each(['批量停用', '其他进程停用', '更新代理', '清除代理', '无外部更新'] as const)(
+    '重绑在路由重建期间过期，只撤销本次修改（%s）', async (change) => {
+      const { db, schema } = database;
+      const { account } = await fixture();
+      const app = change === '批量停用' ? await createRouteApp((await import('../../routes/api/accounts.js')).accountsRoutes) : null;
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1, proxyUrl: 'http://localhost:9001' });
+      const expiresAt = sessions.getOauthSessionSnapshot(start.sessionId)!.expiresAt;
+      const rebuilding = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      mocks.rebuild.mockImplementationOnce(() => { rebuilding.resolve(); return release.promise; });
+      const pending = oauth.submitOauthCallback(callback(start).manual);
+      await rebuilding.promise;
+      const staged = oauth.isOauthAccountImportStaged(account.id);
+      const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      const active = await read();
+      let batch;
+      try {
+        if (app) {
+          batch = await app.inject({ method: 'POST', url: '/api/accounts/batch', payload: { ids: [account.id], action: 'disable' } });
+        } else if (change === '其他进程停用') {
+          await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, account.id)).run();
+        } else if (change === '更新代理' || change === '清除代理') {
+          await oauth.updateOauthConnectionProxySettings({
+            accountId: account.id, proxyUrl: change === '更新代理' ? 'http://localhost:9002' : null, useSystemProxy: true,
+          });
+        }
+      } finally {
+        vi.setSystemTime(new Date(expiresAt));
+        release.resolve();
+      }
+      await expect(pending).rejects.toMatchObject({ statusCode: 409 });
+      expect(active).toMatchObject({ status: 'active', identityRevision: 2, accessToken: credentials.accessToken });
+      if (app) expect(batch?.json()).toMatchObject({ successIds: [account.id], failedItems: [] });
+      const saved = await read();
+      expect(saved).toMatchObject({
+        status: change === '批量停用' || change === '其他进程停用' ? 'disabled' : 'active',
+        accessToken: account.accessToken, identityRevision: 3,
+      });
+      const config = JSON.parse(saved.extraConfig);
+      expect(config.oauth.refreshToken).toBe('original-refresh');
+      if (change === '更新代理' || change === '清除代理') {
+        expect(config).toMatchObject({ proxyUrl: change === '更新代理' ? 'http://localhost:9002' : null, useSystemProxy: true });
+      } else {
+        expect(saved.extraConfig).toBe(account.extraConfig);
+      }
+      expect(staged).toBe(true);
+      expect(oauth.isOauthAccountImportStaged(account.id)).toBe(false);
+    },
+  );
+
+  it('Codex 导入重建失败时保留激活前的代理更新和激活后的停用', async () => {
+    const { db, schema } = database;
+    const { account } = await fixture();
+    mocks.refresh.mockImplementationOnce(async () => {
+      await oauth.updateOauthConnectionProxySettings({ accountId: account.id, proxyUrl: 'http://localhost:9002' });
+      mocks.rebuild.mockImplementationOnce(async () => {
+        await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, account.id)).run();
+        throw new Error('fixture rebuild failed');
+      });
+      return { status: 'success' };
+    });
+    await expect(oauth.importOauthConnectionsFromNativeJson({
+      proxyUrl: null,
+      data: { type: 'codex', account_id: 'user-a', access_token: 'imported', refresh_token: 'imported-refresh' },
+    })).rejects.toThrow('fixture rebuild failed');
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(saved).toMatchObject({ status: 'disabled', accessToken: account.accessToken, identityRevision: 3 });
+    expect(JSON.parse(saved.extraConfig)).toMatchObject({
+      proxyUrl: 'http://localhost:9002', oauth: { refreshToken: 'original-refresh' },
+    });
   });
 
   it('重绑和删除须匹配发起时的代次，授权期间后台轮换的同代次凭据也不覆盖', async () => {

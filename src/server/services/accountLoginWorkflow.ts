@@ -274,7 +274,8 @@ export async function loginAndPersistAccount(input: AccountLoginPayload & { expe
     reusedAccount: !!existing,
     modelRefreshResult: convergence.modelRefreshResult,
     initialization: accountInitializationResult(convergence, {
-      balance: true, models: true, tokenSyncFailed: tokenSyncFailed || (apiTokens.length > 0 && !convergence.tokenSync),
+      balance: true, models: true,
+      tokenSyncFailed: tokenSyncFailed || convergence.defaultTokenSaveFailed || (apiTokens.length > 0 && !convergence.tokenSync),
     }),
   };
 }

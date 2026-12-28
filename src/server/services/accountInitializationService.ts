@@ -10,7 +10,8 @@ export function accountInitializationResult(
   if (requested.tokenSyncFailed) failedSteps.push('tokens');
   if (requested.balance && !result.refreshedBalance) failedSteps.push('balance');
   if (requested.models && result.modelRefreshResult?.status !== 'success') failedSteps.push('models');
-  if (requested.models && !result.rebuiltRoutes) failedSteps.push('routes');
+  if (result.routeRebuildRequested && !result.rebuiltRoutes) failedSteps.push('routes');
   if (failedSteps.length) return { status: 'failed', failedSteps };
+  // 停用换绑只清理路由，清理成功后仍表示账号数据初始化已跳过。
   return { status: requested.balance || requested.models ? 'completed' : 'skipped' };
 }
