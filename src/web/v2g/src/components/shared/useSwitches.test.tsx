@@ -292,13 +292,14 @@ it('一条都没保存上时，不接着做保存以后的事', async () => {
   expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
 });
 
-it('第一批还在保存时退出登录，后续批次不发送，也不运行保存回调', async () => {
+it('两次批量操作共用回执时退出登录，后续批次不发送，也不运行保存回调', async () => {
   const first = pause();
   const onSaved = vi.fn();
   const save = vi.fn(() => first.done);
   renderPage(<List stored={things('甲', '乙')} save={save} atOnce={1} onSaved={onSaved} />);
   press('全部停用');
   await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  press('全部停用');
   await act(async () => {
     clearAuthSession();
     first.finish();

@@ -995,7 +995,11 @@ describe('编辑路由', () => {
     });
     server.on({
       'PUT /api/routes/:id': {},
-      'POST /api/routes/:id/channels': { id: 40 },
+      'POST /api/routes/:id/channels': ({ body }: { body: Partial<ManagedRouteChannel> }) => {
+        const saved = channel({ ...body, routeId: 7, id: 40 + routes[0]!.channels.length, manualOverride: true });
+        routes[0]!.channels.push(saved);
+        return saved;
+      },
       'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
         routes[0]!.channels = routes[0]!.channels.filter((item) => item.id !== Number(params.id));
         return {};
@@ -1068,16 +1072,72 @@ describe('编辑路由', () => {
 
   it('在通道里换用另一个令牌', async () => {
     const tokens = [1, 2].map((id) => ({ id, name: `令牌 ${id}`, isDefault: id === 1, enabled: true, available: true }));
+    const first = channel({ routeId: 7, id: 1, tokenId: 1, token: { id: 1, name: '令牌 1', accountId: 1, enabled: true, isDefault: true } });
     serve(
-      [three({ channels: channels(7, { id: 1, tokenId: 1, token: { id: 1, name: '令牌 1', accountId: 1, enabled: true, isDefault: true } }) })],
+      [three({ channels: [first] })],
       { models: [marketplaceModel('model-a', { routeIds: [7], accounts: [marketplaceAccount({ tokens })] })] },
     );
-    server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/:id': {} });
+    server.on({
+      'PUT /api/routes/:id': {},
+      'PUT /api/channels/:id': ({ body }: { body: { tokenId: number } }) => {
+        first.tokenId = body.tokenId;
+        first.token = { ...tokens.find(({ id }) => id === body.tokenId)!, accountId: 1 };
+        first.manualOverride = true;
+        return first;
+      },
+    });
     await openEditor('/routes?edit=7');
     openChannel('user-1');
     await chooseOption('使用的令牌', /令牌 2/);
     save();
     await waitFor(() => expect(server.requests('PUT /api/channels/:id')[0]?.body).toEqual({ tokenId: 2 }));
+    expect(await screen.findByText('路由已保存')).toBeTruthy();
+    expect(changes()).toEqual(['PUT /api/routes/7', 'PUT /api/channels/1']);
+  });
+
+  it('换令牌并改规则后旧通道再次出现，保留草稿并在再次保存时按新编号移除', async () => {
+    const tokens = [7, 8].map((id) => ({ id, name: `令牌 ${id}`, isDefault: id === 7, enabled: true, available: true }));
+    const item = three({
+      modelPattern: 'model-?',
+      channels: tokens.map((token, index) => channel({
+        routeId: 7, id: index + 1, accountId: 1, sourceModel: 'model-a', tokenId: token.id, token: { ...token, accountId: 1 },
+      })),
+    });
+    serve([item], { models: [marketplaceModel('model-a', { routeIds: [7], accounts: [marketplaceAccount({ tokens })] })] });
+    server.on({
+      'GET /api/routes/match-models': { matches: ['model-a'] },
+      'PUT /api/routes/:id': ({ body }: { body: { modelPattern: string } }) => {
+        if (body.modelPattern !== item.modelPattern) {
+          item.modelPattern = body.modelPattern;
+          item.channels = item.channels.map((entry) => ({ ...entry, id: entry.id + 10 }));
+        }
+        return item;
+      },
+      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
+        const deleted = item.channels.find((entry) => entry.id === Number(params.id));
+        item.channels = item.channels.filter((entry) => entry !== deleted);
+        // 首次删除成功后，另一次自动匹配又加入了旧令牌。
+        if (deleted?.id === 11) item.channels.push({ ...deleted, id: 21 });
+        return { success: true };
+      },
+    });
+    const { editor, address } = await openEditor('/routes?edit=7');
+    await chooseFromMenu('user-1 令牌 8 model-a', '移除通道');
+    openChannel('user-1');
+    await chooseOption('使用的令牌', /令牌 8/);
+    fireEvent.change(editor.getByRole('textbox', { name: '通配符' }), { target: { value: 'model-*' } });
+    save();
+    expect((await editor.findByRole('alert')).textContent).toMatch(/已保存部分配置.*核对.*保留草稿/);
+    expect(screen.queryByText('路由已保存')).toBeNull();
+    expect(address()).toBe('/routes?edit=7');
+    expect(editor.getByRole('textbox', { name: '通配符' })).toHaveProperty('value', 'model-*');
+    expect(editor.getAllByRole('switch', { name: /^启用通道/ })).toHaveLength(1);
+    expect(editor.getByRole('switch', { name: '启用通道 user-1 令牌 8 model-a' })).toBeTruthy();
+    expect(changes()).toEqual(['PUT /api/routes/7', 'DELETE /api/channels/11']);
+    save();
+    expect(await screen.findByText('路由已保存')).toBeTruthy();
+    expect(item.channels.map(({ tokenId }) => tokenId)).toEqual([8]);
+    expect(changes()).toEqual(['PUT /api/routes/7', 'DELETE /api/channels/11', 'PUT /api/routes/7', 'DELETE /api/channels/21']);
   });
 
   it('在通道的站点禁用模型：保留原来的名单，然后重新生成', async () => {

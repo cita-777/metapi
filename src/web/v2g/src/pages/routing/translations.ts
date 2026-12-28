@@ -622,6 +622,7 @@ export const routingTranslations: Record<string, string> = {
   "请输入模型或匹配规则。": "Enter a model or matching rule.",
   "显式群组需要对外模型名和来源路由。": "Explicit groups require a public model name and source routes.",
   "OAuth 路由池已变化，请回读后重试": "The OAuth route pool changed. Reload and retry.",
+  "无法确认通道变更，请重新读取并核对": "Could not confirm channel changes. Reload and check the channels",
   "无法确认通道已移除，请重新读取并核对": "Could not confirm channel removal. Reload and check the channels",
   "已保存部分配置；": "Some configuration was saved;",
   "。保留草稿后可重试。": ". Keep the draft and retry.",

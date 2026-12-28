@@ -58,7 +58,7 @@ export interface SwitchOptions<T extends { id: Id }> {
 }
 
 export interface Flipped<T> {
-  /** 会话变了或重复点击还没完成的操作，不再更新选择和提示。 */
+  /** 会话变了，不再更新选择和提示。 */
   aborted: boolean;
   /** 已确认符合要求的行，原来就是的也算，做完之前又拨走的不算。 */
   done: T[];
@@ -272,6 +272,17 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     [change, flip],
   );
 
+  /** 等其他行或另一组开关保存时，已经重新拨动的行留给下一次操作。 */
+  const currentResult = useCallback((result: Flipped<T>): Flipped<T> => {
+    const { latest } = live.current;
+    if (latest.size === 0) return result;
+    return {
+      ...result,
+      done: result.done.filter(({ id }) => !latest.has(id)),
+      failed: result.failed.filter(({ row }) => !latest.has(row.id)),
+    };
+  }, []);
+
   /** 一次拨几行，只保存和目标状态不同的记录。 */
   const setAll = useCallback(
     async (targets: readonly T[], on: boolean): Promise<Flipped<T>> => {
@@ -296,23 +307,20 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
         return savedOn(row, current.marks, current.options) !== on
           || current.options.isOn(present(row, current.marks, current.options)) !== on;
       });
-      // 连点时交给上一次批量操作收尾。单项在途时则等它的回执，不能提前取消选择。
-      if (wrong.length === 0 && pending.size > 0 && [...pending].every((item) => item.batch))
-        return { aborted: true, done: [], failed: [] };
+      // 同向的在途操作只等回执。这组即使没有新增写入，也要和另一组的结果一起结算。
       if (wrong.length > 0) pending.add(flip(wrong, on));
       for (const item of pending) item.batch = true;
       const receipts = await Promise.all([...pending].map((item) => item.receipt));
       if (!isCurrentAuthSession(session) || receipts.includes(undefined)) return { aborted: true, done: [], failed: [] };
       const picked = new Set(free.map(({ id }) => id));
-      const failed = receipts.flatMap((items) => items ?? [])
-        .filter(({ row }) => picked.has(row.id) && !current.latest.has(row.id));
+      const failed = receipts.flatMap((items) => items ?? []).filter(({ row }) => picked.has(row.id));
       const missed = new Set(failed.map(({ row }) => row.id));
       const done = newest(free, current.options.rows).filter((row) =>
-        !missed.has(row.id) && !current.latest.has(row.id) && savedOn(row, current.marks, current.options) === on,
+        !missed.has(row.id) && savedOn(row, current.marks, current.options) === on,
       );
-      return { aborted: false, done, failed: [...stuck, ...failed] };
+      return currentResult({ aborted: false, done, failed: [...stuck, ...failed] });
     },
-    [flip],
+    [flip, currentResult],
   );
 
   /** 这几行跟着别的开关一起变，也留在原处，例如站点停用时它的连接。 */
@@ -375,6 +383,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     saving,
     set,
     setAll,
+    currentResult,
     beginBatchNotice,
     hold,
     confirm,

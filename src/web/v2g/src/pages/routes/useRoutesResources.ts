@@ -181,7 +181,7 @@ function changedOrder(ordered: { actual: ManagedRouteChannel; priority: number }
   });
 }
 
-function sameChannelIdentity(item: ManagedRouteChannel, channel: RouteChannel) {
+function sameChannelIdentity(item: ManagedRouteChannel | RouteChannel, channel: RouteChannel) {
   return (
     item.accountId === channel.accountId &&
     item.tokenId === channel.tokenId &&
@@ -190,8 +190,57 @@ function sameChannelIdentity(item: ManagedRouteChannel, channel: RouteChannel) {
   );
 }
 
-const matchesChannel = (item: ManagedRouteChannel, channel: RouteChannel) =>
-  String(item.id) === channel.id || sameChannelIdentity(item, channel);
+function matchesRemovedChannel(item: ManagedRouteChannel, removed: RouteChannel, kept?: RouteChannel) {
+  if (String(item.id) === removed.id) return true;
+  // 重试时原编号可能已换好令牌，不能把它算进另一条同令牌通道的删除候选。
+  if (kept && String(item.id) === kept.id && sameChannelIdentity(item, kept)) return false;
+  return sameChannelIdentity(item, removed);
+}
+
+const channelConflict = '无法确认通道变更，请重新读取并核对';
+const unconfirmed = '无法确认通道已移除，请重新读取并核对';
+
+function matchDraftChannels(routeId: number, original: RouteChannel[], draft: RouteChannel[], current: ManagedRouteChannel[]) {
+  // 换令牌时草稿编号没变，但服务端重新匹配后，新旧令牌可能各有一条通道。
+  const previous = new Map(original.map((channel) => [channel.id, channel]));
+  const claimed = new Map<number, RouteChannel>();
+  const matched = draft.map((channel) => {
+    const before = previous.get(channel.id);
+    if (before && sameChannelIdentity(before, channel)) previous.delete(channel.id);
+    const byId = current.find((item) => String(item.id) === channel.id);
+    const candidates = byId ? [byId] : current.filter((item) => sameChannelIdentity(item, channel));
+    const [actual] = candidates;
+    if (actual) {
+      if (
+        candidates.length > 1 || actual.routeId !== routeId || claimed.has(actual.id) ||
+        (!sameChannelIdentity(actual, channel) && (!before || !sameChannelIdentity(actual, before)))
+      ) throw new Error(channelConflict);
+      claimed.set(actual.id, channel);
+    }
+    return { channel, actual };
+  });
+
+  // 只移除明确删掉或换过令牌的旧来源。换号后只能删除唯一的自动通道。
+  const removed = [...previous.values()];
+  const targets = new Set<number>();
+  for (const channel of removed) {
+    const matches = current.filter((item) => matchesRemovedChannel(item, channel, claimed.get(item.id)));
+    if (matches.length > 1) throw new Error(unconfirmed);
+    const [actual] = matches;
+    if (!actual || claimed.has(actual.id)) continue;
+    if (
+      actual.routeId !== routeId ||
+      !sameChannelIdentity(actual, channel) ||
+      (String(actual.id) !== channel.id && actual.manualOverride !== false)
+    ) throw new Error(unconfirmed);
+    targets.add(actual.id);
+  }
+  for (const item of current) {
+    if (claimed.has(item.id) || targets.has(item.id)) continue;
+    if (draft.some((channel) => sameChannelIdentity(item, channel))) throw new Error(channelConflict);
+  }
+  return { matched, removed, targets };
+}
 
 export async function persistRouteDraft(
   draft: RouteItem,
@@ -208,11 +257,9 @@ export async function persistRouteDraft(
   if (draft.routeMode === 'explicit_group' || JSON.stringify(draft.channels) === JSON.stringify(original.channels)) return id;
   try {
     const current = await api.getManagementRouteChannels(id, { signal });
+    const { matched, removed, targets } = matchDraftChannels(id, original.channels, draft.channels, current);
     const retained = new Map<number, RouteChannel>();
-    for (const channel of draft.channels) {
-      const actual =
-        current.find((item) => String(item.id) === channel.id) ??
-        current.find((item) => sameChannelIdentity(item, channel));
+    for (const { channel, actual } of matched) {
       if (actual) {
         // 提交过的通道会被记成手动设置，之后不再跟着连接自动增减，所以只提交改过的内容。
         const stored = channelView(actual);
@@ -238,35 +285,26 @@ export async function persistRouteDraft(
         },
         { signal },
       );
-      retained.set(savedResourceId(created), channel);
+      const channelId = savedResourceId(created);
+      // 新增时未指定令牌，服务端可能在创建回执里返回实际选用的默认令牌。
+      const tokenId: unknown = created.tokenId;
+      if (channel.tokenId === null && tokenId != null) {
+        if (typeof tokenId !== 'number' || !Number.isSafeInteger(tokenId) || tokenId <= 0) throw new Error(channelConflict);
+        retained.set(channelId, { ...channel, tokenId });
+      } else retained.set(channelId, channel);
     }
-    // 只追踪草稿中明确移除的通道。重新匹配会换编号，但不会把自动通道变成手动通道。
-    const draftIds = new Set(draft.channels.map((channel) => channel.id));
-    const removed = original.channels.filter((channel) => !draftIds.has(channel.id));
-    const unconfirmed = '无法确认通道已移除，请重新读取并核对';
-    const targets = new Set<number>();
-    for (const channel of removed) {
-      const matches = current.filter((item) => matchesChannel(item, channel));
-      if (matches.length > 1) throw new Error(unconfirmed);
-      const [actual] = matches;
-      if (!actual || retained.has(actual.id)) continue;
-      if (
-        actual.routeId !== id ||
-        !sameChannelIdentity(actual, channel) ||
-        (String(actual.id) !== channel.id && actual.manualOverride !== false)
-      ) throw new Error(unconfirmed);
-      targets.add(actual.id);
-    }
+    if (retained.size !== draft.channels.length) throw new Error(channelConflict);
     for (const target of targets) commandResult(await api.deleteChannel(target, { signal }));
     const reread = await api.getManagementRouteChannels(id, { signal });
     for (const item of reread) {
-      const kept = retained.get(item.id);
-      if (kept && sameChannelIdentity(item, kept)) continue;
-      if (removed.some((channel) => matchesChannel(item, channel))) throw new Error(unconfirmed);
+      if (retained.has(item.id)) continue;
+      if (removed.some((channel) => matchesRemovedChannel(item, channel))) throw new Error(unconfirmed);
+      if (draft.channels.some((channel) => sameChannelIdentity(item, channel))) throw new Error(channelConflict);
     }
-    const ordered = draft.channels.flatMap((channel) => {
-      const actual = reread.find((item) => retained.has(item.id) && matchesChannel(item, channel));
-      return actual ? [{ actual, priority: channel.priority }] : [];
+    const ordered = Array.from(retained, ([channelId, channel]) => {
+      const actual = reread.find((item) => item.id === channelId);
+      if (!actual || actual.routeId !== id || !sameChannelIdentity(actual, channel)) throw new Error(channelConflict);
+      return { actual, priority: channel.priority };
     });
     const ordering = changedOrder(ordered);
     if (ordering.length) commandResult(await api.batchUpdateChannels(ordering, { signal }));

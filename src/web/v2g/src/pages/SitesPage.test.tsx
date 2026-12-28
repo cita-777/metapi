@@ -83,9 +83,10 @@ const names = async () =>
     .getAllByRole('article')
     .map((card) => within(card).getByRole('switch').getAttribute('aria-label')!.replace('启用站点 ', ''));
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+const checkbox = (name: string) => screen.getByRole('checkbox', { name: `选择 ${name}` });
 const pick = (...targets: string[]) => {
   press('批量选择');
-  for (const name of targets) fireEvent.click(screen.getByRole('checkbox', { name: `选择 ${name}` }));
+  for (const name of targets) fireEvent.click(checkbox(name));
 };
 const batch = (name: string) =>
   fireEvent.click(within(screen.getByRole('toolbar', { name: '批量操作' })).getByRole('button', { name }));
@@ -397,6 +398,24 @@ describe('普通接入和订阅授权分开管理', () => {
 });
 
 describe('批量操作', () => {
+  /** 分别控制站点和连接何时返回，方便在两次保存之间继续操作。 */
+  function pauseSwitches({ siteFails = false, accountFails = false } = {}) {
+    const savingSite = pause();
+    const savingAccount = pause();
+    server.on({
+      ...switching,
+      'POST /api/sites/batch': async (request: Parameters<(typeof switching)['POST /api/sites/batch']>[0]) => {
+        await savingSite.done;
+        return siteFails ? reply(409, { message: '站点已被修改' }) : switching['POST /api/sites/batch'](request);
+      },
+      'PUT /api/accounts/:id': async (request: Parameters<(typeof switching)['PUT /api/accounts/:id']>[0]) => {
+        await savingAccount.done;
+        return accountFails ? reply(409, { message: '连接已被修改' }) : switching['PUT /api/accounts/:id'](request);
+      },
+    });
+    return { savingSite, savingAccount };
+  }
+
   it('站点和单独选的连接一起停用，全部成功后清空选择', async () => {
     server.on({
       'POST /api/sites/batch': { success: true, successIds: [2], failedItems: [] },
@@ -412,6 +431,77 @@ describe('批量操作', () => {
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
     expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [2], action: 'disable' });
     expect(server.requests('PUT /api/accounts/:id')[0]).toMatchObject({ params: { id: '11' }, body: { status: 'disabled' } });
+  });
+
+  it.each([
+    { first: '远山', siteFails: false, accountFails: true },
+    { first: '远山', siteFails: false, accountFails: false },
+    { first: '远山', siteFails: true, accountFails: false },
+    { first: '远山', siteFails: true, accountFails: true },
+    { first: '主力', siteFails: true, accountFails: false },
+    { first: '主力', siteFails: false, accountFails: false },
+    { first: '主力', siteFails: false, accountFails: true },
+    { first: '主力', siteFails: true, accountFails: true },
+  ])('批量停用 $first 在途时追加另一项，站点失败 $siteFails，连接失败 $accountFails', async ({ first, siteFails, accountFails }) => {
+    const { savingSite, savingAccount } = pauseSwitches({ siteFails, accountFails });
+    const siteFirst = first === '远山';
+    const second = siteFirst ? '主力' : '远山';
+    const post = 'POST /api/sites/batch';
+    const put = 'PUT /api/accounts/11';
+    const writes = siteFirst ? [post, put] : [put, post];
+    open();
+    await wall();
+    pick(first);
+    batch('停用');
+    try {
+      await waitFor(() => expect(server.writes()).toEqual([writes[0]]));
+      fireEvent.click(checkbox(second));
+      batch('停用');
+      (siteFirst ? savingSite : savingAccount).finish();
+      await waitFor(() => expect(server.writes()).toEqual(writes));
+      expect(checkbox(second).getAttribute('aria-checked')).toBe('true');
+      if (siteFirst ? siteFails : accountFails) expect(await alertText()).toContain(first);
+    } finally {
+      savingSite.finish();
+      savingAccount.finish();
+    }
+    await act(async () => { await inTurn(async () => {}); });
+    expect(server.writes()).toEqual(writes);
+    if (siteFails || accountFails) {
+      const alert = screen.getByRole('alert').textContent;
+      if (siteFails) expect(alert).toContain('远山站点已被修改');
+      if (accountFails) expect(alert).toContain('主力连接已被修改');
+      if (!siteFails) expect(screen.getByText('已停用 1 个站点')).toBeTruthy();
+      if (!accountFails) expect(screen.getByText('已停用 1 个连接')).toBeTruthy();
+      expect(checkbox('远山').getAttribute('aria-checked')).toBe(String(siteFails));
+      expect(checkbox('主力').getAttribute('aria-checked')).toBe(String(accountFails));
+      server.on(switching);
+      batch('停用');
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    } else {
+      expect(screen.getByText('已停用 1 个站点和 1 个连接')).toBeTruthy();
+    }
+    await waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
+    expect(server.writes()).toEqual([...writes, ...(siteFails ? [post] : []), ...(accountFails ? [put] : [])]);
+  });
+
+  it('站点已停用、连接仍在保存时改为批量启用，启用失败的站点继续选着', async () => {
+    const { savingSite, savingAccount } = pauseSwitches();
+    savingSite.finish();
+    open();
+    await wall();
+    pick('远山', '主力');
+    batch('停用');
+    try {
+      await waitFor(() => expect(server.writes()).toEqual(['POST /api/sites/batch', 'PUT /api/accounts/11']));
+      server.on({ 'POST /api/sites/batch': reply(409, { message: '站点已被修改' }) });
+      batch('启用');
+    } finally {
+      savingAccount.finish();
+    }
+    expect(await alertText()).toBe('1 个站点没有启用远山站点已被修改');
+    expect(checkbox('远山').getAttribute('aria-checked')).toBe('true');
+    expect(checkbox('主力').getAttribute('aria-checked')).toBe('false');
   });
 
   it('没成功的继续选着，并写明是哪一个、为什么', async () => {
@@ -471,19 +561,7 @@ describe('批量操作', () => {
     { siteFails: true, accountFails: false },
     { siteFails: true, accountFails: true },
   ])('站点停用在途时单选连接批量停用，站点失败 $siteFails，连接失败 $accountFails', async ({ siteFails, accountFails }) => {
-    const writing = pause();
-    const savingAccount = pause();
-    server.on({
-      ...switching,
-      'POST /api/sites/batch': async (request: Parameters<(typeof switching)['POST /api/sites/batch']>[0]) => {
-        await writing.done;
-        return siteFails ? reply(409, { message: '站点已被修改' }) : switching['POST /api/sites/batch'](request);
-      },
-      'PUT /api/accounts/:id': async (request: Parameters<(typeof switching)['PUT /api/accounts/:id']>[0]) => {
-        await savingAccount.done;
-        return accountFails ? reply(409, { message: '连接已被修改' }) : switching['PUT /api/accounts/:id'](request);
-      },
-    });
+    const { savingSite, savingAccount } = pauseSwitches({ siteFails, accountFails });
     open();
     await wall();
     // 回读时带回新名称，确认最终断言看到的是服务器上的记录。
@@ -502,14 +580,14 @@ describe('批量操作', () => {
       await act(async () => { batch('停用'); });
       expect(screen.queryByText('已停用 1 个连接')).toBeNull();
       expect(screen.getByRole('checkbox', { name: '选择 远山账号' }).getAttribute('aria-checked')).toBe('true');
-      writing.finish();
+      savingSite.finish();
       if (siteFails) {
         await waitFor(() => expect(server.requests('PUT /api/accounts/:id')).toHaveLength(1));
         expect(server.requests('GET /api/accounts')).toHaveLength(1);
         expect(screen.queryByText('已停用 1 个连接')).toBeNull();
       }
     } finally {
-      writing.finish();
+      savingSite.finish();
       savingAccount.finish();
     }
     if (accountFails) {

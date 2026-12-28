@@ -248,11 +248,13 @@ export default function SitesPage() {
       .filter((site) => !siteSwitches.saving(site) && siteSwitch.isOn(site) === on)
       .flatMap(linkedOf)
       .filter((account) => (isOn(account) !== on || power.saving(account)) && !blocked(account, on) && !pickedAccounts.includes(account));
-    const [flippedSites, flippedAccounts] = await Promise.all([
+    const [siteResult, accountResult] = await Promise.all([
       siteSwitches.setAll(pickedSites, on),
       power.setAll([...pickedAccounts, ...rest], on),
     ]);
-    if (flippedSites.aborted || flippedAccounts.aborted) return;
+    if (siteResult.aborted || accountResult.aborted) return;
+    const flippedSites = siteSwitches.currentResult(siteResult);
+    const flippedAccounts = power.currentResult(accountResult);
     const thing = (sites: number, connections: number) => {
       if (connections === 0) return `${sites} 个站点`;
       return sites === 0 ? `${connections} 个连接` : `${sites} 个站点和 ${connections} 个连接`;
