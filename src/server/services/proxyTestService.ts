@@ -69,7 +69,7 @@ export type ProxyTestEnvelope = {
   multipartFiles?: ProxyTestMultipartFile[];
 };
 
-type ValidatedProxyTestEnvelope = {
+export type ValidatedProxyTestEnvelope = {
   method: ProxyTestMethod;
   path: string;
   requestKind: ProxyTestRequestKind;
@@ -118,7 +118,7 @@ const ALLOWED_PROXY_PATH_PATTERNS: RegExp[] = [
   /^\/v1beta\/models\/.+(?:\?.*)?$/i,
 ];
 
-class UpstreamProxyError extends Error {
+export class UpstreamProxyError extends Error {
   statusCode: number;
   responsePayload: unknown;
 
@@ -360,23 +360,31 @@ export function validateProxyEnvelope(
   body: ProxyTestEnvelope,
   reply: FastifyReply,
 ): ValidatedProxyTestEnvelope | null {
+  return normalizeProxyEnvelope(body, (message) => {
+    reply.code(400).send({ error: { message, type: 'validation_error' } });
+    return null;
+  });
+}
+
+export function normalizeProxyEnvelope(
+  body: ProxyTestEnvelope,
+  reject: (message: string) => null,
+): ValidatedProxyTestEnvelope | null {
   if (body.downstreamKeyId !== undefined && (!Number.isSafeInteger(body.downstreamKeyId) || body.downstreamKeyId <= 0)) {
-    reply.code(400).send({ error: { message: '下游密钥 ID 必须是正整数', type: 'validation_error' } }); return null;
+    return reject('下游密钥 ID 必须是正整数');
   }
   if (body.downstreamKeyId !== undefined && body.forcedChannelId != null) {
-    reply.code(400).send({ error: { message: '下游密钥和指定通道不能同时选择', type: 'validation_error' } }); return null;
+    return reject('下游密钥和指定通道不能同时选择');
   }
   const method = body.method === 'GET' || body.method === 'DELETE' ? body.method : 'POST';
   const path = normalizeProxyPath(body.path);
 
   if (!path) {
-    reply.code(400).send({ error: { message: '请求路径不能为空', type: 'validation_error' } });
-    return null;
+    return reject('请求路径不能为空');
   }
 
   if (!isAllowedProxyPath(path)) {
-    reply.code(400).send({ error: { message: `不支持测试此请求路径：${path.split(/[?#]/, 1)[0]}`, type: 'validation_error' } });
-    return null;
+    return reject(`不支持测试此请求路径：${path.split(/[?#]/, 1)[0]}`);
   }
 
   const requestKind: ProxyTestRequestKind = body.requestKind === 'multipart'
@@ -386,10 +394,7 @@ export function validateProxyEnvelope(
       : 'json';
 
   if (method !== 'POST' && requestKind !== 'empty') {
-    reply.code(400).send({
-      error: { message: `请求方式 ${method} 在测试器中仅支持空请求体`, type: 'validation_error' },
-    });
-    return null;
+    return reject(`请求方式 ${method} 在测试器中仅支持空请求体`);
   }
 
   const envelope: ValidatedProxyTestEnvelope = {
@@ -411,10 +416,7 @@ export function validateProxyEnvelope(
       envelope.jsonBody = body.jsonBody;
     }
     if (envelope.rawMode && typeof envelope.rawJsonText !== 'string') {
-      reply.code(400).send({
-        error: { message: '开启原始 JSON 模式时必须填写请求正文', type: 'validation_error' },
-      });
-      return null;
+      return reject('开启原始 JSON 模式时必须填写请求正文');
     }
   }
 
@@ -440,15 +442,8 @@ export function validateProxyEnvelope(
         ))
       : [];
     if ((envelope.multipartFiles?.length || 0) === 0 && Object.keys(envelope.multipartFields || {}).length === 0) {
-      reply.code(400).send({
-        error: { message: 'multipart 请求必须至少包含表单字段或上传文件', type: 'validation_error' },
-      });
-      return null;
+      return reject('multipart 请求必须至少包含表单字段或上传文件');
     }
-  }
-
-  if (requestKind === 'empty' && (method === 'POST' || path === '/v1/search')) {
-    // keep explicit empty body path legal, no additional validation
   }
 
   return envelope;
@@ -548,21 +543,37 @@ async function buildUpstreamRequestInit(
   return init;
 }
 
+export async function openTestProxyResponse(
+  envelope: ValidatedProxyTestEnvelope,
+  signal?: AbortSignal,
+  forceStream = false,
+) {
+  signal?.throwIfAborted();
+  const init = await buildUpstreamRequestInit(envelope, forceStream);
+  signal?.throwIfAborted();
+  return fetch(`http://127.0.0.1:${config.port}${envelope.path}`, { ...init, signal, redirect: 'error' });
+}
+
 async function fetchProxyBuffered(
   envelope: ValidatedProxyTestEnvelope,
   signal?: AbortSignal,
   forceStream = false,
 ): Promise<unknown> {
-  const upstream = await fetch(`http://127.0.0.1:${config.port}${envelope.path}`, {
-    ...(await buildUpstreamRequestInit(envelope, forceStream)),
-    signal,
-  });
+  const upstream = await openTestProxyResponse(envelope, signal, forceStream);
+  return readTestProxyResponse(envelope, upstream, signal);
+}
 
+export async function readTestProxyResponse(
+  envelope: ValidatedProxyTestEnvelope,
+  upstream: Awaited<ReturnType<typeof openTestProxyResponse>>,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const contentType = upstream.headers.get('content-type') || '';
   if (upstream.ok && envelope.method === 'GET' && /^\/v1\/files\/[^/?#]+\/content(?:\?.*)?$/.test(envelope.path)) {
     const reader = getRuntimeResponseReader(upstream);
     const chunks: Uint8Array[] = [];
     if (reader) {
+      cancelReaderOnAbort(reader, signal);
       try {
         for (;;) { const part = await reader.read(); if (part.done) break; chunks.push(part.value); }
       } finally { reader.releaseLock(); }
@@ -572,7 +583,7 @@ async function fetchProxyBuffered(
     const filename = disposition.match(/filename="([^"]*)"/)?.[1] ?? null;
     return { filename, mimeType, data: `data:${mimeType};base64,${Buffer.concat(chunks).toString('base64')}` };
   }
-  const text = await readRuntimeResponseText(upstream);
+  const text = await readRuntimeResponseText(upstream, { strict: true });
 
   if (!upstream.ok) {
     throw new UpstreamProxyError(upstream.status, normalizeErrorPayload(text));
@@ -701,10 +712,7 @@ export async function sendStreamingEnvelope(
 
   let upstream;
   try {
-    upstream = await fetch(`http://127.0.0.1:${config.port}${envelope.path}`, {
-      ...(await buildUpstreamRequestInit(envelope, forceStream)),
-      signal: controller.signal,
-    });
+    upstream = await openTestProxyResponse(envelope, controller.signal, forceStream);
   } catch (error) {
     cleanupClientListeners();
     if (error instanceof UpstreamProxyError) return reply.code(error.statusCode).send(error.responsePayload);

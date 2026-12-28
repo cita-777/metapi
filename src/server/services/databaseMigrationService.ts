@@ -231,13 +231,15 @@ async function createClient(input: NormalizedDatabaseMigrationInput): Promise<Sq
   return createRuntimeSchemaClient(input);
 }
 
+export class DatabaseTargetNotEmptyError extends Error {}
+
 async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise<void> {
   if (overwrite) return;
   const inspector = createLegacySchemaInspector(client);
   for (const table of ['settings', ...migrationTables.map((key) => getTableName(schema[key]))]) {
     if (!await inspector.tableExists(table)) continue;
     const hasRows = await client.queryScalar(`SELECT 1 FROM ${quoteIdent(client.dialect, table)} LIMIT 1`);
-    if (hasRows) throw new Error('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
+    if (hasRows) throw new DatabaseTargetNotEmptyError('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
   }
 }
 
