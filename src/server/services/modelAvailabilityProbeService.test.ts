@@ -1,4 +1,5 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 
@@ -21,7 +22,8 @@ vi.mock('../proxy-core/executors/runtimeExecutor.js', () => ({
   dispatchRuntimeRequest: (...args: unknown[]) => dispatchRuntimeRequestMock(...args),
 }));
 
-vi.mock('./siteProxy.js', () => ({
+vi.mock('./siteProxy.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./siteProxy.js')>(),
   resolveChannelProxyUrl: (...args: unknown[]) => resolveChannelProxyUrlMock(...args),
   withSiteRecordProxyRequestInit: (...args: unknown[]) => withSiteRecordProxyRequestInitMock(...args),
 }));
@@ -38,6 +40,7 @@ describe('modelAvailabilityProbeService', () => {
   let schema: DbModule['schema'];
   let probeModule: ProbeModule;
   let tasks: typeof import('./backgroundTaskService.js');
+  let app: Awaited<ReturnType<typeof createRouteApp>>;
   let executeModelAvailabilityProbe: ProbeModule['executeModelAvailabilityProbe'];
   let resetProbeExecutionState: ProbeModule['__resetModelAvailabilityProbeExecutionStateForTests'];
 
@@ -45,12 +48,15 @@ describe('modelAvailabilityProbeService', () => {
     ({ db, schema } = await migrateTestDb());
     probeModule = await import('./modelAvailabilityProbeService.js');
     tasks = await import('./backgroundTaskService.js');
+    app = await createRouteApp((await import('../routes/api/stats.js')).statsRoutes);
 
     executeModelAvailabilityProbe = probeModule.executeModelAvailabilityProbe;
     resetProbeExecutionState = probeModule.__resetModelAvailabilityProbeExecutionStateForTests;
   });
 
   afterEach(() => {
+    probeModule.stopModelAvailabilityProbeScheduler();
+    vi.useRealTimers();
     tasks.__resetBackgroundTasksForTests();
     vi.restoreAllMocks();
   });
@@ -120,14 +126,15 @@ describe('modelAvailabilityProbeService', () => {
     await db.delete(schema.tokenRoutes).run();
     await db.delete(schema.tokenModelAvailability).run();
     await db.delete(schema.modelAvailability).run();
+    await db.delete(schema.siteDisabledModels).run();
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
   });
 
-  async function seedAccount(models = ['gpt-main']) {
+  async function seedAccount(models = ['gpt-main'], name = 'batch') {
     const site = await db.insert(schema.sites).values({
-      name: 'batch', url: 'https://batch.example.test', platform: 'new-api',
+      name, url: `https://${name}.example.test`, platform: 'new-api',
     }).returning().get();
     const account = await db.insert(schema.accounts).values({
       siteId: site.id, accessToken: '', apiToken: 'private-account-token',
@@ -140,8 +147,7 @@ describe('modelAvailabilityProbeService', () => {
 
   it('并发提交复用同一任务，退订不取消，重建失败仍保留逐项写入结果', async () => {
     const accountId = await seedAccount(['gpt-1', 'gpt-2', 'gpt-3', 'gpt-4']);
-    const { config } = await import('../config.js');
-    const concurrency = config.modelAvailabilityProbeConcurrency;
+    withConfig({ modelAvailabilityProbeConcurrency: 2 });
     const release = Promise.withResolvers<void>();
     const second = Promise.withResolvers<void>();
     dispatchRuntimeRequestMock.mockImplementation(async ({ request }) => {
@@ -153,7 +159,6 @@ describe('modelAvailabilityProbeService', () => {
       return new Response('OK');
     });
     rebuildRoutesOnlyMock.mockRejectedValue(new Error('private-account-token'));
-    config.modelAvailabilityProbeConcurrency = 2;
     try {
       const first = probeModule.queueModelAvailabilityProbeTask({ accountId });
       const duplicate = probeModule.queueModelAvailabilityProbeTask({ accountId });
@@ -163,9 +168,9 @@ describe('modelAvailabilityProbeService', () => {
       await second.promise;
       unsubscribe();
       release.resolve();
-      await vi.waitFor(() => expect(tasks.getBackgroundTask(first.task.id)?.status).toBe('succeeded'));
-      const task = tasks.getBackgroundTask(first.task.id);
+      const task = await tasks.waitForBackgroundTaskCompletion(first.task.id);
       expect(task).toMatchObject({
+        status: 'succeeded',
         message: expect.stringContaining('路由重建失败'),
         result: {
           outcome: 'completed', rebuild: 'failed',
@@ -186,31 +191,102 @@ describe('modelAvailabilityProbeService', () => {
       expect(rows[1].checkedAt).toBeNull();
     } finally {
       release.resolve();
-      config.modelAvailabilityProbeConcurrency = concurrency;
     }
   });
 
-  it('停止服务会传递取消信号，底层真正退出前保留账号占用', async () => {
-    const accountId = await seedAccount();
+  function manualProbe(accountId: number) {
+    return app.inject({ method: 'POST', url: '/api/models/probe', payload: { accountId, wait: true } });
+  }
+
+  function holdFirstRequest() {
     const entered = Promise.withResolvers<AbortSignal>();
     const finish = Promise.withResolvers<Response>();
     dispatchRuntimeRequestMock.mockImplementationOnce(({ signal }) => {
       entered.resolve(signal);
       return finish.promise;
     });
+    return { started: entered.promise, finish: () => finish.resolve(new Response('OK')) };
+  }
+
+  it('关闭定时探测后不再提交周期任务', async () => {
+    withConfig({ modelAvailabilityProbeEnabled: true });
+    vi.useFakeTimers();
+    probeModule.startModelAvailabilityProbeScheduler(60_000);
+    expect(vi.getTimerCount()).toBe(1);
+    probeModule.stopModelAvailabilityProbeScheduler();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(tasks.listBackgroundTasks()).toEqual([]);
+  });
+
+  it.each([true, false])('定时探测从 %s 保存为关闭时，进行中和新提交的手动探测都能完成', async (enabled) => {
+    const { saveRuntimeSettings } = await import('./runtimeSettingsService.js');
+    withConfig({ modelAvailabilityProbeEnabled: enabled, modelAvailabilityProbeConcurrency: 1 });
+    probeModule.startModelAvailabilityProbeScheduler();
+    const accountId = await seedAccount(['gpt-1', 'gpt-2']);
+    const other = await seedAccount(['gpt-3'], 'other');
+    const first = holdFirstRequest();
+    const { task } = probeModule.queueModelAvailabilityProbeTask({ accountId });
+    const signal = await first.started;
+    try {
+      const settings = await saveRuntimeSettings({ modelAvailabilityProbeEnabled: false }, '');
+      expect(settings).toMatchObject({ success: true, modelAvailabilityProbeEnabled: false });
+      const response = await manualProbe(other);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ outcome: 'completed', summary: { updatedRows: 1 } });
+      expect(signal.aborted).toBe(false);
+    } finally {
+      first.finish();
+      await tasks.waitForBackgroundTaskCompletion(task.id);
+    }
+    expect(tasks.getBackgroundTask(task.id)).toMatchObject({
+      status: 'succeeded', result: { outcome: 'completed', summary: { updatedRows: 2 } },
+    });
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('关停服务时等待底层真正退出，其他有效账号收到明确的关停错误', async () => {
+    const accountId = await seedAccount();
+    const other = await seedAccount(['gpt-2'], 'other');
+    const first = holdFirstRequest();
     const pending = executeModelAvailabilityProbe({ accountId });
-    const signal = await entered.promise;
+    const signal = await first.started;
     const stopped = vi.fn();
-    const stopping = probeModule.stopModelAvailabilityProbeScheduler().then(stopped);
-    expect(signal.aborted).toBe(true);
-    expect((await executeModelAvailabilityProbe({ accountId })).outcome).toBe('cancelled');
-    expect(stopped).not.toHaveBeenCalled();
-    finish.resolve(new Response('OK'));
-    await stopping;
+    const stopping = probeModule.shutdownModelAvailabilityProbeService().then(stopped);
+    try {
+      expect(signal.aborted).toBe(true);
+      await expect(executeModelAvailabilityProbe({ accountId: other })).rejects.toMatchObject({ statusCode: 503 });
+      const response = await manualProbe(other);
+      expect(response.statusCode).toBe(503);
+      expect(response.json().message).toContain('模型探测服务正在关闭');
+      expect(stopped).not.toHaveBeenCalled();
+    } finally {
+      first.finish();
+      await stopping;
+    }
     expect(await pending).toMatchObject({ outcome: 'cancelled', summary: { updatedRows: 0 } });
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
     expect((await db.select().from(schema.modelAvailability).get()).available).toBe(false);
     expect((await executeModelAvailabilityProbe({ accountId })).summary.updatedRows).toBe(1);
+  });
+
+  it('慢请求已超时后才取消批次，保留先到的超时并停止后续派发', async () => {
+    const accountId = await seedAccount(['gpt-1', 'gpt-2']);
+    withConfig({ modelAvailabilityProbeTimeoutMs: 15_000, modelAvailabilityProbeConcurrency: 1 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const first = holdFirstRequest();
+    const controller = new AbortController();
+    const pending = executeModelAvailabilityProbe({ accountId, signal: controller.signal });
+    const signal = await first.started;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(signal.aborted).toBe(true);
+    controller.abort();
+    first.finish();
+    expect(await pending).toMatchObject({
+      outcome: 'cancelled', summary: { updatedRows: 0, inconclusive: 1 },
+      results: [{ items: [{ status: 'timeout' }, { status: 'not_started' }] }],
+    });
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
   });
 
   it('账号换绑后丢弃旧身份的迟到探测，不计为已写入或触发重建', async () => {
@@ -225,32 +301,143 @@ describe('modelAvailabilityProbeService', () => {
     expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
   });
 
-  it('第二次数据库写入出错时保留第一次提交，第三项不派发，任务提示核实结果', async () => {
+  it('首项请求期间停用账号时不写回，不再为后续两项请求上游', async () => {
+    withConfig({ modelAvailabilityProbeConcurrency: 1 });
     const accountId = await seedAccount(['gpt-1', 'gpt-2', 'gpt-3']);
-    const { config } = await import('../config.js');
-    const concurrency = config.modelAvailabilityProbeConcurrency;
+    dispatchRuntimeRequestMock.mockImplementationOnce(async () => {
+      await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, accountId)).run();
+      return new Response('OK');
+    });
+    const result = await executeModelAvailabilityProbe({ accountId });
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
+    expect(result.summary).toMatchObject({ updatedRows: 0, skippedModels: 3 });
+    expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
+  });
+
+  it('切换默认令牌但账号身份版本未变时，拒绝旧凭据的探测结果', async () => {
+    const { setDefaultToken } = await import('./accountTokenService.js');
+    const accountId = await seedAccount();
+    const account = await db.select().from(schema.accounts).get();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId, name: 'replacement', token: account.apiToken.toUpperCase(), enabled: true, valueStatus: 'ready',
+    }).returning().get();
+    dispatchRuntimeRequestMock.mockImplementationOnce(async () => {
+      await setDefaultToken(token.id);
+      return new Response('OK');
+    });
+    const result = await executeModelAvailabilityProbe({ accountId });
+    expect(await db.select().from(schema.accounts).get()).toMatchObject({
+      identityRevision: account.identityRevision, apiToken: token.token,
+    });
+    expect(result.summary).toMatchObject({ skippedModels: 1, updatedRows: 0 });
+    expect(await db.select().from(schema.modelAvailability).get()).toMatchObject({ available: false, checkedAt: null });
+    expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
+  });
+
+  it('显式令牌值变更但版本相同时，拒绝旧令牌的迟到结果', async () => {
+    const accountId = await seedAccount();
+    await db.delete(schema.modelAvailability).run();
+    const token = await db.insert(schema.accountTokens).values({
+      accountId, name: 'explicit', token: ' token-A ', enabled: true, valueStatus: 'ready',
+    }).returning().get();
+    await db.insert(schema.tokenModelAvailability).values({
+      tokenId: token.id, modelName: 'gpt-1', available: null, checkedAt: null,
+    }).run();
+    dispatchRuntimeRequestMock.mockImplementationOnce(async () => {
+      await db.update(schema.accountTokens).set({ token: ' token-a ' }).where(eq(schema.accountTokens.id, token.id)).run();
+      return new Response('OK');
+    });
+    const result = await executeModelAvailabilityProbe({ accountId });
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
+    expect(result.summary).toMatchObject({ skippedModels: 1, updatedRows: 0 });
+    expect(await db.select().from(schema.tokenModelAvailability).get()).toMatchObject({ available: null, checkedAt: null });
+    expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
+  });
+
+  it('探测期间从站点禁用列表移除的模型不会被迟到的不可用结果覆盖', async () => {
+    const { replaceSiteDisabledModels } = await import('./siteConfigurationService.js');
+    const accountId = await seedAccount(['gpt-ghost']);
+    const { siteId } = await db.select().from(schema.accounts).get();
+    await db.insert(schema.siteDisabledModels).values({ siteId, modelName: 'gpt-ghost' }).run();
+    dispatchRuntimeRequestMock.mockImplementationOnce(async () => {
+      await replaceSiteDisabledModels(siteId, [], false);
+      return new Response('unknown model', { status: 404 });
+    });
+    const result = await executeModelAvailabilityProbe({ accountId });
+    expect(await db.select().from(schema.siteDisabledModels).all()).toEqual([]);
+    expect(await db.select().from(schema.modelAvailability).get()).toMatchObject({ available: true, checkedAt: null });
+    expect(result.summary).toMatchObject({ skippedModels: 1, updatedRows: 0 });
+    expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
+  });
+
+  it('HTTP 200 首块成功后正文中断时，站点探测保留模型，批量探测不写入', async () => {
+    const { probeSiteModels } = await import('./modelService.js');
+    const accountId = await seedAccount();
+    const { siteId } = await db.select().from(schema.accounts).get();
+    await db.update(schema.modelAvailability).set({ available: true }).run();
+    dispatchRuntimeRequestMock.mockImplementation(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"choices":[{"message":{"content":"OK"}}]}'));
+      },
+      pull(controller) { controller.error(new Error('interrupted body')); },
+    })));
+    expect(await probeSiteModels(siteId, { accountId, scope: 'all' })).toMatchObject({
+      success: true, probed: 1, unsupported: 0, details: [{ status: 'supported' }],
+    });
+    expect(await db.select().from(schema.siteDisabledModels).all()).toEqual([]);
+    expect(await executeModelAvailabilityProbe({ accountId })).toMatchObject({
+      summary: { updatedRows: 0 }, results: [{ items: [{ status: 'failed' }] }],
+    });
+    expect(await db.select().from(schema.modelAvailability).get()).toMatchObject({ available: true, checkedAt: null });
+  });
+
+  it('站点探测的端点解析异常不把站点密钥或其他凭据带入详情和进度', async () => {
+    const { probeSiteModels } = await import('./modelService.js');
+    const accountId = await seedAccount();
+    const { siteId } = await db.select().from(schema.accounts).get();
+    const apiKey = 'private-site-key';
+    await db.update(schema.sites).set({ apiKey }).run();
+    await db.update(schema.modelAvailability).set({ available: true }).run();
+    resolveUpstreamEndpointCandidatesMock.mockRejectedValueOnce(new Error(`${apiKey} private-other-credential`));
+    const progress = vi.fn();
+    const result = await probeSiteModels(siteId, { accountId }, progress);
+    expect(JSON.stringify([result, progress.mock.calls])).not.toContain('private-');
+    expect(result.details).toMatchObject([{ status: 'inconclusive', reason: '探测失败' }]);
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ type: 'model', reason: '探测失败' }));
+    expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])('第 %i 次写入失败时任务保留全部回执，停止派发并提示核实路由', async (failAt) => {
+    const accountId = await seedAccount(['gpt-1', 'gpt-2', 'gpt-3']);
+    withConfig({ modelAvailabilityProbeConcurrency: 1 });
+    const model = failAt === 1 ? sql`'gpt-1'` : sql`'gpt-2'`;
     await db.run(sql`CREATE TRIGGER reject_probe BEFORE UPDATE ON model_availability
-      WHEN NEW.model_name = 'gpt-2' BEGIN SELECT RAISE(ABORT, 'private-database-detail'); END`);
-    config.modelAvailabilityProbeConcurrency = 1;
+      WHEN NEW.model_name = ${model} BEGIN SELECT RAISE(ABORT, 'private-database-detail'); END`);
     try {
-      const { task } = probeModule.queueModelAvailabilityProbeTask({ accountId });
-      await vi.waitFor(() => expect(tasks.getBackgroundTask(task.id)?.finishedAt).toBeTruthy());
-      const finished = tasks.getBackgroundTask(task.id);
+      const response = await manualProbe(accountId);
+      const receipt = response.json();
+      expect(receipt).toMatchObject({
+        outcome: 'infrastructure_error',
+        results: [{ status: 'failed', message: expect.stringContaining('写入未确认') }],
+      });
+      const finished = tasks.getBackgroundTask(receipt.jobId);
+      const statuses = failAt === 1
+        ? ['write_unconfirmed', 'not_started', 'not_started']
+        : ['supported', 'write_unconfirmed', 'not_started'];
       expect(finished).toMatchObject({
-        message: expect.stringContaining('请核实'),
+        message: expect.stringMatching(/失败.*请核实.*路由/),
         result: {
-          outcome: 'infrastructure_error', rebuild: 'deferred',
-          summary: { updatedRows: 1, scanned: 2 },
-          results: [{ items: [{ status: 'supported' }, { status: 'write_unconfirmed' }, { status: 'not_started' }] }],
+          outcome: 'infrastructure_error', rebuild: 'needs_verification',
+          summary: { failed: 1, updatedRows: failAt - 1, scanned: failAt },
+          results: [{ status: 'failed', items: statuses.map((status) => ({ status })) }],
         },
       });
-      expect(JSON.stringify(finished)).not.toContain('private-database-detail');
-      expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify([finished, receipt])).not.toContain('private-database-detail');
+      expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(failAt);
       expect(rebuildRoutesOnlyMock).not.toHaveBeenCalled();
       const rows = await db.select().from(schema.modelAvailability).orderBy(schema.modelAvailability.id).all();
-      expect(rows.map((row) => row.available)).toEqual([true, false, false]);
+      expect(rows.map((row) => row.available)).toEqual([failAt === 2, false, false]);
     } finally {
-      config.modelAvailabilityProbeConcurrency = concurrency;
       await db.run(sql`DROP TRIGGER reject_probe`);
     }
   });

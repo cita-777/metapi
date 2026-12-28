@@ -92,19 +92,21 @@ describe('probeRuntimeModel', () => {
     expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
   });
 
-  it('returns an inconclusive result instead of throwing when endpoint resolution fails', async () => {
-    resolveUpstreamEndpointCandidatesMock.mockRejectedValue(new Error('resolution failed'));
+  it('端点解析失败时只返回固定提示，不回显站点密钥或错误详情', async () => {
+    const apiKey = 'private-site-key';
+    resolveUpstreamEndpointCandidatesMock.mockRejectedValue(new Error(`resolution failed: ${apiKey}`));
 
     const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
     const result = await probeRuntimeModel({
-      site,
+      site: { ...site, apiKey },
       account,
       modelName: 'gpt-5.4',
-      timeoutMs: 10,
+      timeoutMs: 1000,
     });
 
     expect(result).toMatchObject({ status: 'inconclusive', failure: 'upstream' });
-    expect(result.reason).toContain('resolution failed');
+    expect(result.reason).toBe('探测失败');
+    expect(JSON.stringify(result)).not.toContain(apiKey);
     expect(result.latencyMs).not.toBeNull();
   });
 

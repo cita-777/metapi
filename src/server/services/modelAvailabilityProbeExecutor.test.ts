@@ -15,13 +15,14 @@ function harness() {
   const loadAccount = vi.fn(async (id: number) => id === 2 ? null : { siteId: 10, loadTargets });
   const release = vi.fn();
   const claim = vi.fn((id: number) => id === 3 ? null : release);
+  const isCurrent = vi.fn(async () => true);
   const probe = vi.fn(async (_target: Target, _signal: AbortSignal) => supported);
-  const write = vi.fn(async (_target: Target) => true);
+  const write = vi.fn(async (_target: Target, _available: boolean) => true);
   const rebuildRoutes = vi.fn(async () => {});
-  const executor = createModelProbeExecutor({ listAccountIds, loadAccount, claim, probe, write, rebuildRoutes });
+  const executor = createModelProbeExecutor({ listAccountIds, loadAccount, claim, isCurrent, probe, write, rebuildRoutes });
   const controller = new AbortController();
   const run = (concurrency = 2) => executor.execute({ concurrency, signal: controller.signal });
-  return { run, stop: executor.stop, controller, targets, listAccountIds, loadAccount, loadTargets, claim, release, probe, write, rebuildRoutes };
+  return { run, stop: executor.stop, controller, targets, listAccountIds, loadAccount, loadTargets, claim, release, isCurrent, probe, write, rebuildRoutes };
 }
 
 describe('模型可用性批次执行器', () => {
@@ -134,6 +135,41 @@ describe('模型可用性批次执行器', () => {
     expect(h.release).toHaveBeenCalledTimes(2);
   });
 
+  it('可用性已提交但连接断开时提示核实路由，不重放探测或写入', async () => {
+    const h = harness();
+    let persisted = false;
+    h.write.mockImplementationOnce(async (_, available) => {
+      persisted = available;
+      throw new Error('lost connection after commit');
+    });
+    expect(await h.run(1)).toMatchObject({
+      outcome: 'infrastructure_error', rebuild: 'needs_verification',
+      summary: { updatedRows: 0, rebuiltRoutes: false },
+      results: [{ items: [
+        { status: 'write_unconfirmed' }, { status: 'not_started' }, { status: 'not_started' }, { status: 'not_started' },
+      ] }],
+    });
+    expect(persisted).toBe(true);
+    expect(h.write).toHaveBeenCalledTimes(1);
+    expect(h.probe).toHaveBeenCalledTimes(1);
+    expect(h.rebuildRoutes).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['cancelled', 'infrastructure_error'] as const)('派发前复核数据库时发生 %s 就停止探测并释放账号', async (outcome) => {
+    const h = harness();
+    h.isCurrent.mockImplementationOnce(async () => {
+      if (outcome === 'infrastructure_error') throw new Error('database');
+      h.controller.abort();
+      return true;
+    });
+    expect(await h.run(1)).toMatchObject({ outcome, summary: { updatedRows: 0 } });
+    expect(h.isCurrent).toHaveBeenCalledTimes(1);
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
   it('启动前取消不读库、不占用账号', async () => {
     const h = harness();
     h.controller.abort();
@@ -182,7 +218,7 @@ describe('模型可用性批次执行器', () => {
     if (phase !== 'read') {
       expect(active).toBe(1);
       expect(h.release).not.toHaveBeenCalled();
-      if (phase === 'shutdown') expect((await h.run()).outcome).toBe('cancelled');
+      if (phase === 'shutdown') await expect(h.run()).rejects.toMatchObject({ statusCode: 503 });
       finish.resolve();
     }
     await stopping;

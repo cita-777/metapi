@@ -27,48 +27,50 @@ type ProbeTarget = ModelProbeTarget & ProbeAccountContext & (
 let probeSchedulerTimer: ReturnType<typeof setInterval> | null = null;
 const probeAccountLeases = new Set<number>();
 
-async function updateProbeRow(target: ProbeTarget, available: boolean, latencyMs: number | null): Promise<boolean> {
-  const patch = { available, latencyMs, checkedAt: new Date().toISOString() };
+// 派发前避免用失效凭据请求上游，写回时用同一组条件原子复核。切换默认令牌不一定会改变账号身份版本。
+function probeRowSnapshot(target: ProbeTarget) {
   const { accounts, sites, accountTokens, modelAvailability, tokenModelAvailability } = schema;
-  // 网络返回时连接可能已换绑或停用。把复核放进同一条更新，未命中不计入提交数。
   const owner = exists(db.select({ id: accounts.id }).from(accounts)
     .innerJoin(sites, eq(accounts.siteId, sites.id))
     .where(and(
       eq(accounts.id, target.account.id),
       eq(accounts.identityRevision, target.account.identityRevision),
+      exactTextMatch(accounts.accessToken, target.account.accessToken, runtimeDbDialect),
+      target.kind === 'account' ? exactTextMatch(accounts.apiToken, target.account.apiToken, runtimeDbDialect) : undefined,
       target.account.status == null ? isNull(accounts.status) : eq(accounts.status, 'active'),
       eq(sites.id, target.site.id),
       eq(sites.status, 'active'),
       eq(sites.platform, target.site.platform),
       exactTextMatch(sites.url, target.site.url, runtimeDbDialect),
+      exactTextMatch(sites.apiKey, target.site.apiKey, runtimeDbDialect),
     )));
-  if (target.kind === 'account') {
-    const result = await db.update(modelAvailability).set(patch).where(and(
-      eq(modelAvailability.id, target.rowId),
-      eq(modelAvailability.accountId, target.account.id),
-      exactTextMatch(modelAvailability.modelName, target.modelName, runtimeDbDialect),
-      or(eq(modelAvailability.isManual, false), isNull(modelAvailability.isManual)),
-      owner,
-    )).run();
-    return result.changes === 1;
-  }
-
-  const result = await db.update(tokenModelAvailability).set(patch).where(and(
-    eq(tokenModelAvailability.id, target.rowId),
-    eq(tokenModelAvailability.tokenId, target.tokenId),
-    exactTextMatch(tokenModelAvailability.modelName, target.modelName, runtimeDbDialect),
+  const table = target.kind === 'account' ? modelAvailability : tokenModelAvailability;
+  const source = target.kind === 'account'
+    ? and(
+        eq(modelAvailability.accountId, target.account.id),
+        or(eq(modelAvailability.isManual, false), isNull(modelAvailability.isManual)),
+      )
+    : and(
+        eq(tokenModelAvailability.tokenId, target.tokenId),
+        exists(db.select({ id: accountTokens.id }).from(accountTokens).where(and(
+          eq(accountTokens.id, target.tokenId),
+          eq(accountTokens.revision, target.tokenRevision),
+          exactTextMatch(accountTokens.token, target.tokenValue, runtimeDbDialect),
+          eq(accountTokens.accountId, target.account.id),
+          eq(accountTokens.accountIdentityRevision, target.account.identityRevision),
+          eq(accountTokens.identityStatus, 'active'),
+          eq(accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
+          eq(accountTokens.enabled, true),
+        ))),
+      );
+  const where = and(
+    eq(table.id, target.rowId),
+    exactTextMatch(table.modelName, target.modelName, runtimeDbDialect),
+    target.lastKnownAvailable === null ? isNull(table.available) : eq(table.available, target.lastKnownAvailable),
     owner,
-    exists(db.select({ id: accountTokens.id }).from(accountTokens).where(and(
-      eq(accountTokens.id, target.tokenId),
-      eq(accountTokens.revision, target.tokenRevision),
-      eq(accountTokens.accountId, target.account.id),
-      eq(accountTokens.accountIdentityRevision, target.account.identityRevision),
-      eq(accountTokens.identityStatus, 'active'),
-      eq(accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
-      eq(accountTokens.enabled, true),
-    ))),
-  )).run();
-  return result.changes === 1;
+    source,
+  );
+  return { table, where };
 }
 
 async function loadActiveProbeAccountContext(accountId: number): Promise<ProbeAccountContext | null> {
@@ -99,7 +101,7 @@ async function loadProbeTargetsForAccount(context: ProbeAccountContext): Promise
       kind: 'account',
       rowId: row.id,
       modelName: row.modelName,
-      lastKnownAvailable: !!row.available,
+      lastKnownAvailable: row.available,
       account: context.account,
       site: context.site,
     });
@@ -118,8 +120,8 @@ async function loadProbeTargetsForAccount(context: ProbeAccountContext): Promise
     .all();
   for (const row of tokenRows) {
     if (!isUsableAccountToken(row.account_tokens)) continue;
-    const tokenValue = String(row.account_tokens.token || '').trim();
-    if (!tokenValue) continue;
+    const tokenValue = row.account_tokens.token;
+    if (!tokenValue.trim()) continue;
     targets.push({
       kind: 'token',
       rowId: row.token_model_availability.id,
@@ -127,7 +129,7 @@ async function loadProbeTargetsForAccount(context: ProbeAccountContext): Promise
       tokenRevision: row.account_tokens.revision,
       modelName: row.token_model_availability.modelName,
       tokenValue,
-      lastKnownAvailable: !!row.token_model_availability.available,
+      lastKnownAvailable: row.token_model_availability.available,
       account: context.account,
       site: context.site,
     });
@@ -153,15 +155,25 @@ const executor = createModelProbeExecutor<ProbeTarget>({
     probeAccountLeases.add(accountId);
     return () => { probeAccountLeases.delete(accountId); };
   },
+  async isCurrent(target) {
+    const { table, where } = probeRowSnapshot(target);
+    return !!(await db.select({ id: table.id }).from(table).where(where).get());
+  },
   probe: (target, signal) => probeRuntimeModel({
     site: target.site,
     account: target.account,
     modelName: target.modelName,
     timeoutMs: config.modelAvailabilityProbeTimeoutMs,
     tokenValue: target.kind === 'token' ? target.tokenValue : undefined,
+    requireCompleteBody: true,
     signal,
   }),
-  write: updateProbeRow,
+  async write(target, available, latencyMs) {
+    const { table, where } = probeRowSnapshot(target);
+    const patch = { available, latencyMs, checkedAt: new Date().toISOString() };
+    const result = await db.update(table).set(patch).where(where).run();
+    return result.changes === 1;
+  },
   rebuildRoutes: () => routeRefreshWorkflow.rebuildRoutesOnly(),
 });
 
@@ -186,6 +198,7 @@ export function queueModelAvailabilityProbeTask(input: {
   accountId?: number;
   title?: string;
 }) {
+  executor.assertAccepting();
   const accountId = Number.isFinite(input.accountId as number) ? Math.trunc(input.accountId as number) : null;
   const title = input.title || (accountId
     ? `探测模型可用性 #${accountId}`
@@ -206,7 +219,10 @@ export function queueModelAvailabilityProbeTask(input: {
       warningMessage: (task) => {
         const { outcome, rebuild, summary } = task.result as ModelAvailabilityProbeExecutionResult;
         if (outcome === 'cancelled') return `${title}已取消，已写入 ${summary.updatedRows} 项`;
-        if (outcome === 'infrastructure_error') return `${title}中断，已确认写入 ${summary.updatedRows} 项，请核实其余结果`;
+        if (outcome === 'infrastructure_error') {
+          const verify = rebuild === 'needs_verification' ? '请核实写入结果和路由' : '请核实其余结果';
+          return `${title}失败，已确认写入 ${summary.updatedRows} 项，${verify}`;
+        }
         if (rebuild === 'failed') return `${title}已写入 ${summary.updatedRows} 项，路由重建失败，请单独重建路由`;
         if (summary.failed) return `${title}存在部分失败，已写入 ${summary.updatedRows} 项`;
         return '';
@@ -215,8 +231,10 @@ export function queueModelAvailabilityProbeTask(input: {
     },
     async () => {
       const result = await executeModelAvailabilityProbe({ accountId: accountId ?? undefined });
-      if (result.outcome === 'infrastructure_error' && !result.summary.updatedRows) {
-        throw new Error('模型探测中断，未确认写入结果，请核实后再操作');
+      // 后台任务抛错时不会保存结果。有逐项回执就保留，批次失败由 outcome 和告警说明。
+      if (!result.results.length) {
+        if (result.outcome === 'infrastructure_error') throw new Error('模型探测中断，请核实后再操作');
+        if (result.outcome === 'cancelled') throw new Error('模型探测服务关闭，探测已取消');
       }
       return result;
     },
@@ -224,7 +242,7 @@ export function queueModelAvailabilityProbeTask(input: {
 }
 
 export function startModelAvailabilityProbeScheduler(intervalMs = config.modelAvailabilityProbeIntervalMs) {
-  clearProbeSchedulerTimer();
+  stopModelAvailabilityProbeScheduler();
   if (!config.modelAvailabilityProbeEnabled) {
     return {
       enabled: false,
@@ -245,15 +263,15 @@ export function startModelAvailabilityProbeScheduler(intervalMs = config.modelAv
   };
 }
 
-function clearProbeSchedulerTimer() {
+export function stopModelAvailabilityProbeScheduler() {
   if (probeSchedulerTimer) {
     clearInterval(probeSchedulerTimer);
     probeSchedulerTimer = null;
   }
 }
 
-export function stopModelAvailabilityProbeScheduler(): Promise<void> {
-  clearProbeSchedulerTimer();
+export function shutdownModelAvailabilityProbeService(): Promise<void> {
+  stopModelAvailabilityProbeScheduler();
   return executor.stop();
 }
 

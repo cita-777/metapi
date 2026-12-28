@@ -1,5 +1,5 @@
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
-import { resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
+import { OpenRouterUrlError, resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
 import { awaitRequestOperation } from '../proxy-core/logicalRequestLifecycle.js';
 import { isConversationModel } from '../shared/conversationModel.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -63,6 +63,7 @@ export async function probeRuntimeModel(input: {
   timeoutMs: number;
   tokenValue?: string | null;
   signal?: AbortSignal;
+  requireCompleteBody?: boolean;
 }): Promise<RuntimeModelProbeResult> {
   if (input.signal?.aborted) {
     return { status: 'inconclusive', failure: 'cancelled', latencyMs: null, reason: '模型探测已取消' };
@@ -92,7 +93,6 @@ export async function probeRuntimeModel(input: {
   const timeout = new Error(`模型探测超时（${Math.round(input.timeoutMs / 1000)}s）`);
   const timer = setTimeout(() => deadline.abort(timeout), budgetMs);
   timer.unref();
-  let resolving = true;
   try {
     const siteUrl = resolveOpenRouterApiUrl(input.site.platform, input.site.url);
     // 目录查询由多个调用方共享，只取消本次等待。实际模型请求必须等到底层收尾。
@@ -108,7 +108,6 @@ export async function probeRuntimeModel(input: {
       ),
       signal,
     );
-    resolving = false;
     if (Date.now() - startedAt >= budgetMs) deadline.abort(timeout);
     signal.throwIfAborted();
     if (endpointCandidates.length <= 0) {
@@ -187,7 +186,12 @@ export async function probeRuntimeModel(input: {
     const latencyMs = Date.now() - startedAt;
 
     if (result.ok) {
-      await readRuntimeResponseText(result.upstream, { strict: true });
+      try {
+        await readRuntimeResponseText(result.upstream, { strict: true });
+      } catch (error) {
+        // 站点探测已根据成功响应的首块判断支持，后续断流不能让它新增禁用记录。
+        if (input.requireCompleteBody) throw error;
+      }
       signal.throwIfAborted();
       return {
         status: 'supported',
@@ -210,14 +214,11 @@ export async function probeRuntimeModel(input: {
         ? { status: 'inconclusive', failure: 'timeout', latencyMs, reason: timeout.message }
         : { status: 'inconclusive', failure: 'cancelled', latencyMs, reason: '模型探测已取消' };
     }
-    const reason = resolving && error instanceof Error ? error.message : '探测失败';
-    const hasCredential = [tokenValue, input.account.accessToken, input.account.apiToken]
-      .some((value) => value && reason.includes(value));
     return {
       status: 'inconclusive',
       failure: 'upstream',
       latencyMs,
-      reason: hasCredential ? '探测失败' : reason,
+      reason: error instanceof OpenRouterUrlError ? error.message : '探测失败',
     };
   } finally {
     clearTimeout(timer);
