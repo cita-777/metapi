@@ -92,7 +92,7 @@ export default function KeysPage() {
   const filters = useFilters(FILTERS);
   const { view, group, tag, tags: encodedTags, tagMatch } = filters.values;
   const search = useAddressQuery();
-  const { inlineTags, matches } = useMemo(() => parseKeySearch(search.needle), [search.needle]);
+  const { inlineTags, matches: matchesText } = useMemo(() => parseKeySearch(search.needle), [search.needle]);
   const [range, setRange] = useState<TrendRange>("24h");
   const [summarize, setSummarize] = useState(false);
   const power = useSwitches<ManagementDownstreamKey>({
@@ -115,10 +115,13 @@ export default function KeysPage() {
   const labels = tagNames(all.flatMap((key) => key.tags));
   const tags = [...labels.values()].sort();
   const canFilterByTag = tags.length > 0 && all.some((key) => tagNames(key.tags).size < tags.length);
-  const selected = [...tagNames(selectedTags(tag, encodedTags))].map(([id, name]) => labels.get(id) ?? name);
+  const checkedTags = tagNames(selectedTags(tag, encodedTags));
+  const selected = [...checkedTags].map(([id, name]) => labels.get(id) ?? name);
   const activeTags = [...tagNames([...selected, ...inlineTags]).keys()];
+  // “任一标签”下输入的标签能补充勾选项，不能提前排除只匹配输入标签的密钥。
+  const filterTags = inlineTags.length > 0 && tagMatch === "any" ? [] : [...checkedTags.keys()];
   const routes = useDomainResource(["routes"], (signal) => api.getRoutesSummary({ signal }), {
-    enabled: !!matches && all.some((key) => key.allowedRouteIds.length > 0),
+    enabled: !!matchesText && all.some((key) => key.allowedRouteIds.length > 0),
   });
   const routeNames = useMemo(() => new Map(
     routes.data?.map((route) => [route.id, route.displayName || route.modelPattern]),
@@ -129,7 +132,7 @@ export default function KeysPage() {
     .filter(
       (key) =>
         (group === null || (key.groupName ?? "") === group) &&
-        matchesTags(key, activeTags, tagMatch),
+        matchesTags(key, filterTags, tagMatch),
     )
     .sort((a, b) => Number(power.placed(b).enabled) - Number(power.placed(a).enabled));
   const countOf = (id: View) => keys.filter((key) => inView[id](key)).length;
@@ -222,13 +225,14 @@ export default function KeysPage() {
       <ResourceFeedback error={routes.error} retry={() => void routes.reload()} />
       <TileWallWithSearch
         label="密钥"
+        alwaysShowSearch
         rows={rows}
         summary={summarize ? (matched) => <KeySummary ids={matched.map(({ key }) => key.id)} range={range} onRangeChange={setRange} /> : undefined}
         status={status}
         hasFilters={filters.narrowed}
         onClearFilters={filters.clear}
         filters={
-          (searchable || canFilterByTag) && (
+          (searchable || canFilterByTag || inlineTags.length > 0) && (
             <FacetFilter
               groups={[
                 {
@@ -284,7 +288,9 @@ export default function KeysPage() {
         nameOf={({ key }) => key.name}
         search={{
           ...search,
-          matches: matches ? ({ key }) => matches(keySearchText(key, routeNames)) : undefined,
+          matches: inlineTags.length > 0
+            ? ({ key }) => matchesTags(key, activeTags, tagMatch)
+            : matchesText ? ({ key }) => matchesText(keySearchText(key, routeNames)) : undefined,
         }}
         views={{
           label: "密钥状态",

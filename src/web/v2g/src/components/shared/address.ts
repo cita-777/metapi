@@ -196,17 +196,20 @@ export function useAddressQuery(name = 'q') {
   const q = params.get(name) ?? '';
   // 只在输入比地址快时有值。
   const [typed, setTyped] = useState<string | null>(null);
-  const waiting = useRef<{ flush: () => void; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const waiting = useRef<{ from: Location; flush: () => void; timer: ReturnType<typeof setTimeout> } | null>(null);
   const cancel = useCallback(() => {
     if (!waiting.current) return;
     clearTimeout(waiting.current.timer);
     typing.delete(waiting.current.flush);
     waiting.current = null;
   }, []);
+  useLayoutEffect(() => cancel, [cancel]);
   useLayoutEffect(() => {
+    // 本页上一次写出的地址刚渲染出来时，保留其间的新输入。后退等外部导航仍以地址为准。
+    const from = waiting.current?.from;
+    if (from && from.pathname === location.pathname && written.get(from)?.search === location.search.slice(1)) return;
+    cancel();
     setTyped(null);
-    // 本页修改地址前已经同步写入搜索词。后退等外部导航则直接取消旧地址上未写入的输入。
-    return cancel;
   }, [location, cancel]);
   const text = typed ?? q;
   return {
@@ -226,7 +229,7 @@ export function useAddressQuery(name = 'q') {
       };
       if (!value) return flush();
       typing.add(flush);
-      waiting.current = { flush, timer: setTimeout(flush, TYPING) };
+      waiting.current = { from: location, flush, timer: setTimeout(flush, TYPING) };
     },
   };
 }

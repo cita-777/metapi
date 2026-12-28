@@ -48,6 +48,7 @@ export function parseKeySearch(query: string) {
 export function keySearchText(key: ManagementDownstreamKey, routes: ReadonlyMap<number, string>) {
   return [
     key.name, key.description ?? '', key.keyMasked, key.groupName ?? '', ...key.tags, ...key.supportedModels,
-    ...key.allowedRouteIds.map((id) => routes.get(id) || String(id)),
+    // 路由尚未读到或已删除时，编号不能代替名称参与搜索和全选。
+    ...key.allowedRouteIds.map((id) => routes.get(id)).filter(Boolean),
   ].join(' ');
 }

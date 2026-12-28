@@ -112,6 +112,8 @@ export function CollectionToolbar<V extends string>({
 interface CollectionProps<T extends { id: string }, V extends string> {
   rows: T[];
   label: string;
+  /** 需要搜索卡片上看不到的字段时，少量记录也显示搜索框。 */
+  alwaysShowSearch?: boolean;
   /** 数据到位前不显示“没有记录”；读取失败的原因由页面上方的 ResourceFeedback 给出。 */
   status?: ListStatus;
   views?: CollectionViews<V>;
@@ -146,6 +148,7 @@ function useCollection<T extends { id: string }, V extends string>(
   {
     rows,
     label,
+    alwaysShowSearch = false,
     status = 'ready',
     views,
     filters,
@@ -170,18 +173,28 @@ function useCollection<T extends { id: string }, V extends string>(
   // 正在输入的搜索词还没写进地址，页码也还没回到第一页。
   const current = search.ahead ? 1 : Math.min(page, pageCount);
   const visible = filtered.slice((current - 1) * size, current * size);
+  // 搜索和翻页只改变展示。页面筛选从 rows 移除的记录要同时取消选择。
   const selectable = new Set<string>();
+  const covered = new Set<string>();
   if (selection.length > 0)
     for (const row of rows) {
       const whole = canPickRow?.(row) !== false;
       if (whole) selectable.add(row.id);
-      // 整行选中后，里面的记录跟着它走，不再单独计数。
-      if (!whole || !selection.includes(row.id)) for (const id of itemIds?.(row) ?? []) selectable.add(id);
+      if (!itemIds) continue;
+      // 整行选中后，里面的记录保留选择，但不再单独计数。
+      const picked = whole && selection.includes(row.id);
+      for (const id of itemIds(row)) {
+        selectable.add(id);
+        if (picked) covered.add(id);
+      }
     }
   const visibleIds = visible.flatMap((row) => canPickRow?.(row) === false ? itemIds?.(row) ?? [] : [row.id]);
-  const ids = selection.filter((id) => selectable.has(id));
+  const retained = selection.filter((id) => selectable.has(id));
+  if (status === 'ready' && retained.length !== selection.length) setPicked({ selection: retained, picking });
+  const ids = covered.size ? retained.filter((id) => !covered.has(id)) : retained;
   const narrowed = search.text !== '' || hasFilters;
   const searchable = useSearchable(status === 'ready' ? rows.length : undefined, narrowed);
+  const blank = rows.length === 0 && status === 'ready' && !narrowed ? empty : undefined;
   const setSelection = (change: (selection: readonly string[]) => readonly string[]) =>
     setPicked((prev) => ({ ...prev, selection: change(prev.selection) }));
   const drop = (done: readonly string[]) => {
@@ -212,13 +225,13 @@ function useCollection<T extends { id: string }, V extends string>(
       {!compact && '批量选择'}
     </Button>
   );
-  const toolbar = (searchable || filters) && (
+  const toolbar = (alwaysShowSearch || searchable || filters) && (
     <CollectionToolbar
       label={label}
       query={search.text}
       onQueryChange={search.setText}
-      searchable={searchable}
-      views={views}
+      searchable={alwaysShowSearch || searchable}
+      views={searchable ? views : undefined}
       filters={filters}
       actions={pickButton(true)}
     />
@@ -230,8 +243,7 @@ function useCollection<T extends { id: string }, V extends string>(
     filtered,
     visible,
     query,
-    /** 一条数据都没有时，搜索框用不上，只留说明和下一步。 */
-    blank: rows.length === 0 && status === 'ready' && !narrowed ? empty : undefined,
+    blank: alwaysShowSearch ? undefined : blank,
     failed: rows.length === 0 && status === 'error',
     loading: rows.length === 0 && status === 'loading',
     picking: picking || ids.length > 0,
@@ -249,7 +261,7 @@ function useCollection<T extends { id: string }, V extends string>(
           className="grid size-10 place-items-center rounded-full border-0 bg-transparent! before:size-5.5 before:rounded-full before:border-[1.5px] before:border-[var(--cb-faint)] before:content-[''] after:inset-0 data-checked:before:hidden [&_[data-slot=checkbox-indicator]]:size-5.5 [&_[data-slot=checkbox-indicator]]:rounded-full [&_[data-slot=checkbox-indicator]]:bg-primary"
         />
       ),
-    nothing: (
+    nothing: blank ?? (
       <EmptyMessage
         action={
           narrowed && (

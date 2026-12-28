@@ -389,6 +389,88 @@ describe('下游密钥', () => {
     expect(screen.getByText(language === 'en' ? 'Unknown for 1 request' : '另有 1 次请求未知')).toBeTruthy();
   });
 
+  it('授权路由加载时不把编号当作路由名，返回后只停用真正选中的密钥', async () => {
+    const loading = pause();
+    serveSummary(['任务 91923', '甲', '乙', '丙', '丁', '戊'].map((name, index) =>
+      downstreamKey({ id: index + 1, name, allowedRouteIds: index === 1 || index === 2 ? [91923] : [] })));
+    server.on({
+      'GET /api/routes/summary': async () => {
+        await loading.done;
+        return [route({ id: 91923, displayName: 'Payroll' })];
+      },
+    });
+    renderPage(<KeysPage />);
+    await cards();
+    press('用量汇总');
+    press('批量选择');
+    search('91923');
+    try {
+      await waitFor(() => expect(server.requests('GET /api/routes/summary')).toHaveLength(1));
+      expect(await names()).toEqual(['任务 91923']);
+      await summaryCost(1);
+      fireEvent.click(screen.getByRole('checkbox', { name: '选择 任务 91923' }));
+      expect(within(toolbar()).queryByRole('button', { name: '全选本页' })).toBeNull();
+    } finally {
+      loading.finish();
+    }
+    search('Payroll');
+    await summaryCost(5);
+    expect(await names()).toEqual(['甲', '乙']);
+    search('91923');
+    await summaryCost(1);
+    expect(await names()).toEqual(['任务 91923']);
+    expect(toolbar().textContent).toContain('已选 1');
+    batch('停用');
+    await screen.findByText('已停用 1 把密钥');
+    expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([
+      { ids: [1], action: 'disable' },
+    ]);
+  });
+
+  it('只有三把未打标签的密钥时也能搜索授权路由的名称和模型模式', async () => {
+    serve([
+      downstreamKey({ id: 1, name: '甲' }),
+      downstreamKey({ id: 2, name: '乙', allowedRouteIds: [7] }),
+      downstreamKey({ id: 3, name: '丙', allowedRouteIds: [8] }),
+    ]);
+    server.on({ 'GET /api/routes/summary': [
+      route({ id: 7, displayName: 'Payroll' }), route({ id: 8, modelPattern: 'chat-*' }),
+    ] });
+    renderPage(<KeysPage />);
+    await cards();
+    expect(screen.getByRole('searchbox', { name: '搜索密钥' })).toBeTruthy();
+    search('Payroll');
+    await waitFor(async () => expect(await names()).toEqual(['乙']));
+    search('chat-*');
+    await waitFor(async () => expect(await names()).toEqual(['丙']));
+  });
+
+  it('从文本改搜多个标签时汇总跟随搜索，批量操作仍包含被搜索隐藏的已选密钥', async () => {
+    serveSummary([['VIP'], ['Staff'], [], [], [], []].map((tags, index) =>
+      downstreamKey({ id: index + 1, name: '业务 ' + (index + 1), tags })));
+    renderPage(<KeysPage />);
+    await cards();
+    press('用量汇总');
+    pick('业务 1', '业务 4');
+    search('vip');
+    await summaryCost(1);
+    expect(await names()).toEqual(['业务 1']);
+    expect(toolbar().textContent).toContain('已选 2');
+    search('vip,staff');
+    await summaryCost(3);
+    expect(await names()).toEqual(['业务 1', '业务 2']);
+    expect(toolbar().textContent).toContain('已选 2');
+    batch('停用');
+    await screen.findByText('已停用 2 把密钥');
+    expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([
+      { ids: [1, 4], action: 'disable' },
+    ]);
+    search('');
+    await summaryCost(21);
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    expect(['业务 1', '业务 2', '业务 4'].map(isOn)).toEqual([false, true, false]);
+  });
+
   it('按授权路由名、正则和无效正则的字面值搜索，汇总使用完全相同的结果', async () => {
     serveSummary(Array.from({ length: 6 }, (_, index) => downstreamKey({
       id: index + 1, name: index === 4 ? '字面 /[/' : '业务 ' + (index + 1), allowedRouteIds: index === 2 ? [7] : [],
