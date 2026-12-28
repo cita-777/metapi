@@ -293,6 +293,59 @@ describe('api proxy test timeout handling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  const model = { modelName: 'first', status: 'supported', latencyMs: 123 };
+  const frame = (event: string, data: unknown) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
+  const start = frame('start', { modelsCount: 1 });
+  const progress = frame('model', model);
+  const complete = frame('complete', { success: true, details: [model] });
+  it.each([
+    ['结束帧缺少空行', start + progress + complete.trimEnd() + '\n'],
+    ['重复结束', start + progress + complete + complete],
+    ['缺少开始事件', complete],
+    ['声明数量与结果不符', frame('start', { modelsCount: 2 }) + progress + complete],
+    ['缺少进度', start + complete],
+    ['结果与进度不符', start + progress + frame('complete', { success: true, details: [{ ...model, status: 'unsupported' }] })],
+    ['汇总数量不符', start + progress + frame('complete', { success: true, probed: 2, details: [model] })],
+    ['重复模型', frame('start', { modelsCount: 2 }) + progress + progress + frame('complete', { success: true, details: [model, model] })],
+  ])('实时探测拒绝不完整的回执且不重发：%s', async (_name, events) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(events));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.streamSiteProbe(7, { scope: 'all' }, vi.fn())).rejects.toThrow('未收到测试结果');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('兼容 CRLF 与并发进度乱序，按最终回执的顺序展示', async () => {
+    const second = { ...model, modelName: 'second', status: 'unsupported' };
+    const events = frame('start', { modelsCount: 2, modelsToProbe: ['first', 'second'] })
+      + frame('model', second) + progress + frame('action', { modelName: 'second', action: 'disabled' })
+      + frame('complete', { success: true, probed: 2, unsupported: 1, details: [model, second] });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(events.replaceAll('\n', '\r\n'))));
+    await expect(api.streamSiteProbe(7, { scope: 'all' }, vi.fn())).resolves.toMatchObject({ details: [model, second] });
+  });
+
+  it('保留开始前返回的已知业务失败，不重发探测', async () => {
+    const failure = { success: false, error: '该站点没有可用的活跃账号', details: [] };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(frame('complete', failure)));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.streamSiteProbe(7, { scope: 'all' }, vi.fn())).resolves.toEqual(failure);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('指定连接测试同样只保留安全原因和 HTTP 状态，不携带原始错误体', async () => {
+    const secret = 'Bearer sk-synthetic-secret';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: secret }, { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ success: true, details: [{ ...model, status: 'unsupported', reason: secret }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.probeSiteNow(7, { accountId: 3 })).rejects.toMatchObject({
+      status: 502, message: '未收到测试结果（HTTP 502），请先核对禁用模型', payload: undefined,
+    });
+    const result = await api.probeSiteNow(7, { accountId: 3 });
+    expect(result.details[0]?.reason).toBe('测试未通过');
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('不把探测异常中的上游原文暴露给界面', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
       'event: error\ndata: {"message":"sensitive upstream error"}\n\n',
@@ -412,7 +465,7 @@ describe('api proxy test timeout handling', () => {
   });
 
   it('keeps trailing request options out of query parameters and mutation payloads', async () => {
-    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ success: true })));
+    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ success: true, details: [] })));
     vi.stubGlobal('fetch', fetchMock);
     const options = { signal: new AbortController().signal, timeoutMs: 5000 };
 

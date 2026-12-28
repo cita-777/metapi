@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useIsPresent } from 'motion/react';
 import { formatDurationMs } from '../../../../domain/displayFormat';
 import type { SiteProbeDetail } from '../../../../domain/operationsContracts';
 import { useDomainResource } from '@/app/domainResources';
@@ -18,18 +19,6 @@ import {
   type ManagementSite,
 } from './resourceQueries';
 
-// reason 可能是完整上游响应。只解释可识别的原因，避免展示凭据。
-function probeFailure(reason = '') {
-  if (/响应延迟.*超过阈值/.test(reason)) return '超过最大延迟';
-  if (/timeout|timed out|超时/i.test(reason)) return '请求超时';
-  if (/模型不存在|no such model|unknown model|model not found/i.test(reason)) return '模型不存在';
-  if (/凭据|missing credential|no.*token/i.test(reason)) return '缺少用于探测的凭据';
-  if (/没有兼容的模型探测端点|no compatible.*endpoint/i.test(reason)) return '没有兼容的模型探测端点';
-  if (/access denied|forbidden|permission|无权限/i.test(reason)) return '没有权限使用这个模型';
-  if (/rate.?limit|too many request|请求过于频繁/i.test(reason)) return '请求过于频繁，请稍后再试';
-  return '测试未通过';
-}
-
 /** 服务器只把这两种结果加入禁用模型，跳过的模型不受影响。 */
 const isDisabledBy = (detail: SiteProbeDetail) => detail.status === 'unsupported' || detail.status === 'inconclusive';
 
@@ -43,6 +32,8 @@ export function ModelTest({
   accounts: readonly ManagementAccount[];
   onClose: () => void;
 }) {
+  const present = useIsPresent();
+  const siteId = site.id;
   const usable = accounts.filter((account) => account.status === 'active');
   const [accountId, setAccountId] = useState<number | undefined>(() => (usable.find((account) => account.modelCount > 0) ?? usable[0])?.id);
   const [all, setAll] = useState(false);
@@ -51,27 +42,28 @@ export function ModelTest({
     site.postRefreshProbeLatencyThresholdMs > 0 ? String(site.postRefreshProbeLatencyThresholdMs) : '',
   );
   const [stream, setStream] = useState<AbortController | null>(null);
-  const [partial, setPartial] = useState<SiteProbeDetail[]>([]);
-  const [results, setResults] = useState<SiteProbeDetail[] | null>(null);
+  const [probe, setProbe] = useState<{ siteId: number; details: SiteProbeDetail[]; complete: boolean } | null>(null);
+  const receipt = probe?.siteId === siteId ? probe : null;
+  const results = receipt?.complete ? receipt.details : null;
   const [restored, setRestored] = useState<string[]>([]);
   const action = useResourceAction();
   const models = useDomainResource(
     ['accounts'],
     async (signal) =>
       accountId === undefined
-        ? modelNames(await api.getSiteAvailableModels(site.id, { signal }))
+        ? modelNames(await api.getSiteAvailableModels(siteId, { signal }))
         : (await api.getManagementAccountModels(accountId, { signal })).models.map(({ name }) => name),
-    { resourceKey: accountId ?? 'site', enabled: usable.length > 0 },
+    { resourceKey: String(siteId) + ':' + (accountId ?? 'site'), enabled: usable.length > 0 },
   );
   const names = models.data ?? [];
   const model =
     picked ?? names.find((name) => name.toLowerCase() === site.postRefreshProbeModel.toLowerCase()) ?? names[0] ?? '';
 
   const test = () => {
+    if (!present) return;
     void action.run(
       async (options, say) => {
-        setResults(null);
-        setPartial([]);
+        setProbe({ siteId, details: [], complete: false });
         setRestored([]);
         const params = {
           scope: all ? 'all' : 'single',
@@ -83,11 +75,14 @@ export function ModelTest({
           const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
           setStream(controller);
           try {
-            const result = await api.streamSiteProbe(site.id, params, (count, total, detail) => {
+            const result = await api.streamSiteProbe(siteId, params, (count, total, detail) => {
+              if (signal.aborted) return;
               say(`已测试 ${count} / ${total} 个模型`);
-              if (detail) setPartial((previous) => [...previous, detail]);
+              if (detail) setProbe((current) => current?.siteId === siteId && !current.complete
+                ? { ...current, details: [...current.details, detail] }
+                : current);
             }, { signal });
-            if (result.success) setResults(result.details);
+            if (result.success && !signal.aborted) setProbe({ siteId, details: result.details, complete: true });
             return result;
           } catch (error) {
             if (controller.signal.aborted) throw new Error('已停止测试，请核对禁用模型');
@@ -96,8 +91,8 @@ export function ModelTest({
             setStream(null);
           }
         }
-        const result = await api.probeSiteNow(site.id, { ...params, accountId }, options, 'ordinary');
-        if (result.success) setResults(result.details);
+        const result = await api.probeSiteNow(siteId, { ...params, accountId }, options, 'ordinary');
+        if (result.success && !options.signal?.aborted) setProbe({ siteId, details: result.details, complete: true });
         return result;
       },
       ['sites', 'accounts', 'models', 'routes'],
@@ -105,11 +100,14 @@ export function ModelTest({
     );
   };
 
-  const disabled = (results ?? []).filter((detail) => isDisabledBy(detail) && !restored.includes(detail.modelName));
+  const disabled = new Set((results ?? [])
+    .filter((detail) => isDisabledBy(detail) && !restored.includes(detail.modelName))
+    .map(({ modelName }) => modelName));
   const restore = (modelNames: string[]) => {
+    if (!present || !receipt?.complete || !modelNames.every((name) => disabled.has(name))) return;
     void action
       .run(
-        (options) => setSiteModelsDisabled(site.id, modelNames, false, options, 'ordinary'),
+        (options) => setSiteModelsDisabled(receipt.siteId, modelNames, false, options, 'ordinary'),
         ['sites', 'accounts', 'models', 'routes'],
         '模型已恢复',
       )
@@ -148,8 +146,7 @@ export function ModelTest({
               onChange={(value) => {
                 setAccountId(value === 'auto' ? undefined : Number(value));
                 setPicked(null);
-                setResults(null);
-                setPartial([]);
+                setProbe(null);
               }}
             />
           </Field>
@@ -191,25 +188,25 @@ export function ModelTest({
           </Field>
         </>
       )}
-      {(results || partial.length > 0) && (
+      {receipt && (results || receipt.details.length > 0) && (
         <section aria-label="测试结果" className="space-y-2">
           <div className="flex min-h-8 items-center justify-between gap-3">
             <p role="status" className="text-control font-semibold">
               {results ? `${results.filter(({ status }) => status === 'supported').length} / ${results.filter(({ status }) => status !== 'skipped').length} 个可用` : '已返回的模型'}
             </p>
-            {disabled.length > 1 && (
+            {disabled.size > 1 && (
               <Button
                 size="xs"
                 variant="ghost"
                 disabled={action.busy}
-                onClick={() => restore(disabled.map(({ modelName }) => modelName))}
+                onClick={() => restore([...disabled])}
               >
                 全部恢复
               </Button>
             )}
           </div>
           <ul className="-mx-3">
-            {[...(results ?? partial)]
+            {[...receipt.details]
               .sort((left, right) => Number(isDisabledBy(right)) - Number(isDisabledBy(left)))
               .map((detail) => (
                 <li key={detail.modelName} className="cb-line flex min-h-11 items-center gap-3 px-3 py-2">
@@ -225,7 +222,7 @@ export function ModelTest({
                         }
                       >
                         {isDisabledBy(detail) ? (
-                          probeFailure(detail.reason)
+                          detail.reason ?? '测试未通过'
                         ) : (
                           '不是对话模型，没有测试'
                         )}

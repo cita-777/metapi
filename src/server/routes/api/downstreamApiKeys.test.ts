@@ -1,6 +1,6 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
@@ -643,6 +643,45 @@ describe('downstream api keys routes', () => {
       success: false,
       message: '密钥 ID 列表无效，应为正整数数组',
     });
+  });
+
+  it('区分没有请求、全部未知、部分未知和已知为零的用量，Token 和费用分别统计', async () => {
+    const known = { totalTokens: 50, estimatedCost: 1.25 };
+    const unknown = { totalTokens: null, estimatedCost: null };
+    const cases = [
+      { logs: [], tokens: 0, cost: 0, unknownTokens: 0, unknownCost: 0 },
+      { logs: [unknown, unknown], tokens: 0, cost: 0, unknownTokens: 2, unknownCost: 2 },
+      { logs: [known, unknown, { totalTokens: 0, estimatedCost: null }], tokens: 50, cost: 1.25, unknownTokens: 1, unknownCost: 2 },
+      { logs: [known, known, { totalTokens: 0, estimatedCost: 0 }], tokens: 100, cost: 2.5, unknownTokens: 0, unknownCost: 0 },
+    ];
+    const expected = new Map();
+    for (const [index, sample] of cases.entries()) {
+      const key = await db.insert(schema.downstreamApiKeys).values({
+        name: 'summary-' + index, key: 'sk-test-summary-' + index,
+      }).returning().get();
+      if (sample.logs.length) await db.insert(schema.proxyLogs).values(
+        sample.logs.map((log) => ({ ...log, downstreamApiKeyId: key.id, status: 'success' })),
+      ).run();
+      expected.set(key.id, {
+        totalRequests: sample.logs.length, totalTokens: sample.tokens, totalCost: sample.cost,
+        unknownTokensRequests: sample.unknownTokens, unknownCostRequests: sample.unknownCost, usageUnavailable: false,
+      });
+    }
+    const response = await app.inject({ method: 'GET', url: '/api/downstream-keys/summary?range=all&view=management' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items).toHaveLength(cases.length);
+    for (const { id, rangeUsage } of response.json().items) expect(rangeUsage).toMatchObject(expected.get(id));
+  });
+
+  it('不能将日志关联到密钥时标明汇总不可用', async () => {
+    await db.insert(schema.downstreamApiKeys).values({ name: 'unavailable', key: 'sk-test-unavailable' }).run();
+    const column = vi.spyOn(await import('../../db/index.js'), 'hasProxyLogDownstreamApiKeyIdColumn').mockResolvedValueOnce(false);
+    try {
+      const response = await app.inject({ method: 'GET', url: '/api/downstream-keys/summary?range=all' });
+      expect(response.json().items[0].rangeUsage.usageUnavailable).toBe(true);
+    } finally {
+      column.mockRestore();
+    }
   });
 
   it('returns summary, overview and trend aggregated from proxy logs', async () => {

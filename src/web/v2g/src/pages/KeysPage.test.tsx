@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { chooseFromMenu, confirmWith, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { pause } from '@/testing/pause';
 import { account, downstreamKey, route, site, token } from '@/testing/records';
+import { KeySummary } from './management/KeySummary';
 import { keySwitch } from './management/keyState';
 import type { ManagementDownstreamKey } from './management/resourceQueries';
 import './management/KeyEditor';
@@ -327,6 +328,145 @@ describe('下游密钥', () => {
     expect(server.writes()).toEqual([]);
   });
 
+  function serveSummary(keys: ManagementDownstreamKey[]) {
+    serve(keys);
+    server.on({
+      'GET /api/downstream-keys/summary': ({ query }: { query: URLSearchParams }) => ({
+        success: true, range: query.get('range'),
+        items: keys.map(({ id }) => ({ id, rangeUsage: {
+          totalRequests: id * 100, totalTokens: id * 50, totalCost: id,
+          unknownTokensRequests: 0, unknownCostRequests: 0, usageUnavailable: false,
+        } })),
+      }),
+    });
+  }
+  const search = (value: string) => fireEvent.change(screen.getByLabelText('搜索密钥'), { target: { value } });
+  const summaryCost = async (cost: number) => {
+    const summary = within(await screen.findByRole('region', { name: '用量汇总' }));
+    expect(await summary.findByText('$' + cost.toFixed(2))).toBeTruthy();
+  };
+
+  it.each(['zh', 'en'])('汇总分开标明无请求、完整、全部未知、部分未知和不可统计的用量（%s）', async (language) => {
+    localStorage.setItem('app_language', language);
+    const known = { totalRequests: 2, totalTokens: 47, totalCost: 1.23, unknownTokensRequests: 0, unknownCostRequests: 0, usageUnavailable: false };
+    const empty = { ...known, totalRequests: 0, totalTokens: 0, totalCost: 0 };
+    const unknown = { ...empty, totalRequests: 2, unknownTokensRequests: 2, unknownCostRequests: 2 };
+    server.on({
+      'GET /api/downstream-keys/summary': {
+        success: true, range: '24h',
+        items: [empty, known, unknown, { ...empty, usageUnavailable: true }, { ...unknown, totalCost: 2.5, unknownCostRequests: 1 }]
+          .map((rangeUsage, id) => ({ id, rangeUsage })),
+      },
+    });
+    const show = (ids: number[]) => renderPage(<KeySummary ids={ids} range="24h" onRangeChange={() => {}} />);
+    const unknownLabel = language === 'en' ? 'Unknown' : '未知';
+    const noCalls = show([0]);
+    await screen.findByText('$0.00');
+    expect(screen.getAllByText('0')).toHaveLength(2);
+    noCalls.unmount();
+    const complete = show([1]);
+    await screen.findByText('$1.23');
+    expect(screen.getByText('47')).toBeTruthy();
+    expect(screen.queryByText(unknownLabel)).toBeNull();
+    complete.unmount();
+    const notReported = show([2]);
+    expect(await screen.findAllByText(unknownLabel)).toHaveLength(2);
+    expect(screen.queryByText('$0.00')).toBeNull();
+    expect(screen.queryByText('0')).toBeNull();
+    notReported.unmount();
+    const mixed = show([1, 2]);
+    await screen.findByText('$1.23');
+    expect(screen.getByText('47')).toBeTruthy();
+    expect(screen.getAllByText(language === 'en' ? 'Unknown for 2 requests' : '另有 2 次请求未知')).toHaveLength(2);
+    mixed.unmount();
+    const unavailable = show([3]);
+    expect(await screen.findAllByText(unknownLabel)).toHaveLength(3);
+    expect(screen.queryByText('$0.00')).toBeNull();
+    unavailable.unmount();
+    show([4]);
+    await screen.findByText('$2.50');
+    expect(screen.getByText(unknownLabel)).toBeTruthy();
+    expect(screen.getByText(language === 'en' ? 'Unknown for 1 request' : '另有 1 次请求未知')).toBeTruthy();
+  });
+
+  it('按授权路由名、正则和无效正则的字面值搜索，汇总使用完全相同的结果', async () => {
+    serveSummary(Array.from({ length: 6 }, (_, index) => downstreamKey({
+      id: index + 1, name: index === 4 ? '字面 /[/' : '业务 ' + (index + 1), allowedRouteIds: index === 2 ? [7] : [],
+    })));
+    server.on({ 'GET /api/routes/summary': [route({ id: 7, displayName: 'Payroll' })] });
+    renderPage(<KeysPage />);
+    await cards();
+    press('用量汇总');
+    search('payroll');
+    await summaryCost(3);
+    expect(await names()).toEqual(['业务 3']);
+    search('/^业务 [24]/');
+    await summaryCost(6);
+    expect(await names()).toEqual(['业务 2', '业务 4']);
+    search('/[/');
+    await summaryCost(5);
+    expect(await names()).toEqual(['字面 /[/']);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    { scenario: '只有一个标签和多把无标签密钥', assigned: [[], ['only'], [], [], [], []] },
+    { scenario: '不到六把密钥但各有不同标签', assigned: [['other'], ['only']] },
+  ])('标签能缩小范围就提供筛选，汇总只保留匹配项（$scenario）', async ({ assigned }) => {
+    serveSummary(assigned.map((tags, index) => downstreamKey({
+      id: index + 1, name: '业务 ' + (index + 1), tags,
+    })));
+    renderPage(<KeysPage />);
+    await cards();
+    press('用量汇总');
+    press('筛选');
+    fireEvent.click(within(await screen.findByRole('group', { name: '标签' })).getByRole('button', { name: 'only' }));
+    await summaryCost(2);
+    expect(await names()).toEqual(['业务 2']);
+  });
+
+  it('标签不分大小写去重，任一、全部和输入多个标签的汇总与列表一致', async () => {
+    serveSummary([['VIP'], ['vip', 'Staff'], ['staff'], [], [], []].map((tags, index) =>
+      downstreamKey({ id: index + 1, name: '业务 ' + (index + 1), tags })));
+    renderPage(<KeysPage />);
+    await cards();
+    press('用量汇总');
+    press('筛选');
+    const tags = within(await screen.findByRole('group', { name: '标签' }));
+    const matches = tags.getAllByRole('button', { name: /^vip$/i });
+    expect(matches).toHaveLength(1);
+    fireEvent.click(matches[0]!);
+    await summaryCost(3);
+    expect(await names()).toEqual(['业务 1', '业务 2']);
+    fireEvent.click(tags.getByRole('button', { name: /^staff$/i }));
+    await summaryCost(6);
+    expect(await names()).toEqual(['业务 1', '业务 2', '业务 3']);
+    press('全部标签');
+    await summaryCost(2);
+    expect(await names()).toEqual(['业务 2']);
+    press('任一标签');
+    fireEvent.click(tags.getByRole('button', { name: /^staff$/i }));
+    search('sTaff，vip');
+    await summaryCost(6);
+    expect(await names()).toEqual(['业务 1', '业务 2', '业务 3']);
+  });
+
+  it('搜索无匹配项再清空时仍汇总最近 7 天', async () => {
+    serveSummary(Array.from({ length: 6 }, (_, id) => downstreamKey({ id: id + 1, name: '密钥 ' + id })));
+    renderPage(<KeysPage />);
+    await cards();
+    press('用量汇总');
+    await summaryCost(21);
+    press('7 天');
+    const lastRange = () => server.requests('GET /api/downstream-keys/summary').at(-1)?.query.get('range');
+    await waitFor(() => expect(lastRange()).toBe('7d'));
+    search('没有这种密钥');
+    await waitFor(() => expect(screen.queryByRole('list', { name: '密钥' })).toBeNull());
+    search('');
+    await summaryCost(21);
+    expect(lastRange()).toBe('7d');
+  });
+
   it('按标签和搜索条件汇总时间范围内的用量，缺少某把密钥的统计时不显示虚假的合计', async () => {
     serve([
       downstreamKey({ id: 1, name: '开发甲', tags: ['正式', '客户端'] }),
@@ -338,7 +478,7 @@ describe('下游密钥', () => {
         success: true,
         range: query.get('range'),
         items: query.get('range') === '7d' ? [] : [1, 2, 3].map((id) => ({
-          id, rangeUsage: { totalRequests: id * 100, totalTokens: id * 50, totalCost: id * 12.34 },
+          id, rangeUsage: { totalRequests: id * 100, totalTokens: id * 50, totalCost: id * 12.34, unknownTokensRequests: 0, unknownCostRequests: 0, usageUnavailable: false },
         })),
       }),
     });

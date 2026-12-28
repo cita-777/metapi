@@ -1,15 +1,16 @@
 import { useI18n } from "@/i18n";
-import { lazy, useState } from "react";
+import { lazy, useMemo, useState } from "react";
 import { ChartNoAxesColumn, Power, RotateCcw, ScrollText, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { useSidebar } from "@/components/ui/sidebar";
-import { useFilters } from "@/components/shared/address";
+import { useDomainResource } from "@/app/domainResources";
+import { useAddressQuery, useFilters } from "@/components/shared/address";
 import { Drawers } from "@/components/shared/Drawers";
 import { FacetFilter } from "@/components/shared/FacetFilter";
 import { useSearchable } from "@/components/shared/useSearchable";
 import { inTurn } from "@/components/shared/inTurn";
-import { TileWall } from "@/components/shared/Ledger";
+import { TileWallWithSearch } from "@/components/shared/Ledger";
 import type { RowAction } from "@/components/shared/RowMenu";
 import { flipPicked, useSwitches } from "@/components/shared/useSwitches";
 import {
@@ -28,6 +29,8 @@ import {
   useResourceAction,
   type ManagementDownstreamKey,
 } from "./management/resourceQueries";
+import type { TrendRange } from "./management/keyTrend";
+import { keySearchText, matchesTags, parseKeySearch, tagNames } from "./management/keySearch";
 import { KeySummary } from "./management/KeySummary";
 import { KeyCard } from "./management/KeyCard";
 import { KEY_DOMAINS, keyProblem, keySwitch } from "./management/keyState";
@@ -88,7 +91,9 @@ export default function KeysPage() {
   const action = useResourceAction({ floating: true });
   const filters = useFilters(FILTERS);
   const { view, group, tag, tags: encodedTags, tagMatch } = filters.values;
-  const selected = selectedTags(tag, encodedTags);
+  const search = useAddressQuery();
+  const { inlineTags, matches } = useMemo(() => parseKeySearch(search.needle), [search.needle]);
+  const [range, setRange] = useState<TrendRange>("24h");
   const [summarize, setSummarize] = useState(false);
   const power = useSwitches<ManagementDownstreamKey>({
     ...keySwitch,
@@ -107,14 +112,24 @@ export default function KeysPage() {
     drop: (ids: readonly string[]) => void;
   } | null>(null);
   const groups = [...new Set(all.map((key) => key.groupName ?? ""))].sort();
-  const tags = [...new Set(all.flatMap((key) => key.tags))].sort();
+  const labels = tagNames(all.flatMap((key) => key.tags));
+  const tags = [...labels.values()].sort();
+  const canFilterByTag = tags.length > 0 && all.some((key) => tagNames(key.tags).size < tags.length);
+  const selected = [...tagNames(selectedTags(tag, encodedTags))].map(([id, name]) => labels.get(id) ?? name);
+  const activeTags = [...tagNames([...selected, ...inlineTags]).keys()];
+  const routes = useDomainResource(["routes"], (signal) => api.getRoutesSummary({ signal }), {
+    enabled: !!matches && all.some((key) => key.allowedRouteIds.length > 0),
+  });
+  const routeNames = useMemo(() => new Map(
+    routes.data?.map((route) => [route.id, route.displayName || route.modelPattern]),
+  ), [routes.data]);
   const searchable = useSearchable(resource.data?.length, filters.narrowed);
   // 停用的密钥排在最后。刚拨过的留在原处，换筛选以后才重新归位。
   const keys = all
     .filter(
       (key) =>
         (group === null || (key.groupName ?? "") === group) &&
-        (!selected.length || selected[tagMatch === "all" ? "every" : "some"]((name) => key.tags.includes(name))),
+        matchesTags(key, activeTags, tagMatch),
     )
     .sort((a, b) => Number(power.placed(b).enabled) - Number(power.placed(a).enabled));
   const countOf = (id: View) => keys.filter((key) => inView[id](key)).length;
@@ -204,15 +219,16 @@ export default function KeysPage() {
           void resource.reload();
         }}
       />
-      <TileWall
+      <ResourceFeedback error={routes.error} retry={() => void routes.reload()} />
+      <TileWallWithSearch
         label="密钥"
         rows={rows}
-        summary={summarize ? (matched) => <KeySummary ids={matched.map(({ key }) => key.id)} /> : undefined}
+        summary={summarize ? (matched) => <KeySummary ids={matched.map(({ key }) => key.id)} range={range} onRangeChange={setRange} /> : undefined}
         status={status}
         hasFilters={filters.narrowed}
         onClearFilters={filters.clear}
         filters={
-          searchable && (
+          (searchable || canFilterByTag) && (
             <FacetFilter
               groups={[
                 {
@@ -228,16 +244,17 @@ export default function KeysPage() {
                   id: "tag",
                   label: "标签",
                   multiple: true,
+                  showSingle: canFilterByTag,
                   value: selected,
                   onChange: (values) => filters.set({
                     tag: values.length === 1 ? values[0]! : null,
                     tags: values.length > 1 ? JSON.stringify(values) : null,
-                    tagMatch: values.length > 1 ? tagMatch : "any",
+                    tagMatch: tagNames([...values, ...inlineTags]).size > 1 ? tagMatch : "any",
                   }),
                   items: tags.map((name) => ({ key: name, label: name, translate: false })),
                 },
               ]}
-              controls={selected.length > 1 ? [{
+              controls={activeTags.length > 1 ? [{
                 id: "match",
                 label: "标签匹配",
                 value: tagMatch === "all" ? t("全部标签") : null,
@@ -265,9 +282,10 @@ export default function KeysPage() {
           </EmptyMessage>
         }
         nameOf={({ key }) => key.name}
-        searchText={({ key }) =>
-          `${key.name} ${key.keyMasked} ${key.groupName ?? ""} ${key.tags.join(" ")} ${key.description ?? ""} ${key.supportedModels.join(" ")}`
-        }
+        search={{
+          ...search,
+          matches: matches ? ({ key }) => matches(keySearchText(key, routeNames)) : undefined,
+        }}
         views={{
           label: "密钥状态",
           value: view,

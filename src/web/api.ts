@@ -1,9 +1,9 @@
 import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
-import { isRecord } from './valueHelpers.js';
+import { probeMessage, readProbeResult, siteProbeStream } from './domain/siteProbe.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import {
-  siteProbeDetailSchema, type SiteProbeDetail, siteProbeResultSchema, keySummarySchema,
+  type SiteProbeDetail, keySummarySchema,
   runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema,
   announcementItemSchema, webdavSchema, parseContract, type RecordQuery,
 } from './domain/operationsContracts';
@@ -86,11 +86,20 @@ function createAccountResource(url: string, data: Record<string, unknown>, optio
   });
 }
 
+// 原始错误和响应体都可能带凭据，不能交给页面的“查看原文”。
+function throwProbeError(error: unknown): never {
+  if (error instanceof ApiError) throw new ApiError(error.status, probeMessage(error.message, error.status));
+  if (error instanceof Error && (error.name === 'AbortError'
+    || (error.name === 'TimeoutError' && /^请求超时（\d+s）$/.test(error.message)))) throw error;
+  throw new Error(probeMessage());
+}
+
 async function readSse(
   response: Response,
   session: AuthSession,
   signal: AbortSignal | undefined,
   onEvent: (event: string, data: string) => void,
+  incompleteFrameMessage?: string,
 ) {
   if (!response.ok) throw await responseError(response);
   if (!response.body) throw new Error("响应未返回流式内容");
@@ -114,7 +123,10 @@ async function readSse(
       for (const frame of frames) dispatch(frame);
       if (done) break;
     }
-    if (buffer.trim()) dispatch(buffer);
+    if (buffer.trim()) {
+      if (incompleteFrameMessage) throw new Error(incompleteFrameMessage);
+      dispatch(buffer);
+    }
   } finally {
     try { await reader.cancel(); } finally { reader.releaseLock(); }
   }
@@ -858,30 +870,16 @@ export const api = {
   ) => {
     const session = getAuthSession();
     const query = buildQueryString({ ...params, siteScope: 'ordinary' });
-    const response = await fetchApiResponse(`/api/sites/${siteId}/probe-stream${query}`, {
-      headers: { Accept: 'text/event-stream' }, signal, timeoutMs: 0, cache: 'no-store',
-    });
-    let total = 0;
-    let tested = 0;
-    let result: unknown;
-    const incomplete = '未收到测试结果，请先核对禁用模型';
-    await readSse(response, session, signal ?? undefined, (event, data) => {
-      // 错误事件的 message 可能带上游原文，不能直接展示，也不能据此自动重发。
-      if (event === 'error') throw new Error(incomplete);
-      if (event !== 'start' && event !== 'model' && event !== 'complete') return;
-      let payload: unknown;
-      try { payload = JSON.parse(data); } catch { throw new Error(incomplete); }
-      if (event === 'complete') result = payload;
-      else if (event === 'model') {
-        if (tested >= total) throw new Error(incomplete);
-        const detail = parseContract(siteProbeDetailSchema, payload, incomplete);
-        onProgress(++tested, total, detail);
-      } else if (isRecord(payload) && typeof payload.modelsCount === 'number' && Number.isSafeInteger(payload.modelsCount)) {
-        total = payload.modelsCount;
-        onProgress(0, total);
-      }
-    });
-    return parseContract(siteProbeResultSchema, result, incomplete);
+    const stream = siteProbeStream(onProgress);
+    try {
+      const response = await fetchApiResponse(`/api/sites/${siteId}/probe-stream${query}`, {
+        headers: { Accept: 'text/event-stream' }, signal, timeoutMs: 0, cache: 'no-store',
+      });
+      await readSse(response, session, signal ?? undefined, stream.accept, probeMessage());
+      return stream.finish();
+    } catch (error) {
+      throwProbeError(error);
+    }
   },
   probeSiteNow: (
     siteId: number,
@@ -894,14 +892,14 @@ export const api = {
     requestOptions: ApiRequestOptions = {},
     scope?: "ordinary",
   ) =>
-    request(`/api/sites/${siteId}/probe-now${buildQueryString({ scope })}`, {
+    request<unknown>(`/api/sites/${siteId}/probe-now${buildQueryString({ scope })}`, {
       ...requestOptions,
       method: "POST",
       body: JSON.stringify(options || {}),
       timeoutMs:
         requestOptions.timeoutMs ??
         (options?.scope === "all" ? 120_000 : 30_000),
-    }),
+    }).then(readProbeResult).catch(throwProbeError),
 
   // Accounts
   refreshAccountCoverage: (id: number, expectedRevision: number, options: ApiRequestOptions = {}) => request(`/api/accounts/${id}/coverage`, { ...options, method: "POST", body: JSON.stringify({ expectedRevision }), timeoutMs: options.timeoutMs ?? 120_000 }),

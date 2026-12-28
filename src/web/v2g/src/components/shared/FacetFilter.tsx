@@ -22,6 +22,8 @@ type FacetGroupConfig = {
   label: string;
   items: FacetOption[];
   initialLimit?: number;
+  /** 有记录不属于任何选项时，单个选项也能缩小范围。 */
+  showSingle?: boolean;
 } & (
   | { multiple?: false; value: string | null; onChange: (value: string | null) => void }
   | { multiple: true; value: string[]; onChange: (value: string[]) => void }
@@ -116,9 +118,8 @@ export function FacetFilter<V extends string>({
     run();
     trigger.current?.focus();
   };
-  // 只有一个选项时筛了也没有变化。
   const active = groups.filter((group) => group.multiple ? group.value.length > 0 : group.value !== null);
-  const shown = groups.filter((group) => group.items.length > 1 || active.includes(group));
+  const shown = groups.filter((group) => group.items.length > (group.showSingle ? 0 : 1) || active.includes(group));
   if (shown.length === 0 && controls.length === 0 && !sort) return null;
   const fields = (
     <>

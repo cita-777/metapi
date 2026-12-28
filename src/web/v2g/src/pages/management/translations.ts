@@ -1,7 +1,9 @@
 export const managementTranslations: Record<string, string> = {
   '由站点选择，显示实时进度': 'Let the site choose and show live progress',
   '已测试 {0} / {1} 个模型': 'Tested {0} of {1} models',
+  '演示模式只读，未保存任何修改': 'Demo mode is read-only. No changes were saved',
   '未收到测试结果，请先核对禁用模型': 'No test result received. Check disabled models first',
+  '未收到测试结果（HTTP {0}），请先核对禁用模型': 'No test result received (HTTP {0}). Check disabled models first',
   '已停止测试，请核对禁用模型': 'Test stopped. Check disabled models',
   '所选连接没有这个模型时，站点会测试该连接的第一个可用模型': 'If the selected connection lacks this model, the site will test its first available model',
   '已返回的模型': 'Models reported so far',
@@ -13,6 +15,7 @@ export const managementTranslations: Record<string, string> = {
   '测试未通过': 'Test failed',
   '停止测试': 'Stop test',
   '密钥用量记录重复，请刷新后重试': 'Duplicate key usage records. Refresh and try again',
+  '另有 {count} 次请求未知': 'Unknown for {count} {count|request|requests}',
   '用量汇总': 'Usage summary',
   '部分密钥缺少用量记录，请刷新后重试': 'Usage is missing for some keys. Refresh and try again',
   '标签匹配': 'Tag matching',

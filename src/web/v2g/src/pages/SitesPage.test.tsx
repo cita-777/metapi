@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
 import { clearAuthSession } from '../../../authSession';
+import { DockProvider } from '@/components/shared/dock';
 import { inTurn } from '@/components/shared/inTurn';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { pause } from '@/testing/pause';
@@ -68,14 +69,14 @@ const switching = {
   'POST /api/routes/rebuild': { success: true },
 };
 
-function open(path = '/sites', { sites = SITES, accounts = ACCOUNTS, width }: { sites?: ManagementSite[]; accounts?: ManagementAccount[]; width?: number } = {}) {
+function open(path = '/sites', { sites = SITES, accounts = ACCOUNTS, width, dock }: { dock?: boolean; sites?: ManagementSite[]; accounts?: ManagementAccount[]; width?: number } = {}) {
   stored = { sites, accounts };
   server.on({
     'GET /api/stats/proxy-logs': { items: [] },
     'GET /api/sites': () => stored.sites,
     'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts: stored.accounts }),
   });
-  return renderPage(<SitesPage />, { path, width });
+  return renderPage(dock ? <DockProvider><SitesPage /></DockProvider> : <SitesPage />, { path, width });
 }
 const wall = () => screen.findByRole('list', { name: '站点' });
 const names = async () =>
@@ -990,20 +991,96 @@ describe('站点的更多操作', () => {
     expect(openWindow.mock.calls.map(([url]) => url)).toEqual(['https://site-1.example.test', 'https://checkin.example.test/']);
   });
 
-  const testModels = async () => {
+  const testModels = async (dock = false) => {
     server.on({
       'GET /api/accounts/:id/models': {
         siteId: 1,
         models: ['model-a', 'model-b', 'embed-c'].map((name) => ({ name, latencyMs: null, disabled: false, isManual: false })),
       },
     });
-    open();
+    open('/sites', { dock });
     await wall();
     await chooseFromMenu('晨星', '测试模型');
     const panel = await screen.findByRole('dialog', { name: '测试模型' });
     await within(panel).findByRole('button', { name: '全部 3 个' });
     return within(panel);
   };
+
+  const startStream = async (response: Response, dock = false) => {
+    server.on({
+      'GET /api/sites/:id/available-models': ({ params }: { params: { id: string } }) => ({ models: ['site-' + params.id] }),
+      'GET /api/sites/:id/probe-stream': response,
+    });
+    const panel = await testModels(dock);
+    await chooseOption('使用的连接', '由站点选择，显示实时进度');
+    fireEvent.click(await panel.findByRole('button', { name: '全部模型' }));
+    fireEvent.click(panel.getByRole('button', { name: '开始测试' }));
+    return panel;
+  };
+
+  it.each(['进行中', '已完成'])('宽屏切换站点不会串用测试结果或恢复另一站点的模型（%s）', async (phase) => {
+    const detail = { modelName: 'site-1', status: 'unsupported', latencyMs: 30 };
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const panel = await startStream(new Response(new ReadableStream<Uint8Array>({
+      start(controller) { stream = controller; },
+    })), true);
+    const send = (event: string, value: unknown) =>
+      stream.enqueue(new TextEncoder().encode('event: ' + event + '\ndata: ' + JSON.stringify(value) + '\n\n'));
+    const finish = () => {
+      send('complete', { success: true, details: [detail] });
+      stream.close();
+    };
+    send('start', { modelsCount: 1 });
+    send('model', detail);
+    await panel.findByText('已测试 1 / 1 个模型');
+    const signal = fetchSpy.mock.calls.find(([url]) => String(url).includes('/probe-stream'))?.[1]?.signal;
+    if (phase === '已完成') {
+      finish();
+      await panel.findByRole('button', { name: '恢复 site-1' });
+    }
+    await chooseFromMenu('远山', '测试模型');
+    const next = within(await screen.findByRole('dialog', { name: '测试模型' }));
+    await next.findByText('远山');
+    if (phase === '进行中') {
+      await act(async () => finish());
+      expect(signal?.aborted).toBe(true);
+    }
+    expect(next.queryByRole('region', { name: '测试结果' })).toBeNull();
+    expect(next.queryByRole('button', { name: '恢复 site-1' })).toBeNull();
+    await chooseOption('使用的连接', '由站点选择，显示实时进度');
+    await next.findByPlaceholderText('site-2');
+    expect(next.queryByPlaceholderText('site-1')).toBeNull();
+    expect(server.requests('PUT /api/sites/:id/disabled-models')).toHaveLength(0);
+  });
+
+  it('关闭测试面板会取消正在读取的探测流', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const panel = await startStream(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+        controller.enqueue(new TextEncoder().encode('event: start\ndata: {"modelsCount":1}\n\n'));
+      },
+    })), true);
+    await panel.findByText('已测试 0 / 1 个模型');
+    const signal = fetchSpy.mock.calls.find(([url]) => String(url).includes('/probe-stream'))?.[1]?.signal;
+    fireEvent.click(panel.getByRole('button', { name: '关闭测试模型' }));
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    stream.close();
+    expect(server.requests('PUT /api/sites/:id/disabled-models')).toHaveLength(0);
+  });
+
+  it.each(['complete', 'HTTP'])('探测失败提示不包含上游凭据（%s）', async (source) => {
+    const error = 'Bearer sk-synthetic-secret';
+    const panel = await startStream(source === 'HTTP' ? reply(502, { error })
+      : new Response('event: complete\ndata: ' + JSON.stringify({ success: false, error, details: [] }) + '\n\n'));
+    const message = (await panel.findByRole('alert')).textContent;
+    expect(message).not.toMatch(/Bearer|synthetic-secret|查看原文/);
+    expect(message).toContain('请先核对禁用模型');
+    if (source === 'HTTP') expect(message).toContain('HTTP 502');
+    expect(server.requests('GET /api/sites/:id/probe-stream')).toHaveLength(1);
+  });
 
   it('由站点选择连接时显示实时探测结果，不重复发送指定连接的测试', async () => {
     const detail = { modelName: 'model-a', status: 'unsupported', latencyMs: 300, reason: 'sensitive upstream error' };

@@ -90,7 +90,7 @@
       "any": 4
     },
     "src/server/routes/api/downstreamApiKeys.ts": {
-      "any": 12
+      "any": 6
     },
     "src/server/routes/api/events.ts": {
       "any": 1
