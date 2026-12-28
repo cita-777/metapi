@@ -17,13 +17,9 @@ import {
 } from '../../shared/normalized.js';
 import { cleanAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
 import { type AnthropicExtendedStreamEvent } from './aggregator.js';
-import { toAnthropicCustomToolInput } from './responseBridge.js';
+import { buildAnthropicContent, toAnthropicCustomToolInput } from './responseBridge.js';
 
 type AnthropicStreamPayload = Record<string, unknown>;
-type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse & {
-  nativeContent?: AnthropicStreamPayload[];
-};
-
 type NativeFrame = { name: string; payload: AnthropicStreamPayload };
 type ObservedToolInput = {
   append(part: string): void;
@@ -74,69 +70,6 @@ export const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
   'ping',
   'error',
 ]);
-
-function buildAnthropicFinalContentBlocks(
-  normalizedFinal: NormalizedFinalResponse,
-): AnthropicStreamPayload[] {
-  const anthropicNormalized = normalizedFinal as AnthropicMessagesNormalizedFinalResponse;
-  if (anthropicNormalized.nativeContent?.length) {
-    return anthropicNormalized.nativeContent.map((block) => {
-      const cloned = cloneJsonValue(block);
-      const blockType = asTrimmedString(cloned.type).toLowerCase();
-      if (blockType === 'thinking') {
-        const signature = cleanAnthropicReasoningSignature(cloned.signature);
-        if (signature) cloned.signature = signature;
-        else delete cloned.signature;
-      }
-      return cloned;
-    });
-  }
-
-  const contentBlocks: AnthropicStreamPayload[] = [];
-  const cleanSignature = cleanAnthropicReasoningSignature(normalizedFinal.reasoningSignature);
-  if (normalizedFinal.reasoningContent || cleanSignature) {
-    const thinkingBlock: AnthropicStreamPayload = {
-      type: 'thinking',
-      thinking: normalizedFinal.reasoningContent,
-    };
-    if (cleanSignature) thinkingBlock.signature = cleanSignature;
-    contentBlocks.push(thinkingBlock);
-  }
-  if (normalizedFinal.redactedReasoningContent) {
-    contentBlocks.push({
-      type: 'redacted_thinking',
-      data: normalizedFinal.redactedReasoningContent,
-    });
-  }
-  if (normalizedFinal.content) {
-    contentBlocks.push({
-      type: 'text',
-      text: normalizedFinal.content,
-    });
-  }
-  for (const [index, toolCall] of normalizedFinal.toolCalls.entries()) {
-    contentBlocks.push({
-      type: 'tool_use',
-      id: toolCall.id || `toolu_${index}`,
-      name: toolCall.name || `tool_${index}`,
-      input: (() => {
-        try {
-          return toolCall.arguments ? JSON.parse(toolCall.arguments) : {};
-        } catch {
-          return { value: toolCall.arguments };
-        }
-      })(),
-    });
-  }
-
-  if (contentBlocks.length <= 0) {
-    contentBlocks.push({
-      type: 'text',
-      text: '',
-    });
-  }
-  return contentBlocks;
-}
 
 function serializeToolInputDelta(input: unknown): string | null {
   if (input === undefined) return null;
@@ -697,7 +630,7 @@ export function serializeAnthropicFinalAsStream(
     streamContext,
     downstreamContext,
   );
-  const contentBlocks = buildAnthropicFinalContentBlocks(normalizedFinal);
+  const contentBlocks = buildAnthropicContent(normalizedFinal);
 
   for (let index = 0; index < contentBlocks.length; index += 1) {
     const block = contentBlocks[index];

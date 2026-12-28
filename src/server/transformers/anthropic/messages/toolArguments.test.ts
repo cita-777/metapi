@@ -258,6 +258,11 @@ describe.each(['Messages', 'Chat'])('Responses 工具参数到 %s', (downstream)
 
   const original = '{"city": "Paris", "query": {"ids": [1, 2], "name": "你好"}}';
   const expected = { city: 'Paris', query: { ids: [1, 2], name: '你好' } };
+  it.each(['arguments.done', 'output_item.done', 'completed'])('%s 的空对象补齐纯空白增量，保留已有参数', (source) => {
+    expect(JSON.parse(read(snapshotFrames(source, ' \t', '{}')))).toEqual({});
+    expect(read(snapshotFrames(source, original, '{}'))).toBe(original);
+  });
+
   it.each([
     { source: 'arguments.done', format: '对象', snapshot: expected },
     { source: 'arguments.done', format: '尾部空白', snapshot: original + ' \n' },
@@ -471,6 +476,27 @@ it('custom_tool_call 的相邻相同分片收全后输出一次，各完成事�
   expect(frames.map((frame) => send(frame).find((event) => event.delta?.partial_json)?.delta.partial_json))
     .toEqual([undefined, undefined, undefined, undefined, item.input, undefined, undefined]);
   expect(toolBlocks(frames)).toEqual([[0, item.input]]);
+});
+
+it.each(['arguments.done', 'output_item.done', 'completed'])('Responses 声明时的空对象不覆盖 %s 才出现的完整参数', (source) => {
+  const item = { ...call, arguments: args };
+  expect(toolBlocks([
+    { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '{}' } },
+    ...(source === 'arguments.done' ? [{ type: 'response.function_call_arguments.done', item_id: call.id, arguments: args }] : []),
+    ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
+    { type: 'response.completed', response: { status: 'completed', output: source === 'completed' ? [item] : [] } },
+  ])).toEqual([[0, args]]);
+});
+
+it('Responses 已交付真实参数后忽略空的完成快照', () => {
+  const item = { ...call, arguments: '{}' };
+  expect(toolBlocks([
+    { type: 'response.output_item.added', output_index: 0, item },
+    { type: 'response.function_call_arguments.delta', item_id: call.id, delta: args },
+    { type: 'response.function_call_arguments.done', item_id: call.id, arguments: '{}' },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: { status: 'completed', output: [item] } },
+  ])).toEqual([[0, args]]);
 });
 
 it('真实空对象实时输出一次，不补造 skill', () => {

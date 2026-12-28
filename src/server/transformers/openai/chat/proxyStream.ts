@@ -372,58 +372,60 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
       if (!record.type && type && (type.startsWith('response.') || completion.protocol === 'messages')) {
         parsedPayload = { ...record, type };
       }
-      const normalizedEvent: OpenAiChatNormalizedStreamEvent = isFailurePayload
-        ? { finishReason: 'error', done: true }
+      const events: OpenAiChatNormalizedStreamEvent[] = isFailurePayload
+        ? [{ finishReason: 'error', done: true }]
         : adaptGemini ? adaptGemini(record, completion.confirmed)
-          : downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
-      if (messages && type === 'response.completed') normalizedEvent.done = true;
-      // message_delta 只给出停止原因，直到 message_stop 才能把它交给 Chat。
-      if (!messages && type === 'message_delta' && !isFailurePayload) {
-        pendingMessageFinish = normalizedEvent.finishReason ?? pendingMessageFinish;
-        normalizedEvent.finishReason = null;
-      }
-      if (!messages && type === 'message_stop' && pendingMessageFinish && !isFailurePayload) {
-        normalizedEvent.finishReason = pendingMessageFinish;
-      }
-      const isTerminalErrorFinish = isFailurePayload || normalizedEvent.finishReason === 'error';
-      if (isTerminalErrorFinish && !messages) flushInterrupted();
-      if (!isFailurePayload && normalizedEvent.finishReason === 'error') {
-        markFailed(parsedPayload);
-      }
-      let brokenTool = false;
-      if (chatAggregateState) {
-        applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
-        // 终帧本身也可能带最后一段参数，必须先累计、再确认、最后序列化。
-        for (const choice of normalizedEvent.choiceEvents ?? [normalizedEvent]) {
-          if (choice.finishReason && choice.finishReason !== 'error'
-            && hasIncompleteChatTool(chatAggregateState, streamContext, 'index' in choice ? choice.index : 0)) {
-            choice.finishReason = 'error';
-            brokenTool = true;
+          : [downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName)];
+      for (const normalizedEvent of events) {
+        if (messages && type === 'response.completed') normalizedEvent.done = true;
+        // message_delta 只给出停止原因，直到 message_stop 才能把它交给 Chat。
+        if (!messages && type === 'message_delta' && !isFailurePayload) {
+          pendingMessageFinish = normalizedEvent.finishReason ?? pendingMessageFinish;
+          normalizedEvent.finishReason = null;
+        }
+        if (!messages && type === 'message_stop' && pendingMessageFinish && !isFailurePayload) {
+          normalizedEvent.finishReason = pendingMessageFinish;
+        }
+        const isTerminalErrorFinish = isFailurePayload || normalizedEvent.finishReason === 'error';
+        if (isTerminalErrorFinish && !messages) flushInterrupted();
+        if (!isFailurePayload && normalizedEvent.finishReason === 'error') {
+          markFailed(parsedPayload);
+        }
+        let brokenTool = false;
+        if (chatAggregateState) {
+          applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
+          // 终帧本身也可能带最后一段参数，必须先累计、再确认、最后序列化。
+          for (const choice of normalizedEvent.choiceEvents ?? [normalizedEvent]) {
+            if (choice.finishReason && choice.finishReason !== 'error'
+              && hasIncompleteChatTool(chatAggregateState, streamContext, 'index' in choice ? choice.index : 0)) {
+              choice.finishReason = 'error';
+              brokenTool = true;
+            }
           }
         }
-      }
-      emitLines(
-        downstreamTransformer.serializeStreamEvent(normalizedEvent, streamContext, claudeContext),
-        {
-          meaningful: hasMeaningfulChatAggregateOutput(chatAggregateState),
-          force: isTerminalErrorFinish,
-        },
-      );
-      if (brokenTool) {
-        markFailed(null, 'Incomplete upstream tool input');
-        finalized = true;
-        return true;
-      }
-      if (isTerminalErrorFinish) {
-        finalize();
-        return true;
-      }
-      if (messages && (normalizedEvent.done || normalizedEvent.finishReason)) {
-        finishMessages();
-        if (claudeContext.doneSent && (geminiStream || (nativeChat && Array.isArray(record.choices) && !hasChatUsage(record)))) {
-          return 'usage';
+        emitLines(
+          downstreamTransformer.serializeStreamEvent(normalizedEvent, streamContext, claudeContext),
+          {
+            meaningful: hasMeaningfulChatAggregateOutput(chatAggregateState),
+            force: isTerminalErrorFinish,
+          },
+        );
+        if (brokenTool) {
+          markFailed(null, 'Incomplete upstream tool input');
+          finalized = true;
+          return true;
         }
-        return true;
+        if (isTerminalErrorFinish) {
+          finalize();
+          return true;
+        }
+        if (messages && (normalizedEvent.done || normalizedEvent.finishReason)) {
+          finishMessages();
+          if (claudeContext.doneSent && (geminiStream || (nativeChat && Array.isArray(record.choices) && !hasChatUsage(record)))) {
+            return 'usage';
+          }
+          return true;
+        }
       }
       return false;
     }

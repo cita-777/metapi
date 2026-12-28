@@ -4,7 +4,10 @@ import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
 import { geminiUsageDetails } from '../usage.js';
-import { stringifyToolInput, type StreamTransformContext } from '../../shared/normalized.js';
+import {
+  isEmptyArgumentsObject, shouldKeepFunctionArguments, stringifyToolInput,
+  unboundResponsesTextIndex, type StreamTransformContext,
+} from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
 
 function cloneRecord(value: unknown): Record<string, unknown> | null {
@@ -31,9 +34,19 @@ type ResponsesUsageSummary = {
   promptTokensIncludeCache?: boolean | null;
 };
 
-type AggregateOutputItem = Record<string, unknown>;
-type AggregateOutputMetaCarrier = AggregateOutputItem & { [key: symbol]: true | undefined };
+const emptyArgumentsPlaceholder = Symbol('responses.function_call.empty_arguments');
+const explicitItemId = Symbol('responses.output_item.explicit_id');
+const explicitCallId = Symbol('responses.output_item.explicit_call_id');
+type OutputIdentity = { itemId?: unknown; callId?: unknown };
+type AggregateOutputItem = Record<string, unknown> & {
+  [emptyArgumentsPlaceholder]?: true;
+  [explicitItemId]?: string;
+  [explicitCallId]?: string;
+};
+type AggregateOutputMetaCarrier = AggregateOutputItem & { [key: symbol]: true | string | undefined };
+type SparseText = { id: string; index: number; first: number };
 
+const generatedMessageId = Symbol('responses.message.generated_id');
 const outputTextDoneMarker = Symbol('responses.output_text.done');
 const contentPartDoneMarker = Symbol('responses.content_part.done');
 const reasoningSummaryTextDoneMarker = Symbol('responses.reasoning_summary_text.done');
@@ -49,6 +62,13 @@ export type OpenAiResponsesAggregateState = {
   outputItems: Array<AggregateOutputItem | undefined>;
   outputIndexById: Record<string, number>;
   messageIndex: number | null;
+  unboundTextIndices: Set<number>;
+  unindexedTextIndices: Set<number>;
+  textIndexAliases?: Map<number, number>;
+  outputIndexAliases?: Map<string, number>;
+  outputSourceIndexBySlot?: Map<number, number>;
+  pendingText?: SparseText & { frames: Record<string, unknown>[] };
+  reasoningIndex?: number;
   reasoningIndexById: Record<string, number>;
   functionIndexById: Record<string, number>;
   customToolIndexById: Record<string, number>;
@@ -57,7 +77,6 @@ export type OpenAiResponsesAggregateState = {
   nativeResponses?: boolean;
   sequence: number;
   toolOutputIndices: Map<number, number>;
-  emptyToolInputs: Set<number>;
   completed: boolean;
   failed: boolean;
   incomplete: boolean;
@@ -69,16 +88,17 @@ export function createOpenAiResponsesAggregateState(modelName: string): OpenAiRe
     responseId: null,
     createdAt: null,
     outputItems: [],
-    outputIndexById: {},
+    outputIndexById: Object.create(null),
     messageIndex: null,
-    reasoningIndexById: {},
-    functionIndexById: {},
-    customToolIndexById: {},
-    imageGenerationIndexById: {},
+    unboundTextIndices: new Set(),
+    unindexedTextIndices: new Set(),
+    reasoningIndexById: Object.create(null),
+    functionIndexById: Object.create(null),
+    customToolIndexById: Object.create(null),
+    imageGenerationIndexById: Object.create(null),
     usageExtras: {},
     sequence: 0,
     toolOutputIndices: new Map(),
-    emptyToolInputs: new Set(),
     completed: false,
     failed: false,
     incomplete: false,
@@ -132,36 +152,47 @@ function mergeUsageExtras(
   }
 }
 
-function rememberOutputId(state: OpenAiResponsesAggregateState, index: number, item: AggregateOutputItem) {
-  const itemId = asTrimmedString(item.id);
-  if (itemId) {
-    state.outputIndexById[itemId] = index;
-  }
+function outputIndicesForType(state: OpenAiResponsesAggregateState, type: string) {
+  if (type === 'function_call') return state.functionIndexById;
+  if (type === 'custom_tool_call') return state.customToolIndexById;
+  if (type === 'reasoning') return state.reasoningIndexById;
+  if (type === 'image_generation_call') return state.imageGenerationIndexById;
+}
+
+function bindOutputIdentity(
+  state: OpenAiResponsesAggregateState, index: number, item: AggregateOutputItem, identity: OutputIdentity,
+) {
   const itemType = asTrimmedString(item.type).toLowerCase();
-  const callId = asTrimmedString(item.call_id);
-  if (itemType === 'function_call') {
-    if (callId) state.functionIndexById[callId] = index;
-    if (itemId) state.functionIndexById[itemId] = index;
+  if (itemType === 'message') {
+    const id = asTrimmedString(item.id);
+    if (id) state.outputIndexById[id] = index;
+    state.messageIndex ??= index;
+    return;
   }
-  if (itemType === 'custom_tool_call') {
-    if (callId) state.customToolIndexById[callId] = index;
-    if (itemId) state.customToolIndexById[itemId] = index;
+  // 只索引上游实际给出的字段。已发出的 item.id 保持不变，迟到的 ID 仅用作别名。
+  const indices = outputIndicesForType(state, itemType);
+  const itemId = asTrimmedString(identity.itemId);
+  const callId = asTrimmedString(identity.callId);
+  if (itemId) {
+    item[explicitItemId] ??= itemId;
+    if (!asTrimmedString(item.id)) item.id = itemId;
+    state.outputIndexById[itemId] = index;
+    if (indices) indices[itemId] = index;
   }
-  if (itemType === 'image_generation_call' && itemId) {
-    state.imageGenerationIndexById[itemId] = index;
-  }
-  if (itemType === 'reasoning' && itemId) {
-    state.reasoningIndexById[itemId] = index;
-  }
-  if (itemType === 'message' && state.messageIndex === null) {
-    state.messageIndex = index;
+  if (callId) {
+    item[explicitCallId] = callId;
+    item.call_id = callId;
+    if (indices) indices[callId] = index;
   }
 }
 
 function preserveTerminalMarkers(source: AggregateOutputItem | undefined, target: AggregateOutputItem): void {
   if (!source) return;
 
+  if (source[explicitItemId]) target[explicitItemId] = source[explicitItemId];
+  if (source[explicitCallId]) target[explicitCallId] = source[explicitCallId];
   const itemMarkers = [
+    generatedMessageId,
     outputItemDoneMarker,
     functionCallArgumentsDoneMarker,
     customToolInputDoneMarker,
@@ -210,12 +241,43 @@ function resolveCompatibleOutputIndex(
   state: OpenAiResponsesAggregateState,
   expectedType: string,
   rawIndex: unknown,
-  ...candidateIds: Array<unknown>
+  identity: OutputIdentity,
+  fallbackIndex = state.outputItems.length,
 ): number {
-  const resolved = resolveOutputIndex(state, rawIndex, ...candidateIds);
-  const existing = state.outputItems[resolved];
-  if (!existing || asTrimmedString(existing.type).toLowerCase() === expectedType) return resolved;
-  return state.outputItems.length;
+  const itemId = asTrimmedString(identity.itemId);
+  const callId = asTrimmedString(identity.callId);
+  const indices = outputIndicesForType(state, expectedType);
+  let known: number | undefined;
+  for (const id of [callId, itemId]) {
+    if (!id) continue;
+    const slot = indices?.[id] ?? state.outputIndexById[id];
+    if (slot !== undefined && asTrimmedString(state.outputItems[slot]?.type).toLowerCase() === expectedType) {
+      known = slot;
+      break;
+    }
+  }
+
+  // 只有上游显式下标参与重排。终帧数组位置和跨协议已分配的槽位直接回填。
+  const source = typeof rawIndex === 'number' && Number.isFinite(rawIndex)
+    ? Math.max(0, Math.trunc(rawIndex)) : undefined;
+  const key = `${expectedType}:${source}`;
+  let slot = known ?? (source === undefined ? fallbackIndex : state.outputIndexAliases?.get(key) ?? source);
+  const existing = state.outputItems[slot];
+  if (known === undefined && existing) {
+    // 稀疏正文可能把前一项挤到当前下标。即使增量没有 ID，也必须核对槽位的原始下标。
+    const owner = state.outputSourceIndexBySlot?.get(slot);
+    const conflict = expectedType !== 'message' && (
+      (source !== undefined && owner !== undefined && owner !== source)
+      || (itemId && existing[explicitItemId] && existing[explicitItemId] !== itemId)
+      || (callId && existing[explicitCallId] && existing[explicitCallId] !== callId)
+    );
+    if (asTrimmedString(existing.type).toLowerCase() !== expectedType || conflict) slot = state.outputItems.length;
+  }
+  if (expectedType !== 'message' && source !== undefined && !state.outputSourceIndexBySlot?.has(slot)) {
+    (state.outputSourceIndexBySlot ??= new Map()).set(slot, source);
+    if (slot !== source) (state.outputIndexAliases ??= new Map()).set(key, slot);
+  }
+  return slot;
 }
 
 function snapshotOutputItemForAdded(item: AggregateOutputItem): AggregateOutputItem {
@@ -289,10 +351,17 @@ function serializeReasoningSummaryPartAdded(
   });
 }
 
+function preservePartText(previous: unknown, incoming: AggregateOutputItem) {
+  if (!isRecord(previous) || previous.type !== incoming.type) return;
+  const field = incoming.type === 'refusal' ? 'refusal' : 'text';
+  if (!incoming[field] && previous[field]) incoming[field] = previous[field];
+}
+
 function setOutputItem(
   state: OpenAiResponsesAggregateState,
   index: number,
   item: AggregateOutputItem,
+  identity: OutputIdentity,
 ): AggregateOutputItem {
   const existing = state.outputItems[index];
   const current = existing ?? {};
@@ -301,11 +370,36 @@ function setOutputItem(
     ...current,
     ...incoming,
   };
+  if (current.type !== 'message' && current.id) next.id = current.id;
+  if (current.call_id && !asTrimmedString(incoming.call_id)) next.call_id = current.call_id;
+  if (current.type === 'message' && incoming.type === 'message' && current.id && incoming.id) {
+    // 稀疏流已向客户端声明了消息 ID。迟到的上游 ID 只用于定位，不能在完成快照里改名。
+    const id = asTrimmedString(incoming.id);
+    state.unboundTextIndices.delete(index);
+    state.unindexedTextIndices.delete(index);
+    if (hasTerminalMarker(current, generatedMessageId) || state.outputIndexById[id] === index) {
+      state.outputIndexById[id] = index;
+      next.id = current.id;
+    }
+  }
   if (Array.isArray(current.summary) && (!Array.isArray(incoming.summary) || incoming.summary.length <= 0)) {
     next.summary = current.summary;
   }
-  if (Array.isArray(current.content) && (!Array.isArray(incoming.content) || incoming.content.length <= 0)) {
-    next.content = current.content;
+  if (Array.isArray(current.content)) {
+    const content = Array.isArray(incoming.content) ? incoming.content : [];
+    for (const [position, previous] of current.content.entries()) {
+      const part = content[position];
+      if (!part) content[position] = previous;
+      else if (isRecord(part)) preservePartText(previous, part);
+    }
+    next.content = content;
+  }
+  if (current.type === 'function_call') {
+    if (shouldKeepFunctionArguments(current.arguments, incoming.arguments)
+      || (current[emptyArgumentsPlaceholder] && isEmptyArgumentsObject(incoming.arguments))) {
+      next.arguments = current.arguments;
+    }
+    if (next[emptyArgumentsPlaceholder] && stringifyToolInput(next.arguments)?.trim()) delete next[emptyArgumentsPlaceholder];
   }
   if (
     Array.isArray(current.partial_images)
@@ -315,7 +409,7 @@ function setOutputItem(
   }
   preserveTerminalMarkers(existing, next);
   state.outputItems[index] = next;
-  rememberOutputId(state, index, next);
+  bindOutputIdentity(state, index, next, identity);
   return next;
 }
 
@@ -323,37 +417,50 @@ function ensureOutputItem(
   state: OpenAiResponsesAggregateState,
   index: number,
   factory: () => AggregateOutputItem,
+  identity: OutputIdentity,
 ): AggregateOutputItem {
   const existing = state.outputItems[index];
-  if (existing) return existing;
-  return setOutputItem(state, index, factory());
+  if (!existing) return setOutputItem(state, index, factory(), identity);
+  bindOutputIdentity(state, index, existing, identity);
+  return existing;
 }
 
-function resolveOutputIndex(
-  state: OpenAiResponsesAggregateState,
-  rawIndex: unknown,
-  ...candidateIds: Array<unknown>
-): number {
-  if (typeof rawIndex === 'number' && Number.isFinite(rawIndex)) {
-    return Math.max(0, Math.trunc(rawIndex));
+function opensOutputText(payload?: Record<string, unknown>): boolean {
+  return payload?.type === 'response.output_text.delta'
+    || (payload?.type === 'response.content_part.added' && isRecord(payload.part) && payload.part.type === 'output_text');
+}
+
+function messageText(item: AggregateOutputItem | undefined, contentIndex = 0): string {
+  const part = Array.isArray(item?.content) ? item.content[contentIndex] : undefined;
+  return isRecord(part) && part.type === 'output_text' && typeof part.text === 'string' ? part.text : '';
+}
+
+function messageOutputIndex(
+  state: OpenAiResponsesAggregateState, id: string, rawIndex?: unknown, text?: unknown, contentIndex = 0,
+) {
+  const known = id ? state.outputIndexById[id] : undefined;
+  if (typeof rawIndex === 'number') {
+    if (known !== undefined && known !== rawIndex) (state.textIndexAliases ??= new Map()).set(rawIndex, known);
+    return known ?? state.textIndexAliases?.get(rawIndex) ?? rawIndex;
   }
-  for (const rawId of candidateIds) {
-    const itemId = asTrimmedString(rawId);
-    if (itemId && state.outputIndexById[itemId] !== undefined) {
-      return state.outputIndexById[itemId];
-    }
-  }
-  return state.outputItems.length;
+  if (!id || known !== undefined) return known;
+  const index = unboundResponsesTextIndex(state.unboundTextIndices);
+  if (index === undefined || typeof text !== 'string') return undefined;
+  const prefix = messageText(state.outputItems[index], contentIndex);
+  return prefix && text.startsWith(prefix) ? index : undefined;
 }
 
 function ensureMessageItem(
   state: OpenAiResponsesAggregateState,
-  indexHint?: number,
-  itemIdRaw?: unknown,
-): { index: number; item: AggregateOutputItem; content: unknown[]; created: boolean } {
-  const preferredIndex = state.messageIndex ?? indexHint ?? 0;
-  const itemId = asTrimmedString(itemIdRaw);
-  const index = resolveCompatibleOutputIndex(state, 'message', preferredIndex);
+  payload?: Record<string, unknown>,
+) {
+  const itemId = asTrimmedString(payload?.item_id);
+  const contentIndex = typeof payload?.content_index === 'number' && Number.isFinite(payload.content_index)
+    ? Math.max(0, Math.trunc(payload.content_index)) : 0;
+  const preferredIndex = messageOutputIndex(
+    state, itemId, payload?.output_index, payload?.type === 'response.output_text.done' ? payload.text : undefined, contentIndex,
+  ) ?? (itemId ? undefined : state.messageIndex);
+  const index = resolveCompatibleOutputIndex(state, 'message', preferredIndex, { itemId });
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
     id: ensureOutputItemId(itemId, 'msg', index),
@@ -361,56 +468,40 @@ function ensureMessageItem(
     role: 'assistant',
     status: 'in_progress',
     content: [],
-  }));
+  }), { itemId });
+  if (created && !itemId) markTerminalMarker(item, generatedMessageId);
   if (itemId) {
-    item.id = ensureOutputItemId(itemId, 'msg', index);
-    rememberOutputId(state, index, item);
+    if (!item.id) item.id = itemId;
+    state.outputIndexById[itemId] = index;
   }
-  const content = Array.isArray(item.content) ? item.content : [];
+  if (created && opensOutputText(payload)) {
+    if (!itemId) state.unboundTextIndices.add(index);
+    else if (payload?.output_index == null) state.unindexedTextIndices.add(index);
+  }
+  if ((itemId && payload?.output_index != null)
+    || payload?.type === 'response.output_text.done' || payload?.type === 'response.content_part.done') {
+    state.unboundTextIndices.delete(index);
+    state.unindexedTextIndices.delete(index);
+  }
+  const content: unknown[] = Array.isArray(item.content) ? item.content : [];
   item.content = content;
   state.messageIndex = index;
-  return { index, item, content, created };
-}
-
-function ensureMessageOutputTextPart(
-  state: OpenAiResponsesAggregateState,
-  indexHint?: number,
-  itemIdRaw?: unknown,
-): {
-  index: number;
-  item: AggregateOutputItem;
-  part: AggregateOutputItem;
-  created: boolean;
-  itemCreated: boolean;
-  partCreated: boolean;
-} {
-  const { index, item, content, created: itemCreated } = ensureMessageItem(state, indexHint, itemIdRaw);
-  const existing = content[0];
-  const partCreated = !isRecord(existing) || asTrimmedString(existing.type).toLowerCase() !== 'output_text';
-  const part = partCreated ? { type: 'output_text', text: '' } : existing;
-  if (partCreated) content[0] = part;
-  return { index, item, part, created: itemCreated || partCreated, itemCreated, partCreated };
+  return { index, item, content, contentIndex, created };
 }
 
 function ensureReasoningItem(
   state: OpenAiResponsesAggregateState,
-  itemIdRaw: unknown,
-  indexHint?: unknown,
+  itemId: string,
+  index = state.reasoningIndex ?? state.outputItems.length,
 ): { index: number; item: AggregateOutputItem; summaryParts: unknown[]; created: boolean } {
-  const itemId = asTrimmedString(itemIdRaw);
-  const existingIndex = itemId
-    ? state.reasoningIndexById[itemId]
-    : Object.values(state.reasoningIndexById)[0];
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'reasoning', existingIndex, itemId)
-    : resolveCompatibleOutputIndex(state, 'reasoning', indexHint, itemId);
+  state.reasoningIndex ??= index;
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
     id: ensureOutputItemId(itemId, 'rs', index),
     type: 'reasoning',
     status: 'in_progress',
     summary: [],
-  }));
+  }), { itemId });
   const summaryParts = Array.isArray(item.summary) ? item.summary : [];
   item.summary = summaryParts;
   return { index, item, summaryParts, created };
@@ -431,7 +522,9 @@ function ensureReasoningSummaryPart(
   itemCreated: boolean;
   partCreated: boolean;
 } {
-  const reasoningState = ensureReasoningItem(state, itemIdRaw, indexHint);
+  const itemId = asTrimmedString(itemIdRaw);
+  const index = !itemId && indexHint == null ? undefined : resolveCompatibleOutputIndex(state, 'reasoning', indexHint, { itemId });
+  const reasoningState = ensureReasoningItem(state, itemId, index);
   const summaryIndex = typeof summaryIndexRaw === 'number' && Number.isFinite(summaryIndexRaw)
     ? Math.max(0, Math.trunc(summaryIndexRaw))
     : 0;
@@ -452,74 +545,41 @@ function ensureReasoningSummaryPart(
   };
 }
 
-function ensureFunctionCallItem(
+function ensureToolItem(
   state: OpenAiResponsesAggregateState,
-  callIdRaw: unknown,
-  nameRaw: unknown,
-  indexHint?: number,
+  type: 'function_call' | 'custom_tool_call',
+  payload: Record<string, unknown>,
+  fallbackIndex?: number,
 ): { index: number; item: AggregateOutputItem; created: boolean } {
-  const callId = asTrimmedString(callIdRaw);
-  const name = asTrimmedString(nameRaw);
-  const existingIndex = callId ? state.functionIndexById[callId] : undefined;
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'function_call', existingIndex, callId)
-    : resolveCompatibleOutputIndex(state, 'function_call', indexHint, callId);
+  const itemId = asTrimmedString(payload.item_id);
+  const callId = asTrimmedString(payload.call_id);
+  const name = asTrimmedString(payload.name);
+  const isFunction = type === 'function_call';
+  const field = isFunction ? 'arguments' : 'input';
+  const identity = { itemId, callId };
+  const index = resolveCompatibleOutputIndex(state, type, payload.output_index, identity, fallbackIndex);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
-    id: ensureOutputItemId(callId, 'fc', index),
-    type: 'function_call',
-    status: 'in_progress',
-    call_id: ensureOutputItemId(callId, 'call', index),
-    name,
-    arguments: '',
-  }));
-  if (callId) item.call_id = ensureOutputItemId(callId, 'call', index);
-  if (name) item.name = name;
-  item.arguments = stringifyToolInput(item.arguments) ?? '';
-  return { index, item, created };
-}
-
-function ensureCustomToolItem(
-  state: OpenAiResponsesAggregateState,
-  itemIdRaw: unknown,
-  callIdRaw: unknown,
-  nameRaw: unknown,
-  indexHint?: number,
-): { index: number; item: AggregateOutputItem; created: boolean } {
-  const itemId = asTrimmedString(itemIdRaw);
-  const callId = asTrimmedString(callIdRaw);
-  const name = asTrimmedString(nameRaw);
-  const existingIndex = (callId && state.customToolIndexById[callId] !== undefined)
-    ? state.customToolIndexById[callId]
-    : (itemId && state.customToolIndexById[itemId] !== undefined ? state.customToolIndexById[itemId] : undefined);
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'custom_tool_call', existingIndex, itemId, callId)
-    : resolveCompatibleOutputIndex(state, 'custom_tool_call', indexHint, itemId, callId);
-  const created = !state.outputItems[index];
-  const item = ensureOutputItem(state, index, () => ({
-    id: ensureOutputItemId(itemId, 'ct', index),
-    type: 'custom_tool_call',
+    id: ensureOutputItemId(itemId || (isFunction ? callId : ''), isFunction ? 'fc' : 'ct', index),
+    type,
     status: 'in_progress',
     call_id: ensureOutputItemId(callId || itemId, 'call', index),
     name,
-    input: '',
-  }));
-  if (callId || itemId) item.call_id = ensureOutputItemId(callId || itemId, 'call', index);
+    [field]: '',
+  }), identity);
+  if (itemId && !asTrimmedString(item.call_id)) item.call_id = itemId;
   if (name) item.name = name;
-  item.input = stringifyToolInput(item.input) ?? '';
+  item[field] = stringifyToolInput(item[field]) ?? '';
   return { index, item, created };
 }
 
 function ensureImageGenerationItem(
   state: OpenAiResponsesAggregateState,
   itemIdRaw: unknown,
-  indexHint?: number,
+  indexHint?: unknown,
 ): { index: number; item: AggregateOutputItem; partialImages: unknown[]; created: boolean } {
   const itemId = asTrimmedString(itemIdRaw);
-  const existingIndex = itemId ? state.imageGenerationIndexById[itemId] : undefined;
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'image_generation_call', existingIndex, itemId)
-    : resolveCompatibleOutputIndex(state, 'image_generation_call', indexHint, itemId);
+  const index = resolveCompatibleOutputIndex(state, 'image_generation_call', indexHint, { itemId });
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
     id: ensureOutputItemId(itemId, 'img', index),
@@ -527,7 +587,7 @@ function ensureImageGenerationItem(
     status: 'in_progress',
     result: null,
     partial_images: [],
-  }));
+  }), { itemId });
   const partialImages = Array.isArray(item.partial_images) ? item.partial_images : [];
   item.partial_images = partialImages;
   return { index, item, partialImages, created };
@@ -577,14 +637,22 @@ function hydrateStateFromTerminalResponseOutput(
     if (!isRecord(item)) continue;
     const itemType = asTrimmedString(item.type).toLowerCase();
     if (!itemType) continue;
-    const resolvedIndex = resolveCompatibleOutputIndex(
-      state,
-      itemType,
-      index,
-      item.id,
-      item.call_id,
-    );
-    setOutputItem(state, resolvedIndex, cloneJsonValue(item));
+    // 终帧可能只列出部分输出项，数组位置不能覆盖此前通过 ID 定位的消息。
+    const id = asTrimmedString(item.id);
+    let preferredIndex: number | undefined;
+    if (itemType === 'message' && id) {
+      const text = messageText(item);
+      preferredIndex = messageOutputIndex(state, id, item.output_index, text);
+      if (preferredIndex === undefined && state.unboundTextIndices.has(index)) {
+        const prefix = messageText(state.outputItems[index]);
+        preferredIndex = text && prefix && !text.startsWith(prefix) ? state.outputItems.length : index;
+      }
+    } else if (typeof item.output_index === 'number') {
+      preferredIndex = item.output_index;
+    }
+    const identity = { itemId: id, callId: item.call_id };
+    const resolvedIndex = resolveCompatibleOutputIndex(state, itemType, preferredIndex, identity, index);
+    setOutputItem(state, resolvedIndex, item, identity);
   }
 }
 
@@ -661,6 +729,106 @@ function mergeImageGenerationFields(
   }
 }
 
+function sparseTextCandidate(state: OpenAiResponsesAggregateState, payload: Record<string, unknown>): SparseText | undefined {
+  if (!opensOutputText(payload)) return;
+  const id = asTrimmedString(payload.item_id);
+  const index = typeof payload.output_index === 'number' ? payload.output_index : undefined;
+  if (id && index === undefined && state.outputIndexById[id] === undefined) {
+    const first = unboundResponsesTextIndex(state.unboundTextIndices);
+    if (first !== undefined) return { id, index: first, first };
+  } else if (!id && index !== undefined && !state.textIndexAliases?.has(index)) {
+    const first = unboundResponsesTextIndex(state.unindexedTextIndices);
+    if (first !== undefined && (first === index || !state.outputItems[index])) {
+      return { id: asTrimmedString(state.outputItems[first]?.id), index, first };
+    }
+  }
+}
+
+function outputEventItemId(payload?: Record<string, unknown>): string {
+  return asTrimmedString(payload?.item_id ?? (isRecord(payload?.item) ? payload.item.id : undefined));
+}
+
+function resolvesSparseText(pending: SparseText, payload?: Record<string, unknown>): boolean {
+  if (!payload || payload.type === 'response.completed'
+    || payload.type === 'response.incomplete' || payload.type === 'response.failed') return true;
+  const id = outputEventItemId(payload);
+  return (id === pending.id || payload.output_index === pending.index)
+    && ((!!id && typeof payload.output_index === 'number')
+      || payload.type === 'response.output_text.done' || payload.type === 'response.output_item.done');
+}
+
+function bindSparseText(
+  state: OpenAiResponsesAggregateState, { first, id, index }: SparseText,
+  frames: Record<string, unknown>[], start: number, end: number, payload?: Record<string, unknown>,
+): boolean {
+  const eventId = outputEventItemId(payload);
+  let together = eventId === id && payload?.output_index === index;
+  const single = eventId ? eventId === id && payload?.output_index == null : payload?.output_index === index;
+  const contentIndex = typeof frames[start].content_index === 'number' ? frames[start].content_index : 0;
+  let snapshot: unknown;
+  if (single && payload?.type === 'response.output_text.done') snapshot = payload.text;
+  if (single && payload?.type === 'response.output_item.done' && isRecord(payload.item)) {
+    snapshot = messageText(payload.item, contentIndex);
+  }
+  if (isRecord(payload?.response) && Array.isArray(payload.response.output)) {
+    const message = payload.response.output.find((entry) => isRecord(entry) && entry.type === 'message' && entry.id === id);
+    snapshot = messageText(message, contentIndex);
+  }
+  const prefix = messageText(state.outputItems[first], contentIndex);
+  if (!together && prefix && typeof snapshot === 'string' && snapshot.startsWith(prefix)) {
+    const deltas = frames.slice(start, end).filter((frame) =>
+      frame.type === 'response.output_text.delta' && (frame.content_index ?? 0) === contentIndex
+      && (asTrimmedString(frame.item_id) === id || frame.output_index === index));
+    together = snapshot.startsWith(deltas.map((frame) => frame.delta).join(''), prefix.length);
+  }
+  // 仅带 ID 的消息可能先占用了同号槽位；若是两条消息，给后到的下标另开一项。
+  const separateIndex = state.unindexedTextIndices.has(first) && first === index ? state.outputItems.length : index;
+  const target = together ? first : separateIndex;
+  if (target !== index) (state.textIndexAliases ??= new Map()).set(index, target);
+  if (together) {
+    state.outputIndexById[id] = first;
+    state.unboundTextIndices.delete(first);
+    state.unindexedTextIndices.delete(first);
+  }
+  return together;
+}
+
+function flushSparseText(
+  state: OpenAiResponsesAggregateState,
+  context: StreamTransformContext,
+  usage: ResponsesUsageSummary,
+  payload?: Record<string, unknown>,
+): string[] {
+  const pending = state.pendingText;
+  if (!pending || !resolvesSparseText(pending, payload)) return [];
+  delete state.pendingText;
+  const lines: string[] = [];
+  const { frames } = pending;
+  // 逐帧重放。后续消息可以由队内的配对事件确认，也可以由同一个终帧排空。
+  for (const [start, frame] of frames.entries()) {
+    const candidate = start === 0 ? pending : sparseTextCandidate(state, frame);
+    if (candidate) {
+      let end = start + 1;
+      while (end < frames.length && !resolvesSparseText(candidate, frames[end])) end++;
+      const evidence = frames[end] ?? payload;
+      if (!resolvesSparseText(candidate, evidence)) {
+        state.pendingText = { ...candidate, frames: frames.slice(start) };
+        break;
+      }
+      const together = bindSparseText(state, candidate, frames, start, end, evidence);
+      if (together && frame.type === 'response.content_part.added') continue;
+    }
+    lines.push(...applyOriginalResponsesPayload(state, String(frame.type), frame, context, usage));
+  }
+  return lines;
+}
+
+function finishFunctionArguments(item: AggregateOutputItem) {
+  if (!item[emptyArgumentsPlaceholder]) return;
+  if (!stringifyToolInput(item.arguments)?.trim()) item.arguments = '{}';
+  delete item[emptyArgumentsPlaceholder];
+}
+
 function applyOriginalResponsesPayload(
   state: OpenAiResponsesAggregateState,
   eventType: string,
@@ -671,41 +839,17 @@ function applyOriginalResponsesPayload(
   switch (eventType) {
     case 'response.output_item.added':
     case 'response.output_item.done': {
-      const outputIndex = resolveOutputIndex(state, payload.output_index, (payload.item as Record<string, unknown> | undefined)?.id);
       const item = cloneRecord(payload.item) || {};
+      const itemType = asTrimmedString(item.type).toLowerCase();
+      const id = asTrimmedString(item.id) || asTrimmedString(payload.item_id);
+      const preferred = itemType === 'message'
+        ? messageOutputIndex(state, id, payload.output_index,
+          eventType === 'response.output_item.done' ? messageText(item) : undefined)
+        : payload.output_index;
+      const identity = { itemId: id, callId: asTrimmedString(item.call_id) || payload.call_id };
+      const outputIndex = resolveCompatibleOutputIndex(state, itemType, preferred, identity);
       if (Object.keys(item).length > 0) {
-        const itemType = asTrimmedString(item.type).toLowerCase();
-        if (itemType === 'reasoning') {
-          const reasoningState = ensureReasoningItem(state, item.id, outputIndex);
-          const preservedSummary = !Array.isArray(item.summary) || item.summary.length === 0
-            ? reasoningState.summaryParts
-            : null;
-          const next = {
-            ...reasoningState.item,
-            ...item,
-          };
-          if (eventType === 'response.output_item.done' && !asTrimmedString(next.status)) {
-            next.status = 'completed';
-          }
-          if (preservedSummary) {
-            next.summary = preservedSummary;
-          }
-          const stored = setOutputItem(state, reasoningState.index, next);
-          if (preservedSummary) {
-            stored.summary = preservedSummary;
-          }
-          if (eventType === 'response.output_item.done') {
-            markTerminalMarker(stored, outputItemDoneMarker);
-          }
-          return [
-            ...(eventType === 'response.output_item.done' ? buildMissingSubordinateDoneEventsForItem(state, stored, reasoningState.index) : []),
-            ...serializeOriginalResponsesEvent(eventType, {
-              ...payload,
-              output_index: reasoningState.index,
-              item: stored,
-            }),
-          ];
-        }
+        if (itemType === 'reasoning') ensureReasoningItem(state, id, outputIndex);
         const existing = state.outputItems[outputIndex] ?? {};
         const next = {
           ...existing,
@@ -732,44 +876,49 @@ function applyOriginalResponsesPayload(
         if (preservedContent) next.content = preservedContent;
         if (preservedSummary) next.summary = preservedSummary;
         if (preservedPartialImages) next.partial_images = preservedPartialImages;
-        const stored = setOutputItem(state, outputIndex, next);
+        const stored = setOutputItem(state, outputIndex, next, identity);
         if (preservedContent) stored.content = preservedContent;
         if (preservedSummary) stored.summary = preservedSummary;
         if (preservedPartialImages) stored.partial_images = preservedPartialImages;
         if (eventType === 'response.output_item.done') {
+          finishFunctionArguments(stored);
           markTerminalMarker(stored, outputItemDoneMarker);
         }
       }
       const stored = state.outputItems[outputIndex];
+      if (eventType === 'response.output_item.added' && stored?.type === 'function_call'
+        && isEmptyArgumentsObject(stored.arguments)) {
+        // 回退值与增量分开，空白不能消耗回退，也不能让失败帧带上完整参数。
+        stored[emptyArgumentsPlaceholder] = true;
+        stored.arguments = '';
+      }
       return [
         ...(eventType === 'response.output_item.done' && stored
           ? buildMissingSubordinateDoneEventsForItem(state, stored, outputIndex)
           : []),
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
-          item: state.outputItems[outputIndex] ?? payload.item,
+          ...(stored && { output_index: outputIndex, item: stored }),
+          ...(itemType !== 'message' && payload.item_id != null && stored?.id != null && { item_id: stored.id }),
         }),
       ];
     }
     case 'response.content_part.added':
     case 'response.content_part.done': {
       const lines: string[] = [];
-      const requestedOutputIndex = resolveCompatibleOutputIndex(state, 'message', payload.output_index, payload.item_id);
-      const contentIndex = typeof payload.content_index === 'number' && Number.isFinite(payload.content_index)
-        ? Math.max(0, Math.trunc(payload.content_index))
-        : 0;
-      const messageState = ensureMessageItem(state, requestedOutputIndex, payload.item_id);
+      const messageState = ensureMessageItem(state, payload);
       const message = messageState.item;
       if (messageState.created) {
         lines.push(serializeOutputItemAdded(state, messageState.index, message));
       }
-      const { content } = messageState;
+      const { content, contentIndex } = messageState;
       const existing = content[contentIndex];
       let part = isRecord(existing) ? existing : null;
       const incomingPart = cloneRecord(payload.part);
       const partCreated = !part && !!incomingPart;
       if (incomingPart) {
         part = part ? { ...part, ...incomingPart } : incomingPart;
+        preservePartText(existing, part);
         content[contentIndex] = part;
       }
       if (eventType === 'response.content_part.done' && partCreated && part) {
@@ -782,54 +931,61 @@ function applyOriginalResponsesPayload(
         ...lines,
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
+          ...(part && { part }),
+          content_index: contentIndex,
           output_index: messageState.index,
           item_id: asTrimmedString(message.id) || payload.item_id,
         }),
       ];
     }
+    case 'response.refusal.delta':
+    case 'response.refusal.done':
     case 'response.output_text.delta':
     case 'response.output_text.done': {
       const lines: string[] = [];
-      const outputIndex = resolveCompatibleOutputIndex(state, 'message', payload.output_index, payload.item_id);
-      const textPart = ensureMessageOutputTextPart(state, outputIndex, payload.item_id);
-      if (textPart.itemCreated) {
-        lines.push(serializeOutputItemAdded(state, textPart.index, textPart.item));
+      const { index, item, content, contentIndex, created } = ensureMessageItem(state, payload);
+      if (created) lines.push(serializeOutputItemAdded(state, index, item));
+      const type = eventType.startsWith('response.refusal.') ? 'refusal' : 'output_text';
+      const field = type === 'refusal' ? 'refusal' : 'text';
+      const previous = content[contentIndex];
+      const part = isRecord(previous) && previous.type === type ? previous : { type, [field]: '' };
+      if (part !== previous) {
+        content[contentIndex] = part;
+        lines.push(serializeContentPartAdded(state, index, asTrimmedString(item.id), contentIndex, part));
       }
-      if (textPart.partCreated) {
-        lines.push(serializeContentPartAdded(state, textPart.index, asTrimmedString(textPart.item.id), 0, textPart.part));
-      }
-      if (eventType === 'response.output_text.done') {
-        textPart.part.text = typeof payload.text === 'string' ? payload.text : String(payload.text ?? '');
-        markTerminalMarker(textPart.part, outputTextDoneMarker);
-      } else {
-        textPart.part.text = `${typeof textPart.part.text === 'string' ? textPart.part.text : ''}${typeof payload.delta === 'string' ? payload.delta : ''}`;
+      const done = eventType.endsWith('.done');
+      if (done) {
+        part[field] = String(payload[field] ?? '') || part[field];
+        if (type === 'output_text') markTerminalMarker(part, outputTextDoneMarker);
+      } else if (typeof payload.delta === 'string') {
+        part[field] = String(part[field] ?? '') + payload.delta;
       }
       return [
         ...lines,
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
-          output_index: textPart.index,
-          item_id: asTrimmedString(textPart.item.id) || payload.item_id,
+          ...(done && { [field]: part[field] }),
+          content_index: contentIndex,
+          output_index: index,
+          item_id: asTrimmedString(item.id) || payload.item_id,
         }),
       ];
     }
     case 'response.function_call_arguments.delta':
     case 'response.function_call_arguments.done': {
       const lines: string[] = [];
-      const entry = ensureFunctionCallItem(
-        state,
-        payload.call_id ?? payload.item_id,
-        payload.name,
-        resolveCompatibleOutputIndex(state, 'function_call', payload.output_index, payload.item_id, payload.call_id),
-      );
+      const entry = ensureToolItem(state, 'function_call', payload);
       if (entry.created) {
         lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
       }
       if (eventType === 'response.function_call_arguments.done') {
-        entry.item.arguments = stringifyToolInput(payload.arguments) ?? '';
+        const args = stringifyToolInput(payload.arguments) ?? '';
+        if (!shouldKeepFunctionArguments(entry.item.arguments, args)) entry.item.arguments = args;
+        finishFunctionArguments(entry.item);
         markTerminalMarker(entry.item, functionCallArgumentsDoneMarker);
-      } else {
-        entry.item.arguments = `${typeof entry.item.arguments === 'string' ? entry.item.arguments : ''}${typeof payload.delta === 'string' ? payload.delta : ''}`;
+      } else if (typeof payload.delta === 'string' && payload.delta) {
+        entry.item.arguments = `${entry.item.arguments}${payload.delta}`;
+        if (payload.delta.trim()) delete entry.item[emptyArgumentsPlaceholder];
       }
       return [
         ...lines,
@@ -838,6 +994,7 @@ function applyOriginalResponsesPayload(
           output_index: entry.index,
           item_id: asTrimmedString(entry.item.id) || payload.item_id,
           call_id: asTrimmedString(entry.item.call_id) || payload.call_id,
+          ...(eventType === 'response.function_call_arguments.done' && { arguments: entry.item.arguments }),
           ...(asTrimmedString(entry.item.name) ? { name: entry.item.name } : {}),
         }),
       ];
@@ -845,13 +1002,7 @@ function applyOriginalResponsesPayload(
     case 'response.custom_tool_call_input.delta':
     case 'response.custom_tool_call_input.done': {
       const lines: string[] = [];
-      const entry = ensureCustomToolItem(
-        state,
-        payload.item_id,
-        payload.call_id,
-        payload.name,
-        resolveCompatibleOutputIndex(state, 'custom_tool_call', payload.output_index, payload.item_id, payload.call_id),
-      );
+      const entry = ensureToolItem(state, 'custom_tool_call', payload);
       if (entry.created) {
         lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
       }
@@ -943,11 +1094,7 @@ function applyOriginalResponsesPayload(
     case 'response.image_generation_call.partial_image':
     case 'response.image_generation_call.completed': {
       const lines: string[] = [];
-      const entry = ensureImageGenerationItem(
-        state,
-        payload.item_id,
-        resolveCompatibleOutputIndex(state, 'image_generation_call', payload.output_index, payload.item_id),
-      );
+      const entry = ensureImageGenerationItem(state, payload.item_id, payload.output_index);
       if (entry.created) {
         lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
       }
@@ -1023,7 +1170,7 @@ function buildSyntheticReasoningEvents(
   const lines: string[] = [];
   const signature = reasoningSignature?.trim();
   if (!signature && !delta) return lines;
-  const reasoningState = ensureReasoningItem(state, '', state.outputItems.length);
+  const reasoningState = ensureReasoningItem(state, '');
   if (signature) {
     reasoningState.item.encrypted_content = signature;
   }
@@ -1034,12 +1181,7 @@ function buildSyntheticReasoningEvents(
     return lines;
   }
 
-  const summaryState = ensureReasoningSummaryPart(
-    state,
-    reasoningState.item.id,
-    0,
-    reasoningState.index,
-  );
+  const summaryState = ensureReasoningSummaryPart(state, undefined, 0);
   const itemId = asTrimmedString(summaryState.item.id);
   const currentText = typeof summaryState.summary.text === 'string' ? summaryState.summary.text : '';
   if (summaryState.partCreated) {
@@ -1060,21 +1202,19 @@ function buildSyntheticToolEvents(
   event: OpenAiResponsesStreamEvent,
 ): string[] {
   const lines: string[] = [];
-  if (event.emptyToolInput !== undefined) state.emptyToolInputs.add(event.emptyToolInput);
-  // Messages 的初始 {} 可能只是占位，显式结束块且从未收到参数增量才交付。
-  const deltas = event.stoppedBlock !== undefined && state.emptyToolInputs.delete(event.stoppedBlock)
-    ? [{ index: event.stoppedBlock, argumentsDelta: '{}' }] : event.toolCallDeltas;
-  if (!deltas) return lines;
-  for (const toolDelta of deltas) {
+  for (const toolDelta of event.toolCallDeltas ?? []) {
     // 上游工具序号和下游 output_index 是不同的坐标，消息和推理也会占用输出项。
-    const outputIndex = state.toolOutputIndices.get(toolDelta.index) ?? state.outputItems.length;
-    const entry = ensureFunctionCallItem(state, toolDelta.id, toolDelta.name, outputIndex);
+    const outputIndex = state.toolOutputIndices.get(toolDelta.index);
+    const entry = ensureToolItem(state, 'function_call', {
+      call_id: toolDelta.id, name: toolDelta.name,
+    }, outputIndex);
     state.toolOutputIndices.set(toolDelta.index, entry.index);
     if (entry.created) {
+      // 工具后的正文需要新的消息项。已知调用的后续参数仍回到原来的输出项。
+      state.messageIndex = null;
       lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
     }
     if (toolDelta.argumentsDelta !== undefined && toolDelta.argumentsDelta.length > 0) {
-      state.emptyToolInputs.delete(toolDelta.index);
       entry.item.arguments = `${typeof entry.item.arguments === 'string' ? entry.item.arguments : ''}${toolDelta.argumentsDelta}`;
       lines.push(writeEvent(state, 'response.function_call_arguments.delta', {
         item_id: entry.item.id,
@@ -1197,9 +1337,12 @@ function buildSyntheticTerminalItemDoneEvents(
     const item = state.outputItems[index];
     if (!item) continue;
 
+    if (status !== 'failed') finishFunctionArguments(item);
     const currentStatus = asTrimmedString(item.status).toLowerCase();
     const itemTerminal = isTerminalStatus(currentStatus);
-    if (status !== 'failed' || item.type !== 'function_call' || !hasPartialToolArguments(item.arguments)) {
+    const unfinishedTool = status === 'failed' && item.type === 'function_call'
+      && (!item.arguments || hasPartialToolArguments(item.arguments));
+    if (!unfinishedTool) {
       lines.push(...buildMissingSubordinateDoneEventsForItem(state, item, index));
     }
 
@@ -1229,13 +1372,14 @@ export function serializeConvertedResponsesEvents(input: {
 
   if (event.responsesEventType && event.responsesPayload) {
     state.nativeResponses = true;
-    return applyOriginalResponsesPayload(
-      state,
-      event.responsesEventType,
-      event.responsesPayload,
-      streamContext,
-      usage,
-    );
+    const lines = flushSparseText(state, streamContext, usage, event.responsesPayload);
+    if (!state.pendingText) {
+      const candidate = sparseTextCandidate(state, event.responsesPayload);
+      if (candidate) state.pendingText = { ...candidate, frames: [] };
+    }
+    if (state.pendingText) state.pendingText.frames.push(event.responsesPayload);
+    else lines.push(...applyOriginalResponsesPayload(state, event.responsesEventType, event.responsesPayload, streamContext, usage));
+    return lines;
   }
 
   // 累计快照在归一化时已补差。这里的增量即使与上一段重叠也要完整追加。
@@ -1252,8 +1396,8 @@ export function flushPendingResponsesText(
   streamContext: StreamTransformContext,
   usage: ResponsesUsageSummary,
 ): string[] {
-  // 原生增量已原样交付，不能从归一化副本再补一遍。
-  if (state.nativeResponses) return [];
+  // 原生流只排出待确认的正文，不能从归一化副本再补一遍。
+  if (state.nativeResponses) return flushSparseText(state, streamContext, usage);
   const event: OpenAiResponsesStreamEvent = {};
   if (!flushThinkTagDelta(streamContext.thinkTagParser, event)) return [];
   return serializeConvertedResponsesEvents({ state, streamContext, event, usage });
@@ -1310,7 +1454,7 @@ export function serializeFinalResponseEvents(
     if (!isRecord(raw)) continue;
     const index = state.outputItems.length;
     const id = ensureOutputItemId(asTrimmedString(raw.id), 'out', index);
-    const item = setOutputItem(state, index, { ...raw, id });
+    const item = setOutputItem(state, index, { ...raw, id }, { itemId: raw.id, callId: raw.call_id });
     lines.push(serializeOutputItemAdded(state, index, item));
     const base = { output_index: index, item_id: id };
     if (item.type === 'message' && Array.isArray(item.content)) {
@@ -1365,20 +1509,24 @@ export function failResponsesStream(
 ): string[] {
   if (state.failed) return [];
   const errorPayload = cloneRecord(payload);
-  if (state.nativeResponses && errorPayload?.type === 'response.failed' && typeof errorPayload.sequence_number === 'number') {
-    return [
-      ...applyOriginalResponsesPayload(state, 'response.failed', errorPayload, streamContext, usage),
-      serializeDone(),
-    ];
-  }
   // 整包失败直接返回响应对象，流式错误则可能把同一份快照放在 response 中。
   const response = cloneRecord(errorPayload?.response) ?? (
     errorPayload?.object === 'response' || errorPayload?.status === 'failed' || Array.isArray(errorPayload?.output)
       ? errorPayload : null
   );
+  const failedFrame = errorPayload?.type === 'response.failed' ? errorPayload
+    : response ? { type: 'response.failed', response } : undefined;
+  const pendingLines = flushSparseText(state, streamContext, usage, failedFrame);
+  if (state.nativeResponses && typeof failedFrame?.sequence_number === 'number') {
+    return [
+      ...pendingLines,
+      ...applyOriginalResponsesPayload(state, 'response.failed', failedFrame, streamContext, usage),
+      serializeDone(),
+    ];
+  }
   mergeUsageExtras(state, response?.usage ?? errorPayload?.usage);
   hydrateStateFromTerminalResponseOutput(state, response);
   const message = getResponsesStreamFailureMessage(errorPayload);
   const error = { type: 'upstream_error', ...cloneRecord(errorPayload?.error ?? response?.error), message };
-  return endResponse(state, streamContext, usage, 'failed', response, error, interrupted);
+  return [...pendingLines, ...endResponse(state, streamContext, usage, 'failed', response, error, interrupted)];
 }

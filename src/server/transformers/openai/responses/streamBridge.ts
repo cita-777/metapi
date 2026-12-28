@@ -175,8 +175,6 @@ export function serializeResponsesUpstreamFinalAsStream(input: {
 
 export type OpenAiResponsesStreamEvent = NormalizedStreamEvent & {
   refusalDelta?: string;
-  emptyToolInput?: number;
-  stoppedBlock?: number;
   responsesEventType?: string;
   responsesPayload?: Record<string, unknown>;
   usagePayload?: Record<string, unknown>;
@@ -218,14 +216,6 @@ export const openAiResponsesStream = {
     if (isNonNullObject(payload) && typeof payload.type === 'string' && payload.type.startsWith('response.')) {
       normalized.responsesEventType = payload.type;
       normalized.responsesPayload = payload;
-    }
-    if (isRecord(payload) && payload.type === 'content_block_start' && isRecord(payload.content_block)
-      && payload.content_block.type === 'tool_use' && isRecord(payload.content_block.input)
-      && !Object.keys(payload.content_block.input).length) {
-      normalized.emptyToolInput = typeof payload.index === 'number' ? payload.index : 0;
-    }
-    if (isRecord(payload) && payload.type === 'content_block_stop') {
-      normalized.stoppedBlock = typeof payload.index === 'number' ? payload.index : 0;
     }
     if (isRecord(payload) && Array.isArray(payload.choices)) {
       const choice = payload.choices.find((item, index) => (item?.index ?? index) === context.chatChoiceIndex);

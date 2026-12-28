@@ -1,6 +1,8 @@
 import { asTrimmedString, isRecord, parseJsonOrValue, parseJsonSafe, cloneJsonValue } from '../../../shared/values.js';
 import { buildClaudeMessageId } from '../../shared/streamEvents.js';
-import { normalizeUpstreamFinalResponse, toClaudeStopReason, type NormalizedFinalResponse } from '../../shared/normalized.js';
+import {
+  normalizeUpstreamFinalResponse, toClaudeStopReason, toClaudeTextAndToolBlocks, type NormalizedFinalResponse,
+} from '../../shared/normalized.js';
 import { cleanAnthropicReasoningSignature } from '../../shared/reasoningTransport.js';
 import { toAnthropicUsagePayload } from './usage.js';
 
@@ -13,7 +15,7 @@ export type AnthropicMessagesNormalizedFinalResponse = NormalizedFinalResponse &
   usagePayload?: AnthropicRecord;
 };
 
-function buildAnthropicContent(normalized: NormalizedFinalResponse): Array<Record<string, unknown>> {
+export function buildAnthropicContent(normalized: NormalizedFinalResponse): Array<Record<string, unknown>> {
   const anthropicNormalized = normalized as AnthropicMessagesNormalizedFinalResponse;
   if (anthropicNormalized.nativeContent?.length) {
     return anthropicNormalized.nativeContent.map((block) => {
@@ -46,20 +48,7 @@ function buildAnthropicContent(normalized: NormalizedFinalResponse): Array<Recor
       data: normalized.redactedReasoningContent,
     });
   }
-  if (normalized.content) {
-    contentBlocks.push({
-      type: 'text',
-      text: normalized.content,
-    });
-  }
-  for (const [index, toolCall] of normalized.toolCalls.entries()) {
-    contentBlocks.push({
-      type: 'tool_use',
-      id: toolCall.id || `toolu_${index}`,
-      name: toolCall.name || `tool_${index}`,
-      input: parseJsonOrValue(toolCall.arguments),
-    });
-  }
+  contentBlocks.push(...toClaudeTextAndToolBlocks(normalized));
   return contentBlocks.length > 0
     ? contentBlocks
     : [{ type: 'text', text: '' }];

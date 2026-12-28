@@ -140,6 +140,30 @@ describe('geminiGenerateContentTransformer.compatibility.streamCompatibleGemini'
     expect(candidates[0]?.finishReason).toBeUndefined();
   });
 
+  it('Messages 在 message_stop 前读取中断时不交付未关闭的工具和排在它后面的正文', async () => {
+    const frames = [
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call_1', name: 'read', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } },
+      { type: 'content_block_start', index: 1, content_block: { type: 'text', text: 'after' } },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+    ];
+    const writes: unknown[] = [];
+    await expect(geminiGenerateContentTransformer.compatibility.streamCompatibleGemini({
+      model: 'gemini-test',
+      reader: {
+        async read() {
+          const frame = frames.shift();
+          if (!frame) throw new Error('interrupted');
+          return { done: false, value: new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n') };
+        },
+        async cancel() {},
+        releaseLock() {},
+      },
+      onPayload() {}, usage: () => undefined, write: (payload) => writes.push(payload),
+    })).rejects.toThrow('interrupted');
+    expect(writes).toEqual([]);
+  });
+
   it('surfaces in-stream upstream errors from compatible protocols', async () => {
     const failed = `event: response.failed\ndata: ${JSON.stringify({
       type: 'response.failed', response: { status: 'failed', error: { message: 'upstream broke' } },

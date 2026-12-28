@@ -73,6 +73,13 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
   const responsesState = createOpenAiResponsesAggregateState(input.modelName);
   const completion = createUpstreamStreamCompletion(input.successfulUpstreamPath, input.expectedChoices);
   responsesState.nativeResponses = completion.protocol === 'responses';
+  if (completion.protocol === 'messages') {
+    // Responses 把参数累计在对应的输出项里，正文和推理也占用输出下标。
+    streamContext.readMessageToolArguments = (index) => {
+      const outputIndex = responsesState.toolOutputIndices.get(index);
+      return outputIndex === undefined ? undefined : responsesState.outputItems[outputIndex]?.arguments;
+    };
+  }
   const adaptGemini = completion.protocol === 'gemini' ? createGeminiStreamNormalizer(streamContext) : null;
   let finalized = false;
   let terminalResult: ResponsesProxyStreamResult = { status: 'completed', errorMessage: null };
@@ -86,8 +93,9 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
 
   const closeOut = (done = false) => {
     if (finalized) return;
-    const brokenTool = !responsesState.nativeResponses && responsesState.outputItems.some((item) =>
-      item?.type === 'function_call' && hasPartialToolArguments(item.arguments));
+    const brokenTool = !responsesState.nativeResponses && (streamContext.messageToolInputs?.size || responsesState.outputItems.some(
+      (item) => item?.type === 'function_call' && hasPartialToolArguments(item.arguments),
+    ));
     if (brokenTool || !(done ? completion.acceptDone() : completion.confirmed)) {
       fail({ error: { message: brokenTool ? 'Incomplete upstream tool input' : completion.missing } }, true);
       return;
@@ -119,14 +127,12 @@ export function createResponsesProxyStreamSession(input: ResponsesProxyStreamSes
     }
 
     if (isNonNullObject(parsedPayload)) {
-      const normalizedEvent = adaptGemini ? adaptGemini(parsedPayload, completion.confirmed)
-        : openAiResponsesStream.normalizeEvent(parsedPayload, streamContext, input.modelName);
-      let convertedLines = serializeConvertedResponsesEvents({
-        state: responsesState,
-        streamContext,
-        event: normalizedEvent,
-        usage: input.getUsage(),
-      });
+      const events = adaptGemini ? adaptGemini(parsedPayload, completion.confirmed)
+        : [openAiResponsesStream.normalizeEvent(parsedPayload, streamContext, input.modelName)];
+      const usage = input.getUsage();
+      let convertedLines = events.flatMap((event) => serializeConvertedResponsesEvents({
+        state: responsesState, streamContext, event, usage,
+      }));
       if (isIncompleteEvent) {
         convertedLines = preserveMeaningfulResponsesTerminalPayload(convertedLines, 'response.incomplete', parsedPayload);
       } else if (isCompletedEvent) {

@@ -24,6 +24,196 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
 }
 
 describe('chatFormatsCore inline think parsing', () => {
+  it.each(['output_text.done', 'output_item.done', 'completed'])('Responses %s 合并先有下标后有 ID 的同一段正文', (source) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'Hello World!' }] };
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, delta: 'Hello' },
+      { type: 'response.output_text.delta', item_id: item.id, delta: ' World' },
+      ...(source === 'output_text.done' ? [{ type: 'response.output_text.done', item_id: item.id, text: 'Hello World!' }] : []),
+      ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', item }] : []),
+      { type: 'response.completed', response: { status: 'completed', output: [item] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).filter(Boolean)).toEqual(['Hello', ' World', '!']);
+  });
+
+  it.each([
+    { order: ['id', 'index'], done: { item_id: 'msg', output_index: 0 } },
+    { order: ['id', 'index'], done: { item_id: 'msg' } },
+    { order: ['index', 'id', 'index', 'id'], done: { item_id: 'msg', output_index: 0 } },
+    { order: ['id', 'index', 'id', 'index'], done: { item_id: 'msg' } },
+    { order: ['id', 'index', 'id', 'index'], done: { output_index: 0 } },
+  ])('Responses 依到达顺序合并正文 $order，完成标识=$done', ({ order, done }) => {
+    const context = createStreamTransformContext('test');
+    const parts = order.length === 2 ? ['Hello', ' World'] : ['He', 'llo', ' Wo', 'rld'];
+    const events = [
+      ...order.map((key, i) => ({
+        type: 'response.output_text.delta', ...(key === 'id' ? { item_id: 'msg' } : { output_index: 0 }), delta: parts[i],
+      })),
+      { type: 'response.output_text.done', ...done, text: 'Hello World!' },
+      { type: 'response.completed', response: { output_text: 'Hello World!' } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).filter(Boolean)).toEqual([...parts, '!']);
+  });
+
+  it.each([
+    { status: 'completed', id: 'msg', expected: '!' },
+    { status: 'incomplete', id: 'msg', expected: '!' },
+    { status: 'completed', id: 'other', expected: 'Hello!' },
+    { status: 'completed', id: '', expected: 'Hello!' },
+    { status: 'completed', id: '', output_text: 'Hello!', expected: '!' },
+  ])('仅有下标的完成快照等待 $status 确认归属，ID=$id，扁平正文=$output_text', ({ status, id, output_text, expected }) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', id, content: [{ type: 'output_text', text: 'Hello!' }] };
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_text.done', output_index: 0, text: 'Hello!' },
+      { type: 'response.' + status, response: { output: id ? [item] : [], output_text } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta)).toEqual(['Hello', undefined, expected]);
+  });
+
+  it.each(['msg', 'other'])('仅有下标的 output_item.done 在配对事件确认 ID 为 %s 时交付一次', (id) => {
+    const context = createStreamTransformContext('test');
+    const item = { type: 'message', content: [{ type: 'output_text', text: 'Hello!' }] };
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id, content: [] } },
+      { type: 'response.completed', response: { output: [{ ...item, id }] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta)).toEqual(['Hello', undefined, id === 'msg' ? '!' : 'Hello!', undefined]);
+  });
+
+  it('仅有下标的完成快照没有匹配的正文前缀时立即交付', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_text.done', output_index: 0, text: 'World' },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta)).toEqual(['Hello', 'World']);
+  });
+
+  it('交错的正文仅在扁平终帧确认时，按实际到达顺序补差', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'He' },
+      { type: 'response.output_text.delta', output_index: 0, delta: 'll' },
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'o' },
+      { type: 'response.completed', response: { output: [], output_text: 'Hello!' } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('Hello!');
+  });
+
+  it('Responses 终帧仅列出已知的第二条消息时不把数组位置当作显式下标', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'B' },
+      { type: 'response.completed', response: { output: [{ type: 'message', id: 'b', content: [{ type: 'output_text', text: 'B!' }] }] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('AB!');
+  });
+
+  it('Responses 的下标和 ID 分属两个输出项时按各自的完成快照补差', () => {
+    const context = createStreamTransformContext('test');
+    const message = (id: string, text: string) => ({ type: 'message', id, content: [{ type: 'output_text', text }] });
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, delta: 'First' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'Second' },
+      { type: 'response.completed', response: { status: 'completed', output: [message('a', 'First!'), message('b', 'Second?')] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('FirstSecond!?');
+  });
+
+  it.each([
+    ['Hello\n\nWorld', ''],
+    ['Hello\n\nWorld!', '!'],
+    ['Hello\n\nWorld\n\nTail', '\n\nTail'],
+    ['Hello\nWorld!', '!'],
+    ['HelloWorld!', '!'],
+  ])('Responses 扁平终帧 %j 只补消息分隔符之后尚未交付的正文', (output_text, suffix) => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, delta: 'Hello' },
+      { type: 'response.output_text.delta', output_index: 1, delta: 'World' },
+      { type: 'response.completed', response: { status: 'completed', output: [], output_text } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).filter(Boolean)).toEqual(['Hello', 'World', suffix].filter(Boolean));
+  });
+
+  it('Responses 混合有下标和无下标增量时，扁平终帧只补未发送的文本', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, item_id: 'first', delta: 'First' },
+      { type: 'response.output_text.delta', item_id: 'second', delta: 'Second' },
+      { type: 'response.completed', response: { status: 'completed', output_text: 'FirstSecond!' } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('FirstSecond!');
+  });
+
+  it.each(['completed', 'incomplete'])('Responses %s 按 item_id 补齐无下标的增量，仍交付只有终帧才出现的正文', (status) => {
+    const context = createStreamTransformContext('test');
+    const message = (id: string, text: string) => ({ type: 'message', id, content: [{ type: 'output_text', text }] });
+    const events = [
+      { type: 'response.output_text.delta', item_id: 'msg', delta: 'Hello' },
+      { type: 'response.output_text.delta', item_id: 'other', delta: ' World' },
+      { type: 'response.output_text.done', item_id: 'msg', output_index: 1, text: 'Hello' },
+      { type: 'response.' + status, response: { status, output: [
+        { type: 'reasoning', summary: [] }, message('msg', 'Hello'), message('other', ' World!'), message('tail', ' end'),
+      ] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).join('')).toBe('Hello World! end');
+  });
+
+  it.each(['completed', 'incomplete', 'failed'])('Responses %s 仅在确认完成后补发尚无实质参数的声明', (status) => {
+    const context = createStreamTransformContext('test');
+    const send = (payload: object) => normalizeUpstreamStreamEvent(payload, context, 'test');
+    const items = ['{}', {}, '', ' ', '{}'].map((args, i) => ({
+      type: 'function_call', id: 'fc_' + i, call_id: 'call_' + i, name: 'read', arguments: args,
+    }));
+    for (const [output_index, item] of items.entries()) {
+      const added = send({ type: 'response.output_item.added', output_index, item });
+      expect(added.toolCallDeltas?.[0]?.argumentsDelta).toBeUndefined();
+    }
+    send({ type: 'response.function_call_arguments.delta', output_index: 1, delta: ' ' });
+    send({ type: 'response.function_call_arguments.delta', output_index: 4, delta: '{"x":1}' });
+    const end = { type: 'response.' + status, response: { status, output: [] } };
+    expect(send(end).toolCallDeltas).toEqual(status === 'completed'
+      ? [{ index: 0, argumentsDelta: '{}' }, { index: 1, argumentsDelta: '{}' }] : undefined);
+    expect(send(end).toolCallDeltas).toBeUndefined();
+  });
+
+  it('Responses 终帧只补第二个调用的真实参数时，第一个调用仍使用声明的空对象', () => {
+    const context = createStreamTransformContext('test');
+    const items = [0, 1].map((index) => ({
+      type: 'function_call', id: 'fc_' + index, call_id: 'call_' + index, name: 'read', arguments: '{}',
+    }));
+    for (const [output_index, item] of items.entries()) {
+      const event = normalizeUpstreamStreamEvent({ type: 'response.output_item.added', output_index, item }, context, 'test');
+      serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
+    }
+    const event = normalizeUpstreamStreamEvent({
+      type: 'response.completed', response: { output: [{ ...items[1], arguments: '{"x":1}' }] },
+    }, context, 'test');
+    expect(event.toolCallDeltas?.sort((a, b) => a.index - b.index)).toEqual([
+      { index: 0, argumentsDelta: '{}' }, { index: 1, argumentsDelta: '{"x":1}' },
+    ]);
+  });
+
+  it('Messages 工具在结束前不发送初值，参数增量优先于初值', () => {
+    const context = createStreamTransformContext('test');
+    const send = (type: string, fields: object = {}) => normalizeUpstreamStreamEvent({ type, index: 2, ...fields }, context, 'test');
+    const start = (input: object) => send('content_block_start', { content_block: { type: 'tool_use', id: 'call', name: 'read', input } });
+    expect(start({ old: 1 }).toolCallDeltas).toEqual([{ index: 0, id: 'call', name: 'read' }]);
+    expect(send('content_block_delta', { delta: { type: 'input_json_delta', partial_json: '{' } }).toolCallDeltas)
+      .toEqual([{ index: 0, argumentsDelta: '{' }]);
+    expect(send('content_block_stop').toolCallDeltas).toBeUndefined();
+    expect(start({}).toolCallDeltas?.[0].argumentsDelta).toBeUndefined();
+    expect(send('content_block_stop').toolCallDeltas).toEqual([{ index: 1, argumentsDelta: '{}' }]);
+    expect(send('content_block_stop').toolCallDeltas).toBeUndefined();
+  });
+
   describe.each(['openai-chat', 'mixed'] as const)('Chat 流式分段正文 %s', (format) => {
     const text = (text: string) => ({ type: 'text', text });
     const nested = format === 'openai-chat' ? { parts: [text('划')] } : { completion: '划' };
@@ -1381,6 +1571,21 @@ describe('chat format normalization and serialization', () => {
         finish_reason: 'tool_calls',
       }],
     });
+  });
+
+  it('同一份 Gemini 整包转 Messages 时保留正文位置，转 Chat 时只合并正文', () => {
+    const call = { id: 'lookup', name: 'read', args: { word: 'test' } };
+    const normalized = normalizeUpstreamFinalResponse({ candidates: [{ content: { parts: [
+      { text: 'before' }, { functionCall: call }, { text: 'after' },
+    ] } }] }, 'test');
+    const usage = { promptTokens: 1, completionTokens: 1, totalTokens: 2 };
+    expect(serializeFinalResponse('claude', normalized, usage).content).toEqual([
+      { type: 'text', text: 'before' }, { type: 'tool_use', id: call.id, name: call.name, input: call.args },
+      { type: 'text', text: 'after' },
+    ]);
+    expect(serializeFinalResponse('openai', normalized, usage).choices).toMatchObject([
+      { message: { content: 'beforeafter', tool_calls: [{ id: call.id, function: { arguments: JSON.stringify(call.args) } }] } },
+    ]);
   });
 
   it('serializes provider-tagged reasoning signatures for openai-compatible downstreams', () => {

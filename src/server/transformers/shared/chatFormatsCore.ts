@@ -18,6 +18,7 @@ import {
   createThinkTagParserState,
   extractInlineThinkTags,
   flushThinkTagDelta,
+  flushThinkTaggedText,
   type ThinkTagParserState,
 } from './thinkTagParser.js';
 
@@ -28,6 +29,12 @@ export type ParsedSseEvent = {
   data: string;
 };
 
+type ResponsesTextPart = {
+  text: string;
+  index?: number;
+  fragments?: Array<{ seq: number; text: string }>;
+};
+
 export type StreamTransformContext = {
   id: string;
   model: string;
@@ -35,12 +42,21 @@ export type StreamTransformContext = {
   roleSent: boolean;
   doneSent: boolean;
   toolCalls: Record<number, { id?: string; name?: string; arguments?: string }>;
+  // Messages 的块编号还包含正文和思考，不能直接作为 Chat 的工具下标。
+  messageToolInputs?: Map<number, { index: number; initial?: string }>;
+  readMessageToolArguments?: (index: number) => unknown;
+  nextMessageToolIndex: number;
   responsesToolCallIndexByOutputIndex: Record<number, number>;
   responsesToolCallIndexById: Record<string, number>;
   // 自定义工具的完成帧可能没有新参数，仍须通知需要等待完整原文的下游。
   responsesCustomTools?: Record<number, 'open' | 'done'>;
   nextResponsesToolCallIndex: number;
-  responsesTextByIndex: Record<number, string>;
+  pendingEmptyArguments?: Set<number>;
+  // 尚未同时取得 ID 和下标时，保留正文分片的先后顺序，确认别名后即可释放。
+  responsesText: Map<string | number, ResponsesTextPart>;
+  nextResponsesTextSeq: number;
+  unboundTextIndices?: Set<number>;
+  pendingTextSnapshots?: Map<number, string>;
   responsesReasoningByIndex: Record<number, string>;
   thinkTagParser: ThinkTagParserState;
   chatChoiceIndex?: number;
@@ -62,6 +78,7 @@ export type ClaudeDownstreamContext = {
 
 export type NormalizedStreamEvent = {
   role?: 'assistant';
+  openedToolIndex?: number;
   contentDelta?: string;
   reasoningDelta?: string;
   reasoningSignature?: string;
@@ -77,7 +94,11 @@ export type NormalizedStreamEvent = {
   done?: boolean;
 };
 
+type ContentBlock = { type: 'text'; text: string } | { type: 'tool'; index: number };
+
 export type NormalizedFinalResponse = {
+  // 支持有序块的协议按此顺序读取。Chat 仍使用合并的 content 和独立的 toolCalls。
+  contentBlocks?: ContentBlock[];
   id: string;
   model: string;
   created: number;
@@ -106,7 +127,7 @@ function ensureIntegerTimestamp(value: unknown, fallback: number): number {
   return Math.trunc(n);
 }
 
-function joinIndexedResponsesText(partsByIndex: Record<number, string>, separator = '\n\n'): string {
+function joinIndexedResponsesText(partsByIndex: Record<number, string>): string {
   const indexedParts = Object.entries(partsByIndex)
     .map(([rawIndex, text]) => ({
       index: Number(rawIndex),
@@ -117,7 +138,7 @@ function joinIndexedResponsesText(partsByIndex: Record<number, string>, separato
     .map((entry) => entry.text);
 
   if (indexedParts.length > 0) {
-    return indexedParts.join(separator);
+    return indexedParts.join('\n\n');
   }
 
   return partsByIndex[-1] ?? '';
@@ -186,10 +207,12 @@ export function createStreamTransformContext(modelName: string): StreamTransform
     roleSent: false,
     doneSent: false,
     toolCalls: {},
+    nextMessageToolIndex: 0,
     responsesToolCallIndexByOutputIndex: {},
     responsesToolCallIndexById: {},
     nextResponsesToolCallIndex: 0,
-    responsesTextByIndex: {},
+    responsesText: new Map(),
+    nextResponsesTextSeq: 0,
     responsesReasoningByIndex: {},
     thinkTagParser: createThinkTagParserState(),
   };
@@ -362,30 +385,71 @@ function collectToolCallsFromOpenAiChoice(choice: any): Array<{ id: string; name
   return toolCalls;
 }
 
-function collectToolCallsFromClaudeContent(content: unknown): Array<{ id: string; name: string; arguments: string }> {
-  const contentItems = Array.isArray(content) ? content : [];
-  const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+export function orderedContentBlocks(normalized: NormalizedFinalResponse): ContentBlock[] {
+  if (normalized.contentBlocks) return normalized.contentBlocks;
+  const blocks: ContentBlock[] = [];
+  if (normalized.content) blocks.push({ type: 'text', text: normalized.content });
+  for (const index of normalized.toolCalls.keys()) blocks.push({ type: 'tool', index });
+  return blocks;
+}
 
-  for (let index = 0; index < contentItems.length; index += 1) {
-    const block = contentItems[index];
-    if (!isNonNullObject(block)) continue;
-    if (block.type !== 'tool_use') continue;
+export function allocateGeminiCallId(used: Set<string>, fallback: string): string {
+  let id = fallback;
+  for (let suffix = 1; used.has(id); suffix++) id = `${fallback}_${suffix}`;
+  used.add(id);
+  return id;
+}
 
-    const id = (
-      typeof block.id === 'string' && block.id.trim().length > 0
-        ? block.id.trim()
-        : `toolu_${index}`
-    );
-    const name = typeof block.name === 'string' ? block.name.trim() : '';
-    const argumentsText = stringifyUnknownValue(block.input);
-    toolCalls.push({
-      id,
-      name,
-      arguments: argumentsText,
-    });
+function normalizeContentParts(parts: unknown, source: 'messages' | 'gemini', mode: 'chunk' | 'final') {
+  const toolCalls: NormalizedFinalResponse['toolCalls'] = [];
+  const contentBlocks: ContentBlock[] = [];
+  const parser = mode === 'final' ? createThinkTagParserState() : undefined;
+  let content = '';
+  let reasoning = '';
+  const appendText = (value: unknown) => {
+    const parsed = parser ? extractTextAndReasoning(value, 'mixed', parser) : readRawMessageText(value);
+    if (parser) {
+      const tail = flushThinkTaggedText(parser);
+      parsed.content += tail.content;
+      parsed.reasoning += tail.reasoning;
+    }
+    if (parsed.content) contentBlocks.push({ type: 'text', text: parsed.content });
+    content += parsed.content;
+    reasoning += parsed.reasoning;
+  };
+
+  if (Array.isArray(parts)) {
+    const geminiIds = source === 'gemini' && mode === 'final' ? new Set<string>() : undefined;
+    if (geminiIds) {
+      for (const part of parts) {
+        const id = asTrimmedString(part?.functionCall?.id);
+        if (id) geminiIds.add(id);
+      }
+    }
+    let start = 0;
+    for (const [index, part] of parts.entries()) {
+      if (!isRecord(part)) continue;
+      const call = source === 'gemini' ? part.functionCall : part.type === 'tool_use' ? part : undefined;
+      if (!isRecord(call)) continue;
+      if (start < index) appendText(parts.slice(start, index));
+      start = index + 1;
+      contentBlocks.push({ type: 'tool', index: toolCalls.length });
+      // 流式帧的局部下标会重置，缺失的 ID 留给持有整条流状态的调用方分配。
+      let id = asTrimmedString(call.id);
+      if (!id && source === 'messages') id = `toolu_${index}`;
+      if (!id && geminiIds) id = allocateGeminiCallId(geminiIds, `call_${index}`);
+      toolCalls.push({
+        id,
+        name: asTrimmedString(call.name),
+        arguments: stringifyUnknownValue(source === 'gemini' ? call.args : call.input),
+      });
+    }
+    if (start < parts.length) appendText(start ? parts.slice(start) : parts);
+  } else {
+    appendText(parts);
   }
 
-  return toolCalls;
+  return { content, reasoningContent: reasoning, toolCalls, ...(toolCalls.length > 0 && { contentBlocks }) };
 }
 
 function collectToolCallsFromResponsesPayload(payload: Record<string, unknown>): Array<{ id: string; name: string; arguments: string }> {
@@ -410,32 +474,6 @@ function collectToolCallsFromResponsesPayload(payload: Record<string, unknown>):
           ? item.input
           : stringifyUnknownValue(item.arguments ?? item.input))
     );
-    toolCalls.push({
-      id,
-      name,
-      arguments: argumentsText,
-    });
-  }
-
-  return toolCalls;
-}
-
-function collectToolCallsFromGeminiParts(parts: unknown): Array<{ id: string; name: string; arguments: string }> {
-  const contentParts = Array.isArray(parts) ? parts : [];
-  const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
-
-  for (let index = 0; index < contentParts.length; index += 1) {
-    const part = contentParts[index];
-    if (!isNonNullObject(part) || !isNonNullObject(part.functionCall)) continue;
-
-    const functionCall = part.functionCall;
-    const id = (
-      typeof functionCall.id === 'string' && functionCall.id.trim().length > 0
-        ? functionCall.id.trim()
-        : `call_${index}`
-    );
-    const name = typeof functionCall.name === 'string' ? functionCall.name.trim() : '';
-    const argumentsText = stringifyUnknownValue(functionCall.args);
     toolCalls.push({
       id,
       name,
@@ -485,6 +523,20 @@ function collectIndexedToolCallsFromResponsesPayload(payload: Record<string, unk
   return toolCalls;
 }
 
+export function isEmptyArgumentsObject(value: unknown): boolean {
+  if (isRecord(value)) return !Object.keys(value).length;
+  return typeof value === 'string' && /^\{\s*\}$/.test(value.trim());
+}
+
+export function isEmptyFunctionArguments(value: unknown): boolean {
+  return (typeof value === 'string' && !value.trim()) || isEmptyArgumentsObject(value);
+}
+
+// 仅有空白时仍需要完成快照中的 {}。实际收到的参数则不能被空快照清掉。
+export function shouldKeepFunctionArguments(current: unknown, snapshot: unknown): boolean {
+  return (snapshot == null || isEmptyFunctionArguments(snapshot)) && (isNonEmptyString(current) || isRecord(current));
+}
+
 function computeNovelResponsesDelta(existingText: string, incomingText: string, compareObjects = false): string {
   if (!incomingText) return '';
   if (!existingText) return incomingText;
@@ -497,6 +549,7 @@ function computeNovelResponsesDelta(existingText: string, incomingText: string, 
 
   // 函数参数快照可能重新序列化过。仅在文本匹配失败时比较对象，自定义工具仍按原文处理。
   if (compareObjects) {
+    if (shouldKeepFunctionArguments(existingText, incomingText)) return '';
     const existing = parseJsonSafe(existingText);
     if (isRecord(existing) && isDeepStrictEqual(existing, parseJsonSafe(incomingText))) return '';
   }
@@ -532,26 +585,124 @@ function extractResponsesItemText(item: Record<string, unknown>): string {
   return '';
 }
 
+// 只有一个待绑定的下标时才允许省略 output_index，避免把并行消息拼在一起。
+export function unboundResponsesTextIndex(indices?: Set<number>, index = -1): number | undefined {
+  if (!indices?.size) return undefined;
+  if (index >= 0) return indices.has(index) ? index : undefined;
+  return indices.size === 1 ? indices.values().next().value : undefined;
+}
+
+function joinResponsesFragments(parts: ResponsesTextPart[]): string {
+  return parts.flatMap((part) => part.fragments ?? [])
+    .sort((a, b) => a.seq - b.seq).map((fragment) => fragment.text).join('');
+}
+
+function responsesTextDelta(
+  context: StreamTransformContext, text: string, itemId: unknown, index: number,
+  source: 'delta' | 'done' | 'snapshot' = 'snapshot',
+): string {
+  let id = asTrimmedString(itemId);
+  const key = index >= 0 ? index : id || 0;
+  const parts = context.responsesText;
+  const unbound = context.unboundTextIndices;
+  let part = (id ? parts.get(id) : undefined) ?? parts.get(key);
+  // 前缀相同不能证明是同一条消息。只暂存尚未交付的下标快照，等配对或终帧确认。
+  if (source === 'done' && !id && index >= 0 && (!part || (!part.text && unbound?.has(index)))
+    && [...parts.values()].some((entry) => entry.index === undefined && entry.text && text.startsWith(entry.text))) {
+    (context.pendingTextSnapshots ??= new Map()).set(index, text);
+    return '';
+  }
+  // 只有下标的增量与只有 ID 的增量也可能属于不同消息。等两者同时出现，
+  // 或完整快照证实唯一未绑定的前缀后，再把两段已交付的正文合在一起补差。
+  const paired = !!id && index >= 0;
+  if (unbound?.size && (paired || source !== 'delta')) {
+    const candidate = unboundResponsesTextIndex(unbound, index);
+    const prefix = candidate !== undefined ? parts.get(candidate) : undefined;
+    let alias = id;
+    if (!alias && index >= 0 && prefix) {
+      const byId = [...parts].filter(([, entry]) => entry.index === undefined);
+      if (byId.length === 1) alias = String(byId[0][0]);
+    }
+    const named = parts.get(alias);
+    if (prefix && alias && named?.index === undefined) {
+      const combined = named ? joinResponsesFragments([prefix, named]) : prefix.text;
+      if (paired || (prefix.text && text.startsWith(combined))) {
+        id = alias;
+        prefix.text = combined;
+        part = prefix;
+      }
+    }
+  }
+  if (!part) {
+    part = { text: '' };
+    if (typeof key === 'number' && !id) (context.unboundTextIndices ??= new Set()).add(key);
+  }
+  if (typeof key === 'number') part.index = key;
+  if (id) {
+    parts.set(id, part);
+    if (part.index !== undefined) {
+      unbound?.delete(part.index);
+      delete part.fragments;
+    }
+  }
+  parts.set(key, part);
+  let delta = source === 'delta' ? text : computeNovelResponsesDelta(part.text, text);
+  const snapshot = paired && context.pendingTextSnapshots?.get(index);
+  if (snapshot) {
+    context.pendingTextSnapshots?.delete(index);
+    const missing = computeNovelResponsesDelta(part.text, snapshot);
+    if (missing.startsWith(delta)) delta = missing;
+    else if (!delta.startsWith(missing)) delta = missing + delta;
+  }
+  part.text += delta;
+  if (delta && (part.index === undefined || context.unboundTextIndices?.has(part.index))) {
+    (part.fragments ??= []).push({ seq: context.nextResponsesTextSeq++, text: delta });
+  }
+  return delta;
+}
+
 function terminalResponsesTextDelta(response: Record<string, unknown>, context: StreamTransformContext): string {
-  const parts = context.responsesTextByIndex;
   const deltas: string[] = [];
+  const pending = context.pendingTextSnapshots;
   if (Array.isArray(response.output)) {
     for (const [position, item] of response.output.entries()) {
       if (!isRecord(item) || item.type !== 'message') continue;
       const text = extractResponsesItemText(item);
-      if (!text) continue;
-      const index = extractResponsesOutputIndex(item, position);
-      deltas.push(computeNovelResponsesDelta(parts[index] ?? '', text));
-      parts[index] = text;
+      // 终帧的位置可以确认暂存快照，但不能覆盖此前已绑定的下标。
+      const id = asTrimmedString(item.id);
+      const named = context.responsesText.get(id);
+      const indexed = context.responsesText.get(position);
+      const matches = !id || (pending?.has(position) && named?.index === undefined)
+        || (!named && (!indexed || text.startsWith(indexed.text)));
+      const index = extractResponsesOutputIndex(item, matches ? position : -1);
+      if (!text && !pending?.has(index)) continue;
+      deltas.push(responsesTextDelta(context, text, item.id, index));
     }
   }
-  if (deltas.length) return deltas.join('');
-
-  // 扁平 output_text 直接拼接各输出项，比较时也不能在项间插入换行。
-  const text = parseResponsesOutputText(response);
-  const delta = computeNovelResponsesDelta(joinIndexedResponsesText(parts, ''), text);
-  if (text) parts[-1] = text;
-  return delta;
+  const text = deltas.length ? '' : parseResponsesOutputText(response);
+  // 终帧未列出该项，且扁平正文也没有确认快照时，保留这条独立消息。
+  for (const [index, snapshot] of pending ?? []) {
+    if (!text.startsWith(snapshot)) deltas.push(responsesTextDelta(context, snapshot, undefined, index));
+  }
+  pending?.clear();
+  if (!text) return deltas.join('');
+  const parts = [...new Set(context.responsesText.values())];
+  if (parts.every((part) => part.index !== undefined)) {
+    parts.sort((a, b) => a.index! - b.index!);
+  } else if (parts.every((part) => part.fragments)) {
+    // 扁平终帧没有标识可供绑定，只在它确认到达顺序时才按该顺序补差。
+    const combined = joinResponsesFragments(parts);
+    if (text.startsWith(combined)) return deltas.join('') + text.slice(combined.length);
+  }
+  const messages = parts.map((part) => part.text).filter(Boolean);
+  if (messages.length > 1) {
+    // 扁平快照可能在消息之间插入换行。只在整段前缀匹配时跳过这些分隔符。
+    for (const separator of ['\n\n', '\n']) {
+      const prefix = messages.join(separator);
+      if (text.startsWith(prefix)) return deltas.join('') + text.slice(prefix.length);
+    }
+  }
+  return deltas.join('') + computeNovelResponsesDelta(messages.join(''), text);
 }
 
 function rememberResponsesToolCallIndex(
@@ -634,7 +785,13 @@ function buildResponsesToolCallDeltaFromItem(
     (context.responsesCustomTools ??= {})[canonicalIndex] = done ? 'done' : 'open';
   }
   const existingArguments = context.toolCalls[canonicalIndex]?.arguments || '';
-  const argumentsDelta = computeNovelResponsesDelta(existingArguments, rawArguments, itemType === 'function_call');
+  // added 中的空对象是声明占位，不能在实际增量或完成快照之前写给客户端。
+  const placeholder = !done && itemType === 'function_call' && isEmptyFunctionArguments(rawArguments);
+  if (placeholder && rawArguments.trim() && !existingArguments.trim()) {
+    (context.pendingEmptyArguments ??= new Set()).add(canonicalIndex);
+  }
+  const argumentsDelta = placeholder ? '' : computeNovelResponsesDelta(existingArguments, rawArguments, itemType === 'function_call');
+  if (argumentsDelta.trim()) context.pendingEmptyArguments?.delete(canonicalIndex);
   const knownTool = context.toolCalls[canonicalIndex] || {};
   const shouldBackfillId = !!toolCallId && !knownTool.id;
   const shouldBackfillName = !!toolName && !knownTool.name;
@@ -1146,19 +1303,17 @@ export function normalizeGeminiCandidate(
 ): NormalizedFinalResponse {
   const candidate = Array.isArray(payload.candidates) ? payload.candidates[0] : undefined;
   const parts = candidate?.content?.parts ?? candidate?.content;
-  // 原生帧转换为 Chat 增量后才有跨帧的解析状态，单帧不能提前吃掉开始标签。
-  const parsed = mode === 'chunk' ? readRawMessageText(parts) : extractTextAndReasoning(parts);
-  const toolCalls = collectToolCallsFromGeminiParts(parts);
+  // 原生帧共用跨帧的解析状态，单帧不能提前吃掉开始标签。
+  const parsed = normalizeContentParts(parts, 'gemini', mode);
   return {
     id: isNonEmptyString(payload.responseId) ? payload.responseId : `chatcmpl-meta-${Date.now()}`,
     model: isNonEmptyString(payload.modelVersion) ? payload.modelVersion : fallbackModel,
     created: Math.floor(Date.now() / 1000),
-    content: parsed.content || (parsed.reasoning || toolCalls.length ? '' : fallbackText),
-    reasoningContent: parsed.reasoning,
-    finishReason: toolCalls.length > 0
+    ...parsed,
+    content: parsed.content || (parsed.reasoningContent || parsed.toolCalls.length ? '' : fallbackText),
+    finishReason: parsed.toolCalls.length > 0
       ? 'tool_calls'
       : (normalizeStopReason(candidate?.finishReason || payload.finishReason) || 'stop'),
-    toolCalls,
   };
 }
 
@@ -1198,16 +1353,14 @@ export function normalizeUpstreamFinalResponse(
   }
 
   if (isNonNullObject(payload) && typeof payload.type === 'string' && payload.type === 'message') {
-    const toolCalls = collectToolCallsFromClaudeContent(payload.content);
-    const parsed = extractTextAndReasoning(payload.content);
+    const parsed = normalizeContentParts(payload.content, 'messages', 'final');
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
       created: now,
-      content: parsed.content || (parsed.reasoning || toolCalls.length ? '' : fallbackText),
-      reasoningContent: parsed.reasoning,
-      finishReason: toolCalls.length > 0 ? 'tool_calls' : (normalizeStopReason(payload.stop_reason) || 'stop'),
-      toolCalls,
+      ...parsed,
+      content: parsed.content || (parsed.reasoningContent || parsed.toolCalls.length ? '' : fallbackText),
+      finishReason: parsed.toolCalls.length > 0 ? 'tool_calls' : (normalizeStopReason(payload.stop_reason) || 'stop'),
     };
   }
 
@@ -1346,15 +1499,15 @@ function parseUpstreamStreamEvent(
   }
 
   const type = typeof payload.type === 'string' ? payload.type : '';
-  if (type.startsWith('response.output_text')) {
-    const outputIndex = extractResponsesOutputIndex(payload);
+  if (type.startsWith('response.output_text') || (type.startsWith('response.content_part.')
+    && payload.item_id && context.pendingTextSnapshots?.has(extractResponsesOutputIndex(payload, -1)))) {
+    const outputIndex = extractResponsesOutputIndex(payload, -1);
     const rawText = typeof payload.delta === 'string'
       ? payload.delta
       : (typeof (payload as any).text === 'string' ? (payload as any).text : '');
     // .done 和 .completed 会重新携带标签。先在原文上补差，只把新增的字符交给解析器。
-    const previous = context.responsesTextByIndex[outputIndex] ?? '';
-    const delta = type === 'response.output_text.done' ? computeNovelResponsesDelta(previous, rawText) : rawText;
-    if (delta) context.responsesTextByIndex[outputIndex] = previous + delta;
+    const delta = responsesTextDelta(context, rawText, payload.item_id, outputIndex,
+      type === 'response.output_text.done' ? 'done' : 'delta');
     const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
       contentDelta: parsed.content || undefined,
@@ -1387,7 +1540,7 @@ function parseUpstreamStreamEvent(
 
   if (type === 'response.incomplete') {
     const responsePayload = isNonNullObject(payload.response) ? payload.response : null;
-    const delta = responsePayload ? terminalResponsesTextDelta(responsePayload, context) : '';
+    const delta = terminalResponsesTextDelta(responsePayload ?? {}, context);
     const parsed = consumeThinkTaggedText(context.thinkTagParser, delta);
     return {
       ...(parsed.content ? { contentDelta: parsed.content } : {}),
@@ -1421,8 +1574,8 @@ function parseUpstreamStreamEvent(
     }
     if (item.type === 'message') {
       const fullText = extractResponsesItemText(item);
-      const novelDelta = computeNovelResponsesDelta(context.responsesTextByIndex[outputIndex] || '', fullText);
-      if (fullText) context.responsesTextByIndex[outputIndex] = fullText;
+      const novelDelta = responsesTextDelta(context, fullText, item.id ?? payload.item_id, extractResponsesOutputIndex(payload, -1),
+        type === 'response.output_item.done' ? 'done' : 'snapshot');
       const parsed = consumeThinkTaggedText(context.thinkTagParser, novelDelta);
       return {
         role: item.role === 'assistant' ? 'assistant' : undefined,
@@ -1455,6 +1608,7 @@ function parseUpstreamStreamEvent(
       : computeNovelResponsesDelta(knownTool.arguments || '', stringifyUnknownValue(snapshot), isFunction) || undefined;
     const shouldBackfillId = isNonEmptyString(toolCallId) && !knownTool.id;
     const shouldBackfillName = isNonEmptyString(toolName) && !knownTool.name;
+    if (argumentsDelta?.trim()) context.pendingEmptyArguments?.delete(canonicalIndex);
     if (argumentsDelta === undefined && !shouldBackfillId && !shouldBackfillName) return {};
 
     return {
@@ -1487,15 +1641,17 @@ function parseUpstreamStreamEvent(
     const toolCalls = collectIndexedToolCallsFromResponsesPayload(responsePayload);
     const toolCallDeltas = toolCalls
       .map((toolCall) => {
-        const canonicalIndex = resolveResponsesToolCallIndex(context, {
-          outputIndex: toolCall.outputIndex,
-          callId: toolCall.id,
-        });
+        // 终帧可省略其他调用，不能用压缩后的数组位置覆盖已知 ID。
+        const canonicalIndex = context.responsesToolCallIndexById[`call:${toolCall.id}`]
+          ?? context.responsesToolCallIndexById[`item:${toolCall.id}`]
+          ?? resolveResponsesToolCallIndex(context, { outputIndex: toolCall.outputIndex, callId: toolCall.id });
         if (toolCall.type === 'custom_tool_call') {
           (context.responsesCustomTools ??= {})[canonicalIndex] = 'done';
         }
         const knownTool = context.toolCalls[canonicalIndex] || {};
-        const argumentsDelta = computeNovelResponsesDelta(
+        const pending = context.pendingEmptyArguments;
+        if (toolCall.arguments.trim()) pending?.delete(canonicalIndex);
+        const argumentsDelta = pending?.has(canonicalIndex) ? '' : computeNovelResponsesDelta(
           knownTool.arguments || '', toolCall.arguments, toolCall.type === 'function_call',
         );
         const shouldBackfillId = !!toolCall.id && !knownTool.id;
@@ -1511,6 +1667,14 @@ function parseUpstreamStreamEvent(
         };
       })
       .filter((item): item is NonNullable<typeof item> => !!item);
+    const pending = context.pendingEmptyArguments;
+    const status = responsePayload.status ?? payload.status;
+    if (pending?.size && !payload.error && !responsePayload.error && (status === undefined || status === 'completed')) {
+      for (const index of pending) {
+        if (!context.toolCalls[index]?.arguments?.trim()) toolCallDeltas.push({ index, argumentsDelta: '{}' });
+      }
+      pending.clear();
+    }
     const hasKnownToolCalls = toolCalls.length > 0 || context.nextResponsesToolCallIndex > 0;
     return {
       ...(contentDelta || reasoningDelta ? { role: 'assistant' as const } : {}),
@@ -1538,36 +1702,14 @@ function parseUpstreamStreamEvent(
   }
 
   if (type === 'content_block_start') {
-    const index = (
-      typeof (payload as any).index === 'number' && Number.isFinite((payload as any).index)
-        ? Math.max(0, Math.trunc((payload as any).index))
-        : 0
-    );
     const contentBlock = isNonNullObject(payload.content_block) ? payload.content_block : {};
     if (contentBlock.type === 'tool_use') {
-      const id = typeof contentBlock.id === 'string' && contentBlock.id.trim().length > 0
-        ? contentBlock.id
-        : undefined;
-      const name = typeof contentBlock.name === 'string' && contentBlock.name.trim().length > 0
-        ? contentBlock.name
-        : undefined;
-      let argumentsDelta: string | undefined;
-      const rawInput = contentBlock.input;
-      if (typeof rawInput === 'string') {
-        argumentsDelta = rawInput;
-      } else if (isNonNullObject(rawInput)) {
-        const serialized = JSON.stringify(rawInput);
-        if (serialized !== '{}' && serialized !== '[]') argumentsDelta = serialized;
-      }
-
-      return {
-        toolCallDeltas: [{
-          index,
-          id,
-          name,
-          argumentsDelta,
-        }],
-      };
+      const id = isNonEmptyString(contentBlock.id) ? contentBlock.id : undefined;
+      const name = isNonEmptyString(contentBlock.name) ? contentBlock.name : undefined;
+      const index = context.nextMessageToolIndex++;
+      const initial = stringifyToolInput(contentBlock.input);
+      (context.messageToolInputs ??= new Map()).set(normalizeToolContentIndex(payload.index), { index, initial });
+      return { openedToolIndex: index, toolCallDeltas: [{ index, id, name }] };
     }
 
     const parsed = extractTextAndReasoning(payload.content_block, 'mixed', context.thinkTagParser);
@@ -1582,18 +1724,11 @@ function parseUpstreamStreamEvent(
     const deltaType = typeof delta.type === 'string' ? delta.type : '';
 
     if (deltaType === 'input_json_delta') {
-      const index = (
-        typeof (payload as any).index === 'number' && Number.isFinite((payload as any).index)
-          ? Math.max(0, Math.trunc((payload as any).index))
-          : 0
-      );
+      const blockIndex = normalizeToolContentIndex(payload.index);
+      const tool = context.messageToolInputs?.get(blockIndex);
+      if (tool) tool.initial = undefined;
       const partialJson = typeof delta.partial_json === 'string' ? delta.partial_json : undefined;
-      return {
-        toolCallDeltas: [{
-          index,
-          argumentsDelta: partialJson,
-        }],
-      };
+      return { toolCallDeltas: [{ index: tool?.index ?? blockIndex, argumentsDelta: partialJson }] };
     }
 
     if (deltaType === 'thinking_delta') {
@@ -1610,6 +1745,15 @@ function parseUpstreamStreamEvent(
     };
   }
 
+  if (type === 'content_block_stop') {
+    const blockIndex = normalizeToolContentIndex(payload.index);
+    const tool = context.messageToolInputs?.get(blockIndex);
+    if (!tool) return {};
+    context.messageToolInputs?.delete(blockIndex);
+    const { index, initial } = tool;
+    return initial ? { toolCallDeltas: [{ index, argumentsDelta: initial }] } : {};
+  }
+
   if (type === 'message_delta') {
     const delta = isNonNullObject(payload.delta) ? payload.delta : {};
     return {
@@ -1618,6 +1762,15 @@ function parseUpstreamStreamEvent(
   }
 
   if (type === 'message_stop') {
+    // 部分上游省略 content_block_stop。只有实际收到的参数增量组成完整对象，才能随消息结束。
+    const open = context.messageToolInputs;
+    if (open?.size) {
+      for (const [block, { index, initial }] of open) {
+        if (initial !== undefined) continue;
+        const args = context.readMessageToolArguments?.(index) ?? context.toolCalls[index]?.arguments;
+        if (typeof args === 'string' && isRecord(parseJsonSafe(args))) open.delete(block);
+      }
+    }
     return { done: true };
   }
 
@@ -1969,6 +2122,20 @@ function toOpenAiToolCalls(
   }));
 }
 
+export function toClaudeTextAndToolBlocks(normalized: NormalizedFinalResponse): Record<string, unknown>[] {
+  return orderedContentBlocks(normalized).map((block) => {
+    if (block.type === 'text') return { ...block };
+    const { index } = block;
+    const tool = normalized.toolCalls[index];
+    return {
+      type: 'tool_use',
+      id: tool.id || `toolu_${index}`,
+      name: tool.name || `tool_${index}`,
+      input: parseJsonOrValue(tool.arguments),
+    };
+  });
+}
+
 export function serializeFinalResponse(
   downstreamFormat: DownstreamFormat,
   normalized: NormalizedFinalResponse,
@@ -1998,21 +2165,7 @@ export function serializeFinalResponse(
         data: normalized.redactedReasoningContent,
       });
     }
-    if (normalized.content) {
-      contentBlocks.push({
-        type: 'text',
-        text: normalized.content,
-      });
-    }
-    for (let index = 0; index < toolCalls.length; index += 1) {
-      const toolCall = toolCalls[index];
-      contentBlocks.push({
-        type: 'tool_use',
-        id: toolCall.id || `toolu_${index}`,
-        name: toolCall.name || `tool_${index}`,
-        input: parseJsonOrValue(toolCall.arguments),
-      });
-    }
+    contentBlocks.push(...toClaudeTextAndToolBlocks(normalized));
 
     const content = contentBlocks.length > 0
       ? contentBlocks
