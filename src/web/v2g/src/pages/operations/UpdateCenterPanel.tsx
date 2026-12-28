@@ -101,7 +101,7 @@ export function UpdateCenterPanel() {
 
   // 刷新期间 resource 保留上次成功读取的数据，不能据此解锁刚提交的操作。
   const settled = !!status && !observing && !status.runningTask && status.restartPending === false
-    && !resource.loading && !resource.refreshing && !resource.error;
+    && !resource.loading && !resource.refreshing && !resource.error && !resource.cancelled;
   // 指针恢复成功后 runtime.taskId 会清空，仍能用最后完成的任务编号核对失败回执。
   const finished = settled && status.lastFinishedTask?.id === activeTaskId ? status.lastFinishedTask : null;
   const failed = current?.status === 'failed' || finished?.status === 'failed'
@@ -214,7 +214,11 @@ export function UpdateCenterPanel() {
       return {};
     }, [], '');
   };
-  const locked = action.busy || observing || restarting || !!status?.runningTask || (uncertain && !healthy && !rolledBack);
+  // 回执丢失后也没查到任务，只恢复操作，保留结果未知的提醒。
+  const noTaskFound = request?.id === null && !activeTaskId && settled
+    && (status.updateState === 'idle' || status.updateState === 'failed');
+  const locked = action.busy || observing || restarting || !!status?.runningTask
+    || (uncertain && !healthy && !rolledBack && !noTaskFound);
   const latest = status?.latestRelease;
   const working = !!status && WORKING_STATES.includes(status.updateState);
   const note = status && versionNote(status, errorText);

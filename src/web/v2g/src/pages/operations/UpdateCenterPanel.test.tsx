@@ -194,6 +194,37 @@ describe('安装和换回', () => {
     expect(invalidated).toHaveBeenCalledOnce();
   });
 
+  it.each(operations)('$path 回执丢失，核实无任务且无需重启后恢复操作，仍提醒结果未知', async ({ path, start }) => {
+    serve({ installedVersions: [previous] });
+    server.on({ [path]: () => {
+      server.on({ [statusPath]: reply(503) });
+      throw new TypeError('connection interrupted');
+    } });
+    renderPage(<UpdateCenterPanel />);
+    await start();
+    await screen.findByRole('alert');
+    expectLocked(true);
+    server.on({ [statusPath]: () => { throw new DOMException('请求中止', 'AbortError'); } });
+    await act(async () => { fireEvent.click(verify()!); });
+    expectLocked(true);
+
+    for (const updateState of ['idle', 'failed'] as const) {
+      const fresh = deferred<UpdateCenterStatus>();
+      server.on({ [statusPath]: () => fresh.promise });
+      fireEvent.click(verify()!);
+      expectLocked(true);
+      await act(async () => fresh.resolve({
+        ...status, updateState,
+        lastFinishedTask: { id: 'other', status: 'failed', error: '其他任务错误' },
+      }));
+      expectLocked(false);
+      expect(screen.getByText(/暂时无法确认任务结果/)).toBeTruthy();
+      expect(screen.queryByText(/已经在运行|其他任务错误/)).toBeNull();
+    }
+    expect(server.requests(watchPath)).toHaveLength(0);
+    expect(server.writes()).toEqual([path]);
+  });
+
   it.each([null, { success: true, task: { id: ' ' } }, { success: true, taskId: 'wrong' }])(
     '无效回执不能沿用提交前的健康状态或推断已完成 %#',
     async receipt => {
