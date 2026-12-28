@@ -85,6 +85,44 @@ describe('账号令牌的身份和默认选择', () => {
     expect((await service.listAdminAccountTokens())[1]).toMatchObject({ id: 17, tokenGroup: 'paid', enabled: true });
   });
 
+  it.each(['掩码在前', '完整值在前'])('完整 Key 改名时，旧名的过期掩码不能停用默认令牌（%s）', async (order) => {
+    await service.setAdminDefaultToken(target);
+    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    const renamed = { name: 'renamed', key: secret, enabled: true, availabilityInferred: true };
+    const expired = { name: 'chosen', key: 'sk-tes***88d1', enabled: false, unavailableReason: 'expired' };
+    upstream.getApiTokens.mockResolvedValueOnce(order === '掩码在前' ? [expired, renamed] : [renamed, expired]);
+
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({
+      status: 'synced', created: 1, updated: 1, maskedPending: 1, defaultTokenId: 17,
+    });
+    const tokens = await service.listAdminAccountTokens();
+    expect(tokens.find((row) => row.id === 17)).toMatchObject({
+      name: 'renamed', tokenGroup: 'paid', valueStatus: 'ready', enabled: true, isDefault: true,
+    });
+    expect(tokens.find((row) => row.name === 'chosen')).toMatchObject({
+      valueStatus: 'masked_pending', enabled: false, isDefault: false,
+    });
+    expect((await readOwner()).apiToken).toBe(secret);
+  });
+
+  it('排除已由完整 Key 确认的令牌后，过期掩码只暂停剩下的唯一同名令牌', async () => {
+    const { db, schema } = database;
+    await service.setAdminDefaultToken(target);
+    await db.insert(schema.accountTokens).values({
+      id: 19, accountId: 11, accountIdentityRevision: 3, name: 'chosen', tokenGroup: 'paid', token: 'sk-tes-second-88d1',
+    }).run();
+    upstream.getApiTokens.mockResolvedValueOnce([
+      { name: 'chosen', key: 'sk-tes***88d1', enabled: false, unavailableReason: 'expired' },
+      { name: 'chosen', key: secret },
+    ]);
+
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created: 0, updated: 2, defaultTokenId: 17 });
+    const tokens = await service.listAdminAccountTokens();
+    expect(tokens.find((row) => row.id === 17)).toMatchObject({ enabled: true, isDefault: true });
+    expect(tokens.find((row) => row.id === 19)).toMatchObject({ enabled: false, source: 'sync_unavailable' });
+    expect((await readOwner()).apiToken).toBe(secret);
+  });
+
   it.each(['过期项在前', '启用项在前'])('上游两条掩码都匹配唯一默认令牌时保持启用和默认选择（%s）', async (order) => {
     await service.setAdminDefaultToken(target);
     await service.maintainAccountTokens({ ids: [16], action: 'disable' });

@@ -93,6 +93,20 @@ function normalizeTokenValue(token: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+// 先用完整 Key 确认身份并更新名称、分组。否则排在前面的掩码可能按旧名称误停另一条令牌。
+function partitionUpstreamTokens(tokens: UpstreamApiToken[]) {
+  type Entry = { upstream: UpstreamApiToken; tokenValue: string };
+  const complete: Entry[] = [];
+  const masked: Entry[] = [];
+  for (const upstream of tokens) {
+    const tokenValue = normalizeTokenValue(upstream.key);
+    if (!tokenValue) continue;
+    const group = isMaskedTokenValue(tokenValue) ? masked : complete;
+    group.push({ upstream, tokenValue });
+  }
+  return { complete, masked };
+}
+
 function normalizeMaskedTokenForCompare(token: string | null | undefined): string {
   return normalizeTokenForDisplay(token).replace(/•/g, '*');
 }
@@ -503,14 +517,15 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
 
   const insertedRows: AccountTokenRow[] = [];
   const matchPendingToken = createPendingTokenMatcher(existing, upstreamTokens);
+  const { complete, masked } = partitionUpstreamTokens(upstreamTokens);
+  const exactKeys = new Set(complete.map(({ tokenValue }) => tokenValue));
   let updated = 0;
   let maskedPending = 0;
   const pendingTokenIds: number[] = [];
   let index = existing.length + 1;
 
-  for (const [position, upstream] of upstreamTokens.entries()) {
-    const tokenValue = normalizeTokenValue(upstream.key);
-    if (!tokenValue) continue;
+  for (const entry of [...complete, ...masked]) {
+    const { upstream, tokenValue } = entry;
     // 旧面板未声明名称时适配器可能已填入 default 或 token-N。这类默认值不是所属分组的凭据。
     const name = upstream.name?.trim();
     const genericName = !name || name === 'default' || /^token-\d+$/.test(name);
@@ -519,16 +534,16 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     const tokenName = normalizeTokenName(upstream.name, index);
     const enabled = !upstream.unavailableReason && (upstream.enabled ?? true);
     const tokenGroup = normalizeTokenGroup(upstream.tokenGroup, tokenName);
-    const nextValueStatus = isMaskedTokenValue(tokenValue)
-      ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-      : ACCOUNT_TOKEN_VALUE_STATUS_READY;
+    const nextValueStatus = exactKeys.has(tokenValue)
+      ? ACCOUNT_TOKEN_VALUE_STATUS_READY
+      : ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING;
 
-    const byToken = existing.find((row) => (
-      row.token === tokenValue
-      && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
-    ));
+    const byToken = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY
+      ? existing.find((row) => row.token === tokenValue && isReadyAccountToken(row))
+      : undefined;
+    // 完整 Key 已经认领的记录（包括本次补全和新建的记录），不再参加掩码匹配。
     const maskedMatches = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-      ? existing.filter((row) => matchesMaskedUpstream(row, upstream, tokenName))
+      ? existing.filter((row) => !exactKeys.has(row.token) && matchesMaskedUpstream(row, upstream, tokenName))
       : [];
     const readyMatches = maskedMatches.filter(isReadyAccountToken);
     const readyMaskedMatch = readyMatches.length === 1 ? readyMatches[0] : null;
@@ -542,8 +557,8 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       if (!redundant) continue;
     }
     // 同一本地令牌可能同时匹配带分组和省略分组的记录。先反查，再应用任一记录的状态。
-    if (readyMaskedMatch && upstreamTokens.some((item, other) => other !== position
-      && matchesMaskedUpstream(readyMaskedMatch, item, normalizeTokenName(item.name, index)))) continue;
+    if (readyMaskedMatch && masked.some((other) => other !== entry
+      && matchesMaskedUpstream(readyMaskedMatch, other.upstream, normalizeTokenName(other.upstream.name, index)))) continue;
     const ready = byToken ?? readyMaskedMatch;
     if (ready) {
       const updates = {
