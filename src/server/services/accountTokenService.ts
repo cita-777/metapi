@@ -48,10 +48,11 @@ export function externalAccountTokenSource(source: string | null | undefined, pr
   return source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE ? 'sync' : source;
 }
 
-// 上游省略分组时，名称推断出的分组不能用来排除或选中候选。暂停和恢复都要求唯一匹配。
+// 省略分组或完全打码的上游项不能直接排除。暂停和恢复都要求唯一匹配。
 function matchesMaskedUpstream(local: AccountTokenRow, upstream: UpstreamApiToken, name: string) {
-  return local.name === name && matchesMaskedTokenValue(local.token, upstream.key)
-    && (!upstream.tokenGroup?.trim() || sameTokenGroup(local.tokenGroup, local.name, upstream.tokenGroup, name));
+  return local.name === name && (!hasVisibleTokenPart(upstream.key) || matchesMaskedTokenValue(local.token, upstream.key))
+    && (!upstream.tokenGroup?.trim() || (isMaskedPendingAccountToken(local) && !local.tokenGroup?.trim())
+      || sameTokenGroup(local.tokenGroup, local.name, upstream.tokenGroup, name));
 }
 
 function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToken) {
@@ -111,24 +112,34 @@ function normalizeMaskedTokenForCompare(token: string | null | undefined): strin
   return normalizeTokenForDisplay(token).replace(/•/g, '*');
 }
 
+function hasVisibleTokenPart(token: string) {
+  return /[^*]/.test(normalizeMaskedTokenForCompare(token).replace(/^sk-/i, ''));
+}
+
 function matchesMaskedTokenValue(
-  fullToken: string | null | undefined,
+  token: string | null | undefined,
   maskedToken: string | null | undefined,
 ): boolean {
-  const normalizedFull = normalizeTokenForDisplay(fullToken);
+  const value = normalizeMaskedTokenForCompare(token);
   const normalizedMasked = normalizeMaskedTokenForCompare(maskedToken);
-  if (!normalizedFull || !normalizedMasked) return false;
+  if (!value || !normalizedMasked) return false;
 
   const firstMaskIndex = normalizedMasked.indexOf('*');
-  if (firstMaskIndex < 0) return normalizedFull === normalizedMasked;
+  if (firstMaskIndex < 0) return value === normalizedMasked;
   const lastMaskIndex = normalizedMasked.lastIndexOf('*');
 
   const prefix = normalizedMasked.slice(0, firstMaskIndex);
   const suffix = normalizedMasked.slice(lastMaskIndex + 1);
   const visiblePrefix = prefix.replace(/^sk-/i, '');
   if (!visiblePrefix && !suffix) return false;
-  if (normalizedFull.length < prefix.length + suffix.length) return false;
-  return normalizedFull.startsWith(prefix) && normalizedFull.endsWith(suffix);
+  // 两边都打码时，星号个数不代表被隐藏的长度。只有可见部分冲突才能排除待补全项。
+  if (value.includes('*')) {
+    const localPrefix = value.slice(0, value.indexOf('*'));
+    const localSuffix = value.slice(value.lastIndexOf('*') + 1);
+    return (prefix.startsWith(localPrefix) || localPrefix.startsWith(prefix))
+      && (suffix.endsWith(localSuffix) || localSuffix.endsWith(suffix));
+  }
+  return value.length >= prefix.length + suffix.length && value.startsWith(prefix) && value.endsWith(suffix);
 }
 
 // 单 Key 查询没有名称和分组，不能靠自动生成的名称认领占位，或把同一个 Key 当成无限制的新令牌。
@@ -137,8 +148,7 @@ function mayAlreadyHaveToken(rows: AccountTokenRow[], key: string): boolean {
   const full = normalizeTokenForDisplay(key);
   return rows.some((row) => {
     if (isReadyAccountToken(row)) return normalizeTokenForDisplay(row.token) === full;
-    const mask = normalizeMaskedTokenForCompare(row.token);
-    return !/[^*]/.test(mask.replace(/^sk-/i, '')) || matchesMaskedTokenValue(full, mask);
+    return !hasVisibleTokenPart(row.token) || matchesMaskedTokenValue(full, row.token);
   });
 }
 
@@ -159,7 +169,7 @@ function createPendingTokenMatcher(existing: AccountTokenRow[], upstreamTokens: 
   const readyValues = new Set(existing.filter(isReadyAccountToken).map((row) => normalizeTokenForDisplay(row.token)));
   const claimed = new Set<number>();
   const visiblyMatches = (value: string, maskedToken: string) => (isMaskedTokenValue(value)
-    ? /[^*]/.test(normalizeMaskedTokenForCompare(value).replace(/^sk-/i, ''))
+    ? hasVisibleTokenPart(value)
       && normalizeMaskedTokenForCompare(value) === normalizeMaskedTokenForCompare(maskedToken)
     : matchesMaskedTokenValue(value, maskedToken));
   const unrestricted = JSON.stringify([false, null]);
@@ -551,7 +561,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       ? existing.find((row) => normalizeTokenForDisplay(row.token) === comparisonKey && isReadyAccountToken(row))
       : undefined;
     // 完整 Key 已经认领的记录（包括本次补全和新建的记录），不再参加掩码匹配。
-    const maskedMatches = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
+    const maskedMatches = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING && hasVisibleTokenPart(tokenValue)
       ? existing.filter((row) => !exactKeys.has(normalizeTokenForDisplay(row.token)) && matchesMaskedUpstream(row, upstream, tokenName))
       : [];
     const readyMatches = maskedMatches.filter(isReadyAccountToken);
@@ -559,7 +569,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     const placeholder = maskedMatches.find(isMaskedPendingAccountToken);
     if (placeholder && readyMatches.length > 0) {
       // 待补全项也可能是这次上报的令牌。只有明确同组且无需改变可用性时，才清理没有独立策略的重复占位。
-      const redundant = maskedMatches.length === 2 && explicitGroup && readyMaskedMatch?.enabled
+      const redundant = maskedMatches.length === 2 && explicitGroup && placeholder.tokenGroup?.trim() === explicitGroup && readyMaskedMatch?.enabled
         && upstream.enabled === true && !upstream.unavailableReason && !upstream.availabilityInferred
         && placeholder.source === 'sync' && !placeholder.modelAllowlist
         && normalizeMaskedTokenForCompare(placeholder.token) === normalizeMaskedTokenForCompare(tokenValue);

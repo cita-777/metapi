@@ -158,12 +158,15 @@ describe('账号令牌的身份和默认选择', () => {
     expect((await readOwner()).apiToken).toBe(secret);
   });
 
-  it.each(['过期项在前', '启用项在前'])('上游两条掩码都匹配唯一默认令牌时保持启用和默认选择（%s）', async (order) => {
+  it.each([
+    ['过期项在前', '过期项'], ['启用项在前', '过期项'],
+    ['过期项在前', '启用项'], ['启用项在前', '启用项'],
+  ])('上游两条掩码都匹配唯一默认令牌时保持启用和默认选择（%s，%s省略分组）', async (order, missing) => {
     await service.setAdminDefaultToken(target);
     await service.maintainAccountTokens({ ids: [16], action: 'disable' });
     const masked = { name: 'chosen', key: 'sk-tes***88d1' };
-    const enabled = { ...masked, enabled: true, tokenGroup: 'paid' };
-    const expired = { ...masked, enabled: false, unavailableReason: 'expired' };
+    const enabled = { ...masked, enabled: true, tokenGroup: missing === '启用项' ? undefined : 'paid' };
+    const expired = { ...masked, enabled: false, unavailableReason: 'expired', tokenGroup: missing === '过期项' ? undefined : 'paid' };
     upstream.getApiTokens.mockResolvedValueOnce(order === '过期项在前' ? [expired, enabled] : [enabled, expired]);
 
     expect(await service.syncAdminAccountTokens(owner)).toMatchObject({
@@ -172,6 +175,15 @@ describe('账号令牌的身份和默认选择', () => {
     expect((await service.listAdminAccountTokens())[1]).toMatchObject({
       id: 17, tokenGroup: 'paid', enabled: true, isDefault: true,
     });
+    expect((await readOwner()).apiToken).toBe(secret);
+  });
+
+  it.each([true, false])('省略分组且完全打码的上游项也不能排除，保留默认令牌（过期项在前 %s）', async (expiredFirst) => {
+    await service.setAdminDefaultToken(target);
+    const expired = { name: 'chosen', key: 'sk-tes***88d1', tokenGroup: 'paid', enabled: false, unavailableReason: 'expired' };
+    const hidden = { name: 'chosen', key: 'sk-***', enabled: true };
+    upstream.getApiTokens.mockResolvedValueOnce(expiredFirst ? [expired, hidden] : [hidden, expired]);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ defaultTokenId: 17 });
     expect((await readOwner()).apiToken).toBe(secret);
   });
 
@@ -198,6 +210,33 @@ describe('账号令牌的身份和默认选择', () => {
     expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ updated: 1, defaultTokenId: null });
     expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created: 0, updated: 0, defaultTokenId: null });
     expect(await candidates()).toMatchObject([{ id: 17, enabled: false, source: 'sync_unavailable' }, pending]);
+  });
+
+  it.each([
+    { token: 'sk-tes***d1', group: 'paid', ambiguous: true },
+    { token: 'test-S•••d1', group: 'paid', ambiguous: true },
+    { token: 'sk-te***-88d1', group: 'paid', ambiguous: true },
+    { token: 'sk-***', group: 'paid', ambiguous: true },
+    { token: 'sk-tes***88d1', group: undefined, ambiguous: true },
+    { token: 'sk-tes***d1', group: 'trial', ambiguous: false },
+    { token: 'sk-tex***d1', group: 'paid', ambiguous: false },
+    { token: 'sk-tes***d2', group: 'paid', ambiguous: false },
+  ])('导入的待补全项与上游过期掩码按可见前后缀和分组排除歧义（%#）', async ({ token, group, ambiguous }) => {
+    await service.setAdminDefaultToken(target);
+    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    const pending = await service.saveAdminAccountToken({
+      ...owner, token, name: 'chosen', group, enabled: false, modelAllowlist: ['limited'],
+    });
+    upstream.getApiTokens.mockResolvedValueOnce([
+      { name: 'chosen', key: 'test**********88d1', tokenGroup: 'paid', unavailableReason: 'expired', enabled: false },
+    ]);
+
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created: 0, defaultTokenId: ambiguous ? 17 : null });
+    const tokens = await service.listAdminAccountTokens();
+    expect(tokens.find((row) => row.id === 17)).toMatchObject({ enabled: ambiguous, isDefault: ambiguous });
+    expect((await readOwner()).apiToken).toBe(ambiguous ? secret : null);
+    expect(tokens.find((row) => row.id === pending.id))
+      .toMatchObject({ enabled: false, valueStatus: 'masked_pending', modelAllowlist: ['limited'] });
   });
 
   it('同组的待补全项也能造成歧义，保留默认令牌和待补全项上的模型限制', async () => {
