@@ -6,11 +6,15 @@ type Result = BackgroundTaskSnapshot['result'];
 
 // 面板令牌可嵌在任意报错文本中，不能只对整段文字做等值校验。
 const credentialValue = /nap_[0-9A-Za-z]{43}|\b(?:bearer|basic)\s+\S|\b(?:sk-|sess-|eyJ[\w-]+\.|AIza)[\w.-]+/i;
-const credentialAssignment = /(?:auth|key|token|password|passwd|secret|cookie|session|credential|密钥|令牌)[\w-]{0,32}(?: (?:id|header|value))?['"]?\s*[:=：]/i;
+const credentialAssignment = /(?:\b(?:auth(?:orization)?|(?:api)?key|(?:access|refresh|auth|jwt)?token|jwt|password|passwd|secret|cookie|session(?:[- ]?id)?|credentials?)(?:[- ]?(?:header|value))?|密钥|令牌)['"]?\s*[:=：]/i;
 const diagnosticPayload = /:\/\/|failed query:|params:/i;
 
 function isSensitiveText(text: string): boolean {
-  return credentialValue.test(text) || credentialAssignment.test(text) || diagnosticPayload.test(text);
+  if (credentialValue.test(text) || diagnosticPayload.test(text)) return true;
+  if (!/[:=：]/.test(text)) return false;
+  // 先按完整词匹配大小写混用的头，再拆驼峰字段，避免误遮 tokenId、syncedTokenCount 和 Unauthorized。
+  const words = text.replaceAll('_', ' ');
+  return credentialAssignment.test(words) || credentialAssignment.test(words.replace(/(?<=[a-z0-9])(?=[A-Z])/g, ' '));
 }
 
 export function taskDisplayText(text: string): string {
@@ -32,7 +36,7 @@ function isPrivateField(key: string, value: unknown): boolean {
   if (Array.isArray(value) && /(?:token|key|credential)ids$/i.test(name) && value.every(Number.isSafeInteger)) return false;
   if (typeof value === 'string' && /(?:token|key|credential)(?:status|state|type)$/i.test(name)) return false;
   return isCredentialHeader(key)
-    || /(?:passwd|password|cookie|authorization|authheader|session|token|secret|key|credential)/i.test(name)
+    || /(?:passwd|password|cookie|authorization|authheader|session|token|jwt|secret|key|credential)/i.test(name)
     || /(?:headers|url|body|params|extraconfig)$/i.test(name);
 }
 

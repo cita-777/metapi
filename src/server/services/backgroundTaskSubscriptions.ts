@@ -15,7 +15,8 @@ export type BackgroundTaskSubscriptionOptions = BackgroundTaskCursor & {
 };
 
 type Observer = {
-  push: (snapshot: BackgroundTask, previousLogSeq?: number) => void;
+  initialLogSeq?: number;
+  push: (snapshot: BackgroundTask) => void;
   close: () => void;
 };
 
@@ -45,7 +46,11 @@ export class BackgroundTaskSubscriptions {
 
   publish(task: BackgroundTask, previousLogSeq?: number) {
     const listeners = this.listeners.get(task.id);
-    if (listeners) for (const observer of [...listeners]) observer.push(task, previousLogSeq);
+    if (!listeners) return;
+    const observers = [...listeners];
+    // 旧监听可能同步追加下一条日志，必须在调用它之前固定所有正在读初值的订阅的起点。
+    for (const observer of observers) observer.initialLogSeq ??= previousLogSeq;
+    for (const observer of observers) observer.push(task);
   }
 
   shutdown() {
@@ -73,7 +78,6 @@ export class BackgroundTaskSubscriptions {
     let closed = false;
     let busy = true;
     let revision = 0;
-    let initialLogSeq: number | undefined;
     let progress: BackgroundTask | undefined;
     let terminal: BackgroundTask | null | undefined;
 
@@ -95,7 +99,7 @@ export class BackgroundTaskSubscriptions {
         const current = progress ?? terminal ?? null;
         progress = undefined;
         if (current) revision = current.revision;
-        const delivery = deliver(() => listener(current, initialLogSeq ?? 0));
+        const delivery = deliver(() => listener(current, observer.initialLogSeq ?? 0));
         if (delivery) await delivery;
         if (!current || isTerminalBackgroundTask(current.status)) close();
       }
@@ -104,9 +108,8 @@ export class BackgroundTaskSubscriptions {
 
     const observer: Observer = {
       close,
-      push(task, previousLogSeq) {
+      push(task) {
         if (closed || terminal !== undefined || task.revision <= (progress?.revision ?? revision)) return;
-        initialLogSeq ??= previousLogSeq;
         if (isTerminalBackgroundTask(task.status)) {
           // 初值尚未交付时，直接用终态补齐日志，无需先发过期的运行中快照。
           if (!revision) progress = undefined;
@@ -128,8 +131,7 @@ export class BackgroundTaskSubscriptions {
       close();
       throw error;
     }
-    // 若读取初值时发生了提交，注册时的日志游标来自第一笔提交之前的快照。
-    initialLogSeq ??= current?.lastLogSeq ?? 0;
+    observer.initialLogSeq ??= current?.lastLogSeq ?? 0;
     if (current) observer.push(current);
     else if (!progress && !terminal) terminal = null;
     void drain();

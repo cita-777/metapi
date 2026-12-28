@@ -35,7 +35,8 @@ export const backgroundTaskSnapshotSchema = z.strictObject({
   (task.status === 'pending') === (task.startedAt === null)
   && isTerminalBackgroundTask(task.status) === (task.finishedAt !== null)
   && (task.status === 'failed') === (task.error !== null)
-  && (task.status === 'succeeded' || (task.result === null && task.warning === null))
+  && (task.status === 'succeeded' || task.warning === null)
+  && (task.status === 'succeeded' || task.result === null || (task.status === 'failed' && typeof task.result === 'object'))
   && (task.firstLogSeq === null ? task.lastLogSeq === 0 : task.firstLogSeq <= task.lastLogSeq)
   && task.logsTruncated === ((task.firstLogSeq ?? 0) > 1)
 ));

@@ -45,6 +45,47 @@ afterEach(() => {
 });
 
 describe('后台任务的终态', () => {
+  it('批量任务失败时保留脱敏的已提交结果，照常写错误事件并发送失败通知', async () => {
+    const taskResult = {
+      saved: 1, results: [{ accountId: 7, status: 'saved', jwt: 'private-cookie', apiKey: 'private-key' }],
+      detail: 'access_token=private-token',
+    };
+    const failure = Object.assign(new Error('后续探测中断'), { taskResult });
+    const { task } = startBackgroundTask(options, async () => { throw failure; });
+    const observed = vi.fn();
+    subscribeToBackgroundTask(task.id, observed);
+    const finished = await waitForBackgroundTaskCompletion(task.id);
+    taskResult.results[0].accountId = 8;
+    const expected = {
+      saved: 1, results: [{ accountId: 7, status: 'saved' }], detail: '敏感内容已隐藏',
+    };
+    expect(finished).toMatchObject({ status: 'failed', error: failure.message, warning: null });
+    expect(finished?.result).toEqual(expected);
+    expect(observed).toHaveBeenCalledTimes(2);
+    const event = observed.mock.lastCall![0];
+    expect(backgroundTaskEventSchema.parse(event)).toMatchObject({
+      type: 'snapshot', snapshot: { status: 'failed', error: failure.message, result: expected },
+    });
+    for (const patch of [{ warning: '提示' }, { result: '非结构化内容' }, { status: 'running', finishedAt: null, error: null }]) {
+      expect(backgroundTaskEventSchema.safeParse({ ...event, snapshot: { ...event.snapshot, ...patch } }).success).toBe(false);
+    }
+    expect(record.mock.calls.map(([row]) => row.level)).toEqual(['info', 'error']);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('测试任务 失败', finished?.message, 'error');
+    expect(JSON.stringify([observed.mock.calls, record.mock.calls, notify.mock.calls])).not.toContain('private-');
+    expect(subscriberCount()).toBe(0);
+    expect(getRunningTaskByDedupeKey(options.dedupeKey)).toBeNull();
+  });
+
+  it('失败任务不执行 taskResult 访问器，也不会因读取结果失败而卡在运行中', async () => {
+    const getter = vi.fn(() => { throw new Error('无法读取'); });
+    const failure = Object.defineProperty(new Error('探测失败'), 'taskResult', { get: getter });
+    const { task } = startBackgroundTask(options, async () => { throw failure; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBackgroundTask(task.id)).toMatchObject({ status: 'failed', error: '探测失败', result: null });
+    expect(getter).not.toHaveBeenCalled();
+    expect(getRunningTaskByDedupeKey(options.dedupeKey)).toBeNull();
+  });
+
   it('成功通知抛错后仍保留成功结果，只记一次完成事件', async () => {
     notify.mockRejectedValueOnce(new Error('notification unavailable'));
     const { task } = startBackgroundTask({ ...options, notifyOnSuccess: true }, async () => ({ saved: true }));
@@ -408,6 +449,31 @@ describe('可展示的任务数据', () => {
 describe('后台任务的敏感值和异常边界', () => {
   const panelToken = `nap_${'aB7'.repeat(14)}X`;
 
+  it('隐藏 JWT 字段、凭据赋值和请求头，嵌套结果与各展示出口保持一致', async () => {
+    const { task } = startBackgroundTask({
+      ...options, warningMessage: 'jwt: private-warning', notifyOnSuccess: true,
+    }, async () => ({
+      details: [{ jwt: 'private-cookie', JWT: 'private-session', text: 'jwt=private-text', tokenId: 9 }],
+    }));
+    const received = vi.fn();
+    subscribeToBackgroundTask(task.id, received);
+    const inputs = [
+      'jwt=private-cookie', 'JWT: private-header', 'jwt_token=private-token', 'token=private-token',
+      'access_token=private-access', 'refreshToken=private-refresh', 'api_key=private-key',
+      'Authorization: Bearer private-header', 'AuThOrIzAtIoN: private-header', 'jWt=private-cookie',
+      'Cookie: private-header', 'Bearer private-token', 'clientSecret=private-value', 'session_id=private-session',
+      'sk-private-key', panelToken, 'password=private-password', 'passwd=private-passwd', 'secret=private-secret',
+    ];
+    for (const text of inputs) appendBackgroundTaskLog(task.id, text);
+    const finished = await waitForBackgroundTaskCompletion(task.id);
+    expect(finished?.logs.map(log => log.message)).toEqual(inputs.map(() => '敏感内容已隐藏'));
+    expect(finished?.result).toEqual({ details: [{ tokenId: 9, text: '敏感内容已隐藏' }] });
+    expect(finished?.warning).toBe('敏感内容已隐藏');
+    expect(record).toHaveBeenLastCalledWith(expect.objectContaining({ message: '敏感内容已隐藏', level: 'warning' }));
+    expect(notify).toHaveBeenCalledExactlyOnceWith('测试任务 部分完成', '敏感内容已隐藏', 'warning');
+    expect(JSON.stringify(received.mock.calls)).not.toContain('private-');
+  });
+
   it('在任务、订阅、事件和通知中清除面板令牌、口令和嵌套凭据，保留安全统计', async () => {
     const counts = {
       tokenId: 9, defaultTokenId: null, pendingTokenIds: [8, 9], apiKeyId: 4,
@@ -608,6 +674,33 @@ describe('异步任务订阅', () => {
 });
 
 describe('日志游标与旧订阅接口', () => {
+  it.each(['running', 'succeeded'])('初读返回 %s，旧监听重入发布第二条及终态时，新监听仍按序收到两条', async status => {
+    const { task } = startBackgroundTask(options, async () => true);
+    const running = getBackgroundTask(task.id)!;
+    appendBackgroundTaskLog(task.id, '第一条');
+    const first = getBackgroundTask(task.id)!;
+    appendBackgroundTaskLog(task.id, '第二条');
+    const second = getBackgroundTask(task.id)!;
+    const finished = (await waitForBackgroundTaskCompletion(task.id))!;
+    let readingNewSubscriber = false;
+    const source = new BackgroundTaskSubscriptions(() => {
+      if (!readingNewSubscriber) return running;
+      source.publish(first, running.lastLogSeq);
+      return status === 'running' ? running : finished;
+    });
+    source.subscribeLogs(task.id, entry => {
+      if (entry.seq === 1) {
+        source.publish(second, first.lastLogSeq);
+        source.publish(finished, second.lastLogSeq);
+      }
+    });
+    readingNewSubscriber = true;
+    const received: number[] = [];
+    source.subscribeLogs(task.id, entry => received.push(entry.seq));
+    expect(received).toEqual([1, 2]);
+    expect(source.size).toBe(0);
+  });
+
   it('运行中尚无日志，版本相同但日志游标超前时仍纠正快照', () => {
     const { task } = startBackgroundTask(options, async () => true);
     const received = vi.fn();

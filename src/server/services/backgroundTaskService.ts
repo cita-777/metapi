@@ -147,6 +147,19 @@ async function notifyTask(level: EventLevel, title: string, task: BackgroundTask
   console.warn(`[BackgroundTask] 任务 ${task.id} 的通知投递失败`);
 }
 
+// 批量任务失败时可显式附带已提交的结果。只读自有数据属性，避免执行异常对象上的访问器。
+function readFailureResult(error: unknown): unknown {
+  if (!error || typeof error !== 'object') return null;
+  try {
+    const result: unknown = Object.getOwnPropertyDescriptor(error, 'taskResult')?.value;
+    if (!result || typeof result !== 'object') return null;
+    const prototype = Object.getPrototypeOf(result);
+    return Array.isArray(result) || prototype === Object.prototype || prototype === null ? result : null;
+  } catch {
+    return null;
+  }
+}
+
 async function runTask(initialTask: BackgroundTask, options: BackgroundTaskStartOptions, runner: () => Promise<unknown>) {
   const { id, title } = initialTask;
   commitTaskUpdate(id, { status: 'running', startedAt: nowIso(), message: `${title} 正在执行` });
@@ -157,6 +170,7 @@ async function runTask(initialTask: BackgroundTask, options: BackgroundTaskStart
     result = await runner();
   } catch (cause) {
     error = taskErrorText(cause);
+    result = readFailureResult(cause);
   }
 
   const current = tasks.get(id);
