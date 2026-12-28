@@ -49,20 +49,18 @@ export function externalAccountTokenSource(source: string | null | undefined, pr
 }
 
 // 上游省略分组时，名称推断出的分组不能用来排除或选中候选。暂停和恢复都要求唯一匹配。
-function matchesMaskedUpstream(local: AccountTokenRow, upstream: UpstreamApiToken, name = upstream.name?.trim()) {
+function matchesMaskedUpstream(local: AccountTokenRow, upstream: UpstreamApiToken, name: string) {
   return local.name === name && matchesMaskedTokenValue(local.token, upstream.key)
     && (!upstream.tokenGroup?.trim() || sameTokenGroup(local.tokenGroup, local.name, upstream.tokenGroup, name));
 }
 
-function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToken, list: UpstreamApiToken[]) {
+function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToken) {
   const paused = local.source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE && local.enabled === false;
   if (!paused && !(upstream.unavailableReason && local.enabled === true)) {
     return { enabled: local.enabled === true, source: 'sync' };
   }
   const unavailable = { enabled: false, source: ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE };
   if (upstream.unavailableReason || upstream.enabled !== true || upstream.availabilityInferred) return unavailable;
-  // 不把多个上游候选中某一项的可用状态分给另一项。
-  if (isMaskedTokenValue(upstream.key) && list.filter((item) => matchesMaskedUpstream(local, item)).length !== 1) return unavailable;
   return { enabled: true, source: 'sync' };
 }
 
@@ -510,7 +508,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
   const pendingTokenIds: number[] = [];
   let index = existing.length + 1;
 
-  for (const upstream of upstreamTokens) {
+  for (const [position, upstream] of upstreamTokens.entries()) {
     const tokenValue = normalizeTokenValue(upstream.key);
     if (!tokenValue) continue;
     // 旧面板未声明名称时适配器可能已填入 default 或 token-N。这类默认值不是所属分组的凭据。
@@ -538,6 +536,9 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     const readyMaskedMatch = matchingReadyByMaskedValue.length === 1
       ? matchingReadyByMaskedValue[0]
       : null;
+    // 同一本地令牌可能同时匹配带分组和省略分组的记录。先反查，再应用任一记录的状态。
+    if (readyMaskedMatch && upstreamTokens.some((item, other) => other !== position
+      && matchesMaskedUpstream(readyMaskedMatch, item, normalizeTokenName(item.name, index)))) continue;
     const ready = byToken ?? readyMaskedMatch;
     if (ready) {
       const staleMaskedPlaceholders = readyMaskedMatch ? existing.filter((row) => (
@@ -552,7 +553,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
         ...(upstream.name?.trim() ? { name: tokenName } : {}),
         ...(upstream.tokenGroup?.trim() || (!ready.tokenGroup && upstream.name?.trim()) ? { tokenGroup } : {}),
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
-        ...syncedReadyTokenState(ready, upstream, upstreamTokens),
+        ...syncedReadyTokenState(ready, upstream),
         updatedAt: now,
       };
       await database.update(schema.accountTokens).set(updates).where(eq(schema.accountTokens.id, ready.id)).run();

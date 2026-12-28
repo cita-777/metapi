@@ -122,10 +122,49 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       siteId: site.id, accessToken: 'fixture-session', balance: 10, extraConfig,
     }).returning().get();
     const result = await checkinAccount(account.id);
+    if (!('status' in result)) throw new Error('预设签到缺少状态回执');
     const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
     const updated = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     return { account, result, log, updated };
   }
+
+  it.each(['查询状态', '已提交'])('批次%s时关闭自动签到，随后加入的手动调用只在批次未提交时继续', async (stage) => {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture-session', checkinEnabled: true,
+    }).returning().get();
+    const beforeClaim = stage === '查询状态';
+    const held = new Promise<ServerResponse>((resolve) => {
+      if (beforeClaim) statusReply = resolve;
+      else claimReply = resolve;
+    });
+    const batch = checkinAccount(account.id, { trigger: 'batch', scheduleMode: 'cron', skipEvent: true });
+    const response = await held;
+    statusReply = (reply) => json(reply, baseStatus);
+    if (!beforeClaim) claimReply = (reply) => envelope(reply, 503, {});
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    const first = checkinAccount(account.id, { trigger: 'manual', scheduleMode: 'cron' });
+    const second = checkinAccount(account.id);
+    if (beforeClaim) json(response, baseStatus);
+    else envelope(response, 503, {});
+
+    const [automatic, manual, joined] = await Promise.all([batch, first, second]);
+    expect(automatic).toMatchObject({ status: beforeClaim ? 'skipped' : 'failed' });
+    expect(manual).toMatchObject(beforeClaim ? { status: 'success', reward: '5.75' } : automatic);
+    expect(joined).toEqual(manual);
+    expect(requests.map(({ path }) => path)).toEqual(beforeClaim
+      ? [statusPath, statusPath, claimPath, balancePath] : [statusPath, claimPath, statusPath]);
+    const logs = await db.select().from(schema.checkinLogs)
+      .where(eq(schema.checkinLogs.accountId, account.id)).orderBy(schema.checkinLogs.id).all();
+    expect(logs.map(({ status }) => status)).toEqual(beforeClaim ? ['skipped', 'success'] : ['failed']);
+    expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, account.id)).all())
+      .toMatchObject([{ title: beforeClaim ? '签到成功' : '签到失败' }]);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ checkinEnabled: false, identityRevision: account.identityRevision });
+  });
 
   it.each(['健康状态', '签到时间'])('%s写入失败时回滚账号，保留一次领取的回执和事件', async (step) => {
     const { db, schema } = database;

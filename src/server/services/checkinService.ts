@@ -167,6 +167,15 @@ type CheckinOptions = {
   scheduleMode?: 'cron' | 'interval';
   trigger?: 'manual' | 'batch';
 };
+function checkinTrigger(options?: CheckinOptions) {
+  // 旧调用只传 scheduleMode 表示定时任务，单连接路由显式声明手动触发。
+  return options?.trigger ?? (options?.scheduleMode ? 'batch' : 'manual');
+}
+type CheckinAttempt = {
+  trigger: 'manual' | 'batch';
+  scheduleMode?: CheckinOptions['scheduleMode'];
+  batchOptedOut?: boolean;
+};
 type CheckinReceipt = CheckinResult & {
   status: CheckinOutcome['status'];
   skipped?: boolean;
@@ -181,6 +190,7 @@ type AccountCheckinEvent = {
 };
 type CheckinTask = Promise<{
   receipt: CheckinReceipt;
+  batchOptedOut?: boolean;
   deferredEvent?: AccountCheckinEvent;
   eventWrite?: Promise<void>;
 }>;
@@ -197,15 +207,13 @@ async function readClaimContext(
   site: CheckinSiteRecord,
   accessToken: string,
   accountProxyUrl: string | null,
-  options?: CheckinOptions,
+  attempt: CheckinAttempt,
 ) {
   const authorized = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
     .where(and(eq(schema.accounts.id, account.id), eq(schema.sites.id, site.id))).get();
   const latest: CheckinSiteRecord | undefined = authorized?.sites;
   const credential: CheckinAccountRecord | undefined = authorized?.accounts;
-  // 旧调用只传 scheduleMode 表示定时任务，单连接路由显式声明手动触发。
-  const trigger = options?.trigger ?? (options?.scheduleMode ? 'batch' : 'manual');
   if (!latest || latest.status === 'disabled' || !matchesSiteSnapshot(latest, site)
     || latest.checkinPreset !== site.checkinPreset || latest.proxyUrl !== site.proxyUrl
     || latest.useSystemProxy !== site.useSystemProxy || latest.customHeaders !== site.customHeaders
@@ -213,9 +221,12 @@ async function readClaimContext(
     || !credential || credential.identityRevision !== account.identityRevision
     || credential.status === 'disabled' || !hasCheckinSession(credential)
     || credential.accessToken !== accessToken
-    || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl
-    // 批量签到始终遵守自动签到开关。手动签到只在读取期间由开转关时中止。
-    || ((trigger === 'batch' || account.checkinEnabled) && !credential.checkinEnabled)) return null;
+    || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl) return null;
+  // 只有提交前的开关检查能确认批次未领取，不能从失败或跳过的回执推断。
+  if (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled)) {
+    attempt.batchOptedOut = attempt.trigger === 'batch';
+    return null;
+  }
   return { site: latest, account: credential };
 }
 
@@ -225,12 +236,12 @@ async function runBoundCheckin(
   site: CheckinSiteRecord,
   adapter: PlatformAdapter,
   bound: BoundCheckin,
-  options?: CheckinOptions,
+  attempt: CheckinAttempt,
 ) {
   const { userId } = bound;
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
   const canSubmitClaim = async () => {
-    const current = await readClaimContext(account, site, account.accessToken, accountProxyUrl, options);
+    const current = await readClaimContext(account, site, account.accessToken, accountProxyUrl, attempt);
     return !!current && readBoundPlatformUserId(current.account.extraConfig) === userId
       && bound.reserveClaim();
   };
@@ -269,7 +280,7 @@ async function resolvePresetOutcome(
   account: CheckinAccountRecord,
   site: CheckinSiteRecord,
   platform: string,
-  options?: CheckinOptions,
+  attempt: CheckinAttempt,
 ): Promise<CheckinOutcome> {
   let setting = site.checkinPreset;
   let execution: PresetExecution | { kind: 'preset_pending'; message: string };
@@ -348,7 +359,7 @@ async function resolvePresetOutcome(
         refreshSession,
         async canSubmitClaim() {
           if (sessionConflict) return false;
-          const context = await readClaimContext(account, site, currentAccount.accessToken, accountProxyUrl, options);
+          const context = await readClaimContext(account, site, currentAccount.accessToken, accountProxyUrl, attempt);
           if (!context) return false;
           const { site: latest } = context;
           if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
@@ -415,7 +426,7 @@ async function resolvePresetOutcome(
     refreshedBalance: 'refreshedBalance' in execution ? execution.refreshedBalance : undefined,
     // Preset balance reads are origin-pinned; do not use legacy refresh or reward heuristics.
     refreshBalance: false,
-    advanceLastCheckinAt: kind === 'claimed' || (kind === 'already_claimed' && options?.scheduleMode !== 'interval'),
+    advanceLastCheckinAt: kind === 'claimed' || (kind === 'already_claimed' && attempt.scheduleMode !== 'interval'),
     inferReward: false,
     updateLegacyAccount: false,
   };
@@ -454,7 +465,11 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   if (account.status === 'disabled' || (options?.trigger === 'batch' && account.checkinEnabled === false)) {
     return { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' };
   }
-  const completed = await checkinOnce(account, site, options);
+  let completed = await checkinOnce(account, site, options);
+  // 关闭自动签到后才发起的手动调用仍有资格。批次释放锁后，按调用时的身份共用一次新的状态读取和提交前复核。
+  if (completed.batchOptedOut && !account.checkinEnabled && checkinTrigger(options) === 'manual') {
+    completed = await checkinOnce(account, site, options);
+  }
   // 批次只记汇总。加入同一次领取的手动调用共用一条账号事件，沿用领取时的脱敏快照。
   if (!options?.skipEvent && completed.deferredEvent) {
     completed.eventWrite ??= writeAccountCheckinEvent(completed.deferredEvent);
@@ -563,6 +578,7 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
 
 async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions, boundCheckin?: BoundCheckin): CheckinTask {
   const accountId = account.id;
+  const attempt: CheckinAttempt = { trigger: checkinTrigger(options), scheduleMode: options?.scheduleMode };
   const { username, siteName } = checkinDisplayNames(account, site);
   const identitySnapshot = JSON.stringify({
     ...captureProxySourceSnapshot({ account, site, token: null }),
@@ -582,7 +598,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       if (!adapter.supportsCheckinPresets) {
         let result: CheckinResult;
         if (boundCheckin) {
-          result = await runBoundCheckin(account, site, adapter, boundCheckin, options);
+          result = await runBoundCheckin(account, site, adapter, boundCheckin, attempt);
         } else {
           ({ result, activeAccessToken } = await runLegacyCheckin(account, site, adapter));
         }
@@ -604,7 +620,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
           updateLegacyAccount: false,
         };
       } else {
-        outcome = await resolvePresetOutcome(account, site, adapter.platformName, options);
+        outcome = await resolvePresetOutcome(account, site, adapter.platformName, attempt);
       }
     }
   } catch (error) {
@@ -697,6 +713,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       ...(status === 'skipped' ? { skipped: true } : {}),
       ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
     },
+    batchOptedOut: attempt.batchOptedOut,
     deferredEvent: options?.skipEvent ? event : undefined,
   };
 }

@@ -85,6 +85,23 @@ describe('账号令牌的身份和默认选择', () => {
     expect((await service.listAdminAccountTokens())[1]).toMatchObject({ id: 17, tokenGroup: 'paid', enabled: true });
   });
 
+  it.each(['过期项在前', '启用项在前'])('上游两条掩码都匹配唯一默认令牌时保持启用和默认选择（%s）', async (order) => {
+    await service.setAdminDefaultToken(target);
+    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    const masked = { name: 'chosen', key: 'sk-tes***88d1' };
+    const enabled = { ...masked, enabled: true, tokenGroup: 'paid' };
+    const expired = { ...masked, enabled: false, unavailableReason: 'expired' };
+    upstream.getApiTokens.mockResolvedValueOnce(order === '过期项在前' ? [expired, enabled] : [enabled, expired]);
+
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({
+      status: 'synced', created: 0, updated: 0, maskedPending: 0, defaultTokenId: 17,
+    });
+    expect((await service.listAdminAccountTokens())[1]).toMatchObject({
+      id: 17, tokenGroup: 'paid', enabled: true, isDefault: true,
+    });
+    expect((await readOwner()).apiToken).toBe(secret);
+  });
+
   it('省略分组时不能按名称推断分组来挑选两个同名同掩码的完整令牌', async () => {
     const { db, schema } = database;
     await db.insert(schema.accountTokens).values({

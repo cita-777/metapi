@@ -200,6 +200,25 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toMatchObject([{ status: 'failed', message: expect.stringContaining('设置已变更') }]);
   });
 
+  it('自动签到被开关拦下后，后来的手动调用重新核对绑定身份并领取一次', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    ok(profile);
+    const status = deferNextFetch();
+    const batch = checkinAccount(account.id, { scheduleMode: 'cron', skipEvent: true });
+    await status.started;
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    readyToClaim();
+    ok({ reward: 2 });
+    ok(profile);
+    const manual = checkinAccount(account.id, { trigger: 'manual', scheduleMode: 'cron' });
+    status.respond(Response.json({ success: true, data: ready }));
+    expect(await batch).toMatchObject({ status: 'failed', message: expect.stringContaining('设置已变更') });
+    expect(await manual).toMatchObject({ status: 'success', reward: '2' });
+    expect(submitted()).toHaveLength(1);
+    expect(await account.logs()).toMatchObject([{ status: 'failed' }, { status: 'success', reward: '2' }]);
+  });
+
   it('冲突行使用通用签到状态，读取期间修改站点设置则不提交', async () => {
     const account = await fixture();
     const { db, schema } = database;
