@@ -32,7 +32,7 @@ Metapi 是 AI 中转站的中转站。用户把分散在 New API、Sub2API、官
 
 最常见的缺陷是走过的那条路径改对了，其他入口漏了。收尾前对照一遍，和这次改动无关的跳过：
 
-- **管理端只开发 V2g。** 代码在 `src/web/v2g`。`src/web` 下的 1.x 页面以安全修复为主，不加功能、不改界面，也不用跟着 V2g 同步。两套共用服务端和 `src/web/api.ts`，改接口时不能弄坏 1.x 还在用的部分。
+- **2.x 只交付 V2g。** 页面在 `src/web/v2g`。1.x 在独立维护分支修复。改管理接口时核对界面、外部脚本、演示和桌面端的调用。
 - **四种对话协议。** Chat Completions、Responses、Messages、Gemini，各有流式和非流式，Responses 还有 WebSocket。
 - **三种数据库。** SQLite、MySQL、PostgreSQL。
 - **三种运行方式。** Docker、服务器安装包、Electron 桌面端。
@@ -51,7 +51,7 @@ Metapi 是 AI 中转站的中转站。用户把分散在 New API、Sub2API、官
 | `src/server/db/` | 结构定义、迁移和三种方言的生成产物 |
 | `src/shared/` | 服务端和网页共用的契约与纯函数 |
 | `src/web/v2g/` | 2.x 管理端，界面开发都在这里 |
-| `src/web/` | 两套管理端共用的请求、会话和领域逻辑，以及只做安全修复的 1.x 页面 |
+| `src/web/` | 管理请求、会话、领域逻辑、共享组件与静态资源 |
 | `src/desktop/` | Electron 主进程 |
 
 分层的目的是让每种行为只有一个负责的地方。`npm run repo:drift-check` 会检查导入方向和重复的工具函数，报错信息里写了应该用哪个实现，不必提前记住。更细的文件放置规则见[项目结构](docs/project-structure.md)。

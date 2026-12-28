@@ -1005,6 +1005,40 @@ describe('站点的更多操作', () => {
     return within(panel);
   };
 
+  it('由站点选择连接时显示实时探测结果，不重复发送指定连接的测试', async () => {
+    const detail = { modelName: 'model-a', status: 'unsupported', latencyMs: 300, reason: 'sensitive upstream error' };
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const send = (event: string, data: unknown) =>
+      stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    server.on({
+      'GET /api/sites/:id/available-models': { models: ['model-a'] },
+      'GET /api/sites/:id/probe-stream': new Response(new ReadableStream<Uint8Array>({
+        start: (controller) => { stream = controller; },
+      })),
+    });
+    const panel = await testModels();
+    await chooseOption('使用的连接', '由站点选择，显示实时进度');
+    await panel.findByText('所选连接没有这个模型时，站点会测试该连接的第一个可用模型');
+    fireEvent.click(panel.getByRole('button', { name: '全部模型' }));
+    fireEvent.click(panel.getByRole('button', { name: '开始测试' }));
+    send('start', { modelsCount: 1 });
+    send('model', detail);
+    expect(await panel.findByText('已测试 1 / 1 个模型')).toBeTruthy();
+    const partial = within(await panel.findByRole('region', { name: '测试结果' }));
+    expect(partial.getByText('model-a')).toBeTruthy();
+    expect(partial.queryByText('sensitive upstream error')).toBeNull();
+    expect(panel.queryByRole('button', { name: '恢复 model-a' })).toBeNull();
+    send('complete', { success: true, details: [detail] });
+    stream.close();
+    expect(await panel.findByText('0 / 1 个可用')).toBeTruthy();
+    expect(panel.getByRole('button', { name: '恢复 model-a' })).toBeTruthy();
+    expect(panel.queryByText('sensitive upstream error')).toBeNull();
+    const requests = server.requests('GET /api/sites/:id/probe-stream');
+    expect(requests).toHaveLength(1);
+    expect(Object.fromEntries(requests[0]!.query)).toEqual({ scope: 'all', siteScope: 'ordinary' });
+    expect(server.requests('POST /api/sites/:id/probe-now')).toHaveLength(0);
+  });
+
   it('测试全部模型：写明哪些没有响应，恢复后从禁用模型里移除', async () => {
     server.on({
       'POST /api/sites/:id/probe-now': {

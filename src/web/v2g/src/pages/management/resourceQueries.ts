@@ -19,8 +19,8 @@ export function useSites(enabled = true) {
   return useDomainResource(['sites'], (signal) => api.getManagementSites({ signal }), { enabled });
 }
 
-export function useAccounts(enabled = true) {
-  return useDomainResource(['accounts'], (signal, context) => api.getManagementAccounts(context.forceRefresh, { signal }), { enabled });
+export function useAccounts(pollIntervalMs?: number) {
+  return useDomainResource(['accounts'], (signal, context) => api.getManagementAccounts(context.forceRefresh, { signal }), { pollIntervalMs });
 }
 
 /** 只有登录类连接在站点上有令牌，API Key 和 OAuth 连接没有。 */

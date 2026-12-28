@@ -1,7 +1,12 @@
 import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
+import { isRecord } from './valueHelpers.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
-import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, parseContract, type RecordQuery } from './domain/operationsContracts';
+import {
+  siteProbeDetailSchema, type SiteProbeDetail, siteProbeResultSchema, keySummarySchema,
+  runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema,
+  announcementItemSchema, webdavSchema, parseContract, type RecordQuery,
+} from './domain/operationsContracts';
 import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 import type { ProtocolRoutingMode, RouteDecision } from '../shared/tokenRouteContract';
@@ -67,7 +72,7 @@ async function request<T = any>(
   });
 }
 
-/** 两套管理端创建账号或令牌时都只提交一次。断线时无法判断上游是否已创建模型 Key。 */
+/** 创建账号或令牌时都只提交一次。断线时无法判断上游是否已创建模型 Key。 */
 function createAccountResource(url: string, data: Record<string, unknown>, options: ApiRequestOptions) {
   const attempt = request(url, { ...options, method: 'POST', body: JSON.stringify(data) });
   if (!data?.creationId) return attempt;
@@ -844,6 +849,40 @@ export const api = {
     siteId: number,
     requestOptions: ApiRequestOptions = {},
   ) => request(`/api/sites/${siteId}/available-models`, requestOptions),
+  // 这个流由站点选择连接。指定账号时走 probe-now，不能静默忽略用户选择的账号。
+  streamSiteProbe: async (
+    siteId: number,
+    params: { scope: 'single' | 'all'; modelName?: string; latencyThresholdMs?: number },
+    onProgress: (tested: number, total: number, detail?: SiteProbeDetail) => void,
+    { signal }: ApiRequestOptions = {},
+  ) => {
+    const session = getAuthSession();
+    const query = buildQueryString({ ...params, siteScope: 'ordinary' });
+    const response = await fetchApiResponse(`/api/sites/${siteId}/probe-stream${query}`, {
+      headers: { Accept: 'text/event-stream' }, signal, timeoutMs: 0, cache: 'no-store',
+    });
+    let total = 0;
+    let tested = 0;
+    let result: unknown;
+    const incomplete = '未收到测试结果，请先核对禁用模型';
+    await readSse(response, session, signal ?? undefined, (event, data) => {
+      // 错误事件的 message 可能带上游原文，不能直接展示，也不能据此自动重发。
+      if (event === 'error') throw new Error(incomplete);
+      if (event !== 'start' && event !== 'model' && event !== 'complete') return;
+      let payload: unknown;
+      try { payload = JSON.parse(data); } catch { throw new Error(incomplete); }
+      if (event === 'complete') result = payload;
+      else if (event === 'model') {
+        if (tested >= total) throw new Error(incomplete);
+        const detail = parseContract(siteProbeDetailSchema, payload, incomplete);
+        onProgress(++tested, total, detail);
+      } else if (isRecord(payload) && typeof payload.modelsCount === 'number' && Number.isSafeInteger(payload.modelsCount)) {
+        total = payload.modelsCount;
+        onProgress(0, total);
+      }
+    });
+    return parseContract(siteProbeResultSchema, result, incomplete);
+  },
   probeSiteNow: (
     siteId: number,
     options?: {
@@ -1885,10 +1924,14 @@ export const api = {
     },
     requestOptions: ApiRequestOptions = {},
   ) =>
-    request(
-      `/api/downstream-keys/summary${buildQueryString(params)}`,
+    request<unknown>(
+      `/api/downstream-keys/summary${buildQueryString({ ...params, view: 'management' })}`,
       requestOptions,
-    ),
+    ).then((data) => {
+      const result = parseContract(keySummarySchema, data, ZOD_RESPONSE_ERROR_MESSAGE);
+      if (params?.range && result.range !== params.range) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+      return result;
+    }),
   getDownstreamApiKeyOverview: (
     id: number,
     requestOptions: ApiRequestOptions = {},

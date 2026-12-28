@@ -13,6 +13,7 @@ import { TileWall } from "@/components/shared/Ledger";
 import type { RowAction } from "@/components/shared/RowMenu";
 import { flipPicked, useSwitches } from "@/components/shared/useSwitches";
 import {
+  Choice,
   ConfirmButton,
   PageHeading,
   CreateButton,
@@ -27,6 +28,7 @@ import {
   useResourceAction,
   type ManagementDownstreamKey,
 } from "./management/resourceQueries";
+import { KeySummary } from "./management/KeySummary";
 import { KeyCard } from "./management/KeyCard";
 import { KEY_DOMAINS, keyProblem, keySwitch } from "./management/keyState";
 import { ResourceFeedback } from "./management/ResourceFeedback";
@@ -49,10 +51,12 @@ const KeyUsage = lazy(() =>
 );
 
 const FILTERS = {
-  view: ["all", "attention", "disabled"],
+  view: ["all", "attention", "disabled", "enabled"],
   // 没有分组的写成空字符串，和“没有筛选”分开。
   group: null,
   tag: null,
+  tags: null,
+  tagMatch: ["any", "all"],
 } as const;
 type View = (typeof FILTERS.view)[number];
 
@@ -61,9 +65,21 @@ const NO_KEYS: ManagementDownstreamKey[] = [];
 
 const inView: Record<View, (key: ManagementDownstreamKey) => boolean> = {
   all: () => true,
+  enabled: (key) => key.enabled,
   attention: (key) => key.enabled && keyProblem(key) !== "",
   disabled: (key) => !key.enabled,
 };
+
+// 单个标签沿用 ?tag=，多选时用数组保留名称中的逗号等字符。
+function selectedTags(tag: string | null, tags: string | null): string[] {
+  if (tags) {
+    try {
+      const values: unknown = JSON.parse(tags);
+      if (Array.isArray(values) && values.every((name) => typeof name === "string")) return values;
+    } catch { /* 无效地址回到单个标签 */ }
+  }
+  return tag === null ? [] : [tag];
+}
 
 export default function KeysPage() {
   const { t } = useI18n();
@@ -71,7 +87,9 @@ export default function KeysPage() {
   const resource = useDownstreamKeys();
   const action = useResourceAction({ floating: true });
   const filters = useFilters(FILTERS);
-  const { view, group, tag } = filters.values;
+  const { view, group, tag, tags: encodedTags, tagMatch } = filters.values;
+  const selected = selectedTags(tag, encodedTags);
+  const [summarize, setSummarize] = useState(false);
   const power = useSwitches<ManagementDownstreamKey>({
     ...keySwitch,
     rows: resource.data ?? NO_KEYS,
@@ -96,7 +114,7 @@ export default function KeysPage() {
     .filter(
       (key) =>
         (group === null || (key.groupName ?? "") === group) &&
-        (tag === null || key.tags.includes(tag)),
+        (!selected.length || selected[tagMatch === "all" ? "every" : "some"]((name) => key.tags.includes(name))),
     )
     .sort((a, b) => Number(power.placed(b).enabled) - Number(power.placed(a).enabled));
   const countOf = (id: View) => keys.filter((key) => inView[id](key)).length;
@@ -171,7 +189,12 @@ export default function KeysPage() {
         count={resource.data?.length}
         action={
           !empty && (
-            <CreateButton onClick={() => create()}>创建密钥</CreateButton>
+            <>
+              {all.length > 0 && <Button variant="secondary" size="sm" aria-pressed={summarize} onClick={() => setSummarize(!summarize)}>
+                <ChartNoAxesColumn />用量汇总
+              </Button>}
+              <CreateButton onClick={() => create()}>创建密钥</CreateButton>
+            </>
           )
         }
       />
@@ -184,6 +207,7 @@ export default function KeysPage() {
       <TileWall
         label="密钥"
         rows={rows}
+        summary={summarize ? (matched) => <KeySummary ids={matched.map(({ key }) => key.id)} /> : undefined}
         status={status}
         hasFilters={filters.narrowed}
         onClearFilters={filters.clear}
@@ -203,11 +227,32 @@ export default function KeysPage() {
                 {
                   id: "tag",
                   label: "标签",
-                  value: tag,
-                  onChange: filters.setter("tag"),
+                  multiple: true,
+                  value: selected,
+                  onChange: (values) => filters.set({
+                    tag: values.length === 1 ? values[0]! : null,
+                    tags: values.length > 1 ? JSON.stringify(values) : null,
+                    tagMatch: values.length > 1 ? tagMatch : "any",
+                  }),
                   items: tags.map((name) => ({ key: name, label: name, translate: false })),
                 },
               ]}
+              controls={selected.length > 1 ? [{
+                id: "match",
+                label: "标签匹配",
+                value: tagMatch === "all" ? t("全部标签") : null,
+                onClear: () => filters.set({ tagMatch: "any" }),
+                control: <Choice
+                  tiles
+                  label="标签匹配"
+                  value={tagMatch}
+                  onChange={filters.setter("tagMatch")}
+                  options={[
+                    { value: "any", label: "任一标签" },
+                    { value: "all", label: "全部标签" },
+                  ]}
+                />,
+              }] : []}
             />
           )
         }
@@ -229,6 +274,7 @@ export default function KeysPage() {
           onChange: filters.setter("view"),
           items: [
             { id: "all", label: "全部", count: countOf("all") },
+            { id: "enabled", label: "已启用", count: countOf("enabled") },
             { id: "attention", label: "需要处理", count: countOf("attention") },
             { id: "disabled", label: "已停用", count: countOf("disabled") },
           ],

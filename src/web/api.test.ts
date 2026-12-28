@@ -282,6 +282,36 @@ describe('api proxy test timeout handling', () => {
     expect(onLog).toHaveBeenCalledWith({ message: 'still running' });
   });
 
+  it('实时探测在收到进度后断流时不能当成成功，也不能重发探测', async () => {
+    const progress = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      'event: start\ndata: {"modelsCount":2}\n\nevent: model\ndata: {"modelName":"first","status":"supported","latencyMs":123}\n\n',
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.streamSiteProbe(7, { scope: 'all' }, progress)).rejects.toThrow('未收到测试结果');
+    expect(progress).toHaveBeenLastCalledWith(1, 2, { modelName: 'first', status: 'supported', latencyMs: 123 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('不把探测异常中的上游原文暴露给界面', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      'event: error\ndata: {"message":"sensitive upstream error"}\n\n',
+    )));
+    await expect(api.streamSiteProbe(7, { scope: 'single' }, vi.fn())).rejects.toThrow(/^未收到测试结果，请先核对禁用模型$/);
+  });
+
+  it('停止实时探测会取消读取，迟到的消息不能继续更新界面', async () => {
+    const { fetchMock } = installPendingBody();
+    const controller = new AbortController();
+    const progress = vi.fn();
+    const result = api.streamSiteProbe(7, { scope: 'all' }, progress, { signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(progress).not.toHaveBeenCalled();
+  });
+
   it('keeps all-model site probes alive past the default 30 second timeout', async () => {
     installPendingFetch();
 

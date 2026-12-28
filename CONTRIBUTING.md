@@ -126,7 +126,7 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 ## 界面设计与组件复用
 
-界面开发只在 2.x（`src/web/v2g`）进行，写法见 [V2g README](./src/web/v2g/README.md)。1.x（`src/web` 下的页面）以安全修复为主，不接收新功能和界面改进。
+2.x 的开发服务、演示、服务器和桌面包都使用 [V2g](./src/web/v2g/README.md)。构建前会检查根包版本。维护 1.x 时请使用对应的发行分支。
 
 优先复用现有组件和样式。交付前在浏览器里用本地合成数据检查明暗主题和窄屏。
 
@@ -215,8 +215,8 @@ assisted-by: codex: openai/gpt-6.3-astra (max)
 
 | 类型 | 版本与 tag | GitHub Release | 容器标签 |
 | --- | --- | --- | --- |
-| 正式版 | `1.4.0` / `v1.4.0` | 正式 Release | `v1.4.0`，最高正式版可更新 `latest` |
-| 开发版 | `1.4.1-dev.1` / `v1.4.1-dev.1` | prerelease | `v1.4.1-dev.1` |
+| 正式版 | `2.0.0` / `v2.0.0` | 正式 Release | `v2.0.0`，最高正式版可更新 `latest` |
+| 开发版 | `2.0.1-dev.1` / `v2.0.1-dev.1` | prerelease | `v2.0.1-dev.1` |
 
 `N` 从 1 开始，每次发布递增。发布后的 tag 和资产不改写；修复需使用新版本。
 `release.yml` 验证 tag 与包版本一致，并在 AMD64/ARM64 原生 Linux 环境构建、冒烟。

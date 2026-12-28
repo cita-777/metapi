@@ -21,7 +21,6 @@ export default {
   // 识别 invariants.checks.ts，并从 release.yml 识别 scripts/runtime/docker-runner.mjs。
   entry: [
     'src/server/{index,db/migrate}.ts',
-    'src/web/main.tsx',
     'src/web/v2g/{src/main.tsx,vite.config.ts}',
     // 演示构建通过 __METAPI_DEMO__ 条件分支加载 MSW。
     'src/web/v2g/src/demo/start.ts',

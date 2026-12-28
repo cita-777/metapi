@@ -60,16 +60,15 @@ describe('repo drift check', () => {
 
   it('检查前端共享工具的定义归属，旧名字在任何位置都不能再定义', () => {
     write('src/web/valueHelpers.ts', 'export function isRecord(value: unknown) { return !!value; }');
-    write('src/web/pages/Bad.tsx', 'const pad2 = (value: number) => String(value).padStart(2, "0");');
-    write('src/web/pages/Legacy.tsx', 'function toSafeNumber(value: unknown) { return Number(value); }');
-    write('src/web/components/useRowLoading.ts', 'export function useRowLoading() { async function withRowLoading() {} return withRowLoading; }');
-    write('src/web/pages/Ok.tsx', "import { isRecord } from '../valueHelpers.js';\n// function asTrimmedString() {}\nisRecord({});");
+    write('src/web/v2g/src/pages/Bad.tsx', 'const pad2 = (value: number) => String(value).padStart(2, "0");');
+    write('src/web/v2g/src/pages/Legacy.tsx', 'function toSafeNumber(value: unknown) { return Number(value); }');
+    write('src/web/v2g/src/pages/Ok.tsx', "import { isRecord } from '../../../valueHelpers.js';\n// function asTrimmedString() {}\nisRecord({});");
     write('src/web/styles.css', '.pad2 { color: red; }');
 
     const report = runRepoDriftCheck({ root });
     expect(report.violations.map(({ ruleId, file, line }) => [ruleId, file, line])).toEqual([
-      ['web-shared-helper-owner', 'src/web/pages/Bad.tsx', 1],
-      ['web-shared-helper-owner', 'src/web/pages/Legacy.tsx', 1],
+      ['web-shared-helper-owner', 'src/web/v2g/src/pages/Bad.tsx', 1],
+      ['web-shared-helper-owner', 'src/web/v2g/src/pages/Legacy.tsx', 1],
     ]);
   });
 
@@ -77,7 +76,7 @@ describe('repo drift check', () => {
     write('src/server/transformers/demo.ts', "import '../../routes/proxy/router.js';");
     write('src/server/proxy-core/surfaces/chatSurface.ts', 'const payload = await upstream.text();');
     write('src/server/proxy-core/surfaces/sharedSurface.ts', "import { router } from '../../routes/proxy/router.js';");
-    write('src/web/pages/Accounts.tsx', "import { TokensPanel } from './Tokens.js';");
+    write('src/web/v2g/src/pages/Accounts.tsx', "import { TokensPanel } from './Tokens.js';");
 
     const report = runRepoDriftCheck({ root });
     expect(report.violations.map(({ ruleId }) => ruleId).sort()).toEqual([
@@ -88,11 +87,11 @@ describe('repo drift check', () => {
     expect(markdown).toContain('# Repo Drift Report');
     expect(markdown).toContain('## Violations');
     expect(markdown).toContain('## Tracked Debt');
-    expect(markdown).toContain('src/web/pages/Accounts.tsx:1');
+    expect(markdown).toContain('src/web/v2g/src/pages/Accounts.tsx:1');
   });
 
   it('允许页面导入自身领域子目录下的组件且不计入债务', () => {
-    write('src/web/pages/Accounts.tsx', "import { TokensPanel } from './tokens/TokensPanel.js';");
+    write('src/web/v2g/src/pages/Accounts.tsx', "import { TokensPanel } from './tokens/TokensPanel.js';");
     const report = runRepoDriftCheck({ root });
     expect(report.violations).toEqual([]);
     expect(report.trackedDebt).toEqual([]);
@@ -100,10 +99,10 @@ describe('repo drift check', () => {
 
   it('按规则和路径核对白名单，收紧时删除已修复和已删除的文件，保留新增违规', () => {
     const id = 'web-page-to-page-import';
-    const kept = 'src/web/pages/Kept.tsx';
-    const fixed = 'src/web/pages/Fixed.tsx';
-    const removed = 'src/web/pages/Removed.tsx';
-    const added = 'src/web/pages/Added.tsx';
+    const kept = 'src/web/v2g/src/pages/Kept.tsx';
+    const fixed = 'src/web/v2g/src/pages/Fixed.tsx';
+    const removed = 'src/web/v2g/src/pages/Removed.tsx';
+    const added = 'src/web/v2g/src/pages/Added.tsx';
     write(baseline, JSON.stringify({ allowlistedFiles: { [id]: [kept, fixed, removed] } }));
     write(kept, "import './side-effect';\nimport X from './X';\nimport Y from './Y';");
     write(fixed, 'export default <select />;');
@@ -199,10 +198,10 @@ describe('repo drift check', () => {
     "import { collectText, renderWithAct as render } from '../../test-utils/renderer'",
     "import * as ns from './test-utils/renderer.js'; ns.renderWithAct(view)",
   ])('只在 Web 测试中禁止 react-test-renderer：%s', source => {
-    write('src/web/pages/example.test.tsx', source);
+    write('src/web/v2g/src/pages/example.test.tsx', source);
     write('src/server/example.test.ts', source);
     expect(runRepoDriftCheck({ root }).violations).toMatchObject([
-      { ruleId: 'web-test-no-react-test-renderer', file: 'src/web/pages/example.test.tsx' },
+      { ruleId: 'web-test-no-react-test-renderer', file: 'src/web/v2g/src/pages/example.test.tsx' },
     ]);
   });
 
@@ -343,7 +342,7 @@ describe('repo drift check', () => {
   });
 
   it('resolves cross-file definitions, honors ownership and ignores test implementations', () => {
-    write('src/web/index.css', ':root { --ink: black } .btn-small { color: var(--ink) }');
+    write('src/web/v2g/src/corbel.css', ':root { --ink: black } .btn-small { color: var(--ink) }');
     write('src/web/Button.tsx', 'const label = <b className="btn-small" style={{ color: "var(--ink)" }} />;');
     write('src/web/theme.css', 'color: var(--optional, black);');
     write('src/web/Form.test.tsx', '<select className="btn-unknown" />');

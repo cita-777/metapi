@@ -53,25 +53,26 @@ function resolveLocalImport(importer: string, specifier: string): string | undef
 }
 
 describe('管理端正式入口架构', () => {
-  it.each([
-    { series: '1.x', entry: 'src/web/main.tsx', pageDir: 'src/web/pages', suffix: '' },
-    { series: '2.x', entry: 'src/web/v2g/src/main.tsx', pageDir: 'src/web/v2g/src/pages', suffix: 'Page' },
-  ])('$series 入口独立加载本系列页面与公共 API', ({ series, entry, pageDir, suffix }) => {
-    const isV2 = series === '2.x';
-    const pending = [resolve(repositoryRoot, entry)];
+  it('2.x 源码不再提供旧管理端入口和页面', () => {
+    for (const name of ['index.html', 'index.css', 'main.tsx', 'App.tsx', 'pages']) {
+      expect(existsSync(resolve(repositoryRoot, 'src/web', name)), name).toBe(false);
+    }
+  });
+
+  it('V2g 入口只加载工作台页面，网络请求通过公共 API', () => {
+    const pending = [resolve(sourceRoot, 'main.tsx')];
     const visited = new Set<string>();
     while (pending.length > 0) {
       const file = pending.pop()!;
       if (visited.has(file)) continue;
       visited.add(file);
       const name = relativeFile(file);
-      if (isV2) expect(name).not.toMatch(/^src\/web\/(?:App|main)\.tsx$|^src\/web\/pages\//);
-      else expect(name).not.toMatch(/^src\/web\/v2g\//);
+      expect(name).not.toMatch(/^src\/web\/(?:App|main)\.tsx$|^src\/web\/pages\//);
       expect(name).not.toMatch(/\/v2g\/src\/state\/(?:data|store)\.[jt]sx?$|snapshot.*\.json$/i);
       if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
       const source = readFileSync(file, 'utf8');
       expect(source, name).not.toMatch(/virtual:metapi-v2|v2-preview\.snapshot|resetWorkspace|workspaceReducer|simulateRoute|simulateSiteSpeedMs/);
-      if (isV2 && name !== 'src/web/apiTransport.ts') {
+      if (name !== 'src/web/apiTransport.ts') {
         expect(source, name).not.toMatch(/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(/);
       }
       for (const specifier of runtimeImports(source, file)) {
@@ -83,8 +84,8 @@ describe('管理端正式入口架构', () => {
         if (imported) pending.push(imported);
       }
     }
-    for (const page of ['Dashboard', 'Sites', 'Settings']) {
-      expect(visited.has(resolve(repositoryRoot, pageDir, `${page}${suffix}.tsx`))).toBe(true);
+    for (const page of ['Dashboard', 'Sites', 'Routes', 'OAuth', 'Settings', 'Notifications']) {
+      expect(visited.has(resolve(sourceRoot, 'pages', `${page}Page.tsx`))).toBe(true);
     }
     expect(visited.has(resolve(repositoryRoot, 'src/web/api.ts'))).toBe(true);
     expect(visited.has(resolve(repositoryRoot, 'src/web/apiTransport.ts'))).toBe(true);

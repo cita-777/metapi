@@ -222,6 +222,7 @@ function useCollection<T extends { id: string }, V extends string>(
   return {
     top,
     toolbar,
+    filtered,
     visible,
     query,
     /** 一条数据都没有时，搜索框用不上，只留说明和下一步。 */
@@ -528,6 +529,7 @@ export interface TileSlot {
 /** 卡片墙：每条记录一张卡片，工具栏直接放在画布上。 */
 export function TileWall<T extends { id: string }, V extends string = string>({
   tile,
+  summary,
   nameOf,
   openId,
   className,
@@ -535,6 +537,8 @@ export function TileWall<T extends { id: string }, V extends string = string>({
   ...props
 }: CollectionProps<T, V> & {
   tile: (row: T, slot: TileSlot) => ReactNode;
+  /** 和列表使用同一组搜索结果，在分页前统计。 */
+  summary?: (rows: readonly T[]) => ReactNode;
   nameOf: (row: T) => string;
   /** 详情正开着的那一条。 */
   openId?: string | number | null;
@@ -548,6 +552,7 @@ export function TileWall<T extends { id: string }, V extends string = string>({
   return (
     <div ref={list.top} className="@container/wall min-w-0 scroll-mt-(--shell-top)">
       {list.toolbar && <div className={cn(TOOLBAR, 'mb-4')}>{list.toolbar}</div>}
+      {list.filtered.length > 0 && summary?.(list.filtered)}
       {list.visible.length > 0 && (
         <ul aria-label={props.label} className={cn('grid gap-3.5', className ?? '@xl/wall:grid-cols-2 @4xl/wall:grid-cols-3')}>
           {list.visible.map((row) => (

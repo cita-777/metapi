@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount } from '../../../../shared/managementResources';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
@@ -73,6 +73,26 @@ const batch = (name: string) =>
   fireEvent.click(within(screen.getByRole('toolbar', { name: '批量操作' })).getByRole('button', { name }));
 const selectionCleared = () =>
   waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
+
+it('自动刷新只读订阅列表和账号快照，关闭后不再查询', async () => {
+  open();
+  await wall();
+  await chooseOption('自动刷新', '每 5 秒刷新');
+  const count = () => server.requests('GET /api/oauth/connections').length;
+  const before = count();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    await chooseOption('自动刷新', '每 10 秒刷新');
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(count()).toBe(before + 1);
+    await chooseOption('自动刷新', '不自动刷新');
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(count()).toBe(before + 1);
+    expect(server.writes()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe('添加订阅账号', () => {
   it('授权前没有保存按钮；授权完成后启用新连接', async () => {

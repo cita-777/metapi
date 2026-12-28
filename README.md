@@ -443,7 +443,7 @@ For installation and upgrades, see the [Deployment Guide](https://metapi.cita777
 | **Language** | [TypeScript](https://www.typescriptlang.org) — End-to-end type safety |
 | **Styling** | [Tailwind CSS v4](https://tailwindcss.com) — Utility-first CSS framework |
 | **Database** | SQLite / MySQL / PostgreSQL + [Drizzle ORM](https://orm.drizzle.team) |
-| **Charts** | 1.x · [VChart](https://visactor.io/vchart) / 2.x · [Liquid Charts](https://liquid.ojieame.design) |
+| **Charts** | [Liquid Charts](https://liquid.ojieame.design) |
 | **Scheduling** | [node-cron](https://github.com/node-cron/node-cron) |
 | **Containerization** | Docker (Debian slim) + Docker Compose |
 | **Testing** | [Vitest](https://vitest.dev) |

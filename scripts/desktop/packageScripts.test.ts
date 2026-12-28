@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { smokePackagedBackend } from './smokePackagedBackend.mjs';
 
 describe('desktop package scripts', () => {
   it('rebuilds the app and forwards package:desktop target flags to electron-builder', () => {
@@ -28,4 +30,17 @@ describe('desktop package scripts', () => {
     expect(config).toContain('scripts/runtime/**/*.mjs');
   });
 
+  it.each(['web-demo/index.html', 'web/mockServiceWorker.js'])('拒绝混入演示文件的桌面包 %s', async (asset) => {
+    const resources = mkdtempSync(resolve(tmpdir(), 'metapi-desktop-demo-'));
+    try {
+      const dist = resolve(resources, 'app/dist');
+      mkdirSync(resolve(dist, 'server'), { recursive: true });
+      writeFileSync(resolve(dist, 'server/index.js'), '');
+      mkdirSync(resolve(dist, asset, '..'), { recursive: true });
+      writeFileSync(resolve(dist, asset), '');
+      await expect(smokePackagedBackend({ resources, executable: process.execPath })).rejects.toThrow(/Demo frontend/);
+    } finally {
+      rmSync(resources, { recursive: true, force: true });
+    }
+  });
 });

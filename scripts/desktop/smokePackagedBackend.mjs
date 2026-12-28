@@ -38,6 +38,9 @@ export async function smokePackagedBackend(target) {
   const entry = join(target.resources, 'app', 'dist', 'server', 'index.js');
   if (!existsSync(entry)) throw new Error('Packaged backend entry is missing');
   const webDir = join(target.resources, 'app', 'dist', 'web');
+  if (existsSync(join(target.resources, 'app', 'dist', 'web-demo', 'index.html')) || existsSync(join(webDir, 'mockServiceWorker.js'))) {
+    throw new Error('Demo frontend found in packaged desktop application');
+  }
   const expectedVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   const packagedVersion = JSON.parse(readFileSync(join(target.resources, 'app', 'package.json'), 'utf8')).version;
   if (packagedVersion !== expectedVersion) throw new Error(`Packaged version ${packagedVersion} does not match release ${expectedVersion}`);

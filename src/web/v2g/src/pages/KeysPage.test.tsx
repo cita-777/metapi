@@ -327,12 +327,39 @@ describe('下游密钥', () => {
     expect(server.writes()).toEqual([]);
   });
 
+  it('按标签和搜索条件汇总时间范围内的用量，缺少某把密钥的统计时不显示虚假的合计', async () => {
+    serve([
+      downstreamKey({ id: 1, name: '开发甲', tags: ['正式', '客户端'] }),
+      downstreamKey({ id: 2, name: '开发乙', tags: ['正式'] }),
+      downstreamKey({ id: 3, name: '运维', tags: ['正式', '客户端'] }),
+    ]);
+    server.on({
+      'GET /api/downstream-keys/summary': ({ query }: { query: URLSearchParams }) => ({
+        success: true,
+        range: query.get('range'),
+        items: query.get('range') === '7d' ? [] : [1, 2, 3].map((id) => ({
+          id, rangeUsage: { totalRequests: id * 100, totalTokens: id * 50, totalCost: id * 12.34 },
+        })),
+      }),
+    });
+    renderPage(<KeysPage />, { path: '/downstream-keys?tags=["正式","客户端"]&tagMatch=all&q=开发' });
+    expect(await names()).toEqual(['开发甲']);
+    press('用量汇总');
+    const summary = within(await screen.findByRole('region', { name: '用量汇总' }));
+    expect(await summary.findByText('100')).toBeTruthy();
+    expect(summary.getByText('$12.34')).toBeTruthy();
+    expect(server.requests('GET /api/downstream-keys/summary')[0]?.query.get('view')).toBe('management');
+    fireEvent.click(summary.getByRole('button', { name: '7 天' }));
+    expect(await summary.findByText('部分密钥缺少用量记录，请刷新后重试')).toBeTruthy();
+    expect(summary.queryByText('$12.34')).toBeNull();
+  });
+
   it('密钥较多时按标签筛选', async () => {
     server.on({
       'GET /api/downstream-keys': {
         success: true,
         items: Array.from({ length: 6 }, (_, index) =>
-          downstreamKey({ id: index + 1, name: `密钥 ${index + 1}`, tags: [index === 2 ? '测试' : '正式'] })),
+          downstreamKey({ id: index + 1, name: `密钥 ${index + 1}`, tags: index === 2 ? ['测试', '正式'] : ['正式'] })),
       },
     });
     renderPage(<KeysPage />);
@@ -342,6 +369,12 @@ describe('下游密钥', () => {
     const [only, ...others] = await cards();
     expect(others).toEqual([]);
     expect(within(only!).getByText('密钥 3')).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('group', { name: '标签' })).getByRole('button', { name: '正式' }));
+    expect(await cards()).toHaveLength(6);
+    fireEvent.click(screen.getByRole('button', { name: '全部标签' }));
+    expect(await names()).toEqual(['密钥 3']);
+    fireEvent.click(screen.getByRole('button', { name: '任一标签' }));
+    expect(await cards()).toHaveLength(6);
   });
 });
 
