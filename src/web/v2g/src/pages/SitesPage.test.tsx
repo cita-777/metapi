@@ -513,6 +513,7 @@ describe('批量操作', () => {
     server.on(switching);
     batch('停用');
     await screen.findByText('已停用 1 个站点和 1 个连接');
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
     expect(server.requests('POST /api/sites/batch')[1]?.body).toEqual({ ids: [6], action: 'disable' });
     expect(server.requests('PUT /api/accounts/:id').map(({ params }) => params.id)).toEqual(['11', '11']);

@@ -30,7 +30,7 @@ import {
   PageHeading,
 } from '@/components/shared/ManagementUi';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
-import { tellFlipped, useSwitches } from '@/components/shared/useSwitches';
+import { useSwitches } from '@/components/shared/useSwitches';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/controls';
 import { useSidebar } from '@/components/ui/sidebar';
@@ -238,6 +238,7 @@ export default function SitesPage() {
 
   /** 所选的站点和连接一起启停，没成功的继续选着。 */
   const setMany = async (ids: readonly string[], on: boolean, drop: (ids: readonly string[]) => void) => {
+    const tellFlipped = siteSwitches.beginBatchNotice(on);
     const { pickedSites, pickedAccounts } = pickedOf(ids);
     const { isOn, blocked } = connectionSwitch;
     // 站点已经是想要的状态时，把它的连接也改过来，和拨动站点的结果一样。
@@ -263,7 +264,7 @@ export default function SitesPage() {
       ...flippedAccounts.failed.flatMap(({ row }) => [connectionKey(row.id), String(row.siteId)]),
     ]);
     drop(ids.filter((id) => !missed.has(id)));
-    tellFlipped(on, {
+    tellFlipped({
       done: count > 0 && thing(flippedSites.count, flippedAccounts.count),
       left: thing(flippedSites.failed.length, flippedAccounts.failed.length),
       failed,

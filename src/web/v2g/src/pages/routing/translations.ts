@@ -814,6 +814,7 @@ export const routingTranslations: Record<string, string> = {
   '合并后的通道请在来源路由中调整': 'Adjust channels in the source routes',
   '路由已创建，列表刷新失败，请刷新后再调整通道': 'Route created, but the list could not be refreshed. Refresh the list to adjust channels.',
   '服务器仅更新了 {0} 条路由中的 {1} 条': 'The server updated only {1} of {0} routes.',
+  '服务器未返回有效的路由更新数量，请核对状态后重试': 'The server did not return a valid count of updated routes. Check their status before retrying.',
   '这个模型已经有路由，再建一条收不到请求': 'This model already has a route, so a second one gets no requests',
   '打开已有的路由': 'Open the existing route',
   '拖分界线改占比，双击平分，拖通道改优先级': 'Drag a divider to change shares, double-click to split evenly, drag a channel to change priority',

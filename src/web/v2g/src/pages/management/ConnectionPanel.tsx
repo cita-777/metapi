@@ -3,6 +3,7 @@ import { useErrorText } from '@/components/shared/ErrorText';
 import { LampBoard, LampPanel, LampStatus, type LampItem } from '@/components/shared/Lamps';
 import { Money } from '@/components/shared/Money';
 import { useI18n } from '@/i18n';
+import { formatUsd } from '../../../../domain/displayFormat';
 import { connectionLamp, connectionProblem, connectionStatus, isUsable } from './connectionState';
 import type { ManagementAccount } from './resourceQueries';
 
@@ -35,6 +36,23 @@ function lampsOf(
     });
 }
 
+/** 九位整数加上负号就可能超出读数列。触屏上也直接写出完整值，读屏只读一遍。 */
+function BalanceReading({ value }: { value: number }) {
+  const compact = Math.abs(value) >= 100_000_000;
+  return (
+    <span translate="no" className="block wrap-anywhere whitespace-normal @max-xs/panel:text-[1.75rem]">
+      <span aria-hidden={compact}>
+        <Money value={value} compact={compact} className="whitespace-normal" />
+      </span>
+      {compact && (
+        <span className="cb-muted mt-1 block text-sm font-medium tracking-normal">
+          {formatUsd(value, { exact: true })}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** 连接总览：一根灯柱是一个连接，高度是余额，颜色是状态。指到哪根，左侧就读出哪个。 */
 export function ConnectionPanel({
   accounts,
@@ -55,7 +73,7 @@ export function ConnectionPanel({
   return (
     <LampPanel
       label="连接总览"
-      className="@2xl/panel:h-44"
+      className="@2xl/panel:min-h-44"
       title={
         <span translate={active ? 'no' : undefined} className="truncate">
           {active ? active.name : known.length > 0 ? '总余额' : '可用连接'}
@@ -63,7 +81,7 @@ export function ConnectionPanel({
       }
       value={
         balance !== null ? (
-          <Money value={balance} />
+          <BalanceReading value={balance} />
         ) : active ? (
           <span className="cb-faint text-xl">没有余额信息</span>
         ) : (

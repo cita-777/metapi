@@ -274,9 +274,11 @@ const routeSwitch = {
       return;
     }
     const { updatedCount } = commandResult(await api.batchUpdateRoutes({ ids, action: enabled ? 'enable' : 'disable' }, options));
+    if (updatedCount === ids.length) return;
     // 回执没有逐条结果，交给 useSwitches 保留选择并重新读取实际状态。
-    if (typeof updatedCount === 'number' && updatedCount < ids.length)
+    if (typeof updatedCount === 'number' && Number.isInteger(updatedCount) && updatedCount >= 0 && updatedCount < ids.length)
       throw new Error(`服务器仅更新了 ${ids.length} 条路由中的 ${updatedCount} 条`);
+    throw new Error('服务器未返回有效的路由更新数量，请核对状态后重试');
   },
   atOnce: BATCH_LIMIT,
 };

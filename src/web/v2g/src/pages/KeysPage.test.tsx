@@ -377,7 +377,7 @@ describe('启用和停用', () => {
     await waitFor(async () => expect(await names()).toEqual(['乙', '丙', '丁', '戊', '己', '甲']));
   });
 
-  it('批量停用跳过原来就停用的密钥，没停成的继续选着，重试只提交失败项', async () => {
+  it('批量停用跳过原来就停用的密钥，连点后没停成的继续选着，重试只提交失败项', async () => {
     const refused: Record<number, string> = { 2: '密钥已被修改' };
     serve(
       [
@@ -391,6 +391,7 @@ describe('启用和停用', () => {
     await cards();
     pick('甲', '乙', '丙');
     batch('停用');
+    batch('停用');
     expect(await alertText()).toBe('1 把密钥没有停用乙密钥已被修改');
     expect(await screen.findByText('已停用 2 把密钥')).toBeTruthy();
     expect(['甲', '乙', '丙'].map(isOn)).toEqual([false, true, false]);
@@ -400,6 +401,7 @@ describe('启用和停用', () => {
     delete refused[2];
     batch('停用');
     expect(await screen.findByText('已停用 1 把密钥')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
     expect(['甲', '乙', '丙'].map(isOn)).toEqual([false, false, false]);
     expect(server.requests('POST /api/downstream-keys/batch').map(({ body }) => body)).toEqual([

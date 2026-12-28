@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
@@ -54,7 +54,7 @@ export interface SwitchOptions<T extends { id: Id }> {
 }
 
 export interface Flipped<T> {
-  /** 会话变了，旧操作不能再影响新会话。 */
+  /** 会话变了或重复点击还没完成的操作，不再更新选择和提示。 */
   aborted: boolean;
   /** 现在有几条是要的值，原来就是的也算；做完之前又拨走的不算。 */
   count: number;
@@ -86,6 +86,7 @@ function newest<T extends { id: Id }>(targets: readonly T[], rows: readonly T[])
  */
 export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
   const { rows, source, implied, isOn, view } = options;
+  const beginBatchNotice = useBatchNotice();
   const [marks, setMarks] = useState<ReadonlyMap<Id, Mark<T>>>(new Map());
   const live = useRef({
     marks,
@@ -247,6 +248,9 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
         current.options.rows,
       );
       const wrong = free.filter((row) => current.options.isOn(now(row)) !== on);
+      // 连点时，正在保存的行看起来已经拨好了。不能因为其他行原本就符合要求而提前取消选择。
+      if (wrong.length === 0 && free.some(({ id }) => current.latest.has(id)))
+        return { aborted: true, count: 0, failed: [] };
       const failed = wrong.length > 0 ? await flip(wrong, on) : [];
       if (!failed) return { aborted: true, count: 0, failed: [] };
       const missed = new Set(failed.map(({ row }) => row.id));
@@ -303,46 +307,56 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     saving,
     set,
     setAll,
+    beginBatchNotice,
     hold,
   };
 }
 
 export type Switches<T extends { id: Id }> = ReturnType<typeof useSwitches<T>>;
 
-/** 说明一次启停几条的结果，没成功的逐个写明原因。 */
-export function tellFlipped(
-  on: boolean,
-  {
-    done,
-    left,
-    failed,
-  }: {
-    /** 成功了几条什么，例如“3 把密钥”，一条都没有时为空。 */
-    done: string | false;
-    /** 没成功的是几条什么。 */
-    left: string;
-    failed: readonly FailedThing[];
-  },
-) {
-  if (done) toast.success(on ? `已启用 ${done}` : `已停用 ${done}`);
-  if (failed.length > 0) toast.failed(on ? `${left}没有启用` : `${left}没有停用`, failed);
+export interface BatchNotice {
+  /** 成功了几条什么，例如“3 把密钥”，一条都没有时为空。 */
+  done: string | false;
+  /** 没成功的是几条什么。 */
+  left: string;
+  failed: readonly FailedThing[];
+}
+
+/** 每组开关只收起自己的失败明细。部分成功时，成功提示和失败明细要同时看得到。 */
+function useBatchNotice() {
+  const slot = useId();
+  const order = useRef({ started: 0, shown: 0 });
+  return (on: boolean) => {
+    const session = getAuthSession();
+    const attempt = ++order.current.started;
+    toast.closeFailed(slot);
+    return ({ done, left, failed }: BatchNotice) => {
+      // 连点时，没有实际结果的那次不算；先前的回执也不能盖掉已经显示的新结果。
+      if (!isCurrentAuthSession(session) || attempt < order.current.shown) return;
+      order.current.shown = attempt;
+      if (done) toast.success(on ? `已启用 ${done}` : `已停用 ${done}`, { id: `${slot}-done` });
+      if (failed.length > 0) toast.failed(on ? `${left}没有启用` : `${left}没有停用`, failed, { id: slot });
+      else toast.closeFailed(slot);
+    };
+  };
 }
 
 /** 一次启停几行。传入 drop 时，没成功的继续选着。 */
 export async function flipPicked<T extends { id: Id }>(
-  { setAll }: Pick<Switches<T>, 'setAll'>,
+  { setAll, beginBatchNotice }: Pick<Switches<T>, 'setAll' | 'beginBatchNotice'>,
   picked: readonly T[],
   on: boolean,
   /** 几条什么，例如“3 把密钥”。 */
   thing: (count: number) => string,
   drop?: (ids: readonly string[]) => void,
 ) {
+  const tellFlipped = beginBatchNotice(on);
   const { aborted, count, failed } = await setAll(picked, on);
   // 做完之前又拨了回去，以后一次的结果为准。
   if (aborted || count + failed.length === 0) return;
   const missed = new Set(failed.map(({ row }) => row.id));
   drop?.(picked.filter(({ id }) => !missed.has(id)).map(({ id }) => String(id)));
-  tellFlipped(on, {
+  tellFlipped({
     done: count > 0 && thing(count),
     left: thing(failed.length),
     failed,

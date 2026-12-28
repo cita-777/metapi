@@ -160,6 +160,38 @@ it('分批保存时只弹回失败的记录，重试只提交没保存上的', a
   ]);
 });
 
+it('重试期间收起上次的失败明细，再次部分失败只显示本次结果，不收起另一组开关的提示', async () => {
+  const retry = pause();
+  const save = vi.fn<SwitchOptions<Thing>['save']>()
+    .mockResolvedValueOnce([{ id: 1, message: '记录已变更' }, { id: 2, message: '数据库正忙' }])
+    .mockImplementationOnce(async () => {
+      await retry.done;
+      return [{ id: 2, message: '请稍后重试' }];
+    });
+  renderPage(
+    <>
+      <List stored={things('甲', '乙', '丙')} save={save} />
+      <List stored={things('丁')} save={async () => [{ id: 1, message: '没有权限' }]} />
+    </>,
+  );
+  const [batch, other] = screen.getAllByRole('button', { name: '全部停用' });
+  const alerts = () => screen.queryAllByRole('alert').map((alert) => alert.textContent).sort();
+  const independent = '1 条没有停用丁没有权限';
+  fireEvent.click(other!);
+  expect(await alertText()).toBe(independent);
+  fireEvent.click(batch!);
+  expect(await screen.findByText('已停用 1 条')).toBeTruthy();
+  expect(alerts()).toEqual([independent, '2 条没有停用甲记录已变更乙数据库正忙']);
+  fireEvent.click(batch!);
+  try {
+    await waitFor(() => expect(alerts()).toEqual([independent]));
+  } finally {
+    retry.finish();
+  }
+  expect(await screen.findByText('已停用 2 条')).toBeTruthy();
+  expect(alerts()).toEqual([independent, '1 条没有停用乙请稍后重试']);
+});
+
 it('等待第一批时拨回的行不再发送，跳过空批次，后续保存用刚读到的记录', async () => {
   const first = pause();
   const stored = things('甲', '乙', '丙', '丁', '戊');

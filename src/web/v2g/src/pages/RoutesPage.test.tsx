@@ -269,18 +269,27 @@ describe('路由操作', () => {
     press('停用');
     expect(shown()).toEqual([false, false, false]);
     expect(await screen.findByText('已停用 3 条路由')).toBeTruthy();
+    expect(['model-a', 'model-b', 'model-c'].map(isPicked)).toEqual([false, false, false]);
     expect(server.requests('POST /api/routes/batch').map(({ body }) => body)).toEqual([
       { ids: [7, 8], action: 'disable' },
     ]);
   });
 
-  it('批量停用回执只有部分更新时保留选择，按重新读取的状态显示', async () => {
+  const invalidCount = '服务器未返回有效的路由更新数量，请核对状态后重试';
+  it.each([
+    [{ updatedCount: 1 }, '服务器仅更新了 2 条路由中的 1 条'],
+    [{}, invalidCount],
+    [{ updatedCount: '2' }, invalidCount],
+    [{ updatedCount: 1.5 }, invalidCount],
+    [{ updatedCount: -1 }, invalidCount],
+    [{ updatedCount: 3 }, invalidCount],
+  ] as const)('批量停用回执为 %j 时保留选择，回读后只重试未停用的路由', async (receipt, reason) => {
     const routes = [one, route({ id: 8, modelPattern: 'model-b' })];
     serve(routes);
     server.on({
       'POST /api/routes/batch': () => {
         routes[0] = { ...one, enabled: false };
-        return { success: true, updatedCount: 1 };
+        return { success: true, ...receipt };
       },
     });
     renderPage(<RoutesPage />);
@@ -288,7 +297,7 @@ describe('路由操作', () => {
     press('批量选择');
     pick('model-a', 'model-b');
     press('停用');
-    expect((await screen.findByRole('alert')).textContent).toContain('服务器仅更新了 2 条路由中的 1 条');
+    expect((await screen.findByRole('alert')).textContent).toContain(reason);
     expect(screen.queryByText('已停用 2 条路由')).toBeNull();
     await waitFor(() => expect(['model-a', 'model-b'].map(isOn)).toEqual([false, true]));
     expect(['model-a', 'model-b'].map(isPicked)).toEqual([true, true]);
