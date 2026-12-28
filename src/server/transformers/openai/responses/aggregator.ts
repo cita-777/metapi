@@ -3,9 +3,9 @@ import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { serializeSse } from '../../shared/streamEvents.js';
 import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { ensureResponseId } from './responseId.js';
-import { geminiUsageDetails } from '../usage.js';
+import { buildResponsesUsage } from '../usage.js';
 import {
-  isEmptyArgumentsObject, shouldKeepFunctionArguments, stringifyToolInput,
+  allocateOutputId, isEmptyArgumentsObject, shouldKeepFunctionArguments, stringifyToolInput,
   unboundResponsesTextIndex, type StreamTransformContext,
 } from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
@@ -29,6 +29,7 @@ type ResponsesUsageSummary = {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  upstreamUsagePresent?: boolean;
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
   promptTokensIncludeCache?: boolean | null;
@@ -46,7 +47,6 @@ type AggregateOutputItem = Record<string, unknown> & {
 type AggregateOutputMetaCarrier = AggregateOutputItem & { [key: symbol]: true | string | undefined };
 type SparseText = { id: string; index: number; first: number };
 
-const generatedMessageId = Symbol('responses.message.generated_id');
 const outputTextDoneMarker = Symbol('responses.output_text.done');
 const contentPartDoneMarker = Symbol('responses.content_part.done');
 const reasoningSummaryTextDoneMarker = Symbol('responses.reasoning_summary_text.done');
@@ -61,6 +61,7 @@ export type OpenAiResponsesAggregateState = {
   createdAt: number | null;
   outputItems: Array<AggregateOutputItem | undefined>;
   outputIndexById: Record<string, number>;
+  emittedItemIds: Set<string>;
   messageIndex: number | null;
   unboundTextIndices: Set<number>;
   unindexedTextIndices: Set<number>;
@@ -80,6 +81,7 @@ export type OpenAiResponsesAggregateState = {
   completed: boolean;
   failed: boolean;
   incomplete: boolean;
+  filtered?: boolean;
 };
 
 export function createOpenAiResponsesAggregateState(modelName: string): OpenAiResponsesAggregateState {
@@ -89,6 +91,7 @@ export function createOpenAiResponsesAggregateState(modelName: string): OpenAiRe
     createdAt: null,
     outputItems: [],
     outputIndexById: Object.create(null),
+    emittedItemIds: new Set(),
     messageIndex: null,
     unboundTextIndices: new Set(),
     unindexedTextIndices: new Set(),
@@ -163,22 +166,20 @@ function bindOutputIdentity(
   state: OpenAiResponsesAggregateState, index: number, item: AggregateOutputItem, identity: OutputIdentity,
 ) {
   const itemType = asTrimmedString(item.type).toLowerCase();
-  if (itemType === 'message') {
-    const id = asTrimmedString(item.id);
-    if (id) state.outputIndexById[id] = index;
-    state.messageIndex ??= index;
-    return;
-  }
   // 只索引上游实际给出的字段。已发出的 item.id 保持不变，迟到的 ID 仅用作别名。
   const indices = outputIndicesForType(state, itemType);
   const itemId = asTrimmedString(identity.itemId);
-  const callId = asTrimmedString(identity.callId);
   if (itemId) {
     item[explicitItemId] ??= itemId;
-    if (!asTrimmedString(item.id)) item.id = itemId;
+    if (!asTrimmedString(item.id)) item.id = allocateOutputId(state.emittedItemIds, itemId);
     state.outputIndexById[itemId] = index;
     if (indices) indices[itemId] = index;
   }
+  if (itemType === 'message') {
+    state.messageIndex ??= index;
+    return;
+  }
+  const callId = asTrimmedString(identity.callId);
   if (callId) {
     item[explicitCallId] = callId;
     item.call_id = callId;
@@ -192,7 +193,6 @@ function preserveTerminalMarkers(source: AggregateOutputItem | undefined, target
   if (source[explicitItemId]) target[explicitItemId] = source[explicitItemId];
   if (source[explicitCallId]) target[explicitCallId] = source[explicitCallId];
   const itemMarkers = [
-    generatedMessageId,
     outputItemDoneMarker,
     functionCallArgumentsDoneMarker,
     customToolInputDoneMarker,
@@ -370,17 +370,13 @@ function setOutputItem(
     ...current,
     ...incoming,
   };
-  if (current.type !== 'message' && current.id) next.id = current.id;
+  // 上游查找别名和已发给客户端的 ID 是两个命名空间。别名可以迟到，外部 ID 必须唯一且稳定。
+  if (current.id) next.id = current.id;
+  else if (asTrimmedString(next.id)) next.id = allocateOutputId(state.emittedItemIds, asTrimmedString(next.id));
   if (current.call_id && !asTrimmedString(incoming.call_id)) next.call_id = current.call_id;
   if (current.type === 'message' && incoming.type === 'message' && current.id && incoming.id) {
-    // 稀疏流已向客户端声明了消息 ID。迟到的上游 ID 只用于定位，不能在完成快照里改名。
-    const id = asTrimmedString(incoming.id);
     state.unboundTextIndices.delete(index);
     state.unindexedTextIndices.delete(index);
-    if (hasTerminalMarker(current, generatedMessageId) || state.outputIndexById[id] === index) {
-      state.outputIndexById[id] = index;
-      next.id = current.id;
-    }
   }
   if (Array.isArray(current.summary) && (!Array.isArray(incoming.summary) || incoming.summary.length <= 0)) {
     next.summary = current.summary;
@@ -469,11 +465,6 @@ function ensureMessageItem(
     status: 'in_progress',
     content: [],
   }), { itemId });
-  if (created && !itemId) markTerminalMarker(item, generatedMessageId);
-  if (itemId) {
-    if (!item.id) item.id = itemId;
-    state.outputIndexById[itemId] = index;
-  }
   if (created && opensOutputText(payload)) {
     if (!itemId) state.unboundTextIndices.add(index);
     else if (payload?.output_index == null) state.unindexedTextIndices.add(index);
@@ -593,22 +584,6 @@ function ensureImageGenerationItem(
   return { index, item, partialImages, created };
 }
 
-function buildUsagePayload(usage: ResponsesUsageSummary): Record<string, unknown> {
-  const payload: Record<string, unknown> = {
-    input_tokens: usage.promptTokens,
-    output_tokens: usage.completionTokens,
-    total_tokens: usage.totalTokens,
-  };
-  const inputDetails: Record<string, unknown> = {};
-  if ((usage.cacheReadTokens || 0) > 0) inputDetails.cached_tokens = usage.cacheReadTokens;
-  if ((usage.cacheCreationTokens || 0) > 0) inputDetails.cache_creation_tokens = usage.cacheCreationTokens;
-  if (Object.keys(inputDetails).length > 0) payload.input_tokens_details = inputDetails;
-  return {
-    ...payload,
-    ...geminiUsageDetails(usage, 'responses'),
-  };
-}
-
 function collectOutputText(state: OpenAiResponsesAggregateState): string {
   const parts: string[] = [];
   for (const item of state.outputItems) {
@@ -701,7 +676,7 @@ function materializeResponse(
     model: asTrimmedString(base.model) || streamContext.model || state.modelName,
     output,
     output_text: outputText,
-    usage: { ...buildUsagePayload(usage), ...state.usageExtras },
+    usage: usage.upstreamUsagePresent === false ? null : { ...buildResponsesUsage(usage), ...state.usageExtras },
   };
 }
 
@@ -739,7 +714,8 @@ function sparseTextCandidate(state: OpenAiResponsesAggregateState, payload: Reco
   } else if (!id && index !== undefined && !state.textIndexAliases?.has(index)) {
     const first = unboundResponsesTextIndex(state.unindexedTextIndices);
     if (first !== undefined && (first === index || !state.outputItems[index])) {
-      return { id: asTrimmedString(state.outputItems[first]?.id), index, first };
+      const item = state.outputItems[first];
+      return { id: item?.[explicitItemId] ?? asTrimmedString(item?.id), index, first };
     }
   }
 }
@@ -899,7 +875,7 @@ function applyOriginalResponsesPayload(
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
           ...(stored && { output_index: outputIndex, item: stored }),
-          ...(itemType !== 'message' && payload.item_id != null && stored?.id != null && { item_id: stored.id }),
+          ...(payload.item_id != null && stored?.id != null && { item_id: stored.id }),
         }),
       ];
     }
@@ -1148,7 +1124,8 @@ function buildSyntheticMessageEvents(
   const { item, content, index, created } = ensureMessageItem(state);
   if (created) lines.push(serializeOutputItemAdded(state, index, item));
   const field = kind === 'refusal' ? 'refusal' : 'text';
-  let contentIndex = content.findIndex((part) => isRecord(part) && part.type === kind);
+  const last = content.at(-1);
+  let contentIndex = isRecord(last) && last.type === kind ? content.length - 1 : -1;
   if (contentIndex < 0) {
     const part = { type: kind, [field]: '' };
     contentIndex = content.push(part) - 1;
@@ -1235,7 +1212,7 @@ function buildMissingSubordinateDoneEventsForItem(
 ): string[] {
   const lines: string[] = [];
   const itemType = asTrimmedString(item.type).toLowerCase();
-  const itemId = ensureOutputItemId(asTrimmedString(item.id), 'out', index);
+  const itemId = asTrimmedString(item.id) || allocateOutputId(state.emittedItemIds, `out_${index}`);
   item.id = itemId;
 
   if (itemType === 'message') {
@@ -1382,6 +1359,7 @@ export function serializeConvertedResponsesEvents(input: {
     return lines;
   }
 
+  if (event.finishReason === 'content_filter') state.filtered = true;
   // 累计快照在归一化时已补差。这里的增量即使与上一段重叠也要完整追加。
   const lines = beginResponse(state, streamContext);
   lines.push(...buildSyntheticReasoningEvents(state, event.reasoningDelta, event.reasoningSignature));
@@ -1432,8 +1410,9 @@ export function completeResponsesStream(
   limited = false,
 ): string[] {
   if (state.failed || state.completed || state.incomplete) return [serializeDone()];
-  return limited
-    ? endResponse(state, streamContext, usage, 'incomplete', { incomplete_details: { reason: 'max_output_tokens' } })
+  const reason = state.filtered ? 'content_filter' : limited ? 'max_output_tokens' : undefined;
+  return reason
+    ? endResponse(state, streamContext, usage, 'incomplete', { incomplete_details: { reason } })
     : endResponse(state, streamContext, usage, 'completed');
 }
 
@@ -1453,8 +1432,9 @@ export function serializeFinalResponseEvents(
   for (const raw of output) {
     if (!isRecord(raw)) continue;
     const index = state.outputItems.length;
-    const id = ensureOutputItemId(asTrimmedString(raw.id), 'out', index);
-    const item = setOutputItem(state, index, { ...raw, id }, { itemId: raw.id, callId: raw.call_id });
+    const item = setOutputItem(state, index, { ...raw, id: ensureOutputItemId(asTrimmedString(raw.id), 'out', index) },
+      { itemId: raw.id, callId: raw.call_id });
+    const id = asTrimmedString(item.id);
     lines.push(serializeOutputItemAdded(state, index, item));
     const base = { output_index: index, item_id: id };
     if (item.type === 'message' && Array.isArray(item.content)) {

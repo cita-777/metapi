@@ -2,6 +2,7 @@ import type { FastifyReply } from 'fastify';
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
 import { withoutConnectionHeaders } from '../shared/headers.js';
 import { isRecord } from '../shared/values.js';
+import { finalResponseFailure } from '../transformers/shared/protocolLifecycle.js';
 import { matchingConversationEndpoint, usesPlainApiKey, type OriginalContentSource } from './originalContent.js';
 import type { RuntimeResponse } from './executors/types.js';
 
@@ -81,8 +82,5 @@ export function sendOriginalJson(reply: FastifyReply, upstream: RuntimeResponse,
 // 上游以 2xx 包装错误时，不能将错误正文当作原样成功响应提交。
 export function originalJsonFailure(payload: unknown) {
   if (!isRecord(payload)) return { status: 502, reason: 'Invalid upstream JSON' };
-  if (payload.error || payload.type === 'error' || payload.type === 'response.failed' || payload.status === 'failed') {
-    return { status: 502, reason: 'Upstream returned an error response' };
-  }
-  return null;
+  return finalResponseFailure(payload);
 }

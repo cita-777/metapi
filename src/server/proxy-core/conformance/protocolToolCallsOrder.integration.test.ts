@@ -1,4 +1,4 @@
-import { downstreamPath, sseData, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
+import { downstreamPath, geminiHistory, sseData, useProxyConformance, type DownstreamFormat } from '../../test-fixtures/proxyConformance.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -24,19 +24,8 @@ beforeAll(() => {
     fetch(url.replace('https://127.0.0.1:', 'http://127.0.0.1:'), init));
 });
 
-// 携带已配对的调用历史，确保走 Gemini 原生端点。
-function history(format: DownstreamFormat) {
-  const previous = { name: 'read', arguments: '{}' };
-  if (format === 'responses') return { input: [user, { type: 'function_call', call_id: 'old', ...previous },
-    { type: 'function_call_output', call_id: 'old', output: 'ok' }, user] };
-  if (format === 'messages') return { messages: [user, { role: 'assistant', content: [{ ...tool, id: 'old' }] },
-    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: 'ok' }] }, user] };
-  return { messages: [user, { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'old', function: previous }] },
-    { role: 'tool', tool_call_id: 'old', content: 'ok' }, user] };
-}
-
 async function replay(downstream: DownstreamFormat, source: DownstreamFormat,
-  upstream: unknown[] | Record<string, unknown>, body = source === 'gemini' ? history(downstream) : {}) {
+  upstream: unknown[] | Record<string, unknown>, body = source === 'gemini' ? geminiHistory(downstream) : {}) {
   const stream = Array.isArray(upstream);
   const platform = { chat: 'gemini', messages: 'claude', gemini: 'gemini', responses: 'openai' }[source];
   const result = await harness.replay({ downstream, platform, upstream, stream, body });
@@ -84,6 +73,7 @@ it('Chat 转 Responses 时迟到的工具 ID 补全同一个调用，代理正�
   const events = sseData(raw);
   const added = events.filter((e) => e.type === 'response.output_item.added');
   expect(added).toHaveLength(1);
+  expect(added[0].item.id).toEqual(expect.stringMatching(/\S/));
   const id = added[0].item.id;
   const item = { id, type: 'function_call', name: 'read', call_id: 'call_real', arguments: '{"q":"x"}' };
   expect(events.filter((e) => e.type?.startsWith('response.function_call_arguments.'))).toMatchObject([

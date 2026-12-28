@@ -289,12 +289,20 @@ describe('Messages 流结束判定', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('允许结束帧的空用量占位，跳过心跳，不向下游写入额外内容', async () => {
+  it.each([
+    { counts: {}, reported: false },
+    { counts: { input_tokens_details: {} }, reported: false },
+    { counts: { total_tokens: null, latency_ms: 1 }, reported: false },
+    { counts: { input_tokens: 0, output_tokens: 0, total_tokens: 0 }, reported: true },
+    { counts: { input_tokens_details: { cached_tokens: 0 } }, reported: true },
+    { counts: { candidatesTokenCount: 1 }, reported: true },
+  ])('结束帧用量 $counts 仅在没有计数时继续接收迟到用量', async ({ counts, reported }) => {
     const { run, parsed, send, writes } = collectTail();
-    send(text + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{}}\n\n'
+    const terminal = { choices: [{ delta: {}, finish_reason: 'stop' }], usage: counts };
+    send(text + 'data: ' + JSON.stringify(terminal) + '\n\n'
       + frame('ping', {}) + chatFrame({ content: 'late' }) + usageFrame);
     expect((await run).status).toBe('completed');
-    expect(parsed.slice(2)).toEqual([usage]);
+    expect(parsed.slice(1)).toEqual(reported ? [terminal] : [terminal, usage]);
     expect(writes.join('')).not.toMatch(/late|ping/);
   });
 
@@ -1066,11 +1074,11 @@ describe('转换为 Chat 的流式用量', () => {
     ...['completed', 'incomplete', 'cancelled', 'in_progress', 'failed', 'queued', undefined].flatMap((status) => {
       const body = status ? { ...response, status } : response;
       return [body, { response: body }].map((payload) => ({
-        path: '/v1/responses', payload, completed: status === 'completed',
+        path: '/v1/responses', payload, completed: status === 'completed', failed: status === 'failed',
       }));
     }),
     { path: '/v1/responses', payload: { type: 'response.completed', response }, completed: true },
-    { path: '/v1/responses', payload: { type: 'response.completed', response: { ...response, status: 'incomplete' } }, completed: false },
+    { path: '/v1/responses', payload: { type: 'response.completed', response: { ...response, status: 'incomplete' } }, completed: false, failed: true },
     { path: '/v1/responses', payload: { type: 'response.incomplete', response }, completed: false },
     { path: '/v1/messages', payload: { ...message, stop_reason: 'end_turn' }, completed: true },
     { path: '/v1/messages', payload: { ...message, stop_reason: null }, completed: false },
@@ -1078,14 +1086,19 @@ describe('转换为 Chat 的流式用量', () => {
     { path: gemini, payload: { candidates: [candidate] }, completed: false },
     { path: gemini, payload: { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }, completed: true },
     { path: gemini, payload: { choices: [{ message: { content: 'ok' }, finish_reason: null }] }, completed: false },
-  ])('整包 JSON 转流按上游完成信号决定是否补用量 $path %#', ({ path, payload, completed }) => {
+  ])('整包 JSON 转流按上游完成信号决定是否补用量 $path %#', ({ path, payload, completed, failed }) => {
     const writes: string[] = [];
     const session = createChatProxyStreamSession({
       downstreamFormat: 'openai', modelName: 'test', successfulUpstreamPath: path,
       getStreamUsage: () => streamUsage,
       writeLines: (lines) => writes.push(...lines), writeRaw: (chunk) => writes.push(chunk),
     });
-    session.consumeUpstreamFinalPayload(payload, JSON.stringify(payload));
+    const result = session.consumeUpstreamFinalPayload(payload, JSON.stringify(payload));
+    if (failed) {
+      expect(result.status).toBe('failed');
+      expect(writes).toEqual([]);
+      return;
+    }
     expect(writes.at(-1)?.trim()).toBe('data: [DONE]');
     const chunks = writes.slice(0, -1).map((line) => JSON.parse(line.slice(6)));
     expect(chunks.filter((chunk) => chunk.usage)).toHaveLength(completed ? 1 : 0);

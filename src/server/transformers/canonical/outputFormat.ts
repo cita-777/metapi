@@ -7,6 +7,28 @@ const GEMINI_SIZE_LIMITS = ['minItems', 'maxItems', 'minLength', 'maxLength', 'm
 
 type Schema = Record<string, unknown>;
 
+const MAX_SCHEMA_DEPTH = 64;
+const MAX_SCHEMA_NODES = 10_000;
+
+// 复制也会进入 enum、示例、默认值和扩展字段。在递归复制前按整个 JSON 树限量，
+// 只计值（含容器），不解释用户的属性名。可空组合子展开后在校验入口再次检查。
+export function withinSchemaBudget(schema: unknown): boolean {
+  let remaining = MAX_SCHEMA_NODES;
+  function visit(value: unknown, depth: number): boolean {
+    if (depth > MAX_SCHEMA_DEPTH || --remaining < 0) return false;
+    if (Array.isArray(value)) {
+      if (value.length > remaining) return false;
+      for (const child of value) if (!visit(child, depth + 1)) return false;
+    } else if (isRecord(value)) {
+      for (const key in value) {
+        if (Object.hasOwn(value, key) && !visit(value[key], depth + 1)) return false;
+      }
+    }
+    return true;
+  }
+  return visit(schema, 1);
+}
+
 // 规范化与校验只进入相同的子 schema。属性名、示例和默认值都可能是用户数据。
 function visitSchemaChildren(schema: Schema, visit: (child: Schema) => boolean): boolean {
   const child = (value: unknown) => typeof value === 'boolean' || (isRecord(value) && visit(value));
@@ -27,7 +49,7 @@ function visitSchemaChildren(schema: Schema, visit: (child: Schema) => boolean):
 }
 
 function normalizeGeminiSchema(value: unknown) {
-  if (!isRecord(value)) return null;
+  if (!isRecord(value) || !withinSchemaBudget(value)) return null;
   const schema = cloneJsonValue(value);
   const normalizeType = (type: unknown) => typeof type === 'string' ? GEMINI_TYPES.get(type) ?? type : type;
   function visit(node: Schema): boolean {
@@ -90,7 +112,7 @@ function schemaFormat(fields: Record<string, unknown>): CanonicalOutputFormat | 
   if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(name) || !isRecord(schema)) return null;
   if (description !== undefined && typeof description !== 'string') return null;
   if (strict != null && typeof strict !== 'boolean') return null;
-  if (!validSchemaShape(schema)) return null;
+  if (!withinSchemaBudget(schema) || !validSchemaShape(schema)) return null;
   return {
     type: 'json_schema', name, schema,
     ...(description !== undefined ? { description } : {}),

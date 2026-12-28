@@ -29,6 +29,7 @@ import {
 } from '../../services/upstreamEndpointRuntimeMemory.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
 import { normalizeInputFileBlock } from '../../transformers/shared/inputFile.js';
@@ -1060,7 +1061,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             modelName,
             successfulUpstreamPath,
             expectedChoices,
-            getUsage: () => parsedUsage,
+            getUsage: () => upstreamUsagePresent ? parsedUsage : { ...parsedUsage, upstreamUsagePresent },
             onParsedPayload: (payload) => {
               if (payload && typeof payload === 'object') {
                 if (websocketTurn) websocketTurn.upstreamResponseId ??= extractResponsesTerminalResponseId(payload);
@@ -1154,7 +1155,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
             }
 
             startSseResponse();
-            const streamResult = streamSession.consumeUpstreamFinalPayload(upstreamData, rawText, reply.raw);
+            const streamResult = streamSession.consumeUpstreamFinalPayload(upstreamData, typeof upstreamData === 'string' ? upstreamData : '', reply.raw);
             if (streamResult.status === 'failed') {
               await recordStreamFailure(streamResult.errorMessage, latency, 502);
               await finalizeDebugFailure(502, {
@@ -1268,12 +1269,13 @@ export async function handleOpenAiResponsesSurfaceRequest(
         trackResponseId(upstreamData);
         const latency = Date.now() - startTime;
         const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
-        const upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
+        const upstreamUsagePresent = collected?.upstreamUsagePresent ?? hasProxyUsagePayload(upstreamData);
         if (websocketFallback?.previousResponseNotFound) {
           return rejectMeteredContinuation(parsedUsage, upstreamUsagePresent, latency);
         }
         const original = !collected && decision.mode === 'original' ? decision : undefined;
-        const failure = detectProxyFailure({ rawText, usage: parsedUsage }) ?? (original && originalJsonFailure(upstreamData));
+        const failure = collected?.failure ?? detectProxyFailure({ rawText, usage: parsedUsage })
+          ?? (original ? originalJsonFailure(upstreamData) : finalResponseFailure(upstreamData));
 	        if (failure) {
 	          clearSurfaceStickyChannel({
 	            stickySessionKey,
@@ -1304,8 +1306,8 @@ export async function handleOpenAiResponsesSurfaceRequest(
         }
         const downstreamData = original ? upstreamData : openAiResponsesTransformer.outbound.serializeFinal({
           upstreamPayload: upstreamData,
-          normalized: openAiResponsesTransformer.transformFinalResponse(upstreamData, modelName, rawText),
-          usage: parsedUsage,
+          normalized: openAiResponsesTransformer.transformFinalResponse(upstreamData, modelName),
+          usage: { ...parsedUsage, upstreamUsagePresent },
           serializationMode: isCompactRequest ? 'compact' : 'response',
         });
         try {

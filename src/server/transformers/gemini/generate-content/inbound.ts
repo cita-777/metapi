@@ -1,6 +1,6 @@
 import { isRecord, cloneJsonValue } from '../../../shared/values.js';
 import { invalidRequest } from '../../canonical/envelope.js';
-import { readGeminiFormat } from '../../canonical/outputFormat.js';
+import { readGeminiFormat, withinSchemaBudget } from '../../canonical/outputFormat.js';
 import { geminiThinkingConfigToReasoning, resolveGeminiThinkingConfigFromRequest } from './convert.js';
 
 type GeminiRecord = Record<string, unknown>;
@@ -182,7 +182,8 @@ function normalizeCountTokensRequest(body: unknown, actualModel: string, interna
   return nested && !internalUpstream ? { [key]: request } : request;
 }
 
-function validateOutputFormat(body: GeminiRecord, native: boolean) {
+function validateOutputFormat(body: unknown, native: boolean) {
+  if (!isRecord(body)) return;
   const generation = body[fieldName(body, 'generationConfig')];
   if (!isRecord(generation)) return;
   const config = selectFields(generation, GENERATION_FIELDS, 'compatible');
@@ -190,7 +191,10 @@ function validateOutputFormat(body: GeminiRecord, native: boolean) {
     return invalidRequest('generationConfig.responseSchema must be an object');
   }
   // 原生端点能直接接收非 JSON 的输出类型，兼容端点没有等价映射。
-  if (native && config.responseJsonSchema === undefined) return;
+  if (native && config.responseJsonSchema === undefined) {
+    if (!withinSchemaBudget(config.responseSchema)) return invalidRequest('Invalid generationConfig.responseSchema');
+    return;
+  }
   if (readGeminiFormat(config) === null) {
     return invalidRequest('Invalid or unsupported generationConfig response format');
   }

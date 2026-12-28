@@ -28,6 +28,7 @@ import {
   recordDownstreamCostUsage,
 } from '../../services/downstreamPolicyService.js';
 import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
+import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { openAiChatTransformer } from '../../transformers/openai/chat/index.js';
 import { anthropicMessagesTransformer } from '../../transformers/anthropic/messages/index.js';
@@ -650,8 +651,8 @@ export async function handleChatSurfaceRequest(
           modelName,
           successfulUpstreamPath,
           expectedChoices,
-          getStreamUsage: () => requestEnvelope.protocol === 'openai/chat'
-            && requestEnvelope.metadata?.streamOptionsIncludeUsage === true && upstreamUsagePresent
+          getStreamUsage: () => upstreamUsagePresent && (downstreamFormat === 'claude'
+            || (requestEnvelope.protocol === 'openai/chat' && requestEnvelope.metadata?.streamOptionsIncludeUsage === true))
             ? parsedUsage
             : undefined,
           onParsedPayload: (payload) => {
@@ -757,7 +758,7 @@ export async function handleChatSurfaceRequest(
             return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
           }
 
-          const streamResult = streamSession.consumeUpstreamFinalPayload(fallbackData, fallbackText, streamResponse);
+          const streamResult = streamSession.consumeUpstreamFinalPayload(fallbackData, typeof fallbackData === 'string' ? fallbackData : '', streamResponse);
           if (streamResult.status === 'failed') {
             clearSurfaceStickyChannel({
               stickySessionKey,
@@ -897,9 +898,10 @@ export async function handleChatSurfaceRequest(
 
       const latency = Date.now() - startTime;
       const parsedUsage = collected?.parsedUsage ?? parseProxyUsage(upstreamData);
-      const upstreamUsagePresent = hasProxyUsagePayload(upstreamData);
+      const upstreamUsagePresent = collected?.upstreamUsagePresent ?? hasProxyUsagePayload(upstreamData);
       const original = !collected && decision.mode === 'original' ? decision : undefined;
-      const failure = detectProxyFailure({ rawText, usage: parsedUsage }) ?? (original && originalJsonFailure(upstreamData));
+      const failure = collected?.failure ?? detectProxyFailure({ rawText, usage: parsedUsage })
+        ?? (original ? originalJsonFailure(upstreamData) : finalResponseFailure(upstreamData));
       if (failure) {
         clearSurfaceStickyChannel({
           stickySessionKey,
@@ -930,9 +932,9 @@ export async function handleChatSurfaceRequest(
       }
       const downstreamResponse = original ? upstreamData : downstreamTransformer.serializeFinalResponse(
         isGeminiNativeRuntimePath(successfulUpstreamPath)
-          ? openAiChatTransformer.transformFinalResponse(aggregateGeminiNativePayload(upstreamData), modelName, rawText)
-          : downstreamTransformer.transformFinalResponse(upstreamData, modelName, rawText),
-        parsedUsage,
+          ? openAiChatTransformer.transformFinalResponse(aggregateGeminiNativePayload(upstreamData), modelName)
+          : downstreamTransformer.transformFinalResponse(upstreamData, modelName),
+        upstreamUsagePresent ? parsedUsage : undefined,
       );
       await recordSurfaceSuccess({
         selected,

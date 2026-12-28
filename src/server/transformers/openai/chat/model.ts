@@ -52,6 +52,7 @@ export type OpenAiChatChoice = {
   source?: Record<string, unknown>;
   role?: 'assistant';
   content: string;
+  refusal?: string;
   reasoningContent: string;
   toolCalls: OpenAiChatToolCall[];
   finishReason: string;
@@ -74,6 +75,7 @@ export type OpenAiChatChoiceDelta = {
   flushBeforeFinish?: boolean;
   role?: 'assistant';
   contentDelta?: string;
+  refusalDelta?: string;
   reasoningDelta?: string;
   toolCallDeltas?: NormalizedStreamEvent['toolCallDeltas'];
   finishReason?: string | null;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { anthropicMessagesStream } from '../anthropic/messages/streamBridge.js';
+import { openAiChatStream } from '../openai/chat/streamBridge.js';
 import {
   convertClaudeRequestToOpenAiBody,
   createClaudeDownstreamContext,
@@ -24,6 +26,47 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
 }
 
 describe('chatFormatsCore inline think parsing', () => {
+  it.each([
+    { order: ['id', 'index'], parts: ['No ', 'way'], end: 'done' },
+    { order: ['index', 'id'], parts: ['No ', 'way'], end: 'done' },
+    { order: ['id', 'index', 'id', 'index'], parts: ['N', 'o ', 'wa', 'y'], end: 'completed' },
+  ])('Responses 拒答按到达顺序合并独立分片 $order，归属由 $end 确认', ({ order, parts, end }) => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      ...order.map((key, i) => ({
+        type: 'response.refusal.delta', ...(key === 'id' ? { item_id: 'msg' } : { output_index: 0 }), delta: parts[i],
+      })),
+      ...(end === 'done' ? [{ type: 'response.refusal.done', item_id: 'msg', output_index: 0, refusal: 'No way' }] : []),
+      { type: 'response.completed', response: { output: [
+        { type: 'message', id: 'msg', content: [{ type: 'refusal', refusal: 'No way' }] },
+      ] } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.refusalDelta).filter(Boolean)).toEqual(parts);
+  });
+
+  it('拒答按消息和内容块分别补差，相同的显式增量都要交付', () => {
+    const context = createStreamTransformContext('test');
+    const delta = { type: 'response.refusal.delta', item_id: 'a', delta: 'No' };
+    const done = { type: 'response.refusal.done', item_id: 'a', output_index: 0, refusal: 'NoNo!' };
+    const events = [
+      delta, delta, { ...delta, content_index: 1 }, { type: delta.type, output_index: 1, delta: 'No' },
+      done, { ...done, content_index: 1, refusal: 'No?' }, { ...done, item_id: 'b', output_index: 1, refusal: 'No.' },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.refusalDelta)).toEqual(['No', 'No', 'No', 'No', '!', '?', '.']);
+  });
+
+  it('仅带 ID 的拒答快照不会抢占另一条消息的下标 0', () => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.refusal.delta', output_index: 0, delta: 'No' },
+      { type: 'response.refusal.delta', item_id: 'b', delta: 'No' },
+      { type: 'response.output_item.done', item: { type: 'message', id: 'b', content: [{ type: 'refusal', refusal: 'No' }] } },
+      { type: 'response.refusal.done', item_id: 'a', output_index: 0, refusal: 'No.' },
+      { type: 'response.refusal.done', item_id: 'b', output_index: 1, refusal: 'No?' },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.refusalDelta)).toEqual(['No', 'No', undefined, '.', '?']);
+  });
+
   it.each(['output_text.done', 'output_item.done', 'completed'])('Responses %s 合并先有下标后有 ID 的同一段正文', (source) => {
     const context = createStreamTransformContext('test');
     const item = { type: 'message', id: 'msg', content: [{ type: 'output_text', text: 'Hello World!' }] };
@@ -365,6 +408,56 @@ describe('chatFormatsCore inline think parsing', () => {
     normalizeUpstreamStreamEvent({ choices: [{ delta: { content: '<th' } }] }, context, 'test');
     const expected = normalizeUpstreamStreamEvent(terminal, createStreamTransformContext('test'), 'test');
     expect(normalizeUpstreamStreamEvent(terminal, context, 'test')).toEqual({ ...expected, contentDelta: '<th' });
+  });
+
+  describe.each([
+    { name: 'Chat', stream: openAiChatStream },
+    { name: 'Messages', stream: anthropicMessagesStream },
+  ])('Responses 推理摘要转为 $name', ({ stream }) => {
+    const id = { item_id: 'rs' };
+    const index = { output_index: 0 };
+    const delta = 'response.reasoning_summary_text.delta';
+    const done = 'response.reasoning_summary_text.done';
+
+    function summaries(frames: object[]) {
+      const context = stream.createContext('test');
+      const downstream = createClaudeDownstreamContext();
+      const lines = frames.flatMap((frame) =>
+        stream.serializeEvent(stream.normalizeEvent(frame, context, 'test'), context, downstream));
+      return pullSseEventsWithDone(lines.join('')).events.map(({ data }) => {
+        const event = JSON.parse(data);
+        return event.choices?.[0].delta.reasoning_content ?? event.delta?.thinking;
+      }).filter(Boolean);
+    }
+
+    it.each([[id, index], [index, id]])('配对时按到达顺序合并 ID 和下标的增量 %#', (first, second) => {
+      expect(summaries([
+        { type: delta, ...first, delta: 'No ' },
+        { type: delta, ...second, delta: 'way' },
+        { type: done, ...id, ...index, text: 'No way' },
+      ])).toEqual(['No ', 'way']);
+    });
+
+    it('终帧配对时保留未绑定的摘要和输出项快照已补发的部分', () => {
+      const item = { type: 'reasoning', summary: [{ type: 'summary_text', text: 'way' }] };
+      expect(summaries([
+        { type: delta, ...id, delta: 'N' },
+        { type: done, ...id, text: 'No ' },
+        { type: 'response.output_item.done', ...index, item },
+        { type: 'response.completed', response: { output: [
+          { ...item, id: 'rs', summary: [{ type: 'summary_text', text: 'No way!' }] },
+        ] } },
+      ])).toEqual(['N', 'o ', 'way', '!']);
+    });
+
+    it('相同前缀的不同推理项各自补差', () => {
+      expect(summaries([
+        { type: delta, ...id, delta: 'No' },
+        { type: delta, ...index, delta: 'No' },
+        { type: done, ...id, output_index: 1, text: 'No.' },
+        { type: done, ...index, item_id: 'other', text: 'No?' },
+      ])).toEqual(['No', 'No', '.', '?']);
+    });
   });
 
   it('treats response.reasoning_summary_text.done as reasoning-only stream output', () => {

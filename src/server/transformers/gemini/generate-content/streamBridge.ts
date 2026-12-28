@@ -1,7 +1,8 @@
+import { readSseBlocks } from '../../shared/streamEvents.js';
 import { unwrapGeminiCliPayload } from './cliBridge.js';
 import { applyGeminiUsageSummary } from './usage.js';
 import {
-  allocateGeminiCallId, normalizeGeminiCandidate, normalizeStopReason, orderedContentBlocks,
+  allocateOutputId, hasBlockingFeedback, normalizeGeminiCandidate, normalizeStopReason, orderedContentBlocks,
   type NormalizedStreamEvent, type StreamTransformContext,
 } from '../../shared/normalized.js';
 import { consumeThinkTaggedText, flushThinkTagDelta } from '../../shared/thinkTagParser.js';
@@ -44,32 +45,15 @@ type ResponseEnvelope = { upstream: boolean; downstream: boolean };
 function parseSsePayloads(buffer: string, envelope?: ResponseEnvelope, eof = false): ParsedSsePayloads {
   const events: unknown[] = [];
   const lines: string[] = [];
-  let cursor = 0;
   let error: string | undefined;
   let malformed = false;
 
-  while (cursor < buffer.length) {
-    const boundaryMatch = /\r?\n\r?\n/.exec(buffer.slice(cursor));
-    if (!boundaryMatch && !eof) break;
-
-    const boundary = boundaryMatch ? cursor + boundaryMatch.index : buffer.length;
-    const block = buffer.slice(cursor, boundary);
-    const end = boundary + (boundaryMatch?.[0].length ?? 0);
-    lines.push(buffer.slice(cursor, end));
-    cursor = end;
-
-    if (!block.trim()) continue;
-    const fields = block.split(/\r?\n/);
-    const errorEvent = fields.some((line) => /^event:\s*error\s*$/.test(line));
-    const data = fields
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trimStart())
-      .join('\n')
-      .trim();
-
+  const rest = readSseBlocks(buffer, (block, name, data) => {
+    lines.push(block);
+    const errorEvent = name === 'error';
     if (!data || data === '[DONE]') {
       if (errorEvent) error ??= 'Gemini upstream stream failed';
-      continue;
+      return;
     }
 
     try {
@@ -81,7 +65,7 @@ function parseSsePayloads(buffer: string, envelope?: ResponseEnvelope, eof = fal
         const message = isRecord(event) ? asNonEmptyString(event.message) : undefined;
         error ??= failure ?? message ?? 'Gemini upstream stream failed';
         // 错误本身是独立的协议事件，保留事件名和原始数据，不再包一层 response。
-        if (event === raw) continue;
+        if (event === raw) return;
       }
       // 只在两端封装不同的情况下改写数据块，记账始终读取内层事件。
       if (envelope && envelope.upstream !== envelope.downstream) {
@@ -91,12 +75,12 @@ function parseSsePayloads(buffer: string, envelope?: ResponseEnvelope, eof = fal
       if (errorEvent) error ??= 'Gemini upstream stream failed';
       if (data.startsWith('{') || data.startsWith('[')) malformed = true;
     }
-  }
+  }, eof);
 
   return {
     events,
     lines,
-    rest: buffer.slice(cursor),
+    rest,
     ...(error ? { error } : {}),
     ...(malformed ? { malformed } : {}),
   };
@@ -209,13 +193,6 @@ function observeCandidates(
   for (const [index, candidate] of indexedGeminiCandidates(candidates)) {
     if (!completion.candidates.get(index)) completion.candidates.set(index, !!asNonEmptyString(candidate[finishField]));
   }
-}
-
-function hasBlockingFeedback(feedback: unknown): boolean {
-  if (!isRecord(feedback)) return false;
-  if (asNonEmptyString(feedback.blockReason) || asNonEmptyString(feedback.blockReasonMessage)) return true;
-  return Array.isArray(feedback.safetyRatings)
-    && feedback.safetyRatings.some((rating) => isRecord(rating) && rating.blocked === true);
 }
 
 function observePayload(state: GeminiUsageState, payload: unknown): void {
@@ -404,7 +381,7 @@ export function createGeminiStreamNormalizer(context: StreamTransformContext) {
     const events: NormalizedStreamEvent[] = [];
     if (chunk.reasoningContent) events.push({ reasoningDelta: chunk.reasoningContent });
     for (const block of orderedContentBlocks(chunk)) {
-      if (block.type === 'text') {
+      if (block.type !== 'tool') {
         const parsed = consumeThinkTaggedText(context.thinkTagParser, block.text);
         events.push({ contentDelta: parsed.content || undefined, reasoningDelta: parsed.reasoning || undefined });
         continue;
@@ -422,7 +399,7 @@ export function createGeminiStreamNormalizer(context: StreamTransformContext) {
       if (previous && !argumentsDelta) continue;
       events.push({ toolCallDeltas: [{
         index, argumentsDelta,
-        ...(!previous && { id: reserved[block.index] ?? allocateGeminiCallId(usedIds, `call_gemini_${index}`), name: call.name }),
+        ...(!previous && { id: reserved[block.index] ?? allocateOutputId(usedIds, `call_gemini_${index}`), name: call.name }),
       }] });
     }
     if (!events.length) events.push({});
@@ -431,7 +408,8 @@ export function createGeminiStreamNormalizer(context: StreamTransformContext) {
       events[0].role = 'assistant';
       started = true;
     }
-    const reason = asNonEmptyString(candidate?.finishReason)?.toUpperCase();
+    const reason = asNonEmptyString(candidate?.finishReason)?.toUpperCase()
+      ?? (!candidate && hasBlockingFeedback(frame.promptFeedback) ? 'SAFETY' : undefined);
     if (confirmed && reason) {
       const last = events[events.length - 1];
       if (reason === 'RECITATION') last.finishReason = 'content_filter';

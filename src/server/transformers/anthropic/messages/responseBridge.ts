@@ -103,6 +103,9 @@ function extractAnthropicContentFromResponsesPayload(payload: unknown): Anthropi
       for (const part of parts) {
         if (!isRecord(part)) continue;
         const partType = asTrimmedString(part.type).toLowerCase();
+        if (partType === 'refusal' && typeof part.refusal === 'string') {
+          contentBlocks.push({ type: 'text', text: part.refusal });
+        }
         if ((partType === 'output_text' || partType === 'text') && typeof part.text === 'string') {
           contentBlocks.push({
             type: 'text',

@@ -1,5 +1,6 @@
 import { isNonEmptyString as hasNonEmptyString, isRecord } from '../shared/values.js';
 import { hasChatRefusalOrAudio, readChatReasoning } from '../transformers/shared/messageText.js';
+import { hasBlockingFeedback, normalizeStopReason } from '../transformers/shared/normalized.js';
 import { config } from '../config.js';
 import { pullSseDataEvents } from './proxyUsageParser.js';
 
@@ -35,6 +36,7 @@ function hasToolCallLike(value: unknown): boolean {
 }
 
 function hasCompletionContentFromChoice(choice: any): boolean {
+  if (normalizeStopReason(choice?.finish_reason) === 'content_filter') return true;
   if (hasNonEmptyString(choice?.text)) return true;
   if (hasNonEmptyString(choice?.completion)) return true;
   if (hasNonEmptyString(choice?.output_text)) return true;
@@ -74,6 +76,14 @@ function hasCompletionContentFromChoice(choice: any): boolean {
 function hasCompletionContentFromPayload(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object') return false;
   const obj: any = payload;
+  if (obj.type === 'message' && obj.stop_reason === 'refusal') return true;
+  if (obj.status === 'incomplete' && obj.incomplete_details?.reason === 'content_filter') return true;
+  if (obj.type === 'response.refusal.done' && hasNonEmptyString(obj.refusal)) return true;
+  if ((obj.type === 'response.completed' || obj.type === 'response.incomplete') && isRecord(obj.response)) {
+    return hasCompletionContentFromPayload(obj.response);
+  }
+  if (hasBlockingFeedback(obj.promptFeedback) || (Array.isArray(obj.candidates)
+    && obj.candidates.some((c: { finishReason?: unknown }) => normalizeStopReason(c?.finishReason) === 'content_filter'))) return true;
 
   if (Array.isArray(obj?.choices)) {
     for (const choice of obj.choices) {
@@ -99,6 +109,7 @@ function hasCompletionContentFromPayload(payload: unknown): boolean {
             return true;
           }
           const partType = String((part as any)?.type || '').toLowerCase();
+          if (partType === 'refusal' && hasNonEmptyString(part?.refusal)) return true;
           if (partType.includes('function_call') || partType.includes('tool_call')) return true;
         }
       }

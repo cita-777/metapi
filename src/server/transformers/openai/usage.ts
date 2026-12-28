@@ -1,15 +1,32 @@
 import { asRecord } from '../../shared/values.js';
 
-// 转换 Gemini 时，缓存和思考已分别包含在输入和输出中。明细只展示上游实报的分项。
-export function geminiUsageDetails(usage: unknown, format: 'chat' | 'responses') {
-  const counts = asRecord(asRecord(usage)?.geminiUsage);
-  if (!counts) return {};
+// 缓存读与思考分别包含在输入和输出中。明细只展示上游实报的分项，保留显式零。
+export function openAiUsageDetails(usage: unknown, format: 'chat' | 'responses') {
+  const summary = asRecord(usage);
+  const counts = asRecord(summary?.geminiUsage);
+  const cached = counts?.cachedContentTokenCount ?? asRecord(summary?.reportedCache)?.read;
+  const reasoning = counts?.thoughtsTokenCount ?? summary?.reasoningTokens;
   const details: Record<string, Record<string, number>> = {};
-  if (typeof counts.cachedContentTokenCount === 'number') {
-    details[format === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details'] = { cached_tokens: counts.cachedContentTokenCount };
+  if (typeof cached === 'number') {
+    details[format === 'chat' ? 'prompt_tokens_details' : 'input_tokens_details'] = { cached_tokens: cached };
   }
-  if (typeof counts.thoughtsTokenCount === 'number') {
-    details[format === 'chat' ? 'completion_tokens_details' : 'output_tokens_details'] = { reasoning_tokens: counts.thoughtsTokenCount };
+  if (typeof reasoning === 'number') {
+    details[format === 'chat' ? 'completion_tokens_details' : 'output_tokens_details'] = { reasoning_tokens: reasoning };
   }
   return details;
+}
+
+export function buildResponsesUsage(usage: {
+  promptTokens: number; completionTokens: number; totalTokens: number;
+  cacheReadTokens?: number; cacheCreationTokens?: number;
+}): Record<string, unknown> {
+  const details = openAiUsageDetails(usage, 'responses');
+  if (usage.cacheReadTokens) (details.input_tokens_details ??= {}).cached_tokens = usage.cacheReadTokens;
+  if (usage.cacheCreationTokens) (details.input_tokens_details ??= {}).cache_creation_tokens = usage.cacheCreationTokens;
+  return {
+    input_tokens: usage.promptTokens,
+    output_tokens: usage.completionTokens,
+    total_tokens: usage.totalTokens,
+    ...details,
+  };
 }

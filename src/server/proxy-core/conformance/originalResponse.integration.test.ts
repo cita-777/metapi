@@ -101,6 +101,21 @@ function writeHeaders(res: ServerResponse, sse: boolean) {
   });
 }
 
+it.each(downstreamFormats)('%s 混合行尾和多行 data 逐字节透传，旁路仍能确认结束和用量', async (format) => {
+  const f = await fixture(format);
+  let index = 0;
+  const body = Buffer.from((prelude + streams[format] + '\r\n\r\n')
+    .replace(/\r\n/g, () => ['\r', '\r', '\r\n', '\n'][index++ % 4]));
+  respond = async (res) => {
+    writeHeaders(res, true);
+    for (const byte of body) await new Promise<void>((resolve) => res.write(Buffer.of(byte), () => resolve()));
+    res.end();
+  };
+  const response = await harness.send(format, model, f.key.key, true);
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(body);
+  await harness.expectBilledOnce(f, { channelId: f.channelIds[0], usage, stream: true });
+});
+
 for (const stream of [false, true]) {
   it.each(downstreamFormats)('%s ' + (stream ? '逐字节 SSE' : 'gzip JSON') + ' 保留解码后的字节、状态、允许的头且只结算一次', async (format) => {
     const f = await fixture(format);

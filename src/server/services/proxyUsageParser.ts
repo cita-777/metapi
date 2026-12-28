@@ -1,3 +1,4 @@
+import { pullSseEventsWithDone } from '../transformers/shared/streamEvents.js';
 import { asRecord, isNonNullObject, isRecord } from '../shared/values.js';
 import { parseFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
 import {
@@ -13,6 +14,8 @@ export interface ParsedProxyUsage {
   promptTokensIncludeCache: boolean | null;
   // 流中候选与思考、普通提示与工具提示可能分别更新，合并前不能丢掉分项。
   geminiUsage?: GeminiUsageSummary;
+  // Chat / Responses 的输出总数已含思考。这里只保留实报明细，不再加到计费数量。
+  reasoningTokens?: number;
   // 账单匹配只看上游实际报告的分项。通用计费仍沿用原来的计数和缺省值。
   reportedCache?: { read?: number; creation?: number; includedInPrompt?: boolean | null };
 }
@@ -228,6 +231,9 @@ function getCacheUsage(record: Record<string, unknown>) {
 }
 
 function parseUsageRecord(record: Record<string, unknown>) {
+  const outputDetails = asRecord(record.completion_tokens_details ?? record.output_tokens_details
+    ?? record.completionTokensDetails ?? record.outputTokensDetails);
+  const reasoningTokens = parseFiniteNumber(outputDetails?.reasoning_tokens ?? outputDetails?.reasoningTokens);
   let promptTokens = firstPositiveInt(record, [
     'prompt_tokens',
     'promptTokens',
@@ -289,6 +295,7 @@ function parseUsageRecord(record: Record<string, unknown>) {
     completionTokens,
     totalTokens: Math.max(totalTokens, promptTokens + completionTokens),
     ...getCacheUsage(record),
+    ...(reasoningTokens != null && reasoningTokens >= 0 && { reasoningTokens: Math.round(reasoningTokens) }),
     promptTokensIncludeCache: detectPromptTokensIncludeCache(record),
   };
 }
@@ -327,6 +334,7 @@ export function parseProxyUsage(payload: unknown): ParsedProxyUsage {
     const score = parsed.totalTokens * 10_000 + parsed.promptTokens + parsed.completionTokens;
     if (parsed.totalTokens === 0 && candidate !== candidates[0]) {
       // 仅带缓存的嵌套帧不参与通用计费，仍须保留它对账单归属的约束。
+      if (bestScore <= 0 && parsed.reasoningTokens !== undefined) best.reasoningTokens = parsed.reasoningTokens;
       const cache = parsed.reportedCache;
       if (bestScore <= 0 && (cache.read != null || cache.creation != null)
         && best.reportedCache?.read == null && best.reportedCache?.creation == null) {
@@ -386,6 +394,9 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
     cacheReadTokens,
     cacheCreationTokens,
     promptTokensIncludeCache: promptTokensIncludeCache ?? null,
+    ...((base.reasoningTokens !== undefined || incoming.reasoningTokens !== undefined) && {
+      reasoningTokens: Math.max(base.reasoningTokens ?? 0, incoming.reasoningTokens ?? 0),
+    }),
     reportedCache: {
       read: mergeReported(cacheReadTokens, base.reportedCache?.read, incoming.reportedCache?.read),
       creation: mergeReported(cacheCreationTokens, base.reportedCache?.creation, incoming.reportedCache?.creation),
@@ -395,28 +406,6 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
 }
 
 export function pullSseDataEvents(buffer: string): { events: string[]; rest: string } {
-  const normalized = buffer.replace(/\r\n/g, '\n');
-  const events: string[] = [];
-  let rest = normalized;
-
-  while (true) {
-    const boundary = rest.indexOf('\n\n');
-    if (boundary < 0) break;
-    const block = rest.slice(0, boundary);
-    rest = rest.slice(boundary + 2);
-
-    if (!block.trim()) continue;
-
-    const dataLines = block
-      .split('\n')
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trimStart());
-
-    if (dataLines.length <= 0) continue;
-    const payload = dataLines.join('\n').trim();
-    if (!payload || payload === '[DONE]') continue;
-    events.push(payload);
-  }
-
-  return { events, rest };
+  const { events, rest } = pullSseEventsWithDone(buffer);
+  return { events: events.map(({ data }) => data).filter((data) => data && data !== '[DONE]'), rest };
 }
