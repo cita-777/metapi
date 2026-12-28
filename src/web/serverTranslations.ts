@@ -311,6 +311,20 @@ export const serverTranslations: Record<string, string> = {
   '通道列表格式无效，应为通道数组': 'Invalid channel list. Expected an array of channels',
   '路由请求参数无效': 'Invalid route request parameters',
 
+  // 令牌、密钥与签到管理
+  '当前身份无权读取密钥': 'You do not have permission to reveal this key',
+  '连接身份或令牌已变更，请重新读取': 'The connection identity or token changed. Refresh and try again.',
+  '请先补全令牌': 'Enter the complete token first',
+  '令牌归属或可用性验证失败': 'Could not verify token ownership or availability',
+  '追加后每个密钥最多保留 20 个标签': 'Adding these tags would exceed the limit of 20 tags per key',
+  '读取失败，请稍后再试': 'Could not load the data. Try again later.',
+  '未能确认操作结果，请先核对，勿重复提交': 'The outcome is unknown. Check the current state before submitting again.',
+  '新增 {0}，更新 {1}': 'Added {0}, updated {1}',
+  '账号签到': 'Account check-in',
+  '签到排程参数无效': 'Invalid check-in schedule',
+  '签到排程保存结果未确认': 'Could not confirm whether the check-in schedule was saved',
+  '签到日志读取失败': 'Could not load check-in logs',
+
   // 账号令牌接口（routes/api/accountTokens.ts）
   'API Key 连接不支持账号令牌': 'Account tokens are not supported for API Key connections',
   '已从旧版 API 令牌恢复本地默认令牌': 'Restored default local token from legacy API token',

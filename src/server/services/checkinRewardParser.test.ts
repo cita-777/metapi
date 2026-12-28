@@ -2,8 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { parseCheckinRewardAmount, readCheckinLogReward } from './checkinRewardParser.js';
 
 describe('checkinRewardParser', () => {
-  it('日志已有明确的零奖励时不从成功消息提取其他数字', () => {
-    expect(readCheckinLogReward({ reward: '0', message: '已连续签到 10 天' }).amount).toBe(0);
+  it('旧日志只从明确的奖励文案取数，日期和连续签到天数不计入金额', () => {
+    expect(readCheckinLogReward({ message: 'Received 2026-12-25' }).amount).toBe(0);
+    expect(readCheckinLogReward({ message: '获得 7 天连续签到徽章' }).amount).toBe(0);
+    expect(readCheckinLogReward({ message: '连续签到 9 天，奖励 1.25 USD' }).amount).toBe(1.25);
+    expect(readCheckinLogReward({ message: 'Day 8, reward: 0' }).amount).toBe(0);
+  });
+
+  it('明确的零奖励、预设记录和未核实的金额都不能从消息补记', () => {
+    const message = '已连续签到 10 天，奖励 2.5';
+    expect(readCheckinLogReward({ reward: '0', message }).amount).toBe(0);
+    expect(readCheckinLogReward({ presetId: 'sub2api-pro-redeem', message }).amount).toBe(0);
+    expect(readCheckinLogReward({ reward: '2.5', message, verificationState: 'unverified' }).amount).toBe(0);
   });
 
   it('parses numeric reward values', () => {

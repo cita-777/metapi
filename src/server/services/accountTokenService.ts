@@ -48,18 +48,19 @@ export function externalAccountTokenSource(source: string | null | undefined, pr
   return source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE ? 'sync' : source;
 }
 
-function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToken, list: UpstreamApiToken[]) {
+// 上游省略分组时，名称推断出的分组不能用来排除或选中候选。暂停和恢复都要求唯一匹配。
+function matchesMaskedUpstream(local: AccountTokenRow, upstream: UpstreamApiToken, name: string) {
+  return local.name === name && matchesMaskedTokenValue(local.token, upstream.key)
+    && (!upstream.tokenGroup?.trim() || sameTokenGroup(local.tokenGroup, local.name, upstream.tokenGroup, name));
+}
+
+function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToken) {
   const paused = local.source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE && local.enabled === false;
   if (!paused && !(upstream.unavailableReason && local.enabled === true)) {
     return { enabled: local.enabled === true, source: 'sync' };
   }
   const unavailable = { enabled: false, source: ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE };
   if (upstream.unavailableReason || upstream.enabled !== true || upstream.availabilityInferred) return unavailable;
-  // 同名同分组的两个上游令牌可能具有相同打码值，不能把其中一个的可用状态分给另一个。
-  if (isMaskedTokenValue(upstream.key) && list.filter((item) =>
-    item.name?.trim() === local.name
-    && sameTokenGroup(local.tokenGroup, local.name, item.tokenGroup, local.name)
-    && matchesMaskedTokenValue(local.token, item.key)).length !== 1) return unavailable;
   return { enabled: true, source: 'sync' };
 }
 
@@ -90,6 +91,20 @@ function normalizeTokenName(name: string | null | undefined, fallbackIndex = 1):
 function normalizeTokenValue(token: string | null | undefined): string | null {
   const trimmed = (token || '').trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+// 先用完整 Key 确认身份并更新名称、分组。否则排在前面的掩码可能按旧名称误停另一条令牌。
+function partitionUpstreamTokens(tokens: UpstreamApiToken[]) {
+  type Entry = { upstream: UpstreamApiToken; tokenValue: string };
+  const complete: Entry[] = [];
+  const masked: Entry[] = [];
+  for (const upstream of tokens) {
+    const tokenValue = normalizeTokenValue(upstream.key);
+    if (!tokenValue) continue;
+    const group = isMaskedTokenValue(tokenValue) ? masked : complete;
+    group.push({ upstream, tokenValue });
+  }
+  return { complete, masked };
 }
 
 function normalizeMaskedTokenForCompare(token: string | null | undefined): string {
@@ -141,7 +156,7 @@ function createPendingTokenMatcher(existing: AccountTokenRow[], upstreamTokens: 
     before: { ...row },
     policy: JSON.stringify([row.source === ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED, row.modelAllowlist]),
   }));
-  const readyValues = new Set(existing.filter(isReadyAccountToken).map((row) => row.token));
+  const readyValues = new Set(existing.filter(isReadyAccountToken).map((row) => normalizeTokenForDisplay(row.token)));
   const claimed = new Set<number>();
   const visiblyMatches = (value: string, maskedToken: string) => (isMaskedTokenValue(value)
     ? /[^*]/.test(normalizeMaskedTokenForCompare(value).replace(/^sk-/i, ''))
@@ -160,7 +175,7 @@ function createPendingTokenMatcher(existing: AccountTokenRow[], upstreamTokens: 
 
   return (value: string, name: string, group: string | null): PendingTokenMatch => {
     const peers = [...new Set(upstreamTokens.flatMap((token) => {
-      const key = normalizeTokenValue(token.key);
+      const key = normalizeTokenForDisplay(token.key);
       return key && !readyValues.has(key) && token.name?.trim() === name
         && sameTokenGroup(token.tokenGroup, name, group, name) ? [key] : [];
     }))];
@@ -281,6 +296,14 @@ async function ensureDefaultTokenForAccountInTransaction(
     .all();
 
   const currentTokens: AccountTokenRow[] = tokens.filter((token: AccountTokenRow) => isAccountTokenCurrentIdentity(token, owner));
+  // 旧账号字段可能是排队前的快照。恢复旧数据时优先采用锁内读到的手动默认选择。
+  if (options?.source === 'legacy' && !options.chosenByUser) {
+    const selected = currentTokens.find((token) => token.isDefault && isUsableAccountToken(token));
+    if (selected) {
+      await updateAccountApiToken(accountId, selected.token, database);
+      return selected.id;
+    }
+  }
   let target = currentTokens.find((t) => t.token === normalizedToken) || null;
   if (options?.rejectDisabled && target && !target.enabled) {
     throw new AccountUpdateConflictError('该模型 Key 已停用，请先在令牌管理中启用');
@@ -352,7 +375,8 @@ export async function savePastedModelKey(
   if (id == null) throw new Error('创建令牌失败');
 }
 
-async function setDefaultInTransaction(database: typeof db, token: AccountTokenRow) {
+/** 调用方持有连接身份锁，且已复核令牌归属、代次和可用性。 */
+export async function setDefaultInTransaction(database: typeof db, token: AccountTokenRow) {
   const now = new Date().toISOString();
   await database.update(schema.accountTokens).set({ isDefault: false, updatedAt: now }).where(eq(schema.accountTokens.accountId, token.accountId)).run();
   await database.update(schema.accountTokens).set({ isDefault: true, enabled: true, updatedAt: now }).where(eq(schema.accountTokens.id, token.id)).run();
@@ -449,7 +473,7 @@ export async function setDefaultToken(tokenId: number): Promise<boolean> {
   });
 }
 
-export async function repairDefaultTokenForDatabase(accountId: number, database: typeof db) {
+export async function repairDefaultTokenForDatabase(accountId: number, database: typeof db): Promise<AccountTokenRow | null> {
   const tokens = await database.select()
     .from(schema.accountTokens)
     .where(eq(schema.accountTokens.accountId, accountId))
@@ -481,7 +505,8 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
   return currentDefault;
 }
 
-async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
+/** 站点复核和令牌导入共用调用方持有的连接身份锁。 */
+export async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
   const now = new Date().toISOString();
   const query = database.select()
     .from(schema.accountTokens)
@@ -492,72 +517,73 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
 
   const insertedRows: AccountTokenRow[] = [];
   const matchPendingToken = createPendingTokenMatcher(existing, upstreamTokens);
+  const { complete, masked } = partitionUpstreamTokens(upstreamTokens);
+  const exactKeys = new Set(complete.map(({ tokenValue }) => normalizeTokenForDisplay(tokenValue)));
   let updated = 0;
   let maskedPending = 0;
   const pendingTokenIds: number[] = [];
   let index = existing.length + 1;
 
-  for (const upstream of upstreamTokens) {
-    const tokenValue = normalizeTokenValue(upstream.key);
-    if (!tokenValue) continue;
+  for (const entry of [...complete, ...masked]) {
+    const { upstream, tokenValue } = entry;
+    // 面板可能省略 sk-。规范值只用于比较，写入时保留原始 Key。
+    const comparisonKey = normalizeTokenForDisplay(tokenValue);
+    const explicitGroup = upstream.tokenGroup?.trim();
     // 旧面板未声明名称时适配器可能已填入 default 或 token-N。这类默认值不是所属分组的凭据。
     const name = upstream.name?.trim();
     const genericName = !name || name === 'default' || /^token-\d+$/.test(name);
-    if (upstream.availabilityInferred && genericName && !upstream.tokenGroup?.trim()
+    if (upstream.availabilityInferred && genericName && !explicitGroup
       && mayAlreadyHaveToken(existing, tokenValue)) continue;
     const tokenName = normalizeTokenName(upstream.name, index);
     const enabled = !upstream.unavailableReason && (upstream.enabled ?? true);
     const tokenGroup = normalizeTokenGroup(upstream.tokenGroup, tokenName);
-    const nextValueStatus = isMaskedTokenValue(tokenValue)
-      ? ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-      : ACCOUNT_TOKEN_VALUE_STATUS_READY;
+    const nextValueStatus = exactKeys.has(comparisonKey)
+      ? ACCOUNT_TOKEN_VALUE_STATUS_READY
+      : ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING;
 
-    const byToken = existing.find((row) => (
-      row.token === tokenValue
-      && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
-    ));
-    const matchingReadyByMaskedValue = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-      ? existing.filter((row) => (
-        resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_READY
-        && matchesMaskedTokenValue(row.token, tokenValue)
-        && row.name === tokenName
-        && sameTokenGroup(row.tokenGroup, row.name, tokenGroup, tokenName)
-      ))
+    // 掩码也可能指向清单中的完整 Key。两边都明确分组时才能用分组排除它，无法区分时不改其他令牌，也不另建占位。
+    if (nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING && complete.some(({ upstream: other, tokenValue: key }) =>
+      normalizeTokenName(other.name, index) === tokenName
+      && (!explicitGroup || !other.tokenGroup?.trim() || other.tokenGroup.trim() === explicitGroup)
+      && matchesMaskedTokenValue(key, tokenValue))) continue;
+
+    const byToken = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_READY
+      ? existing.find((row) => normalizeTokenForDisplay(row.token) === comparisonKey && isReadyAccountToken(row))
+      : undefined;
+    // 完整 Key 已经认领的记录（包括本次补全和新建的记录），不再参加掩码匹配。
+    const maskedMatches = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
+      ? existing.filter((row) => !exactKeys.has(normalizeTokenForDisplay(row.token)) && matchesMaskedUpstream(row, upstream, tokenName))
       : [];
-    const readyMaskedMatch = matchingReadyByMaskedValue.length === 1
-      ? matchingReadyByMaskedValue[0]
-      : null;
+    const readyMatches = maskedMatches.filter(isReadyAccountToken);
+    const readyMaskedMatch = readyMatches.length === 1 ? readyMatches[0] : null;
+    const placeholder = maskedMatches.find(isMaskedPendingAccountToken);
+    if (placeholder && readyMatches.length > 0) {
+      // 待补全项也可能是这次上报的令牌。只有明确同组且无需改变可用性时，才清理没有独立策略的重复占位。
+      const redundant = maskedMatches.length === 2 && explicitGroup && readyMaskedMatch?.enabled
+        && upstream.enabled === true && !upstream.unavailableReason && !upstream.availabilityInferred
+        && placeholder.source === 'sync' && !placeholder.modelAllowlist
+        && normalizeMaskedTokenForCompare(placeholder.token) === normalizeMaskedTokenForCompare(tokenValue);
+      if (!redundant) continue;
+    }
+    // 同一本地令牌可能同时匹配带分组和省略分组的记录。先反查，再应用任一记录的状态。
+    if (readyMaskedMatch && masked.some((other) => other !== entry
+      && matchesMaskedUpstream(readyMaskedMatch, other.upstream, normalizeTokenName(other.upstream.name, index)))) continue;
     const ready = byToken ?? readyMaskedMatch;
     if (ready) {
-      const staleMaskedPlaceholders = readyMaskedMatch ? existing.filter((row) => (
-        row.id !== ready.id
-        && resolveAccountTokenValueStatus(row) === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING
-        && matchesMaskedTokenValue(row.token, tokenValue)
-        && row.name === tokenName
-        && sameTokenGroup(row.tokenGroup, row.name, tokenGroup, tokenName)
-      )) : [];
       const updates = {
-        // 回退接口只返回一个 Key，保留名称与分组，供下次打码列表精确匹配。
-        ...(upstream.name?.trim() || upstream.tokenGroup?.trim() ? { name: tokenName, tokenGroup } : {}),
+        // 名称和分组可以只返回其一。不能用推断的分组覆盖已有选择，也不能把缺失名称改成默认名。
+        ...(upstream.name?.trim() ? { name: tokenName } : {}),
+        ...(explicitGroup || (!ready.tokenGroup && upstream.name?.trim()) ? { tokenGroup } : {}),
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
-        ...syncedReadyTokenState(ready, upstream, upstreamTokens),
+        ...syncedReadyTokenState(ready, upstream),
         updatedAt: now,
       };
       await database.update(schema.accountTokens).set(updates).where(eq(schema.accountTokens.id, ready.id)).run();
       Object.assign(ready, updates);
 
-      if (staleMaskedPlaceholders.length > 0) {
-        for (const placeholder of staleMaskedPlaceholders) {
-          await database.delete(schema.accountTokens)
-            .where(eq(schema.accountTokens.id, placeholder.id))
-            .run();
-        }
-        for (const placeholder of staleMaskedPlaceholders) {
-          const placeholderIndex = existing.findIndex((row) => row.id === placeholder.id);
-          if (placeholderIndex >= 0) {
-            existing.splice(placeholderIndex, 1);
-          }
-        }
+      if (placeholder) {
+        await database.delete(schema.accountTokens).where(eq(schema.accountTokens.id, placeholder.id)).run();
+        existing.splice(existing.indexOf(placeholder), 1);
       }
 
       updated++;
@@ -567,7 +593,7 @@ async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTo
     // 本次刚写入的行里已有相同打码值时，是站点重复返回的同一条。
     const matchingPlaceholder = insertedRows.find((row) => isMaskedPendingAccountToken(row)
       && row.token === tokenValue && row.name === tokenName && row.tokenGroup === tokenGroup)
-      ?? matchPendingToken(tokenValue, tokenName, tokenGroup);
+      ?? matchPendingToken(comparisonKey, tokenName, tokenGroup);
     if (matchingPlaceholder === 'ambiguous') {
       // 保留待补全的行，由用户填写完整 Key；不猜，也不把 Key 当成没有限制的新令牌导入。
       console.warn(`[token-sync] 账号 ${accountId} 有同名同分组的待补全令牌，无法确定对应关系，已跳过一个 Key`);
