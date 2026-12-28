@@ -1,4 +1,5 @@
 import { http, HttpResponse } from 'msw';
+import { backgroundTaskEventSchema, backgroundTaskWatchSchema } from '../../../../shared/backgroundTaskEvents.js';
 import { parseDistinctBatchIds } from '../../../../shared/numbers.js';
 import {
   isTokenRouteRegexPattern,
@@ -45,6 +46,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
   const { clock } = dataset;
   const generatedAt = clock.iso(dataset.now);
   const settings = demoSettings(clock);
+  let refreshNumber = 0;
   const accountOf = (id: unknown) => dataset.accounts.find(item => item.id === idOf(id));
   // 站点与连接一一对应，编号相同。
   const siteModels = (id: unknown) => dataset.accountModels(idOf(id));
@@ -258,9 +260,34 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
     }),
     http.post(at('/api/routes/preview'), async ({ request }) =>
       HttpResponse.json(previewRoute(dataset, await request.json() as RouteDraftPreview))),
+    http.get(at('/api/trpc/tasks.watch'), ({ request }) => {
+      if (!request.headers.get('authorization')?.match(/^Bearer\s+\S+$/i)) return new HttpResponse(null, { status: 401 });
+      let raw: unknown;
+      try { raw = JSON.parse(paramsOf(request).get('input') ?? '{}'); } catch { return new HttpResponse(null, { status: 400 }); }
+      const input = backgroundTaskWatchSchema.safeParse(raw);
+      if (!input.success) return new HttpResponse(null, { status: 400 });
+      const { taskId } = input.data;
+      const number = /^demo-models-([1-9]\d*)$/.exec(taskId)?.[1];
+      const event = backgroundTaskEventSchema.parse(number && Number(number) <= refreshNumber ? {
+        type: 'snapshot', logs: [], logGap: false,
+        snapshot: {
+          id: taskId, revision: 3, type: 'model-refresh', title: '', status: 'succeeded',
+          message: '', warning: null, error: null, result: { refresh: [] },
+          createdAt: generatedAt, startedAt: generatedAt, updatedAt: generatedAt, finishedAt: generatedAt,
+          firstLogSeq: null, lastLogSeq: 0, logsTruncated: false,
+        },
+      } : { type: 'not_found', taskId });
+      return new HttpResponse('event: connected\ndata: {}\n\ndata: ' + JSON.stringify(event) + '\n\nevent: return\ndata: \n\n',
+        { headers: { 'content-type': 'text/event-stream' } });
+    }),
     http.get(at('/api/models/marketplace'), ({ request }) => {
       const query = paramsOf(request);
       const response = marketplace(dataset.models);
+      if (query.get('refresh') === '1') {
+        response.meta.refreshRequested = true;
+        response.meta.refreshQueued = true;
+        response.meta.refreshJobId = 'demo-models-' + ++refreshNumber;
+      }
       const scope = query.get('scope') === 'known' ? 'known' : 'connected';
       return HttpResponse.json({
         ...response,

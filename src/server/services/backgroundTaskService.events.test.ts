@@ -308,10 +308,10 @@ describe('任务快照与补发', () => {
 });
 
 describe('服务端等待与释放', () => {
-  it('等待只有一个截止计时器，没有周期读取，旧轮询间隔参数仍可传入', async () => {
+  it('等待只有一个截止计时器，没有周期读取', async () => {
     const gate = Promise.withResolvers<boolean>();
     const { task } = startBackgroundTask(options, () => gate.promise);
-    const waiting = waitForBackgroundTaskCompletion(task.id, 25);
+    const waiting = waitForBackgroundTaskCompletion(task.id);
     expect(subscriberCount()).toBe(1);
     expect(vi.getTimerCount()).toBe(1);
     const reads = vi.spyOn(Map.prototype, 'get');

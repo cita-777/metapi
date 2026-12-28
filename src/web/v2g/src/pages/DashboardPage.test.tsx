@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { taskReply } from '../../../test-utils/taskEvents';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
@@ -422,17 +423,14 @@ describe('概况', () => {
         accounts: [account({ displayName: '主力', ...both }), account({ id: 2, displayName: '备用', ...both })],
       },
       'POST /api/checkin/trigger': reply(202, { success: true, queued: true, jobId: 'sign' }),
-      'GET /api/tasks/sign': {
-        task: {
-          status: 'succeeded',
-          result: {
-            results: [
-              { accountId: 1, result: { success: true, status: 'success' } },
-              { accountId: 2, result: { success: false, status: 'failed', message: '站点没有响应' } },
-            ],
-          },
+      'GET /api/trpc/tasks.watch': taskReply('sign', {
+        result: {
+          results: [
+            { accountId: 1, result: { success: true, status: 'success' } },
+            { accountId: 2, result: { success: false, status: 'failed', message: '站点没有响应' } },
+          ],
         },
-      },
+      }),
     });
     renderPage(<DashboardPage />);
     fireEvent.click(await screen.findByRole('button', { name: '立即签到' }));

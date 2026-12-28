@@ -2,7 +2,7 @@ import type { ApiRequestOptions } from '../../../../api';
 import { isRecord, recordsOf } from '../../../../valueHelpers';
 import { failedConnections, type ConnectionNamer } from '../management/connectionNames';
 import { api, commandResult, type Say } from '../management/resourceQueries';
-import { awaitTask } from './useOperations';
+import type { WaitForTask } from '../../../../domain/commandResult';
 
 /** 新增和更新了几个，有没有跳过的连接。 */
 function doneText({ created, updated }: Record<string, unknown>, skipped = 0): string {
@@ -20,6 +20,7 @@ export async function syncTokens(
   nameOf: ConnectionNamer,
   options: ApiRequestOptions,
   say: Say,
+  wait: WaitForTask,
 ): Promise<Record<string, unknown>> {
   if (accountId) {
     say('正在同步令牌…');
@@ -33,7 +34,7 @@ export async function syncTokens(
   }
   say('正在同步所有连接的令牌…');
   const { jobId } = commandResult(await api.syncAllAccountTokens(false, options));
-  const { summary, results, coverageRefresh } = await awaitTask(String(jobId), options);
+  const { summary, results, coverageRefresh } = await wait(jobId);
   const synced = recordsOf(results);
   // API Key 连接本来就没有令牌，不算跳过。
   const skipped = synced.filter(({ status, reason }) => status === 'skipped' && reason !== 'apikey_connection');

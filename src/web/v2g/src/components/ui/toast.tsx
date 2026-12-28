@@ -59,6 +59,8 @@ export const toast = {
   error: (error: string | Error): string =>
     show({ title: error instanceof Error ? error.message : error, type: "error", timeout: 5000, data: { error } }),
   info: (title: string, { id }: Same = {}): string => show({ id, title, type: "info", timeout: 3200 }),
+  verify: (title: string, refresh: () => void, id?: string) =>
+    show({ id, title, type: "info", timeout: 0, actionProps: { children: "刷新核实", onClick: refresh } }),
   /** 正在做的事，做完再用同一个 id 换成结果。能中途停下的传入 stop，带“停止”按钮。 */
   working: (title: string, { id, stop }: Same & { stop?: () => void } = {}): string =>
     show({

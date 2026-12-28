@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { taskFrame, taskStream } from '../../../../test-utils/taskEvents';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UpdateCenterStatus } from '../../../../api';
@@ -51,8 +52,6 @@ function serve(change: Partial<UpdateCenterStatus> = {}) {
 }
 
 const current = () => screen.findByRole('region', { name: '当前版本' });
-const stream = (text: string) =>
-  new Response(text, { headers: { 'content-type': 'text/event-stream' } });
 
 beforeEach(() => serve());
 
@@ -145,9 +144,7 @@ describe('安装和换回', () => {
   it('晚连接提示历史日志不完整，并显示后续日志', async () => {
     serve({ runningTask: { id: 'task-1', status: 'running' }, updateState: 'downloading' });
     server.on({
-      'GET /api/update-center/tasks/:id/stream': () => stream(
-        'event: log-gap\ndata: {"firstLogSeq":6}\n\nevent: log\ndata: {"seq":6,"message":"正在下载安装包"}\n\n',
-      ),
+      'GET /api/trpc/tasks.watch': taskStream(taskFrame('task-1', { status: 'running' }, ['正在下载安装包'], 6)),
     });
     renderPage(<UpdateCenterPanel />);
     expect(await screen.findByText('正在下载安装包')).toBeTruthy();
@@ -156,21 +153,20 @@ describe('安装和换回', () => {
     expect(server.writes()).toEqual([]);
   });
 
-  it('慢连接中断日志时保留已有内容，继续核实更新状态，不重发安装', async () => {
+  it('断流重连耗尽后保留日志，按需核实，不轮询或重发安装', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     serve({ runningTask: { id: 'task-1', status: 'running' }, updateState: 'downloading' });
     server.on({
-      'GET /api/update-center/tasks/:id/stream': () => stream(
-        'event: log\ndata: {"message":"开始下载"}\n\nevent: error\ndata: {"code":"log_backpressure"}\n\n',
-      ),
+      'GET /api/trpc/tasks.watch': () => taskStream(taskFrame('task-1', { status: 'running' }, ['开始下载'])),
     });
     renderPage(<UpdateCenterPanel />);
-    expect(await screen.findByText('连接较慢，实时日志已中断，更新状态仍会刷新')).toBeTruthy();
+    await screen.findByText('开始下载');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(4);
+    expect(server.requests('GET /api/update-center/status')).toHaveLength(2);
     expect(screen.getByText('开始下载')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-    const checks = server.requests('GET /api/update-center/status').length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
-    expect(server.requests('GET /api/update-center/status').length).toBeGreaterThan(checks);
+    fireEvent.click(screen.getByRole('button', { name: '刷新核实' }));
+    expect(server.requests('GET /api/update-center/status')).toHaveLength(3);
     expect(server.writes()).toEqual([]);
   });
 
@@ -180,21 +176,58 @@ describe('安装和换回', () => {
         status = {
           ...status,
           currentVersion: '2.1.0',
-          updateState: 'healthy',
+          updateState: 'healthy', runtime: { taskId: 'task-1' },
           updateAction: null,
           canUpdate: false,
         };
         health = { ...health, version: '2.1.0' };
         return { success: true, task: { id: 'task-1' } };
       },
-      'GET /api/update-center/tasks/:id/stream': () =>
-        stream('event: log\ndata: {"message":"正在下载安装包"}\n\nevent: done\ndata: {"status":"succeeded"}\n\n'),
+      'GET /api/trpc/tasks.watch': taskStream(taskFrame('task-1', {}, ['正在下载安装包'])),
     });
     renderPage(<UpdateCenterPanel />);
     await install();
     expect(await screen.findByText(/正在下载安装包/)).toBeTruthy();
     expect(await screen.findByText('已经在运行 2.1.0，请刷新页面')).toBeTruthy();
     expect(server.requests('POST /api/update-center/deploy')[0]!.body).toEqual({ targetVersion: '2.1.0' });
+  });
+
+  it('重启后任务丢失且持久化的是上一次升级，即使版本相同也只提示核实', async () => {
+    server.on({
+      'POST /api/update-center/deploy': () => {
+        status = { ...status, updateState: 'healthy', runtime: { taskId: 'previous' }, currentVersion: '2.1.0' };
+        health.version = '2.1.0';
+        return { success: true, task: { id: 'lost' } };
+      },
+      'GET /api/trpc/tasks.watch': taskStream('data: {"type":"not_found","taskId":"lost"}\n\n'),
+    });
+    renderPage(<UpdateCenterPanel />);
+    await install();
+    const verify = await screen.findByRole('button', { name: '刷新核实' });
+    await screen.findByText('2.1.0');
+    expect(screen.queryByText(/已经在运行/)).toBeNull();
+    status.runtime = { taskId: 'lost' };
+    health.ready = false;
+    fireEvent.click(verify);
+    await waitFor(() => expect(server.requests('GET /healthz')).toHaveLength(2));
+    expect(screen.queryByText(/已经在运行/)).toBeNull();
+    health.ready = true;
+    fireEvent.click(verify);
+    expect(await screen.findByText('已经在运行 2.1.0，请刷新页面')).toBeTruthy();
+    expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
+  });
+
+  it('打开已有任务后重启查无记录，状态刷新不能清掉待核实提示', async () => {
+    serve({ runningTask: { id: 'lost', status: 'running' }, updateState: 'downloading' });
+    server.on({ 'GET /api/trpc/tasks.watch': () => {
+      status = { ...status, runningTask: null, updateState: 'idle' };
+      return taskStream('data: {"type":"not_found","taskId":"lost"}\n\n');
+    } });
+    renderPage(<UpdateCenterPanel />);
+    await screen.findByText('有新版本 2.1.0');
+    expect(screen.getByRole('button', { name: '刷新核实' })).toBeTruthy();
+    expect(server.requests('GET /api/update-center/status')).toHaveLength(2);
+    expect(server.writes()).toEqual([]);
   });
 
   it('服务器不接受时说明原因，不会一直等重启', async () => {
@@ -208,10 +241,10 @@ describe('安装和换回', () => {
   it('新版本没启动、自动换回旧版本后，不再提示正在切换，并显示原因', async () => {
     server.on({
       'POST /api/update-center/deploy': () => {
-        status = { ...status, updateState: 'rolled_back', lastError: '健康检查超时' };
+        status = { ...status, updateState: 'rolled_back', runtime: { taskId: 'task-1' }, lastError: '健康检查超时' };
         return { success: true, task: { id: 'task-1' } };
       },
-      'GET /api/update-center/tasks/:id/stream': () => stream('event: done\ndata: {"status":"succeeded"}\n\n'),
+      'GET /api/trpc/tasks.watch': taskStream(taskFrame('task-1')),
     });
     renderPage(<UpdateCenterPanel />);
     await install();
@@ -228,7 +261,7 @@ describe('安装和换回', () => {
         status = { ...status, runningTask: { id: 'task-1', status: 'running' } };
         return { success: true, task: { id: 'task-1' } };
       },
-      'GET /api/update-center/tasks/:id/stream': () => stream(''),
+      'GET /api/trpc/tasks.watch': taskStream(taskFrame('task-1', { status: 'running' })),
     });
     renderPage(<UpdateCenterPanel />);
     await install();
@@ -268,6 +301,10 @@ describe('安装和换回', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(71_000);
     });
+    const checks = server.requests('GET /api/update-center/status').length;
+    expect(checks).toBeGreaterThan(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(server.requests('GET /api/update-center/status')).toHaveLength(checks);
     expect(screen.getByText(/重启比平时久/)).toBeTruthy();
   });
 });

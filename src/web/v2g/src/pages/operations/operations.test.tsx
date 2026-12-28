@@ -1,3 +1,4 @@
+import { taskSnapshot } from '../../../../test-utils/taskEvents';
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from '../../../../api';
@@ -19,9 +20,9 @@ describe('operations action lifecycle',()=>{
     expect(returned.value).toBe(partial);expect(action.error).toBe('partial');expect(action.notice).toBe('');expect(invalidated).toHaveBeenCalledWith(['accounts','settings'],expect.any(Object));
   });
   it('waits for announcement taskId and reports failed items from successful task termination',async()=>{
-    vi.spyOn(api,'getTask').mockResolvedValue({task:{status:'succeeded',result:{failed:2}}});await act(async()=>{root=create(<Harness/>);});
+    vi.spyOn(api,'watchTask').mockResolvedValue(taskSnapshot('sync-task', { result: { failed: 2 } }));await act(async()=>{root=create(<Harness/>);});
     await act(async()=>{await action.run(async()=>({success:true,queued:true,taskId:'sync-task'}),['announcements'],'synced');});
-    expect(api.getTask).toHaveBeenCalledWith('sync-task',expect.objectContaining({signal:expect.any(AbortSignal)}));expect(action.error).toContain('2');expect(action.notice).not.toBe('synced');
+    expect(invalidated).toHaveBeenCalledOnce();expect(api.watchTask).toHaveBeenCalledWith('sync-task',expect.objectContaining({signal:expect.any(AbortSignal)}));expect(action.error).toContain('2');expect(action.notice).not.toBe('synced');
   });
   it('keeps HTTP 200 business failures visible',async()=>{
     await act(async()=>{root=create(<Harness/>);});await act(async()=>{await action.run(async()=>({success:false,message:'check-in failed'}),['checkin']);});expect(action.error).toBe('check-in failed');expect(action.notice).toBe('');

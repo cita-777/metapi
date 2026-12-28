@@ -7,6 +7,10 @@ export declare const backgroundTaskCursorSchema: z.ZodObject<{
   sinceLogSeq: z.ZodOptional<z.ZodInt>;
 }, z.core.$strict>;
 
+export declare const backgroundTaskWatchSchema: z.ZodObject<
+  typeof backgroundTaskCursorSchema.shape & { taskId: z.ZodString }, z.core.$strict
+>;
+
 export declare const backgroundTaskLogEntrySchema: z.ZodObject<{
   seq: z.ZodInt;
   message: z.ZodString;

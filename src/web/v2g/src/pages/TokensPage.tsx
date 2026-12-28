@@ -193,7 +193,7 @@ export default function TokensPage() {
     tokensPerAccount.set(token.accountId, (tokensPerAccount.get(token.accountId) ?? 0) + 1);
   const sync = () => {
     const connections = connectionNamer(accounts.data?.accounts ?? [], t);
-    void slow.run((options, say) => syncTokens(accountId, connections, options, say), TOKEN_DOMAINS);
+    void slow.run((options, say, wait) => syncTokens(accountId, connections, options, say, wait), TOKEN_DOMAINS);
   };
   const menuOf = (token: ManagementToken): RowAction[] => [
     ...(usesManagementKey(token.site.platform) ? [] : [{

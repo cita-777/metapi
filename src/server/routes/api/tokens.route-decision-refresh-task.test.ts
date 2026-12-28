@@ -1,7 +1,6 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { waitForBackgroundTaskToReachTerminalState } from '../../test-fixtures/backgroundTaskTestUtils.js';
 
 type DbModule = typeof import('../../db/index.js');
 type BackgroundTaskModule = typeof import('../../services/backgroundTaskService.js');
@@ -13,7 +12,7 @@ describe('POST /api/routes/decision/refresh', () => {
   let schema: DbModule['schema'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
   let tokenRouter: TokenRouterModule['tokenRouter'];
-  let getBackgroundTask: BackgroundTaskModule['getBackgroundTask'];
+  let waitForBackgroundTaskCompletion: BackgroundTaskModule['waitForBackgroundTaskCompletion'];
   let resetBackgroundTasks: BackgroundTaskModule['__resetBackgroundTasksForTests'];
 
   beforeAll(async () => {
@@ -25,7 +24,7 @@ describe('POST /api/routes/decision/refresh', () => {
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     tokenRouter = tokenRouterModule.tokenRouter;
-    getBackgroundTask = backgroundTaskModule.getBackgroundTask;
+    waitForBackgroundTaskCompletion = backgroundTaskModule.waitForBackgroundTaskCompletion;
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
     vi.spyOn(tokenRouter, 'refreshPricingReferenceCostsForRoute').mockResolvedValue(undefined);
     vi.spyOn(tokenRouter, 'refreshRouteWidePricingReferenceCosts').mockResolvedValue(undefined);
@@ -142,7 +141,7 @@ describe('POST /api/routes/decision/refresh', () => {
     expect(body.jobId.length).toBeGreaterThan(10);
     expect(body.status).toBe('pending');
 
-    const task = await waitForBackgroundTaskToReachTerminalState(getBackgroundTask, body.jobId);
+    const task = await waitForBackgroundTaskCompletion(body.jobId);
     expect(task).toMatchObject({ status: 'succeeded' });
     expect(tokenRouter.refreshPricingReferenceCostsForRoute).toHaveBeenCalledTimes(2);
 

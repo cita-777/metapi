@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { subscribedId, taskReply } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { MarketplaceAccount, MarketplaceModel } from '../../../../server/shared/modelsMarketplace';
@@ -179,13 +180,29 @@ describe('模型广场', () => {
     server.on({
       'GET /api/models/marketplace': ({ query }: { query: URLSearchParams }) =>
         marketplace([...models, marketplaceModel('new-e')], query.get('refresh') === '1' ? 'job-1' : null),
-      'GET /api/tasks/:id': { success: true, task: { id: 'job-1', status: 'succeeded', result: {} } },
+      'GET /api/trpc/tasks.watch': taskReply('job-1', { result: {} }),
     });
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: '重新读取所有连接的模型' }));
     expect(await screen.findByText('模型已更新')).toBeTruthy();
     await shown(5);
-    expect(server.requests('GET /api/tasks/:id')[0]!.params.id).toBe('job-1');
+    expect(server.requests('GET /api/trpc/tasks.watch').map(subscribedId)).toEqual(['job-1']);
+  });
+
+  it('刷新回执缺少任务编号时只提供核实入口，不再提交或提示模型已更新', async () => {
+    serve(models);
+    renderPage(<ModelsPage />);
+    await shown(4);
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '重新读取所有连接的模型' }));
+    const verify = await screen.findByRole('button', { name: '刷新核实' });
+    expect(screen.queryByText('模型已更新')).toBeNull();
+    const reads = () => server.requests('GET /api/models/marketplace');
+    const before = reads().length;
+    fireEvent.click(verify);
+    await waitFor(() => expect(reads().length).toBeGreaterThan(before));
+    expect(reads().filter(request => request.query.get('refresh') === '1')).toHaveLength(1);
+    expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(0);
   });
 
   it('重新读取时有的连接没有读到模型，写明是哪个、为什么', async () => {
@@ -194,20 +211,15 @@ describe('模型广场', () => {
     await shown(4);
     server.on({
       'GET /api/models/marketplace': marketplace(models, 'job-1'),
-      'GET /api/tasks/:id': {
-        success: true,
-        task: {
-          id: 'job-1',
-          status: 'succeeded',
-          result: {
-            refresh: [
-              { accountId: 1, status: 'success', modelCount: 4 },
-              { accountId: 2, status: 'failed', errorMessage: '站点返回 403' },
-              { accountId: 3, status: 'skipped', errorMessage: '连接已停用' },
-            ],
-          },
+      'GET /api/trpc/tasks.watch': taskReply('job-1', {
+        result: {
+          refresh: [
+            { accountId: 1, status: 'success', modelCount: 4 },
+            { accountId: 2, status: 'failed', errorMessage: '站点返回 403' },
+            { accountId: 3, status: 'skipped', errorMessage: '连接已停用' },
+          ],
         },
-      },
+      }),
       'GET /api/accounts': { accounts: [account({ id: 2, displayName: '备用' })] },
     });
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));

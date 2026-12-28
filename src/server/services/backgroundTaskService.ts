@@ -289,10 +289,8 @@ export type BackgroundTaskWaitOptions = { signal?: AbortSignal; timeoutMs?: numb
 
 export function waitForBackgroundTaskCompletion(
   taskId: string,
-  options: BackgroundTaskWaitOptions | number = {},
+  { signal, timeoutMs }: BackgroundTaskWaitOptions = {},
 ): Promise<BackgroundTask | null> {
-  // 旧调用方可继续传轮询间隔，等待不再使用它。
-  const { signal, timeoutMs } = typeof options === 'number' ? {} : options;
   return new Promise((resolve, reject) => {
     let finished: BackgroundTask | null = null;
     let timedOut = false;

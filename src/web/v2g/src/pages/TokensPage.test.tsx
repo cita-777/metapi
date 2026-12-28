@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { subscribedId, taskReply } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { chooseFromMenu, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
@@ -181,14 +182,9 @@ describe('账号令牌', () => {
         jobId: 'sync-1',
         message: '已开始全部账号令牌同步，请稍后查看程序日志',
       }),
-      'GET /api/tasks/:id': {
-        success: true,
-        task: {
-          id: 'sync-1',
-          status: 'succeeded',
-          result: { summary, results, coverageRefresh: { refresh: [], rebuild: null } },
-        },
-      },
+      'GET /api/trpc/tasks.watch': taskReply('sync-1', {
+        result: { summary, results, coverageRefresh: { refresh: [], rebuild: null } },
+      }),
     });
 
   it('同步全部连接后写明新增、更新和跳过的数量，不算没有令牌的 API Key 连接', async () => {
@@ -205,7 +201,7 @@ describe('账号令牌', () => {
     await rows();
     press('同步上游令牌');
     expect(await screen.findByText('令牌同步已完成，新增 2 个，更新 1 个，跳过 1 个连接')).toBeTruthy();
-    expect(server.requests('GET /api/tasks/:id')[0]!.params).toEqual({ id: 'sync-1' });
+    expect(server.requests('GET /api/trpc/tasks.watch').map(subscribedId)).toEqual(['sync-1']);
   });
 
   it('有连接没同步成时，写明是哪个连接、为什么', async () => {

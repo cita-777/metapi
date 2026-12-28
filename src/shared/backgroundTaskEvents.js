@@ -8,6 +8,10 @@ export const backgroundTaskCursorSchema = z.strictObject({
   sinceLogSeq: z.int().nonnegative().optional(),
 });
 
+export const backgroundTaskWatchSchema = backgroundTaskCursorSchema.extend({
+  taskId: z.string().max(128).regex(/^[a-zA-Z0-9_-]+$/),
+});
+
 export const backgroundTaskLogEntrySchema = z.strictObject({
   seq: z.int().positive(),
   message: z.string(),

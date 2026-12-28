@@ -1,3 +1,4 @@
+import { strict as assert } from 'node:assert';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -39,8 +40,7 @@ beforeAll(async () => {
   dashboard = await import('../../services/dashboardSnapshotService.js');
   tasks = await import('../../services/backgroundTaskService.js');
   runtime = await import('../../services/runtimeSettingsService.js');
-  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./sites.js')).sitesRoutes,
-    (await import('./tasks.js')).taskRoutes);
+  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./sites.js')).sitesRoutes);
 });
 
 beforeEach(async () => {
@@ -125,8 +125,8 @@ it.each(['提醒', '余额'])('%s事务失败时以余额是否已保存为准',
 });
 
 async function completedInitialization(jobId: string) {
-  await vi.waitFor(() => expect(tasks.getBackgroundTask(jobId)?.status).toBe('succeeded'));
-  const task = (await app.inject({ url: '/api/tasks/' + jobId })).json().task;
+  const task = await tasks.waitForBackgroundTaskCompletion(jobId);
+  assert(task?.status === 'succeeded');
   const { db, schema } = database;
   const events = await vi.waitFor(async () => {
     const rows = await db.select().from(schema.events).where(eq(schema.events.relatedType, 'task')).all();
@@ -289,10 +289,10 @@ it.each(['', '?view=management'])('批量添加官方 Key 时每个回执都能�
     status: 'created', username: `测试 #${index + 1}`, queued: true, jobId: expect.any(String),
   })));
   for (const [index, item] of items.entries()) {
-    await vi.waitFor(() => expect(tasks.getBackgroundTask(item.jobId)?.status).toBe('succeeded'));
-    const { task } = (await app.inject({ url: '/api/tasks/' + item.jobId })).json();
+    const task = await tasks.waitForBackgroundTaskCompletion(item.jobId);
+    assert(task?.status === 'succeeded');
     expect(task.result).toMatchObject({ accountId: item.id, refreshedBalance: index === 1 });
-    if (!index) expect(task.result.coverageRefresh.balance.error).toContain('HTTP 429');
+    if (!index) expect(task.result).toMatchObject({ coverageRefresh: { balance: { error: expect.stringContaining('HTTP 429') } } });
     for (const key of keys) expect(JSON.stringify([items, task])).not.toContain(key);
   }
 });

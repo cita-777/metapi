@@ -39,6 +39,13 @@ afterEach(() => {
 });
 
 describe('demo handlers', () => {
+  it('模型目录刷新用同一任务订阅，缺失记录不推断成功', async () => {
+    const { meta } = await api.getModelsMarketplace({ refresh: true });
+    await expect(api.watchTask(meta.refreshJobId!)).resolves.toMatchObject({ status: 'succeeded', result: { refresh: [] } });
+    await expect(api.watchTask('missing')).rejects.toThrow('暂时无法确认任务结果');
+  });
+
+
   it('serves the dashboard, resource lists and settings through the real api client', async () => {
     await expect(api.getAuthInfo()).resolves.toEqual({ masked: 'demo****' });
     await expect(api.getWorkspaceInfo()).resolves.toEqual({ workspaceName: settings.workspaceName });

@@ -67,24 +67,7 @@ export function commandFailures(result: Record<string, unknown>, options?: { exc
   return failed;
 }
 
-function taskDelay(signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(new DOMException('请求已取消', 'AbortError')); return; }
-    const abort = () => { clearTimeout(timer); reject(new DOMException('请求已取消', 'AbortError')); };
-    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, 1500);
-    signal.addEventListener('abort', abort, { once: true });
-  });
-}
-
-export async function waitForTask(read: () => Promise<unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
-  while (!signal.aborted) {
-    const task = commandResult(commandResult(await read()).task);
-    if (task.status === 'failed') throw new Error(typeof task.error === 'string' ? task.error : '后台任务失败');
-    if (task.status === 'succeeded') return commandResult(task.result ?? { message: task.message });
-    await taskDelay(signal);
-  }
-  throw new DOMException('请求已取消', 'AbortError');
-}
+export type WaitForTask = (taskId: unknown) => Promise<Record<string, unknown>>;
 
 type CommandCompletion = {
   taskResult?: Record<string, unknown>;
@@ -95,16 +78,15 @@ type CommandCompletion = {
 /** 单项保留原始任务回执。批量中某项不可读时，其余连接的结果仍要显示。 */
 export function waitForCommandTasks(
   result: Record<string, unknown>,
-  read: (jobId: string, options: { signal: AbortSignal }) => Promise<unknown>,
+  wait: WaitForTask,
   signal: AbortSignal,
 ): Promise<CommandCompletion> | null {
-  const wait = (jobId: string) => waitForTask(() => read(jobId, { signal }), signal);
-  if (typeof result.jobId === 'string') {
+  if (typeof result.jobId === 'string' || result.queued === true) {
     return wait(result.jobId).then((taskResult) => ({ taskResult, refreshedBalance: taskResult.refreshedBalance === true }));
   }
   if (!result.batch || !Array.isArray(result.items)) return null;
   const jobs = result.items.flatMap((item) => {
-    if (!isRecord(item) || item.status !== 'created' || typeof item.jobId !== 'string') return [];
+    if (!isRecord(item) || item.status !== 'created' || (typeof item.jobId !== 'string' && item.queued !== true)) return [];
     const name = asTrimmedString(item.username) || `#${item.id}`;
     return [{ jobId: item.jobId, name: name.length > 28 ? `${name.slice(0, 20)}…${name.slice(-6)}` : name }];
   });
@@ -115,7 +97,7 @@ export function waitForCommandTasks(
       return { name, refreshed: task.refreshedBalance === true, balance: balanceRefreshWarning(task),
         other: commandWarnings(task, { excludeBalance: true })[0] };
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
       return { name, other: '暂时无法确认初始化结果，请稍后查看' };
     }
   }).then((rows) => {

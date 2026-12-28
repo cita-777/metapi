@@ -1,10 +1,8 @@
 import { summarizeError } from '../../shared/errors.js';
-import { streamUpdateCenterTask } from '../../services/updateCenterTaskStreamService.js';
 import type { FastifyInstance } from 'fastify';
 
 import {
   appendBackgroundTaskLog,
-  getBackgroundTask,
   startBackgroundTask,
 } from '../../services/backgroundTaskService.js';
 import {
@@ -58,8 +56,6 @@ export function setUpdateCenterRestartHandlerForTests(handler: RestartHandler | 
 function normalizeTargetVersion(value: unknown): string | null {
   return parseReleaseVersion(typeof value === 'string' ? value.trim() : '')?.normalized || null;
 }
-
-export { writeSseEvent } from '../../services/updateCenterTaskStreamService.js';
 
 function shouldRestartAfterUpdate(): boolean {
   const value = String(process.env.UPDATE_CENTER_DISABLE_RESTART || '').trim().toLowerCase();
@@ -208,18 +204,5 @@ export async function updateCenterRoutes(app: FastifyInstance): Promise<void> {
     });
     taskId = task.id;
     return reply.code(202).send({ success: true, reused, task });
-  });
-
-  app.get<{ Params: { id: string } }>('/api/update-center/tasks/:id/stream', async (request, reply) => {
-    const taskId = String(request.params.id || '').trim();
-    const task = getBackgroundTask(taskId);
-    if (!task) return reply.code(404).send({ success: false, message: '没有找到这个后台任务，可能已过期' });
-
-    reply.hijack();
-    reply.raw.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    reply.raw.setHeader('Cache-Control', 'no-cache, no-transform');
-    reply.raw.setHeader('Connection', 'keep-alive');
-
-    streamUpdateCenterTask(taskId, task, request.raw, reply.raw);
   });
 }

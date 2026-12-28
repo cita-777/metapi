@@ -6,8 +6,9 @@ import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { toPositiveInteger } from '../../../../numberFormat';
 import { asTrimmedString, isRecord, recordsOf } from '../../../../valueHelpers';
-import { commandFailures, commandResult, commandWarnings, coverageRows, waitForCommandTasks } from '../../../../domain/commandResult';
+import { commandFailures, commandResult, commandWarnings, coverageRows, waitForCommandTasks, type WaitForTask } from '../../../../domain/commandResult';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
+import { useTaskScope } from '@/app/taskEvents';
 import { inTurn } from '@/components/shared/inTurn';
 import type { FailedItem } from '@/components/shared/useSwitches';
 import type { ManagementAccount } from '../../../../../shared/managementResources';
@@ -152,6 +153,7 @@ export function useResourceAction({ floating = false } = {}) {
   const mounted = useRef(false);
   // 抽屉开始退场就停止等待，不让迟到的任务在动画期间再次刷新列表。
   const present = useIsPresent();
+  const observe = useTaskScope(present);
   useLayoutEffect(() => {
     mounted.current = present;
     return () => {
@@ -161,7 +163,7 @@ export function useResourceAction({ floating = false } = {}) {
   }, [floating, present]);
 
   const run = async <T,>(
-    action: (options: ApiRequestOptions, say: Say) => Promise<T>,
+    action: (options: ApiRequestOptions, say: Say, wait: WaitForTask) => Promise<T>,
     domains: DomainId[],
     message: CompletedMessage = '操作已完成',
     /** 单条操作只有一个失败原因时直接说明，批量操作仍逐条列出名称。 */
@@ -182,18 +184,19 @@ export function useResourceAction({ floating = false } = {}) {
     setError('');
     setNotice('');
     if (floating) toast.closeFailed(slot);
+    const signal = AbortSignal.any([controller.signal, session.signal]);
+    const tasks = observe(session, signal, domains, floating ? slot : undefined);
     try {
-      const signal = AbortSignal.any([controller.signal, session.signal]);
-      const result = await action({ signal }, say);
+      const result = await action({ signal }, say, tasks.wait);
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       const record = commandResult(result);
-      invalidateDomains(domains, session);
-      const jobs = waitForCommandTasks(record, api.getTask, signal);
+      const jobs = waitForCommandTasks(record, tasks.wait, signal);
+      // 新连接已经保存，初始化是第二个结果。仅仅排队的命令等终态后再刷新。
+      if (!tasks.watching || record.batch || record.id != null) invalidateDomains(domains, session);
       if (jobs) say(record.batch ? '连接已保存，正在初始化，可以先关闭'
         : typeof record.message === 'string' ? record.message : '任务已开始，正在等待结果…');
       const completion = jobs ? await jobs : null;
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
-      if (completion) invalidateDomains(domains, session);
       const taskResult = completion?.taskResult;
       const completed = taskResult ?? record;
       const failures = commandFailures(completed);
@@ -215,12 +218,14 @@ export function useResourceAction({ floating = false } = {}) {
         if (floating && working) toast.close(slot);
         return undefined;
       }
+      if (floating && tasks.unverified) return undefined;
       // 批量操作全部失败时，只有总数没法定位问题，把每一项的原因一起列出来。
       const details = failure instanceof ApiError && isRecord(failure.payload) ? failure.payload : {};
       if (floating) toast.failed(failure instanceof Error ? failure : '操作失败', commandFailures(details), { id: slot });
       else setError([failure instanceof Error ? failure.message : '操作失败', ...commandWarnings(details)].join('；'));
       return undefined;
     } finally {
+      tasks.finish();
       pending.current = null;
       // 会话切换后丢弃结果，但仍需结束当前操作的等待状态。
       if (!controller.signal.aborted) { setBusy(false); setNotice(''); }
