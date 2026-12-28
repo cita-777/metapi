@@ -94,7 +94,6 @@ const HELPER_OWNER_RULES = [
       ...ownedBy('src/web/browser.ts', ['resolveStorage', 'copyToClipboard']),
       ...ownedBy('src/web/dateTime.ts', ['pad2', 'formatDateTimeInputValue']),
       ...ownedBy('src/web/numberFormat.ts', ['toFiniteNumber', 'toPositiveInteger', 'parseNumberInput']),
-      ['withRowLoading', 'src/web/components/useRowLoading.ts'],
     ],
     [
       ...ownedBy('src/web/numberFormat.ts', ['toSafeNumber', 'safeNumber']),
@@ -210,7 +209,7 @@ function isNonTestSource(file: string): boolean {
 }
 
 function isTopLevelPageFile(file: string): boolean {
-  return /^src\/web\/(?:v2g\/src\/)?pages\/[^/]+\.(ts|tsx|js|jsx)$/.test(file)
+  return /^src\/web\/v2g\/src\/pages\/[^/]+\.(ts|tsx|js|jsx)$/.test(file)
     && isNonTestSource(file);
 }
 
@@ -405,7 +404,7 @@ function createRules(cssTokens: Set<string>, controlVariants: Set<string>): Rule
         const match = line.match(/from\s+['"]\.\/([^/'"]+?)(?:\.(?:js|ts|tsx|jsx))?['"]/);
         if (!match) return false;
         const importedPage = match[1];
-        const currentPage = file.replace(/^src\/web\/(?:v2g\/src\/)?pages\//, '').replace(/\.(ts|tsx|js|jsx)$/, '');
+        const currentPage = file.replace(/^src\/web\/v2g\/src\/pages\//, '').replace(/\.(ts|tsx|js|jsx)$/, '');
         return importedPage !== currentPage;
       },
       message: (file, line) => {
@@ -459,7 +458,7 @@ export function runRepoDriftCheck(options: Partial<RunOptions> = {}): DriftRepor
       for (const match of source.matchAll(/["'](--[\w-]+)["']\s*:/g)) cssTokens.add(match[1]);
       for (const match of source.matchAll(/\.setProperty\(\s*["'](--[\w-]+)["']/g)) cssTokens.add(match[1]);
     }
-    if (file === 'src/web/index.css') {
+    if (file.endsWith('.css')) {
       for (const match of source.matchAll(/\.((?:btn|badge)-[\w-]+)/g)) controlVariants.add(match[1]);
     }
   }

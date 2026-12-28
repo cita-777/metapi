@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { DateTimeRange, dateTimeRangeLabel } from '@/components/shared/DateTimeRange';
 import { Drawers } from '@/components/shared/Drawers';
+import { RefreshInterval } from '@/components/shared/RefreshInterval';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { Feed } from '@/components/shared/Feed';
 import { EmptyMessage, PageHeading, listStatus } from '@/components/shared/ManagementUi';
@@ -32,6 +33,7 @@ const ACCESS = [
 ] as const;
 
 export default function LogsPage() {
+  const [refreshSeconds, setRefreshSeconds] = useState(30);
   const { feed, filters, detail, openDetail, closeDetail } = useLogFilters();
   const { status: view, ...scope } = filters.values;
   const [exporting, setExporting] = useState(false);
@@ -45,7 +47,7 @@ export default function LogsPage() {
   };
   const resource = useDomainResource(['usage'], (signal) => api.getInsightLogs(query, { signal }), {
     resourceKey: JSON.stringify(query),
-    pollIntervalMs: 30_000,
+    pollIntervalMs: refreshSeconds * 1000,
   });
   const directory = useDomainResource(['accounts', 'sites'], async (signal) => {
     const [accounts, sites] = await Promise.all([
@@ -127,6 +129,7 @@ export default function LogsPage() {
         count={resource.data?.total}
         action={
           <>
+            <RefreshInterval seconds={refreshSeconds} onChange={setRefreshSeconds} options={[2, 5, 10, 30]} />
             <DebugRecords />
             {!!resource.data?.total && (
               <Button

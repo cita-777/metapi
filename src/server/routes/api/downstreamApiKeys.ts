@@ -300,8 +300,10 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
         totalRequests: sql<number>`count(*)`,
         successRequests: sql<number>`coalesce(sum(case when ${schema.proxyLogs.status} = 'success' then 1 else 0 end), 0)`,
         failedRequests: sql<number>`coalesce(sum(case when ${schema.proxyLogs.status} = 'success' then 0 else 1 end), 0)`,
-        totalTokens: sql<number>`coalesce(sum(coalesce(${schema.proxyLogs.totalTokens}, 0)), 0)`,
-        totalCost: sql<number>`coalesce(sum(coalesce(${schema.proxyLogs.estimatedCost}, 0)), 0)`,
+        totalTokens: sql<number>`coalesce(sum(${schema.proxyLogs.totalTokens}), 0)`,
+        totalCost: sql<number>`coalesce(sum(${schema.proxyLogs.estimatedCost}), 0)`,
+        unknownTokensRequests: sql<number>`count(*) - count(${schema.proxyLogs.totalTokens})`,
+        unknownCostRequests: sql<number>`count(*) - count(${schema.proxyLogs.estimatedCost})`,
       })
         .from(schema.proxyLogs)
         .where(and(
@@ -318,17 +320,21 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
       failedRequests: number;
       totalTokens: number;
       totalCost: number;
+      unknownTokensRequests: number;
+      unknownCostRequests: number;
     }>();
 
     for (const row of usageRows) {
-      const keyId = Number((row as any).keyId ?? 0);
+      const keyId = Number(row.keyId ?? 0);
       if (!Number.isFinite(keyId) || keyId <= 0) continue;
       usageByKey.set(keyId, {
-        totalRequests: Number((row as any).totalRequests || 0),
-        successRequests: Number((row as any).successRequests || 0),
-        failedRequests: Number((row as any).failedRequests || 0),
-        totalTokens: Number((row as any).totalTokens || 0),
-        totalCost: Number((row as any).totalCost || 0),
+        totalRequests: Number(row.totalRequests || 0),
+        successRequests: Number(row.successRequests || 0),
+        failedRequests: Number(row.failedRequests || 0),
+        totalTokens: Number(row.totalTokens || 0),
+        totalCost: Number(row.totalCost || 0),
+        unknownTokensRequests: Number(row.unknownTokensRequests),
+        unknownCostRequests: Number(row.unknownCostRequests),
       });
     }
 
@@ -347,6 +353,8 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
           failedRequests: 0,
           totalTokens: 0,
           totalCost: 0,
+          unknownTokensRequests: 0,
+          unknownCostRequests: 0,
         };
         const successRate = usage.totalRequests > 0
           ? Math.round((usage.successRequests / usage.totalRequests) * 1000) / 10
@@ -354,6 +362,9 @@ export async function downstreamApiKeysRoutes(app: FastifyInstance) {
         return {
           ...(request.query.view === 'management' ? toMaskedDownstreamApiKeyView(key) : key),
           rangeUsage: {
+            usageUnavailable: !columnReady,
+            unknownTokensRequests: usage.unknownTokensRequests,
+            unknownCostRequests: usage.unknownCostRequests,
             totalRequests: usage.totalRequests,
             successRequests: usage.successRequests,
             failedRequests: usage.failedRequests,

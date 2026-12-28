@@ -5,6 +5,27 @@ import { protocolRoutingModes } from '../../shared/tokenRouteContract.js';
 const str = z.string();
 const num = z.number().finite();
 const flag = z.boolean();
+export const siteProbeDetailSchema = z.object({
+  modelName: str, status: z.enum(['supported', 'unsupported', 'inconclusive', 'skipped']),
+  latencyMs: num.nullable(), reason: str.optional(),
+});
+export type SiteProbeDetail = z.infer<typeof siteProbeDetailSchema>;
+export const siteProbeResultSchema = z.object({
+  success: flag, error: str.optional(), details: z.array(siteProbeDetailSchema),
+  probed: num.int().nonnegative().optional(), unsupported: num.int().nonnegative().optional(),
+});
+export const keySummarySchema = z.object({
+  success: z.literal(true),
+  range: z.enum(['24h', '7d', 'all']),
+  items: z.array(z.object({
+    id: num,
+    rangeUsage: z.object({
+      totalRequests: num.int().nonnegative(), totalTokens: num, totalCost: num,
+      unknownTokensRequests: num.int().nonnegative(), unknownCostRequests: num.int().nonnegative(),
+      usageUnavailable: flag,
+    }).refine((usage) => usage.unknownTokensRequests <= usage.totalRequests && usage.unknownCostRequests <= usage.totalRequests),
+  })),
+});
 const runtimeSettingsFields = z.object({
   protocolRoutingMode: z.enum(protocolRoutingModes),
   workspaceName: str, checkinEnabled: flag, defaultRoutePreset: routingPresetSchema,

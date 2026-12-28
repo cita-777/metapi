@@ -15,16 +15,13 @@ export interface Probe {
   seen?: string;
 }
 
-interface ProbeReceipt {
-  details: { modelName: string; status: string; latencyMs: number | null; reason?: string }[];
-}
-
 const healthOf = ({ runtimeHealth }: ManagementAccount) => `${runtimeHealth.state} ${runtimeHealth.checkedAt}`;
 
 /** 用这个连接真实地调用一次模型。 */
 async function measure({ id, siteId }: ManagementAccount, signal: AbortSignal): Promise<Pick<Probe, 'passed' | 'error'>> {
   try {
-    const { details }: ProbeReceipt = await api.probeSiteNow(siteId, { scope: 'single', accountId: id }, { signal });
+    const { success, details, error } = await api.probeSiteNow(siteId, { scope: 'single', accountId: id }, { signal });
+    if (!success) return { error };
     const passed = details.find(({ status }) => status === 'supported');
     if (passed) return { passed: { model: passed.modelName, latency: passed.latencyMs, at: new Date().toISOString() } };
     const [sample] = details;

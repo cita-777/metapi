@@ -186,6 +186,14 @@ export function keySummary(
   ).sort((left, right) => right.id - left.id);
   return {
     success: true, range, status, search,
-    items: items.map((key) => ({ ...key, rangeUsage: keyUsage(rowsIn(logs, key.id, range, now)) })),
+    items: items.map((key) => {
+      const rows = rowsIn(logs, key.id, range, now);
+      return { ...key, rangeUsage: {
+        ...keyUsage(rows),
+        unknownTokensRequests: rows.filter((row) => row.totalTokens == null).length,
+        unknownCostRequests: rows.filter((row) => row.estimatedCost == null).length,
+        usageUnavailable: false,
+      } };
+    }),
   };
 }

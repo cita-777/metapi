@@ -17,14 +17,17 @@ import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import type { FacetOption } from '@/lib/modelPresentation';
 import { cn } from '@/lib/utils';
 
-interface FacetGroupConfig {
+type FacetGroupConfig = {
   id: string;
   label: string;
   items: FacetOption[];
-  value: string | null;
-  onChange: (value: string | null) => void;
   initialLimit?: number;
-}
+  /** 有记录不属于任何选项时，单个选项也能缩小范围。 */
+  showSingle?: boolean;
+} & (
+  | { multiple?: false; value: string | null; onChange: (value: string | null) => void }
+  | { multiple: true; value: string[]; onChange: (value: string[]) => void }
+);
 
 /** 放在筛选面板里的其他控件，例如日期。 */
 export interface FacetControlConfig {
@@ -58,22 +61,26 @@ function FacetGroup({ group }: { group: FacetGroupConfig }) {
   const limit = group.initialLimit ?? 10;
   // 只多出一两项时直接显示，省一次点击。
   const collapsed = !expanded && group.items.length > limit + 2;
-  const shown = collapsed ? group.items.slice(0, limit) : group.items;
-  const pinned = shown.some((item) => item.key === group.value)
-    ? undefined
-    : group.items.find((item) => item.key === group.value);
+  const selected = (key: string) => group.multiple ? group.value.includes(key) : key === group.value;
+  // 已选项占用折叠名额，超过上限也全部保留。
+  const pinned = collapsed ? group.items.filter((item) => selected(item.key)) : [];
+  let remaining = limit - pinned.length;
+  const shown = collapsed ? group.items.filter((item) => selected(item.key) || remaining-- > 0) : group.items;
   return (
     <div role="group" aria-label={group.label} className="grid gap-2">
       <span className="cb-faint text-xs font-medium">{group.label}</span>
       <div className="flex flex-wrap gap-1.5">
-        {[...shown, ...(pinned ? [pinned] : [])].map((item) => {
-          const active = item.key === group.value;
+        {shown.map((item) => {
+          const active = selected(item.key);
           return (
             <button
               key={item.key}
               type="button"
               aria-pressed={active}
-              onClick={() => group.onChange(active ? null : item.key)}
+              onClick={() => {
+                if (group.multiple) group.onChange(active ? group.value.filter((key) => key !== item.key) : [...group.value, item.key]);
+                else group.onChange(active ? null : item.key);
+              }}
               className={cn(CHIP, chipTone(active))}
             >
               <FacetIcon item={item} size={14} />
@@ -84,7 +91,7 @@ function FacetGroup({ group }: { group: FacetGroupConfig }) {
             </button>
           );
         })}
-        {collapsed && (
+        {shown.length < group.items.length && (
           <button type="button" onClick={() => setExpanded(true)} className={cn(CHIP, 'cb-faint hover:text-[var(--cb-text)]')}>
             {`还有 ${group.items.length - shown.length} 项`}
           </button>
@@ -111,9 +118,8 @@ export function FacetFilter<V extends string>({
     run();
     trigger.current?.focus();
   };
-  // 只有一个选项时筛了也没有变化。
-  const shown = groups.filter((group) => group.items.length > 1 || group.value !== null);
-  const active = groups.filter((group) => group.value !== null);
+  const active = groups.filter((group) => group.multiple ? group.value.length > 0 : group.value !== null);
+  const shown = groups.filter((group) => group.items.length > (group.showSingle ? 0 : 1) || active.includes(group));
   if (shown.length === 0 && controls.length === 0 && !sort) return null;
   const fields = (
     <>
@@ -184,6 +190,7 @@ export function FacetFilter<V extends string>({
       )}
       {active.map((group) => {
         const item = group.items.find((option) => option.key === group.value);
+        const text = group.multiple ? group.value.join(', ') : item?.label ?? group.value ?? undefined;
         return (
           <Button
             key={group.id}
@@ -192,15 +199,15 @@ export function FacetFilter<V extends string>({
             // 列表窄时排到搜索框的下一行。
             className="@max-3xl:order-1"
             aria-label={`清除${group.label}筛选`}
-            onClick={() => clear(() => group.onChange(null))}
+            onClick={() => clear(() => group.multiple ? group.onChange([]) : group.onChange(null))}
           >
             {item && <FacetIcon item={item} size={14} />}
             <span
-              translate={item?.translate === false ? 'no' : undefined}
-              title={item?.label ?? group.value ?? undefined}
+              translate={group.multiple || item?.translate === false ? 'no' : undefined}
+              title={text}
               className="max-w-40 truncate"
             >
-              {item?.label ?? group.value}
+              {text}
             </span>
             <X />
           </Button>

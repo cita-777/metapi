@@ -1,6 +1,6 @@
 # 品牌与官网
 
-Pi 形象的唯一来源是 [src/brand/pi.ts](../../../src/brand/pi.ts)，静态图标、官网和两套管理端都由它生成。`src/brand/` 不导入服务端或业务接口。官网主题在 `docs/.vitepress/theme/`。
+Pi 形象的唯一来源是 [src/brand/pi.ts](../../../src/brand/pi.ts)，静态图标、官网和管理端都由它生成。`src/brand/` 不导入服务端或业务接口。官网主题在 `docs/.vitepress/theme/`。
 
 ## Pi 形象
 

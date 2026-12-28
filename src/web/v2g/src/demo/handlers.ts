@@ -78,6 +78,8 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
       const site = siteModels(params.id);
       return site ? HttpResponse.json({ siteId: site.siteId, models: [] }) : notFound('站点不存在');
     }),
+    // GET 探测也会向上游发请求并改动禁用模型，和其他写操作一样拒绝。
+    http.get(at('/api/sites/:id/probe-stream'), () => HttpResponse.json({ message: DEMO_READ_ONLY_MESSAGE }, { status: 405 })),
     http.get(at('/api/sites/:id/available-models'), ({ params }) => {
       const site = siteModels(params.id);
       return site ? HttpResponse.json({ siteId: site.siteId, models: site.models.map(model => model.name) }) : notFound('站点不存在');

@@ -1,6 +1,6 @@
 # Metapi v2 管理工作台
 
-`src/web/v2g` 是新版管理端的正式源码入口，使用 React 19、Corbel 无玻璃材质、Base UI / Animate UI 和 Liquid Charts。当根 `package.json` 的发行主版本为 2 时，Vite 从本目录的 `index.html` 加载 `/src/main.tsx`，`@/` 指向 `src/web/v2g/src`；所有依赖和安装脚本由仓库根目录管理。
+`src/web/v2g` 是新版管理端的正式源码入口，使用 React 19、Corbel 无玻璃材质、Base UI / Animate UI 和 Liquid Charts。根 `package.json` 只接受 2.x 版本。Vite 从本目录的 `index.html` 加载 `/src/main.tsx`，`@/` 指向 `src/web/v2g/src`；所有依赖和安装脚本由仓库根目录管理。
 
 ## 启动与构建
 
@@ -109,8 +109,8 @@ it('列表里的开关立即生效', async () => {
 
 完整范例见 `src/pages/KeysPage.test.tsx`。
 
-## 双发行线维护
+## 入口与验收
 
-v1.x 从 `src/web/index.html` 加载原版管理端，v2.x 从本目录的 `index.html` 加载 V2g。两个系列均在根地址登录，保留各自的深链接和懒加载页面。共用的管理请求、会话和领域逻辑分别在 `src/web/api.ts`、`src/web/authSession.ts` 与 `src/web/domain` 维护。V2g 入口将专属词典传入共享 i18n provider。
+管理端从根地址登录。开发和演示使用同一入口，演示通过 MSW 提供合成数据，单独输出到 `dist/web-demo`。正式包只收录 `dist/web`。维护旧版界面请切换到对应的 1.x 分支。
 
-`src/architecture.test.ts` 遍历两个入口的运行时依赖，检查各自的仪表盘、站点与设置页，以及 V2g 的真实 API 和无玻璃材质约束。根目录的 `scripts/dev/v2-web-build.test.ts` 检查稳定版与开发版的入口选择、代理和 React 实例。浏览器交互和发行包验收按当前版本的实际产物执行。
+`src/architecture.test.ts` 沿静态和懒加载依赖检查页面、管理请求、演示隔离和登录边界。发行时还要从实际运行的包访问首页和深链接，核对 HTML 版本和入口脚本。

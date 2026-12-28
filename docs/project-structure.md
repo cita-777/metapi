@@ -60,20 +60,26 @@ src/server/
 
 ```text
 src/web/
-├── main.tsx              # Vite 入口
-├── App.tsx               # 路由与页面装配
+├── v2g/                  # 2.x 唯一的管理端入口
+│   ├── index.html
+│   └── src/
+│       ├── main.tsx      # 挂载应用
+│       ├── app/          # 路由、登录、工作台和数据刷新
+│       ├── components/   # UI 原语、图表与跨页组件
+│       ├── pages/        # 页面、单页组件和页面测试
+│       └── demo/         # 演示请求处理与合成数据
 ├── api.ts                # 管理端 API 客户端
+├── apiTransport.ts       # 请求、流式读取与取消
 ├── authSession.ts        # 登录态管理
-├── appLocalState.ts      # 本地安装 / UI 状态
-├── docsLink.ts           # 文档链接映射
+├── appLocalState.ts      # 本地安装和界面偏好
 ├── i18n*.ts*             # 国际化
-├── components/           # 通用组件与图表组件
-├── pages/                # 路由页与页面级 helpers
-└── public/               # Web 静态资源
+├── components/           # 与领域逻辑共用的组件和钩子
+├── domain/               # 领域契约、业务规则和展示逻辑
+└── public/               # Web 和桌面端的静态资源
 ```
 
-- 页面级测试和 helper 与页面代码同目录维护。
-- 通用展示组件放 `components/`；只被单页消费的纯逻辑优先放 `pages/helpers/`。
+- 新页面、控件和页面测试按 [V2g 开发说明](https://github.com/cita-777/metapi/tree/main/src/web/v2g) 放在 `v2g/src/` 下。
+- 管理请求统一通过 `api.ts`。公共模块不依赖页面，正式构建不加载演示数据。
 
 ### `src/desktop`
 
