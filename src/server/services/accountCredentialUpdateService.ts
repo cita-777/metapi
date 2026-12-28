@@ -96,9 +96,11 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     }
     if (keyRemovedUpstream) currentApiToken = null;
   }
-  const apiToken = input.updates?.apiToken === null ? null
+  const candidateApiToken = input.updates?.apiToken === null ? null
     : (sameIdentity || managed) && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null
       : currentApiToken || verified.apiToken?.trim() || null;
+  // 打码值留给初始化报告，不能覆盖原来选中的完整 Key。
+  const apiToken = !managed && isMaskedTokenValue(candidateApiToken) ? currentApiToken : candidateApiToken;
   const status = input.reactivate ? 'active' : input.updates?.status ?? account.status ?? 'active';
   const refresh = status !== 'disabled';
   if (!sameIdentity) {
@@ -109,7 +111,7 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
       displayMetadata: getAccountDisplayMetadata(baseExtraConfig),
       metadataUpdates: { checkinEnabled: input.updates?.checkinEnabled, unitCost: input.updates?.unitCost, isPinned: input.updates?.isPinned, sortOrder: input.updates?.sortOrder },
     });
-    const convergence = await convergeAccountMutation({ accountId: account.id, expectedIdentityRevision: result.revision, preferredApiToken: managed ? null : apiToken, defaultTokenSource: 'sync', refreshBalance: refresh, refreshModels: refresh, rebuildRoutes: true, continueOnError: true });
+    const convergence = await convergeAccountMutation({ accountId: account.id, expectedIdentityRevision: result.revision, preferredApiToken: managed ? null : candidateApiToken, defaultTokenSource: 'sync', refreshBalance: refresh, refreshModels: refresh, rebuildRoutes: true, continueOnError: true });
     const saved: Account | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, result.revision))).get();
     if (!saved) throw new ResourceIdentityError(409, '本次身份更新已提交，但连接身份随后再次变更，请重新读取');
     return { account: saved, convergence, identityChanged: true, apiTokenFound: Boolean(apiToken) };
@@ -118,7 +120,7 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     ...input.updates, accessToken: input.accessToken, apiToken, username, status,
     extraConfig: mergeAccountExtraConfig(baseExtraConfig, { credentialMode: 'session', ...(platformUserId !== undefined ? { platformUserId } : {}), ...(sub2apiAuth ? { sub2apiAuth } : {}) }),
   };
-  const preferredApiToken = input.updates?.apiToken !== undefined ? apiToken : currentApiToken ? undefined : verified.apiToken?.trim() || undefined;
+  const preferredApiToken = input.updates?.apiToken === undefined && currentApiToken ? undefined : candidateApiToken;
   const result = await applyAccountUpdateWorkflow({
     accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site,
     verifiedPlatformUserId: platformUserId, updates, preferredApiToken,

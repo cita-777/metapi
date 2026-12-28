@@ -87,9 +87,12 @@ describe('管理端站点、账号、订阅授权契约', () => {
   });
 
   it('写入前提必须是正整数，身份、授权材料和平台凭据只出现于约定位置', () => {
-    for (const { body } of [adminAccountSchemas.replaceAccountSession, adminAccountSchemas.startOAuthRebind, adminAccountSchemas.deleteOAuthConnection]) {
+    for (const operation of ['replaceAccountSession', 'startOAuthRebind', 'deleteOAuthConnection'] as const) {
+      const { body } = adminAccountSchemas[operation];
+      const valid = examples[operation].body;
+      expect(body.safeParse(valid).success).toBe(true);
       for (const expectedIdentityRevision of [0, -1, undefined, 1.5, '1']) {
-        expect(body.safeParse({ expectedIdentityRevision }).success).toBe(false);
+        expect(body.safeParse({ ...valid, expectedIdentityRevision }).success).toBe(false);
       }
     }
     expect(adminAccountSchemas.verifyAccount.response.safeParse({ verified: true, ...credential }).success).toBe(false);

@@ -1,4 +1,5 @@
 import { errorMessage } from '../shared/errors.js';
+import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { balanceSkipMessages, initialBalanceWarning } from './failureReasonService.js';
 import { refreshBalance } from './balanceService.js';
 import {
@@ -81,7 +82,8 @@ export async function convergeAccountMutation(input: {
 
   let defaultTokenSaveCompleted = false;
   const ensurePreferredToken = async () => {
-    if (!preferredApiToken?.trim()) return;
+    // 打码占位不能保存为默认令牌，也不能把它的空结果当成有意保留停用选择。
+    if (!preferredApiToken?.trim() || isMaskedTokenValue(preferredApiToken)) return;
     await runStep('ensureDefaultTokenForAccount', async () => {
       const id = await ensureDefaultTokenForAccount(input.accountId, preferredApiToken, defaultTokenOptions);
       // 保留用户停用选择时允许返回 null，之后的同步也可能另选默认令牌。

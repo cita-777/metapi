@@ -7,6 +7,7 @@ import {
   withModelKeyCreationLock, type ModelKeyCreationOptions,
 } from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
+import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { and, eq } from 'drizzle-orm';
@@ -283,6 +284,8 @@ async function createManualAccountWithProxy({
   const extraConfig = mergeAccountExtraConfig(undefined, { ...extraConfigPatch, displayName: body.displayName, note: body.note });
 
   const sortOrder = body.sortOrder ?? await getNextAccountSortOrder();
+  // 初始化仍需知道默认令牌保存失败。账号字段只放可用值，否则后续模型发现不会再尝试读取完整 Key。
+  const maskedDefault = !managed && tokenType === 'session' && isMaskedTokenValue(apiToken);
   const insertAccount = (txDb: typeof db) => insertAndGetById<typeof schema.accounts.$inferSelect>({
     txDb,
     table: schema.accounts,
@@ -292,7 +295,7 @@ async function createManualAccountWithProxy({
       status: body.status ?? 'active',
       username: username || undefined,
       accessToken,
-      apiToken: apiToken || undefined,
+      apiToken: maskedDefault ? undefined : apiToken || undefined,
       checkinEnabled: !managed && tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
       extraConfig,
       isPinned: body.isPinned ?? false,
@@ -363,7 +366,7 @@ async function createManualAccountWithProxy({
     initialization,
     tokenType,
     modelCount: verifiedModels.length,
-    apiTokenFound: !!apiToken,
+    apiTokenFound: !!apiToken && !maskedDefault,
     usernameDetected: !!(!body.username && username),
     queued: initialization.status === 'queued',
     jobId: initialization.status === 'queued' ? initialization.taskId : undefined,
