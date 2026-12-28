@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, isInaccessible, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { renderPage, setupPageTests } from '@/testing/page';
 import { account } from '@/testing/records';
@@ -31,4 +31,19 @@ it('常规余额保留分组和两位小数，不足一美分的读数保留有�
   expect(panel.textContent).toContain('$1,234.50');
   fireEvent.focus(screen.getByRole('button', { name: '连接 1，可用' }));
   expect(panel.textContent).toContain('$0.00001235');
+});
+
+it('大额正负相抵时，切换灯柱后读屏只读当前完整金额', () => {
+  const panel = renderBalances([100_000_000, 1_234.5, -100_000_000, null]);
+  expect(panel.textContent).toContain('$1,234.50');
+
+  const positive = screen.getByRole('button', { name: '连接 0，可用' });
+  fireEvent.focus(positive);
+  expect(isInaccessible(screen.getByTitle('$100,000,000'))).toBe(true);
+  expect(isInaccessible(screen.getByText('$100,000,000'))).toBe(false);
+
+  fireEvent.keyDown(positive, { key: 'ArrowRight' });
+  expect(screen.queryByText('$100,000,000')).toBeNull();
+  expect(isInaccessible(screen.getByTitle('$1,234.5'))).toBe(false);
+  expect(panel.textContent).toContain('$1,234.50');
 });

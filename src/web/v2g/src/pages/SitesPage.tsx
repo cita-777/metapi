@@ -156,6 +156,8 @@ export default function SitesPage() {
     rows: allSites,
     // 站点启停会带动它的连接，这些连接也留在原处。
     onFlip: (flipped) => power.hold(flipped.flatMap(linkedOf)),
+    onSaved: (saved, on) => power.confirm(saved.flatMap(linkedOf), on),
+    shouldRefresh: () => !power.saving(),
     view: filters.place,
   });
   const statusOf = useMemo(
@@ -243,9 +245,9 @@ export default function SitesPage() {
     const { isOn, blocked } = connectionSwitch;
     // 站点已经是想要的状态时，把它的连接也改过来，和拨动站点的结果一样。
     const rest = pickedSites
-      .filter((site) => siteSwitch.isOn(site) === on)
+      .filter((site) => !siteSwitches.saving(site) && siteSwitch.isOn(site) === on)
       .flatMap(linkedOf)
-      .filter((account) => isOn(account) !== on && !blocked(account, on) && !pickedAccounts.includes(account));
+      .filter((account) => (isOn(account) !== on || power.saving(account)) && !blocked(account, on) && !pickedAccounts.includes(account));
     const [flippedSites, flippedAccounts] = await Promise.all([
       siteSwitches.setAll(pickedSites, on),
       power.setAll([...pickedAccounts, ...rest], on),
@@ -256,16 +258,17 @@ export default function SitesPage() {
       return sites === 0 ? `${connections} 个连接` : `${sites} 个站点和 ${connections} 个连接`;
     };
     const failed = [...flippedSites.failed, ...flippedAccounts.failed];
-    const count = flippedSites.count + flippedAccounts.count;
+    const count = flippedSites.done.length + flippedAccounts.done.length;
     // 做完之前又拨了回去，以后一次的结果为准。
     if (count + failed.length === 0) return;
-    const missed = new Set([
-      ...flippedSites.failed.map(({ row }) => String(row.id)),
-      ...flippedAccounts.failed.flatMap(({ row }) => [connectionKey(row.id), String(row.siteId)]),
+    const savedAccounts = new Set(flippedAccounts.done.map(({ id }) => id));
+    const incompleteSites = new Set(rest.filter(({ id }) => !savedAccounts.has(id)).map(({ siteId }) => siteId));
+    drop([
+      ...flippedSites.done.filter(({ id }) => !incompleteSites.has(id)).map(({ id }) => String(id)),
+      ...flippedAccounts.done.map(({ id }) => connectionKey(id)),
     ]);
-    drop(ids.filter((id) => !missed.has(id)));
     tellFlipped({
-      done: count > 0 && thing(flippedSites.count, flippedAccounts.count),
+      done: count > 0 && thing(flippedSites.done.length, flippedAccounts.done.length),
       left: thing(flippedSites.failed.length, flippedAccounts.failed.length),
       failed,
     });

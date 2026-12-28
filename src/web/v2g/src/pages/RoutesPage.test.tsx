@@ -514,8 +514,8 @@ describe('没有路由时', () => {
 describe('新建路由', () => {
   const acceptCreation = (routes: ManagedRoute[], saved: Partial<ManagedRoute>) => {
     server.on({
-      'POST /api/routes': () => {
-        routes.push(route({ id: 20, channels: [], ...saved }));
+      'POST /api/routes': ({ body }: { body: { enabled: boolean } }) => {
+        routes.push(route({ id: 20, channels: [], ...saved, enabled: body.enabled }));
         return { id: 20 };
       },
     });
@@ -536,6 +536,7 @@ describe('新建路由', () => {
     const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
     const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
     expect(editor.getByText('保存后可调整自动匹配的通道')).toBeTruthy();
+    expect(editor.getByRole('switch', { name: /^创建后立即启用/, checked: true })).toBeTruthy();
     expect(editor.queryByRole('group', { name: '通道' })).toBeNull();
     expect(server.requests('POST /api/routes/preview')).toEqual([]);
     create();
@@ -549,6 +550,31 @@ describe('新建路由', () => {
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(changes()).toEqual(['POST /api/routes', 'PUT /api/routes/20', 'PUT /api/channels/9']);
+  });
+
+  it('英文窄屏下可先停用再创建，调整自动匹配的通道也不会启用路由', async () => {
+    localStorage.setItem('app_language', 'en');
+    const routes: ManagedRoute[] = [];
+    serve(routes, { models: [marketplaceModel('model-a')] });
+    acceptCreation(routes, { modelPattern: 'model-a', channels: channels(20, { id: 8 }, { id: 9 }) });
+    server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/:id': {} });
+    renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a', width: 375 });
+    const editor = within(await screen.findByRole('dialog', { name: 'New route' }));
+    fireEvent.click(editor.getByRole('switch', { name: /^Enable on creation/, checked: true }));
+    expect(changes()).toEqual([]);
+    fireEvent.click(editor.getByRole('button', { name: 'Create route' }));
+    const saved = within(await screen.findByRole('dialog', { name: 'model-a' }));
+    expect(saved.queryByRole('switch', { name: /^Enable on creation/ })).toBeNull();
+    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ modelPattern: 'model-a', enabled: false });
+    expect(server.requests('POST /api/routes')[0]!.body).not.toHaveProperty('channels');
+    expect(changes()).toEqual(['POST /api/routes']);
+    fireEvent.click(saved.getByRole('switch', { name: 'Enable channel user-9', checked: true }));
+    fireEvent.click(await saved.findByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Route saved');
+    expect(server.requests('PUT /api/routes/:id')[0]!.body).toMatchObject({ enabled: false });
+    expect(server.requests('PUT /api/channels/:id')[0]!.body).toMatchObject({ enabled: false });
+    expect(changes()).toEqual(['POST /api/routes', 'PUT /api/routes/20', 'PUT /api/channels/9']);
+    expect(await screen.findByRole('switch', { name: 'Enable route model-a', checked: false })).toBeTruthy();
   });
 
   it('带入已有路由的模型，没改动时可以直接打开已有路由', async () => {
@@ -683,10 +709,13 @@ describe('新建路由', () => {
     const { address } = renderPage(<RoutesPage />, { path });
     const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
     mode(editor, '稳定优先');
+    fireEvent.click(editor.getByRole('switch', { name: /^创建后立即启用/ }));
     create();
     expect((await editor.findByRole('alert')).textContent).toContain(reason);
     expect(address()).toBe(path);
     expect(editor.getByRole('tab', { name: '稳定优先', selected: true })).toBeTruthy();
+    expect(editor.getByRole('switch', { name: /^创建后立即启用/, checked: false })).toBeTruthy();
+    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ enabled: false });
     expect(editor.getByRole('button', { name: '创建路由' })).toHaveProperty('disabled', false);
     expect(screen.queryByText('路由已创建')).toBeNull();
     expect(changes()).toEqual(['POST /api/routes']);
@@ -696,14 +725,14 @@ describe('新建路由', () => {
     const routes: ManagedRoute[] = [];
     serve(routes);
     server.on({
-      'POST /api/routes': () => {
-        routes.push(route({ id: 20, modelPattern: 'model-a' }));
+      'POST /api/routes': ({ body }: { body: { enabled: boolean } }) => {
+        routes.push(route({ id: 20, modelPattern: 'model-a', enabled: body.enabled }));
         server.on({ 'GET /api/routes': reply(500, { message: '数据库正忙' }) });
         return { id: 20 };
       },
     });
     const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
-    await screen.findByRole('dialog', { name: '新建路由' });
+    fireEvent.click(await screen.findByRole('switch', { name: /^创建后立即启用/ }));
     create();
     expect(await screen.findByText('路由已创建，列表刷新失败，请刷新后再调整通道')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '新建路由' })).toBeNull());
@@ -712,6 +741,8 @@ describe('新建路由', () => {
     press('重试');
     await list(1);
     expect(rowNames()).toEqual(['model-a']);
+    expect(isOn('model-a')).toBe(false);
+    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ enabled: false });
     expect(changes()).toEqual(['POST /api/routes']);
   });
 
@@ -958,10 +989,18 @@ describe('编辑路由', () => {
   });
 
   it('移除和添加通道', async () => {
-    serve([three()], {
+    const routes = [three()];
+    serve(routes, {
       models: [marketplaceModel('model-a', { routeIds: [7], accounts: [marketplaceAccount({ id: 8 }), marketplaceAccount({ id: 9 })] })],
     });
-    server.on({ 'PUT /api/routes/:id': {}, 'POST /api/routes/:id/channels': { id: 40 }, 'DELETE /api/channels/:id': {} });
+    server.on({
+      'PUT /api/routes/:id': {},
+      'POST /api/routes/:id/channels': { id: 40 },
+      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
+        routes[0]!.channels = routes[0]!.channels.filter((item) => item.id !== Number(params.id));
+        return {};
+      },
+    });
     await openEditor('/routes?edit=7');
     await chooseFromMenu('user-3', '移除通道');
     fireEvent.click(screen.getByRole('button', { name: '添加全部 2 个可用的连接' }));

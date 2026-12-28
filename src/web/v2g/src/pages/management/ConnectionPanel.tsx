@@ -3,6 +3,7 @@ import { useErrorText } from '@/components/shared/ErrorText';
 import { LampBoard, LampPanel, LampStatus, type LampItem } from '@/components/shared/Lamps';
 import { Money } from '@/components/shared/Money';
 import { useI18n } from '@/i18n';
+import { cn } from '@/lib/utils';
 import { formatUsd } from '../../../../domain/displayFormat';
 import { connectionLamp, connectionProblem, connectionStatus, isUsable } from './connectionState';
 import type { ManagementAccount } from './resourceQueries';
@@ -36,11 +37,16 @@ function lampsOf(
     });
 }
 
-/** 九位整数加上负号就可能超出读数列。触屏上也直接写出完整值，读屏只读一遍。 */
+/** 九位整数加上负号就可能超出读数列。 */
+function needsCompactBalance(value: number | null) {
+  return value !== null && Math.abs(value) >= 100_000_000;
+}
+
+/** 触屏上也直接写出完整值，读屏只读一遍。 */
 function BalanceReading({ value }: { value: number }) {
-  const compact = Math.abs(value) >= 100_000_000;
+  const compact = needsCompactBalance(value);
   return (
-    <span translate="no" className="block wrap-anywhere whitespace-normal @max-xs/panel:text-[1.75rem]">
+    <span translate="no" className="block wrap-anywhere whitespace-normal">
       <span aria-hidden={compact}>
         <Money value={value} compact={compact} className="whitespace-normal" />
       </span>
@@ -69,7 +75,10 @@ export function ConnectionPanel({
   const active = lamps.find(({ id }) => id === activeId);
   const known = accounts.filter((account) => account.balance !== null);
   const usable = accounts.filter(isUsable).length;
-  const balance = active ? active.account.balance : known.length > 0 ? known.reduce((sum, account) => sum + (account.balance ?? 0), 0) : null;
+  const total = known.length > 0 ? known.reduce((sum, account) => sum + (account.balance ?? 0), 0) : null;
+  const balance = active ? active.account.balance : total;
+  // 上下排布时，切换读数不能把灯柱从指针下移走。总额和单项都可能需要第二行。
+  const reserveExact = needsCompactBalance(total) || known.some((account) => needsCompactBalance(account.balance));
   return (
     <LampPanel
       label="连接总览"
@@ -80,16 +89,24 @@ export function ConnectionPanel({
         </span>
       }
       value={
-        balance !== null ? (
-          <BalanceReading value={balance} />
-        ) : active ? (
-          <span className="cb-faint text-xl">没有余额信息</span>
-        ) : (
-          <>
-            {usable}
-            <span className="cb-faint font-normal"> / {accounts.length}</span>
-          </>
-        )
+        <span
+          className={cn(
+            'block min-h-[1em]',
+            known.length > 0 && '@max-xs/panel:text-[1.75rem]',
+            reserveExact && '@max-2xl/panel:min-h-[calc(1em+1.5rem)]',
+          )}
+        >
+          {balance !== null ? (
+            <BalanceReading value={balance} />
+          ) : active ? (
+            <span className="cb-faint block text-xl">没有余额信息</span>
+          ) : (
+            <>
+              {usable}
+              <span className="cb-faint font-normal"> / {accounts.length}</span>
+            </>
+          )}
+        </span>
       }
       note={
         active ? (

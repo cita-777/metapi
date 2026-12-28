@@ -160,6 +160,38 @@ it('分批保存时只弹回失败的记录，重试只提交没保存上的', a
   ]);
 });
 
+it('选中正在单独保存的和原本已停用的记录，等回执再确认，连点也只提交一次', async () => {
+  const writing = pause();
+  const stored = things('甲', '乙');
+  stored[1]!.on = false;
+  const save = vi.fn(() => writing.done);
+  renderPage(<List stored={stored} save={save} />);
+  flip('甲');
+  try {
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    press('全部停用');
+    press('全部停用');
+    expect(screen.queryByText(/已停用/)).toBeNull();
+  } finally {
+    writing.finish();
+  }
+  await settled();
+  expect(screen.getByText('已停用 2 条')).toBeTruthy();
+  expect(save).toHaveBeenCalledExactlyOnceWith([stored[0]], false, expect.anything());
+});
+
+it('默认按批次处理错误，某批抛错仍可保存后续批次', async () => {
+  const save = vi.fn<SwitchOptions<Thing>['save']>()
+    .mockResolvedValueOnce([])
+    .mockRejectedValueOnce(new Error('数据库正忙'))
+    .mockResolvedValueOnce([]);
+  renderPage(<List stored={things('甲', '乙', '丙')} save={save} atOnce={1} />);
+  press('全部停用');
+  expect(await alertText()).toBe('1 条没有停用乙数据库正忙');
+  expect(shown()).toEqual([false, true, false]);
+  expect(save).toHaveBeenCalledTimes(3);
+});
+
 it('重试期间收起上次的失败明细，再次部分失败只显示本次结果，不收起另一组开关的提示', async () => {
   const retry = pause();
   const save = vi.fn<SwitchOptions<Thing>['save']>()

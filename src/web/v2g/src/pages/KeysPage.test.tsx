@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { chooseFromMenu, confirmWith, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { pause } from '@/testing/pause';
 import { account, downstreamKey, route, site, token } from '@/testing/records';
+import { keySwitch } from './management/keyState';
 import type { ManagementDownstreamKey } from './management/resourceQueries';
 import './management/KeyEditor';
 import './management/KeyMetadata';
@@ -28,11 +30,12 @@ const toolbar = () => screen.getByRole('toolbar', { name: '批量操作' });
 const batch = (name: string) => fireEvent.click(within(toolbar()).getByRole('button', { name }));
 
 /** 会记住启停和删除的服务端。refused 里的密钥改不了，写着原因。 */
-function serve(initial: ManagementDownstreamKey[], refused: Record<number, string> = {}) {
+function serve(initial: ManagementDownstreamKey[], refused: Record<number, string> = {}, writing?: Promise<void>) {
   let stored = initial;
   server.on({
     'GET /api/downstream-keys': () => ({ success: true, items: stored }),
-    'POST /api/downstream-keys/batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
+    'POST /api/downstream-keys/batch': async ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
+      if (writing) await writing;
       const failedItems = ids.flatMap((id) => (refused[id] ? [{ id, message: refused[id] }] : []));
       const successIds = ids.filter((id) => !refused[id]);
       stored = stored.flatMap((key) => {
@@ -375,6 +378,84 @@ describe('启用和停用', () => {
     await waitFor(async () => expect(await names()).toEqual(['甲']));
     press(/^全部/);
     await waitFor(async () => expect(await names()).toEqual(['乙', '丙', '丁', '戊', '己', '甲']));
+  });
+
+  it.each([true, false])('单独停用甲期间批量停用甲乙，复用甲的回执，甲保存失败为 %s', async (fails) => {
+    const writing = pause();
+    const refused: Record<number, string> = fails ? { 1: '密钥已被修改' } : {};
+    serve([downstreamKey({ id: 1, name: '甲' }), downstreamKey({ id: 2, name: '乙' })], refused, writing.done);
+    renderPage(<KeysPage />);
+    await cards();
+    const requests = () => server.requests('POST /api/downstream-keys/batch').map(({ body }) => body);
+    const first = { ids: [1], action: 'disable' };
+    const second = { ids: [2], action: 'disable' };
+    fireEvent.click(power('甲'));
+    try {
+      await waitFor(() => expect(requests()).toEqual([first]));
+      pick('甲', '乙');
+      batch('停用');
+      expect(toolbar().textContent).toContain('已选 2');
+      expect(requests()).toEqual([first]);
+    } finally {
+      writing.finish();
+    }
+    await screen.findByText(fails ? '已停用 1 把密钥' : '已停用 2 把密钥');
+    expect(requests()).toEqual([first, second]);
+    expect(['甲', '乙'].map(isOn)).toEqual([fails, false]);
+    if (fails) {
+      expect(await alertText()).toBe('1 把密钥没有停用甲密钥已被修改');
+      expect(toolbar().textContent).toContain('已选 1');
+      expect(screen.getByRole('checkbox', { name: '选择 甲' }).getAttribute('aria-checked')).toBe('true');
+      expect(screen.getByRole('checkbox', { name: '选择 乙' }).getAttribute('aria-checked')).toBe('false');
+      delete refused[1];
+      batch('停用');
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+      await waitFor(() => expect(requests()).toEqual([first, second, first]));
+    }
+    await waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
+    expect(['甲', '乙'].map(isOn)).toEqual([false, false]);
+  });
+
+  it('批量停用收到逐项失败后继续，下一批请求中断时停下，重试只提交未完成的密钥', async () => {
+    const limit = keySwitch.atOnce;
+    keySwitch.atOnce = 2;
+    onTestFinished(() => { keySwitch.atOnce = limit; });
+    const names = ['甲', '乙', '丙', '丁', '戊'];
+    const keys = names.map((name, index) => downstreamKey({ id: index + 1, name }));
+    const writing = pause();
+    const requests = () => server.requests('POST /api/downstream-keys/batch').map(({ body }) => (body as { ids: number[] }).ids);
+    server.on({
+      'GET /api/downstream-keys': () => ({ success: true, items: keys }),
+      'POST /api/downstream-keys/batch': async () => {
+        if (requests().length === 1) {
+          keys[0] = { ...keys[0]!, enabled: false };
+          return { success: true, successIds: [1], failedItems: [{ id: 2, message: '密钥已被修改' }] };
+        }
+        await writing.done;
+        return reply(503, { message: '数据库正忙' });
+      },
+    });
+    renderPage(<KeysPage />);
+    await cards();
+    pick(...names);
+    batch('停用');
+    try {
+      await waitFor(() => expect(requests()).toEqual([[1, 2], [3, 4]]));
+      expect(names.map(isOn)).toEqual([false, false, false, false, false]);
+    } finally {
+      writing.finish();
+    }
+    expect(await alertText()).toBe('4 把密钥没有停用乙密钥已被修改丙数据库正忙丁数据库正忙戊前一批操作中断，尚未提交');
+    expect(requests()).toEqual([[1, 2], [3, 4]]);
+    expect(names.map(isOn)).toEqual([false, true, true, true, true]);
+    expect(toolbar().textContent).toContain('已选 4');
+    serve(keys);
+    batch('停用');
+    await screen.findByText('已停用 4 把密钥');
+    expect(requests()).toEqual([[1, 2], [3, 4], [2, 3], [4, 5]]);
+    expect(names.map(isOn)).toEqual([false, false, false, false, false]);
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('批量停用跳过原来就停用的密钥，连点后没停成的继续选着，重试只提交失败项', async () => {

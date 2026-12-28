@@ -181,6 +181,18 @@ function changedOrder(ordered: { actual: ManagedRouteChannel; priority: number }
   });
 }
 
+function sameChannelIdentity(item: ManagedRouteChannel, channel: RouteChannel) {
+  return (
+    item.accountId === channel.accountId &&
+    item.tokenId === channel.tokenId &&
+    item.oauthRouteUnitId === channel.oauthRouteUnitId &&
+    item.sourceModel === channel.sourceModel
+  );
+}
+
+const matchesChannel = (item: ManagedRouteChannel, channel: RouteChannel) =>
+  String(item.id) === channel.id || sameChannelIdentity(item, channel);
+
 export async function persistRouteDraft(
   draft: RouteItem,
   signal: AbortSignal,
@@ -196,17 +208,11 @@ export async function persistRouteDraft(
   if (draft.routeMode === 'explicit_group' || JSON.stringify(draft.channels) === JSON.stringify(original.channels)) return id;
   try {
     const current = await api.getManagementRouteChannels(id, { signal });
-    const retained = new Set<number>();
+    const retained = new Map<number, RouteChannel>();
     for (const channel of draft.channels) {
       const actual =
         current.find((item) => String(item.id) === channel.id) ??
-        current.find(
-          (item) =>
-            item.accountId === channel.accountId &&
-            item.tokenId === channel.tokenId &&
-            item.oauthRouteUnitId === channel.oauthRouteUnitId &&
-            item.sourceModel === channel.sourceModel,
-        );
+        current.find((item) => sameChannelIdentity(item, channel));
       if (actual) {
         // 提交过的通道会被记成手动设置，之后不再跟着连接自动增减，所以只提交改过的内容。
         const stored = channelView(actual);
@@ -216,7 +222,7 @@ export async function persistRouteDraft(
           ...(channel.on !== stored.on && { enabled: channel.on }),
         };
         if (Object.keys(changes).length > 0) commandResult(await api.updateChannel(actual.id, changes, { signal }));
-        retained.add(actual.id);
+        retained.set(actual.id, channel);
         continue;
       }
       if (channel.oauthRouteUnitId) throw new Error('OAuth 路由池已变化，请回读后重试');
@@ -232,24 +238,34 @@ export async function persistRouteDraft(
         },
         { signal },
       );
-      retained.add(savedResourceId(created));
+      retained.set(savedResourceId(created), channel);
     }
-    // 编辑期间自动匹配的新通道不在原草稿里，不能当成用户移除的通道。
-    const opened = new Set(original.channels.map((channel) => Number(channel.id)));
-    for (const channel of current) {
-      if (opened.has(channel.id) && !retained.has(channel.id)) commandResult(await api.deleteChannel(channel.id, { signal }));
+    // 只追踪草稿中明确移除的通道。重新匹配会换编号，但不会把自动通道变成手动通道。
+    const draftIds = new Set(draft.channels.map((channel) => channel.id));
+    const removed = original.channels.filter((channel) => !draftIds.has(channel.id));
+    const unconfirmed = '无法确认通道已移除，请重新读取并核对';
+    const targets = new Set<number>();
+    for (const channel of removed) {
+      const matches = current.filter((item) => matchesChannel(item, channel));
+      if (matches.length > 1) throw new Error(unconfirmed);
+      const [actual] = matches;
+      if (!actual || retained.has(actual.id)) continue;
+      if (
+        actual.routeId !== id ||
+        !sameChannelIdentity(actual, channel) ||
+        (String(actual.id) !== channel.id && actual.manualOverride !== false)
+      ) throw new Error(unconfirmed);
+      targets.add(actual.id);
     }
+    for (const target of targets) commandResult(await api.deleteChannel(target, { signal }));
     const reread = await api.getManagementRouteChannels(id, { signal });
+    for (const item of reread) {
+      const kept = retained.get(item.id);
+      if (kept && sameChannelIdentity(item, kept)) continue;
+      if (removed.some((channel) => matchesChannel(item, channel))) throw new Error(unconfirmed);
+    }
     const ordered = draft.channels.flatMap((channel) => {
-      const actual = reread.find(
-        (item) =>
-          retained.has(item.id) &&
-          (String(item.id) === channel.id ||
-            (item.accountId === channel.accountId &&
-              item.tokenId === channel.tokenId &&
-              item.oauthRouteUnitId === channel.oauthRouteUnitId &&
-              item.sourceModel === channel.sourceModel)),
-      );
+      const actual = reread.find((item) => retained.has(item.id) && matchesChannel(item, channel));
       return actual ? [{ actual, priority: channel.priority }] : [];
     });
     const ordering = changedOrder(ordered);

@@ -466,6 +466,70 @@ describe('批量操作', () => {
       .toEqual(['disabled', 'disabled', 'disabled']);
   });
 
+  it.each([
+    { siteFails: false, accountFails: false },
+    { siteFails: true, accountFails: false },
+    { siteFails: true, accountFails: true },
+  ])('站点停用在途时单选连接批量停用，站点失败 $siteFails，连接失败 $accountFails', async ({ siteFails, accountFails }) => {
+    const writing = pause();
+    const savingAccount = pause();
+    server.on({
+      ...switching,
+      'POST /api/sites/batch': async (request: Parameters<(typeof switching)['POST /api/sites/batch']>[0]) => {
+        await writing.done;
+        return siteFails ? reply(409, { message: '站点已被修改' }) : switching['POST /api/sites/batch'](request);
+      },
+      'PUT /api/accounts/:id': async (request: Parameters<(typeof switching)['PUT /api/accounts/:id']>[0]) => {
+        await savingAccount.done;
+        return accountFails ? reply(409, { message: '连接已被修改' }) : switching['PUT /api/accounts/:id'](request);
+      },
+    });
+    open();
+    await wall();
+    // 回读时带回新名称，确认最终断言看到的是服务器上的记录。
+    server.on({
+      'GET /api/accounts': () => ({
+        generatedAt: '2026-01-01T00:00:01Z',
+        accounts: stored.accounts.map((item) => item.id === 21 && item.status === 'disabled'
+          ? { ...item, displayName: '远山新名称' } : item),
+      }),
+    });
+    fireEvent.click(screen.getByRole('switch', { name: '启用站点 远山' }));
+    try {
+      await waitFor(() => expect(server.writes()).toEqual(['POST /api/sites/batch']));
+      expect(line('远山账号')).toBe('已停用');
+      pick('远山账号');
+      await act(async () => { batch('停用'); });
+      expect(screen.queryByText('已停用 1 个连接')).toBeNull();
+      expect(screen.getByRole('checkbox', { name: '选择 远山账号' }).getAttribute('aria-checked')).toBe('true');
+      writing.finish();
+      if (siteFails) {
+        await waitFor(() => expect(server.requests('PUT /api/accounts/:id')).toHaveLength(1));
+        expect(server.requests('GET /api/accounts')).toHaveLength(1);
+        expect(screen.queryByText('已停用 1 个连接')).toBeNull();
+      }
+    } finally {
+      writing.finish();
+      savingAccount.finish();
+    }
+    if (accountFails) {
+      await waitFor(() => expect(screen.getAllByRole('alert').map((alert) => alert.textContent))
+        .toContain('1 个连接没有停用远山账号连接已被修改'));
+      expect(line('远山账号')).toBe('可用');
+      expect(screen.getByRole('checkbox', { name: '选择 远山账号' }).getAttribute('aria-checked')).toBe('true');
+      expect(server.writes()).toEqual(['POST /api/sites/batch', 'PUT /api/accounts/21']);
+      server.on(switching);
+      batch('停用');
+    }
+    await screen.findByText('已停用 1 个连接');
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    await waitFor(() => expect([powered('远山'), line('远山新名称')]).toEqual([siteFails, '已停用']));
+    expect(stored.accounts.find(({ id }) => id === 21)?.status).toBe('disabled');
+    expect(server.requests('POST /api/sites/batch')).toHaveLength(1);
+    expect(server.requests('PUT /api/accounts/:id').map(({ body }) => body))
+      .toEqual(Array(accountFails ? 2 : siteFails ? 1 : 0).fill({ status: 'disabled' }));
+  });
+
   it('可以直接停用凭据失效的连接，不改动所属站点', async () => {
     server.on(switching);
     open();

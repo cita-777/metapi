@@ -9,7 +9,7 @@ import { Input, SegmentedControl, SegmentedControlItem } from '@/components/ui/c
 import { cn } from '@/lib/utils';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { inTurn } from '@/components/shared/inTurn';
-import { Choice, Editor, Facts, Field, FormSection, GuardedLink } from '@/components/shared/ManagementUi';
+import { Choice, Editor, Facts, Field, FormSection, GuardedLink, Toggle } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import { Money } from '@/components/shared/Money';
 import { RowFailure } from '@/components/shared/RowFailure';
@@ -579,9 +579,13 @@ export function RouteInspector({
             </div>
 
             {create && (
-              <p className="cb-faint text-xs leading-5">
-                {grouped ? '合并后的通道请在来源路由中调整' : '保存后可调整自动匹配的通道'}
-              </p>
+              <Toggle
+                label="创建后立即启用"
+                hint={grouped ? '合并后的通道请在来源路由中调整' : '保存后可调整自动匹配的通道'}
+                checked={draft.enabled !== false}
+                disabled={saving}
+                onChange={(enabled) => patch({ enabled })}
+              />
             )}
             {/* 合并路由的通道在来源路由里维护，这里只展示。 */}
             {!create && (!grouped || draft.channels.length > 0) && (

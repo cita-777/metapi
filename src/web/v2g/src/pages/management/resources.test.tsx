@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ApiError, type ApiRequestOptions } from '../../../../api';
 import { persistAuthSession } from '../../../../authSession';
 import { deferred } from '../../../../test-utils/deferred';
-import { subscribeDomains } from '@/app/domainResources';
+import { subscribeDomains, type DomainId } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
 import { I18nProvider } from '@/i18n';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
@@ -15,20 +16,12 @@ import { useConnectionSwitches } from './useConnectionSwitches';
 
 setupPageTests();
 
-function setup() {
+function setup(domain: DomainId = 'accounts') {
   const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
   const invalidated = vi.fn();
-  const unsubscribe = subscribeDomains(['accounts'], invalidated);
+  onTestFinished(subscribeDomains([domain], invalidated));
   const { result, unmount } = renderHook(() => useResourceAction(), { wrapper: I18nProvider });
-  return {
-    result,
-    success,
-    invalidated,
-    end: () => {
-      unsubscribe();
-      unmount();
-    },
-  };
+  return { result, success, invalidated, end: unmount };
 }
 
 describe('保存和批量操作的结果', () => {
@@ -179,20 +172,24 @@ describe('保存和批量操作的结果', () => {
 });
 
 describe('分批处理选中记录', () => {
-  function selection(count: number, request: (ids: number[]) => Promise<unknown>, atOnce?: number) {
-    const { result, success, invalidated, end } = setup();
-    onTestFinished(end);
+  function selection(
+    count: number,
+    request: (ids: number[], options: ApiRequestOptions) => Promise<unknown>,
+    atOnce?: number,
+    domain: DomainId = 'accounts',
+  ) {
+    const { result, success, invalidated, end: close } = setup(domain);
     const picked = Array.from({ length: count }, (_, index) => ({ id: index + 1 }));
     const drop = vi.fn();
     const submit = () => runPicked(result.current, picked, {
       nameOf: ({ id }) => `连接 ${id}`,
       request,
       atOnce,
-      domains: ['accounts'],
+      domains: [domain],
       message: '操作已完成',
       drop,
     });
-    return { picked, submit, drop, result, success, invalidated };
+    return { picked, submit, drop, result, success, invalidated, close };
   }
 
   it.each([undefined, 501])('批量上限设为 %s 时，501 条先发 500 条，收到回执后再发最后一条，只刷新和提示一次', async (atOnce) => {
@@ -255,6 +252,51 @@ describe('分批处理选中记录', () => {
 
   it('只读取失败明细的调用方不需要提供成功名单，缺少原因仍计为失败', () => {
     expect(failedItemsOf({ success: true, failedItems: [{ id: 2 }] })).toEqual([{ id: 2, message: '操作失败' }]);
+  });
+
+  it('首批密钥回执到达后关闭面板，不发下一批，只刷新一次列表', async () => {
+    const first = deferred<unknown>();
+    const request = vi.fn(() => first.promise);
+    const { picked, submit, drop, close, invalidated, success } = selection(501, request, 500, 'downstreamKeys');
+    await act(async () => {
+      const pending = submit();
+      first.resolve({ success: true, successIds: picked.slice(0, 500).map(({ id }) => id) });
+      close();
+      expect(await pending).toBeUndefined();
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(drop).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { when: '首批成功', refreshes: 1 },
+    { when: '首批没有成功回执', unconfirmed: true, refreshes: 0 },
+    { when: '已切换会话', switchSession: true, refreshes: 0 },
+    { when: '错误也标记了已提交', error: new ApiError(409, '已提交', { committed: true }), refreshes: 1 },
+  ])('取消第二批密钥请求时，$when，刷新列表 $refreshes 次', async ({ unconfirmed, switchSession, error, refreshes }) => {
+    const started = deferred<AbortSignal>();
+    const second = deferred<unknown>();
+    const request = vi.fn(async (ids: number[], { signal }: ApiRequestOptions) => {
+      if (ids[0] === 1) return { success: true, successIds: unconfirmed ? [] : ids };
+      started.resolve(signal!);
+      return second.promise;
+    });
+    const { submit, drop, close, invalidated, success } = selection(501, request, 500, 'downstreamKeys');
+    await act(async () => {
+      const pending = submit();
+      const signal = await started.promise;
+      if (switchSession) persistAuthSession(undefined, 'another-session');
+      else close();
+      expect(signal.aborted).toBe(true);
+      second.reject(error ?? signal.reason);
+      expect(await pending).toBeUndefined();
+    });
+    expect(request.mock.calls.map(([ids]) => ids.length)).toEqual([500, 1]);
+    expect(invalidated).toHaveBeenCalledTimes(refreshes);
+    expect(drop).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
   });
 
   it('等第一批时切换会话，即使收到成功回执也不再发送、取消选择或提示', async () => {

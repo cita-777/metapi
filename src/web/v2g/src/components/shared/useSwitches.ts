@@ -42,11 +42,15 @@ export interface SwitchOptions<T extends { id: Id }> {
   onFlip?: (rows: readonly T[]) => void;
   /** 返回没保存上的几条；全都没保存上时抛出原因。 */
   save: (rows: T[], on: boolean, options: ApiRequestOptions) => Promise<readonly FailedItem[] | void>;
-  /** 服务器一次最多收几条。超过时分几次保存，哪一次没成功只算那一次的。 */
+  /** 服务器一次最多收几条。超过时分几次保存。 */
   atOnce?: number;
+  /** 整批请求抛错后停止提交，收到逐条失败的回执仍可继续。 */
+  stopOnError?: boolean;
   /** 保存好以后接着做的事，例如给刚启用的连接读取模型。 */
   onSaved?: (rows: T[], on: boolean) => void;
   domains: readonly DomainId[];
+  /** 另一组开关还在保存同一份数据时，可以交给它在最后统一刷新。 */
+  shouldRefresh?: () => boolean;
   /** 当前的筛选、排序和页码。变了以后，各行才按现在的值重新归位。 */
   view: string;
   /** 开关在抽屉里时，是哪一个抽屉。换了或关了以后，没保存上的原因改用提示说明。 */
@@ -56,20 +60,36 @@ export interface SwitchOptions<T extends { id: Id }> {
 export interface Flipped<T> {
   /** 会话变了或重复点击还没完成的操作，不再更新选择和提示。 */
   aborted: boolean;
-  /** 现在有几条是要的值，原来就是的也算；做完之前又拨走的不算。 */
-  count: number;
+  /** 已确认符合要求的行，原来就是的也算，做完之前又拨走的不算。 */
+  done: T[];
   failed: (FailedThing & { row: T })[];
+}
+
+interface Pending<T> {
+  on: boolean;
+  /** 同向的单项操作并入批量后，失败只在批量结果里提示一次。 */
+  batch: boolean;
+  receipt?: Promise<Flipped<T>['failed'] | undefined>;
 }
 
 const failureTitle = (on: boolean) => (on ? '没有启用' : '没有停用');
 
 const readOf = ({ source, rows }: { source?: unknown; rows: unknown }) => source ?? rows;
 
+function targetOf<T>(mark: Mark<T> | undefined, source: unknown) {
+  return mark?.until === undefined || mark.until === source ? mark?.to : undefined;
+}
+
+/** 跟着其他开关临时显示的状态不算保存回执。 */
+function savedOn<T extends { id: Id }>(row: T, marks: ReadonlyMap<Id, Mark<T>>, options: SwitchOptions<T>) {
+  const mark = marks.get(row.id);
+  return (!mark?.saving ? targetOf(mark, readOf(options)) : undefined) ?? options.isOn(row);
+}
+
 /** 套上拨动结果。没有拨过，或者已经读到新数据时，就是读到的样子。 */
 function present<T extends { id: Id }>(row: T, marks: ReadonlyMap<Id, Mark<T>>, options: SwitchOptions<T>): T {
   const { implied, isOn, turn } = options;
-  const mark = marks.get(row.id);
-  const to = mark?.until === undefined || mark.until === readOf(options) ? mark?.to : undefined;
+  const to = targetOf(marks.get(row.id), readOf(options));
   const base = implied?.(row) ?? row;
   return to === undefined || to === isOn(base) ? base : turn(base, to);
 }
@@ -95,7 +115,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     /** 还没有结束的拨动。 */
     open: 0,
     /** 每一行最后一次拨动，之前的不再发送。 */
-    latest: new Map<Id, object>(),
+    latest: new Map<Id, Pending<T>>(),
     /** 只在同一次读取内复用服务器上的值。上次没有保存成功时说不准，不记。 */
     saved: new Map<Id, { source: unknown; on: boolean }>(),
   });
@@ -129,25 +149,25 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
   }, [view, change]);
 
   /** 退出登录以后剩下的不再保存，也没有结果可说，返回 undefined。 */
-  const flip = useCallback(
-    async (targets: readonly T[], on: boolean): Promise<Flipped<T>['failed'] | undefined> => {
+  const save = useCallback(
+    async (targets: readonly T[], mine: Pending<T>): Promise<Flipped<T>['failed'] | undefined> => {
       const { current } = live;
       const session = getAuthSession();
-      const mine = {};
+      const { on } = mine;
       const isMine = ({ id }: T) => current.latest.get(id) === mine;
       current.options.onFlip?.(targets);
       change((next) => {
         for (const row of targets) {
           const before = present(row, next, current.options);
           if (!current.latest.has(row.id))
-            current.saved.set(row.id, { source: readOf(current.options), on: current.options.isOn(before) });
+            current.saved.set(row.id, { source: readOf(current.options), on: savedOn(row, next, current.options) });
           current.latest.set(row.id, mine);
           next.set(row.id, { was: next.get(row.id)?.was ?? before, to: on, saving: true });
         }
       });
       current.open += 1;
-      /** 真的发出去保存了的：之前服务器上的值，和没保存上的原因。 */
-      const sent = new Map<Id, { back?: boolean; error?: string | Error }>();
+      /** 保存之前服务器上的值，和没保存上的原因。 */
+      const results = new Map<Id, { back?: boolean; error?: string | Error }>();
       await inTurn(async () => {
         const due = targets.filter(isMine);
         const { atOnce = due.length } = current.options;
@@ -167,25 +187,35 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
           });
           if (part.length === 0) continue;
           const errors = new Map<Id, string | Error>();
+          let interrupted = false;
           try {
             const failed = await current.options.save(part, on, { signal: session.signal });
             for (const { id, message } of failed ?? []) errors.set(id, message);
           } catch (error) {
+            interrupted = current.options.stopOnError === true;
             for (const { id } of part) errors.set(id, error instanceof Error ? error : '操作失败');
           }
           const latestSource = readOf(current.options);
+          const previous = (id: Id) => {
+            const saved = current.saved.get(id);
+            return saved && saved.source === latestSource ? saved.on : undefined;
+          };
           for (const { id } of part) {
             const error = errors.get(id);
-            const previous = current.saved.get(id);
-            sent.set(id, { back: previous && previous.source === latestSource ? previous.on : undefined, error });
+            results.set(id, { back: previous(id), error });
             if (error === undefined) current.saved.set(id, { source: latestSource, on });
             else current.saved.delete(id);
+          }
+          if (interrupted) {
+            for (const { id } of due.slice(from + atOnce).filter(isMine))
+              results.set(id, { back: previous(id), error: '前一批操作中断，尚未提交' });
+            break;
           }
         }
       });
       // 这期间又拨过的行，以后一次为准。
       const settled = targets.filter(isMine);
-      const errorOf = ({ id }: T) => sent.get(id)?.error;
+      const errorOf = ({ id }: T) => results.get(id)?.error;
       current.open -= 1;
       change((next) => {
         for (const row of settled) {
@@ -195,7 +225,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
           // 没保存上就回到服务器上的值：停用成功以后再启用、没有成功，应该显示停用。
           next.set(
             row.id,
-            errorOf(row) === undefined ? { ...mark, saving: false } : { was: mark?.was, to: sent.get(row.id)?.back },
+            errorOf(row) === undefined ? { ...mark, saving: false } : { was: mark?.was, to: results.get(row.id)?.back },
           );
         }
         // 都保存完再重新读取，读到之前继续显示拨到的值，不会闪回去。
@@ -204,10 +234,11 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
           if (mark.to !== undefined && mark.until === undefined)
             next.set(id, { ...mark, until: readOf(current.options) });
       });
-      if (current.open === 0) invalidateDomains(current.options.domains, session);
+      if (current.open === 0 && current.options.shouldRefresh?.() !== false)
+        invalidateDomains(current.options.domains, session);
       if (!isCurrentAuthSession(session)) return undefined;
       // 后一次保存可能失败。已提交的改动仍要执行后续动作，只报告未被取代的失败。
-      const committed = targets.filter((row) => sent.has(row.id) && errorOf(row) === undefined);
+      const committed = targets.filter((row) => results.has(row.id) && errorOf(row) === undefined);
       if (committed.length > 0) current.options.onSaved?.(committed, on);
       return settled.flatMap((row) => {
         const error = errorOf(row);
@@ -219,14 +250,21 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     [change],
   );
 
+  const flip = useCallback((targets: readonly T[], on: boolean) => {
+    const mine: Pending<T> = { on, batch: false };
+    mine.receipt = save(targets, mine);
+    return mine;
+  }, [save]);
+
   /** 拨一行。这一行已经不在眼前时，没保存上的原因改用提示说明。 */
   const set = useCallback(
     async (row: T, on: boolean) => {
       const { current } = live;
       const { view: place, drawer } = current.options;
-      const failed = await flip([row], on);
+      const mine = flip(newest([row], current.options.rows), on);
+      const failed = await mine.receipt;
       const failure = failed?.[0];
-      if (!failure) return;
+      if (!failure || mine.batch) return;
       if (current.mounted && current.options.view === place && current.options.drawer === drawer)
         change((next) => next.set(row.id, { ...next.get(row.id), failed: { on, error: failure.error } }));
       else toast.failed(failureTitle(on), failed);
@@ -238,26 +276,41 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
   const setAll = useCallback(
     async (targets: readonly T[], on: boolean): Promise<Flipped<T>> => {
       const { current } = live;
+      const session = getAuthSession();
       const stuck = targets.flatMap((row) => {
         const error = current.options.blocked?.(row, on);
         return error ? [{ row, name: current.options.nameOf(row), error }] : [];
       });
-      const now = (row: T) => present(row, current.marks, current.options);
       const free = newest(
         targets.filter((row) => !stuck.some((item) => item.row === row)),
         current.options.rows,
       );
-      const wrong = free.filter((row) => current.options.isOn(now(row)) !== on);
-      // 连点时，正在保存的行看起来已经拨好了。不能因为其他行原本就符合要求而提前取消选择。
-      if (wrong.length === 0 && free.some(({ id }) => current.latest.has(id)))
-        return { aborted: true, count: 0, failed: [] };
-      const failed = wrong.length > 0 ? await flip(wrong, on) : [];
-      if (!failed) return { aborted: true, count: 0, failed: [] };
+      const pending = new Set<Pending<T>>();
+      const wrong = free.filter((row) => {
+        const saving = current.latest.get(row.id);
+        if (saving) {
+          if (saving.on !== on) return true;
+          pending.add(saving);
+          return false;
+        }
+        return savedOn(row, current.marks, current.options) !== on
+          || current.options.isOn(present(row, current.marks, current.options)) !== on;
+      });
+      // 连点时交给上一次批量操作收尾。单项在途时则等它的回执，不能提前取消选择。
+      if (wrong.length === 0 && pending.size > 0 && [...pending].every((item) => item.batch))
+        return { aborted: true, done: [], failed: [] };
+      if (wrong.length > 0) pending.add(flip(wrong, on));
+      for (const item of pending) item.batch = true;
+      const receipts = await Promise.all([...pending].map((item) => item.receipt));
+      if (!isCurrentAuthSession(session) || receipts.includes(undefined)) return { aborted: true, done: [], failed: [] };
+      const picked = new Set(free.map(({ id }) => id));
+      const failed = receipts.flatMap((items) => items ?? [])
+        .filter(({ row }) => picked.has(row.id) && !current.latest.has(row.id));
       const missed = new Set(failed.map(({ row }) => row.id));
-      const count = free.filter((row) =>
-        !missed.has(row.id) && !current.latest.has(row.id) && current.options.isOn(now(row)) === on,
-      ).length;
-      return { aborted: false, count, failed: [...stuck, ...failed] };
+      const done = newest(free, current.options.rows).filter((row) =>
+        !missed.has(row.id) && !current.latest.has(row.id) && savedOn(row, current.marks, current.options) === on,
+      );
+      return { aborted: false, done, failed: [...stuck, ...failed] };
     },
     [flip],
   );
@@ -276,7 +329,22 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     [change],
   );
 
-  const saving = (row: T) => marks.get(row.id)?.saving === true;
+  /** 站点保存成功，服务端也已经改了这些连接。排队中的操作按这个值判断还需不需要写。 */
+  const confirm = useCallback(
+    (targets: readonly T[], on: boolean) => {
+      const { current } = live;
+      const source = readOf(current.options);
+      change((next) => {
+        for (const { id } of targets) {
+          if (current.latest.has(id)) current.saved.set(id, { source, on });
+          else next.set(id, { was: next.get(id)?.was, to: on, until: source });
+        }
+      });
+    },
+    [change],
+  );
+
+  const saving = (row?: T) => row ? marks.get(row.id)?.saving === true : live.current.open > 0;
 
   const placed = useCallback((row: T): T => marks.get(row.id)?.was ?? row, [marks]);
 
@@ -309,6 +377,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     setAll,
     beginBatchNotice,
     hold,
+    confirm,
   };
 }
 
@@ -351,11 +420,11 @@ export async function flipPicked<T extends { id: Id }>(
   drop?: (ids: readonly string[]) => void,
 ) {
   const tellFlipped = beginBatchNotice(on);
-  const { aborted, count, failed } = await setAll(picked, on);
+  const { aborted, done, failed } = await setAll(picked, on);
+  const count = done.length;
   // 做完之前又拨了回去，以后一次的结果为准。
   if (aborted || count + failed.length === 0) return;
-  const missed = new Set(failed.map(({ row }) => row.id));
-  drop?.(picked.filter(({ id }) => !missed.has(id)).map(({ id }) => String(id)));
+  drop?.(done.map(({ id }) => String(id)));
   tellFlipped({
     done: count > 0 && thing(count),
     left: thing(failed.length),

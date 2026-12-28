@@ -29,5 +29,6 @@ export const keySwitch = {
     return failedItemsOf(commandResult(result), ids);
   },
   atOnce: BATCH_LIMIT,
+  stopOnError: true,
   domains: KEY_DOMAINS,
 };

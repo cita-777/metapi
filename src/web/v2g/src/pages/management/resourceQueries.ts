@@ -135,6 +135,10 @@ function completedMessage(result: Record<string, unknown>, message: CompletedMes
   return typeof message === 'string' ? message : message(result);
 }
 
+function isCommittedFailure(error: unknown) {
+  return error instanceof ApiError && isRecord(error.payload) && error.payload.committed === true;
+}
+
 /**
  * 成功用浮动提示，失败原因留在 `error` 由页面显示；`notice` 只在等待后台任务时有值。
  * 列表页传 floating：进度、结果和原因都用同一条浮动提示，列表不会被推下去，离开页面也会做完。
@@ -205,7 +209,7 @@ export function useResourceAction({ floating = false } = {}) {
       if (!mounted.current) return undefined;
       return taskResult ? { ...result, taskResult } : result;
     } catch (failure) {
-      if (failure instanceof ApiError && failure.payload && typeof failure.payload === 'object' && 'committed' in failure.payload && failure.payload.committed === true) invalidateDomains(domains, session);
+      if (isCommittedFailure(failure)) invalidateDomains(domains, session);
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       if (isAbortError(failure)) {
         if (floating && working) toast.close(slot);
@@ -255,15 +259,23 @@ export async function runPicked<T extends { id: number }>(
       inTurn(async () => {
         const done = new Set<number>();
         const failedItems: { name: string; message: string }[] = [];
+        const checkCancelled = (error?: unknown) => {
+          const current = isCurrentAuthSession(session);
+          if (current && !options.signal?.aborted) return;
+          // 取消时 run 不会收到 done。带 committed 的错误仍由 run 统一刷新。
+          if (current && done.size > 0 && !isCommittedFailure(error)) invalidateDomains(domains, session);
+          throw error ?? new DOMException('请求已取消', 'AbortError');
+        };
+        checkCancelled();
         for (let from = 0; from < picked.length; from += size) {
-          if (options.signal?.aborted || !isCurrentAuthSession(session)) throw new DOMException('请求已取消', 'AbortError');
           const part = picked.slice(from, from + size);
           const ids = part.map(({ id }) => id);
           let reasons: Map<number, string>;
           try {
             reasons = failureReasons(commandResult(await request(ids, options)), ids);
           } catch (error) {
-            if (from === 0 || options.signal?.aborted || !isCurrentAuthSession(session)) throw error;
+            if (from === 0) throw error;
+            checkCancelled(error);
             // 已经收到前面几批的回执。停止发送，保留这批和还没提交的记录。
             const reason = error instanceof Error && error.message ? error.message : '操作失败';
             for (const row of part) failedItems.push({ name: nameOf(row), message: reason });
@@ -275,6 +287,7 @@ export async function runPicked<T extends { id: number }>(
             if (reason) failedItems.push({ name: nameOf(row), message: reason });
             else done.add(row.id);
           }
+          checkCancelled();
         }
         return { success: true, done, failedItems };
       }),
