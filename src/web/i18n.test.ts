@@ -30,6 +30,16 @@ describe('translateText', () => {
     expect(translateText(source, 'en')).toMatch(hint);
   });
 
+  it.each([
+    ['写入基础设置失败，请核实重置结果', /save.*settings.*check.*reset/i],
+    ['目标库已重置，调度未完全生效，请重启服务', /target database was reset.*restart the service/i],
+    ['目标库已重置，请核实原库清理结果', /target database was reset.*check.*original database/i],
+    ['目标库已重置，调度未完全生效，请重启服务。请核实原库清理结果', /target database was reset.*restart the service.*check.*original database/i],
+  ] as const)('恢复出厂设置的提示保留处理结果和后续操作 %s', (source, hint) => {
+    expect(translateText(source, 'zh')).toBe(source);
+    expect(translateText(source, 'en')).toMatch(hint);
+  });
+
   it('旧版 OpenRouter 列表区分未设置到期时间和已经过期的 Key', () => {
     expect(translateText('永不过期', 'en')).toBe('Never expires');
     expect(translateText('已过期', 'en')).toBe('Expired');
