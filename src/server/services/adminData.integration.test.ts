@@ -9,6 +9,7 @@ let messages: typeof import('./messageRecordService.js');
 let search: typeof import('./globalSearchService.js');
 const reads = vi.fn();
 const afterBegin = vi.fn();
+const beforeModelScan = vi.fn();
 const beforeCommit = vi.fn();
 const afterCommit = vi.fn();
 // 不替代真实驱动。记录查询的发起次数，验证慢消费者和中止都不会触发预取。
@@ -17,6 +18,10 @@ vi.mock('../db/index.js', async importOriginal => {
   return {
     ...actual,
     get runtimeDbDialect() { return actual.runtimeDbDialect; },
+    withReadSnapshot: (read: (tx: typeof actual.db) => Promise<unknown>) => actual.withReadSnapshot(async tx => {
+      await beforeModelScan();
+      return read(tx);
+    }),
     db: new Proxy(actual.db, {
       get(target, key) {
         if (key === 'transaction') {
@@ -68,6 +73,16 @@ async function collect(csv: AsyncIterable<string>) {
   return parts;
 }
 
+function holdNextModelScan() {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  beforeModelScan.mockImplementationOnce(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  return { started: entered.promise, resume: release.resolve };
+}
+
 for (const [dialect, url] of [
   ['sqlite', ''], ['mysql', process.env.DB_PARITY_MYSQL_URL], ['postgres', process.env.DB_PARITY_POSTGRES_URL],
 ] as const) {
@@ -79,6 +94,7 @@ for (const [dialect, url] of [
     beforeEach(async () => {
       vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-10T00:00:00Z'));
       afterBegin.mockReset();
+      beforeModelScan.mockReset();
       beforeCommit.mockReset();
       afterCommit.mockReset();
       getAnnouncements.mockReset();
@@ -451,6 +467,53 @@ for (const [dialect, url] of [
       ]);
     });
 
+    it('搜索等待有上限且可取消，正在取消的搜索退出快照后才放行下一条', async () => {
+      const { db, schema: s } = database;
+      const scan = holdNextModelScan();
+      const active = new AbortController();
+      const waiting = new AbortController();
+      const input = { query: 'target' };
+      const first = search.queryGlobalSearch(input, active.signal);
+      await scan.started;
+      reads.mockClear();
+      const queued = Promise.allSettled(Array.from({ length: 16 }, () => search.queryGlobalSearch(input, waiting.signal)));
+      try {
+        await expect(search.queryGlobalSearch(input)).rejects.toMatchObject({ code: 'READ_FAILED' });
+        waiting.abort();
+        for (const result of await queued) expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+        active.abort();
+        const next = search.queryGlobalSearch(input);
+        expect(reads).not.toHaveBeenCalled();
+        expect(await db.select({ id: s.sites.id }).from(s.sites).get()).toEqual({ id: 1 });
+        expect(beforeModelScan).toHaveBeenCalledTimes(1);
+        scan.resume();
+        await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(next).resolves.toMatchObject({ sites: [{ id: 1 }] });
+      } finally {
+        waiting.abort();
+        scan.resume();
+      }
+      beforeModelScan.mockRejectedValueOnce(new Error('private-error'));
+      await expect(search.queryGlobalSearch(input)).rejects.toMatchObject({
+        code: 'READ_FAILED', message: expect.not.stringContaining('private-error'),
+      });
+      await expect(search.queryGlobalSearch(input)).resolves.toMatchObject({ sites: [{ id: 1 }] });
+    });
+
+    if (dialect === 'sqlite') it('切换运行库时，扫描中和排队中的搜索都不能跟到新连接', async () => {
+      const scan = holdNextModelScan();
+      const query = () => search.queryGlobalSearch({ query: 'target' });
+      const pending = Promise.allSettled([query(), query()]);
+      await scan.started;
+      try {
+        await database.switchRuntimeDatabase('sqlite', '');
+      } finally {
+        scan.resume();
+      }
+      for (const result of await pending) expect(result).toMatchObject({ status: 'rejected', reason: { code: 'READ_FAILED' } });
+      await expect(query()).resolves.toMatchObject({ sites: [{ id: 1 }] });
+    });
+
     it('SQLite 分批扫描时可执行其他查询，快照仍一致，取消不返回前几批的计数', async () => {
       const { db, schema: s } = database;
       await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'main', token: 'fixture' }).run();
@@ -470,6 +533,43 @@ for (const [dialect, url] of [
       expect(settled).toBe(false);
       expect((await result).models.map(model => model.name)).toEqual(['demo-0', 'demo-1', 'demo-10', 'demo-100']);
       expect((await search.queryGlobalSearch({ query: 'demo-' })).models).toEqual([]);
+    });
+
+    if (dialect === 'sqlite') it('内存库零命中时也让出队列，跨批写入后不混用两版来源', async () => {
+      const { db, schema: s } = database;
+      // 迁移连接和运行连接各有自己的 :memory:，只在运行连接上建搜索涉及的空表。
+      const tables = await db.all(sql`select sql from sqlite_schema where type = 'table' and name in
+        ('sites', 'accounts', 'account_tokens', 'checkin_logs', 'proxy_logs', 'model_availability', 'token_model_availability')`);
+      await database.switchRuntimeDatabase('sqlite', ':memory:');
+      try {
+        for (const [statement] of tables) await db.run(sql.raw(statement));
+        await db.insert(s.sites).values({ id: 1, name: 'Test', url: 'https://site.invalid', platform: 'new-api' }).run();
+        await db.insert(s.accounts).values([
+          { id: 1, siteId: 1, accessToken: 'fixture' },
+          { id: 2, siteId: 1, accessToken: '', apiToken: 'fixture' },
+        ]).run();
+        await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'main', token: 'fixture' }).run();
+        await db.insert(s.tokenModelAvailability).values(Array.from({ length: 520 }, (_, i) =>
+          ({ tokenId: 1, modelName: 'demo-' + i, available: true }))).run();
+        await db.insert(s.modelAvailability).values({ accountId: 2, modelName: 'demo-0', available: true }).run();
+
+        let finished = false;
+        const missing = search.queryGlobalSearch({ query: 'missing' }).then(result => {
+          finished = true;
+          return result.models;
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(await db.get(sql`select 1`)).toEqual([1]);
+        expect(finished).toBe(false);
+        expect(await missing).toEqual([]);
+
+        const result = search.queryGlobalSearch({ query: 'demo-0' });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await db.update(s.accountTokens).set({ enabled: false }).run();
+        expect((await result).models).toEqual([{ name: 'demo-0', accountCount: 1, tokenCount: 0, siteCount: 1 }]);
+      } finally {
+        await database.switchRuntimeDatabase('sqlite', '');
+      }
     });
 
     it('提交前失败时回滚清空、批量已读和公告关联事件，不发送通知', async () => {

@@ -1,9 +1,9 @@
 import { setImmediate } from 'node:timers/promises';
 import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQuery, type GlobalSearchResult } from '../../shared/adminDataContract.js';
-import { containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
+import { AdminDataError, containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { platformForSearch } from './sitePlatformAliases.js';
 import { and, desc, eq, gt, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { db, runtimeDbDialect, schema, withReadSnapshot, type RuntimeDbDialect } from '../db/index.js';
+import { db, readSnapshotSignal, runtimeDbDialect, schema, withReadSnapshot, type RuntimeDbDialect } from '../db/index.js';
 import {
   getAccountDisplayMetadata,
   hasOauthProvider,
@@ -138,7 +138,7 @@ function selectAccounts(condition: SQL | undefined, limit: number): Promise<Acco
     .all();
 }
 
-async function searchAccounts(query: string, limit: number) {
+async function searchAccounts(query: string, limit: number, signal: AbortSignal) {
   const named = await selectAccounts(
     buildContainsIgnoreCaseCondition(buildExtraConfigStringField('displayName'), query),
     limit,
@@ -147,12 +147,14 @@ async function searchAccounts(query: string, limit: number) {
     return named.slice(0, limit).map(projectAccount);
   }
 
+  signal.throwIfAborted();
   const matched = await selectAccounts(or(
     buildContainsIgnoreCaseCondition(schema.accounts.username, query),
     buildContainsIgnoreCaseCondition(schema.sites.name, query),
     matchSitePlatform(query),
   ), limit);
 
+  signal.throwIfAborted();
   const apiKeyLabelled = matchesApiKeyDisplayLabel(query)
     ? await selectAccounts(buildApiKeyConnectionCondition(), limit)
     : [];
@@ -230,7 +232,7 @@ type Source = 'token' | 'direct';
 
 // 分别按两张可用性表的主键前进。先确定本批，再按主键核对资格，不能让关联顺序、
 // 同名组大小或 MySQL 对名称的排序规则影响翻页。游标只携带数字，不回传疑似凭据。
-function modelPage(tx: typeof db, source: Source, query: string, cursor?: number): Promise<Candidate[]> {
+async function modelPage(tx: typeof db, source: Source, query: string, cursor?: number): Promise<Candidate[]> {
   const table = source === 'token' ? schema.tokenModelAvailability : schema.modelAvailability;
   const ownerId = source === 'token' ? schema.tokenModelAvailability.tokenId : schema.modelAvailability.accountId;
   const after = cursor === undefined ? undefined : gt(table.id, cursor);
@@ -238,8 +240,12 @@ function modelPage(tx: typeof db, source: Source, query: string, cursor?: number
   // SQLite 是同步驱动。即便关键词完全没有命中，每次也最多扫描一批就让出事件循环。
   const sqlite = runtimeDbDialect === 'sqlite';
   const name = sqlite ? sql`case when ${match} then ${table.modelName} end` : table.modelName;
-  return tx.select({ id: table.id, ownerId, name }).from(table)
-    .where(sqlite ? after : and(after, match)).orderBy(table.id).limit(MODEL_PAGE_SIZE).all();
+  const page = tx.select({ id: table.id, ownerId, name }).from(table)
+    .where(sqlite ? after : and(after, match)).orderBy(table.id).limit(MODEL_PAGE_SIZE);
+  if (!sqlite) return page.all();
+  // SQLite 连未命中的行也要读游标，直接取这三列，减少逐行映射占用快照的时间。
+  const rows: Array<[number, number, string | null]> = await page.values();
+  return rows.map(([id, ownerId, name]) => ({ id, ownerId, name }));
 }
 
 type Owner = { accountId: number; siteId: number; modelAllowlist: string | null };
@@ -269,20 +275,22 @@ async function modelOwners(tx: typeof db, source: Source, ids: number[]): Promis
   return new Map(rows.map(row => [row.id, row]));
 }
 
-async function searchModels(query: string, limit: number, signal?: AbortSignal): Promise<ModelMatch[]> {
-  // 原名按 JS 字符串精确分组。只保留去重所需的编号，不累积原始行、凭据或令牌策略。
-  const groups = new Map<string, { accounts: Set<number>; sites: Set<number>; tokens: number }>();
-  await withReadSnapshot(async tx => {
+async function searchModels(query: string, limit: number, signal: AbortSignal): Promise<ModelMatch[]> {
+  signal.throwIfAborted();
+  const groups = await withReadSnapshot(async tx => {
+    // 每次快照独立按原名分组。只保留去重所需的编号，不累积原始行、凭据或令牌策略。
+    const groups = new Map<string, { accounts: Set<number>; sites: Set<number>; tokens: number }>();
     for (const source of ['token', 'direct'] as const) {
       let cursor: number | undefined;
       for (;;) {
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
         const page = await modelPage(tx, source, query, cursor);
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
         const visible = page.filter((row): row is Candidate & { name: string } =>
           row.name !== null && !containsModelCredential(row.name));
         if (visible.length) {
           const owners = await modelOwners(tx, source, [...new Set(visible.map(row => row.ownerId))]);
+          signal.throwIfAborted();
           for (const { ownerId, name } of visible) {
             const owner = owners.get(ownerId);
             if (!owner || !isAccountTokenModelAllowed(owner.modelAllowlist, name)) continue;
@@ -302,8 +310,9 @@ async function searchModels(query: string, limit: number, signal?: AbortSignal):
         if (runtimeDbDialect === 'sqlite') await setImmediate();
       }
     }
+    return groups;
   });
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   const best: ModelMatch[] = [];
   for (const [name, group] of groups) {
     best.push({ name, accountCount: group.accounts.size, tokenCount: group.tokens, siteCount: group.sites.size });
@@ -313,8 +322,46 @@ async function searchModels(query: string, limit: number, signal?: AbortSignal):
   return best;
 }
 
-export async function searchManagementRecords(input: { query?: string; limit?: number }, signal?: AbortSignal) {
-  signal?.throwIfAborted();
+// 在第一条查询前排队，避免等待者先堵在连接池或 SQLite 事务后面。每个进程只有一条
+// 搜索持有长快照，等驱动完成提交、回滚或关闭只读连接后才交给下一条。
+const MAX_WAITING_SEARCHES = 16;
+const waitingSearches = new Set<() => void>();
+let searching = false;
+
+async function withSearchSlot<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const queued = searching;
+  if (queued) {
+    if (waitingSearches.size >= MAX_WAITING_SEARCHES) throw new AdminDataError('READ_FAILED', '搜索繁忙，请稍后重试');
+    await new Promise<void>((resolve, reject) => {
+      const start = () => {
+        waitingSearches.delete(start);
+        signal.removeEventListener('abort', cancel);
+        resolve();
+      };
+      const cancel = () => {
+        waitingSearches.delete(start);
+        reject(signal.reason);
+      };
+      waitingSearches.add(start);
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+  }
+  searching = true;
+  try {
+    // 两个 SQLite 读快照之间留一轮给写入方，否则连续搜索时 WAL 一直没有重用窗口。
+    if (queued && runtimeDbDialect === 'sqlite') await setImmediate();
+    signal.throwIfAborted();
+    return await run();
+  } finally {
+    const next = waitingSearches.values().next().value;
+    if (next) next();
+    else searching = false;
+  }
+}
+
+export async function searchManagementRecords(input: { query?: string; limit?: number }, requestSignal?: AbortSignal) {
+  requestSignal?.throwIfAborted();
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   if (!query) {
     return { accounts: [], accountTokens: [], sites: [], checkinLogs: [], proxyLogs: [], models: [] };
@@ -323,18 +370,28 @@ export async function searchManagementRecords(input: { query?: string; limit?: n
     ? input.limit
     : 20;
   const limit = Math.min(Math.ceil(rawLimit / 6), 10);
-  return {
-    accounts: await searchAccounts(query, limit),
-    accountTokens: await searchAccountTokens(query, limit),
-    sites: (await searchSites(query, limit)).map(row => ({
-      ...row, name: sanitizeDisplayText(row.name), url: sanitizeDisplayText(row.url),
-    })),
-    checkinLogs: await searchCheckinLogs(query, limit),
-    proxyLogs: (await searchProxyLogs(query, limit)).map(row => ({
-      ...row, modelRequested: sanitizeDisplayText(row.modelRequested),
-    })),
-    models: await searchModels(query, limit, signal),
-  };
+  const signal = readSnapshotSignal(requestSignal);
+  return withSearchSlot(signal, async () => {
+    const accounts = await searchAccounts(query, limit, signal);
+    signal.throwIfAborted();
+    const accountTokens = await searchAccountTokens(query, limit);
+    signal.throwIfAborted();
+    const sites = await searchSites(query, limit);
+    signal.throwIfAborted();
+    const checkinLogs = await searchCheckinLogs(query, limit);
+    signal.throwIfAborted();
+    const proxyLogs = await searchProxyLogs(query, limit);
+    return {
+      accounts,
+      accountTokens,
+      sites: sites.map(row => ({
+        ...row, name: sanitizeDisplayText(row.name), url: sanitizeDisplayText(row.url),
+      })),
+      checkinLogs,
+      proxyLogs: proxyLogs.map(row => ({ ...row, modelRequested: sanitizeDisplayText(row.modelRequested) })),
+      models: await searchModels(query, limit, signal),
+    };
+  });
 }
 
 export async function queryGlobalSearch(input: GlobalSearchQuery, signal?: AbortSignal) {

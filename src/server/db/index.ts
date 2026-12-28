@@ -7,6 +7,7 @@ import { decodeSqliteIntegers } from './usageInteger.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
+import { sql } from 'drizzle-orm';
 import { drizzle as drizzleSqliteProxy } from 'drizzle-orm/sqlite-proxy';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { drizzle as drizzlePgProxy } from 'drizzle-orm/pg-proxy';
@@ -1412,7 +1413,10 @@ function initPostgresDb(): AppDb {
   }) as AppDb;
 }
 
+let snapshotLifetime: AbortController;
+
 function initDb(): AppDb {
+  snapshotLifetime = new AbortController();
   if (runtimeDbDialect === 'mysql') return initMysqlDb();
   if (runtimeDbDialect === 'postgres') return initPostgresDb();
   return initSqliteDb();
@@ -1427,13 +1431,28 @@ export const db: any = new Proxy({}, {
 });
 export { schema };
 
-/** 长扫描使用独立的只读快照。不能在 SQLite 主连接的事务队列中等待事件循环。 */
+/** 在搜索排队前绑定运行库，切换时同时取消等待者和正在分页的读取。 */
+export function readSnapshotSignal(requestSignal?: AbortSignal) {
+  return requestSignal ? AbortSignal.any([requestSignal, snapshotLifetime.signal]) : snapshotLifetime.signal;
+}
+
+/** 回调只读，所有统计都在回调内创建。内存库遇到并发写入时会丢弃本次结果并重读一次。 */
 export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): Promise<T> {
-  if (runtimeDbDialect !== 'sqlite' || requireSqliteConnection().memory) {
-    // 内存库无法从另一个连接打开，沿用同一连接的事务。
+  if (runtimeDbDialect !== 'sqlite') {
     return db.transaction(read, { isolationLevel: 'repeatable read' });
   }
   const active = requireSqliteConnection();
+  if (active.memory) {
+    // :memory: 只有这条连接能写。每批单独排队，前后核对同一连接的累计变更和结构版本。
+    // 有变化才用队列内的完整事务重读，持续写入也不会反复重试。
+    const client = activeDb;
+    const version = sql`select total_changes(), schema_version from pragma_schema_version`;
+    const [changes, schemaVersion] = await client.get(version);
+    const result = await read(client);
+    const [currentChanges, currentVersion] = await client.get(version);
+    if (changes === currentChanges && schemaVersion === currentVersion) return result;
+    return client.transaction(read);
+  }
   const reader = new Database(active.name, { readonly: true });
   try {
     reader.exec('BEGIN');
@@ -1451,6 +1470,7 @@ export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): 
 }
 
 export async function closeDbConnections(): Promise<void> {
+  snapshotLifetime.abort(new Error('数据库已切换'));
   resetSchemaCapabilityCache();
   if (mysqlPool) {
     await mysqlPool.end();
