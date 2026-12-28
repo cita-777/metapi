@@ -2,7 +2,7 @@ import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/serve
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { getRequestClientIp, isIpAllowed } from '../middleware/clientIp.js';
-import { shutdownBackgroundTaskSubscriptions, subscribeToBackgroundTask } from '../services/backgroundTaskService.js';
+import { subscribeToBackgroundTask } from '../services/backgroundTaskService.js';
 import { readRouteDefaults } from '../services/routeRoutingPreset.js';
 import { extractBearerToken } from '../shared/headers.js';
 import { appRouter, type AppRouter } from './router.js';
@@ -10,10 +10,10 @@ import type { AdminContext } from './trpc.js';
 
 export async function registerAdminRpc(app: FastifyInstance) {
   const shutdown = new AbortController();
-  // onClose 要等活动响应结束。先关闭长连接（包括已被写阻塞的连接）和内部等待器。
+  // onClose 要等活动响应结束。仅销毁本实例的长连接，由 tRPC 的请求信号退订。
+  // 进程内的任务注册表还服务于其他实例和已经提交操作的等待者。
   app.addHook('preClose', async () => {
     shutdown.abort();
-    shutdownBackgroundTaskSubscriptions();
   });
 
   function createContext({ req, res, info }: CreateFastifyContextOptions): AdminContext {

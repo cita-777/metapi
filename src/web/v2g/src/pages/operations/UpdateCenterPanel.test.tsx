@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { taskFrame, taskStream } from '../../../../test-utils/taskEvents';
+import { persistAuthSession } from '../../../../authSession';
+import { deferred } from '../../../../test-utils/deferred';
+import { subscribedId, taskFrame, taskStream } from '../../../../test-utils/taskEvents';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { UpdateCenterStatus } from '../../../../api';
-import { renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { invalidateDomains, subscribeDomains } from '@/app/domainResources';
+import { renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
 import { UpdateCenterPanel } from './UpdateCenterPanel';
 
 setupPageTests();
@@ -141,6 +144,212 @@ describe('安装和换回', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '开始安装' }));
   };
 
+  const previous = { version: '1.4.1', current: false, previous: true };
+  const rollback = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: '换回' }));
+    const dialog = await screen.findByRole('dialog', { name: '换回 1.4.1' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '切换并重启' }));
+  };
+  const operations = [
+    { path: 'POST /api/update-center/deploy', start: install, target: '2.1.0' },
+    { path: 'POST /api/update-center/rollback', start: rollback, target: previous.version },
+  ];
+  const statusPath = 'GET /api/update-center/status';
+  const watchPath = 'GET /api/trpc/tasks.watch';
+  const verify = () => screen.queryByRole('button', { name: '刷新核实' });
+  const expectLocked = (locked: boolean) => {
+    for (const name of ['升级', '换回']) expect(screen.getByRole('button', { name })).toHaveProperty('disabled', locked);
+  };
+
+  it.each(operations)('$path 受理后响应丢失，只读核实一次并跟踪运行任务', async ({ path, start, target }) => {
+    serve({ installedVersions: [previous] });
+    const reading = deferred<UpdateCenterStatus>();
+    const finish = deferred<Response>();
+    const invalidated = vi.fn();
+    onTestFinished(subscribeDomains(['tasks'], invalidated));
+    server.on({
+      [path]: () => {
+        server.on({ [statusPath]: () => reading.promise });
+        throw new TypeError('connection interrupted');
+      },
+      [watchPath]: () => finish.promise,
+    });
+    renderPage(<UpdateCenterPanel />);
+    await start();
+    await waitFor(() => expect(server.requests(statusPath)).toHaveLength(2));
+    expectLocked(true);
+    await act(async () => reading.resolve({ ...status, runningTask: { id: 'found', status: 'running' } }));
+    expect(server.requests(watchPath).map(subscribedId)).toEqual(['found']);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(invalidated).not.toHaveBeenCalled();
+    expectLocked(true);
+    server.on({ [statusPath]: () => ({ ...status, updateState: 'failed', lastFinishedTask: {
+      id: 'found', status: 'failed', error: '校验失败',
+    } }) });
+    await act(async () => finish.resolve(taskStream(taskFrame('found', { status: 'failed', error: '校验失败' }))));
+    expect((await screen.findByRole('alert')).textContent).toBe('校验失败');
+    expect(server.writes()).toEqual([path]);
+    expect(server.requests(path)[0]?.body).toEqual({ targetVersion: target });
+    expect(server.requests(statusPath)).toHaveLength(3);
+    expect(invalidated).toHaveBeenCalledOnce();
+  });
+
+  it.each([null, { success: true, task: { id: ' ' } }, { success: true, taskId: 'wrong' }])(
+    '无效回执不能沿用提交前的健康状态或推断已完成 %#',
+    async receipt => {
+      serve({ installedVersions: [previous], updateState: 'healthy', runtime: { taskId: 'old' } });
+      server.on({
+        'POST /api/update-center/deploy': () => {
+          server.on({ [statusPath]: reply(503) });
+          return receipt;
+        },
+      });
+      renderPage(<UpdateCenterPanel />);
+      await install();
+      await waitFor(() => expect(server.requests(statusPath)).toHaveLength(2));
+      expectLocked(true);
+      expect(verify()).toBeTruthy();
+      expect(server.requests(watchPath)).toHaveLength(0);
+      status = { ...status, currentVersion: '2.1.0', runtime: { taskId: 'other' } };
+      health.version = status.currentVersion;
+      server.on({ [statusPath]: () => status });
+      await act(async () => { fireEvent.click(verify()!); });
+      expect(screen.queryByText(/已经在运行/)).toBeNull();
+      expectLocked(false);
+      expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
+    },
+  );
+
+  it.each(['leave', 'session'])('提交期间退出或换身份，不用旧请求核实新会话（%s）', async reason => {
+    const pending = deferred<Response>();
+    server.on({ 'POST /api/update-center/deploy': () => pending.promise });
+    const panel = renderPage(<UpdateCenterPanel />);
+    await install();
+    await act(async () => {
+      if (reason === 'leave') panel.unmount();
+      else persistAuthSession(undefined, 'replacement');
+    });
+    const reads = server.requests(statusPath).length;
+    await act(async () => pending.reject(new TypeError('lost')));
+    expect(verify()).toBeNull();
+    expect(server.requests(statusPath)).toHaveLength(reads);
+    expect(server.requests(watchPath)).toHaveLength(0);
+    expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
+  });
+
+  it.each(operations)('$path 断线重试耗尽，指针复原后只认同一任务的失败', async ({ path, start }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve({ installedVersions: [previous] });
+    server.on({
+      [path]: () => {
+        status = {
+          ...status, updateState: 'failed', runtime: { taskId: null }, lastError: '无关检查错误',
+          lastFinishedTask: { id: 'other', status: 'failed', error: '其他任务错误' },
+        };
+        return { success: true, task: { id: 'current' } };
+      },
+      [watchPath]: () => taskStream(taskFrame('current', { status: 'running' }, ['准备切换'])),
+    });
+    renderPage(<UpdateCenterPanel />);
+    await start();
+    await screen.findByText('准备切换');
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(server.requests(watchPath)).toHaveLength(4);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(verify()).toBeTruthy();
+    status.lastFinishedTask = { id: 'current', status: 'failed', error: '切换失败，已恢复原版本' };
+    await act(async () => { fireEvent.click(verify()!); });
+    expect(screen.queryByRole('alert')?.textContent).toBe('切换失败，已恢复原版本');
+    expect(verify()).toBeNull();
+    expectLocked(false);
+    expect(server.requests(statusPath)).toHaveLength(3);
+    expect(server.writes()).toEqual([path]);
+  });
+
+  it.each(operations)('$path 复用了不同目标的任务，等实际进程健康后解除锁定，不误报成功', async ({ path, start }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve({ installedVersions: [previous], updateState: 'healthy', runtime: { taskId: 'previous' } });
+    const fresh = deferred<UpdateCenterStatus>();
+    server.on({
+      [path]: () => {
+        server.on({ [statusPath]: () => fresh.promise });
+        return { success: true, reused: true, task: { id: 'shared' } };
+      },
+      [watchPath]: taskStream(taskFrame('shared', { result: { targetVersion: '2.0.1' } }, ['已准备好'])),
+    });
+    renderPage(<UpdateCenterPanel />);
+    await start();
+    await screen.findByText('已准备好');
+    expectLocked(true);
+    status = { ...status, runtime: { taskId: 'shared' }, currentVersion: '2.0.1' };
+    await act(async () => fresh.resolve(status));
+    expectLocked(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(71_000); });
+    expectLocked(true);
+    expect(verify()).toBeTruthy();
+    health.version = '2.0.1';
+    await act(async () => { fireEvent.click(verify()!); });
+    expect(screen.queryByText(/已经在运行|正在切换到|重启比平时久/)).toBeNull();
+    expectLocked(false);
+    const reads = server.requests(statusPath).length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(server.requests(statusPath)).toHaveLength(reads);
+    expect(server.writes()).toEqual([path]);
+  });
+
+  it('另一标签页启动了新任务，观察新的运行记录，健康后不再锁定旧请求', async () => {
+    serve({ installedVersions: [previous] });
+    const second = deferred<Response>();
+    server.on({
+      'POST /api/update-center/deploy': () => {
+        status = { ...status, runningTask: { id: 'new', status: 'running' }, runtime: { taskId: 'new' } };
+        return { success: true, task: { id: 'old' } };
+      },
+      [watchPath]: (req: ServedRequest) => subscribedId(req) === 'old' ? taskStream(taskFrame('old')) : second.promise,
+    });
+    renderPage(<UpdateCenterPanel />);
+    await install();
+    await waitFor(() => expect(server.requests(watchPath).map(subscribedId)).toEqual(['old', 'new']));
+    expectLocked(true);
+    status = { ...status, runningTask: null, updateState: 'healthy', restartPending: true };
+    // 状态先于终态到达，不能回订旧任务或丢掉新任务的最后一批日志。
+    await act(async () => invalidateDomains(['settings']));
+    await act(async () => second.resolve(taskStream(taskFrame('new', {}, ['新任务已准备好']))));
+    expect(screen.getByText('新任务已准备好')).toBeTruthy();
+    expect(server.requests(watchPath).map(subscribedId)).toEqual(['old', 'new']);
+    expectLocked(true);
+    status.restartPending = false;
+    await act(async () => invalidateDomains(['settings']));
+    expectLocked(false);
+    expect(screen.queryByText(/已经在运行|正在切换到/)).toBeNull();
+    expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
+  });
+
+  it('核实时晚到的旧响应不能覆盖新状态或让已确认的失败变成成功', async () => {
+    serve({ installedVersions: [previous] });
+    const stale = deferred<UpdateCenterStatus>();
+    server.on({
+      'POST /api/update-center/deploy': () => {
+        server.on({ [statusPath]: () => stale.promise });
+        return { success: true, task: { id: 'current' } };
+      },
+      [watchPath]: taskStream('data: {"type":"not_found","taskId":"current"}\n\n'),
+    });
+    renderPage(<UpdateCenterPanel />);
+    await install();
+    await screen.findByRole('button', { name: '刷新核实' });
+    const previousStatus = { ...status, updateState: 'healthy' as const, currentVersion: '2.1.0', runtime: { taskId: 'current' } };
+    health.version = previousStatus.currentVersion;
+    server.on({ [statusPath]: { ...previousStatus, lastFinishedTask: { id: 'current', status: 'failed', error: '任务未能完成' } } });
+    await act(async () => { fireEvent.click(verify()!); });
+    await act(async () => stale.resolve(previousStatus));
+    expect(screen.getByRole('alert').textContent).toBe('任务未能完成');
+    expect(screen.queryByText(/已经在运行/)).toBeNull();
+    expect(verify()).toBeNull();
+    expectLocked(false);
+    expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
+  });
+
   it('晚连接提示历史日志不完整，并显示后续日志', async () => {
     serve({ runningTask: { id: 'task-1', status: 'running' }, updateState: 'downloading' });
     server.on({
@@ -217,6 +426,25 @@ describe('安装和换回', () => {
     expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
   });
 
+  it('打开已有任务，准备完成后也要等实际进程就绪再允许切换', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve({ installedVersions: [previous], runningTask: { id: 'existing', status: 'running' } });
+    server.on({ [watchPath]: () => {
+      status = { ...status, runningTask: null, updateState: 'healthy', runtime: { taskId: 'existing' } };
+      health.ready = false;
+      return taskStream(taskFrame('existing'));
+    } });
+    renderPage(<UpdateCenterPanel />);
+    await waitFor(() => expect(server.requests('GET /healthz')).toHaveLength(1));
+    expectLocked(true);
+    health.ready = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expectLocked(false);
+    expect(screen.queryByText(/已经在运行/)).toBeNull();
+    expect(server.requests(watchPath)).toHaveLength(1);
+    expect(server.writes()).toEqual([]);
+  });
+
   it('打开已有任务后重启查无记录，状态刷新不能清掉待核实提示', async () => {
     serve({ runningTask: { id: 'lost', status: 'running' }, updateState: 'downloading' });
     server.on({ 'GET /api/trpc/tasks.watch': () => {
@@ -236,6 +464,9 @@ describe('安装和换回', () => {
     await install();
     expect((await screen.findByRole('alert')).textContent).toContain('已有更新正在进行');
     expect(screen.queryByText(/正在切换到/)).toBeNull();
+    expect(verify()).toBeNull();
+    expect(server.requests(statusPath)).toHaveLength(1);
+    expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
   });
 
   it('新版本没启动、自动换回旧版本后，不再提示正在切换，并显示原因', async () => {

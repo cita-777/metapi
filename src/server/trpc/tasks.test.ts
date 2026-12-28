@@ -1,4 +1,4 @@
-import { createServer, request as forward } from 'node:http';
+import { createServer, request as forward, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -170,13 +170,15 @@ it('通过遵守缓冲头的回环代理，网页在任务结束前就能读到�
   }
 });
 
-it.each(['disconnect', 'revoke', 'shutdown'])('清理活动请求和等待器，不中断执行器（%s）', async reason => {
+it.each(['disconnect', 'revoke', 'shutdown'])('清理外部订阅，内部等待仍可取得真实终态（%s）', async reason => {
   const app = await server();
   const origin = await app.listen({ port: 0, host: '127.0.0.1' });
   const gate = Promise.withResolvers<void>();
   const { task } = tasks.startBackgroundTask({ type: 'test', title: 'test' }, () => gate.promise);
   const response = await fetch(origin + path(task.id), { headers });
   await vi.waitFor(() => expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(1));
+  const waiting = tasks.waitForBackgroundTaskCompletion(task.id, { timeoutMs: 60_000 });
+  expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(2);
   if (reason === 'disconnect') {
     await response.body!.cancel();
   } else if (reason === 'revoke') {
@@ -187,13 +189,44 @@ it.each(['disconnect', 'revoke', 'shutdown'])('清理活动请求和等待器，
     expect(body).not.toContain('must-not-arrive');
     expect(body).toContain('FORBIDDEN');
   } else {
-    const waiting = tasks.waitForBackgroundTaskCompletion(task.id, { timeoutMs: 60_000 });
     const body = response.text().catch(() => '');
     await app.close();
-    expect(await waiting).toBeNull();
     expect(await body).not.toContain('succeeded');
   }
-  await vi.waitFor(() => expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(0));
+  await vi.waitFor(() => expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(1));
   gate.resolve();
-  await expect(tasks.waitForBackgroundTaskCompletion(task.id)).resolves.toMatchObject({ status: 'succeeded' });
+  await expect(waiting).resolves.toMatchObject({ id: task.id, status: 'succeeded' });
+  expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(0);
+});
+
+it('关闭写阻塞的实例时，另一实例的订阅和内部等待仍能收到同一任务的终态', async () => {
+  const first = await server();
+  const other = await server();
+  const gate = Promise.withResolvers<void>();
+  const { task } = tasks.startBackgroundTask({ type: 'test', title: 'test' }, () => gate.promise);
+  const url = path(task.id);
+  const a = await first.listen({ port: 0, host: '127.0.0.1' });
+  const b = await other.listen({ port: 0, host: '127.0.0.1' });
+  const outgoing = once(first.server, 'request');
+  const slow = await fetch(a + url, { headers });
+  const response: ServerResponse = (await outgoing)[1];
+  const fast = await fetch(b + url, { headers });
+  const waiting = tasks.waitForBackgroundTaskCompletion(task.id);
+  const closed = slow.text().catch(() => '');
+  try {
+    await vi.waitFor(() => expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(3));
+    response.cork();
+    tasks.appendBackgroundTaskLog(task.id, 'x'.repeat(response.writableHighWaterMark + 1));
+    await vi.waitFor(() => expect(response.writableNeedDrain).toBe(true));
+    await first.close();
+    expect(await closed).not.toContain('succeeded');
+    await vi.waitFor(() => expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(2));
+    gate.resolve();
+    await expect(waiting).resolves.toMatchObject({ id: task.id, status: 'succeeded' });
+    expect(await fast.text()).toContain('"status":"succeeded"');
+    expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(0);
+  } finally {
+    gate.resolve();
+    await other.close();
+  }
 });
