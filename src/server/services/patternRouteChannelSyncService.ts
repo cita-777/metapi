@@ -1,10 +1,9 @@
-import { and, eq, inArray } from 'drizzle-orm';
-import { db, schema } from '../db/index.js';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   isUsableAccountToken,
 } from './accountTokenService.js';
-import { clearRouteDecisionSnapshot, clearRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
 import { invalidateTokenRouterCache, matchesModelPattern, normalizeModelAlias } from './tokenRouter.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
@@ -68,7 +67,7 @@ type SyncPatternRouteChannelsAfterAffectedRouteChangesInput = {
 // pattern replacement together so one deletion cannot overwrite another.
 let patternRouteMutationTail: Promise<void> = Promise.resolve();
 
-async function withPatternRouteMutation<T>(operation: () => Promise<T>): Promise<T> {
+export async function withPatternRouteMutation<T>(operation: () => Promise<T>): Promise<T> {
   const previous = patternRouteMutationTail;
   let release!: () => void;
   patternRouteMutationTail = new Promise<void>((resolve) => {
@@ -87,12 +86,12 @@ type RouteModeModelPattern = {
   routeMode?: string | null;
 };
 
-function isPatternGroupRoute(route: RouteModeModelPattern): boolean {
+export function isPatternGroupRoute(route: RouteModeModelPattern): boolean {
   return normalizeTokenRouteMode(route.routeMode) !== 'explicit_group'
     && !isExactTokenRouteModelPattern(route.modelPattern);
 }
 
-function isExactSourceRoute(route: RouteModeModelPattern): boolean {
+export function isExactSourceRoute(route: RouteModeModelPattern): boolean {
   return normalizeTokenRouteMode(route.routeMode) !== 'explicit_group'
     && isExactTokenRouteModelPattern(route.modelPattern);
 }
@@ -210,7 +209,16 @@ async function clearModelExclusions(
   if (changed) await savePersistedModelExclusions(existing, database);
 }
 
-function buildChannelPairKey(input: {
+export async function updatePatternModelExclusions(
+  tx: typeof db,
+  current: string[],
+  removed: PatternRouteChannelAffectedRouteSnapshot[],
+): Promise<void> {
+  await clearModelExclusions(current, tx);
+  await persistModelExclusions(collectRemovedExactModelPatterns(removed), tx);
+}
+
+export function buildChannelPairKey(input: {
   accountId: number;
   tokenId: number | null;
   oauthRouteUnitId?: number | null;
@@ -395,32 +403,55 @@ export async function populateRouteChannelsByModelPattern(
   ));
 }
 
+// 已持有变更队列的主写只能使用传入的事务连接，不能再次排队。
+export function populateRouteChannelsInTransaction(tx: typeof db, routeId: number, modelPattern: string) {
+  return populateRouteChannelsByModelPatternInternal(routeId, modelPattern, {}, tx);
+}
+
+export async function invalidateRouteSnapshotsInTransaction(tx: typeof db, ids: number[]) {
+  if (!ids.length) return;
+  const { tokenRoutes } = schema;
+  await tx.update(tokenRoutes).set({ decisionSnapshot: null, decisionRefreshedAt: null })
+    .where(and(
+      inArray(tokenRoutes.id, ids),
+      or(isNotNull(tokenRoutes.decisionSnapshot), isNotNull(tokenRoutes.decisionRefreshedAt)),
+    )).run();
+}
+
+export function automaticChannelCondition() {
+  const { manualOverride } = schema.routeChannels;
+  return or(eq(manualOverride, false), isNull(manualOverride));
+}
+
+export async function removeAutomaticChannelsInTransaction(tx: typeof db, routeId: number): Promise<number> {
+  const deleted = await tx.delete(schema.routeChannels)
+    .where(and(eq(schema.routeChannels.routeId, routeId), automaticChannelCondition())).run();
+  return deleted.changes;
+}
+
 async function rebuildAutomaticRouteChannelsByModelPatternInternal(
   routeId: number,
-  modelPattern: string,
+  modelPattern: string | undefined,
   options: RebuildPatternRouteOptions = {},
 ): Promise<PatternRouteChannelSyncResult> {
   let removedChannels = 0;
   let createdChannels = 0;
-  await db.transaction(async (tx) => {
-    const removableChannels = await tx.select().from(schema.routeChannels)
-      .where(
-        and(
-          eq(schema.routeChannels.routeId, routeId),
-          eq(schema.routeChannels.manualOverride, false),
-        ),
-      )
-      .all();
-
-    for (const channel of removableChannels) {
-      await tx.delete(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).run();
+  const rebuilt = await db.transaction(async (tx) => {
+    // 同步恢复只接受路由 ID。在新事务里核对当前模式，不能按旧规则重建已改名或已转为精确模型的路由。
+    let pattern = modelPattern;
+    if (pattern === undefined) {
+      const query = tx.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, routeId));
+      const current: RouteModeModelPattern | undefined = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+      if (!current || !isPatternGroupRoute(current)) return false;
+      pattern = current.modelPattern;
     }
-
-    createdChannels = await populateRouteChannelsByModelPatternInternal(routeId, modelPattern, options, tx);
-    removedChannels = removableChannels.length;
+    removedChannels = await removeAutomaticChannelsInTransaction(tx, routeId);
+    createdChannels = await populateRouteChannelsByModelPatternInternal(routeId, pattern, options, tx);
+    if (removedChannels || createdChannels) await invalidateRouteSnapshotsInTransaction(tx, [routeId]);
+    return true;
   });
+  if (!rebuilt) return createEmptyPatternRouteChannelSyncResult();
   if (removedChannels > 0 || createdChannels > 0) {
-    await clearRouteDecisionSnapshot(routeId);
     invalidateTokenRouterCache();
   }
 
@@ -434,7 +465,7 @@ async function rebuildAutomaticRouteChannelsByModelPatternInternal(
 
 export async function rebuildAutomaticRouteChannelsByModelPattern(
   routeId: number,
-  modelPattern: string,
+  modelPattern?: string,
   options: RebuildPatternRouteOptions = {},
 ): Promise<PatternRouteChannelSyncResult> {
   return withPatternRouteMutation(() => rebuildAutomaticRouteChannelsByModelPatternInternal(
@@ -471,11 +502,6 @@ async function rebuildAllPatternRouteChannelsInternal(
     result.routeIds.push(route.id);
     result.removedChannels += routeResult.removedChannels;
     result.createdChannels += routeResult.createdChannels;
-  }
-
-  if (result.removedChannels > 0 || result.createdChannels > 0) {
-    await clearRouteDecisionSnapshots(result.routeIds);
-    invalidateTokenRouterCache();
   }
 
   return result;
