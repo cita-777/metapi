@@ -166,6 +166,70 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       .toMatchObject({ checkinEnabled: false, identityRevision: account.identityRevision });
   });
 
+  it.each(['提交前', '已提交', '已换绑', '查询失败'])('%s更改请求头，只有明确未提交且身份仍有效的新调用能继续', async (stage) => {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture-session', checkinEnabled: true,
+    }).returning().get();
+    const held = new Promise<ServerResponse>((resolve) => {
+      if (stage === '已提交') claimReply = resolve;
+      else statusReply = resolve;
+    });
+    const old = checkinAccount(account.id, { trigger: 'batch', skipEvent: true });
+    const response = await held;
+    statusReply = (reply) => json(reply, baseStatus);
+    await db.update(schema.sites).set({ customHeaders: JSON.stringify({ 'x-test-checkin': 'new' }) }).where(eq(schema.sites.id, site.id)).run();
+    const manual = checkinAccount(account.id);
+    const batch = checkinAccount(account.id, { trigger: 'batch', skipEvent: true });
+    if (stage === '已换绑') {
+      await db.update(schema.accounts).set({ identityRevision: account.identityRevision + 1 }).where(eq(schema.accounts.id, account.id)).run();
+    }
+    if (stage === '已提交' || stage === '查询失败') envelope(response, 503, {});
+    else json(response, baseStatus);
+
+    const [original, first, joined] = await Promise.all([old, manual, batch]);
+    expect(original).toMatchObject({ status: stage === '已提交' || stage === '查询失败' ? 'failed' : 'skipped' });
+    expect(first).toMatchObject(stage === '提交前' ? { status: 'success', reward: '5.75' } : original);
+    expect(joined).toEqual(first);
+    const claims = requests.filter(({ method }) => method === 'POST');
+    expect(claims.map(({ custom }) => custom)).toEqual(stage === '提交前' ? ['new'] : stage === '已提交' ? [undefined] : []);
+  });
+
+  it.each(['领取期间', '通知期间'])('手动调用在%s加入批次，无需等待通知即可写入唯一账号事件', async (stage) => {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture-session' }).returning().get();
+    freshBalance = 10;
+    const held = new Promise<ServerResponse>((resolve) => { claimReply = resolve; });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const notifying = new Promise<void>((resolve) => {
+      notify.mockImplementationOnce(() => { resolve(); return pending; });
+    });
+    const batch = checkinAccount(account.id, { trigger: 'batch', skipEvent: true });
+    const response = await held;
+    const early = stage === '领取期间' ? checkinAccount(account.id) : undefined;
+    json(response, { reward_amount: 5.75, balance_after: 15.75, already_checked_in: false });
+    await notifying;
+    const manual = early ?? checkinAccount(account.id);
+    const joined = checkinAccount(account.id);
+    const events = () => db.select().from(schema.events).where(eq(schema.events.relatedId, account.id)).all();
+    try {
+      await vi.waitFor(async () => expect(await events()).toMatchObject([{ title: '签到成功' }]));
+    } finally {
+      release();
+      await Promise.all([batch, manual, joined]);
+    }
+    expect(await events()).toHaveLength(1);
+    expect(requests.filter(({ method }) => method === 'POST')).toHaveLength(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['健康状态', '签到时间'])('%s写入失败时回滚账号，保留一次领取的回执和事件', async (step) => {
     const { db, schema } = database;
     await db.run(step === '健康状态'
@@ -241,6 +305,8 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(JSON.parse(current.extraConfig!)).toEqual({ credentialMode: 'session', note: 'new identity' });
     const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
     expect(JSON.parse(log.identitySnapshot!)).toMatchObject({ siteId: oldSite.id, siteName: 'old identity', accountIdentityRevision: 1, accountName: 'old-user' });
+    const event = await db.select().from(schema.events).orderBy(sql`${schema.events.id} desc`).get();
+    expect(event).toMatchObject({ relatedId: null, message: expect.stringContaining('old-user @ old identity') });
   });
 
   it('reads status on the configured prefix before sending one claim, and logs only the declared reward', async () => {

@@ -200,14 +200,18 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toMatchObject([{ status: 'failed', message: expect.stringContaining('设置已变更') }]);
   });
 
-  it('自动签到被开关拦下后，后来的手动调用重新核对绑定身份并领取一次', async () => {
+  it.each(['开关', '请求头'])('自动签到被%s变更拦下后，后来的手动调用重新核对绑定身份并领取一次', async (change) => {
     const account = await fixture();
     const { db, schema } = database;
     ok(profile);
     const status = deferNextFetch();
     const batch = checkinAccount(account.id, { scheduleMode: 'cron', skipEvent: true });
     await status.started;
-    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    if (change === '开关') {
+      await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    } else {
+      await db.update(schema.sites).set({ customHeaders: '{"x-test-checkin":"new"}' }).run();
+    }
     readyToClaim();
     ok({ reward: 2 });
     ok(profile);

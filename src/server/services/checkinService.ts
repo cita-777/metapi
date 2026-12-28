@@ -174,8 +174,10 @@ function checkinTrigger(options?: CheckinOptions) {
 type CheckinAttempt = {
   trigger: 'manual' | 'batch';
   scheduleMode?: CheckinOptions['scheduleMode'];
-  batchOptedOut?: boolean;
+  claimPermitted?: boolean;
+  blockedBy?: ClaimContext;
 };
+type ClaimContext = { account: CheckinAccountRecord; site: CheckinSiteRecord };
 type CheckinReceipt = CheckinResult & {
   status: CheckinOutcome['status'];
   skipped?: boolean;
@@ -183,6 +185,7 @@ type CheckinReceipt = CheckinResult & {
 };
 type AccountCheckinEvent = {
   accountId: number;
+  identityRevision: number;
   success: boolean;
   title: string;
   message: string;
@@ -190,7 +193,8 @@ type AccountCheckinEvent = {
 };
 type CheckinTask = Promise<{
   receipt: CheckinReceipt;
-  batchOptedOut?: boolean;
+  blockedBy?: ClaimContext;
+  notifications?: Promise<void>;
   deferredEvent?: AccountCheckinEvent;
   eventWrite?: Promise<void>;
 }>;
@@ -200,6 +204,16 @@ type BoundCheckin = {
   reserveClaim: () => boolean;
   shared?: PendingClaim;
 };
+
+function matchesClaimSettings(
+  current: ClaimContext, site: CheckinSiteRecord, accessToken: string, accountProxyUrl: string | null,
+) {
+  return current.site.checkinPreset === site.checkinPreset && current.site.proxyUrl === site.proxyUrl
+    && current.site.useSystemProxy === site.useSystemProxy && current.site.customHeaders === site.customHeaders
+    && current.site.customHeadersOverrideRequestHeaders === site.customHeadersOverrideRequestHeaders
+    && current.account.accessToken === accessToken
+    && resolveProxyUrlFromExtraConfig(current.account.extraConfig) === accountProxyUrl;
+}
 
 /** 状态读取可能跨越一次换绑或设置变更，提交前统一复核当前连接和站点。 */
 async function readClaimContext(
@@ -215,19 +229,18 @@ async function readClaimContext(
   const latest: CheckinSiteRecord | undefined = authorized?.sites;
   const credential: CheckinAccountRecord | undefined = authorized?.accounts;
   if (!latest || latest.status === 'disabled' || !matchesSiteSnapshot(latest, site)
-    || latest.checkinPreset !== site.checkinPreset || latest.proxyUrl !== site.proxyUrl
-    || latest.useSystemProxy !== site.useSystemProxy || latest.customHeaders !== site.customHeaders
-    || latest.customHeadersOverrideRequestHeaders !== site.customHeadersOverrideRequestHeaders
     || !credential || credential.identityRevision !== account.identityRevision
-    || credential.status === 'disabled' || !hasCheckinSession(credential)
-    || credential.accessToken !== accessToken
-    || resolveProxyUrlFromExtraConfig(credential.extraConfig) !== accountProxyUrl) return null;
-  // 只有提交前的开关检查能确认批次未领取，不能从失败或跳过的回执推断。
-  if (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled)) {
-    attempt.batchOptedOut = attempt.trigger === 'batch';
+    || credential.status === 'disabled' || !hasCheckinSession(credential)) return null;
+  const current = { site: latest, account: credential };
+  if (!matchesClaimSettings(current, site, accessToken, accountProxyUrl)
+    || (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled))) {
+    // 适配器可能多次请求提交许可。一旦放行过，就不能再把后续拦截当成未提交的证据。
+    if (!attempt.claimPermitted) attempt.blockedBy = current;
     return null;
   }
-  return { site: latest, account: credential };
+  attempt.claimPermitted = true;
+  attempt.blockedBy = undefined;
+  return current;
 }
 
 /** 只使用已绑定的 ID，回执不明确时不自动重登再提交。 */
@@ -451,10 +464,13 @@ type ClaimGroup = {
 };
 const pendingClaims = new Map<string, ClaimGroup>();
 
-async function writeAccountCheckinEvent({ accountId, success, title, message, createdAt }: AccountCheckinEvent) {
+async function writeAccountCheckinEvent({ accountId, identityRevision, success, title, message, createdAt }: AccountCheckinEvent) {
   await db.insert(schema.events).values({
     type: 'checkin', title, message, level: success ? 'info' : 'error',
-    relatedType: 'account', relatedId: accountId, createdAt,
+    relatedType: 'account', createdAt,
+    relatedId: sql`(select ${schema.accounts.id} from ${schema.accounts} where ${and(
+      eq(schema.accounts.id, accountId), eq(schema.accounts.identityRevision, identityRevision),
+    )})`,
   }).run();
 }
 
@@ -472,29 +488,50 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   if (account.status === 'disabled' || (options?.trigger === 'batch' && account.checkinEnabled === false)) {
     return { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' };
   }
-  let completed = await checkinOnce(account, site, options);
-  // 关闭自动签到后才发起的手动调用仍有资格。批次释放锁后，按调用时的身份共用一次新的状态读取和提交前复核。
-  if (completed.batchOptedOut && !account.checkinEnabled && checkinTrigger(options) === 'manual') {
-    completed = await checkinOnce(account, site, options);
+  const first = checkinOnce(account, site, options);
+  let completed = await first.task;
+  // 仅允许已读到新配置的调用在旧锁释放后重新核对。普通失败和上游回执都不能证明未提交。
+  const blocked = completed.blockedBy;
+  if (first.joined && blocked && blocked.account.identityRevision === account.identityRevision && matchesSiteSnapshot(blocked.site, site)
+    && blocked.account.checkinEnabled === account.checkinEnabled && (account.checkinEnabled || checkinTrigger(options) === 'manual')
+    && matchesClaimSettings(blocked, site, account.accessToken, resolveProxyUrlFromExtraConfig(account.extraConfig))) {
+    await completed.notifications;
+    completed = await checkinOnce(account, site, options).task;
   }
   // 批次只记汇总。加入同一次领取的手动调用共用一条账号事件，沿用领取时的脱敏快照。
   if (!options?.skipEvent && completed.deferredEvent) {
     completed.eventWrite ??= writeAccountCheckinEvent(completed.deferredEvent);
-    await completed.eventWrite;
   }
+  await Promise.all([completed.eventWrite, completed.notifications]);
   return completed.receipt;
 }
 
-function checkinOnce(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions): CheckinTask {
+// 日志落库后立即把事件交给手动调用者。通知仍属于同一次签到，结束前继续共用原锁。
+function shareCheckin(key: string, run: CheckinTask, onRelease?: () => void): CheckinTask {
+  const release = () => {
+    pendingCheckins.delete(key);
+    onRelease?.();
+  };
+  const task = run.then((completed) => {
+    if (completed.notifications) completed.notifications = completed.notifications.finally(release);
+    else release();
+    return completed;
+  }, (error) => {
+    release();
+    throw error;
+  });
+  pendingCheckins.set(key, task);
+  return task;
+}
+
+function checkinOnce(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions): { task: CheckinTask; joined: boolean } {
   const accountId = account.id;
   if (!usesNewApiAccessToken(site.platform, account.accessToken)) {
     // 预设和旧面板没有跨连接的领取凭据。只合并同一连接、同一身份的重叠操作。
     const key = JSON.stringify([account.id, account.identityRevision, site.id, site.platform, site.url]);
     const pending = pendingCheckins.get(key);
-    if (pending) return pending;
-    const task = runAccountCheckin(account, site, options).finally(() => pendingCheckins.delete(key));
-    pendingCheckins.set(key, task);
-    return task;
+    if (pending) return { task: pending, joined: true };
+    return { task: shareCheckin(key, runAccountCheckin(account, site, options)), joined: false };
   }
 
   // 手动和自动签到可能重叠。共享整个操作，避免重复提交、记录奖励或发出通知。
@@ -502,11 +539,11 @@ function checkinOnce(account: CheckinAccountRecord, site: CheckinSiteRecord, opt
   const claimKey = JSON.stringify([site.id, userId, normalizeSiteUrl(site.url)]);
   const key = `${account.id}:${account.identityRevision}:${claimKey}`;
   const pending = pendingCheckins.get(key);
-  if (pending) return pending;
+  if (pending) return { task: pending, joined: true };
 
   // 换令牌也会递增代次。仅在原请求已核实上游身份并进入提交阶段后，才允许同账号跨代次合并。
   const group: ClaimGroup = pendingClaims.get(claimKey) ?? { participants: 0 };
-  if (group.owner?.accountId === accountId) return group.owner.task;
+  if (group.owner?.accountId === accountId) return { task: group.owner.task, joined: true };
   group.participants++;
   pendingClaims.set(claimKey, group);
   const bound: BoundCheckin = {
@@ -522,16 +559,14 @@ function checkinOnce(account: CheckinAccountRecord, site: CheckinSiteRecord, opt
       return true;
     },
   };
-  const task: CheckinTask = runAccountCheckin(account, site, options, bound).finally(() => {
-    pendingCheckins.delete(key);
+  const task = shareCheckin(key, runAccountCheckin(account, site, options, bound), () => {
     // 已经在读状态的请求仍持有本组回执。提交结束后发起的新请求必须重新查询。
     group.participants--;
     if ((group.participants === 0 || group.owner?.task === task) && pendingClaims.get(claimKey) === group) {
       pendingClaims.delete(claimKey);
     }
   });
-  pendingCheckins.set(key, task);
-  return task;
+  return { task, joined: false };
 }
 
 /** 先锁站点，再由健康写入锁定原身份。未提交返回 null，回执仍由调用方独立保存。 */
@@ -691,7 +726,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
   }).run();
 
   const event: AccountCheckinEvent = {
-    accountId, success, createdAt,
+    accountId, identityRevision: account.identityRevision, success, createdAt,
     title: outcome.kind === 'failed' && outcome.cloudflare
       ? '签到失败，被 Cloudflare 验证拦下'
       : status === 'success' ? '签到成功' : status === 'skipped' ? '跳过签到' : '签到失败',
@@ -699,18 +734,20 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
   };
   if (!options?.skipEvent) await writeAccountCheckinEvent(event);
 
-  if (applied && outcome.presetLog?.verificationState === 'unverified') {
-    await sendNotification('签到奖励未验证', `${label}：${outcome.presetLog.presetId} 报告奖励 ${result.reward}，未确认余额增加`, 'warning');
-  }
-
-  if (applied && outcome.kind === 'failed') {
-    await notifyExpired?.();
-    const message = `${label}: ${result.message}`;
-    if (outcome.cloudflare) {
-      await sendNotification('触发 Cloudflare 验证', message, 'warning');
+  const notify = async () => {
+    if (applied && outcome.presetLog?.verificationState === 'unverified') {
+      await sendNotification('签到奖励未验证', `${label}：${outcome.presetLog.presetId} 报告奖励 ${result.reward}，未确认余额增加`, 'warning');
     }
-    if (!outcome.detectionBlocked) await sendNotification('签到失败', message, 'error');
-  }
+
+    if (applied && outcome.kind === 'failed') {
+      await notifyExpired?.();
+      const message = `${label}: ${result.message}`;
+      if (outcome.cloudflare) {
+        await sendNotification('触发 Cloudflare 验证', message, 'warning');
+      }
+      if (!outcome.detectionBlocked) await sendNotification('签到失败', message, 'error');
+    }
+  };
 
   return {
     receipt: {
@@ -720,7 +757,8 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       ...(status === 'skipped' ? { skipped: true } : {}),
       ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
     },
-    batchOptedOut: attempt.batchOptedOut,
+    blockedBy: attempt.blockedBy,
+    notifications: notify(),
     deferredEvent: options?.skipEvent ? event : undefined,
   };
 }
