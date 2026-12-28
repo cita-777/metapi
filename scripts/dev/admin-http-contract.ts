@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import Fastify, { type FastifyInstance } from 'fastify';
+import { Ajv2020 } from 'ajv/dist/2020.js';
+import ajvFormats from 'ajv-formats';
+import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { z } from 'zod';
 import { createAuxiliaryTypeStore, printNode, zodToTs } from 'zod-to-ts';
 import {
-  fastifyPath, responsesFor, validateAdminOperations, type AdminHttpOperation,
+  fastifyPath, parameterFields, responsesFor, validateAdminOperations, type AdminHttpOperation,
 } from '../../src/server/contracts/adminHttp.js';
 import { adminHttpRoutes, publishedOperations } from '../../src/server/routes/api/adminHttp.js';
 import { appRouter } from '../../src/server/trpc/router.js';
@@ -17,11 +19,7 @@ function jsonSchema(schema: z.ZodType, io: 'input' | 'output') {
 }
 
 function parameters(location: 'path' | 'query', schema?: z.ZodObject) {
-  if (!schema) return [];
-  const { properties, required } = jsonSchema(schema, 'input');
-  return Object.entries(properties ?? {}).map(([name, field]) => ({
-    name, in: location, required: location === 'path' || Boolean(required?.includes(name)), schema: field,
-  }));
+  return parameterFields(schema).map((field) => ({ ...field, in: location }));
 }
 
 function documentOperation(op: AdminHttpOperation) {
@@ -30,7 +28,7 @@ function documentOperation(op: AdminHttpOperation) {
     schema
       ? { description, content: { 'application/json': { schema: jsonSchema(schema, 'output') } } }
       : { description },
-  ]);
+  ] as const);
   return {
     operationId: op.operationId,
     security: [{ [op.auth]: [] }],
@@ -102,7 +100,7 @@ export function observeRoutes(app: FastifyInstance) {
   return routes;
 }
 
-export function verifyContract(
+export function verifyArtifacts(
   operations: readonly AdminHttpOperation[],
   artifacts: { openapi: unknown; client: string },
   routes: readonly string[],
@@ -112,6 +110,60 @@ export function verifyContract(
   assert.deepStrictEqual([...routes].sort(), expected.sort(), 'Fastify 注册与脚本白名单不一致');
   assert.deepStrictEqual(artifacts.openapi, generated.openapi, 'OpenAPI 与脚本声明不一致');
   assert.equal(artifacts.client, generated.client, '客户端类型与脚本声明不一致');
+}
+
+type WireCase = Pick<InjectOptions, 'query' | 'headers' | 'payload'> & {
+  operationId: string;
+  params?: Record<string, string | number | boolean>;
+  status: number;
+};
+
+// 每项已发布操作至少需要一个成功样例。写操作只用隔离的测试数据和回环上游。
+const publishedCases: readonly WireCase[] = [];
+
+export async function verifyContract(
+  operations: readonly AdminHttpOperation[],
+  artifacts: ReturnType<typeof generateContract>,
+  { app, routes, cases }: { app: FastifyInstance; routes: readonly string[]; cases: readonly WireCase[] },
+) {
+  verifyArtifacts(operations, artifacts, routes);
+  const ajv = new Ajv2020();
+  ajvFormats.default(ajv);
+  const covered = new Set<string>();
+  for (const { operationId, params, status, ...request } of cases) {
+    const op = operations.find((operation) => operation.operationId === operationId);
+    assert(op, `样例对应的操作未发布 ${operationId}`);
+    const url = op.path.replace(/\{(\w+)\}/g, (_, name: string) => {
+      assert(params && Object.hasOwn(params, name), `${operationId} 样例缺少路径参数 ${name}`);
+      return encodeURIComponent(String(params[name]));
+    });
+    const response = await app.inject({ ...request, method: op.method, url });
+    const label = `${operationId} HTTP ${response.statusCode}`;
+    const declared = artifacts.openapi.paths[op.path][op.method.toLowerCase()].responses[response.statusCode];
+    assert(declared, `${label} 未声明`);
+    // 业务 handler 的非法返回值可能已经被转换成合规的 500，仍须核对样例的预期状态。
+    assert.equal(response.statusCode, status, `${label} 与预期 HTTP ${status} 不一致`);
+    if (status >= 200 && status < 300) covered.add(operationId);
+    if (!declared.content) {
+      assert.equal(response.rawPayload.length, 0, `${label} 不应包含正文`);
+      continue;
+    }
+    const mediaType = String(response.headers['content-type']).split(';')[0].trim().toLowerCase();
+    assert.equal(mediaType, 'application/json', `${label} Content-Type 与声明不一致`);
+    let data: unknown;
+    try {
+      data = response.json();
+    } catch {
+      throw new Error(`${label} 响应正文不是有效 JSON`);
+    }
+    // 直接验证序列化后收到的 JSON，独立于 handler 的 Zod 解析和转换。
+    if (!ajv.validate(declared.content['application/json'].schema, data)) {
+      throw new Error(`${label} 响应与 OpenAPI 不一致 ${ajv.errorsText()}`);
+    }
+  }
+  for (const op of operations) {
+    assert(covered.has(op.operationId), `${op.operationId} 缺少成功响应样例`);
+  }
 }
 
 export async function runContractCheck(write = false) {
@@ -131,10 +183,10 @@ export async function runContractCheck(write = false) {
       writeFileSync(documentFile, JSON.stringify(generated.openapi, null, 2) + '\n');
       writeFileSync(clientFile, generated.client);
     }
-    verifyContract(operations, {
+    await verifyContract(operations, {
       openapi: JSON.parse(readFileSync(documentFile, 'utf8')),
       client: readFileSync(clientFile, 'utf8'),
-    }, routes);
+    }, { app, routes, cases: publishedCases });
     return operations.length;
   } finally {
     await app.close();

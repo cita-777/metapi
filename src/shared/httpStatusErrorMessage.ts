@@ -19,6 +19,8 @@ export function httpStatusErrorMessage(status: number): string {
       return '请求冲突（HTTP 409），请刷新后重试';
     case 413:
       return '请求内容过大（HTTP 413）';
+    case 415:
+      return '不支持的请求内容类型（HTTP 415）';
     case 422:
       return '提交的参数格式有误（HTTP 422）';
     case 429:

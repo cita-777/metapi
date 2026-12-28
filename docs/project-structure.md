@@ -52,7 +52,7 @@ src/server/
 ```
 
 - 管理端内部操作放在 `trpc/`，由 `src/web/api.ts` 通过统一的会话传输调用。前后端共用的运行时校验和纯函数放在 `src/shared/`。
-- 提供给脚本的管理操作在 `routes/api/adminHttp.ts` 登记，管理端也走同一个 HTTP 入口。运行 `npm run admin:contract:generate` 生成 OpenAPI 3.1 和客户端类型，再用 `npm run admin:contract:check` 对照实际注册和生成物。
+- 提供给脚本的管理操作在 `routes/api/adminHttp.ts` 登记，管理端也走同一个 HTTP 入口。每个操作在 `scripts/dev/admin-http-contract.ts` 提供隔离的成功请求样例。运行 `npm run admin:contract:generate` 生成 OpenAPI 3.1 和客户端类型，再用 `npm run admin:contract:check` 核对注册、生成物和 Fastify 实际发出的响应。
 - 新的 `/v1/*` 路由在 `routes/proxy/` 注册、解析请求并委托给 `proxy-core/`。端点回退由 `src/server/proxy-core/orchestration/endpointFlow.ts` 中的 `executeEndpointFlow()` 负责。
 - 协议格式转换或跨协议共享归一化，优先落在 `transformers/` 而不是路由文件里。
 

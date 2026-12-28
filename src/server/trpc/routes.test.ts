@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { isPublicApiRoute } from '../desktop.js';
@@ -36,6 +37,26 @@ describe('管理端路由默认预设', () => {
     const response = await app.inject({ url, headers });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ result: { data: { preset } } });
+  });
+
+  it('未配置或留空时才使用 balanced，拒绝数据库中的无效预设', async () => {
+    const { db, schema } = await import('../db/index.js');
+    const { upsertSetting } = await import('../db/upsertSetting.js');
+    const key = 'default_route_preset';
+    await db.delete(schema.settings).where(eq(schema.settings.key, key)).run();
+    for (const value of [undefined, null, '', '  ']) {
+      if (value !== undefined) await upsertSetting(key, value);
+      const response = await app.inject({ url, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ result: { data: { preset: 'balanced' } } });
+    }
+    for (const value of ['invalid', false, 0]) {
+      await upsertSetting(key, value);
+      const response = await app.inject({ url, headers });
+      expect(response.statusCode).toBe(500);
+      expect(response.json().error.data).toEqual({ code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 });
+      expect(response.body).not.toMatch(/invalid|balanced|stack/);
+    }
   });
 
   it('沿用管理鉴权的 401、403 和失败限频', async () => {
