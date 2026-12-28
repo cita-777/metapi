@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
-import type { UpdateCenterConfig, UpdateCenterStatus } from '../../../../api';
+import { UpdateCenterLogOverflowError, type UpdateCenterConfig, type UpdateCenterStatus } from '../../../../api';
 import { SITE_DOCS_URL } from '../../../../docsLink';
 import { useI18n } from '../../../../i18n';
 import { isRecord } from '../../../../valueHelpers';
@@ -64,7 +64,7 @@ export function UpdateCenterPanel() {
   const [expectedVersion, setExpectedVersion] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
-  const [streamError, setStreamError] = useState('');
+  const [streamNotice, setStreamNotice] = useState('');
   const [watching, setWatching] = useState(false);
   const [slow, setSlow] = useState(false);
   const resource = useDomainResource(
@@ -122,10 +122,13 @@ export function UpdateCenterPanel() {
     if (!activeTaskId) return;
     const controller = new AbortController();
     setLogs([]);
-    setStreamError('');
+    setStreamNotice('');
     void api
       .streamUpdateCenterTaskLogs(activeTaskId, {
         signal: controller.signal,
+        onLogGap: () => {
+          if (!controller.signal.aborted) setStreamNotice('较早的日志已清除，仅显示最近的记录');
+        },
         onLog: ({ message }) => {
           if (!controller.signal.aborted && message)
             setLogs((items) => [...items, message].slice(-200));
@@ -134,9 +137,11 @@ export function UpdateCenterPanel() {
           if (!controller.signal.aborted) void resource.reload({ silent: true, dedupe: true });
         },
       })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setStreamError('暂时读不到实时日志，仍在检查更新是否完成');
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setStreamNotice(error instanceof UpdateCenterLogOverflowError
+          ? '连接较慢，实时日志已中断，更新状态仍会刷新'
+          : '暂时读不到实时日志，仍在检查更新是否完成');
       });
     return () => controller.abort();
   }, [activeTaskId]);
@@ -160,6 +165,7 @@ export function UpdateCenterPanel() {
     setExpectedVersion(target);
     setTaskId(null);
     setLogs([]);
+    setStreamNotice('');
     const result = await action.run(
       (options) =>
         kind === 'update'
@@ -267,7 +273,7 @@ export function UpdateCenterPanel() {
             </p>
           )}
           {failure && !restarting && <ResourceFeedback error={failure} />}
-          {streamError && <p className="cb-muted px-1 text-xs">{streamError}</p>}
+          {streamNotice && <p role="status" className="cb-muted px-1 text-xs">{streamNotice}</p>}
           {shownLogs.length > 0 && (
             <pre className="cb-well max-h-72 overflow-auto rounded-[18px] p-4 text-xs leading-relaxed break-words whitespace-pre-wrap">
               {shownLogs.join('\n')}

@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,6 +73,28 @@ describe('operations runtime persistence',()=>{
     expect(result.success).toBe(false); expect(result.application.pendingFields).toEqual(['checkinEnabled','checkinCron']);expect(effects.checkin).toHaveBeenCalledTimes(1);
     expect(result.persistedValues).toMatchObject({checkinEnabled:false,workspaceName:'lab'}); expect(result.effectiveValues.checkinEnabled).toBe(null);
     expect((await runtime.retryPendingRuntimeSettings()).pendingFields).toEqual([]);
+  });
+
+  it('共用的路由重建等待到期后保留待生效字段，后续设置仍能保存', async ({ onTestFinished }) => {
+    const tasks = await import('./backgroundTaskService.js');
+    const gate = Promise.withResolvers<void>();
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      gate.resolve();
+      vi.useRealTimers();
+    });
+    const dedupeKey = 'refresh-models-and-rebuild-routes';
+    const { task } = tasks.startBackgroundTask({ type: 'route', title: '重建路由', dedupeKey, keepMs: 60_000 }, () => gate.promise);
+    const first = runtime.saveRuntimeSettings({ globalAllowedModels: ['model-alpha'] }, '');
+    const next = runtime.saveRuntimeSettings({ workspaceName: 'lab' }, '');
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await first).toMatchObject({ application: { state: 'pending', pendingFields: ['globalAllowedModels'] } });
+    expect(await next).toMatchObject({ persistedValues: { workspaceName: 'lab' }, pendingFields: ['globalAllowedModels'] });
+    expect(tasks.getRunningTaskByDedupeKey(dedupeKey)?.id).toBe(task.id);
+    gate.resolve();
+    expect((await tasks.waitForBackgroundTaskCompletion(task.id))?.status).toBe('succeeded');
   });
   it('hydrates all new fields from persisted values and applies the same values from a backup',async()=>{
     const fields={workspaceName:'science',balanceCnyPerUsd:7.35,checkinEnabled:false,notifyEnabled:false,notifyErrors:false,notifyBalance:true,notifyBalanceThresholdUsd:2.5,proxyRequestTimeoutSec:30,proxyGlobalConcurrencyLimit:3,proxyMaxChannelAttempts:1,defaultRoutePreset:'cost'};

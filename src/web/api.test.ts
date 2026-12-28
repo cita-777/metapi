@@ -284,6 +284,38 @@ describe('api proxy test timeout handling', () => {
     expect(onLog).toHaveBeenCalledWith({ message: 'still running' });
   });
 
+  it('更新日志先报告历史缺口，再交付保留的日志和真实终态', async () => {
+    const body = 'event: log-gap\ndata: {"firstLogSeq":6}\n\nevent: log\ndata: {"seq":6,"message":"正在下载"}\n\n'
+      + 'event: done\ndata: {"status":"succeeded"}\n\n';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    const events: unknown[] = [];
+    await api.streamUpdateCenterTaskLogs('task-1', {
+      onLogGap: gap => events.push(gap),
+      onLog: entry => events.push(entry),
+      onDone: done => events.push(done),
+    });
+    expect(events).toEqual([{ firstLogSeq: 6 }, { seq: 6, message: '正在下载' }, { status: 'succeeded' }]);
+  });
+
+  it('日志积压错误使读流失败并释放读取器，不再交付同一数据块中的完成帧', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(
+          'event: error\ndata: {"code":"log_backpressure"}\n\nevent: done\ndata: {"status":"succeeded"}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    const onDone = vi.fn();
+    await expect(api.streamUpdateCenterTaskLogs('task-1', { onDone })).rejects.toMatchObject({
+      name: 'UpdateCenterLogOverflowError',
+    });
+    expect(onDone).not.toHaveBeenCalled();
+    expect(body.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('实时探测在收到进度后断流时不能当成成功，也不能重发探测', async () => {
     const progress = vi.fn();
     const fetchMock = vi.fn().mockResolvedValue(new Response(
