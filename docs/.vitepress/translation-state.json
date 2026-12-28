@@ -202,5 +202,9 @@
   "docs/releases/v2.0.0-dev.2.md": {
     "sourceHash": "6dad2e7f6def885bc76498dda6a591f8c12a72df17e811b2fd06214e3961a790",
     "targetHash": "aec6f81f5d4abd2be49baafd19a047eedd0d7c39f124c77e6dd5fbb2b3069f91"
+  },
+  "docs/releases/v2.0.0-dev.3.md": {
+    "sourceHash": "9f40bc26208e8eb6d588721b050d3b12cdc0b4da90b9741759407ad2bf6eb123",
+    "targetHash": "52accbb50369d0df77035b8d5ba5c4f7c6d45c95560c4edb5fbe5593c39fcccc"
   }
 }
