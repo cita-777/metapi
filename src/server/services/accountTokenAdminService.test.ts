@@ -105,15 +105,50 @@ describe('账号令牌的身份和默认选择', () => {
     expect((await readOwner()).apiToken).toBe(secret);
   });
 
-  it('排除已由完整 Key 确认的令牌后，过期掩码只暂停剩下的唯一同名令牌', async () => {
+  it('完整 Key 只差 sk- 前缀时沿用原值，同名过期掩码不产生重复行或改写默认项', async () => {
+    await service.setAdminDefaultToken(target);
+    upstream.getApiTokens.mockResolvedValueOnce([
+      { name: 'chosen', key: secret.slice(3), tokenGroup: 'paid', enabled: true },
+      { name: 'chosen', key: 'sk-tes***88d1', enabled: false, unavailableReason: 'expired' },
+    ]);
+
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({
+      created: 0, updated: 1, maskedPending: 0, defaultTokenId: 17,
+    });
+    expect((await service.listAdminAccountTokens()).filter((row) => row.name === 'chosen')).toMatchObject([
+      { id: 17, enabled: true, isDefault: true, valueStatus: 'ready' },
+    ]);
+    expect((await readOwner()).apiToken).toBe(secret);
+  });
+
+  it('另一把完整 Key 也匹配过期掩码时，首次和后续同步均不暂停原默认项', async () => {
+    const { db, schema } = database;
+    await service.setAdminDefaultToken(target);
+    const second = { name: 'chosen', key: 'tes-second-88d1', tokenGroup: 'paid', enabled: true };
+    const expired = { name: 'chosen', key: 'sk-tes***88d1', enabled: false, unavailableReason: 'expired' };
+    upstream.getApiTokens.mockResolvedValueOnce([second, { ...expired, tokenGroup: 'paid' }])
+      .mockResolvedValueOnce([expired, { ...second, key: 'sk-' + second.key }]);
+
+    for (const created of [1, 0]) {
+      expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created, maskedPending: 0, defaultTokenId: 17 });
+      expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.name, 'chosen'))
+        .orderBy(schema.accountTokens.id).all()).toMatchObject([
+        { id: 17, token: secret, enabled: true, isDefault: true },
+        { token: second.key, enabled: true, isDefault: false },
+      ]);
+      expect((await readOwner()).apiToken).toBe(secret);
+    }
+  });
+
+  it('上游明确区分两个同名令牌的分组时，过期掩码只暂停对应分组的令牌', async () => {
     const { db, schema } = database;
     await service.setAdminDefaultToken(target);
     await db.insert(schema.accountTokens).values({
-      id: 19, accountId: 11, accountIdentityRevision: 3, name: 'chosen', tokenGroup: 'paid', token: 'sk-tes-second-88d1',
+      id: 19, accountId: 11, accountIdentityRevision: 3, name: 'chosen', tokenGroup: 'trial', token: 'sk-tes-second-88d1',
     }).run();
     upstream.getApiTokens.mockResolvedValueOnce([
-      { name: 'chosen', key: 'sk-tes***88d1', enabled: false, unavailableReason: 'expired' },
-      { name: 'chosen', key: secret },
+      { name: 'chosen', key: 'sk-tes***88d1', tokenGroup: 'trial', enabled: false, unavailableReason: 'expired' },
+      { name: 'chosen', key: secret, tokenGroup: 'paid' },
     ]);
 
     expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ created: 0, updated: 2, defaultTokenId: 17 });
