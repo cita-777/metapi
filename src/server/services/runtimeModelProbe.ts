@@ -17,7 +17,7 @@ export type RuntimeModelProbeStatus = 'supported' | 'unsupported' | 'inconclusiv
 
 export type RuntimeModelProbeResult = {
   status: RuntimeModelProbeStatus;
-  failure?: 'cancelled' | 'timeout' | 'upstream';
+  failure?: 'cancelled' | 'timeout' | 'upstream' | 'infrastructure';
   latencyMs: number | null;
   reason: string;
 };
@@ -63,7 +63,8 @@ export async function probeRuntimeModel(input: {
   timeoutMs: number;
   tokenValue?: string | null;
   signal?: AbortSignal;
-  requireCompleteBody?: boolean;
+  strictBodyCompletion?: boolean;
+  beforeRequest?: () => Promise<boolean>;
 }): Promise<RuntimeModelProbeResult> {
   if (input.signal?.aborted) {
     return { status: 'inconclusive', failure: 'cancelled', latencyMs: null, reason: '模型探测已取消' };
@@ -93,6 +94,10 @@ export async function probeRuntimeModel(input: {
   const timeout = new Error(`模型探测超时（${Math.round(input.timeoutMs / 1000)}s）`);
   const timer = setTimeout(() => deadline.abort(timeout), budgetMs);
   timer.unref();
+  const checkDeadline = () => {
+    if (Date.now() - startedAt >= budgetMs) deadline.abort(timeout);
+    signal.throwIfAborted();
+  };
   try {
     const siteUrl = resolveOpenRouterApiUrl(input.site.platform, input.site.url);
     // 目录查询由多个调用方共享，只取消本次等待。实际模型请求必须等到底层收尾。
@@ -108,8 +113,7 @@ export async function probeRuntimeModel(input: {
       ),
       signal,
     );
-    if (Date.now() - startedAt >= budgetMs) deadline.abort(timeout);
-    signal.throwIfAborted();
+    checkDeadline();
     if (endpointCandidates.length <= 0) {
       return {
         status: 'inconclusive',
@@ -176,6 +180,18 @@ export async function probeRuntimeModel(input: {
       return response;
     };
 
+    // 等候共享目录时账号可能已停用或换了凭据，发出模型请求前再核对一次。
+    if (input.beforeRequest) {
+      let eligible: boolean;
+      try {
+        eligible = await input.beforeRequest();
+      } catch {
+        signal.throwIfAborted();
+        return { status: 'inconclusive', failure: 'infrastructure', latencyMs: null, reason: '无法核实模型探测条件' };
+      }
+      checkDeadline();
+      if (!eligible) return { status: 'skipped', latencyMs: null, reason: '模型探测条件已变更' };
+    }
     const result = await executeEndpointFlow({
       siteUrl,
       proxyUrl: channelProxyUrl,
@@ -186,11 +202,12 @@ export async function probeRuntimeModel(input: {
     const latencyMs = Date.now() - startedAt;
 
     if (result.ok) {
+      // 站点探测在收到成功响应的首块后已判定支持，后续断流或慢读不能新增禁用记录。
+      if (!input.strictBodyCompletion) clearTimeout(timer);
       try {
         await readRuntimeResponseText(result.upstream, { strict: true });
       } catch (error) {
-        // 站点探测已根据成功响应的首块判断支持，后续断流不能让它新增禁用记录。
-        if (input.requireCompleteBody) throw error;
+        if (input.strictBodyCompletion) throw error;
       }
       signal.throwIfAborted();
       return {

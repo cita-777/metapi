@@ -182,6 +182,33 @@ describe('probeRuntimeModel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(['cancelled', 'timeout', 'infrastructure'] as const)('请求前复核期间发生 %s 时不派发请求也不泄露错误详情', async (failure) => {
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const checking = Promise.withResolvers<void>();
+    const eligible = Promise.withResolvers<boolean>();
+    resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
+    const pending = probeRuntimeModel({
+      site, account, modelName: 'gpt-5.4', timeoutMs: 30, signal: controller.signal,
+      beforeRequest: () => {
+        checking.resolve();
+        return eligible.promise;
+      },
+    });
+    await checking.promise;
+    if (failure === 'cancelled') controller.abort();
+    if (failure === 'timeout') await vi.advanceTimersByTimeAsync(30);
+    if (failure === 'infrastructure') eligible.reject(new Error('private-database-detail'));
+    else eligible.resolve(true);
+    const result = await pending;
+    expect(result).toMatchObject({ status: 'inconclusive', failure });
+    expect(JSON.stringify(result)).not.toContain('private-database-detail');
+    expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each(['cancelled', 'timeout'] as const)('底层延迟响应时保留最先发生的中止原因 %s', async (first) => {
     const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
     vi.useFakeTimers();
@@ -207,11 +234,11 @@ describe('probeRuntimeModel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('成功响应正文未读完时仍受超时约束，读完即清理计时器和外部监听', async () => {
+  it('批量探测成功响应正文未读完时仍受超时约束，读完即清理计时器和外部监听', async () => {
     const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
     vi.useFakeTimers();
     const controller = new AbortController();
-    const input = { site, account, modelName: 'gpt-5.4', timeoutMs: 30, signal: controller.signal };
+    const input = { site, account, modelName: 'gpt-5.4', timeoutMs: 30, signal: controller.signal, strictBodyCompletion: true };
     resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
     dispatchRuntimeRequestMock.mockImplementationOnce(({ signal }) => new Response(new ReadableStream({
       start(stream) {

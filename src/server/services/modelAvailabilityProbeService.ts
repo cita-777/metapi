@@ -14,6 +14,19 @@ import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
 
 export type { ModelAvailabilityProbeAccountResult, ModelAvailabilityProbeExecutionResult } from './modelAvailabilityProbeExecutor.js';
 
+export class ModelAvailabilityProbeBatchError extends Error {
+  readonly result: ModelAvailabilityProbeExecutionResult;
+
+  constructor(result: ModelAvailabilityProbeExecutionResult) {
+    const reason = result.outcome === 'cancelled' ? '服务关闭，模型探测已取消' : '模型探测中断';
+    const followUp = result.rebuild === 'needs_verification' ? '，请核实写入结果和路由'
+      : result.rebuild === 'deferred' ? '，路由尚未重建' : '';
+    super(`${reason}，已确认写入 ${result.summary.updatedRows} 项${followUp}`);
+    this.name = 'ModelAvailabilityProbeBatchError';
+    this.result = result;
+  }
+}
+
 type ProbeAccountContext = {
   account: typeof schema.accounts.$inferSelect;
   site: typeof schema.sites.$inferSelect;
@@ -27,7 +40,7 @@ type ProbeTarget = ModelProbeTarget & ProbeAccountContext & (
 let probeSchedulerTimer: ReturnType<typeof setInterval> | null = null;
 const probeAccountLeases = new Set<number>();
 
-// 派发前避免用失效凭据请求上游，写回时用同一组条件原子复核。切换默认令牌不一定会改变账号身份版本。
+// 切换默认令牌不一定会改变账号身份版本。读取目录、派发请求、写回结果都要核对同一份快照。
 function probeRowSnapshot(target: ProbeTarget) {
   const { accounts, sites, accountTokens, modelAvailability, tokenModelAvailability } = schema;
   const owner = exists(db.select({ id: accounts.id }).from(accounts)
@@ -71,6 +84,11 @@ function probeRowSnapshot(target: ProbeTarget) {
     source,
   );
   return { table, where };
+}
+
+async function isCurrentProbeTarget(target: ProbeTarget): Promise<boolean> {
+  const { table, where } = probeRowSnapshot(target);
+  return !!(await db.select({ id: table.id }).from(table).where(where).get());
 }
 
 async function loadActiveProbeAccountContext(accountId: number): Promise<ProbeAccountContext | null> {
@@ -155,17 +173,15 @@ const executor = createModelProbeExecutor<ProbeTarget>({
     probeAccountLeases.add(accountId);
     return () => { probeAccountLeases.delete(accountId); };
   },
-  async isCurrent(target) {
-    const { table, where } = probeRowSnapshot(target);
-    return !!(await db.select({ id: table.id }).from(table).where(where).get());
-  },
+  isCurrent: isCurrentProbeTarget,
   probe: (target, signal) => probeRuntimeModel({
     site: target.site,
     account: target.account,
     modelName: target.modelName,
     timeoutMs: config.modelAvailabilityProbeTimeoutMs,
     tokenValue: target.kind === 'token' ? target.tokenValue : undefined,
-    requireCompleteBody: true,
+    strictBodyCompletion: true,
+    beforeRequest: () => isCurrentProbeTarget(target),
     signal,
   }),
   async write(target, available, latencyMs) {
@@ -177,12 +193,14 @@ const executor = createModelProbeExecutor<ProbeTarget>({
   rebuildRoutes: () => routeRefreshWorkflow.rebuildRoutesOnly(),
 });
 
-export function executeModelAvailabilityProbe(input: {
+export async function executeModelAvailabilityProbe(input: {
   accountId?: number;
   rebuildRoutes?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<ModelAvailabilityProbeExecutionResult> {
-  return executor.execute({ ...input, concurrency: config.modelAvailabilityProbeConcurrency });
+  const result = await executor.execute({ ...input, concurrency: config.modelAvailabilityProbeConcurrency });
+  if (result.outcome === 'infrastructure_error') throw new ModelAvailabilityProbeBatchError(result);
+  return result;
 }
 
 export function buildModelAvailabilityProbeTaskDedupeKey(accountId?: number | null): string {
@@ -217,12 +235,7 @@ export function queueModelAvailabilityProbeTask(input: {
         return `${title}完成：探测 ${summary.scanned}，可用 ${summary.supported}，不可用 ${summary.unsupported}，不确定 ${summary.inconclusive}`;
       },
       warningMessage: (task) => {
-        const { outcome, rebuild, summary } = task.result as ModelAvailabilityProbeExecutionResult;
-        if (outcome === 'cancelled') return `${title}已取消，已写入 ${summary.updatedRows} 项`;
-        if (outcome === 'infrastructure_error') {
-          const verify = rebuild === 'needs_verification' ? '请核实写入结果和路由' : '请核实其余结果';
-          return `${title}失败，已确认写入 ${summary.updatedRows} 项，${verify}`;
-        }
+        const { rebuild, summary } = task.result as ModelAvailabilityProbeExecutionResult;
         if (rebuild === 'failed') return `${title}已写入 ${summary.updatedRows} 项，路由重建失败，请单独重建路由`;
         if (summary.failed) return `${title}存在部分失败，已写入 ${summary.updatedRows} 项`;
         return '';
@@ -231,11 +244,8 @@ export function queueModelAvailabilityProbeTask(input: {
     },
     async () => {
       const result = await executeModelAvailabilityProbe({ accountId: accountId ?? undefined });
-      // 后台任务抛错时不会保存结果。有逐项回执就保留，批次失败由 outcome 和告警说明。
-      if (!result.results.length) {
-        if (result.outcome === 'infrastructure_error') throw new Error('模型探测中断，请核实后再操作');
-        if (result.outcome === 'cancelled') throw new Error('模型探测服务关闭，探测已取消');
-      }
+      // 通用任务没有取消终态，关停中断的批次不能按成功通知。
+      if (result.outcome === 'cancelled') throw new ModelAvailabilityProbeBatchError(result);
       return result;
     },
   );

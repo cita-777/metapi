@@ -170,6 +170,25 @@ describe('模型可用性批次执行器', () => {
     expect(h.release).toHaveBeenCalledTimes(1);
   });
 
+  it('目录返回后的资格复核失败时中断批次，保留已确认的写入', async () => {
+    const h = harness();
+    h.probe.mockResolvedValueOnce(supported).mockResolvedValueOnce({
+      status: 'inconclusive', failure: 'infrastructure', latencyMs: null, reason: '无法核实模型探测条件',
+    });
+    const result = await h.run(1);
+    expect(result).toMatchObject({
+      outcome: 'infrastructure_error', rebuild: 'deferred',
+      summary: { updatedRows: 1, failed: 1 },
+      results: [{ status: 'failed', items: [
+        { status: 'supported' }, { status: 'failed' }, { status: 'not_started' }, { status: 'not_started' },
+      ] }],
+    });
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    expect(h.write).toHaveBeenCalledTimes(1);
+    expect(h.rebuildRoutes).not.toHaveBeenCalled();
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
   it('启动前取消不读库、不占用账号', async () => {
     const h = harness();
     h.controller.abort();

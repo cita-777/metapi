@@ -77,7 +77,8 @@ function accountResult(
   const { supported, unsupported, skipped } = counts;
   const failed = counts.failed + counts.write_unconfirmed;
   const cancelled = counts.cancelled + counts.not_started;
-  const status = skippedMessage ? 'skipped' : failed ? 'failed' : cancelled ? 'cancelled' : 'success';
+  const skipReason = skippedMessage ?? (skipped === items.length ? '该连接的模型均已跳过' : undefined);
+  const status = skipReason ? 'skipped' : failed ? 'failed' : cancelled ? 'cancelled' : 'success';
   return {
     accountId, siteId, status, items,
     scanned: items.length - counts.not_started,
@@ -86,7 +87,7 @@ function accountResult(
     inconclusive: counts.inconclusive + counts.timeout,
     skipped,
     updatedRows: supported + unsupported,
-    message: skippedMessage ?? (counts.write_unconfirmed ? '模型探测中断，有写入未确认，请核实结果'
+    message: skipReason ?? (counts.write_unconfirmed ? '模型探测中断，有写入未确认，请核实结果'
       : failed ? '模型可用性探测完成，存在部分失败'
       : cancelled ? '模型可用性探测已取消' : '模型可用性探测完成'),
   };
@@ -141,6 +142,10 @@ async function runProbeBatch<T extends ModelProbeTarget>(
       read = await ops.probe(target, signal);
     } catch {
       return { ...item, status: signal.aborted ? 'cancelled' : 'failed' };
+    }
+    if (read.failure === 'infrastructure') {
+      failure.abort();
+      return { ...item, status: 'failed' };
     }
     // 底层请求可能在超时后才退出，此时批次也可能已取消。
     if (read.failure === 'timeout') return { ...item, status: 'timeout' };
