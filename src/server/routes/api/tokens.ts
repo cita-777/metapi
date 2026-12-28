@@ -608,10 +608,6 @@ async function buildRouteChannelSummaryMap(routes: RouteWithSources[]): Promise<
 }
 
 export async function tokensRoutes(app: FastifyInstance) {
-  app.get('/api/routes/defaults', async () => {
-    const routing = await resolveNewRouteRouting();
-    return { preset: routing.routingConfig ? 'cost' : routing.routingStrategy === 'stable_first' ? 'stable' : 'balanced' };
-  });
   app.get<{ Querystring: { pattern?: string } }>('/api/routes/match-models', async (request) => {
     const pattern = request.query.pattern ?? '';
     if (isTokenRouteRegexPattern(pattern) && !parseTokenRouteRegexPattern(pattern).regex) return { matches: [], error: '无效或不支持的正则表达式' };

@@ -1,5 +1,5 @@
 import type { ProxyProtocolLog } from '../../shared/proxyLogMeta.js';
-import type { RoutingInsightAggregates } from './routingInsightAggregation.js';
+import type { RoutingInsightAggregates } from '../../shared/routingInsightAggregation.js';
 
 export type InsightAccessType = 'account' | 'oauth' | 'unknown';
 export type InsightTermination =

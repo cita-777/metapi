@@ -39,7 +39,7 @@
     "dev:demo": "vite --mode demo",
     "build:demo": "vite build --mode demo",
     "preview:demo": "vite preview --mode demo",
-    "build:server": "node scripts/dev/clean-server-dist.mjs && tsc -p tsconfig.server.json && tsx scripts/dev/copy-runtime-db-generated.ts",
+    "build:server": "node scripts/dev/clean-server-dist.mjs && tsx scripts/dev/copy-runtime-db-generated.ts && tsc -p tsconfig.server.json",
     "build:server-bundle": "npm run build:web && npm run build:server && node scripts/release/build-server-bundle.mjs",
     "build:desktop": "tsc -p tsconfig.desktop.json",
     "build": "npm run build:web && npm run build:server && npm run build:desktop",
@@ -62,6 +62,8 @@
     "start:desktop": "electron dist/desktop/main.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/server/db/migrate.ts",
+    "admin:contract:generate": "tsx scripts/dev/admin-http-contract.ts --write",
+    "admin:contract:check": "tsx scripts/dev/admin-http-contract.ts",
     "schema:contract": "tsx scripts/dev/generate-schema-contract.ts",
     "schema:generate": "npm run db:generate && npm run schema:contract",
     "knip": "knip --no-exit-code",
@@ -91,6 +93,7 @@
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/static": "^10.1.12",
+    "@trpc/server": "^11.37.2",
     "better-sqlite3": "^12.11.1",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.4",
@@ -126,6 +129,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
+    "@trpc/client": "^11.37.2",
     "@types/better-sqlite3": "^7.6.13",
     "@types/d3-hierarchy": "^1.1.11",
     "@types/d3-sankey": "^0.12.5",
@@ -177,7 +181,8 @@
     "vitepress": "^1.6.4",
     "vitepress-plugin-mermaid": "^2.0.17",
     "vitest": "^4.1.12",
-    "wait-on": "^9.5.1"
+    "wait-on": "^9.5.1",
+    "zod-to-ts": "^2.1.0"
   },
   "overrides": {
     "minimist": "^1.2.8",

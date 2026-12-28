@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getBrand } from '../../server/shared/modelBrand.js';
+import { getBrand } from '../../shared/modelBrand.js';
 
 describe('getBrand', () => {
   it('detects simple prefixed model names', () => {

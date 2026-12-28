@@ -11,9 +11,7 @@ export function recordsOf(list: unknown): Record<string, unknown>[] {
   return Array.isArray(list) ? list.filter(isRecord) : [];
 }
 
-export function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
+export { asTrimmedString } from '../shared/values.js';
 
 export function escapeHtml(value: string): string {
   return value

@@ -1,7 +1,8 @@
+import type { RouteDefaults } from '../../shared/routeDefaults.js';
 import type { ConversationProtocol } from '../../shared/proxyLogMeta.js';
 
 export type RoutingStrategy = 'weighted' | 'round_robin' | 'stable_first';
-export type RoutingPreset = 'balanced' | 'stable' | 'cost';
+export type RoutingPreset = RouteDefaults['preset'];
 export type RoutingWeights = {
   baseWeightFactor: number;
   valueScoreFactor: number;

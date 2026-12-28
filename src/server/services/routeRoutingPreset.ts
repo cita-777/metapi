@@ -1,3 +1,4 @@
+import type { RouteDefaults } from '../../shared/routeDefaults.js';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, schema } from '../db/index.js';
@@ -105,4 +106,9 @@ export async function resolveNewRouteRouting(input: RoutingInput = {}) {
     .get();
   const value = parseSettingValue(row?.value ?? null);
   return resolveRoutingPreset(input, value === 'stable' || value === 'cost' ? value : 'balanced');
+}
+
+export async function readRouteDefaults(): Promise<RouteDefaults> {
+  const routing = await resolveNewRouteRouting();
+  return { preset: routing.routingConfig ? 'cost' : routing.routingStrategy === 'stable_first' ? 'stable' : 'balanced' };
 }

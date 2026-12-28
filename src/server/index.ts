@@ -8,12 +8,10 @@ import {
 } from './config.js';
 import { authMiddleware } from './middleware/auth.js';
 import { responseCompressionHook } from './middleware/responseCompression.js';
-import {
-  createAdminAuthHook,
-  isApiPath,
-  isProxyApiPath,
-  normalizeRequestPath,
-} from './middleware/apiPath.js';
+import { createAdminAuthHook } from './middleware/apiPath.js';
+import { spaFallback } from './middleware/spaFallback.js';
+import { registerAdminRpc } from './trpc/index.js';
+import { adminHttpRoutes } from './routes/api/adminHttp.js';
 import { sitesRoutes } from './routes/api/sites.js';
 import { accountsRoutes } from './routes/api/accounts.js';
 import { checkinRoutes } from './routes/api/checkin.js';
@@ -225,6 +223,8 @@ await app.register(cors);
 app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
 
 // Register API routes
+await app.register(registerAdminRpc);
+await app.register(adminHttpRoutes);
 await app.register(registerDesktopRoutes);
 await app.register(sitesRoutes);
 await app.register(accountsRoutes);
@@ -265,14 +265,7 @@ if (existsSync(webDir)) {
       }
     },
   });
-  // SPA fallback
-  app.setNotFoundHandler(async (request, reply) => {
-    const normalizedPath = normalizeRequestPath(request.url);
-    if (!isApiPath(normalizedPath) && !isProxyApiPath(normalizedPath)) {
-      return reply.sendFile('index.html');
-    }
-    reply.code(404).send({ error: isApiPath(normalizedPath) ? '接口不存在' : 'Not found' });
-  });
+  app.setNotFoundHandler(spaFallback);
 }
 
 // Start scheduler

@@ -115,6 +115,7 @@ describe('demo handlers', () => {
   });
 
   it('matches route models and previews decisions with the server pattern rules', async () => {
+    await expect(api.routes.defaults()).resolves.toEqual({ preset: settings.defaultRoutePreset });
     const routes = await api.getManagementRoutes();
     expect(routes).toHaveLength(9);
     await expect(api.getRoutesSummary()).resolves.toHaveLength(9);

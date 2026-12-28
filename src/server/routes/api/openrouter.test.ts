@@ -2,7 +2,7 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
-import { getBrand } from '../../shared/modelBrand.js';
+import { getBrand } from '../../../shared/modelBrand.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectPlatformByUrlHint, OPENROUTER_URL } from '../../../shared/platformIdentity.js';
 

@@ -1,5 +1,5 @@
 import { modelKeyRebuildWarning } from '../../shared/siteConnectionModes.js';
-import { mapWithConcurrency } from '../../server/shared/async.js';
+import { mapWithConcurrency } from '../../shared/async.js';
 import { asTrimmedString, isRecord } from '../valueHelpers.js';
 import { formatMessage, tr } from '../i18n.js';
 

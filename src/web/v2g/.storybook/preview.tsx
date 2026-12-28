@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/components/ui/overlays';
 import { SidebarProvider } from '@/components/ui/sidebar';
 import { I18nProvider } from '@/i18n';
 import { DEFAULT_PALETTE, THEME_PALETTES } from '@/state/theme';
-import { getAuthSession } from '../../authSession';
+import { getAuthSession, isCurrentAuthSession } from '../../authSession';
 import { viewports } from './viewports';
 import '@/index.css';
 
@@ -40,6 +40,7 @@ export default {
   beforeEach() {
     const language = localStorage.getItem('app_language');
     localStorage.setItem('app_language', 'zh');
+    mocked(isCurrentAuthSession).mockReturnValue(true);
     mocked(getAuthSession).mockReturnValue({
       generation: 1, token: 'storybook', expiresAt: null, signal: new AbortController().signal,
     });

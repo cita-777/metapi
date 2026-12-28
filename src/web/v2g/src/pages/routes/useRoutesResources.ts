@@ -346,7 +346,7 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
       const [routes, marketplace, defaults, connections] = await Promise.all([
         api.getManagementRoutes({ signal }),
         api.getModelsMarketplace({ scope: 'known' }, { signal }),
-        api.getRouteDefaults({ signal }),
+        api.routes.defaults({ signal }),
         readConnections({ signal }),
       ]);
       const decisions: Record<string, RouteDecision> = {};

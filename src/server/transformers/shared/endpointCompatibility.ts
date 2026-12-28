@@ -1,7 +1,7 @@
 import { normalizePlatformAlias } from '../../../shared/platformIdentity.js';
 import { asTrimmedString } from '../../shared/values.js';
 import { headerValueToString } from '../../shared/headers.js';
-import { isClaudeFamilyModel } from '../../shared/modelBrand.js';
+import { isClaudeFamilyModel } from '../../../shared/modelBrand.js';
 import type { DownstreamFormat } from './normalized.js';
 
 export type CompatibilityEndpoint = 'chat' | 'messages' | 'responses';

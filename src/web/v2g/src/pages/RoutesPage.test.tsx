@@ -52,7 +52,7 @@ function serve(
 ) {
   server.on({
     'GET /api/routes': routes,
-    'GET /api/routes/defaults': { preset: 'balanced' },
+    'GET /api/trpc/routes.defaults': { result: { data: { preset: 'balanced' } } },
     'GET /api/accounts': { accounts: [] },
     'GET /api/models/marketplace': marketplace(models),
     'GET /api/models/token-candidates': { models: {}, modelsWithoutToken: {}, modelsMissingTokenGroups: {}, endpointTypesByModel: {} },
@@ -527,6 +527,15 @@ describe('新建路由', () => {
   const create = () => fireEvent.click(screen.getByRole('button', { name: '创建路由' }));
   const mode = (editor: ReturnType<typeof within>, name: string) =>
     fireEvent.click(editor.getByRole('tab', { name }));
+
+  it.each([
+    ['cost', '成本优先'], ['stable', '稳定优先'], ['balanced', '权重随机'],
+  ])('按服务端返回的 %s 预选调度方式', async (preset, name) => {
+    serve([]);
+    server.on({ 'GET /api/trpc/routes.defaults': { result: { data: { preset } } } });
+    const editor = await createEditor('/routes?create=1&model=model-a');
+    expect(editor.getByRole('tab', { name, selected: true })).toBeTruthy();
+  });
 
   it('从模型广场带入模型，创建后打开服务端匹配的通道，再按真实通道 ID 调整权重', async () => {
     const routes: ManagedRoute[] = [];

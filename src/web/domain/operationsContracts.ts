@@ -1,3 +1,4 @@
+import { routingPresetSchema } from '../../shared/routeDefaults.js';
 import { z } from 'zod';
 import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
 import { protocolRoutingModes } from '../../shared/tokenRouteContract.js';
@@ -6,7 +7,7 @@ const num = z.number().finite();
 const flag = z.boolean();
 const runtimeSettingsFields = z.object({
   protocolRoutingMode: z.enum(protocolRoutingModes),
-  workspaceName: str, checkinEnabled: flag, defaultRoutePreset: z.enum(['balanced', 'stable', 'cost']),
+  workspaceName: str, checkinEnabled: flag, defaultRoutePreset: routingPresetSchema,
   proxyRequestTimeoutSec: num, proxyMaxChannelAttempts: num, proxyGlobalConcurrencyLimit: num,
   notifyEnabled: flag, notifyErrors: flag, notifyBalance: flag, notifyBalanceThresholdUsd: num,
   checkinCron: str, checkinScheduleMode: z.enum(['cron', 'interval']), checkinIntervalHours: num,
