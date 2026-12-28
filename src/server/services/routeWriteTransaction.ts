@@ -53,14 +53,20 @@ export async function dependentGroupIds(tx: RouteTx, ids: number[]): Promise<num
 
 // 一个通配路由可能覆盖同一批的多个来源。只重建一次，按实际依赖关系分摊同步回执。
 type SyncTargets = Map<number, Set<number>>;
+type RevokedSources = { pairs: Set<string>; disabledModels: Set<string> };
 
-async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, Set<string>>, routes: (Source & { id: number })[]) {
+async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, RevokedSources>, routes: (Source & { id: number })[]) {
   if (!byRoute.size) return;
   const { routeChannels } = schema;
   const automatic = automaticChannelCondition();
   const copies: ChannelRow[] = await tx.select().from(routeChannels)
     .where(and(inArray(routeChannels.routeId, [...byRoute.keys()]), automatic)).all();
-  const revoked = (channel: ChannelRow) => byRoute.get(channel.routeId)?.has(buildChannelPairKey(channel));
+  // 新建的停用精确路由没有旧通道可供比对，但会接管同名模型。只匹配完整来源名，保留供应商前缀。
+  for (const copy of copies) {
+    const { pairs, disabledModels } = byRoute.get(copy.routeId)!;
+    if (disabledModels.has(copy.sourceModel?.trim().toLowerCase() ?? '')) pairs.add(buildChannelPairKey(copy));
+  }
+  const revoked = (channel: ChannelRow) => byRoute.get(channel.routeId)?.pairs.has(buildChannelPairKey(channel));
   const affected = copies.filter(revoked);
   if (!affected.length) return;
 
@@ -73,7 +79,7 @@ async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, Set<string>
     const source = routesById.get(channel.routeId);
     if (!source?.enabled || !isExactSourceRoute(source)) continue;
     const pair = buildChannelPairKey(channel, source.modelPattern);
-    for (const [target, pairs] of byRoute) {
+    for (const [target, { pairs }] of byRoute) {
       if (pairs.has(pair) && matchesModelPattern(source.modelPattern, routesById.get(target)!.modelPattern)) pairs.delete(pair);
     }
   }
@@ -88,6 +94,7 @@ async function prepareSync(tx: RouteTx, writes: PrimaryWrite[]): Promise<SyncTar
   const snapshots = new Set<number>();
   const sources = new Map<string, { ids: Set<number>; pairs: Set<string> }>();
   const current = new Set<string>();
+  const disabled = new Set<string>();
   const removed: Source[] = [];
 
   for (const change of writes) {
@@ -102,6 +109,7 @@ async function prepareSync(tx: RouteTx, writes: PrimaryWrite[]): Promise<SyncTar
       sources.set(route.modelPattern, source);
       if (route === change.removed) removed.push(route);
       else current.add(route.modelPattern);
+      if (route === change.source && !route.enabled) disabled.add(route.modelPattern);
       if (route === (change.removed ?? change.source)) {
         for (const channel of change.retiredChannels ?? []) {
           source.pairs.add(buildChannelPairKey(channel, route.modelPattern));
@@ -117,19 +125,21 @@ async function prepareSync(tx: RouteTx, writes: PrimaryWrite[]): Promise<SyncTar
     const routes: (Source & { id: number })[] = await tx.select({
       id: tokenRoutes.id, modelPattern: tokenRoutes.modelPattern, routeMode: tokenRoutes.routeMode, enabled: tokenRoutes.enabled,
     }).from(tokenRoutes).all();
-    const revoked = new Map<number, Set<string>>();
+    const revoked = new Map<number, RevokedSources>();
     for (const route of routes) {
       if (!isPatternGroupRoute(route)) continue;
       const requestIds = targets.get(route.id) ?? new Set<number>();
       const pairs = new Set<string>();
+      const disabledModels = new Set<string>();
       for (const [model, source] of sources) {
         if (!matchesModelPattern(model, route.modelPattern)) continue;
+        if (disabled.has(model)) disabledModels.add(model.trim().toLowerCase());
         for (const id of source.ids) requestIds.add(id);
         for (const pair of source.pairs) pairs.add(pair);
       }
       if (!requestIds.size) continue;
       snapshots.add(route.id);
-      if (pairs.size) revoked.set(route.id, pairs);
+      if (pairs.size || disabledModels.size) revoked.set(route.id, { pairs, disabledModels });
       if (route.enabled) targets.set(route.id, requestIds);
     }
 

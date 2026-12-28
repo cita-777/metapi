@@ -5,7 +5,8 @@ import { schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import type { RouteWritePayload, RoutingStrategy } from '../shared/routingManagement.js';
 import {
-  isExactSourceRoute, isPatternGroupRoute, populateRouteChannelsInTransaction, removeAutomaticChannelsInTransaction,
+  isExactSourceRoute, isPatternGroupRoute, populateRouteChannelsInTransaction, pruneIneligiblePatternChannelsInTransaction,
+  removeAutomaticChannelsInTransaction,
 } from './patternRouteChannelSyncService.js';
 import { parseStoredUtcDateTime } from './localTimeService.js';
 import { resolveNewRouteRouting, resolveUpdatedRouteRouting } from './routeRoutingPreset.js';
@@ -46,6 +47,7 @@ export async function setRoutesEnabled(routeIds: readonly number[], enabled: boo
     const rows = await lockRoutes(tx, ids);
     const changed = [...rows.values()].filter((route) => route.enabled !== enabled);
     const retired = await sourceChannels(tx, enabled ? [] : changed);
+    if (enabled) await pruneIneligiblePatternChannelsInTransaction(tx, changed.filter(isPatternGroupRoute).map((route) => route.id));
     if (changed.length) {
       await tx.update(schema.tokenRoutes).set({ enabled, updatedAt: nextRouteTimestamp(changed) })
         .where(inArray(schema.tokenRoutes.id, changed.map((route) => route.id))).run();
@@ -171,6 +173,9 @@ export async function updateRoute(
     const renamed = modelPattern !== stored.modelPattern;
     const toggled = next.enabled !== stored.enabled;
     const retired = await sourceChannels(tx, renamed || (toggled && !next.enabled) ? [stored] : []);
+    if (toggled && next.enabled && !renamed && isPatternGroupRoute(stored)) {
+      await pruneIneligiblePatternChannelsInTransaction(tx, [id]);
+    }
     await tx.update(tokenRoutes).set({ ...next, updatedAt: nextRouteTimestamp([stored]) }).where(eq(tokenRoutes.id, id)).run();
     const source = { modelPattern, routeMode, enabled: next.enabled };
     if (renamed && !group) {

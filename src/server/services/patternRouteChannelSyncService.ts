@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import {
-  activeRouteOwner, isEligibleRouteToken, loadRouteModelFilter, loadRouteTokenAvailability,
+  isEligibleRouteToken, loadRouteChannelFilter, loadRouteModelFilter, loadRouteTokenAvailability,
 } from './routeCandidateEligibility.js';
 import { invalidateTokenRouterCache, matchesModelPattern, normalizeModelAlias } from './tokenRouter.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
@@ -223,8 +223,10 @@ export function buildChannelPairKey(input: {
   tokenId: number | null;
   oauthRouteUnitId?: number | null;
   sourceModel: string | null;
-}, fallbackModel = ''): string {
-  const sourceModel = (input.sourceModel || fallbackModel).trim().toLowerCase();
+}, modelPattern = ''): string {
+  // 管理端回读时，空来源仅在精确路由上代表路由自身的模型名。
+  const effectiveModel = input.sourceModel || (isExactTokenRouteModelPattern(modelPattern) ? modelPattern : '');
+  const sourceModel = effectiveModel.trim().toLowerCase();
   if (typeof input.oauthRouteUnitId === 'number' && Number.isFinite(input.oauthRouteUnitId) && input.oauthRouteUnitId > 0) {
     return `route-unit:${input.oauthRouteUnitId}::${sourceModel}`;
   }
@@ -269,6 +271,7 @@ async function getPatternTokenCandidates(
 }
 
 async function getMatchedExactRouteChannelCandidates(
+  targetRouteId: number,
   modelPattern: string,
   excludedExactModelNames: Set<string>,
   isModelAllowed: ModelFilter,
@@ -279,8 +282,8 @@ async function getMatchedExactRouteChannelCandidates(
 }> {
   const matchedExactRoutes = (await database.select().from(schema.tokenRoutes).all())
     .filter((route) => (
-      normalizeTokenRouteMode(route.routeMode) !== 'explicit_group'
-      && isExactTokenRouteModelPattern(route.modelPattern)
+      // 原有接口会先改名再重建，此时目标上仍有只支持旧模型的自动通道。
+      route.id !== targetRouteId && isExactSourceRoute(route)
       && matchesModelPattern(route.modelPattern, modelPattern)
     ));
 
@@ -297,19 +300,16 @@ async function getMatchedExactRouteChannelCandidates(
   const routeMap = new Map<number, typeof enabledRoutes[number]>();
   for (const route of enabledRoutes) routeMap.set(route.id, route);
 
-  const channels = await database.select({ channel: schema.routeChannels, siteId: schema.accounts.siteId })
-    .from(schema.routeChannels)
-    .innerJoin(schema.accounts, eq(schema.routeChannels.accountId, schema.accounts.id))
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(and(inArray(schema.routeChannels.routeId, enabledRoutes.map((route) => route.id)), activeRouteOwner()))
+  const channels = await database.select().from(schema.routeChannels)
+    .where(inArray(schema.routeChannels.routeId, enabledRoutes.map((route) => route.id)))
     .all();
+  const isEligible = await loadRouteChannelFilter(database, channels, isModelAllowed);
 
   return {
     exactModelNames,
-    candidates: channels.map((row) => {
-      const { channel, siteId } = row;
+    candidates: channels.map((channel) => {
       const sourceModel = (channel.sourceModel || routeMap.get(channel.routeId)?.modelPattern || '').trim();
-      if (!isModelAllowed(siteId, sourceModel)) return null;
+      if (!isEligible(channel, sourceModel)) return null;
       return {
         tokenId: channel.tokenId ?? null,
         accountId: channel.accountId,
@@ -324,6 +324,7 @@ async function getMatchedExactRouteChannelCandidates(
 }
 
 async function collectPatternCandidates(
+  routeId: number,
   modelPattern: string,
   options: RebuildPatternRouteOptions,
   database: DbExecutor,
@@ -340,7 +341,7 @@ async function collectPatternCandidates(
     }
   }
   const routeCandidates = await getMatchedExactRouteChannelCandidates(
-    modelPattern, excludedExactModelNames, isModelAllowed, database,
+    routeId, modelPattern, excludedExactModelNames, isModelAllowed, database,
   );
   const availabilityExclusions = isExactTokenRouteModelPattern(modelPattern)
     ? excludedExactModelNames
@@ -379,22 +380,22 @@ async function insertMissingChannels(
 async function populateRouteChannelsByModelPatternInternal(
   routeId: number, modelPattern: string, options: RebuildPatternRouteOptions, database: DbExecutor,
 ): Promise<number> {
-  const pending = await collectPatternCandidates(modelPattern, options, database);
+  const pending = await collectPatternCandidates(routeId, modelPattern, options, database);
   if (!pending.size) return 0;
   const existing = await database.select().from(schema.routeChannels).where(eq(schema.routeChannels.routeId, routeId)).all();
-  for (const channel of existing) pending.delete(buildChannelPairKey(channel));
+  for (const channel of existing) pending.delete(buildChannelPairKey(channel, modelPattern));
   return insertMissingChannels(database, routeId, pending);
 }
 
 async function reconcileAutomaticChannels(
   tx: typeof db, routeId: number, modelPattern: string, options: RebuildPatternRouteOptions,
 ) {
-  const pending = await collectPatternCandidates(modelPattern, options, tx);
+  const pending = await collectPatternCandidates(routeId, modelPattern, options, tx);
   const { routeChannels } = schema;
   const query = tx.select().from(routeChannels).where(eq(routeChannels.routeId, routeId)).orderBy(routeChannels.id);
   const rows = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
   const existing: { key: string; channel: typeof routeChannels.$inferSelect }[] =
-    rows.map((channel) => ({ key: buildChannelPairKey(channel), channel }));
+    rows.map((channel) => ({ key: buildChannelPairKey(channel, modelPattern), channel }));
 
   // 手工通道优先。同一来源只保留一份自动通道，就地更新配置以保留选路统计和冷却。
   for (const { key, channel } of existing) {
@@ -456,6 +457,25 @@ export async function invalidateRouteSnapshotsInTransaction(tx: typeof db, ids: 
 export function automaticChannelCondition() {
   const { manualOverride } = schema.routeChannels;
   return or(eq(manualOverride, false), isNull(manualOverride));
+}
+
+// 停用期间常规重建会跳过通配路由。重新启用前只撤下已失去资格的副本，
+// 其余通道的统计和冷却保持原状，补齐缺项仍交给提交后的同步。
+export async function pruneIneligiblePatternChannelsInTransaction(tx: DbExecutor, routeIds: number[]) {
+  if (!routeIds.length) return;
+  const { routeChannels } = schema;
+  const { id, accountId, oauthRouteUnitId, sourceModel } = routeChannels;
+  const query = tx.select({ id, accountId, oauthRouteUnitId, sourceModel }).from(routeChannels)
+    .where(and(inArray(routeChannels.routeId, routeIds), automaticChannelCondition())).orderBy(id);
+  type Copy = Pick<typeof routeChannels.$inferSelect, 'id' | 'accountId' | 'oauthRouteUnitId' | 'sourceModel'>;
+  const channels: Copy[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  if (!channels.length) return;
+  const isEligible = await loadRouteChannelFilter(tx, channels, await loadRouteModelFilter(tx));
+  const stale = channels.filter((channel) => !isEligible(channel, channel.sourceModel?.trim() ?? ''));
+  if (stale.length) {
+    await tx.delete(routeChannels)
+      .where(and(inArray(routeChannels.id, stale.map((row) => row.id)), automaticChannelCondition())).run();
+  }
 }
 
 export async function removeAutomaticChannelsInTransaction(tx: typeof db, routeId: number): Promise<number> {

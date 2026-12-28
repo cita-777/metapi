@@ -100,7 +100,7 @@ export async function createRouteChannels(routeId: number, candidates: readonly 
     const pairs = new Map<string, Pick<ChannelRow, 'id' | 'enabled' | 'weight' | 'priority' | 'sortOrder'>>();
     let nextPriority = 0;
     for (const row of existing.values()) {
-      pairs.set(buildChannelPairKey(row), row);
+      pairs.set(buildChannelPairKey(row, route.modelPattern), row);
       nextPriority = Math.max(nextPriority, (row.priority ?? 0) + 1);
     }
     const writes: PrimaryWrite[] = [];
@@ -114,7 +114,7 @@ export async function createRouteChannels(routeId: number, candidates: readonly 
       const sourceModel = item.sourceModel === undefined && isExactSourceRoute(route)
         ? route.modelPattern : item.sourceModel?.trim() || null;
       const pair = { accountId, tokenId: token.tokenId, sourceModel };
-      const key = buildChannelPairKey(pair);
+      const key = buildChannelPairKey(pair, route.modelPattern);
       const duplicate = pairs.get(key);
       if (duplicate) {
         if ((item.priority !== undefined && item.priority !== duplicate.priority)
@@ -151,8 +151,8 @@ export async function createRouteChannel(routeId: number, input: Omit<ChannelCre
 }
 
 // 按锁定后的同路由通道建立索引。每次成功换令牌或来源模型后立即释放旧身份并保留新身份。
-function trackChannelIdentities(channels: Iterable<ChannelRow>) {
-  const keyOf = (row: ChannelRow) => row.routeId + '/' + buildChannelPairKey(row);
+function trackChannelIdentities(channels: Iterable<ChannelRow>, routes: Map<number, RouteRow>) {
+  const keyOf = (row: ChannelRow) => row.routeId + '/' + buildChannelPairKey(row, routes.get(row.routeId)?.modelPattern);
   const occupied = new Map<string, Set<number>>();
   for (const row of channels) {
     const key = keyOf(row);
@@ -185,7 +185,7 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
     ]);
     const changesIdentity = requests.some((item) => item.tokenId !== undefined || item.sourceModel !== undefined);
     const channels = changesIdentity ? await lockChannels(tx, [...routes.keys()], true) : await lockChannels(tx, ids);
-    const claimIdentity = changesIdentity ? trackChannelIdentities(channels.values()) : undefined;
+    const claimIdentity = changesIdentity ? trackChannelIdentities(channels.values(), routes) : undefined;
 
     // 先确定哪些来源实际发生变化，再判断同批的自动副本是否会被回收或覆盖。回执仍按请求顺序。
     const ordered = requests.map((patch, index) => {
@@ -193,7 +193,7 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
       const route = row && routes.get(row.routeId);
       return { patch, index, row, route, source: !!route && isExactSourceRoute(route) };
     }).sort((a, b) => Number(b.source) - Number(a.source));
-    const changedSources = new Map<string, Set<string>>();
+    const changedSources: { model: string; retiredPair?: string; disabledModel?: string }[] = [];
     const writes: PrimaryWrite[] = [];
     for (const { patch, index, row, route, source } of ordered) {
       const { id } = patch;
@@ -209,9 +209,12 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
         writes[index] = { id, write: 'failed', reason: 'groupChannelsReadOnly' };
         continue;
       }
-      const affected = changedSources.get(buildChannelPairKey(row));
-      if (affected && !row.manualOverride && isPatternGroupRoute(route)
-        && [...affected].some((model) => matchesModelPattern(model, route.modelPattern))) {
+      // 启用的目标会整条同步，包括上次失败遗留的副本。停用的目标仅会撤下已失效的副本。
+      if (!row.manualOverride && isPatternGroupRoute(route) && changedSources.some((change) => (
+        matchesModelPattern(change.model, route.modelPattern)
+        && (route.enabled || change.retiredPair === buildChannelPairKey(row)
+          || (change.disabledModel && change.disabledModel === row.sourceModel?.trim().toLowerCase()))
+      ))) {
         writes[index] = { id, write: 'failed', reason: 'channelConflict' };
         continue;
       }
@@ -237,15 +240,14 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
         continue;
       }
       await tx.update(routeChannels).set({ ...next, manualOverride: true }).where(eq(routeChannels.id, id)).run();
-      if (source && keys.some((key) => key !== 'sortOrder' && next[key] !== row[key])) {
-        for (const channel of [row, updated]) {
-          const key = buildChannelPairKey(channel, route.modelPattern);
-          const models = changedSources.get(key) ?? new Set<string>();
-          models.add(route.modelPattern);
-          changedSources.set(key, models);
-        }
+      const pair = buildChannelPairKey(row, route.modelPattern);
+      const retire = (row.enabled && !next.enabled) || pair !== buildChannelPairKey(updated, route.modelPattern);
+      if (source) {
+        changedSources.push({
+          model: route.modelPattern, retiredPair: retire ? pair : undefined,
+          disabledModel: route.enabled ? undefined : route.modelPattern.trim().toLowerCase(),
+        });
       }
-      const retire = (row.enabled && !next.enabled) || next.tokenId !== row.tokenId || next.sourceModel !== row.sourceModel;
       writes[index] = { id, write: 'updated', routeId: route.id, source: route, retiredChannels: retire ? [row] : [] };
     }
     return writes;
