@@ -126,6 +126,22 @@ describe('chatFormatsCore inline think parsing', () => {
     expect(events.map((event) => event.contentDelta).join('')).toBe('FirstSecond!?');
   });
 
+  it.each([
+    ['Hello\n\nWorld', ''],
+    ['Hello\n\nWorld!', '!'],
+    ['Hello\n\nWorld\n\nTail', '\n\nTail'],
+    ['Hello\nWorld!', '!'],
+    ['HelloWorld!', '!'],
+  ])('Responses 扁平终帧 %j 只补消息分隔符之后尚未交付的正文', (output_text, suffix) => {
+    const context = createStreamTransformContext('test');
+    const events = [
+      { type: 'response.output_text.delta', output_index: 0, delta: 'Hello' },
+      { type: 'response.output_text.delta', output_index: 1, delta: 'World' },
+      { type: 'response.completed', response: { status: 'completed', output: [], output_text } },
+    ].map((payload) => normalizeUpstreamStreamEvent(payload, context, 'test'));
+    expect(events.map((event) => event.contentDelta).filter(Boolean)).toEqual(['Hello', 'World', suffix].filter(Boolean));
+  });
+
   it('Responses 混合有下标和无下标增量时，扁平终帧只补未发送的文本', () => {
     const context = createStreamTransformContext('test');
     const events = [

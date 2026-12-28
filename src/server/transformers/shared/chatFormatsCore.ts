@@ -694,7 +694,15 @@ function terminalResponsesTextDelta(response: Record<string, unknown>, context: 
     const combined = joinResponsesFragments(parts);
     if (text.startsWith(combined)) return deltas.join('') + text.slice(combined.length);
   }
-  return deltas.join('') + computeNovelResponsesDelta(parts.map((part) => part.text).join(''), text);
+  const messages = parts.map((part) => part.text).filter(Boolean);
+  if (messages.length > 1) {
+    // 扁平快照可能在消息之间插入换行。只在整段前缀匹配时跳过这些分隔符。
+    for (const separator of ['\n\n', '\n']) {
+      const prefix = messages.join(separator);
+      if (text.startsWith(prefix)) return deltas.join('') + text.slice(prefix.length);
+    }
+  }
+  return deltas.join('') + computeNovelResponsesDelta(messages.join(''), text);
 }
 
 function rememberResponsesToolCallIndex(

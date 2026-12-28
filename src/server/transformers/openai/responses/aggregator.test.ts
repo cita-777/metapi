@@ -232,6 +232,81 @@ describe('serializeConvertedResponsesEvents', () => {
     expect(events.at(-1)).toMatchObject({ response: { output_text: 'AB', output: [...messages, { id: tool.id }] } });
   });
 
+  it.each([
+    ['function_call', 'fc', 'arguments'],
+    ['custom_tool_call', 'ct', 'input'],
+  ])('稀疏正文挤占下标后，两个 %s 的声明、增量和快照仍各自归位', (type, prefix, field) => {
+    const first = { type, id: prefix + '_1', call_id: 'call_1', name: 'first', [field]: '' };
+    const second = { type, id: prefix + '_2', call_id: 'call_2', name: 'second', [field]: '' };
+    const delta = 'response.' + type + '_' + field + '.delta';
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'B' },
+      { type: 'response.output_item.added', output_index: 1, item: first },
+      { type: 'response.output_item.added', output_index: 2, item: second },
+      { type: 'response.output_text.done', item_id: 'b', text: 'B' },
+      { type: delta, item_id: first.id, delta: '{"a":' },
+      { type: delta, item_id: second.id, delta: '{"b":' },
+      { type: delta, call_id: second.call_id, delta: '2' },
+      { type: delta, call_id: first.call_id, delta: '1' },
+      { type: delta, output_index: 1, delta: '}' },
+      { type: delta, output_index: 2, delta: '}' },
+      { type: 'response.output_item.done', item: { type, call_id: first.call_id } },
+      { type: 'response.completed', response: { output: [{ type, call_id: second.call_id }] } },
+    ]);
+    const one = { output_index: 2, item_id: first.id, call_id: first.call_id };
+    const two = { output_index: 3, item_id: second.id, call_id: second.call_id };
+    expect(events.filter((e) => e.type === 'response.output_item.added')).toMatchObject([
+      { output_index: 0, item: { id: 'msg_0' } }, { output_index: 1, item: { id: 'b' } },
+      { output_index: 2, item: first }, { output_index: 3, item: second },
+    ]);
+    expect(events.filter((e) => e.type === delta)).toMatchObject([one, two, two, one, one, two]);
+    expect(events.find((e) => e.type === 'response.output_item.done')).toMatchObject({
+      output_index: 2, item: { ...first, [field]: '{"a":1}' },
+    });
+    expect(events.at(-1)).toMatchObject({ response: { output: [
+      { id: 'msg_0', content: [{ text: 'A' }] }, { id: 'b', content: [{ text: 'B' }] },
+      { ...first, [field]: '{"a":1}' }, { ...second, [field]: '{"b":2}' },
+    ] } });
+  });
+
+  it.each(['reasoning', 'image_generation_call'])('重排后的两个 %s 按原下标接收后续事件', (type) => {
+    const reasoning = type === 'reasoning';
+    const update = reasoning ? 'response.reasoning_summary_text.delta' : 'response.image_generation_call.completed';
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_item.added', output_index: 0, item: { type, id: 'first' } },
+      { type: 'response.output_item.added', output_index: 1, item: { type, id: 'second' } },
+      { type: update, output_index: 1, ...(reasoning ? { delta: 'B' } : { result: 'B' }) },
+      { type: update, output_index: 0, ...(reasoning ? { delta: 'A' } : { result: 'A' }) },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.filter((e) => e.type === update)).toMatchObject([
+      { output_index: 2, item_id: 'second' }, { output_index: 1, item_id: 'first' },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [
+      { id: 'msg_0' },
+      { id: 'first', ...(reasoning ? { summary: [{ text: 'A' }] } : { result: 'A' }) },
+      { id: 'second', ...(reasoning ? { summary: [{ text: 'B' }] } : { result: 'B' }) },
+    ] } });
+  });
+
+  it.each([
+    { initial: { call_id: 'call' }, later: { item_id: 'fc' } },
+    { initial: { id: 'fc' }, later: { call_id: 'call' } },
+  ])('工具增量补齐 $later 后可以单独用它定位同一项', ({ initial, later }) => {
+    const type = 'response.function_call_arguments.delta';
+    const events = aggregateNative([
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', ...initial } },
+      { type, item_id: 'fc', call_id: 'call', delta: '{' },
+      { type, ...later, delta: '}' },
+      { type: 'response.completed', response: { output: [] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [
+      { type: 'function_call', id: 'fc', call_id: 'call', arguments: '{}' },
+    ] } });
+  });
+
   it('确认同一消息时只比较它自己的增量，交错的另一条消息保持原位', () => {
     const events = aggregateNative([
       { type: 'response.output_text.delta', output_index: 0, delta: 'A' },

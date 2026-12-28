@@ -58,6 +58,7 @@ export type OpenAiResponsesAggregateState = {
   unboundTextIndices: Set<number>;
   unindexedTextIndices: Set<number>;
   textIndexAliases?: Map<number, number>;
+  outputIndexAliases?: Map<string, number>;
   pendingText?: SparseText & { frames: Record<string, unknown>[] };
   reasoningIndexById: Record<string, number>;
   functionIndexById: Record<string, number>;
@@ -82,10 +83,10 @@ export function createOpenAiResponsesAggregateState(modelName: string): OpenAiRe
     messageIndex: null,
     unboundTextIndices: new Set(),
     unindexedTextIndices: new Set(),
-    reasoningIndexById: {},
-    functionIndexById: {},
-    customToolIndexById: {},
-    imageGenerationIndexById: {},
+    reasoningIndexById: Object.create(null),
+    functionIndexById: Object.create(null),
+    customToolIndexById: Object.create(null),
+    imageGenerationIndexById: Object.create(null),
     usageExtras: {},
     sequence: 0,
     toolOutputIndices: new Map(),
@@ -142,27 +143,23 @@ function mergeUsageExtras(
   }
 }
 
+function outputIndicesForType(state: OpenAiResponsesAggregateState, type: string) {
+  if (type === 'function_call') return state.functionIndexById;
+  if (type === 'custom_tool_call') return state.customToolIndexById;
+  if (type === 'reasoning') return state.reasoningIndexById;
+  if (type === 'image_generation_call') return state.imageGenerationIndexById;
+}
+
 function rememberOutputId(state: OpenAiResponsesAggregateState, index: number, item: AggregateOutputItem) {
+  const itemType = asTrimmedString(item.type).toLowerCase();
+  const indices = outputIndicesForType(state, itemType);
   const itemId = asTrimmedString(item.id);
+  const callId = asTrimmedString(item.call_id);
   if (itemId) {
     state.outputIndexById[itemId] = index;
+    if (indices) indices[itemId] = index;
   }
-  const itemType = asTrimmedString(item.type).toLowerCase();
-  const callId = asTrimmedString(item.call_id);
-  if (itemType === 'function_call') {
-    if (callId) state.functionIndexById[callId] = index;
-    if (itemId) state.functionIndexById[itemId] = index;
-  }
-  if (itemType === 'custom_tool_call') {
-    if (callId) state.customToolIndexById[callId] = index;
-    if (itemId) state.customToolIndexById[itemId] = index;
-  }
-  if (itemType === 'image_generation_call' && itemId) {
-    state.imageGenerationIndexById[itemId] = index;
-  }
-  if (itemType === 'reasoning' && itemId) {
-    state.reasoningIndexById[itemId] = index;
-  }
+  if (indices && callId) indices[callId] = index;
   if (itemType === 'message' && state.messageIndex === null) {
     state.messageIndex = index;
   }
@@ -223,10 +220,29 @@ function resolveCompatibleOutputIndex(
   rawIndex: unknown,
   ...candidateIds: Array<unknown>
 ): number {
-  const resolved = resolveOutputIndex(state, rawIndex, ...candidateIds);
-  const existing = state.outputItems[resolved];
-  if (!existing || asTrimmedString(existing.type).toLowerCase() === expectedType) return resolved;
-  return state.outputItems.length;
+  const ids = candidateIds.map(asTrimmedString).filter(Boolean);
+  const indices = outputIndicesForType(state, expectedType);
+  for (const id of ids) {
+    const known = indices?.[id] ?? state.outputIndexById[id];
+    if (known !== undefined && asTrimmedString(state.outputItems[known]?.type).toLowerCase() === expectedType) return known;
+  }
+  if (typeof rawIndex !== 'number' || !Number.isFinite(rawIndex)) return state.outputItems.length;
+
+  // 稀疏正文可能挤占上游下标。映射只查一次，避免把重排后的位置再当成另一项的上游下标。
+  const source = Math.max(0, Math.trunc(rawIndex));
+  const key = `${expectedType}:${source}`;
+  const index = state.outputIndexAliases?.get(key) ?? source;
+  const existing = state.outputItems[index];
+  if (!existing) return index;
+  if (asTrimmedString(existing.type).toLowerCase() === expectedType) {
+    if (expectedType === 'message' || !ids.length) return index;
+    const id = asTrimmedString(existing.id);
+    const callId = asTrimmedString(existing.call_id);
+    if ((!id && !callId) || ids.includes(id) || ids.includes(callId)) return index;
+  }
+  const next = state.outputItems.length;
+  if (expectedType !== 'message') (state.outputIndexAliases ??= new Map()).set(key, next);
+  return next;
 }
 
 function snapshotOutputItemForAdded(item: AggregateOutputItem): AggregateOutputItem {
@@ -369,23 +385,6 @@ function ensureOutputItem(
   return setOutputItem(state, index, factory());
 }
 
-function resolveOutputIndex(
-  state: OpenAiResponsesAggregateState,
-  rawIndex: unknown,
-  ...candidateIds: Array<unknown>
-): number {
-  if (typeof rawIndex === 'number' && Number.isFinite(rawIndex)) {
-    return Math.max(0, Math.trunc(rawIndex));
-  }
-  for (const rawId of candidateIds) {
-    const itemId = asTrimmedString(rawId);
-    if (itemId && state.outputIndexById[itemId] !== undefined) {
-      return state.outputIndexById[itemId];
-    }
-  }
-  return state.outputItems.length;
-}
-
 function opensOutputText(payload?: Record<string, unknown>): boolean {
   return payload?.type === 'response.output_text.delta'
     || (payload?.type === 'response.content_part.added' && isRecord(payload.part) && payload.part.type === 'output_text');
@@ -452,16 +451,9 @@ function ensureMessageItem(
 
 function ensureReasoningItem(
   state: OpenAiResponsesAggregateState,
-  itemIdRaw: unknown,
-  indexHint?: unknown,
+  itemId: string,
+  index = Object.values(state.reasoningIndexById)[0] ?? state.outputItems.length,
 ): { index: number; item: AggregateOutputItem; summaryParts: unknown[]; created: boolean } {
-  const itemId = asTrimmedString(itemIdRaw);
-  const existingIndex = itemId
-    ? state.reasoningIndexById[itemId]
-    : Object.values(state.reasoningIndexById)[0];
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'reasoning', existingIndex, itemId)
-    : resolveCompatibleOutputIndex(state, 'reasoning', indexHint, itemId);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
     id: ensureOutputItemId(itemId, 'rs', index),
@@ -489,7 +481,9 @@ function ensureReasoningSummaryPart(
   itemCreated: boolean;
   partCreated: boolean;
 } {
-  const reasoningState = ensureReasoningItem(state, itemIdRaw, indexHint);
+  const itemId = asTrimmedString(itemIdRaw);
+  const index = !itemId && indexHint == null ? undefined : resolveCompatibleOutputIndex(state, 'reasoning', indexHint, itemId);
+  const reasoningState = ensureReasoningItem(state, itemId, index);
   const summaryIndex = typeof summaryIndexRaw === 'number' && Number.isFinite(summaryIndexRaw)
     ? Math.max(0, Math.trunc(summaryIndexRaw))
     : 0;
@@ -520,9 +514,7 @@ function ensureToolItem(
   const name = asTrimmedString(payload.name);
   const isFunction = type === 'function_call';
   const field = isFunction ? 'arguments' : 'input';
-  const indices = isFunction ? state.functionIndexById : state.customToolIndexById;
-  const existingIndex = (callId ? indices[callId] : undefined) ?? (itemId ? indices[itemId] : undefined);
-  const index = resolveCompatibleOutputIndex(state, type, existingIndex ?? payload.output_index, itemId, callId);
+  const index = resolveCompatibleOutputIndex(state, type, payload.output_index, callId, itemId);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
     id: ensureOutputItemId(itemId || (isFunction ? callId : ''), isFunction ? 'fc' : 'ct', index),
@@ -533,7 +525,9 @@ function ensureToolItem(
     [field]: '',
   }));
   // item_id 可以定位输出项，只有显式 call_id 能更新已经声明的调用 ID。
+  if (itemId && !asTrimmedString(item.id)) item.id = itemId;
   if (callId || (itemId && !asTrimmedString(item.call_id))) item.call_id = callId || itemId;
+  if (!created && (itemId || callId)) rememberOutputId(state, index, { type, id: itemId, call_id: callId });
   if (name) item.name = name;
   item[field] = stringifyToolInput(item[field]) ?? '';
   return { index, item, created };
@@ -542,13 +536,10 @@ function ensureToolItem(
 function ensureImageGenerationItem(
   state: OpenAiResponsesAggregateState,
   itemIdRaw: unknown,
-  indexHint?: number,
+  indexHint?: unknown,
 ): { index: number; item: AggregateOutputItem; partialImages: unknown[]; created: boolean } {
   const itemId = asTrimmedString(itemIdRaw);
-  const existingIndex = itemId ? state.imageGenerationIndexById[itemId] : undefined;
-  const index = existingIndex !== undefined
-    ? resolveCompatibleOutputIndex(state, 'image_generation_call', existingIndex, itemId)
-    : resolveCompatibleOutputIndex(state, 'image_generation_call', indexHint, itemId);
+  const index = resolveCompatibleOutputIndex(state, 'image_generation_call', indexHint, itemId);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
     id: ensureOutputItemId(itemId, 'img', index),
@@ -616,10 +607,10 @@ function hydrateStateFromTerminalResponseOutput(
         const prefix = messageText(state.outputItems[index]);
         preferredIndex = text && prefix && !text.startsWith(prefix) ? state.outputItems.length : index;
       }
-    } else {
-      preferredIndex = state.outputIndexById[id];
+    } else if (typeof item.output_index === 'number') {
+      preferredIndex = item.output_index;
     }
-    const resolvedIndex = resolveCompatibleOutputIndex(state, itemType, preferredIndex ?? index, item.id, item.call_id);
+    const resolvedIndex = resolveCompatibleOutputIndex(state, itemType, preferredIndex ?? index, item.call_id, id);
     setOutputItem(state, resolvedIndex, cloneJsonValue(item));
   }
 }
@@ -809,44 +800,14 @@ function applyOriginalResponsesPayload(
     case 'response.output_item.done': {
       const item = cloneRecord(payload.item) || {};
       const itemType = asTrimmedString(item.type).toLowerCase();
-      const id = outputEventItemId(payload);
-      // 先到的无下标正文可能已占用工具声明的下标，后续事件沿用实际分配的位置。
-      const outputIndex = resolveCompatibleOutputIndex(state, itemType, itemType === 'message'
+      const id = asTrimmedString(item.id) || asTrimmedString(payload.item_id);
+      const preferred = itemType === 'message'
         ? messageOutputIndex(state, id, payload.output_index,
           eventType === 'response.output_item.done' ? messageText(item) : undefined)
-        : state.outputIndexById[id] ?? payload.output_index, id);
+        : payload.output_index;
+      const outputIndex = resolveCompatibleOutputIndex(state, itemType, preferred, item.call_id ?? payload.call_id, id);
       if (Object.keys(item).length > 0) {
-        if (itemType === 'reasoning') {
-          const reasoningState = ensureReasoningItem(state, item.id, outputIndex);
-          const preservedSummary = !Array.isArray(item.summary) || item.summary.length === 0
-            ? reasoningState.summaryParts
-            : null;
-          const next = {
-            ...reasoningState.item,
-            ...item,
-          };
-          if (eventType === 'response.output_item.done' && !asTrimmedString(next.status)) {
-            next.status = 'completed';
-          }
-          if (preservedSummary) {
-            next.summary = preservedSummary;
-          }
-          const stored = setOutputItem(state, reasoningState.index, next);
-          if (preservedSummary) {
-            stored.summary = preservedSummary;
-          }
-          if (eventType === 'response.output_item.done') {
-            markTerminalMarker(stored, outputItemDoneMarker);
-          }
-          return [
-            ...(eventType === 'response.output_item.done' ? buildMissingSubordinateDoneEventsForItem(state, stored, reasoningState.index) : []),
-            ...serializeOriginalResponsesEvent(eventType, {
-              ...payload,
-              output_index: reasoningState.index,
-              item: stored,
-            }),
-          ];
-        }
+        if (itemType === 'reasoning') ensureReasoningItem(state, id, outputIndex);
         const existing = state.outputItems[outputIndex] ?? {};
         const next = {
           ...existing,
@@ -895,8 +856,7 @@ function applyOriginalResponsesPayload(
           : []),
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
-          ...((stored?.type === 'message' || typeof payload.output_index === 'number') && { output_index: outputIndex }),
-          item: state.outputItems[outputIndex] ?? payload.item,
+          ...(stored && { output_index: outputIndex, item: stored }),
         }),
       ];
     }
@@ -1091,11 +1051,7 @@ function applyOriginalResponsesPayload(
     case 'response.image_generation_call.partial_image':
     case 'response.image_generation_call.completed': {
       const lines: string[] = [];
-      const entry = ensureImageGenerationItem(
-        state,
-        payload.item_id,
-        resolveCompatibleOutputIndex(state, 'image_generation_call', payload.output_index, payload.item_id),
-      );
+      const entry = ensureImageGenerationItem(state, payload.item_id, payload.output_index);
       if (entry.created) {
         lines.push(serializeOutputItemAdded(state, entry.index, entry.item));
       }
@@ -1171,7 +1127,7 @@ function buildSyntheticReasoningEvents(
   const lines: string[] = [];
   const signature = reasoningSignature?.trim();
   if (!signature && !delta) return lines;
-  const reasoningState = ensureReasoningItem(state, '', state.outputItems.length);
+  const reasoningState = ensureReasoningItem(state, '');
   if (signature) {
     reasoningState.item.encrypted_content = signature;
   }
