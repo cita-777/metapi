@@ -427,18 +427,21 @@ describe('安装和换回', () => {
   });
 
   it('打开已有任务，准备完成后也要等实际进程就绪再允许切换', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     serve({ installedVersions: [previous], runningTask: { id: 'existing', status: 'running' } });
     server.on({ [watchPath]: () => {
-      status = { ...status, runningTask: null, updateState: 'healthy', runtime: { taskId: 'existing' } };
-      health.ready = false;
+      status = { ...status, runningTask: null, updateState: 'healthy', currentVersion: '2.0.1', runtime: { taskId: 'existing' } };
+      health = { ...health, version: status.currentVersion, ready: false };
       return taskStream(taskFrame('existing'));
     } });
-    renderPage(<UpdateCenterPanel />);
-    await waitFor(() => expect(server.requests('GET /healthz')).toHaveLength(1));
+    // 请求发出时定时器还没启动，等页面应用首个健康结果后再推进时钟。
+    await act(async () => { renderPage(<UpdateCenterPanel />); });
+    expect(screen.getByText('2.0.1')).toBeTruthy();
+    expect(server.requests('GET /healthz')).toHaveLength(1);
     expectLocked(true);
     health.ready = true;
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(server.requests('GET /healthz')).toHaveLength(2);
     expectLocked(false);
     expect(screen.queryByText(/已经在运行/)).toBeNull();
     expect(server.requests(watchPath)).toHaveLength(1);
