@@ -1,123 +1,99 @@
-import { mapWithConcurrency } from '../shared/async.js';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, exists, isNull, or } from 'drizzle-orm';
 import { config } from '../config.js';
-import { db, schema } from '../db/index.js';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
 import { isUsableAccountToken, ACCOUNT_TOKEN_VALUE_STATUS_READY } from './accountTokenService.js';
+import {
+  createModelProbeExecutor,
+  type ModelAvailabilityProbeExecutionResult,
+  type ModelProbeTarget,
+} from './modelAvailabilityProbeExecutor.js';
 import { probeRuntimeModel } from './runtimeModelProbe.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
 
-type ProbeStatus = 'supported' | 'unsupported' | 'inconclusive' | 'skipped';
+export type { ModelAvailabilityProbeAccountResult, ModelAvailabilityProbeExecutionResult } from './modelAvailabilityProbeExecutor.js';
 
-type ProbeAccountTarget = {
-  kind: 'account';
-  rowId: number;
-  modelName: string;
-  lastKnownAvailable: boolean;
-  account: typeof schema.accounts.$inferSelect;
-  site: typeof schema.sites.$inferSelect;
-};
+export class ModelAvailabilityProbeBatchError extends Error {
+  readonly result: ModelAvailabilityProbeExecutionResult;
+  readonly taskResult: ModelAvailabilityProbeExecutionResult;
 
-type ProbeTokenTarget = {
-  kind: 'token';
-  rowId: number;
-  tokenId: number;
-  modelName: string;
-  tokenValue: string;
-  lastKnownAvailable: boolean;
-  account: typeof schema.accounts.$inferSelect;
-  site: typeof schema.sites.$inferSelect;
-};
+  constructor(result: ModelAvailabilityProbeExecutionResult) {
+    const reason = result.outcome === 'cancelled' ? '服务关闭，模型探测已取消'
+      : result.outcome === 'completed' ? '模型可用性探测完成' : '模型探测中断';
+    const unconfirmed = result.results.some((account) => account.items.some((item) => item.status === 'write_unconfirmed'));
+    const followUp = result.rebuild === 'failed' ? '，路由重建失败，请单独重建路由'
+      : result.rebuild === 'deferred' ? '，路由尚未重建'
+      : unconfirmed ? '，请核实写入结果和路由' : '';
+    super(`${reason}，已确认写入 ${result.summary.updatedRows} 项${followUp}`);
+    this.name = 'ModelAvailabilityProbeBatchError';
+    this.result = result;
+    this.taskResult = result;
+  }
+}
 
-type ProbeTarget = ProbeAccountTarget | ProbeTokenTarget;
 type ProbeAccountContext = {
   account: typeof schema.accounts.$inferSelect;
   site: typeof schema.sites.$inferSelect;
 };
 
-export type ModelAvailabilityProbeAccountResult = {
-  accountId: number;
-  siteId: number;
-  status: 'success' | 'failed' | 'skipped';
-  scanned: number;
-  supported: number;
-  unsupported: number;
-  inconclusive: number;
-  skipped: number;
-  updatedRows: number;
-  message: string;
-};
-
-export type ModelAvailabilityProbeExecutionResult = {
-  results: ModelAvailabilityProbeAccountResult[];
-  summary: {
-    totalAccounts: number;
-    success: number;
-    failed: number;
-    skipped: number;
-    scanned: number;
-    supported: number;
-    unsupported: number;
-    inconclusive: number;
-    skippedModels: number;
-    updatedRows: number;
-    rebuiltRoutes: boolean;
-  };
-};
+type ProbeTarget = ModelProbeTarget & ProbeAccountContext & (
+  | { kind: 'account' }
+  | { kind: 'token'; tokenId: number; tokenRevision: number; tokenValue: string }
+);
 
 let probeSchedulerTimer: ReturnType<typeof setInterval> | null = null;
 const probeAccountLeases = new Set<number>();
 
-async function probeSingleTarget(target: ProbeTarget): Promise<{
-  status: ProbeStatus;
-  latencyMs: number | null;
-  reason: string;
-}> {
-  return await probeRuntimeModel({
-    site: target.site,
-    account: target.account,
-    modelName: target.modelName,
-    timeoutMs: config.modelAvailabilityProbeTimeoutMs,
-    tokenValue: target.kind === 'token' ? target.tokenValue : undefined,
-  });
+// 切换默认令牌不一定会改变账号身份版本。读取目录、派发请求、写回结果都要核对同一份快照。
+function probeRowSnapshot(target: ProbeTarget) {
+  const { accounts, sites, accountTokens, modelAvailability, tokenModelAvailability } = schema;
+  const owner = exists(db.select({ id: accounts.id }).from(accounts)
+    .innerJoin(sites, eq(accounts.siteId, sites.id))
+    .where(and(
+      eq(accounts.id, target.account.id),
+      eq(accounts.identityRevision, target.account.identityRevision),
+      exactTextMatch(accounts.accessToken, target.account.accessToken, runtimeDbDialect),
+      target.kind === 'account' ? exactTextMatch(accounts.apiToken, target.account.apiToken, runtimeDbDialect) : undefined,
+      target.account.status == null ? isNull(accounts.status) : eq(accounts.status, 'active'),
+      eq(sites.id, target.site.id),
+      eq(sites.status, 'active'),
+      eq(sites.platform, target.site.platform),
+      exactTextMatch(sites.url, target.site.url, runtimeDbDialect),
+      exactTextMatch(sites.apiKey, target.site.apiKey, runtimeDbDialect),
+    )));
+  const table = target.kind === 'account' ? modelAvailability : tokenModelAvailability;
+  const source = target.kind === 'account'
+    ? and(
+        eq(modelAvailability.accountId, target.account.id),
+        or(eq(modelAvailability.isManual, false), isNull(modelAvailability.isManual)),
+      )
+    : and(
+        eq(tokenModelAvailability.tokenId, target.tokenId),
+        exists(db.select({ id: accountTokens.id }).from(accountTokens).where(and(
+          eq(accountTokens.id, target.tokenId),
+          eq(accountTokens.revision, target.tokenRevision),
+          exactTextMatch(accountTokens.token, target.tokenValue, runtimeDbDialect),
+          eq(accountTokens.accountId, target.account.id),
+          eq(accountTokens.accountIdentityRevision, target.account.identityRevision),
+          eq(accountTokens.identityStatus, 'active'),
+          eq(accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
+          eq(accountTokens.enabled, true),
+        ))),
+      );
+  const where = and(
+    eq(table.id, target.rowId),
+    exactTextMatch(table.modelName, target.modelName, runtimeDbDialect),
+    target.lastKnownAvailable === null ? isNull(table.available) : eq(table.available, target.lastKnownAvailable),
+    owner,
+    source,
+  );
+  return { table, where };
 }
 
-async function updateProbeRow(target: ProbeTarget, status: ProbeStatus, latencyMs: number | null): Promise<{
-  touched: boolean;
-  availabilityChanged: boolean;
-}> {
-  if (status === 'inconclusive' || status === 'skipped') {
-    return {
-      touched: false,
-      availabilityChanged: false,
-    };
-  }
-  const nextAvailable = status === 'supported';
-  const patch = {
-    available: nextAvailable,
-    latencyMs,
-    checkedAt: new Date().toISOString(),
-  };
-
-  if (target.kind === 'account') {
-    await db.update(schema.modelAvailability)
-      .set(patch)
-      .where(eq(schema.modelAvailability.id, target.rowId))
-      .run();
-    return {
-      touched: true,
-      availabilityChanged: target.lastKnownAvailable !== nextAvailable,
-    };
-  }
-
-  await db.update(schema.tokenModelAvailability)
-    .set(patch)
-    .where(eq(schema.tokenModelAvailability.id, target.rowId))
-    .run();
-  return {
-    touched: true,
-    availabilityChanged: target.lastKnownAvailable !== nextAvailable,
-  };
+async function isCurrentProbeTarget(target: ProbeTarget): Promise<boolean> {
+  const { table, where } = probeRowSnapshot(target);
+  return !!(await db.select({ id: table.id }).from(table).where(where).get());
 }
 
 async function loadActiveProbeAccountContext(accountId: number): Promise<ProbeAccountContext | null> {
@@ -140,7 +116,7 @@ async function loadProbeTargetsForAccount(context: ProbeAccountContext): Promise
   const accountModels = await db.select()
     .from(schema.modelAvailability)
     .where(eq(schema.modelAvailability.accountId, context.account.id))
-    .orderBy(asc(schema.modelAvailability.checkedAt))
+    .orderBy(asc(schema.modelAvailability.checkedAt), asc(schema.modelAvailability.id))
     .all();
   for (const row of accountModels) {
     if (row.isManual) continue;
@@ -148,7 +124,7 @@ async function loadProbeTargetsForAccount(context: ProbeAccountContext): Promise
       kind: 'account',
       rowId: row.id,
       modelName: row.modelName,
-      lastKnownAvailable: !!row.available,
+      lastKnownAvailable: row.available,
       account: context.account,
       site: context.site,
     });
@@ -159,22 +135,24 @@ async function loadProbeTargetsForAccount(context: ProbeAccountContext): Promise
     .innerJoin(schema.accountTokens, eq(schema.tokenModelAvailability.tokenId, schema.accountTokens.id))
     .where(and(
       eq(schema.accountTokens.accountId, context.account.id),
+      eq(schema.accountTokens.accountIdentityRevision, context.account.identityRevision),
       eq(schema.accountTokens.enabled, true),
       eq(schema.accountTokens.valueStatus, ACCOUNT_TOKEN_VALUE_STATUS_READY),
     ))
-    .orderBy(asc(schema.tokenModelAvailability.checkedAt))
+    .orderBy(asc(schema.tokenModelAvailability.checkedAt), asc(schema.tokenModelAvailability.id))
     .all();
   for (const row of tokenRows) {
     if (!isUsableAccountToken(row.account_tokens)) continue;
-    const tokenValue = String(row.account_tokens.token || '').trim();
-    if (!tokenValue) continue;
+    const tokenValue = row.account_tokens.token;
+    if (!tokenValue.trim()) continue;
     targets.push({
       kind: 'token',
       rowId: row.token_model_availability.id,
       tokenId: row.account_tokens.id,
+      tokenRevision: row.account_tokens.revision,
       modelName: row.token_model_availability.modelName,
       tokenValue,
-      lastKnownAvailable: !!row.token_model_availability.available,
+      lastKnownAvailable: row.token_model_availability.available,
       account: context.account,
       site: context.site,
     });
@@ -183,174 +161,51 @@ async function loadProbeTargetsForAccount(context: ProbeAccountContext): Promise
   return targets;
 }
 
-function tryAcquireProbeAccountLease(accountId: number): boolean {
-  if (!Number.isFinite(accountId) || accountId <= 0) return false;
-  if (probeAccountLeases.has(accountId)) return false;
-  probeAccountLeases.add(accountId);
-  return true;
-}
-
-function releaseProbeAccountLease(accountId: number): void {
-  probeAccountLeases.delete(accountId);
-}
-
-function buildSkippedProbeAccountResult(input: {
-  accountId: number;
-  siteId: number;
-  message: string;
-}): ModelAvailabilityProbeAccountResult {
-  return {
-    accountId: input.accountId,
-    siteId: input.siteId,
-    status: 'skipped',
-    scanned: 0,
-    supported: 0,
-    unsupported: 0,
-    inconclusive: 0,
-    skipped: 0,
-    updatedRows: 0,
-    message: input.message,
-  };
-}
-
-function summarizeProbeResults(results: ModelAvailabilityProbeAccountResult[], rebuiltRoutes: boolean): ModelAvailabilityProbeExecutionResult {
-  return {
-    results,
-    summary: {
-      totalAccounts: results.length,
-      success: results.filter((item) => item.status === 'success').length,
-      failed: results.filter((item) => item.status === 'failed').length,
-      skipped: results.filter((item) => item.status === 'skipped').length,
-      scanned: results.reduce((sum, item) => sum + item.scanned, 0),
-      supported: results.reduce((sum, item) => sum + item.supported, 0),
-      unsupported: results.reduce((sum, item) => sum + item.unsupported, 0),
-      inconclusive: results.reduce((sum, item) => sum + item.inconclusive, 0),
-      skippedModels: results.reduce((sum, item) => sum + item.skipped, 0),
-      updatedRows: results.reduce((sum, item) => sum + item.updatedRows, 0),
-      rebuiltRoutes,
-    },
-  };
-}
+const executor = createModelProbeExecutor<ProbeTarget>({
+  async listAccountIds() {
+    return (await db.select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(eq(schema.accounts.status, 'active'))
+      .orderBy(asc(schema.accounts.id))
+      .all()).map((row) => row.id);
+  },
+  async loadAccount(accountId) {
+    const context = await loadActiveProbeAccountContext(accountId);
+    return context && { siteId: context.site.id, loadTargets: () => loadProbeTargetsForAccount(context) };
+  },
+  claim(accountId) {
+    if (!Number.isSafeInteger(accountId) || accountId <= 0 || probeAccountLeases.has(accountId)) return null;
+    probeAccountLeases.add(accountId);
+    return () => { probeAccountLeases.delete(accountId); };
+  },
+  isCurrent: isCurrentProbeTarget,
+  probe: (target, signal) => probeRuntimeModel({
+    site: target.site,
+    account: target.account,
+    modelName: target.modelName,
+    timeoutMs: config.modelAvailabilityProbeTimeoutMs,
+    tokenValue: target.kind === 'token' ? target.tokenValue : undefined,
+    strictBodyCompletion: true,
+    beforeRequest: () => isCurrentProbeTarget(target),
+    signal,
+  }),
+  async write(target, available, latencyMs) {
+    const { table, where } = probeRowSnapshot(target);
+    const patch = { available, latencyMs, checkedAt: new Date().toISOString() };
+    const result = await db.update(table).set(patch).where(where).run();
+    return result.changes === 1;
+  },
+  rebuildRoutes: () => routeRefreshWorkflow.rebuildRoutesOnly(),
+});
 
 export async function executeModelAvailabilityProbe(input: {
   accountId?: number;
   rebuildRoutes?: boolean;
+  signal?: AbortSignal;
 } = {}): Promise<ModelAvailabilityProbeExecutionResult> {
-  const accountIds = input.accountId
-    ? [input.accountId]
-    : (await db.select({ id: schema.accounts.id })
-      .from(schema.accounts)
-      .where(eq(schema.accounts.status, 'active'))
-      .all()).map((row) => row.id);
-
-  const results: ModelAvailabilityProbeAccountResult[] = [];
-  let shouldRebuildRoutes = false;
-
-  for (const accountId of accountIds) {
-    const context = await loadActiveProbeAccountContext(accountId);
-    if (!context) {
-      continue;
-    }
-    if (!tryAcquireProbeAccountLease(accountId)) {
-      results.push(buildSkippedProbeAccountResult({
-        accountId,
-        siteId: context.site.id,
-        message: '该连接的模型可用性探测正在进行中',
-      }));
-      continue;
-    }
-
-    try {
-      const targets = await loadProbeTargetsForAccount(context);
-      if (targets.length <= 0) {
-        results.push(buildSkippedProbeAccountResult({
-          accountId,
-          siteId: context.site.id,
-          message: '没有可探测的已发现模型',
-        }));
-        continue;
-      }
-
-      let supported = 0;
-      let unsupported = 0;
-      let inconclusive = 0;
-      let skipped = 0;
-      let updatedRows = 0;
-      let failed = false;
-
-      const probeOutcomes = await mapWithConcurrency(
-        targets,
-        config.modelAvailabilityProbeConcurrency,
-        async (target) => {
-          try {
-            const probe = await probeSingleTarget(target);
-            const update = await updateProbeRow(target, probe.status, probe.latencyMs);
-            return {
-              target,
-              probe,
-              touched: update.touched,
-              availabilityChanged: update.availabilityChanged,
-              failed: false,
-            };
-          } catch (error) {
-            console.warn(`[model-probe] account ${accountId} model ${target.modelName} probe failed`, error);
-            return {
-              target,
-              probe: {
-                status: 'inconclusive' as const,
-                latencyMs: null,
-                reason: error instanceof Error ? error.message : '探测失败',
-              },
-              touched: false,
-              availabilityChanged: false,
-              failed: true,
-            };
-          }
-        },
-      );
-
-      for (const outcome of probeOutcomes) {
-        if (outcome.probe.status === 'supported') supported += 1;
-        if (outcome.probe.status === 'unsupported') unsupported += 1;
-        if (outcome.probe.status === 'inconclusive') inconclusive += 1;
-        if (outcome.probe.status === 'skipped') skipped += 1;
-        if (outcome.touched) {
-          updatedRows += 1;
-        }
-        if (outcome.availabilityChanged) {
-          shouldRebuildRoutes = true;
-        }
-        if (outcome.failed) {
-          failed = true;
-        }
-      }
-
-      results.push({
-        accountId,
-        siteId: context.site.id,
-        status: failed ? 'failed' : 'success',
-        scanned: targets.length,
-        supported,
-        unsupported,
-        inconclusive,
-        skipped,
-        updatedRows,
-        message: failed
-          ? '模型可用性探测完成，存在部分失败'
-          : '模型可用性探测完成',
-      });
-    } finally {
-      releaseProbeAccountLease(accountId);
-    }
-  }
-
-  let rebuiltRoutes = false;
-  if (input.rebuildRoutes !== false && shouldRebuildRoutes) {
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-    rebuiltRoutes = true;
-  }
-
-  return summarizeProbeResults(results, rebuiltRoutes);
+  const result = await executor.execute({ ...input, concurrency: config.modelAvailabilityProbeConcurrency });
+  if (result.outcome === 'infrastructure_error') throw new ModelAvailabilityProbeBatchError(result);
+  return result;
 }
 
 export function buildModelAvailabilityProbeTaskDedupeKey(accountId?: number | null): string {
@@ -366,6 +221,7 @@ export function queueModelAvailabilityProbeTask(input: {
   accountId?: number;
   title?: string;
 }) {
+  executor.assertAccepting();
   const accountId = Number.isFinite(input.accountId as number) ? Math.trunc(input.accountId as number) : null;
   const title = input.title || (accountId
     ? `探测模型可用性 #${accountId}`
@@ -383,12 +239,19 @@ export function queueModelAvailabilityProbeTask(input: {
         if (!summary) return `${title}已完成`;
         return `${title}完成：探测 ${summary.scanned}，可用 ${summary.supported}，不可用 ${summary.unsupported}，不确定 ${summary.inconclusive}`;
       },
+      warningMessage: (task) => {
+        const { summary } = task.result as ModelAvailabilityProbeExecutionResult;
+        if (summary.failed) return `${title}存在部分失败，已写入 ${summary.updatedRows} 项`;
+        return '';
+      },
       failureMessage: (currentTask) => `${title}失败：${currentTask.error || '未知错误'}`,
     },
-    async () => executeModelAvailabilityProbe({
-      accountId: accountId ?? undefined,
-      rebuildRoutes: true,
-    }),
+    async () => {
+      const result = await executeModelAvailabilityProbe({ accountId: accountId ?? undefined });
+      // 等待接口约定重建失败时整项操作失败，回执单独保留探测和已提交写入的结果。
+      if (result.outcome === 'cancelled' || result.rebuild === 'failed') throw new ModelAvailabilityProbeBatchError(result);
+      return result;
+    },
   );
 }
 
@@ -419,6 +282,11 @@ export function stopModelAvailabilityProbeScheduler() {
     clearInterval(probeSchedulerTimer);
     probeSchedulerTimer = null;
   }
+}
+
+export function shutdownModelAvailabilityProbeService(): Promise<void> {
+  stopModelAvailabilityProbeScheduler();
+  return executor.stop();
 }
 
 export function __resetModelAvailabilityProbeExecutionStateForTests(): void {

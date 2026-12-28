@@ -1731,6 +1731,7 @@ export async function statsRoutes(app: FastifyInstance) {
             jobId: completedTask.id,
             status: completedTask.status,
             message: completedTask.error || "模型可用性探测失败",
+            ...(completedTask.result != null ? { result: completedTask.result } : {}),
           });
         }
         const result =
