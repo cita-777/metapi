@@ -49,10 +49,7 @@ DB_PARITY_SQLITE=false DB_PARITY_MYSQL_URL= DB_PARITY_POSTGRES_URL=<一次性 Po
 npx vitest run --root . test/fixtures/mock-release src/server/services/updateCenter src/server/routes/api/updateCenter scripts/runtime
 ```
 
-命令全部通过后仍记为 `needs a human`，因为有两个已知缺口：
-
-- [mock-release](../../../test/fixtures/mock-release/) 提供了内容被替换、危险条目、缺少校验和、旧包冒充新版本等场景，但还没有接入更新中心的黑盒流程。需要人工核对每个场景是否有服务单测覆盖。
-- `checksums.txt` 里同一个文件名出现两个不同哈希时，`parseChecksums()` 取第一条，没有拒绝。
+命令全部通过后仍需人工核对。安装服务测试覆盖校验和冲突、缺失与内容不符，但替代了远端请求和签名验证。[模拟发布包](../../../test/fixtures/mock-release/)未接入更新中心的黑盒流程，仍需核对归档条目、版本不符等场景是否有对应的服务测试。
 
 容器层面在 AMD64 和 ARM64 上各验证一次：非 root 用户运行、原生 SQLite 可用、匿名卷禁用升级、持久卷在重建后恢复版本。
 
