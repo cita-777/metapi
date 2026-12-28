@@ -120,7 +120,7 @@ export function getOauthSessionSnapshot(sessionId: string) {
 type Transition =
   | { status: 'prepared'; preparedExchange: OAuthProviderExchangeResult }
   | ({ status: 'success' } & Success)
-  | { status: 'error'; error: string; failureCode: FailureCode };
+  | { status: 'error'; error: string; failureCode: FailureCode; accountId?: number };
 
 function transition(state: string, next: Transition) {
   const record = getOauthSession(state);
@@ -147,8 +147,8 @@ export function markOauthSessionSuccess(state: string, { accountId, siteId, iden
   return transition(state, { status: 'success', accountId, siteId, identityRevision });
 }
 
-export function markOauthSessionError(state: string, error: string, failureCode: FailureCode = 'authorization_failed') {
-  return transition(state, { status: 'error', failureCode, error: error.trim() || 'OAuth 授权失败' });
+export function markOauthSessionError(state: string, error: string, failureCode: FailureCode = 'authorization_failed', accountId?: number) {
+  return transition(state, { status: 'error', failureCode, error: error.trim() || 'OAuth 授权失败', accountId });
 }
 
 /** 每位观察者有独立的发送队列。取消只停止观察，不中断已发出的授权请求。 */

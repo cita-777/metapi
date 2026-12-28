@@ -31,6 +31,7 @@ vi.mock('../../services/accountTokenService.js', () => ({
   withAccountTokenSyncLock: (_accountId: number, operation: () => Promise<unknown>) => operation(),
   ensureDefaultTokenForAccount: (...args: unknown[]) => ensureDefaultTokenForAccountMock(...args),
   syncTokensFromUpstream: (...args: unknown[]) => syncTokensFromUpstreamMock(...args),
+  getPreferredAccountToken: async () => null,
 }));
 
 type DbModule = typeof import('../../db/index.js');
@@ -155,6 +156,35 @@ describe('accounts background initialization', () => {
       releaseTokens?.([]);
       await responsePromise.catch(() => undefined);
     }
+  });
+
+  it.each([true, false])('只有打码的 Key 时，任务和事件提示在原连接上恢复（余额已刷新 %s）', async (balance) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Session Site', url: 'http://127.0.0.1:8000', platform: 'new-api',
+    }).returning().get();
+    verifyTokenMock.mockResolvedValue({ tokenType: 'session', apiToken: 'sk-masked-secret***tail' });
+    getApiTokensMock.mockResolvedValue([]);
+    if (balance) refreshBalanceMock.mockResolvedValue({ balance: 1 });
+    else refreshBalanceMock.mockRejectedValue(new Error('balance-secret'));
+    const response = await app.inject({
+      method: 'POST', url: '/api/accounts',
+      payload: { siteId: site.id, accessToken: 'session-secret', skipModelFetch: true },
+    });
+    const { id, jobId } = response.json();
+    const task = await waitForBackgroundTaskToReachTerminalState((taskId) => getBackgroundTask?.(taskId) ?? null, jobId);
+    expect(task).toMatchObject({
+      status: 'succeeded', result: { initialization: { status: 'failed', failedSteps: balance ? ['tokens'] : ['tokens', 'balance'] } },
+      warning: expect.stringContaining('拿到可用 Key 后，请刷新此连接的令牌和模型，无需重新创建'),
+    });
+    expect(task?.message).toBe(task?.warning);
+    expect(task?.message.includes('余额刷新失败')).toBe(!balance);
+    expect(JSON.stringify(task)).not.toContain('secret');
+    await vi.waitFor(async () => {
+      expect(await db.select().from(schema.events).all()).toContainEqual(expect.objectContaining({
+        title: `初始化连接 #${id} 部分完成`, level: 'warning', message: task?.message,
+      }));
+    });
+    expect(await db.select().from(schema.accounts).all()).toMatchObject([{ id, apiToken: null }]);
   });
 
   it('连接已创建但模型发现失败时，后台任务结果带上失败原因', async () => {

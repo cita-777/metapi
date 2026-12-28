@@ -75,6 +75,13 @@ describe('英文词条覆盖', () => {
     expect(translateText('初始化连接 #42 部分完成', 'en')).toMatch(/connection #42.*partially completed/i);
   });
 
+  it('未完成的授权和令牌初始化在英文提示中保留恢复步骤', () => {
+    expect(translateText('OAuth 会话已失效。OAuth 授权未完成，连接 #42 已保留换新后的凭据并停用。请到连接列表启用该连接并刷新模型，无需重新创建', 'en'))
+      .toMatch(/expired.*connection #42.*disabled.*enable.*refresh.*models/i);
+    expect(translateText('连接已保存，但默认令牌未保存。拿到可用 Key 后，请刷新此连接的令牌和模型，无需重新创建\n连接已保存，余额刷新失败（未知错误）', 'en'))
+      .toMatch(/usable key.*refresh.*tokens and models.*\n.*balance refresh failed/i);
+  });
+
   const copy = collectCopy(resolve(sourceRoot, 'main.tsx'));
   const entries = Object.entries({ ...messages, ...sharedMessages });
   const known = new Set(entries.map(([source]) => normalize(source)));

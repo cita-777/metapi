@@ -4,6 +4,7 @@ import { balanceSkipMessages, initialBalanceWarning } from './failureReasonServi
 import { refreshBalance } from './balanceService.js';
 import {
   ensureDefaultTokenForAccount,
+  getPreferredAccountToken,
   syncTokensFromUpstream,
   withAccountTokenSyncLock,
   type NewAccountTokenOptions,
@@ -80,10 +81,11 @@ export async function convergeAccountMutation(input: {
     }
   };
 
+  const maskedDefault = isMaskedTokenValue(preferredApiToken);
   let defaultTokenSaveCompleted = false;
   const ensurePreferredToken = async () => {
     // 打码占位不能保存为默认令牌，也不能把它的空结果当成有意保留停用选择。
-    if (!preferredApiToken?.trim() || isMaskedTokenValue(preferredApiToken)) return;
+    if (!preferredApiToken?.trim() || maskedDefault) return;
     await runStep('ensureDefaultTokenForAccount', async () => {
       const id = await ensureDefaultTokenForAccount(input.accountId, preferredApiToken, defaultTokenOptions);
       // 保留用户停用选择时允许返回 null，之后的同步也可能另选默认令牌。
@@ -153,9 +155,19 @@ export async function convergeAccountMutation(input: {
     }
   }
 
+  // 站点只给了占位时，同步、模型发现或用户手动补全都可能已经提供了可用令牌。
+  // 如果完整令牌写入抛错，即使后来选出了其他令牌也要报告原错误。
+  if (maskedDefault) {
+    const fallback = await runStep('getPreferredAccountToken', () => getPreferredAccountToken(input.accountId));
+    result.defaultTokenId = fallback?.token.trim()
+      && (expectedIdentityRevision === undefined || fallback.accountIdentityRevision === expectedIdentityRevision)
+      ? fallback.id : null;
+  }
   return {
     ...result,
-    defaultTokenSaveFailed: Boolean(preferredApiToken?.trim()) && !defaultTokenSaveCompleted,
+    defaultTokenSaveFailed: maskedDefault
+      ? result.defaultTokenId === null
+      : Boolean(preferredApiToken?.trim()) && !defaultTokenSaveCompleted,
     ...(balanceWarning && { balanceWarning }),
   };
 }

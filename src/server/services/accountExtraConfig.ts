@@ -1,5 +1,6 @@
 import { BALANCE_CNY_PER_USD, type BalanceConversion } from '../../shared/officialBalance.js';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { asNonEmptyString, isNonEmptyString, isRecord, parseRecordOrEmpty } from '../shared/values.js';
 import { parsePositiveInteger } from '../shared/numbers.js';
 import { parseTimestampOrIsoDateTime } from '../shared/dateTime.js';
@@ -321,6 +322,20 @@ export function mergeAccountExtraConfig(
     ...patch,
   };
   return JSON.stringify(merged);
+}
+
+// 用户可能确认与授权暂存值相同的地址或开关。只给明确保存的字段换标记，
+// 与设置一起提交，其他进程回滚授权时也能区分用户确认与沿用暂存值。
+export function mergeSavedOauthProxySettings(
+  extraConfig: ExtraConfigInput,
+  patch: { proxyUrl?: string | null; useSystemProxy?: boolean },
+) {
+  const writeId = randomUUID();
+  return mergeAccountExtraConfig(extraConfig, {
+    ...patch,
+    ...('proxyUrl' in patch && { proxyUrlWriteId: writeId }),
+    ...('useSystemProxy' in patch && { useSystemProxyWriteId: writeId }),
+  });
 }
 
 export function getAutoReloginConfig(extraConfig?: ExtraConfigInput): {

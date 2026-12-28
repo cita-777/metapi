@@ -145,7 +145,11 @@ async function initializeAccountInBackground({
     tokenSyncFailed: tokenSyncFailed || convergence.defaultTokenSaveFailed
       || (fetchedUpstreamTokens.length > 0 && !convergence.tokenSync),
   });
-  return { ...summary, initialization, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning) };
+  return {
+    ...summary, initialization,
+    ...(convergence.defaultTokenSaveFailed && { defaultTokenSaveFailed: true }),
+    ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning),
+  };
 }
 
 function buildQueuedAccountInitializationMessage(
@@ -330,7 +334,10 @@ async function createManualAccountWithProxy({
           successMessage: () => `${taskTitle}已完成`,
           warningMessage: ({ result }) => {
             const receipt = result as Awaited<ReturnType<typeof initializeAccountInBackground>>;
-            return receipt.coverageRefresh?.balance?.error ?? '';
+            return [
+              receipt.defaultTokenSaveFailed && '连接已保存，但默认令牌未保存。拿到可用 Key 后，请刷新此连接的令牌和模型，无需重新创建',
+              receipt.coverageRefresh?.balance?.error,
+            ].filter(Boolean).join('\n');
           },
           failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || '未知错误'}`,
         },

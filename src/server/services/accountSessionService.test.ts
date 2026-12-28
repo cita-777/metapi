@@ -181,6 +181,7 @@ describe('管理端会话保存与初始化', () => {
       expect(report).toMatchObject({
         accountId: saved.accountId, refreshedBalance: true, initialization: { status: 'failed', failedSteps: ['tokens'] },
       });
+      expect(mocks.queue.mock.calls[0][0].warningMessage({ result: report })).toContain('默认令牌未保存');
       expect(JSON.stringify([saved, report])).not.toContain('secret');
       expect(mocks.models).not.toHaveBeenCalled();
       expect(mocks.rebuild).not.toHaveBeenCalled();
@@ -203,6 +204,27 @@ describe('管理端会话保存与初始化', () => {
     expect(await db.select().from(schema.accountTokens).all()).toEqual([]);
   });
 
+  it.each(['同步取得', '已有可用', '已停用', '其他代次', '空白值'] as const)('默认令牌打码时，只认当前身份可用的完整令牌（%s）', async (kind) => {
+    const { db, schema } = database;
+    mocks.balance.mockResolvedValueOnce({ balance: 1 });
+    const saved = await accounts.createAccount({ ...createBody(), apiToken: 'sk-fixture***tail', skipModelFetch: true });
+    if (kind === '同步取得') {
+      mocks.getApiTokens.mockResolvedValueOnce([{ name: 'default', key: 'full-secret', enabled: true }]);
+    } else {
+      await db.insert(schema.accountTokens).values({
+        accountId: saved.accountId, name: 'saved', token: kind === '空白值' ? ' ' : 'full-secret', enabled: kind !== '已停用',
+        accountIdentityRevision: kind === '其他代次' ? 2 : 1,
+      }).run();
+    }
+    const [options, initialize] = mocks.queue.mock.calls[0];
+    const result = await initialize();
+    const usable = kind === '同步取得' || kind === '已有可用';
+    expect(result.initialization).toEqual(usable ? { status: 'completed' } : { status: 'failed', failedSteps: ['tokens'] });
+    expect(options.warningMessage({ result })).toEqual(usable ? '' : expect.stringContaining('默认令牌未保存'));
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled: kind !== '已停用' }]);
+  });
+
   it('停用换绑时，站点只返回掩码也会报告令牌失败，不把占位写成账号默认 Key', async () => {
     const { db, schema } = database;
     const account = await fixture('disabled');
@@ -223,7 +245,10 @@ describe('管理端会话保存与初始化', () => {
     const disabled = await db.insert(schema.accountTokens).values({
       accountId: saved.accountId, name: 'user-disabled', token: apiToken, enabled: false,
     }).returning().get();
-    expect(await mocks.queue.mock.calls[0][1]()).toMatchObject({ initialization: { status: 'completed' } });
+    const [options, initialize] = mocks.queue.mock.calls[0];
+    const result = await initialize();
+    expect(result).toMatchObject({ initialization: { status: 'completed' } });
+    expect(options.warningMessage({ result })).toBe('');
     expect(await db.select().from(schema.accountTokens).all()).toEqual([disabled]);
   });
 

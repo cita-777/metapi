@@ -17,6 +17,7 @@ import {
   getSub2ApiAuthFromExtraConfig,
   hasOauthProvider,
   mergeAccountExtraConfig,
+  mergeSavedOauthProxySettings,
   normalizeCredentialMode as normalizeCredentialModeInput,
   type AccountCredentialMode,
   resolveProxyUrlFromExtraConfig,
@@ -873,7 +874,8 @@ export async function accountsRoutes(app: FastifyInstance) {
         if (present && !valid) {
           return reply.code(400).send({ message: "代理地址格式无效" });
         }
-        updates.extraConfig = mergeAccountExtraConfig(baseExtraConfig, {
+        const saveProxy = hasOauthProvider(account) ? mergeSavedOauthProxySettings : mergeAccountExtraConfig;
+        updates.extraConfig = saveProxy(baseExtraConfig, {
           proxyUrl: normalizedProxy ?? undefined,
         });
       }

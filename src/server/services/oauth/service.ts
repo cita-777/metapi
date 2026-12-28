@@ -15,6 +15,7 @@ import {
   getProxyUrlFromExtraConfig,
   getUseSystemProxyFromExtraConfig,
   mergeAccountExtraConfig,
+  mergeSavedOauthProxySettings,
   resolveProxyUrlFromExtraConfig,
 } from '../accountExtraConfig.js';
 import { MODEL_DISCOVERY_TIMEOUT_MS, refreshModelsForAccount, runCodexPostRefreshProbe } from '../modelService.js';
@@ -356,9 +357,17 @@ function bindingFingerprint(account: OauthAccount) {
   ])).digest('hex');
 }
 
+class InvalidOauthSessionError extends AccountUpdateConflictError {}
+
+class RetainedOauthConnectionError extends Error {
+  constructor(readonly accountId: number, readonly created: boolean, readonly sessionInvalid: boolean) {
+    super('OAuth 授权失败');
+  }
+}
+
 function assertSessionCurrent(session: OAuthSessionRecord | undefined, status: 'pending' | 'prepared' = 'pending') {
   if (session && (getOauthSession(session.state) !== session || session.status !== status)) {
-    throw new ResourceIdentityError(409, 'OAuth 会话已失效或已处理');
+    throw new InvalidOauthSessionError('OAuth 会话已失效或已处理');
   }
 }
 
@@ -415,10 +424,11 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
     : input.previousAccount;
   // 代理设置可以在同一身份代次单独修改。与本次最初写入的值比较，激活时读回的行可能已包含用户的新选择。
   const staged = parseRecordOrEmpty(input.stagedConfig);
-  const { proxyUrl, useSystemProxy } = parseRecordOrEmpty(input.latest.extraConfig);
+  const { proxyUrl, useSystemProxy, proxyUrlWriteId, useSystemProxyWriteId } = parseRecordOrEmpty(input.latest.extraConfig);
   const proxyPatch = {
-    ...(proxyUrl !== staged.proxyUrl && { proxyUrl }),
-    ...(useSystemProxy !== staged.useSystemProxy && { useSystemProxy }),
+    ...((proxyUrl !== staged.proxyUrl || proxyUrlWriteId !== staged.proxyUrlWriteId) && { proxyUrl, proxyUrlWriteId }),
+    ...((useSystemProxy !== staged.useSystemProxy || useSystemProxyWriteId !== staged.useSystemProxyWriteId)
+      && { useSystemProxy, useSystemProxyWriteId }),
   };
   const proxyChanged = Object.keys(proxyPatch).length > 0;
   const restoredRevision = previousAccount.identityRevision === identityRevision ? identityRevision : identityRevision + 1;
@@ -674,9 +684,21 @@ async function activatePersistedOauthAccount(input: OauthActivation) {
     // 事务提交后即使路由还在重建，迟到的换新也应写回已恢复的连接。
     attempt.staged = false;
     if (restored && isCurrent()) restoredOauthRevisionByAccountId.set(id, restored);
-    await routeRefreshWorkflow.rebuildRoutesOnly();
-    if (credentials.renewed && !isOauthIdentityError(error)) {
-      const reason = discoveryError || (input.imported ? 'OAuth 导入失败' : 'OAuth 授权失败');
+    // 只有持锁回滚成功后才能告知用户保留了哪一个连接。回调不能把模型发现错误拼进恢复提示。
+    const sessionInvalid = error instanceof InvalidOauthSessionError;
+    const retained = input.session && credentials.renewed && (sessionInvalid || !isOauthIdentityError(error));
+    try {
+      await routeRefreshWorkflow.rebuildRoutesOnly();
+    } catch (rebuildError) {
+      if (!retained) throw rebuildError;
+      console.warn(`[OAuth] 连接 #${id} 回滚后重建路由失败`);
+    }
+    if (retained) {
+      assertCurrent();
+      throw new RetainedOauthConnectionError(id, !previousAccount, sessionInvalid);
+    }
+    if (input.imported && credentials.renewed && !isOauthIdentityError(error)) {
+      const reason = discoveryError || 'OAuth 导入失败';
       throw new Error(!previousAccount
         ? `${reason}。已保存换新后的凭据，连接已停用，请检查后启用连接并刷新模型`
         : `${reason}。已保存换新后的凭据，原连接的设置和模型保持不变`);
@@ -1093,7 +1115,8 @@ export async function handleOauthCallback(input: {
   } catch (error) {
     const conflict = isOauthIdentityError(error) && error.statusCode === 409;
     const failure = publicCallbackFailure(error);
-    markOauthSessionError(input.state, failure.message, conflict ? 'identity_conflict' : 'authorization_failed');
+    markOauthSessionError(input.state, failure.message, conflict ? 'identity_conflict' : 'authorization_failed',
+      error instanceof RetainedOauthConnectionError ? error.accountId : undefined);
     throw failure;
   } finally {
     session.exchangeInFlight = false;
@@ -1102,6 +1125,12 @@ export async function handleOauthCallback(input: {
 
 // 旧手动回调仍要显示可操作的本地诊断。永远不透传任意上游错误或请求参数。
 function publicCallbackFailure(error: unknown) {
+  if (error instanceof RetainedOauthConnectionError) {
+    const message = error.created
+      ? `OAuth 授权未完成，连接 #${error.accountId} 已保留换新后的凭据并停用。请到连接列表启用该连接并刷新模型，无需重新创建`
+      : `OAuth 授权未完成，连接 #${error.accountId} 已保留换新后的凭据，原有设置和模型已恢复`;
+    return error.sessionInvalid ? new ResourceIdentityError(409, `OAuth 会话已失效。${message}`) : new Error(message);
+  }
   if (isOauthIdentityError(error)) return error;
   if (error instanceof Error && (
     /^(?:Codex|Claude|Antigravity) 令牌交换失败（HTTP \d{3}）$/.test(error.message)
@@ -1457,7 +1486,7 @@ export async function updateOauthConnectionProxySettings(input: {
   }
 
   const extraConfig = await withAccountIdentityTransaction(account.id, account.identityRevision, async (database, latest) => {
-    const merged = mergeAccountExtraConfig(latest.extraConfig, {
+    const merged = mergeSavedOauthProxySettings(latest.extraConfig, {
       ...(input.proxyUrl !== undefined ? { proxyUrl: input.proxyUrl } : {}),
       ...(input.useSystemProxy !== undefined ? { useSystemProxy: input.useSystemProxy } : {}),
     });
