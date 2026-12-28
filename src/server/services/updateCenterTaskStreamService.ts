@@ -1,10 +1,12 @@
 import type { EventEmitter } from 'node:events';
-import { getBackgroundTask, subscribeToBackgroundTaskLogs, type BackgroundTask } from './backgroundTaskService.js';
+import { subscribeToBackgroundTask, type BackgroundTask } from './backgroundTaskService.js';
+import { BACKGROUND_TASK_LOG_LIMIT, isTerminalBackgroundTask, type BackgroundTaskLogEntry } from './shared/backgroundTaskEvents.js';
 
 export type SseRawResponse = NodeJS.WritableStream & {
   writableEnded?: boolean;
   destroyed?: boolean;
   closed?: boolean;
+  writableNeedDrain?: boolean;
 };
 
 function isSseResponseClosed(raw: SseRawResponse): boolean {
@@ -20,8 +22,8 @@ export function writeSseEvent(
   try {
     reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     return true;
-  } catch (error) {
-    console.warn('[UpdateCenter] 任务事件流写入失败', error);
+  } catch {
+    console.warn('[UpdateCenter] 任务事件流写入失败');
     return false;
   }
 }
@@ -30,71 +32,52 @@ function endSseResponse(raw: SseRawResponse): void {
   if (isSseResponseClosed(raw)) return;
   try {
     raw.end();
-  } catch (error) {
-    console.warn('[UpdateCenter] 任务事件流关闭失败', error);
+  } catch {
+    console.warn('[UpdateCenter] 任务事件流关闭失败');
   }
 }
 
-function isTerminalTask(status: string): boolean {
-  return status !== 'pending' && status !== 'running';
-}
-
-export function streamUpdateCenterTask(taskId: string, task: BackgroundTask, request: EventEmitter, raw: SseRawResponse): void {
-  let streamClosed = false;
-  let interval: ReturnType<typeof setInterval> | null = null;
-  let unsubscribe: (() => void) | null = null;
-
-  function cleanupStream(): void {
-    if (interval) {
-      clearInterval(interval);
-      interval = null;
-    }
-    if (unsubscribe) {
-      unsubscribe();
-      unsubscribe = null;
-    }
-    request.off('close', onClientClosed);
-    raw.off('close', onClientClosed);
-  }
-
-  function onClientClosed(): void {
-    streamClosed = true;
-    cleanupStream();
-  }
-
-  request.on('close', onClientClosed);
-  raw.on('close', onClientClosed);
-
-  const writeDone = () => {
-    if (streamClosed) return;
-    streamClosed = true;
-    const latest = getBackgroundTask(taskId);
-    cleanupStream();
-    if (writeSseEvent({ raw }, 'done', { status: latest?.status || 'unknown' })) {
-      endSseResponse(raw);
+export function streamUpdateCenterTask(taskId: string, _task: BackgroundTask, request: EventEmitter, raw: SseRawResponse): void {
+  if (isSseResponseClosed(raw)) return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pending: BackgroundTaskLogEntry[] = [];
+  const onClientClosed = () => controller.abort();
+  const stopWriting = () => {
+    controller.abort();
+    endSseResponse(raw);
+  };
+  // 普通进度等待 drain。终态最多再交给响应一个日志窗口，随后 end 负责冲刷并关闭。
+  const flush = (finishing = false) => {
+    while (!signal.aborted && pending.length && (finishing || !raw.writableNeedDrain)) {
+      if (!writeSseEvent({ raw }, 'log', pending.shift())) return stopWriting();
     }
   };
-  for (const entry of task.logs) {
-    if (!writeSseEvent({ raw }, 'log', entry)) {
-      onClientClosed();
-      return;
-    }
-  }
-  if (isTerminalTask(task.status)) {
-    writeDone();
-    return;
-  }
+  request.on('close', onClientClosed);
+  raw.on('close', onClientClosed);
+  raw.on('error', onClientClosed);
+  raw.on('drain', flush);
 
-  unsubscribe = subscribeToBackgroundTaskLogs(taskId, (entry) => {
-    if (streamClosed || writeSseEvent({ raw }, 'log', entry)) return;
-    onClientClosed();
-  });
-  interval = setInterval(() => {
-    if (streamClosed) return;
-    const latest = getBackgroundTask(taskId);
-    if (!latest || isTerminalTask(latest.status)) {
-      writeDone();
+  // 路由检查存在性后任务可能已更新，回放与实时日志均从订阅取得。
+  subscribeToBackgroundTask(taskId, event => {
+    if (event.type === 'snapshot') {
+      // 慢连接已落后整个窗口时中断读流，不能把缺失的日志当作完整历史发送。
+      if (pending.length + event.logs.length > BACKGROUND_TASK_LOG_LIMIT) return stopWriting();
+      pending.push(...event.logs);
+      const terminal = isTerminalBackgroundTask(event.snapshot.status);
+      flush(terminal);
+      if (!terminal) return;
     }
-  }, 25);
-  interval.unref();
+    const status = event.type === 'snapshot' ? event.snapshot.status : 'unknown';
+    if (!signal.aborted && !writeSseEvent({ raw }, 'done', { status })) stopWriting();
+  }, {
+    signal,
+    onComplete() {
+      request.off('close', onClientClosed);
+      raw.off('close', onClientClosed);
+      raw.off('error', onClientClosed);
+      raw.off('drain', flush);
+      if (!signal.aborted) endSseResponse(raw);
+    },
+  });
 }
