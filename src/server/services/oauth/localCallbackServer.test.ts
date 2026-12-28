@@ -42,6 +42,17 @@ describe('oauth loopback callback server', () => {
     expect(callbackHandler).toHaveBeenCalledTimes(1);
   });
 
+  it('不将存在歧义的提供方回调传给凭据交换流程', async () => {
+    const callbackHandler = vi.fn();
+    const started = await startOAuthLoopbackCallbackServer('codex', { callbackHandler, port: 0 });
+    for (const extra of ['state=other', 'code=other', 'error=denied']) {
+      const response = await fetch(started.origin + started.path + '?state=fixture&code=secret&' + extra);
+      expect(response.status).toBe(400);
+      expect(await response.text()).not.toContain('secret');
+    }
+    expect(callbackHandler).not.toHaveBeenCalled();
+  });
+
   it('本地回调遇到站点变更时返回 409，网页不展示内部错误', async () => {
     const message = '验证期间站点已变更，请重新打开表单';
     const started = await startOAuthLoopbackCallbackServer('codex', {

@@ -7,7 +7,7 @@ import { getRuntimeResponseReader } from '../../proxy-core/executors/types.js';
 import { eq } from 'drizzle-orm';
 import { fetch } from 'undici';
 import { db, schema } from '../../db/index.js';
-import { withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
+import { AccountUpdateConflictError, withAccountIdentityTransaction } from '../accountIdentityTransaction.js';
 import { mergeAccountExtraConfig } from '../accountExtraConfig.js';
 import { runWithSiteApiEndpointPool } from '../siteApiEndpointService.js';
 import { withExplicitProxyRequestInit } from '../siteProxy.js';
@@ -511,9 +511,12 @@ async function readCodexQuota(account: typeof schema.accounts.$inferSelect, oaut
   }
 }
 
-export async function refreshOauthQuotaSnapshot(accountId: number): Promise<OauthQuotaSnapshot> {
+export async function refreshOauthQuotaSnapshot(accountId: number, expectedIdentityRevision?: number): Promise<OauthQuotaSnapshot> {
   const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
   if (!account) throw new Error('没有找到这个 OAuth 连接，请刷新页面');
+  if (expectedIdentityRevision !== undefined && expectedIdentityRevision !== account.identityRevision) {
+    throw new AccountUpdateConflictError('连接身份已变更，请重新读取');
+  }
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth) throw new Error('该连接不是 OAuth 管理账号');
   if (oauth.provider !== 'codex') {

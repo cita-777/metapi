@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
+import { shutdownOauthSessions } from './sessionStore.js';
 import { renderOauthCallbackPage } from './callbackPage.js';
 import { getOAuthProviderDefinition, listOAuthProviderDefinitions } from './providers.js';
 import { handleOauthCallback, isOauthIdentityError } from './service.js';
@@ -94,6 +95,11 @@ async function handleCallbackRequest(
     return;
   }
 
+  const params = requestUrl.searchParams;
+  if (params.getAll('state').length > 1 || params.getAll('code').length + params.getAll('error').length > 1) {
+    respondHtml(request, response, 400);
+    return;
+  }
   try {
     await callbackHandler({
       provider,
@@ -199,6 +205,7 @@ export async function startOAuthLoopbackCallbackServers(
 }
 
 export async function stopOAuthLoopbackCallbackServers(): Promise<void> {
+  shutdownOauthSessions();
   const activeServers = Array.from(servers.entries());
   servers.clear();
   states.clear();

@@ -7,7 +7,11 @@ import type { AccountLoginPayload } from '../contracts/accountsRoutePayloads.js'
 import { selectApiTokenKey } from './platforms/base.js';
 import { getAdapter } from './platforms/index.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
-import { getSub2ApiAuthFromExtraConfig, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserIdFromLogin } from './accountExtraConfig.js';
+import { accountInitializationResult } from './accountInitializationService.js';
+import {
+  getSub2ApiAuthFromExtraConfig, getPlatformUserIdFromExtraConfig, hasOauthProvider, readBoundPlatformUserId,
+  resolveProxyUrlFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserIdFromLogin,
+} from './accountExtraConfig.js';
 import { encryptAccountPassword } from './accountCredentialService.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 import { AccountUpdateConflictError, persistAccountUpdates } from './accountUpdateWorkflow.js';
@@ -47,7 +51,7 @@ function normalizeLoginFailure(
 }
 
 
-export async function loginAndPersistAccount(input: AccountLoginPayload) {
+export async function loginAndPersistAccount(input: AccountLoginPayload & { expectedIdentityRevision?: number }) {
   const { siteId, username, password, accountId: targetAccountId } = input;
   const parsedProxy = parseSiteProxyUrlInput(input.proxyUrl);
   if (!parsedProxy.valid) throw new AccountLoginError(400, '代理地址无效');
@@ -64,7 +68,10 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     .where(and(eq(schema.accounts.id, targetAccountId), eq(schema.accounts.siteId, siteId))).get();
   if (targetAccountId !== undefined && !target) throw new AccountLoginError(404, '重绑目标账号不存在或不属于所选站点');
 
-  const proxyUrl = parsedProxy.present ? parsedProxy.proxyUrl : getProxyUrlFromExtraConfig(target?.extraConfig);
+  if (input.expectedIdentityRevision !== undefined && target?.identityRevision !== input.expectedIdentityRevision) {
+    throw new AccountLoginError(409, '连接身份已变更，请重新读取并验证');
+  }
+  const proxyUrl = parsedProxy.present ? parsedProxy.proxyUrl : resolveProxyUrlFromExtraConfig(target?.extraConfig);
 
   // Get platform adapter
   const adapter = getAdapter(site.platform);
@@ -91,35 +98,6 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     username,
   );
 
-  // Auto-fetch API token(s)
-  let apiToken: string | null = null;
-  let apiTokens: Array<{
-    name?: string | null;
-    key?: string | null;
-    enabled?: boolean | null;
-  }> = [];
-  try {
-    apiToken = await withAccountProxyOverride(proxyUrl, () => adapter.getApiToken(
-      site.url,
-      accessToken,
-      guessedPlatformUserId,
-    ));
-  } catch (error) {
-    console.warn(`[AccountLogin] 读取站点 #${siteId} 的默认令牌失败`, error instanceof Error ? error.name : typeof error);
-  }
-  try {
-    apiTokens = await withAccountProxyOverride(proxyUrl, () => adapter.getApiTokens(
-      site.url,
-      accessToken,
-      guessedPlatformUserId,
-    ));
-  } catch (error) {
-    console.warn(`[AccountLogin] 读取站点 #${siteId} 的令牌列表失败`, error instanceof Error ? error.name : typeof error);
-  }
-
-  const preferredApiToken = apiTokens.length
-    ? selectApiTokenKey(apiTokens)
-    : selectApiTokenKey([{ key: apiToken }]);
   // Accounts created before password login existed may store the numeric
   // site user id as their username, so fall back to a platformUserId match
   // before creating a duplicate row for the same site user.
@@ -146,10 +124,43 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     );
   }
 
-  if (target && loginResult.platformUserId) {
-    const knownId = getPlatformUserIdFromExtraConfig(target.extraConfig);
-    if (knownId && knownId !== loginResult.platformUserId) throw new AccountLoginError(409, '登录身份与重绑目标不一致');
+  const boundUserId = readBoundPlatformUserId(existing?.extraConfig);
+  if (hasOauthProvider(existing) || boundUserId === null || (boundUserId !== undefined && loginResult.platformUserId !== undefined
+    && boundUserId !== loginResult.platformUserId)) {
+    throw new AccountLoginError(409, '登录身份与重绑目标不一致');
   }
+  const platformUserId = boundUserId ?? guessedPlatformUserId;
+  // Auto-fetch API token(s)
+  let tokenSyncFailed = false;
+  let apiToken: string | null = null;
+  let apiTokens: Array<{
+    name?: string | null;
+    key?: string | null;
+    enabled?: boolean | null;
+  }> = [];
+  try {
+    apiToken = await withAccountProxyOverride(proxyUrl, () => adapter.getApiToken(
+      site.url,
+      accessToken,
+      platformUserId,
+    ));
+  } catch (error) {
+    console.warn(`[AccountLogin] 读取站点 #${siteId} 的默认令牌失败`, error instanceof Error ? error.name : typeof error);
+  }
+  try {
+    apiTokens = await withAccountProxyOverride(proxyUrl, () => adapter.getApiTokens(
+      site.url,
+      accessToken,
+      platformUserId,
+    ));
+  } catch (error) {
+    tokenSyncFailed = true;
+    console.warn(`[AccountLogin] 读取站点 #${siteId} 的令牌列表失败`, error instanceof Error ? error.name : typeof error);
+  }
+
+  const preferredApiToken = apiTokens.length
+    ? selectApiTokenKey(apiTokens)
+    : selectApiTokenKey([{ key: apiToken }]);
   const extraConfigPatch: Record<string, unknown> = {
     credentialMode: "session",
     ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
@@ -161,8 +172,8 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     },
   };
   if (parsedProxy.present) extraConfigPatch.proxyUrl = parsedProxy.proxyUrl ?? undefined;
-  if (guessedPlatformUserId) {
-    extraConfigPatch.platformUserId = guessedPlatformUserId;
+  if (platformUserId) {
+    extraConfigPatch.platformUserId = platformUserId;
   }
   // Session logins that hand out a refresh token let the managed refresh
   // scheduler renew the access token instead of expiring the account.
@@ -195,7 +206,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
         expectedAccount: existing,
         expectedSite: site,
         expectedIdentityRevision: existing.identityRevision,
-        verifiedPlatformUserId: guessedPlatformUserId,
+        verifiedPlatformUserId: platformUserId,
         refreshModels: false,
         updates: {
           accessToken,
@@ -243,6 +254,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     defaultTokenSource: "sync",
     upstreamTokens: apiTokens,
     refreshBalance: true,
+    initializing: true,
     refreshModels: true,
     rebuildRoutes: true,
     continueOnError: true,
@@ -261,5 +273,9 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     tokenCount: apiTokens.length,
     reusedAccount: !!existing,
     modelRefreshResult: convergence.modelRefreshResult,
+    initialization: accountInitializationResult(convergence, {
+      balance: true, models: true,
+      tokenSyncFailed: tokenSyncFailed || convergence.defaultTokenSaveFailed || (apiTokens.length > 0 && !convergence.tokenSync),
+    }),
   };
 }

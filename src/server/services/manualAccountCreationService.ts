@@ -10,6 +10,7 @@ import { withTimeout } from '../shared/async.js';
 import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { and, eq } from 'drizzle-orm';
+import type { AccountInitialization } from '../../shared/adminAccountSchemas.js';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
@@ -22,6 +23,7 @@ import {
 import { API_KEY_REJECTED_MESSAGE, isApiKeyRejected } from './apiKeyRejection.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { type AccountCreatePayload } from '../contracts/accountsRoutePayloads.js';
+import { accountInitializationResult } from './accountInitializationService.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import { projectCoverageRefresh } from './managementResourceProjection.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
@@ -44,6 +46,7 @@ export type CreateManualAccountParams = {
   adapter: NonNullable<ReturnType<typeof getAdapter>>;
   credentialMode: AccountCredentialMode;
   rawAccessToken: string;
+  expectedPlatformUserId?: number;
   usernameOverride?: string;
 };
 
@@ -53,6 +56,7 @@ export type CreateManualAccountResult = {
   modelCount: number;
   apiTokenFound: boolean;
   usernameDetected: boolean;
+  initialization: AccountInitialization;
   queued: boolean;
   jobId?: string;
   message?: string;
@@ -101,17 +105,20 @@ async function initializeAccountInBackground({
   };
 
   let fetchedUpstreamTokens: Array<{ name?: string | null; key?: string | null; enabled?: boolean | null; tokenGroup?: string | null }> = [];
+  let tokenSyncFailed = false;
   const managed = usesManagementKey(site.platform);
   if (!managed && tokenType === 'session' && accessToken) {
     try {
       fetchedUpstreamTokens = await adapter.getApiTokens(site.url, accessToken, platformUserId);
       summary.syncedTokenCount = fetchedUpstreamTokens.length;
     } catch (error) {
+      tokenSyncFailed = true;
       console.warn(`[AccountInit] 账号 #${accountId} 的令牌列表读取失败`, error instanceof Error ? error.name : typeof error);
     }
   }
 
   const refreshRequested = skipModelFetch !== true;
+  const balance = tokenType === 'session' || resolveApiKeyBalanceSource(adapter, site.url) !== null;
   const convergence = await convergeAccountMutation({
     accountId,
     expectedIdentityRevision,
@@ -120,7 +127,7 @@ async function initializeAccountInBackground({
     ensurePreferredTokenBeforeSync: tokenType === 'session',
     upstreamTokens: fetchedUpstreamTokens,
     initializing: true,
-    refreshBalance: tokenType === 'session' || resolveApiKeyBalanceSource(adapter, site.url) !== null,
+    refreshBalance: balance,
     refreshModels: refreshRequested,
     rebuildRoutes: refreshRequested,
     continueOnError: true,
@@ -132,7 +139,12 @@ async function initializeAccountInBackground({
   const rebuild = refreshRequested && !convergence.rebuiltRoutes
     ? { success: false as const, error: managed && tokenType === 'session' && apiToken ? modelKeyRebuildWarning : '重建路由失败' }
     : null;
-  return { ...summary, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning) };
+  const initialization = accountInitializationResult(convergence, {
+    balance, models: refreshRequested,
+    tokenSyncFailed: tokenSyncFailed || convergence.defaultTokenSaveFailed
+      || (fetchedUpstreamTokens.length > 0 && !convergence.tokenSync),
+  });
+  return { ...summary, initialization, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning) };
 }
 
 function buildQueuedAccountInitializationMessage(
@@ -172,6 +184,7 @@ async function createManualAccountWithProxy({
   credentialMode,
   rawAccessToken,
   usernameOverride,
+  expectedPlatformUserId,
 }: CreateManualAccountParams, proxyUrl: string | null, creation?: ModelKeyCreationOptions): Promise<CreateManualAccountResult> {
   let username = typeof usernameOverride === 'string'
     ? usernameOverride.trim()
@@ -224,7 +237,7 @@ async function createManualAccountWithProxy({
       if (!apiToken) apiToken = rawAccessToken;
     }
   } else {
-    const verifyResult = await prepareAccountTokenVerification(site, adapter, rawAccessToken, body.platformUserId).verify();
+    const verifyResult = await prepareAccountTokenVerification(site, adapter, rawAccessToken, body.platformUserId, expectedPlatformUserId).verify();
     tokenType = verifyResult.tokenType;
     verifiedPlatformUserId = verifyResult.platformUserId;
     if (tokenType === 'unknown') {
@@ -300,54 +313,60 @@ async function createManualAccountWithProxy({
   });
   if (created) apiToken = created.token.token;
   const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || resolveApiKeyBalanceSource(adapter, site.url) !== null;
-  let queuedTaskId: string | undefined;
+  let initialization: AccountInitialization = { status: 'skipped' };
   let queuedMessage: string | undefined;
   if (shouldQueueInitialization) {
     const taskTitle = `初始化连接 #${result.id}`;
-    const { task } = startBackgroundTask(
-      {
-        type: 'account-init',
-        title: taskTitle,
-        dedupeKey: `account-init-${result.id}`,
-        notifyOnFailure: true,
-        successMessage: () => `${taskTitle}已完成`,
-        warningMessage: ({ result }) => {
-          const receipt = result as Awaited<ReturnType<typeof initializeAccountInBackground>>;
-          return receipt.coverageRefresh?.balance?.error ?? '';
+    try {
+      const { task, reused } = startBackgroundTask(
+        {
+          type: 'account-init',
+          title: taskTitle,
+          dedupeKey: `account-init-${result.id}`,
+          notifyOnFailure: true,
+          successMessage: () => `${taskTitle}已完成`,
+          warningMessage: ({ result }) => {
+            const receipt = result as Awaited<ReturnType<typeof initializeAccountInBackground>>;
+            return receipt.coverageRefresh?.balance?.error ?? '';
+          },
+          failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || '未知错误'}`,
         },
-        failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || '未知错误'}`,
-      },
-      async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({
-        accountId: result.id,
-        expectedIdentityRevision: result.identityRevision,
-        site,
-        adapter,
-        tokenType,
-        accessToken,
-        apiToken,
-        platformUserId: resolvedPlatformUserId,
-        skipModelFetch: body.skipModelFetch || (managed && !apiToken),
-      })),
-    );
-    queuedTaskId = task.id;
-    queuedMessage = managed
-      ? apiToken ? '连接已保存，正在刷新余额和模型' : '还没有可用于转发的模型 Key，请到令牌页新建或粘贴'
-      : buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
+        async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({
+          accountId: result.id,
+          expectedIdentityRevision: result.identityRevision,
+          site,
+          adapter,
+          tokenType,
+          accessToken,
+          apiToken,
+          platformUserId: resolvedPlatformUserId,
+          skipModelFetch: body.skipModelFetch || (managed && !apiToken),
+        })),
+      );
+      initialization = { status: 'queued', taskId: task.id, reused: reused === true };
+      queuedMessage = managed
+        ? apiToken ? '连接已保存，正在刷新余额和模型' : '还没有可用于转发的模型 Key，请到令牌页新建或粘贴'
+        : buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
+    } catch {
+      // 账号事务已经提交，队列异常不能引导调用方再次创建账号或上游 Key。
+      initialization = { status: 'failed', failedSteps: ['schedule'] };
+      queuedMessage = '连接已保存，但未能启动初始化，请单独刷新';
+    }
   }
 
   const account: typeof schema.accounts.$inferSelect | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, result.id), eq(schema.accounts.identityRevision, result.identityRevision))).get();
   if (!account) {
     throw new Error(created ? 'OpenRouter 已创建模型 Key「metapi」，连接身份随后已变化，请先核对' : '创建账号失败');
   }
-
   return {
     account,
+    initialization,
     tokenType,
     modelCount: verifiedModels.length,
     apiTokenFound: !!apiToken,
     usernameDetected: !!(!body.username && username),
-    queued: !!queuedTaskId,
-    jobId: queuedTaskId,
+    queued: initialization.status === 'queued',
+    jobId: initialization.status === 'queued' ? initialization.taskId : undefined,
     message: queuedMessage,
   };
 }

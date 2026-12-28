@@ -86,8 +86,8 @@ async function postAntigravityToken(
     body: body.toString(),
   }));
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(text || `Antigravity 令牌交换失败（HTTP ${response.status}）`);
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`Antigravity 令牌交换失败（HTTP ${response.status}）`);
   }
   const payload = await response.json() as GoogleOAuthTokenPayload;
   const accessToken = asNonEmptyString(payload.access_token);

@@ -21,6 +21,7 @@ export function prepareAccountTokenVerification(
   adapter: PlatformAdapter,
   token: string,
   platformUserId?: number,
+  expectedPlatformUserId?: number,
 ) {
   const siteAccessToken = usesNewApiAccessToken(site.platform, token);
   const timeoutMs = siteAccessToken ? NEW_API_ACCESS_TOKEN_TIMEOUT_MS : ACCOUNT_VERIFY_TIMEOUT_MS;
@@ -58,6 +59,11 @@ export function prepareAccountTokenVerification(
         if (profileResult === undefined) throw (await diagnose()) ?? error;
       }
       throw error;
+    }
+    // 请求头里的提示值可能是从用户名推断的。只有明确约束的身份才参与比对。
+    if (result?.tokenType === 'session' && expectedPlatformUserId !== undefined
+      && result.platformUserId !== undefined && result.platformUserId !== expectedPlatformUserId) {
+      throw new AccountVerificationError('invalid-user-id');
     }
     if (result?.tokenType === 'unknown' && canDiagnose) {
       if (result.failureReason) throw new AccountVerificationError(result.failureReason);

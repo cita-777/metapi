@@ -1,0 +1,227 @@
+import { z } from 'zod';
+import { oauthSessionIdSchema, oauthSessionSnapshotSchema } from './oauthSession.js';
+
+const id = z.int().positive();
+const count = z.int().nonnegative();
+const text = z.string().trim().min(1);
+const httpUrl = z.url({ protocol: /^https?$/ }).max(8192).refine((value) => {
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password;
+  } catch {
+    return false;
+  }
+});
+const proxyUrl = z.url({ protocol: /^(?:https?|socks(?:4a?|5h?)?)$/ }).nullable().optional();
+const status = z.enum(['active', 'disabled']);
+const accountStatus = z.enum(['active', 'disabled', 'expired']);
+const credentialMode = z.enum(['auto', 'apikey', 'session']);
+const probeScope = z.enum(['single', 'all']);
+const idParams = z.strictObject({ id });
+const accountParams = z.strictObject({ accountId: id });
+const sessionParams = z.strictObject({ sessionId: oauthSessionIdSchema });
+const empty = z.strictObject({});
+const detectionBase = { detectedAt: text, accountId: id.nullable() };
+const detection = z.union([
+  z.strictObject({ ...detectionBase, state: z.literal('matched'), presetId: text }),
+  z.strictObject({ ...detectionBase, state: z.literal('ambiguous'), candidates: z.array(text) }),
+  z.strictObject({ ...detectionBase, state: z.enum(['unknown', 'needs_login', 'blocked', 'temporary_failure']) }),
+]);
+const siteBase = { id, name: text, url: httpUrl, platform: text, status };
+const siteSettings = {
+  useSystemProxy: z.boolean(), externalCheckinUrl: httpUrl.nullable(), checkinPreset: text,
+  customHeadersOverrideRequestHeaders: z.boolean(), preserveOriginalContent: z.boolean(),
+  isPinned: z.boolean(), sortOrder: count, globalWeight: z.number().positive(), maxConcurrency: count.max(100000),
+  postRefreshProbeEnabled: z.boolean(), postRefreshProbeModel: z.string(),
+  postRefreshProbeScope: probeScope, postRefreshProbeLatencyThresholdMs: count,
+};
+const endpoint = z.strictObject({ url: httpUrl, enabled: z.boolean(), sortOrder: count });
+const siteEdit = z.strictObject({
+  ...siteSettings, name: text, url: httpUrl, platform: text,
+  customHeaders: z.record(text, z.string()).nullable(), proxyUrl,
+  apiEndpoints: z.array(endpoint.partial({ enabled: true, sortOrder: true })).nullable(),
+}).partial();
+const subscriptionSummary = z.strictObject({
+  activeCount: count, totalUsedUsd: z.number(), totalMonthlyLimitUsd: z.number().nullable(),
+  totalRemainingUsd: z.number().nullable(), nextExpiresAt: text.nullable(),
+  planNames: z.array(text), updatedAt: id.nullable(),
+});
+const site = z.strictObject({
+  ...siteBase, ...siteSettings, apiEndpoints: z.array(endpoint.extend({ id })),
+  hasProxy: z.boolean(), hasCustomHeaders: z.boolean(), checkinDetection: detection.nullable(),
+  connectionModes: z.array(z.enum(['apikey', 'session', 'password'])),
+  oauthProvider: text.nullable(), oauthAccountCount: count, accountCount: count,
+  totalBalanceUsd: z.number().nullable(), subscriptionSummary: subscriptionSummary.nullable(),
+});
+const probe = z.strictObject({
+  siteScope: z.enum(['ordinary', 'all']), scope: probeScope,
+  accountId: id.optional(), modelName: text.optional(), latencyThresholdMs: count.optional(),
+});
+const model = z.strictObject({
+  modelName: text, status: z.enum(['supported', 'unsupported', 'inconclusive']),
+  latencyMs: count.nullable(), reason: text.optional(),
+});
+const probeResult = z.strictObject({ scope: probeScope, probed: count, unsupported: count, details: z.array(model) });
+export const siteProbeEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('start'), scope: probeScope, modelsCount: count, modelsToProbe: z.array(text) }),
+  model.extend({ type: z.literal('model'), latencyExceeded: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal('action'), modelName: text, action: z.literal('disabled') }),
+  z.strictObject({ type: z.literal('complete'), result: probeResult }),
+  z.strictObject({ type: z.literal('error'), code: text, message: text }),
+]);
+
+const account = z.strictObject({
+  id, siteId: id, identityRevision: id, status: accountStatus, username: z.string().nullable(),
+  displayName: text, note: z.string(), credentialMode, isPinned: z.boolean(), sortOrder: count,
+  unitCost: z.number().nullable(), oauthProvider: text.nullable(), checkinEnabled: z.boolean(),
+  balanceUsd: z.number().nullable(), balanceUsedUsd: z.number().nullable(), todaySpendUsd: z.number().nullable(),
+  hasModelKey: z.boolean().optional(), modelCount: count, lastBalanceRefresh: text.nullable(),
+  capabilities: z.strictObject({ canCheckin: z.boolean(), canRefreshBalance: z.boolean(), proxyOnly: z.boolean() }),
+  runtimeHealth: z.strictObject({
+    state: z.enum(['healthy', 'unhealthy', 'degraded', 'unknown', 'disabled']),
+    reason: z.string(), checkedAt: text.nullable(),
+  }),
+  site: z.strictObject(siteBase), hasProxy: z.boolean(), platformUserId: id.nullable(),
+});
+const credential = { accessToken: text, platformUserId: id.optional() };
+const verification = { ...credential, siteId: id, credentialMode, proxyUrl };
+const refresh = { refreshToken: text.optional(), tokenExpiresAt: id.optional() };
+export const accountInitializationSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('queued'), taskId: text, reused: z.boolean() }),
+  z.strictObject({ status: z.literal('skipped') }),
+  z.strictObject({ status: z.literal('completed') }),
+  z.strictObject({
+    status: z.literal('failed'),
+    failedSteps: z.array(z.enum(['schedule', 'tokens', 'balance', 'models', 'routes', 'quota'])).min(1),
+  }),
+]);
+const saved = z.strictObject({
+  accountId: id, identityRevision: id, status: accountStatus, initialization: accountInitializationSchema,
+});
+
+const oauthProvider = z.strictObject({
+  provider: text, label: text, platform: text, enabled: z.boolean(), loginType: z.literal('oauth'),
+  requiresProjectId: z.boolean(), supportsDirectAccountRouting: z.boolean(),
+  supportsCloudValidation: z.boolean(), supportsNativeProxy: z.boolean(),
+});
+const oauthProxy = { proxyUrl, useSystemProxy: z.boolean().optional() };
+const started = z.strictObject({
+  sessionId: oauthSessionIdSchema, provider: text, authorizationUrl: httpUrl,
+  instructions: z.strictObject({
+    redirectUri: httpUrl, callbackPort: id.max(65535), callbackPath: text, manualCallbackDelayMs: count,
+    sshTunnelCommand: text.optional(), sshTunnelKeyCommand: text.optional(),
+  }),
+});
+// OAuth 用量窗口是百分比，不能按金额合计。
+const quotaWindow = z.strictObject({
+  supported: z.boolean(), used: z.number().nullish(), remaining: z.number().nullish(),
+  limit: z.number().nullish(), resetAt: text.nullish(),
+});
+const quota = z.strictObject({
+  status: z.enum(['supported', 'unsupported', 'error']), source: z.enum(['official', 'reverse_engineered']),
+  lastSyncAt: text.optional(),
+  subscription: z.strictObject({ planType: text.optional(), activeStart: text.optional(), activeUntil: text.optional() }).optional(),
+  windows: z.strictObject({ fiveHour: quotaWindow, sevenDay: quotaWindow }), lastLimitResetAt: text.optional(),
+});
+const connection = z.strictObject({
+  accountId: id, identityRevision: id, accountStatus, siteId: id, site: z.strictObject(siteBase),
+  provider: text, username: z.string().nullable(), email: text.optional(), accountKey: text.optional(),
+  planType: text.optional(), projectId: text.optional(), modelCount: count, modelsPreview: z.array(text),
+  quota, status: z.enum(['healthy', 'abnormal']), routeChannelCount: count,
+  lastModelSyncAt: text.optional(), modelSyncFailed: z.boolean(),
+  hasProxy: z.boolean(), useSystemProxy: z.boolean(),
+  routeUnit: z.strictObject({
+    kind: z.literal('route_unit'), id, name: text,
+    strategy: z.enum(['round_robin', 'stick_until_unavailable']), memberCount: count,
+  }).nullable(),
+});
+
+// 按 operationId 复用参数位置与成功响应。S09 的 event 是逐帧契约，O07 的 204 没有正文。
+export const adminAccountSchemas = {
+  listSites: { query: empty, response: z.array(site) },
+  getSite: { params: idParams, response: site },
+  listCheckinPresets: {
+    query: empty,
+    response: z.array(z.strictObject({
+      id: text, label: text, platform: text, automationMode: z.enum(['automatic', 'conditional', 'recognize_only']),
+      rewardKind: z.enum(['balance', 'points', 'welfare', 'expiring']),
+    })),
+  },
+  detectSiteCheckin: { params: idParams, response: detection },
+  detectSite: {
+    body: z.strictObject({ url: httpUrl }),
+    response: z.strictObject({ url: httpUrl, platform: text, initializationPresetId: text.optional(), supportsCheckinPresets: z.boolean().optional() }),
+  },
+  createSite: {
+    body: siteEdit.extend({ name: text, url: httpUrl, initializationPresetId: text.optional() }),
+    response: z.strictObject({ id, initializationPresetId: text.nullable(), checkinPreset: text }),
+  },
+  patchSite: {
+    params: idParams,
+    body: z.discriminatedUnion('scope', [
+      siteEdit.extend({ scope: z.literal('ordinary'), status: status.optional() }).refine((value) => Object.keys(value).length > 1),
+      z.strictObject({ scope: z.literal('oauth'), status: z.literal('active') }),
+    ]),
+    response: z.strictObject({ id, status }),
+  },
+  probeSite: { params: idParams, body: probe, response: probeResult },
+  streamSiteProbe: { params: idParams, body: probe, event: siteProbeEventSchema },
+  listAccounts: {
+    query: z.strictObject({ includeOauth: z.boolean().optional(), refresh: z.boolean().optional() }),
+    response: z.strictObject({
+      generatedAt: text, accounts: z.array(account),
+      sites: z.array(z.strictObject({ ...siteBase, oauthAccountCount: count })),
+    }),
+  },
+  verifyAccount: {
+    body: z.strictObject({ ...verification, accountId: id.optional() }),
+    response: z.discriminatedUnion('verified', [
+      z.strictObject({
+        verified: z.literal(true), credentialMode: z.enum(['session', 'apikey']), platformUserId: id.optional(),
+        username: text.optional(), balanceUsd: z.number().nullable().optional(),
+        modelCount: count.optional(), models: z.array(text).optional(),
+      }),
+      z.strictObject({
+        verified: z.literal(false),
+        reason: z.enum(['needs-user-id', 'invalid-user-id', 'invalid-access-token', 'shield-blocked', 'mode-mismatch', 'unverified', 'rate-limited']),
+      }),
+    ]),
+  },
+  createAccount: {
+    body: z.strictObject({
+      ...verification, ...refresh, apiToken: text.optional(), username: text.optional(),
+      displayName: z.string().trim().max(120).optional(), note: z.string().max(2000).optional(),
+      status: status.optional(), checkinEnabled: z.boolean().optional(), skipModelFetch: z.boolean().optional(),
+      isPinned: z.boolean().optional(), sortOrder: count.optional(), unitCost: z.number().nonnegative().nullish(),
+      autoCreateModelKey: z.boolean().optional(), creationId: z.uuid().optional(), limitUsd: z.number().positive().optional(),
+    }),
+    response: saved,
+  },
+  replaceAccountSession: {
+    params: idParams,
+    body: z.strictObject({ ...credential, ...refresh, expectedIdentityRevision: id, status }),
+    response: saved,
+  },
+  listOAuthProviders: {
+    query: empty, response: z.strictObject({
+      defaults: z.strictObject({ systemProxyConfigured: z.boolean() }), providers: z.array(oauthProvider),
+    }),
+  },
+  startOAuthSession: {
+    params: z.strictObject({ provider: text }),
+    body: z.strictObject({ ...oauthProxy, projectId: text.optional(), initialStatus: status.optional() }),
+    response: started,
+  },
+  getOAuthSession: { params: sessionParams, response: oauthSessionSnapshotSchema },
+  submitOAuthCallback: { params: sessionParams, body: z.strictObject({ callbackUrl: httpUrl }), response: oauthSessionSnapshotSchema },
+  listOAuthConnections: {
+    query: z.strictObject({
+      accountId: id.optional(), siteId: id.optional(), beforeId: id.optional(), limit: id.max(200).optional(), offset: count.optional(),
+    }),
+    response: z.strictObject({ items: z.array(connection), total: count, limit: id, offset: count }),
+  },
+  startOAuthRebind: {
+    params: accountParams, body: z.strictObject({ ...oauthProxy, expectedIdentityRevision: id }), response: started,
+  },
+  deleteOAuthConnection: { params: accountParams, body: z.strictObject({ expectedIdentityRevision: id }), response: null },
+};
