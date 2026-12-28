@@ -30,7 +30,7 @@ type ResponsesItemState = {
   id?: string;
   index?: number;
   refusals?: Map<number, ResponsesTextPart>;
-  reasoning?: string;
+  reasoning?: ResponsesTextPart;
   signature?: string;
 };
 
@@ -270,7 +270,7 @@ function parseResponsesReasoning(payload: Record<string, unknown>, context?: Str
     if (asTrimmedString(item.type).toLowerCase() !== 'reasoning') continue;
 
     const state = context ? responsesItemState(context, item.id, item, index) : undefined;
-    const delta = responsesReasoningItemDelta(item, state);
+    const delta = responsesReasoningItemDelta(item, state, context);
     if (delta.reasoningDelta) reasoningParts.push(delta.reasoningDelta);
     reasoningSignature ||= asTrimmedString(delta.reasoningSignature);
   }
@@ -578,7 +578,7 @@ function extractResponsesOutputIndex(payload: Record<string, unknown>, fallback 
   );
 }
 
-// 拒答和签名快照按输出项定位。下标与 ID 可以分帧到达，相同文本的不同项不能相互去重。
+// 拒答、推理和签名快照按输出项定位。下标与 ID 可以分帧到达，相同文本的不同项不能相互去重。
 export function responsesItemState(
   context: StreamTransformContext, itemId: unknown, source: Record<string, unknown>, position?: number,
 ): ResponsesItemState {
@@ -591,7 +591,11 @@ export function responsesItemState(
   if (id && index >= 0 && (!state.id || state.index === undefined)) {
     // ID 和下标分别出现过。配对后按到达顺序还原每个内容块，不能丢掉其中一侧。
     if (indexed && indexed !== state && !indexed.id) {
-      state.reasoning ??= indexed.reasoning;
+      if (indexed.reasoning) {
+        state.reasoning = state.reasoning
+          ? { text: joinResponsesFragments([state.reasoning, indexed.reasoning]) }
+          : indexed.reasoning;
+      }
       state.signature ??= indexed.signature;
       for (const [contentIndex, part] of indexed.refusals ?? []) {
         const parts = state.refusals ??= new Map<number, ResponsesTextPart>();
@@ -599,6 +603,7 @@ export function responsesItemState(
         parts.set(contentIndex, previous ? { text: joinResponsesFragments([previous, part]) } : part);
       }
     }
+    if (state.reasoning) delete state.reasoning.fragments;
     for (const part of state.refusals?.values() ?? []) delete part.fragments;
   }
   if (id) {
@@ -612,25 +617,28 @@ export function responsesItemState(
   return state;
 }
 
-function responsesRefusalDelta(
-  context: StreamTransformContext, state: ResponsesItemState, contentIndex: number, raw: unknown, incremental = false,
+function responsesItemTextDelta(
+  context: StreamTransformContext | undefined, state: ResponsesItemState,
+  contentIndex: number | 'reasoning', raw: unknown, incremental = false,
 ): string {
   if (typeof raw !== 'string' || !raw) return '';
-  const parts = state.refusals ??= new Map<number, ResponsesTextPart>();
-  const part = parts.get(contentIndex) ?? { text: '' };
-  parts.set(contentIndex, part);
+  let part: ResponsesTextPart;
+  if (contentIndex === 'reasoning') {
+    part = state.reasoning ??= { text: '' };
+  } else {
+    const parts = state.refusals ??= new Map<number, ResponsesTextPart>();
+    part = parts.get(contentIndex) ?? { text: '' };
+    parts.set(contentIndex, part);
+  }
   const delta = incremental ? raw : computeNovelResponsesDelta(part.text, raw);
   appendResponsesFragment(context, part, delta, !state.id || state.index === undefined);
   return delta;
 }
 
 export function responsesReasoningItemDelta(
-  item: Record<string, unknown>, state: ResponsesItemState = {},
+  item: Record<string, unknown>, state: ResponsesItemState = {}, context?: StreamTransformContext,
 ): NormalizedStreamEvent {
-  const text = extractResponsesItemText(item);
-  const previous = state.reasoning ?? '';
-  const delta = computeNovelResponsesDelta(previous, text);
-  if (delta) state.reasoning = previous + delta;
+  const delta = responsesItemTextDelta(context, state, 'reasoning', extractResponsesItemText(item));
   const signature = item.encrypted_content;
   const changed = isNonEmptyString(signature) && state.signature !== signature;
   if (changed) state.signature = signature;
@@ -655,7 +663,7 @@ function responsesContentBlocks(
       for (const [index, part] of item.content.entries()) {
         if (!isRecord(part)) continue;
         if (part.type === 'refusal' && typeof part.refusal === 'string') {
-          const text = context ? responsesRefusalDelta(
+          const text = context ? responsesItemTextDelta(
             context, singleItem ?? responsesItemState(context, item.id, item, position), index, part.refusal,
           ) : part.refusal;
           if (text) blocks.push({ type: 'refusal', text });
@@ -717,10 +725,10 @@ export function unboundResponsesTextIndex(indices?: Set<number>, index = -1): nu
 }
 
 function appendResponsesFragment(
-  context: StreamTransformContext, part: ResponsesTextPart, delta: string, unbound: boolean,
+  context: StreamTransformContext | undefined, part: ResponsesTextPart, delta: string, unbound: boolean,
 ) {
   part.text += delta;
-  if (delta && unbound) (part.fragments ??= []).push({ seq: context.nextResponsesTextSeq++, text: delta });
+  if (delta && unbound && context) (part.fragments ??= []).push({ seq: context.nextResponsesTextSeq++, text: delta });
 }
 
 function joinResponsesFragments(parts: ResponsesTextPart[]): string {
@@ -1648,7 +1656,7 @@ function parseUpstreamStreamEvent(
     const raw = incremental ? payload.delta : isRecord(payload.part) ? payload.part.refusal : payload.refusal;
     const state = responsesItemState(context, payload.item_id, payload);
     const contentIndex = typeof payload.content_index === 'number' ? payload.content_index : 0;
-    const refusalDelta = responsesRefusalDelta(context, state, contentIndex, raw, incremental);
+    const refusalDelta = responsesItemTextDelta(context, state, contentIndex, raw, incremental);
     return refusalDelta ? { refusalDelta } : {};
   }
 
@@ -1673,9 +1681,7 @@ function parseUpstreamStreamEvent(
     const done = type === 'response.reasoning_summary_text.done';
     const raw = done ? payload.text : payload.delta;
     const text = typeof raw === 'string' ? raw : readRawMessageText(raw).content;
-    const previous = state.reasoning ?? '';
-    const delta = done ? computeNovelResponsesDelta(previous, text) : text;
-    if (delta) state.reasoning = previous + delta;
+    const delta = responsesItemTextDelta(context, state, 'reasoning', text, !done);
     return { reasoningDelta: delta || undefined };
   }
 
@@ -1712,7 +1718,8 @@ function parseUpstreamStreamEvent(
     const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
     const item = (payload as any).item as Record<string, unknown>;
     if (item.type === 'reasoning') {
-      return responsesReasoningItemDelta(item, responsesItemState(context, item.id ?? payload.item_id, payload));
+      const state = responsesItemState(context, item.id ?? payload.item_id, payload);
+      return responsesReasoningItemDelta(item, state, context);
     }
     const toolCallEvent = buildResponsesToolCallDeltaFromItem(item, outputIndex, context, type === 'response.output_item.done');
     if (toolCallEvent) {

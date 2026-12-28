@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { anthropicMessagesStream } from '../anthropic/messages/streamBridge.js';
+import { openAiChatStream } from '../openai/chat/streamBridge.js';
 import {
   convertClaudeRequestToOpenAiBody,
   createClaudeDownstreamContext,
@@ -406,6 +408,56 @@ describe('chatFormatsCore inline think parsing', () => {
     normalizeUpstreamStreamEvent({ choices: [{ delta: { content: '<th' } }] }, context, 'test');
     const expected = normalizeUpstreamStreamEvent(terminal, createStreamTransformContext('test'), 'test');
     expect(normalizeUpstreamStreamEvent(terminal, context, 'test')).toEqual({ ...expected, contentDelta: '<th' });
+  });
+
+  describe.each([
+    { name: 'Chat', stream: openAiChatStream },
+    { name: 'Messages', stream: anthropicMessagesStream },
+  ])('Responses 推理摘要转为 $name', ({ stream }) => {
+    const id = { item_id: 'rs' };
+    const index = { output_index: 0 };
+    const delta = 'response.reasoning_summary_text.delta';
+    const done = 'response.reasoning_summary_text.done';
+
+    function summaries(frames: object[]) {
+      const context = stream.createContext('test');
+      const downstream = createClaudeDownstreamContext();
+      const lines = frames.flatMap((frame) =>
+        stream.serializeEvent(stream.normalizeEvent(frame, context, 'test'), context, downstream));
+      return pullSseEventsWithDone(lines.join('')).events.map(({ data }) => {
+        const event = JSON.parse(data);
+        return event.choices?.[0].delta.reasoning_content ?? event.delta?.thinking;
+      }).filter(Boolean);
+    }
+
+    it.each([[id, index], [index, id]])('配对时按到达顺序合并 ID 和下标的增量 %#', (first, second) => {
+      expect(summaries([
+        { type: delta, ...first, delta: 'No ' },
+        { type: delta, ...second, delta: 'way' },
+        { type: done, ...id, ...index, text: 'No way' },
+      ])).toEqual(['No ', 'way']);
+    });
+
+    it('终帧配对时保留未绑定的摘要和输出项快照已补发的部分', () => {
+      const item = { type: 'reasoning', summary: [{ type: 'summary_text', text: 'way' }] };
+      expect(summaries([
+        { type: delta, ...id, delta: 'N' },
+        { type: done, ...id, text: 'No ' },
+        { type: 'response.output_item.done', ...index, item },
+        { type: 'response.completed', response: { output: [
+          { ...item, id: 'rs', summary: [{ type: 'summary_text', text: 'No way!' }] },
+        ] } },
+      ])).toEqual(['N', 'o ', 'way', '!']);
+    });
+
+    it('相同前缀的不同推理项各自补差', () => {
+      expect(summaries([
+        { type: delta, ...id, delta: 'No' },
+        { type: delta, ...index, delta: 'No' },
+        { type: done, ...id, output_index: 1, text: 'No.' },
+        { type: done, ...index, item_id: 'other', text: 'No?' },
+      ])).toEqual(['No', 'No', '.', '?']);
+    });
   });
 
   it('treats response.reasoning_summary_text.done as reasoning-only stream output', () => {

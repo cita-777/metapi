@@ -1,4 +1,5 @@
 import { withTimeout } from '../../../shared/async.js';
+import { isNonNegativeNumber } from '../../../shared/numbers.js';
 import { asRecord, asTrimmedString, isRecord, parseJsonSafe } from '../../../shared/values.js';
 import { toAnthropicUsagePayload } from '../../anthropic/messages/usage.js';
 import { anthropicMessagesTransformer } from '../../anthropic/messages/index.js';
@@ -46,8 +47,17 @@ type ChatProxyStreamResult = {
 const CHAT_USAGE_TAIL_MS = 250;
 
 function hasChatUsage(payload: Record<string, unknown>): boolean {
-  const usage = payload.usage ?? asRecord(payload.response)?.usage;
-  return isRecord(usage) && Object.keys(usage).length > 0;
+  // 空明细和耗时等元数据不能截断用量尾窗，显式的零计数则有效。
+  const pending = [payload.usage, asRecord(payload.response)?.usage];
+  while (pending.length) {
+    const usage = pending.pop();
+    if (!isRecord(usage)) continue;
+    for (const [key, value] of Object.entries(usage)) {
+      if (isNonNegativeNumber(value) && /(?:_tokens|Tokens|_token_count|TokenCount)$/.test(key)) return true;
+      if (isRecord(value)) pending.push(value);
+    }
+  }
+  return false;
 }
 
 // 整包转流时，只在上游明确完成后发送单独的 Chat 用量块。

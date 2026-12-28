@@ -289,12 +289,20 @@ describe('Messages 流结束判定', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('允许结束帧的空用量占位，跳过心跳，不向下游写入额外内容', async () => {
+  it.each([
+    { counts: {}, reported: false },
+    { counts: { input_tokens_details: {} }, reported: false },
+    { counts: { total_tokens: null, latency_ms: 1 }, reported: false },
+    { counts: { input_tokens: 0, output_tokens: 0, total_tokens: 0 }, reported: true },
+    { counts: { input_tokens_details: { cached_tokens: 0 } }, reported: true },
+    { counts: { candidatesTokenCount: 1 }, reported: true },
+  ])('结束帧用量 $counts 仅在没有计数时继续接收迟到用量', async ({ counts, reported }) => {
     const { run, parsed, send, writes } = collectTail();
-    send(text + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{}}\n\n'
+    const terminal = { choices: [{ delta: {}, finish_reason: 'stop' }], usage: counts };
+    send(text + 'data: ' + JSON.stringify(terminal) + '\n\n'
       + frame('ping', {}) + chatFrame({ content: 'late' }) + usageFrame);
     expect((await run).status).toBe('completed');
-    expect(parsed.slice(2)).toEqual([usage]);
+    expect(parsed.slice(1)).toEqual(reported ? [terminal] : [terminal, usage]);
     expect(writes.join('')).not.toMatch(/late|ping/);
   });
 
