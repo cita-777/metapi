@@ -1,10 +1,10 @@
 # 🔧 Operations Manual {#🔧-运维手册}
 
-## Data Backup {#数据备份}
+## Data Backups {#数据备份}
 
-### Option 1: Directory backup (SQLite / Desktop, recommended) {#方式一-目录备份-sqlite-desktop-推荐}
+### Method 1: Directory Backup (SQLite / Desktop, Recommended) {#方式一-目录备份-sqlite-desktop-推荐}
 
-If Metapi is currently running on SQLite, the simplest backup method is to back up the data directory directly:
+If you are currently running SQLite, the simplest backup method is to back up the data directory directly:
 
 - Docker / local development: `data/` in the repository
 - Desktop: the `data/` subdirectory under the application user data directory
@@ -18,15 +18,15 @@ cp -r data/ data-backup-$(date +%Y%m%d)/
 ```
 
 Recommendations:
-- Run an automatic backup once per day
-- Retain backups for the last 7–30 days
-- On Desktop, exit the application before backing up
-- If the active database has already been switched to MySQL / Postgres, do not back up only `data/`
+- Back up automatically once a day
+- Keep the most recent 7–30 days
+- Quit the Desktop app before backing up
+- If the active database has been switched to MySQL / Postgres, backing up only `data/` is not sufficient
 - Do not commit backup files to Git
 
-### Option 2: Native database backup (MySQL / PostgreSQL) {#方式二-数据库原生备份-mysql-postgresql}
+### Method 2: Native Database Backups (MySQL / PostgreSQL) {#方式二-数据库原生备份-mysql-postgresql}
 
-If the active database has already been switched to MySQL / Postgres, use the database's own backup tools or cloud snapshots.
+If the active database has been switched to MySQL / Postgres, use the database’s own backup tools or cloud snapshots.
 
 **MySQL backup example:**
 
@@ -48,29 +48,29 @@ pg_dump -h <HOST> -U <USER> -d metapi -F c -f metapi-backup-$(date +%Y%m%d).dump
 0 3 * * * pg_dump -h <HOST> -U <USER> -d metapi -F c -f /path/to/backups/metapi-$(date +\%Y\%m\%d).dump
 ```
 
-**Cloud-managed databases:** RDS, PlanetScale, Neon, and similar services can use the platform's automatic snapshot feature directly.
+**Managed cloud databases:** RDS, PlanetScale, Neon, and others can use their platforms’ automatic snapshot features.
 
 Recommendations:
-- Before upgrading, migrating, or running "Reinitialize System," perform a database-level backup first
-- Back up the active database that Metapi is currently using, not just the local `data/`
-- After restoration, restart Metapi once to confirm it reconnects to the correct active database
-- Retain backups for the last 7–30 days and regularly clean up expired files
+- Make a database-level backup before upgrading, migrating, or running “Reinitialize System”
+- Back up the active database Metapi is using, not just the local `data/`
+- After restoring, restart Metapi once and confirm that it has reconnected to the correct database
+- Keep the most recent 7–30 days of backups and regularly remove expired files
 
-### Option 3: In-app export {#方式三-应用内导出}
+### Method 3: In-App Export {#方式三-应用内导出}
 
-On the Admin → Import/Export page:
+In the admin console → “Import/Export” page:
 
-- **Full export**: sites, accounts, Tokens, routes, settings
+- **Full export**: sites, accounts, tokens, routes, and settings
 - **Accounts only**: site and account information
 - **Preferences only**: settings and notification configuration
 
-Exports are JSON files and can be used for cross-instance migration.
+Exports are saved as JSON files and can be used to migrate across instances.
 
 ## Data Recovery {#数据恢复}
 
-### Directory recovery (SQLite / Desktop) {#目录恢复-sqlite-desktop}
+### Directory Recovery (SQLite / Desktop) {#目录恢复-sqlite-desktop}
 
-For server-side SQLite, restore using the following process. For Desktop, exit the application first, replace `data/` under the application user data directory, and then restart.
+To restore server-side SQLite, follow the steps below. For Desktop, quit the app first, replace `data/` under the application user data directory, and then restart the app.
 
 ```bash
 # 1. 停止容器
@@ -84,17 +84,17 @@ cp -r data-backup-20260228/ data/
 docker compose up -d
 ```
 
-### In-app import {#应用内导入}
+### In-App Import {#应用内导入}
 
-On the Admin → Import/Export page, upload a previously exported JSON file. The system automatically validates data integrity.
+In the admin console → “Import/Export” page, upload the JSON file exported earlier. The system will automatically validate the data integrity.
 
-### Database recovery (MySQL / PostgreSQL) {#数据库恢复-mysql-postgresql}
+### Database Recovery (MySQL / PostgreSQL) {#数据库恢复-mysql-postgresql}
 
-If the current active database is MySQL / Postgres, first restore the backup to the target database using the database's own restore process, then restart Metapi. If the instance has saved an active database configuration, it will still prioritize connecting to that external database after restart rather than automatically falling back to local SQLite.
+If the active database is MySQL / Postgres, first restore the backup to the target database using the database’s own restore process, then restart Metapi. If the instance has saved database configuration, it will continue to prioritize connecting to that external database after restarting rather than automatically falling back to local SQLite.
 
 ## Log Troubleshooting {#日志排查}
 
-### Docker environment {#docker-环境}
+### Docker Environment {#docker-环境}
 
 ```bash
 # 查看实时日志
@@ -107,7 +107,7 @@ docker compose logs --tail 100
 docker compose logs -f 2>&1 | grep -i error
 ```
 
-### Local development {#本地开发}
+### Local Development {#本地开发}
 
 ```bash
 npm run dev
@@ -116,99 +116,100 @@ npm run dev
 
 ### Desktop {#desktop}
 
-- Prefer `Open Logs Folder` from the tray menu
-- The data directory and log directory for Desktop's built-in backend are both under the application user data directory
+- Prefer using `Open Logs Folder` in the tray menu
+- The data and log directories for the built-in Desktop backend are both under the application user data directory
 
-### Key logs to watch {#重点关注的日志}
+### Logs to Pay Close Attention To {#重点关注的日志}
 
-| Location | Log fragment | What to check |
+| Log location | Log excerpt | Troubleshooting |
 |--------|------|----------|
-| Server log | `[Scheduler] Check-in error:` | Scheduled check-in threw an error. Read the accompanying details and check the account’s check-in history |
-| Server log | `[Scheduler] Balance refresh error:` | Scheduled balance refresh threw an error. Read the details and retry in Account Management |
-| Server log | `[post-refresh-probe] route rebuild failed` | The route rebuild after a model probe failed. Rebuild routes on the Routes page and verify the model list |
-| System Logs | `No available channels after retries` | Look up the model in the event and check its route for available channels and valid credentials |
-| System Logs | `checkin failed (cloudflare challenge)` | The upstream requires browser verification. Check the account’s check-in history |
-| System Logs | `Token 已失效` | Update the credentials for the account and site named in the event |
+| Server log | `[Scheduler] Check-in error:` | The scheduled check-in task raised an exception. Review the attached error details and the check-in records in the admin console |
+| Server log | `[Scheduler] Balance refresh error:` | The scheduled balance refresh task raised an exception. Review the error details and retry in account management |
+| Server log | `[post-refresh-probe] route rebuild failed` | Route rebuilding failed after model discovery. Rebuild routes on the Routes page and verify the model list |
+| Usage log | `Gemini upstream stream closed before` | The upstream closed normally but did not provide a candidate `finishReason` or valid blocking feedback. Check the upstream final frame; any existing usage will still be settled. If the client reports a transport interruption, check the upstream connection and proxy timeout. |
+| Application log | `No available channels after retries` | Check whether the route has an available channel for the model in the record and whether the associated credentials are valid |
+| Application log | `checkin failed (cloudflare challenge)` | The upstream requires browser verification. Review the check-in records for that account |
+| Application log | `Token 已失效` | Update the credentials for the site and account shown in the log |
 
 ## Health Checks {#健康检查}
 
-### Manual check {#手动检查}
+### Manual Checks {#手动检查}
 
-Check model listing and chat with the [client integration quick self-check](./client-integration.md#快速自检). The default local address is `http://127.0.0.1:4000`. If you set `METAPI_DESKTOP_SERVER_PORT` for the desktop app, use the actual port shown in the logs.
+Follow [Client Integration → Quick Self-Check](./client-integration.md#快速自检) to check the model list and a conversation. The default local address is `http://127.0.0.1:4000`. If the Desktop version is using a different port, use the actual value of `METAPI_DESKTOP_SERVER_PORT` in the logs.
 
-### Automated monitoring recommendations {#自动化监控建议}
+### Automated Monitoring Recommendations {#自动化监控建议}
 
-- Periodically request `/v1/models` and check the returned status code and model count
+- Periodically request `/v1/models` and check the response status code and model count
 - Periodically send sample requests to `/v1/chat/completions` to check end-to-end availability
-- SQLite / Desktop: monitor disk space (SQLite WAL logs may grow)
+- SQLite / Desktop: monitor disk space (SQLite WAL files may grow)
 - MySQL / Postgres: monitor external database space, connection count, and slow queries
 - Monitor Docker container status
 
 ## Common Operations {#常见运维操作}
 
-### Clean up proxy logs {#清理代理日志}
+### Clear Proxy Logs {#清理代理日志}
 
-Proxy logs continue to grow. If disk space is tight, clear historical records on the Admin → Proxy Logs page.
+Proxy logs continue to grow. If disk space is running low, clear historical records from the admin console → Proxy Logs page.
 
-### Reset account status {#重置账号状态}
+### Reset Account Status {#重置账号状态}
 
-If account status is abnormal (`unhealthy`), on the Account Management page:
+If an account has an abnormal status (`unhealthy`), you can do the following on the Account Management page:
 
-1. Click "Refresh" to recheck account health status
-2. If credentials have expired, the system will attempt automatic re-login
-3. Manually disable/enable the account
+1. Click “Refresh” to check the account’s health status again
+2. If the credentials have expired, the system will attempt to sign in again automatically
+3. Manually disable or enable the account
 
-### Force refresh models {#强制刷新模型}
+### Force Model Refresh {#强制刷新模型}
 
-Manually trigger the following in Admin:
+Trigger the following manually in the admin console:
 
 - Balance refresh: immediately update the balances of all accounts
 - Model refresh: rediscover all upstream models
-- Check-in: immediately perform a check-in
+- Check-in: perform a check-in immediately
 
-### System proxy {#系统代理}
+### System Proxy {#系统代理}
 
-After you save a global proxy address in Admin under Settings → System Proxy, only sites with "Use System Proxy" enabled will use this outbound proxy.
+After saving a global proxy address in the admin console under “Settings → System proxy”, only sites with “Use system proxy” enabled will use this outbound proxy.
 
-- A single site can toggle it directly on the site page
-- The site page supports batch enabling/disabling of the system proxy
-- After changing the system proxy address, Metapi automatically invalidates the site proxy cache; a manual restart is usually not required
+- You can toggle it directly on the individual site page
+- The site page supports bulk enabling / disabling of the system proxy
+- After the system proxy address is changed, Metapi automatically invalidates the site proxy cache. A manual restart is usually unnecessary
 
-### Clear cache and rebuild routes {#清理缓存并重建路由}
+### Clear Cache and Rebuild Routes {#清理缓存并重建路由}
 
-When the model list (`GET /v1/models`), route list, or selection probabilities are noticeably out of date, use the following operations:
+Use the following operations when the model list (`GET /v1/models`), route list, or selection probabilities are noticeably out of date:
 
-| Operation | Location | When to Use |
+| Operation | Location | Use case |
 |------|------|----------|
-| **Clear Cache and Rebuild Routes** | Settings → Clear Cache and Rebuild Routes | Global refresh: clears the model discovery cache, automatic routes, and automatic channels; triggers model refresh and route rebuild in the background |
-| **Rebuild Routes** | TokenRoutes → Rebuild Routes | Local refresh: manually regenerates automatic routes after adjusting accounts, tokens, or routing rules |
+| **Clear Cache and Rebuild Routes** | Settings → Clear Cache and Rebuild Routes | Global refresh: clear the model discovery cache, automatic routes, and automatic channels; trigger a model refresh and route rebuild in the background |
+| **Rebuild Routes** | TokenRoutes → Rebuild Routes | Local refresh: manually regenerate automatic routes after adjusting accounts, tokens, or routing rules |
 
-Prefer **Rebuild Routes** for local refreshes; use the global clear only if the issue persists.
+Prefer “Rebuild Routes” for a local refresh. If the issue persists, then use the global cache-clearing operation.
 
-### Batch Operations {#批量操作}
+### Bulk Operations {#批量操作}
 
-The admin backend supports the following batch maintenance actions:
+The admin console supports the following bulk operations:
 
-- Sites: batch enable, disable, delete, enable system proxy, disable system proxy
-- Accounts: batch refresh balance, enable, disable, delete
-- Tokens: batch enable, disable, delete
+- Sites: bulk enable, disable, delete, enable system proxy, or disable system proxy
+- Accounts: bulk refresh balances, enable, disable, or delete
+- Tokens: bulk enable, disable, or delete
 
-After batch operations complete, the UI returns the number of successes and failures; after deleting a site or account, route-related caches are automatically invalidated.
+After a bulk operation completes, the interface shows the number of successes and failures. After deleting a site or account, route-related caches are automatically invalidated.
 
 ### Reinitialize System {#重新初始化系统}
 
-This is a high-risk operation, located under Settings → Dangerous Operations.
+This is a high-risk operation, located under “Settings → Dangerous Operations”.
 
-- It clears all business data currently used by metapi.
-- If currently running on external MySQL / Postgres, it first clears metapi data in that external database, then switches back to the default SQLite.
-- The admin token is reset to `change-me-admin-token`.
-- The current login session exits immediately; after the page refreshes, it returns to the initial setup state.
+- This will clear all business data currently used by metapi.
+- If metapi is currently running on an external MySQL / Postgres database, its metapi data will be cleared first, and then it will switch back to the default SQLite database.
+- The administrator Token will be reset to `change-me-admin-token`.
+- The current login session will end immediately. After refreshing the page, you will return to the initial setup state.
 
-Before executing, it is recommended to export data or back up the database first.
+It is recommended that you export your data or back up the database before proceeding.
 
-## Next Steps {#下一步}
+## Next steps {#下一步}
 
 - [FAQ](./faq.md) — Common errors and fixes
 - [Configuration](./configuration.md) — Environment variable details
-- [Upstream Integration](./upstream-integration.md) — Platform-specific connection and troubleshooting
-- [Client Integration](./client-integration.md) — Downstream client integration
+- [Upstream integration](./upstream-integration.md) — Platform-specific connections and troubleshooting
+- [Client integration](./client-integration.md) — Downstream client integration
