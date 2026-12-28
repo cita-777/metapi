@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { ManagementSite } from '../../../../shared/managementResources';
+import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import type { InsightLog, ProxyDebugTraceDetail, ProxyDebugTraceListItem, SiteCheckinPreset, UpdateCenterStatus } from '../../../api';
 import type { RuntimeSettingsView, webdavSchema } from '../../../domain/operationsContracts';
 import { CHECKIN_CRON } from './activity';
@@ -71,14 +72,15 @@ const json = (value: unknown) => JSON.stringify(value);
 export function demoTraces(logs: readonly InsightLog[], sites: readonly ManagementSite[]): ProxyDebugTraceDetail[] {
   const recent = [
     ...logs.filter((row) => row.status === 'success').slice(0, 2),
-    ...logs.filter((row) => row.status === 'failed').slice(0, 1),
+    ...logs.filter((row) => row.status === 'failed' && row.siteId !== null).slice(0, 1),
   ].sort((left, right) => right.id - left.id);
   return recent.map((row, index) => {
     const failed = row.status === 'failed';
+    const reason = failed ? parseProxyLogMetadata(row.errorMessage ?? '').messageText : null;
     const headers = json({ authorization: '[已隐藏]', 'content-type': 'application/json' });
     const body = json({ model: row.modelRequested, stream: row.isStream, messages: [{ role: 'user', content: '你好' }] });
     const response = json(failed
-      ? { error: { message: row.errorMessage } }
+      ? { error: { message: reason } }
       : { model: row.modelActual, usage: { prompt_tokens: row.promptTokens, completion_tokens: row.completionTokens } });
     const site = sites.find((item) => item.id === row.siteId)!;
     return {
@@ -93,7 +95,7 @@ export function demoTraces(logs: readonly InsightLog[], sites: readonly Manageme
       attempts: [{
         id: recent.length - index, attemptIndex: 0, endpoint: 'chat', requestPath: PATH, targetUrl: new URL(PATH, site.url).href,
         requestHeadersJson: headers, requestBodyJson: body, responseStatus: row.httpStatus, responseBodyJson: response,
-        rawErrorText: row.errorMessage, createdAt: row.createdAt,
+        rawErrorText: reason, createdAt: row.createdAt,
       }],
     };
   });

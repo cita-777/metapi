@@ -1,13 +1,13 @@
 import { memo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, Copy, Paperclip, Pencil, RotateCcw, Trash2 } from 'lucide-react';
+import { ChevronDown, Paperclip, Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/controls';
 import { Textarea } from '@/components/ui/primitives';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { CopyButton } from '@/components/shared/CopyButton';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { Waiting } from '@/components/shared/Lamps';
-import { copyText } from '@/components/shared/ManagementUi';
 import { formatInteger } from '../../../../domain/displayFormat';
 import { MarkdownContent } from '../../../../domain/siteAnnouncementPresentation';
 import { isSendKey } from './sendKey';
@@ -96,17 +96,7 @@ function Question({
       )}
       {/* 放在两段对话的间隔里，不占高度。 */}
       <div className="absolute top-full right-0 flex pt-0.5 text-muted-foreground opacity-0 group-hover/turn:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-        {message.text && (
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            title="复制"
-            aria-label="复制消息"
-            onClick={() => void copyText(message.text)}
-          >
-            <Copy />
-          </Button>
-        )}
+        {message.text && <CopyButton aria-label="复制消息" value={message.text} />}
         {onResend && (
           <Button
             size="icon-xs"
@@ -207,17 +197,7 @@ function Reply({
       )}
       {!pending && !failed && (
         <div className="-ml-2 mt-2 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
-          {text && (
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              title="复制"
-              aria-label="复制回复"
-              onClick={() => void copyText(text)}
-            >
-              <Copy />
-            </Button>
-          )}
+          {text && <CopyButton aria-label="复制回复" value={text} />}
           {onRetry && (
             <Button size="icon-xs" variant="ghost" title="重试" aria-label="重试" onClick={onRetry}>
               <RotateCcw />

@@ -1,46 +1,36 @@
-import { useDeferredValue, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useI18n } from '../../../../i18n';
-import { formatDayLabel } from '../../../../domain/displayFormat';
+import { formatDayLabel, formatTimeLocal } from '../../../../domain/displayFormat';
+import { useAddressQuery, usePaging } from './address';
 import { useSearchable } from './useSearchable';
 import { CollectionToolbar, LedgerSkeleton, Paper, type CollectionViews } from './Ledger';
 import { EmptyMessage, type ListStatus } from './ManagementUi';
+import { OpenMark } from './OpenMark';
 import { PaginationBar } from './PaginationBar';
+import { RowTiming } from './RowTime';
 
-/** 服务器分页记录的搜索词和页码。换搜索词、筛选条件或每页数量时回到第一页。 */
-export function useFeedState({ query: initialQuery = '', pageSize: initialSize = 50 } = {}) {
-  const [query, setQuery] = useState(initialQuery);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(initialSize);
-  const q = useDeferredValue(query);
+const PAGE_SIZES = [25, 50, 100];
+
+/** 服务器分页记录的搜索词和页码，都在地址里。换搜索词、筛选条件或每页数量时回到第一页。 */
+export function useFeedState({ pageSize = 50 } = {}) {
+  const { text, setText, q } = useAddressQuery();
+  const { page, size, setPage, setSize } = usePaging(PAGE_SIZES, pageSize);
   return {
-    query,
-    /** 用于请求的搜索词，输入时稍后才跟上。 */
+    query: text,
+    /** 用于请求的搜索词，停下输入后才跟上。 */
     q,
     page,
-    limit: pageSize,
-    offset: (page - 1) * pageSize,
+    limit: size,
+    offset: (page - 1) * size,
     setPage,
-    setQuery: (value: string) => {
-      setQuery(value);
-      setPage(1);
-    },
-    setPageSize: (value: number) => {
-      setPageSize(value);
-      setPage(1);
-    },
-    /** 包装筛选条件的 setter。 */
-    filter:
-      <T,>(set: (value: T) => void) =>
-      (value: T) => {
-        set(value);
-        setPage(1);
-      },
+    setQuery: setText,
+    setPageSize: setSize,
   };
 }
 
-function groupByDay<T>(rows: readonly T[], labelOf: (row: T) => string): { label: string; rows: T[] }[] {
+function groupByDay<T>(rows: readonly T[], labelOf: (row: T) => string): { label: string; rows: readonly T[] }[] {
   const groups: { label: string; rows: T[] }[] = [];
   for (const row of rows) {
     const label = labelOf(row);
@@ -66,8 +56,7 @@ export function Feed<T extends { id: number }, V extends string = string>({
   onClear,
   empty,
   selectedId,
-  twoColumns = false,
-  pageSizes = [25, 50, 100],
+  aside,
   className,
 }: {
   label: string;
@@ -85,20 +74,19 @@ export function Feed<T extends { id: number }, V extends string = string>({
   onClear: () => void;
   /** 还没有任何记录时的说明和下一步。 */
   empty: ReactNode;
-  /** 正在旁边阅读的一条。 */
+  /** 正在旁边看的一条。 */
   selectedId?: number | null;
-  /** 每行内容不多时，宽屏分成两列。 */
-  twoColumns?: boolean;
-  pageSizes?: number[];
+  /** 写在日期那一行里，跟着日期一起吸顶，例如时间刻度、当天的合计。whole：这一天的记录都在这一页。 */
+  aside?: ReactNode | ((rows: readonly T[], whole: boolean) => ReactNode);
   className?: string;
 }) {
   const { language } = useI18n();
   const top = useRef<HTMLDivElement>(null);
-  // 换条件时数据会先清空，期间继续显示上一次的结果并变淡，页面不会跳。
-  const last = useRef<{ rows: readonly T[]; total: number }>(undefined);
-  if (rows && total !== undefined) last.current = { rows, total };
-  // 记录变少后，原来那一页可能已经不存在。
   const lastPage = Math.max(1, Math.ceil((total ?? 0) / feed.limit));
+  // 换条件时仍显示上一次的结果。日期是否完整也要按这一批记录的分页判断。
+  const last = useRef<{ rows: readonly T[]; total: number; page: number; pages: number }>(undefined);
+  if (rows && total !== undefined) last.current = { rows, total, page: feed.page, pages: lastPage };
+  // 记录变少后，原来那一页可能已经不存在。
   const beyond = status === 'ready' && rows !== undefined && total !== undefined && feed.page > lastPage;
   const { setPage } = feed;
   useEffect(() => {
@@ -109,11 +97,17 @@ export function Feed<T extends { id: number }, V extends string = string>({
   const searchable = useSearchable(total, filtered);
   if (status === 'error' && !filtered) return null;
   if (status === 'ready' && total === 0 && !filtered) return <div className="cb-pane">{empty}</div>;
-  const groups = dateOf
-    ? groupByDay(shown?.rows ?? [], (row) => formatDayLabel(dateOf(row), language))
-    : [{ label: '', rows: [...(shown?.rows ?? [])] }];
+  const pages = Math.max(1, Math.ceil((shown?.total ?? 0) / feed.limit));
+  const all = shown?.rows ?? [];
+  const byDay = dateOf ? groupByDay(all, (row) => formatDayLabel(dateOf(row), language)) : [];
+  // 大多数日子只有一条时，把日期写进每一行。日期旁有刻度或当天合计时，仍保留分组标题。
+  const dated = !!dateOf && aside == null && all.length > 3 && byDay.length > all.length * 0.6;
+  const groups = !dateOf || dated ? [{ label: '', rows: all }] : byDay;
+  const whole = (order: number) =>
+    !!shown && (order > 0 || shown.page === 1) && (order < groups.length - 1 || shown.page >= shown.pages);
+  const timeOf = (row: T | undefined) => (row && dateOf ? formatTimeLocal(dateOf(row)) : '');
   return (
-    <div ref={top} className={cn('min-w-0 scroll-mt-24', className)}>
+    <div ref={top} className={cn('min-w-0 scroll-mt-(--shell-top)', className)}>
       <Paper
         toolbar={
           (searchable || filters) && (
@@ -131,10 +125,10 @@ export function Feed<T extends { id: number }, V extends string = string>({
           <PaginationBar
             className="px-3 pt-3 pb-2"
             page={feed.page}
-            pageCount={Math.max(1, Math.ceil((shown?.total ?? 0) / feed.limit))}
+            pageCount={pages}
             total={shown?.total ?? 0}
             pageSize={feed.limit}
-            pageSizeOptions={pageSizes}
+            pageSizeOptions={PAGE_SIZES}
             onPageChange={(page) => {
               feed.setPage(page);
               top.current?.scrollIntoView?.({ block: 'start' });
@@ -163,16 +157,22 @@ export function Feed<T extends { id: number }, V extends string = string>({
           />
         )}
         <div className={cn('transition-opacity duration-150', status === 'loading' && shown && 'opacity-50')}>
-          {groups.map((group) =>
+          {groups.map((group, order) =>
             group.rows.length === 0 ? null : (
               <section key={group.label} aria-label={group.label || label}>
                 {group.label && (
-                  <h2 className="cb-faint px-3 pt-4 pb-1.5 text-xs font-semibold">{group.label}</h2>
+                  <h2 className="cb-day cb-faint text-xs font-semibold">
+                    <span className="inline-block first-letter:uppercase">{group.label}</span>
+                    {typeof aside === 'function' ? aside(group.rows, whole(order)) : aside}
+                  </h2>
                 )}
-                <ul className={cn(twoColumns && '@5xl/paper:grid @5xl/paper:grid-cols-2 @5xl/paper:gap-x-5')}>
-                  {group.rows.map((row) => (
-                    <li key={row.id} data-selected={row.id === selectedId || undefined} className="cb-line min-w-0">
-                      {children(row)}
+                <ul data-dated={dated || undefined}>
+                  {group.rows.map((row, index) => (
+                    <li key={row.id} className="cb-line min-w-0">
+                      {row.id === selectedId && <OpenMark />}
+                      <RowTiming value={{ dated, ditto: !dated && index > 0 && timeOf(row) === timeOf(group.rows[index - 1]) }}>
+                        {children(row)}
+                      </RowTiming>
                     </li>
                   ))}
                 </ul>

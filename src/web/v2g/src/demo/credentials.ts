@@ -31,6 +31,12 @@ export function demoSite(site: ManagementSite): ManagementSite {
   };
 }
 
+/** 5 号正在限流，2 号变慢，和使用日志里看到的一致。 */
+const TROUBLE: Readonly<Record<number, Pick<ManagementAccount['runtimeHealth'], 'state' | 'reason'>>> = {
+  2: { state: 'degraded', reason: '响应变慢' },
+  5: { state: 'unhealthy', reason: '模拟上游限流，请稍后再试' },
+};
+
 export function demoAccount(account: ManagementAccount, clock: DemoClock): ManagementAccount {
   const { credentialMode, oauthProvider, platform } = profileOf(account.id);
   const sessionCapable = credentialMode === 'session' && !oauthProvider;
@@ -46,7 +52,7 @@ export function demoAccount(account: ManagementAccount, clock: DemoClock): Manag
     lastBalanceRefresh: canRefreshBalance ? checkedAt : null,
     ...(platform === 'openrouter' ? { balanceUsed: 8.25, hasModelKey: true } : {}),
     capabilities: { canCheckin: sessionCapable, canRefreshBalance, proxyOnly: !canRefreshBalance },
-    runtimeHealth: { ...account.runtimeHealth, checkedAt },
+    runtimeHealth: { ...account.runtimeHealth, ...TROUBLE[account.id], checkedAt },
     site: { ...account.site, platform },
   };
 }
@@ -88,7 +94,7 @@ export function demoTokens(accounts: readonly ManagementAccount[], models: reado
 
 const usable = (token: ManagementToken) => token.enabled === true && token.valueStatus === 'ready';
 
-export function demoChannel(channel: ManagedRouteChannel, tokens: readonly ManagementToken[], lastUsedAt: string): ManagedRouteChannel {
+export function demoChannel(channel: ManagedRouteChannel, tokens: readonly ManagementToken[], lastUsedAt: string | null): ManagedRouteChannel {
   const token = tokens.find((item) => item.accountId === channel.accountId && item.isDefault);
   return {
     ...channel,

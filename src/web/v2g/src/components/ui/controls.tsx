@@ -129,7 +129,8 @@ export function SearchField({
             onValueChange?.("");
           }
         }}
-        className="w-full rounded-full pl-8.5 pr-8"
+        // 浏览器自带的清除按钮不要，下面有自己的。
+        className="w-full rounded-full pl-8.5 pr-8 [&::-webkit-search-cancel-button]:appearance-none"
       />
       {value ? (
         <button

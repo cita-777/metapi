@@ -23,11 +23,14 @@ const MODES = [
   { value: 'dark', label: '深色', icon: Moon },
 ] as const;
 
-export function ThemePicker({ palette, onPaletteChange, mode, onModeChange }: {
+export function ThemePicker({ palette, onPaletteChange, mode, onModeChange, side = 'bottom', className }: {
   palette: ThemePaletteId;
   onPaletteChange: (next: ThemePaletteId) => void;
   mode: ThemeMode;
   onModeChange: (mode: ThemeMode) => void;
+  /** 弹出的方向。 */
+  side?: 'top' | 'right' | 'bottom';
+  className?: string;
 }) {
   return (
     <Popover>
@@ -36,19 +39,22 @@ export function ThemePicker({ palette, onPaletteChange, mode, onModeChange }: {
           <PopoverTrigger asChild>
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="icon-xs"
               aria-label={`主题配色：${getPaletteMeta(palette).name}`}
+              className={className}
             >
               <Palette />
             </Button>
           </PopoverTrigger>
         </TooltipTrigger>
-        <TooltipContent>主题配色</TooltipContent>
+        <TooltipContent side={side}>主题配色</TooltipContent>
       </Tooltip>
 
       <PopoverContent
         aria-label="主题配色"
-        align="end"
+        side={side}
+        align={side === 'right' ? 'end' : 'start'}
+        sideOffset={8}
         className="w-[min(19.5rem,calc(100vw-1.5rem))] space-y-3 p-3.5"
       >
         <SegmentedControl

@@ -6,16 +6,23 @@ import { createUuid } from "../../../../browser";
 import { isRecord } from "../../../../valueHelpers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
+import { CopyButton } from "@/components/shared/CopyButton";
 import {
   Choice,
   Editor,
   EmptyMessage,
   Field,
   FormSection,
+  SHORT_TRIGGER,
+  ShortInput,
   Toggle,
 } from "@/components/shared/ManagementUi";
 import { DateTimePicker } from "@/components/shared/DateTimeRange";
+import { Monogram } from "@/components/shared/Monogram";
 import { useDomainResource } from "@/app/domainResources";
+import { useI18n } from "@/i18n";
+import { resolveConnectionLabel, siteBeside } from "../../../../domain/connectionLabel";
+import { formatDateTimeMinuteLocal } from "../../../../domain/displayFormat";
 import { ModelScope } from "./ModelScope";
 import { ResourceFeedback } from "./ResourceFeedback";
 import {
@@ -54,17 +61,18 @@ function TokenGroupField({
   );
   if (groups.error)
     return (
-      <Field label="分组" hint="没有读到分组，请手动填写">
-        <Input
-          placeholder="留空使用站点默认分组"
+      <Field inline label="分组" hint="没有读到分组，请手动填写">
+        <ShortInput
+          placeholder="站点默认分组"
           value={value}
           onChange={(event) => onChange(event.target.value)}
         />
       </Field>
     );
   return (
-    <Field label="分组">
+    <Field inline label="分组">
       <Choice
+        short
         label="分组"
         value={value}
         disabled={!groups.data}
@@ -88,12 +96,22 @@ export function TokenEditor({
   connId,
   onClose,
   onCreateConnection,
+  live = value,
+  problem,
+  readToken,
 }: {
   value?: ManagementToken;
   connId?: string;
   onClose: () => void;
   onCreateConnection?: () => void;
+  /** 列表里最新的这一行，开关在列表里拨。 */
+  live?: ManagementToken;
+  /** 现在不能用的原因。 */
+  problem?: string;
+  /** 完整的令牌用到时才读。 */
+  readToken?: () => Promise<string>;
 }) {
+  const { t } = useI18n();
   const accounts = useAccounts();
   const action = useResourceAction();
   const [draft, setDraft] = useState({
@@ -169,11 +187,16 @@ export function TokenEditor({
         label="所属连接"
         placeholder="选择连接"
         value={accountId}
-        options={connections.map((account) => ({
-          value: String(account.id),
-          label: `${account.displayName} · ${account.site.name}`,
-          translate: false,
-        }))}
+        searchable
+        options={connections.map((account) => {
+          const { label } = resolveConnectionLabel(account);
+          return {
+            value: String(account.id),
+            label,
+            translate: false,
+            description: siteBeside(label, account.site.name) || undefined,
+          };
+        })}
         onChange={(next) => patch({ accountId: next, token: "", group: "", limitUsd: "" })}
       />
     </Field>
@@ -181,7 +204,48 @@ export function TokenEditor({
   return (
     <Editor
       title={savedTokenId ? "编辑令牌" : "创建令牌"}
-      description={value && <span translate="no" className="font-mono">{value.tokenMasked}</span>}
+      name={
+        value && {
+          label: "令牌名称",
+          value: draft.name,
+          onChange: (name) => patch({ name }),
+          placeholder: "例如 metapi",
+          required: true,
+        }
+      }
+      avatar={
+        value && live && (
+          <Monogram
+            name={value.site.name}
+            size={36}
+            state={problem ? "warn" : live.enabled ? "on" : "off"}
+          />
+        )
+      }
+      description={
+        value && live && (
+          <span className="flex h-6 items-center gap-1">
+            <span translate="no" className="shrink-0 font-mono text-xs tracking-wide">
+              {live.tokenMasked}
+            </span>
+            {readToken && !usesManagementKey(live.site.platform) && live.valueStatus === "ready" && (
+              <CopyButton
+                title="复制令牌"
+                aria-label={`复制令牌 ${value.name}`}
+                value={readToken}
+                className="size-7"
+              />
+            )}
+            <span translate="no" className="ml-1.5 min-w-0 truncate text-xs">
+              {live.site.name}
+              <span className="ml-2">{live.account.username || `${t("连接")} #${live.accountId}`}</span>
+            </span>
+            {live.enabled !== true && !problem && (
+              <span className="ml-1.5 shrink-0 text-xs font-semibold">已停用</span>
+            )}
+          </span>
+        )
+      }
       onClose={onClose}
       saving={action.busy}
       saveLabel={savedTokenId ? undefined : "创建令牌"}
@@ -294,11 +358,20 @@ export function TokenEditor({
           所属连接已更换，再次保存会继续未完成的步骤
         </p>
       )}
+      {problem && (
+        <p
+          role="status"
+          className="rounded-control bg-[var(--cb-warn-soft)] px-4 py-3 text-sm text-[var(--cb-warn)]"
+        >
+          {problem}
+        </p>
+      )}
       {!savedTokenId && (
         <>
           {connectionField}
-          <Field label="创建方式">
+          <Field group label="创建方式">
             <Choice
+              tiles
               label="创建方式"
               value={draft.mode}
               options={[
@@ -310,19 +383,22 @@ export function TokenEditor({
           </Field>
         </>
       )}
-      <Field label="令牌名称">
-        <Input
-          required={!managed}
-          placeholder={managed ? "metapi" : "例如 metapi"}
-          value={draft.name}
-          onChange={(event) => patch({ name: event.target.value })}
-        />
-      </Field>
+      {!value && (
+        <Field label="令牌名称">
+          <Input
+            required={!managed}
+            placeholder={managed ? "metapi" : "例如 metapi"}
+            value={draft.name}
+            onChange={(event) => patch({ name: event.target.value })}
+          />
+        </Field>
+      )}
       {(savedTokenId ? incomplete : !createsUpstream) && (
         <Field label="完整令牌">
           <Input
             type="password"
             autoComplete="off"
+            autoFocus={incomplete}
             placeholder={incomplete ? "填写后才能启用" : undefined}
             value={draft.token}
             onChange={(event) => patch({ token: event.target.value })}
@@ -343,7 +419,16 @@ export function TokenEditor({
       />
       {createsUpstream && managed && <ModelKeyLimit value={draft.limitUsd} onChange={(limitUsd) => patch({ limitUsd })} />}
       {createsUpstream && !managed && (
-        <FormSection title="额度与限制">
+        <FormSection
+          title="额度与限制"
+          plain="不限"
+          summary={[
+            !draft.unlimitedQuota && (draft.remainQuota ? `额度 ${draft.remainQuota}` : "限制额度"),
+            draft.expiresAt && `${formatDateTimeMinuteLocal(new Date(draft.expiresAt).toISOString())} 到期`,
+            draft.allowIps.trim() && "IP 白名单",
+            draft.modelLimits.trim() && "限制模型",
+          ]}
+        >
           <Toggle
             label="不限额度"
             checked={draft.unlimitedQuota}
@@ -351,10 +436,11 @@ export function TokenEditor({
           />
           {!draft.unlimitedQuota && (
             <Field
+              inline
               label="令牌额度"
               hint="按站点的额度单位填写，New API 默认 500000 等于 1 美元"
             >
-              <Input
+              <ShortInput
                 required
                 type="number"
                 min={1}
@@ -363,16 +449,17 @@ export function TokenEditor({
               />
             </Field>
           )}
-          <div className="grid justify-items-start gap-2 text-sm">
-            <span className="font-medium">到期时间</span>
+          <Field inline group label="到期时间">
             <DateTimePicker
               label="到期时间"
               emptyLabel="永不过期"
               precision="datetime"
+              align="end"
+              className={SHORT_TRIGGER}
               value={draft.expiresAt}
               onChange={(expiresAt) => patch({ expiresAt })}
             />
-          </div>
+          </Field>
           <Field label="IP 白名单">
             <Input
               placeholder="不限，多个用英文逗号分隔"
@@ -389,8 +476,29 @@ export function TokenEditor({
           </Field>
         </FormSection>
       )}
+      <FormSection
+        title="模型权限"
+        plain="不限"
+        summary={draft.modelAllowlist.map((model) => <span key={model} translate="no">{model}</span>)}
+      >
+        <ModelScope
+          bare
+          values={draft.modelAllowlist}
+          onChange={(modelAllowlist) => patch({ modelAllowlist })}
+          placeholder="不限"
+          hint="填写站点上的模型名，不支持通配符"
+        />
+      </FormSection>
       {savedTokenId !== undefined && (
-        <FormSection title={incomplete ? "更换所属连接" : "更换令牌或所属连接"}>
+        <FormSection
+          title={incomplete ? "更换所属连接" : "更换令牌或所属连接"}
+          summary={[
+            target && target.id !== committedOwner && (
+              <span translate="no">{resolveConnectionLabel(target).label}</span>
+            ),
+            !incomplete && draft.token.trim() && "保存后更换",
+          ]}
+        >
           {connectionField}
           {target && target.id !== committedOwner && (
             <p className="text-sm">
@@ -412,17 +520,6 @@ export function TokenEditor({
           )}
         </FormSection>
       )}
-      <FormSection
-        title="模型权限"
-        defaultOpen={Boolean(value?.modelAllowlist?.length)}
-      >
-        <ModelScope
-          values={draft.modelAllowlist}
-          onChange={(modelAllowlist) => patch({ modelAllowlist })}
-          placeholder="不限"
-          hint="填写站点上的模型名，不支持通配符"
-        />
-      </FormSection>
     </Editor>
   );
 }

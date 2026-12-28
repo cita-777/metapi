@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react';
+import { Drawers } from '@/components/shared/Drawers';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { LampStatus } from '@/components/shared/Lamps';
 import { PageHeading } from '@/components/shared/ManagementUi';
@@ -56,9 +57,9 @@ export default function NotificationsPage() {
         </section>
       )}
       {settings?.notifyEnabled && <Rules resource={resource} />}
-      {editing && (
-        <ChannelEditor channel={editing} resource={resource} onClose={() => setEditing(null)} />
-      )}
+      <Drawers>
+        {editing && <ChannelEditor channel={editing} resource={resource} onClose={() => setEditing(null)} />}
+      </Drawers>
     </div>
   );
 }
@@ -119,7 +120,7 @@ function ChannelCard({
   return (
     <article className="cb-pane cb-card flex h-36 flex-col justify-between p-5 max-sm:h-32 max-sm:p-4">
       <div className="flex items-start justify-between gap-3">
-        <span data-dim={on ? undefined : ''}>{icon}</span>
+        <span data-dim={!on}>{icon}</span>
         <Switch
           aria-label={`启用 ${channel.title}`}
           checked={on}
@@ -133,7 +134,7 @@ function ChannelCard({
           }
         />
       </div>
-      <div className="min-w-0" data-dim={on ? undefined : ''}>
+      <div className="min-w-0" data-dim={!on}>
         <button data-line-main type="button" onClick={onOpen} className="text-base font-semibold">
           {channel.title}
         </button>

@@ -1,30 +1,25 @@
 import type { ReactNode } from 'react';
 import { useI18n } from '@/i18n';
-import { Copy, Layers } from 'lucide-react';
+import { Layers } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { CopyButton } from '@/components/shared/CopyButton';
 import { LampMeter } from '@/components/shared/Lamps';
 import { PickSlot } from '@/components/shared/Ledger';
 import { Money } from '@/components/shared/Money';
+import { OpenMark } from '@/components/shared/OpenMark';
+import { RowFailure, type Failure } from '@/components/shared/RowFailure';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import { cn } from '@/lib/utils';
-import { formatDateTimeLocal, formatInteger, formatRelativeTime, formatUsd, parseServerUtcDateTime } from '../../../../domain/displayFormat';
+import { formatDateTimeLocal, formatInteger, formatRelativeTime, formatUsd } from '../../../../domain/displayFormat';
+import { keyProblem, shareOf } from './keyState';
 import type { ManagementDownstreamKey } from './resourceQueries';
 
 /** 相邻的卡片用不同底色，像一叠钥匙卡，不用接近告警的珊瑚红。停用的密钥是一张白卡。 */
 const TONES = ['cb-sky', 'cb-lemon', 'cb-mint'] as const;
 
-const shareOf = (used: number, limit: number | null) =>
-  limit === null ? null : limit === 0 ? 1 : used / limit;
-
-/** 密钥现在不能用的原因；能用时为空。 */
-export function keyProblem(key: ManagementDownstreamKey, now = Date.now()): string {
-  const expiry = parseServerUtcDateTime(key.expiresAt);
-  if (expiry && expiry.getTime() <= now) return '已过期';
-  if ((shareOf(key.usedCost, key.maxCost) ?? 0) >= 1) return '额度已用完';
-  if ((shareOf(key.usedRequests, key.maxRequests) ?? 0) >= 1) return '请求次数已用完';
-  return '';
-}
+/** 中间的星号换成四个圆点，两头的字符更好认。 */
+export const maskedKey = ({ keyMasked }: Pick<ManagementDownstreamKey, 'keyMasked'>) => keyMasked.replace(/\*+/g, ' •••• ');
 
 /** 一把下游密钥：密钥本身、已用额度和调用入口。 */
 export function KeyCard({
@@ -32,22 +27,25 @@ export function KeyCard({
   slot,
   control,
   menu,
-  busy,
+  failure,
+  readKey,
   onOpen,
-  onCopy,
   onUsage,
 }: {
   value: ManagementDownstreamKey;
-  slot: { picker: ReactNode; picking: boolean; picked: boolean };
+  slot: { picker: ReactNode; picking: boolean; picked: boolean; open?: boolean };
   control: ReactNode;
   menu: RowAction[];
-  busy: boolean;
+  /** 刚才没做成的事，写在密钥的位置。 */
+  failure?: Failure;
+  /** 读取完整的密钥，用来复制。 */
+  readKey: () => Promise<string>;
   onOpen: () => void;
-  onCopy: () => void;
-  onUsage: () => void;
+  /** 浏览器不让写剪贴板时带上完整的密钥，显示出来手动复制。 */
+  onUsage: (apiKey?: string) => void;
 }) {
   const { language } = useI18n();
-  const dim = !value.enabled || undefined;
+  const dim = !value.enabled;
   const problem = keyProblem(value);
   const spent = shareOf(value.usedCost, value.maxCost);
   const called = shareOf(value.usedRequests, value.maxRequests);
@@ -66,21 +64,34 @@ export function KeyCard({
         value.enabled ? ['cb-tile cb-ground', TONES[value.id % TONES.length]] : 'cb-pane',
       )}
     >
+      {slot.open && <OpenMark shape="tile" />}
       <div className="flex items-start gap-2">
         {slot.picking && <PickSlot picking picker={slot.picker} />}
-        <button type="button" data-line-main onClick={onOpen} className="min-w-0 flex-1">
-          <span data-dim={dim} translate="no" title={value.name} className="block truncate text-base leading-snug font-semibold">
-            {value.name}
-          </span>
-          <span data-dim={dim} translate="no" className="cb-muted mt-0.5 block truncate font-mono text-xs tracking-wide">
-            {value.keyMasked.replace(/\*+/g, ' •••• ')}
-          </span>
-          {labels.length > 0 && (
-            <span data-dim={dim} translate="no" title={labels.join(' ')} className="mt-1.5 block truncate text-xs font-medium">
-              {labels.map((label) => <span key={label} className="mr-1.5">{label} </span>)}
+        <div className="min-w-0 flex-1">
+          <button
+            type="button"
+            data-line-main
+            data-record="key"
+            aria-current={slot.open || undefined}
+            onClick={onOpen}
+            className="block w-full"
+          >
+            <span data-dim={dim} translate="no" title={value.name} className="block truncate text-base leading-snug font-semibold">
+              {value.name}
             </span>
+            {!failure && (
+              <span data-dim={dim} translate="no" className="cb-muted mt-0.5 block truncate font-mono text-xs tracking-wide">
+                {maskedKey(value)}
+              </span>
+            )}
+          </button>
+          {failure && <RowFailure failure={failure} className="mt-0.5" />}
+          {labels.length > 0 && (
+            <p data-dim={dim} translate="no" title={labels.join(' ')} className="mt-1.5 truncate text-xs font-medium">
+              {labels.map((label) => <span key={label} className="mr-1.5">{label} </span>)}
+            </p>
           )}
-        </button>
+        </div>
         <div className="-mt-0.5 -mr-1.5 flex items-center gap-1">
           {control}
           <span className="cb-reveal inline-flex">
@@ -99,11 +110,9 @@ export function KeyCard({
         {problem && <span className="ml-auto shrink-0 text-xs font-semibold text-[var(--cb-down)]">{problem}</span>}
       </p>
       {used !== null && (
-        <LampMeter
-          value={used}
-          label={spent === null ? '请求次数使用率' : '额度使用率'}
-          className={cn('mt-4', dim && 'opacity-45')}
-        />
+        <div data-dim={dim} className="mt-4">
+          <LampMeter value={used} label={spent === null ? '请求次数使用率' : '额度使用率'} />
+        </div>
       )}
       <div className="mt-4 flex min-h-8 items-center justify-between gap-3">
         <div data-dim={dim} className="cb-muted flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-xs leading-relaxed tabular-nums">
@@ -122,10 +131,8 @@ export function KeyCard({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Button size="icon-xs" variant="ghost" title="复制密钥" aria-label={`复制密钥 ${value.name}`} disabled={busy} onClick={onCopy}>
-            <Copy />
-          </Button>
-          <Button size="xs" disabled={busy} onClick={onUsage}>
+          <CopyButton title="复制密钥" aria-label={`复制密钥 ${value.name}`} value={readKey} blocked={onUsage} />
+          <Button size="xs" onClick={() => onUsage()}>
             调用方法
           </Button>
         </div>

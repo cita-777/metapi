@@ -1860,7 +1860,11 @@ export const api = {
     },
     requestOptions: ApiRequestOptions = {},
   ) =>
-    request("/api/downstream-keys/batch", {
+    request<{
+      success: true;
+      successIds: number[];
+      failedItems: Array<{ id: number; message: string }>;
+    }>("/api/downstream-keys/batch", {
       ...requestOptions,
       method: "POST",
       body: JSON.stringify(data),

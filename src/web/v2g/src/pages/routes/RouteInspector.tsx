@@ -1,46 +1,54 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { FlaskConical } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { toast } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
+import { CORBEL_CALM } from '@/components/ui/corbel-dashboard';
 import { Input, SegmentedControl, SegmentedControlItem } from '@/components/ui/controls';
-import { useSidebar } from '@/components/ui/sidebar';
+import { cn } from '@/lib/utils';
 import { ErrorText } from '@/components/shared/ErrorText';
-import { Choice, Editor, Field, FormSection, Toggle } from '@/components/shared/ManagementUi';
+import { inTurn } from '@/components/shared/inTurn';
+import { Choice, Editor, Facts, Field, FormSection, GuardedLink, Toggle } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
-import { ChannelPriorityBoard } from '@/pages/routes/ChannelPriorityBoard';
-import { ChannelRow } from './ChannelRow';
+import { Money } from '@/components/shared/Money';
+import { RowFailure } from '@/components/shared/RowFailure';
+import { flipPicked } from '@/components/shared/useSwitches';
+import { RouteChannels } from './RouteChannels';
 import { SourceRoutes } from './SourceRoutes';
 import { NO_ICON, RouteAvatar, brandIconValue } from './RouteAvatar';
 import { getAllBrands } from '../../../../components/brandRegistry';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import {
-  STRATEGIES,
-  candidateOf,
-  channelDisplayShare,
+  ACCOUNT_STATES,
+  ROUTE_MODES,
+  buildChannelPriorityBuckets,
   channelName,
+  isReachable,
+  modeOf,
+  routeKind,
   routePayload,
   validateRoute,
   type RouteChannel,
   type RouteConnection,
   type RouteIssue,
   type RouteItem,
-  type SimulationResult,
-  type Strategy,
+  type RouteMode,
 } from './routePresentation';
-import { persistRouteDraft, RouteSaveError, useRoutingResources } from './useRoutesResources';
+import { useRoutePreview } from './useRoutePreview';
+import { persistRouteDraft, type RoutesResources } from './useRoutesResources';
 import { api, type RouteDraftPreview } from '../../../../api';
 import { previewProtocolOptions } from '../../../../domain/protocolRouting';
-import { getAuthSession } from '../../../../authSession';
+import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { setSiteModelsDisabled, useResourceAction } from '../management/resourceQueries';
 import { createUuid } from '../../../../browser';
+import { siteBeside } from '../../../../domain/connectionLabel';
+import { formatCompactNumber } from '../../../../domain/displayFormat';
 import { useI18n } from '../../../../i18n';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 
 type MatchMode = 'model' | 'glob' | 'regex' | 'group';
-
-const SIMULATED_REQUESTS = 100;
 
 const ICON_OPTIONS = [
   { value: '', label: '按模型名识别' },
@@ -52,123 +60,131 @@ const ICON_OPTIONS = [
   })),
 ];
 
-function canonicalRouteSignature(route: RouteItem): string {
-  return JSON.stringify({
-    id: route.id,
-    name: route.name?.trim() || undefined,
-    modelId: route.modelId,
-    enabled: route.enabled !== false,
-    strategy: route.strategy,
-    preset: route.preset,
-    routeMode: route.routeMode,
-    modelMapping: route.modelMapping,
-    sourceRouteIds: route.sourceRouteIds,
-    displayIcon: route.displayIcon || null,
-    channels: route.channels.map((ch) => ({
-      id: ch.id,
-      tokenId: ch.tokenId,
-      connId: ch.connId,
-      weight: ch.weight,
-      priority: ch.priority ?? 0,
-      on: ch.on,
-    })),
-  });
+/** 会保存的内容。和打开时一样，就是没有改过。 */
+function signatureOf(route: RouteItem): string {
+  return JSON.stringify({ ...routePayload(route), channels: route.channels });
 }
 
+function withoutChannels(route: RouteItem, ids: ReadonlySet<string>): RouteItem {
+  return { ...route, channels: route.channels.filter(({ id }) => !ids.has(id)) };
+}
+
+/** 刚加进来、还没有保存过的通道。 */
+const newChannel = (connection: RouteConnection, sortOrder: number): RouteChannel => ({
+  id: createUuid(),
+  connId: connection.id,
+  accountId: connection.accountId,
+  tokenId: connection.tokenId,
+  oauthRouteUnitId: null,
+  sourceModel: connection.sourceModel,
+  sortOrder,
+  weight: 10,
+  priority: 0,
+  on: true,
+});
+
 const isExact = (modelId: string) => !modelId.startsWith('re:') && !/[?*]/.test(modelId);
+
+type MatchDraft = { mode: MatchMode; exact: string; glob?: string; regex: string };
+
+/** 同一条路由刷新时只更新当前匹配方式，其他方式下填过的内容留着。 */
+function typedOf({ modelId }: RouteItem, previous?: MatchDraft): MatchDraft {
+  const fields = previous ?? { exact: '', regex: '' };
+  if (modelId.startsWith('re:')) return { ...fields, mode: 'regex', regex: modelId.slice(3) };
+  if (!isExact(modelId)) return { ...fields, mode: 'glob', glob: modelId };
+  return { ...fields, mode: 'model', exact: modelId };
+}
 
 export function RouteInspector({
   initial,
   create,
-  simulateOnOpen = false,
+  resources,
   onClose,
+  onCreated,
 }: {
   initial: RouteItem;
   create: boolean;
-  /** 从“模拟选路”打开时直接给出结果。 */
-  simulateOnOpen?: boolean;
+  resources: RoutesResources;
   onClose: () => void;
+  onCreated: (id: string) => void;
 }) {
   const { t } = useI18n();
-  const { isNarrow } = useSidebar();
-  const { state, mutate, connById, resource } = useRoutingResources();
+  const { resource, routes, accounts, connById, connectionSwitches } = resources;
   const operation = useRef<AbortController | null>(null);
-  const simulation = useRef<AbortController | null>(null);
-  const exclusion = useResourceAction();
+  const exclusion = useResourceAction({ floating: true });
   const [saving, setSaving] = useState(false);
-  const [simulating, setSimulating] = useState(false);
-  const [protocol, setProtocol] = useState<RouteDraftPreview['protocol']>();
-  const [testModel, setTestModel] = useState(initial.matchedModelIds[0] ?? '');
-  useEffect(
-    () => () => {
-      operation.current?.abort();
-      simulation.current?.abort();
-    },
-    [],
-  );
-  const [draft, setDraft] = useState<RouteItem>(() => structuredClone(initial));
+  useEffect(() => () => operation.current?.abort(), []);
+  const [opened, setOpened] = useState({ route: initial, connById });
+  const [draft, setDraft] = useState(initial);
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  const [typed, setTyped] = useState(() => typedOf(initial));
+  const signature = signatureOf(draft);
+  const changed = signature !== signatureOf(opened.route);
+  if (initial !== opened.route && !saving) {
+    // 只禁用了站点模型时，回读确认相关通道都已移除才跟随刷新。其他编辑仍留在草稿里。
+    const confirmed = excluded.size > 0 && !initial.channels.some(({ id }) => excluded.has(id))
+      && signature === signatureOf(withoutChannels(opened.route, excluded));
+    if (!changed || confirmed) {
+      setOpened({ route: initial, connById });
+      setDraft(initial);
+      setExcluded(new Set());
+      setTyped(typedOf(initial, typed));
+    }
+  }
   const [error, setError] = useState<string | Error>();
   const [issue, setIssue] = useState<RouteIssue | null>(null);
   const fieldId = useId();
-  const [openChannels, setOpenChannels] = useState<ReadonlySet<string>>(new Set());
-  const [simResult, setSimResult] = useState<SimulationResult | null>(null);
-  const simSeedRef = useRef(0);
+  const [testModel, setTestModel] = useState(initial.matchedModelIds[0] ?? '');
+  const [protocol, setProtocol] = useState<RouteDraftPreview['protocol']>();
 
-  // 连接状态变化后，旧的模拟结果不再可信。
-  useEffect(() => {
-    setSimResult(null);
-    simSeedRef.current = 0;
-  }, [state.connections]);
-
-  // 切换匹配方式时保留另一侧草稿，避免误点清空
-  const initialIsRegex = initial.modelId.startsWith('re:');
-  const [matchMode, setMatchMode] = useState<MatchMode>(
-    initialIsRegex ? 'regex' : isExact(initial.modelId) ? 'model' : 'glob',
-  );
-  const [exactDraft, setExactDraft] = useState(initialIsRegex ? '' : initial.modelId);
-  const [regexDraft, setRegexDraft] = useState(initialIsRegex ? initial.modelId.slice(3) : '');
+  /** 在这里拨过、还没有保存完的开关。保存路由和计算占比都要等它们。 */
+  const pending = useRef<Promise<unknown>>(Promise.resolve());
+  const track = (job: Promise<unknown>) => {
+    pending.current = Promise.allSettled([pending.current, job]);
+  };
+  const settled = useCallback(() => pending.current, []);
 
   const patch = useCallback(
     (value: Partial<RouteItem> | ((prev: RouteItem) => Partial<RouteItem>)) => {
-      simulation.current?.abort();
-      setSimulating(false);
-      setDraft((prev) => ({
-        ...prev,
-        decision: undefined,
-        ...(typeof value === 'function' ? value(prev) : value),
-      }));
+      setDraft((prev) => ({ ...prev, ...(typeof value === 'function' ? value(prev) : value) }));
       setError(undefined);
       setIssue(null);
-      setSimResult(null);
-      simSeedRef.current = 0;
     },
     [],
   );
 
-  const handleExactModelChange = useCallback(
+  const setModelOrGlob = useCallback(
     (modelId: string) => {
-      setExactDraft(modelId);
+      setTyped((prev) => prev.mode === 'glob' ? { ...prev, glob: modelId } : { ...prev, exact: modelId });
       patch({ modelId });
     },
     [patch],
   );
 
-  const patchChannel = (connId: string, value: Partial<RouteChannel>) => {
-    patch((prev) => ({
-      channels: prev.channels.map((c) => (c.connId === connId ? { ...c, ...value } : c)),
-    }));
+  const setMode = (mode: RouteMode) => {
+    const { strategy, preset } = opened.route;
+    patch(
+      // 换回打开时的那一种，就当没有改过。
+      mode === modeOf(opened.route)
+        ? { strategy, preset }
+        : mode === 'cost' || mode === 'weighted'
+          ? { strategy: 'weighted', preset: mode === 'cost' ? 'cost' : 'balanced' }
+          : { strategy: mode, preset: undefined },
+    );
   };
 
+  // 第一次写通配符时可以从当前模型名接着改。
+  const glob = typed.glob ?? typed.exact;
   const switchMode = (mode: MatchMode) => {
-    setMatchMode(mode);
+    setTyped((prev) => ({ ...prev, mode }));
     patch({
       routeMode: mode === 'group' ? 'explicit_group' : 'pattern',
-      modelId: mode === 'regex' ? `re:${regexDraft}` : exactDraft,
+      modelId: mode === 'regex' ? `re:${typed.regex}` : mode === 'glob' ? glob : typed.exact,
     });
   };
 
   const grouped = draft.routeMode === 'explicit_group';
-  const patterned = !grouped && (matchMode === 'glob' || matchMode === 'regex');
+  const patterned = !grouped && (typed.mode === 'glob' || typed.mode === 'regex');
   const matching = useDomainResource(
     ['models'],
     (signal) => api.matchRouteModels(draft.modelId, { signal }),
@@ -176,15 +192,35 @@ export function RouteInspector({
   );
   const matched = patterned ? matching.data : null;
   const patternError = matching.loading ? undefined : matched?.error;
+  const latest = useRef({ draft, original: opened.route, patternError });
+  useLayoutEffect(() => {
+    latest.current = { draft, original: opened.route, patternError };
+  }, [draft, opened.route, patternError]);
+  /** 规则匹配到的模型。还没有重新匹配时，没改过规则的先用读到的。 */
+  const matches = matched?.matches ?? (draft.modelId === opened.route.modelId ? opened.route.matchedModelIds : []);
+  // 精确路由和合并路由只对应一个模型名，匹配规则要选一个模型才能算占比。
+  const requestModel = grouped
+    ? (draft.name ?? '').trim()
+    : patterned
+      ? ((matches.includes(testModel) ? testModel : matches[0]) ?? '')
+      : draft.modelId;
+
+  const candidates = useMemo(
+    () => create ? [] : [...connById.values()].filter(({ id }) => id.startsWith('candidate:')),
+    [create, connById],
+  );
+  const setChannels = (next: (channels: RouteChannel[]) => RouteChannel[]) => {
+    patch((prev) => ({ channels: next(prev.channels) }));
+  };
+  const preview = useRoutePreview({ route: draft, model: requestModel, protocol, connById, data: resource.data, settled });
 
   // 先列提供所选模型的连接，再按能否使用排序。
   const availableConns = useMemo(() => {
-    const rank = (connection: (typeof state.connections)[number]) =>
-      Number(connection.sourceModel !== draft.modelId) * 2 + Number(connection.status !== 'ok');
-    return state.connections
+    const rank = (connection: RouteConnection) =>
+      Number(connection.sourceModel !== draft.modelId) * 2 + Number(!isReachable(connection, connection));
+    return candidates
       .filter(
         (c) =>
-          c.id.startsWith('candidate:') &&
           !draft.channels.some(
             (ch) =>
               ch.accountId === c.accountId &&
@@ -196,48 +232,33 @@ export function RouteInspector({
       .map((c) => ({
         value: c.id,
         label: channelName(draft, c),
-        description: [c.site, c.expired ? t('凭据已失效') : c.status === 'ok' ? '' : t('已停用')]
+        description: [
+          siteBeside(c.name, c.site),
+          isReachable(c, c) ? '' : c.expired ? t('凭据已失效') : t('已停用'),
+        ]
           .filter(Boolean)
           .join('，'),
       }));
-  }, [state.connections, draft, t]);
+  }, [candidates, draft, t]);
 
-  // 凭据失效的连接直接启用没有用，在通道里提示更新凭据。
-  const disabledConnIds = useMemo(
-    () => [
-      ...new Set(
-        draft.channels
-          .filter((ch) => {
-            const conn = ch.on ? connById.get(ch.connId) : undefined;
-            return conn !== undefined && conn.status !== 'ok' && !conn.expired;
-          })
-          .map((ch) => ch.connId),
-      ),
-    ],
-    [draft.channels, connById],
-  );
-  const enableConnections = (ids: string[]) =>
-    void mutate({ type: 'connection.toggle', ids, enabled: true });
-
-  /** 换过令牌后还没有保存，名称按新的令牌写。 */
-  const connectionOf = (channel: RouteChannel) => {
-    const connection = connById.get(channel.connId);
+  /** 通道的连接。编辑期间通道在服务器上没有了，还按打开时的写，保存时会重新添加。 */
+  const connectionOf = (channel: RouteChannel): RouteConnection | undefined => {
+    const account = accounts.find(({ id }) => id === channel.accountId);
+    const kept = account && opened.connById.get(channel.connId);
+    const connection = connById.get(channel.connId) ?? (kept && { ...kept, ...ACCOUNT_STATES[account.status] });
     if (!connection || connection.tokenId === channel.tokenId) return connection;
-    const chosen = state.connections.find(
-      (item) =>
-        item.id.startsWith('candidate:') &&
-        item.accountId === channel.accountId &&
-        item.tokenId === channel.tokenId,
+    // 换过令牌还没有保存，按新的令牌写。
+    const chosen = candidates.find(
+      (item) => item.accountId === channel.accountId && item.tokenId === channel.tokenId,
     );
-    return chosen ? { ...connection, tokenId: chosen.tokenId, name: chosen.name } : connection;
+    return chosen ? { ...connection, tokenId: chosen.tokenId, token: chosen.token } : connection;
   };
   /** 通道实际调用的模型。匹配规则没有指定来源模型时不确定。 */
   const modelOf = (channel: RouteChannel) =>
     channel.sourceModel || (isExact(draft.modelId) ? draft.modelId : '');
   /** 同一个连接里能调用这个模型、并且没有被其他通道占用的令牌。 */
   const tokensFor = (channel: RouteChannel) =>
-    state.connections.flatMap((item) =>
-      item.id.startsWith('candidate:') &&
+    candidates.flatMap((item) =>
       item.accountId === channel.accountId &&
       item.sourceModel === modelOf(channel) &&
       item.tokenId !== null &&
@@ -248,49 +269,53 @@ export function RouteInspector({
           other.tokenId === item.tokenId &&
           modelOf(other) === item.sourceModel,
       )
-        ? [{ id: item.tokenId, name: item.name }]
+        ? [{ id: item.tokenId, name: item.token || `#${item.tokenId}` }]
         : [],
     );
-  // 新建时不选通道就会自动加入，不需要这个按钮。
-  const addable = create
-    ? []
-    : state.connections.filter(
-        (item) =>
-          item.sourceModel === draft.modelId &&
-          item.status === 'ok' &&
-          availableConns.some((option) => option.value === item.id),
-      );
+  const addable = candidates.filter(
+    (item) =>
+      item.sourceModel === draft.modelId &&
+      isReachable(item, item) &&
+      availableConns.some((option) => option.value === item.id),
+  );
   const addConnections = (connections: RouteConnection[]) =>
-    patch((prev) => ({
-      channels: [
-        ...prev.channels,
-        ...connections.map((connection, index) => ({
-          id: createUuid(),
-          connId: connection.id,
-          accountId: connection.accountId,
-          tokenId: connection.tokenId,
-          oauthRouteUnitId: null,
-          sourceModel: connection.sourceModel,
-          sortOrder: prev.channels.length + index,
-          weight: 10,
-          priority: 0,
-          on: true,
-        })),
-      ],
-    }));
-  const excludeModel = async (channel: RouteChannel, siteId: number) => {
-    const model = modelOf(channel);
+    setChannels((channels) => [
+      ...channels,
+      ...connections.map((connection, index) => newChannel(connection, channels.length + index)),
+    ]);
+
+  // 凭据失效的连接启用了也不能用，在通道里提示更新凭据。
+  const stopped = accounts.filter(
+    ({ id, status }) =>
+      status === 'disabled' && draft.channels.some((channel) => channel.on && channel.accountId === id),
+  );
+  const enableStopped = () => {
+    // 按钮随后就没有了，焦点移到第一条通道。
+    document.getElementById(`${fieldId}-channels`)?.querySelector<HTMLElement>('[aria-expanded]')?.focus();
+    track(flipPicked(connectionSwitches, stopped, true, (count) => `${count} 个连接`));
+  };
+
+  const siteOf = (channel: RouteChannel) => connectionOf(channel)?.record?.siteId;
+  const excludeModel = async (siteId: number, model: string) => {
+    const targets = new Set(draft.channels
+      .filter((channel) => siteOf(channel) === siteId && modelOf(channel) === model)
+      .map(({ id }) => id));
     const done = await exclusion.run(
-      (options) => setSiteModelsDisabled(siteId, [model], true, options),
+      (options) => inTurn(() => setSiteModelsDisabled(siteId, [model], true, options)),
       ['sites', 'models', 'routes'],
       '模型已在这个站点禁用',
     );
     if (!done) return;
-    patch((prev) => ({
-      channels: prev.channels.filter(
-        (item) => connById.get(item.connId)?.record?.siteId !== siteId || modelOf(item) !== model,
-      ),
-    }));
+    // 重建会保留手动通道。只改草稿，保存时对照原始通道核实哪些还要删除。
+    setExcluded((prev) => new Set([...prev, ...targets]));
+    // 等待 settled() 的保存操作可能先于这次渲染恢复。
+    latest.current.draft = withoutChannels(latest.current.draft, targets);
+    setDraft((prev) => withoutChannels(prev, targets));
+  };
+  const excludeActionFor = (channel: RouteChannel) => {
+    const siteId = siteOf(channel);
+    const model = modelOf(channel);
+    return siteId === undefined || !model || exclusion.busy ? undefined : () => track(excludeModel(siteId, model));
   };
 
   /** 焦点移到要改的那一项；它在收起的设置里时返回 false。 */
@@ -311,162 +336,92 @@ export function RouteInspector({
       </p>
     );
 
-  const handleSave = async () => {
-    if (operation.current) return;
+  const valid = ({ draft, patternError }: typeof latest.current) => {
     const missing = validateRoute(draft);
     if (missing) {
       setError(undefined);
       if (focusField(missing.field)) setIssue(missing);
       else setError(missing.message);
-      return;
+      return false;
     }
     // 规则写错的原因已经写在输入框下面。
-    if (patternError && focusField('model')) return;
+    if (patternError) focusField('model');
+    return !patternError;
+  };
+  const handleSave = async (leaving: boolean) => {
+    if (operation.current || !valid(latest.current)) return;
     const controller = new AbortController();
     operation.current = controller;
     setSaving(true);
     setError(undefined);
     const session = getAuthSession();
+    const signal = AbortSignal.any([controller.signal, session.signal]);
+    const current = () => !signal.aborted && isCurrentAuthSession(session);
+    let created = false;
     try {
-      await persistRouteDraft(draft, controller.signal);
+      await settled();
+      if (!current() || !valid(latest.current)) return;
+      const { draft: latestDraft, original } = latest.current;
+      const id = await persistRouteDraft(latestDraft, signal, create ? null : original);
+      created = create;
+      if (!current()) return;
       invalidateDomains(['routes', 'models'], session);
-      await resource.reload({ silent: true });
-      if (controller.signal.aborted) return;
+      const refreshed = await resource.reload({ silent: true, dedupe: true });
+      if (!current()) return;
+      if (create && !refreshed?.routes.some((route) => route.id === id)) {
+        // 创建已经成功。只允许重试读取，不能再次提交新建表单。
+        toast.info('路由已创建，列表刷新失败，请刷新后再调整通道');
+        onClose();
+        return;
+      }
       toast.success(create ? '路由已创建' : '路由已保存');
-      onClose();
+      if (create && !leaving) onCreated(String(id));
+      else onClose();
     } catch (error) {
-      if (controller.signal.aborted || isAbortError(error)) return;
-      if (error instanceof RouteSaveError && error.savedRouteId)
-        setDraft((previous) => ({ ...previous, id: String(error.savedRouteId) }));
+      if (!current() || isAbortError(error)) return;
       setError(error instanceof Error ? error : '保存失败');
       invalidateDomains(['routes', 'models'], session);
     } finally {
-      operation.current = null;
-      if (!controller.signal.aborted) setSaving(false);
+      // 新建成功后，直到面板退场都不能重新提交，即使列表回读失败。
+      if (!created) {
+        operation.current = null;
+        if (!controller.signal.aborted) setSaving(false);
+      }
     }
   };
-
-  const excludeActionFor = (channel: RouteChannel) => {
-    const siteId = connById.get(channel.connId)?.record?.siteId;
-    if (siteId === undefined || !modelOf(channel) || exclusion.busy) return undefined;
-    return () => void excludeModel(channel, siteId);
-  };
-
-  // 精确路由和合并路由只对应一个模型名，匹配规则才需要指定用哪个模型来模拟。
-  const requestModel = grouped
-    ? (draft.name ?? '').trim()
-    : isExact(draft.modelId)
-      ? draft.modelId
-      : testModel.trim();
-
-  const simulate = async () => {
-    if (!requestModel) return;
-    simulation.current?.abort();
-    const controller = new AbortController();
-    simulation.current = controller;
-    // 图标不影响选路，预览接口不接受这个字段。
-    const { displayIcon: _icon, ...preview } = routePayload(draft);
-    setSimulating(true);
-    setError(undefined);
-    try {
-      const routeId = Number(draft.id);
-      const response = await api.previewRoute(
-        {
-          model: requestModel,
-          protocol,
-          iterations: SIMULATED_REQUESTS,
-          seed: ++simSeedRef.current,
-          route: {
-            ...preview,
-            ...(Number.isSafeInteger(routeId) && routeId > 0 ? { id: routeId } : {}),
-            modelPattern: draft.modelId || draft.name || '',
-            // 停用的路由也能先看看启用后怎么分配。
-            enabled: true,
-            channels: grouped
-              ? []
-              : draft.channels.map((channel, sortOrder) => ({
-                  id: /^\d+$/.test(channel.id) ? Number(channel.id) : channel.id,
-                  accountId: channel.accountId,
-                  tokenId: channel.tokenId,
-                  oauthRouteUnitId: channel.oauthRouteUnitId,
-                  sourceModel: channel.sourceModel,
-                  priority: channel.priority,
-                  weight: channel.weight,
-                  enabled: channel.on,
-                  sortOrder,
-                })),
-          },
-        },
-        { signal: controller.signal },
-      );
-      if (controller.signal.aborted) return;
-      const counts: Record<string, number> = {};
-      for (const channel of draft.channels)
-        counts[channel.connId] = response.counts[channel.id] ?? 0;
-      setSimResult({
-        runs: SIMULATED_REQUESTS,
-        counts,
-        eligible: draft.channels.filter((channel) =>
-          response.decision.candidates.some(
-            (candidate) =>
-              String(response.channelIds[candidate.channelId] ?? candidate.channelId) ===
-                channel.id && candidate.eligible,
-          ),
-        ),
-        decision: response.decision,
-      });
-      setDraft((previous) => ({
-        ...previous,
-        decision: response.decision,
-        previewChannelIds: response.channelIds,
-      }));
-    } catch (error) {
-      if (!controller.signal.aborted && !isAbortError(error))
-        setError(error instanceof Error ? error : '模拟失败');
-    } finally {
-      if (!controller.signal.aborted) setSimulating(false);
-    }
-  };
-  // 只在打开时跑一次，之后由按钮触发。
-  const openedForSimulation = useRef(simulateOnOpen);
-  useEffect(() => {
-    if (!openedForSimulation.current) return;
-    openedForSimulation.current = false;
-    void simulate();
-  });
-
-  /** 一条通道分到多少请求：模拟过就用模拟结果，否则用服务端算好的概率。 */
-  const shareOf = (channel: RouteChannel): number | undefined => {
-    if (simResult) return ((simResult.counts[channel.connId] ?? 0) / simResult.runs) * 100;
-    // 改动后还没有重新计算，不显示旧的概率。
-    if (draft.strategy !== 'weighted' || !draft.decision || draft.channels.length < 2) return undefined;
-    // 停用的路由没有计算过，写 0% 会被误以为分不到请求。
-    if (!candidateOf(draft, channel)) return undefined;
-    return channelDisplayShare(draft, channel).pct;
-  };
-  const weightMatters = (channel: RouteChannel) =>
-    draft.strategy === 'weighted' &&
-    draft.channels.filter((item) => item.on && (item.priority ?? 0) === (channel.priority ?? 0)).length > 1;
 
   const modeControl = (create || !grouped) && (
     <SegmentedControl
-      value={matchMode}
+      value={typed.mode}
       onValueChange={(mode) => switchMode(mode as MatchMode)}
       size="sm"
       aria-label="匹配方式"
+      className="grow"
     >
-      <SegmentedControlItem value="model">指定模型</SegmentedControlItem>
-      <SegmentedControlItem value="glob">通配符</SegmentedControlItem>
-      <SegmentedControlItem value="regex">正则</SegmentedControlItem>
+      <SegmentedControlItem value="model" className="max-md:px-1.5">
+        指定模型
+      </SegmentedControlItem>
+      <SegmentedControlItem value="glob" className="max-md:px-1.5">
+        通配符
+      </SegmentedControlItem>
+      <SegmentedControlItem value="regex" className="max-md:px-1.5">
+        正则
+      </SegmentedControlItem>
       {/* 路由类型只能在新建时选择。 */}
-      {create && <SegmentedControlItem value="group">合并路由</SegmentedControlItem>}
+      {create && (
+        <SegmentedControlItem value="group" className="max-md:px-1.5">
+          合并路由
+        </SegmentedControlItem>
+      )}
     </SegmentedControl>
   );
-  // 手机上四个选项和标签放不进一行。
-  const modeBelow = isNarrow && create;
+  /** 同一个模型只有先建的那条会收到请求。 */
+  const rival =
+    create && !patterned && !grouped
+      ? routes.find((route) => route.enabled && routeKind(route) === 'model' && route.modelId === draft.modelId)
+      : undefined;
   const modelField = (
-    <Field group label="模型" action={!modeBelow && modeControl}>
-      {modeBelow && modeControl}
+    <Field group label="模型" action={modeControl}>
       {grouped ? (
         <div id={`${fieldId}-name`} className="grid gap-2">
           <Input
@@ -482,16 +437,16 @@ export function RouteInspector({
       ) : patterned ? (
         <div id={`${fieldId}-model`} className="grid gap-2">
           <Input
-            aria-label={matchMode === 'regex' ? '正则表达式' : '通配符'}
-            value={matchMode === 'regex' ? regexDraft : exactDraft}
+            aria-label={typed.mode === 'regex' ? '正则表达式' : '通配符'}
+            value={typed.mode === 'regex' ? typed.regex : glob}
             onChange={(e) => {
               const text = e.target.value;
-              if (matchMode === 'regex') {
-                setRegexDraft(text);
+              if (typed.mode === 'regex') {
+                setTyped((prev) => ({ ...prev, regex: text }));
                 patch({ modelId: `re:${text}` });
-              } else handleExactModelChange(text);
+              } else setModelOrGlob(text);
             }}
-            placeholder={matchMode === 'regex' ? '^claude-sonnet-' : 'gpt-5*'}
+            placeholder={typed.mode === 'regex' ? '^claude-sonnet-' : 'gpt-5*'}
             autoComplete="off"
             spellCheck={false}
             className="font-mono text-control md:text-control"
@@ -522,33 +477,70 @@ export function RouteInspector({
       ) : (
         <div id={`${fieldId}-model`} className="grid gap-2">
           <ModelPicker
-            value={exactDraft}
-            onValueChange={handleExactModelChange}
+            value={typed.exact}
+            onValueChange={setModelOrGlob}
             placeholder="选择模型…"
             {...invalidProps('model')}
           />
           {issueText('model')}
+          {rival && (
+            <p role="status" className="text-xs leading-5 text-[var(--cb-warn)]">
+              这个模型已经有路由，再建一条收不到请求
+              <GuardedLink
+                to={{ search: `?edit=${rival.id}` }}
+                className="ml-2 font-medium whitespace-nowrap text-[var(--cb-text)] underline decoration-[var(--cb-line-2)] underline-offset-4 hover:decoration-current"
+              >
+                打开已有的路由
+              </GuardedLink>
+            </p>
+          )}
         </div>
       )}
     </Field>
   );
 
   // 已有的精确路由很少改模型，放进高级设置；匹配规则本身就是这条路由的内容，始终显示。
-  const modelInAdvanced = !create && !grouped && isExact(initial.modelId);
-  const canSimulate = draft.channels.length > 0;
+  const modelInAdvanced = !create && !grouped && isExact(opened.route.modelId);
+  const basis = preview.route.decision?.summary ?? [];
+  const title = create ? '新建路由' : initial.name || initial.modelId;
+  const accountOf = (channel: RouteChannel) => accounts.find(({ id }) => id === channel.accountId);
+  const channelsNote = () => {
+    if (preview.unavailable) return '没有可用的通道，请求会失败';
+    if (draft.channels.length === 0) return '没有通道时，请求会失败';
+    if (draft.channels.length === 1) return '只有一条通道，它不可用时请求会失败';
+    if (draft.strategy === 'round_robin' || grouped) return '';
+    // 有两条以上的通道在同一档里才有分界线。触屏上不能拖动通道。
+    const divided = draft.strategy === 'weighted' &&
+      buildChannelPriorityBuckets(draft.channels).some(({ channels }) => channels.length > 1);
+    return (
+      <>
+        <span className="[@media(hover:none)]:hidden">
+          {divided ? '拖分界线改占比，双击平分，拖通道改优先级' : '拖通道改优先级'}
+        </span>
+        <span className="hidden [@media(hover:none)]:inline">
+          {divided ? '拖分界线改占比，优先级在菜单里改' : '优先级在菜单里改'}
+        </span>
+      </>
+    );
+  };
+  const mode = modeOf(draft);
+  const still = useReducedMotion();
+  /** 新建时先选模型，选好了再说请求怎么分。 */
+  const ready = !create || grouped || draft.modelId.replace(/^re:/, '').trim() !== '';
 
   return (
     <Editor
-      title={create ? '新建路由' : '编辑路由'}
+      title={title}
+      translateTitle={create}
       avatar={!create && <RouteAvatar route={initial} size={36} />}
-      description={!create && <span translate="no">{initial.name || initial.modelId}</span>}
-      draft={canonicalRouteSignature(draft)}
+      description={!create && <RouteFacts route={opened.route} connById={connById} />}
+      draft={changed}
       saving={saving}
       saveLabel={create ? '创建路由' : undefined}
       savingLabel={create ? '正在创建…' : undefined}
-      error={error || exclusion.error}
+      error={error}
       onClose={onClose}
-      onSave={() => void handleSave()}
+      onSave={({ leaving }) => void handleSave(leaving)}
     >
       {!modelInAdvanced && (create || !grouped) && modelField}
 
@@ -556,7 +548,7 @@ export function RouteInspector({
         <Field group label="合并哪些路由">
           <div id={`${fieldId}-sources`} className="grid gap-2">
             <SourceRoutes
-              routes={state.routes.filter(
+              routes={routes.filter(
                 (route) =>
                   route.routeMode === 'pattern' && isExact(route.modelId) && route.id !== draft.id,
               )}
@@ -568,176 +560,165 @@ export function RouteInspector({
         </Field>
       )}
 
-      <div className="grid gap-3.5">
-        <Field group label="调度方式" hint={STRATEGIES[draft.strategy].desc}>
-          <Choice
-            tiles
-            label="调度方式"
-            value={draft.strategy}
-            onChange={(strategy) => patch({ strategy: strategy as Strategy, preset: undefined })}
-            options={(Object.keys(STRATEGIES) as Strategy[]).map((key) => ({
-              value: key,
-              label: STRATEGIES[key].label,
-            }))}
-            className="grid-cols-3"
-          />
-        </Field>
-        {draft.strategy === 'weighted' && (
-          <Toggle
-            label="成本优先"
-            checked={draft.preset === 'cost'}
-            onChange={(cost) => patch({ preset: cost ? 'cost' : 'balanced' })}
-          />
+      <AnimatePresence initial={false}>
+        {ready && (
+          <motion.div
+            initial={{ height: 0, marginBottom: 0, opacity: 0, overflow: 'clip' }}
+            animate={{ height: 'auto', marginBottom: 24, opacity: 1, transitionEnd: { overflow: 'visible' } }}
+            exit={{ height: 0, marginBottom: 0, opacity: 0, overflow: 'clip' }}
+            transition={still ? { duration: 0 } : { duration: 0.4, ease: CORBEL_CALM }}
+            className="space-y-6"
+          >
+            <div className="grid gap-2.5">
+              <SegmentedControl
+                value={mode}
+                onValueChange={(next) => setMode(next as RouteMode)}
+                size="sm"
+                aria-label="调度方式"
+                className="w-full"
+              >
+                {(Object.keys(ROUTE_MODES) as RouteMode[]).map((key) => (
+                  <SegmentedControlItem key={key} value={key} className="px-1.5">
+                    {ROUTE_MODES[key].label}
+                  </SegmentedControlItem>
+                ))}
+              </SegmentedControl>
+              <p className="cb-faint text-xs leading-5">{ROUTE_MODES[mode].desc}</p>
+            </div>
+
+            {create && (
+              <Toggle
+                label="创建后立即启用"
+                hint={grouped ? '合并后的通道请在来源路由中调整' : '保存后可调整自动匹配的通道'}
+                checked={draft.enabled !== false}
+                disabled={saving}
+                onChange={(enabled) => patch({ enabled })}
+              />
+            )}
+            {/* 合并路由的通道在来源路由里维护，这里只展示。 */}
+            {!create && (!grouped || draft.channels.length > 0) && (
+              <div role="group" aria-label="通道" className="grid gap-2.5">
+                {draft.channels.length > 0 && requestModel && (
+                  <div className="mb-2 grid min-w-0 gap-2">
+                    {patterned && matches.length > 1 && (
+                      <Combobox
+                        aria-label="按哪个模型计算占比"
+                        start={<BrandAvatar model={requestModel} size={16} />}
+                        options={matches.map((name) => ({
+                          value: name,
+                          label: name,
+                          translate: false,
+                          icon: <BrandAvatar model={name} size={16} />,
+                        }))}
+                        value={requestModel}
+                        onValueChange={setTestModel}
+                      />
+                    )}
+                    <Field inline label="模拟请求协议">
+                      <Choice
+                        short
+                        label="模拟请求协议"
+                        value={protocol ?? ''}
+                        options={previewProtocolOptions}
+                        onChange={(value) => setProtocol((value || undefined) as RouteDraftPreview['protocol'])}
+                      />
+                    </Field>
+                  </div>
+                )}
+                <div id={`${fieldId}-channels`} data-guessing={preview.guessing || undefined}>
+                  {draft.channels.length > 0 ? (
+                    <RouteChannels
+                      route={draft}
+                      preview={preview}
+                      locked={grouped}
+                      action={
+                        stopped.length > 1 && (
+                          <Button size="xs" variant="ghost" className="-my-1.5 -mr-3" onClick={enableStopped}>
+                            {`启用 ${stopped.length} 个已停用的连接`}
+                          </Button>
+                        )
+                      }
+                      connectionOf={connectionOf}
+                      failureOf={(channel) => {
+                        const account = accountOf(channel);
+                        return account && connectionSwitches.failure(account);
+                      }}
+                      onChange={setChannels}
+                      onEnableConnection={(channel) => {
+                        const account = accountOf(channel);
+                        if (account) track(connectionSwitches.set(account, true));
+                      }}
+                      tokensFor={tokensFor}
+                      excludeActionFor={excludeActionFor}
+                    />
+                  ) : (
+                    <span className="text-control font-semibold">通道</span>
+                  )}
+                </div>
+                {!grouped && (
+                  <div className="-mx-3 -mt-2 flex items-center gap-1">
+                    {/* 和上面的通道同样的格子，加号排在灯的位置。 */}
+                    <Combobox
+                      aria-label="添加通道"
+                      value=""
+                      start={<Plus aria-hidden="true" className="cb-faint -mx-1 mr-0.5 size-3.5 shrink-0" />}
+                      options={availableConns}
+                      translateLabels={false}
+                      onValueChange={(connId) => {
+                        const connection = connById.get(connId);
+                        if (connection) addConnections([connection]);
+                      }}
+                      placeholder="添加通道…"
+                      emptyText="没有可添加的连接"
+                      className="rounded-[14px] border-0 bg-transparent pr-3 pl-3 hover:bg-[var(--cb-surface-2)] focus-within:bg-[var(--cb-surface-2)] focus-within:ring-0 [&>button]:hidden"
+                    />
+                    {addable.length > 1 && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        aria-label={`添加全部 ${addable.length} 个可用的连接`}
+                        onClick={() => addConnections(addable)}
+                      >
+                        {`全部 ${addable.length} 个`}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {preview.error ? (
+                  <RowFailure
+                    failure={{ what: '没有算出占比', error: preview.error, retry: preview.retry }}
+                    className="leading-relaxed"
+                  />
+                ) : (
+                  <p
+                    role="status"
+                    className={cn(
+                      'text-xs leading-5 empty:hidden',
+                      preview.unavailable ? 'font-medium text-[var(--cb-down)]' : 'cb-faint',
+                    )}
+                  >
+                    {channelsNote()}
+                  </p>
+                )}
+              </div>
+            )}
+          </motion.div>
         )}
-      </div>
+      </AnimatePresence>
 
-      {/* 合并路由的通道在来源路由里维护，这里只展示。 */}
-      {(!grouped || (!create && draft.channels.length > 0)) && (
-        <Field
-          group
-          label="通道"
-          action={
-            <span className="flex items-center gap-1">
-              {disabledConnIds.length > 1 && (
-                <Button size="xs" variant="ghost" onClick={() => enableConnections(disabledConnIds)}>
-                  {`启用 ${disabledConnIds.length} 个已停用的连接`}
-                </Button>
-              )}
-              {canSimulate && (
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  title={`按 ${SIMULATED_REQUESTS} 次请求模拟分配，不会真的发出`}
-                  disabled={simulating || !requestModel}
-                  onClick={() => void simulate()}
-                >
-                  <FlaskConical />
-                  {simulating ? '正在模拟…' : '模拟选路'}
-                </Button>
-              )}
-            </span>
-          }
-        >
-          {canSimulate && (
-            <Choice
-              label="模拟请求协议"
-              value={protocol ?? ''}
-              options={previewProtocolOptions}
-              onChange={(value) => {
-                setProtocol((value || undefined) as RouteDraftPreview['protocol']);
-                patch({});
-              }}
-            />
-          )}
-          {canSimulate && patterned && (
-            <Input
-              aria-label="模拟时请求的模型"
-              placeholder="模拟时请求的模型"
-              value={testModel}
-              onChange={(event) => {
-                setTestModel(event.target.value);
-                patch({});
-              }}
-              onKeyDown={(event) => {
-                // 回车用来模拟，不能提交外层的保存表单。
-                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                void simulate();
-              }}
-            />
-          )}
-          {simResult && (
-            <p
-              role="status"
-              className={simResult.eligible.length > 0 ? 'sr-only' : 'text-xs font-medium text-[var(--cb-down)]'}
-            >
-              {simResult.eligible.length > 0
-                ? `模拟完成，占比是 ${SIMULATED_REQUESTS} 次请求的分配`
-                : '没有可用的通道，请求会失败'}
-            </p>
-          )}
-          {draft.channels.length > 0 && (
-            <ChannelPriorityBoard
-              channels={draft.channels}
-              strategy={draft.strategy}
-              locked={grouped}
-              nameOf={(channel) => {
-                const connection = connectionOf(channel);
-                return connection ? channelName(draft, connection) : '连接已移除';
-              }}
-              onReorder={(channels) => patch({ channels })}
-              renderChannel={({ channel, bucketIndex, bucketCount, isDragging, onTierChange }) => (
-                <ChannelRow
-                  route={draft}
-                  channel={channel}
-                  connection={connectionOf(channel)}
-                  share={shareOf(channel)}
-                  weighted={weightMatters(channel)}
-                  tier={bucketIndex}
-                  tiers={
-                    draft.strategy === 'round_robin'
-                      ? 0
-                      : Math.min(bucketCount + 1, draft.channels.length)
-                  }
-                  extensible={bucketCount < draft.channels.length}
-                  locked={grouped}
-                  dragging={isDragging}
-                  open={openChannels.has(channel.connId)}
-                  onOpenChange={(open) =>
-                    setOpenChannels((prev) => {
-                      const next = new Set(prev);
-                      if (open) next.add(channel.connId);
-                      else next.delete(channel.connId);
-                      return next;
-                    })
-                  }
-                  onPatch={(value) => patchChannel(channel.connId, value)}
-                  onTierChange={onTierChange}
-                  onRemove={() =>
-                    patch((prev) => ({
-                      channels: prev.channels.filter((item) => item.connId !== channel.connId),
-                    }))
-                  }
-                  onEnableConnection={() => enableConnections([channel.connId])}
-                  tokens={tokensFor(channel)}
-                  onExcludeModel={excludeActionFor(channel)}
-                />
-              )}
-            />
-          )}
-          {!grouped && (
-            <Combobox
-              aria-label="添加通道"
-              value=""
-              options={availableConns}
-              translateLabels={false}
-              onValueChange={(connId) => {
-                const connection = connById.get(connId);
-                if (connection) addConnections([connection]);
-              }}
-              placeholder="添加通道…"
-              emptyText="没有可添加的连接"
-            />
-          )}
-          {!grouped && addable.length > 1 && (
-            <Button
-              size="xs"
-              variant="ghost"
-              className="justify-self-start"
-              onClick={() => addConnections(addable)}
-            >
-              {`添加全部 ${addable.length} 个可用的连接`}
-            </Button>
-          )}
-          {draft.channels.length === 0 && (
-            <p className="cb-faint text-xs">
-              {create ? '不选则自动加入提供这个模型的连接' : '没有通道时，请求会失败'}
-            </p>
-          )}
-        </Field>
-      )}
-
-      <FormSection title="高级设置" defaultOpen={Boolean(initial.modelMapping)}>
+      <FormSection
+        title="高级设置"
+        plain="对外名称、图标、模型映射"
+        summary={[
+          // 标题里已经写着的名字不再写一遍。
+          !(create && grouped) && draft.name?.trim() && draft.name.trim() !== title && (
+            <span translate="no">{draft.name.trim()}</span>
+          ),
+          modelInAdvanced && draft.modelId !== title && <span translate="no">{draft.modelId}</span>,
+          draft.displayIcon && "指定了图标",
+          draft.modelMapping?.trim() && "模型映射",
+        ]}
+      >
         {modelInAdvanced && modelField}
         {(!grouped || !create) && (
           <div id={`${fieldId}-name`} className="grid gap-2">
@@ -772,15 +753,39 @@ export function RouteInspector({
           />
         </Field>
       </FormSection>
-      {draft.decision && draft.decision.summary.length > 0 && (
+      {basis.length > 0 && (
         <FormSection title="选路依据">
           <ul className="cb-muted grid gap-1.5 text-xs leading-relaxed">
-            {draft.decision.summary.map((line, index) => (
+            {basis.map((line, index) => (
               <li key={index}>{line}</li>
             ))}
           </ul>
         </FormSection>
       )}
     </Editor>
+  );
+}
+
+/** 这条路由到现在用得怎么样，写在名字下面。 */
+function RouteFacts({
+  route,
+  connById,
+}: {
+  route: RouteItem;
+  connById: ReadonlyMap<string, RouteConnection>;
+}) {
+  const records = route.channels.flatMap(({ connId }) => connById.get(connId)?.record ?? []);
+  const sum = (pick: (record: (typeof records)[number]) => number) =>
+    records.reduce((total, record) => total + pick(record), 0);
+  const success = sum((record) => record.success);
+  const total = success + sum((record) => record.failed);
+  const cost = sum((record) => record.cost);
+  if (total === 0) return <>还没有请求</>;
+  return (
+    <Facts>
+      <span>{`${formatCompactNumber(total)} 次请求`}</span>
+      <span>{`${Math.floor((success / total) * 1000) / 10}% 成功`}</span>
+      {cost > 0 && <Money value={cost} />}
+    </Facts>
   );
 }

@@ -48,6 +48,7 @@ beforeEach(() => {
 
 function open(path = '/oauth') {
   server.on({
+    'GET /api/stats/proxy-logs': { items: [] },
     'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts }),
     'GET /api/oauth/connections': ({ query }: { query: URLSearchParams }) => {
       const only = Number(query.get('accountId'));
@@ -141,6 +142,7 @@ describe('添加订阅账号', () => {
     const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
     await editor.findByRole('button', { name: 'Codex' });
     fireEvent.click(editor.getByRole('button', { name: '高级设置' }));
+    fireEvent.click(await editor.findByRole('button', { name: /^代理/ }));
     fireEvent.click(await editor.findByRole('switch', { name: '使用系统代理' }));
     expect(editor.queryByLabelText(/^代理地址/)).toBeNull();
     fireEvent.click(editor.getByRole('button', { name: '开始 OAuth 授权' }));
@@ -236,6 +238,40 @@ describe('已有的订阅账号', () => {
     expect(screen.getAllByRole('article')).toHaveLength(1);
   });
 
+  it('全部账号翻到第二批后，选择站点和清除站点筛选都从第一批开始', async () => {
+    const other = site({ id: 9, name: '分页站' });
+    accounts = Array.from({ length: 106 }, (_, index) =>
+      subscription(index + 1, `订阅 ${index + 1}`, index < 100 ? {} : { siteId: other.id, site: other }),
+    );
+    connections = accounts.map((row) => connection(row.id, { siteId: row.siteId }));
+    const page = open();
+    fireEvent.click(await screen.findByText('下一批'));
+    await screen.findByText('订阅 101');
+    press('筛选');
+    const siteOptions = within(await screen.findByRole('group', { name: '站点' }));
+    fireEvent.click(siteOptions.getByRole('button', { name: /^分页站/ }));
+    await screen.findByText('订阅 106');
+    expect(page.address()).toBe('/oauth?siteId=9');
+    fireEvent.click(screen.getByRole('button', { name: '清除站点筛选', hidden: true }));
+    await screen.findByText('订阅 1');
+    expect(page.address()).toBe('/oauth');
+    expect(server.requests('GET /api/oauth/connections').map(({ query }) => [query.get('siteId'), query.get('offset')]))
+      .toEqual([[null, '0'], [null, '100'], ['9', '0'], [null, '0']]);
+  });
+
+  it('第二批无匹配项时，清除全部筛选也会回到第一批', async () => {
+    accounts = Array.from({ length: 101 }, (_, index) =>
+      subscription(index + 1, `订阅 ${index + 1}`, index === 0 ? { oauthProvider: 'claude' } : {}),
+    );
+    connections = accounts.map((row) => connection(row.id, { provider: row.oauthProvider }));
+    const page = open('/oauth?type=claude');
+    fireEvent.click(await screen.findByText('下一批'));
+    fireEvent.click(await screen.findByRole('button', { name: '清除筛选' }));
+    await screen.findByText('订阅 2');
+    expect(page.address()).toBe('/oauth');
+    expect(server.requests('GET /api/oauth/connections').at(-1)!.query.get('offset')).toBe('0');
+  });
+
   it('删除站点末批的唯一订阅后回到上一批，保留站点筛选', async () => {
     accounts = Array.from({ length: 101 }, (_, i) => subscription(i + 1, `订阅 ${i + 1}`));
     accounts.push(subscription(102, '其他站点订阅', { siteId: 9 }));
@@ -283,7 +319,7 @@ describe('已有的订阅账号', () => {
     });
     const page = open('/oauth?focusAccountId=1');
     const editor = within(await screen.findByRole('dialog', { name: '编辑连接' }));
-    fireEvent.click(editor.getByRole('button', { name: '高级设置' }));
+    fireEvent.click(editor.getByRole('button', { name: /^代理/ }));
     const proxy = await editor.findByRole('switch', { name: '使用系统代理', checked: true });
     fireEvent.click(proxy);
     fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
@@ -326,11 +362,13 @@ describe('额度', () => {
       status: 'supported', lastSyncAt: '2026-03-18T01:00:00.000Z',
       windows: { fiveHour: { supported: true, remaining: 62 }, sevenDay: { supported: false } },
     };
-    connections = [connection(1, { quota })];
+    accounts = [subscription(1, '第一个', { modelCount: 0 })];
+    const missing = { modelCount: 0, lastModelSyncError: 'Codex 模型目录未返回可用模型，请稍后重试' };
+    connections = [connection(1, { ...missing, quota })];
     server.on({
       'POST /api/oauth/connections/quota/refresh-batch': () => {
         const failed = { ...quota, status: 'error', lastError: '读取 Codex 额度超时' };
-        connections = [connection(1, { quota: failed })];
+        connections = [connection(1, { ...missing, quota: failed })];
         return { success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: failed.lastError, quota: failed }] };
       },
     });
@@ -338,9 +376,11 @@ describe('额度', () => {
     await wall();
     await chooseFromMenu('第一个', '刷新额度');
     expect(await screen.findByText(/上次读取于/)).toBeTruthy();
+    expect(server.requests('GET /api/oauth/connections')).toHaveLength(2);
     const card = within(screen.getByRole('article'));
     expect(card.getByRole('img', { name: '5 小时额度剩余 62%' })).toBeTruthy();
     expect(card.getByText('读取 Codex 额度超时')).toBeTruthy();
+    expect(card.getByText(missing.lastModelSyncError)).toBeTruthy();
   });
 
   it('刷新一个账号失败时直接写原因', async () => {
@@ -355,22 +395,29 @@ describe('额度', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('授权已撤销');
   });
 
+  const unavailable = 'Codex 用量接口暂时不可用（HTTP 503），请稍后重试';
   it.each([
-    ['zh', '刷新额度', '部分操作未完成：Second: Codex 用量接口暂时不可用（HTTP 503），请稍后重试'],
-    ['en', 'Refresh quota', 'Some operations failed: Second: Codex usage is temporarily unavailable (HTTP 503). Try again later'],
-  ])('批量刷新时写明失败的是哪个账号和原因（%s）', async (language, button, warning) => {
+    ['zh', '第二个', '刷新额度', '部分操作未完成', '授权已撤销', '授权已撤销'],
+    ['zh', 'Second', '刷新额度', '部分操作未完成', unavailable, unavailable],
+    ['en', 'Second', 'Refresh quota', "Some items weren't completed", unavailable,
+      'Codex usage is temporarily unavailable (HTTP 503). Try again later'],
+  ])('批量刷新时写明失败的是哪个账号和原因（%s，%s）', async (language, name, button, title, error, reason) => {
     localStorage.setItem('app_language', language);
-    accounts[1] = subscription(2, 'Second');
+    accounts[1] = subscription(2, name);
     server.on({
       'POST /api/oauth/connections/quota/refresh-batch': {
         success: false, refreshed: 1, failed: 1,
-        items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error: 'Codex 用量接口暂时不可用（HTTP 503），请稍后重试' }],
+        items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error }],
       },
     });
     open();
-    await screen.findByText('Second');
+    await screen.findByText(name);
     press(button);
-    expect((await screen.findByRole('alert')).textContent).toBe(warning);
+    const alert = within(await screen.findByRole('alert'));
+    expect(alert.getByText(title)).toBeTruthy();
+    const failure = within(alert.getByRole('listitem'));
+    expect(failure.getByText(name)).toBeTruthy();
+    expect(failure.getByText(reason)).toBeTruthy();
     expect(server.requests('POST /api/oauth/connections/quota/refresh-batch')[0]?.body).toEqual({ accountIds: [1, 2] });
   });
 });
@@ -382,25 +429,53 @@ it('批量停用成功后清空选择', async () => {
   pick('第一个', '第二个');
   batch('停用');
   await selectionCleared();
-  expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'disable' });
+  expect(await screen.findByText('已停用 2 个订阅账号')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
+  expect(server.requests('POST /api/accounts/batch').map(({ body }) => body)).toEqual([{ ids: [1, 2], action: 'disable' }]);
 });
 
-it('英文界面批量启用时显示正在验证的连接编号和英文原因，并保留选择', async () => {
+it('批量停用只保留未保存的订阅账号，重试时只提交这一条', async () => {
+  server.on({
+    'POST /api/accounts/batch': () => {
+      accounts[0] = { ...accounts[0]!, status: 'disabled' };
+      return { success: true, successIds: [1], failedItems: [{ id: 2, message: '数据库正忙' }] };
+    },
+    'PUT /api/accounts/:id': { success: true, id: 2 },
+  });
+  open();
+  await wall();
+  pick('第一个', '第二个');
+  batch('停用');
+  expect((await screen.findByRole('alert')).textContent).toBe('1 个订阅账号没有停用第二个数据库正忙');
+  expect(screen.getByRole('toolbar', { name: '批量操作' }).textContent).toContain('已选 1');
+  expect(screen.getByRole('checkbox', { name: '选择 第二个' }).getAttribute('aria-checked')).toBe('true');
+  batch('停用');
+  await selectionCleared();
+  expect(server.writes()).toEqual(['POST /api/accounts/batch', 'PUT /api/accounts/2']);
+});
+
+it('英文界面批量启用时显示正在验证的账号和英文原因，只保留失败项选中', async () => {
   localStorage.setItem('app_language', 'en');
   accounts = ['First', 'Second'].map((name, index) => subscription(index + 1, name, { status: 'disabled' }));
   server.on({
     'POST /api/accounts/batch': {
       success: true, successIds: [2], failedItems: [{ id: 1, message: '该 OAuth 连接正在导入验证，请稍后再启用' }],
     },
+    'POST /api/routes/rebuild': { success: true },
   });
   open();
   await screen.findByText('First');
   press('Select multiple');
   for (const name of ['First', 'Second']) fireEvent.click(screen.getByRole('checkbox', { name: `Select ${name}` }));
   fireEvent.click(await within(screen.getByRole('toolbar')).findByRole('button', { name: 'Enable' }));
-  expect((await screen.findByRole('alert')).textContent)
-    .toBe('Some operations failed: #1: This OAuth connection is being verified during import. Try enabling it again later');
+  const alert = within(await screen.findByRole('alert'));
+  expect(alert.getByText('1 subscription not enabled')).toBeTruthy();
+  const failure = within(alert.getByRole('listitem'));
+  expect(failure.getByText('First')).toBeTruthy();
+  expect(failure.getByText('This OAuth connection is being verified during import. Try enabling it again later')).toBeTruthy();
+  expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'enable' });
   expect(screen.getByRole('checkbox', { name: 'Select First', checked: true })).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: 'Select Second', checked: false })).toBeTruthy();
 });
 
 describe('路由单元', () => {
@@ -413,7 +488,7 @@ describe('路由单元', () => {
     const editor = within(await screen.findByRole('dialog', { name: '设置路由单元' }));
     fireEvent.change(editor.getByLabelText('路由单元名称'), { target: { value: '主力组' } });
     await chooseOption('使用顺序', '一直用同一个，不可用时再换');
-    fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
+    fireEvent.click(editor.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置路由单元' })).toBeNull());
     expect(server.requests('POST /api/oauth/route-units')[0]?.body).toEqual({
       accountIds: [1, 2], name: '主力组', strategy: 'stick_until_unavailable',

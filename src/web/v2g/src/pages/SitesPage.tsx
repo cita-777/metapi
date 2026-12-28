@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -14,8 +14,13 @@ import {
   Power,
   Trash2,
 } from 'lucide-react';
+import type { ApiRequestOptions } from '../../../api';
+import { ordinarySiteName } from '../../../domain/siteConnection';
+import { useDrawerAddress, useFilters } from '@/components/shared/address';
+import { Drawers } from '@/components/shared/Drawers';
 import { FacetFilter } from '@/components/shared/FacetFilter';
 import { useSearchable } from '@/components/shared/useSearchable';
+import { inTurn } from '@/components/shared/inTurn';
 import { TileWall } from '@/components/shared/Ledger';
 import {
   ConfirmButton,
@@ -25,6 +30,7 @@ import {
   PageHeading,
 } from '@/components/shared/ManagementUi';
 import { RowMenu, type RowAction } from '@/components/shared/RowMenu';
+import { useSwitches } from '@/components/shared/useSwitches';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/controls';
 import { useSidebar } from '@/components/ui/sidebar';
@@ -40,6 +46,8 @@ import { ResourceFeedback } from './management/ResourceFeedback';
 import {
   api,
   commandResult,
+  failedItemsOf,
+  runPicked,
   useAccounts,
   useSites,
   type ManagementAccount,
@@ -47,12 +55,13 @@ import {
 } from './management/resourceQueries';
 import { connectionKey, connectionText, SiteCard } from './management/SiteCard';
 import { addConnectionPath, ordinarySites, platformLabel, requiresOAuth, subscriptionTarget } from './management/siteSetup';
+import { useConnectionActions } from './management/useConnectionActions';
 import {
+  catchUpRoutes,
   CONNECTION_DOMAINS,
-  failedItemsOf,
-  setConnectionsEnabled,
-  useConnectionActions,
-} from './management/useConnectionActions';
+  connectionSwitch,
+  useConnectionSwitches,
+} from './management/useConnectionSwitches';
 import { useEditorParams } from './management/useEditorParams';
 
 const SiteEditor = lazy(() =>
@@ -66,14 +75,21 @@ const ModelTest = lazy(() =>
   import('./management/ModelTest').then((module) => ({ default: module.ModelTest })),
 );
 
-type View = 'all' | 'attention' | 'unlinked' | 'disabled';
+const FILTERS = {
+  view: ['all', 'attention', 'unlinked', 'disabled'],
+  state: null,
+  kind: null,
+  platform: null,
+  // 从别的页面带着站点过来时才有，平时直接搜索站点名称。
+  siteId: null,
+} as const;
+type View = (typeof FILTERS.view)[number];
 
 const SORTS = [
   { value: 'custom', label: '默认顺序' },
   { value: 'balance-desc', label: '余额最多' },
   { value: 'balance-asc', label: '余额最少' },
 ] as const;
-type Sort = (typeof SORTS)[number]['value'];
 
 /** 数出每个选项有多少条，没有的选项不列出来。 */
 function facetsOf(values: readonly string[], label: (value: string) => string, translate = true) {
@@ -82,6 +98,31 @@ function facetsOf(values: readonly string[], label: (value: string) => string, t
   return [...counts]
     .sort((left, right) => right[1] - left[1])
     .map(([key, count]) => ({ key, label: label(key), count, translate }));
+}
+
+/** 还没读到数据时用同一个空数组，开关按它换没换来判断有没有读到新的。 */
+const NO_SITES: ManagementSite[] = [];
+const NO_ACCOUNTS: ManagementAccount[] = [];
+
+const siteSwitch = {
+  isOn: ({ status }: ManagementSite) => status === 'active',
+  turn: (site: ManagementSite, on: boolean): ManagementSite => ({ ...site, status: on ? 'active' : 'disabled' }),
+  nameOf: ordinarySiteName,
+  save: async (sites: readonly ManagementSite[], on: boolean, options: ApiRequestOptions) => {
+    const ids = sites.map(({ id }) => id);
+    const result = await api.batchUpdateSites({ ids, action: on ? 'enable' : 'disable' }, options, 'ordinary');
+    const failed = failedItemsOf(commandResult(result), ids);
+    if (on && failed.length < sites.length) catchUpRoutes();
+    return failed;
+  },
+  domains: CONNECTION_DOMAINS,
+};
+
+/** 站点启用或停用时，服务器会把它的连接一起改掉。读到新数据之前先照着显示。 */
+function followSite(account: ManagementAccount, status: string | undefined): ManagementAccount {
+  if (status === undefined || status === account.site.status) return account;
+  const followed = status !== 'active' ? 'disabled' : account.status === 'disabled' ? 'active' : account.status;
+  return { ...account, status: followed, site: { ...account.site, status } };
 }
 
 const openPage = (url: string) => window.open(url, '_blank', 'noopener,noreferrer');
@@ -105,34 +146,51 @@ export default function SitesPage() {
   const { isNarrow } = useSidebar();
   const resource = useSites();
   const connections = useAccounts();
-  const allSites = resource.data ?? [];
-  const allAccounts = connections.data?.accounts ?? [];
+  const allSites = resource.data ?? NO_SITES;
+  const allAccounts = connections.data?.accounts ?? NO_ACCOUNTS;
   const ready = Boolean(resource.data && connections.data);
-  const { sites, accounts, accountsOf, sharedSiteIds } = ordinarySites(
-    ready ? allSites : [],
-    [...allAccounts].sort(byOrder),
+  const filters = useFilters(FILTERS);
+  const { view, state, kind, platform, siteId } = filters.values;
+  const siteSwitches = useSwitches<ManagementSite>({
+    ...siteSwitch,
+    rows: allSites,
+    // 站点启停会带动它的连接，这些连接也留在原处。
+    onFlip: (flipped) => power.hold(flipped.flatMap(linkedOf)),
+    onSaved: (saved, on) => power.confirm(saved.flatMap(linkedOf), on),
+    shouldRefresh: () => !power.saving(),
+    view: filters.place,
+  });
+  const statusOf = useMemo(
+    () => new Map(siteSwitches.rows.map(({ id, status }) => [id, status])),
+    [siteSwitches.rows],
   );
+  const implied = useCallback(
+    (account: ManagementAccount) => followSite(account, statusOf.get(account.siteId)),
+    [statusOf],
+  );
+  const power = useConnectionSwitches(allAccounts, { view: filters.place, implied });
+  const { sites, accounts, accountsOf, sharedSiteIds } = ordinarySites(
+    ready ? siteSwitches.rows : NO_SITES,
+    [...power.rows].sort(byOrder),
+  );
+  const linkedOf = ({ id }: ManagementSite) => accountsOf.get(id) ?? NO_ACCOUNTS;
   const editableSites = sites.filter((site) => !sharedSiteIds.has(site.id));
-  const siteEditor = useEditorParams(editableSites, ['edit', 'focusSiteId'], 'create', ['from']);
-  const connectionEditor = useEditorParams(accounts, ['connection'], 'connect', ['from']);
+  // 两个编辑器同时只开一个，打开其中一个就换掉另一个。
+  const siteEditor = useEditorParams(editableSites, ['edit', 'focusSiteId'], 'create', ['connection', 'models', 'connect', 'from']);
+  const connectionEditor = useEditorParams(accounts, ['connection', 'models'], 'connect', ['edit', 'focusSiteId', 'create', 'from']);
+  const seeingModels = connectionEditor.params.has('models');
+  const seeModels = (account: ManagementAccount) => connectionEditor.open(account, 'models');
   const redirect = ready ? subscriptionTarget(siteEditor.params, allSites, allAccounts) : null;
   useEffect(() => {
     if (redirect) void navigate(redirect, { replace: true });
   }, [redirect, navigate]);
-  const ops = useConnectionActions({ onEdit: connectionEditor.open, sharedSiteIds });
+  const ops = useConnectionActions({ power, onEdit: connectionEditor.open, onModels: seeModels });
   const { action } = ops;
   const fromDashboard = siteEditor.params.get('from') === 'dashboard';
-  const editorOpen = siteEditor.target !== undefined || connectionEditor.target !== undefined;
-  useEffect(() => {
-    if (editorOpen) action.clearError();
-  }, [editorOpen, action.clearError]);
-  const [view, setView] = useState<View>('all');
-  const [platform, setPlatform] = useState<string | null>(null);
-  const [kind, setKind] = useState<string | null>(null);
-  const [state, setState] = useState<string | null>(null);
-  const [sort, setSort] = useState<Sort>('custom');
-  const [testing, setTesting] = useState<ManagementSite | null>(null);
-  const siteId = siteEditor.params.get('siteId');
+  const order = useFilters({ sort: SORTS.map((item) => item.value) });
+  const { sort } = order.values;
+  const test = useDrawerAddress(['test']);
+  const testing = test.isOpen ? editableSites.find((site) => String(site.id) === test.params.get('test')) : undefined;
 
   // 没有普通连接的站点排在后面。
   sites.sort(
@@ -142,97 +200,121 @@ export default function SitesPage() {
       (sort === 'custom' ? 0 : (left.totalBalance - right.totalBalance) * (sort === 'balance-asc' ? 1 : -1)) ||
       byOrder(left, right),
   );
-  const views: Record<View, ManagementSite[]> = {
-    all: sites,
-    attention: sites.filter(
-      (site) =>
-        site.status === 'active' && accountsOf.get(site.id)?.some((account) => connectionProblem(account)),
-    ),
-    unlinked: sites.filter((site) => site.accountCount === 0),
-    disabled: sites.filter((site) => site.status !== 'active'),
+  const inView: Record<View, (site: ManagementSite, linked: readonly ManagementAccount[]) => boolean> = {
+    all: () => true,
+    attention: (site, linked) => site.status === 'active' && linked.some((account) => connectionProblem(account)),
+    unlinked: (_site, linked) => linked.length === 0,
+    disabled: (site) => site.status !== 'active',
   };
+  const countOf = (id: View) => sites.filter((site) => inView[id](site, linkedOf(site))).length;
   // 按连接筛选时，卡片里只留下符合的连接，没有符合的站点不显示。
   const matches = (account: ManagementAccount) =>
     (kind === null || connectionKind(account) === kind) && (state === null || connectionState(account) === state);
   const byConnection = kind !== null || state !== null;
-  const filtered = platform !== null || byConnection || siteId !== null;
-  const rows = views[view]
+  // 刚拨过的站点和连接按拨动之前的样子归类，换筛选以后才重新归位。
+  const rows = sites
     .filter(
       (site) =>
-        (platform === null || site.platform === platform) && (siteId === null || String(site.id) === siteId),
+        (platform === null || site.platform === platform) &&
+        (siteId === null || String(site.id) === siteId) &&
+        inView[view](siteSwitches.placed(site), linkedOf(site).map((account) => power.placed(account))),
     )
-    .map((site) => ({ id: String(site.id), site, accounts: (accountsOf.get(site.id) ?? []).filter(matches) }))
+    .map((site) => ({
+      id: String(site.id),
+      site,
+      accounts: linkedOf(site).filter((account) => matches(power.placed(account))),
+    }))
     .filter((row) => !byConnection || row.accounts.length > 0);
-  const searchable = useSearchable(sites.length, filtered);
-  const clearFilters = () => {
-    setView('all');
-    setPlatform(null);
-    setKind(null);
-    setState(null);
-    if (siteId !== null) siteEditor.removeParams('siteId');
+  const searchable = useSearchable(sites.length, filters.narrowed);
+  /** 打开新建连接的表单。只能授权的站点去授权页。 */
+  const connect = (site: ManagementSite) => {
+    if (requiresOAuth(site)) void navigate(addConnectionPath(site));
+    else connectionEditor.create({ connect: site.id });
   };
 
-  /** ids 里既有站点也有单独选的连接，一起提交，没成功的写明是哪一个。 */
-  const updateMany = async (
-    ids: readonly string[],
-    kind: 'enable' | 'disable' | 'delete',
-    message: string,
-    clear?: () => void,
-  ) => {
-    const siteIds = editableSites.filter(({ id }) => ids.includes(String(id))).map(({ id }) => id);
-    const picked = accounts.filter(({ id }) => ids.includes(connectionKey(id)));
+  /** ids 里既有站点也有单独选的连接。 */
+  const pickedOf = (ids: readonly string[]) => ({
+    pickedSites: editableSites.filter(({ id }) => ids.includes(String(id))),
+    pickedAccounts: accounts.filter(({ id }) => ids.includes(connectionKey(id))),
+  });
+
+  /** 所选的站点和连接一起启停，没成功的继续选着。 */
+  const setMany = async (ids: readonly string[], on: boolean, drop: (ids: readonly string[]) => void) => {
+    const tellFlipped = siteSwitches.beginBatchNotice(on);
+    const { pickedSites, pickedAccounts } = pickedOf(ids);
+    const { isOn, blocked } = connectionSwitch;
+    // 站点已经是想要的状态时，把它的连接也改过来，和拨动站点的结果一样。
+    const rest = pickedSites
+      .filter((site) => !siteSwitches.saving(site) && siteSwitch.isOn(site) === on)
+      .flatMap(linkedOf)
+      .filter((account) => (isOn(account) !== on || power.saving(account)) && !blocked(account, on) && !pickedAccounts.includes(account));
+    const [siteResult, accountResult] = await Promise.all([
+      siteSwitches.setAll(pickedSites, on),
+      power.setAll([...pickedAccounts, ...rest], on),
+    ]);
+    if (siteResult.aborted || accountResult.aborted) return;
+    const flippedSites = siteSwitches.currentResult(siteResult);
+    const flippedAccounts = power.currentResult(accountResult);
+    const thing = (sites: number, connections: number) => {
+      if (connections === 0) return `${sites} 个站点`;
+      return sites === 0 ? `${connections} 个连接` : `${sites} 个站点和 ${connections} 个连接`;
+    };
+    const failed = [...flippedSites.failed, ...flippedAccounts.failed];
+    const count = flippedSites.done.length + flippedAccounts.done.length;
+    // 做完之前又拨了回去，以后一次的结果为准。
+    if (count + failed.length === 0) return;
+    const savedAccounts = new Set(flippedAccounts.done.map(({ id }) => id));
+    const incompleteSites = new Set(rest.filter(({ id }) => !savedAccounts.has(id)).map(({ siteId }) => siteId));
+    drop([
+      ...flippedSites.done.filter(({ id }) => !incompleteSites.has(id)).map(({ id }) => String(id)),
+      ...flippedAccounts.done.map(({ id }) => connectionKey(id)),
+    ]);
+    tellFlipped({
+      done: count > 0 && thing(flippedSites.done.length, flippedAccounts.done.length),
+      left: thing(flippedSites.failed.length, flippedAccounts.failed.length),
+      failed,
+    });
+  };
+
+  /** 没删掉的继续选着，写明是哪一个。 */
+  const deleteMany = async (ids: readonly string[], drop: (ids: readonly string[]) => void) => {
+    const { pickedSites, pickedAccounts } = pickedOf(ids);
     const result = await action.run(
-      async (options) => {
-        const siteResult = siteIds.length > 0 ? await api.batchUpdateSites({ ids: siteIds, action: kind }, options, 'ordinary') : {};
-        const connectionResult =
-          picked.length === 0
-            ? {}
-            : kind === 'delete'
-              ? commandResult(
-                  await api.batchUpdateAccounts({ ids: picked.map(({ id }) => id), action: kind }, options),
-                )
-              : await setConnectionsEnabled(picked, kind === 'enable', options);
-        return {
-          ...connectionResult,
-          success: true,
-          failedItems: [
-            ...failedItemsOf(siteResult).map((item) => ({
-              name: sites.find(({ id }) => id === item.id)?.name,
-              message: item.message,
-            })),
-            ...failedItemsOf(connectionResult).map((item) => ({
-              name: picked.find(({ id }) => id === item.id)?.displayName,
-              message: item.message,
-            })),
-          ],
-        };
-      },
+      (options) =>
+        inTurn(async () => {
+          const kept = pickedSites.length === 0 ? [] : failedItemsOf(commandResult(
+            await api.batchUpdateSites({ ids: pickedSites.map(({ id }) => id), action: 'delete' }, options, 'ordinary'),
+          ));
+          const keptAccounts = pickedAccounts.length === 0 ? [] : failedItemsOf(commandResult(
+            await api.batchUpdateAccounts({ ids: pickedAccounts.map(({ id }) => id), action: 'delete' }, options),
+          ));
+          return {
+            success: true,
+            kept: [...kept.map(({ id }) => String(id)), ...keptAccounts.map(({ id }) => connectionKey(Number(id)))],
+            failedItems: [
+              ...kept.map(({ id, message }) => ({ name: sites.find((site) => site.id === id)?.name, message })),
+              ...keptAccounts.map(({ id, message }) => ({
+                name: accounts.find((account) => account.id === id)?.displayName,
+                message,
+              })),
+            ],
+          };
+        }),
       CONNECTION_DOMAINS,
-      message,
+      '已删除',
     );
-    if (result?.failedItems.length === 0) clear?.();
+    if (result) drop(ids.filter((id) => !result.kept.includes(id)));
   };
 
-  const setSystemProxy = async (siteIds: number[], enabled: boolean, clear: () => void) => {
-    const result = await action.run(
-      async (options) => {
-        const saved = await api.batchUpdateSites(
-          { ids: siteIds, action: enabled ? 'enableSystemProxy' : 'disableSystemProxy' },
-          options,
-          'ordinary',
-        );
-        return {
-          success: true,
-          failedItems: saved.failedItems.map((item) => ({
-            name: sites.find(({ id }) => id === item.id)?.name,
-            message: item.message,
-          })),
-        };
-      },
-      ['sites'],
-      enabled ? '站点已改用系统代理' : '站点已关闭系统代理',
-    );
-    if (result?.failedItems.length === 0) clear();
+  const setSystemProxy = (picked: readonly ManagementSite[], enabled: boolean, drop: (ids: readonly string[]) => void) => {
+    void runPicked(action, picked, {
+      nameOf: ordinarySiteName,
+      request: (ids, options) =>
+        api.batchUpdateSites({ ids, action: enabled ? 'enableSystemProxy' : 'disableSystemProxy' }, options, 'ordinary'),
+      domains: ['sites'],
+      message: enabled ? '站点已改用系统代理' : '站点已关闭系统代理',
+      drop,
+    });
   };
 
   const siteMenu = (site: ManagementSite): RowAction[] => {
@@ -242,13 +324,13 @@ export default function SitesPage() {
       {
         label: '添加连接',
         icon: <Plus />,
-        to: addConnectionPath(site),
+        onSelect: () => connect(site),
       },
       {
         label: '测试模型',
         icon: <Activity />,
         disabled: locked || action.busy || site.accountCount === 0,
-        onSelect: () => setTesting(site),
+        onSelect: () => test.open({ test: site.id }),
       },
       { label: '打开站点网页', icon: <ExternalLink />, onSelect: () => openPage(site.url) },
       ...(site.externalCheckinUrl
@@ -277,9 +359,9 @@ export default function SitesPage() {
             {
               label: active ? '停用' : '启用',
               icon: <Power />,
-              disabled: locked || action.busy,
+              disabled: locked,
               onSelect: () => {
-                void updateMany([String(site.id)], active ? 'disable' : 'enable', active ? '站点已停用' : '站点已启用');
+                void siteSwitches.set(site, !active);
               },
             },
           ]
@@ -299,39 +381,33 @@ export default function SitesPage() {
           confirmLabel: '删除站点',
         },
         onSelect: () => {
-          void action.run((options) => api.deleteSite(site.id, options, 'ordinary'), CONNECTION_DOMAINS, '站点已删除');
+          void action.run(
+            (options) => inTurn(() => api.deleteSite(site.id, options, 'ordinary')),
+            CONNECTION_DOMAINS,
+            '站点已删除',
+          );
         },
       },
     ];
   };
 
-  const batch = (ids: string[], clear: () => void) => {
-    const siteIds = editableSites.filter(({ id }) => ids.includes(String(id))).map(({ id }) => id);
+  const batch = (ids: string[], drop: (ids: readonly string[]) => void) => {
+    const { pickedSites } = pickedOf(ids);
     const checked = accounts.filter(
       (account) => ids.includes(connectionKey(account.id)) || ids.includes(String(account.siteId)),
     );
     const withBalance = checked.filter((account) => account.capabilities.canRefreshBalance);
-    const item = (label: string, onClick: () => void) => (
-      <Button size="xs" variant="ghost" disabled={action.busy} onClick={onClick}>
+    const item = (label: string, onClick: () => void, disabled = false) => (
+      <Button size="xs" variant="ghost" disabled={disabled} onClick={onClick}>
         {label}
       </Button>
     );
     return (
       <>
-        {item('启用', () => {
-          void updateMany(ids, 'enable', '已启用', clear);
-        })}
-        {item('停用', () => {
-          void updateMany(ids, 'disable', '已停用', clear);
-        })}
-        {checked.length > 0 &&
-          item('检测状态', () => {
-            void ops.check(checked);
-          })}
-        {withBalance.length > 0 &&
-          item('刷新余额', () => {
-            void ops.refreshBalances(withBalance);
-          })}
+        {item('启用', () => void setMany(ids, true, drop))}
+        {item('停用', () => void setMany(ids, false, drop))}
+        {checked.length > 0 && item('检测状态', () => void ops.check(checked), ops.checking)}
+        {withBalance.length > 0 && item('刷新余额', () => void ops.refreshBalances(withBalance), ops.checking)}
         <ConfirmButton
           size="xs"
           variant="ghost"
@@ -340,12 +416,12 @@ export default function SitesPage() {
           description="站点会连同它的连接和路由通道一起删除，历史日志保留。删除后不能恢复。"
           confirmLabel="删除"
           onConfirm={() => {
-            void updateMany(ids, 'delete', '已删除', clear);
+            void deleteMany(ids, drop);
           }}
         >
           删除
         </ConfirmButton>
-        {siteIds.length > 0 && (
+        {pickedSites.length > 0 && (
           <RowMenu
             name="所选站点"
             items={[
@@ -353,17 +429,13 @@ export default function SitesPage() {
                 label: '使用系统代理',
                 icon: <Globe />,
                 disabled: action.busy,
-                onSelect: () => {
-                  void setSystemProxy(siteIds, true, clear);
-                },
+                onSelect: () => setSystemProxy(pickedSites, true, drop),
               },
               {
                 label: '关闭系统代理',
                 icon: <GlobeOff />,
                 disabled: action.busy,
-                onSelect: () => {
-                  void setSystemProxy(siteIds, false, clear);
-                },
+                onSelect: () => setSystemProxy(pickedSites, false, drop),
               },
             ]}
           />
@@ -383,7 +455,7 @@ export default function SitesPage() {
         action={
           <>
             {ready && allSites.some((site) => !requiresOAuth(site)) && (
-              <Button size="sm" variant="secondary" onClick={() => void navigate(addConnectionPath())}>
+              <Button size="sm" variant="secondary" onClick={() => connectionEditor.create({ connect: 'any' })}>
                 添加连接
               </Button>
             )}
@@ -402,24 +474,23 @@ export default function SitesPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={action.busy}
+                disabled={ops.checking}
                 onClick={() => {
                   void ops.check(visibleAccounts);
                 }}
               >
                 <Activity />
-                {ops.progress || '检测状态'}
+                检测状态
               </Button>
             )}
             {(!ready || sites.length > 0) && (
-              <CreateButton onClick={() => siteEditor.open(null)}>添加站点</CreateButton>
+              <CreateButton onClick={() => siteEditor.create()}>添加站点</CreateButton>
             )}
           </>
         }
       />
       <ResourceFeedback
-        error={resource.error ?? connections.error ?? action.error}
-        notice={action.notice}
+        error={resource.error ?? connections.error}
         retry={() => {
           void resource.reload();
           void connections.reload({ forceRefresh: true });
@@ -429,11 +500,9 @@ export default function SitesPage() {
       <TileWall
         label="站点"
         rows={rows}
-        initialQuery={siteEditor.params.get('q') ?? ''}
         status={status}
-        hasFilters={view !== 'all' || filtered}
-        resetKey={[platform, kind, state, siteId, sort].join()}
-        onClearFilters={clearFilters}
+        hasFilters={filters.narrowed}
+        onClearFilters={filters.clear}
         filters={
           searchable && (
             <FacetFilter
@@ -442,35 +511,34 @@ export default function SitesPage() {
                   id: 'state',
                   label: '连接状态',
                   value: state,
-                  onChange: setState,
+                  onChange: filters.setter('state'),
                   items: facetsOf(accounts.map(connectionState), String),
                 },
                 {
                   id: 'kind',
                   label: '连接方式',
                   value: kind,
-                  onChange: setKind,
+                  onChange: filters.setter('kind'),
                   items: facetsOf(accounts.map(connectionKind), String),
                 },
                 {
                   id: 'platform',
                   label: '平台',
                   value: platform,
-                  onChange: setPlatform,
+                  onChange: filters.setter('platform'),
                   items: facetsOf(sites.map((site) => site.platform), platformLabel),
                 },
-                // 从别的页面带着站点过来时才有，平时直接搜索站点名称。
                 {
                   id: 'site',
                   label: '站点',
                   value: siteId,
-                  onChange: () => siteEditor.removeParams('siteId'),
+                  onChange: filters.setter('siteId'),
                   items: sites
                     .filter((site) => String(site.id) === siteId)
                     .map((site) => ({ key: String(site.id), label: site.name, translate: false })),
                 },
               ]}
-              sort={{ value: sort, onChange: setSort, items: [...SORTS] }}
+              sort={{ value: sort, onChange: order.setter('sort'), items: [...SORTS] }}
             />
           )
         }
@@ -479,7 +547,7 @@ export default function SitesPage() {
         empty={
           <EmptyMessage
             title="还没有站点"
-            action={<Button onClick={() => siteEditor.open(null)}>添加站点</Button>}
+            action={<Button onClick={() => siteEditor.create()}>添加站点</Button>}
           >
             中转站和公益站的地址在这里添加
           </EmptyMessage>
@@ -491,28 +559,39 @@ export default function SitesPage() {
         views={{
           label: '站点状态',
           value: view,
-          onChange: setView,
+          onChange: filters.setter('view'),
           items: [
-            { id: 'all', label: '全部', count: views.all.length },
-            { id: 'attention', label: '需要处理', count: views.attention.length },
-            { id: 'unlinked', label: '没有连接', count: views.unlinked.length },
-            { id: 'disabled', label: '已停用', count: views.disabled.length },
+            { id: 'all', label: '全部', count: countOf('all') },
+            { id: 'attention', label: '需要处理', count: countOf('attention') },
+            { id: 'unlinked', label: '没有连接', count: countOf('unlinked') },
+            { id: 'disabled', label: '已停用', count: countOf('disabled') },
           ],
         }}
         batch={batch}
         canPickRow={({ site, accounts: linked }) => !sharedSiteIds.has(site.id) && linked.length === site.accountCount}
         itemIds={(row) => row.accounts.map(({ id }) => connectionKey(id))}
+        openId={siteEditor.target?.id}
         tile={({ site, accounts: linked }, slot) => (
           <SiteCard
             site={site}
             accounts={linked}
+            placed={power.placed}
             slot={slot}
             onOpen={sharedSiteIds.has(site.id) ? undefined : () => siteEditor.open(site)}
-            onOpenConnection={connectionEditor.open}
+            // 正在看模型时换到另一个连接，接着看它的模型。
+            onOpenConnection={(account) =>
+              seeingModels && account.id !== connectionEditor.target?.id
+                ? seeModels(account)
+                : connectionEditor.open(account)
+            }
+            openConnection={connectionEditor.target?.id}
+            onConnect={() => connect(site)}
             menu={siteMenu(site)}
+            failure={siteSwitches.failure(site)}
             connection={(account: ManagementAccount) => {
               const label = connectionLabel(account, site.name);
               return {
+                failure: power.failure(account),
                 models: ops.modelsOf(account),
                 repair:
                   ops.repairOf(account) ||
@@ -547,23 +626,16 @@ export default function SitesPage() {
                 size="sm"
                 className="max-md:hidden"
                 aria-label={`启用站点 ${site.name}`}
-                checked={site.status === 'active'}
-                disabled={action.busy || sharedSiteIds.has(site.id)}
-                onCheckedChange={(enabled) => {
-                  void updateMany(
-                    [String(site.id)],
-                    enabled ? 'enable' : 'disable',
-                    enabled ? '站点已启用' : '站点已停用',
-                  );
-                }}
+                disabled={sharedSiteIds.has(site.id)}
+                {...siteSwitches.propsOf(site)}
               />
             }
           />
         )}
       />
-      {!redirect && siteEditor.target !== undefined &&
-        (!siteEditor.target || editableSites.some((site) => site.id === siteEditor.target?.id)) && (
-        <Suspense fallback={null}>
+      <Drawers>
+        {!redirect && siteEditor.target !== undefined &&
+          (!siteEditor.target || editableSites.some((site) => site.id === siteEditor.target?.id)) && (
           <SiteEditor
             key={siteEditor.target?.id ?? 'create'}
             value={allSites.find((site) => site.id === siteEditor.target?.id)}
@@ -572,21 +644,29 @@ export default function SitesPage() {
             // 站点加好或已存在时接着填凭据，不用再去找它的卡片。
             onCreated={({ id }) => {
               const created = allSites.find((item) => item.id === id);
-              if (created && requiresOAuth(created)) {
-                void navigate(addConnectionPath(created));
-                return;
-              }
-              void navigate(`/sites?connect=${id}${fromDashboard ? '&from=dashboard' : ''}`);
+              if (created && requiresOAuth(created)) void navigate(addConnectionPath(created));
+              else connectionEditor.create({ connect: id, from: fromDashboard ? 'dashboard' : null });
             }}
           />
-        </Suspense>
-      )}
-      {!redirect && ready && connectionEditor.target !== undefined &&
-        (!connectionEditor.target || accounts.some((account) => account.id === connectionEditor.target?.id)) && (
-        <Suspense fallback={null}>
+        )}
+        {!redirect && ready && connectionEditor.target !== undefined &&
+          (!connectionEditor.target || accounts.some((account) => account.id === connectionEditor.target?.id)) && (
           <ConnectionEditor
             key={connectionEditor.target?.id ?? `create:${connectTo}`}
             value={connectionEditor.target ?? undefined}
+            live={accounts.find((account) => account.id === connectionEditor.target?.id)}
+            onCheck={() => {
+              const account = accounts.find(({ id }) => id === connectionEditor.target?.id);
+              if (account) void ops.check([account]);
+            }}
+            checking={ops.checking}
+            models={{
+              open: seeingModels,
+              onOpen: (open) => {
+                if (connectionEditor.target) connectionEditor.open(connectionEditor.target, open ? 'models' : undefined);
+              },
+              sharedSite: connectionEditor.target ? sharedSiteIds.has(connectionEditor.target.siteId) : false,
+            }}
             availableSites={allSites}
             siteId={connectTo && connectTo !== 'any' ? connectTo : undefined}
             onClose={connectionEditor.close}
@@ -597,24 +677,13 @@ export default function SitesPage() {
                   }
                 : undefined
             }
-            onCreateSite={() => {
-              if (fromDashboard) {
-                connectionEditor.open(undefined);
-                void navigate('/sites?create=1&from=dashboard', { replace: true });
-                return;
-              }
-              connectionEditor.close();
-              siteEditor.open(null);
-            }}
+            onCreateSite={() => siteEditor.create({ from: fromDashboard ? 'dashboard' : null })}
           />
-        </Suspense>
-      )}
-      {ops.drawer}
-      {testing && !sharedSiteIds.has(testing.id) && (
-        <Suspense fallback={null}>
-          <ModelTest site={testing} accounts={accountsOf.get(testing.id) ?? []} onClose={() => setTesting(null)} />
-        </Suspense>
-      )}
+        )}
+        {testing && (
+          <ModelTest site={testing} accounts={accountsOf.get(testing.id) ?? []} onClose={test.close} />
+        )}
+      </Drawers>
     </div>
   );
 }

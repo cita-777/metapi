@@ -10,6 +10,7 @@ export function ModelScope({
   placeholder = '输入模型名',
   hint,
   available,
+  bare = false,
 }: {
   values: string[];
   onChange: (values: string[]) => void;
@@ -18,9 +19,11 @@ export function ModelScope({
   placeholder?: string;
   hint?: string;
   available?: string[];
+  /** 折叠段的标题已经写了是什么，里面不再写一遍。 */
+  bare?: boolean;
 }) {
   return (
-    <Field group label={label} hint={hint}>
+    <Field group bare={bare} label={label} hint={hint}>
       <TagPicker
         label={label}
         values={values}

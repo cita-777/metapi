@@ -74,6 +74,8 @@ export function addConnectionPath(site?: SiteTarget & { id: number }): string {
   return `/sites?connect=${site?.id ?? 'any'}`;
 }
 
+export const createModelKeyPath = (id: number) => `/tokens?accountId=${id}&create=1`;
+
 export const editConnectionPath = (id: number | string) => `/sites?connection=${id}`;
 
 /** 旧链接可能引用了不在普通站点页展示的订阅账号，须先用完整资源定位。 */
@@ -82,10 +84,10 @@ export function subscriptionTarget(
   sites: readonly ManagementSite[],
   accounts: readonly ManagementAccount[],
 ): string | null {
-  const accountId = params.get('connection');
+  const accountId = params.get('connection') ?? params.get('models');
   if (accountId) {
     const account = accounts.find(({ id }) => String(id) === accountId);
-    return account?.oauthProvider ? `/oauth?edit=${account.id}` : null;
+    return account?.oauthProvider ? `/oauth?${params.has('models') ? 'models' : 'edit'}=${account.id}` : null;
   }
   const connect = params.get('connect');
   const siteId = connect ?? params.get('edit') ?? params.get('focusSiteId') ?? params.get('siteId');

@@ -1,9 +1,8 @@
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearAuthSession, persistAuthSession } from "../../../../authSession";
+// @vitest-environment jsdom
+import { act, fireEvent, screen } from '@testing-library/react';
+import { chooseOption, renderPage, setupPageTests } from '@/testing/page';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError } from "../../../../api";
-import { Editor, Field, Toggle } from "@/components/shared/ManagementUi";
 import { TokenEditor } from "./TokenEditor";
 import type { ManagementAccount, ManagementToken } from "./resourceQueries";
 
@@ -17,38 +16,9 @@ vi.mock("@/app/domainResources", () => ({
     reload: vi.fn(),
   }),
 }));
-vi.mock("@/components/ui/toast", () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
-}));
-vi.mock("@/components/ui/button", () => ({ Button: "button" }));
-vi.mock("@/components/ui/controls", () => ({ Input: "input" }));
-vi.mock("@/components/shared/DateTimeRange", () => ({
-  DateTimePicker: () => null,
-}));
-vi.mock("./ModelScope", () => ({ ModelScope: () => null }));
-vi.mock("./ResourceFeedback", () => ({ ResourceFeedback: () => null }));
-vi.mock("@/components/shared/ManagementUi", () => ({
-  Editor: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  EmptyMessage: () => null,
-  Field: ({ children }: { children: ReactNode }) => <label>{children}</label>,
-  FormSection: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Choice: ({
-    label,
-    value,
-    onChange,
-  }: {
-    label: string;
-    value: string;
-    onChange(value: string): void;
-  }) => (
-    <select
-      aria-label={label}
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-    />
-  ),
-  Toggle: () => null,
-}));
+
+setupPageTests();
+
 const account = (id: number): ManagementAccount => ({
   id,
   identityRevision: id + 10,
@@ -100,52 +70,27 @@ const token: ManagementToken = {
     platform: "new-api",
   },
 };
-let root: ReactTestRenderer | undefined;
-async function field(label: string, value: string) {
-  await act(async () =>
-    root!.root
-      .findAllByType(Field)
-      .find((node) => node.props.label === label)!
-      .findByType("input")
-      .props.onChange({ target: { value } }),
-  );
+
+function field(label: string | RegExp, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
-async function target(value: string) {
-  await act(async () =>
-    root!.root
-      .findByProps({ "aria-label": "所属连接" })
-      .props.onChange({ target: { value } }),
-  );
+
+function press(name: string | RegExp) {
+  fireEvent.click(screen.getByRole("button", { name }));
 }
-async function creationMode(value: "upstream" | "manual") {
-  await act(async () =>
-    root!.root
-      .findByProps({ "aria-label": "创建方式" })
-      .props.onChange({ target: { value } }),
-  );
-}
+
 async function save() {
-  await act(async () => {
-    root!.root.findByType(Editor).props.onSave();
-  });
+  await act(async () => press(/^(保存更改|添加连接|创建令牌)$/));
 }
+
+async function target(id: string) {
+  const section = screen.getByRole("button", { name: "更换令牌或所属连接" });
+  if (section.getAttribute("aria-expanded") === "false") fireEvent.click(section);
+  await chooseOption("所属连接", new RegExp("Connection " + id));
+}
+
 beforeEach(() => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const storage = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  });
-  persistAuthSession(undefined, "token-admin");
   state.accounts = [account(1), account(2), account(3)];
-});
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
-  clearAuthSession();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe("token editor committed revisions", () => {
@@ -153,9 +98,10 @@ describe("token editor committed revisions", () => {
     const update = vi.spyOn(api, "updateManagementAccountToken").mockResolvedValue({
       success: true, id: token.id, accountId: token.accountId, revision: token.revision + 1,
     });
-    await act(async () => { root = create(<TokenEditor value={{ ...token, enabled: false, isDefault: true }} onClose={vi.fn()} />); });
-    const toggle = (label: string) => root!.root.findAllByType(Toggle).find((node) => node.props.label === label)!;
-    expect(toggle("设为默认令牌").props).toMatchObject({ checked: false, disabled: true });
+    renderPage(<TokenEditor value={{ ...token, enabled: false, isDefault: true }} onClose={vi.fn()} />);
+    const toggle = screen.getByRole<HTMLButtonElement>("switch", { name: /^设为默认令牌/, checked: false });
+    expect(toggle.getAttribute("aria-disabled")).toBe("true");
+    field("令牌名称", "Edited");
     await save();
     expect(update).toHaveBeenCalledWith(token.id, expect.objectContaining({
       expectedRevision: token.revision, isDefault: false,
@@ -182,14 +128,12 @@ describe("token editor committed revisions", () => {
         revision: 8,
         accountId: 3,
       });
-    await act(async () => {
-      root = create(<TokenEditor value={token} onClose={vi.fn()} />);
-    });
+    renderPage(<TokenEditor value={token} onClose={vi.fn()} />);
     await target("2");
-    await field("新的令牌", "target-two");
+    field("新的令牌", "target-two");
     await save();
     await target("3");
-    await field("新的令牌", "target-three");
+    field("新的令牌", "target-three");
     await save();
     expect(update.mock.calls.map(([, data]) => data.expectedRevision)).toEqual([5, 7]);
     expect(reassign).toHaveBeenNthCalledWith(
@@ -223,11 +167,9 @@ describe("token editor committed revisions", () => {
       .mockRejectedValueOnce(new Error("metadata failed"))
       .mockResolvedValue({ success: true, id: 9, revision: 6, accountId: 2 });
     const close = vi.fn();
-    await act(async () => {
-      root = create(<TokenEditor value={token} onClose={close} />);
-    });
+    renderPage(<TokenEditor value={token} onClose={close} />);
     await target("2");
-    await field("新的令牌", "target-two");
+    field("新的令牌", "target-two");
     await save();
     expect(close).not.toHaveBeenCalled();
     await save();
@@ -255,16 +197,14 @@ describe("token editor committed revisions", () => {
       revision: 3,
     });
     const close = vi.fn();
-    await act(async () => {
-      root = create(<TokenEditor connId="1" onClose={close} />);
-    });
-    await creationMode("manual");
-    await field("令牌名称", "Created");
-    await field("完整令牌", "created-token");
+    renderPage(<TokenEditor connId="1" onClose={close} />);
+    press("填写已有令牌");
+    field("令牌名称", "Created");
+    field("完整令牌", "created-token");
     await save();
     expect(close).not.toHaveBeenCalled();
     await target("2");
-    await field("新的令牌", "migrated-token");
+    field("新的令牌", "migrated-token");
     await save();
     expect(add).toHaveBeenCalledOnce();
     expect(reassign).toHaveBeenCalledWith(
@@ -285,15 +225,14 @@ describe("token editor committed revisions", () => {
       new ApiError(409, message, { success: false, committed: true, createdViaUpstream: true, message }),
     );
     const close = vi.fn();
-    await act(async () => { root = create(<TokenEditor connId="1" onClose={close} />); });
-    await creationMode("upstream");
-    await field("令牌名称", "New Token");
+    renderPage(<TokenEditor connId="1" onClose={close} />);
+    press("在站点上创建");
+    field("令牌名称", "New Token");
     await save();
     expect(add).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
-    const editor = root!.root.findByType(Editor);
-    expect(editor.props.error).toBe(message);
-    expect(editor.props.onSave).toBeUndefined();
-    expect(editor.findAllByType("input")).toHaveLength(0);
+    expect(screen.getByRole("alert").textContent).toContain(message);
+    expect(screen.queryByRole("button", { name: "创建令牌" })).toBeNull();
+    expect(screen.queryByLabelText("令牌名称")).toBeNull();
   });
 });

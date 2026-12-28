@@ -9,6 +9,18 @@ export const SITES_ENABLED_ONLY_STORAGE_KEY = 'metapi:sites:enabled-only';
 export const ACCOUNTS_ENABLED_ONLY_STORAGE_KEY = 'metapi:accounts:enabled-only';
 export const CORBEL_PALETTE_STORAGE_KEY = 'metapi:corbel:palette';
 export const DASHBOARD_CHARTS_STORAGE_KEY = 'metapi:dashboard:charts';
+export const SIDEBAR_STORAGE_KEY = 'metapi:sidebar';
+
+/** 导航是展开还是只剩图标。没有选过时看窗口够不够宽。 */
+export function readSidebarOpen(): boolean {
+  const saved = resolveStorage<Storage>()?.getItem(SIDEBAR_STORAGE_KEY);
+  if (saved === 'open' || saved === 'rail') return saved === 'open';
+  return typeof window === 'undefined' || !window.matchMedia?.('(max-width: 1099px)').matches;
+}
+
+export function saveSidebarOpen(open: boolean): void {
+  resolveStorage<Storage>()?.setItem(SIDEBAR_STORAGE_KEY, open ? 'open' : 'rail');
+}
 
 /** 仪表盘的“更多图表”是否展开。 */
 export function readDashboardChartsOpen(): boolean {
@@ -33,4 +45,5 @@ export function clearAppInstallationState(storage?: RemovableStorage | null): vo
   target.removeItem(ACCOUNTS_ENABLED_ONLY_STORAGE_KEY);
   target.removeItem(CORBEL_PALETTE_STORAGE_KEY);
   target.removeItem(DASHBOARD_CHARTS_STORAGE_KEY);
+  target.removeItem(SIDEBAR_STORAGE_KEY);
 }

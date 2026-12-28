@@ -40,10 +40,29 @@ function serveModels() {
 }
 
 describe('连接模型列表', () => {
+  it('搜索不区分大小写，添加时保留大小写不同的模型名', async () => {
+    server.on({
+      'GET /api/accounts/:id/models': {
+        models: [{ name: 'Model-A', latencyMs: null, disabled: false, isManual: false }],
+      },
+      'POST /api/accounts/:id/models/manual': { success: true },
+    });
+    renderPage(<AccountModels account={account()} onBack={() => {}} />);
+    await screen.findByText('Model-A');
+    const search = screen.getByRole('searchbox', { name: '搜索或添加模型' });
+    fireEvent.change(search, { target: { value: 'model-a' } });
+    expect(screen.getByText('Model-A')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '添加 model-a' })).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'Model-A, model-a, model-a' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加 model-a' }));
+    await screen.findByText('添加了 1 个模型');
+    expect(server.requests('POST /api/accounts/:id/models/manual')[0]?.body).toEqual({ models: ['model-a'] });
+  });
+
   it('触屏上禁用前先弹确认并写明影响整个站点，取消不提交，恢复不用确认', async () => {
     mockCoarsePointer();
     serveModels();
-    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onClose={() => {}} />, { width: 390 });
+    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onBack={() => {}} />, { width: 390 });
 
     fireEvent.click(await screen.findByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
     const dialog = await screen.findByRole('alertdialog');
@@ -73,7 +92,7 @@ describe('连接模型列表', () => {
 
   it('桌面端禁用模型不弹确认，直接提交', async () => {
     serveModels();
-    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onClose={() => {}} />);
+    renderPage(<AccountModels account={account({ id: 11, siteId: 1, displayName: '主力' })} onBack={() => {}} />);
 
     fireEvent.click(await screen.findByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();

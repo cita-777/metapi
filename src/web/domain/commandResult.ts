@@ -25,37 +25,44 @@ export function balanceRefreshWarning(result: Record<string, unknown>): string |
   return isRecord(balance) && balance.success === false && typeof balance.error === 'string' ? balance.error : undefined;
 }
 
+type Failure = { name?: string; error: string };
+
 export function commandWarnings(result: Record<string, unknown>, options?: { excludeBalance: boolean }): string[] {
+  return commandFailures(result, options).map(({ name, error }) => name === undefined ? error : `${name}: ${error}`);
+}
+
+/** 同一份失败明细供浮动提示逐条列出，也供旧页面合并成文字。 */
+export function commandFailures(result: Record<string, unknown>, options?: { excludeBalance: boolean }): Failure[] {
   const lists = [result.failedItems, result.items, result.results];
   const rows = lists.flatMap((list) => Array.isArray(list) ? list : []);
-  const failed = rows.flatMap((row: unknown) => {
+  const failed = rows.flatMap<Failure>((row: unknown) => {
     if (!row || typeof row !== 'object') return [];
     const item = row as Record<string, unknown>;
     // 健康检查期间连接变更需要重试，禁用或不支持检测的连接仍按预期跳过。
     if (item.status === 'skipped' && item.reason === 'identity_changed' && typeof item.message === 'string') {
-      return [item.message];
+      return [{ error: item.message }];
     }
     if (item.status !== 'failed' && item.success !== false && !Array.isArray(result.failedItems)) return [];
     const id = item.id ?? item.accountId;
     // 批量添加 API Key 失败时没有连接 ID，按用户填写的行号从 1 起指出是哪一个。
-    const label = id != null ? `#${String(id)}` : typeof item.index === 'number' ? `Key #${item.index + 1}` : String(item.name ?? '#');
-    return [`${label}: ${String(item.message ?? item.error ?? '操作失败')}`];
+    const name = id != null ? `#${String(id)}` : typeof item.index === 'number' ? `Key #${item.index + 1}` : String(item.name ?? '#');
+    return [{ name, error: String(item.message ?? item.error ?? '操作失败') }];
   });
   const coverage = coverageRows(result);
   for (const row of coverage) {
     if (row.status !== 'failed') continue;
     const reason = typeof row.errorMessage === 'string' && row.errorMessage ? row.errorMessage : '模型覆盖刷新失败，可稍后重新发现模型';
-    failed.push(coverage.length > 1 ? `#${String(row.accountId)}: ${reason}` : reason);
+    failed.push(coverage.length > 1 ? { name: `#${String(row.accountId)}`, error: reason } : { error: reason });
   }
   const rebuild = isRecord(result.coverageRefresh) ? result.coverageRefresh.rebuild : null;
   if (isRecord(rebuild) && rebuild.success === false) {
     // 其他重建回执的 error 可能包含内部异常，只展示已知的保存提示。
-    failed.push(rebuild.error === modelKeyRebuildWarning ? modelKeyRebuildWarning : '资源已保存，路由重建失败');
+    failed.push({ error: rebuild.error === modelKeyRebuildWarning ? modelKeyRebuildWarning : '资源已保存，路由重建失败' });
   }
   const balance = balanceRefreshWarning(result);
-  if (balance && !options?.excludeBalance) failed.push(balance);
+  if (balance && !options?.excludeBalance) failed.push({ error: balance });
   if (result.taskResult && typeof result.taskResult === 'object') {
-    failed.push(...commandWarnings(result.taskResult as Record<string, unknown>, options));
+    failed.push(...commandFailures(result.taskResult as Record<string, unknown>, options));
   }
   return failed;
 }

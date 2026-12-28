@@ -199,6 +199,7 @@ export function OAuthRouteUnitEditor({
       onClose={onClose}
       saving={action.busy}
       error={action.error}
+      saveLabel={unit ? undefined : "保存"}
       draft={{ name, strategy }}
       onSave={() => {
         void action

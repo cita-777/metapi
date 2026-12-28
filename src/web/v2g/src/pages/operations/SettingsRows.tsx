@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { ChevronDown, Copy } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import { z } from 'zod';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
+import { CopyButton } from '@/components/shared/CopyButton';
 import { InkDock } from '@/components/shared/InkDock';
-import { Choice, copyText } from '@/components/shared/ManagementUi';
+import { Choice } from '@/components/shared/ManagementUi';
 import { TagPicker } from '@/components/shared/TagPicker';
 import { Button } from '@/components/ui/button';
 import {
@@ -488,16 +489,7 @@ export function SettingControl({
               value={text}
               onChange={(event) => set(event.target.value)}
             />
-            {generated && (
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={`复制${field.label}`}
-                onClick={() => void copyText(text)}
-              >
-                <Copy />
-              </Button>
-            )}
+            {generated && <CopyButton size="icon-sm" aria-label={`复制${field.label}`} value={text} />}
             {field.generate && !generated && (
               <Button
                 size="sm"

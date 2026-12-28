@@ -1,23 +1,31 @@
 import { usesManagementKey } from "../../../../domain/modelKey";
 import { useRef, useState } from "react";
+import { ExternalLink, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
 import { Textarea } from "@/components/ui/primitives";
-import { Button } from "@/components/ui/button";
+import { BrandAvatar } from "@/components/shared/BrandAvatar";
 import {
   Choice,
   Editor,
+  Facts,
   Field,
+  FieldAction,
   FormSection,
+  ShortInput,
   Toggle,
 } from "@/components/shared/ManagementUi";
 import { useDomainResource } from "@/app/domainResources";
-import { formatDateTimeLocal } from "../../../../domain/displayFormat";
+import { formatRelativeTime, formatUsd } from "../../../../domain/displayFormat";
+import { useI18n } from "@/i18n";
+import { Streak } from "../proxy-logs/Streak";
 import { isRecord } from "../../../../valueHelpers";
 import { DisabledModels } from "./DisabledModels";
 import { ResourceFeedback } from "./ResourceFeedback";
 import {
   api,
   commandResult,
+  modelNames,
   savedResourceId,
   saveSiteDisabledModels,
   useResourceAction,
@@ -31,6 +39,7 @@ import {
   isDuplicateSite,
   isUndetectedPlatform,
   isValidSiteUrl,
+  officialBrand,
   platformLabel,
   siteNameFromUrl,
 } from "./siteSetup";
@@ -79,6 +88,7 @@ function CheckinFields({
   const presets = useDomainResource(["sites"], (signal) =>
     api.getSiteCheckinPresets(signal),
   );
+  const { language } = useI18n();
   const detect = useResourceAction();
   const [detection, setDetection] = useState<CheckinDetection | null>(
     site?.checkinDetection ?? null,
@@ -87,9 +97,48 @@ function CheckinFields({
     presets.data?.find((entry) => entry.id === id)?.label ?? id;
   const matching =
     presets.data?.filter((entry) => entry.platform === platform) ?? [];
+  const found = detection && platform === site?.platform && (
+    <span role="status">
+      {checkinDetectionLabels[detection.state]}
+      {detection.state === "matched" && `：${presetName(detection.presetId)}`}
+      {detection.state === "ambiguous" &&
+        `：${detection.candidates.map(presetName).join("、")}`}
+      <span translate="no" className="ml-3">
+        {formatRelativeTime(detection.detectedAt, language)}
+      </span>
+    </span>
+  );
   return (
     <>
-      <Field label="签到方式">
+      <Field
+        label="签到方式"
+        hint={found || undefined}
+        action={
+          site && (
+            <FieldAction
+              disabled={
+                detect.busy ||
+                urlChanged ||
+                platform !== site.platform ||
+                site.status !== "active"
+              }
+              onClick={() => {
+                void detect
+                  .run(
+                    (options) => api.detectSiteCheckin(site.id, options),
+                    ["sites"],
+                    "签到方式检测已完成",
+                  )
+                  .then((result) => {
+                    if (result) setDetection(result);
+                  });
+              }}
+            >
+              {detect.busy ? "检测中…" : "重新检测"}
+            </FieldAction>
+          )
+        }
+      >
         <Choice
           label="签到方式"
           value={preset}
@@ -113,46 +162,19 @@ function CheckinFields({
         error={presets.error ?? detect.error}
         retry={() => void presets.reload()}
       />
-      {site && (
-        <div className="space-y-2 text-xs">
-          {detection && platform === site.platform && (
-            <p role="status">
-              {checkinDetectionLabels[detection.state]}
-              {detection.state === "matched" &&
-                `：${presetName(detection.presetId)}`}
-              {detection.state === "ambiguous" &&
-                `：${detection.candidates.map(presetName).join("、")}`}
-              <span className="cb-faint ml-3 tabular-nums">
-                {formatDateTimeLocal(detection.detectedAt)}
-              </span>
-            </p>
-          )}
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={
-              detect.busy ||
-              urlChanged ||
-              platform !== site.platform ||
-              site.status !== "active"
-            }
-            onClick={() => {
-              void detect
-                .run(
-                  (options) => api.detectSiteCheckin(site.id, options),
-                  ["sites"],
-                  "签到方式检测已完成",
-                )
-                .then((result) => {
-                  if (result) setDetection(result);
-                });
-            }}
-          >
-            {detect.busy ? "检测中…" : "重新检测签到"}
-          </Button>
-        </div>
-      )}
     </>
+  );
+}
+
+/** 站点名称下面的几项事实。 */
+function SiteFacts({ site }: { site: ManagementSite }) {
+  const connections = site.accountCount - (site.oauthAccountCount ?? 0);
+  return (
+    <Facts>
+      {site.status !== "active" && <span className="font-semibold">已停用</span>}
+      <span>{connections > 0 ? `${connections} 个连接` : "还没有连接"}</span>
+      {site.totalBalance > 0 && <span>{`余额 ${formatUsd(site.totalBalance)}`}</span>}
+    </Facts>
   );
 }
 
@@ -208,6 +230,14 @@ export function SiteEditor({
   });
   // 没有改动时为 null，保存时不提交，避免用未读取到的列表覆盖服务器上的设置。
   const [models, setModels] = useState<string[] | null>(null);
+  const siteId = value?.id;
+  /** 收起时也要写出禁用了哪些模型。 */
+  const disabledModels = useDomainResource(
+    ["sites", "models"],
+    async (signal) =>
+      siteId === undefined ? [] : modelNames(await api.getSiteDisabledModels(siteId, { signal })),
+    { enabled: siteId !== undefined, resourceKey: siteId },
+  );
   const [saved, setSaved] = useState<{
     id: number;
     signature: string;
@@ -302,9 +332,45 @@ export function SiteEditor({
     return { success: true, id, name, existing: false };
   };
 
+  const recognize = () => {
+    const target = draft.url;
+    void detect.run(
+      async (options) => {
+        if (!isValidSiteUrl(target)) throw new Error("地址不正确");
+        const result = commandResult(
+          await api
+            .detectSite(completeSiteUrl(target), options)
+            .catch(explainSiteError),
+        );
+        if (
+          detectionTarget.current === target &&
+          typeof result.platform === "string"
+        )
+          patch({ platform: result.platform });
+        return result;
+      },
+      [],
+      (result) => `识别为 ${platformLabel(String(result.platform ?? ""))}`,
+    );
+  };
   const platformField = (
-    <Field label="平台类型">
+    <Field inline group label="平台类型">
+      {value && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title={detect.busy ? "正在识别…" : "按地址重新识别"}
+          aria-label="按地址重新识别平台"
+          disabled={detect.busy || !draft.url.trim()}
+          onClick={recognize}
+          className="mt-0.5 mr-1 text-muted-foreground"
+        >
+          <RefreshCw className={detect.busy ? "animate-spin" : undefined} />
+        </Button>
+      )}
       <Choice
+        short
         searchable
         label="平台类型"
         value={draft.platform}
@@ -327,34 +393,40 @@ export function SiteEditor({
       />
     </Field>
   );
+  const brand = value && officialBrand(value.url);
   const settings = (
     <>
-      <FormSection title="调度和排序">
-        <div className="grid items-start gap-4 sm:grid-cols-2">
-          <Field label="站点权重" hint="越大分到的请求越多">
-            <Input
-              type="number"
-              min={0.01}
-              max={100}
-              step="0.01"
-              placeholder="1"
-              value={draft.globalWeight}
-              onChange={(event) => patch({ globalWeight: event.target.value })}
-            />
-          </Field>
-          <Field label="最大并发">
-            <Input
-              type="number"
-              min={0}
-              max={100000}
-              placeholder="不限"
-              value={draft.maxConcurrency}
-              onChange={(event) =>
-                patch({ maxConcurrency: event.target.value })
-              }
-            />
-          </Field>
-        </div>
+      <FormSection
+        title="调度和排序"
+        plain="权重 1，不限并发"
+        summary={[
+          Number(draft.globalWeight || 1) !== 1 && `权重 ${Number(draft.globalWeight)}`,
+          Number(draft.maxConcurrency || 0) > 0 && `并发 ${Number(draft.maxConcurrency)}`,
+          draft.apiEndpoints.length > 0 && `${draft.apiEndpoints.length} 个备用地址`,
+          draft.isPinned && "已置顶",
+        ]}
+      >
+        <Field inline label="站点权重" hint="越大分到的请求越多">
+          <ShortInput
+            type="number"
+            min={0.01}
+            max={100}
+            step="0.01"
+            placeholder="1"
+            value={draft.globalWeight}
+            onChange={(event) => patch({ globalWeight: event.target.value })}
+          />
+        </Field>
+        <Field inline label="最大并发">
+          <ShortInput
+            type="number"
+            min={0}
+            max={100000}
+            placeholder="不限"
+            value={draft.maxConcurrency}
+            onChange={(event) => patch({ maxConcurrency: event.target.value })}
+          />
+        </Field>
         <Field label="备用地址">
           <Textarea
             placeholder="每行一个，主地址不可用时使用"
@@ -398,8 +470,8 @@ export function SiteEditor({
           checked={draft.isPinned}
           onChange={(isPinned) => patch({ isPinned })}
         />
-        <Field label="显示顺序" hint="数值越小越靠前">
-          <Input
+        <Field inline label="显示顺序" hint="数值越小越靠前">
+          <ShortInput
             type="number"
             min={0}
             placeholder="0"
@@ -408,7 +480,16 @@ export function SiteEditor({
           />
         </Field>
       </FormSection>
-      <FormSection title="代理和请求头">
+      <FormSection
+        title="代理和请求头"
+        plain="没有设置"
+        summary={[
+          draft.preserveOriginalContent && "保留原始内容",
+          draft.useSystemProxy && "系统代理",
+          (network.proxyUrl.trim() || (value?.hasProxy && !network.clearProxy)) && "单独的代理",
+          (network.headers.trim() || (value?.hasCustomHeaders && !network.clearHeaders)) && "自定义请求头",
+        ]}
+      >
         <Toggle
           label="同协议时保留原始内容"
           hint="仅适用于普通 API Key。请求和响应分别判断是否原样转发。原样响应保留上游模型名，不补结束标记。原样请求不补用量参数，费用可能缺失"
@@ -469,27 +550,53 @@ export function SiteEditor({
           }
         />
       </FormSection>
-      {showCheckinUrl && <FormSection title="签到" defaultOpen={managed}>
-        {!managed && (
-          <CheckinFields
-            site={value}
-            platform={draft.platform}
-            urlChanged={draft.url !== value?.url}
-            preset={draft.checkinPreset}
-            onPresetChange={(checkinPreset) => patch({ checkinPreset })}
-          />
-        )}
-        <Field label="手动签到地址">
-          <Input
-            placeholder={managed ? undefined : "留空则使用站点地址"}
-            value={draft.externalCheckinUrl}
-            onChange={(event) =>
-              patch({ externalCheckinUrl: event.target.value })
-            }
-          />
-        </Field>
-      </FormSection>}
-      <FormSection title="自动测速">
+      {showCheckinUrl && (
+        <FormSection
+          title="签到"
+          defaultOpen={managed}
+          plain={managed ? "没有设置" : "自动检测"}
+          summary={[
+            !managed && draft.checkinPreset !== "auto" && (draft.checkinPreset === "none" ? "不签到" : "指定了方式"),
+            draft.externalCheckinUrl.trim() && "手动签到地址",
+          ]}
+        >
+          {!managed && (
+            <CheckinFields
+              site={value}
+              platform={draft.platform}
+              urlChanged={draft.url !== value?.url}
+              preset={draft.checkinPreset}
+              onPresetChange={(checkinPreset) => patch({ checkinPreset })}
+            />
+          )}
+          <Field label="手动签到地址">
+            <Input
+              placeholder={managed ? undefined : "留空则使用站点地址"}
+              value={draft.externalCheckinUrl}
+              onChange={(event) =>
+                patch({ externalCheckinUrl: event.target.value })
+              }
+            />
+          </Field>
+        </FormSection>
+      )}
+      <FormSection
+        title="自动测速"
+        plain="未开启"
+        summary={
+          draft.postRefreshProbeEnabled
+            ? [
+                draft.postRefreshProbeScope === "all"
+                  ? "全部模型"
+                  : draft.postRefreshProbeModel.trim()
+                    ? <span translate="no">{draft.postRefreshProbeModel.trim()}</span>
+                    : "单个模型",
+                Number(draft.postRefreshProbeLatencyThresholdMs || 0) > 0 &&
+                  `最大延迟 ${Number(draft.postRefreshProbeLatencyThresholdMs)} ms`,
+              ]
+            : []
+        }
+      >
         <Toggle
           label="余额刷新后自动测速"
           hint="会产生少量用量"
@@ -500,8 +607,9 @@ export function SiteEditor({
         />
         {draft.postRefreshProbeEnabled && (
           <>
-            <Field label="测速范围">
+            <Field group label="测速范围">
               <Choice
+                tiles
                 label="测速范围"
                 value={draft.postRefreshProbeScope}
                 options={[
@@ -526,8 +634,9 @@ export function SiteEditor({
                 />
               </Field>
             )}
-            <Field label="最大延迟（ms）" hint="超过时按不可用处理">
-              <Input
+            <Field inline label="最大延迟" hint="超过时按不可用处理">
+              <ShortInput
+                after="ms"
                 type="number"
                 min={0}
                 placeholder="不限"
@@ -542,7 +651,11 @@ export function SiteEditor({
           </>
         )}
       </FormSection>
-      <FormSection title="禁用模型">
+      <FormSection
+        title="禁用模型"
+        plain={disabledModels.error ? undefined : "没有"}
+        summary={(models ?? disabledModels.data ?? []).map((model) => <span key={model} translate="no">{model}</span>)}
+      >
         <DisabledModels
           siteId={value?.id}
           values={models}
@@ -555,6 +668,17 @@ export function SiteEditor({
   return (
     <Editor
       title={value ? "编辑站点" : "添加站点"}
+      name={
+        value && {
+          label: "站点名称",
+          value: draft.name,
+          onChange: (name) => patch({ name }),
+          placeholder: defaultName,
+          required: true,
+        }
+      }
+      avatar={brand && <BrandAvatar model={brand} size={36} />}
+      description={value && <SiteFacts site={value} />}
       onClose={onClose}
       saving={action.busy}
       saveLabel={value || saved ? undefined : "添加站点"}
@@ -600,7 +724,20 @@ export function SiteEditor({
           />
         </Field>
       )}
-      <Field label="站点地址">
+      {value && <Streak of={{ siteId: value.id }} />}
+      <Field
+        label="站点地址"
+        action={
+          value && isValidSiteUrl(draft.url) && (
+            <FieldAction asChild>
+              <a href={completeSiteUrl(draft.url)} target="_blank" rel="noopener noreferrer" title="在新窗口打开">
+                打开
+                <ExternalLink />
+              </a>
+            </FieldAction>
+          )
+        }
+      >
         <Input
           required
           autoFocus={!value}
@@ -617,57 +754,24 @@ export function SiteEditor({
           onBlur={() => patch({ url: completeSiteUrl(draft.url) })}
         />
       </Field>
-      {!value && undetected && platformField}
-      <Field label="站点名称">
-        <Input
-          required={Boolean(value)}
-          placeholder={defaultName || "留空则使用域名"}
-          value={draft.name}
-          onChange={(event) => patch({ name: event.target.value })}
-        />
-      </Field>
+      {value && <ResourceFeedback error={detect.error} />}
+      {(value || undetected) && platformField}
       {value ? (
-        <>
-          <div className="space-y-2">
-            {platformField}
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={detect.busy || !draft.url.trim()}
-              onClick={() => {
-                const target = draft.url;
-                void detect.run(
-                  async (options) => {
-                    if (!isValidSiteUrl(target)) throw new Error("地址不正确");
-                    const result = commandResult(
-                      await api
-                        .detectSite(completeSiteUrl(target), options)
-                        .catch(explainSiteError),
-                    );
-                    if (
-                      detectionTarget.current === target &&
-                      typeof result.platform === "string"
-                    )
-                      patch({ platform: result.platform });
-                    return result;
-                  },
-                  [],
-                  (result) =>
-                    `识别为 ${platformLabel(String(result.platform ?? ""))}`,
-                );
-              }}
-            >
-              {detect.busy ? "正在识别…" : "重新识别"}
-            </Button>
-            <ResourceFeedback error={detect.error} />
-          </div>
-          {settings}
-        </>
+        settings
       ) : (
-        <FormSection title="高级设置">
-          {!undetected && platformField}
-          {settings}
-        </FormSection>
+        <>
+          <Field label="站点名称">
+            <Input
+              placeholder={defaultName || "留空则使用域名"}
+              value={draft.name}
+              onChange={(event) => patch({ name: event.target.value })}
+            />
+          </Field>
+          <FormSection title="高级设置" plain="平台、调度、代理、签到">
+            {!undetected && platformField}
+            {settings}
+          </FormSection>
+        </>
       )}
     </Editor>
   );

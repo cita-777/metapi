@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { Button } from '@/components/ui/button';
 import { chooseOption, renderPage, setupPageTests } from '@/testing/page';
+import { useFilters } from './address';
 import { Ledger, TileWall } from './Ledger';
 
 setupPageTests();
@@ -124,25 +125,26 @@ describe('列表', () => {
     await waitFor(() => expect(names()[0]).toBe('记录 1'));
   });
 
-  it('页面自己的筛选变了也回到第一页，数据刷新则留在原页', () => {
+  it('页面自己的筛选变了也回到第一页，数据刷新则留在原页', async () => {
     function Page() {
-      const [brand, setBrand] = useState('a');
+      const filters = useFilters({ brand: ['a', 'b'] });
       const [list, setList] = useState(() => rows(60));
       return (
         <>
-          <button onClick={() => setBrand('b')}>换品牌</button>
+          <button onClick={() => filters.set({ brand: 'b' })}>换品牌</button>
           <button onClick={() => setList(rows(60))}>刷新</button>
-          <Ledger rows={list} resetKey={brand} label="记录" searchText={nameOf} line={line} />
+          <Ledger rows={list} label="记录" searchText={nameOf} line={line} />
         </>
       );
     }
-    renderPage(<Page />);
+    const page = renderPage(<Page />);
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     const second = names();
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     expect(names()).toEqual(second);
     fireEvent.click(screen.getByRole('button', { name: '换品牌' }));
-    expect(names()[0]).toBe('记录 1');
+    await waitFor(() => expect(names()[0]).toBe('记录 1'));
+    expect(page.address()).toBe('/?brand=b');
   });
 
   it('记录变少后停在最后一页，不出现空白页', () => {
@@ -172,11 +174,12 @@ describe('批量选择', () => {
         label="记录"
         searchText={nameOf}
         line={line}
-        batch={(ids, clear) => (
+        batch={(ids, drop) => (
           <>
             <Button onClick={() => onRun(ids)}>执行</Button>
             <Button onClick={() => setList((current) => current.filter((row) => !ids.includes(row.id)))}>删掉</Button>
-            <Button onClick={clear}>完成</Button>
+            <Button onClick={() => drop(ids)}>完成</Button>
+            <Button onClick={() => drop(ids.slice(1))}>剩一条</Button>
           </>
         )}
       />
@@ -210,10 +213,22 @@ describe('批量选择', () => {
     expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
   });
 
+  it('没做成的继续选着', () => {
+    renderPage(<Page onRun={() => {}} />);
+    for (const name of ['记录 1', '记录 2', '记录 3']) pick(name);
+    fireEvent.click(bar().getByRole('button', { name: '剩一条' }));
+    expect(bar().getByText('已选 1')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '选择 记录 1' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(bar().getByRole('button', { name: '完成' }));
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+  });
+
   it('取消选择后，焦点回到“批量选择”按钮', () => {
     renderPage(<Page onRun={() => {}} />);
     pick('记录 1');
-    fireEvent.click(bar().getByRole('button', { name: '取消选择' }));
+    const cancel = bar().getByRole('button', { name: '取消选择' });
+    cancel.focus();
+    fireEvent.click(cancel);
     expect(document.activeElement).toBe(screen.getByRole('button', { name: '批量选择' }));
   });
 
@@ -232,6 +247,33 @@ describe('批量选择', () => {
 });
 
 describe('卡片墙', () => {
+  it('已完成的整张卡片连同选过的连接一起取消选择，别的卡片和连接继续选着', () => {
+    renderPage(
+      <TileWall
+        rows={rows(3)}
+        label="记录"
+        searchText={nameOf}
+        nameOf={nameOf}
+        itemIds={(row) => [`${row.id}-a`]}
+        batch={(_, drop) => <Button onClick={() => drop(['1'])}>完成第一项</Button>}
+        tile={(row, slot) => (
+          <>
+            {slot.picker}
+            {slot.itemPicker(`${row.id}-a`, `${row.name} 的连接`)}
+          </>
+        )}
+      />,
+    );
+    const choice = (name: string) => screen.getByRole('checkbox', { name: `选择 ${name}` });
+    for (const name of ['记录 1 的连接', '记录 1', '记录 2 的连接', '记录 3']) fireEvent.click(choice(name));
+    expect(screen.getByText('已选 3')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '完成第一项' }));
+    expect(screen.getByText('已选 2')).toBeTruthy();
+    expect(choice('记录 1 的连接').getAttribute('aria-checked')).toBe('false');
+    expect(choice('记录 2 的连接').getAttribute('aria-checked')).toBe('true');
+    expect(choice('记录 3').getAttribute('aria-checked')).toBe('true');
+  });
+
   it('把搜索词交给卡片；选中整张卡片后，里面的记录不重复计数', async () => {
     renderPage(
       <TileWall

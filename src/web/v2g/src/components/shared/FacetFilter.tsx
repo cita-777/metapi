@@ -17,7 +17,7 @@ import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import type { FacetOption } from '@/lib/modelPresentation';
 import { cn } from '@/lib/utils';
 
-export interface FacetGroupConfig {
+interface FacetGroupConfig {
   id: string;
   label: string;
   items: FacetOption[];

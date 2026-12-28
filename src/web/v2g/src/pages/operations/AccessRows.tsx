@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Drawers } from '@/components/shared/Drawers';
 import { Editor, Field } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
@@ -22,7 +23,7 @@ export function AdminTokenRow() {
           修改
         </Button>
       </div>
-      {open && <AdminTokenEditor onClose={() => setOpen(false)} />}
+      <Drawers>{open && <AdminTokenEditor onClose={() => setOpen(false)} />}</Drawers>
     </SettingRow>
   );
 }

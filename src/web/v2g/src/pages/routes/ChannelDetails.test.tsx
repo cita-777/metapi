@@ -23,5 +23,6 @@ describe('通道详情', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Disable on this site' }));
     expect((await screen.findByText('测试')).parentElement?.textContent).toBe('Disable this model on 测试?');
+    expect(screen.getByText(/all connections at this site.*Save this route to remove.*manual channels/)).toBeTruthy();
   });
 });

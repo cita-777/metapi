@@ -77,12 +77,16 @@
   .dark {
     color-scheme: dark;
   }
-  /* 字号小于 16px 时，iPhone 会在点输入框时放大整个页面。 */
+  /* 只有一栏的网格跟着外面的宽度走，里面的长名字只会换行或截断，不会把整块撑宽。 */
+  :where(.grid) {
+    grid-auto-columns: minmax(0, 1fr);
+  }
+  /* 字号小于 16px 时，iPhone 会在点输入框时放大整个页面。写在标题位置的名字本来就更大，跟着标题。 */
   @media (pointer: coarse) {
     input,
     textarea,
     select {
-      font-size: 16px !important;
+      font-size: max(16px, 1em) !important;
     }
   }
 }

@@ -6,6 +6,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return isObject(value) && !Array.isArray(value);
 }
 
+/** 列表里的记录，不是列表时为空。 */
+export function recordsOf(list: unknown): Record<string, unknown>[] {
+  return Array.isArray(list) ? list.filter(isRecord) : [];
+}
+
 export function asTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }

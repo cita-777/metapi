@@ -1,15 +1,16 @@
 import { getResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { api, type RoutingStrategy } from '../../../api';
 import { getAuthToken, persistAuthSession } from '../../../authSession';
-import { createDemoDataset, DEMO_LOG_COUNT } from './dataset';
+import { createDemoDataset } from './dataset';
 import { createDemoHandlers, DEMO_MISSING_MESSAGE, DEMO_READ_ONLY_MESSAGE, DEMO_TOKEN } from './handlers';
 import { settings } from './fixtures/settings';
+import { demoBilling, DEMO_LOG_COUNT } from './traffic';
 
 const ORIGIN = 'http://demo.test';
 const NOW = Date.parse('2026-12-15T08:00:00.000Z');
 const dataset = createDemoDataset(NOW, 'Asia/Shanghai');
-const handlers = createDemoHandlers(dataset, ORIGIN);
+let handlers: ReturnType<typeof createDemoHandlers>;
 
 function memoryStorage() {
   const store = new Map<string, string>();
@@ -22,6 +23,7 @@ function memoryStorage() {
 
 // 页面里的 api.* 原样调用，fetch 只换成 MSW 的处理器；没有处理器接管的请求直接让用例失败。
 beforeEach(() => {
+  handlers = createDemoHandlers(dataset, ORIGIN);
   vi.stubGlobal('localStorage', memoryStorage());
   persistAuthSession(globalThis.localStorage as Storage, DEMO_TOKEN);
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -93,8 +95,23 @@ describe('demo handlers', () => {
     expect(failed.summary.failedCount).toBe(failed.total);
 
     const detail = await api.getInsightLogDetail(first.items[3].id);
-    expect(detail).toEqual(first.items[3]);
+    expect(detail).toEqual({ ...first.items[3], billingDetails: demoBilling(first.items[3]) });
     await expect(api.getInsightLogDetail(DEMO_LOG_COUNT + 1)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('换通道的尝试可单独筛选和统计，没有客户端名称的请求也保留同一会话和最终结果', async () => {
+    const { summary } = await api.getInsightLogs({ limit: 50, offset: 0 });
+    expect(summary.retriedCount).toBeGreaterThan(0);
+    const retried = await api.getInsightLogs({ status: 'retried', limit: 100, offset: 0 });
+    expect(retried.total).toBe(summary.retriedCount);
+    expect(retried.items.length).toBeGreaterThan(0);
+    expect(retried.items.every((row) => row.status === 'retried' && row.terminationReason === 'upstream_error')).toBe(true);
+
+    const logs = dataset.logs();
+    expect(logs.every((row) => row.errorMessage?.includes(`[session:demo-${row.id - (row.retryCount ?? 0)}]`))).toBe(true);
+    const index = logs.findIndex((row) => !row.clientFamily && row.retryCount === 1 && row.terminationReason === 'completed');
+    expect(logs[index]?.status).toBe('success');
+    expect(logs[index + 1]?.status).toBe('retried');
   });
 
   it('matches route models and previews decisions with the server pattern rules', async () => {
@@ -112,6 +129,40 @@ describe('demo handlers', () => {
     expect(Object.keys(decisions).sort()).toEqual(['1', '2']);
     const top = decisions['1'].candidates.filter(candidate => candidate.probability > 0);
     expect(top.reduce((sum, candidate) => sum + candidate.probability, 0)).toBeCloseTo(100, 0);
+  });
+
+  it('按编辑到一半的路由计算占比，不改动数据', async () => {
+    const before = structuredClone(dataset.routes);
+    const [route] = await api.getManagementRoutes();
+    const [first, second, third] = route.channels.map(({ id, accountId, tokenId, sourceModel, priority, weight, enabled }) =>
+      ({ id, accountId, tokenId, sourceModel, priority: priority ?? 0, weight: weight ?? 10, enabled: enabled === true }));
+    const sharesOf = async (channels: (Omit<typeof first, 'id'> & { id: number | string })[], routingStrategy: RoutingStrategy = 'weighted') => {
+      const { decision, channelIds, counts } = await api.previewRoute({
+        model: route.modelPattern,
+        iterations: 100,
+        route: { id: route.id, modelPattern: route.modelPattern, routingStrategy, enabled: true, channels },
+      });
+      const shares = Object.fromEntries(decision.candidates.map(({ channelId, probability }) => [channelIds[channelId], probability]));
+      return { shares, counts };
+    };
+    // 和服务端一样，权重先加 10 再分，写 0 也会分到。
+    await expect(sharesOf([{ ...first, weight: 30 }, second, third])).resolves.toMatchObject({
+      shares: { [first.id]: 66.67, [second.id]: 33.33, [third.id]: 0 },
+    });
+    await expect(sharesOf([{ ...first, weight: 0 }, { ...second, weight: 0 }])).resolves.toMatchObject({
+      shares: { [first.id]: 50, [second.id]: 50 },
+    });
+    // 最优先的都停用以后，用下一档；还没有保存的通道也算在内。
+    await expect(sharesOf([{ ...first, enabled: false }, { ...second, enabled: false }, third, { ...third, id: 'new' }])).resolves.toMatchObject({
+      shares: { [first.id]: 0, [second.id]: 0, [third.id]: 50, new: 50 },
+    });
+    // 轮询和稳定优先都不看优先级，次数加起来正好是 100 次。
+    await expect(sharesOf([first, second, third], 'round_robin')).resolves.toMatchObject({
+      counts: { [first.id]: 34, [second.id]: 33, [third.id]: 33 },
+    });
+    await expect(sharesOf([first, third], 'stable_first')).resolves.toMatchObject({ counts: { [first.id]: 50, [third.id]: 50 } });
+    await expect(sharesOf([{ ...first, enabled: false }])).resolves.toEqual({ shares: { [first.id]: 0 }, counts: {} });
+    expect(dataset.routes).toEqual(before);
   });
 
   it('按服务端口径返回站点可用性、模型排行和站点趋势', async () => {
@@ -168,8 +219,9 @@ describe('demo handlers', () => {
     await expect(api.getAnnouncementDetail(all.items[0].id)).resolves.toEqual(all.items[0]);
     await expect(api.getAnnouncementDetail(999)).rejects.toMatchObject({ status: 404 });
 
-    const events = await api.getEventsQuery({ limit: 50 });
-    expect(events.items).toHaveLength(50);
+    const events = await api.getEventsQuery({ limit: 25 });
+    expect(events.items).toHaveLength(25);
+    expect(events.total).toBe(dataset.events().length);
     const times = events.items.map(event => event.createdAt!);
     expect(times).toEqual([...times].sort().reverse());
     await expect(api.getEventCount()).resolves.toEqual({ count: events.globalUnread });
@@ -291,6 +343,52 @@ describe('demo handlers', () => {
     expect([...everything.matchAll(/sk-[\w-]+/g)].filter(([value]) => !/^sk-de?m?$/.test(value))).toEqual([]);
   });
 
+  it('批量启停只影响本次演示会话，每把密钥只处理一次，找不到的单独报告', async () => {
+    const keys = (await api.getManagementDownstreamKeys()).items;
+    await expect(api.batchDownstreamApiKeys({ ids: [1, 2, 1, 999], action: 'disable' })).resolves.toEqual({
+      success: true, successIds: [1, 2], failedItems: [{ id: 999, message: 'API key 不存在' }],
+    });
+    await api.batchDownstreamApiKeys({ ids: [2], action: 'enable' });
+    expect((await api.getManagementDownstreamKeys()).items.slice(0, 2)).toMatchObject([
+      { id: 1, enabled: false }, { id: 2, enabled: true },
+    ]);
+    expect(dataset.keys()).toEqual(keys);
+  });
+
+  it('批量分组、追加标签、重置用量和删除只改演示密钥副本', async () => {
+    const keys = (await api.getManagementDownstreamKeys()).items;
+    await api.batchDownstreamApiKeys({
+      ids: [1, 2], action: 'updateMetadata', groupOperation: 'set', groupName: ' 新分组 ',
+      tagOperation: 'append', tags: ['客户端', ' 测试 ', 'SDK', 'sdk'],
+    });
+    await api.batchDownstreamApiKeys({ ids: [1], action: 'resetUsage' });
+    await api.batchDownstreamApiKeys({ ids: [2], action: 'updateMetadata', groupOperation: 'clear' });
+    expect((await api.getManagementDownstreamKeys()).items.slice(0, 2)).toMatchObject([
+      { id: 1, groupName: '新分组', tags: ['客户端', '测试', 'SDK'], usedCost: 0, usedRequests: 0 },
+      { id: 2, groupName: null, tags: ['脚本', '定时任务', '客户端', '测试', 'SDK'] },
+    ]);
+    await expect(api.batchDownstreamApiKeys({ ids: [1], action: 'delete' })).resolves.toEqual({
+      success: true, successIds: [1], failedItems: [],
+    });
+    expect((await api.getManagementDownstreamKeys()).items.some(key => key.id === 1)).toBe(false);
+    await expect(api.getDownstreamKeyValue(1)).rejects.toMatchObject({ status: 404 });
+    expect(dataset.keys()).toEqual(keys);
+    // 同一页面重新登录，不能沿用上次登录时修改过的密钥。
+    persistAuthSession(undefined, DEMO_TOKEN);
+    expect((await api.getManagementDownstreamKeys()).items).toEqual(keys);
+  });
+
+  it('演示模式先校验整次操作，分组或标签无效时不写入其他字段', async () => {
+    const keys = (await api.getManagementDownstreamKeys()).items;
+    await expect(api.batchDownstreamApiKeys({
+      ids: [1], action: 'updateMetadata', groupOperation: 'set', groupName: ' ', tagOperation: 'append', tags: ['测试'],
+    })).rejects.toMatchObject({ status: 400, message: '设置分组时必须填写分组名称' });
+    await expect(api.batchDownstreamApiKeys({
+      ids: [1], action: 'updateMetadata', groupOperation: 'clear', tagOperation: 'append', tags: [' '],
+    })).rejects.toMatchObject({ status: 400, message: '追加标签时至少填写一个标签' });
+    expect((await api.getManagementDownstreamKeys()).items).toEqual(keys);
+  });
+
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {
     await expect(api.updateManagementSite(1, { name: 'x' })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
     await expect(api.getRoutesLite()).rejects.toMatchObject({ status: 501, message: DEMO_MISSING_MESSAGE });
@@ -327,11 +425,16 @@ describe('demo handlers', () => {
     expect(again.history()).toEqual(dataset.history());
   });
 
-  it('keeps firstByteLatencyMs within [0, latencyMs] across all 10,000 demo logs', () => {
+  it('keeps firstByteLatencyMs within [0, latencyMs] for all demo logs with a channel', () => {
     const logs = dataset.logs();
-    expect(logs.length).toBe(10_000);
+    expect(logs).toHaveLength(DEMO_LOG_COUNT);
     for (const row of logs) {
       expect(row.latencyMs).not.toBeNull();
+      if (row.channelId === null) {
+        expect(row.firstByteLatencyMs).toBeNull();
+        expect(row.httpStatus).toBe(503);
+        continue;
+      }
       expect(row.firstByteLatencyMs).toBeGreaterThanOrEqual(0);
       expect(row.firstByteLatencyMs).toBeLessThanOrEqual(row.latencyMs!);
     }

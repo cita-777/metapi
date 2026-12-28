@@ -6,36 +6,26 @@ import {
   type ResourceCounts,
 } from '../../../../shared/routingInsights';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
-import type { RouteDecision } from '../../../../shared/tokenRouteContract';
 import type { InsightLog, ManagedRoute, MarketplaceModel, RouteSummary } from '../../../api';
 import { getBrand } from '../../../components/brandRegistry';
 import { demoAnnouncements, demoCheckins, demoEvents } from './activity';
 import { createDemoClock, DAY, lazy } from './clock';
 import {
-  demoAccessType, demoAccount, demoChannel, demoModel, demoPlatform, demoSite, demoTokens, oauthConnections, tokenCandidates,
+  demoAccount, demoChannel, demoModel, demoSite, demoTokens, oauthConnections, tokenCandidates,
 } from './credentials';
 import { managementAccount, managementSite } from './fixtures/resources';
-import { connectionName, routeFixture } from './fixtures/routes';
-import type { Scenario } from './fixtures/scenarios';
-import { usageLog } from './fixtures/usage';
-import { clientFamilyOf, demoTraces } from './system';
-import { dashboardHistory, demoKeys, logKeyId } from './usageStats';
+import { routeFixture } from './fixtures/routes';
+import { routeDecision } from './routing';
+import { demoTraces } from './system';
+import { ageSeconds, arrivals, DEMO_LOG_COUNT, demoLog, ENTITY_COUNT, probeLatency, scenarioOf } from './traffic';
+import { dashboardHistory, demoKeys } from './usageStats';
 
 export type DemoScope = 'all' | 'account' | 'oauth';
 
-export const DEMO_LOG_COUNT = 10_000;
 const HOUR = 3_600_000;
 const INSIGHT_WINDOW_MS = 48 * HOUR;
 const CALENDAR_DAYS = 364;
 const INSIGHT_ROW_BUDGET = 20_000;
-
-// 9 个站点各带 1 个连接，按 3 个一组依次取正常、极端数值和超长文本样本。
-const groups: Scenario[] = ['Normal', 'ExtremeNumbers', 'LongText'];
-const ENTITY_COUNT = groups.length * 3;
-const scenarioOf = (index: number) => groups[Math.floor(index / 3)];
-
-// 第 i 条日志距生成时刻的秒数：近期密集、远期稀疏，1 万条约覆盖 354 天。
-const ageSeconds = (index: number) => 45 + 60 * index + 0.3 * index * index;
 
 // 每个样本的模型各有一条路由，渠道取同组 3 个连接，渠道 id 全局唯一。
 function buildRoutes() {
@@ -51,77 +41,20 @@ function buildRoutes() {
   });
 }
 
-// 同一优先级内按权重分配概率，较低优先级作为备用，与服务端加权路由的展示口径一致。
-function routeDecision(route: ManagedRoute): RouteDecision {
-  const top = Math.min(...route.channels.map(channel => channel.priority ?? 0));
-  const pool = route.channels.filter(channel => (channel.priority ?? 0) === top);
-  const totalWeight = pool.reduce((sum, channel) => sum + (channel.weight ?? 10), 0);
-  const candidates = route.channels.map(channel => ({
-    channelId: channel.id,
-    accountId: channel.accountId,
-    username: channel.account.username ?? `account-${channel.accountId}`,
-    siteName: channel.site.name,
-    tokenName: channel.token?.name ?? 'default',
-    sourceModel: channel.sourceModel ?? route.modelPattern,
-    priority: channel.priority ?? 0,
-    weight: channel.weight ?? 10,
-    eligible: true,
-    recentlyFailed: false,
-    avoidedByRecentFailure: false,
-    probability: (channel.priority ?? 0) === top
-      ? Math.round(((channel.weight ?? 10) / totalWeight) * 10_000) / 100
-      : 0,
-    reason: '可用',
-  }));
-  const selected = candidates[0];
-  const selectedLabel = `${selected.username} @ ${selected.siteName} / ${selected.tokenName}`;
-  return {
-    requestedModel: route.modelPattern,
-    actualModel: route.modelPattern,
-    matched: true,
-    selectedChannelId: selected.channelId,
-    selectedLabel,
-    summary: [`可用 ${candidates.length}，优先级 P${top} 共 ${pool.length} 个渠道`, `最终选择：${selectedLabel}（P${top}）`],
-    candidates,
-  };
-}
-
-function demoLog(index: number, now: number, routes: ReturnType<typeof buildRoutes>): InsightLog {
-  const entity = index % ENTITY_COUNT;
-  const base = usageLog(scenarioOf(entity), index, entity);
-  const { record } = routes[entity];
-  const round = Math.floor(index / ENTITY_COUNT);
-  const retried = base.status === 'success' && index % 7 === 3;
-  return {
-    ...base,
-    id: DEMO_LOG_COUNT - index,
-    createdAt: new Date(now - ageSeconds(index) * 1000).toISOString(),
-    routeId: record.id,
-    channelId: record.channels[0].id,
-    accountId: entity + 1,
-    downstreamApiKeyId: logKeyId(entity, round),
-    clientFamily: clientFamilyOf(round),
-    accessType: demoAccessType(entity + 1),
-    platform: demoPlatform(entity + 1),
-    username: connectionName(entity + 1),
-    status: retried ? 'retried' : base.status,
-    retryCount: retried ? 1 + (index % 2) : 0,
-    ...(() => {
-      const latencyMs = 400 + ((index * 7_919) % 2_600);
-      return {
-        latencyMs,
-        firstByteLatencyMs: Math.min(latencyMs, 80 + ((index * 104_729) % Math.max(1, Math.min(900, latencyMs - 80)))),
-      };
-    })(),
-  };
-}
-
 export type DemoDataset = ReturnType<typeof createDemoDataset>;
 
 // 所有数据都由 Storybook 共用的 fixture 派生，按需在浏览器内生成，不写入仓库。
 export function createDemoDataset(now = Date.now(), timezone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
   const clock = createDemoClock(now, timezone);
   const routeFixtures = buildRoutes();
+  const timeOf = (index: number) => now - ageSeconds(index) * 1000;
+  const logAt = (index: number) => demoLog(index, timeOf, routeFixtures);
+  // 每条通道最近一次是什么时候用的，和使用日志一致。
+  const lastUsed = new Map<number | null, string | null>();
+  for (let index = 0; index < DEMO_LOG_COUNT && lastUsed.size < ENTITY_COUNT * 3; index += 1) {
+    const { channelId, createdAt } = logAt(index);
+    if (channelId !== null && !lastUsed.has(channelId)) lastUsed.set(channelId, createdAt);
+  }
   const catalog = routeFixtures.map(fixture => fixture.catalogModel);
   const modelsOf = (accountId: number) => catalog.filter(model => model.accounts.some(account => account.id === accountId));
   const sites: ManagementSite[] = Array.from({ length: ENTITY_COUNT }, (_, index) =>
@@ -130,14 +63,12 @@ export function createDemoDataset(now = Date.now(), timezone = Intl.DateTimeForm
     demoAccount(managementAccount(scenarioOf(index), index, modelsOf(index + 1).length), clock));
   const tokens = demoTokens(accounts, catalog);
   const models: MarketplaceModel[] = catalog.map(model => demoModel(model, tokens));
-  const routes: ManagedRoute[] = routeFixtures.map(({ record }, index) => ({
+  const routes: ManagedRoute[] = routeFixtures.map(({ record }) => ({
     ...record,
-    // 日志都走第一条通道，其余通道依次更早用过。
-    channels: record.channels.map((channel, position) =>
-      demoChannel(channel, tokens, clock.iso(now - ageSeconds(index + position * ENTITY_COUNT) * 1000))),
+    channels: record.channels.map(channel => demoChannel(channel, tokens, lastUsed.get(channel.id) ?? null)),
   }));
   const decisions = Object.fromEntries(routes.map(route => [String(route.id), routeDecision(route)]));
-  const logs = lazy(() => Array.from({ length: DEMO_LOG_COUNT }, (_, index) => demoLog(index, now, routeFixtures)));
+  const logs = lazy(() => Array.from({ length: DEMO_LOG_COUNT }, (_, index) => logAt(index)));
   const { dayOf } = clock;
   const checkins = lazy(() => demoCheckins(accounts, clock));
   const announcements = lazy(() => demoAnnouncements(accounts, clock));
@@ -252,13 +183,15 @@ export function createDemoDataset(now = Date.now(), timezone = Intl.DateTimeForm
     decisions,
     models,
     logs,
+    /** 打开页面以后陆续到来的调用。 */
+    arrivals: (at: number) => arrivals(now, at, routeFixtures),
     insights,
     resourceSummary,
     resourceCounts: { sites: sites.length, models: models.length, routes: routes.length } satisfies ResourceCounts,
     accountModels(id: number) {
       const account = accounts.find(item => item.id === id);
       if (!account) return undefined;
-      const names = modelsOf(id).map(model => ({ name: model.name, latencyMs: model.avgLatency, disabled: false, isManual: false }));
+      const names = modelsOf(id).map((model, index) => ({ name: model.name, latencyMs: probeLatency(id, index), disabled: false, isManual: false }));
       return { siteId: account.siteId, siteName: account.site.name, models: names, totalCount: names.length, disabledCount: 0 };
     },
   };

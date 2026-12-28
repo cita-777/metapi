@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { account } from '@/testing/records';
 import type { CheckinItem } from '../../../../domain/operationsContracts';
-import { balanceReward, checkinLamp, checksIn, todayLamps } from './checkinPresentation';
+import { balanceReward, checkinLamp, checksIn, punchCard } from './checkinPresentation';
 
 const record = (value: Partial<CheckinItem>) =>
   ({ id: 1, accountId: 1, status: 'success', message: null, reward: null, rewardKind: null, verificationState: null, createdAt: null, ...value }) as CheckinItem;
@@ -36,19 +36,23 @@ describe('签到结果', () => {
     expect(checksIn(member(1, { capabilities: { ...base.capabilities, canCheckin: false } }))).toBe(false);
   });
 
-  it('先成功后重复执行仍算已签到；成功在前，没有签到的在最后', () => {
-    const lamps = todayLamps(
+  it('打卡表按连接排列，重复执行仍算已签到，保留最后一次记录的编号', () => {
+    const createdAt = '2026-12-10T10:00:00Z';
+    const days = [Date.parse('2026-12-10T00:00:00Z')];
+    const lamps = punchCard(
       [member(1), member(2), member(3)],
       [
-        record({ id: 9, accountId: 3, status: 'skipped', message: '今天已经签到' }),
-        record({ id: 8, accountId: 3 }),
-        record({ id: 7, accountId: 2, status: 'failed', message: '需要登录' }),
+        record({ createdAt, id: 9, accountId: 3, status: 'skipped', message: '今天已经签到' }),
+        record({ createdAt, id: 8, accountId: 3 }),
+        record({ createdAt, id: 7, accountId: 2, status: 'failed', message: '需要登录' }),
       ],
-    );
+      days,
+    ).flat();
+    expect(lamps[2]).toMatchObject({ latest: 9, record: { id: 8 } });
     expect(lamps.map((lamp) => [lamp.name, lamp.state, lamp.status])).toEqual([
-      ['账号 3', 'on', '已签到'],
-      ['账号 2', 'error', '需要登录'],
       ['账号 1', 'off', '还没有签到'],
+      ['账号 2', 'error', '需要登录'],
+      ['账号 3', 'on', '已签到'],
     ]);
   });
 });

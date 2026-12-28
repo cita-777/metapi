@@ -18,7 +18,15 @@ export function createUuid(): string {
     .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 }
 
-export async function copyToClipboard(text: string): Promise<void> {
+/** 内容还没读到时直接传 Promise：Safari 只认点击当时发起的写入，读完再写会被拒绝。 */
+export async function copyToClipboard(content: string | Promise<string>): Promise<void> {
+  if (typeof content !== 'string' && typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
+    const blob = content.then((text) => new Blob([text], { type: 'text/plain' }));
+    // 没读到内容时写入也会失败，这样抛出的是没读到的原因。
+    await Promise.all([content, navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])]);
+    return;
+  }
+  const text = await content;
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(text);
     return;

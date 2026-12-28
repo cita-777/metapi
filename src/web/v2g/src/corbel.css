@@ -5,6 +5,31 @@
  * 确保侧栏、顶栏、背景氛围与首屏所有 Corbel 图表色彩完全一致。
  */
 
+/* 吸顶的内容离窗口顶部多远：手机上有一条 56px 的顶栏，桌面没有。 */
+:root {
+  --shell-top: 4.5rem;
+  /* 窗口顶部被挡住多高：贴着顶边吸住的内容从这里开始。 */
+  --shell-bar: 3.5rem;
+  /* 页面本身的文字色。深色卡片会改写 --cb-text，这个不变。 */
+  --cb-page-ink: var(--cb-text);
+}
+/* 手机顶栏往下滚时收起，不再挡着。 */
+:root[data-bar-away] {
+  --shell-bar: 0px;
+}
+@media (min-width: 768px) {
+  :root {
+    --shell-top: 1.5rem;
+    --shell-bar: 0px;
+  }
+}
+/* 一行现在的底色。登记成颜色，换色时整行和垫在字下面的那块一起渐变。 */
+@property --row {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
 /* ── 基础色板：Corbel Pastel（浅色） ─────────────────────────────────────── */
 :root,
 :root[data-palette="pastel"] {
@@ -26,11 +51,11 @@
     0 1px 0 rgba(255, 255, 255, 0.7) inset,
     0 24px 48px -30px rgba(28, 60, 82, 0.3);
   --cb-shadow-lift:
-    0 1px 2px rgba(20, 32, 42, 0.05),
-    0 14px 30px -16px rgba(28, 60, 82, 0.3);
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 14px 30px -16px rgba(0, 0, 0, 0.28);
   --cb-shadow-pop:
-    0 24px 60px -18px rgba(20, 40, 56, 0.34),
-    0 2px 6px rgba(20, 40, 56, 0.08);
+    0 24px 60px -18px rgba(0, 0, 0, 0.32),
+    0 2px 6px rgba(0, 0, 0, 0.08);
   --cb-text: #14202a;
   --cb-muted: #4c5a65;
   --cb-faint: #5b6974;
@@ -456,31 +481,6 @@
   .cb-row:hover {
     background: var(--cb-surface-2);
   }
-  .cb-delta {
-    display: inline-flex;
-    flex-shrink: 0;
-    white-space: nowrap;
-    align-items: center;
-    gap: 2px;
-    height: 20px;
-    padding: 0 7px 0 5px;
-    border-radius: 999px;
-    background: var(--cb-up-soft);
-    color: var(--cb-up);
-    font-size: var(--text-xs, 0.75rem);
-    font-weight: 700;
-  }
-  .cb-delta.is-down {
-    background: var(--cb-down-soft);
-    color: var(--cb-down);
-  }
-  .cb-delta.is-down svg {
-    transform: rotate(180deg);
-  }
-  .cb-delta.is-neutral {
-    background: var(--cb-well);
-    color: var(--cb-muted);
-  }
 
   /* 实色瓦片：内部局部重映射语义 token，完全复刻 Corbel 原版 */
   .cb-tile {
@@ -661,6 +661,8 @@
   .cb-ink {
     --lamp-warn: #f2c365;
     --lamp-error: #ff8468;
+    /* π 的蓝，只用来表示“正在发生”。 */
+    --cb-live: #5ab8ff;
   }
   /* 浮起来的墨色胶囊和操作条。深色模式下四周也是深的，底色再亮一档才分得开。 */
   .cb-ink.cb-lifted {
@@ -684,6 +686,7 @@
   .cb-lamp {
     --lamp: var(--cb-text);
     background: var(--lamp);
+    transition: background-color 0.3s;
   }
   .cb-lamp[data-state="warn"] {
     --lamp: var(--lamp-warn);
@@ -712,6 +715,16 @@
   .cb-ink .cb-lamp[data-state="off"] {
     background: rgba(255, 255, 255, 0.17);
     box-shadow: none;
+  }
+  /* 浮动提示的底色和页面相反，红灯跟着它的文字换深浅。 */
+  .cb-tip .cb-lamp {
+    --lamp: currentColor;
+  }
+  .cb-tip .cb-lamp[data-state="error"] {
+    --lamp: #ff9ea2;
+  }
+  :root.dark .cb-tip .cb-lamp[data-state="error"] {
+    --lamp: #c22d34;
   }
   /* 灯阵里的小灯：不发光晕，亮度由 --level 决定；出问题的灯始终全亮。 */
   .cb-ink .cb-lamp-dot {
@@ -742,6 +755,585 @@
   .cb-lamp-wave {
     --lamp-origin: center;
   }
+  @keyframes cb-draw {
+    from {
+      clip-path: inset(-4px 100% -4px 0);
+    }
+    to {
+      clip-path: inset(-4px 0 -4px 0);
+    }
+  }
+  @keyframes cb-trip-draw {
+    from {
+      transform: scaleY(0);
+    }
+  }
+  @keyframes cb-trip-bar {
+    from {
+      transform: scaleX(0);
+    }
+  }
+  @keyframes cb-trip-mark {
+    from {
+      transform: scale(0);
+    }
+  }
+  @keyframes cb-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  /* 面板换层：往里走的从右边来，退回来的从左边来。 */
+  .cb-turn {
+    animation: cb-turn 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .cb-turn-back {
+    --cb-turn-from: -20px;
+  }
+  /* 第一帧就看得见内容，中间不闪一下空白。 */
+  @keyframes cb-turn {
+    from {
+      opacity: 0.35;
+      transform: translateX(var(--cb-turn-from, 20px));
+    }
+    40% {
+      opacity: 1;
+    }
+  }
+  /* 分流：躺下的灯，一段是一条通道。分到越多越长也越亮，备用的只留一根细线。 */
+  .cb-split-part {
+    min-width: 0;
+    flex: 0 1 0%;
+    transition: flex-grow 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cb-split {
+    --lamp: var(--cb-text);
+    position: relative;
+    display: block;
+    flex: 1 1 0%;
+    height: 5px;
+    border-radius: 99px;
+    background: var(--lamp);
+    opacity: var(--level, 1);
+    transition:
+      opacity 0.18s,
+      background-color 0.3s,
+      flex-grow 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  /* 线很细，上下各多出一截，好让指针够得着。 */
+  .cb-split::before {
+    content: "";
+    position: absolute;
+    inset: -14px -2px;
+  }
+  .cb-split[data-thin] {
+    flex: 0 1 1.5rem;
+    height: 2px;
+    opacity: 0.4;
+  }
+  .cb-split[data-state="warn"] {
+    --lamp: var(--lamp-warn);
+    opacity: 1;
+  }
+  .cb-split[data-state="error"] {
+    --lamp: var(--lamp-error);
+    opacity: 1;
+  }
+  .cb-split[data-thin]:is([data-state="warn"], [data-state="error"]) {
+    height: 5px;
+  }
+  .cb-split[data-state="off"] {
+    --lamp: var(--cb-line-2);
+    opacity: 1;
+  }
+  .cb-split[data-quiet] {
+    opacity: 0.2;
+  }
+  /*
+   * 名字和比例排成一行；放不下时比例折到上面一行，只露出它，名字落在外面看不见。
+   * 名字最多占到只剩比例的位置，太长的截断，但至少留六个字，再短就不如不写。
+   */
+  .cb-split-label {
+    display: flex;
+    flex-wrap: wrap-reverse;
+    align-content: flex-end;
+    column-gap: 6px;
+    height: 1.25rem;
+    padding-right: 10px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .cb-split-name {
+    max-width: max(4.75rem, 100% - 2.375rem);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cb-split-name:last-child {
+    max-width: 100%;
+  }
+  /* 连比例都写不全的那一段，只留线。 */
+  @container part (width < 1.75rem) {
+    .cb-split-label {
+      visibility: hidden;
+    }
+  }
+  :is(.cb-split-label, .cb-split-idle) {
+    transition: opacity 0.12s;
+  }
+  :is(.cb-split-label, .cb-split-idle)[data-hidden] {
+    opacity: 0;
+  }
+  .cb-split-reading {
+    animation: cb-fade 0.14s ease-out;
+  }
+  /* 编辑路由时，列表里的那根线放大成一整条：亮着的是正在使用的一档，备用的一档只有底色。 */
+  .cb-mix {
+    --gap: 4px;
+    --gaps: 0px;
+    position: relative;
+    height: 2.125rem;
+    border-radius: 10px;
+    user-select: none;
+    transition: height 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+    animation: cb-mix-open 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cb-mix[data-lit] {
+    height: 4.5rem;
+  }
+  .cb-mix[data-empty] {
+    border: 1px dashed var(--cb-line-2);
+  }
+  @keyframes cb-mix-open {
+    from {
+      clip-path: inset(calc(50% - 2.5px) 0 round 3px);
+    }
+    to {
+      clip-path: inset(0 round 10px);
+    }
+  }
+  .cb-mix-part,
+  .cb-mix-edge {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--at) * (100% - var(--gaps)) + var(--i) * var(--gap));
+    transition:
+      left 0.45s cubic-bezier(0.16, 1, 0.3, 1),
+      width 0.45s cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 0.3s,
+      opacity 0.25s;
+  }
+  .cb-mix-part {
+    width: calc(var(--share) * (100% - var(--gaps)));
+    min-width: 3px;
+    border-radius: 10px;
+    overflow: hidden;
+    cursor: pointer;
+    background: var(--cb-well);
+    color: var(--cb-text);
+  }
+  .cb-mix[data-lit] .cb-mix-part {
+    border-radius: 14px;
+    background: color-mix(in oklab, var(--cb-text) calc(var(--level) * 100%), var(--cb-surface));
+    color: var(--cb-surface);
+  }
+  .cb-mix-part[data-gone] {
+    min-width: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* 指着一条时其余的退后。指针只是路过就不变。 */
+  .cb-mix-part[data-quiet] {
+    opacity: 0.7;
+    transition-delay: 0s, 0s, 0s, 0.12s;
+  }
+  /* 拖的时候边界紧跟指针，松手才缓缓落定。 */
+  .cb-mix[data-held] :is(.cb-mix-part, .cb-mix-edge) {
+    transition-property: opacity;
+  }
+  .cb-mix-text {
+    display: flex;
+    height: 100%;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+    white-space: nowrap;
+  }
+  .cb-mix-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cb-mix-share {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .cb-mix[data-lit] .cb-mix-text {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0;
+    padding: 9px 12px 10px;
+  }
+  .cb-mix[data-lit] .cb-mix-name {
+    max-width: 100%;
+    opacity: 0.82;
+  }
+  .cb-mix[data-lit] .cb-mix-share {
+    font-size: 1.375rem;
+    line-height: 1.625rem;
+    letter-spacing: -0.02em;
+  }
+  /* 窄了先收名字，再把数字一步步写小，最后都不写。 */
+  @container mix (width < 4rem) {
+    .cb-mix-name {
+      display: none;
+    }
+    .cb-mix-text {
+      justify-content: center;
+      padding-inline: 0;
+    }
+    .cb-mix[data-lit] .cb-mix-text {
+      align-items: center;
+      justify-content: flex-end;
+      padding-inline: 0;
+    }
+    .cb-mix[data-lit] .cb-mix-share {
+      font-size: 1.0625rem;
+      line-height: 1.375rem;
+    }
+  }
+  @container mix (width < 3.25rem) {
+    .cb-mix[data-lit] .cb-mix-share {
+      font-size: 0.8125rem;
+      line-height: 1.25rem;
+      letter-spacing: 0;
+    }
+  }
+  @container mix (width < 1.875rem) {
+    .cb-mix-text {
+      display: none;
+    }
+  }
+  /* 分界线：两段之间的一根短柄。看着细，左右各多出一截好抓。 */
+  .cb-mix-edge {
+    display: grid;
+    width: var(--gap);
+    place-items: center;
+    outline: none;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .cb-mix-edge::before {
+    content: "";
+    position: absolute;
+    inset: -4px -7px;
+  }
+  .cb-mix-edge::after {
+    content: "";
+    width: 4px;
+    height: 14px;
+    border-radius: 99px;
+    background: var(--cb-line-2);
+    transition:
+      height 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 0.15s;
+  }
+  .cb-mix[data-lit] .cb-mix-edge::after {
+    height: 24px;
+  }
+  .cb-mix-edge-tight::after {
+    opacity: 0;
+  }
+  .cb-mix-edge:is(:hover, :focus-visible, [data-held])::after {
+    height: 22px;
+    background: var(--cb-text);
+    opacity: 1;
+  }
+  .cb-mix[data-lit] .cb-mix-edge:is(:hover, :focus-visible, [data-held])::after {
+    height: 40px;
+  }
+  .cb-mix-edge:focus-visible::after {
+    box-shadow:
+      0 0 0 2px var(--cb-surface),
+      0 0 0 4px var(--ring);
+  }
+  .cb-mix[data-held] .cb-mix-edge:not([data-held])::after {
+    opacity: 0;
+  }
+  @media (pointer: coarse) {
+    .cb-mix-edge::before {
+      inset: -8px -12px;
+    }
+  }
+  /* 拖动通道时的投放区。 */
+  .cb-drop {
+    border: 1px dashed var(--cb-line-2);
+    background: var(--cb-surface);
+    color: var(--cb-muted);
+    animation: cb-fade 0.15s ease-out;
+    transition:
+      background-color 0.15s,
+      color 0.15s;
+  }
+  .cb-drop[data-over] {
+    border: 1px solid transparent;
+    background: var(--cb-pill);
+    color: var(--cb-on-pill);
+  }
+  /* 这一行的灯和条上那一段同样深浅；备用的只留一根细线。 */
+  .cb-mix-lamp {
+    width: 6px;
+    --lamp: color-mix(in oklab, var(--cb-text) calc(var(--level, 1) * 100%), var(--cb-surface));
+    background: var(--lamp);
+    transition:
+      background-color 0.3s,
+      width 0.3s,
+      opacity 0.3s;
+  }
+  .cb-mix-lamp[data-thin] {
+    width: 2px;
+    opacity: 0.45;
+  }
+  .cb-mix-lamp[data-state="warn"] {
+    --lamp: var(--lamp-warn);
+    opacity: 1;
+  }
+  .cb-mix-lamp[data-state="error"] {
+    --lamp: var(--lamp-error);
+    opacity: 1;
+  }
+  .cb-mix-lamp[data-state="off"] {
+    --lamp: var(--cb-line-2);
+    opacity: 1;
+  }
+  /* 行里直接改的数字：平时就是一段文字，指到这一行才露出可以改的底色。触屏上一直有。 */
+  .cb-type {
+    position: relative;
+    z-index: 1;
+    border-radius: 8px;
+    outline: none;
+    background: transparent;
+    font-variant-numeric: tabular-nums;
+    transition: background-color 0.15s;
+  }
+  .cb-line:hover .cb-type,
+  .cb-type:hover {
+    background: var(--cb-well);
+  }
+  .cb-type:focus-within {
+    background: var(--cb-surface);
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  /* 名字就写在标题的位置：平时和别的标题一样，指到它露出底色，点一下在原处改。 */
+  .cb-name {
+    --pad: 0.5rem;
+    display: grid;
+    grid-template-columns: minmax(0, max-content) auto;
+    width: fit-content;
+    max-width: calc(100% + var(--pad) * 2);
+    margin: -0.125rem calc(var(--pad) * -1);
+    padding: 0.125rem var(--pad);
+    border-radius: 10px;
+    cursor: text;
+    font-size: var(--text-xl, 1.25rem);
+    line-height: 1.375;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    transition: background-color 0.15s;
+  }
+  .cb-name:hover {
+    background: var(--cb-well);
+  }
+  .cb-name:focus-within {
+    background: var(--cb-surface);
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  /* 看不见的一份文字撑出大小，输入框盖在上面，写多长就有多宽，放不下就换行。 */
+  .cb-name::before,
+  .cb-name > textarea {
+    grid-area: 1 / 1;
+    min-width: 0;
+    padding: 0 2px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .cb-name::before {
+    content: attr(data-text) "\200b";
+    max-height: 3lh;
+    overflow: hidden;
+    visibility: hidden;
+  }
+  .cb-name > textarea {
+    /* 宽度只听那份看不见的文字，不让输入框自带的宽度撑开。 */
+    width: 0;
+    min-width: 100%;
+    height: 100%;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow: hidden auto;
+    scrollbar-width: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+  }
+  .cb-name > textarea::placeholder {
+    color: var(--cb-faint);
+  }
+  .cb-name > svg {
+    width: 0.8125rem;
+    height: 1lh;
+    margin-left: 0.3125rem;
+    color: var(--cb-faint);
+    opacity: 0.55;
+    transition: opacity 0.15s;
+  }
+  .cb-name:hover > svg {
+    opacity: 1;
+  }
+  .cb-name:focus-within > svg {
+    opacity: 0;
+  }
+  .cb-number {
+    --shrink: 0.75;
+    position: relative;
+    display: inline-block;
+    height: 1.25rem;
+    line-height: 1.25rem;
+  }
+  .cb-mix-number > .cb-number {
+    --shrink: 0.8125;
+  }
+  .cb-number > input {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    outline: none;
+    background: transparent;
+    line-height: inherit;
+    text-align: center;
+  }
+  /* 触屏上输入框的字号不能小于 16px，写大了再缩回和旁边一样的大小。 */
+  @media (pointer: coarse) {
+    .cb-number > input {
+      width: calc(100% / var(--shrink));
+      height: calc(100% / var(--shrink));
+      line-height: calc(1.25rem / var(--shrink));
+      transform: scale(var(--shrink));
+      transform-origin: 0 0;
+    }
+  }
+  /* 比例还在重新算的时候变淡，很快算完就不闪。 */
+  .cb-mix-share,
+  .cb-mix-number {
+    transition: opacity 0.2s;
+  }
+  /* 换了时间范围，原来的数字先留着、调暗，读到新的再亮起来。 */
+  .cb-kept {
+    transition: opacity 0.25s;
+  }
+  [data-guessing] .cb-kept {
+    opacity: 0.4;
+  }
+  [data-guessing] :is(.cb-mix-share, .cb-mix-number) {
+    opacity: 0.4;
+    transition-delay: 0.4s;
+  }
+  @media (hover: none) {
+    .cb-type {
+      background: var(--cb-well);
+    }
+  }
+  /* 总机：一次请求一根线。越新越亮；只看其中几根时，其余压到几乎看不见。 */
+  .cb-thread {
+    --thread: var(--cb-oc-1);
+    fill: none;
+    stroke: var(--thread);
+    stroke-opacity: var(--age, 1);
+    transition: stroke-opacity 0.2s;
+  }
+  .cb-thread[data-state="warn"] {
+    --thread: var(--lamp-warn);
+  }
+  .cb-thread[data-state="error"] {
+    --thread: var(--lamp-error);
+  }
+  .cb-thread[data-state="off"] {
+    --thread: rgba(255, 255, 255, 0.5);
+  }
+  .cb-thread[data-dim] {
+    stroke-opacity: 0.05;
+  }
+  .cb-thread-line {
+    stroke-width: 1;
+    transition: d 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+    animation: cb-thread-draw 0.9s cubic-bezier(0.3, 0, 0.2, 1) backwards;
+    animation-delay: var(--delay, 0ms);
+  }
+  .cb-thread-plug {
+    transition: d 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+    animation: cb-thread-lit 0.3s ease-out backwards;
+    animation-delay: var(--delay, 0ms);
+  }
+  /* 没有接到连接的线，悬着的一头是一个点。 */
+  .cb-thread-loose {
+    fill: var(--thread);
+    fill-opacity: var(--age, 1);
+    stroke: none;
+    transition:
+      transform 0.6s cubic-bezier(0.16, 1, 0.3, 1),
+      fill-opacity 0.2s;
+    animation: cb-thread-lit 0.3s ease-out backwards;
+    animation-delay: calc(var(--delay, 0ms) + 0.7s);
+  }
+  .cb-thread[data-dim] .cb-thread-loose {
+    fill-opacity: 0.05;
+  }
+  /* 刚接通的请求，一道 π 的蓝光沿着线走过去，只走一次。 */
+  .cb-thread-run {
+    stroke: var(--cb-live);
+    stroke-width: 3;
+    filter: drop-shadow(0 0 6px var(--cb-live));
+    stroke-linecap: round;
+    stroke-opacity: 1;
+    stroke-dasharray: 0.08 2;
+    stroke-dashoffset: 0.08;
+    animation: cb-thread-run 1.2s cubic-bezier(0.45, 0, 0.35, 1) both;
+    animation-delay: var(--delay, 0ms);
+  }
+  .cb-thread-single {
+    stroke-width: 2;
+    stroke-linecap: round;
+    filter: drop-shadow(0 0 5px color-mix(in srgb, var(--thread) 70%, transparent));
+  }
+  .cb-switch {
+    transition:
+      transform 0.6s cubic-bezier(0.16, 1, 0.3, 1),
+      height 0.6s cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 0.2s;
+  }
+  .cb-switch > * {
+    transition: opacity 0.2s;
+  }
+  .cb-switch[data-dim] > * {
+    opacity: 0.35;
+  }
+  .cb-switch-model {
+    background: color-mix(in srgb, var(--cb-ocean) 91%, white);
+  }
+  .cb-switch-model[data-dim] {
+    background: color-mix(in srgb, var(--cb-ocean) 96%, white);
+  }
+  .cb-switch-model:is(:hover, [data-popup-open]) {
+    background: color-mix(in srgb, var(--cb-ocean) 84%, white);
+  }
+
   /* 通电：打开页面时灯依次亮起，只播放一次。 */
   .cb-lamp-rise {
     transform-origin: var(--lamp-origin, bottom);
@@ -751,21 +1343,577 @@
 
   /* 列表行：不画分割线，悬停时整行内缩高亮。 */
   .cb-line {
+    --row: transparent;
     position: relative;
     border-radius: 14px;
-    transition: background-color 0.15s;
+    background: var(--row);
+    transition: --row 0.15s;
   }
   .cb-line:hover,
   .cb-line:has([data-line-main]:focus-visible),
-  .cb-line[data-selected] {
-    background: var(--cb-surface-2);
+  .cb-line:is([data-active], [data-selected]) {
+    --row: var(--cb-surface-2);
   }
   .cb-line[data-selected] {
+    --row: var(--cb-well);
+  }
+  /* 按天分组的记录：日期贴着窗口顶边，翻到哪里都知道是哪天。 */
+  .cb-day {
+    position: sticky;
+    z-index: 2;
+    top: calc(var(--shell-bar) + var(--cb-strip, 0px));
+    display: flex;
+    height: 2.5rem;
+    align-items: center;
+    padding-inline: 0.75rem;
+    background: var(--cb-surface);
+    transition: top 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cb-day > :is(.cb-log, .cb-event) {
+    min-height: 0;
+  }
+  /* 几条记录在同一分钟时，时间只写第一条。不按天分组时，时间前面还有日期。 */
+  [data-dated] {
+    --time: 5.25rem;
+  }
+  .cb-time[data-ditto] {
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+  .cb-line:is(:hover, :focus-within) .cb-time[data-ditto] {
+    opacity: 1;
+  }
+  /*
+   * 一次调用占一行，时间在最左边。各行的格子一样宽，上下对得齐。
+   * 手机上分两行：模型和费用，时间、连接和快慢。
+   */
+  .cb-log {
+    --tall: 3.5rem;
+    display: grid;
+    width: 100%;
+    min-height: var(--tall);
+    align-items: center;
+    column-gap: 0.75rem;
+    padding-inline: 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+    grid-template: "icon name cost" 1fr "icon note speed" 1fr / 1.375rem minmax(0, 1fr) auto;
+  }
+  .cb-log-name {
+    align-self: end;
+  }
+  /* 失败后换到别的通道再试的，和上面接手的那一行连起来。 */
+  .cb-log-icon {
+    position: relative;
+  }
+  .cb-log-icon[data-joined]::before {
+    content: "";
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: calc(50% - 1px);
+    width: 2px;
+    height: calc(var(--tall) - 1.375rem - 8px);
+    border-radius: 99px;
+    background: var(--lamp-warn);
+  }
+  /* 放不下的整个不写，不留半截的词。 */
+  .cb-log-note {
+    display: flex;
+    height: 1.25rem;
+    flex-wrap: wrap;
+    align-self: start;
+    column-gap: 0.625rem;
+    overflow: hidden;
+  }
+  .cb-log-note > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  @container paper (width < 36rem) {
+    .cb-log-cost {
+      align-self: end;
+    }
+    .cb-log .cb-speed {
+      --room: 3.25rem;
+      width: 7rem;
+      align-self: start;
+    }
+  }
+  @container paper (width >= 36rem) {
+    .cb-log {
+      grid-template:
+        "time icon name speed cost" 1fr
+        "time icon note speed cost" 1fr
+        / 2.5rem 1.375rem minmax(0, 1fr) minmax(0, 42%) 4.75rem;
+    }
+  }
+  @container paper (width >= 48rem) {
+    .cb-log {
+      grid-template:
+        "time icon name speed tokens cost" 1fr
+        "time icon note speed tokens cost" 1fr
+        / 2.5rem 1.375rem minmax(0, 1fr) minmax(0, 34%) 8.25rem 5rem;
+    }
+  }
+  /* 够宽就一行写完。 */
+  @container paper (width >= 64rem) {
+    .cb-log {
+      --tall: 2.5rem;
+      grid-template:
+        "time icon name line key speed tokens cost" 1fr
+        / 2.5rem 1.375rem minmax(0, 13.5rem) minmax(0, 7.5rem) minmax(0, 6.5rem) minmax(0, 1fr) 8.25rem 5rem;
+    }
+    .cb-log-name {
+      align-self: center;
+    }
+  }
+  /*
+   * 一件发生过的事占一行：时间、灯、名称、来自哪里、结果。格子和日志那一页一样宽，换页时文字不跳。
+   * 手机上分两行。
+   */
+  .cb-event {
+    display: grid;
+    width: 100%;
+    min-height: 3.5rem;
+    align-items: center;
+    column-gap: 0.75rem;
+    padding-inline: 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+    grid-template: "mark title end" auto "mark note end" auto / 0.5rem minmax(0, 1fr) auto;
+    align-content: center;
+  }
+  @container paper (width >= 36rem) {
+    .cb-event {
+      min-height: 2.5rem;
+      grid-template: "time mark title from note end" auto / var(--time, 2.5rem) 1.375rem minmax(0, 28%) minmax(0, 18%) minmax(0, 1fr) auto;
+    }
+  }
+  @container paper (width >= 56rem) {
+    .cb-event {
+      grid-template-columns: var(--time, 2.5rem) 1.375rem minmax(0, 13.5rem) minmax(0, 7.5rem) minmax(0, 1fr) auto;
+    }
+  }
+  /* 一件事后面跟着说明，说明点开后在原处写全，时间和标题停在第一行。 */
+  .cb-story {
+    align-items: start;
+    padding-block: 0.625rem;
+    grid-template: "mark title time" auto "mark note note" auto / 0.5rem minmax(0, 1fr) auto;
+  }
+  /* 一封公告。窄时先留标题和站点，宽了再写开头几句。 */
+  .cb-letter {
+    grid-template: "mark title time" auto "mark from time" auto / 0.5rem minmax(0, 1fr) auto;
+  }
+  .cb-letter > :last-child {
+    display: none;
+  }
+  @container paper (width >= 36rem) {
+    .cb-story {
+      grid-template: "time mark title note end" auto / var(--time, 2.5rem) 1.375rem minmax(0, 28%) minmax(0, 1fr) auto;
+    }
+    .cb-letter {
+      grid-template: "time mark title from" auto / var(--time, 2.5rem) 1.375rem minmax(0, 1fr) minmax(0, 7.5rem);
+    }
+  }
+  @container paper (width >= 56rem) {
+    .cb-story {
+      grid-template-columns: var(--time, 2.5rem) 1.375rem minmax(0, 13.5rem) minmax(0, 1fr) auto;
+    }
+    .cb-letter {
+      grid-template: "time mark title from note" auto / var(--time, 2.5rem) 1.375rem minmax(0, 20rem) minmax(0, 7.5rem) minmax(0, 1fr);
+    }
+    .cb-letter > :last-child {
+      display: block;
+    }
+  }
+  /* 一个连接每天得到多少：灰的是别的日子，深的是正在看的那天；没有得到的只留一个点。 */
+  .cb-days {
+    display: flex;
+    height: 4rem;
+  }
+  .cb-days-day {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: flex-end;
+    justify-content: center;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .cb-days-bar {
+    width: 62%;
+    max-width: 10px;
+    height: max(5px, calc(var(--share) * 100%));
+    border-radius: 99px;
+    background: var(--cb-line-2);
+    transition: background-color 0.15s;
+  }
+  .cb-days-bar:is([data-state="off"], [data-empty]) {
+    width: 4px;
+    height: 4px;
+  }
+  .cb-days-bar[data-state="error"] {
+    background: var(--lamp-error);
+  }
+  .cb-days-day:is(:hover, :focus-visible) > .cb-days-bar:not([data-state="error"]) {
+    background: var(--cb-muted);
+  }
+  .cb-days-day[aria-pressed="true"] > .cb-days-bar:not([data-state="error"]) {
+    background: var(--cb-text);
+  }
+  .cb-days-day[aria-pressed="true"] > .cb-days-bar[data-state="error"] {
+    height: 1rem;
+  }
+  /*
+   * 打卡表：一行一个连接，一列一天，最右边是今天。每一格像打卡机冲出来的孔：
+   * 亮的是签到成功，红的是失败，暗的是跳过，小点是没有签到。
+   */
+  .cb-punch {
+    --count: var(--all);
+    --line: 1.375rem;
+    display: grid;
+    min-width: 0;
+    grid-template:
+      ". axis" 1.5rem
+      "names field" auto
+      / minmax(0, 9rem) minmax(0, calc(var(--count) * 1.5rem));
+    justify-content: end;
+    column-gap: 1.25rem;
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+  }
+  .cb-punch-axis,
+  .cb-punch-field {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--count), minmax(0, 1fr));
+  }
+  .cb-punch-axis {
+    grid-area: axis;
+  }
+  .cb-punch-axis > span {
+    position: relative;
+  }
+  .cb-punch-axis > span > span {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    transition: color 0.12s;
+  }
+  .cb-punch-names {
+    display: grid;
+    grid-area: names;
+    grid-auto-rows: var(--line);
+  }
+  .cb-punch-field {
+    grid-area: field;
+    grid-auto-rows: var(--line);
+  }
+  /* 今天这一列有一条浅底。 */
+  .cb-punch-today {
+    position: absolute;
+    inset: -4px 0 -4px auto;
+    width: calc(100% / var(--count));
+    min-width: 0.875rem;
+    border-radius: 8px;
     background: var(--cb-well);
+  }
+  .cb-punch-cell {
+    position: relative;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .cb-punch-hole {
+    display: block;
+    width: 6px;
+    height: 14px;
+    max-width: 60%;
+    border-radius: 99px;
+    transition:
+      scale 0.15s,
+      opacity 0.15s,
+      background-color 0.3s;
+  }
+  .cb-punch-hole[data-empty] {
+    width: 3px;
+    height: 3px;
+  }
+  .cb-punch-cell:is(:hover, :focus-visible) > .cb-punch-hole {
+    scale: 1.3;
+  }
+  /* 指到一行，或者只看一个连接时，其余的行变暗。 */
+  .cb-punch-field:has(button:is(:hover, :focus-visible)) > [data-row]:not(:has(button:is(:hover, :focus-visible))) .cb-punch-hole,
+  .cb-punch-field:not(:has(button:is(:hover, :focus-visible))) > [data-dim] .cb-punch-hole {
+    opacity: calc(var(--level, 1) * 0.35);
+  }
+  /* 连接很多时换个方向：一行一天，今天在最上面，一列一个连接。 */
+  .cb-punch-days {
+    grid-template: "names field" auto / auto minmax(0, calc(var(--count) * 1.5rem));
+  }
+  .cb-punch-days .cb-punch-today {
+    inset: 0 -4px auto;
+    width: auto;
+    height: var(--line);
+  }
+  /* 放不下一个月时，只看最近两周。 */
+  @container punch (width < 34rem) {
+    .cb-punch {
+      --count: var(--fewer);
+      column-gap: 0.75rem;
+      grid-template-columns: minmax(0, 7rem) minmax(0, calc(var(--count) * 1.5rem));
+    }
+    .cb-punch-days {
+      grid-template-columns: auto minmax(0, calc(var(--count) * 1.5rem));
+    }
+    .cb-punch [data-old] {
+      display: none;
+    }
+  }
+  /* 快慢：细线在等第一个字，粗线在输出，数字跟在线的末端。右边留出写数字的地方。 */
+  .cb-speed {
+    --lamp: var(--cb-text);
+    --room: 3.75rem;
+    position: relative;
+    display: flex;
+    min-width: 0;
+    align-self: stretch;
+    align-items: center;
+    gap: 0.5rem;
+    white-space: nowrap;
+  }
+  .cb-speed[data-state="warn"] {
+    --lamp: var(--lamp-warn);
+  }
+  .cb-speed[data-state="error"] {
+    --lamp: var(--lamp-error);
+  }
+  .cb-speed[data-state="off"] {
+    --lamp: var(--cb-primary-2);
+  }
+  /* 和日期那一行的刻度对齐的竖线，一行接一行连成整条。 */
+  @container paper (width >= 36rem) {
+    .cb-speed::before {
+      content: "";
+      position: absolute;
+      inset: 0 calc(var(--room) - 1px) 0 0;
+      background: linear-gradient(to right, var(--cb-line) 1px, transparent 1px) 0 0 / calc((100% - 1px) / var(--steps)) 100%;
+    }
+  }
+  .cb-speed-line {
+    position: relative;
+    display: flex;
+    flex: none;
+    width: max(3px, calc((100% - var(--room)) * var(--end)));
+    align-items: center;
+    gap: 2px;
+    animation: cb-draw 0.7s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  }
+  .cb-speed-wait {
+    width: calc(100% * var(--first) / var(--end));
+    height: 2px;
+    border-radius: 99px;
+    background: var(--lamp);
+    opacity: 0.4;
+  }
+  .cb-speed-run {
+    min-width: 3px;
+    height: 5px;
+    flex: 1;
+    border-radius: 99px;
+    background: var(--lamp);
+  }
+  /* 比尺子还长的，末端淡出去。 */
+  .cb-speed-run[data-beyond] {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+    mask-image: linear-gradient(to left, transparent, #000 1.5rem);
+  }
+  .cb-speed-value {
+    z-index: 0;
+    margin-inline: -0.25rem;
+    padding-inline: 0.25rem;
+    background: linear-gradient(var(--row) 0 0), var(--cb-surface);
+    color: var(--cb-muted);
+    animation: cb-fade 0.4s 0.15s ease-out backwards;
+  }
+  /*
+   * 一次请求走过的路，从上到下就是时间。记号在左边一栏，中线对着标题的图标；文字对着标题。
+   * 空心圈是谁在用，实心点是哪条连接；细线在等，粗线在输出，末端的横杠是走不通。
+   */
+  .cb-trip-text {
+    position: relative;
+    padding-left: 3.125rem;
+  }
+  .cb-trip-lamp {
+    position: absolute;
+    top: 0.75rem;
+    left: 0.875rem;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 99px;
+  }
+  .cb-trip > li {
+    --lamp: var(--cb-text);
+    --at: 0ms;
+  }
+  .cb-trip > li[data-state="error"] {
+    --lamp: var(--lamp-error);
+  }
+  .cb-trip > li[data-state="warn"] {
+    --lamp: var(--lamp-warn);
+  }
+  .cb-trip > li[data-state="off"] {
+    --lamp: var(--cb-faint);
+  }
+  .cb-trip-leg {
+    position: relative;
+    display: flex;
+    min-height: var(--long, 0);
+    flex-direction: column;
+    padding-left: 3.125rem;
+    transition: min-height 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .cb-trip-leg::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(1.125rem - 1px);
+    width: 2px;
+    border-radius: 99px;
+    background: var(--cb-line-2);
+  }
+  /* 打开时从上往下画出来，一段接一段。 */
+  .cb-trip[data-drawn] .cb-trip-leg::before {
+    transform-origin: top;
+    animation: cb-trip-draw 0.6s cubic-bezier(0.16, 1, 0.3, 1) var(--at) backwards;
+  }
+  .cb-trip[data-drawn] .cb-trip-leg::after {
+    animation: cb-trip-bar 0.3s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--at) + 260ms) backwards;
+  }
+  .cb-trip[data-drawn] .cb-trip-mark {
+    animation: cb-trip-mark 0.35s cubic-bezier(0.16, 1, 0.3, 1) var(--at) backwards;
+  }
+  .cb-trip > li:nth-child(2) {
+    --at: 90ms;
+  }
+  .cb-trip > li:nth-child(3) {
+    --at: 180ms;
+  }
+  .cb-trip > li:nth-child(n + 4) {
+    --at: 270ms;
+  }
+  .cb-trip-leg + .cb-trip-leg {
+    --at: 220ms;
+  }
+  .cb-trip-leg:has(> [data-mark])::before {
+    top: 1.375rem;
+  }
+  .cb-trip-leg[data-line="wait"]::before {
+    background: var(--lamp);
+    opacity: 0.4;
+  }
+  .cb-trip-leg:is([data-line="run"], [data-line="fade"])::before {
+    left: calc(1.125rem - 2.5px);
+    width: 5px;
+    background: var(--lamp);
+  }
+  .cb-trip-leg[data-line="fade"]::before {
+    mask-image: linear-gradient(to bottom, #000, transparent);
+  }
+  .cb-trip-leg[data-line="stop"]::before {
+    background: var(--lamp);
+  }
+  .cb-trip-leg[data-line="stop"]::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    left: calc(1.125rem - 5px);
+    width: 10px;
+    height: 2px;
+    border-radius: 99px;
+    background: var(--lamp);
+  }
+  .cb-trip-mark {
+    position: absolute;
+    top: 0.4375rem;
+    left: calc(1.125rem - 5px);
+    width: 10px;
+    height: 10px;
+    border-radius: 99px;
+    background: var(--lamp);
+  }
+  .cb-trip-mark[data-mark="ask"] {
+    border: 2px solid var(--cb-text);
+    background: none;
+  }
+  .cb-trip > li + li {
+    margin-top: 0.625rem;
+  }
+  .cb-trip > li:first-child + li {
+    margin-top: 0.25rem;
+  }
+  .cb-trip > li:first-child .cb-trip-leg {
+    padding-bottom: 0.875rem;
+  }
+  /* 连接最近的每一次调用。 */
+  .cb-streak {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .cb-streak > span {
+    width: 4px;
+    height: 14px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--cb-text) 24%, transparent);
+  }
+  .cb-streak > :is([data-state="error"], [data-state="warn"]) {
+    background: var(--lamp-error);
+  }
+  /* 正在看的这一次高一些。 */
+  .cb-streak > [data-here] {
+    height: 22px;
+  }
+  .cb-speed-axis {
+    --room: 3.75rem;
+    position: relative;
+    height: 1.25rem;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  .cb-speed-axis > span {
+    position: absolute;
+    left: calc((100% - var(--room)) * var(--at));
+    translate: -50%;
+    white-space: nowrap;
+  }
+  /* 详情正开着的那一条：行铺底色，卡片外面套一个框。 */
+  .cb-open-mark {
+    position: absolute;
+    z-index: -1;
+    pointer-events: none;
+  }
+  .cb-open-mark[data-open-mark="row"] {
+    inset: 0;
+    background: var(--cb-well);
+  }
+  .cb-open-mark[data-open-mark="tile"] {
+    inset: -5px;
+    /* 卡片自己可能是深色的，框画在页面上，用页面的墨色。 */
+    box-shadow: inset 0 0 0 2px var(--cb-page-ink);
+  }
+  :is(.cb-line, .cb-card, .cb-pane):has(> * > .cb-open-mark, > .cb-open-mark) {
+    isolation: isolate;
   }
   /* 可点击的卡片：悬停时边线加深，不移动也不放大。 */
   .cb-card {
-    transition: box-shadow 0.18s;
+    transition:
+      box-shadow 0.18s,
+      background-color 0.3s;
   }
   .cb-card:hover,
   .cb-card:has([data-line-main]:focus-visible) {
@@ -778,36 +1926,6 @@
     box-shadow:
       inset 0 0 0 2px var(--cb-text),
       var(--cb-shadow);
-  }
-  /* 时间线：一条细线把同一天的灯串起来，灯的四周断开。 */
-  .cb-rail::before {
-    content: "";
-    position: absolute;
-    inset: 0 auto 0 50%;
-    width: 1px;
-    background: linear-gradient(
-      to bottom,
-      var(--cb-line-2) 0.75rem,
-      transparent 0.75rem 2.6875rem,
-      var(--cb-line-2) 2.6875rem
-    );
-  }
-  li:first-child > * > .cb-rail::before {
-    background: linear-gradient(
-      to bottom,
-      transparent 2.6875rem,
-      var(--cb-line-2) 2.6875rem
-    );
-  }
-  li:last-child > * > .cb-rail::before {
-    background: linear-gradient(
-      to bottom,
-      var(--cb-line-2) 0.75rem,
-      transparent 0.75rem
-    );
-  }
-  li:only-child > * > .cb-rail::before {
-    content: none;
   }
   /* 空着的插槽：还没有接上连接的站点。 */
   .cb-socket {
@@ -839,9 +1957,26 @@
   .cb-card [data-line-main]::after {
     border-radius: 22px;
   }
+  /* 按钮里带 title 的文字叠在铺满的伪元素上面，指到时才看得到完整内容；点它还是打开这一行。 */
+  :is(.cb-line, .cb-card) [data-line-main] [title] {
+    position: relative;
+    z-index: 1;
+  }
   .cb-line [data-line-main]:focus-visible::after,
   .cb-card [data-line-main]:focus-visible::after {
     box-shadow: 0 0 0 2px var(--ring);
+  }
+  /* 按钮收走以后焦点交给整行，焦点环和按钮的一样。 */
+  :where(li, article):focus-visible {
+    border-radius: 14px;
+    outline: none;
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  /* 一行一个开关时，开着的只画一颗墨点，关着的是一个空孔，整列不抢眼。单独一项设置仍是实心的。 */
+  :is(.cb-line, .cb-card) {
+    --switch-on: var(--cb-line-2);
+    --switch-dot: var(--cb-text);
+    --switch-hole: var(--card);
   }
   .cb-reveal,
   .cb-line :is(a, button, [role="switch"], [role="checkbox"]):not([data-line-main]),
@@ -849,10 +1984,24 @@
     position: relative;
     z-index: 1;
   }
-  .cb-line [data-dim],
-  .cb-card [data-dim],
+  /* 停用的变淡。data-dim 一直都在，拨动开关时才看得到渐变。 */
+  :is(.cb-line, .cb-card) [data-dim],
   .cb-pane > [data-dim] {
+    transition: opacity 0.3s;
+  }
+  :is(.cb-line, .cb-card) [data-dim="true"],
+  .cb-pane > [data-dim="true"] {
     opacity: 0.45;
+  }
+  /* 做得慢时，开关的圆点和按钮的图标轻轻呼吸，马上做好的看不到。 */
+  [data-slot="switch"][aria-busy="true"] > [data-slot="switch-thumb"],
+  [data-slot="button"][aria-busy="true"] > svg {
+    animation: cb-breathe 1.2s ease-in-out 0.4s infinite;
+  }
+  /* 复制好以后的对勾，从左到右一笔画出来。 */
+  .cb-check > path {
+    stroke-dasharray: 23;
+    animation: cb-check 0.3s cubic-bezier(0.65, 0, 0.35, 1) backwards;
   }
   /* 次要操作平时压低，鼠标移到这一行或键盘聚焦时才变清楚；触屏上一直清楚。 */
   @media (hover: hover) {
@@ -872,8 +2021,7 @@
     }
   }
   /* 头像和选择框占同一个位置：平时是头像，悬停在上面或批量选择时换成选择框。 */
-  .cb-pick-face,
-  .cb-pick-box {
+  .cb-pick :is(.cb-pick-face, .cb-pick-box) {
     transition: opacity 0.15s;
   }
   .cb-pick:not([data-picking]) .cb-pick-box {
@@ -1004,6 +2152,24 @@
     animation: cb-skeleton 1.6s ease-in-out infinite alternate;
   }
 }
+@keyframes cb-thread-draw {
+  from {
+    stroke-dasharray: 0 1;
+  }
+  to {
+    stroke-dasharray: 1 0;
+  }
+}
+@keyframes cb-thread-lit {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes cb-thread-run {
+  to {
+    stroke-dashoffset: -1.02;
+  }
+}
 @keyframes cb-lamp-sweep {
   from {
     clip-path: inset(-8px 100% -8px -8px);
@@ -1028,15 +2194,54 @@
     opacity: 1;
   }
 }
+@keyframes cb-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes cb-check {
+  from {
+    stroke-dashoffset: -23;
+  }
+}
 @keyframes cb-skeleton {
   to {
     opacity: 0.45;
   }
 }
+/* 外壳从第一帧就在原处，只换里面的内容 */
+@keyframes cb-hold {
+  from,
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes cb-swap {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.cb-swap {
+  animation: cb-hold 0.1s;
+}
+.cb-swap > :not([data-still]) {
+  animation: cb-swap 0.32s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
 @media (prefers-reduced-motion: reduce) {
+  .cb-swap {
+    animation-duration: 0.1s !important;
+  }
   .cb-lamp-rise,
-  .cb-lamp-sweep {
+  .cb-lamp-sweep,
+  .cb-thread-line,
+  .cb-thread-plug,
+  .cb-thread-loose {
     animation: none;
+  }
+  .cb-thread-run {
+    display: none;
   }
 }
 
@@ -1081,13 +2286,4 @@
   --chart-tip-edge: rgba(255, 255, 255, 0.18);
   --chart-tip-ink-2: rgba(243, 247, 248, 0.84);
   --chart-tip-ink-3: rgba(243, 247, 248, 0.7);
-}
-
-/* KPI 瓦片内的微型 Liquid 图表适配紧凑容器宽度 */
-.cb .cb-tile .lc-core-frame {
-  width: 100%;
-  --chart-void: transparent;
-}
-.cb .cb-tile .lc-core-strut {
-  width: 100%;
 }

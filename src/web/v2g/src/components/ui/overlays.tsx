@@ -2,7 +2,6 @@ import {
   Children,
   isValidElement,
   type ComponentProps,
-  type HTMLAttributes,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -69,7 +68,7 @@ function childRender(asChild: boolean | undefined, children: ReactNode) {
           ? child.props.children
           : undefined,
       }
-    : { children };
+    : { render: undefined, children };
 }
 
 export const Dialog = ShadcnDialog;
@@ -100,7 +99,7 @@ export const SheetFooter = ShadcnSheetFooter;
 export function SheetBody({
   className,
   ...props
-}: HTMLAttributes<HTMLDivElement>) {
+}: ComponentProps<"div">) {
   return (
     <div
       className={cn(
@@ -123,6 +122,7 @@ export function PopoverTrigger({
   );
 }
 export const PopoverContent = ShadcnPopoverContent;
+export const PopoverTitle = ShadcnPopoverTitle;
 
 export const Tooltip = ShadcnTooltip;
 export const TooltipProvider = ShadcnTooltipProvider;
@@ -131,8 +131,12 @@ export function TooltipTrigger({
   children,
   ...props
 }: ComponentProps<typeof ShadcnTooltipTrigger> & { asChild?: boolean }) {
+  // 提示的触发元素不一定是按钮，不认 nativeButton。
+  const { render, children: content } = childRender(asChild, children);
   return (
-    <ShadcnTooltipTrigger {...props} {...childRender(asChild, children)} />
+    <ShadcnTooltipTrigger {...props} render={render}>
+      {content}
+    </ShadcnTooltipTrigger>
   );
 }
 export const TooltipContent = ShadcnTooltipContent;

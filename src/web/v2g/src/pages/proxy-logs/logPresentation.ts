@@ -17,19 +17,25 @@ export const hadNoChannel = (log: InsightLog) =>
 export function failureOf(log: InsightLog): { short: string; hint: string } | null {
   const state = logLamp(log);
   if (state === 'on') return null;
-  if (state === 'off') return { short: '客户端断开', hint: '客户端提前断开了连接。' };
-  if (hadNoChannel(log)) return { short: '没有可用的通道', hint: '没有启用的连接提供这个模型。请检查模型名和连接。' };
+  if (state === 'off') return { short: '客户端断开', hint: '通常是在客户端按了停止，或者客户端自己等超时了' };
+  if (hadNoChannel(log)) return { short: '没有可用的通道', hint: '没有启用的连接提供这个模型，请检查模型名和连接' };
   const status = log.httpStatus ?? 0;
   if (log.terminationReason === 'timeout')
-    return { short: '上游超时', hint: '上游响应超时。可以换一个连接，或在系统设置里调大超时。' };
+    return { short: '上游超时', hint: '可以换一个连接，或在系统设置里调大超时' };
   if (status === 401 || status === 403)
-    return { short: '上游拒绝调用', hint: '通常是凭据失效，或账号没有这个模型的权限。' };
+    return { short: '上游拒绝调用', hint: '通常是凭据失效，或账号没有这个模型的权限' };
   if (status === 402 || status === 429)
-    return { short: '额度用完或限流', hint: '上游限制了调用，通常是额度用完或请求太频繁。' };
+    return { short: '额度用完或限流', hint: '可以等额度恢复，或在路由里加一条备用通道' };
   if (status === 404)
-    return { short: '上游没有这个模型', hint: '上游没有这个模型或接口。请检查站点地址，并重新读取模型。' };
-  if (status >= 500) return { short: '上游出错', hint: '上游服务出错，通常过一会儿会恢复。' };
+    return { short: '上游没有这个模型', hint: '可以检查站点地址，或重新读取模型' };
+  if (status >= 500) return { short: '上游出错', hint: '通常过一会儿就会恢复' };
   return { short: '调用失败', hint: '' };
+}
+
+/** 彻底失败后先去哪里看：凭据和额度看连接，没有模型的看路由，其余多半再试一次就好。 */
+export function cureOf(log: InsightLog): 'connection' | 'route' | 'retry' {
+  if (hadNoChannel(log) || log.httpStatus === 404) return 'route';
+  return log.accountId && [401, 402, 403, 429].includes(log.httpStatus ?? 0) ? 'connection' : 'retry';
 }
 
 /** 耗时从几十毫秒到几分钟都有，用对数换算成 0 到 1 的高度。 */

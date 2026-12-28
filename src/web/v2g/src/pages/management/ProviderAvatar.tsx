@@ -7,6 +7,6 @@ const PROVIDER_BRAND: Record<string, string> = {
   antigravity: 'gemini',
 };
 
-export function ProviderAvatar({ provider, size = 32 }: { provider: string | null; size?: number }) {
-  return <BrandAvatar model={PROVIDER_BRAND[provider ?? ''] ?? provider ?? '?'} size={size} />;
+export function ProviderAvatar({ provider, size = 32, onInk }: { provider: string | null; size?: number; onInk?: boolean }) {
+  return <BrandAvatar model={PROVIDER_BRAND[provider ?? ''] ?? provider ?? '?'} size={size} onInk={onInk} />;
 }

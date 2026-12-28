@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { invalidateDomains } from '@/app/domainResources';
 import { settings } from '@/demo/fixtures/settings';
-import { renderPage, server, setupPageTests } from '@/testing/page';
+import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
 import type { InsightLog, InsightLogsResponse } from '../../../api';
+import { persistAuthSession } from '../../../authSession';
+import { deferred } from '../../../test-utils/deferred';
 import LogsPage from './LogsPage';
+import { KeyStats } from './management/KeyStats';
+import { Streak } from './proxy-logs/Streak';
 
 setupPageTests();
 
@@ -69,7 +75,7 @@ function page(items: InsightLog[], summary: Partial<InsightLogsResponse['summary
   };
 }
 
-function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => InsightLogsResponse)) {
+function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => InsightLogsResponse | Promise<InsightLogsResponse | Response>)) {
   server.on({
     [LIST]: ({ query }: { query: URLSearchParams }) =>
       query.get('view') === 'meta'
@@ -90,6 +96,69 @@ const list = () => screen.findByRole('list');
 const filterGroup = (name: string) => screen.findByRole('group', { name });
 
 const many = Array.from({ length: 6 }, (_, index) => log({ id: index + 1, downstreamApiKeyId: index === 0 ? 5 : 1 }));
+
+describe('从图表打开使用日志', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['America/New_York', '2026-11-01T05:00:00.000Z', '2026-11-01T06:00:00.000Z'],
+    ['Asia/Kolkata', '2026-01-10T04:30:00.000Z', '2026-01-10T05:30:00.000Z'],
+  ])('%s 密钥小时柱从图表到日志请求保留整桶和密钥编号', async (zone, from, to) => {
+    vi.stubEnv('TZ', zone);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse(to) + 1_800_000);
+    // 会话也用图表的时钟计算过期时间。
+    persistAuthSession(undefined, 'trend-test');
+    serve(page(many));
+    server.on({
+      'GET /api/downstream-keys/1/trend': {
+        success: true, range: '24h', bucketSeconds: 3600,
+        buckets: [{ startUtc: from, totalRequests: 3, successRequests: 3, failedRequests: 0, totalTokens: 90, totalCost: 1 }],
+      },
+    });
+    const view = renderPage(
+      <Routes>
+        <Route path="/" element={<KeyStats id={1} />} />
+        <Route path="/logs" element={<LogsPage />} />
+      </Routes>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /，3 次请求$/ }));
+    await list();
+    const requestedZone = server.requests('GET /api/downstream-keys/1/trend')[0]?.query.get('timeZone');
+    expect(requestedZone).toBe(new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone);
+    const url = new URL(view.address(), 'http://localhost');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ keyId: '1', from, to });
+    expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
+    // 原样确认，特别是回拨后的第二个 01:00，不能退回第一个 01:00。
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    fireEvent.click(await screen.findByRole('button', { name: '结束时间（不含）' }));
+    fireEvent.click(await screen.findByRole('button', { name: '应用' }));
+    expect(view.address()).toBe(url.pathname + url.search);
+    expect(lastQuery()).toMatchObject({ from, to });
+  });
+
+  it('打开时间选择器显示本地时间，确认修改后只改变编辑过的端点', async () => {
+    vi.stubEnv('TZ', 'Asia/Kolkata');
+    const from = '2026-11-01T23:34:45.321Z';
+    const to = '2026-11-02T00:34:45.321Z';
+    serve(page(many));
+    const view = renderPage(<LogsPage />, { path: `/logs?${new URLSearchParams({ from, to })}` });
+    await list();
+    expect(lastQuery()).toMatchObject({ from, to });
+    expect(screen.getByText('2026-11-02 05:04:45.321 – 2026-11-02 06:04:45.321')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    const picker = await screen.findByRole('button', { name: '起始时间' });
+    expect(picker.textContent).toContain('2026-11-02 05:04:45.321');
+    fireEvent.click(picker);
+    const field = await screen.findByRole('textbox', { name: '起始时间' });
+    expect((field as HTMLInputElement).value).toBe('2026-11-02 05:04');
+    expect(lastQuery()).toMatchObject({ from, to });
+    fireEvent.change(field, { target: { value: '2026-11-02 05:06' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ from: '2026-11-01T23:36:00.000Z', to }));
+    expect(new URL(view.address(), 'http://localhost').searchParams.get('from')).toBe('2026-11-02T05:06');
+  });
+});
 
 describe('使用日志', () => {
   it('地址里的条件全部发给服务器，时间换成 UTC', async () => {
@@ -176,8 +245,149 @@ describe('使用日志', () => {
     );
     renderPage(<LogsPage />);
     const items = await screen.findAllByRole('listitem');
-    expect(within(items[0]!).getByText('命令行')).toBeTruthy();
+    expect(within(items[0]!).getByRole('button').textContent).toContain('命令行');
     expect(within(items[1]!).queryByText('命令行')).toBeNull();
+  });
+
+  it('打开详情时只给正在看的日志行加上选中标记，关闭后移除', async () => {
+    const entry = log({ id: 2, modelRequested: 'model-selected' });
+    serve(page([log(), entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />);
+    const [first, second] = await screen.findAllByRole('listitem');
+    const button = within(second!).getByRole('button');
+    fireEvent.click(button);
+    const drawer = await screen.findByRole('dialog', { name: 'model-selected' });
+    expect(button.getAttribute('aria-current')).toBe('true');
+    expect(second!.querySelector('[data-open-mark="row"]')).toBeTruthy();
+    expect(first!.querySelector('[data-open-mark]')).toBeNull();
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭model-selected' }));
+    await vi.waitFor(() => expect(second!.querySelector('[data-open-mark]')).toBeNull());
+  });
+
+  it.each(['还有另一个前驱', '只有这一对', '读取失败', '超过 300 条'])('未筛选的分页只有一对候选，详情先核对完整窗口（%s）', async (result) => {
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const next = log({
+      id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]', createdAt: '2026-01-02T03:04:06Z',
+    });
+    const other = { ...first, id: 3, channelId: 3, createdAt: '2026-01-02T03:03:58Z' };
+    const pair = [next, first];
+    const checked = deferred<InsightLogsResponse | Response>();
+    serve((query) => {
+      if (!query.has('from')) return page(pair, { totalCount: 51 });
+      if (query.get('offset') === '100') return page([other], { totalCount: 101 });
+      return checked.promise;
+    });
+    server.on({ 'GET /api/stats/proxy-logs/:id': first });
+    renderPage(<LogsPage />);
+    const [, failure] = await screen.findAllByRole('listitem');
+    fireEvent.click(within(failure!).getByRole('button'));
+    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    const independent = () => {
+      expect(drawer.getByText('上游出错')).toBeTruthy();
+      expect(drawer.getByText('通常过一会儿就会恢复')).toBeTruthy();
+      expect(drawer.queryByText(/已换到|这次请求最后成功了/)).toBeNull();
+      expect(drawer.queryByRole('button', { name: /备用.*成功/ })).toBeNull();
+    };
+    independent();
+    const windows = () => server.requests(LIST).filter(({ query }) => query.has('from'));
+    await vi.waitFor(() => expect(windows()).toHaveLength(1));
+    const { query } = windows()[0]!;
+    expect(Date.parse(query.get('from')!)).toBeLessThanOrEqual(Date.parse(other.createdAt));
+    expect(Date.parse(query.get('to')!)).toBeGreaterThan(Date.parse(next.createdAt!));
+    const fullPage = [...pair, ...Array.from({ length: 98 }, (_, index) => log({ id: index + 4 }))];
+    await act(async () => {
+      if (result === '读取失败') checked.resolve(reply(503));
+      else if (result === '超过 300 条') checked.resolve(page(fullPage, { totalCount: 301 }));
+      else if (result === '还有另一个前驱') checked.resolve(page(fullPage, { totalCount: 101 }));
+      else checked.resolve(page(pair));
+    });
+    if (result === '只有这一对') {
+      expect(await drawer.findByText('已换到 备用，这次请求最后成功了')).toBeTruthy();
+      expect(drawer.getByRole('button', { name: /备用.*成功/ })).toBeTruthy();
+      // 后台再次核对时缓存还在，进行中或失败都不能沿用之前的结论。
+      const refresh = deferred<Response>();
+      serve((query) => query.has('from') ? refresh.promise : page(pair));
+      act(() => invalidateDomains(['usage']));
+      independent();
+      await act(async () => refresh.resolve(reply(503)));
+      independent();
+    } else {
+      expect(windows().map(({ query }) => query.get('offset'))).toEqual(result === '还有另一个前驱' ? ['0', '100'] : ['0']);
+      independent();
+    }
+  });
+
+  it.each([
+    log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503 }),
+    log({ errorMessage: '[session:one]' }),
+  ])('没有会话的失败或单次成功不查询附近记录（$status）', async (entry) => {
+    serve(page([entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />, { path: '/logs?detail=1' });
+    await screen.findByRole('dialog', { name: 'gpt-test' });
+    expect(server.requests(LIST).some(({ query }) => query.has('from'))).toBe(false);
+  });
+
+  it('站点筛选下不猜测接手关系，详情脱离筛选核对后有多个候选也不连', async () => {
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const other = { ...first, id: 3, channelId: 3, siteId: 2 };
+    const next = log({ id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]' });
+    serve((query) => page(query.has('siteId') ? [next, first] : [next, first, other]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': next });
+    renderPage(<LogsPage />, { path: '/logs?siteId=1' });
+    const [success, failure] = await screen.findAllByRole('listitem');
+    expect(failure!.textContent).not.toContain('已换');
+    fireEvent.click(within(success!).getByRole('button'));
+    const drawer = within(await screen.findByRole('dialog'));
+    await vi.waitFor(() => expect(lastQuery()).toHaveProperty('from'));
+    expect(lastQuery()).not.toHaveProperty('siteId');
+    expect(lastQuery()).not.toHaveProperty('accountId');
+    expect(drawer.getByText('之前还试过 1 次')).toBeTruthy();
+    expect(drawer.queryByText('上游出错')).toBeNull();
+  });
+
+  it('单独筛选连接时，详情能从附近的完整记录找回另一条连接的尝试', async () => {
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const next = log({ id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]' });
+    serve((query) => page(query.has('accountId') ? [next] : [next, first]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': next });
+    renderPage(<LogsPage />, { path: '/logs?accountId=2&detail=2' });
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(await drawer.findByRole('button', { name: /主账号.*上游出错/ })).toBeTruthy();
+    expect(drawer.queryByText('之前还试过 1 次')).toBeNull();
+  });
+
+  it.each([
+    ['success', 'zh', '已换到 备用，这次请求最后成功了'],
+    ['failed', 'zh', '已换到 备用，最后还是失败了'],
+    ['retried', 'zh', '已换到 备用，后续结果未确认'],
+    ['retried', 'en', 'Switched to 备用. The final result is unknown'],
+  ])('换过通道时，详情按最后一次尝试的状态 %s 说明结果并保留连接名（%s）', async (status, language, expected) => {
+    localStorage.setItem('app_language', language);
+    const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
+    const next = { ...first, id: 2, channelId: 2, accountId: 2, retryCount: 1, status: 'retried', createdAt: '2026-01-02T03:04:06.000Z' };
+    const last = log({
+      id: 3, channelId: 3, retryCount: 2, status, createdAt: '2026-01-02T03:04:07.000Z', errorMessage: '[session:one]',
+      terminationReason: status === 'success' ? 'completed' : 'upstream_error',
+      httpStatus: status === 'success' ? 200 : 503,
+    });
+    serve(page([last, next, first]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': first });
+    renderPage(<LogsPage />, { path: '/logs?detail=1' });
+    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    expect(await drawer.findByText(expected)).toBeTruthy();
+  });
+
+  it('没有计费明细的失败尝试仍能在详情看到记录的费用', async () => {
+    const entry = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, estimatedCost: 0.05 });
+    serve(page([entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />, { path: '/logs?detail=1' });
+    const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
+    expect(drawer.getByText('上游出错')).toBeTruthy();
+    expect(drawer.getByText('费用')).toBeTruthy();
+    expect(drawer.getByText('$0.05')).toBeTruthy();
   });
 
   it('只标记转换或多次发送，展开后显示实际协议和传输方式', async () => {
@@ -197,12 +407,26 @@ describe('使用日志', () => {
     expect(screen.queryByText('未转换')).toBeNull();
     fireEvent.click(screen.getByText('已转换'));
     const drawer = within(await screen.findByRole('dialog', { name: model }));
+    fireEvent.click(drawer.getByRole('button', { name: '协议' }));
     expect(drawer.getByText('Messages → Responses')).toBeTruthy();
     expect(drawer.getByText('WebSocket → SSE')).toBeTruthy();
     expect(drawer.getByText('刷新凭据')).toBeTruthy();
     expect(drawer.getAllByText('已处理（账户凭据）')).toHaveLength(2);
     expect(drawer.queryByText('已处理（兼容重发）')).toBeNull();
     expect(drawer.getByText('发送次数')).toBeTruthy();
+  });
+
+  it('只发送一次且没有转换时用客户端协议名作摘要', async () => {
+    const entry = log({ protocol: parseProxyLogMetadata('[wire:1|chat|http||/v1/chat/completions,http,]').protocol });
+    serve(page([entry]));
+    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    renderPage(<LogsPage />, { path: '/logs?detail=' + entry.id });
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(await drawer.findByText('Chat Completions')).toBeTruthy();
+    expect(drawer.queryByText('未转换')).toBeNull();
+    fireEvent.click(drawer.getByRole('button', { name: '协议' }));
+    expect(drawer.getByText('未转换')).toBeTruthy();
+    expect(drawer.getByText('/v1/chat/completions')).toBeTruthy();
   });
 
   it('从链接打开一条失败记录：先说原因，再列调用信息和计费明细；关闭后地址复原', async () => {
@@ -227,12 +451,12 @@ describe('使用日志', () => {
     expect(within(drawer).getByText('账户余额或额度不足，请检查站点余额')).toBeTruthy();
     expect((await within(drawer).findByText('命令行')).closest('a')?.getAttribute('href')).toBe('/downstream-keys?edit=1');
     expect(within(drawer).getByText('Codex')).toBeTruthy();
-    expect(within(drawer).getByText('流式')).toBeTruthy();
-    expect(within(drawer).getByText('60 Token')).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole('button', { name: '计费明细' }));
+    expect(within(drawer).getByText('HTTP 429')).toBeTruthy();
+    expect(within(within(drawer).getByText('缓存读取').parentElement!).getByText('60')).toBeTruthy();
+    expect(within(drawer).queryByRole('button', { name: '协议' })).toBeNull();
     expect(await within(drawer).findByText('分组倍率')).toBeTruthy();
     expect(within(drawer).getByText('$0.000252')).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭gpt-test' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(view.address()).toBe('/logs');
   });
@@ -242,6 +466,9 @@ describe('使用日志', () => {
     server.on({ 'GET /api/stats/proxy-logs/:id': log({ id: 2, modelRequested: 'a/b' }) });
     renderPage(<LogsPage />, { path: '/logs?detail=2' });
     const drawer = await screen.findByRole('dialog', { name: 'a/b' });
+    const trip = within(within(drawer).getByRole('list', { name: '这次请求经过的路' }));
+    expect(trip.getByText('首字').parentElement?.textContent).toContain('300 ms');
+    expect(trip.getByText('流式输出').parentElement?.textContent).toContain('900 ms');
     expect(within(drawer).getByText('检查路由').closest('a')?.getAttribute('href')).toBe('/routes?model=a%2Fb');
     expect(within(drawer).getByText('在操练场重试').closest('a')?.getAttribute('href')).toBe('/playground?model=a%2Fb&fromLog=2');
   });
@@ -277,5 +504,31 @@ describe('使用日志', () => {
     fireEvent.click(within(drawer).getByRole('button', { name: '停止记录' }));
     expect(await screen.findByText('已停止记录')).toBeTruthy();
     expect(server.requests('PUT /api/settings/runtime')[0]!.body).toEqual({ proxyDebugTraceEnabled: false });
+  });
+});
+
+describe('最近调用的结果', () => {
+  it('在编辑器外点最近调用直接前往该连接的日志', async () => {
+    serve(page(many));
+    const view = renderPage(<Streak of={{ accountId: 1 }} />);
+    fireEvent.click(await screen.findByRole('link', { name: '最近 6 次都成功了' }));
+    await waitFor(() => expect(view.address()).toBe('/logs?accountId=1'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  const success = log();
+  const stopped = log({ status: 'failed', terminationReason: 'client_abort' });
+  const failed = log({ status: 'failed', terminationReason: 'upstream_error' });
+  const retried = log({ status: 'retried', terminationReason: 'upstream_error' });
+  it.each([
+    ['最近 4 次都成功了', [success, success, success, success]],
+    ['最近 4 次没有失败', [stopped, stopped, stopped, stopped]],
+    ['最近 4 次没有失败', [success, stopped, success, stopped]],
+    ['最近 4 次全部失败', [failed, failed, failed, failed]],
+    ['最近 4 次失败了 2 次', [failed, stopped, retried, success]],
+  ] as const)('%s', async (text, calls) => {
+    serve(page(calls.map((call, index) => ({ ...call, id: index + 1 }))));
+    renderPage(<Streak of={{ accountId: 1 }} />);
+    expect(await screen.findByRole('link', { name: text })).toBeTruthy();
   });
 });

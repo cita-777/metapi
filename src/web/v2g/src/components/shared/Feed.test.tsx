@@ -23,10 +23,11 @@ const day = (offset: number) => {
 const items = (count: number, from = 1): Item[] =>
   Array.from({ length: count }, (_, index) => ({ id: from + index, at: day(0) }));
 
-function Page({ load, narrowed = false, onClear = () => {} }: {
+function Page({ load, narrowed = false, onClear = () => {}, aside }: {
   load: (query: { q: string; offset: number; limit: number }) => Result;
   narrowed?: boolean;
   onClear?: () => void;
+  aside?: (rows: readonly Item[], whole: boolean) => string;
 }) {
   const feed = useFeedState({ pageSize: 25 });
   const { rows, total, status } = load(feed);
@@ -38,6 +39,7 @@ function Page({ load, narrowed = false, onClear = () => {} }: {
       total={total}
       status={status}
       dateOf={(row) => row.at}
+      aside={aside}
       narrowed={narrowed}
       onClear={onClear}
       empty="还没有记录"
@@ -52,12 +54,33 @@ it('按天分组，今天和昨天直接写名称', () => {
     { id: 1, at: day(0) },
     { id: 2, at: day(0) },
     { id: 3, at: day(1) },
+    { id: 5, at: day(1) },
     { id: 4, at: null },
   ];
-  renderPage(<Page load={() => ({ rows, total: 4, status: 'ready' })} />);
+  renderPage(<Page load={() => ({ rows, total: rows.length, status: 'ready' })} />);
   expect(within(screen.getByRole('region', { name: '今天' })).getAllByRole('listitem')).toHaveLength(2);
   expect(within(screen.getByRole('region', { name: '昨天' })).getByText('第 3 条')).toBeTruthy();
   expect(within(screen.getByRole('region', { name: '时间未知' })).getByText('第 4 条')).toBeTruthy();
+});
+
+const sparse = items(4).map((item, index) => ({ ...item, at: day(index) }));
+
+it('每天只有一条记录时，仍在各自的日期标题里显示当天合计', () => {
+  renderPage(
+    <Page
+      load={() => ({ rows: sparse, total: sparse.length, status: 'ready' })}
+      aside={(rows, whole) => whole ? `奖励 ${rows[0]?.id}` : '部分'}
+    />,
+  );
+  expect(screen.getAllByRole('heading', { level: 2, name: /奖励/ })).toHaveLength(4);
+  expect(screen.getByRole('heading', { name: /今天\s*奖励 1/ })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: /昨天\s*奖励 2/ })).toBeTruthy();
+});
+
+it('没有合计时，稀疏的记录仍按紧凑模式显示', () => {
+  renderPage(<Page load={() => ({ rows: sparse, total: sparse.length, status: 'ready' })} />);
+  expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+  expect(within(screen.getByRole('region', { name: '记录' })).getAllByRole('listitem')).toHaveLength(4);
 });
 
 it('翻页改变请求的位置，换搜索词回到第一页', async () => {
@@ -70,8 +93,24 @@ it('翻页改变请求的位置，换搜索词回到第一页', async () => {
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
   expect(screen.getByText('第 26 条')).toBeTruthy();
   fireEvent.change(screen.getByRole('searchbox', { name: '搜索记录' }), { target: { value: '超时' } });
-  await waitFor(() => expect(load.mock.lastCall![0]).toMatchObject({ q: '超时', offset: 0 }));
-  expect(screen.getByText('第 1 条')).toBeTruthy();
+  expect(await screen.findByText('第 1 条')).toBeTruthy();
+  expect(load.mock.lastCall![0]).toMatchObject({ q: '超时', offset: 0 });
+});
+
+it('回到第一页还在读取时，留在屏幕上的第二页首日仍然不是整天', () => {
+  const rows = [{ id: 26, at: day(0) }, { id: 27, at: day(1) }];
+  const page = renderPage(
+    <Page
+      load={({ offset }) => offset ? { rows, total: 27, status: 'ready' } : { status: 'loading' }}
+      aside={(_, whole) => whole ? '全天' : '部分'}
+    />,
+    { path: '/list?page=2' },
+  );
+  fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+  expect(page.address()).toBe('/list');
+  expect(screen.getByText('第 26 条')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: '今天' })).getByText('部分')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: '昨天' })).getByText('全天')).toBeTruthy();
 });
 
 it('记录变少、当前页已经不存在时，跳到最后一页', async () => {

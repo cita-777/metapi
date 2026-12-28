@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Link, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
+import { Drawers } from '@/components/shared/Drawers';
 import { Editor, EmptyMessage, PageHeading } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import type { PiState } from '@/components/shared/PiMascot';
@@ -380,7 +381,7 @@ export default function PlaygroundPage() {
               {optionsOpen && !compact && (
                 <aside
                   aria-label="参数"
-                  className="cb-pane sticky top-24 max-h-[calc(100svh-7.5rem)] w-80 shrink-0 self-start overflow-y-auto p-6"
+                  className="cb-pane sticky top-(--shell-top) max-h-[calc(100svh-var(--shell-top)-1.5rem)] w-80 shrink-0 self-start overflow-y-auto p-6"
                 >
                   <div className="mb-5 flex min-h-8 items-center justify-between gap-3">
                     <h2 className="text-base font-semibold">参数</h2>
@@ -403,11 +404,13 @@ export default function PlaygroundPage() {
           />
         </div>
       </div>
-      {optionsOpen && compact && view === 'chat' && (
-        <Editor title="参数" onClose={() => setOptionsOpen(false)} footer={resetOptions}>
-          {optionFields}
-        </Editor>
-      )}
+      <Drawers>
+        {optionsOpen && compact && view === 'chat' && (
+          <Editor title="参数" onClose={() => setOptionsOpen(false)} footer={resetOptions}>
+            {optionFields}
+          </Editor>
+        )}
+      </Drawers>
     </div>
   );
 }

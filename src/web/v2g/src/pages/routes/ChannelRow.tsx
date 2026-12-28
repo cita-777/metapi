@@ -1,40 +1,52 @@
-import { useId, useRef } from 'react';
+import { useId, useRef, useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, X } from 'lucide-react';
+import { Ellipsis, GripVertical, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input, Switch } from '@/components/ui/controls';
+import { Switch } from '@/components/ui/controls';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/overlays';
-import { useSidebar } from '@/components/ui/sidebar';
+import { RowFailure, type Failure } from '@/components/shared/RowFailure';
 import { cn } from '@/lib/utils';
 import { ChannelDetails, type TokenOption } from './ChannelDetails';
 import {
   channelName,
   channelStatus,
+  percentOf,
   type RouteChannel,
   type RouteConnection,
   type RouteItem,
 } from './routePresentation';
+import type { Adjust } from './TierSplit';
 import { siteBeside } from '../../../../domain/connectionLabel';
 import { editConnectionPath } from '../management/siteSetup';
 
-/** 编辑路由时的一条通道。知道会分到多少请求时，整行的底色就是占比。 */
+/** 编辑路由时的一条通道。前面的灯和分流条上那一段同样深浅。 */
 export function ChannelRow({
   route,
   channel,
   connection,
+  shortName,
   share,
+  level,
+  standby,
+  grab,
+  failure,
   weighted,
   tier,
   tiers,
   extensible,
   locked,
   dragging,
+  active,
+  onActive,
   open = false,
   onOpenChange,
   onPatch,
@@ -47,8 +59,18 @@ export function ChannelRow({
   route: RouteItem;
   channel: RouteChannel;
   connection: RouteConnection | undefined;
-  /** 分到的请求占比，0 到 100；还不知道时不传。 */
-  share?: number;
+  /** 分流条上写的名字。同一个连接只有一条通道时就是连接名。 */
+  shortName: string;
+  /** 写出来的占比，0 到 100。还不知道时是 null，分不到时不传。 */
+  share?: number | null;
+  /** 灯的深浅，占得越多越深。 */
+  level: number;
+  /** 在备用的一档里，现在还用不上。 */
+  standby: boolean;
+  /** 开始改占比时调用。不能改时不传。 */
+  grab?: () => Adjust;
+  /** 连接没有启用成功的原因。 */
+  failure?: Failure;
   /** 权重是否起作用：同一档里至少有两条通道时才需要。 */
   weighted: boolean;
   /** 在第几档，从 0 开始。 */
@@ -60,6 +82,9 @@ export function ChannelRow({
   /** 合并路由的通道在来源路由里维护，这里只展示。 */
   locked: boolean;
   dragging: boolean;
+  /** 指着分流条上的这一段。 */
+  active: boolean;
+  onActive: (active: boolean) => void;
   /** 详情是否展开。换档会重新挂载这一行，所以由外面保存。 */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -73,80 +98,46 @@ export function ChannelRow({
 }) {
   const detailsId = useId();
   const pressed = useRef<{ x: number; y: number } | null>(null);
-  const { isNarrow } = useSidebar();
+  const expand = useRef<HTMLButtonElement>(null);
   const name = connection ? channelName(route, connection) : '连接已移除';
-  const site = connection && siteBeside(name, connection.site);
+  /** 名字里没有写的令牌、模型和站点。 */
+  const more =
+    connection &&
+    [name.slice(shortName.length).trim(), siteBeside(connection.name, connection.site)].filter(Boolean).join('  ');
   const { state, status } = channelStatus(route, channel, connection);
-  const weight = !locked && channel.on && weighted && (
-    <label className="flex h-8 shrink-0 cursor-text items-center rounded-[10px] bg-[var(--cb-well)] pr-1 pl-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40">
-      <span className="cb-muted">权重</span>
-      <Input
-        type="number"
-        min={0}
-        aria-label={`${name} 权重`}
-        value={channel.weight}
-        onChange={(event) => {
-          const parsed = Number(event.target.value);
-          onPatch({ weight: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0 });
-        }}
-        // 回车只表示这一格填好了，不保存整条路由。
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') event.preventDefault();
-        }}
-        // 按位数加宽，长权重也能完整显示。
-        style={{ width: `calc(${Math.max(2, String(channel.weight).length)}ch + 1rem)` }}
-        className="h-8 border-0! bg-transparent! px-1.5 text-center text-xs font-semibold tabular-nums ring-0! [appearance:textfield] md:text-xs [&::-webkit-inner-spin-button]:appearance-none"
-      />
-    </label>
-  );
+  // 停用的看开关就知道，没有开关时才写出来。
+  const word = state === 'on' || (status === '已停用' && !locked) ? '' : status;
   // 最后一项是还不存在的那一档；每条通道已经各占一档时没有这一项。
   const lastTier = extensible ? tiers - 1 : -1;
-  const priority = !locked && tiers > 1 && (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="xs"
-          variant="ghost"
-          data-tier-menu
-          aria-label={`${name} 优先级 P${tier}`}
-          className="shrink-0 gap-0.5 bg-[var(--cb-well)] pr-1.5 pl-2.5 tabular-nums"
-        >
-          P{tier}
-          <ChevronDown className="size-3 opacity-60" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup value={tier} onValueChange={(next: number) => onTierChange(next)}>
-          {Array.from({ length: tiers }, (_, index) => (
-            <DropdownMenuRadioItem key={index} value={index} closeOnClick>
-              P{index}
-              {index === lastTier && <span className="cb-faint text-xs">新的一档</span>}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
   return (
     <div
-      className={cn(
-        'relative overflow-hidden rounded-[14px] bg-[var(--cb-surface)] shadow-[inset_0_0_0_1px_var(--cb-line)]',
-        dragging && 'bg-[var(--cb-float)]',
-      )}
+      data-active={active || undefined}
+      onPointerEnter={({ pointerType }) => pointerType !== 'touch' && onActive(true)}
+      onPointerLeave={() => onActive(false)}
+      className={cn('cb-line group/line px-3', dragging && 'bg-transparent')}
     >
-      {share !== undefined && share > 0 && (
-        <span
+      {!locked && tiers > 0 && (
+        <GripVertical
           aria-hidden="true"
-          style={{ width: `${share}%` }}
-          className="absolute inset-y-0 left-0 bg-[var(--cb-well)] transition-[width] duration-500 ease-out"
+          data-quiet
+          className="cb-reveal cb-faint pointer-events-none absolute top-5 left-0 size-3 [@media(hover:none)]:hidden"
         />
       )}
-      <div className="relative grid grid-cols-1 gap-2.5 px-3.5 py-3">
-        <div className="flex items-center gap-3">
-          <span data-state={state} className="cb-lamp h-5 w-1.5 shrink-0 rounded-full" />
+      <div className="flex min-h-13 items-center gap-3 py-1.5">
+        <span aria-hidden="true" className="flex w-1.5 shrink-0 justify-center">
+          <i
+            data-state={state}
+            data-thin={standby || undefined}
+            style={{ '--level': level } as CSSProperties}
+            className="cb-mix-lamp h-5 rounded-full"
+          />
+        </span>
+        <div className={cn('min-w-0 flex-1', !channel.on && 'opacity-55')}>
           {/* 按住可以拖动，点一下展开详情。 */}
           <button
+            ref={expand}
             type="button"
+            data-line-main
             data-drag-through
             aria-expanded={open}
             aria-controls={detailsId}
@@ -159,84 +150,135 @@ export function ChannelRow({
               if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 5) return;
               onOpenChange?.(!open);
             }}
-            className={cn(
-              'min-w-0 flex-1 cursor-[inherit] rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              !channel.on && 'opacity-50',
-            )}
+            className="block w-full cursor-[inherit] text-left text-sm leading-5 font-semibold outline-none"
           >
-            <span className="flex min-w-0 items-center gap-1 text-sm leading-snug font-semibold">
-              <span title={name} translate={connection ? 'no' : undefined} className="truncate">
-                {name}
-              </span>
-              <ChevronDown
-                aria-hidden="true"
-                className={cn('cb-faint size-3.5 shrink-0 transition-transform duration-200', open && 'rotate-180')}
-              />
-            </span>
-            <span className="cb-faint flex min-w-0 gap-2 text-xs leading-relaxed">
-              {site && (
-                <span translate="no" title={site} className="truncate">
-                  {site}
-                </span>
-              )}
-              {state !== 'on' && status !== '已停用' && (
-                <span
-                  title={status}
-                  className={cn(
-                    'max-w-[70%] shrink-0 truncate font-medium',
-                    state === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]',
-                  )}
-                >
-                  {status}
-                </span>
-              )}
+            <span title={name} translate={connection ? 'no' : undefined} className="block truncate">
+              {shortName || name}
             </span>
           </button>
-          {connection?.expired ? (
-            // 在新标签页打开，这里没保存的修改不会丢。
-            <Button asChild size="xs" variant="secondary">
-              <Link to={editConnectionPath(connection.accountId)} target="_blank">
-                更新凭据
-              </Link>
-            </Button>
+          {failure ? (
+            <div data-no-drag className="relative z-[1]">
+              <RowFailure failure={failure} className="leading-5" />
+            </div>
           ) : (
-            connection &&
-            connection.status !== 'ok' && (
-              <Button size="xs" variant="secondary" onClick={onEnableConnection}>
-                启用连接
-              </Button>
+            (weighted || more || word) && (
+              <div className="cb-faint flex min-w-0 items-center gap-2.5 text-xs leading-5">
+                {weighted && channel.on && (
+                  <label className="flex shrink-0 cursor-text items-center">
+                    权重
+                    {locked ? (
+                      <span className="ml-1 tabular-nums">{channel.weight}</span>
+                    ) : (
+                      <InlineNumber
+                        label={`${name} 权重`}
+                        value={channel.weight}
+                        min={0}
+                        max={999_999}
+                        onWrite={(weight) => onPatch({ weight })}
+                        className="cb-type ml-0.5 rounded-md [@media(hover:none)]:ml-1.5"
+                      />
+                    )}
+                  </label>
+                )}
+                {word && (
+                  <span
+                    title={status}
+                    className={cn(
+                      'max-w-[70%] shrink-0 truncate font-medium',
+                      state === 'error' && 'text-[var(--cb-down)]',
+                      state === 'warn' && 'text-[var(--cb-warn)]',
+                    )}
+                  >
+                    {word}
+                  </span>
+                )}
+                {more && (
+                  <span translate="no" title={more} className="truncate whitespace-pre">
+                    {more}
+                  </span>
+                )}
+              </div>
             )
           )}
-          {!isNarrow && weight}
-          {!isNarrow && priority}
-          {share !== undefined && (
-            <span title="分到的请求" className="min-w-9 shrink-0 text-right text-control font-semibold tabular-nums">
-              {share > 0 && share < 1 ? '<1' : Math.round(share)}%
-            </span>
-          )}
-          <Switch
-            size="sm"
-            aria-label={`启用通道 ${name}`}
-            disabled={locked}
-            checked={channel.on}
-            onCheckedChange={(on) => onPatch({ on })}
-          />
-          {!locked && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              className="-mr-1.5"
-              aria-label={`移除通道 ${name}`}
-              onClick={onRemove}
-            >
-              <X />
-            </Button>
-          )}
         </div>
-        {isNarrow && (weight || priority) && (
-          <div className="flex items-center gap-2 pl-4.5">
-            {priority}
-            {weight}
+        {connection && state === 'error' ? (
+          // 在新标签页打开，这里没保存的修改不会丢。
+          <Button asChild size="xs" variant="secondary">
+            <Link to={editConnectionPath(connection.accountId)} target="_blank">
+              更新凭据
+            </Link>
+          </Button>
+        ) : (
+          connection?.status === 'off' && (
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() => {
+                // 按钮随后就没有了，焦点先移到这一行。
+                expand.current?.focus();
+                onEnableConnection();
+              }}
+            >
+              启用连接
+            </Button>
+          )
+        )}
+        {share !== undefined &&
+          (grab && share !== null ? (
+            <ShareInput id={channel.id} name={name} share={share} faint={standby} grab={grab} />
+          ) : (
+            <span
+              title="分到的请求"
+              className={cn(
+                'cb-mix-number px-2 text-control tabular-nums',
+                (standby || share === null) && 'cb-faint',
+                locked && 'pr-0',
+              )}
+            >
+              {share === null ? '–' : percentOf(share)}
+            </span>
+          ))}
+        {!locked && (
+          <div className="flex items-center gap-1.5">
+            <Switch
+              size="sm"
+              aria-label={`启用通道 ${name}`}
+              checked={channel.on}
+              onCheckedChange={(on) => onPatch({ on })}
+            />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  data-tier-menu
+                  aria-label={`更多操作 ${name}`}
+                  className="cb-reveal -mr-1.5"
+                >
+                  <Ellipsis className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {tiers > 1 && (
+                  <>
+                    <DropdownMenuRadioGroup value={tier} onValueChange={(next: number) => onTierChange(next)}>
+                      <DropdownMenuLabel>优先级</DropdownMenuLabel>
+                      {Array.from({ length: tiers }, (_, index) => (
+                        <DropdownMenuRadioItem key={index} value={index} closeOnClick>
+                          P{index}
+                          {index === lastTier && <span className="cb-faint text-xs">新的一档</span>}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                <DropdownMenuItem onSelect={onRemove}>
+                  <X />
+                  移除通道
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         )}
       </div>
@@ -254,5 +296,114 @@ export function ChannelRow({
         )}
       </div>
     </div>
+  );
+}
+
+/** 占比也能直接写数字，上面的分流条跟着变。 */
+function ShareInput({
+  id,
+  name,
+  share,
+  faint,
+  grab,
+}: {
+  id: string;
+  name: string;
+  share: number;
+  faint: boolean;
+  grab: () => Adjust;
+}) {
+  const adjust = useRef<Adjust | null>(null);
+  return (
+    <label
+      title="分到的请求"
+      className={cn(
+        'cb-type cb-mix-number flex h-8 cursor-text items-center justify-end px-2 text-control',
+        faint && 'cb-faint',
+      )}
+    >
+      <InlineNumber
+        label={`${name} 占比`}
+        value={Math.max(1, Math.round(share))}
+        idle={share < 1 ? '<1' : undefined}
+        min={1}
+        max={99}
+        onStart={() => {
+          adjust.current = grab();
+        }}
+        onWrite={(percent) => adjust.current?.(new Map([[id, percent]]))}
+        room={0}
+      />
+      %
+    </label>
+  );
+}
+
+/** 行里直接改的整数，平时就是一段文字。上下方向键加减一，按住 Shift 加减十。 */
+function InlineNumber({
+  label,
+  value,
+  idle,
+  min,
+  max,
+  room = 4,
+  onStart,
+  onWrite,
+  className,
+}: {
+  label: string;
+  value: number;
+  /** 没有在改的时候显示的文字，不传就是数字本身。 */
+  idle?: string;
+  min: number;
+  max: number;
+  /** 数字左右各留多少像素。 */
+  room?: number;
+  onStart?: () => void;
+  onWrite: (value: number) => void;
+  className?: string;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed ?? idle ?? String(value);
+  const write = (next: number) => onWrite(Math.min(max, Math.max(min, next)));
+  return (
+    <span
+      // 按位数留宽度，看起来和普通文字一样。
+      style={{ width: `calc(${text.length}ch + ${room * 2}px)` }}
+      className={cn('cb-number', className)}
+    >
+      <input
+        type="text"
+        inputMode="numeric"
+        role="spinbutton"
+        autoComplete="off"
+        aria-label={label}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={value}
+        value={text}
+        onFocus={({ currentTarget }) => {
+          onStart?.();
+          setTyped(String(value));
+          requestAnimationFrame(() => currentTarget.select());
+        }}
+        onBlur={() => setTyped(null)}
+        onChange={({ target }) => {
+          const digits = target.value.replace(/\D/g, '').slice(0, String(max).length);
+          setTyped(digits);
+          if (digits && Number(digits) >= min) write(Number(digits));
+        }}
+        onKeyDown={(event) => {
+          // 回车只表示这一格填好了，不保存整条路由。
+          if (event.key === 'Enter') event.preventDefault();
+          const step = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+          if (!step) return;
+          event.preventDefault();
+          const next = Math.min(max, Math.max(min, (Number(typed) || value) + step * (event.shiftKey ? 10 : 1)));
+          setTyped(String(next));
+          write(next);
+        }}
+      />
+    </span>
   );
 }

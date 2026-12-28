@@ -1,32 +1,27 @@
 // @vitest-environment jsdom
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ApiError, type ApiRequestOptions } from '../../../../api';
 import { persistAuthSession } from '../../../../authSession';
 import { deferred } from '../../../../test-utils/deferred';
-import { subscribeDomains } from '@/app/domainResources';
+import { subscribeDomains, type DomainId } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
 import { I18nProvider } from '@/i18n';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
-import { site } from '@/testing/records';
-import { commandResult, commandWarnings, useResourceAction } from './resourceQueries';
+import { account, site } from '@/testing/records';
+import { commandResult, commandWarnings, failedItemsOf, runPicked, useResourceAction } from './resourceQueries';
 import { SiteEditor } from './SiteEditor';
+import { useConnectionActions } from './useConnectionActions';
+import { useConnectionSwitches } from './useConnectionSwitches';
 
 setupPageTests();
 
-function setup() {
+function setup(domain: DomainId = 'accounts') {
   const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
   const invalidated = vi.fn();
-  const unsubscribe = subscribeDomains(['accounts'], invalidated);
+  onTestFinished(subscribeDomains([domain], invalidated));
   const { result, unmount } = renderHook(() => useResourceAction(), { wrapper: I18nProvider });
-  return {
-    result,
-    success,
-    invalidated,
-    end: () => {
-      unsubscribe();
-      unmount();
-    },
-  };
+  return { result, success, invalidated, end: unmount };
 }
 
 describe('保存和批量操作的结果', () => {
@@ -42,7 +37,7 @@ describe('保存和批量操作的结果', () => {
     await act(async () => { await result.current.run(async () => batch, ['accounts']); });
     expect(server.requests('GET /api/tasks/:id').map(({ params }) => params.id).sort()).toEqual(['a', 'b']);
     expect(invalidated).toHaveBeenCalledTimes(2);
-    expect(success).toHaveBeenCalledExactlyOnceWith(batch.message);
+    expect(success).toHaveBeenCalledExactlyOnceWith(batch.message, undefined);
     expect(info).not.toHaveBeenCalled();
     expect(result.current.error).toBe('');
     end();
@@ -176,6 +171,203 @@ describe('保存和批量操作的结果', () => {
   });
 });
 
+describe('分批处理选中记录', () => {
+  function selection(
+    count: number,
+    request: (ids: number[], options: ApiRequestOptions) => Promise<unknown>,
+    atOnce?: number,
+    domain: DomainId = 'accounts',
+  ) {
+    const { result, success, invalidated, end: close } = setup(domain);
+    const picked = Array.from({ length: count }, (_, index) => ({ id: index + 1 }));
+    const drop = vi.fn();
+    const submit = () => runPicked(result.current, picked, {
+      nameOf: ({ id }) => `连接 ${id}`,
+      request,
+      atOnce,
+      domains: [domain],
+      message: '操作已完成',
+      drop,
+    });
+    return { picked, submit, drop, result, success, invalidated, close };
+  }
+
+  it.each([undefined, 501])('批量上限设为 %s 时，501 条先发 500 条，收到回执后再发最后一条，只刷新和提示一次', async (atOnce) => {
+    const first = deferred<void>();
+    const request = vi.fn(async (ids: number[]) => {
+      if (ids[0] === 1) await first.promise;
+      return { success: true, successIds: ids, failedItems: [] };
+    });
+    const { picked, submit, drop, invalidated, success } = selection(501, request, atOnce);
+    const ids = picked.map(({ id }) => id);
+    await act(async () => {
+      const pending = submit();
+      const sent = request.mock.calls.map(([part]) => part);
+      first.resolve();
+      expect(await pending).toEqual([]);
+      expect(sent).toEqual([ids.slice(0, 500)]);
+    });
+    expect(request.mock.calls.map(([part]) => part)).toEqual([ids.slice(0, 500), [501]]);
+    expect(drop).toHaveBeenCalledExactlyOnceWith(ids.map(String));
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(success).toHaveBeenCalledExactlyOnceWith('操作已完成', undefined);
+  });
+
+  it('漏报和明确失败的记录保留选中，成功与失败名单重叠时以失败为准', async () => {
+    const { submit, picked, drop, result, success } = selection(4, async () => ({
+      success: true, successIds: [1, 3, 4, 99], failedItems: [{ id: 3, message: '连接已被修改' }, { id: 4 }],
+    }));
+    await act(async () => { expect(await submit()).toEqual(picked.slice(1)); });
+    expect(drop).toHaveBeenCalledExactlyOnceWith(['1']);
+    expect(result.current.error).toBe('部分操作未完成：连接 2: 服务端未确认完成；连接 3: 连接已被修改；连接 4: 操作失败');
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it.each(['抛出异常', '返回失败'])('中间一批%s时停止发送，只取消之前已确认成功的选择', async (failure) => {
+    const request = vi.fn(async (ids: number[]) => {
+      if (ids[0] === 1) return { success: true, successIds: [1, 5], failedItems: [{ id: 2, message: '连接已失效' }] };
+      if (failure === '抛出异常') throw new Error('数据库正忙');
+      return { success: false, message: '数据库正忙' };
+    });
+    const { submit, picked, drop, invalidated, result, success } = selection(5, request, 2);
+    await act(async () => { expect(await submit()).toEqual(picked.slice(1)); });
+    expect(request.mock.calls.map(([ids]) => ids)).toEqual([[1, 2], [3, 4]]);
+    expect(drop).toHaveBeenCalledExactlyOnceWith(['1']);
+    expect(result.current.error).toContain('连接 2: 连接已失效');
+    expect(result.current.error).toContain('连接 3: 数据库正忙');
+    expect(result.current.error).toContain('连接 5: 前一批操作中断，尚未提交');
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it('一批缺少成功名单时保留整批，其他批仍按各自回执取消选择', async () => {
+    const { submit, picked, drop, result, success } = selection(3, async (ids) => ids.includes(2)
+      ? { success: true, failedItems: [{ id: 2, message: '连接已失效' }] }
+      : { success: true, successIds: ids, failedItems: [] }, 2);
+    await act(async () => { expect(await submit()).toEqual(picked.slice(0, 2)); });
+    expect(drop).toHaveBeenCalledExactlyOnceWith(['3']);
+    expect(result.current.error).toBe('部分操作未完成：连接 1: 服务端未确认完成；连接 2: 连接已失效');
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it('只读取失败明细的调用方不需要提供成功名单，缺少原因仍计为失败', () => {
+    expect(failedItemsOf({ success: true, failedItems: [{ id: 2 }] })).toEqual([{ id: 2, message: '操作失败' }]);
+  });
+
+  it('首批密钥回执到达后关闭面板，不发下一批，只刷新一次列表', async () => {
+    const first = deferred<unknown>();
+    const request = vi.fn(() => first.promise);
+    const { picked, submit, drop, close, invalidated, success } = selection(501, request, 500, 'downstreamKeys');
+    await act(async () => {
+      const pending = submit();
+      first.resolve({ success: true, successIds: picked.slice(0, 500).map(({ id }) => id) });
+      close();
+      expect(await pending).toBeUndefined();
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(drop).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { when: '首批成功', refreshes: 1 },
+    { when: '首批没有成功回执', unconfirmed: true, refreshes: 0 },
+    { when: '已切换会话', switchSession: true, refreshes: 0 },
+    { when: '错误也标记了已提交', error: new ApiError(409, '已提交', { committed: true }), refreshes: 1 },
+  ])('取消第二批密钥请求时，$when，刷新列表 $refreshes 次', async ({ unconfirmed, switchSession, error, refreshes }) => {
+    const started = deferred<AbortSignal>();
+    const second = deferred<unknown>();
+    const request = vi.fn(async (ids: number[], { signal }: ApiRequestOptions) => {
+      if (ids[0] === 1) return { success: true, successIds: unconfirmed ? [] : ids };
+      started.resolve(signal!);
+      return second.promise;
+    });
+    const { submit, drop, close, invalidated, success } = selection(501, request, 500, 'downstreamKeys');
+    await act(async () => {
+      const pending = submit();
+      const signal = await started.promise;
+      if (switchSession) persistAuthSession(undefined, 'another-session');
+      else close();
+      expect(signal.aborted).toBe(true);
+      second.reject(error ?? signal.reason);
+      expect(await pending).toBeUndefined();
+    });
+    expect(request.mock.calls.map(([ids]) => ids.length)).toEqual([500, 1]);
+    expect(invalidated).toHaveBeenCalledTimes(refreshes);
+    expect(drop).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+  });
+
+  it('等第一批时切换会话，即使收到成功回执也不再发送、取消选择或提示', async () => {
+    const first = deferred<unknown>();
+    const request = vi.fn(() => first.promise);
+    const { submit, drop, result, invalidated, success } = selection(2, request, 1);
+    await act(async () => {
+      const pending = submit();
+      expect(request).toHaveBeenCalledOnce();
+      persistAuthSession(undefined, 'another-session');
+      first.resolve({ success: true, successIds: [1] });
+      expect(await pending).toBeUndefined();
+    });
+    expect(request).toHaveBeenCalledOnce();
+    expect(drop).not.toHaveBeenCalled();
+    expect(invalidated).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    expect(result.current.error).toBe('');
+  });
+});
+
+describe('连接检测回执', () => {
+  const connections = ['主力', '备用'].map((displayName, index) => account({
+    id: index + 1,
+    displayName,
+    credentialMode: 'session',
+    capabilities: { canCheckin: false, canRefreshBalance: true, proxyOnly: false },
+  }));
+  const unhealthy = { accountId: 1, status: 'failed', state: 'unhealthy', message: '站点健康检查超时' };
+
+  function Check({ quota = false, batch = false }) {
+    const power = useConnectionSwitches(connections, { view: '' });
+    const { check } = useConnectionActions({ power, quota, onEdit: vi.fn(), onModels: vi.fn() });
+    return <button onClick={() => void check(batch ? connections : connections.slice(0, 1))}>开始检测</button>;
+  }
+
+  it.each([
+    { quota: false, reason: unhealthy.message },
+    { quota: true, reason: '授权已过期' },
+  ])('单条检测已完成但失败时仍刷新连接，并直接显示原因“$reason”', async ({ quota, reason }) => {
+    server.on({
+      'POST /api/accounts/health/refresh': { success: true, results: [unhealthy] },
+      'POST /api/oauth/connections/quota/refresh-batch': {
+        success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: reason }],
+      },
+    });
+    const invalidated = vi.fn();
+    onTestFinished(subscribeDomains(['accounts'], invalidated));
+    renderPage(<Check quota={quota} />);
+    fireEvent.click(screen.getByRole('button', { name: '开始检测' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(reason);
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/状态检测已完成|额度已刷新/)).toBeNull();
+  });
+
+  it('批量检测保留每个异常连接的名字和原因，包括需要重试的连接', async () => {
+    const changed = {
+      accountId: 2, status: 'skipped', reason: 'identity_changed', message: '连接或站点设置已变更，请重新刷新',
+    };
+    server.on({
+      'POST /api/accounts/health/refresh': ({ body }: { body: { accountId: number } }) => ({
+        success: true, results: [body.accountId === 1 ? unhealthy : changed],
+      }),
+    });
+    renderPage(<Check batch />);
+    fireEvent.click(screen.getByRole('button', { name: '开始检测' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(`部分操作未完成主力${unhealthy.message}备用${changed.message}`);
+    expect(screen.queryByText(/状态检测已完成/)).toBeNull();
+  });
+});
+
 describe('添加站点', () => {
   const fillUrl = () =>
     fireEvent.change(screen.getByLabelText(/^站点地址/), { target: { value: 'relay.example.test' } });
@@ -269,6 +461,10 @@ describe('添加站点', () => {
 });
 
 describe('编辑站点', () => {
+  beforeEach(() => {
+    server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/sites/:id/disabled-models': { models: [] } });
+  });
+
   it('回显原始内容保留设置，仅在保存时写入', async () => {
     server.on({ 'PUT /api/sites/:id': { success: true, id: 3 } });
     const closed = vi.fn();
@@ -299,6 +495,8 @@ describe('编辑站点', () => {
     const closed = vi.fn();
     const save = () => fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
     const { unmount } = renderPage(<SiteEditor value={site({ id: 3 })} onClose={closed} />);
+    expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('站点名称'), { target: { value: '更名' } });
     save();
     await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
     expect(server.writes()).toEqual(['PUT /api/sites/3']);

@@ -1,19 +1,24 @@
 import { http, HttpResponse } from 'msw';
+import { parseDistinctBatchIds } from '../../../../server/shared/numbers.js';
 import {
   isTokenRouteRegexPattern,
   matchesTokenRouteModelPattern,
   parseTokenRouteRegexPattern,
 } from '../../../../shared/tokenRoutePatterns.js';
+import type { RouteDraftPreview } from '../../../api';
+import { getAuthSession } from '../../../authSession';
 import { toPositiveInteger } from '../../../numberFormat';
-import { isRecord } from '../../../valueHelpers';
+import { asTrimmedString, isRecord } from '../../../valueHelpers';
 import { countUnread, listAnnouncements, listCheckins, listEvents } from './activity';
 import { listOauthConnections, oauthProviders, placeholderToken, tokenGroups } from './credentials';
 import type { DemoDataset, DemoScope } from './dataset';
 import { marketplace } from './fixtures/routes';
 import { listUsageLogs } from './fixtures/usage';
+import { previewRoute } from './routing';
 import {
   checkinPresets, clientOptions, databaseState, demoSettings, health, listTraces, monitorConfig, updateCenterStatus, webdavState,
 } from './system';
+import { demoBilling } from './traffic';
 import { downstreamKeyValue, keyOverview, keySummary, keyTrend, siteTrend } from './usageStats';
 
 export const DEMO_TOKEN = 'metapi-demo-session';
@@ -32,8 +37,10 @@ const paramsOf = (request: Request) => new URL(request.url).searchParams;
 const idOf = (value: unknown) => toPositiveInteger(Number(value)) ?? 0;
 const notFound = (message: string) => HttpResponse.json({ message }, { status: 404 });
 
-// 所有接口都只读合成数据；非 GET 请求统一拒绝，避免演示页面看起来保存成功。
-export function createDemoHandlers(dataset: DemoDataset, origin: string) {
+// 密钥批量操作只在当前演示会话的副本上模拟，其他写入仍然拒绝。
+export function createDemoHandlers(dataset: DemoDataset, origin: string, { live = false } = {}) {
+  /** 演示页面里不断有新的调用。总数和图表仍按打开页面时的数据算。 */
+  const recentLogs = () => (live ? [...dataset.arrivals(Date.now()), ...dataset.logs()] : dataset.logs());
   const at = (path: string) => `${origin}${path}`;
   const { clock } = dataset;
   const generatedAt = clock.iso(dataset.now);
@@ -41,7 +48,13 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
   const accountOf = (id: unknown) => dataset.accounts.find(item => item.id === idOf(id));
   // 站点与连接一一对应，编号相同。
   const siteModels = (id: unknown) => dataset.accountModels(idOf(id));
-  const keyOf = (id: unknown) => dataset.keys().find(item => item.id === idOf(id));
+  let copy: { generation: number; items: ReturnType<DemoDataset['keys']> } | undefined;
+  const keys = () => {
+    const { generation } = getAuthSession();
+    if (copy?.generation !== generation) copy = { generation, items: structuredClone(dataset.keys()) };
+    return copy.items;
+  };
+  const keyOf = (id: unknown) => keys().find(item => item.id === idOf(id));
   return [
     // 任意非空令牌都视为演示会话，响应不回显输入内容。
     http.get(at('/api/settings/auth/info'), ({ request }) => {
@@ -99,9 +112,73 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
     }),
     http.get(at('/api/models/token-candidates'), () => HttpResponse.json(dataset.tokenCandidates)),
 
-    http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: dataset.keys() })),
+    http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: keys() })),
+    http.post(at('/api/downstream-keys/batch'), async ({ request }) => {
+      // 读取请求正文时可能重新登录，只能写入收到请求时的副本。
+      const items = keys();
+      const body: unknown = await request.json().catch(() => null);
+      if (!isRecord(body)) return undefined;
+      const action = asTrimmedString(body.action);
+      if (!['enable', 'disable', 'delete', 'resetUsage', 'updateMetadata'].includes(action)) return undefined;
+      if (!Array.isArray(body.ids) || !body.ids.length || body.ids.some(id => !Number.isInteger(id) || id <= 0)) {
+        return HttpResponse.json({ success: false, message: '密钥 ID 列表无效，应为正整数数组' }, { status: 400 });
+      }
+      const groupOperation = asTrimmedString(body.groupOperation) || 'keep';
+      const tagOperation = asTrimmedString(body.tagOperation) || 'keep';
+      const group = asTrimmedString(body.groupName).slice(0, 64);
+      const tags = new Map<string, string>();
+      if (action === 'updateMetadata') {
+        if (!['keep', 'set', 'clear'].includes(groupOperation)) {
+          return HttpResponse.json({ success: false, message: '分组操作类型无效' }, { status: 400 });
+        }
+        if (!['keep', 'append'].includes(tagOperation)) {
+          return HttpResponse.json({ success: false, message: '标签操作类型无效' }, { status: 400 });
+        }
+        if (groupOperation === 'set' && !group) {
+          return HttpResponse.json({ success: false, message: '设置分组时必须填写分组名称' }, { status: 400 });
+        }
+        const values = Array.isArray(body.tags) ? body.tags : asTrimmedString(body.tags).split(/[\r\n,，]+/);
+        for (const value of values) {
+          const tag = asTrimmedString(value).slice(0, 32);
+          if (tag && !tags.has(tag.toLowerCase())) tags.set(tag.toLowerCase(), tag);
+          if (tags.size === 20) break;
+        }
+        if (tagOperation === 'append' && !tags.size) {
+          return HttpResponse.json({ success: false, message: '追加标签时至少填写一个标签' }, { status: 400 });
+        }
+      }
+      const successIds: number[] = [];
+      const failedItems: { id: number; message: string }[] = [];
+      for (const id of parseDistinctBatchIds(body.ids)) {
+        const index = items.findIndex(item => item.id === id);
+        const key = items[index];
+        if (!key) {
+          failedItems.push({ id, message: 'API key 不存在' });
+          continue;
+        }
+        if (action === 'delete') {
+          items.splice(index, 1);
+        } else {
+          if (action === 'resetUsage') {
+            key.usedCost = 0;
+            key.usedRequests = 0;
+          } else if (action === 'updateMetadata') {
+            if (groupOperation === 'set') key.groupName = group;
+            if (groupOperation === 'clear') key.groupName = null;
+            if (tagOperation === 'append') {
+              key.tags = [...new Map([...key.tags, ...tags.values()].map(tag => [tag.toLowerCase(), tag])).values()];
+            }
+          } else {
+            key.enabled = action === 'enable';
+          }
+          key.updatedAt = generatedAt;
+        }
+        successIds.push(id);
+      }
+      return HttpResponse.json({ success: true, successIds, failedItems });
+    }),
     http.get(at('/api/downstream-keys/summary'), ({ request }) =>
-      HttpResponse.json(keySummary(dataset.keys(), dataset.logs(), paramsOf(request), dataset.now))),
+      HttpResponse.json(keySummary(keys(), dataset.logs(), paramsOf(request), dataset.now))),
     http.get(at('/api/downstream-keys/:id/value'), ({ params }) => {
       const key = keyOf(params.id);
       return key ? HttpResponse.json(downstreamKeyValue(key)) : notFound('密钥不存在');
@@ -138,13 +215,13 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
       const params = paramsOf(request);
       // 筛选项单独读取。
       if (params.get('view') === 'meta') return HttpResponse.json({ clientOptions, sites: [] });
-      return HttpResponse.json(listUsageLogs(dataset.logs(), params, generatedAt));
+      return HttpResponse.json(listUsageLogs(recentLogs(), params, generatedAt));
     }),
     // 只接管数字 id；导出等其他子路径落到下方的未提供接口。
     http.get(at('/api/stats/proxy-logs/:id'), ({ params }) => {
       if (!/^\d+$/.test(String(params.id))) return undefined;
-      const row = dataset.logs().find(log => log.id === Number(params.id));
-      return row ? HttpResponse.json(row) : notFound('日志不存在');
+      const row = recentLogs().find(log => log.id === Number(params.id));
+      return row ? HttpResponse.json({ ...row, billingDetails: demoBilling(row) }) : notFound('日志不存在');
     }),
     http.get(at('/api/stats/proxy-debug/traces'), ({ request }) => HttpResponse.json(listTraces(dataset.traces(), paramsOf(request)))),
     http.get(at('/api/stats/proxy-debug/traces/:id'), ({ params }) => {
@@ -169,7 +246,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
       const route = dataset.routes.find(item => item.id === Number(params.id));
       return route ? HttpResponse.json(route.channels) : notFound('路由不存在');
     }),
-    // 决策预览只计算不落库，是演示模式唯一放行的 POST。
+    // 下面两个选路计算不会保存任何内容。
     http.post(at('/api/routes/decision/route-wide/batch'), async ({ request }) => {
       const body: unknown = await request.json().catch(() => null);
       const ids = isRecord(body) && Array.isArray(body.routeIds) ? body.routeIds : [];
@@ -177,6 +254,8 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string) {
         dataset.decisions[String(id)] ? [[String(id), dataset.decisions[String(id)]]] : []));
       return HttpResponse.json({ success: true, decisions });
     }),
+    http.post(at('/api/routes/preview'), async ({ request }) =>
+      HttpResponse.json(previewRoute(dataset, await request.json() as RouteDraftPreview))),
     http.get(at('/api/models/marketplace'), ({ request }) => {
       const query = paramsOf(request);
       const response = marketplace(dataset.models);

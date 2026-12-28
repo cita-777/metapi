@@ -1,6 +1,5 @@
 import type { DownstreamApiKeyTrendBucket } from "../../../../api";
 import type { LampItem, LampState } from "@/components/shared/Lamps";
-import { formatDateTimeMinuteLocal } from "../../../../domain/displayFormat";
 
 export type TrendRange = "24h" | "7d" | "all";
 
@@ -13,8 +12,9 @@ export interface TrendTotals {
 }
 
 export interface TrendSlot extends LampItem, TrendTotals {
-  /** 这一格从什么时候开始。 */
+  /** 这一格从什么时候开始，到什么时候为止（不含）。 */
   start: number;
+  end: number;
 }
 
 const HOUR = 3_600_000;
@@ -45,9 +45,57 @@ function slotState({ requests, failed }: TrendTotals): LampState {
   return failed > 0 ? "warn" : "on";
 }
 
-function dayLabel(at: number): string {
-  // 加两小时再取日期，夏令时切换后也不会写成前一天。
-  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" }).format(at + 2 * HOUR);
+const two = (value: number) => String(value).padStart(2, "0");
+
+/** 几号几点到几点，例如“12/27 09:00–15:00”。隔天的后面也写日期，正好到零点写 24:00。 */
+function hoursLabel(start: number, end: number): string {
+  const from = new Date(start);
+  const to = new Date(end);
+  const day = (date: Date) => `${date.getMonth() + 1}/${date.getDate()}`;
+  const time = (date: Date) => `${two(date.getHours())}:${two(date.getMinutes())}`;
+  const midnight = day(new Date(end - 1)) === day(from) && time(to) === "00:00";
+  const until = midnight ? "24:00" : day(to) === day(from) ? time(to) : `${day(to)} ${time(to)}`;
+  return `${day(from)} ${time(from)}–${until}`;
+}
+
+/** 哪一天，或者从哪天到哪天。跨年的两头都写年份。 */
+function daysLabel(start: number, end: number): string {
+  const from = new Date(start);
+  const to = new Date(end - 1);
+  const day = (date: Date) => `${date.getMonth() + 1}/${date.getDate()}`;
+  const full = (date: Date) => `${date.getFullYear()}/${day(date)}`;
+  if (from.toDateString() === to.toDateString()) return full(from);
+  return `${full(from)}–${from.getFullYear() === to.getFullYear() ? day(to) : full(to)}`;
+}
+
+/** 各格的起点和最后一格的终点。计数、标签和日志筛选共用同一组边界。 */
+function boundaries(range: TrendRange, now: number, first: number): number[] {
+  const today = new Date(now);
+  if (range !== "all") {
+    const count = range === "24h" ? 24 : 28;
+    // 按当前偏移取本地整点，保留夏令时回拨后第二个同名小时。24h 按实际经过的小时倒推。
+    const offset = today.getTimezoneOffset() * 60_000;
+    const hour = Math.floor((now - offset) / HOUR) * HOUR + offset;
+    // 7 天把服务端的小时桶按本地 0、6、12、18 点合并，跨夏令时的一格可以是 5 或 7 小时。
+    const block = Math.floor(today.getHours() / 6) * 6;
+    return Array.from({ length: count + 1 }, (_, index) => {
+      const steps = index - count + 1;
+      const at = range === "24h"
+        ? hour + steps * HOUR
+        : new Date(today.getFullYear(), today.getMonth(), today.getDate(), block + steps * 6).getTime();
+      // 滚动窗口可能还覆盖前一格里的桶，首格向前扩展，后续边界不变。
+      return index === 0 ? Math.min(first, at) : at;
+    });
+  }
+
+  // 用本地年月日计算相隔的日历天数。每格从本地零点开始，切换夏令时的那天可能只有 23 或多达 25 小时。
+  const dayNumber = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY;
+  const days = Math.max(1, dayNumber(today) - dayNumber(new Date(first)) + 1);
+  const width = Math.ceil(days / MAX_SLOTS);
+  const count = Math.ceil(days / width);
+  return Array.from({ length: count + 1 }, (_, index) =>
+    new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1 - (count - index) * width).getTime(),
+  );
 }
 
 /** 服务器不返回没有调用的时段，这里补齐，让灯柱的位置对应时间。 */
@@ -61,35 +109,21 @@ export function trendSlots(
     return Number.isFinite(time) ? [{ time, bucket }] : [];
   });
   if (rows.length === 0) return [];
-  const daily = range === "all";
-  // “全部”的时段从本地零点开始，其余从整点开始。
-  const end = daily ? new Date(now).setHours(24, 0, 0, 0) : Math.floor(now / HOUR) * HOUR + HOUR;
-  let width = range === "24h" ? HOUR : 6 * HOUR;
-  let count = range === "24h" ? 24 : 28;
-  if (daily) {
-    // reduce 而不是展开，记录很多时不会超出参数个数上限。
-    const first = rows.reduce((earliest, row) => Math.min(earliest, row.time), Infinity);
-    const days = Math.max(1, Math.round((end - first) / DAY));
-    width = Math.ceil(days / MAX_SLOTS) * DAY;
-    count = Math.ceil((days * DAY) / width);
-  }
-  const start = end - count * width;
-  // 夏令时切换后，本地零点会偏一小时。
-  const slack = daily ? 2 * HOUR : 0;
-  const slots = Array.from({ length: count }, () => NONE);
+  const first = rows.reduce((earliest, row) => Math.min(earliest, row.time), Infinity);
+  const edges = boundaries(range, now, first);
+  const slots = edges.slice(1).map((end, index) => ({ start: edges[index]!, end, totals: NONE }));
   for (const { time, bucket } of rows) {
-    // 刚过整点时，最早的一个时段会略早于窗口，算进第一格。
-    const index = Math.max(0, Math.min(count - 1, Math.floor((time - start + slack) / width)));
-    slots[index] = add(slots[index] ?? NONE, bucket);
+    const slot = slots.find(({ end }) => time < end) ?? slots.at(-1)!;
+    slot.totals = add(slot.totals, bucket);
   }
-  const peak = slots.reduce((most, slot) => Math.max(most, slot.requests), 0);
-  return slots.map((slot, index) => {
-    const at = start + index * width;
+  const peak = slots.reduce((most, { totals }) => Math.max(most, totals.requests), 0);
+  return slots.map(({ start, end, totals: slot }) => {
     return {
       ...slot,
-      id: String(at),
-      start: at,
-      name: daily ? dayLabel(at) : formatDateTimeMinuteLocal(new Date(at).toISOString()),
+      id: String(start),
+      start,
+      end,
+      name: range === "all" ? daysLabel(start, end) : hoursLabel(start, end),
       state: slotState(slot),
       status: slot.requests === 0 ? "没有调用" : `${slot.requests} 次请求${slot.failed > 0 ? `，${slot.failed} 次失败` : ""}`,
       level: peak > 0 ? slot.requests / peak : 0,

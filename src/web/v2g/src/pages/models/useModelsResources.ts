@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo } from 'react';
 import { api, type MarketplaceModel, type RouteSummary } from '../../../../api';
-import { getAuthSession } from '../../../../authSession';
-import { isAbortError } from '../../../../components/useAsyncResource';
-import { invalidateDomains, useDomainResource } from '@/app/domainResources';
-import { toast } from '@/components/ui/toast';
+import { useDomainResource } from '@/app/domainResources';
+import { useSwitches } from '@/components/shared/useSwitches';
 import { resolveBrand } from '@/lib/modelPresentation';
 import type { Model, Status } from '@/types';
+import { useI18n } from '../../../../i18n';
+import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
+import { connectionSwitch } from '../management/useConnectionSwitches';
+
+type MarketplaceAccount = MarketplaceModel['accounts'][number];
 
 export type ModelView = Model & { detail: MarketplaceModel };
 export type ModelConnection = {
@@ -18,14 +21,25 @@ export type ModelConnection = {
   status: Status;
   /** 凭据已失效，要先更新凭据才能启用。 */
   expired: boolean;
+  /** 站点停用时，连接启用了也不能用。 */
+  siteOff: boolean;
   latency: number | null;
   balance: number | null;
   available: boolean;
-  tokens: MarketplaceModel['accounts'][number]['tokens'];
+  tokens: MarketplaceAccount['tokens'];
 };
-type Access = { connections: ModelConnection[]; sites: Set<string>; activeCount: number };
+type Access = {
+  connections: ModelConnection[];
+  sites: Set<string>;
+  activeCount: number;
+  /** 归类用的：刚拨过开关的连接还按拨动之前算，换筛选之前模型留在原来的分段里。 */
+  usable: boolean;
+};
 
-export function projectModelsResources(
+const canServe = ({ available, siteStatus }: MarketplaceAccount, status?: string) =>
+  available === true && siteStatus === 'active' && status === 'active';
+
+export function projectModels(
   data: { marketplace: { models: MarketplaceModel[] }; routes: RouteSummary[] } | null,
 ) {
   const models: ModelView[] = (data?.marketplace.models ?? []).map((model) => {
@@ -49,38 +63,8 @@ export function projectModelsResources(
       detail: model,
     };
   });
-  const modelAccess = new Map<string, Access>();
-  const connections = new Map<string, ModelConnection>();
   const routesByModelId = new Map<string, RouteSummary[]>();
   for (const model of models) {
-    const offered: ModelConnection[] = model.detail.accounts.map((account) => ({
-      id: String(account.id),
-      name: account.username ?? `账号 ${account.id}`,
-      site: account.site,
-      siteId: String(account.siteId ?? ''),
-      platform: account.platform ?? '',
-      type: account.oauthProvider
-        ? 'OAuth'
-        : account.credentialMode === 'apikey'
-          ? 'API Key'
-          : '账号',
-      status: account.status === 'active' ? 'ok' : account.status === 'expired' ? 'error' : 'off',
-      expired: account.status === 'expired',
-      latency: account.latency,
-      balance: account.balance,
-      available:
-        account.available === true &&
-        account.siteStatus === 'active' &&
-        account.status === 'active',
-      tokens: account.tokens,
-    }));
-    offered.forEach((connection) => connections.set(connection.id, connection));
-    if (offered.length)
-      modelAccess.set(model.id, {
-        connections: offered,
-        sites: new Set(offered.map((connection) => connection.siteId)),
-        activeCount: offered.filter((connection) => connection.available).length,
-      });
     const ids = new Set(model.detail.routeIds ?? []);
     routesByModelId.set(
       model.id,
@@ -90,66 +74,90 @@ export function projectModelsResources(
   return {
     models,
     modelById: new Map(models.map((model) => [model.id, model])),
-    modelAccess,
     routesByModelId,
-    connections: [...connections.values()],
   };
 }
 
-export function useModelsResources() {
+/** 各个模型由哪些连接提供。同一个连接在每个模型里的延迟和令牌不同，启用状态是同一个。 */
+export function projectAccess(
+  models: readonly ModelView[],
+  accounts: readonly MarketplaceAccount[],
+  nameOf: ConnectionNamer,
+  placed: (account: MarketplaceAccount) => MarketplaceAccount = (account) => account,
+): Map<string, Access> {
+  const states = new Map(accounts.map((account) => [account.id, { now: account.status, was: placed(account).status }]));
+  const modelAccess = new Map<string, Access>();
+  for (const { id, detail } of models) {
+    if (detail.accounts.length === 0) continue;
+    const connections = detail.accounts.map((account): ModelConnection => {
+      const status = states.get(account.id)?.now;
+      return {
+        id: String(account.id),
+        name: nameOf(account.id, account.username),
+        site: account.site,
+        siteId: String(account.siteId ?? ''),
+        platform: account.platform ?? '',
+        type: account.oauthProvider
+          ? 'OAuth'
+          : account.credentialMode === 'apikey'
+            ? 'API Key'
+            : '账号',
+        status: status === 'active' ? 'ok' : status === 'expired' ? 'error' : 'off',
+        expired: status === 'expired',
+        siteOff: account.siteStatus === 'disabled',
+        latency: account.latency,
+        balance: account.balance,
+        available: canServe(account, status),
+        tokens: account.tokens,
+      };
+    });
+    modelAccess.set(id, {
+      connections,
+      sites: new Set(connections.map((connection) => connection.siteId)),
+      activeCount: connections.filter((connection) => connection.available).length,
+      usable: detail.accounts.some((account) => canServe(account, states.get(account.id)?.was)),
+    });
+  }
+  return modelAccess;
+}
+
+/** 提供模型的所有连接，同一个只算一次。 */
+export function accountsOf(models: readonly ModelView[]): MarketplaceAccount[] {
+  return [...new Map(models.flatMap(({ detail }) => detail.accounts).map((account) => [account.id, account])).values()];
+}
+
+/** `view` 是当前的筛选、排序和页码，`inspected` 是正在看详情的模型。 */
+export function useModelsResources({ view, inspected }: { view: string; inspected: string | null }) {
+  const { t } = useI18n();
   const resource = useDomainResource(
     ['models', 'accounts', 'routes', 'tokens', 'oauth', 'sites'],
     async (signal) => {
-      const [marketplace, routes] = await Promise.all([
+      const [marketplace, routes, connections] = await Promise.all([
         api.getModelsMarketplace(
           { scope: 'known', includePricing: true },
           { signal, timeoutMs: 45_000 },
         ),
         api.getRoutesSummary({ signal }),
+        readConnections({ signal }),
       ]);
-      return { marketplace, routes };
+      return { marketplace, routes, connections };
     },
   );
-  const projection = useMemo(() => projectModelsResources(resource.data), [resource.data]);
-  const mutations = useRef<AbortController | null>(null);
-  const [saving, setSaving] = useState(false);
-  useEffect(() => () => mutations.current?.abort(), []);
-  const toggleAccounts = useCallback(
-    async (ids: string[], enabled: boolean) => {
-      if (mutations.current || !ids.length) return;
-      const controller = new AbortController();
-      mutations.current = controller;
-      setSaving(true);
-      const session = getAuthSession();
-      try {
-        const result: {
-          success: boolean;
-          successIds: number[];
-          failedItems: Array<{ id: number; message: string }>;
-        } = await api.batchUpdateAccounts(
-          { ids: ids.map(Number), action: enabled ? 'enable' : 'disable' },
-          { signal: controller.signal },
-        );
-        invalidateDomains(['accounts', 'models', 'routes', 'tokens', 'oauth'], session);
-        await resource.reload({ silent: true });
-        if (result.failedItems.length) {
-          toast.error(
-            `已完成 ${result.successIds.length} 项；失败：${result.failedItems.map((item) => `${item.id}: ${item.message}`).join('；')}`,
-          );
-          return;
-        }
-        toast.success(enabled ? '连接已启用' : '连接已停用');
-      } catch (error) {
-        if (!controller.signal.aborted && !isAbortError(error))
-          toast.error(error instanceof Error ? error : '账号状态更新失败');
-      } finally {
-        if (!controller.signal.aborted) setSaving(false);
-        mutations.current = null;
-      }
-    },
-    [resource.reload],
+  const projection = useMemo(() => projectModels(resource.data), [resource.data]);
+  const accounts = useMemo(() => accountsOf(projection.models), [projection]);
+  const nameOf = useMemo(() => connectionNamer(resource.data?.connections ?? [], t), [resource.data, t]);
+  const power = useSwitches<MarketplaceAccount>({
+    ...connectionSwitch,
+    rows: accounts,
+    nameOf: ({ id, username }) => nameOf(id, username),
+    view,
+    drawer: inspected ?? '',
+  });
+  const modelAccess = useMemo(
+    () => projectAccess(projection.models, power.rows, nameOf, power.placed),
+    [projection, power.rows, nameOf, power.placed],
   );
-  return { ...projection, resource, saving, toggleAccounts };
+  return { ...projection, modelAccess, resource, power };
 }
 
 export type ModelsResources = ReturnType<typeof useModelsResources>;

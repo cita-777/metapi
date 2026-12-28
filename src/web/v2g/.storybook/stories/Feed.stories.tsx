@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { MemoryRouter } from 'react-router-dom';
 import { Feed, useFeedState } from '@/components/shared/Feed';
 import { LineLamp } from '@/components/shared/Lamps';
 import { LedgerRow } from '@/components/shared/Ledger';
@@ -12,6 +13,7 @@ const meta = {
   title: 'v2g/分页记录',
   component: Records,
   argTypes: { scenario: { control: false } },
+  decorators: [(Story) => <MemoryRouter><Story /></MemoryRouter>],
 } satisfies Meta<typeof Records>;
 
 export default meta;

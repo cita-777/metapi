@@ -14,8 +14,7 @@ import {
   useReducedMotion,
   useTransform,
 } from "motion/react";
-import { ArrowUp, Info } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Info } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { formatCompactNumber, formatInteger } from '../../../../domain/displayFormat';
 import { cn } from "@/lib/utils";
@@ -28,7 +27,6 @@ import { useI18n } from '../../../../i18n';
 
 export type CorbelPalette = "mono" | "pastel" | "ocean" | "sage";
 export type CorbelTheme = "light" | "dark";
-export type CorbelTileTone = "sky" | "mint" | "lemon" | "coral";
 
 /** 动效曲线：迅速到达、从容落位，无过冲回弹 */
 export const CORBEL_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -96,28 +94,6 @@ export function CorbelCount({
   }, [safeValue, duration, delay, reduce, mv]);
 
   return <motion.span translate="no" className={className}>{text}</motion.span>;
-}
-
-/** 与前一时段相比的变化比例（正增绿、负降红、零值中性） */
-export function CorbelDelta({ value }: { value: number }) {
-  const isNeutral = Math.abs(value) < 0.0005;
-  const isDown = !isNeutral && value < 0;
-  return (
-    <span
-      className={cn(
-        "cb-delta",
-        isNeutral ? "is-neutral px-2" : isDown ? "is-down" : undefined,
-      )}
-    >
-      {!isNeutral && (
-        <ArrowUp size={12} strokeWidth={2.4} aria-hidden="true" />
-      )}
-      {!isNeutral && (
-        <span className="sr-only">{isDown ? "下降 " : "上升 "}</span>
-      )}
-      {isNeutral ? "持平" : `${Math.abs(value * 100).toFixed(1)}%`}
-    </span>
-  );
 }
 
 /** 说明图标。悬停、点按和键盘都能打开，手机上没有悬停也能看。 */
@@ -255,50 +231,58 @@ export function CorbelSegmented<T extends string>({
   );
 }
 
-/** 字符遮罩升起标题（中英文通用） */
+/** 字符遮罩升起标题（中英文通用）。标题换了以后，只有不一样的字重新升起。 */
+/** 能换行的小段：英文整词一段，中文一个字一段。 */
+const WORD = /(\p{Script=Han}|[^\s\p{Script=Han}]+)(\s*)/gu;
+
 export function CorbelRiseTitle({
   text,
   className,
+  delay = 0,
+  live = false,
 }: {
   text: string;
   className?: string;
+  /** 晚几秒再升起。很快就会换掉的标题不必先出现一次。 */
+  delay?: number;
+  /** 标题说的是现在的情况，变了要念出来。 */
+  live?: boolean;
 }) {
   const { t } = useI18n();
   const title = t(text);
-  const chars = [...title];
   return (
     <h1
-      aria-label={title}
       translate="no"
       className={cn(
         "text-2xl font-semibold leading-[1.16] tracking-[-0.025em] text-[var(--cb-text)] sm:text-title",
         className,
       )}
     >
-      <span aria-hidden="true" className="inline-flex flex-wrap items-baseline">
-        {chars.map((ch, idx) =>
-          ch === " " ? (
-            <span key={idx} className="w-[0.28em]" />
-          ) : (
-            <span
-              key={idx}
-              className="-mb-[0.12em] inline-block overflow-hidden pb-[0.12em] align-top"
-            >
-              <motion.span
-                className="inline-block"
-                initial={{ y: "105%" }}
-                animate={{ y: 0 }}
-                transition={{
-                  duration: 0.5,
-                  ease: CORBEL_EXPO,
-                  delay: Math.min(idx, 18) * 0.014,
-                }}
+      <span className="sr-only" aria-live={live ? "polite" : undefined}>{title}</span>
+      <span aria-hidden="true" className="inline-flex flex-wrap items-baseline tabular-nums">
+        {[...title.matchAll(WORD)].map(({ 1: word, 2: space, index = 0 }, order) => (
+          <span key={order} className={cn("inline-flex", space && "pr-[0.28em]")}>
+            {[...word].map((ch, at) => (
+              <span
+                key={`${at}${ch}`}
+                className="-mb-[0.12em] inline-block overflow-hidden pb-[0.12em] align-top"
               >
-                {ch}
-              </motion.span>
-            </span>
-          ),
-        )}
+                <motion.span
+                  className="inline-block"
+                  initial={{ y: "105%" }}
+                  animate={{ y: 0 }}
+                  transition={{
+                    duration: 0.5,
+                    ease: CORBEL_EXPO,
+                    delay: delay + Math.min(index + at, 18) * 0.014,
+                  }}
+                >
+                  {ch}
+                </motion.span>
+              </span>
+            ))}
+          </span>
+        ))}
       </span>
     </h1>
   );
@@ -333,83 +317,5 @@ export function CorbelLand({
     >
       {children}
     </Comp>
-  );
-}
-
-/** 四色核心指标瓦片。整块可点，进入对应页面；内部微型图由 Liquid Charts 驱动。 */
-export function CorbelKpiTile({
-  index,
-  tone,
-  label,
-  to,
-  value,
-  format,
-  exact,
-  delta,
-  note,
-  children,
-}: {
-  index: number;
-  tone: CorbelTileTone;
-  label: string;
-  to: string;
-  value: number;
-  format: (n: number) => string;
-  /** 悬停时显示的完整数值。 */
-  exact?: string;
-  /** 和前一天相比的涨跌幅。 */
-  delta?: number;
-  note?: string;
-  children?: ReactNode;
-}) {
-  return (
-    <motion.article
-      className={cn(
-        "cb-tile relative grid min-w-0 grid-cols-1 content-between gap-3 px-5 py-[18px] max-sm:gap-2 max-sm:p-3.5",
-        `cb-${tone}`,
-      )}
-      initial={{ opacity: 0, y: 14 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{
-        duration: 0.58,
-        ease: CORBEL_CALM,
-        delay: 0.16 + index * 0.07,
-      }}
-      whileHover={{ y: -3, transition: { duration: 0.4, ease: CORBEL_CALM } }}
-    >
-      <h2 className="cb-muted text-control font-semibold">
-        <Link
-          to={to}
-          title={exact}
-          className="outline-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
-        >
-          {label}
-        </Link>
-      </h2>
-      <div className="flex items-end justify-between gap-2.5">
-        <div className="grid min-w-min flex-1 gap-2">
-          <p className="whitespace-nowrap text-2xl font-semibold leading-[1.1] tracking-[-0.025em] max-sm:text-xl">
-            <CorbelCount
-              value={value}
-              format={format}
-              duration={1.15}
-              delay={0.28}
-            />
-          </p>
-          <p className="cb-faint flex min-h-[22px] flex-wrap items-center gap-1.5 text-xs leading-relaxed">
-            {delta !== undefined && (
-              <span title="比前一天">
-                <span className="sr-only">比前一天</span>
-                <CorbelDelta value={delta} />
-              </span>
-            )}
-            {note}
-          </p>
-        </div>
-        <div className="flex h-14 w-[96px] min-w-0 shrink items-center justify-end overflow-hidden max-sm:hidden [&>*]:min-w-0 [&>*]:w-full">
-          {children}
-        </div>
-      </div>
-    </motion.article>
   );
 }

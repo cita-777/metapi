@@ -2,7 +2,7 @@
   "tracked_debt": {
     "escape-hatch-ratchet": 163,
     "test-no-fixed-sleep": 11,
-    "web-test-no-react-test-renderer": 89,
+    "web-test-no-react-test-renderer": 87,
     "web-test-no-style-assertion": 29
   },
   "allowlistedFiles": {
@@ -105,9 +105,7 @@
       "src/web/pages/tokens.redirect.test.tsx",
       "src/web/v2g/src/app/domainResources.test.tsx",
       "src/web/v2g/src/app/useAdminSession.test.tsx",
-      "src/web/v2g/src/pages/management/ConnectionEditor.test.tsx",
       "src/web/v2g/src/pages/management/OAuthAuthorization.test.tsx",
-      "src/web/v2g/src/pages/management/TokenEditor.test.tsx",
       "src/web/v2g/src/pages/operations/operations.test.tsx"
     ],
     "web-test-no-style-assertion": [

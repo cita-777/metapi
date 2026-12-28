@@ -1,39 +1,40 @@
 import { useI18n } from "@/i18n";
-import { lazy, Suspense, useEffect, useState } from "react";
-import { ChartNoAxesColumn, Pencil, Power, RotateCcw, ScrollText, Trash2 } from "lucide-react";
+import { lazy, useState } from "react";
+import { ChartNoAxesColumn, Power, RotateCcw, ScrollText, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { useSidebar } from "@/components/ui/sidebar";
+import { useFilters } from "@/components/shared/address";
+import { Drawers } from "@/components/shared/Drawers";
 import { FacetFilter } from "@/components/shared/FacetFilter";
 import { useSearchable } from "@/components/shared/useSearchable";
+import { inTurn } from "@/components/shared/inTurn";
 import { TileWall } from "@/components/shared/Ledger";
 import type { RowAction } from "@/components/shared/RowMenu";
+import { flipPicked, useSwitches } from "@/components/shared/useSwitches";
 import {
   ConfirmButton,
   PageHeading,
   CreateButton,
   EmptyMessage,
-  copyText,
   listStatus,
 } from "@/components/shared/ManagementUi";
 import {
   api,
+  readKeyValue,
+  runPicked,
   useDownstreamKeys,
   useResourceAction,
   type ManagementDownstreamKey,
 } from "./management/resourceQueries";
-import { KeyCard, keyProblem } from "./management/KeyCard";
+import { KeyCard } from "./management/KeyCard";
+import { KEY_DOMAINS, keyProblem, keySwitch } from "./management/keyState";
 import { ResourceFeedback } from "./management/ResourceFeedback";
 import type { KeyUsageTarget } from "./management/KeyUsage";
 import { useEditorParams } from "./management/useEditorParams";
 const KeyEditor = lazy(() =>
   import("./management/KeyEditor").then((module) => ({
     default: module.KeyEditor,
-  })),
-);
-const KeyStats = lazy(() =>
-  import("./management/KeyStats").then((module) => ({
-    default: module.KeyStats,
   })),
 );
 const KeyMetadata = lazy(() =>
@@ -47,78 +48,75 @@ const KeyUsage = lazy(() =>
   })),
 );
 
-type View = "all" | "attention" | "disabled";
+const FILTERS = {
+  view: ["all", "attention", "disabled"],
+  // 没有分组的写成空字符串，和“没有筛选”分开。
+  group: null,
+  tag: null,
+} as const;
+type View = (typeof FILTERS.view)[number];
+
+/** 还没读到数据时用同一个空数组，开关按它换没换来判断有没有读到新的。 */
+const NO_KEYS: ManagementDownstreamKey[] = [];
+
+const inView: Record<View, (key: ManagementDownstreamKey) => boolean> = {
+  all: () => true,
+  attention: (key) => key.enabled && keyProblem(key) !== "",
+  disabled: (key) => !key.enabled,
+};
 
 export default function KeysPage() {
   const { t } = useI18n();
   const { isNarrow } = useSidebar();
   const resource = useDownstreamKeys();
-  const action = useResourceAction();
-  const { params, target, open, close } = useEditorParams(
-    resource.data ?? undefined,
-    ["edit", "focusKeyId"],
+  const action = useResourceAction({ floating: true });
+  const filters = useFilters(FILTERS);
+  const { view, group, tag } = filters.values;
+  const power = useSwitches<ManagementDownstreamKey>({
+    ...keySwitch,
+    rows: resource.data ?? NO_KEYS,
+    view: filters.place,
+  });
+  const all = power.rows;
+  const { target, open, create, close } = useEditorParams(
+    resource.data ? all : undefined,
+    ["edit", "focusKeyId", "stats"],
   );
-  useEffect(() => {
-    if (target !== undefined) action.clearError();
-  }, [target, action.clearError]);
+  // 里面有完整的密钥，只留在内存里，不能写进地址。
   const [usage, setUsage] = useState<KeyUsageTarget | null>(null);
-  const [view, setView] = useState<View>("all");
-  const [group, setGroup] = useState<string | null>(null);
-  const [tag, setTag] = useState<string | null>(null);
-  const [stats, setStats] = useState<ManagementDownstreamKey | null>(null);
-  const [metadata, setMetadata] = useState<{ ids: number[]; clear: () => void } | null>(null);
-  const all = resource.data ?? [];
+  const [metadata, setMetadata] = useState<{
+    keys: readonly ManagementDownstreamKey[];
+    drop: (ids: readonly string[]) => void;
+  } | null>(null);
   const groups = [...new Set(all.map((key) => key.groupName ?? ""))].sort();
   const tags = [...new Set(all.flatMap((key) => key.tags))].sort();
-  const narrowed = group !== null || tag !== null;
-  const searchable = useSearchable(resource.data?.length, narrowed);
-  // 停用的密钥排在最后。
+  const searchable = useSearchable(resource.data?.length, filters.narrowed);
+  // 停用的密钥排在最后。刚拨过的留在原处，换筛选以后才重新归位。
   const keys = all
     .filter(
       (key) =>
         (group === null || (key.groupName ?? "") === group) &&
         (tag === null || key.tags.includes(tag)),
     )
-    .sort((a, b) => Number(b.enabled) - Number(a.enabled));
-  const views: Record<View, ManagementDownstreamKey[]> = {
-    all: keys,
-    attention: keys.filter((key) => key.enabled && keyProblem(key)),
-    disabled: keys.filter((key) => !key.enabled),
-  };
-  const rows = views[view].map((key) => ({ id: String(key.id), key }));
+    .sort((a, b) => Number(power.placed(b).enabled) - Number(power.placed(a).enabled));
+  const countOf = (id: View) => keys.filter((key) => inView[id](key)).length;
+  const rows = keys
+    .filter((key) => inView[view](power.placed(key)))
+    .map((key) => ({ id: String(key.id), key }));
   const status = listStatus(resource);
   const empty = status === "ready" && all.length === 0;
-  const showUsage = (name: string, apiKey: string) =>
-    setUsage({ name, apiKey, title: "调用方法" });
-  const readKey = async (id: number) =>
-    (
-      await action.run(
-        (options) => api.getDownstreamKeyValue(id, options),
-        [],
-        "",
-      )
-    )?.key;
-  const toggle = (key: ManagementDownstreamKey, enabled: boolean) => {
-    void action.run(
-      (options) => api.updateManagementDownstreamKey(key.id, { enabled }, options),
-      ["downstreamKeys", "routes"],
-      enabled ? "密钥已启用" : "密钥已停用",
-    );
-  };
   const menuOf = (key: ManagementDownstreamKey): RowAction[] => [
     ...(isNarrow
       ? [
           {
             label: key.enabled ? "停用" : "启用",
             icon: <Power />,
-            disabled: action.busy,
-            onSelect: () => toggle(key, !key.enabled),
+            onSelect: () => void power.set(key, !key.enabled),
           },
         ]
       : []),
-    { label: "用量统计", icon: <ChartNoAxesColumn />, onSelect: () => setStats(key) },
+    { label: "用量与设置", icon: <ChartNoAxesColumn />, onSelect: () => open(key) },
     { label: "使用日志", icon: <ScrollText />, to: `/logs?keyId=${key.id}` },
-    { label: "编辑", icon: <Pencil />, onSelect: () => open(key) },
     ...(key.usedCost > 0 || key.usedRequests > 0
       ? [
           {
@@ -136,7 +134,7 @@ export default function KeysPage() {
             },
             onSelect: () => {
               void action.run(
-                (options) => api.resetManagementDownstreamKeyUsage(key.id, options),
+                (options) => inTurn(() => api.resetManagementDownstreamKeyUsage(key.id, options)),
                 ["downstreamKeys"],
                 "用量已重置",
               );
@@ -159,8 +157,8 @@ export default function KeysPage() {
       },
       onSelect: () => {
         void action.run(
-          (options) => api.deleteDownstreamApiKey(key.id, options),
-          ["downstreamKeys", "routes"],
+          (options) => inTurn(() => api.deleteDownstreamApiKey(key.id, options)),
+          KEY_DOMAINS,
           "密钥已删除",
         );
       },
@@ -173,13 +171,12 @@ export default function KeysPage() {
         count={resource.data?.length}
         action={
           !empty && (
-            <CreateButton onClick={() => open(null)}>创建密钥</CreateButton>
+            <CreateButton onClick={() => create()}>创建密钥</CreateButton>
           )
         }
       />
       <ResourceFeedback
-        error={resource.error ?? action.error}
-        notice={action.notice}
+        error={resource.error}
         retry={() => {
           void resource.reload();
         }}
@@ -187,15 +184,9 @@ export default function KeysPage() {
       <TileWall
         label="密钥"
         rows={rows}
-        initialQuery={params.get("q") ?? ""}
         status={status}
-        hasFilters={view !== "all" || narrowed}
-        resetKey={[group, tag].join()}
-        onClearFilters={() => {
-          setView("all");
-          setGroup(null);
-          setTag(null);
-        }}
+        hasFilters={filters.narrowed}
+        onClearFilters={filters.clear}
         filters={
           searchable && (
             <FacetFilter
@@ -204,7 +195,7 @@ export default function KeysPage() {
                   id: "group",
                   label: "分组",
                   value: group,
-                  onChange: setGroup,
+                  onChange: filters.setter("group"),
                   items: groups.map((name) =>
                     name ? { key: name, label: name, translate: false } : { key: name, label: "未分组" },
                   ),
@@ -213,7 +204,7 @@ export default function KeysPage() {
                   id: "tag",
                   label: "标签",
                   value: tag,
-                  onChange: setTag,
+                  onChange: filters.setter("tag"),
                   items: tags.map((name) => ({ key: name, label: name, translate: false })),
                 },
               ]}
@@ -223,7 +214,7 @@ export default function KeysPage() {
         empty={
           <EmptyMessage
             title="还没有下游密钥"
-            action={<Button onClick={() => open(null)}>创建密钥</Button>}
+            action={<Button onClick={() => create()}>创建密钥</Button>}
           >
             创建后填进你的应用就能调用
           </EmptyMessage>
@@ -235,52 +226,34 @@ export default function KeysPage() {
         views={{
           label: "密钥状态",
           value: view,
-          onChange: setView,
+          onChange: filters.setter("view"),
           items: [
-            { id: "all", label: "全部", count: views.all.length },
-            { id: "attention", label: "需要处理", count: views.attention.length },
-            { id: "disabled", label: "已停用", count: views.disabled.length },
+            { id: "all", label: "全部", count: countOf("all") },
+            { id: "attention", label: "需要处理", count: countOf("attention") },
+            { id: "disabled", label: "已停用", count: countOf("disabled") },
           ],
         }}
-        batch={(ids, clear) => {
-          const update = (
-            kind: "enable" | "disable" | "resetUsage" | "delete",
-            message: string,
-          ) => {
-            void action.run(
-              (options) =>
-                api.batchDownstreamApiKeys(
-                  { ids: ids.map(Number), action: kind },
-                  options,
-                ),
-              ["downstreamKeys", "routes"],
+        batch={(ids, drop) => {
+          const picked = all.filter((key) => ids.includes(String(key.id)));
+          const setEnabled = (enabled: boolean) =>
+            void flipPicked(power, picked, enabled, (count) => `${count} 把密钥`, drop);
+          const update = (kind: "resetUsage" | "delete", message: string) =>
+            void runPicked(action, picked, {
+              nameOf: keySwitch.nameOf,
+              request: (chosen, options) => api.batchDownstreamApiKeys({ ids: chosen, action: kind }, options),
+              domains: KEY_DOMAINS,
               message,
-            );
-          };
+              drop,
+            });
           return (
             <>
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={action.busy}
-                onClick={() => update("enable", "密钥已启用")}
-              >
+              <Button size="xs" variant="ghost" onClick={() => setEnabled(true)}>
                 启用
               </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={action.busy}
-                onClick={() => update("disable", "密钥已停用")}
-              >
+              <Button size="xs" variant="ghost" onClick={() => setEnabled(false)}>
                 停用
               </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={action.busy}
-                onClick={() => setMetadata({ ids: ids.map(Number), clear })}
-              >
+              <Button size="xs" variant="ghost" onClick={() => setMetadata({ keys: picked, drop })}>
                 分组和标签
               </Button>
               <ConfirmButton
@@ -308,43 +281,35 @@ export default function KeysPage() {
             </>
           );
         }}
+        openId={target?.id}
         tile={({ key }, slot) => (
           <KeyCard
             value={key}
             slot={slot}
-            busy={action.busy}
             menu={menuOf(key)}
+            failure={power.failure(key)}
+            readKey={() => readKeyValue(key.id)}
             onOpen={() => open(key)}
-            onCopy={() => {
-              void readKey(key.id).then(async (value) => {
-                // 浏览器不允许写剪贴板时，打开弹窗显示完整密钥，可以手动复制。
-                if (value && !(await copyText(value, "密钥已复制")))
-                  showUsage(key.name, value);
-              });
-            }}
-            onUsage={() => {
-              void readKey(key.id).then((value) => {
-                if (value) showUsage(key.name, value);
-              });
-            }}
+            onUsage={(apiKey) => setUsage({ name: key.name, title: "调用方法", apiKey, saved: key })}
             control={
               <Switch
                 size="sm"
                 className="max-md:hidden"
                 aria-label={`启用密钥 ${key.name}`}
-                checked={key.enabled}
-                disabled={action.busy}
-                onCheckedChange={(enabled) => toggle(key, enabled)}
+                {...power.propsOf(key)}
               />
             }
           />
         )}
       />
-      <Suspense fallback={null}>
+      <Drawers>
         {target !== undefined && (target !== null || resource.data !== null || resource.error !== null) && (
           <KeyEditor
             key={target?.id ?? "create"}
             value={target ?? undefined}
+            live={target ? (all.find(({ id }) => id === target.id) ?? target) : undefined}
+            readKey={target ? () => readKeyValue(target.id) : undefined}
+            onUsage={(apiKey) => target && setUsage({ name: target.name, title: "调用方法", apiKey, saved: target })}
             defaultName={resource.data?.length === 0 ? t("默认密钥") : undefined}
             groups={groups.filter(Boolean)}
             tags={tags}
@@ -352,21 +317,18 @@ export default function KeysPage() {
             onKeySaved={setUsage}
           />
         )}
-        {stats && <KeyStats value={stats} onClose={() => setStats(null)} />}
         {metadata && (
           <KeyMetadata
-            ids={metadata.ids}
+            keys={metadata.keys}
             groups={groups.filter(Boolean)}
             tags={tags}
+            drop={metadata.drop}
             onClose={() => setMetadata(null)}
-            onSaved={() => {
-              metadata.clear();
-              setMetadata(null);
-            }}
+            onLeft={(left) => setMetadata({ ...metadata, keys: left })}
           />
         )}
         {usage && <KeyUsage {...usage} onClose={() => setUsage(null)} />}
-      </Suspense>
+      </Drawers>
     </div>
   );
 }

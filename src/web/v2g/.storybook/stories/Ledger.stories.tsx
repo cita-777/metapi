@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Trash2 } from 'lucide-react';
+import { MemoryRouter } from 'react-router-dom';
 import { Ledger } from '@/components/shared/Ledger';
 import { EmptyMessage } from '@/components/shared/ManagementUi';
 import { Money } from '@/components/shared/Money';
@@ -14,6 +15,7 @@ const meta = {
   title: 'v2g/列表',
   component: Records,
   argTypes: { scenario: { control: false } },
+  decorators: [(Story) => <MemoryRouter><Story /></MemoryRouter>],
 } satisfies Meta<typeof Records>;
 
 export default meta;
@@ -28,7 +30,6 @@ function Records({ scenario }: { scenario: Scenario }) {
     <Ledger
       label="记录"
       rows={rows}
-      twoColumns={scenario === 'LongText'}
       searchText={(row) => row.route}
       views={{
         label: '状态',

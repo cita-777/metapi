@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { CloudUpload } from 'lucide-react';
+import { Drawers } from '@/components/shared/Drawers';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { LampStatus } from '@/components/shared/Lamps';
 import { Choice, ConfirmButton, Editor, Field, Toggle } from '@/components/shared/ManagementUi';
@@ -49,7 +50,7 @@ export function WebdavCard({
 }) {
   const action = useOperationsAction();
   const [editing, setEditing] = useState(false);
-  const editor = editing && <WebdavEditor config={config} onClose={() => setEditing(false)} />;
+  const editor = <Drawers>{editing && <WebdavEditor config={config} onClose={() => setEditing(false)} />}</Drawers>;
   // 上传和恢复都会更新这个时间，所以不写成“上传”。
   const synced = state.lastSyncAt && (
     <>
@@ -82,9 +83,9 @@ export function WebdavCard({
         aria-hidden="true"
         className="size-6 shrink-0"
         strokeWidth={1.75}
-        data-dim={config.enabled ? undefined : ''}
+        data-dim={!config.enabled}
       />
-      <div className="min-w-0 flex-1 basis-56" data-dim={config.enabled ? undefined : ''}>
+      <div className="min-w-0 flex-1 basis-56" data-dim={!config.enabled}>
         <h2 className="text-base font-semibold">WebDAV 备份</h2>
         <p className="cb-muted mt-1 flex flex-wrap gap-x-3 text-xs leading-relaxed break-words">
           <span className="min-w-0">

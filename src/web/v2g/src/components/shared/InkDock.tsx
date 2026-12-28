@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { cn } from '@/lib/utils';
 import { ErrorText } from './ErrorText';
 
@@ -8,6 +8,7 @@ export function InkDock({
   start,
   end,
   alert,
+  returnTo,
   className,
   children,
 }: {
@@ -18,11 +19,25 @@ export function InkDock({
   end?: ReactNode;
   /** 操作失败的原因，显示在操作条上方。 */
   alert?: ReactNode | Error | null;
+  /** 操作条收起时，原来在里面的焦点回到这里。 */
+  returnTo?: RefObject<HTMLElement | null>;
   className?: string;
   children: ReactNode;
 }) {
+  const dock = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const { current } = dock;
+    return () => {
+      const back = returnTo?.current;
+      if (!back || !current?.contains(document.activeElement)) return;
+      // 页面停在原处，不滚回去找那个按钮。用键盘时要看得见焦点在哪，才滚过去。
+      back.focus({ preventScroll: true });
+      if (back.matches(':focus-visible')) back.scrollIntoView?.({ block: 'nearest' });
+    };
+  }, [returnTo]);
   return (
     <div
+      ref={dock}
       className={cn(
         'pointer-events-none sticky bottom-5 z-20 mt-4 flex flex-col items-center gap-2',
         className,

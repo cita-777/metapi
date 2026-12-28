@@ -88,13 +88,6 @@ export function siteTrend(logs: readonly InsightLog[], days: number, clock: Demo
     }));
 }
 
-/** 第 round 轮、第 entity 个连接的日志用的是哪把密钥。没有密钥的是用全局令牌调用的。 */
-export function logKeyId(entity: number, round: number): number | null {
-  if (entity < 3) return round % 3 === 0 ? 2 : 1;
-  if (entity < 6) return 3;
-  return round % 2 === 0 ? 4 : null;
-}
-
 const placeholderKey = (id: number) => `sk-demo-placeholder-key-000${id}`;
 const maskKey = (value: string) => `${value.slice(0, 4)}****${value.slice(-4)}`;
 

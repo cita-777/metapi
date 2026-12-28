@@ -23,6 +23,7 @@ import {
 } from './runtime.js';
 import { getDesktopTrayIconPath } from './iconAssets.js';
 import { attachDesktopNavigationGuard, createSafeOpenExternal } from './navigationGuard.js';
+import { attachDesktopUnloadGuard } from './unloadGuard.js';
 
 const { autoUpdater } = electronUpdater;
 
@@ -171,6 +172,16 @@ async function createMainWindow() {
       event.preventDefault();
       mainWindow?.hide();
     }
+  });
+
+  attachDesktopUnloadGuard({
+    webContents: mainWindow.webContents,
+    showMessageBoxSync: (options) => mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showMessageBoxSync(mainWindow, options)
+      : dialog.showMessageBoxSync(options),
+    onStay: () => {
+      isQuitting = false;
+    },
   });
 
   mainWindow.once('ready-to-show', () => {

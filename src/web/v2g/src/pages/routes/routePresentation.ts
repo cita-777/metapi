@@ -2,6 +2,7 @@ import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 import { isExactTokenRouteModelPattern } from '../../../../../shared/tokenRoutePatterns.js';
 import type { RoutingPreset, RouteWritePayload } from '../../../../api';
 import { createUuid } from '../../../../browser';
+import { siteBeside } from '../../../../domain/connectionLabel';
 import type { LampState } from '@/components/shared/Lamps';
 import type { Status } from '@/types';
 export { STATUS_META } from '@/types';
@@ -24,7 +25,10 @@ export type RouteConnection = {
   accountId: number;
   tokenId: number | null;
   sourceModel: string | null;
+  /** 连接的名称，和站点页写的一样。 */
   name: string;
+  /** 令牌名，或者 OAuth 路由池的名称。 */
+  token?: string | null;
   site: string;
   platform: string;
   status: Status;
@@ -69,7 +73,19 @@ export type RouteItem = {
   /** 所有通道累计处理的请求数。 */
   requestCount?: number;
   decision?: RouteDecision;
+  /** 按草稿算出来的结果里，通道编号对应草稿里的哪一条。 */
   previewChannelIds?: Record<number, string | number>;
+};
+/** 路由用到的一个连接。启停的是连接，不是某一条通道。 */
+export type RouteAccount = {
+  id: number;
+  name: string;
+  status: 'active' | 'expired' | 'disabled';
+};
+export const ACCOUNT_STATES: Record<RouteAccount['status'], Pick<RouteConnection, 'status' | 'expired'>> = {
+  active: { status: 'ok', expired: false },
+  expired: { status: 'error', expired: true },
+  disabled: { status: 'off', expired: false },
 };
 export const STRATEGIES: Record<Strategy, { label: string; desc: string }> = {
   weighted: {
@@ -82,9 +98,20 @@ export const STRATEGIES: Record<Strategy, { label: string; desc: string }> = {
   },
   stable_first: {
     label: '稳定优先',
-    desc: '优先使用近期成功率高的站点',
+    desc: '优先使用近期成功率高的站点，健康站点按优先级轮转',
   },
 };
+
+/** 编辑路由时选的分配方式。成本优先也是按权重，只是参考的东西不同。 */
+export type RouteMode = Strategy | 'cost';
+export const ROUTE_MODES: Record<RouteMode, { label: string; desc: string }> = {
+  weighted: STRATEGIES.weighted,
+  cost: { label: '成本优先', desc: '按权重分配，只参考价格，越便宜分到越多' },
+  round_robin: STRATEGIES.round_robin,
+  stable_first: STRATEGIES.stable_first,
+};
+export const modeOf = ({ strategy, preset }: Pick<RouteItem, 'strategy' | 'preset'>): RouteMode =>
+  strategy === 'weighted' && preset === 'cost' ? 'cost' : strategy;
 
 export type RouteKind = 'model' | 'rule' | 'group';
 export const ROUTE_KINDS: Record<RouteKind, string> = {
@@ -97,13 +124,14 @@ export function routeKind(route: Pick<RouteItem, 'routeMode' | 'modelId'>): Rout
   return isExactTokenRouteModelPattern(route.modelId) ? 'model' : 'rule';
 }
 
-/** 通道上写的连接名。来源模型和路由一样时不用再写。 */
+/** 通道上写的连接、令牌和模型。来源模型和路由一样时不用再写。 */
 export function channelName(
   route: Pick<RouteItem, 'modelId'>,
-  connection: Pick<RouteConnection, 'name' | 'sourceModel'>,
+  { name, token, sourceModel }: Pick<RouteConnection, 'name' | 'token' | 'sourceModel'>,
 ): string {
-  const { name, sourceModel } = connection;
-  return sourceModel && sourceModel !== route.modelId ? `${name} ${sourceModel}` : name;
+  return [name, token?.toLowerCase() !== 'default' && token, sourceModel !== route.modelId && sourceModel]
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** 服务端对这条通道的判断。草稿里的通道还没有正式编号，要先换算。 */
@@ -114,6 +142,23 @@ export function candidateOf(route: RouteItem, channel: RouteChannel) {
   );
 }
 
+/**
+ * 服务端不选它的原因。连接和通道都已经启用时，之前算的“账号状态”和“通道禁用”不再作数；
+ * 没有别的原因就能用了。
+ */
+function reasonNow(reason: string): string | null {
+  const rest = reason.split('、').filter((part) => part !== '通道禁用' && !part.startsWith('账号状态='));
+  return rest.length > 0 ? rest.join('、') : null;
+}
+
+/** 服务端还会不会用这个连接。指定了令牌的通道只用令牌调用，会话凭据失效了也照常能用。 */
+export function isReachable(
+  { tokenId }: Pick<RouteChannel, 'tokenId'>,
+  { status, expired }: Pick<RouteConnection, 'status' | 'expired'>,
+): boolean {
+  return status === 'ok' || (expired && tokenId !== null);
+}
+
 /** 一条通道的灯：亮=可用，琥珀=冷却或最近失败，红=要处理，暗=停用。 */
 export function channelStatus(
   route: RouteItem,
@@ -121,16 +166,163 @@ export function channelStatus(
   connection: Pick<RouteConnection, 'status' | 'expired'> | undefined,
 ): { state: LampState; status: string } {
   if (!connection) return { state: 'error', status: '连接已移除' };
-  if (connection.expired) return { state: 'error', status: '凭据已失效' };
+  const reachable = isReachable(channel, connection);
+  if (!reachable && connection.expired) return { state: 'error', status: '凭据已失效' };
   if (!channel.on) return { state: 'off', status: '已停用' };
-  if (connection.status !== 'ok') return { state: 'off', status: '连接已停用' };
+  if (!reachable) return { state: 'off', status: '连接已停用' };
   const candidate = candidateOf(route, channel);
-  if (!candidate) return { state: 'on', status: '可用' };
-  if (!candidate.eligible) return { state: 'warn', status: explainReason(candidate.reason) };
-  return candidate.recentlyFailed
+  const reason = candidate && !candidate.eligible ? reasonNow(candidate.reason) : null;
+  if (reason !== null) return { state: 'warn', status: explainReason(reason) };
+  return candidate?.recentlyFailed
     ? { state: 'warn', status: '最近失败过' }
     : { state: 'on', status: '可用' };
 }
+
+/** 这条通道现在接不接请求。协议后移的通道仍然可用，但不参与这一轮分配。 */
+export function isServing(route: RouteItem, channel: RouteChannel, state: LampState): boolean {
+  const candidate = candidateOf(route, channel);
+  if (candidate?.protocolDisposition || candidate?.avoidedByRecentFailure) return false;
+  return state === 'on' || (state === 'warn' && candidate?.eligible === true);
+}
+
+/** 同一个连接有几条通道时，名字后面要加上令牌和模型才分得清。 */
+export function shortNames(
+  route: Pick<RouteItem, 'modelId' | 'channels'>,
+  connectionOf: (channel: RouteChannel) => RouteConnection | undefined,
+): Map<string, string> {
+  const connections = route.channels.map((channel) => [channel.id, connectionOf(channel)] as const);
+  const used = new Map<string, number>();
+  for (const [, connection] of connections)
+    if (connection) used.set(connection.name, (used.get(connection.name) ?? 0) + 1);
+  return new Map(
+    connections.map(([id, connection]) => [
+      id,
+      !connection ? '' : used.get(connection.name) === 1 ? connection.name : channelName(route, connection),
+    ]),
+  );
+}
+
+/** 一条通道分到了多少请求。 */
+export interface SplitPart {
+  id: string;
+  /** 连接名。同一个连接有几条通道时才加上令牌和模型。 */
+  name: string;
+  /** 令牌、模型和站点，详情里写。 */
+  more: string;
+  tier: number;
+  weight: number;
+  state: LampState;
+  status: string;
+  /** 分到百分之几。备用的和暂时用不上的是 0。 */
+  share: number;
+  /** 写出来的百分比，见 wholePercents。 */
+  percent: number;
+}
+
+/**
+ * 这条路由现在把请求分给了谁，顺序和编辑器里的一样。
+ * 轮询是平分；其余按服务端算出的比例，刚拨过开关、还没有新的结果时按剩下的通道重新摊。
+ */
+export function splitOf(
+  route: RouteItem,
+  connById: ReadonlyMap<string, RouteConnection>,
+): SplitPart[] {
+  const tiers = buildChannelPriorityBuckets(route.channels);
+  const used = new Map<string, number>();
+  for (const { connId } of route.channels) {
+    const name = connById.get(connId)?.name;
+    if (name !== undefined) used.set(name, (used.get(name) ?? 0) + 1);
+  }
+  const parts = tiers.flatMap(({ displayTier, channels }) =>
+    channels.map((channel) => {
+      const connection = connById.get(channel.connId);
+      const candidate = candidateOf(route, channel);
+      const status = channelStatus(route, channel, connection);
+      const full = connection ? channelName(route, connection) : '';
+      const name = connection && used.get(connection.name) === 1 ? connection.name : full;
+      return {
+        id: channel.id,
+        name,
+        more: connection ? [full.slice(name.length).trim(), siteBeside(connection.name, connection.site)].filter(Boolean).join(' ') : '',
+        tier: displayTier,
+        weight: channel.weight,
+        ...status,
+        probability: candidate?.probability ?? 0,
+        serving: isServing(route, channel, status.state),
+      };
+    }),
+  );
+  const usable = parts.filter(({ serving }) => serving);
+  const partOf = (part: (typeof parts)[number]) =>
+    route.strategy === 'round_robin' ? 1 : part.probability;
+  let total = usable.reduce((sum, part) => sum + partOf(part), 0);
+  // 原来分到请求的通道刚被停掉：先按剩下最优先的一档的权重摊。
+  const top = usable.reduce((best, { tier }) => Math.min(best, tier), Infinity);
+  const guess = total === 0;
+  const weightOf = (part: (typeof parts)[number]) =>
+    part.tier === top || route.strategy !== 'weighted' ? part.weight + 10 : 0;
+  if (guess) total = usable.reduce((sum, part) => sum + weightOf(part), 0);
+  const shares = new Map(
+    parts.map((part) => {
+      const share = !part.serving ? 0 : guess ? weightOf(part) : partOf(part);
+      return [part.id, total > 0 ? (share / total) * 100 : 0];
+    }),
+  );
+  const percents = wholePercents(shares);
+  return parts.map(({ probability: _, serving: __, ...part }) => ({
+    ...part,
+    share: shares.get(part.id)!,
+    percent: percents.get(part.id)!,
+  }));
+}
+
+/**
+ * 写出来的百分比取整数，加起来正好是 100；不到 1 的保持原样，写成“<1%”。
+ * 零头从大到小补齐，相同时按通道顺序分。
+ * `typed` 是刚填的数字，差不到 1 就照着写，零头算在别的通道上。
+ */
+export function wholePercents(
+  shares: ReadonlyMap<string, number>,
+  typed?: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const percents = new Map<string, number>();
+  const rest: { id: string; fraction: number }[] = [];
+  for (const [id, share] of shares) {
+    const wanted = typed?.get(id);
+    if (wanted !== undefined && Math.abs(share - wanted) < 1) {
+      percents.set(id, wanted);
+    } else if (share < 1) {
+      percents.set(id, share);
+    } else {
+      const whole = Math.floor(share);
+      percents.set(id, whole);
+      rest.push({ id, fraction: share - whole });
+    }
+  }
+  let missing = Math.round(sum([...shares.values()])) - sum([...percents.values()]);
+  for (const { id } of rest.sort((a, b) => b.fraction - a.fraction)) {
+    if (!missing) break;
+    const extra = Math.min(1, missing);
+    percents.set(id, percents.get(id)! + extra);
+    missing -= extra;
+  }
+  return percents;
+}
+
+const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+
+/** 用一两个字说明为什么没有分到请求，写在连接名前面。 */
+export function idleWord({ state, status }: Pick<SplitPart, 'state' | 'status'>): string {
+  if (state === 'on') return '备用';
+  if (state === 'off') return '停用';
+  if (status.includes('冷却')) return '冷却';
+  if (status.includes('失效')) return '失效';
+  return status.includes('失败') ? '刚失败' : '不可用';
+}
+
+/** 比例写成整数百分比，有一点但不到 1% 的单独写。 */
+export const percentOf = (share: number): string =>
+  share > 0 && share < 1 ? '<1%' : `${Math.round(share)}%`;
 
 /** 有通道在冷却或因为失败被避开，清除后可以马上重新使用。 */
 export function hasCooldown(
@@ -169,11 +361,7 @@ export function explainReason(reason: string): string {
     // 服务端用 P0 表示轮到第几个，和优先级的 P0 不是一回事。
     .replace(/轮询顺位=P(\d+)/, (_, position: string) => `轮到第 ${Number(position) + 1} 位`);
 }
-export function buildDraftNewRoute(
-  prefillModel: string,
-  _connections: readonly unknown[] = [],
-  preset: RoutingPreset = 'balanced',
-): RouteItem {
+export function buildDraftNewRoute(prefillModel: string, preset: RoutingPreset = 'balanced'): RouteItem {
   return {
     id: createUuid(),
     modelId: prefillModel,
@@ -191,30 +379,44 @@ export function buildDraftNewRoute(
 export function routeMatchesModel(route: RouteItem, modelId: string): boolean {
   return route.matchedModelIds.includes(modelId);
 }
+/** 现在能用的通道。刚启用的路由还没有选路结果，先按通道和连接的状态算，不闪出“没有可用通道”。 */
 export function eligibleChannels(
   route: RouteItem,
-  _connections: readonly unknown[] = [],
+  connById: ReadonlyMap<string, RouteConnection>,
 ): RouteChannel[] {
   if (!route.enabled) return [];
-  return route.channels.filter((channel) => candidateOf(route, channel)?.eligible);
+  const decided = Boolean(route.decision?.candidates.length);
+  return route.channels.filter((channel) => {
+    const connection = connById.get(channel.connId);
+    if (!decided) return channelStatus(route, channel, connection).state === 'on';
+    const candidate = candidateOf(route, channel);
+    return Boolean(
+      candidate &&
+        (candidate.eligible ||
+          (channel.on && connection && isReachable(channel, connection) && reasonNow(candidate.reason) === null)),
+    );
+  });
 }
-export function routeAvailabilityOf(
-  route: RouteItem,
-  connections: readonly unknown[] = [],
-): 'ready' | 'blocked' | 'disabled' {
-  if (!route.enabled) return 'disabled';
-  return eligibleChannels(route, connections).length ? 'ready' : 'blocked';
+
+/** 一条路由能不能用，有几条通道能用。 */
+export interface Standing {
+  eligibleCount: number;
+  availability: 'ready' | 'blocked' | 'disabled';
 }
-export function channelDisplayShare(
+
+/** 不传 connById 时只看读到它那一刻服务端的判断，用于排序和归类时还原拨动之前的样子。 */
+export function standingOf(
   route: RouteItem,
-  channel: RouteChannel,
-  _connections: readonly unknown[] = [],
-) {
-  const decision = candidateOf(route, channel);
-  return {
-    pct: decision?.probability ?? 0,
-    inActiveTier: decision?.eligible === true && decision.probability > 0,
-  };
+  connById?: ReadonlyMap<string, RouteConnection>,
+): Standing {
+  if (route.enabled === false) return { eligibleCount: 0, availability: 'disabled' };
+  const candidates = route.decision?.candidates ?? [];
+  const eligibleCount = connById
+    ? eligibleChannels(route, connById).length
+    : candidates.length > 0
+      ? candidates.filter(({ eligible }) => eligible).length
+      : route.channels.filter(({ on }) => on).length;
+  return { eligibleCount, availability: eligibleCount > 0 ? 'ready' : 'blocked' };
 }
 export function routePayload(route: RouteItem): RouteWritePayload {
   return {
@@ -242,12 +444,6 @@ export function validateRoute(route: RouteItem): RouteIssue | null {
   if (!route.sourceRouteIds.length) return { field: 'sources', message: '请至少勾选一条要合并的路由' };
   return null;
 }
-export type SimulationResult = {
-  runs: number;
-  eligible: RouteChannel[];
-  counts: Record<string, number>;
-  decision: RouteDecision;
-};
 export function downloadJson(filename: string, payload: unknown): void {
   const url = URL.createObjectURL(
     new Blob(

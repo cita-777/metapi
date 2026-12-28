@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   api,
   type ManagedRoute,
@@ -11,11 +11,12 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
 import { CorbelSegmented } from '@/components/ui/corbel-dashboard';
 import { Textarea } from '@/components/ui/primitives';
+import { CopyButton } from '@/components/shared/CopyButton';
 import { EnumLabel } from '@/components/shared/EnumLabel';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { FilePicker } from '@/components/shared/FilePicker';
 import { LampStatus, Waiting } from '@/components/shared/Lamps';
-import { Choice, copyText, Field, FormSection, Toggle } from '@/components/shared/ManagementUi';
+import { Choice, Field, FormSection, Toggle } from '@/components/shared/ManagementUi';
 import { ModelPicker } from '@/components/shared/ModelPicker';
 import { cn } from '@/lib/utils';
 import { isAbortError } from '../../../../components/useAsyncResource';
@@ -506,7 +507,7 @@ export const RequestBench = memo(function RequestBench({
         <section
           ref={response}
           aria-label="响应"
-          className="cb-ocean cb-ink flex min-h-80 min-w-0 scroll-mt-24 flex-col lg:sticky lg:top-24 lg:max-h-[calc(100svh-7.5rem)]"
+          className="cb-ocean cb-ink flex min-h-80 min-w-0 scroll-mt-(--shell-top) flex-col lg:sticky lg:top-(--shell-top) lg:max-h-[calc(100svh-var(--shell-top)-1.5rem)]"
         >
           <header className="flex items-center gap-1 p-3">
             {[
@@ -532,15 +533,7 @@ export const RequestBench = memo(function RequestBench({
               </Button>
             )}
             {output !== null && (
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                title="复制"
-                aria-label={showRequest ? '复制请求' : '复制响应'}
-                onClick={() => void copyText(outputText)}
-              >
-                <Copy />
-              </Button>
+              <CopyButton size="icon-sm" aria-label={showRequest ? '复制请求' : '复制响应'} value={outputText} />
             )}
           </header>
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-6 pb-6">

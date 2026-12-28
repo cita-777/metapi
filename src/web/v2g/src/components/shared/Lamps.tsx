@@ -12,6 +12,8 @@ export interface LampItem {
   status: string;
   /** 灯柱高度，0 到 1。 */
   level: number;
+  /** 正在等新的结果，灯轻轻呼吸，有结果时重新亮起。 */
+  waiting?: boolean;
 }
 
 interface LampFieldProps<T extends LampItem> {
@@ -27,13 +29,15 @@ interface LampFieldProps<T extends LampItem> {
  * 一片灯只占一个 Tab 位置，用方向键在灯之间移动。
  * rowSize 返回一行有几盏灯，用来算上下键跳到哪一盏；只有一行时不传。
  */
-function useLampCursor<T extends LampItem>(
+export function useLampCursor<T extends LampItem>(
   { items, onActive, onOpen }: Pick<LampFieldProps<T>, 'items' | 'onActive' | 'onOpen'>,
   rowSize?: (buttons: NodeListOf<HTMLElement>) => number,
   /** 触屏没有悬停：第一次点只换读数，再点同一盏才打开。 */
   peek = true,
+  /** 按 Tab 进来先停在第几盏。 */
+  start = 0,
 ) {
-  const [cursor, setCursor] = useState(0);
+  const [cursor, setCursor] = useState(start);
   const touched = useRef(false);
   const peeked = useRef<string | null>(null);
   const field = useRef<HTMLDivElement>(null);
@@ -144,9 +148,15 @@ export function LampStatus({ state, children }: { state: LampState; children: Re
   );
 }
 
-/** 列表行左侧的一盏灯，放在图标的位置上。 */
-export function LineLamp({ state }: { state: LampState }) {
-  return <span data-state={state} aria-hidden="true" className="cb-lamp h-4 w-1.5 rounded-full" />;
+/** 列表行左侧的一盏灯，放在图标的位置上。等结果时不知道好坏，用中性的颜色呼吸。 */
+export function LineLamp({ state, waiting }: { state: LampState; waiting?: boolean }) {
+  return (
+    <span
+      data-state={waiting ? undefined : state}
+      aria-hidden="true"
+      className={cn('cb-lamp h-4 w-1.5 shrink-0 rounded-full', waiting && 'cb-lamp-wait')}
+    />
+  );
 }
 
 /** 灯只有颜色，错误和警告另外念给读屏，接在名称后面。 */
@@ -180,6 +190,7 @@ export function LampBoard<T extends LampItem>({
   onOpen,
   foot,
   selected,
+  lit,
   wave = false,
   className,
 }: LampFieldProps<T> & {
@@ -187,10 +198,17 @@ export function LampBoard<T extends LampItem>({
   foot?: (item: T) => ReactNode;
   /** 灯柱用作筛选时当前选中的一根，没有选中时为 null。 */
   selected?: string | null;
+  /** 没有指着哪一根时，读数说的是这一根，只有它是亮的。不传时读数说的是全部，每一根都亮。 */
+  lit?: string;
   /** 细灯柱以中线对齐，像一段波形，用来表示先后发生的记录。 */
   wave?: boolean;
 }) {
-  const { field, lamp } = useLampCursor({ items, onActive, onOpen }, undefined, selected === undefined);
+  const { field, lamp } = useLampCursor(
+    { items, onActive, onOpen },
+    undefined,
+    selected === undefined,
+    lit === undefined ? 0 : Math.max(0, items.findIndex(({ id }) => id === lit)),
+  );
   return (
     <div
       {...field}
@@ -215,10 +233,20 @@ export function LampBoard<T extends LampItem>({
         >
           <span className={cn('flex min-h-0 w-full flex-1 justify-center self-stretch', wave ? 'items-center' : 'items-end')}>
             <span
-              data-state={item.state}
-              style={{ height: `${10 + Math.max(0, Math.min(1, item.level)) * 90}%`, '--i': index } as CSSProperties}
+              data-state={item.waiting ? undefined : item.state}
+              style={{
+                height: `${10 + Math.max(0, Math.min(1, item.level)) * 90}%`,
+                // 等待时每 8 盏重复一次，像一道光从左往右走。
+                '--i': item.waiting ? index % 8 : index,
+              } as CSSProperties}
               className={cn(
-                'cb-lamp cb-lamp-rise block w-[68%] rounded-full transition-opacity duration-150 group-hover/board:opacity-40 group-hover/lamp:opacity-100! group-focus-visible/lamp:opacity-100!',
+                'cb-lamp block w-[68%] rounded-full [transition:opacity_0.15s,height_0.5s_cubic-bezier(0.16,1,0.3,1)] group-hover/lamp:opacity-100! group-focus-visible/lamp:opacity-100!',
+                lit === undefined
+                  ? 'group-hover/board:opacity-40'
+                  : item.id === lit
+                    ? 'group-hover/board:opacity-30 group-has-focus-visible/board:opacity-30'
+                    : 'opacity-30',
+                item.waiting ? 'cb-lamp-wait' : 'cb-lamp-rise',
                 wave ? 'cb-lamp-wave max-w-1.5' : 'max-w-2.5',
               )}
             />
