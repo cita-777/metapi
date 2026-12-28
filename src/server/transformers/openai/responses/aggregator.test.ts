@@ -293,6 +293,88 @@ describe('serializeConvertedResponsesEvents', () => {
     ] } });
   });
 
+  it('终帧按位置补全两条未绑定 ID 的消息，沿用已声明的 ID', () => {
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', output_index: 1, delta: 'B' },
+      { type: 'response.completed', response: { output: [
+        { type: 'message', id: 'a', content: [{ type: 'output_text', text: 'A!' }] },
+        { type: 'message', id: 'b', content: [{ type: 'output_text', text: 'B!' }] },
+      ] } },
+    ]);
+    const output = [
+      { id: 'msg_0', content: [{ text: 'A!' }] },
+      { id: 'msg_1', content: [{ text: 'B!' }] },
+    ];
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'A!B!', output } });
+    expect(events.filter((e) => e.type === 'response.output_item.done')).toMatchObject([
+      { output_index: 0, item: output[0] }, { output_index: 1, item: output[1] },
+    ]);
+  });
+
+  it.each([
+    { delta: 'A', text: '' },
+    { delta: '', text: 'A' },
+  ])('未绑定 ID 的增量或终帧快照为空时保留同一条正文 ($delta, $text)', ({ delta, text }) => {
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta },
+      { type: 'response.completed', response: { output: [
+        { type: 'message', id: 'a', content: [{ type: 'output_text', text }] },
+      ] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'A', output: [
+      { id: 'msg_0', content: [{ text: 'A' }] },
+    ] } });
+  });
+
+  it('稀疏终帧只包含不同正文的新消息时，不覆盖同位置未绑定 ID 的消息', () => {
+    const item = { type: 'message', id: 'b', content: [{ type: 'output_text', text: 'B' }] };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'AB', output: [
+      { id: 'msg_0', content: [{ text: 'A' }] }, item,
+    ] } });
+  });
+
+  it.each(['incomplete', 'failed'])('原生 %s 终帧用快照合并暂存的同一条正文', (status) => {
+    const item = { type: 'message', id: 'late', content: [{ type: 'output_text', text: 'Hello World' }] };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'Hello' },
+      { type: 'response.output_text.delta', item_id: item.id, delta: ' World' },
+      { type: 'response.' + status, response: { status, output: [item] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      type: 'response.' + status, response: { status, output_text: 'Hello World', output: [{ ...item, id: 'msg_0' }] },
+    });
+    expect(events.filter((e) => e.type === 'response.output_item.added')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'response.output_text.delta')).toMatchObject([
+      { output_index: 0, item_id: 'msg_0', delta: 'Hello' }, { output_index: 0, item_id: 'msg_0', delta: ' World' },
+    ]);
+  });
+
+  it('失败入口在交付暂存正文前读取原生失败快照，保留错误和序号', () => {
+    const state = createOpenAiResponsesAggregateState('test');
+    const streamContext = createStreamTransformContext('test');
+    const usage = { promptTokens: 1, completionTokens: 2, totalTokens: 3 };
+    const type = 'response.output_text.delta';
+    for (const part of [{ output_index: 0, delta: 'Hello' }, { item_id: 'late', delta: ' World' }]) {
+      serializeConvertedResponsesEvents({
+        state, streamContext, usage, event: { responsesEventType: type, responsesPayload: { type, ...part } },
+      });
+    }
+    const item = { type: 'message', id: 'late', content: [{ type: 'output_text', text: 'Hello World' }] };
+    const error = { message: 'interrupted' };
+    const events = parseSsePayloads(failResponsesStream(state, streamContext, usage, {
+      type: 'response.failed', sequence_number: 9, response: { status: 'failed', error, output: [item] },
+    }));
+    expect(events.at(-1)).toMatchObject({
+      type: 'response.failed', sequence_number: 9,
+      response: { status: 'failed', error, output_text: 'Hello World', output: [{ ...item, id: 'msg_0' }] },
+    });
+  });
+
   it.each(['failed', 'completed', 'incomplete'])('%s 快照的空字段保留已有正文、拒答和工具参数，并补入新项', (status) => {
     const state = createOpenAiResponsesAggregateState('test');
     const streamContext = createStreamTransformContext('test');

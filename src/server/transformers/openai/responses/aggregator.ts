@@ -607,11 +607,18 @@ function hydrateStateFromTerminalResponseOutput(
     if (!itemType) continue;
     // 终帧可能只列出部分输出项，数组位置不能覆盖此前通过 ID 定位的消息。
     const id = asTrimmedString(item.id);
-    const known = itemType === 'message' && id
-      ? messageOutputIndex(state, id, item.output_index, messageText(item))
-        ?? (state.unboundTextIndices.has(index) ? state.outputItems.length : undefined)
-      : state.outputIndexById[id];
-    const resolvedIndex = resolveCompatibleOutputIndex(state, itemType, known ?? index, item.id, item.call_id);
+    let preferredIndex: number | undefined;
+    if (itemType === 'message' && id) {
+      const text = messageText(item);
+      preferredIndex = messageOutputIndex(state, id, item.output_index, text);
+      if (preferredIndex === undefined && state.unboundTextIndices.has(index)) {
+        const prefix = messageText(state.outputItems[index]);
+        preferredIndex = text && prefix && !text.startsWith(prefix) ? state.outputItems.length : index;
+      }
+    } else {
+      preferredIndex = state.outputIndexById[id];
+    }
+    const resolvedIndex = resolveCompatibleOutputIndex(state, itemType, preferredIndex ?? index, item.id, item.call_id);
     setOutputItem(state, resolvedIndex, cloneJsonValue(item));
   }
 }
@@ -727,8 +734,9 @@ function flushSparseText(
   const { first, id, index, frames } = pending;
   const item = isRecord(payload?.item) ? payload.item : undefined;
   const eventId = asTrimmedString(payload?.item_id ?? item?.id);
-  if (payload && eventId !== id && payload.output_index !== index
-    && payload.type !== 'response.completed' && payload.type !== 'response.incomplete' && payload.type !== 'response.failed') return [];
+  const terminal = payload?.type === 'response.completed'
+    || payload?.type === 'response.incomplete' || payload?.type === 'response.failed';
+  if (payload && !terminal && eventId !== id && payload.output_index !== index) return [];
   delete state.pendingText;
   const paired = eventId === id && payload?.output_index === index;
   const single = eventId ? eventId === id && payload?.output_index == null : payload?.output_index === index;
@@ -736,7 +744,7 @@ function flushSparseText(
   let snapshot: unknown;
   if (single && payload?.type === 'response.output_text.done') snapshot = payload.text;
   if (single && payload?.type === 'response.output_item.done') snapshot = messageText(item, contentIndex);
-  if (payload?.type === 'response.completed' && isRecord(payload.response) && Array.isArray(payload.response.output)) {
+  if (terminal && isRecord(payload.response) && Array.isArray(payload.response.output)) {
     const message = payload.response.output.find((entry) => isRecord(entry) && entry.type === 'message' && entry.id === id);
     snapshot = messageText(message, contentIndex);
   }
@@ -1474,11 +1482,12 @@ export function failResponsesStream(
 ): string[] {
   if (state.failed) return [];
   const errorPayload = cloneRecord(payload);
-  const pendingLines = flushSparseText(state, streamContext, usage);
-  if (state.nativeResponses && errorPayload?.type === 'response.failed' && typeof errorPayload.sequence_number === 'number') {
+  const failedFrame = errorPayload?.type === 'response.failed' ? errorPayload : undefined;
+  const pendingLines = flushSparseText(state, streamContext, usage, failedFrame);
+  if (state.nativeResponses && typeof failedFrame?.sequence_number === 'number') {
     return [
       ...pendingLines,
-      ...applyOriginalResponsesPayload(state, 'response.failed', errorPayload, streamContext, usage),
+      ...applyOriginalResponsesPayload(state, 'response.failed', failedFrame, streamContext, usage),
       serializeDone(),
     ];
   }
