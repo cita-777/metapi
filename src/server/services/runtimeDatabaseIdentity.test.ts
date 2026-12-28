@@ -1,7 +1,10 @@
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { isRecord } from '../shared/values.js';
+import { createTempDir } from '../test-fixtures/tempDir.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
 import { isCurrentDatabase } from './runtimeDatabaseIdentity.js';
 
@@ -58,6 +61,24 @@ it('MySQL 使用同一个 socket 时忽略 TCP 地址，仍区分其他 socket',
   withConfig({ dbType: 'mysql', dbUrl: 'mysql://app@localhost/metapi?socketPath=/tmp/mysql.sock' });
   expect(isCurrentDatabase('mysql', 'mysql://other/%6Detapi?socketPath=%22%2Ftmp%2Fmysql.sock%22')).toBe(true);
   expect(isCurrentDatabase('mysql', 'mysql://localhost/metapi?socketPath=/tmp/other.sock')).toBe(false);
+});
+
+it('MySQL 按实际文件识别 socket 的相对路径和符号链接，仍区分库名及抽象地址', () => {
+  const root = createTempDir('metapi-mysql-');
+  const dir = join(root, 'real');
+  const alias = join(root, 'alias');
+  mkdirSync(dir);
+  symlinkSync(dir, alias, 'junction');
+  const socket = join(dir, 'mysql.sock');
+  writeFileSync(socket, '');
+  const uri = (path: string, db = 'metapi') => `mysql://localhost/${db}?socketPath=${encodeURIComponent(path)}`;
+  withConfig({ dbType: 'mysql', dbUrl: uri(socket) });
+  expect(isCurrentDatabase('mysql', uri(relative(process.cwd(), socket)))).toBe(true);
+  expect(isCurrentDatabase('mysql', uri(JSON.stringify(join(alias, 'mysql.sock'))))).toBe(true);
+  expect(isCurrentDatabase('mysql', uri(socket, 'other'))).toBe(false);
+  expect(isCurrentDatabase('mysql', uri(join(dir, 'other.sock')))).toBe(false);
+  withConfig({ dbUrl: uri('\0run/mysql.sock') });
+  expect(isCurrentDatabase('mysql', uri('\0run/./mysql.sock'))).toBe(false);
 });
 
 it('PostgreSQL 缺省库名取环境中的原文，保留字面百分号', () => {

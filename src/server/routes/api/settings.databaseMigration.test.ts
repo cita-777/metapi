@@ -46,12 +46,17 @@ describe('settings database migration api', () => {
     expect(body.dialect).toBe('sqlite');
   });
 
-  it.each(['postgres', 'mysql'] as const)('%s 两个迁移入口都在打开目标前拒绝覆盖编码别名指向的当前库', async (dialect) => {
+  const socketQuery = (path: string) => `?socketPath=${encodeURIComponent(`${dataDir}/${path}`)}`;
+  it.each([
+    ['postgres', '编码库名', '', ''],
+    ['mysql', '编码库名', '', ''],
+    ['mysql', 'socket 点路径', socketQuery('mysql.sock'), socketQuery('./mysql.sock')],
+  ] as const)('%s 两个迁移入口都在打开目标前拒绝覆盖当前库（%s）', async (dialect, _, source, target) => {
     const { migrateRuntimeDatabase } = await import('../../services/adminDatabaseService.js');
     const bootstrap = await import('../../db/runtimeSchemaBootstrap.js');
     const create = vi.spyOn(bootstrap, 'createRuntimeSchemaClient').mockRejectedValue(new Error('unexpected connection'));
-    withConfig({ dbType: dialect, dbUrl: `${dialect}://app@localhost/metapi` });
-    const payload = { dialect, connectionString: `${dialect}://other@localhost/%6Detapi`, overwrite: true };
+    withConfig({ dbType: dialect, dbUrl: `${dialect}://app@localhost/metapi${source}` });
+    const payload = { dialect, connectionString: `${dialect}://other@localhost/%6Detapi${target}`, overwrite: true };
     try {
       const response = await app.inject({ method: 'POST', url: '/api/settings/database/migrate', payload });
       expect(response.json()).toEqual({ success: false, message: '不能将当前数据库迁移到自身' });

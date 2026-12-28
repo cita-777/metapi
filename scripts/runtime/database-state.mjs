@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { withRuntimeFileLockAsync, writeJsonAtomicAsync } from './runtime-state-async.mjs';
@@ -49,6 +49,11 @@ export function externalDatabaseIdentity(dialect, url, ssl = false, env = proces
     let socket = address.searchParams.get('socketPath');
     if (socket) {
       try { socket = JSON.parse(socket); } catch { /* mysql2 也接受未加引号的路径。 */ }
+    }
+    // 抽象 socket 和 Windows 命名管道不是文件路径。不存在的文件仍按工作目录消除点路径。
+    if (typeof socket === 'string' && socket && !socket.includes('\0')
+      && !(process.platform === 'win32' && /^\\\\[.?]\\pipe\\/i.test(socket))) {
+      try { socket = realpathSync.native(socket); } catch { socket = resolve(socket); }
     }
     endpoint = [socket || host || 'localhost', socket ? null : databasePort(address.port || 3306), decodeURIComponent(path)];
   }

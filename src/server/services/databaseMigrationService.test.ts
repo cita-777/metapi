@@ -1003,6 +1003,8 @@ describe('databaseMigrationService', () => {
     }));
 
     try {
+      vi.stubEnv('METAPI_RELEASE_ROOT', undefined);
+      vi.stubEnv('UPDATE_CENTER_RUNTIME_DIR', undefined);
       const { migrateCurrentDatabase } = await import('./databaseMigrationService.js');
       const summary = await migrateCurrentDatabase({
         dialect: 'sqlite',
@@ -1015,6 +1017,7 @@ describe('databaseMigrationService', () => {
       expect(client.commit).toHaveBeenCalledTimes(1);
       expect(client.close).toHaveBeenCalledTimes(1);
     } finally {
+      vi.unstubAllEnvs();
       vi.doUnmock('../db/index.js');
       vi.doUnmock('../db/runtimeSchemaBootstrap.js');
       vi.resetModules();
