@@ -215,17 +215,25 @@ jobs:
       - name: Build web
         run: npm run build:web
 
-      - name: Build the other web release line in the same output directory
+      - name: Verify rebuilding the web app removes stale files
         run: |
-          if [[ "$(node -p "require('./package.json').version.split('.')[0]")" == 1 ]]; then
-            test_version=2.0.0-dev.1
-          else
-            test_version=1.4.0-dev.1
-          fi
           touch dist/web/previous-build
-          npm version --no-git-tag-version --ignore-scripts "$test_version"
           npm run build:web
           test ! -e dist/web/previous-build
+
+      - name: Verify the web build rejects 1.x
+        shell: bash
+        run: |
+          version=1.4.0-dev.1
+          npm version --no-git-tag-version --ignore-scripts "$version"
+          if output=$(npm run build:web 2>&1); then
+            echo "Expected the web build to reject $version" >&2
+            exit 1
+          fi
+          if ! grep -Fq "No web entry for Metapi $version (supported release majors: 2)" <<< "$output"; then
+            printf '%s\n' "$output" >&2
+            exit 1
+          fi
 
   build-server:
     name: Build Server

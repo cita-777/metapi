@@ -111,6 +111,20 @@ it('输入时立即显示，停下来再写进地址；这期间改筛选会带�
   expect(page.address()).toBe('/list?view=disabled');
 });
 
+it('上一次搜索的地址稍后生效时，保留其间输入的新搜索词', () => {
+  vi.useFakeTimers();
+  const page = renderPage(<List />, { path: '/list' });
+  type('vip');
+  act(() => {
+    vi.advanceTimersByTime(250);
+    type('vip,staff');
+  });
+  expect(page.address()).toBe('/list?q=vip');
+  expect(input().value).toBe('vip,staff');
+  act(() => vi.advanceTimersByTime(250));
+  expect(decodeURIComponent(page.address())).toBe('/list?q=vip,staff');
+});
+
 it('输入中后退，采用上一条地址的搜索词和页码，不再写入未完成的搜索', () => {
   vi.useFakeTimers();
   const page = renderPage(<List />, { path: '/list?q=abc&page=3' });

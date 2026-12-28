@@ -42,6 +42,13 @@ describe('列表', () => {
     expect(screen.queryByRole('navigation', { name: '分页' })).toBeNull();
   });
 
+  it('页面要求常驻搜索时，空列表也保留搜索框和空状态说明', () => {
+    renderPage(<Ledger rows={[]} label="记录" alwaysShowSearch searchText={nameOf} line={line} empty="还没有记录" />);
+    expect(search().value).toBe('');
+    expect(screen.getByText('还没有记录')).toBeTruthy();
+    expect(screen.queryByText('没有匹配的记录')).toBeNull();
+  });
+
   it('按名称搜索，不分大小写；没有结果时可以清除', async () => {
     const list = [...rows(6), { id: 'x', name: 'Alpha', on: true }];
     renderPage(<Ledger rows={list} label="记录" searchText={nameOf} line={line} empty="还没有记录" />);
@@ -238,6 +245,34 @@ describe('批量选择', () => {
     pick('记录 2');
     fireEvent.click(bar().getByRole('button', { name: '删掉' }));
     expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+  });
+
+  it('显式筛选只移除隐藏项，清除筛选后不会重新选中', () => {
+    const run = vi.fn();
+    function Filtered() {
+      const [onlyOn, setOnlyOn] = useState(false);
+      return <>
+        <button onClick={() => setOnlyOn(!onlyOn)}>切换筛选</button>
+        <Ledger
+          rows={rows(6).filter((row) => !onlyOn || row.on)}
+          label="记录"
+          hasFilters={onlyOn}
+          searchText={nameOf}
+          line={line}
+          batch={(ids) => <Button onClick={() => run(ids)}>执行</Button>}
+        />
+      </>;
+    }
+    renderPage(<Filtered />);
+    pick('记录 1');
+    pick('记录 2');
+    const filter = screen.getByRole('button', { name: '切换筛选' });
+    fireEvent.click(filter);
+    expect(bar().getByText('已选 1')).toBeTruthy();
+    fireEvent.click(filter);
+    expect(screen.getByRole('checkbox', { name: '选择 记录 2' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(bar().getByRole('button', { name: '执行' }));
+    expect(run).toHaveBeenCalledWith(['1']);
   });
 
   it('只有一条记录时没有批量选择', () => {

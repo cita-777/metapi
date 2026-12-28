@@ -1,18 +1,20 @@
 import { useI18n } from "@/i18n";
-import { lazy, useState } from "react";
+import { lazy, useMemo, useState } from "react";
 import { ChartNoAxesColumn, Power, RotateCcw, ScrollText, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { useSidebar } from "@/components/ui/sidebar";
-import { useFilters } from "@/components/shared/address";
+import { useDomainResource } from "@/app/domainResources";
+import { useAddressQuery, useFilters } from "@/components/shared/address";
 import { Drawers } from "@/components/shared/Drawers";
 import { FacetFilter } from "@/components/shared/FacetFilter";
 import { useSearchable } from "@/components/shared/useSearchable";
 import { inTurn } from "@/components/shared/inTurn";
-import { TileWall } from "@/components/shared/Ledger";
+import { TileWallWithSearch } from "@/components/shared/Ledger";
 import type { RowAction } from "@/components/shared/RowMenu";
 import { flipPicked, useSwitches } from "@/components/shared/useSwitches";
 import {
+  Choice,
   ConfirmButton,
   PageHeading,
   CreateButton,
@@ -27,6 +29,9 @@ import {
   useResourceAction,
   type ManagementDownstreamKey,
 } from "./management/resourceQueries";
+import type { TrendRange } from "./management/keyTrend";
+import { keySearchText, matchesTags, parseKeySearch, tagNames } from "./management/keySearch";
+import { KeySummary } from "./management/KeySummary";
 import { KeyCard } from "./management/KeyCard";
 import { KEY_DOMAINS, keyProblem, keySwitch } from "./management/keyState";
 import { ResourceFeedback } from "./management/ResourceFeedback";
@@ -49,10 +54,12 @@ const KeyUsage = lazy(() =>
 );
 
 const FILTERS = {
-  view: ["all", "attention", "disabled"],
+  view: ["all", "attention", "disabled", "enabled"],
   // 没有分组的写成空字符串，和“没有筛选”分开。
   group: null,
   tag: null,
+  tags: null,
+  tagMatch: ["any", "all"],
 } as const;
 type View = (typeof FILTERS.view)[number];
 
@@ -61,9 +68,21 @@ const NO_KEYS: ManagementDownstreamKey[] = [];
 
 const inView: Record<View, (key: ManagementDownstreamKey) => boolean> = {
   all: () => true,
+  enabled: (key) => key.enabled,
   attention: (key) => key.enabled && keyProblem(key) !== "",
   disabled: (key) => !key.enabled,
 };
+
+// 单个标签沿用 ?tag=，多选时用数组保留名称中的逗号等字符。
+function selectedTags(tag: string | null, tags: string | null): string[] {
+  if (tags) {
+    try {
+      const values: unknown = JSON.parse(tags);
+      if (Array.isArray(values) && values.every((name) => typeof name === "string")) return values;
+    } catch { /* 无效地址回到单个标签 */ }
+  }
+  return tag === null ? [] : [tag];
+}
 
 export default function KeysPage() {
   const { t } = useI18n();
@@ -71,7 +90,11 @@ export default function KeysPage() {
   const resource = useDownstreamKeys();
   const action = useResourceAction({ floating: true });
   const filters = useFilters(FILTERS);
-  const { view, group, tag } = filters.values;
+  const { view, group, tag, tags: encodedTags, tagMatch } = filters.values;
+  const search = useAddressQuery();
+  const { inlineTags, matches: matchesText } = useMemo(() => parseKeySearch(search.needle), [search.needle]);
+  const [range, setRange] = useState<TrendRange>("24h");
+  const [summarize, setSummarize] = useState(false);
   const power = useSwitches<ManagementDownstreamKey>({
     ...keySwitch,
     rows: resource.data ?? NO_KEYS,
@@ -89,14 +112,27 @@ export default function KeysPage() {
     drop: (ids: readonly string[]) => void;
   } | null>(null);
   const groups = [...new Set(all.map((key) => key.groupName ?? ""))].sort();
-  const tags = [...new Set(all.flatMap((key) => key.tags))].sort();
+  const labels = tagNames(all.flatMap((key) => key.tags));
+  const tags = [...labels.values()].sort();
+  const canFilterByTag = tags.length > 0 && all.some((key) => tagNames(key.tags).size < tags.length);
+  const checkedTags = tagNames(selectedTags(tag, encodedTags));
+  const selected = [...checkedTags].map(([id, name]) => labels.get(id) ?? name);
+  const activeTags = [...tagNames([...selected, ...inlineTags]).keys()];
+  // “任一标签”下输入的标签能补充勾选项，不能提前排除只匹配输入标签的密钥。
+  const filterTags = inlineTags.length > 0 && tagMatch === "any" ? [] : [...checkedTags.keys()];
+  const routes = useDomainResource(["routes"], (signal) => api.getRoutesSummary({ signal }), {
+    enabled: !!matchesText && all.some((key) => key.allowedRouteIds.length > 0),
+  });
+  const routeNames = useMemo(() => new Map(
+    routes.data?.map((route) => [route.id, route.displayName || route.modelPattern]),
+  ), [routes.data]);
   const searchable = useSearchable(resource.data?.length, filters.narrowed);
   // 停用的密钥排在最后。刚拨过的留在原处，换筛选以后才重新归位。
   const keys = all
     .filter(
       (key) =>
         (group === null || (key.groupName ?? "") === group) &&
-        (tag === null || key.tags.includes(tag)),
+        matchesTags(key, filterTags, tagMatch),
     )
     .sort((a, b) => Number(power.placed(b).enabled) - Number(power.placed(a).enabled));
   const countOf = (id: View) => keys.filter((key) => inView[id](key)).length;
@@ -171,7 +207,12 @@ export default function KeysPage() {
         count={resource.data?.length}
         action={
           !empty && (
-            <CreateButton onClick={() => create()}>创建密钥</CreateButton>
+            <>
+              {all.length > 0 && <Button variant="secondary" size="sm" aria-pressed={summarize} onClick={() => setSummarize(!summarize)}>
+                <ChartNoAxesColumn />用量汇总
+              </Button>}
+              <CreateButton onClick={() => create()}>创建密钥</CreateButton>
+            </>
           )
         }
       />
@@ -181,14 +222,17 @@ export default function KeysPage() {
           void resource.reload();
         }}
       />
-      <TileWall
+      <ResourceFeedback error={routes.error} retry={() => void routes.reload()} />
+      <TileWallWithSearch
         label="密钥"
+        alwaysShowSearch
         rows={rows}
+        summary={summarize ? (matched) => <KeySummary ids={matched.map(({ key }) => key.id)} range={range} onRangeChange={setRange} /> : undefined}
         status={status}
         hasFilters={filters.narrowed}
         onClearFilters={filters.clear}
         filters={
-          searchable && (
+          (searchable || canFilterByTag || inlineTags.length > 0) && (
             <FacetFilter
               groups={[
                 {
@@ -203,11 +247,33 @@ export default function KeysPage() {
                 {
                   id: "tag",
                   label: "标签",
-                  value: tag,
-                  onChange: filters.setter("tag"),
+                  multiple: true,
+                  showSingle: canFilterByTag,
+                  value: selected,
+                  onChange: (values) => filters.set({
+                    tag: values.length === 1 ? values[0]! : null,
+                    tags: values.length > 1 ? JSON.stringify(values) : null,
+                    tagMatch: tagNames([...values, ...inlineTags]).size > 1 ? tagMatch : "any",
+                  }),
                   items: tags.map((name) => ({ key: name, label: name, translate: false })),
                 },
               ]}
+              controls={activeTags.length > 1 ? [{
+                id: "match",
+                label: "标签匹配",
+                value: tagMatch === "all" ? t("全部标签") : null,
+                onClear: () => filters.set({ tagMatch: "any" }),
+                control: <Choice
+                  tiles
+                  label="标签匹配"
+                  value={tagMatch}
+                  onChange={filters.setter("tagMatch")}
+                  options={[
+                    { value: "any", label: "任一标签" },
+                    { value: "all", label: "全部标签" },
+                  ]}
+                />,
+              }] : []}
             />
           )
         }
@@ -220,15 +286,19 @@ export default function KeysPage() {
           </EmptyMessage>
         }
         nameOf={({ key }) => key.name}
-        searchText={({ key }) =>
-          `${key.name} ${key.keyMasked} ${key.groupName ?? ""} ${key.tags.join(" ")} ${key.description ?? ""} ${key.supportedModels.join(" ")}`
-        }
+        search={{
+          ...search,
+          matches: inlineTags.length > 0
+            ? ({ key }) => matchesTags(key, activeTags, tagMatch)
+            : matchesText ? ({ key }) => matchesText(keySearchText(key, routeNames)) : undefined,
+        }}
         views={{
           label: "密钥状态",
           value: view,
           onChange: filters.setter("view"),
           items: [
             { id: "all", label: "全部", count: countOf("all") },
+            { id: "enabled", label: "已启用", count: countOf("enabled") },
             { id: "attention", label: "需要处理", count: countOf("attention") },
             { id: "disabled", label: "已停用", count: countOf("disabled") },
           ],

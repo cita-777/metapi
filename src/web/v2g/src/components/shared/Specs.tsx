@@ -3,7 +3,7 @@ import { BigNumber } from './BigNumber';
 import { CopyButton } from './CopyButton';
 
 /** 抽屉顶部的几个关键数值，直接写在纸上。没有值的不显示。 */
-export function SpecFigures({ items }: { items: { label: string; value: string | false | null | undefined; title?: string }[] }) {
+export function SpecFigures({ items }: { items: { label: string; value: string | false | null | undefined; title?: string; note?: string }[] }) {
   const shown = items.filter((item) => item.value);
   if (shown.length === 0) return null;
   return (
@@ -12,6 +12,7 @@ export function SpecFigures({ items }: { items: { label: string; value: string |
         <div key={item.label} title={item.title} className="min-w-0">
           <dt className="cb-muted text-xs">{item.label}</dt>
           <dd className="mt-1.5 text-[1.875rem] leading-none"><BigNumber text={item.value || ''} /></dd>
+          {item.note && <dd className="cb-muted mt-1 text-xs">{item.note}</dd>}
         </div>
       ))}
     </dl>

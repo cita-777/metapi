@@ -7,6 +7,7 @@ icon: build/desktop-icon.png
 asar: false
 files:
   - dist/**/*
+  - "!dist/web-demo/**/*"
   - drizzle/**/*
   - package.json
   - scripts/runtime/**/*.mjs

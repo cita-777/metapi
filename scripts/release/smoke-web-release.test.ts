@@ -12,7 +12,8 @@ it('核对活动包的首页、深链接和入口 JS 字节', async () => {
   const paths: string[] = [];
   let servedJs = js;
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-    const path = new URL(String(url)).pathname;
+    const { pathname, search } = new URL(String(url));
+    const path = pathname + search;
     paths.push(path);
     if (path === '/assets/app.js') return new Response(servedJs, { headers: { 'content-type': 'text/javascript' } });
     return new Response(index, { headers: { 'content-type': 'text/html' } });
@@ -22,10 +23,12 @@ it('核对活动包的首页、深链接和入口 JS 字节', async () => {
     writeFileSync(join(dir, 'index.html'), index);
     writeFileSync(join(dir, 'assets/app.js'), js);
     await verifyServedWebRelease('http://localhost', dir, version);
-    expect(paths).toEqual(['/', '/sites', '/assets/app.js']);
+    expect(paths).toEqual(['/', '/sites', '/accounts?segment=tokens', '/settings/notify', '/assets/app.js']);
     servedJs = 'console.log("previous release");';
     await expect(verifyServedWebRelease('http://localhost', dir, version)).rejects.toThrow('/assets/app.js');
-    await expect(verifyServedWebRelease('http://localhost', dir, '1.4.0')).rejects.toThrow(/version 1.4.0/);
+    await expect(verifyServedWebRelease('http://localhost', dir, '2.0.0')).rejects.toThrow(/version 2.0.0/);
+    writeFileSync(join(dir, 'index.html'), index.replace(version, '1.4.0'));
+    await expect(verifyServedWebRelease('http://localhost', dir, '1.4.0')).rejects.toThrow(/No web entry/);
   } finally {
     fetchMock.mockRestore();
     rmSync(dir, { recursive: true, force: true });

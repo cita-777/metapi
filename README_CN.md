@@ -418,7 +418,7 @@ Docker Compose、桌面安装包、反向代理、升级与数据库选项等详
 | **语言**       | [TypeScript](https://www.typescriptlang.org) — 端到端类型安全       |
 | **样式**       | [Tailwind CSS v4](https://tailwindcss.com) — 原子化样式框架         |
 | **数据库**     | SQLite / MySQL / PostgreSQL +[Drizzle ORM](https://orm.drizzle.team) |
-| **数据可视化** | 1.x · [VChart](https://visactor.io/vchart) / 2.x · [Liquid Charts](https://liquid.ojieame.design)        |
+| **数据可视化** | [Liquid Charts](https://liquid.ojieame.design)        |
 | **定时任务**   | [node-cron](https://github.com/node-cron/node-cron)                  |
 | **容器化**     | Docker (Debian slim) + Docker Compose                             |
 | **测试**       | [Vitest](https://vitest.dev)                                         |
