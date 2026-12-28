@@ -7,6 +7,7 @@ import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
+import { lockSiteForWrite } from './siteWriteScope.js';
 import type { SiteAnnouncement } from './platforms/base.js';
 
 export type SiteAnnouncementSyncResult = Omit<AnnouncementSyncResult, 'unread'> & {
@@ -122,6 +123,8 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
       const message = sanitizeDisplayText(buildAnnouncementMessage(announcement));
       // 提交回执丢失时，公告和事件可能已经写入。停止本次同步，由调用方核实。
       const created = await withAdminDataErrors(() => db.transaction(async (tx: typeof db) => {
+        // 新公告还没有可锁的行。先锁所属站点，让手动同步和轮询依次查重。SQLite 已串行执行事务。
+        if (runtimeDbDialect !== 'sqlite') await lockSiteForWrite(tx, site.id);
         const table = schema.siteAnnouncements;
         const query = tx.select({ id: table.id }).from(table).where(and(
           eq(table.siteId, site.id), eq(table.sourceKey, announcement.sourceKey),

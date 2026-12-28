@@ -8,6 +8,7 @@ let logs: typeof import('./proxyLogQueryService.js');
 let messages: typeof import('./messageRecordService.js');
 let search: typeof import('./globalSearchService.js');
 const reads = vi.fn();
+const afterBegin = vi.fn();
 const beforeCommit = vi.fn();
 const afterCommit = vi.fn();
 // 不替代真实驱动。记录查询的发起次数，验证慢消费者和中止都不会触发预取。
@@ -21,6 +22,7 @@ vi.mock('../db/index.js', async importOriginal => {
         if (key === 'transaction') {
           return async (operation: (tx: typeof actual.db) => Promise<unknown>, options: unknown) => {
             const committed = await target.transaction(async (tx: typeof actual.db) => {
+              await afterBegin();
               const result = await operation(tx);
               beforeCommit();
               return result;
@@ -76,6 +78,7 @@ for (const [dialect, url] of [
     });
     beforeEach(async () => {
       vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-10T00:00:00Z'));
+      afterBegin.mockReset();
       beforeCommit.mockReset();
       afterCommit.mockReset();
       getAnnouncements.mockReset();
@@ -338,6 +341,28 @@ for (const [dialect, url] of [
           ? { events: 0, announcements: 3 } : { events: 3, announcements: 0 });
       });
     }
+
+    it('轮询与手动同步同时发现新公告时只写一对公告和事件，只通知一次', async () => {
+      const { syncSiteAnnouncements } = await import('./siteAnnouncementService.js');
+      getAnnouncements.mockResolvedValue([{ sourceKey: 'notice:1', title: 'Notice', level: 'info', content: 'News' }]);
+      if (dialect !== 'sqlite') {
+        // 两条真实连接都进入事务后才开始查询。SQLite 的顶层事务由驱动串行执行。
+        let release: () => void;
+        const ready = new Promise<void>(resolve => { release = resolve; });
+        afterBegin.mockImplementationOnce(() => ready).mockImplementationOnce(() => release());
+      }
+      const results = await Promise.all([syncSiteAnnouncements(), messages.syncAnnouncements({ siteId: 1 })]);
+      expect(results).toEqual(expect.arrayContaining([
+        expect.objectContaining({ inserted: 1, updated: 0, events: 1, notifications: 1, failed: 0 }),
+        expect.objectContaining({ inserted: 0, updated: 1, events: 0, notifications: 0, failed: 0 }),
+      ]));
+      expect(notify).toHaveBeenCalledTimes(1);
+      const saved = await messages.listAnnouncements({});
+      expect(saved).toMatchObject({ total: 1, globalUnread: 1, items: [{ sourceKey: 'notice:1' }] });
+      expect(await messages.listEvents({})).toMatchObject({
+        total: 1, globalUnread: 1, items: [{ relatedId: saved.items[0].id, relatedType: 'site_announcement' }],
+      });
+    });
 
     it('同步只发送一次通知，部分失败和同步后的未读数可以核对', async () => {
       const { db, schema: s } = database;

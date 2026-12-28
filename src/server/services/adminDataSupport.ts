@@ -44,10 +44,15 @@ export function wallClockFormatter(timezone: string, { includeOffset = false } =
 const userInfo = /(https?:\/\/)[^/\s@]+@/gi;
 const authScheme = /\b(?:bearer|basic)\s+[^\s"',;\]}]+/gi;
 const rawKey = /\bAIza[\w-]{20,}/g;
-// 连字符既能分隔前缀，也能出现在 JWT 内。先匹配最多三段，缺段时也不会从每个 -eyJ 重新扫描后缀。
-const jwtCandidate = /\beyJ[\w-]+(?:\.[\w-]+){0,2}/g;
-function isJwt(candidate: string) {
-  return candidate.indexOf('.') !== candidate.lastIndexOf('.');
+// 前一个 JWT 的签名可能与下一个的头部重叠。只扫描互不重叠的连续词段，命中就隐藏整个词段。
+const jwtWord = /[\w.-]+/g;
+function containsJwt(word: string) {
+  if (!word.includes('eyJ')) return false;
+  const parts = word.split('.');
+  for (let i = 0; i + 2 < parts.length; i++) {
+    if (parts[i + 1] && parts[i + 2] && /eyJ[\w-]/.test(parts[i])) return true;
+  }
+  return false;
 }
 
 const credentialField = /\b(authorization|(?:set-)?cookie|(?:x-)?(?:(?:api|private)[-_]?)?key|(?:api|access|refresh|id|auth|session)?[-_]?token|session(?:[-_]?id)?|password|secret|client[-_]?secret|(?<!-)x-metapi-[\w-]+)(?:\\*["'])?\s*[:=]\s*/gi;
@@ -55,7 +60,7 @@ const credentialField = /\b(authorization|(?:set-)?cookie|(?:x-)?(?:(?:api|priva
 // 模型标识用于精确跳转。短的 sk- 前缀也用于模型命名，不能套用自由文本的宽松掩码。
 export function containsModelCredential(value: string) {
   return /\bsk-(?:\w{20,}|(?:proj|svcacct|ant|admin)-[\w-]{16,}|or-v1-[0-9a-fA-F]{32,})/.test(value)
-    || (value.match(jwtCandidate)?.some(isJwt) ?? false)
+    || (value.match(jwtWord)?.some(containsJwt) ?? false)
     || [rawKey, authScheme, userInfo, credentialField].some(pattern => value.search(pattern) >= 0);
 }
 
@@ -106,7 +111,7 @@ export function sanitizeDisplayText(value: string | null): string | null {
   return redactFields(value)
     .replace(userInfo, '$1[redacted]@')
     .replace(authScheme, '[redacted]')
-    .replace(jwtCandidate, candidate => isJwt(candidate) ? '[redacted]' : candidate)
+    .replace(jwtWord, word => containsJwt(word) ? '[redacted]' : word)
     .replace(rawKey, '[redacted]')
     .replace(/\bsk-[\w.-]{5,}/g, '[redacted]');
 }

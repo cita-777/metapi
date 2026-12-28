@@ -1,15 +1,22 @@
 import { expect, it } from 'vitest';
 import { containsModelCredential, sanitizeDisplayText } from './adminDataSupport.js';
 
-it('裸 JWT 和连字符后的 JWT 均脱敏并从模型搜索排除', () => {
+it('含有 JWT 的连续词段均脱敏并从模型搜索排除', () => {
   const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.test-signature';
-  for (const prefix of ['', 'prefix-', 'vendor-name-']) {
-    expect(sanitizeDisplayText(prefix + jwt)).toBe(prefix + '[redacted]');
-    expect(containsModelCredential(prefix + jwt)).toBe(true);
+  for (const token of [jwt, 'prefix-' + jwt, 'vendor-name-' + jwt, 'eyJx..'.repeat(10_000) + jwt, jwt + '.' + jwt]) {
+    expect(sanitizeDisplayText('before: ' + token + ', after')).toBe('before: [redacted], after');
+    expect(containsModelCredential(token)).toBe(true);
   }
-  const partial = 'prefix-eyJheader.only-payload';
-  expect(sanitizeDisplayText(partial)).toBe(partial);
-  expect(containsModelCredential(partial)).toBe(false);
+  for (const partial of ['prefix-eyJheader.only-payload', 'eyJheader..signature', 'eyJheader.x.']) {
+    expect(sanitizeDisplayText(partial)).toBe(partial);
+    expect(containsModelCredential(partial)).toBe(false);
+  }
+});
+
+it('重叠的 JWT 前缀不留下后面令牌的载荷和签名', () => {
+  const overlap = 'eyJfoo.x.y-eyJheader.private-payload.private-signature';
+  expect(sanitizeDisplayText(overlap)).toBe('[redacted]');
+  expect(containsModelCredential(overlap)).toBe(true);
 });
 
 it('模型名排除 OpenRouter 密钥，同时保留合法的 sk- 前缀', () => {
