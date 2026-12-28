@@ -767,12 +767,17 @@ export async function downloadUpdateCenterAsset(input: {
 }
 
 function parseChecksums(text: string, assetName: string): string | null {
+  let checksum: string | null = null;
   for (const line of text.split(/\r?\n/)) {
     const match = line.trim().match(/^([a-fA-F0-9]{64})\s+(?:\*?)(\S+)$/);
-    if (!match) continue;
-    if (match[2] === assetName || match[2].endsWith(`/${assetName}`)) return match[1].toLowerCase();
+    if (!match || (match[2] !== assetName && !match[2].endsWith(`/${assetName}`))) continue;
+    const digest = match[1].toLowerCase();
+    if (checksum !== null && checksum !== digest) {
+      throw new UpdateCenterLocalUpdateError('CHECKSUM_CONFLICT', '校验清单中同一发布包的校验和不一致，已停止更新');
+    }
+    checksum = digest;
   }
-  return null;
+  return checksum;
 }
 
 async function resolveInstallTarget(input: UpdateCenterInstallInput, architecture: 'amd64' | 'arm64') {

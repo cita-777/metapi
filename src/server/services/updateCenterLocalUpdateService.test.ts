@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as tar from 'tar';
+import * as undici from 'undici';
+import * as signatureService from './updateCenterReleaseSignature.js';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -18,6 +20,8 @@ import {
   validateUpdateCenterBundle,
 } from './updateCenterLocalUpdateService.js';
 import { clearUpdateCenterPendingState, loadUpdateCenterPendingState, loadUpdateCenterRuntimeState } from './updateCenterRuntimeStateService.js';
+
+vi.mock('undici', async (original) => ({ ...await original<typeof import('undici')>(), fetch: vi.fn() }));
 
 const faults = vi.hoisted(() => ({ shortWrite: false, ownerWrite: false, stateWrite: false, restorePointer: false, pointerWrites: 0, failedSwitch: false, previousWrites: 0, readonlyRoot: '' }));
 vi.mock('node:fs/promises', async () => {
@@ -212,6 +216,55 @@ describe('updateCenterLocalUpdateService', () => {
         }],
       },
     })).rejects.toMatchObject({ code: 'SIGNATURE_MISSING' });
+  });
+
+  it.each([
+    ['checksum-duplicate', 'CHECKSUM_CONFLICT'],
+    ['checksum-missing', 'CHECKSUM_MISSING'],
+    ['swapped', 'CHECKSUM_MISMATCH'],
+  ] as const)('checks signed entries before switching the runtime (%s)', async (scenario, code) => {
+    const root = await makeTempRoot();
+    const version = '1.4.0';
+    const name = `metapi-server-v${version}-linux-amd64.tar.gz`;
+    const asset = (file: string) => ({ name: file, downloadUrl: `https://github.com/${file}`, size: null, contentType: null });
+    const signature = signatureService.RELEASE_CHECKSUM_SIGNATURE_ASSET;
+    const digest = 'a'.repeat(64);
+    const other = 'b'.repeat(64);
+    const manifest = {
+      'checksum-duplicate': `${digest}  ${name}\n${other} *./${name}\n`,
+      'checksum-missing': `${other}  other.tar.gz\n`,
+      // 等值重复和大小写差异不影响下载，仍需核对归档内容。
+      swapped: `${digest}  ${name}\r\n${digest.toUpperCase()} *./${name}\r\n`,
+    }[scenario];
+    const options = {
+      runtimeDir: join(root, 'runtime'), platform: 'linux', architecture: 'amd64',
+      enforcePersistent: false, validateNativeModules: false,
+    } as const;
+    await installUpdateCenterRelease({ ...options, targetVersion: '1.3.0', archivePath: await makeArchive(root, '1.3.0') });
+    await clearUpdateCenterPendingState(options.runtimeDir);
+    const verify = vi.spyOn(signatureService, 'verifyOfficialReleaseChecksums').mockResolvedValue();
+    const download = vi.mocked(undici.fetch).mockImplementation(async (url) => {
+      if (String(url).endsWith('/checksums.txt')) return new undici.Response(manifest);
+      if (String(url).endsWith('/' + signature)) return new undici.Response('fixture');
+      return new undici.Response('changed archive');
+    });
+    try {
+      await expect(installUpdateCenterRelease({
+        ...options,
+        candidate: {
+          source: 'github-release', rawVersion: version, normalizedVersion: version, displayVersion: version,
+          url: null, tagName: `v${version}`, digest: null, publishedAt: null,
+          assets: [asset(name), asset('checksums.txt'), asset(signature)],
+        },
+      })).rejects.toMatchObject({ code });
+      expect(verify).toHaveBeenCalledOnce();
+      expect(download).toHaveBeenCalledTimes(scenario === 'swapped' ? 3 : 2);
+      expect(await readlink(join(options.runtimeDir, 'current'))).toBe('releases/1.3.0');
+      expect(await loadUpdateCenterPendingState(options.runtimeDir)).toBeNull();
+    } finally {
+      verify.mockRestore();
+      download.mockReset();
+    }
   });
 
   it('rejects symbolic links in release archives before extraction', async () => {

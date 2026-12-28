@@ -759,6 +759,7 @@ export const serverTranslations: Record<string, string> = {
   '目标版本已安装且受保护，无需重复安装': 'Target release is already installed and protected',
   '目标版本已安装': 'Target release is already installed',
   '缺少带签名的校验清单文件，无法验证官方发布包': 'Missing signed checksum manifest to verify the official release bundle',
+  '校验清单中同一发布包的校验和不一致，已停止更新': 'Update stopped because the manifest lists conflicting checksums for the same release package.',
   'checksums.txt 中未包含所选发布包的校验和': 'checksums.txt does not include a checksum for the selected bundle',
   '预期校验和与签名校验清单不一致': 'Expected checksum does not match the signed checksum manifest',
   '官方发布包清单缺少数据库兼容性声明': 'Official release manifest is missing a database compatibility declaration',
