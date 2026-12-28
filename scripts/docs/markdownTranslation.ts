@@ -5,63 +5,64 @@ type Translate = (source: string, existing?: string, feedback?: string) => Promi
 
 const MAX_ATTEMPTS = 3;
 
-/** Mask Markdown inline link/image destinations ([label](dest) / ![alt](src)) without touching link labels or titles. */
-function protectLinkDestinations(text: string, protect: (literal: string) => string): string {
+// 只扫描原文。链接标签里可能还有代码或图片，标题里的反引号则只是文字。
+function maskInline(
+  md: MarkdownRenderer,
+  text: string,
+  protectCode: (literal: string) => string,
+  protectRaw: (literal: string) => string,
+): string {
+  const state = new md.inline.State(text, md, {}, []);
+  const urls = new Map((md.linkify.match(text) ?? []).map(match => [match.index, match]));
   let out = '';
-  let i = 0;
-  while (i < text.length) {
-    const marker = text.indexOf('](', i);
-    if (marker === -1) {
-      out += text.slice(i);
-      break;
-    }
-    out += text.slice(i, marker + 2);
-    let j = marker + 2;
-    while (j < text.length && (text[j] === ' ' || text[j] === '\t')) {
-      out += text[j];
-      j += 1;
-    }
-    if (j >= text.length || text[j] === ')') {
-      i = j;
+  for (let i = 0; i < text.length;) {
+    const url = urls.get(i);
+    if (url) {
+      out += protectRaw(url.raw);
+      i = url.lastIndex;
       continue;
     }
-    const destStart = j;
-    if (text[j] === '<') {
-      j += 1;
-      while (j < text.length && text[j] !== '>' && text[j] !== '\n') {
-        j += text[j] === '\\' && j + 1 < text.length ? 2 : 1;
-      }
-      if (j < text.length && text[j] === '>') {
-        const inner = text.slice(destStart + 1, j);
-        out += inner && !inner.includes('METAPI_LITERAL_') ? `<${protect(inner)}>` : text.slice(destStart, j + 1);
-        i = j + 1;
-      } else {
-        out += text.slice(destStart, j);
-        i = j;
-      }
+    if (text[i] === '\\') {
+      out += text.slice(i, i + 2);
+      i += 2;
       continue;
     }
-    let depth = 0;
-    while (j < text.length) {
-      const ch = text[j];
-      if (ch === '\\' && j + 1 < text.length) { j += 2; continue; }
-      if (ch === '(') { depth += 1; j += 1; continue; }
-      if (ch === ')') {
-        if (depth === 0) break;
-        depth -= 1; j += 1; continue;
-      }
-      if (/\s/.test(ch)) break;
-      j += 1;
+    const image = text.startsWith('![', i);
+    if (text[i] !== '[' && text[i] !== '`' && !image) {
+      out += text[i++];
+      continue;
     }
-    let k = j;
-    while (k < text.length && text[k] !== ')' && text[k] !== '\n') k += 1;
-    if (j > destStart && k < text.length && text[k] === ')') {
-      const dest = text.slice(destStart, j);
-      out += dest.includes('METAPI_LITERAL_') ? dest : protect(dest);
-    } else {
-      out += text.slice(destStart, j);
+
+    // 让渲染器判断整个代码段、链接或图片是否成立，避免把普通的 ](文字) 当成地址。
+    state.pos = i;
+    md.inline.skipToken(state);
+    const end = state.pos;
+    if (text[i] === '`') {
+      const span = text.slice(i, end);
+      out += /^`+$/.test(span) ? span : protectCode(span);
+      i = end;
+      continue;
     }
-    i = j;
+
+    const open = image ? i + 1 : i;
+    const close = end > open + 1 && text[end - 1] === ')'
+      ? md.helpers.parseLinkLabel(state, open, !image) : -1;
+    if (close === -1 || text[close + 1] !== '(') {
+      out += text[i++];
+      continue;
+    }
+    let start = close + 2;
+    while (start < end && /[ \t\n]/.test(text[start])) start++;
+    const dest = md.helpers.parseLinkDestination(text, start, end);
+    out += text.slice(i, open + 1);
+    out += maskInline(md, text.slice(open + 1, close), protectCode, protectRaw);
+    out += text.slice(close, start);
+    if (dest.ok && dest.pos > start) {
+      out += protectRaw(text.slice(start, dest.pos));
+      start = dest.pos;
+    }
+    out += text.slice(start, end);
+    i = end;
   }
   return out;
 }
@@ -95,21 +96,8 @@ export function prepareMarkdown(md: MarkdownRenderer, source: string, limit = 3_
     literals.set(marker, literal);
     return marker;
   };
-  const withInlineMarkers = masked.join('\n').split(/(\n\s*\n)/).map(block => {
-    const inline = block.replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, protectInline);
-    // 保护 Markdown 链接与图片目标（含中文锚点如 /configuration#概述），避免模型改写 href/src。
-    const withProtectedLinks = protectLinkDestinations(inline, protectRaw);
-    // 与渲染器使用同一 URL 识别规则，超长链接在分段前整体保护。
-    const matches = md.linkify.match(withProtectedLinks) ?? [];
-    let result = '';
-    let cursor = 0;
-    for (const match of matches) {
-      const marker = protectRaw(match.raw);
-      result += withProtectedLinks.slice(cursor, match.index) + marker;
-      cursor = match.lastIndex;
-    }
-    return result + withProtectedLinks.slice(cursor);
-  }).join('');
+  const withInlineMarkers = masked.join('\n').split(/(\n\s*\n)/)
+    .map(block => maskInline(md, block, protectInline, protectRaw)).join('');
   const chunks: string[] = [];
   const separators: string[] = [];
   let chunk = '';
@@ -159,12 +147,19 @@ export async function translateMarkdown(md: MarkdownRenderer, source: string, tr
   const translateChunk = async (chunk: string, index: number) => {
     const original = restore(chunk, chunk);
     if (!/\p{Script=Han}/u.test(chunk)) return { text: original, changed: false };
+    const reference = previous?.chunks.length === chunks.length ? previous.chunks[index] : '';
     let feedback = '';
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      let raw: string;
       try {
-        const reference = previous?.chunks.length === chunks.length
-          ? previous.chunks[index] : '';
-        const raw = feedback ? await translate(chunk, reference, feedback) : await translate(chunk, reference);
+        raw = feedback ? await translate(chunk, reference, feedback) : await translate(chunk, reference);
+      } catch (error) {
+        // 接口故障不是译文问题，不能把它作为校验反馈，也不追加第三次请求。
+        if (attempt > 0) throw new Error(`Markdown section ${index + 1}/${chunks.length}: ${error instanceof Error ? error.message : 'translation failed'}`);
+        console.log(`Retrying Markdown section ${index + 1}/${chunks.length}`);
+        continue;
+      }
+      try {
         const result = restore(raw, chunk);
         validateMarkdown(md, original, result);
         return { text: result.trimEnd(), changed: true };

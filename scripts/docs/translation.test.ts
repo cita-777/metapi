@@ -159,6 +159,37 @@ describe('Translation output contracts', () => {
     expect(output).toContain('[spaced path](<./my doc.md#节>)');
     expect(output).toContain('![Site management](./screenshots/site-management.png)');
   });
+  it('leaves unmatched, escaped and incomplete links as translatable prose', async () => {
+    const source = '](中文) \\[label](中文) [bad](foo 中文) [bad](中文';
+    const translate = vi.fn(async (chunk: string) => chunk.replaceAll('中文', 'text'));
+    await expect(translateMarkdown(md, source, translate)).resolves.toBe(source.replaceAll('中文', 'text') + '\n');
+    expect(translate).toHaveBeenCalledOnce();
+  });
+
+  it('protects URLs containing link syntax and URLs inside labels without nested markers', () => {
+    const source = 'https://example.com/[x](y) [https://a.com/x](/b)';
+    const { chunks, restore } = prepareMarkdown(md, source);
+    expect(chunks[0]).not.toMatch(/https:|\/b/);
+    expect(restore(chunks[0], chunks[0])).toBe(source);
+  });
+
+  it.each(['', '!'])('translates backticks inside %s link titles and keeps the title', async (prefix) => {
+    const source = prefix + '[文档](./guide.md "示例：`中文`") 和 `中文`';
+    const output = await translateMarkdown(md, source, async chunk =>
+      chunk.replace('文档', 'Docs').replace('示例：`中文`', 'Example `text`').replace('和', 'and'));
+    expect(output).toBe(prefix + '[Docs](./guide.md "Example `text`") and `中文`\n');
+    for (const title of ['', ' ""', ' "   "']) {
+      expect(() => validateMarkdown(md, source, prefix + '[Docs](./guide.md' + title + ') and `中文`')).toThrow();
+    }
+  });
+
+  it('does not send transport errors to the translator as validation feedback', async () => {
+    const translate = vi.fn(async () => { throw new Error('upstream_unavailable'); });
+    await expect(translateMarkdown(md, '指南', translate)).rejects.toThrow('Markdown section 1/1: upstream_unavailable');
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(translate).toHaveBeenLastCalledWith('指南', '');
+  });
+
   it('reports specific validation failures and passes feedback on retry', async () => {
     const source = '可选预设（轻享 AI）。';
     const feedbacks: Array<string | undefined> = [];

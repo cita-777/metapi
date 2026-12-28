@@ -187,12 +187,14 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
         if (/^(?:paragraph|bullet_list|ordered_list|list_item|table|thead|tbody|tr|th|td|blockquote)_(?:open|close)$/.test(token.type)) structure.push(token.type);
         const attributes = (token.attrs || []).filter(([key]) =>
           !(token.type === 'heading_open' && key === 'id') &&
-          !(token.type === 'link_open' && token.attrGet('class') === 'header-anchor' && ['href', 'aria-label'].includes(key)) &&
-          !((token.type === 'link_open' || token.type === 'image') && key === 'title'),
-        ).sort(([a], [b]) => a.localeCompare(b));
-        if ((token.type === 'link_open' || token.type === 'image') && token.attrGet('title')) {
-          prose.push(token.attrGet('title')!);
-        }
+          !(token.type === 'link_open' && token.attrGet('class') === 'header-anchor' && ['href', 'aria-label'].includes(key)),
+        ).map(([key, value]) => {
+          if (key === 'title' && (token.type === 'link_open' || token.type === 'image')) {
+            prose.push(value);
+            return [key, value.trim() ? 'nonempty' : 'empty'];
+          }
+          return [key, value];
+        }).sort(([a], [b]) => a.localeCompare(b));
         if (attributes.length) protectedText.push('attrs:' + token.type + ':' + JSON.stringify(attributes));
         if (token.type === 'github_alert_open') {
           protectedText.push('alert:' + token.meta.type);
