@@ -183,6 +183,66 @@ describe('Translation output contracts', () => {
     }
   });
 
+  it('protects reference destinations even when unused and translates literal backticks in titles', async () => {
+    const source = '[文档][ref]\n\n[ref]: ./guide.md "使用 `中文` 标题"\n[unused]: <./my doc.md#部署>';
+    const translate = vi.fn(async (chunk: string) => chunk.replace('文档', 'Guide').replace('使用 `中文` 标题', 'Use `text` here'));
+    const output = await translateMarkdown(md, source, translate);
+    expect(translate).toHaveBeenCalledOnce();
+    expect(translate.mock.calls[0][0]).not.toMatch(/guide\.md|my doc/);
+    expect(output).toBe('[Guide][ref]\n\n[ref]: ./guide.md "Use `text` here"\n[unused]: <./my doc.md#部署>\n');
+    expect(() => validateMarkdown(md, source, output.replace('my doc', 'other'))).toThrow('link');
+  });
+
+  it.each([3462, 3463])('keeps nested labels and destinations together near offset %i', async (count) => {
+    const source = '段'.repeat(count) + '[a[b]](中文) 和 ![图[片]](./图.png "图片")';
+    const translate = vi.fn(async (chunk: string) => chunk.replaceAll('段', 'a').replace('和', 'and')
+      .replace('图[片]', 'im[age]').replace('图片', 'Image'));
+    const output = await translateMarkdown(md, source, translate);
+    expect(output).toContain('[a[b]](中文) and ![im[age]](./图.png "Image")');
+    expect(translate.mock.calls.every(([chunk]) => chunk.length <= 3500 && !chunk.includes('中文'))).toBe(true);
+    expect(translate).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an entire linked image together while translating its label and titles', async () => {
+    const source = '段'.repeat(3480) + '[![图[片]](./图.png "截图")](./guide.md "文档")';
+    const translate = vi.fn(async (chunk: string) => chunk.replaceAll('段', 'a')
+      .replace('图[片]', 'im[age]').replace('截图', 'Preview').replace('文档', 'Guide'));
+    const output = await translateMarkdown(md, source, translate);
+    expect(output).toContain('[![im[age]](./图.png "Preview")](./guide.md "Guide")');
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(translate.mock.calls[1][0]).toContain('图[片]');
+    expect(translate.mock.calls[1][0]).not.toMatch(/\.png|guide\.md/);
+  });
+
+  it.each(['', '!'])('keeps URLs in %s link titles out of both translation inputs', async prefix => {
+    const source = prefix + '[链接](./guide "详见 https://example.org/目录")';
+    const target = prefix + '[Link](./guide "See https://example.org/目录")';
+    const translate = vi.fn(async (chunk: string, _existing?: string) => chunk.replace('链接', 'Link').replace('详见', 'See'));
+    const output = await translateMarkdown(md, source, translate, target);
+    expect(translate).toHaveBeenCalledOnce();
+    expect(translate.mock.calls[0].join('')).not.toContain('example.org');
+    expect(output).toBe(target + '\n');
+    expect(() => validateMarkdown(md, source, output.replace('example.org', 'other.org'))).toThrow('link');
+  });
+
+  it('stops after the single transport retry even when that response fails validation', async () => {
+    const translate = vi.fn().mockRejectedValueOnce(new Error('upstream_unavailable')).mockResolvedValue('指南');
+    await expect(translateMarkdown(md, '指南', translate)).rejects.toThrow('Chinese prose');
+    expect(translate).toHaveBeenCalledTimes(2);
+  });
+
+  it('omits protected destinations from retry feedback when a marker is misplaced', async () => {
+    const translate = vi.fn(async (chunk: string, _existing?: string, feedback?: string) => {
+      const text = chunk.replace('文档', 'Guide');
+      return feedback ? text : text.replace('](', '](other/');
+    });
+    const output = await translateMarkdown(md, '[文档](./guide.md#概述)', translate);
+    expect(output).toBe('[Guide](./guide.md#概述)\n');
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(translate.mock.calls[1][2]).toContain('link targets');
+    expect(translate.mock.calls[1][2]).not.toMatch(/guide\.md|概述/);
+  });
+
   it('does not send transport errors to the translator as validation feedback', async () => {
     const translate = vi.fn(async () => { throw new Error('upstream_unavailable'); });
     await expect(translateMarkdown(md, '指南', translate)).rejects.toThrow('Markdown section 1/1: upstream_unavailable');

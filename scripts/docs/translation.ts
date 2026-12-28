@@ -163,10 +163,26 @@ function summarizeProtectedDiff(expected: readonly string[], actual: readonly st
   return parts.length ? ` (${parts.join('; ')})` : '';
 }
 
+export type MarkdownEnvironment = { references?: Record<string, { href: string; title: string }> };
+
+// 标题是纯文本；其中的网址必须原样保留，网址中的中文也不计入待翻译的正文。
+export function mapTitleUrls(md: MarkdownRenderer, text: string, replace: (url: string) => string): string {
+  let out = '';
+  let pos = 0;
+  for (const match of md.linkify.match(text) ?? []) {
+    out += text.slice(pos, match.index) + replace(match.raw);
+    pos = match.lastIndex;
+  }
+  return out + text.slice(pos);
+}
+
 /** Validate structural invariants before generated Markdown can enter a docs build. */
-export function validateMarkdown(md: MarkdownRenderer, source: string, translated: string): string {
+export function validateMarkdown(
+  md: MarkdownRenderer, source: string, translated: string, { includeProtectedDetails = true } = {},
+): string {
   const inspect = (text: string) => {
-    const tokens = md.parse(text, {});
+    const env: MarkdownEnvironment = {};
+    const tokens = md.parse(text, env);
     const protectedText: string[] = [];
     const frontmatter = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0];
     if (frontmatter) protectedText.push('frontmatter:' + frontmatter);
@@ -174,6 +190,15 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
     const headings: Array<{ level: string; id: string; line: number; markup: string }> = [];
     const structure: string[] = [];
     const prose: string[] = [];
+    const inspectTitle = (title: string) => {
+      const urls: string[] = [];
+      prose.push(mapTitleUrls(md, title, url => { urls.push(url); return ' '; }));
+      return JSON.stringify([Boolean(title.trim()), urls]);
+    };
+    // 未被引用的定义不会生成行内 token，也必须校验其目标和标题。
+    for (const [label, { href, title }] of Object.entries(env.references ?? {})) {
+      protectedText.push('reference:' + JSON.stringify([label, href, inspectTitle(title)]));
+    }
     const walk = (items: typeof tokens) => {
       for (const token of items) {
         if (token.type === 'inline' && token.children) {
@@ -190,8 +215,7 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
           !(token.type === 'link_open' && token.attrGet('class') === 'header-anchor' && ['href', 'aria-label'].includes(key)),
         ).map(([key, value]) => {
           if (key === 'title' && (token.type === 'link_open' || token.type === 'image')) {
-            prose.push(value);
-            return [key, value.trim() ? 'nonempty' : 'empty'];
+            return [key, inspectTitle(value)];
           }
           return [key, value];
         }).sort(([a], [b]) => a.localeCompare(b));
@@ -215,7 +239,8 @@ export function validateMarkdown(md: MarkdownRenderer, source: string, translate
   const original = inspect(source);
   const result = inspect(translated);
   if (JSON.stringify(original.protectedText) !== JSON.stringify(result.protectedText)) {
-    throw new Error(`Translation changed code, HTML, or link targets${summarizeProtectedDiff(original.protectedText, result.protectedText)}`);
+    const details = includeProtectedDetails ? summarizeProtectedDiff(original.protectedText, result.protectedText) : '';
+    throw new Error(`Translation changed code, HTML, or link targets${details}`);
   }
   if (JSON.stringify(original.headings.map(h => h.level)) !== JSON.stringify(result.headings.map(h => h.level))) throw new Error('Translation changed heading structure');
   if (JSON.stringify(original.structure) !== JSON.stringify(result.structure)) throw new Error('Translation changed list, paragraph, or table structure');
