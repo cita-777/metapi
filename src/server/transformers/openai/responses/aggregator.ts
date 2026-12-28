@@ -5,7 +5,7 @@ import { asTrimmedString, isRecord, cloneJsonValue } from '../../../shared/value
 import { ensureResponseId } from './responseId.js';
 import { geminiUsageDetails } from '../usage.js';
 import {
-  isEmptyFunctionArguments, shouldKeepFunctionArguments, stringifyToolInput,
+  isEmptyArgumentsObject, shouldKeepFunctionArguments, stringifyToolInput,
   unboundResponsesTextIndex, type StreamTransformContext,
 } from '../../shared/normalized.js';
 import type { OpenAiResponsesStreamEvent } from './streamBridge.js';
@@ -38,6 +38,7 @@ const emptyArgumentsPlaceholder = Symbol('responses.function_call.empty_argument
 type AggregateOutputItem = Record<string, unknown> & { [emptyArgumentsPlaceholder]?: true };
 type AggregateOutputMetaCarrier = AggregateOutputItem & { [key: symbol]: true | undefined };
 
+const generatedMessageId = Symbol('responses.message.generated_id');
 const outputTextDoneMarker = Symbol('responses.output_text.done');
 const contentPartDoneMarker = Symbol('responses.content_part.done');
 const reasoningSummaryTextDoneMarker = Symbol('responses.reasoning_summary_text.done');
@@ -54,6 +55,9 @@ export type OpenAiResponsesAggregateState = {
   outputIndexById: Record<string, number>;
   messageIndex: number | null;
   unboundTextIndices: Set<number>;
+  unindexedTextIndices: Set<number>;
+  textIndexAliases?: Map<number, number>;
+  pendingText?: { id: string; index: number; first: number; frames: Record<string, unknown>[] };
   reasoningIndexById: Record<string, number>;
   functionIndexById: Record<string, number>;
   customToolIndexById: Record<string, number>;
@@ -76,6 +80,7 @@ export function createOpenAiResponsesAggregateState(modelName: string): OpenAiRe
     outputIndexById: Object.create(null),
     messageIndex: null,
     unboundTextIndices: new Set(),
+    unindexedTextIndices: new Set(),
     reasoningIndexById: {},
     functionIndexById: {},
     customToolIndexById: {},
@@ -166,6 +171,7 @@ function preserveTerminalMarkers(source: AggregateOutputItem | undefined, target
   if (!source) return;
 
   const itemMarkers = [
+    generatedMessageId,
     outputItemDoneMarker,
     functionCallArgumentsDoneMarker,
     customToolInputDoneMarker,
@@ -314,8 +320,9 @@ function setOutputItem(
   if (current.type === 'message' && incoming.type === 'message' && current.id && incoming.id) {
     // 稀疏流已向客户端声明了消息 ID。迟到的上游 ID 只用于定位，不能在完成快照里改名。
     const id = asTrimmedString(incoming.id);
-    const wasUnbound = state.unboundTextIndices.delete(index);
-    if (wasUnbound || state.outputIndexById[id] === index) {
+    state.unboundTextIndices.delete(index);
+    state.unindexedTextIndices.delete(index);
+    if (hasTerminalMarker(current, generatedMessageId) || state.outputIndexById[id] === index) {
       state.outputIndexById[id] = index;
       next.id = current.id;
     }
@@ -332,8 +339,12 @@ function setOutputItem(
     }
     next.content = content;
   }
-  if (current.type === 'function_call' && shouldKeepFunctionArguments(current.arguments, incoming.arguments)) {
-    next.arguments = current.arguments;
+  if (current.type === 'function_call') {
+    if (shouldKeepFunctionArguments(current.arguments, incoming.arguments)
+      || (current[emptyArgumentsPlaceholder] && isEmptyArgumentsObject(incoming.arguments))) {
+      next.arguments = current.arguments;
+    }
+    if (next[emptyArgumentsPlaceholder] && stringifyToolInput(next.arguments)?.trim()) delete next[emptyArgumentsPlaceholder];
   }
   if (
     Array.isArray(current.partial_images)
@@ -374,15 +385,41 @@ function resolveOutputIndex(
   return state.outputItems.length;
 }
 
+function opensOutputText(payload?: Record<string, unknown>): boolean {
+  return payload?.type === 'response.output_text.delta'
+    || (payload?.type === 'response.content_part.added' && isRecord(payload.part) && payload.part.type === 'output_text');
+}
+
+function messageText(item: AggregateOutputItem | undefined, contentIndex = 0): string {
+  const part = Array.isArray(item?.content) ? item.content[contentIndex] : undefined;
+  return isRecord(part) && part.type === 'output_text' && typeof part.text === 'string' ? part.text : '';
+}
+
+function messageOutputIndex(
+  state: OpenAiResponsesAggregateState, id: string, rawIndex?: unknown, text?: unknown, contentIndex = 0,
+) {
+  const known = id ? state.outputIndexById[id] : undefined;
+  if (typeof rawIndex === 'number') {
+    if (known !== undefined && known !== rawIndex) (state.textIndexAliases ??= new Map()).set(rawIndex, known);
+    return known ?? state.textIndexAliases?.get(rawIndex) ?? rawIndex;
+  }
+  if (!id || known !== undefined) return known;
+  const index = unboundResponsesTextIndex(state.unboundTextIndices);
+  if (index === undefined || typeof text !== 'string') return undefined;
+  const prefix = messageText(state.outputItems[index], contentIndex);
+  return prefix && text.startsWith(prefix) ? index : undefined;
+}
+
 function ensureMessageItem(
   state: OpenAiResponsesAggregateState,
   payload?: Record<string, unknown>,
 ) {
   const itemId = asTrimmedString(payload?.item_id);
-  const textEvent = payload?.type === 'response.output_text.delta' || payload?.type === 'response.output_text.done';
-  const knownIndex = itemId ? state.outputIndexById[itemId] : state.messageIndex;
-  const preferredIndex = payload?.output_index ?? knownIndex
-    ?? (itemId && textEvent ? unboundResponsesTextIndex(state.unboundTextIndices) : undefined);
+  const contentIndex = typeof payload?.content_index === 'number' && Number.isFinite(payload.content_index)
+    ? Math.max(0, Math.trunc(payload.content_index)) : 0;
+  const preferredIndex = messageOutputIndex(
+    state, itemId, payload?.output_index, payload?.type === 'response.output_text.done' ? payload.text : undefined, contentIndex,
+  ) ?? (itemId ? undefined : state.messageIndex);
   const index = resolveCompatibleOutputIndex(state, 'message', preferredIndex, itemId);
   const created = !state.outputItems[index];
   const item = ensureOutputItem(state, index, () => ({
@@ -392,22 +429,23 @@ function ensureMessageItem(
     status: 'in_progress',
     content: [],
   }));
+  if (created && !itemId) markTerminalMarker(item, generatedMessageId);
   if (itemId) {
     if (!item.id) item.id = itemId;
     state.outputIndexById[itemId] = index;
   }
-  const opensText = payload?.type === 'response.output_text.delta'
-    || (payload?.type === 'response.content_part.added' && isRecord(payload.part) && payload.part.type === 'output_text');
-  if (created && !itemId && opensText) {
-    state.unboundTextIndices.add(index);
-  } else if (itemId || payload?.type === 'response.output_text.done' || payload?.type === 'response.content_part.done') {
+  if (created && opensOutputText(payload)) {
+    if (!itemId) state.unboundTextIndices.add(index);
+    else if (payload?.output_index == null) state.unindexedTextIndices.add(index);
+  }
+  if ((itemId && payload?.output_index != null)
+    || payload?.type === 'response.output_text.done' || payload?.type === 'response.content_part.done') {
     state.unboundTextIndices.delete(index);
+    state.unindexedTextIndices.delete(index);
   }
   const content: unknown[] = Array.isArray(item.content) ? item.content : [];
   item.content = content;
   state.messageIndex = index;
-  const contentIndex = typeof payload?.content_index === 'number' && Number.isFinite(payload.content_index)
-    ? Math.max(0, Math.trunc(payload.content_index)) : 0;
   return { index, item, content, contentIndex, created };
 }
 
@@ -567,13 +605,13 @@ function hydrateStateFromTerminalResponseOutput(
     if (!isRecord(item)) continue;
     const itemType = asTrimmedString(item.type).toLowerCase();
     if (!itemType) continue;
-    const resolvedIndex = resolveCompatibleOutputIndex(
-      state,
-      itemType,
-      index,
-      item.id,
-      item.call_id,
-    );
+    // 终帧可能只列出部分输出项，数组位置不能覆盖此前通过 ID 定位的消息。
+    const id = asTrimmedString(item.id);
+    const known = itemType === 'message' && id
+      ? messageOutputIndex(state, id, item.output_index, messageText(item))
+        ?? (state.unboundTextIndices.has(index) ? state.outputItems.length : undefined)
+      : state.outputIndexById[id];
+    const resolvedIndex = resolveCompatibleOutputIndex(state, itemType, known ?? index, item.id, item.call_id);
     setOutputItem(state, resolvedIndex, cloneJsonValue(item));
   }
 }
@@ -651,6 +689,78 @@ function mergeImageGenerationFields(
   }
 }
 
+// 第二种标识出现时先独立暂存。过早发送 added 无法撤销，交错的增量也必须按原顺序交付。
+function deferSparseText(state: OpenAiResponsesAggregateState, payload: Record<string, unknown>): boolean {
+  if (state.pendingText && payload.type === 'response.in_progress') {
+    state.pendingText.frames.push(payload);
+    return true;
+  }
+  if (!opensOutputText(payload)) return false;
+  const id = asTrimmedString(payload.item_id);
+  const index = typeof payload.output_index === 'number' ? payload.output_index : undefined;
+  if ((id && index !== undefined) || (!id && index === undefined)) return false;
+  if (!state.pendingText) {
+    if (id && state.outputIndexById[id] === undefined) {
+      const first = unboundResponsesTextIndex(state.unboundTextIndices);
+      if (first !== undefined) state.pendingText = { id, index: first, first, frames: [] };
+    } else if (index !== undefined) {
+      const first = unboundResponsesTextIndex(state.unindexedTextIndices);
+      if (first !== undefined && (first === index || !state.outputItems[index])) {
+        state.pendingText = { id: asTrimmedString(state.outputItems[first]?.id), index, first, frames: [] };
+      }
+    }
+  }
+  const pending = state.pendingText;
+  if (!pending || (pending.id !== id && pending.index !== index)) return false;
+  pending.frames.push(payload);
+  return true;
+}
+
+function flushSparseText(
+  state: OpenAiResponsesAggregateState,
+  context: StreamTransformContext,
+  usage: ResponsesUsageSummary,
+  payload?: Record<string, unknown>,
+): string[] {
+  const pending = state.pendingText;
+  if (!pending) return [];
+  const { first, id, index, frames } = pending;
+  const item = isRecord(payload?.item) ? payload.item : undefined;
+  const eventId = asTrimmedString(payload?.item_id ?? item?.id);
+  if (payload && eventId !== id && payload.output_index !== index
+    && payload.type !== 'response.completed' && payload.type !== 'response.incomplete' && payload.type !== 'response.failed') return [];
+  delete state.pendingText;
+  const paired = eventId === id && payload?.output_index === index;
+  const single = eventId ? eventId === id && payload?.output_index == null : payload?.output_index === index;
+  const contentIndex = typeof frames[0]?.content_index === 'number' ? frames[0].content_index : 0;
+  let snapshot: unknown;
+  if (single && payload?.type === 'response.output_text.done') snapshot = payload.text;
+  if (single && payload?.type === 'response.output_item.done') snapshot = messageText(item, contentIndex);
+  if (payload?.type === 'response.completed' && isRecord(payload.response) && Array.isArray(payload.response.output)) {
+    const message = payload.response.output.find((entry) => isRecord(entry) && entry.type === 'message' && entry.id === id);
+    snapshot = messageText(message, contentIndex);
+  }
+  const prefix = messageText(state.outputItems[first], contentIndex);
+  const together = paired || (prefix && typeof snapshot === 'string'
+    && snapshot.startsWith(prefix + frames.map((frame) => frame.delta).join('')));
+  // 仅带 ID 的消息可能先占用了同号槽位；若是两条消息，给后到的下标另开一项。
+  const separateIndex = state.unindexedTextIndices.has(first) && first === index ? state.outputItems.length : index;
+  const target = together ? first : separateIndex;
+  if (target !== index) (state.textIndexAliases ??= new Map()).set(index, target);
+  return frames.flatMap((frame) => {
+    if (together && frame.type === 'response.content_part.added') return [];
+    const resolved = together && frame.type === 'response.output_text.delta'
+      ? { ...frame, output_index: first, item_id: id } : frame;
+    return applyOriginalResponsesPayload(state, String(frame.type), resolved, context, usage);
+  });
+}
+
+function finishFunctionArguments(item: AggregateOutputItem) {
+  if (!item[emptyArgumentsPlaceholder]) return;
+  if (!stringifyToolInput(item.arguments)?.trim()) item.arguments = '{}';
+  delete item[emptyArgumentsPlaceholder];
+}
+
 function applyOriginalResponsesPayload(
   state: OpenAiResponsesAggregateState,
   eventType: string,
@@ -661,8 +771,11 @@ function applyOriginalResponsesPayload(
   switch (eventType) {
     case 'response.output_item.added':
     case 'response.output_item.done': {
-      const outputIndex = resolveOutputIndex(state, payload.output_index, (payload.item as Record<string, unknown> | undefined)?.id);
       const item = cloneRecord(payload.item) || {};
+      const outputIndex = resolveOutputIndex(state, item.type === 'message'
+        ? messageOutputIndex(state, asTrimmedString(item.id), payload.output_index,
+          eventType === 'response.output_item.done' ? messageText(item) : undefined)
+        : payload.output_index, item.id);
       if (Object.keys(item).length > 0) {
         const itemType = asTrimmedString(item.type).toLowerCase();
         if (itemType === 'reasoning') {
@@ -727,15 +840,16 @@ function applyOriginalResponsesPayload(
         if (preservedSummary) stored.summary = preservedSummary;
         if (preservedPartialImages) stored.partial_images = preservedPartialImages;
         if (eventType === 'response.output_item.done') {
+          finishFunctionArguments(stored);
           markTerminalMarker(stored, outputItemDoneMarker);
         }
       }
       const stored = state.outputItems[outputIndex];
       if (eventType === 'response.output_item.added' && stored?.type === 'function_call'
-        && stored.arguments && isEmptyFunctionArguments(stored.arguments)) {
-        // 客户端从 added 开始拼接参数。初始空对象只留给没有参数增量的完成帧。
+        && isEmptyArgumentsObject(stored.arguments)) {
+        // 回退值与增量分开，空白不能消耗回退，也不能让失败帧带上完整参数。
         stored[emptyArgumentsPlaceholder] = true;
-        return serializeOriginalResponsesEvent(eventType, { ...payload, item: { ...stored, arguments: '' } });
+        stored.arguments = '';
       }
       return [
         ...(eventType === 'response.output_item.done' && stored
@@ -743,6 +857,7 @@ function applyOriginalResponsesPayload(
           : []),
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
+          ...(stored?.type === 'message' && { output_index: outputIndex }),
           item: state.outputItems[outputIndex] ?? payload.item,
         }),
       ];
@@ -776,6 +891,7 @@ function applyOriginalResponsesPayload(
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
           ...(part && { part }),
+          content_index: contentIndex,
           output_index: messageState.index,
           item_id: asTrimmedString(message.id) || payload.item_id,
         }),
@@ -808,6 +924,7 @@ function applyOriginalResponsesPayload(
         ...serializeOriginalResponsesEvent(eventType, {
           ...payload,
           ...(done && { [field]: part[field] }),
+          content_index: contentIndex,
           output_index: index,
           item_id: asTrimmedString(item.id) || payload.item_id,
         }),
@@ -823,11 +940,11 @@ function applyOriginalResponsesPayload(
       if (eventType === 'response.function_call_arguments.done') {
         const args = stringifyToolInput(payload.arguments) ?? '';
         if (!shouldKeepFunctionArguments(entry.item.arguments, args)) entry.item.arguments = args;
+        finishFunctionArguments(entry.item);
         markTerminalMarker(entry.item, functionCallArgumentsDoneMarker);
       } else if (typeof payload.delta === 'string' && payload.delta) {
-        const previous = entry.item[emptyArgumentsPlaceholder] ? '' : entry.item.arguments;
-        entry.item.arguments = `${previous}${payload.delta}`;
-        delete entry.item[emptyArgumentsPlaceholder];
+        entry.item.arguments = `${entry.item.arguments}${payload.delta}`;
+        if (payload.delta.trim()) delete entry.item[emptyArgumentsPlaceholder];
       }
       return [
         ...lines,
@@ -1188,6 +1305,7 @@ function buildSyntheticTerminalItemDoneEvents(
     const item = state.outputItems[index];
     if (!item) continue;
 
+    if (status !== 'failed') finishFunctionArguments(item);
     const currentStatus = asTrimmedString(item.status).toLowerCase();
     const itemTerminal = isTerminalStatus(currentStatus);
     const unfinishedTool = status === 'failed' && item.type === 'function_call'
@@ -1222,13 +1340,11 @@ export function serializeConvertedResponsesEvents(input: {
 
   if (event.responsesEventType && event.responsesPayload) {
     state.nativeResponses = true;
-    return applyOriginalResponsesPayload(
-      state,
-      event.responsesEventType,
-      event.responsesPayload,
-      streamContext,
-      usage,
-    );
+    if (deferSparseText(state, event.responsesPayload)) return [];
+    return [
+      ...flushSparseText(state, streamContext, usage, event.responsesPayload),
+      ...applyOriginalResponsesPayload(state, event.responsesEventType, event.responsesPayload, streamContext, usage),
+    ];
   }
 
   // 累计快照在归一化时已补差。这里的增量即使与上一段重叠也要完整追加。
@@ -1245,8 +1361,8 @@ export function flushPendingResponsesText(
   streamContext: StreamTransformContext,
   usage: ResponsesUsageSummary,
 ): string[] {
-  // 原生增量已原样交付，不能从归一化副本再补一遍。
-  if (state.nativeResponses) return [];
+  // 原生流只排出待确认的正文，不能从归一化副本再补一遍。
+  if (state.nativeResponses) return flushSparseText(state, streamContext, usage);
   const event: OpenAiResponsesStreamEvent = {};
   if (!flushThinkTagDelta(streamContext.thinkTagParser, event)) return [];
   return serializeConvertedResponsesEvents({ state, streamContext, event, usage });
@@ -1358,8 +1474,10 @@ export function failResponsesStream(
 ): string[] {
   if (state.failed) return [];
   const errorPayload = cloneRecord(payload);
+  const pendingLines = flushSparseText(state, streamContext, usage);
   if (state.nativeResponses && errorPayload?.type === 'response.failed' && typeof errorPayload.sequence_number === 'number') {
     return [
+      ...pendingLines,
       ...applyOriginalResponsesPayload(state, 'response.failed', errorPayload, streamContext, usage),
       serializeDone(),
     ];
@@ -1373,5 +1491,5 @@ export function failResponsesStream(
   hydrateStateFromTerminalResponseOutput(state, response);
   const message = getResponsesStreamFailureMessage(errorPayload);
   const error = { type: 'upstream_error', ...cloneRecord(errorPayload?.error ?? response?.error), message };
-  return endResponse(state, streamContext, usage, 'failed', response, error, interrupted);
+  return [...pendingLines, ...endResponse(state, streamContext, usage, 'failed', response, error, interrupted)];
 }

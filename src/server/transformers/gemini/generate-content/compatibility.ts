@@ -359,6 +359,7 @@ function buildUsageMetadata(usage?: {
 export function serializeNormalizedFinalToGemini(input: {
   normalized: NormalizedFinalResponse;
   partial?: boolean;
+  omitEmptyArgs?: (index: number) => boolean;
   usage?: {
     promptTokens?: number | null;
     completionTokens?: number | null;
@@ -383,7 +384,8 @@ export function serializeNormalizedFinalToGemini(input: {
       functionCall: {
         ...(toolCall.id ? { id: toolCall.id } : {}),
         name: toolCall.name,
-        args: parseJsonIfPossible(toolCall.arguments),
+        ...(toolCall.arguments.trim() || !input.omitEmptyArgs?.(block.index)
+          ? { args: parseJsonIfPossible(toolCall.arguments) } : {}),
       },
     });
   }
@@ -465,7 +467,11 @@ export async function streamCompatibleGemini(input: {
       id: context.id, model: context.model, created: context.created,
       content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop',
     });
-    input.write(serializeNormalizedFinalToGemini({ normalized, usage: input.usage() }));
+    input.write(serializeNormalizedFinalToGemini({
+      normalized, usage: input.usage(),
+      // Responses 的无参声明已由完成事件补齐，仍为空的函数没有声明参数。
+      omitEmptyArgs: (index) => context.nextResponsesToolCallIndex > 0 && !context.responsesCustomTools?.[index],
+    }));
   };
   await createProxyStreamLifecycle({
     reader: input.reader,

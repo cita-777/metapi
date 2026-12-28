@@ -95,6 +95,46 @@ describe('serializeConvertedResponsesEvents', () => {
     ]);
   });
 
+  it.each([
+    { source: 'completed', declared: '{}', deltas: [' ', '\n'] },
+    { source: 'incomplete', declared: {}, deltas: [' '] },
+    { source: 'arguments.done', declared: '{}', deltas: [' '] },
+    { source: 'output_item.done', declared: {}, deltas: [' '] },
+    { source: 'completed', declared: {}, deltas: [' ', '{"a":1}'] },
+  ])('原生 $source 在纯空白后仍能使用声明的空对象，真实参数优先 $deltas', ({ source, declared, deltas }) => {
+    const item = { type: 'function_call', id: 'fc', call_id: 'call', name: 'read', arguments: declared };
+    const pos = { output_index: 0, item_id: item.id };
+    const status = source === 'incomplete' ? source : 'completed';
+    const events = aggregateNative([
+      { type: 'response.output_item.added', output_index: 0, item },
+      ...deltas.map((delta) => ({ type: 'response.function_call_arguments.delta', ...pos, delta })),
+      ...(source === 'arguments.done' ? [{ type: 'response.function_call_arguments.done', ...pos, arguments: ' ' }] : []),
+      ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: '' } }] : []),
+      { type: 'response.' + status, response: { status, output: [] } },
+    ]);
+    const args = deltas.join('').trim() ? deltas.join('') : '{}';
+    expect(events[0]).toMatchObject({ item: { arguments: '' } });
+    expect(events.slice(-3)).toMatchObject([
+      { type: 'response.function_call_arguments.done', arguments: args },
+      { type: 'response.output_item.done', item: { arguments: args } },
+      { type: 'response.' + status, response: { output: [{ arguments: args }] } },
+    ]);
+  });
+
+  it.each([
+    { declared: '', status: 'completed' }, { declared: ' ', status: 'completed' },
+    { declared: '{}', status: 'failed' }, { declared: {}, status: 'failed' },
+  ])('原生函数调用不为未声明或失败的参数补空对象 $declared $status', ({ declared, status }) => {
+    const item = { type: 'function_call', id: 'fc', call_id: 'call', name: 'read', arguments: declared };
+    const events = aggregateNative([
+      { type: 'response.output_item.added', output_index: 0, item },
+      ...(typeof declared === 'object' ? [{ type: 'response.function_call_arguments.delta', output_index: 0, delta: ' ' }] : []),
+      { type: 'response.' + status, response: { status, output: typeof declared === 'object' ? [item] : [] } },
+    ]);
+    expect(JSON.stringify(events)).not.toMatch(/"arguments":(?:"\{\}"|\{\})/);
+    if (status === 'failed') expect(events.some((event) => event.type === 'response.function_call_arguments.done')).toBe(false);
+  });
+
   it('原生自定义工具的空对象是原文，只有 item_id 的增量仍保留 call_id', () => {
     const item = { type: 'custom_tool_call', id: 'ct_one', call_id: 'call_one', name: 'patch', input: '{}' };
     const events = aggregateNative([
@@ -124,6 +164,7 @@ describe('serializeConvertedResponsesEvents', () => {
     { withPart: false, withOutput: true },
     { withPart: false, withOutput: false },
     { withPart: true, withOutput: false },
+    { withPart: true, withOutput: true },
   ])('原生文本先给下标再给 ID 时只打开一个消息项，声明内容块=$withPart，终帧有输出=$withOutput', ({ withPart, withOutput }) => {
     const item = { type: 'message', id: 'late', content: [{ type: 'output_text', text: 'Hello World!' }] };
     const events = aggregateNative([
@@ -140,6 +181,103 @@ describe('serializeConvertedResponsesEvents', () => {
       expect(event).toMatchObject({ item_id: id, output_index: 0 });
     }
     expect(events.at(-1)).toMatchObject({ response: { output_text: 'Hello World!', output: [{ ...item, id }] } });
+  });
+
+  it.each(['空终帧', '只含第二项', '无完成快照'])('原生下标与未知 ID 各自属于独立消息时保留两条正文 (%s)', (mode) => {
+    const b = { type: 'message', id: 'b', content: [{ type: 'output_text', text: 'B' }] };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.delta', item_id: 'b', delta: 'B' },
+      ...(mode === '无完成快照' ? [] : [{ type: 'response.output_text.done', item_id: 'b', text: 'B' }]),
+      { type: 'response.completed', response: { output: mode === '只含第二项' ? [b] : [] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'AB', output: [
+      { id: 'msg_0', content: [{ text: 'A' }] }, b,
+    ] } });
+    expect(events.filter((e) => e.type === 'response.output_text.delta')).toMatchObject([
+      { output_index: 0, item_id: 'msg_0', delta: 'A' }, { output_index: 1, item_id: 'b', delta: 'B' },
+    ]);
+  });
+
+  it.each([
+    { source: 'output_text.done', idFirst: false, withDelta: false },
+    { source: 'output_item.done', idFirst: false, withDelta: true },
+    { source: 'output_item.done', idFirst: false, withDelta: false },
+    { source: 'completed', idFirst: false, withDelta: false },
+    { source: 'completed', idFirst: false, withDelta: true },
+    { source: 'completed', idFirst: true, withDelta: true },
+    { source: 'output_text.done', idFirst: true, withDelta: true },
+    { source: '仅下标完成', idFirst: true, withDelta: true },
+    { source: '仅下标完成', idFirst: false, withDelta: true },
+    { source: '双标识增量', idFirst: true, withDelta: true },
+    { source: '双标识增量', idFirst: false, withDelta: true },
+  ])('原生 $source 确认同一消息时沿用首个 ID (ID 先到=$idFirst, 分开增量=$withDelta)', ({ source, idFirst, withDelta }) => {
+    const item = { type: 'message', id: 'late', content: [{ type: 'output_text', text: 'Hello!' }] };
+    const byId = { item_id: item.id };
+    const byIndex = { output_index: 0 };
+    const delta = 'response.output_text.delta';
+    const events = aggregateNative([
+      { type: delta, ...(idFirst ? byId : byIndex), delta: withDelta ? 'He' : 'Hello' },
+      ...(withDelta ? [
+        { type: delta, ...(idFirst ? byIndex : byId), delta: 'll' },
+        { type: delta, ...(idFirst ? byId : byIndex), delta: 'o' },
+      ] : []),
+      ...(source === '双标识增量' ? [{ type: delta, ...byIndex, ...byId, delta: '!' }] : []),
+      ...(source === 'output_text.done' ? [{ type: 'response.output_text.done', ...byId, text: 'Hello!' }] : []),
+      ...(source === '仅下标完成' ? [{ type: 'response.output_text.done', ...byIndex, text: 'Hello!' }] : []),
+      ...(source === 'output_item.done' ? [{ type: 'response.output_item.done', item }] : []),
+      { type: 'response.completed', response: { output: source === 'completed' ? [item] : [] } },
+    ]);
+    const id = idFirst ? item.id : 'msg_0';
+    expect(events.filter((e) => e.type === 'response.output_item.added')).toMatchObject([{ item: { id } }]);
+    expect(events.filter((e) => e.type === 'response.output_item.done')).toMatchObject([{ item: { id } }]);
+    for (const event of events.filter((e) => e.item_id)) expect(event).toMatchObject({ output_index: 0, item_id: id });
+    expect(events.filter((e) => e.type === delta).map((e) => e.delta).join('')).toBe(source === '双标识增量' ? 'Hello!' : 'Hello');
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'Hello!', output: [{ ...item, id }] } });
+  });
+
+  it('原生消息先有 ID、后有显式下标，内容块和交错帧不会让它重开或重复', () => {
+    const item = { type: 'message', id: 'early', content: [{ type: 'output_text', text: 'AB!' }] };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', item_id: item.id, delta: 'A' },
+      { type: 'response.content_part.added', output_index: 2, part: { type: 'output_text', text: '' } },
+      { type: 'response.output_text.delta', output_index: 2, delta: 'B' },
+      { type: 'response.in_progress', response: { status: 'in_progress' } },
+      { type: 'response.output_text.done', output_index: 2, item_id: item.id, text: 'AB!' },
+      { type: 'response.output_item.done', output_index: 2, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+    expect(events.filter((e) => e.type === 'response.output_item.added')).toMatchObject([{ item: { id: item.id } }]);
+    expect(events.filter((e) => e.type === 'response.content_part.added')).toHaveLength(1);
+    expect(events.filter((e) => e.type === 'response.output_item.done')).toMatchObject([{ output_index: 0, item }]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'AB!', output: [item] } });
+  });
+
+  it('仅带下标的正文已结束时，终帧的迟到 ID 只作为别名', () => {
+    const item = { type: 'message', id: 'late', content: [{ type: 'output_text', text: 'A' }] };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: 'A' },
+      { type: 'response.output_text.done', output_index: 0, text: 'A' },
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output: [{ ...item, id: 'msg_0' }] } });
+  });
+
+  it.each(['output_text.done', 'content_part.done'])('原生 %s 关闭匹配后，迟到的 ID 不能改名或占用别的槽位', (source) => {
+    const part = { type: 'output_text', text: 'first' };
+    const item = { type: 'message', id: 'msg_late', content: [part] };
+    const events = aggregateNative([
+      { type: 'response.output_text.delta', output_index: 0, delta: part.text },
+      { type: 'response.' + source, output_index: 0, ...(source === 'output_text.done' ? { text: part.text } : { part }) },
+      { type: 'response.output_text.delta', item_id: 'second', delta: 'second' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ]);
+    const expected = { ...item, id: 'msg_0' };
+    expect(events.filter((e) => e.type === 'response.output_item.done')).toMatchObject([
+      { output_index: 0, item: expected }, { output_index: 1, item: { id: 'second' } },
+    ]);
+    expect(events.at(-1)).toMatchObject({ response: { output_text: 'firstsecond', output: [expected, { id: 'second' }] } });
   });
 
   it('原生文本有多个未绑定 ID 的消息时，不把新的消息并入其中一个', () => {

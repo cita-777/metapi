@@ -8,6 +8,7 @@ export {
   createStreamTransformContext,
   extractChatChoiceText,
   getChatMessageContent,
+  isEmptyArgumentsObject,
   isEmptyFunctionArguments,
   mergeOpenAiToolCall,
   normalizeChatStreamChoice,

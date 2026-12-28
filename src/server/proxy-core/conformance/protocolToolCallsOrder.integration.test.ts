@@ -324,6 +324,48 @@ describe.each(['chat', 'responses', 'gemini'] as const)('%s 按 Messages 工具�
   });
 });
 
+describe.each(['chat', 'messages', 'gemini'] as const)('Responses 声明的函数参数转 %s', (downstream) => {
+  const item = { type: 'function_call', id: 'fc', call_id: call.id, name: call.name, arguments: '{}' };
+  const added = { type: 'response.output_item.added', output_index: 0, item };
+  const delta = (value: string) => ({ type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: value });
+
+  it.each([
+    { declared: '{}', deltas: [], expected: {} },
+    { declared: {}, deltas: [' ', '\n'], expected: {} },
+    { declared: '{}', deltas: [' ', JSON.stringify(call.args)], expected: call.args },
+    { declared: '', deltas: [], expected: undefined },
+  ])('完成时只在没有实质参数时使用空对象 $declared $deltas', async ({ declared, deltas, expected }) => {
+    const { raw, log } = await replay(downstream, 'responses', [
+      { ...added, item: { ...item, arguments: declared } }, ...deltas.map(delta),
+      { type: 'response.completed', response: { status: 'completed', output: [] } },
+    ]);
+    expect(log.status).toBe('success');
+    const events = sseData(raw);
+    if (downstream === 'gemini') {
+      const candidate = events.at(-1).candidates[0];
+      expect(candidate.finishReason).toBe('STOP');
+      expect(candidate.content.parts).toEqual([{ functionCall: {
+        id: call.id, name: call.name, ...(expected && { args: expected }),
+      } }]);
+    } else {
+      const args = downstream === 'chat'
+        ? events.flatMap((e) => e.choices?.[0]?.delta?.tool_calls ?? []).map((t) => t.function.arguments).join('')
+        : events.map((e) => e.delta?.partial_json).join('');
+      expect(args.trim()).toBe(expected ? JSON.stringify(expected) : '');
+    }
+  });
+
+  it.each(['failed', 'EOF'])('%s 不把尚未确认的空对象发给下游', async (status) => {
+    const { raw, log } = await replay(downstream, 'responses', [
+      { type: 'response.output_text.delta', item_id: 'first', output_index: 1, delta: 'before' },
+      added, delta(' '),
+      ...(status === 'failed' ? [{ type: 'response.failed', response: { status } }] : []),
+    ]);
+    expect(log.status).toBe('failed');
+    expect(raw).not.toMatch(/"(?:arguments|partial_json)":"\{\}"|"functionCall"/);
+  });
+});
+
 it.each(['json', '', '{}', 'terminal'])('Messages 经 Responses 调用 Skill 后用实际参数和 ID 回传结果 (%s)', async (mode) => {
   const input = { skill: 'superpowers:using-superpowers' };
   const item = { type: 'function_call', id: 'fc_skill', call_id: 'call_skill', name: 'Skill', arguments: JSON.stringify(input) };
