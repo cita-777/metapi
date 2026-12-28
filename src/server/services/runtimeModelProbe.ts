@@ -1,6 +1,6 @@
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { resolveOpenRouterApiUrl } from './platforms/openrouterUrl.js';
-import { withTimeout } from '../shared/async.js';
+import { awaitRequestOperation } from '../proxy-core/logicalRequestLifecycle.js';
 import { isConversationModel } from '../shared/conversationModel.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { buildOauthProviderHeaders } from './oauth/service.js';
@@ -17,6 +17,7 @@ export type RuntimeModelProbeStatus = 'supported' | 'unsupported' | 'inconclusiv
 
 export type RuntimeModelProbeResult = {
   status: RuntimeModelProbeStatus;
+  failure?: 'cancelled' | 'timeout' | 'upstream';
   latencyMs: number | null;
   reason: string;
 };
@@ -55,21 +56,17 @@ function buildProbeBody(modelName: string): Record<string, unknown> {
   };
 }
 
-function resolveRemainingTimeoutMs(deadlineAtMs: number, timeoutLabel: string): number {
-  const remainingMs = deadlineAtMs - Date.now();
-  if (remainingMs <= 0) {
-    throw new Error(timeoutLabel);
-  }
-  return remainingMs;
-}
-
 export async function probeRuntimeModel(input: {
   site: typeof schema.sites.$inferSelect;
   account: typeof schema.accounts.$inferSelect;
   modelName: string;
   timeoutMs: number;
   tokenValue?: string | null;
+  signal?: AbortSignal;
 }): Promise<RuntimeModelProbeResult> {
+  if (input.signal?.aborted) {
+    return { status: 'inconclusive', failure: 'cancelled', latencyMs: null, reason: '模型探测已取消' };
+  }
   if (!isConversationModel(input.modelName)) {
     return {
       status: 'skipped',
@@ -89,10 +86,17 @@ export async function probeRuntimeModel(input: {
   }
 
   const startedAt = Date.now();
-  const deadlineAtMs = startedAt + Math.max(1, input.timeoutMs);
+  const budgetMs = Math.max(1, input.timeoutMs);
+  const deadline = new AbortController();
+  const signal = input.signal ? AbortSignal.any([input.signal, deadline.signal]) : deadline.signal;
+  const timeout = new Error(`模型探测超时（${Math.round(input.timeoutMs / 1000)}s）`);
+  const timer = setTimeout(() => deadline.abort(timeout), budgetMs);
+  timer.unref();
+  let resolving = true;
   try {
     const siteUrl = resolveOpenRouterApiUrl(input.site.platform, input.site.url);
-    const endpointCandidates = await withTimeout(
+    // 目录查询由多个调用方共享，只取消本次等待。实际模型请求必须等到底层收尾。
+    const endpointCandidates = await awaitRequestOperation(
       () => resolveUpstreamEndpointCandidates(
         {
           site: input.site,
@@ -102,12 +106,11 @@ export async function probeRuntimeModel(input: {
         'openai',
         input.modelName,
       ),
-      resolveRemainingTimeoutMs(
-        deadlineAtMs,
-        `解析模型探测端点超时（${Math.round(input.timeoutMs / 1000)}s）`,
-      ),
-      `解析模型探测端点超时（${Math.round(input.timeoutMs / 1000)}s）`, { unref: true },
+      signal,
     );
+    resolving = false;
+    if (Date.now() - startedAt >= budgetMs) deadline.abort(timeout);
+    signal.throwIfAborted();
     if (endpointCandidates.length <= 0) {
       return {
         status: 'inconclusive',
@@ -122,17 +125,8 @@ export async function probeRuntimeModel(input: {
     });
     const openaiBody = buildProbeBody(input.modelName);
     const channelProxyUrl = resolveChannelProxyUrl(input.site, input.account.extraConfig);
-    const abortController = new AbortController();
-    const remainingExecutionTimeoutMs = resolveRemainingTimeoutMs(
-      deadlineAtMs,
-      `模型探测超时（${Math.round(input.timeoutMs / 1000)}s）`,
-    );
-    const abortTimer = setTimeout(() => {
-      abortController.abort(new Error(`模型探测超时（${Math.round(input.timeoutMs / 1000)}s）`));
-    }, remainingExecutionTimeoutMs);
-    abortTimer.unref();
-
     const buildRequest = (endpoint: UpstreamEndpoint): BuiltEndpointRequest => {
+      signal.throwIfAborted();
       const request = buildUpstreamEndpointRequest({
         endpoint,
         modelName: input.modelName,
@@ -159,42 +153,42 @@ export async function probeRuntimeModel(input: {
     const dispatchRequest = async (
       request: BuiltEndpointRequest,
       targetUrl: string,
-    ) => (
-      dispatchRuntimeRequest({
+    ) => {
+      const response = await dispatchRuntimeRequest({
         siteUrl,
         targetUrl,
         request,
+        signal,
         buildInit: (_requestUrl, requestForFetch) => withSiteRecordProxyRequestInit(
           input.site,
           {
             method: 'POST',
             headers: requestForFetch.headers,
             body: JSON.stringify(requestForFetch.body),
-            signal: abortController.signal,
+            signal,
           },
           channelProxyUrl,
         ),
-      })
-    );
-
-    let result: Awaited<ReturnType<typeof executeEndpointFlow>>;
-    try {
-      result = await executeEndpointFlow({
-        siteUrl,
-        proxyUrl: channelProxyUrl,
-        endpointCandidates,
-        buildRequest,
-        dispatchRequest,
       });
-    } finally {
-      clearTimeout(abortTimer);
-    }
+      if (signal.aborted) {
+        await response.body?.cancel().catch(() => undefined);
+        signal.throwIfAborted();
+      }
+      return response;
+    };
+
+    const result = await executeEndpointFlow({
+      siteUrl,
+      proxyUrl: channelProxyUrl,
+      endpointCandidates,
+      buildRequest,
+      dispatchRequest,
+    });
     const latencyMs = Date.now() - startedAt;
 
     if (result.ok) {
-      await readRuntimeResponseText(result.upstream, { strict: true }).catch((error) => {
-        console.warn('[runtime-model-probe] 读取探测成功响应的正文失败', error);
-      });
+      await readRuntimeResponseText(result.upstream, { strict: true });
+      signal.throwIfAborted();
       return {
         status: 'supported',
         latencyMs,
@@ -202,17 +196,30 @@ export async function probeRuntimeModel(input: {
       };
     }
 
+    signal.throwIfAborted();
     const rawErrorText = (result.rawErrText || result.errText).trim();
     return {
       status: classifyUnsupportedFailure(result.status, rawErrorText) ? 'unsupported' : 'inconclusive',
       latencyMs,
-      reason: rawErrorText || `探测失败（HTTP ${result.status}）`,
+      reason: `探测失败（HTTP ${result.status}）`,
     };
   } catch (error) {
+    const latencyMs = Date.now() - startedAt;
+    if (signal.aborted) {
+      return signal.reason === timeout
+        ? { status: 'inconclusive', failure: 'timeout', latencyMs, reason: timeout.message }
+        : { status: 'inconclusive', failure: 'cancelled', latencyMs, reason: '模型探测已取消' };
+    }
+    const reason = resolving && error instanceof Error ? error.message : '探测失败';
+    const hasCredential = [tokenValue, input.account.accessToken, input.account.apiToken]
+      .some((value) => value && reason.includes(value));
     return {
       status: 'inconclusive',
-      latencyMs: Date.now() - startedAt,
-      reason: error instanceof Error ? error.message : '探测失败',
+      failure: 'upstream',
+      latencyMs,
+      reason: hasCredential ? '探测失败' : reason,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }

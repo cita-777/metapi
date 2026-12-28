@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getEventListeners } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const resolveUpstreamEndpointCandidatesMock = vi.fn();
 const buildUpstreamEndpointRequestMock = vi.fn();
@@ -78,6 +79,8 @@ describe('probeRuntimeModel', () => {
     withSiteRecordProxyRequestInitMock.mockImplementation(async (_site: unknown, init: RequestInit) => init);
   });
 
+  afterEach(() => { vi.useRealTimers(); });
+
   it('OpenRouter 直接探测在构建模型请求前拒绝非回环 HTTP 地址', async () => {
     const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
     const result = await probeRuntimeModel({
@@ -100,9 +103,20 @@ describe('probeRuntimeModel', () => {
       timeoutMs: 10,
     });
 
-    expect(result.status).toBe('inconclusive');
+    expect(result).toMatchObject({ status: 'inconclusive', failure: 'upstream' });
     expect(result.reason).toContain('resolution failed');
     expect(result.latencyMs).not.toBeNull();
+  });
+
+  it('解析异常、上游正文和请求错误中的凭据不进入探测提示', async () => {
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    const input = { site, account, modelName: 'gpt-5.4', timeoutMs: 1000, tokenValue: 'private-token' };
+    resolveUpstreamEndpointCandidatesMock.mockRejectedValueOnce(new Error(account.apiToken)).mockResolvedValue(['chat']);
+    dispatchRuntimeRequestMock.mockResolvedValueOnce(new Response('unknown model: private-token', { status: 404 }))
+      .mockRejectedValueOnce(new Error('private-token'));
+    expect(await probeRuntimeModel(input)).toMatchObject({ failure: 'upstream', reason: '探测失败' });
+    expect(await probeRuntimeModel(input)).toMatchObject({ status: 'unsupported', reason: '探测失败（HTTP 404）' });
+    expect(await probeRuntimeModel(input)).toMatchObject({ failure: 'upstream', reason: '探测失败' });
   });
 
   it('uses the remaining timeout budget for the runtime request phase', async () => {
@@ -128,17 +142,87 @@ describe('probeRuntimeModel', () => {
     });
 
     const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
-    const startedAt = Date.now();
-    const result = await probeRuntimeModel({
+    vi.useFakeTimers();
+    const pending = probeRuntimeModel({
       site,
       account,
       modelName: 'gpt-5.4',
       timeoutMs: 30,
     });
-    const elapsedMs = Date.now() - startedAt;
+    await vi.advanceTimersByTimeAsync(30);
+    expect(await pending).toMatchObject({ status: 'inconclusive', failure: 'timeout', latencyMs: 30 });
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
-    expect(result.status).toBe('inconclusive');
-    expect(result.latencyMs).not.toBeNull();
-    expect(elapsedMs).toBeLessThan(200);
+  it('启动前已取消时不解析端点，等候共享目录时取消也不会发出模型请求', async () => {
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    vi.useFakeTimers();
+    const input = { site, account, modelName: 'gpt-5.4', timeoutMs: 1000 };
+    const cancelled = { status: 'inconclusive', failure: 'cancelled' };
+    expect(await probeRuntimeModel({ ...input, signal: AbortSignal.abort() })).toMatchObject(cancelled);
+    expect(resolveUpstreamEndpointCandidatesMock).not.toHaveBeenCalled();
+
+    const catalog = Promise.withResolvers<string[]>();
+    const started = Promise.withResolvers<void>();
+    resolveUpstreamEndpointCandidatesMock.mockImplementation(() => {
+      started.resolve();
+      return catalog.promise;
+    });
+    const controller = new AbortController();
+    const pending = probeRuntimeModel({ ...input, signal: controller.signal });
+    await started.promise;
+    controller.abort();
+    expect(await pending).toMatchObject(cancelled);
+    catalog.resolve(['chat']);
+    expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['cancelled', 'timeout'] as const)('底层延迟响应时保留最先发生的中止原因 %s', async (first) => {
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<AbortSignal>();
+    const finish = Promise.withResolvers<Response>();
+    resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
+    dispatchRuntimeRequestMock.mockImplementation(({ signal }) => {
+      entered.resolve(signal);
+      return finish.promise;
+    });
+    const pending = probeRuntimeModel({ site, account, modelName: 'gpt-5.4', timeoutMs: 30, signal: controller.signal });
+    const signal = await entered.promise;
+    if (first === 'cancelled') controller.abort(new Error('private cancel detail'));
+    await vi.advanceTimersByTimeAsync(30);
+    expect(signal.aborted).toBe(true);
+    controller.abort();
+    finish.resolve(new Response('late success'));
+    const result = await pending;
+    expect(result).toMatchObject({ status: 'inconclusive', failure: first });
+    expect(result.reason).not.toContain('private cancel detail');
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('成功响应正文未读完时仍受超时约束，读完即清理计时器和外部监听', async () => {
+    const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const input = { site, account, modelName: 'gpt-5.4', timeoutMs: 30, signal: controller.signal };
+    resolveUpstreamEndpointCandidatesMock.mockResolvedValue(['chat']);
+    dispatchRuntimeRequestMock.mockImplementationOnce(({ signal }) => new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(new Uint8Array([1]));
+        signal.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+      },
+    })));
+    const pending = probeRuntimeModel(input);
+    await vi.advanceTimersByTimeAsync(30);
+    expect(await pending).toMatchObject({ status: 'inconclusive', failure: 'timeout' });
+    dispatchRuntimeRequestMock.mockResolvedValueOnce(new Response('OK'));
+    expect(await probeRuntimeModel(input)).toMatchObject({ status: 'supported' });
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
