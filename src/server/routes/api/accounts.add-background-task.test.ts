@@ -1,7 +1,6 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { waitForBackgroundTaskToReachTerminalState } from '../../test-fixtures/backgroundTaskTestUtils.js';
 
 const verifyTokenMock = vi.fn();
 const getApiTokensMock = vi.fn();
@@ -41,6 +40,7 @@ describe('accounts background initialization', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let resetBackgroundTasks: (() => void) | null = null;
+  let waitForBackgroundTaskCompletion: typeof import('../../services/backgroundTaskService.js').waitForBackgroundTaskCompletion;
   let getBackgroundTask: ((taskId: string) => { status: string } | null) | null = null;
 
   beforeAll(async () => {
@@ -49,6 +49,7 @@ describe('accounts background initialization', () => {
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
     getBackgroundTask = backgroundTaskModule.getBackgroundTask;
+    waitForBackgroundTaskCompletion = backgroundTaskModule.waitForBackgroundTaskCompletion;
 
     app = await createRouteApp(routesModule.accountsRoutes);
   });
@@ -93,11 +94,8 @@ describe('accounts background initialization', () => {
     rebuildTokenRoutesFromAvailabilityMock.mockResolvedValue(undefined);
     syncTokensFromUpstreamMock.mockResolvedValue(undefined);
 
-    let releaseTokens: ((value: Array<{ name: string; value: string }>) => void) | null = null;
-    const pendingTokens = new Promise<Array<{ name: string; value: string }>>((resolve) => {
-      releaseTokens = resolve;
-    });
-    getApiTokensMock.mockReturnValue(pendingTokens);
+    const pendingTokens = Promise.withResolvers<Array<{ name: string; value: string }>>();
+    getApiTokensMock.mockReturnValue(pendingTokens.promise);
 
     const responsePromise = app.inject({
       method: 'POST',
@@ -140,12 +138,9 @@ describe('accounts background initialization', () => {
         status: expect.stringMatching(/pending|running/),
       });
 
-      releaseTokens?.([{ name: 'default', value: 'sk-demo' }]);
+      pendingTokens.resolve([{ name: 'default', value: 'sk-demo' }]);
 
-      const task = await waitForBackgroundTaskToReachTerminalState(
-        (taskId) => getBackgroundTask?.(taskId) ?? null,
-        body.jobId!,
-      );
+      const task = await waitForBackgroundTaskCompletion(body.jobId!);
 
       expect(syncTokensFromUpstreamMock).toHaveBeenCalledTimes(1);
       expect(refreshBalanceMock).toHaveBeenCalledTimes(1);
@@ -153,7 +148,7 @@ describe('accounts background initialization', () => {
       expect(rebuildTokenRoutesFromAvailabilityMock).toHaveBeenCalledTimes(1);
       expect(task).toMatchObject({ status: 'succeeded' });
     } finally {
-      releaseTokens?.([]);
+      pendingTokens.resolve([]);
       await responsePromise.catch(() => undefined);
     }
   });
@@ -177,7 +172,7 @@ describe('accounts background initialization', () => {
       payload: { siteId: site.id, accessToken: 'session-secret', skipModelFetch: true },
     });
     const { id, jobId } = response.json();
-    const task = await waitForBackgroundTaskToReachTerminalState((taskId) => getBackgroundTask?.(taskId) ?? null, jobId);
+    const task = await waitForBackgroundTaskCompletion(jobId);
     expect(task).toMatchObject({
       status: 'succeeded', result: { initialization: { status: 'failed', failedSteps: balance ? ['tokens'] : ['tokens', 'balance'] } },
       warning: expect.stringContaining('拿到可用 Key 后，请刷新此连接的令牌和模型，无需重新创建'),
@@ -207,10 +202,7 @@ describe('accounts background initialization', () => {
       method: 'POST', url: '/api/accounts?view=management',
       payload: { siteId: site.id, accessToken: 'session-token' },
     });
-    const task = await waitForBackgroundTaskToReachTerminalState(
-      (taskId) => getBackgroundTask?.(taskId) ?? null,
-      response.json().jobId,
-    );
+    const task = await waitForBackgroundTaskCompletion(response.json().jobId);
 
     expect(task).toMatchObject({
       status: 'succeeded',
