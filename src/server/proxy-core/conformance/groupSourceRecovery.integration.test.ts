@@ -20,8 +20,7 @@ beforeAll(async () => {
   });
   upstream = await mock.listen({ host: '127.0.0.1', port: 0 });
   const app = await createRouteApp(
-    (await import('../../routes/api/sites.js')).sitesRoutes,
-    (await import('../../routes/api/accounts.js')).accountsRoutes,
+    (await import('../../routes/api/adminHttp.js')).adminHttpRoutes,
     (await import('../../routes/api/oauth.js')).oauthRoutes,
     (await import('../../trpc/index.js')).registerAdminRpc,
     (await import('../../routes/proxy/router.js')).proxyRoutes,
@@ -44,7 +43,7 @@ async function request(path: string, body?: object, status = 200, method = body 
     headers: { authorization: 'Bearer test-proxy', ...(body && { 'content-type': 'application/json' }) },
   });
   expect(response.status, path).toBe(status);
-  return response.json();
+  return response.status === 204 ? undefined : response.json();
 }
 
 async function routesRpc(name: string, payload?: object) {
@@ -60,18 +59,21 @@ const rebuildOnly = () => routesRpc('rebuild', {});
 const embed = (model: string, status: number) => request('/v1/embeddings', { model, input: 'ping' }, status);
 function deleteResource(resource: string, id: number) {
   if (resource === 'routes') return routesRpc('remove', { id });
-  return resource.endsWith('/batch')
-    ? request(`/api/${resource}`, { ids: [id], action: 'delete' })
-    : request(`/api/${resource}/${id}`, undefined, 200, 'DELETE');
+  if (resource === 'accounts' || resource === 'accounts/batch') return request('/api/trpc/accounts.batch', { ids: [id], action: 'delete' });
+  if (resource === 'oauth/connections') return request('/api/oauth/connections/' + id, { expectedIdentityRevision: 1 }, 204, 'DELETE');
+  if (resource === 'sites') return request('/api/trpc/sites.remove', { id });
+  if (resource === 'sites/batch') return request('/api/trpc/sites.batch', { scope: 'ordinary', ids: [id], action: 'delete' });
+  throw new Error('Unknown resource: ' + resource);
 }
 
 async function setupSource(manual = false) {
-  const site = await request('/api/sites', { name: 'local', url: upstream, platform: 'openai' });
-  const account = await request('/api/accounts', {
+  const site = await request('/api/sites', { name: 'local', url: upstream, platform: 'openai' }, 201);
+  const { accountId: id, identityRevision } = await request('/api/accounts', {
     siteId: site.id, accessToken: 'mock-key', credentialMode: 'apikey', skipModelFetch: true,
-  });
+  }, 201);
+  const account = { id, identityRevision };
   if (manual) {
-    await request(`/api/accounts/${account.id}/models/manual`, { models: ['Qwen/Qwen3-Embedding-8B'] });
+    await request('/api/trpc/accounts.addModels', { id, models: ['Qwen/Qwen3-Embedding-8B'] });
   } else {
     await rebuild();
   }
@@ -146,13 +148,13 @@ it.each(['group', 'Qwen/Qwen3-Embedding-8B'])('%s 在 401 后停止派发，更�
   const { account, source } = await setupSource(name !== 'group');
   expired = true;
   await embed(name, 401);
-  expect((await request('/api/accounts?view=management')).accounts[0].status).toBe('expired');
+  expect((await request('/api/accounts?refresh=true')).accounts[0].status).toBe('expired');
   await rebuild();
   expired = false;
   expect((await request('/v1/models')).data).toEqual([]);
   expect((await embed(name, 503)).error.message).toContain('No available channels');
   expect(requests).toEqual([source.modelPattern]);
-  await request(`/api/accounts/${account.id}`, { apiToken: 'replacement-key' }, 200, 'PUT');
+  await request('/api/trpc/accounts.edit', { id: account.id, expectedIdentityRevision: account.identityRevision, apiToken: 'replacement-key' });
   expect((await embed(name, 200)).model).toBe(source.modelPattern);
   expect(requests).toEqual([source.modelPattern, source.modelPattern]);
   expect(await routesRpc('choices')).toContainEqual(expect.objectContaining({ id: source.id, modelPattern: source.modelPattern }));

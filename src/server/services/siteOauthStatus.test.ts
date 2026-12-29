@@ -29,7 +29,8 @@ describe('OAuth 站点开关与账号开关相互独立', () => {
       const result = entry === '编辑' ? await sites.updateSiteConfiguration(site.id, { status })
         : entry === '批量' ? await sites.batchUpdateSiteConfigurations([site.id], status === 'active' ? 'enable' : 'disable')
         : await sites.setOauthProviderSiteStatus(site.id, status);
-      expect(result.success).toBe(true);
+      if ('items' in result) expect(result.items[0].write).toBe('updated');
+      else expect(result.success).toBe(true);
       expect(await db.select().from(schema.sites).get()).toMatchObject({ status });
       expect(await db.select().from(schema.accounts).orderBy(schema.accounts.id).all()).toEqual(accounts);
     }
@@ -62,7 +63,8 @@ describe('OAuth 站点开关与账号开关相互独立', () => {
     for (const status of ['disabled', 'active'] as const) {
       const result = entry === '编辑' ? await sites.updateSiteConfiguration(site.id, { status })
         : await sites.batchUpdateSiteConfigurations([site.id], status === 'active' ? 'enable' : 'disable');
-      expect(result.success).toBe(true);
+      if ('items' in result) expect(result.items[0].write).toBe('updated');
+      else expect(result.success).toBe(true);
       expect(await db.select().from(schema.sites).get()).toMatchObject({ status });
       expect(await db.select().from(schema.accounts).orderBy(schema.accounts.id).all()).toEqual(accounts);
     }
@@ -75,7 +77,7 @@ describe('账号快照', () => {
     ['https://api.moonshot.cn/v1', 1, { cny: 7.25, cnyPerUsd: 7.25 }],
   ] as const)('按已换算的美元展示 %s，未刷新保留未知，排除订阅时仍保留站点', async (url, balance, balanceConversion) => {
     const { db, schema } = database;
-    const { listAccounts } = await import('./accountSessionService.js');
+    const { listAccounts, listBalanceConversions } = await import('./accountSessionService.js');
     const [official, subscription] = await db.insert(schema.sites).values([
       { name: 'official', url, platform: 'openai', customHeaders: '{"key":"header-secret"}' },
       { name: 'subscription', url: 'https://api.anthropic.com', platform: 'claude' },
@@ -96,6 +98,10 @@ describe('账号快照', () => {
       expect.objectContaining({ status: 'expired', balanceUsd: null, identityRevision: 1 }),
     ]));
     expect(page.sites.find((site) => site.id === subscription.id)?.oauthAccountCount).toBe(1);
+    await expect(listBalanceConversions({ generatedAt: page.generatedAt })).resolves.toMatchObject([
+      { id: page.accounts.find(account => account.status === 'disabled')!.id, identityRevision: 1, conversion: balanceConversion },
+    ]);
+    await expect(listBalanceConversions({ generatedAt: 'stale' })).resolves.toEqual([]);
     expect(JSON.stringify(page)).not.toMatch(/secret|cny|balanceConversion|apiToken|accessToken|customHeaders/);
   });
 });

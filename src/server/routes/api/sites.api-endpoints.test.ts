@@ -10,11 +10,17 @@ describe('sites api endpoints', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
 
+  async function detailOf(receipt: { json(): { id: number } }) {
+    const result = await app.inject('/api/sites/' + receipt.json().id);
+    expect(result.statusCode).toBe(200);
+    return result.json();
+  }
+
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./sites.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes);
   });
 
   beforeEach(async () => {
@@ -23,7 +29,7 @@ describe('sites api endpoints', () => {
     await db.delete(schema.sites).run();
   });
 
-  it('accepts apiEndpoints on create and returns them in stable sort order with server-owned metadata', async () => {
+  it('accepts apiEndpoints on create and returns them in stable sort order without server-owned metadata', async () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/sites',
@@ -36,21 +42,18 @@ describe('sites api endpoints', () => {
             url: 'https://api-b.example.com',
             enabled: false,
             sortOrder: 1,
-            cooldownUntil: '2099-01-01T00:00:00.000Z',
-            lastFailureReason: 'should-be-ignored',
           },
           {
             url: 'https://api-a.example.com/',
             enabled: true,
             sortOrder: 0,
-            lastSelectedAt: '2099-01-01T00:00:00.000Z',
           },
         ],
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    const payload = response.json() as {
+    expect(response.statusCode).toBe(201);
+    const payload = await detailOf(response) as {
       id: number;
       apiEndpoints?: Array<Record<string, unknown>>;
     };
@@ -59,19 +62,11 @@ describe('sites api endpoints', () => {
         url: 'https://api-a.example.com',
         enabled: true,
         sortOrder: 0,
-        cooldownUntil: null,
-        lastSelectedAt: null,
-        lastFailedAt: null,
-        lastFailureReason: null,
       }),
       expect.objectContaining({
         url: 'https://api-b.example.com',
         enabled: false,
         sortOrder: 1,
-        cooldownUntil: null,
-        lastSelectedAt: null,
-        lastFailedAt: null,
-        lastFailureReason: null,
       }),
     ]);
 
@@ -98,13 +93,13 @@ describe('sites api endpoints', () => {
         ],
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
     const site = created.json() as { id: number };
 
     const updated = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         apiEndpoints: [
           { url: 'https://api-b.example.com', enabled: true, sortOrder: 1 },
           { url: 'https://api-a.example.com', enabled: false, sortOrder: 0 },
@@ -113,7 +108,7 @@ describe('sites api endpoints', () => {
     });
 
     expect(updated.statusCode).toBe(200);
-    const payload = updated.json() as { apiEndpoints?: Array<Record<string, unknown>> };
+    const payload = await detailOf(updated) as { apiEndpoints?: Array<Record<string, unknown>> };
     expect(payload.apiEndpoints).toEqual([
       expect.objectContaining({
         url: 'https://api-a.example.com',
@@ -153,7 +148,7 @@ describe('sites api endpoints', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('备用地址重复');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('includes apiEndpoints in GET /api/sites using stable endpoint order', async () => {
@@ -170,9 +165,8 @@ describe('sites api endpoints', () => {
         url: 'https://api-b.example.com',
         enabled: true,
         sortOrder: 1,
+        lastFailureReason: 'credential-must-not-escape',
         cooldownUntil: '2026-03-31T12:05:00.000Z',
-        lastFailedAt: '2026-03-31T12:00:00.000Z',
-        lastFailureReason: 'HTTP 502',
       },
       {
         siteId: site.id,
@@ -193,6 +187,7 @@ describe('sites api endpoints', () => {
       apiEndpoints?: Array<Record<string, unknown>>;
     }>;
     const listed = payload.find((row) => row.id === site.id);
+    expect(response.body).not.toMatch(/lastFailureReason|cooldownUntil/);
     expect(listed?.apiEndpoints).toEqual([
       expect.objectContaining({
         url: 'https://api-a.example.com',
@@ -203,8 +198,6 @@ describe('sites api endpoints', () => {
         url: 'https://api-b.example.com',
         enabled: true,
         sortOrder: 1,
-        cooldownUntil: '2026-03-31T12:05:00.000Z',
-        lastFailureReason: 'HTTP 502',
       }),
     ]);
   });
@@ -221,25 +214,25 @@ describe('sites api endpoints', () => {
       },
     });
 
-    expect(created.statusCode).toBe(200);
-    const createdSite = created.json() as { id: number; maxConcurrency?: number };
+    expect(created.statusCode).toBe(201);
+    const createdSite = await detailOf(created) as { id: number; maxConcurrency?: number };
     expect(createdSite.maxConcurrency).toBe(3);
 
     const updated = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${createdSite.id}`,
-      payload: { maxConcurrency: 7 },
+      payload: { scope: 'ordinary', maxConcurrency: 7 },
     });
     expect(updated.statusCode).toBe(200);
-    expect((updated.json() as { maxConcurrency?: number }).maxConcurrency).toBe(7);
+    expect((await detailOf(updated) as { maxConcurrency?: number }).maxConcurrency).toBe(7);
 
     const invalid = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${createdSite.id}`,
-      payload: { maxConcurrency: 100_001 },
+      payload: { scope: 'ordinary', maxConcurrency: 100_001 },
     });
     expect(invalid.statusCode).toBe(400);
-    expect((invalid.json() as { error?: string }).error).toContain('0 到 100000');
+    expect(invalid.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects oversized apiEndpoints urls on create and update', async () => {
@@ -265,13 +258,13 @@ describe('sites api endpoints', () => {
         platform: 'new-api',
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
     const site = created.json() as { id: number };
 
     const updatedInvalid = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         apiEndpoints: [{ url: oversizedUrl }],
       },
     });

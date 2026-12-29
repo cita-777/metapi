@@ -16,13 +16,22 @@ describe('oauth route registration', () => {
     apps.push(app);
     await app.register(oauthRoutes);
 
-    const routes = app.printRoutes();
-    expect(routes).toContain('providers (GET, HEAD)');
-    expect(routes).toContain(':provider');
-    expect(routes).toContain('sessions/');
-    expect(routes).toContain(':state (GET, HEAD)');
-    expect(routes).toContain('onnections (GET, HEAD)');
-    expect(routes).toContain('allback/');
+    await app.register((await import('./adminHttp.js')).adminHttpRoutes);
+    await app.ready();
+    expect(app.hasRoute({ method: 'GET', url: '/api/oauth/providers' })).toBe(true);
+    expect(app.hasRoute({ method: 'GET', url: '/api/oauth/callback/:provider' })).toBe(true);
+    for (const [method, url] of [
+      ['POST', 'providers/codex/start'], ['POST', 'sessions/state/commit-identity'], ['POST', 'sessions/state/manual-callback'],
+      ['POST', 'connections/1/rebind'], ['PATCH', 'connections/1/proxy'], ['POST', 'connections/1/quota/refresh'],
+      ['POST', 'connections/quota/refresh-batch'], ['POST', 'import'], ['POST', 'route-units'],
+      ['PATCH', 'route-units/1'], ['DELETE', 'route-units/1'],
+    ] as const) {
+      expect((await app.inject({ method, url: '/api/oauth/' + url })).statusCode).toBe(404);
+    }
+    for (const url of ['sessions/provider-state', 'connections?view=management']) {
+      expect((await app.inject('/api/oauth/' + url)).statusCode).toBe(400);
+    }
+    expect((await app.inject({ method: 'DELETE', url: '/api/oauth/connections/1' })).statusCode).toBe(400);
   });
 
   it('treats oauth callback route as a public desktop API route', () => {

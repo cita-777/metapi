@@ -1,3 +1,7 @@
+import { ApiTokenCreationError } from './platforms/base.js';
+import { isTokenExpiredError } from './alertRules.js';
+import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
+import { API_KEY_REJECTED_MESSAGE } from './apiKeyRejection.js';
 import { and, eq } from 'drizzle-orm';
 import type { z } from 'zod';
 import { adminAccountSchemas, type SavedAccount } from '../../shared/adminAccountSchemas.js';
@@ -10,7 +14,7 @@ import { AccountVerificationError, isVerificationTimeoutError } from './accountV
 import { hasOauthProvider, readBoundPlatformUserId, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { prepareAccountTokenVerification } from './accountTokenVerification.js';
 import { getAccountsSnapshot } from './accountsOverviewService.js';
-import { projectManagementAccount } from './managementResourceProjection.js';
+import { projectManagementAccount, publicSiteUrl } from './managementResourceProjection.js';
 import { isApiKeyRejected } from './apiKeyRejection.js';
 import { requireSiteApiBaseUrl } from './siteApiEndpointService.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
@@ -26,14 +30,22 @@ export async function listAccounts(query: z.infer<typeof adminAccountSchemas.lis
   const { includeOauth, refresh } = adminAccountSchemas.listAccounts.query.parse(query);
   const { generatedAt, payload } = await getAccountsSnapshot({ forceRefresh: refresh });
   const accounts = payload.accounts.filter((row) => includeOauth !== false || !hasOauthProvider(row)).map((row) => {
-    // 官方余额适配器已经按观察时的汇率换算。这里不复制原币信息，也不再折算一次。
-    const { balance, balanceUsed, balanceConversion: _conversion, ...account } = projectManagementAccount(row);
+    // 官方余额适配器已经按观察时的汇率换算。原币信息只供页面解释换算依据。
+    const { balance, balanceUsed, ...account } = projectManagementAccount(row);
     return { ...account, balanceUsd: balance, balanceUsedUsd: balanceUsed ?? null, todaySpendUsd: row.todaySpend };
   });
   const sites = payload.sites.map(({ id, name, url, platform, status, oauthAccountCount }) => ({
-    id, name, url, platform, status, oauthAccountCount: oauthAccountCount ?? 0,
+    id, name, url: publicSiteUrl(url), platform, status, oauthAccountCount: oauthAccountCount ?? 0,
   }));
   return adminAccountSchemas.listAccounts.response.parse({ generatedAt, accounts, sites });
+}
+
+// 页面上的折算依据必须与已展示的余额来自同一份快照。脚本始终只读取美元值。
+export async function listBalanceConversions({ generatedAt }: { generatedAt: string }) {
+  const snapshot = await getAccountsSnapshot();
+  if (snapshot.generatedAt !== generatedAt) return [];
+  return snapshot.payload.accounts.flatMap(({ id, identityRevision, balanceConversion }) =>
+    balanceConversion ? [{ id, identityRevision, conversion: balanceConversion }] : []);
 }
 
 export async function verifyAccount(input: VerifyInput): Promise<Verification> {
@@ -96,6 +108,7 @@ export async function verifyAccount(input: VerifyInput): Promise<Verification> {
       };
     });
   } catch (error) {
+    if (error instanceof Error && isTokenExpiredError({ message: error.message })) return { verified: false, reason: 'invalid-access-token' };
     return { verified: false, reason: error instanceof AccountVerificationError ? error.reason : 'unverified' };
   }
 }
@@ -106,6 +119,9 @@ export async function createAccount(input: CreateAccount): Promise<SavedAccount>
   if (!site) throw new ResourceIdentityError(404, '没有找到这个站点，请刷新页面');
   const adapter = getAdapter(site.platform);
   if (!adapter) throw new ResourceIdentityError(422, '目标平台不支持此连接方式');
+  if (body.autoCreateModelKey && (!body.creationId || !usesManagementKey(site.platform) || body.credentialMode === 'apikey' || body.apiToken)) {
+    throw new ResourceIdentityError(400, '模型 Key 创建参数无效');
+  }
   const { account, initialization } = await createManualAccount({
     body, site, adapter, credentialMode: body.credentialMode, rawAccessToken: body.accessToken, expectedPlatformUserId: body.platformUserId,
   });
@@ -130,4 +146,48 @@ export async function replaceAccountSession(accountId: number, input: ReplaceSes
       balance: refresh, models: refresh, tokenSyncFailed: convergence.defaultTokenSaveFailed,
     }),
   });
+}
+
+export function accountFailure(error: unknown) {
+  function reject<const S extends 400 | 404 | 409 | 422>(status: S, code: string, message: string) {
+    return { status, body: { code, message } };
+  }
+  if (error instanceof ApiTokenCreationError && error.outcome === 'not_created') {
+    return reject(400, 'CREATION_REJECTED', error.message);
+  }
+  if (error instanceof Error && error.message === '可能已创建，请先到 OpenRouter 核对，勿重复提交') {
+    return reject(409, 'CREATION_UNCONFIRMED', error.message);
+  }
+  if (error instanceof Error && (error.message === 'OpenRouter 已创建模型 Key「metapi」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key'
+    || error.message === 'OpenRouter 已创建模型 Key「metapi」，连接身份随后已变化，请先核对')) {
+    return reject(409, 'MODEL_KEY_CREATED', error.message);
+  }
+  if (error instanceof AccountUpdateConflictError && error.message === '验证期间站点已变更，请重新打开表单') {
+    return reject(409, 'SITE_CHANGED', error.message);
+  }
+  if (error instanceof AccountVerificationError) return reject(422, error.reason, error.message);
+  if (error instanceof AccountUpdateConflictError || (error instanceof ResourceIdentityError && error.statusCode === 409)) {
+    return reject(409, 'ACCOUNT_CONFLICT', '连接身份、凭据或站点已变更，请重新读取并验证');
+  }
+  if (error instanceof ResourceIdentityError) {
+    if (error.statusCode === 404) return reject(404, 'ACCOUNT_NOT_FOUND', '没有找到这个站点或连接，请刷新页面');
+    if (error.statusCode === 400) return reject(400, 'INVALID_ACCOUNT', '连接参数无效，请核对设置和凭据');
+    return reject(422, 'ACCOUNT_UNAVAILABLE', '目标平台不支持此连接方式');
+  }
+  if (error instanceof Error) {
+    if (error.message === API_KEY_REJECTED_MESSAGE) return reject(422, 'invalid-access-token', API_KEY_REJECTED_MESSAGE);
+    if (error.message === '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交') {
+      return reject(409, 'CREATION_CONFLICT', error.message);
+    }
+    if (['这是站点级访问令牌，不是 API Key', '这是管理 Key，请切换到管理 Key 模式', '这是普通 API Key，请切换到 API Key 模式',
+      '当前凭证是 API Key，请切换到 API Key 模式，或改用 Session Token'].includes(error.message)) {
+      return reject(422, 'mode-mismatch', error.message);
+    }
+    if (error.message === 'OpenRouter Key 无效或已过期') return reject(422, 'invalid-access-token', error.message);
+    if (error.message === '站点已禁用，无法创建令牌') return reject(409, 'SITE_DISABLED', error.message);
+    if ('requiresVerification' in error && error.requiresVerification) {
+      return reject(422, 'VERIFICATION_REQUIRED', '凭据没有通过验证，请核对后重试');
+    }
+  }
+  throw error;
 }

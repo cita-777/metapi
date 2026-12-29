@@ -16,10 +16,11 @@ describe('account credential mutation ownership', () => {
 
   it('keeps Session verification and persistence in services shared by PUT and rebind', () => {
     const routes = readFileSync(resolve('src/server/routes/api/accounts.ts'), 'utf8');
-    const rebind = routes.slice(routes.indexOf('"/api/accounts/:id/rebind-session"'), routes.indexOf('// Add an account'));
-    expect(rebind).toContain('updateAccountSessionCredentials(');
-    expect(rebind).not.toMatch(/adapter\.verifyToken|\.update\(schema\.accounts\)/);
-    expect(routes.slice(routes.indexOf('// Update an account'))).toContain('updateAccountSessionCredentials(');
+    expect(routes).not.toMatch(/adapter\.verifyToken|\.update\(schema\.accounts\)/);
+    for (const module of ['accountSessionService', 'adminAccountService']) {
+      const owner = readFileSync(resolve('src/server/services/' + module + '.ts'), 'utf8');
+      expect(owner).toContain('updateAccountSessionCredentials(');
+    }
     const service = readFileSync(resolve('src/server/services/accountCredentialUpdateService.ts'), 'utf8');
     expect(service).not.toMatch(/from ['"][^'"]*(?:fastify|\/routes\/)/);
     expect(service).toContain('commitVerifiedAccountIdentity(');

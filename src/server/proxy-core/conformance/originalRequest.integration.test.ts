@@ -124,15 +124,15 @@ it.each(formats)('%s 关闭时沿用既有序列化结果', async (format) => {
 it('管理接口开启保留原文后，下一次请求立即原样发送', async () => {
   const { key } = await fixture('messages', false);
   const { mayHaveOriginalContentSite } = await import('../../services/originalContentSites.js');
-  const admin = await createRouteApp((await import('../../routes/api/sites.js')).sitesRoutes);
-  const [site] = (await admin.inject({ url: '/api/sites?view=management' })).json();
+  const admin = await createRouteApp((await import('../../routes/api/adminHttp.js')).adminHttpRoutes);
+  const [site] = (await admin.inject({ url: '/api/sites' })).json();
   const text = sample('messages');
   await post(key.key, '/v1/messages', text);
   expect(sent[0].bytes.toString()).not.toBe(text);
   await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
 
   const saved = await admin.inject({
-    method: 'PUT', url: `/api/sites/${site.id}?view=management&scope=ordinary`, payload: { preserveOriginalContent: true },
+    method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', preserveOriginalContent: true },
   });
   expect(saved.statusCode).toBe(200);
   await post(key.key, '/v1/messages', text);

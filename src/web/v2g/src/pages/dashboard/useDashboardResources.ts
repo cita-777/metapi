@@ -1,3 +1,4 @@
+import { readAccounts } from '../../../../api';
 import { useEffect, useMemo, useReducer, useState } from 'react';
 import { api } from '../../../../api';
 import { useDomainResource } from '@/app/domainResources';
@@ -22,8 +23,8 @@ export function useDashboardResources(scope: DashboardChannelScope, view: string
           loadedAt = Date.now();
           return value;
         }),
-        api.getManagementAccounts(false, { signal }),
-        api.getManagementSites({ signal }),
+        readAccounts(false, { signal }),
+        api.listSites({ signal }),
         api.getDashboardResourceSummary(scope, { signal }),
       ]);
       return { scope, insights, accounts: accounts.accounts, sites, summary, loadedAt };

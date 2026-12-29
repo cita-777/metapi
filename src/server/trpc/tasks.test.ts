@@ -84,6 +84,9 @@ it('晚订阅按两个游标独立补齐日志，压缩钩子不会缓冲事件'
 it('读端暂停时合并进度，恢复后窗口截断和最后一个终态均只送一次', async () => {
   const { appRouter } = await import('./router.js');
   const caller = appRouter.createCaller({
+    sites: (await import('./index.js')).siteServices,
+    accounts: (await import('./accountServices.js')).accountServices,
+    get oauth(): never { throw new Error('unexpected OAuth call'); },
     requestId: 'test', clientIp: '127.0.0.1',
     routes: (await import('./routeHandlers.js')).routeHandlers,
     readRouteDefaults: async () => ({ preset: 'balanced' }),
@@ -229,5 +232,43 @@ it('关闭写阻塞的实例时，另一实例的订阅和内部等待仍能收�
   } finally {
     gate.resolve();
     await other.close();
+  }
+});
+
+it('OAuth 回环订阅要求管理鉴权，断开立即释放，晚订阅只补发不含凭据的终态', async () => {
+  const app = await server();
+  const store = await import('../services/oauth/sessionStore.js');
+  const session = store.createOauthSession({ provider: 'codex', redirectUri: 'http://localhost/callback' });
+  const url = '/api/trpc/oauth.watch?input=' + encodeURIComponent(JSON.stringify({ sessionId: session.sessionId }));
+  const controller = new AbortController();
+  try {
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    expect((await app.inject({ url, headers: { authorization: 'Bearer denied' } })).statusCode).toBe(403);
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const response = await fetch(address + url, { headers, signal: controller.signal });
+    expect(response.headers.get('content-type')).toContain('text/event-stream');
+    expect(response.headers.get('x-accel-buffering')).toBe('no');
+    const reader = response.body!.getReader();
+    let text = '';
+    while (!text.includes('"pending"')) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += new TextDecoder().decode(chunk.value);
+    }
+    expect(text).toContain('"pending"');
+    expect(text).not.toContain(session.state);
+    expect(text).not.toContain(session.codeVerifier);
+    controller.abort();
+    await vi.waitFor(() => expect(store.getOauthSessionStats()).toMatchObject({ listeners: 0, timers: 0 }));
+    store.markOauthSessionError(session.state, 'private-upstream-body');
+    const result = await app.inject({ url, headers });
+    expect(result.body).toContain('"code":"authorization_failed"');
+    expect(result.body).not.toContain(session.state);
+    expect(result.body).not.toMatch(/private-upstream|codeVerifier|authorizationUrl/);
+    expect(store.getOauthSessionStats()).toMatchObject({ listeners: 0, timers: 0 });
+  } finally {
+    controller.abort();
+    store.shutdownOauthSessions();
+    await app.close();
   }
 });

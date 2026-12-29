@@ -13,6 +13,7 @@ type Status = 'active' | 'disabled';
 type AccountStatus = Status | 'expired';
 type CredentialMode = 'session' | 'apikey' | 'auto';
 type SiteBase = { id: number; name: string; url: string; platform: string; status: Status };
+export declare const externalCheckinUrlSchema: Schema<string>;
 type ProbeScope = 'single' | 'all';
 type SiteSettings = {
   useSystemProxy: boolean; externalCheckinUrl: string | null; checkinPreset: string;
@@ -37,10 +38,10 @@ export type AdminSite = SiteBase & SiteSettings & {
   } | null;
 };
 type SiteProbe = {
-  siteScope: 'ordinary' | 'all'; scope: ProbeScope; accountId?: number; modelName?: string; latencyThresholdMs?: number;
-};
+  siteScope: 'ordinary' | 'all'; accountId?: number; latencyThresholdMs?: number;
+} & ({ scope: 'single'; modelName?: string } | { scope: 'all' });
 type Model = {
-  modelName: string; status: 'supported' | 'unsupported' | 'inconclusive'; latencyMs: number | null; reason?: string;
+  modelName: string; status: 'supported' | 'unsupported' | 'inconclusive' | 'skipped'; latencyMs: number | null; reason?: string;
 };
 type ProbeResult = { scope: ProbeScope; probed: number; unsupported: number; details: Model[] };
 export type SiteProbeEvent =
@@ -108,6 +109,7 @@ export type AdminOAuthConnection = {
   };
 };
 
+export declare const oauthQuotaSchema: Schema<AdminOAuthConnection['quota']>;
 export declare const adminAccountSchemas: {
   listSites: ReadAll<AdminSite[]>;
   getSite: ById & { response: Schema<AdminSite> };

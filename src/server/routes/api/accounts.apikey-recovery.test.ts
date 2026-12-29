@@ -20,9 +20,9 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -61,23 +61,18 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision,
         username: 'expired-apikey-user',
-        status: 'expired',
         checkinEnabled: false,
-        accessToken: '',
         apiToken: 'sk-new-valid-key',
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      id: account.id,
-      status: 'active',
-      apiToken: 'sk-new-valid-key',
-    });
+    expect(response.json().result.data).toMatchObject({ id: account.id });
+    expect(response.body).not.toContain('sk-new');
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(latest).toMatchObject({
@@ -109,8 +104,8 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT', url: `/api/accounts/${account.id}?view=management`,
-      payload: { expectedIdentityRevision: account.identityRevision, apiToken: 'sk-new', ...patch },
+      method: 'POST', url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision, apiToken: 'sk-new', ...patch },
     });
 
     expect(response.statusCode, response.body).toBe(200);
@@ -131,19 +126,18 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
       extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
     }).returning().get();
     const save = (payload: Record<string, unknown>) => app.inject({
-      method: 'PUT', url: `/api/accounts/${account.id}?view=management`, payload,
+      method: 'POST', url: '/api/trpc/accounts.edit', payload: { id: account.id, expectedIdentityRevision: account.identityRevision, ...payload },
     });
 
     const failed = await save({ expectedIdentityRevision: account.identityRevision, apiToken: 'sk-wrong' });
     expect(failed.statusCode, failed.body).toBe(200);
-    expect(failed.json()).toMatchObject({
-      success: true,
+    expect(failed.json().result.data).toMatchObject({
       coverageRefresh: { refresh: [{ accountId: account.id, status: 'failed', errorMessage: '模型获取失败，API Key 已无效' }], rebuild: null },
     });
     expect(failed.body).not.toContain('sk-wrong');
 
-    const metadata = await save({ note: '只改备注' });
-    expect(metadata.json()).toEqual({ success: true, id: account.id, identityRevision: failed.json().identityRevision });
+    const metadata = await save({ expectedIdentityRevision: failed.json().result.data.identityRevision, note: '只改备注' });
+    expect(metadata.json().result.data).toEqual({ id: account.id, identityRevision: failed.json().result.data.identityRevision });
   });
 
   it('keeps an expired API key connection pinned when only status is edited', async () => {
@@ -165,9 +159,9 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision,
         username: 'status-only-user-edited',
         status: 'active',
         checkinEnabled: false,
@@ -175,11 +169,9 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      id: account.id,
-      username: 'status-only-user-edited',
-      status: 'expired',
-    });
+    expect(response.json().result.data).toMatchObject({ id: account.id });
+    expect(response.body).not.toContain('sk-new');
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).status).toBe('expired');
     expect(getModelsMock).not.toHaveBeenCalled();
   });
 
@@ -227,23 +219,18 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision,
         username: 'expired-apikey-user',
-        status: 'expired',
         checkinEnabled: false,
-        accessToken: '',
         apiToken: 'sk-new-invalid-key',
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      id: account.id,
-      status: 'expired',
-      apiToken: 'sk-new-invalid-key',
-    });
+    expect(response.json().result.data).toMatchObject({ id: account.id });
+    expect(response.body).not.toContain('sk-new');
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(latest).toMatchObject({

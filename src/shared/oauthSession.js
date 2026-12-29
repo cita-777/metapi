@@ -18,7 +18,12 @@ export const oauthSessionSnapshotSchema = z.discriminatedUnion('status', [
     ...session, status: z.literal('success'),
     accountId: z.int().positive(), siteId: z.int().positive(), identityRevision: z.int().positive(),
   }),
-  z.strictObject({ ...session, status: z.literal('error'), code: z.enum(['identity_conflict', 'authorization_failed']) }),
+  z.strictObject({
+    ...session, status: z.literal('error'), code: z.enum(['identity_conflict', 'authorization_failed']),
+    recovery: z.strictObject({
+      accountId: z.int().positive(), identityRevision: z.int().positive(), created: z.boolean(), sessionInvalid: z.boolean(),
+    }).optional(),
+  }),
 ]);
 
 export const oauthSessionEventSchema = z.discriminatedUnion('type', [

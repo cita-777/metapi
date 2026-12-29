@@ -71,7 +71,7 @@ export function OAuthCard({
   /** 打开它所属的路由单元。 */
   onOpenUnit: () => void;
 }) {
-  const problem = connectionProblem(account) || (account.status === 'active' && connection?.lastModelSyncError) || '';
+  const problem = connectionProblem(account) || (account.status === 'active' && connection?.modelSyncFailed && '模型刷新失败') || '';
   const { t } = useI18n();
   const quota = connection?.quota;
   const plan = quota?.subscription?.planType ?? connection?.planType;
@@ -89,7 +89,7 @@ export function OAuthCard({
     .join('\n');
   const rings = quota && (typeof quota.windows.fiveHour.remaining === 'number'
     || typeof quota.windows.sevenDay.remaining === 'number');
-  const quotaError = quota?.lastError || (quota?.status === 'error' && (quota.providerMessage || '额度查询失败'));
+  const quotaError = quota?.status === 'error' && '额度查询失败';
   return (
     <article
       data-selected={slot.picked || undefined}

@@ -15,7 +15,7 @@ import {
   siteNameFromUrl,
 } from './siteSetup';
 
-const refused = (reason?: string) => new ApiError(400, 'Request rejected', { reason });
+const refused = (reason?: string) => new ApiError(400, 'Request rejected', { code: reason });
 
 describe('站点地址', () => {
   it.each([
@@ -47,6 +47,8 @@ describe('站点地址', () => {
   it.each([
     ['relay.example.test', true],
     ['http://127.0.0.1:4391/v1', true],
+    ['https://user:pass@relay.example.test', false],
+    ['https://relay.example.test/?token=private', false],
     ['localhost:3000', true],
     ['http://[::1]:3000', true],
     ['http://new-api:3000', true],
@@ -107,25 +109,24 @@ it('没有收录的平台和地址原样处理', () => {
 
 describe('站点保存失败的说明', () => {
   it.each([
-    ['undetected', '没有识别出平台类型'],
-    ['duplicate', '已经存在'],
-    ['conflict', '被其他操作修改过'],
+    ['PLATFORM_UNDETECTED', '没有识别出平台类型'],
+    ['DUPLICATE_SITE', '已经存在'],
   ])('%s', (reason, message) => {
     expect(() => explainSiteError(refused(reason))).toThrow(message);
-    expect(isUndetectedPlatform(refused(reason))).toBe(reason === 'undetected');
+    expect(isUndetectedPlatform(refused(reason))).toBe(reason === 'PLATFORM_UNDETECTED');
   });
 
   it('不认识的原因保留服务器的说明', () => {
-    expect(() => explainSiteError(refused('other'))).toThrow('Request rejected');
+    expect(() => explainSiteError(refused('SITE_CONFLICT'))).toThrow('Request rejected');
     expect(() => explainSiteError(new Error('连接中断'))).toThrow('连接中断');
     expect(isUndetectedPlatform(new Error('连接中断'))).toBe(false);
   });
 
   it('重复站点错误可以读出已有站点编号', () => {
-    const dup = new ApiError(409, 'exists', { reason: 'duplicate', existingSiteId: 9 });
+    const dup = new ApiError(409, 'exists', { code: 'DUPLICATE_SITE', existingSiteId: 9 });
     expect(isDuplicateSite(dup)).toBe(true);
     expect(duplicateSiteId(dup)).toBe(9);
-    expect(isDuplicateSite(refused('undetected'))).toBe(false);
-    expect(duplicateSiteId(refused('duplicate'))).toBeUndefined();
+    expect(isDuplicateSite(refused('PLATFORM_UNDETECTED'))).toBe(false);
+    expect(duplicateSiteId(refused('DUPLICATE_SITE'))).toBeUndefined();
   });
 });

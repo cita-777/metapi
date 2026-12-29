@@ -20,8 +20,7 @@ const healthOf = ({ runtimeHealth }: ManagementAccount) => `${runtimeHealth.stat
 /** 用这个连接真实地调用一次模型。 */
 async function measure({ id, siteId }: ManagementAccount, signal: AbortSignal): Promise<Pick<Probe, 'passed' | 'error'>> {
   try {
-    const { success, details, error } = await api.probeSiteNow(siteId, { scope: 'single', accountId: id }, { signal });
-    if (!success) return { error };
+    const { details } = await api.probeSite(siteId, { siteScope: 'all', scope: 'single', accountId: id }, { signal });
     const passed = details.find(({ status }) => status === 'supported');
     if (passed) return { passed: { model: passed.modelName, latency: passed.latencyMs, at: new Date().toISOString() } };
     const [sample] = details;

@@ -1,3 +1,5 @@
+import { makeBatchResult } from '../../../../shared/batchWrite.js';
+import { getSiteConnectionModes } from '../../../../shared/siteConnectionModes.js';
 import type {
   ManagementAccount,
   ManagementDownstreamKey,
@@ -32,7 +34,11 @@ export function site(value: Partial<ManagementSite> = {}): ManagementSite {
     postRefreshProbeLatencyThresholdMs: 0,
     apiEndpoints: [],
     accountCount: 1,
-    totalBalance: 0,
+    totalBalanceUsd: null,
+    subscriptionSummary: null,
+    connectionModes: getSiteConnectionModes(value.platform ?? 'new-api', Boolean(value.oauthProvider)),
+    oauthProvider: null,
+    oauthAccountCount: 0,
     hasProxy: false,
     hasCustomHeaders: false,
     ...value,
@@ -44,7 +50,7 @@ export function account(value: Partial<ManagementAccount> = {}): ManagementAccou
   const siteId = value.siteId ?? value.site?.id ?? 1;
   return {
     id,
-    identityRevision: 0,
+    identityRevision: 1,
     siteId,
     username: `user-${id}`,
     displayName: '',
@@ -190,5 +196,22 @@ export function route(value: Partial<ManagedRoute> = {}): ManagedRoute {
     updatedAt: '2026-01-01 00:00:00',
     channels: [channel({ routeId: id })],
     ...value,
+  };
+}
+
+export function accountBatch(ids: number[], failures: Record<number, string> = {}) {
+  return makeBatchResult(ids, ids.map(id => failures[id]
+    ? { id, write: 'failed', reason: failures[id], sync: 'notRequired' }
+    : { id, write: 'updated', sync: 'notRequired' }));
+}
+
+export function accountHealth(row: { accountId: number; status: string; message: string; state?: string; reason?: string }) {
+  const count = (value: string) => Number(row.status === value);
+  return {
+    summary: {
+      total: 1, healthy: count('success'), unhealthy: count('failed'), degraded: 0, disabled: 0,
+      unknown: count('skipped'), success: count('success'), failed: count('failed'), skipped: count('skipped'),
+    },
+    results: [{ siteName: '站点', username: null, state: 'unknown', ...row }],
   };
 }

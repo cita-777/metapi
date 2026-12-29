@@ -1,3 +1,4 @@
+import { adminAccountSchemas } from '../../src/shared/adminAccountSchemas.js';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -70,7 +71,7 @@ export async function smokePackagedBackend(target) {
       if (healthStatus?.ready) {
         if (healthStatus.version !== expectedVersion) throw new Error('Packaged runtime version does not match package.json');
         const response = await fetch(`http://127.0.0.1:${port}/api/sites`, { headers: { Authorization: 'Bearer local-package-smoke' }, signal: AbortSignal.timeout(1000) });
-        if (!response.ok || !Array.isArray(await response.json())) throw new Error('Packaged database API failed');
+        if (response.status !== 200 || !adminAccountSchemas.listSites.response.safeParse(await response.json()).success) throw new Error('Packaged database API failed');
         await verifyServedWebRelease(`http://127.0.0.1:${port}`, webDir, expectedVersion);
         return;
       }

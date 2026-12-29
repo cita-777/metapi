@@ -51,9 +51,20 @@ describe('demo handlers', () => {
     await expect(api.getWorkspaceInfo()).resolves.toEqual({ workspaceName: settings.workspaceName });
     await expect(api.getOperationsSettings()).resolves.toMatchObject({ workspaceName: settings.workspaceName, protocolRoutingMode: 'default' });
 
-    const sites = await api.getManagementSites();
-    const { accounts } = await api.getManagementAccounts();
+    const sites = await api.listSites();
+    const { accounts } = await api.listAccounts();
     expect(sites).toHaveLength(9);
+    await expect(api.getSite(sites[0].id)).resolves.toEqual(sites[0]);
+    expect((await fetch('/api/sites?view=management')).status).toBe(400);
+    for (const path of ['accounts?view=management', 'accounts?refresh=1', 'oauth/providers?view=management',
+      'oauth/connections?limit=01', 'oauth/connections?siteId=1&siteId=2']) {
+      expect((await fetch('/api/' + path)).status, path).toBe(400);
+    }
+    const ordinary = await api.listAccounts({ includeOauth: false, refresh: true });
+    expect(ordinary.accounts).toEqual(accounts.filter(account => !account.oauthProvider));
+    expect(ordinary.sites.map(site => site.id)).toEqual(sites.map(site => site.id));
+    await expect(api.patchSite(1, { scope: 'ordinary', name: 'edit' })).rejects.toMatchObject({ status: 405 });
+    await expect(api.streamSiteProbe(1, { scope: 'all', siteScope: 'ordinary' }, vi.fn())).rejects.toThrow(DEMO_READ_ONLY_MESSAGE);
     expect(accounts).toHaveLength(9);
     expect(new Set(accounts.map(account => account.siteId))).toEqual(new Set(sites.map(site => site.id)));
     await expect(api.getManagementAccountModels(accounts[0].id)).resolves.toMatchObject({ siteId: accounts[0].siteId, totalCount: 3 });
@@ -211,7 +222,7 @@ describe('demo handlers', () => {
     const rest = await api.getCheckinQuery({ limit: 100, offset: 100 });
     expect(new Set([...all.items, ...rest.items].map(item => item.id)).size).toBe(all.total);
 
-    const { accounts } = await api.getManagementAccounts();
+    const { accounts } = await api.listAccounts();
     const participants = accounts.filter(account => account.checkinEnabled && account.capabilities.canCheckin);
     expect(new Set(all.items.map(item => item.accountId))).toEqual(new Set(participants.map(account => account.id)));
 
@@ -280,7 +291,7 @@ describe('demo handlers', () => {
   });
 
   it('令牌、订阅账号与连接、路由通道互相对应', async () => {
-    const { accounts } = await api.getManagementAccounts();
+    const { accounts } = await api.listAccounts();
     const tokens = await api.getManagementAccountTokens();
     const withTokens = accounts.filter(account => account.credentialMode === 'session' && !account.oauthProvider);
     expect(new Set(tokens.map(token => token.accountId))).toEqual(new Set(withTokens.map(account => account.id)));
@@ -293,11 +304,11 @@ describe('demo handlers', () => {
     const candidates = await api.getModelTokenCandidates();
     expect(Object.keys(candidates.modelsMissingTokenGroups)).toHaveLength(3);
 
-    const oauth = await api.getManagementOAuthConnections({ limit: 100, offset: 0 });
+    const oauth = await api.listOAuthConnections({ limit: 100, offset: 0 });
     expect(oauth.items.map(item => item.accountId)).toEqual([9, 6, 3]);
     expect(oauth.items.every(item => item.provider === accounts.find(account => account.id === item.accountId)?.oauthProvider)).toBe(true);
-    await expect(api.getManagementOAuthConnections({ accountId: 6, limit: 1 })).resolves.toMatchObject({ items: [{ accountId: 6 }], total: 3 });
-    const { providers } = await api.getOAuthProviders();
+    await expect(api.listOAuthConnections({ accountId: 6, limit: 1 })).resolves.toMatchObject({ items: [{ accountId: 6 }], total: 1 });
+    const { providers } = await api.listOAuthProviders();
     expect(providers.map(provider => provider.provider)).toEqual(expect.arrayContaining(oauth.items.map(item => item.provider)));
     expect((await api.getInsightLogs({ accessType: 'oauth', limit: 100 })).items.every(row => [3, 6, 9].includes(row.accountId!))).toBe(true);
 
@@ -316,12 +327,12 @@ describe('demo handlers', () => {
     const status = await api.getUpdateCenterStatus();
     await expect(api.getRuntimeHealth()).resolves.toMatchObject({ ready: true, version: status.currentVersion });
     await expect(api.getMonitorConfig()).resolves.toEqual({ ldohCookieConfigured: false, ldohCookieMasked: '' });
-    const presets = await api.getSiteCheckinPresets();
+    const presets = await api.listCheckinPresets();
     const used = (await api.getCheckinQuery({ siteId: 7 })).items.map(item => item.presetId);
     expect(presets.map(preset => preset.id)).toEqual(expect.arrayContaining(used));
-    await expect(api.getSiteDisabledModels(1)).resolves.toEqual({ siteId: 1, models: [] });
-    expect((await api.getSiteAvailableModels(1)).models).toHaveLength(3);
-    await expect(api.getSiteAvailableModels(999)).rejects.toMatchObject({ status: 404 });
+    await expect(api.sites.disabledModels(1)).resolves.toEqual({ siteId: 1, models: [] });
+    expect((await api.sites.availableModels(1)).models).toHaveLength(3);
+    await expect(api.sites.availableModels(999)).rejects.toMatchObject({ status: 404 });
 
     const { items } = await api.getProxyDebugTraces({ limit: 200 });
     expect(items).toHaveLength(3);
@@ -403,7 +414,7 @@ describe('demo handlers', () => {
   });
 
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {
-    await expect(api.updateManagementSite(1, { name: 'x' })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
+    await expect(api.patchSite(1, { scope: 'ordinary', name: 'x' })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
     await expect(api.routes.setEnabled({ ids: [1], enabled: false })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
     await expect(api.exportInsightLogs({})).rejects.toMatchObject({ status: 501, message: DEMO_MISSING_MESSAGE });
     expect(getAuthToken()).toBe(DEMO_TOKEN);

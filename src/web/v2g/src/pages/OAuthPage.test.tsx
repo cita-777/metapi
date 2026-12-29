@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { rebuilt } from '@/testing/routeRpc';
+import { api } from '../../../api';
+import { persistAuthSession } from '../../../authSession';
+import { invalidateDomains } from '@/app/domainResources';
+import { inTurn } from '@/components/shared/inTurn';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount } from '../../../../shared/managementResources';
-import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
-import { account, site } from '@/testing/records';
+import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
+import { account, accountBatch, site } from '@/testing/records';
 import OAuthPage from './OAuthPage';
+import * as cards from './management/OAuthCard';
 // 页面按需加载这个抽屉，先加载好，测试不用等。
 import './management/ConnectionEditor';
 
@@ -16,13 +21,16 @@ const PROVIDERS = {
     { provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, requiresProjectId: false },
     { provider: 'claude', label: 'Claude', platform: 'claude', enabled: true, requiresProjectId: false },
     { provider: 'antigravity', label: 'Antigravity', platform: 'antigravity', enabled: false, requiresProjectId: false },
-  ],
+  ].map(row => ({ ...row, loginType: 'oauth', supportsDirectAccountRouting: true, supportsCloudValidation: false, supportsNativeProxy: true })),
   defaults: { systemProxyConfigured: true },
 };
 const subscription = (id: number, displayName: string, value: Partial<ManagementAccount> = {}) =>
   account({ id, identityRevision: 1, displayName, credentialMode: 'session', oauthProvider: 'codex', siteId: 5, ...value });
 const connection = (accountId: number, value: object = {}) => ({
-  accountId,
+  accountId, identityRevision: 1, accountStatus: 'active', username: null,
+  site: { id: 5, name: '订阅站', platform: 'codex', url: 'https://example.test', status: 'active' },
+  quota: { status: 'unsupported', source: 'official', windows: { fiveHour: { supported: false }, sevenDay: { supported: false } } },
+  modelSyncFailed: false, routeChannelCount: 0, hasProxy: false, useSystemProxy: false, routeUnit: null,
   siteId: 5,
   provider: 'codex',
   modelCount: 3,
@@ -30,10 +38,11 @@ const connection = (accountId: number, value: object = {}) => ({
   status: 'healthy',
   ...value,
 });
-const UNIT = { id: 9, name: '主力组', strategy: 'round_robin', memberCount: 2 };
+const UNIT = { kind: 'route_unit', id: 9, name: '主力组', strategy: 'round_robin', memberCount: 2 };
+const sessionId = crypto.randomUUID();
 const session = (value: object = {}) => ({
   provider: 'codex',
-  state: 'state-1',
+  sessionId,
   authorizationUrl: 'https://auth.example.test/login',
   instructions: { redirectUri: 'http://localhost:1455/callback', callbackPort: 1455, callbackPath: '/callback', manualCallbackDelayMs: 0, ...value },
 });
@@ -42,6 +51,7 @@ let sites: ReturnType<typeof site>[];
 let accounts: ManagementAccount[];
 let connections: ReturnType<typeof connection>[];
 beforeEach(() => {
+  vi.spyOn(api, 'watchOAuthSession').mockImplementation(() => new Promise(() => {}));
   sites = [site({ id: 5, name: '订阅站', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex' })];
   accounts = [subscription(1, '第一个'), subscription(2, '第二个')];
   connections = [connection(1), connection(2)];
@@ -75,13 +85,16 @@ const batch = (name: string) =>
 const selectionCleared = () =>
   waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
 
+// jsdom 用 setInterval 驱动动画帧，切换假时钟时不能把未执行的帧留给下一例。
+const animationFrames = ['requestAnimationFrame', 'cancelAnimationFrame'] as const;
+
 it('自动刷新只读订阅列表和账号快照，关闭后不再查询', async () => {
   open();
   await wall();
   await chooseOption('自动刷新', '每 5 秒刷新');
   const count = () => server.requests('GET /api/oauth/connections').length;
   const before = count();
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', ...animationFrames] });
   try {
     await chooseOption('自动刷新', '每 10 秒刷新');
     await act(() => vi.advanceTimersByTimeAsync(10_000));
@@ -97,21 +110,16 @@ it('自动刷新只读订阅列表和账号快照，关闭后不再查询', asyn
 
 describe('添加订阅账号', () => {
   it('授权前没有保存按钮；授权完成后启用新连接', async () => {
-    let finished = false;
     server.on({
-      'POST /api/oauth/providers/:provider/start': session(),
-      'GET /api/oauth/sessions/:state': () => {
-        if (!finished) return { provider: 'codex', state: 'state-1', status: 'pending' };
+      'POST /api/oauth/providers/:provider/sessions': session(),
+      'POST /api/oauth/sessions/:sessionId/callbacks': () => {
         accounts = [...accounts, subscription(3, '新账号', { status: 'disabled' })];
-        return { provider: 'codex', state: 'state-1', status: 'success', accountId: 3, identityRevision: 1 };
+        const now = new Date().toISOString();
+        return { provider: 'codex', sessionId, revision: 2, createdAt: now, updatedAt: now, expiresAt: now,
+          status: 'success', accountId: 3, siteId: 5, identityRevision: 1 };
       },
-      'POST /api/oauth/sessions/:state/manual-callback': () => {
-        finished = true;
-        return { success: true };
-      },
-      'PUT /api/accounts/:id': { success: true, id: 3, identityRevision: 1 },
-      'POST /api/models/refresh/:id': { success: true },
-      'POST /api/accounts/:id/coverage': { success: true, result: { accountId: 3, status: 'success', modelCount: 5 } },
+      'POST /api/trpc/accounts.edit': { id: 3, identityRevision: 1 },
+      'POST /api/trpc/accounts.refreshCoverage': { success: true, result: { accountId: 3, status: 'success', modelCount: 5 } },
     });
     open('/oauth?create=1&provider=codex');
     const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
@@ -133,16 +141,16 @@ describe('添加订阅账号', () => {
     fireEvent.change(editor.getByLabelText(/^授权后的页面地址/), { target: { value: callback } });
     fireEvent.click(editor.getByRole('button', { name: '提交地址' }));
     expect(await editor.findByText('授权已完成，点“添加连接”启用')).toBeTruthy();
-    expect(server.requests('POST /api/oauth/sessions/:state/manual-callback')[0]?.body).toEqual({ callbackUrl: callback });
+    expect(server.requests('POST /api/oauth/sessions/:sessionId/callbacks')[0]?.body).toEqual({ callbackUrl: callback });
     fireEvent.click(editor.getByRole('button', { name: '添加连接' }));
-    await waitFor(() => expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ status: 'active' }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/accounts.edit')[0]?.body)
+      .toMatchObject({ id: 3, expectedIdentityRevision: 1, status: 'active' }));
   });
 
   it('从其他设备访问时直接显示粘贴框；地址不对时写明原因', async () => {
     server.on({
-      'POST /api/oauth/providers/:provider/start': session({ sshTunnelCommand: 'ssh -L 1455:127.0.0.1:1455 demo@host.example.test' }),
-      'GET /api/oauth/sessions/:state': { provider: 'codex', state: 'state-1', status: 'pending' },
-      'POST /api/oauth/sessions/:state/manual-callback': reply(400, { message: '地址里没有授权码' }),
+      'POST /api/oauth/providers/:provider/sessions': session({ sshTunnelCommand: 'ssh -L 1455:127.0.0.1:1455 demo@host.example.test' }),
+      'POST /api/oauth/sessions/:sessionId/callbacks': reply(400, { message: '地址里没有授权码' }),
     });
     open('/oauth?create=1&provider=codex');
     const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
@@ -151,13 +159,12 @@ describe('添加订阅账号', () => {
     expect(await editor.findByText(/^ssh -L 1455/)).toBeTruthy();
     fireEvent.change(editor.getByLabelText(/^授权后的页面地址/), { target: { value: 'http://localhost:1455/' } });
     fireEvent.click(editor.getByRole('button', { name: '提交地址' }));
-    expect((await editor.findByRole('alert')).textContent).toBe('地址里没有授权码');
+    expect((await editor.findByRole('alert')).textContent).toBe('授权参数或回调地址无效');
   });
 
   it('使用系统代理时一起提交，不再填写代理地址', async () => {
     server.on({
-      'POST /api/oauth/providers/:provider/start': session(),
-      'GET /api/oauth/sessions/:state': { provider: 'codex', state: 'state-1', status: 'pending' },
+      'POST /api/oauth/providers/:provider/sessions': session(),
     });
     open('/oauth?create=1&provider=codex');
     const editor = within(await screen.findByRole('dialog', { name: '添加订阅账号' }));
@@ -168,7 +175,7 @@ describe('添加订阅账号', () => {
     expect(editor.queryByLabelText(/^代理地址/)).toBeNull();
     fireEvent.click(editor.getByRole('button', { name: '开始 OAuth 授权' }));
     await editor.findByText('打开授权页面');
-    expect(server.requests('POST /api/oauth/providers/:provider/start')[0]?.body).toMatchObject({ useSystemProxy: true });
+    expect(server.requests('POST /api/oauth/providers/:provider/sessions')[0]?.body).toMatchObject({ useSystemProxy: true });
   });
 
   it('未知提供商链接不会启动授权，也不默认替换成其他账号', async () => {
@@ -199,9 +206,9 @@ describe('停用的授权站点', () => {
       site({ id: 8, name: '活跃站', status: 'active', oauthProvider: 'claude' }),
     ];
     server.on({
-      'PUT /api/sites/:id': () => {
+      'PATCH /api/sites/:id': () => {
         sites = sites.map((row) => row.id === 5 ? { ...row, status: 'active' } : row);
-        return { success: true, id: 5 };
+        return { status: 'active', id: 5 };
       },
     });
     open();
@@ -212,11 +219,10 @@ describe('停用的授权站点', () => {
     expect(server.writes()).toEqual([]);
     press('确认启用');
     await waitFor(() => expect(screen.queryByRole('button', { name: /^启用站点/ })).toBeNull());
-    expect(server.writes()).toEqual(['PUT /api/sites/5']);
-    const request = server.requests('PUT /api/sites/:id')[0]!;
-    expect(request.query.get('scope')).toBe('oauth');
-    expect(request.query.get('view')).toBe('management');
-    expect(request.body).toEqual({ status: 'active' });
+    expect(server.writes()).toEqual(['PATCH /api/sites/5']);
+    const request = server.requests('PATCH /api/sites/:id')[0]!;
+    expect(request.query.size).toBe(0);
+    expect(request.body).toEqual({ scope: 'oauth', status: 'active' });
     expect(server.requests('GET /api/oauth/connections').length).toBeGreaterThan(1);
   });
 
@@ -224,7 +230,7 @@ describe('停用的授权站点', () => {
     sites = [site({ id: 5, name: '共享站', platform: 'claude', oauthProvider: 'claude', status: 'disabled', accountCount: 2, oauthAccountCount: 1 })];
     accounts = [subscription(1, '订阅一', { status: 'disabled', oauthProvider: 'claude', site: sites[0]! }), account({ id: 2, siteId: 5, site: sites[0]! })];
     connections = [connection(1, { provider: 'claude' })];
-    server.on({ 'PUT /api/sites/:id': reply(409, { error: '站点配置已被修改，请刷新页面后重试' }) });
+    server.on({ 'PATCH /api/sites/:id': reply(409, { error: '站点配置已被修改，请刷新页面后重试' }) });
     open();
     await wall();
     press('启用站点 共享站');
@@ -232,7 +238,7 @@ describe('停用的授权站点', () => {
     press('确认启用');
     expect((await screen.findByRole('alert')).textContent).toContain('站点配置已被修改');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '启用站点 共享站' }).disabled).toBe(false);
-    expect(server.writes()).toEqual(['PUT /api/sites/5']);
+    expect(server.writes()).toEqual(['PATCH /api/sites/5']);
   });
 });
 
@@ -301,7 +307,7 @@ describe('已有的订阅账号', () => {
       'DELETE /api/oauth/connections/:id': () => {
         accounts = accounts.filter((row) => row.id !== 101);
         connections = connections.filter((row) => row.accountId !== 101);
-        return { success: true };
+        return new Response(null, { status: 204 });
       },
     });
     const page = open('/oauth?siteId=5');
@@ -310,6 +316,9 @@ describe('已有的订阅账号', () => {
     await chooseFromMenu('订阅 101', '删除');
     await confirmWith('删除连接');
     expect(await screen.findByText('订阅 1')).toBeTruthy();
+    expect(server.requests('DELETE /api/oauth/connections/:id')[0]).toMatchObject({
+      params: { id: '101' }, body: { expectedIdentityRevision: 1 },
+    });
     expect(page.address()).toBe('/oauth?siteId=5');
     expect(screen.queryByText('下一批')).toBeNull();
     expect(screen.queryByText('其他站点订阅')).toBeNull();
@@ -335,8 +344,8 @@ describe('已有的订阅账号', () => {
   it('?focusAccountId= 打开编辑，关闭系统代理后只提交这一项', async () => {
     connections = [connection(1, { useSystemProxy: true }), connection(2)];
     server.on({
-      'PUT /api/accounts/:id': { success: true, id: 1, identityRevision: 1 },
-      'PATCH /api/oauth/connections/:id/proxy': { success: true },
+      'POST /api/trpc/accounts.edit': { id: 1, identityRevision: 1 },
+      'POST /api/trpc/oauth.updateProxy': { accountId: 1, hasProxy: false, useSystemProxy: false, modelRefresh: { status: 'success' } },
     });
     const page = open('/oauth?focusAccountId=1');
     const editor = within(await screen.findByRole('dialog', { name: '编辑连接' }));
@@ -345,17 +354,17 @@ describe('已有的订阅账号', () => {
     fireEvent.click(proxy);
     fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
     await waitFor(() => expect(page.address()).toBe('/oauth'));
-    expect(server.requests('PATCH /api/oauth/connections/:id/proxy').map(({ body }) => body)).toEqual([{ useSystemProxy: false }]);
+    expect(server.requests('POST /api/trpc/oauth.updateProxy').map(({ body }) => body)).toEqual([{ accountId: 1, expectedIdentityRevision: 1, useSystemProxy: false }]);
   });
 
   it('模型没有读到的账号写明原因，并列入需要处理', async () => {
     accounts = Array.from({ length: 6 }, (_, index) => subscription(index + 1, `账号 ${index + 1}`));
-    connections = accounts.map(({ id }) => connection(id, id === 4 ? { lastModelSyncError: '授权范围不足' } : {}));
+    connections = accounts.map(({ id }) => connection(id, id === 4 ? { modelSyncFailed: true } : {}));
     open();
     await wall();
     fireEvent.click(screen.getByRole('button', { name: /^需要处理/ }));
     await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
-    expect(screen.getByText('授权范围不足')).toBeTruthy();
+    expect(screen.getByText('模型刷新失败')).toBeTruthy();
   });
 
   it('按提供商筛选，按邮箱和项目搜索', async () => {
@@ -377,20 +386,193 @@ describe('已有的订阅账号', () => {
   });
 });
 
+describe('删除订阅账号', () => {
+  const endpoint = 'DELETE /api/oauth/connections/:id';
+  const sent = () => server.requests(endpoint).map(({ params }) => Number(params.id));
+  const remove = (id: number) => {
+    accounts = accounts.filter((row) => row.id !== id);
+    connections = connections.filter((row) => row.accountId !== id);
+    return new Response(null, { status: 204 });
+  };
+  const limited = (seconds: string, error = '请求过于频繁，请稍后再试') => {
+    const response = reply(429, { error });
+    if (seconds) response.headers.set('Retry-After', seconds);
+    return response;
+  };
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  async function confirmDelete(clock = false) {
+    batch('删除');
+    const dialog = within(await screen.findByRole('dialog', { name: /删除所选/ }));
+    if (clock) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', ...animationFrames] });
+    fireEvent.click(dialog.getByRole('button', { name: '删除' }));
+    if (clock) await advance(0);
+  }
+  async function start(handler: (id: number) => Response, clock = false) {
+    server.on({ [endpoint]: ({ params }: ServedRequest) => handler(Number(params.id)) });
+    open();
+    await wall();
+    pick(accounts[0]!.displayName);
+    batch('全选本页');
+    await confirmDelete(clock);
+  }
+
+  it('第 21 项限流后让出保存队列，等满指定时间，沿用原身份代次并继续后续项', async () => {
+    // 保留整页的真实选择框，省去 22 张卡片各自的菜单、开关和额度展示。
+    vi.spyOn(cards, 'OAuthCard').mockImplementation(({ slot }) => <>{slot.picker}</>);
+    accounts = Array.from({ length: 22 }, (_, i) => subscription(i + 1, `订阅 ${i + 1}`, { identityRevision: i + 2 }));
+    connections = accounts.map(({ id, identityRevision }) => connection(id, { identityRevision }));
+    const ids = accounts.map(({ id }) => id);
+    await start((id) => sent().length === 21 ? limited('60') : remove(id), true);
+    expect(sent()).toEqual(ids.slice(0, 21));
+    expect(screen.getByText(/20\/22.*60 秒后继续/)).toBeTruthy();
+    const saved = vi.fn(async () => {});
+    void inTurn(saved);
+    await advance(59_999);
+    expect(saved).toHaveBeenCalledOnce();
+    expect(sent()).toHaveLength(21);
+    await advance(1);
+    expect(sent()).toEqual([...ids.slice(0, 21), 21, 22]);
+    for (const { params, body } of server.requests(endpoint)) expect(body).toEqual({ expectedIdentityRevision: Number(params.id) + 1 });
+    expect(screen.getByText('订阅账号已删除')).toBeTruthy();
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+  });
+
+  it.each(['停止', '切换会话'])('限流等待期间%s，不再提交当前和后续账号', async (operation) => {
+    accounts.push(subscription(3, '第三个'));
+    connections.push(connection(3));
+    await start((id) => id === 1 ? remove(id) : limited('5'), true);
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy();
+    if (operation === '停止') press('停止');
+    else {
+      accounts = [subscription(4, '新会话账号')];
+      connections = [connection(4)];
+      act(() => persistAuthSession(undefined, 'next-test-session'));
+    }
+    await advance(0);
+    // 中止回执触发提示关闭，Toast 在下一帧完成退场。
+    await act(async () => { vi.advanceTimersToNextFrame(); });
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+    expect(screen.queryByText('订阅账号已删除')).toBeNull();
+    if (operation === '停止') {
+      expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
+      expect(screen.queryByText('第一个')).toBeNull();
+      expect(screen.getByRole('checkbox', { name: '选择 第二个', checked: true })).toBeTruthy();
+      expect(screen.getByRole('checkbox', { name: '选择 第三个', checked: true })).toBeTruthy();
+    } else {
+      expect(screen.getByText('新会话账号')).toBeTruthy();
+      expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    }
+    await advance(60_000);
+    expect(sent()).toEqual([1, 2]);
+    expect(screen.queryByText('订阅账号已删除')).toBeNull();
+  });
+
+  it('等待时刷新到新身份，仍只提交原代次；冲突后不把选择转给新身份', async () => {
+    await start(() => sent().length === 1 ? limited('5') : reply(409, { message: '连接身份已变更' }), true);
+    accounts[0] = subscription(1, '换绑后', { identityRevision: 2 });
+    connections[0] = connection(1, { identityRevision: 2 });
+    act(() => invalidateDomains(['accounts', 'oauth']));
+    await advance(0);
+    expect(screen.getByText('换绑后')).toBeTruthy();
+    await advance(5_000);
+    expect(sent()).toEqual([1, 1]);
+    expect(server.requests(endpoint).map(({ body }) => body)).toEqual([{ expectedIdentityRevision: 1 }, { expectedIdentityRevision: 1 }]);
+    expect(screen.getByRole('checkbox', { name: '选择 换绑后', checked: false })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '选择 第二个', checked: true })).toBeTruthy();
+  });
+
+  it.each([
+    ['', undefined], ['1.5', undefined], ['0', undefined], ['61', undefined], ['1', '上游请求频繁'],
+  ])('无有效写前限流回执时不重发（%s，%s）', async (seconds, error) => {
+    await start(() => limited(seconds, error), true);
+    await advance(120_000);
+    expect(sent()).toEqual([1]);
+    expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
+    expect(screen.getByRole('alert')).toBeTruthy();
+  });
+
+  it('重复限流时停止等待，保留当前和后续账号', async () => {
+    await start(() => limited('1'), true);
+    await advance(10_000);
+    expect(sent()).toEqual([1, 1, 1]);
+    expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
+    expect(screen.getByRole('alert').textContent).toContain('请求过于频繁');
+  });
+
+  const syncFailure = () => reply(500, { code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: '路由重建失败' });
+  it.each([
+    [1, '断线', '未能确认操作结果'],
+    [2, '断线', '未能确认操作结果'],
+    [1, '已不存在', '提供方、连接或会话不存在或已过期'],
+    [2, '重建失败', '请在「路由调度」核对合并路由'],
+  ] as const)('第 %i 项%s，重新核对列表，只保留未提交项', async (lost, failure, reason) => {
+    accounts.push(subscription(3, '第三个'));
+    connections.push(connection(3));
+    await start((id) => {
+      const response = remove(id);
+      if (id !== lost) return response;
+      if (failure === '已不存在') return reply(404, { code: 'OAUTH_NOT_FOUND', message: reason });
+      if (failure === '重建失败') return syncFailure();
+      throw new TypeError('lost');
+    });
+    const alert = await screen.findByRole('alert');
+    expect(screen.queryByText('订阅账号已删除')).toBeNull();
+    for (const route of ['GET /api/accounts', 'GET /api/oauth/connections', 'GET /api/sites']) {
+      expect(server.requests(route)).toHaveLength(2);
+    }
+    expect(alert.textContent).toContain(reason);
+    await waitFor(() => expect(screen.getByRole('toolbar').textContent).toContain(`已选 ${3 - lost}`));
+    expect(screen.queryByRole('button', { name: /^第一个/ })).toBeNull();
+    expect(sent()).toEqual(lost === 1 ? [1] : [1, 2]);
+    await confirmDelete();
+    await selectionCleared();
+    expect(sent()).toEqual([1, 2, 3]);
+  });
+
+  it.each([
+    ['zh', '更多操作 第一个', '删除', '删除连接', /连接已删除，路由重建失败.*核对合并路由.*确认不再需要的来源.*刷新模型并重新生成/],
+    ['en', 'More actions for 第一个', 'Delete', 'Delete connection', /Connection deleted.*Route rebuild failed.*check merged routes.*sources you no longer need.*Refresh models and regenerate/],
+  ] as const)('卡片单删已提交但重建失败时，刷新列表并提示核对来源后再重建（%s）', async (language, menu, item, confirm, hint) => {
+    localStorage.setItem('app_language', language);
+    server.on({ [endpoint]: () => {
+      remove(1);
+      return syncFailure();
+    } });
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: menu }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: item }));
+    await confirmWith(confirm);
+    expect((await screen.findByRole('alert')).textContent).toMatch(hint);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^第一个/ })).toBeNull());
+    expect(sent()).toEqual([1]);
+    expect(server.writes()).toHaveLength(1);
+  });
+
+  it.each([
+    [409, '授权正在处理或身份已变更，请重新读取'],
+    [500, '未能确认操作结果'],
+  ] as const)('首项返回 %i 且仍在列表时保留所有选择，不重发也不继续', async (status, reason) => {
+    await start(() => reply(status, { message: status === 409 ? reason : '服务异常' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(reason);
+    expect(sent()).toEqual([1]);
+    expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
+  });
+});
+
 describe('额度', () => {
   it('刷新失败时保留上次读到的剩余额度，同时显示时间和原因', async () => {
     const quota = {
-      status: 'supported', lastSyncAt: '2026-03-18T01:00:00.000Z',
+      status: 'supported', source: 'official', lastSyncAt: '2026-03-18T01:00:00.000Z',
       windows: { fiveHour: { supported: true, remaining: 62 }, sevenDay: { supported: false } },
     };
     accounts = [subscription(1, '第一个', { modelCount: 0 })];
-    const missing = { modelCount: 0, lastModelSyncError: 'Codex 模型目录未返回可用模型，请稍后重试' };
+    const missing = { modelCount: 0, modelSyncFailed: true };
     connections = [connection(1, { ...missing, quota })];
     server.on({
-      'POST /api/oauth/connections/quota/refresh-batch': () => {
-        const failed = { ...quota, status: 'error', lastError: '读取 Codex 额度超时' };
+      'POST /api/trpc/oauth.refreshQuota': () => {
+        const failed = { ...quota, status: 'error' };
         connections = [connection(1, { ...missing, quota: failed })];
-        return { success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: failed.lastError, quota: failed }] };
+        return { success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: '刷新 OAuth 额度失败', quota: failed }] };
       },
     });
     open();
@@ -400,13 +582,13 @@ describe('额度', () => {
     expect(server.requests('GET /api/oauth/connections')).toHaveLength(2);
     const card = within(screen.getByRole('article'));
     expect(card.getByRole('img', { name: '5 小时额度剩余 62%' })).toBeTruthy();
-    expect(card.getByText('读取 Codex 额度超时')).toBeTruthy();
-    expect(card.getByText(missing.lastModelSyncError)).toBeTruthy();
+    expect(card.getByText('额度查询失败')).toBeTruthy();
+    expect(card.getByText('模型刷新失败')).toBeTruthy();
   });
 
   it('刷新一个账号失败时直接写原因', async () => {
     server.on({
-      'POST /api/oauth/connections/quota/refresh-batch': {
+      'POST /api/trpc/oauth.refreshQuota': {
         success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: '授权已撤销' }],
       },
     });
@@ -426,7 +608,7 @@ describe('额度', () => {
     localStorage.setItem('app_language', language);
     accounts[1] = subscription(2, name);
     server.on({
-      'POST /api/oauth/connections/quota/refresh-batch': {
+      'POST /api/trpc/oauth.refreshQuota': {
         success: false, refreshed: 1, failed: 1,
         items: [{ accountId: 1, success: true }, { accountId: 2, success: false, error }],
       },
@@ -439,12 +621,12 @@ describe('额度', () => {
     const failure = within(alert.getByRole('listitem'));
     expect(failure.getByText(name)).toBeTruthy();
     expect(failure.getByText(reason)).toBeTruthy();
-    expect(server.requests('POST /api/oauth/connections/quota/refresh-batch')[0]?.body).toEqual({ accountIds: [1, 2] });
+    expect(server.requests('POST /api/trpc/oauth.refreshQuota')[0]?.body).toEqual({ accountIds: [1, 2] });
   });
 });
 
 it('批量停用成功后清空选择', async () => {
-  server.on({ 'POST /api/accounts/batch': { success: true, successIds: [1, 2], failedItems: [] } });
+  server.on({ 'POST /api/trpc/accounts.batch': accountBatch([1, 2]) });
   open();
   await wall();
   pick('第一个', '第二个');
@@ -452,16 +634,15 @@ it('批量停用成功后清空选择', async () => {
   await selectionCleared();
   expect(await screen.findByText('已停用 2 个订阅账号')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
-  expect(server.requests('POST /api/accounts/batch').map(({ body }) => body)).toEqual([{ ids: [1, 2], action: 'disable' }]);
+  expect(server.requests('POST /api/trpc/accounts.batch').map(({ body }) => body)).toEqual([{ ids: [1, 2], action: 'disable' }]);
 });
 
 it('批量停用只保留未保存的订阅账号，重试时只提交这一条', async () => {
   server.on({
-    'POST /api/accounts/batch': () => {
+    'POST /api/trpc/accounts.batch': ({ body: { ids } }: { body: { ids: number[] } }) => {
       accounts[0] = { ...accounts[0]!, status: 'disabled' };
-      return { success: true, successIds: [1], failedItems: [{ id: 2, message: '数据库正忙' }] };
+      return accountBatch(ids, ids.length > 1 ? { 2: '数据库正忙' } : {});
     },
-    'PUT /api/accounts/:id': { success: true, id: 2 },
   });
   open();
   await wall();
@@ -472,16 +653,17 @@ it('批量停用只保留未保存的订阅账号，重试时只提交这一条'
   expect(screen.getByRole('checkbox', { name: '选择 第二个' }).getAttribute('aria-checked')).toBe('true');
   batch('停用');
   await selectionCleared();
-  expect(server.writes()).toEqual(['POST /api/accounts/batch', 'PUT /api/accounts/2']);
+  expect(server.writes()).toEqual(['POST /api/trpc/accounts.batch', 'POST /api/trpc/accounts.batch']);
+  expect(server.requests('POST /api/trpc/accounts.batch').map(({ body }) => body)).toEqual([
+    { ids: [1, 2], action: 'disable' }, { ids: [2], action: 'disable' },
+  ]);
 });
 
 it('英文界面批量启用时显示正在验证的账号和英文原因，只保留失败项选中', async () => {
   localStorage.setItem('app_language', 'en');
   accounts = ['First', 'Second'].map((name, index) => subscription(index + 1, name, { status: 'disabled' }));
   server.on({
-    'POST /api/accounts/batch': {
-      success: true, successIds: [2], failedItems: [{ id: 1, message: 'OAuth 授权或导入尚未完成，请稍后刷新连接列表再操作' }],
-    },
+    'POST /api/trpc/accounts.batch': accountBatch([1, 2], { 1: 'OAuth 授权或导入尚未完成，请稍后刷新连接列表再操作' }),
     'POST /api/trpc/routes.rebuild': rebuilt,
   });
   open();
@@ -494,14 +676,15 @@ it('英文界面批量启用时显示正在验证的账号和英文原因，只�
   const failure = within(alert.getByRole('listitem'));
   expect(failure.getByText('First')).toBeTruthy();
   expect(failure.getByText('OAuth authorization or import is still in progress. Refresh the connection list and try again later')).toBeTruthy();
-  expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'enable' });
+  expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [1, 2], action: 'enable' });
+  expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(0);
   expect(screen.getByRole('checkbox', { name: 'Select First', checked: true })).toBeTruthy();
   expect(screen.getByRole('checkbox', { name: 'Select Second', checked: false })).toBeTruthy();
 });
 
 describe('路由单元', () => {
   it('把几个账号合并为一个路由单元', async () => {
-    server.on({ 'POST /api/oauth/route-units': { success: true, routeUnit: UNIT } });
+    server.on({ 'POST /api/trpc/oauth.createUnit': { success: true, routeUnit: { ...UNIT, kind: undefined, siteId: 5, provider: 'codex', enabled: true } } });
     open();
     await wall();
     pick('第一个', '第二个');
@@ -511,7 +694,7 @@ describe('路由单元', () => {
     await chooseOption('使用顺序', '一直用同一个，不可用时再换');
     fireEvent.click(editor.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置路由单元' })).toBeNull());
-    expect(server.requests('POST /api/oauth/route-units')[0]?.body).toEqual({
+    expect(server.requests('POST /api/trpc/oauth.createUnit')[0]?.body).toEqual({
       accountIds: [1, 2], name: '主力组', strategy: 'stick_until_unavailable',
     });
   });
@@ -519,8 +702,8 @@ describe('路由单元', () => {
   it('卡片上写着所属的路由单元，点开可以改名或解除', async () => {
     connections = [connection(1, { routeUnit: UNIT }), connection(2, { routeUnit: UNIT })];
     server.on({
-      'PATCH /api/oauth/route-units/:id': { success: true },
-      'DELETE /api/oauth/route-units/:id': { success: true },
+      'POST /api/trpc/oauth.updateUnit': { success: true, routeUnit: { ...UNIT, kind: undefined, siteId: 5, provider: 'codex', enabled: true } },
+      'POST /api/trpc/oauth.deleteUnit': { success: true },
     });
     open();
     await wall();
@@ -529,14 +712,14 @@ describe('路由单元', () => {
     fireEvent.change(editor.getByLabelText('路由单元名称'), { target: { value: '备用组' } });
     fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑路由单元' })).toBeNull());
-    expect(server.requests('PATCH /api/oauth/route-units/:id')[0]).toMatchObject({
-      params: { id: '9' }, body: { name: '备用组', strategy: 'round_robin' },
+    expect(server.requests('POST /api/trpc/oauth.updateUnit')[0]).toMatchObject({
+      body: { routeUnitId: 9, name: '备用组', strategy: 'round_robin' },
     });
     await chooseFromMenu('第二个', '编辑路由单元');
     editor = within(await screen.findByRole('dialog', { name: '编辑路由单元' }));
     fireEvent.click(editor.getByRole('button', { name: '解除路由单元' }));
     fireEvent.click(await screen.findByRole('button', { name: '确认解除' }));
-    await waitFor(() => expect(server.writes()).toContain('DELETE /api/oauth/route-units/9'));
+    await waitFor(() => expect(server.writes()).toContain('POST /api/trpc/oauth.deleteUnit'));
   });
 });
 
@@ -550,7 +733,7 @@ describe('导入凭据', () => {
   const file = (name: string, content: string) => new File([content], name, { type: 'application/json' });
 
   it('选中的几个文件和粘贴的内容一起导入，可以指定代理', async () => {
-    server.on({ 'POST /api/oauth/import': { success: true, imported: 3, skipped: 0, failed: 0, items: [] } });
+    server.on({ 'POST /api/trpc/oauth.import': { success: true, imported: 3, skipped: 0, failed: 0, items: [] } });
     const editor = await openImport();
     fireEvent.change(editor.getByLabelText('选择 JSON 文件', { selector: 'input' }), {
       target: { files: [file('a.json', '{"type":"codex","email":"a@mail.example.test"}'), file('b.json', '[{"type":"claude"}]')] },
@@ -561,7 +744,7 @@ describe('导入凭据', () => {
     fireEvent.change(await editor.findByLabelText('代理地址'), { target: { value: 'http://proxy.example.test:7890' } });
     fireEvent.click(editor.getByRole('button', { name: '导入' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '导入 OAuth 凭据' })).toBeNull());
-    expect(server.requests('POST /api/oauth/import')[0]?.body).toEqual({
+    expect(server.requests('POST /api/trpc/oauth.import')[0]?.body).toEqual({
       items: [{ type: 'codex', email: 'a@mail.example.test' }, { type: 'claude' }, { type: 'antigravity' }],
       proxyUrl: 'http://proxy.example.test:7890',
     });
@@ -581,7 +764,7 @@ describe('导入凭据', () => {
   it('英文导入提示保留账号名，说明换新后凭据已保存且连接已停用', async () => {
     localStorage.setItem('app_language', 'en');
     server.on({
-      'POST /api/oauth/import': {
+      'POST /api/trpc/oauth.import': {
         success: false, imported: 0, skipped: 0, failed: 1,
         items: [{
           name: 'sample@example.test', status: 'failed',
@@ -602,7 +785,7 @@ describe('导入凭据', () => {
 
   it('部分凭据没有导入时保持打开并写明原因', async () => {
     server.on({
-      'POST /api/oauth/import': {
+      'POST /api/trpc/oauth.import': {
         success: false, imported: 1, skipped: 0, failed: 1,
         items: [
           { name: 'a@mail.example.test', status: 'imported', accountId: 3 },

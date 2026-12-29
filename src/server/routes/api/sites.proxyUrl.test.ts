@@ -9,11 +9,17 @@ describe('sites proxy settings', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
 
+  async function detailOf(receipt: { json(): { id: number } }) {
+    const result = await app.inject('/api/sites/' + receipt.json().id);
+    expect(result.statusCode).toBe(200);
+    return result.json();
+  }
+
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./sites.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes);
   });
 
   beforeEach(async () => {
@@ -31,31 +37,81 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
         proxyUrl: 'socks5://127.0.0.1:1080',
         useSystemProxy: true,
-        customHeaders: JSON.stringify({
+        customHeaders: {
           'cf-access-client-id': 'site-client-id',
           'x-site-scope': 'internal',
-        }),
+        },
         customHeadersOverrideRequestHeaders: true,
         externalCheckinUrl: 'https://checkin.example.com/welfare',
         globalWeight: 1.5,
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    const payload = response.json() as {
-      proxyUrl?: string | null;
-      useSystemProxy?: boolean;
-      customHeaders?: string | null;
-      customHeadersOverrideRequestHeaders?: boolean | null;
-      externalCheckinUrl?: string | null;
-      globalWeight?: number;
-    };
+    expect(response.statusCode).toBe(201);
+    expect(response.body).not.toMatch(/proxyUrl|customHeaders|site-client-id|127.0.0.1/);
+    const payload = await db.select().from(schema.sites).get();
     expect(payload.proxyUrl).toBe('socks5://127.0.0.1:1080');
     expect(payload.useSystemProxy).toBe(true);
     expect(payload.customHeaders).toBe('{"cf-access-client-id":"site-client-id","x-site-scope":"internal"}');
     expect(payload.customHeadersOverrideRequestHeaders).toBe(true);
     expect(payload.externalCheckinUrl).toBe('https://checkin.example.com/welfare');
     expect(payload.globalWeight).toBe(1.5);
+  });
+
+  it('新建和修改站点时保留手动签到页的导航参数、片段和末尾斜杠', async () => {
+    const externalCheckinUrl = 'https://panel.example/#/checkin';
+    const created = await app.inject({
+      method: 'POST', url: '/api/sites',
+      payload: { name: 'panel', url: 'https://panel.example', platform: 'new-api', externalCheckinUrl },
+    });
+    expect(created.statusCode).toBe(201);
+    expect((await detailOf(created)).externalCheckinUrl).toBe(externalCheckinUrl);
+
+    const edited = 'https://panel.example/?lang=zh-CN#/user/checkin/';
+    const patched = await app.inject({
+      method: 'PATCH', url: '/api/sites/' + created.json().id,
+      payload: { scope: 'ordinary', externalCheckinUrl: edited },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect((await detailOf(patched)).externalCheckinUrl).toBe(edited);
+    expect((await app.inject('/api/sites')).json()[0].externalCheckinUrl).toBe(edited);
+  });
+
+  it('已有站点的签到路由能从列表和详情原样读回，其他设置的变更不改写链接', async () => {
+    const externalCheckinUrl = 'https://panel.example/#/checkin';
+    const { id } = await db.insert(schema.sites).values({
+      name: 'legacy', url: 'https://panel.example', platform: 'new-api', externalCheckinUrl,
+    }).returning().get();
+    expect((await app.inject('/api/sites')).json()[0].externalCheckinUrl).toBe(externalCheckinUrl);
+    const response = await app.inject({ method: 'PATCH', url: '/api/sites/' + id, payload: { scope: 'ordinary', isPinned: true } });
+    expect(response.statusCode).toBe(200);
+    expect((await detailOf(response)).externalCheckinUrl).toBe(externalCheckinUrl);
+    expect((await db.select().from(schema.sites).get()).externalCheckinUrl).toBe(externalCheckinUrl);
+  });
+
+  it.each([
+    'https://relay.example.test/checkin#private',
+    'https://user:private@relay.example.test/#/checkin',
+    'https://relay.example.test/#/checkin?access_token=private',
+    'https://relay.example.test/checkin/sk-private',
+    'https://relay.example.test/daily_sk-private',
+    'https://relay.example.test/#!/checkin?tab=daily%5Fnap_private',
+    'invalid-private',
+  ])('历史地址含凭据或格式异常时仍能读取列表和详情，不公开或改写原链接（%#）', async (externalCheckinUrl) => {
+    const url = 'https://user:private@relay.example.test/panel?key=private';
+    const { id } = await db.insert(schema.sites).values({
+      name: 'legacy', url, platform: 'new-api', externalCheckinUrl,
+    }).returning().get();
+    await db.insert(schema.siteApiEndpoints).values({ siteId: id, url: 'https://relay.example.test/v1?token=private' }).run();
+    for (const path of ['/api/sites', `/api/sites/${id}`]) {
+      const response = await app.inject(path);
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain('private');
+      expect(path === '/api/sites' ? response.json()[0] : response.json()).toMatchObject({
+        url: 'https://relay.example.test/panel', externalCheckinUrl: null,
+      });
+    }
+    expect(await db.select().from(schema.sites).get()).toMatchObject({ url, externalCheckinUrl });
   });
 
   it('returns a conflict response when the same platform and url already exist', async () => {
@@ -68,7 +124,7 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(first.statusCode).toBe(200);
+    expect(first.statusCode).toBe(201);
 
     const duplicate = await app.inject({
       method: 'POST',
@@ -82,8 +138,8 @@ describe('sites proxy settings', () => {
 
     expect(duplicate.statusCode).toBe(409);
     expect(duplicate.json()).toMatchObject({
-      error: expect.stringContaining('已存在'),
-      reason: 'duplicate',
+      message: expect.stringContaining('已存在'),
+      code: 'DUPLICATE_SITE',
       existingSiteId: (first.json() as { id: number }).id,
     });
   });
@@ -98,7 +154,7 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(first.statusCode).toBe(200);
+    expect(first.statusCode).toBe(201);
 
     const duplicate = await app.inject({
       method: 'POST',
@@ -111,7 +167,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(duplicate.statusCode).toBe(409);
-    expect((duplicate.json() as { error?: string }).error).toContain('已存在');
+    expect(duplicate.json().message).toContain('已存在');
   });
 
   it('rejects invalid useSystemProxy flag', async () => {
@@ -127,7 +183,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('使用系统代理开关无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects invalid proxy url', async () => {
@@ -143,7 +199,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('代理地址无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects invalid site global weight', async () => {
@@ -159,7 +215,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('站点权重无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects invalid external checkin url', async () => {
@@ -175,7 +231,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('手动签到地址无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('updates per-site proxy settings for an existing site', async () => {
@@ -189,20 +245,21 @@ describe('sites proxy settings', () => {
         useSystemProxy: false,
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
     const site = created.json() as { id: number };
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         proxyUrl: 'http://127.0.0.1:8080',
         useSystemProxy: true,
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const payload = response.json() as { proxyUrl?: string | null; useSystemProxy?: boolean };
+    expect(response.body).not.toMatch(/proxyUrl|customHeaders|site-client-id|127.0.0.1/);
+    const payload = await db.select().from(schema.sites).get();
     expect(payload.proxyUrl).toBe('http://127.0.0.1:8080');
     expect(payload.useSystemProxy).toBe(true);
   });
@@ -218,25 +275,25 @@ describe('sites proxy settings', () => {
         customHeadersOverrideRequestHeaders: true,
       },
     });
-    expect(created.statusCode).toBe(200);
-    expect((created.json() as { customHeadersOverrideRequestHeaders?: boolean }).customHeadersOverrideRequestHeaders)
+    expect(created.statusCode).toBe(201);
+    expect((await detailOf(created) as { customHeadersOverrideRequestHeaders?: boolean }).customHeadersOverrideRequestHeaders)
       .toBe(true);
     const site = created.json() as { id: number };
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         customHeadersOverrideRequestHeaders: false,
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect((response.json() as { customHeadersOverrideRequestHeaders?: boolean }).customHeadersOverrideRequestHeaders)
+    expect((await detailOf(response) as { customHeadersOverrideRequestHeaders?: boolean }).customHeadersOverrideRequestHeaders)
       .toBe(false);
   });
 
-  it('clears optional editor fields when updating a site with empty strings', async () => {
+  it('clears optional editor fields when updating a site with null', async () => {
     const created = await app.inject({
       method: 'POST',
       url: '/api/sites',
@@ -246,37 +303,53 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
         proxyUrl: 'http://127.0.0.1:8080',
         useSystemProxy: true,
-        customHeaders: JSON.stringify({
+        customHeaders: {
           'x-site-scope': 'internal',
-        }),
+        },
         externalCheckinUrl: 'https://checkin.example.com/welfare',
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
     const site = created.json() as { id: number };
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
-      payload: {
-        proxyUrl: '',
+      payload: { scope: 'ordinary',
+        proxyUrl: null,
         useSystemProxy: false,
-        customHeaders: '',
-        externalCheckinUrl: '',
+        customHeaders: null,
+        externalCheckinUrl: null,
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const payload = response.json() as {
-      proxyUrl?: string | null;
-      useSystemProxy?: boolean;
-      customHeaders?: string | null;
-      externalCheckinUrl?: string | null;
-    };
+    expect(response.body).not.toMatch(/proxyUrl|customHeaders|site-client-id|127.0.0.1/);
+    const payload = await db.select().from(schema.sites).get();
     expect(payload.proxyUrl).toBeNull();
     expect(payload.useSystemProxy).toBe(false);
     expect(payload.customHeaders).toBeNull();
     expect(payload.externalCheckinUrl).toBeNull();
+  });
+
+  it('拒绝在公开地址中提交认证字段，错误不回显原值', async () => {
+    const payload = { name: 'invalid', platform: 'openai', url: 'https://site.example.test' };
+    for (const fields of [
+      { url: 'https://user:private@site.example.test' },
+      { apiEndpoints: [{ url: 'https://api.example.test/?key=private' }] },
+      { externalCheckinUrl: 'https://site.example.test/checkin#private' },
+      { externalCheckinUrl: 'https://user:private@site.example.test/#/checkin' },
+      { externalCheckinUrl: 'https://site.example.test/?token=private#/checkin' },
+      { externalCheckinUrl: 'https://site.example.test/#/checkin?code=private' },
+      { externalCheckinUrl: 'https://site.example.test/checkin/sk-private' },
+      { externalCheckinUrl: 'https://site.example.test/#/daily%5Fsk-private' },
+      { apiKey: 'private' },
+    ]) {
+      const response = await app.inject({ method: 'POST', url: '/api/sites', payload: { ...payload, ...fields } });
+      expect(response.statusCode).toBe(400);
+      expect(response.body).not.toContain('private');
+    }
+    expect(await db.select().from(schema.sites).all()).toEqual([]);
   });
 
   it('returns a conflict response when updating a site to an existing platform and url', async () => {
@@ -289,7 +362,7 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(first.statusCode).toBe(200);
+    expect(first.statusCode).toBe(201);
 
     const second = await app.inject({
       method: 'POST',
@@ -300,20 +373,20 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(second.statusCode).toBe(200);
+    expect(second.statusCode).toBe(201);
 
     const { id } = second.json() as { id: number };
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         url: 'https://first-site.example.com/',
         platform: 'new-api',
       },
     });
 
     expect(response.statusCode).toBe(409);
-    expect((response.json() as { error?: string }).error).toContain('已存在');
+    expect(response.json().message).toContain('已存在');
   });
 
   it('rejects blank platform updates instead of persisting an empty platform', async () => {
@@ -326,19 +399,19 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
     const site = created.json() as { id: number };
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         platform: '   ',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('平台类型无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects invalid custom headers json', async () => {
@@ -354,7 +427,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('自定义请求头格式无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects invalid custom header override priority flag', async () => {
@@ -370,7 +443,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('覆盖同名请求头开关无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects custom headers with non-string values', async () => {
@@ -381,14 +454,14 @@ describe('sites proxy settings', () => {
         name: 'headers-site',
         url: 'https://headers-site.example.com',
         platform: 'new-api',
-        customHeaders: JSON.stringify({
+        customHeaders: {
           'x-site-scope': true,
-        }),
+        },
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('值必须是字符串');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects create payloads whose name is not a string', async () => {
@@ -403,7 +476,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('站点名称不能为空');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects update payloads whose url is not a string', async () => {
@@ -416,19 +489,19 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
     const site = created.json() as { id: number };
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         url: 123,
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('站点地址不能为空');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects create payloads that are not objects', async () => {
@@ -439,7 +512,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('站点请求参数无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('rejects update payloads that are not objects', async () => {
@@ -452,23 +525,23 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
     const site = created.json() as { id: number };
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${site.id}`,
       payload: [],
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('站点请求参数无效');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('detects Aliyun CodingPlan endpoints with initialization preset metadata', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/detect',
+      url: '/api/site-detections',
       payload: {
         url: 'https://coding.dashscope.aliyuncs.com/v1',
       },
@@ -491,25 +564,25 @@ describe('sites proxy settings', () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.statusCode).toBe(201);
+    expect(response.json().initializationPresetId).toBe('codingplan-openai');
+    expect(await detailOf(response)).toMatchObject({
       name: 'Aliyun CodingPlan',
       platform: 'openai',
-      initializationPresetId: 'codingplan-openai',
     });
   });
 
   it('rejects empty detect payload urls at the route boundary', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/detect',
+      url: '/api/site-detections',
       payload: {
         url: '   ',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { error?: string }).error).toContain('站点地址不能为空');
+    expect(response.json().code).toMatch(/^(BAD_REQUEST|INVALID_SITE)$/);
   });
 
   it('does not force CodingPlan preset metadata when the user explicitly chooses generic openai', async () => {
@@ -523,12 +596,12 @@ describe('sites proxy settings', () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.statusCode).toBe(201);
+    expect(await detailOf(response)).toMatchObject({
       name: 'Aliyun Generic OpenAI',
       platform: 'openai',
     });
-    expect(response.json()).not.toHaveProperty('initializationPresetId');
+    expect(response.json().initializationPresetId).toBeNull();
   });
 
   it('preserves explicit preset metadata even when the preset uses a custom gateway url', async () => {
@@ -543,11 +616,11 @@ describe('sites proxy settings', () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.statusCode).toBe(201);
+    expect(response.json().initializationPresetId).toBe('codingplan-openai');
+    expect(await detailOf(response)).toMatchObject({
       name: 'Aliyun CodingPlan Gateway',
       platform: 'openai',
-      initializationPresetId: 'codingplan-openai',
     });
   });
 
@@ -557,13 +630,13 @@ describe('sites proxy settings', () => {
       url: '/api/sites',
       payload: {
         name: 'Aliyun Generic OpenAI',
-        url: ' coding.dashscope.aliyuncs.com/v1/ ',
+        url: 'https://coding.dashscope.aliyuncs.com/v1/ ',
         platform: ' OPENAI ',
       },
     });
 
-    expect(created.statusCode).toBe(200);
-    expect(created.json()).toMatchObject({
+    expect(created.statusCode).toBe(201);
+    expect(await detailOf(created)).toMatchObject({
       name: 'Aliyun Generic OpenAI',
       url: 'https://coding.dashscope.aliyuncs.com',
       platform: 'openai',
@@ -580,7 +653,7 @@ describe('sites proxy settings', () => {
     });
 
     expect(duplicate.statusCode).toBe(409);
-    expect((duplicate.json() as { error?: string }).error).toContain('已存在');
+    expect(duplicate.json().message).toContain('已存在');
   });
 
   it('canonicalizes update payload url, strips known non-api api suffixes, and normalizes platform before saving', async () => {
@@ -593,19 +666,19 @@ describe('sites proxy settings', () => {
         platform: 'new-api',
       },
     });
-    expect(created.statusCode).toBe(200);
+    expect(created.statusCode).toBe(201);
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${(created.json() as { id: number }).id}`,
-      payload: {
-        url: ' coding.dashscope.aliyuncs.com/v1/ ',
+      payload: { scope: 'ordinary',
+        url: 'https://coding.dashscope.aliyuncs.com/v1/ ',
         platform: ' OPENAI ',
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(await detailOf(response)).toMatchObject({
       url: 'https://coding.dashscope.aliyuncs.com',
       platform: 'openai',
     });
@@ -622,8 +695,8 @@ describe('sites proxy settings', () => {
       },
     });
 
-    expect(created.statusCode).toBe(200);
-    expect(created.json()).toMatchObject({
+    expect(created.statusCode).toBe(201);
+    expect(await detailOf(created)).toMatchObject({
       url: 'https://panel.example.com/api/v1/models',
       platform: 'openai',
     });
@@ -640,8 +713,8 @@ describe('sites proxy settings', () => {
       },
     });
 
-    expect(created.statusCode).toBe(200);
-    expect(created.json()).toMatchObject({
+    expect(created.statusCode).toBe(201);
+    expect(await detailOf(created)).toMatchObject({
       url: 'https://chatgpt.com/backend-api/codex',
       platform: 'codex',
     });
@@ -650,7 +723,7 @@ describe('sites proxy settings', () => {
   it('returns canonical root urls for detect requests that hit known non-api api suffixes', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/detect',
+      url: '/api/site-detections',
       payload: {
         url: 'https://api.openai.com/v1/messages',
       },
@@ -666,7 +739,7 @@ describe('sites proxy settings', () => {
   it('does not strip /api-prefixed paths from detect responses', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/detect',
+      url: '/api/site-detections',
       payload: {
         url: 'https://api.openai.com/api/v1/models',
       },
@@ -682,7 +755,7 @@ describe('sites proxy settings', () => {
   it('detects Zhipu Coding Plan OpenAI endpoint with initialization preset metadata', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/detect',
+      url: '/api/site-detections',
       payload: {
         url: 'https://open.bigmodel.cn/api/coding/paas/v4',
       },
@@ -715,7 +788,7 @@ describe('sites proxy settings', () => {
     for (const testCase of cases) {
       const response = await app.inject({
         method: 'POST',
-        url: '/api/sites/detect',
+        url: '/api/site-detections',
         payload: { url: testCase.url },
       });
 
@@ -737,10 +810,10 @@ describe('sites proxy settings', () => {
     await db.insert(schema.modelAvailability).values(manual).run();
 
     const saved = await app.inject({
-      method: 'PUT', url: `/api/sites/${site.id}`, payload: { url, platform: 'claude', isPinned: true },
+      method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', url, platform: 'claude', isPinned: true },
     });
     expect(saved.statusCode).toBe(200);
-    expect(saved.json()).toMatchObject({ name: '我的站点', url, isPinned: true });
+    expect(await detailOf(saved)).toMatchObject({ name: '我的站点', url, isPinned: true });
     expect(await db.select().from(schema.accounts).all()).toMatchObject([{ id: account.id, status: 'disabled' }]);
     expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([manual]);
   });
@@ -755,11 +828,11 @@ describe('sites proxy settings', () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.statusCode).toBe(201);
+    expect(response.json().initializationPresetId).toBe('doubao-coding-openai');
+    expect(await detailOf(response)).toMatchObject({
       name: 'Doubao Coding Plan',
       platform: 'openai',
-      initializationPresetId: 'doubao-coding-openai',
     });
   });
 });

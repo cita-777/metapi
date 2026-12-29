@@ -12,6 +12,7 @@ import {
 } from '../../src/server/contracts/adminHttp.js';
 import { adminHttpRoutes, publishedOperations } from '../../src/server/routes/api/adminHttp.js';
 import { appRouter } from '../../src/server/trpc/router.js';
+import { withSiteCases } from './admin-http-site-cases.js';
 
 function jsonSchema(schema: z.ZodType, io: 'input' | 'output') {
   const { $schema, ...value } = z.toJSONSchema(schema, { io, cycles: 'throw' });
@@ -23,11 +24,14 @@ function parameters(location: 'path' | 'query', schema?: z.ZodObject) {
 }
 
 function documentOperation(op: AdminHttpOperation) {
-  const responses = Object.entries(responsesFor(op)).map(([status, { description, schema }]) => [
+  const responses = Object.entries(responsesFor(op)).map(([status, { description, schema, stream }]) => [
     status,
-    schema
-      ? { description, content: { 'application/json': { schema: jsonSchema(schema, 'output') } } }
-      : { description },
+    schema ? {
+      description,
+      content: stream
+        ? { 'text/event-stream': { schema: { type: 'string' }, 'x-event-schema': jsonSchema(schema, 'output') } }
+        : { 'application/json': { schema: jsonSchema(schema, 'output') } },
+    } : { description },
   ] as const);
   return {
     operationId: op.operationId,
@@ -59,8 +63,10 @@ function clientTypes(operations: readonly AdminHttpOperation[]) {
       const schema = op[key];
       return schema ? [`      ${key}${schema.isOptional() ? '?' : ''}: ${typeOf(schema, 'input')};`] : [];
     });
-    const responses = Object.entries(responsesFor(op)).map(([status, { schema }]) =>
-      `      ${status}: ${schema ? typeOf(schema, 'output') : 'undefined'};`);
+    const responses = Object.entries(responsesFor(op)).map(([status, { schema, stream }]) => {
+      const type = schema ? typeOf(schema, 'output') : 'undefined';
+      return `      ${status}: ${stream ? 'AsyncIterable<' + type + '>' : type};`;
+    });
     return [
       `  ${JSON.stringify(op.operationId)}: {`,
       `    method: ${JSON.stringify(op.method)};`,
@@ -112,14 +118,12 @@ export function verifyArtifacts(
   assert.equal(artifacts.client, generated.client, '客户端类型与脚本声明不一致');
 }
 
-type WireCase = Pick<InjectOptions, 'query' | 'headers' | 'payload'> & {
+export type WireCase = Pick<InjectOptions, 'query' | 'headers' | 'payload'> & {
   operationId: string;
   params?: Record<string, string | number | boolean>;
   status: number;
+  events?: string[];
 };
-
-// 每项已发布操作至少需要一个成功样例。写操作只用隔离的测试数据和回环上游。
-const publishedCases: readonly WireCase[] = [];
 
 export async function verifyContract(
   operations: readonly AdminHttpOperation[],
@@ -130,7 +134,7 @@ export async function verifyContract(
   const ajv = new Ajv2020();
   ajvFormats.default(ajv);
   const covered = new Set<string>();
-  for (const { operationId, params, status, ...request } of cases) {
+  for (const { operationId, params, status, events: expectedEvents, ...request } of cases) {
     const op = operations.find((operation) => operation.operationId === operationId);
     assert(op, `样例对应的操作未发布 ${operationId}`);
     const url = op.path.replace(/\{(\w+)\}/g, (_, name: string) => {
@@ -143,12 +147,37 @@ export async function verifyContract(
     assert(declared, `${label} 未声明`);
     // 业务 handler 的非法返回值可能已经被转换成合规的 500，仍须核对样例的预期状态。
     assert.equal(response.statusCode, status, `${label} 与预期 HTTP ${status} 不一致`);
-    if (status >= 200 && status < 300) covered.add(operationId);
+    if (status >= 200 && status < 300) {
+      covered.add(operationId);
+      const definition = artifacts.openapi.paths[op.path][op.method.toLowerCase()];
+      const bodySchema = definition.requestBody?.content['application/json'].schema;
+      if (bodySchema) assert(ajv.validate(bodySchema, request.payload), label + ' 样例请求体与 OpenAPI 不一致');
+      for (const field of definition.parameters) {
+        if (field.in === 'path') assert(ajv.validate(field.schema, params?.[field.name]), label + ' 路径参数与 OpenAPI 不一致');
+      }
+    }
     if (!declared.content) {
       assert.equal(response.rawPayload.length, 0, `${label} 不应包含正文`);
       continue;
     }
     const mediaType = String(response.headers['content-type']).split(';')[0].trim().toLowerCase();
+    const stream = declared.content['text/event-stream'];
+    if (stream) {
+      assert.equal(mediaType, 'text/event-stream', label);
+      const frames = response.body.split('\n\n');
+      assert.equal(frames.pop(), '', label + ' 存在残帧');
+      const events = frames.map(frame => {
+        const match = /^event: (\w+)\ndata: (.+)$/.exec(frame);
+        assert(match, label + ' SSE 分帧错误');
+        const data: unknown = JSON.parse(match[2]);
+        assert(ajv.validate(stream['x-event-schema'], data), label + ' 事件与 OpenAPI 不一致');
+        assert(typeof data === 'object' && data !== null && 'type' in data, label + ' 事件缺少类型');
+        assert.equal(data.type, match[1], label + ' 事件名不一致');
+        return data.type;
+      });
+      assert.deepEqual(events, expectedEvents, label + ' 事件顺序或终态错误');
+      continue;
+    }
     assert.equal(mediaType, 'application/json', `${label} Content-Type 与声明不一致`);
     let data: unknown;
     try {
@@ -157,7 +186,7 @@ export async function verifyContract(
       throw new Error(`${label} 响应正文不是有效 JSON`);
     }
     // 直接验证序列化后收到的 JSON，独立于 handler 的 Zod 解析和转换。
-    if (!ajv.validate(declared.content['application/json'].schema, data)) {
+    if (!ajv.validate(declared.content['application/json']!.schema, data)) {
       throw new Error(`${label} 响应与 OpenAPI 不一致 ${ajv.errorsText()}`);
     }
   }
@@ -173,20 +202,22 @@ export async function runContractCheck(write = false) {
   const operations = publishedOperations.map(({ operation }) => operation);
   const app = Fastify();
   try {
-    const routes = observeRoutes(app);
-    await app.register(adminHttpRoutes);
-    await app.ready();
-    if (write) {
-      const generated = generateContract(operations);
-      mkdirSync(dirname(documentFile), { recursive: true });
-      mkdirSync(dirname(clientFile), { recursive: true });
-      writeFileSync(documentFile, JSON.stringify(generated.openapi, null, 2) + '\n');
-      writeFileSync(clientFile, generated.client);
-    }
-    await verifyContract(operations, {
-      openapi: JSON.parse(readFileSync(documentFile, 'utf8')),
-      client: readFileSync(clientFile, 'utf8'),
-    }, { app, routes, cases: publishedCases });
+    await withSiteCases(app, async cases => {
+      const routes = observeRoutes(app);
+      await app.register(adminHttpRoutes);
+      await app.ready();
+      if (write) {
+        const generated = generateContract(operations);
+        mkdirSync(dirname(documentFile), { recursive: true });
+        mkdirSync(dirname(clientFile), { recursive: true });
+        writeFileSync(documentFile, JSON.stringify(generated.openapi, null, 2) + '\n');
+        writeFileSync(clientFile, generated.client);
+      }
+      await verifyContract(operations, {
+        openapi: JSON.parse(readFileSync(documentFile, 'utf8')),
+        client: readFileSync(clientFile, 'utf8'),
+      }, { app, routes, cases });
+    });
     return operations.length;
   } finally {
     await app.close();

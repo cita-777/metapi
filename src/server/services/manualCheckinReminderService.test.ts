@@ -89,6 +89,23 @@ describe('daily Manual check-in reminder', () => {
     expect(message).not.toContain('excluded-');
   });
 
+  it.each([
+    'https://panel.example/#/checkin?token=private',
+    'https://panel.example/#/daily%5Fsess-private',
+    'https://panel.example/#!/checkin?tab=daily_AIzaPrivate',
+  ])('提醒保留签到导航，不能把历史链接中的凭据带到通知里（%#）', async (externalCheckinUrl) => {
+    const link = 'https://panel.example/#/checkin?tab=daily';
+    const panel = await addSite('panel', { externalCheckinUrl: link });
+    const legacy = await addSite('legacy', { externalCheckinUrl });
+    await log((await addAccount(panel.id, 'a')).id);
+    await log((await addAccount(legacy.id, 'b')).id);
+    await sendReminder(today);
+    const message = notify.mock.calls[0][1];
+    expect(message.split('\n')).toContain(link);
+    expect(message.split('\n')).toContain('https://legacy.example.invalid/');
+    expect(message).not.toMatch(/private/i);
+  });
+
   it('reserves room for site links before account names and reports the omitted totals', async () => {
     const busy = await addSite('busy', { externalCheckinUrl: 'https://busy.example.invalid/human' });
     const later = await addSite('later');

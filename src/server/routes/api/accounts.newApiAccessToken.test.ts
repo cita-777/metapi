@@ -17,7 +17,7 @@ vi.mock('../../services/notifyService.js', () => ({ sendNotification: vi.fn() })
 const origin = 'https://panel.example.test';
 const accessToken = `nap_${'C'.repeat(43)}`;
 const profile = { id: 7, username: 'test_456', status: 1, quota_per_unit: 500_000, quota: 500_000 };
-const preview = '/api/accounts/verify-token';
+const preview = '/api/account-verifications';
 let app: FastifyInstance;
 let database: typeof import('../../db/index.js');
 let siteId: number;
@@ -25,9 +25,9 @@ let requestId = 0;
 
 beforeAll(async () => {
   database = await migrateTestDb();
-  const { accountsRoutes } = await import('./accounts.js');
+  const { adminHttpRoutes } = await import('./adminHttp.js');
   const { checkinRoutes } = await import('./checkin.js');
-  app = await createRouteApp(accountsRoutes, checkinRoutes);
+  app = await createRouteApp(adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc, checkinRoutes);
 });
 
 beforeEach(async () => {
@@ -68,10 +68,10 @@ async function expectHealthFailure(message: string) {
     extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: profile.id }),
   }).returning().get();
   const response = await app.inject({
-    method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+    method: 'POST', url: '/api/trpc/accounts.refreshHealth', payload: { accountId: account.id, wait: true },
   });
   const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-  expect.soft(response.json().results[0]).toMatchObject({ status: 'failed', state: 'unhealthy', message });
+  expect.soft(response.json().result.data.results[0]).toMatchObject({ status: 'failed', state: 'unhealthy', message });
   expect.soft(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({ source: 'health-refresh', reason: message });
   return account;
 }
@@ -93,21 +93,21 @@ describe('New API 站点级访问令牌验证和保存', () => {
     const message = '请核对账号状态和用户 ID';
     const account = await expectHealthFailure(message);
     const batch = await app.inject({
-      method: 'POST', url: '/api/accounts/batch', payload: { ids: [account.id], action: 'refreshBalance' },
+      method: 'POST', url: '/api/trpc/accounts.batch', payload: { ids: [account.id], action: 'refreshBalance' },
     });
-    expect(batch.json().failedItems).toEqual([{ id: account.id, message }]);
+    expect(batch.json().result.data.items).toMatchObject([{ id: account.id, write: 'failed', reason: message }]);
   });
 
   it('预览与新建各自验证一次，跳过额外诊断，保存认证 ID 并继续发现模型', async () => {
     verifyReplies(['sk-first']);
     expect((await request(preview)).json()).toMatchObject({
-      success: true, tokenType: 'session', platformUserId: 7, apiToken: 'sk-first',
+      verified: true, credentialMode: 'session', platformUserId: 7,
     });
     verifyReplies();
-    const saved = await request('/api/accounts', { platformUserId: 999 });
-    expect(saved.statusCode, saved.body).toBe(200);
-    expect(JSON.parse(saved.json().extraConfig)).toMatchObject({ platformUserId: 7, credentialMode: 'session' });
-    expect(saved.json()).toMatchObject({ queued: true, apiTokenFound: false });
+    const saved = await request('/api/accounts', { platformUserId: 7 });
+    expect(saved.statusCode, saved.body).toBe(201);
+    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig)).toMatchObject({ platformUserId: 7, credentialMode: 'session' });
+    expect(saved.json()).toMatchObject({ initialization: { status: 'queued' } });
     expect(mocks.diagnose).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       '/api/user/self', '/api/token/', '/api/user/self', '/api/token/',
@@ -121,10 +121,10 @@ describe('New API 站点级访问令牌验证和保存', () => {
 
   it('预览成功后凭据过期，保存仍会拒绝且不入库', async () => {
     verifyReplies();
-    expect((await request(preview)).json().success).toBe(true);
+    expect((await request(preview)).json().verified).toBe(true);
     fetchMock.mockResolvedValueOnce(Response.json({ success: false, code: 'ACCESS_TOKEN_EXPIRED' }, { status: 401 }));
     const created = await request('/api/accounts');
-    expect(created.statusCode).toBe(400);
+    expect(created.statusCode).toBe(422);
     expect(created.json().message).toContain('已过期');
     expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(0);
     expect(mocks.background).not.toHaveBeenCalled();
@@ -132,8 +132,8 @@ describe('New API 站点级访问令牌验证和保存', () => {
   });
 
   it.each([
-    ['PUT', 7, false], ['POST', 7, false], ['PUT', 999, true], ['POST', 999, true],
-    ['PUT', undefined, true], ['POST', undefined, true],
+    ['PUT', 7, false], ['POST', 7, false], ['POST', 999, true],
+    ['POST', undefined, true],
   ] as const)('%s 换凭据时已有 ID %s 不会覆盖认证身份', async (method, previousId, changed) => {
     const { db, schema } = database;
     const account = await db.insert(schema.accounts).values({
@@ -144,10 +144,12 @@ describe('New API 站点级访问令牌验证和保存', () => {
       accountId: account.id, name: 'existing', token: 'sk-keep', isDefault: true,
     }).returning().get();
     verifyReplies(changed ? ['sk-new'] : []);
-    const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
-    const response = await app.inject({ method, url: path, payload: { accessToken } });
+    const response = await app.inject({
+      method, url: method === 'PUT' ? `/api/accounts/${account.id}/session` : '/api/trpc/accounts.edit',
+      payload: { ...(method === 'POST' && { id: account.id }), expectedIdentityRevision: account.identityRevision, accessToken, status: 'active' },
+    });
     expect(response.statusCode, response.body).toBe(200);
-    expect(response.json()).toMatchObject({ success: true, identityChanged: changed });
+    expect(response.statusCode).toBe(200);
     const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(current).toMatchObject({ status: 'active', accessToken, apiToken: changed ? 'sk-new' : 'sk-keep' });
     expect(JSON.parse(current.extraConfig)).toMatchObject({ platformUserId: 7 });
@@ -159,7 +161,7 @@ describe('New API 站点级访问令牌验证和保存', () => {
   });
 
   it.each([
-    ['PUT', 7], ['POST', 7], ['PUT', 456], ['POST', 456],
+    ['PUT', 7], ['POST', 7], ['POST', 456],
   ] as const)('%s 换令牌时原用户为 %s，只有不同用户能在前一次签到返回前另行领取', async (method, previousId) => {
     const { db, schema } = database;
     const changed = previousId !== profile.id;
@@ -176,9 +178,11 @@ describe('New API 站点级访问令牌验证和保存', () => {
     const first = trigger();
     await claim.started;
     verifyReplies();
-    const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
-    const replaced = await app.inject({ method, url: path, payload: { accessToken } });
-    expect(replaced.json()).toMatchObject({ success: true, identityChanged: changed });
+    const replaced = await app.inject({
+      method, url: method === 'PUT' ? `/api/accounts/${account.id}/session` : '/api/trpc/accounts.edit',
+      payload: { ...(method === 'POST' && { id: account.id }), expectedIdentityRevision: account.identityRevision, accessToken, status: 'active' },
+    });
+    expect(replaced.statusCode).toBe(200);
     const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(current.identityRevision).toBe(account.identityRevision + 1);
     reply(profile);
@@ -223,9 +227,11 @@ describe('New API 站点级访问令牌验证和保存', () => {
     }
     const masked = keys.some((key) => key.includes('*'));
     if (masked) fetchMock.mockResolvedValueOnce(Response.json({ success: false }, { status: 403 }));
-    const path = `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : ''}?view=management`;
-    const response = await app.inject({ method, url: path, payload: { accessToken } });
-    expect(response.json()).toMatchObject({ success: true, identityChanged: false });
+    const response = await app.inject({
+      method, url: method === 'PUT' ? `/api/accounts/${account.id}/session` : '/api/trpc/accounts.edit',
+      payload: { ...(method === 'POST' && { id: account.id }), expectedIdentityRevision: account.identityRevision, accessToken, status: 'active' },
+    });
+    expect(response.statusCode).toBe(200);
     expect(response.body).not.toContain('canConfirmAbsence');
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
       '/api/user/self', '/api/token/', ...(items.length > 100 ? ['/api/token/'] : []), ...(masked ? ['/api/token/batch/keys'] : []),
@@ -247,12 +253,16 @@ describe('New API 站点级访问令牌验证和保存', () => {
       if (stage === 'list') fetchMock.mockResolvedValueOnce(Response.json({ success: true, data: profile }));
       const pending = deferNextFetch();
       const response = existing ? app.inject({
-        method: operation === 'update' ? 'PUT' : 'POST',
-        url: `/api/accounts/${existing.id}${operation === 'rebind' ? '/rebind-session' : ''}`, payload: { accessToken },
+        method: operation === 'update' ? 'POST' : 'PUT',
+        url: operation === 'rebind' ? `/api/accounts/${existing.id}/session` : '/api/trpc/accounts.edit',
+        payload: { ...(operation === 'update' && { id: existing.id }), expectedIdentityRevision: 1, status: 'active', accessToken },
       }) : request(operation === 'create' ? '/api/accounts' : preview);
       await pending.started;
       await vi.advanceTimersByTimeAsync(25_000);
-      expect((await response).json()).toMatchObject({ message: '令牌验证超时（25s）' });
+      const result = await response;
+      if (existing) expect(result.statusCode).toBe(400);
+      else if (operation === 'create') expect(result.json().code).toBe('VERIFICATION_REQUIRED');
+      else expect(result.json()).toEqual({ verified: false, reason: 'unverified' });
       pending.respond(Response.json({ success: true, data: { items: [{ id: 5, key: 'main********test', status: 1 }] } }));
       await vi.advanceTimersByTimeAsync(0);
       expect(fetchMock).toHaveBeenCalledTimes(stage === 'list' ? 2 : 1);
@@ -271,18 +281,18 @@ describe('New API 站点级访问令牌验证和保存', () => {
     const { db, schema } = database;
     await db.update(schema.sites).set({ platform, url }).where(eq(schema.sites.id, siteId)).run();
     fetchMock.mockImplementation(async () => Response.json({ success: false, message: 'unknown' }));
-    expect((await request(preview, { accessToken: credential })).json()).toMatchObject({ success: false, needsUserId: true });
+    expect((await request(preview, { accessToken: credential })).json()).toMatchObject({ verified: false, reason: 'needs-user-id' });
     expect(mocks.diagnose).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
   it('保留独立 API Key 的模型发现，站点令牌误填时不发请求', async () => {
     const invalid = await request(preview, { credentialMode: 'apikey' });
-    expect(invalid.json().message).toContain('站点级访问令牌');
+    expect(invalid.json().reason).toBe('mode-mismatch');
     expect(fetchMock).not.toHaveBeenCalled();
     fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'test-model' }] }));
     const key = await request(preview, { accessToken: 'sk-separate', credentialMode: 'apikey', platformUserId: 7 });
-    expect(key.json()).toMatchObject({ success: true, tokenType: 'apikey', models: ['test-model'] });
+    expect(key.json()).toMatchObject({ verified: true, credentialMode: 'apikey', models: ['test-model'] });
     expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe('/v1/models');
   });
 });

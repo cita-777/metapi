@@ -1,7 +1,10 @@
+import { bindOauthOperations } from './oauthOperations.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest, RouteHandlerMethod } from 'fastify';
 import { z } from 'zod';
 import { httpStatusErrorMessage } from '../../../shared/httpStatusErrorMessage.js';
 import { fastifyPath, parameterFields, responsesFor, validateAdminOperations, type AdminHttpOperation } from '../../contracts/adminHttp.js';
+import { bindSiteOperations } from './sites.js';
+import { bindAccountOperations } from './accounts.js';
 import { appRouter } from '../../trpc/router.js';
 
 type Binding = { operation: AdminHttpOperation; handler: RouteHandlerMethod };
@@ -10,11 +13,13 @@ type Input<Op extends AdminHttpOperation> = {
 };
 type Result<Op extends AdminHttpOperation> = {
   [Status in keyof Op['responses'] & number]: { status: Status } & (
-    Op['responses'][Status]['schema'] extends z.ZodType
+    Op['responses'][Status] extends { stream: true }
+      ? { stream: (reply: FastifyReply) => Promise<void>; body?: never }
+      : Op['responses'][Status]['schema'] extends z.ZodType
       ? { body: z.input<Op['responses'][Status]['schema']> }
       : { body?: never }
   );
-}[keyof Op['responses'] & number];
+}[keyof Op['responses'] & number] | { status: 429; body: { error: string }; retryAfter: number } | { status: 400 | 500; body: { code: string; message: string } };
 
 const wireScalar = {
   integer: z.string().regex(/^-?(?:0|[1-9]\d*)$/).transform(Number).pipe(z.int()),
@@ -53,6 +58,7 @@ export function bindAdminOperation<const Op extends AdminHttpOperation>(
   return {
     operation,
     async handler(request, reply) {
+      reply.header('Cache-Control', 'no-store');
       const input = inputSchema.safeParse({ params: request.params, query: request.query, body: request.body });
       if (!input.success) return sendError(reply, 400);
       try {
@@ -62,13 +68,20 @@ export function bindAdminOperation<const Op extends AdminHttpOperation>(
           body: input.data.body,
         } as Input<Op>, request);
         const status: number = result.status;
+        if ('retryAfter' in result) reply.header('retry-after', String(result.retryAfter));
         const response = responses[status];
         if (!response) throw new Error('未声明的响应状态');
+        if (response.stream) {
+          if (!('stream' in result)) throw new Error('缺少事件流');
+          await result.stream(reply);
+          return reply;
+        }
         const body = (response.schema ?? z.undefined()).parse(result.body);
         if (!response.schema) return reply.code(status).send();
         return reply.code(status).type('application/json').send(JSON.stringify(body));
       } catch {
         // 不能把异常内容或未通过校验的响应体交给 Fastify 的默认错误处理器。
+        if (reply.sent) return reply;
         return sendError(reply, 500);
       }
     },
@@ -76,7 +89,7 @@ export function bindAdminOperation<const Op extends AdminHttpOperation>(
 }
 
 // 只登记已完成迁移的脚本操作。其他管理路由及专用协议不参与文档生成。
-export const publishedOperations: readonly Binding[] = [];
+export const publishedOperations: readonly Binding[] = [...bindSiteOperations(bindAdminOperation), ...bindAccountOperations(bindAdminOperation), ...bindOauthOperations(bindAdminOperation)];
 
 export async function adminHttpRoutes(
   app: FastifyInstance,

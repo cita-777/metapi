@@ -1,6 +1,7 @@
+import { readAccounts } from '../../../../api';
 import type { ApiRequestOptions } from '../../../../api';
 import { resolveConnectionLabel } from '../../../../domain/connectionLabel';
-import { api, type ManagementAccount } from './resourceQueries';
+import { type ManagementAccount } from './resourceQueries';
 
 type NamedConnection = Pick<ManagementAccount, 'id' | 'displayName' | 'username'>;
 /** 传入编号和其他接口带来的用户名，返回给人看的名称。 */
@@ -9,7 +10,7 @@ export type ConnectionNamer = (id: number, username?: string | null) => string;
 /** 名称只用来说明是哪个连接，读不到时不影响其他内容。 */
 export async function readConnections(options: ApiRequestOptions): Promise<readonly NamedConnection[]> {
   try {
-    return (await api.getManagementAccounts(false, options)).accounts;
+    return (await readAccounts(false, options)).accounts;
   } catch (error) {
     if (options.signal?.aborted) throw error;
     return [];

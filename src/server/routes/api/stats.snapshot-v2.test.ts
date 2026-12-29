@@ -14,9 +14,9 @@ describe("stats snapshot v2 routes", () => {
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
     const routesModule = await import("./stats.js");
-    const sitesRoutesModule = await import("./sites.js");
+    const adminHttpRoutesModule = await import("./adminHttp.js");
 
-    app = await createRouteApp(routesModule.statsRoutes, sitesRoutesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.statsRoutes, adminHttpRoutesModule.adminHttpRoutes);
   });
 
   beforeEach(async () => {

@@ -152,16 +152,16 @@
     "targetHash": "56420086d02f7a3672986f3d2f905de9ee5f20d1034602e8c45ea833939ea23b"
   },
   "docs/getting-started.md": {
-    "sourceHash": "925ea012b19c58d7ca40f549f03b8ace4b9a44e9974cda941fb17ac8b1055f02",
-    "targetHash": "537f8999c904280824892225ef3a3ac80dfd30ada1fcc1cd4f02bdb3f758e4c3"
+    "sourceHash": "159b046bf7ab9b18499863f6fad3d5a90f54a999a74e082bf006d232782e5773",
+    "targetHash": "33a227ac1d5f404b132a622779e22ed7768f0b8c745f378cb7ea51db1ef71913"
   },
   "docs/management-api.md": {
-    "sourceHash": "fa644c2b27291b9e9dc1f0027e9b2a2b7e144e510a05aa424eb0916df293f6c7",
-    "targetHash": "9f78678729a473166f8df08899923c17897d41af7703d75bf81b87ce59d6cb04"
+    "sourceHash": "f3eef5f3f8c5839e0cd18e915bc2f74299ecb22e053acc089423a0c62e7d9391",
+    "targetHash": "dfc2a8684ba0571b39e3b57b87b06d6508dd9f8a9a00927bd9ffbfc6f8127652"
   },
   "docs/oauth.md": {
-    "sourceHash": "4a7d9a079054fa54f334590a2b2f30b3d7667c1fcb5a2935e717fbb5af54f179",
-    "targetHash": "eac74bb984726d72635f77aee9b5f8d997edb43a84c6231c17d79842df72e47f"
+    "sourceHash": "d9172a85786912fc44aca380eff751897930c519dc376eb9c0612522a6716fc2",
+    "targetHash": "a2d2f05ee024f377f8cc74ce4274f75cb588214b4ec5c5838075ee134d441a55"
   },
   "docs/operations.md": {
     "sourceHash": "f5c7db1202ac6b89206e21f5783a028a488a46668fc0b5954de2d727222b0eee",

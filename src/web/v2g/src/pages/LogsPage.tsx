@@ -1,3 +1,4 @@
+import { readAccounts } from '../../../api';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Download } from 'lucide-react';
@@ -51,8 +52,8 @@ export default function LogsPage() {
   });
   const directory = useDomainResource(['accounts', 'sites'], async (signal) => {
     const [accounts, sites] = await Promise.all([
-      api.getManagementAccounts(false, { signal }),
-      api.getManagementSites({ signal }),
+      readAccounts(false, { signal }),
+      api.listSites({ signal }),
     ]);
     return { accounts: accounts.accounts, sites };
   });

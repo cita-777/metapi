@@ -81,7 +81,7 @@ function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => Insig
       query.get('view') === 'meta'
         ? { clientOptions: [{ value: 'app:editor', label: '应用 · 编辑器' }, { value: 'family:codex', label: '协议 · Codex' }, { value: 'family:claude_code', label: '协议 · Claude Code' }], sites: [] }
         : typeof respond === 'function' ? respond(query) : respond,
-    'GET /api/accounts': { generatedAt: '', accounts: [account({ id: 1, displayName: '主账号' }), account({ id: 2, displayName: '备用' })] },
+    'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [account({ id: 1, displayName: '主账号' }), account({ id: 2, displayName: '备用' })] },
     'GET /api/sites': [site({ id: 1, name: '甲站' }), site({ id: 2, name: '旧站', accountCount: 0 })],
     'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 1, name: '命令行' })] },
     'GET /api/settings/runtime': settings,

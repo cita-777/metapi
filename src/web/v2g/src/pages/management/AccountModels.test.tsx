@@ -21,7 +21,7 @@ function mockCoarsePointer() {
 function serveModels() {
   let disabled = new Set(['model-disabled']);
   server.on({
-    'GET /api/accounts/:id/models': () => ({
+    'GET /api/trpc/accounts.models': () => ({
       siteId: 1,
       siteName: '晨星',
       totalCount: 2,
@@ -31,8 +31,8 @@ function serveModels() {
         { name: 'model-disabled', latencyMs: null, disabled: disabled.has('model-disabled'), isManual: false },
       ],
     }),
-    'GET /api/sites/:id/disabled-models': () => ({ siteId: 1, models: [...disabled] }),
-    'PUT /api/sites/:id/disabled-models': ({ body }: { body: { models: string[] } }) => {
+    'GET /api/trpc/sites.disabledModels': () => ({ siteId: 1, models: [...disabled] }),
+    'POST /api/trpc/sites.replaceDisabledModels': ({ body }: { body: { models: string[] } }) => {
       disabled = new Set(body.models);
       return { siteId: 1, models: body.models };
     },
@@ -43,10 +43,11 @@ function serveModels() {
 describe('连接模型列表', () => {
   it('搜索不区分大小写，添加时保留大小写不同的模型名', async () => {
     server.on({
-      'GET /api/accounts/:id/models': {
+      'GET /api/trpc/accounts.models': {
+        siteId: 1, siteName: '站点', totalCount: 1, disabledCount: 0,
         models: [{ name: 'Model-A', latencyMs: null, disabled: false, isManual: false }],
       },
-      'POST /api/accounts/:id/models/manual': { success: true },
+      'POST /api/trpc/accounts.addModels': { id: 1 },
     });
     renderPage(<AccountModels account={account()} onBack={() => {}} />);
     await screen.findByText('Model-A');
@@ -57,7 +58,7 @@ describe('连接模型列表', () => {
     fireEvent.change(search, { target: { value: 'Model-A, model-a, model-a' } });
     fireEvent.click(screen.getByRole('button', { name: '添加 model-a' }));
     await screen.findByText('添加了 1 个模型');
-    expect(server.requests('POST /api/accounts/:id/models/manual')[0]?.body).toEqual({ models: ['model-a'] });
+    expect(server.requests('POST /api/trpc/accounts.addModels')[0]?.body).toEqual({ id: 1, models: ['model-a'] });
   });
 
   it('触屏上禁用前先弹确认并写明影响整个站点，取消不提交，恢复不用确认', async () => {
@@ -78,7 +79,8 @@ describe('连接模型列表', () => {
     fireEvent.click(screen.getByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
     await confirmWith('禁用');
     await screen.findByText('模型已在这个站点禁用');
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.body).toEqual({
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')[0]?.body).toEqual({
+      siteId: 1, scope: 'ordinary',
       models: ['model-disabled', 'vendor/very-long-model-name-flash:batch'],
     });
 
@@ -86,7 +88,8 @@ describe('连接模型列表', () => {
     fireEvent.click(screen.getByRole('button', { name: '恢复 model-disabled' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     await screen.findByText('模型已恢复');
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[1]?.body).toEqual({
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')[1]?.body).toEqual({
+      siteId: 1, scope: 'ordinary',
       models: ['vendor/very-long-model-name-flash:batch'],
     });
   });
@@ -98,7 +101,8 @@ describe('连接模型列表', () => {
     fireEvent.click(await screen.findByRole('button', { name: '禁用 vendor/very-long-model-name-flash:batch' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     await screen.findByText('模型已在这个站点禁用');
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.body).toEqual({
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')[0]?.body).toEqual({
+      siteId: 1, scope: 'ordinary',
       models: ['model-disabled', 'vendor/very-long-model-name-flash:batch'],
     });
   });

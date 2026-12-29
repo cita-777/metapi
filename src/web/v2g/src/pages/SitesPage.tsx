@@ -45,10 +45,8 @@ import {
 import { ResourceFeedback } from './management/ResourceFeedback';
 import {
   api,
-  commandResult,
-  failedItemsOf,
   runPicked,
-  useAccounts,
+  useSiteAccounts,
   useSites,
   type ManagementAccount,
   type ManagementSite,
@@ -104,14 +102,17 @@ function facetsOf(values: readonly string[], label: (value: string) => string, t
 const NO_SITES: ManagementSite[] = [];
 const NO_ACCOUNTS: ManagementAccount[] = [];
 
+function siteFailures(items: Awaited<ReturnType<typeof api.sites.batch>>) {
+  return items.flatMap(item => item.write === 'failed' ? [{ id: item.id, message: item.reason }] : []);
+}
+
 const siteSwitch = {
   isOn: ({ status }: ManagementSite) => status === 'active',
   turn: (site: ManagementSite, on: boolean): ManagementSite => ({ ...site, status: on ? 'active' : 'disabled' }),
   nameOf: ordinarySiteName,
   save: async (sites: readonly ManagementSite[], on: boolean, options: ApiRequestOptions) => {
     const ids = sites.map(({ id }) => id);
-    const result = await api.batchUpdateSites({ ids, action: on ? 'enable' : 'disable' }, options, 'ordinary');
-    const failed = failedItemsOf(commandResult(result), ids);
+    const failed = siteFailures(await api.sites.batch(ids, on ? 'enable' : 'disable', options));
     if (on && failed.length < sites.length) catchUpRoutes();
     return failed;
   },
@@ -119,9 +120,10 @@ const siteSwitch = {
 };
 
 /** 站点启用或停用时，服务器会把它的连接一起改掉。读到新数据之前先照着显示。 */
-function followSite(account: ManagementAccount, status: string | undefined): ManagementAccount {
-  if (status === undefined || status === account.site.status) return account;
-  const followed = status !== 'active' ? 'disabled' : account.status === 'disabled' ? 'active' : account.status;
+function followSite(account: ManagementAccount, site?: ManagementSite): ManagementAccount {
+  if (!site || site.status === account.site.status) return account;
+  const { status } = site;
+  const followed = site.oauthProvider ? account.status : status !== 'active' ? 'disabled' : account.status === 'disabled' ? 'active' : account.status;
   return { ...account, status: followed, site: { ...account.site, status } };
 }
 
@@ -145,7 +147,7 @@ export default function SitesPage() {
   const navigate = useNavigate();
   const { isNarrow } = useSidebar();
   const resource = useSites();
-  const connections = useAccounts();
+  const connections = useSiteAccounts();
   const allSites = resource.data ?? NO_SITES;
   const allAccounts = connections.data?.accounts ?? NO_ACCOUNTS;
   const ready = Boolean(resource.data && connections.data);
@@ -156,17 +158,17 @@ export default function SitesPage() {
     rows: allSites,
     // 站点启停会带动它的连接，这些连接也留在原处。
     onFlip: (flipped) => power.hold(flipped.flatMap(linkedOf)),
-    onSaved: (saved, on) => power.confirm(saved.flatMap(linkedOf), on),
+    onSaved: (saved, on) => power.confirm(saved.filter(site => !site.oauthProvider).flatMap(linkedOf), on),
     shouldRefresh: () => !power.saving(),
     view: filters.place,
   });
-  const statusOf = useMemo(
-    () => new Map(siteSwitches.rows.map(({ id, status }) => [id, status])),
+  const siteOf = useMemo(
+    () => new Map(siteSwitches.rows.map(site => [site.id, site])),
     [siteSwitches.rows],
   );
   const implied = useCallback(
-    (account: ManagementAccount) => followSite(account, statusOf.get(account.siteId)),
-    [statusOf],
+    (account: ManagementAccount) => followSite(account, siteOf.get(account.siteId)),
+    [siteOf],
   );
   const power = useConnectionSwitches(allAccounts, { view: filters.place, implied });
   const { sites, accounts, accountsOf, sharedSiteIds } = ordinarySites(
@@ -197,7 +199,7 @@ export default function SitesPage() {
     (left, right) =>
       Number(right.isPinned) - Number(left.isPinned) ||
       Number(left.accountCount === 0) - Number(right.accountCount === 0) ||
-      (sort === 'custom' ? 0 : (left.totalBalance - right.totalBalance) * (sort === 'balance-asc' ? 1 : -1)) ||
+      (sort === 'custom' ? 0 : ((left.totalBalanceUsd ?? 0) - (right.totalBalanceUsd ?? 0)) * (sort === 'balance-asc' ? 1 : -1)) ||
       byOrder(left, right),
   );
   const inView: Record<View, (site: ManagementSite, linked: readonly ManagementAccount[]) => boolean> = {
@@ -243,9 +245,9 @@ export default function SitesPage() {
     const tellFlipped = siteSwitches.beginBatchNotice(on);
     const { pickedSites, pickedAccounts } = pickedOf(ids);
     const { isOn, blocked } = connectionSwitch;
-    // 站点已经是想要的状态时，把它的连接也改过来，和拨动站点的结果一样。
+    // 普通站点已处于目标状态时，仍对所选连接应用批量操作。授权宿主保留单独的连接开关。
     const rest = pickedSites
-      .filter((site) => !siteSwitches.saving(site) && siteSwitch.isOn(site) === on)
+      .filter((site) => !site.oauthProvider && !siteSwitches.saving(site) && siteSwitch.isOn(site) === on)
       .flatMap(linkedOf)
       .filter((account) => (isOn(account) !== on || power.saving(account)) && !blocked(account, on) && !pickedAccounts.includes(account));
     const [siteResult, accountResult] = await Promise.all([
@@ -282,16 +284,17 @@ export default function SitesPage() {
     const result = await action.run(
       (options) =>
         inTurn(async () => {
-          const kept = pickedSites.length === 0 ? [] : failedItemsOf(commandResult(
-            await api.batchUpdateSites({ ids: pickedSites.map(({ id }) => id), action: 'delete' }, options, 'ordinary'),
-          ));
-          const keptAccounts = pickedAccounts.length === 0 ? [] : failedItemsOf(commandResult(
-            await api.batchUpdateAccounts({ ids: pickedAccounts.map(({ id }) => id), action: 'delete' }, options),
-          ));
+          const deleted = pickedSites.length === 0 ? [] : await api.sites.batch(pickedSites.map(({ id }) => id), 'delete', options);
+          const kept = siteFailures(deleted);
+          const accountsResult = await api.batchUpdateAccounts({ ids: pickedAccounts.map(({ id }) => id), action: 'delete' }, options);
+          const keptAccounts = accountsResult.failedItems;
           return {
             success: true,
             kept: [...kept.map(({ id }) => String(id)), ...keptAccounts.map(({ id }) => connectionKey(Number(id)))],
             failedItems: [
+              ...accountsResult.syncFailures.map(({ id, message }) => ({ name: accounts.find(account => account.id === id)?.displayName, message })),
+              ...deleted.flatMap(item => item.sync === 'failed'
+                ? [{ name: sites.find(site => site.id === item.id)?.name, message: item.syncReason }] : []),
               ...kept.map(({ id, message }) => ({ name: sites.find((site) => site.id === id)?.name, message })),
               ...keptAccounts.map(({ id, message }) => ({
                 name: accounts.find((account) => account.id === id)?.displayName,
@@ -309,8 +312,10 @@ export default function SitesPage() {
   const setSystemProxy = (picked: readonly ManagementSite[], enabled: boolean, drop: (ids: readonly string[]) => void) => {
     void runPicked(action, picked, {
       nameOf: ordinarySiteName,
-      request: (ids, options) =>
-        api.batchUpdateSites({ ids, action: enabled ? 'enableSystemProxy' : 'disableSystemProxy' }, options, 'ordinary'),
+      request: async (ids, options) => {
+        const items = await api.sites.batch(ids, enabled ? 'enableSystemProxy' : 'disableSystemProxy', options);
+        return { successIds: items.filter(item => item.write !== 'failed').map(item => item.id), failedItems: siteFailures(items) };
+      },
       domains: ['sites'],
       message: enabled ? '站点已改用系统代理' : '站点已关闭系统代理',
       drop,
@@ -348,7 +353,7 @@ export default function SitesPage() {
         disabled: locked || action.busy,
         onSelect: () => {
           void action.run(
-            (options) => api.updateManagementSite(site.id, { isPinned: !site.isPinned }, options),
+            (options) => api.patchSite(site.id, { scope: 'ordinary', isPinned: !site.isPinned }, options),
             ['sites'],
             site.isPinned ? '已取消置顶' : '已置顶',
           );
@@ -382,7 +387,7 @@ export default function SitesPage() {
         },
         onSelect: () => {
           void action.run(
-            (options) => inTurn(() => api.deleteSite(site.id, options, 'ordinary')),
+            (options) => inTurn(() => api.sites.remove(site.id, options)),
             CONNECTION_DOMAINS,
             '站点已删除',
           );

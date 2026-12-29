@@ -15,9 +15,9 @@ describe('sites route subscription summary aggregation', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./sites.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes);
   });
 
   beforeEach(async () => {
@@ -38,7 +38,7 @@ describe('sites route subscription summary aggregation', () => {
         username: 'user-a',
         accessToken: 'token-a',
         balance: 10,
-        status: 'active',
+        status: 'active', lastBalanceRefresh: '2026-01-01',
         extraConfig: mergeAccountExtraConfig(null, {
           sub2apiSubscription: buildStoredSub2ApiSubscriptionSummary({
             activeCount: 1,
@@ -60,7 +60,7 @@ describe('sites route subscription summary aggregation', () => {
         username: 'user-b',
         accessToken: 'token-b',
         balance: 5,
-        status: 'active',
+        status: 'active', lastBalanceRefresh: '2026-01-01',
         extraConfig: mergeAccountExtraConfig(null, {
           sub2apiSubscription: buildStoredSub2ApiSubscriptionSummary({
             activeCount: 1,
@@ -86,7 +86,7 @@ describe('sites route subscription summary aggregation', () => {
 
     expect(response.statusCode).toBe(200);
     const body = response.json() as Array<{
-      totalBalance: number;
+      totalBalanceUsd: number;
       subscriptionSummary: {
         activeCount: number;
         totalUsedUsd: number;
@@ -99,7 +99,7 @@ describe('sites route subscription summary aggregation', () => {
     }>;
 
     expect(body).toHaveLength(1);
-    expect(body[0]?.totalBalance).toBe(15);
+    expect(body[0]?.totalBalanceUsd).toBe(15);
     expect(body[0]?.subscriptionSummary).toEqual({
       activeCount: 2,
       totalUsedUsd: 5,

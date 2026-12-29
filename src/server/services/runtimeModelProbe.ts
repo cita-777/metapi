@@ -64,6 +64,7 @@ export async function probeRuntimeModel(input: {
   tokenValue?: string | null;
   signal?: AbortSignal;
   strictBodyCompletion?: boolean;
+  singleAttempt?: boolean;
   beforeRequest?: () => Promise<boolean>;
 }): Promise<RuntimeModelProbeResult> {
   if (input.signal?.aborted) {
@@ -166,6 +167,7 @@ export async function probeRuntimeModel(input: {
           input.site,
           {
             method: 'POST',
+            ...(input.singleAttempt && { redirect: 'error' }),
             headers: requestForFetch.headers,
             body: JSON.stringify(requestForFetch.body),
             signal,
@@ -195,6 +197,8 @@ export async function probeRuntimeModel(input: {
     const result = await executeEndpointFlow({
       siteUrl,
       proxyUrl: channelProxyUrl,
+      // 手动站点探测可能已经在上游产生用量，首字节超时也不能换协议重发。
+      disableCrossProtocolFallback: input.singleAttempt,
       endpointCandidates,
       buildRequest,
       dispatchRequest,

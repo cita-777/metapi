@@ -60,7 +60,7 @@ const CHECKIN_MODES: Record<string, string> = {
   conditional: "条件自动签到",
 };
 
-function parseHeaders(text: string): Record<string, unknown> {
+function parseHeaders(text: string): Record<string, string> {
   let headers: unknown;
   try {
     headers = JSON.parse(text);
@@ -68,7 +68,8 @@ function parseHeaders(text: string): Record<string, unknown> {
     throw new Error("自定义请求头不是有效的 JSON");
   }
   if (!isRecord(headers)) throw new Error("自定义请求头必须是 JSON 对象");
-  return headers;
+  if (Object.values(headers).some(value => typeof value !== 'string')) throw new Error('自定义请求头的值必须是字符串');
+  return headers as Record<string, string>;
 }
 
 /** 放在折叠分组里，展开后才读取预设。 */
@@ -86,7 +87,7 @@ function CheckinFields({
   onPresetChange: (preset: string) => void;
 }) {
   const presets = useDomainResource(["sites"], (signal) =>
-    api.getSiteCheckinPresets(signal),
+    api.listCheckinPresets(signal),
   );
   const { language } = useI18n();
   const detect = useResourceAction();
@@ -173,7 +174,7 @@ function SiteFacts({ site }: { site: ManagementSite }) {
     <Facts>
       {site.status !== "active" && <span className="font-semibold">已停用</span>}
       <span>{connections > 0 ? `${connections} 个连接` : "还没有连接"}</span>
-      {site.totalBalance > 0 && <span>{`余额 ${formatUsd(site.totalBalance)}`}</span>}
+      {site.totalBalanceUsd != null && <span>{`余额 ${formatUsd(site.totalBalanceUsd)}`}</span>}
     </Facts>
   );
 }
@@ -235,12 +236,13 @@ export function SiteEditor({
   const disabledModels = useDomainResource(
     ["sites", "models"],
     async (signal) =>
-      siteId === undefined ? [] : modelNames(await api.getSiteDisabledModels(siteId, { signal })),
+      siteId === undefined ? [] : modelNames(await api.sites.disabledModels(siteId, { signal })),
     { enabled: siteId !== undefined, resourceKey: siteId },
   );
   const [saved, setSaved] = useState<{
     id: number;
     signature: string;
+    externalCheckinUrl: string | null;
   } | null>(null);
   // 新建时平台放在高级设置里自动识别，识别不出来才移到站点地址下面。
   const [undetected, setUndetected] = useState(false);
@@ -275,10 +277,14 @@ export function SiteEditor({
     if (!isValidSiteUrl(url)) throw new Error("地址不正确");
     const name = draft.name.trim() || defaultName;
     if (!name) throw new Error("请填写站点名称");
-    const { urlAutoFilled: _, externalCheckinUrl, ...fields } = draft;
+    const { urlAutoFilled: _, externalCheckinUrl, initializationPresetId, platform, ...fields } = draft;
+    // 未回显的旧链接也会读成 null。只在用户修改或清空时提交，避免改名时覆盖原配置。
+    const checkinUrl = externalCheckinUrl.trim() || null;
+    const previousCheckinUrl = saved ? saved.externalCheckinUrl : value?.externalCheckinUrl;
     const payload = {
       ...fields,
-      ...(showCheckinUrl ? { externalCheckinUrl } : {}),
+      ...(showCheckinUrl && checkinUrl !== previousCheckinUrl ? { externalCheckinUrl: checkinUrl } : {}),
+      platform: platform || undefined,
       url,
       name: value && name === ordinarySiteName(value) ? value.name : name,
       globalWeight: Number(draft.globalWeight || 1),
@@ -287,7 +293,6 @@ export function SiteEditor({
       postRefreshProbeLatencyThresholdMs: Number(
         draft.postRefreshProbeLatencyThresholdMs || 0,
       ),
-      initializationPresetId: draft.initializationPresetId || undefined,
       ...(network.clearProxy
         ? { proxyUrl: null }
         : network.proxyUrl.trim()
@@ -303,8 +308,8 @@ export function SiteEditor({
     if (id === null) {
       try {
         const response = existingId
-          ? await api.updateManagementSite(existingId, payload, options)
-          : await api.addManagementSite(payload, options);
+          ? await api.patchSite(existingId, { ...payload, scope: 'ordinary' }, options)
+          : await api.createSite({ ...payload, initializationPresetId: initializationPresetId || undefined }, options);
         id = savedResourceId(response);
       } catch (error: unknown) {
         if (!existingId && isDuplicateSite(error)) {
@@ -323,11 +328,11 @@ export function SiteEditor({
         return explainSiteError(error);
       }
     }
-    setSaved({ id, signature });
+    setSaved({ id, signature, externalCheckinUrl: checkinUrl });
     if (models) {
       // 新站点还没有连接，没有路由要重新生成。
       if (value) await saveSiteDisabledModels(id, models, options, "ordinary");
-      else commandResult(await api.updateSiteDisabledModels(id, models, options, "ordinary"));
+      else commandResult(await api.sites.replaceDisabledModels(id, models, options, "ordinary"));
     }
     return { success: true, id, name, existing: false };
   };

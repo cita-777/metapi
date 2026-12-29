@@ -28,7 +28,7 @@ import { resolveConnectionLabel, siteBeside } from "../../../../domain/connectio
 import { formatUsd } from "../../../../domain/displayFormat";
 import { resolveProviderLabel } from "../../../../domain/enumLabels";
 import { isRecord } from "../../../../valueHelpers";
-import { parseBatchApiKeys } from "../../../../../shared/apiKeyBatch.js";
+import { buildBatchApiKeyConnectionName, parseBatchApiKeys } from "../../../../../shared/apiKeyBatch.js";
 import { isNewApiAccessToken } from "../../../../../shared/newApiAccessToken.js";
 import { detectSiteInitializationPreset } from "../../../../../shared/siteInitializationPresets.js";
 import { Streak } from "../proxy-logs/Streak";
@@ -71,7 +71,7 @@ type SavedProgress = {
   identity: string;
   credentialSignature: string;
   draftSignature?: string;
-  authorizationState?: string;
+  authorizationSessionId?: string;
   proxy?: string;
   /** 连接已保存，但还没有读到模型。 */
   discoveryPending?: boolean;
@@ -86,16 +86,17 @@ const MODE_HINTS: Record<string, string> = {
 
 // 根据服务器返回的原因，说明如何在当前表单中重试。
 const SITE_REFUSALS = {
-  needsUserId: "这个站点还需要平台用户 ID，请填写后重试",
-  invalidUserId: "平台用户 ID 和凭据不匹配，请核对后重试",
-  shieldBlocked:
+  "needs-user-id": "这个站点还需要平台用户 ID，请填写后重试",
+  "invalid-user-id": "平台用户 ID 和凭据不匹配，请核对后重试",
+  "shield-blocked":
     "站点开启了防护验证，不能用账号凭据连接。请在站点后台创建 API Key，再用 API Key 方式添加。",
 };
 
 function credentialResult(value: unknown): Record<string, unknown> {
   if (isRecord(value)) {
     for (const [flag, message] of Object.entries(SITE_REFUSALS))
-      if (value[flag] === true) throw new Error(message);
+      if (value.reason === flag || value.code === flag || (flag === 'shield-blocked' && value.shieldBlocked === true)) throw new Error(message);
+    if (value.verified === false) throw new Error(value.reason === 'invalid-access-token' ? '访问令牌无效或已过期' : '凭据没有通过验证，请再试一次');
   }
   return commandResult(value);
 }
@@ -235,19 +236,19 @@ export function ConnectionEditor({
   });
   const providers = useDomainResource(
     ["oauth"],
-    (signal) => api.getOAuthProviders({ signal }),
+    (signal) => api.listOAuthProviders({ signal }),
     { enabled: oauthMode },
   );
   const oauthDetail = useDomainResource(
     ["oauth", "accounts"],
     async (signal) => {
-      const page = await api.getManagementOAuthConnections(
+      const page = await api.listOAuthConnections(
         { accountId: value?.id, limit: 1 },
         { signal },
       );
-      return page.items[0] ?? null;
+      return page.items.find(item => item.accountId === value?.id && item.identityRevision === value.identityRevision) ?? null;
     },
-    { resourceKey: value?.id ?? "new", enabled: Boolean(value?.oauthProvider) },
+    { resourceKey: value ? [value.id, value.identityRevision].join("-") : "new", enabled: Boolean(value?.oauthProvider) },
   );
   const [editedModels, setEditedModels] = useState<string[] | null>(null);
   const [authorization, setAuthorization] =
@@ -287,12 +288,15 @@ export function ConnectionEditor({
         (value && detectedPreset?.skipModelValidationOnKeyChange)));
   const manualModels = editedModels ?? preset?.recommendedModels ?? [];
   const keys = apiKeyMode ? parseBatchApiKeys(draft.accessToken) : [];
+  const accessToken = apiKeyMode ? keys[0] ?? "" : draft.accessToken.trim();
   const batch = !value && !saved && keys.length > 1;
   // 普通连接的编号不包含同址的订阅账号。
   const linked = selectedSite ? selectedSite.accountCount - (selectedSite.oauthAccountCount ?? 0) : 0;
-  const defaultName = !value && !saved && (apiKeyMode || managed) && selectedSite
-    ? ordinarySiteName(selectedSite) + (linked > 0 && !batch ? ` #${linked + 1}` : "")
+  const defaultBaseName = !value && !saved && (apiKeyMode || managed) && selectedSite
+    ? ordinarySiteName(selectedSite)
     : "";
+  // 批量按本次输入顺序从 #1 开始，单条接着已有连接编号。
+  const defaultName = batch ? defaultBaseName : buildBatchApiKeyConnectionName(defaultBaseName, linked, linked + 1);
   // 单独的代理优先于系统代理，改用系统代理时要一起清掉。
   const useSystemProxy =
     oauthMode &&
@@ -327,7 +331,7 @@ export function ConnectionEditor({
     draft.provider,
   ]);
   const credentialSignature = JSON.stringify([
-    draft.accessToken,
+    apiKeyMode ? accessToken : draft.accessToken,
     draft.platformUserId,
     draft.refreshToken,
     draft.tokenExpiresAt,
@@ -371,7 +375,7 @@ export function ConnectionEditor({
   }
   /** 站点要求平台用户 ID 时，把这一项从高级设置移到凭据下面。 */
   const checkCredential = (result: unknown) => {
-    if (isRecord(result) && (result.needsUserId || result.invalidUserId))
+    if (isRecord(result) && ["needs-user-id", "invalid-user-id"].includes(String(result.reason ?? result.code)))
       setUserIdRequired(true);
     return credentialResult(result);
   };
@@ -386,7 +390,7 @@ export function ConnectionEditor({
     const snapshot = JSON.stringify({ draft, siteId, manualModels });
     if (
       saved?.signature === snapshot &&
-      (!authorization || authorization.state === saved.authorizationState)
+      (!authorization || authorization.sessionId === saved.authorizationSessionId)
     )
       return saved.result ?? { success: true, id: saved.id };
     const draftSignature = JSON.stringify(draft);
@@ -402,7 +406,7 @@ export function ConnectionEditor({
       isPinned: draft.isPinned,
       sortOrder: draft.sortOrder,
       unitCost: draft.unitCost === "" ? null : Number(draft.unitCost),
-      ...(draft.status === "expired" ? {} : { status: draft.status }),
+      ...(draft.status === "expired" ? {} : { status: draft.status === "active" ? "active" as const : "disabled" as const }),
       checkinEnabled: !managed && draft.checkin && !apiKeyMode && draft.mode !== "oauth",
     };
     // 服务器没有在这次保存里读取模型时补上这一步，否则启用后仍是 0 个模型。
@@ -426,13 +430,14 @@ export function ConnectionEditor({
       if (identityChanged && !authorization?.prepared)
         throw new Error("请先完成目标 OAuth 授权");
       const newAuthorization =
-        authorization && authorization.state !== saved?.authorizationState
+        authorization && authorization.sessionId !== saved?.authorizationSessionId
           ? authorization
           : null;
       const committed = newAuthorization?.prepared
-        ? await api.commitOAuthIdentity(newAuthorization.state, options)
+        ? await api.commitOAuthIdentity(newAuthorization.sessionId, options)
         : undefined;
       const id = currentAccountId ?? authorization?.accountId;
+      if (committed && committed.resourceId !== id) throw new Error("授权结果与当前连接不一致，请重新授权");
       if (!id) throw new Error("OAuth 未返回连接 ID");
       if (authorization && authorization.accountId !== id)
         throw new Error("授权结果与当前连接不一致，请重新授权");
@@ -447,7 +452,7 @@ export function ConnectionEditor({
         ),
         identity,
         credentialSignature,
-        authorizationState: authorization?.state ?? saved?.authorizationState,
+        authorizationSessionId: authorization?.sessionId ?? saved?.authorizationSessionId,
         // 新授权先以停用状态保存，更换身份也不读取模型；重新授权时服务器已经读过。
         discoveryPending: Boolean(
           saved?.discoveryPending ||
@@ -462,7 +467,7 @@ export function ConnectionEditor({
           ? { identityRevision: committedState.revision }
           : await api.updateManagementAccount(
               id,
-              { ...metadata, expectedIdentityRevision: committedState.revision },
+              { ...metadata, expectedIdentityRevision: requireIdentityRevision(committedState.revision) },
               options,
             );
       const revision = requireIdentityRevision(
@@ -472,10 +477,12 @@ export function ConnectionEditor({
       setSaved(configured);
       if (
         oauthProxyChange !== undefined &&
+        // 新建和重绑已随本次授权保存代理。只有单独编辑或显式更换身份还需应用设置。
+        (!newAuthorization || newAuthorization.prepared) &&
         (saved?.proxy !== JSON.stringify(oauthProxyChange) || newAuthorization)
       )
         commandResult(
-          await api.updateOAuthConnectionProxy(id, oauthProxyChange, options),
+          await api.updateOAuthConnectionProxy(id, { ...oauthProxyChange, expectedIdentityRevision: revision }, options),
         );
       setSaved({
         ...configured,
@@ -491,11 +498,11 @@ export function ConnectionEditor({
       throw new Error("请填写用户名和密码");
     if (!managed && apiKeyMode && keys.some(isNewApiAccessToken))
       throw new Error("这是站点级访问令牌，不是 API Key");
-    const accessToken = draft.accessToken.trim();
     if (draft.mode !== "password" && !accessToken) {
       if (identityChanged)
         throw new Error("更换站点或连接方式后，请填写新的凭据");
-      if (!currentAccountId)
+      // 编辑时留空沿用原凭据。只输入分隔符时要提示补填 Key。
+      if (!currentAccountId || draft.accessToken.trim())
         throw new Error(
           apiKeyMode ? "请填写 API Key" : managed ? "请填写管理 Key" : "请填写访问令牌或 Cookie",
         );
@@ -520,11 +527,9 @@ export function ConnectionEditor({
     const explainRefusal = async (error: unknown): Promise<never> => {
       if (apiKeyMode || !(error instanceof ApiError) || !isRecord(error.payload)) throw error;
       const payload = error.payload;
-      if (Object.keys(SITE_REFUSALS).some((flag) => payload[flag] === true)) checkCredential(payload);
-      // 兼容只返回通用验证失败标记的旧版添加接口。
-      if (currentAccountId || payload.requiresVerification !== true) throw error;
-      checkCredential(await api.verifyToken(credential, options));
-      throw new Error("凭据没有通过验证，请再试一次");
+      if (typeof payload.code === "string" && payload.code in SITE_REFUSALS) checkCredential(payload);
+      if (isRecord(payload.error) && isRecord(payload.error.data)) checkCredential({ code: payload.error.data.reason });
+      throw error;
     };
 
     if (currentAccountId) {
@@ -573,7 +578,7 @@ export function ConnectionEditor({
         saved?.draftSignature !== draftSignature
       ) {
         checkCredential(
-          await api.verifyToken(
+          await api.verifyAccount(
             // 没改代理时不提交，由服务器沿用连接保存的代理。
             { ...credential, accountId: currentAccountId, proxyUrl: proxyChange },
             options,
@@ -584,7 +589,7 @@ export function ConnectionEditor({
         draft.mode === "password" && credentialsChanged
           ? checkCredential(
               await api.loginManagementAccount(
-                { accountId: currentAccountId, ...login, ...metadata },
+                { accountId: currentAccountId, ...login, ...metadata, expectedIdentityRevision: revision, proxyUrl: proxyChange },
                 options,
               ),
             )
@@ -592,7 +597,7 @@ export function ConnectionEditor({
       const updated: Record<string, unknown> = loggedIn
         ? {
             coverageRefresh: loggedIn.coverageRefresh,
-            identityRevision: commandResult(loggedIn.account).identityRevision,
+            identityRevision: loggedIn.identityRevision, initialization: loggedIn.initialization,
           }
         : saved?.draftSignature === draftSignature && !identityCommit
           ? { identityRevision: revision }
@@ -616,7 +621,7 @@ export function ConnectionEditor({
                   (credentialsChanged || identityCommit)
                     ? {
                         refreshToken: draft.refreshToken,
-                        tokenExpiresAt: draft.tokenExpiresAt || undefined,
+                        tokenExpiresAt: Number(draft.tokenExpiresAt) || undefined,
                       }
                     : {}),
                 },
@@ -625,14 +630,14 @@ export function ConnectionEditor({
             );
       // 代理等设置先保存，站点验证新凭据时才会用上。
       if (rebindsUserId && !loggedIn) {
-        const rebound = await api.rebindManagementAccountSession(
+        const rebound = await api.replaceAccountSession(
           currentAccountId,
           {
             accessToken,
             platformUserId: Number(draft.platformUserId),
-            status: draft.status === "disabled" ? "disabled" : undefined,
+            status: draft.status === "disabled" ? "disabled" : "active",
             refreshToken: draft.refreshToken || undefined,
-            tokenExpiresAt: draft.tokenExpiresAt || undefined,
+            tokenExpiresAt: Number(draft.tokenExpiresAt) || undefined,
             expectedIdentityRevision: requireIdentityRevision(
               updated.identityRevision,
             ),
@@ -640,6 +645,7 @@ export function ConnectionEditor({
           options,
         ).catch(explainRefusal);
         updated.identityRevision = rebound.identityRevision;
+        updated.initialization = rebound.initialization;
       }
       const { coverageRefresh } = updated;
       const progress: SavedProgress = {
@@ -673,32 +679,50 @@ export function ConnectionEditor({
         progress.discoveryPending === true,
         {
           ...progress.result,
+          ...(updated.initialization !== undefined && { initialization: updated.initialization }),
           ...(coverageRefresh === undefined ? {} : { coverageRefresh }),
         },
       );
     }
 
+    const create = (key: string, label?: string) => {
+      return api.createAccount({
+        ...credential,
+        ...metadata,
+        accessToken: key,
+        ...(label && { username: label, displayName: label }),
+        ...(managed && !apiKeyMode ? {
+          autoCreateModelKey: draft.autoCreateModelKey,
+          ...(draft.autoCreateModelKey ? modelKeyCreation(draft.limitUsd) : {}),
+        } : {}),
+        ...(skipModelFetch ? { skipModelFetch } : {}),
+        refreshToken: draft.refreshToken || undefined,
+        tokenExpiresAt: Number(draft.tokenExpiresAt) || undefined,
+      }, options);
+    };
+    const createMany = async () => {
+      const items: Record<string, unknown>[] = [];
+      for (const [index, key] of keys.entries()) {
+        try {
+          const username = buildBatchApiKeyConnectionName(submittedName, index, keys.length);
+          const saved = await create(key, username);
+          items.push({ index, status: 'created', id: saved.accountId, username, initialization: saved.initialization });
+        } catch (error) {
+          if (options.signal?.aborted) throw error;
+          const confirmed = error instanceof ApiError && error.status !== 408;
+          items.push({ index: confirmed ? index : undefined, status: 'failed', message: error instanceof Error ? error.message : '操作失败' });
+          if (!confirmed) {
+            for (let next = index + 1; next < keys.length; next++) items.push({ status: 'failed', index: next, message: '尚未提交' });
+            break;
+          }
+        }
+      }
+      return { batch: true, items, createdCount: items.filter(item => item.status === 'created').length };
+    };
     const result = checkCredential(
       draft.mode === "password"
         ? await api.loginManagementAccount({ ...login, ...metadata }, options)
-        : await api
-            .addManagementAccount(
-              {
-                ...credential,
-                ...metadata,
-                ...(managed && !apiKeyMode ? {
-                  autoCreateModelKey: draft.autoCreateModelKey,
-                  ...(draft.autoCreateModelKey ? modelKeyCreation(draft.limitUsd) : {}),
-                } : {}),
-                // 批量添加时由服务器按“名称 #1”编号，不能让每条都用同一个显示名。
-                ...(batch ? { displayName: undefined, accessTokens: keys } : {}),
-                ...(skipModelFetch ? { skipModelFetch } : {}),
-                refreshToken: draft.refreshToken || undefined,
-                tokenExpiresAt: draft.tokenExpiresAt || undefined,
-              },
-              options,
-            )
-            .catch(explainRefusal),
+        : batch ? await createMany() : await create(accessToken).catch(explainRefusal),
     );
     if (result.batch === true) {
       const items = Array.isArray(result.items)
@@ -737,10 +761,8 @@ export function ConnectionEditor({
         }
       return { ...result, items };
     }
-    const created =
-      draft.mode === "password" ? commandResult(result.account) : result;
     const progress: SavedProgress = {
-      id: savedResourceId(created),
+      id: savedResourceId({ id: result.accountId }),
       signature: "",
       identity,
       credentialSignature,
@@ -749,7 +771,7 @@ export function ConnectionEditor({
     setSaved(progress);
     const configured = {
       ...progress,
-      revision: requireIdentityRevision(created.identityRevision),
+      revision: requireIdentityRevision(result.identityRevision),
       result,
     };
     setSaved(configured);
@@ -970,10 +992,10 @@ export function ConnectionEditor({
         </Field>
       )}
       <OAuthAuthorization
-        key={`${signature}:${draft.projectId}`}
+        key={`${signature}:${draft.projectId}:${value?.id}:${value?.identityRevision}`}
         provider={provider?.provider ?? ""}
         projectId={draft.projectId}
-        proxyUrl={proxyUrl}
+        proxyUrl={draft.clearProxy ? null : proxyUrl}
         useSystemProxy={draft.useSystemProxy}
         identityChange={
           currentAccountId &&
@@ -987,9 +1009,11 @@ export function ConnectionEditor({
             : undefined
         }
         rebindAccountId={!identityChanged ? currentAccountId : undefined}
+        expectedIdentityRevision={currentRevision}
         completedMessage={
           currentAccountId ? undefined : "授权已完成，点“添加连接”启用"
         }
+        onReset={() => setAuthorization(null)}
         onAuthorized={onAuthorized}
       />
     </>

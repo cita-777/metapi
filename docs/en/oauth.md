@@ -55,26 +55,15 @@ Go to “OAuth accounts” in the left-hand menu and wait for the provider list 
 
 ### Step 2: Click the provider you want to connect {#步骤-2-点击要连接的-provider}
 
-The page starts an OAuth session for the provider and opens an authorization window.
-
-Metapi also displays:
-
-- Authorization link
-- Local callback port
-- Wait time for manual submission
-- If you’re accessing it remotely, an SSH tunnel command template
+Start authorization, then open the link shown in the connection editor. Remote installations also offer an SSH tunnel command.
 
 ### Step 3: Complete authorization on the provider’s page {#步骤-3-在-provider-页面完成授权}
 
-After authorization is complete, Metapi polls the status of the current session:
-
-- `pending`: Waiting for callback
-- `success`: Authorization successful
-- `error`: Authorization failed; check the browser callback or network and try again
+Keep the editor open. The admin UI receives authenticated updates and checks session status if the connection drops. The browser callback page only shows the outcome. Confirm any pending identity change in the editor.
 
 ### Step 4: Manually submit the callback URL if needed {#步骤-4-必要时手动回填-callback-url}
 
-If the popup already shows a callback address similar to `...?code=...&state=...`, but the Metapi page hasn’t reported success:
+If the popup shows a callback URL such as `...?code=...&state=...`, the automatic callback did not reach Metapi, and Metapi is still waiting for this authorization, follow these steps.
 
 1. Copy the final callback URL from the browser
 2. Return to “OAuth accounts”
@@ -112,15 +101,15 @@ To handle OAuth with scripts, use these endpoints:
 
 | Endpoint | Purpose |
 |------|------|
-| `GET /api/oauth/providers` | Get the list of currently available providers |
-| `POST /api/oauth/providers/:provider/start` | Start the OAuth flow |
-| `GET /api/oauth/sessions/:state` | Poll the session status |
-| `POST /api/oauth/sessions/:state/manual-callback` | Manually submit the callback URL |
-| `GET /api/oauth/connections` | List existing connections |
-| `POST /api/oauth/connections/:accountId/rebind` | Relink an existing OAuth connection |
-| `DELETE /api/oauth/connections/:accountId` | Delete an OAuth connection |
+| `GET /api/oauth/providers` | List providers |
+| `POST /api/oauth/providers/{provider}/sessions` | Start authorization |
+| `GET /api/oauth/sessions/{sessionId}` | Check the result using the non-secret session ID |
+| `POST /api/oauth/sessions/{sessionId}/callbacks` | Submit the full callback URL |
+| `GET /api/oauth/connections` | Check account identity, status and revision |
+| `POST /api/oauth/connections/{accountId}/sessions` | Reauthorize the same identity with its expected revision |
+| `DELETE /api/oauth/connections/{accountId}` | Delete the verified identity at its expected revision |
 
-For script examples, see [Management API](/management-api).
+See the [Management API](/management-api) for examples. If refreshed credentials were saved after an incomplete authorization, verify the identity and status in the connections list. Review the existing connection before starting another authorization.
 
 ---
 
@@ -141,6 +130,16 @@ First suspect a broken callback path:
 1. If you’re using a remote server, first set up an SSH tunnel as prompted on the page
 2. If setting up a tunnel isn’t convenient, use manual callback entry instead
 3. If the provider page doesn’t end up with the `code` / `state` parameters, authorization itself hasn’t succeeded
+
+### How do I continue after Codex authorization fails or Metapi restarts? {#codex-授权失败或服务重启后-如何继续}
+
+In 2.x, authorization sessions and recovery information are temporary. Restarting Metapi invalidates the old callback URL. Saved connections remain in “OAuth accounts”. The browser callback page omits connection details, so return to the admin UI to check the result.
+
+1. Refresh “OAuth accounts” and verify the provider, account, and workspace. A connection number can now refer to a different identity. If you cannot verify the identity, leave the connection unchanged.
+2. If the connection you just added is still under “Disabled”, open the editor. Turn on “Enable connection” and save only if you intend to use it. You can leave a deliberately disabled connection off.
+3. Check the models after saving. If the list is empty, click “Reload” under “Models”. If the credentials have expired, reauthorize the existing connection. You do not need to add it again.
+
+Scripts can read the current connections with `GET /api/oauth/connections`. If the session returned `recovery`, compare `accountId` and `identityRevision` and verify the actual account and workspace. Use the editor in the admin UI to enable the connection. On HTTP 409, refresh the list and verify the identity and status again. Never retry automatically.
 
 ### Does an OAuth connection require a system proxy? {#oauth-连接需要系统代理吗}
 

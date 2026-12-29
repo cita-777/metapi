@@ -1,4 +1,5 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { externalCheckinUrlSchema } from '../../shared/adminAccountSchemas.js';
 import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
@@ -12,10 +13,24 @@ import { getSiteConnectionModes } from '../../shared/siteConnectionModes.js';
 type SiteProjectionInput = Omit<typeof schema.sites.$inferSelect, 'checkinDetection'> & {
   checkinDetection: CheckinDetection | null;
   apiEndpoints: Array<typeof schema.siteApiEndpoints.$inferSelect>;
-  totalBalance: number;
+  totalBalanceUsd: number | null;
+  subscriptionSummary: ManagementSite['subscriptionSummary'];
   accountCount: number;
   oauthAccountCount?: number;
 };
+
+// 老版本允许在地址中保存认证信息。读取时只公开请求所需的源和路径，不改动存量配置。
+export function publicSiteUrl(value: string) {
+  const url = new URL(value);
+  return url.username || url.password || url.search || url.hash ? url.origin + url.pathname : value;
+}
+
+// 无法安全公开的旧链接不显示，避免截断后把用户带到另一个页面。
+export function publicCheckinUrl(value: string | null) {
+  if (!value) return null;
+  const result = externalCheckinUrlSchema.safeParse(value);
+  return result.success ? new URL(result.data).href : null;
+}
 
 export function projectManagementSite(site: SiteProjectionInput): ManagementSite {
   const provider = findOauthProviderForSite(site);
@@ -25,15 +40,15 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
     oauthAccountCount: site.oauthAccountCount ?? 0,
     id: site.id,
     name: site.name,
-    url: site.url,
+    url: publicSiteUrl(site.url),
     platform: normalizePlatformAlias(site.platform),
-    status: site.status,
+    status: site.status === 'active' ? 'active' : 'disabled',
     isPinned: site.isPinned === true,
     sortOrder: site.sortOrder ?? 0,
     globalWeight: site.globalWeight ?? 1,
     maxConcurrency: site.maxConcurrency,
     useSystemProxy: site.useSystemProxy === true,
-    externalCheckinUrl: site.externalCheckinUrl,
+    externalCheckinUrl: publicCheckinUrl(site.externalCheckinUrl),
     checkinPreset: site.checkinPreset,
     checkinDetection: site.checkinDetection,
     customHeadersOverrideRequestHeaders: site.customHeadersOverrideRequestHeaders === true,
@@ -43,9 +58,10 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
     postRefreshProbeScope: site.postRefreshProbeScope === 'all' ? 'all' : 'single',
     postRefreshProbeLatencyThresholdMs: site.postRefreshProbeLatencyThresholdMs ?? 0,
     apiEndpoints: site.apiEndpoints.map((endpoint) => ({
-      id: endpoint.id, url: endpoint.url, enabled: endpoint.enabled !== false, sortOrder: endpoint.sortOrder ?? 0,
+      id: endpoint.id, url: publicSiteUrl(endpoint.url), enabled: endpoint.enabled !== false, sortOrder: endpoint.sortOrder ?? 0,
     })),
-    totalBalance: site.totalBalance,
+    totalBalanceUsd: site.totalBalanceUsd,
+    subscriptionSummary: site.subscriptionSummary,
     accountCount: site.accountCount,
     hasProxy: Boolean(site.proxyUrl),
     hasCustomHeaders: Boolean(site.customHeaders),
@@ -82,13 +98,12 @@ export function projectManagementAccount(account: AccountOverviewRow): Managemen
     oauthProvider: getOauthProvider(account) ?? null,
     checkinEnabled: account.checkinEnabled === true,
     balance: account.capabilities.canRefreshBalance && account.lastBalanceRefresh ? account.balance : null,
-    ...(account.balanceConversion && { balanceConversion: account.balanceConversion }),
     ...('hasModelKey' in account ? { hasModelKey: Boolean(account.hasModelKey), balanceUsed: account.lastBalanceRefresh ? account.balanceUsed : null } : {}),
     modelCount: account.modelCount,
     lastBalanceRefresh: account.lastBalanceRefresh,
     capabilities: account.capabilities,
     runtimeHealth: { state: account.runtimeHealth.state, reason: account.runtimeHealth.reason, checkedAt: account.runtimeHealth.checkedAt },
-    site: { id: account.site.id, name: account.site.name, url: account.site.url, platform: normalizePlatformAlias(account.site.platform), status: account.site.status },
+    site: { id: account.site.id, name: account.site.name, url: publicSiteUrl(account.site.url), platform: normalizePlatformAlias(account.site.platform), status: account.site.status },
     hasProxy: Boolean(getProxyUrlFromExtraConfig(account.extraConfig)),
     platformUserId: getPlatformUserIdFromExtraConfig(account.extraConfig) ?? null,
   };

@@ -1,4 +1,7 @@
+import { accountIdSchema } from '../../../../shared/accountOperations.js';
+import { adminAccountSchemas } from '../../../../shared/adminAccountSchemas.js';
 import { http, HttpResponse } from 'msw';
+import { siteIdSchema } from '../../../../shared/siteOperations.js';
 import { backgroundTaskEventSchema, backgroundTaskWatchSchema } from '../../../../shared/backgroundTaskEvents.js';
 import { parseDistinctBatchIds } from '../../../../shared/numbers.js';
 import {
@@ -36,7 +39,17 @@ function scopeOf(request: Request): DemoScope {
 
 const paramsOf = (request: Request) => new URL(request.url).searchParams;
 const idOf = (value: unknown) => toPositiveInteger(Number(value)) ?? 0;
+const invalidSiteRequest = () => HttpResponse.json({ code: 'BAD_REQUEST', message: '请求参数无效' }, { status: 400 });
 const notFound = (message: string) => HttpResponse.json({ message }, { status: 404 });
+
+// 和管理 HTTP 一样只接受单值布尔或十进制整数，具体字段与范围交给各操作的 schema。
+function accountQuery(request: Request) {
+  const params = paramsOf(request);
+  if (new Set(params.keys()).size !== params.size) return null;
+  return Object.fromEntries(Array.from(params, ([key, value]) => [
+    key, value === 'true' || value === 'false' ? value === 'true' : /^(?:0|[1-9]\d*)$/.test(value) ? Number(value) : value,
+  ]));
+}
 
 // 密钥批量操作只在当前演示会话的副本上模拟，其他写入仍然拒绝。
 export function createDemoHandlers(dataset: DemoDataset, origin: string, { live = false } = {}) {
@@ -50,7 +63,16 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
   let decisionNumber = 0;
   const accountOf = (id: unknown) => dataset.accounts.find(item => item.id === idOf(id));
   // 站点与连接一一对应，编号相同。
-  const siteModels = (id: unknown) => dataset.accountModels(idOf(id));
+  const siteModels = (request: Request, available: boolean) => {
+    let raw: unknown;
+    try { raw = JSON.parse(paramsOf(request).get('input') ?? 'null'); } catch { return invalidSiteRequest(); }
+    const input = siteIdSchema.safeParse(raw);
+    if (!input.success) return invalidSiteRequest();
+    const site = dataset.accountModels(input.data.id);
+    if (!site) return notFound('站点不存在');
+    const models = available ? site.models.map(model => model.name) : [];
+    return HttpResponse.json({ result: { data: { siteId: site.siteId, models } } });
+  };
   let copy: { generation: number; items: ReturnType<DemoDataset['keys']> } | undefined;
   const keys = () => {
     const { generation } = getAuthSession();
@@ -75,26 +97,45 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
     http.get(at('/healthz'), () => HttpResponse.json(health)),
     http.get(at('/api/monitor/config'), () => HttpResponse.json(monitorConfig)),
 
-    http.get(at('/api/sites'), () => HttpResponse.json(dataset.sites)),
-    http.get(at('/api/sites/checkin-presets'), () => HttpResponse.json(checkinPresets)),
-    http.get(at('/api/sites/:id/disabled-models'), ({ params }) => {
-      const site = siteModels(params.id);
-      return site ? HttpResponse.json({ siteId: site.siteId, models: [] }) : notFound('站点不存在');
+    http.get(at('/api/sites'), ({ request }) =>
+      paramsOf(request).size ? invalidSiteRequest() : HttpResponse.json(dataset.sites)),
+    http.get(at('/api/sites/:id'), ({ request, params }) => {
+      if (paramsOf(request).size || !/^[1-9]\d*$/.test(String(params.id))) return invalidSiteRequest();
+      const site = dataset.sites.find(item => item.id === idOf(params.id));
+      return site ? HttpResponse.json(site) : HttpResponse.json({ code: 'SITE_NOT_FOUND', message: '站点不存在' }, { status: 404 });
     }),
-    // GET 探测也会向上游发请求并改动禁用模型，和其他写操作一样拒绝。
-    http.get(at('/api/sites/:id/probe-stream'), () => HttpResponse.json({ message: DEMO_READ_ONLY_MESSAGE }, { status: 405 })),
-    http.get(at('/api/sites/:id/available-models'), ({ params }) => {
-      const site = siteModels(params.id);
-      return site ? HttpResponse.json({ siteId: site.siteId, models: site.models.map(model => model.name) }) : notFound('站点不存在');
+    http.get(at('/api/checkin-presets'), ({ request }) =>
+      paramsOf(request).size ? invalidSiteRequest() : HttpResponse.json(checkinPresets)),
+    http.get(at('/api/trpc/sites.disabledModels'), ({ request }) => siteModels(request, false)),
+    http.get(at('/api/trpc/sites.availableModels'), ({ request }) => siteModels(request, true)),
+    http.get(at('/api/accounts'), ({ request }) => {
+      const parsed = adminAccountSchemas.listAccounts.query.safeParse(accountQuery(request));
+      if (!parsed.success) return invalidSiteRequest();
+      const accounts = dataset.accounts.filter(account => parsed.data.includeOauth !== false || !account.oauthProvider);
+      return HttpResponse.json(adminAccountSchemas.listAccounts.response.parse({
+        generatedAt,
+        accounts: accounts.map(({ balance, balanceUsed, balanceConversion: _conversion, ...row }) =>
+          ({ ...row, balanceUsd: balance, balanceUsedUsd: balanceUsed ?? null, todaySpendUsd: null })),
+        sites: dataset.sites.map(({ id, name, url, platform, status, oauthAccountCount }) =>
+          ({ id, name, url, platform, status, oauthAccountCount })),
+      }));
     }),
-    http.get(at('/api/accounts'), () => HttpResponse.json({ generatedAt, accounts: dataset.accounts })),
-    http.get(at('/api/accounts/:id/models'), ({ params }) => {
-      const models = dataset.accountModels(idOf(params.id));
-      return models ? HttpResponse.json(models) : notFound('连接不存在');
+    http.get(at('/api/trpc/accounts.balanceConversions'), () => HttpResponse.json({ result: { data: [] } })),
+    http.get(at('/api/trpc/accounts.models'), ({ request }) => {
+      let raw: unknown;
+      try { raw = JSON.parse(paramsOf(request).get('input') ?? 'null'); } catch { return invalidSiteRequest(); }
+      const input = accountIdSchema.safeParse(raw);
+      if (!input.success) return invalidSiteRequest();
+      const models = dataset.accountModels(input.data.id);
+      return models ? HttpResponse.json({ result: { data: models } }) : notFound('连接不存在');
     }),
-    http.get(at('/api/oauth/providers'), () => HttpResponse.json(oauthProviders)),
-    http.get(at('/api/oauth/connections'), ({ request }) =>
-      HttpResponse.json(listOauthConnections(dataset.oauthConnections, paramsOf(request)))),
+    http.get(at('/api/oauth/providers'), ({ request }) => paramsOf(request).size
+      ? invalidSiteRequest() : HttpResponse.json(adminAccountSchemas.listOAuthProviders.response.parse(oauthProviders))),
+    http.get(at('/api/oauth/connections'), ({ request }) => {
+      const parsed = adminAccountSchemas.listOAuthConnections.query.safeParse(accountQuery(request));
+      if (!parsed.success) return invalidSiteRequest();
+      return HttpResponse.json(adminAccountSchemas.listOAuthConnections.response.parse(listOauthConnections(dataset.oauthConnections, parsed.data)));
+    }),
 
     http.get(at('/api/account-tokens'), ({ request }) => {
       const accountId = paramsOf(request).get('accountId');

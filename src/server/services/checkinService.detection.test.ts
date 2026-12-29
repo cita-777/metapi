@@ -37,7 +37,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     database = await migrateTestDb();
     ({ checkinAccount } = await import('./checkinService.js'));
     catalogue = await import('./checkinPresets/catalogue.js');
-    app = await createRouteApp((await import('../routes/api/sites.js')).sitesRoutes);
+    app = await createRouteApp((await import('../routes/api/adminHttp.js')).adminHttpRoutes);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('localhost server unavailable');
@@ -69,7 +69,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const site = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
     return site.checkinDetection ? JSON.parse(site.checkinDetection) : null;
   }
-  function detect(id: number) { return app.inject({ method: 'POST', url: `/api/sites/${id}/checkin-detect` }); }
+  function detect(id: number) { return app.inject({ method: 'POST', url: `/api/sites/${id}/checkin-detections` }); }
   function expectProbes() {
     expect(requests.map(({ method, path }) => [method, path])).toEqual(paths.map((path) => ['GET', `/panel${path}`]));
     expect(requests.every(({ auth, custom }) => auth === 'Bearer fixture-session' && custom === 'configured')).toBe(true);
@@ -183,12 +183,12 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   it('clears stale detection on identity changes but preserves it for unrelated edits', async () => {
     const { site } = await seed();
     await detect(site.id);
-    await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { name: '改名' } });
+    await app.inject({ method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', name: '改名' } });
     expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
-    await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { url: `${baseUrl}/changed` } });
+    await app.inject({ method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', url: `${baseUrl}/changed` } });
     expect(await stored(site.id)).toBeNull();
     await detect(site.id);
-    await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { platform: 'new-api' } });
+    await app.inject({ method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', platform: 'new-api' } });
     expect(await stored(site.id)).toBeNull();
   });
   it('uses the first active session account, excluding API-key-only and empty-token accounts', async () => {
@@ -290,7 +290,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const running = checkinAccount(account.id);
     await firstRequest;
     expect(requests).toHaveLength(1);
-    expect((await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { url: `${baseUrl}/new` } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', url: `${baseUrl}/new` } })).statusCode).toBe(200);
     release();
     expect((await running).status).toBe('skipped');
     expectProbes();
@@ -346,7 +346,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const run = checkinAccount(account.id);
     await waiting;
     try {
-      const edited = await app.inject({ method: 'PUT', url: `/api/sites/${site.id}`, payload: { checkinPreset: 'none' } });
+      const edited = await app.inject({ method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', checkinPreset: 'none' } });
       expect(edited.statusCode).toBe(200);
     } finally { release(); }
     expect(await run).toMatchObject({ status: 'skipped' });
@@ -381,21 +381,21 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   });
   it('rejects absent, invalid, disabled and unsupported sites without probing', async () => {
     expect((await detect(999999)).statusCode).toBe(404);
-    expect((await app.inject({ method: 'POST', url: '/api/sites/no/checkin-detect' })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/sites/no/checkin-detections' })).statusCode).toBe(400);
     const { site } = await seed();
     await database.db.update(database.schema.sites).set({ status: 'disabled' }).where(eq(database.schema.sites.id, site.id)).run();
-    expect((await detect(site.id)).statusCode).toBe(400);
+    expect((await detect(site.id)).statusCode).toBe(422);
     await database.db.update(database.schema.sites).set({ status: 'active', platform: 'new-api' }).where(eq(database.schema.sites.id, site.id)).run();
-    expect((await detect(site.id)).statusCode).toBe(400);
+    expect((await detect(site.id)).statusCode).toBe(422);
     expect(requests).toEqual([]);
   });
   it('retains a configured prefix for automatic detection through create and update routes', async () => {
     const origin = new URL(baseUrl).origin;
     const created = await app.inject({ method: 'POST', url: '/api/sites', payload: { name: '自动检测前缀', url: `${origin}/panel/`, platform: 'sub2api' } });
-    expect(created.statusCode).toBe(200);
-    expect(created.json().url).toBe(`${origin}/panel`);
-    const updated = await app.inject({ method: 'PUT', url: `/api/sites/${created.json().id}`, payload: { url: `${origin}/portal/` } });
-    expect(updated.json().url).toBe(`${origin}/portal`);
+    expect(created.statusCode).toBe(201);
+    expect((await app.inject('/api/sites/' + created.json().id)).json().url).toBe(`${origin}/panel`);
+    const updated = await app.inject({ method: 'PATCH', url: `/api/sites/${created.json().id}`, payload: { scope: 'ordinary', url: `${origin}/portal/` } });
+    expect((await app.inject('/api/sites/' + updated.json().id)).json().url).toBe(`${origin}/portal`);
   });
 
   it('keeps management account selection deterministic while another account is probing', async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { accountBatch } from '@/testing/records';
 import { taskReply } from '../../../test-utils/taskEvents';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -457,10 +458,10 @@ describe('站点与连接', () => {
     const saved = { accounts, refuse: false };
     serve({
       'GET /api/accounts': () => ({ accounts: saved.accounts }),
-      'PUT /api/accounts/:id': ({ params, body }: { params: Record<string, string>; body: object }) => {
+      'POST /api/trpc/accounts.batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
         if (saved.refuse) return reply(500, { message: '数据库正忙' });
-        saved.accounts = saved.accounts.map((item) => (item.id === Number(params.id) ? { ...item, ...body } : item));
-        return { success: true, id: Number(params.id) };
+        saved.accounts = saved.accounts.map((item) => ids.includes(item.id) ? { ...item, status: action === 'enable' ? 'active' : 'disabled' } : item);
+        return accountBatch(ids);
       },
     });
     return saved;
@@ -474,7 +475,7 @@ describe('站点与连接', () => {
     await card('站点与连接');
     fireEvent.click(power('主力'));
     expect(power('主力').getAttribute('aria-checked')).toBe('false');
-    await waitFor(() => expect(server.requests('PUT /api/accounts/:id')[0]?.body).toEqual({ status: 'disabled' }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [1], action: 'disable' }));
     await waitFor(() => expect(server.requests('GET /api/accounts').length).toBeGreaterThan(1));
     expect(power('主力').getAttribute('aria-checked')).toBe('false');
     expect(power('备用').getAttribute('aria-checked')).toBe('true');
@@ -545,15 +546,15 @@ describe('站点与连接', () => {
           account({ id: 3, siteId: 3, site: { ...account().site, id: 3, name: '丙站' }, status: 'disabled' }),
         ],
       },
-      'POST /api/sites/1/probe-now': {
-        success: true,
+      'POST /api/sites/1/probes': {
+        scope: 'single', probed: 1, unsupported: 0,
         details: [{ modelName: 'chat-model', status: 'supported', latencyMs: 420 }],
       },
-      'POST /api/sites/2/probe-now': () =>
+      'POST /api/sites/2/probes': () =>
         new Promise((resolve) => {
           finish = () =>
             resolve({
-              success: true,
+              scope: 'single', probed: 1, unsupported: 1,
               details: [{ modelName: 'chat-model', status: 'unsupported', latencyMs: null, reason: '额度已用完' }],
             });
         }),
@@ -569,7 +570,7 @@ describe('站点与连接', () => {
     expect(row(list, '甲站').getByText('420 ms')).toBeTruthy();
     // 没有连接可用的站点测不了。
     expect(row(list, '丙站').queryByRole('button')).toBeNull();
-    expect(server.requests('POST /api/sites/1/probe-now')[0]!.body).toEqual({ scope: 'single', accountId: 1 });
+    expect(server.requests('POST /api/sites/1/probes')[0]!.body).toEqual({ siteScope: 'all', scope: 'single', accountId: 1 });
   });
 
   it('站点多时先列用得最多的几个，其余的去站点页看', async () => {

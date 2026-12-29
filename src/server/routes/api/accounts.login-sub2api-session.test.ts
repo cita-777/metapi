@@ -20,7 +20,7 @@ vi.mock('../../services/accountMutationWorkflow.js', () => ({
 
 // The login guard caps attempts per minute; these cases need more than the cap.
 vi.mock('../../middleware/requestRateLimit.js', () => ({
-  createRateLimitGuard: () => async () => undefined,
+  createRateLimitCheck: () => () => ({ allowed: true, record() {} }),
   resetRequestRateLimitStore: () => undefined,
 }));
 
@@ -35,11 +35,11 @@ describe('accounts login for Sub2API sessions', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
     const extraConfigModule = await import('../../services/accountExtraConfig.js');
     getSub2ApiAuthFromExtraConfig = extraConfigModule.getSub2ApiAuthFromExtraConfig;
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -71,7 +71,7 @@ describe('accounts login for Sub2API sessions', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: {
         siteId: site.id,
         username: 'alice@example.com',
@@ -80,7 +80,7 @@ describe('accounts login for Sub2API sessions', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json();
+    const body = response.json().result.data;
     expect(body.success).toBe(true);
 
     const accounts = await db.select().from(schema.accounts).all();
@@ -104,7 +104,7 @@ describe('accounts login for Sub2API sessions', () => {
 
     await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: { siteId: site.id, username: 'alice@example.com', password: 'secret' },
     });
 
@@ -117,7 +117,7 @@ describe('accounts login for Sub2API sessions', () => {
 
     await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: { siteId: site.id, username: 'alice@example.com', password: 'secret' },
     });
 
@@ -140,7 +140,7 @@ describe('accounts login for Sub2API sessions', () => {
     // An account bound before password login stored the numeric site id.
     await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: { siteId: site.id, username: '1129481742', password: 'secret' },
     });
     const existing = (await db.select().from(schema.accounts).all())[0];
@@ -155,7 +155,7 @@ describe('accounts login for Sub2API sessions', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: {
         siteId: site.id,
         username: '1129481742@qq.com',
@@ -163,7 +163,7 @@ describe('accounts login for Sub2API sessions', () => {
       },
     });
 
-    expect(response.json().reusedAccount).toBe(true);
+    expect(response.json().result.data.reusedAccount).toBe(true);
 
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toHaveLength(1);
@@ -181,20 +181,20 @@ describe('accounts login for Sub2API sessions', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: { siteId: site.id, username: 'alice@example.com', password: 'wrong' },
     });
 
-    expect(response.json().success).toBe(false);
-    expect(response.json().message).toContain('邮箱或密码不正确');
+    expect(response.json().result.data.success).toBe(false);
+    expect(response.json().result.data.message).toBe('登录失败');
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
   });
   it('does not reuse a different user based on guessed username digits', async () => {
     const site = await createSub2ApiSite();
     const bob = await db.insert(schema.accounts).values({ siteId: site.id, username: 'bob', accessToken: 'bob-token', extraConfig: JSON.stringify({ platformUserId: 420 }) }).returning().get();
     loginMock.mockResolvedValue({ success: true, accessToken: 'alice-token' });
-    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { siteId: site.id, username: 'alice_420', password: 'secret' } });
-    expect(response.json()).toMatchObject({ success: true, reusedAccount: false });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', payload: { siteId: site.id, username: 'alice_420', password: 'secret' } });
+    expect(response.json().result.data).toMatchObject({ success: true, reusedAccount: false });
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, bob.id)).get()).toMatchObject({ username: 'bob', accessToken: 'bob-token' });
     expect(await db.select().from(schema.accounts).all()).toHaveLength(2);
   });
@@ -203,8 +203,11 @@ describe('accounts login for Sub2API sessions', () => {
     const site = await createSub2ApiSite();
     const target = await db.insert(schema.accounts).values({ siteId: site.id, username: 'custom display', accessToken: 'old', status: 'expired' }).returning().get();
     loginMock.mockResolvedValue({ success: true, accessToken: 'new', refreshToken: 'new-refresh', platformUserId: 42 });
-    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { accountId: target.id, siteId: site.id, username: 'alice@example.com', password: 'secret' } });
-    expect(response.json()).toMatchObject({ success: true, reusedAccount: true, account: { id: target.id, username: 'custom display', status: 'active', accessToken: 'new' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', payload: { accountId: target.id, expectedIdentityRevision: target.identityRevision, siteId: site.id, username: 'alice@example.com', password: 'secret' } });
+    expect(response.json().result.data).toMatchObject({ success: true, reusedAccount: true, accountId: target.id });
+    expect(response.body).not.toContain('accessToken');
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, target.id)).get())
+      .toMatchObject({ username: 'custom display', status: 'active', accessToken: 'new' });
     expect(await db.select().from(schema.accounts).all()).toHaveLength(1);
   });
 
@@ -212,7 +215,7 @@ describe('accounts login for Sub2API sessions', () => {
     const site = await createSub2ApiSite();
     const other = await db.insert(schema.sites).values({ name: 'other', url: 'https://other.example.test', platform: 'sub2api' }).returning().get();
     const target = await db.insert(schema.accounts).values({ siteId: other.id, accessToken: 'old' }).returning().get();
-    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { accountId: target.id, siteId: site.id, username: 'alice', password: 'secret' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', payload: { accountId: target.id, expectedIdentityRevision: target.identityRevision, siteId: site.id, username: 'alice', password: 'secret' } });
     expect(response.statusCode).toBe(404);
     expect(loginMock).not.toHaveBeenCalled();
   });
@@ -221,7 +224,7 @@ describe('accounts login for Sub2API sessions', () => {
     const site = await createSub2ApiSite();
     await db.insert(schema.accounts).values({ siteId: site.id, username: 'alice', accessToken: 'old', extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken: 'old-refresh', tokenExpiresAt: 9999999999999 } }) }).run();
     loginMock.mockResolvedValue({ success: true, accessToken: 'new', refreshToken: 'new-refresh' });
-    await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { siteId: site.id, username: 'alice', password: 'secret' } });
+    await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', payload: { siteId: site.id, username: 'alice', password: 'secret' } });
     const account = (await db.select().from(schema.accounts).all())[0];
     expect(getSub2ApiAuthFromExtraConfig(account.extraConfig)).toEqual({ refreshToken: 'new-refresh' });
   });
@@ -233,7 +236,7 @@ describe('accounts login for Sub2API sessions', () => {
       await db.update(schema.accounts).set({ accessToken: 'manually-changed' }).where(eq(schema.accounts.id, target.id)).run();
       return { success: true, accessToken: 'upstream-token' };
     });
-    const response = await app.inject({ method: 'POST', url: '/api/accounts/login', payload: { accountId: target.id, siteId: site.id, username: 'alice', password: 'secret' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', payload: { accountId: target.id, expectedIdentityRevision: target.identityRevision, siteId: site.id, username: 'alice', password: 'secret' } });
     expect(response.statusCode).toBe(409);
     expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, target.id)).get())?.accessToken).toBe('manually-changed');
   });

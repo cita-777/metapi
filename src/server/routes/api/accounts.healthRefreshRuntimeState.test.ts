@@ -20,12 +20,12 @@ describe('accounts health refresh runtime state', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
     getBackgroundTask = backgroundTaskModule.getBackgroundTask;
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -69,12 +69,12 @@ describe('accounts health refresh runtime state', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/health/refresh',
+      url: '/api/trpc/accounts.refreshHealth',
       payload: { accountId: account.id, wait: true },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       success: boolean;
       summary: {
         healthy: number;
@@ -84,7 +84,6 @@ describe('accounts health refresh runtime state', () => {
       results: Array<{ state: string; status: string; message: string }>;
     };
 
-    expect(body.success).toBe(true);
     expect(body.summary.degraded).toBe(1);
     expect(body.summary.healthy).toBe(0);
     expect(body.summary.failed).toBe(0);
@@ -105,9 +104,9 @@ describe('accounts health refresh runtime state', () => {
       return { balance: 8, used: 0, quota: 8 };
     });
     const response = await app.inject({
-      method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+      method: 'POST', url: '/api/trpc/accounts.refreshHealth', payload: { accountId: account.id, wait: true },
     });
-    expect(response.json().results).toMatchObject([{ status: 'skipped', state: 'unknown', reason: 'identity_changed' }]);
+    expect(response.json().result.data.results).toMatchObject([{ status: 'skipped', state: 'unknown', reason: 'identity_changed' }]);
   });
 
   it('健康检查捕获余额异常时不把上游正文重新写回健康原因', async () => {
@@ -119,9 +118,9 @@ describe('accounts health refresh runtime state', () => {
     }).returning().get();
     refreshBalanceMock.mockRejectedValueOnce(new Error('HTTP 503: example-session private-body'));
     const response = await app.inject({
-      method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+      method: 'POST', url: '/api/trpc/accounts.refreshHealth', payload: { accountId: account.id, wait: true },
     });
-    expect(response.json().results[0].message).toContain('HTTP 503');
+    expect(response.json().result.data.results[0].message).toContain('HTTP 503');
     const saved = await db.select().from(schema.accounts).get();
     expect(saved.extraConfig).toContain('HTTP 503');
     expect(response.body + saved.extraConfig).not.toMatch(/example-session|private-body/);
@@ -130,23 +129,23 @@ describe('accounts health refresh runtime state', () => {
   it('rejects non-boolean wait payload when refreshing health', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/health/refresh',
+      url: '/api/trpc/accounts.refreshHealth',
       payload: { wait: 'true' },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('等待参数');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('rejects non-number accountId payload when refreshing health', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/health/refresh',
+      url: '/api/trpc/accounts.refreshHealth',
       payload: { accountId: '1', wait: true },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('账号 ID');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('returns readable task messages when starting a background refresh for all accounts', async () => {
@@ -167,14 +166,13 @@ describe('accounts health refresh runtime state', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/health/refresh',
+      url: '/api/trpc/accounts.refreshHealth',
       payload: {},
     });
 
-    expect(response.statusCode).toBe(202);
-    expect(response.json()).toMatchObject({
-      success: true,
-      message: '已开始刷新账号运行健康状态，请稍后查看账号列表',
+    expect(response.statusCode).toBe(200);
+    expect(response.json().result.data).toMatchObject({
+      taskId: expect.any(String), reused: false,
     });
 
     for (let i = 0; i < 10; i += 1) {
@@ -207,7 +205,7 @@ describe('accounts health refresh runtime state', () => {
       const pending = Promise.withResolvers<{ balance: number }>();
       refreshBalanceMock.mockReturnValueOnce(pending.promise);
       const request = app.inject({
-        method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+        method: 'POST', url: '/api/trpc/accounts.refreshHealth', payload: { accountId: account.id, wait: true },
       });
       await vi.advanceTimersByTimeAsync(0);
       expect(refreshBalanceMock).toHaveBeenCalledOnce();
@@ -221,7 +219,7 @@ describe('accounts health refresh runtime state', () => {
       const response = await request;
       pending.resolve({ balance: 10 });
       expect(response.statusCode).toBe(200);
-      expect(response.json()).toMatchObject({
+      expect(response.json().result.data).toMatchObject({
         summary: { skipped: 1, success: 0, failed: 0, unknown: 1 },
         results: [{
           status: 'skipped', state: 'unknown', reason: 'identity_changed', message: '连接或站点设置已变更，请重新刷新',
@@ -249,13 +247,13 @@ describe('accounts health refresh runtime state', () => {
     });
     try {
       const response = await app.inject({
-        method: 'POST', url: '/api/accounts/health/refresh', payload: { accountId: account.id, wait: true },
+        method: 'POST', url: '/api/trpc/accounts.refreshHealth', payload: { accountId: account.id, wait: true },
       });
       if (change === '写入异常' || change === '同代次写入未命中') {
         expect(response.statusCode).toBe(500);
       } else {
         expect(response.statusCode).toBe(200);
-        expect(response.json()).toMatchObject({
+        expect(response.json().result.data).toMatchObject({
           summary: { skipped: 1, failed: 0, unhealthy: 0, unknown: 1 },
           results: [{ status: 'skipped', state: 'unknown', reason: 'identity_changed' }],
         });
@@ -288,7 +286,7 @@ describe('accounts health refresh runtime state', () => {
 
       const responsePromise = app.inject({
         method: 'POST',
-        url: '/api/accounts/health/refresh',
+        url: '/api/trpc/accounts.refreshHealth',
         payload: { accountId: account.id, wait: true },
       });
 
@@ -297,7 +295,7 @@ describe('accounts health refresh runtime state', () => {
       const response = await responsePromise;
       expect(response.statusCode).toBe(200);
 
-      const body = response.json() as {
+      const body = response.json().result.data as {
         success: boolean;
         summary: {
           total: number;
@@ -306,8 +304,7 @@ describe('accounts health refresh runtime state', () => {
         results: Array<{ status: string; state: string; message: string }>;
       };
 
-      expect(body.success).toBe(true);
-      expect(body.summary).toMatchObject({
+        expect(body.summary).toMatchObject({
         total: 1,
         failed: 1,
       });
@@ -340,12 +337,12 @@ describe('accounts health refresh runtime state', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/health/refresh',
+      url: '/api/trpc/accounts.refreshHealth',
       payload: { accountId: account.id, wait: true },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       success: boolean;
       summary: {
         total: number;
@@ -355,7 +352,6 @@ describe('accounts health refresh runtime state', () => {
       results: Array<{ status: string; state: string; message: string }>;
     };
 
-    expect(body.success).toBe(true);
     expect(body.summary).toMatchObject({
       total: 1,
       skipped: 1,
@@ -388,18 +384,18 @@ describe('accounts health refresh runtime state', () => {
 
       const responsePromise = app.inject({
         method: 'POST',
-        url: '/api/accounts/health/refresh',
+        url: '/api/trpc/accounts.refreshHealth',
         payload: {},
       });
       await vi.advanceTimersByTimeAsync(0);
       const response = await responsePromise;
 
-      expect(response.statusCode).toBe(202);
-      const body = response.json() as { jobId: string };
+      expect(response.statusCode).toBe(200);
+      const body = response.json().result.data as { taskId: string };
 
       await vi.advanceTimersByTimeAsync(10_001);
 
-      const task = getBackgroundTask?.(body.jobId);
+      const task = getBackgroundTask?.(body.taskId);
       expect(task).toMatchObject({
         status: 'succeeded',
         result: {

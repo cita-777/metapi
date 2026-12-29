@@ -37,8 +37,8 @@ for (const [dialect, url] of [
     beforeAll(async () => {
       database = await migrateTestDb();
       if (dialect !== 'sqlite') await database.switchRuntimeDatabase(dialect, url!);
-      const { sitesRoutes } = await import('../routes/api/sites.js');
-      app = await createRouteApp(sitesRoutes);
+      const { adminHttpRoutes } = await import('../routes/api/adminHttp.js');
+      app = await createRouteApp(adminHttpRoutes);
     });
     beforeEach(async () => {
       const { db, schema: s } = database;
@@ -62,7 +62,12 @@ for (const [dialect, url] of [
       await db.insert(s.modelAvailability).values({ accountId: 1, modelName: 'redirect-test', available: true }).run();
       async function probeAndDisable() {
         rebuilt.mockClear();
-        const response = await app.inject('/api/sites/1/probe-stream?scope=single&siteScope=ordinary');
+        const response = await app.inject({
+          method: 'POST', url: '/api/sites/1/probes/stream',
+          payload: { siteScope: 'ordinary', scope: 'single', accountId: 1, modelName: 'redirect-test' },
+        });
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['content-type']).toContain('text/event-stream');
         expect(response.body.match(/^event: .+$/gm)).toEqual(['event: start', 'event: model', 'event: action', 'event: complete']);
         expect(await db.select().from(s.modelAvailability).get()).toMatchObject({ available: false });
         // 探测提交后异步重建路由，等它读完本次的库再刷新模型。
@@ -247,12 +252,19 @@ for (const [dialect, url] of [
       const disabled = () => db.select().from(s.siteDisabledModels).orderBy(s.siteDisabledModels.id).all();
       const before = { models: await models(), disabled: await disabled() };
 
-      const response = await app.inject('/api/sites/1/probe-stream?scope=all&siteScope=ordinary');
+      const response = await app.inject({
+        method: 'POST', url: '/api/sites/1/probes/stream',
+        payload: { siteScope: 'ordinary', scope: 'all' },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toContain('text/event-stream');
       const events = response.body.match(/^event: .+$/gm);
       if (dialect === 'mysql') {
         expect(events).toEqual(['event: start', 'event: model', 'event: model', 'event: error']);
         const error = response.body.split('event: error')[1];
-        expect(error).toContain('模型名称不匹配');
+        expect(JSON.parse(error.trim().replace(/^data: /, ''))).toEqual({
+          type: 'error', code: 'PROBE_FAILED', message: '未收到测试结果，请先核对禁用模型',
+        });
         expect(error).not.toContain(requested);
         expect({ models: await models(), disabled: await disabled() }).toEqual(before);
       } else {
@@ -345,10 +357,12 @@ for (const [dialect, url] of [
       });
 
       if (operation === 'OAuth 重绑') {
-        vi.spyOn(provider, 'buildAuthorizationUrl').mockResolvedValue('http://127.0.0.1/authorize');
+        vi.spyOn(provider, 'buildAuthorizationUrl').mockImplementation(async ({ state }) =>
+          `http://127.0.0.1/authorize?state=${encodeURIComponent(state)}`);
         vi.spyOn(provider, 'exchangeAuthorizationCode').mockResolvedValue({ accountId: 'fixture-account', accessToken: 'replacement' });
         const oauth = await import('../services/oauth/service.js');
-        const { state } = await oauth.startOauthProviderFlow({ provider: 'claude', rebindAccountId: 1 });
+        const { authorizationUrl } = await oauth.startOauthRebind(1, { expectedIdentityRevision: 1 });
+        const state = new URL(authorizationUrl).searchParams.get('state')!;
         await expect(oauth.handleOauthCallback({ provider: 'claude', state, code: 'fixture' })).rejects.toThrow('OAuth 授权失败');
         expect(await db.select().from(s.accounts).get()).toMatchObject({
           identityRevision: 3, status: 'active', accessToken: 'example-management',

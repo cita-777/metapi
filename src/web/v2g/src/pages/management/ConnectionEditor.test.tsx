@@ -74,7 +74,11 @@ const site = (id: number): ManagementSite => ({
   postRefreshProbeLatencyThresholdMs: 0,
   apiEndpoints: [],
   accountCount: 1,
-  totalBalance: 0,
+  totalBalanceUsd: null,
+  subscriptionSummary: null,
+  oauthProvider: null,
+  oauthAccountCount: 0,
+  connectionModes: ['session', 'apikey'],
   hasProxy: false,
   hasCustomHeaders: false,
 });
@@ -139,7 +143,7 @@ describe("connection editor committed generations", () => {
     const update = vi
       .spyOn(api, "updateManagementAccount")
       .mockResolvedValue(saved());
-    const verify = vi.spyOn(api, "verifyToken");
+    const verify = vi.spyOn(api, "verifyAccount");
     const close = vi.fn();
     renderPage(<ConnectionEditor value={account()} onClose={close} />);
     press("站点和凭据");
@@ -174,7 +178,7 @@ describe("connection editor committed generations", () => {
       7,
       expect.objectContaining({
         refreshToken: "new-refresh",
-        tokenExpiresAt: "1900000000000",
+        tokenExpiresAt: 1900000000000,
         expectedIdentityRevision: 3,
       }),
       expect.any(Object),
@@ -189,7 +193,7 @@ describe("connection editor committed generations", () => {
   it("retries metadata with the committed revision without repeating an identity change", async () => {
     const commit = vi
       .spyOn(api, "changeAccountIdentity")
-      .mockResolvedValue({ committed: true, resourceId: 7, revision: 4 });
+      .mockResolvedValue({ committed: true, resourceId: 7, revision: 4, quarantinedTokens: 0, disabledChannels: 0, detachedOAuthUnits: 0, coverage: "pending" });
     const update = vi
       .spyOn(api, "updateManagementAccount")
       .mockRejectedValueOnce(new Error("metadata failed"))
@@ -211,19 +215,19 @@ describe("connection editor committed generations", () => {
 
   it("uses the already created id and new credentials when the remaining model step is retried", async () => {
     const add = vi
-      .spyOn(api, "addManagementAccount")
-      .mockResolvedValue(saved(1, 12));
+      .spyOn(api, "createAccount")
+      .mockResolvedValue({ accountId: 12, identityRevision: 1, status: "active", initialization: { status: "completed" } });
     const update = vi
       .spyOn(api, "updateManagementAccount")
       .mockResolvedValue(saved(2, 12));
-    vi.spyOn(api, "verifyToken").mockResolvedValue({
-      success: true,
-      tokenType: "apikey",
+    vi.spyOn(api, "verifyAccount").mockResolvedValue({
+      verified: true,
+      credentialMode: "apikey",
       modelCount: 1,
     });
     vi.spyOn(api, "addAccountAvailableModels")
       .mockRejectedValueOnce(new Error("models failed"))
-      .mockResolvedValue({ success: true });
+      .mockResolvedValue({ id: 12 });
     const close = vi.fn();
     renderPage(<ConnectionEditor siteId="1" onClose={close} />);
     press("高级设置");
@@ -250,8 +254,8 @@ describe("connection editor committed generations", () => {
   it("can migrate again after a committed identity change whose metadata failed", async () => {
     const commit = vi
       .spyOn(api, "changeAccountIdentity")
-      .mockResolvedValueOnce({ committed: true, resourceId: 7, revision: 4 })
-      .mockResolvedValueOnce({ committed: true, resourceId: 7, revision: 5 });
+      .mockResolvedValueOnce({ committed: true, resourceId: 7, revision: 4, quarantinedTokens: 0, disabledChannels: 0, detachedOAuthUnits: 0, coverage: "pending" })
+      .mockResolvedValueOnce({ committed: true, resourceId: 7, revision: 5, quarantinedTokens: 0, disabledChannels: 0, detachedOAuthUnits: 0, coverage: "pending" });
     vi.spyOn(api, "updateManagementAccount")
       .mockRejectedValueOnce(new Error("metadata failed"))
       .mockResolvedValue(saved(5));
@@ -287,7 +291,7 @@ describe("connection editor committed generations", () => {
     renderPage(<ConnectionEditor oauth value={account("claude")} onClose={vi.fn()} />);
     press("重新授权");
     press("Codex");
-    authorize({ accountId: 7, state: "prepared-a", prepared: true });
+    authorize({ accountId: 7, sessionId: "prepared-a", prepared: true });
     await save();
     await save();
     expect(commit).toHaveBeenCalledOnce();
@@ -308,14 +312,14 @@ describe("connection editor committed generations", () => {
       press("重新授权");
       authorize({
         accountId: 7,
-        state: "authorization-a",
+        sessionId: "authorization-a",
         prepared: false,
         identityRevision: 4,
       });
       await save();
       authorize({
         accountId: 7,
-        state: "authorization-b",
+        sessionId: "authorization-b",
         prepared: false,
         identityRevision: 5,
       });
@@ -328,8 +332,8 @@ describe("connection editor committed generations", () => {
 
   it("keeps waiting for a queued creation on retry instead of treating the saved snapshot as complete", async () => {
     const add = vi
-      .spyOn(api, "addManagementAccount")
-      .mockResolvedValue({ ...saved(1, 12), queued: true, jobId: "init-12" });
+      .spyOn(api, "createAccount")
+      .mockResolvedValue({ accountId: 12, identityRevision: 1, status: "active", initialization: { status: "queued", taskId: "init-12", reused: false } });
     const task = vi
       .spyOn(api, "watchTask")
       .mockResolvedValueOnce(taskSnapshot("init-12", { status: "failed", error: "init failed" }))
@@ -349,12 +353,12 @@ describe("connection editor committed generations", () => {
 
   it("continues the original initialization task after retrying a failed manual-model step", async () => {
     const add = vi
-      .spyOn(api, "addManagementAccount")
-      .mockResolvedValue({ ...saved(1, 12), queued: true, jobId: "init-12" });
+      .spyOn(api, "createAccount")
+      .mockResolvedValue({ accountId: 12, identityRevision: 1, status: "active", initialization: { status: "queued", taskId: "init-12", reused: false } });
     const update = vi.spyOn(api, "updateManagementAccount");
     vi.spyOn(api, "addAccountAvailableModels")
       .mockRejectedValueOnce(new Error("models failed"))
-      .mockResolvedValue({ success: true });
+      .mockResolvedValue({ id: 12 });
     const task = vi
       .spyOn(api, "watchTask")
       .mockResolvedValue(taskSnapshot("init-12", { status: "failed", error: "initialization failed" }));

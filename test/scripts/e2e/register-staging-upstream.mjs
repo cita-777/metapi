@@ -1,6 +1,7 @@
 import { createTRPCClient, httpLink } from '@trpc/client';
 import { backgroundTaskEventSchema, backgroundTaskWatchSchema } from '../../../src/shared/backgroundTaskEvents.js';
 import { parseSseBlock } from '../../../src/web/domain/sse.ts';
+import { adminAccountSchemas } from '../../../src/shared/adminAccountSchemas.js';
 import { analyzePrimarySiteUrl } from '../../../src/shared/sitePrimaryUrl.js';
 import { stripTrailingSlashes } from '../../../src/shared/urlNormalization.js';
 // Register a staging-only site, account, and route refresh against a loopback mock upstream.
@@ -25,7 +26,6 @@ export function siteBody(upstream, name, platform = 'openai') {
     name,
     url: assertLoopbackUpstream(upstream),
     platform: platform.trim(),
-    status: 'active',
   };
 }
 
@@ -61,7 +61,25 @@ async function send(fetchImpl, base, token, method, path, body) {
     // 异常不携带响应正文，避免回显账户信息。
     throw Object.assign(new Error(`${method} ${path} returned ${response.status}`), {
       status: response.status,
+      ...(path === '/api/sites' && payload?.code === 'DUPLICATE_SITE' && { existingSiteId: payload.existingSiteId }),
     });
+  }
+  if (path === '/api/sites') {
+    const create = method === 'POST';
+    const schema = create ? adminAccountSchemas.createSite : adminAccountSchemas.listSites;
+    const result = schema.response.safeParse(payload);
+    if (response.status !== (create ? 201 : 200) || !result.success) {
+      throw new Error(`${method} ${path} returned an invalid receipt`);
+    }
+    return result.data;
+  }
+  if (path === '/api/accounts') {
+    const result = adminAccountSchemas.createAccount.response.safeParse(payload);
+    if (response.status !== 201 || !result.success) throw new Error('Account creation unconfirmed. Check the account list before retrying.');
+    return result.data;
+  }
+  if (path === '/api/trpc/accounts.addModels' && (response.status !== 200 || payload?.result?.data?.id !== body.id)) {
+    throw new Error('Model registration unconfirmed. Check the saved account before retrying.');
   }
   return payload;
 }
@@ -71,9 +89,7 @@ async function findExistingSite(fetchImpl, base, token, { platform, url }) {
   const sites = await send(fetchImpl, base, token, 'GET', '/api/sites');
   // 服务端保存前会去掉 /v1 等已知后缀，这里用同一规则比较。
   const wanted = analyzePrimarySiteUrl(url).persistedUrl;
-  return Array.isArray(sites)
-    ? sites.find((site) => site.platform === platform && analyzePrimarySiteUrl(site.url).persistedUrl === wanted)
-    : undefined;
+  return sites.find((site) => site.platform === platform && analyzePrimarySiteUrl(site.url).persistedUrl === wanted);
 }
 
 /**
@@ -88,9 +104,9 @@ export async function registerSiteAccount({
   if (!token) throw new Error('AUTH_TOKEN is required');
   if (!apiKey) throw new Error('API key is required');
   const created = await send(fetchImpl, base, token, 'POST', '/api/sites', site).catch(async (error) => {
-    const existing = reuseExistingSite && error.status === 409
+    const existing = reuseExistingSite && error.status === 409 && Number.isSafeInteger(error.existingSiteId)
       && await findExistingSite(fetchImpl, base, token, site);
-    if (!existing) throw error;
+    if (!existing || existing.id !== error.existingSiteId) throw error;
     return existing;
   });
   const siteId = Number(created?.id);
@@ -101,12 +117,9 @@ export async function registerSiteAccount({
   // live 只为显式模型建路由，避免刷新整个上游的模型列表。
   if (model) body.skipModelFetch = true;
   const account = await send(fetchImpl, base, token, 'POST', '/api/accounts', body);
-  const accountId = Number(account?.id);
-  if (!Number.isInteger(accountId) || accountId <= 0) {
-    throw new Error('POST /api/accounts did not return an id');
-  }
+  const { accountId } = account;
   if (model) {
-    await send(fetchImpl, base, token, 'POST', `/api/accounts/${accountId}/models/manual`, { models: [model] });
+    await send(fetchImpl, base, token, 'POST', '/api/trpc/accounts.addModels', { id: accountId, models: [model] });
   }
   return { siteId, accountId };
 }

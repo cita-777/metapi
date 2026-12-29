@@ -7,7 +7,7 @@ import { invalidateDomains } from '@/app/domainResources';
 import { settings } from '@/demo/fixtures/settings';
 import { listUsageLogs, usageLog } from '@/demo/fixtures/usage';
 import { renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
-import { account, channel, downstreamKey, route, site } from '@/testing/records';
+import { account, accountHealth, channel, downstreamKey, route, site } from '@/testing/records';
 import { deferred } from '../../../../test-utils/deferred';
 import DashboardPage from '../DashboardPage';
 import LogsPage from '../LogsPage';
@@ -150,8 +150,8 @@ it('有费用但缺少 Token 时，切换指标后提示没有 Token 记录', as
 });
 
 it.each([
-  { proxyOnly: true, path: 'POST /api/accounts/1/coverage', reason: '读取模型失败' },
-  { proxyOnly: false, path: 'POST /api/accounts/health/refresh', reason: '检测未通过' },
+  { proxyOnly: true, path: 'POST /api/trpc/accounts.refreshCoverage', reason: '读取模型失败' },
+  { proxyOnly: false, path: 'POST /api/trpc/accounts.refreshHealth', reason: '检测未通过' },
 ])('$path 在成功回执内报告失败时刷新连接，保留行内原因和重试', async ({ proxyOnly, path, reason }) => {
   const broken = account({
     credentialMode: proxyOnly ? 'apikey' : 'session',
@@ -162,7 +162,7 @@ it.each([
     'GET /api/accounts': { accounts: [broken] },
     [path]: proxyOnly
       ? { success: true, result: { accountId: 1, status: 'failed', errorMessage: reason } }
-      : { success: true, results: [{ accountId: 1, status: 'failed', message: reason }] },
+      : accountHealth({ accountId: 1, status: 'failed', message: reason }),
   });
   renderPage(<DashboardPage />);
   const list = await card('需要处理');
@@ -172,7 +172,7 @@ it.each([
   expect(server.requests('GET /api/accounts')).toHaveLength(2);
 
   const success = { accountId: 1, status: 'success' };
-  server.on({ [path]: proxyOnly ? { success: true, result: success } : { success: true, results: [success] } });
+  server.on({ [path]: proxyOnly ? { success: true, result: success } : accountHealth({ ...success, message: "检测完成" }) });
   fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
   await vi.waitFor(() => expect(server.requests('GET /api/accounts')).toHaveLength(3));
   expect(server.requests(path)).toHaveLength(2);
@@ -180,7 +180,7 @@ it.each([
 });
 
 it('检测成功后概况读取失败，保留错误和重试，允许再次检测连接', async () => {
-  const path = 'POST /api/accounts/1/coverage';
+  const path = 'POST /api/trpc/accounts.refreshCoverage';
   const checkResult = deferred<{ success: boolean; result: { accountId: number; status: string } }>();
   const broken = account({ runtimeHealth: { state: 'unhealthy', reason: '站点不可用', checkedAt: null } });
   server.on({

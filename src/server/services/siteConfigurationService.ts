@@ -3,13 +3,14 @@ import { isRetiredPlatform, normalizePlatformAlias } from '../../shared/platform
 import { findCanonicalSite, removeLegacyPayloadRegistration } from './sitePlatformAliases.js';
 import { forgetLegacyPayloadSite } from './payloadRules.js';
 import { lockSiteForWrite, sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
-import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
-import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
-import type { SiteCreatePayload, SiteUpdatePayload } from '../contracts/siteRoutePayloads.js';
+import type { z } from 'zod';
+import type { adminAccountSchemas } from '../../shared/adminAccountSchemas.js';
+import type { siteBatchSchema } from '../../shared/siteOperations.js';
+import { makeBatchResult, type BatchOutcome } from '../../shared/batchWrite.js';
 import { getSiteInitializationPreset } from '../../shared/siteInitializationPresets.js';
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
@@ -31,6 +32,8 @@ const retiredPlatformMessage = '该上游平台已停止支持';
 const invalidCheckinPreset = '签到方式无效，仅支持 auto、none 或已知预设';
 const incompatibleCheckinPreset = '所选签到方式与平台类型不匹配';
 
+type SiteCreatePayload = z.output<typeof adminAccountSchemas.createSite.body>;
+type SiteUpdatePayload = Omit<Extract<z.output<typeof adminAccountSchemas.patchSite.body>, { scope: 'ordinary' }>, 'scope'>;
 type SiteRow = typeof schema.sites.$inferSelect;
 type SiteInsert = typeof schema.sites.$inferInsert;
 type SiteStatus = 'active' | 'disabled';
@@ -48,154 +51,54 @@ function normalizePlatform(value: string | undefined): string | undefined {
   return normalizePlatformAlias(value) || undefined;
 }
 
-function normalizeBoolean(input: unknown): boolean | null {
-  if (typeof input === 'boolean') return input;
-  if (typeof input === 'number') return input !== 0;
-  if (typeof input === 'string') {
-    const normalized = input.trim().toLowerCase();
-    if (normalized === 'true' || normalized === '1') return true;
-    if (normalized === 'false' || normalized === '0') return false;
-  }
-  return null;
-}
-
-function normalizeSortOrder(input: unknown): number | null {
-  const parsed = Number.parseInt(String(input), 10);
-  return Number.isFinite(parsed) ? Math.max(0, parsed) : null;
-}
-
-function normalizeApiEndpoints(input: unknown): SiteResult<ApiEndpointInput[] | undefined> {
-  if (input === undefined) return { success: true, data: undefined };
-  if (input === null) return { success: true, data: [] };
-  if (!Array.isArray(input)) return siteError('invalid', '备用地址格式无效，应为数组');
-
-  const seenUrls = new Set<string>();
-  const data: ApiEndpointInput[] = [];
-  for (const row of input) {
-    if (!row || typeof row !== 'object') {
-      return siteError('invalid', '备用地址条目格式无效，应为对象');
-    }
-    const rawUrl = typeof row.url === 'string' ? row.url : '';
-    const parsedUrl = configUrlText.safeParse(rawUrl);
-    if (!parsedUrl.success) {
-      return siteError('invalid', '备用地址无效，请填写长度合规的 http(s) 地址');
-    }
-    const url = normalizeSiteApiEndpointBaseUrl(parsedUrl.data);
-    let valid = false;
-    try {
-      const { protocol } = new URL(url);
-      valid = protocol === 'http:' || protocol === 'https:';
-    } catch { /* invalid URL */ }
-    if (!valid) return siteError('invalid', '备用地址无效，请填写合法的 http(s) 地址');
-    if (seenUrls.has(url)) return siteError('invalid', `备用地址重复：${url}`);
-    seenUrls.add(url);
-
-    const enabled = normalizeBoolean(row.enabled);
-    if (row.enabled !== undefined && enabled === null) {
-      return siteError('invalid', '备用地址启用状态无效，应为布尔值');
-    }
-    const sortOrder = normalizeSortOrder(row.sortOrder);
-    if (row.sortOrder !== undefined && sortOrder === null) {
-      return siteError('invalid', '备用地址显示顺序无效，应为非负整数');
-    }
-    data.push({ url, enabled: enabled ?? true, sortOrder: sortOrder ?? data.length });
-  }
-  return { success: true, data };
-}
-
-function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteResult<{
+// 参数的类型、取值范围和字段白名单在脚本契约中校验。这里只处理持久化格式和跨字段约束。
+function normalizeSiteFields(body: SiteUpdatePayload): SiteResult<{
   fields: Partial<SiteInsert>;
   status: SiteStatus | undefined;
   apiEndpoints: ApiEndpointInput[] | undefined;
 }> {
-  const fields: Partial<SiteInsert> = {};
-  const status = typeof body.status === 'string' ? body.status.trim().toLowerCase() : undefined;
-  if (status === 'active' || status === 'disabled') {
-    fields.status = status;
-  } else if (body.status !== undefined) {
-    return siteError('invalid', '站点状态无效，仅支持 active 或 disabled');
-  }
-
-  const useSystemProxy = normalizeBoolean(body.useSystemProxy);
-  if (useSystemProxy !== null) {
-    fields.useSystemProxy = useSystemProxy;
-  } else if (body.useSystemProxy !== undefined) {
-    return siteError('invalid', '使用系统代理开关无效，应为布尔值');
+  const fields: Partial<SiteInsert> = {
+    status: body.status,
+    useSystemProxy: body.useSystemProxy,
+    isPinned: body.isPinned,
+    sortOrder: body.sortOrder,
+    maxConcurrency: body.maxConcurrency,
+    customHeadersOverrideRequestHeaders: body.customHeadersOverrideRequestHeaders,
+    preserveOriginalContent: body.preserveOriginalContent,
+    postRefreshProbeEnabled: body.postRefreshProbeEnabled,
+    postRefreshProbeModel: body.postRefreshProbeModel?.trim(),
+    postRefreshProbeScope: body.postRefreshProbeScope,
+    postRefreshProbeLatencyThresholdMs: body.postRefreshProbeLatencyThresholdMs,
+  };
+  if (body.globalWeight !== undefined) {
+    fields.globalWeight = Math.max(0.01, Math.min(100, Number(body.globalWeight.toFixed(3))));
   }
   const proxy = parseSiteProxyUrlInput(body.proxyUrl);
   if (!proxy.valid) return siteError('invalid', '代理地址无效，请填写合法的 http(s) 或 socks 代理地址');
   if (proxy.present) fields.proxyUrl = proxy.proxyUrl;
-
-  if (body.externalCheckinUrl !== undefined) {
-    const error = '手动签到地址无效，请填写合法的 http(s) 地址';
-    if (body.externalCheckinUrl !== null && typeof body.externalCheckinUrl !== 'string') {
-      return siteError('invalid', error);
-    }
-    const trimmed = body.externalCheckinUrl?.trim();
-    fields.externalCheckinUrl = null;
-    if (trimmed) {
-      const parsed = URL.canParse(trimmed) ? new URL(trimmed) : null;
-      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return siteError('invalid', error);
-      fields.externalCheckinUrl = stripTrailingSlashes(parsed.toString());
-    }
-  }
-
-  const isPinned = normalizeBoolean(body.isPinned);
-  if (isPinned !== null) {
-    fields.isPinned = isPinned;
-  } else if (body.isPinned !== undefined) {
-    return siteError('invalid', '置顶设置无效，应为布尔值');
-  }
-  const sortOrder = normalizeSortOrder(body.sortOrder);
-  if (sortOrder !== null) {
-    fields.sortOrder = sortOrder;
-  } else if (body.sortOrder !== undefined) {
-    return siteError('invalid', '显示顺序无效，应为非负整数');
-  }
-  if (body.globalWeight !== undefined) {
-    const globalWeight = Number(body.globalWeight);
-    if (!Number.isFinite(globalWeight) || globalWeight <= 0) {
-      return siteError('invalid', '站点权重无效，应为正数');
-    }
-    fields.globalWeight = Math.max(0.01, Math.min(100, Number(globalWeight.toFixed(3))));
-  }
-  if (body.maxConcurrency !== undefined) {
-    const input = body.maxConcurrency;
-    const maxConcurrency = Number(input);
-    if (input === null || input === '' || !Number.isSafeInteger(maxConcurrency) || maxConcurrency < 0 || maxConcurrency > 100_000) {
-      return siteError('invalid', '最大并发无效，应为 0 到 100000 之间的整数');
-    }
-    fields.maxConcurrency = maxConcurrency;
-  }
   const headers = parseSiteCustomHeadersInput(body.customHeaders);
-  if (!headers.valid) return siteError('invalid', headers.error || '自定义请求头格式无效');
+  if (!headers.valid) return siteError('invalid', '自定义请求头格式无效');
   if (headers.present) fields.customHeaders = headers.customHeaders;
-  const override = normalizeBoolean(body.customHeadersOverrideRequestHeaders);
-  if (override !== null) {
-    fields.customHeadersOverrideRequestHeaders = override;
-  } else if (body.customHeadersOverrideRequestHeaders !== undefined) {
-    return siteError('invalid', '覆盖同名请求头开关无效，应为布尔值');
+  if (body.externalCheckinUrl !== undefined) {
+    fields.externalCheckinUrl = body.externalCheckinUrl ? new URL(body.externalCheckinUrl).href : null;
   }
 
-  if (body.preserveOriginalContent !== undefined) fields.preserveOriginalContent = body.preserveOriginalContent === true;
-  if (body.postRefreshProbeEnabled !== undefined) fields.postRefreshProbeEnabled = body.postRefreshProbeEnabled === true || body.postRefreshProbeEnabled === 1;
-  if (body.postRefreshProbeModel !== undefined) fields.postRefreshProbeModel = String(body.postRefreshProbeModel || '').trim();
-  if (body.postRefreshProbeScope !== undefined) fields.postRefreshProbeScope = body.postRefreshProbeScope === 'all' ? 'all' : 'single';
-  if (body.postRefreshProbeLatencyThresholdMs !== undefined) {
-    const ms = Number(body.postRefreshProbeLatencyThresholdMs);
-    fields.postRefreshProbeLatencyThresholdMs = Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : 0;
+  let apiEndpoints: ApiEndpointInput[] | undefined;
+  if (body.apiEndpoints !== undefined) {
+    const seen = new Set<string>();
+    apiEndpoints = [];
+    for (const row of body.apiEndpoints ?? []) {
+      const url = normalizeSiteApiEndpointBaseUrl(row.url);
+      if (seen.has(url)) return siteError('invalid', '备用地址重复');
+      seen.add(url);
+      apiEndpoints.push({ url, enabled: row.enabled ?? true, sortOrder: row.sortOrder ?? apiEndpoints.length });
+    }
   }
-
-  const apiEndpoints = normalizeApiEndpoints(body.apiEndpoints);
-  if (!apiEndpoints.success) return apiEndpoints;
-  return {
-    success: true,
-    data: { fields, status: status === 'active' || status === 'disabled' ? status : undefined, apiEndpoints: apiEndpoints.data },
-  };
+  return { success: true, data: { fields, status: body.status, apiEndpoints } };
 }
 
-function siteBindingConflict(platform: string, url: string, existingSiteId?: number) {
-  return siteError('duplicate', `平台 ${platform} 的站点地址 ${url} 已存在`, existingSiteId);
+function siteBindingConflict(existingSiteId?: number) {
+  return siteError('duplicate', '该平台和地址的站点已存在', existingSiteId);
 }
 
 function isSiteBindingConflict(error: unknown): boolean {
@@ -277,6 +180,7 @@ export function invalidateSiteCaches() {
 export async function replaceSiteDisabledModels(id: number, models: string[], ordinaryOnly: boolean) {
   const kept = new Set(models.map((name) => name.toLowerCase()));
   const result = await writeSite(async (tx) => {
+    if (!await lockSiteForWrite(tx, id)) return null;
     if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return false;
     const previous: Array<{ modelName: string }> = await tx.select({ modelName: schema.siteDisabledModels.modelName })
       .from(schema.siteDisabledModels).where(eq(schema.siteDisabledModels.siteId, id)).all();
@@ -365,66 +269,55 @@ async function deleteSiteRow(tx: typeof db, id: number) {
   return sourceIds;
 }
 
-export async function deleteSiteConfiguration(id: number, ordinaryOnly = false) {
-  const sourceIds = await writeSite(async (tx) => {
-    if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return false;
-    return deleteSiteRow(tx, id);
-  });
-  if (!sourceIds) return false;
-  forgetLegacyPayloadSite(id);
-  invalidateSiteCaches();
-  await rebuildRoutesBestEffort({ deletedOwnerSourceIds: new Set(sourceIds) });
-  return true;
-}
-
-const batchActions = ['enable', 'disable', 'delete', 'enableSystemProxy', 'disableSystemProxy'] as const;
-type SiteBatchAction = (typeof batchActions)[number];
-
-export function isSiteBatchAction(action: string): action is SiteBatchAction {
-  return batchActions.some((item) => item === action);
-}
+type SiteBatchAction = z.output<typeof siteBatchSchema>['action'];
 
 export async function batchUpdateSiteConfigurations(ids: number[], action: SiteBatchAction, ordinaryOnly = false) {
-  const successIds: number[] = [];
-  const failedItems: Array<{ id: number; message: string }> = [];
+  const items: BatchOutcome[] = [];
   const deletedOwnerSourceIds = new Set<number>();
   const status: SiteStatus | undefined = action === 'enable' ? 'active' : action === 'disable' ? 'disabled' : undefined;
   for (const id of ids) {
     try {
-      let sourceIds: number[] = [];
-      let accountsUnchanged = false;
-      const name = await writeSite(async (tx) => {
-        const site = await tx.select({ name: schema.sites.name }).from(schema.sites).where(eq(schema.sites.id, id)).get();
-        if (!site) return undefined;
-        if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) throw new Error(sharedOAuthSiteMessage);
-        if (action === 'delete') {
-          sourceIds = await deleteSiteRow(tx, id);
-        } else {
-          const result = await tx.update(schema.sites)
-            .set({ ...(status ? { status } : { useSystemProxy: action === 'enableSystemProxy' }), updatedAt: new Date().toISOString() })
-            .where(eq(schema.sites.id, id)).run();
-          if (!result.changes) return undefined;
-          if (status) accountsUnchanged = !await propagateSiteStatus(tx, id, status);
-        }
-        return site.name as string;
+      const outcome = await writeSite(async (tx) => {
+        const site = await lockSiteForWrite(tx, id);
+        if (!site) return { error: '站点不存在' };
+        if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return { error: sharedOAuthSiteMessage };
+        if (action === 'delete') return { sourceIds: await deleteSiteRow(tx, id) };
+        const current = await tx.select({ name: schema.sites.name, useSystemProxy: schema.sites.useSystemProxy })
+          .from(schema.sites).where(eq(schema.sites.id, id)).get();
+        const useSystemProxy = action === 'enableSystemProxy';
+        if (status ? site.status === status : current.useSystemProxy === useSystemProxy) return { unchanged: true };
+        await tx.update(schema.sites)
+          .set({ ...(status ? { status } : { useSystemProxy }), updatedAt: new Date().toISOString() })
+          .where(eq(schema.sites.id, id)).run();
+        return { name: current.name, accountsUnchanged: status && !await propagateSiteStatus(tx, id, status) };
       });
-      if (name === undefined) {
-        failedItems.push({ id, message: '站点不存在' });
+      if (outcome.error) {
+        items.push({ id, write: 'failed', reason: outcome.error, sync: 'notRequired' });
         continue;
       }
-      if (action === 'delete') {
+      if (outcome.sourceIds) {
         forgetLegacyPayloadSite(id);
-        for (const sourceId of sourceIds) deletedOwnerSourceIds.add(sourceId);
+        for (const sourceId of outcome.sourceIds) deletedOwnerSourceIds.add(sourceId);
       }
-      if (status) await logSiteStatusChange(id, name, status, { accountsUnchanged });
-      successIds.push(id);
-    } catch (error) {
-      failedItems.push({ id, message: error instanceof Error ? error.message : '批量操作失败' });
+      if (status && outcome.name) await logSiteStatusChange(id, outcome.name, status, { accountsUnchanged: outcome.accountsUnchanged });
+      items.push({ id, write: outcome.unchanged ? 'unchanged' : 'updated', sync: 'notRequired' });
+    } catch {
+      items.push({ id, write: 'failed', reason: '批量操作失败', sync: 'notRequired' });
     }
   }
   invalidateSiteCaches();
-  if (action === 'delete' && successIds.length > 0) await rebuildRoutesBestEffort({ deletedOwnerSourceIds });
-  return { success: true, successIds, failedItems };
+  if (action === 'delete' && items.some(item => item.write === 'updated')) {
+    const synced = await rebuildRoutesBestEffort({ deletedOwnerSourceIds });
+    for (const item of items) {
+      if (item.write === 'updated') Object.assign(item, synced
+        ? { sync: 'succeeded' } : { sync: 'failed', syncReason: '站点已删除，请重新生成路由' });
+    }
+  }
+  return makeBatchResult(ids, items);
+}
+
+export async function deleteSiteConfiguration(id: number, ordinaryOnly = false) {
+  return (await batchUpdateSiteConfigurations([id], 'delete', ordinaryOnly)).items[0];
 }
 
 export async function createSiteConfiguration(body: SiteCreatePayload): Promise<SiteResult<ConfiguredSite & { initializationPresetId?: string }>> {
@@ -479,7 +372,7 @@ export async function createSiteConfiguration(body: SiteCreatePayload): Promise<
       const duplicate = await db.select({ id: schema.sites.id }).from(schema.sites)
         .where(and(eq(schema.sites.platform, platform), eq(schema.sites.url, url)))
         .get();
-      return siteBindingConflict(platform, url, duplicate?.id);
+      return siteBindingConflict(duplicate?.id);
     }
     throw error;
   }
@@ -532,7 +425,6 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     updatedAt: new Date().toISOString(),
   };
 
-  let accountsUnchanged = false;
   try {
     const saved = await writeSite(async (tx) => {
       if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return 'shared';
@@ -563,7 +455,6 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
         await tx.delete(schema.siteApiEndpoints).where(eq(schema.siteApiEndpoints.siteId, id)).run();
         await insertApiEndpoints(tx, id, apiEndpoints);
       }
-      if (status) accountsUnchanged = !await propagateSiteStatus(tx, id, status);
       return true;
     });
     if (saved === 'key-role') return siteError('conflict', '已有连接的站点不能直接切换管理 Key 类型，请新建站点');
@@ -575,13 +466,14 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       const duplicate = await db.select({ id: schema.sites.id }).from(schema.sites)
         .where(and(eq(schema.sites.platform, platform), eq(schema.sites.url, url)))
         .get();
-      return siteBindingConflict(platform, url, duplicate?.id);
+      return siteBindingConflict(duplicate?.id);
     }
     throw error;
   }
 
   invalidateSiteCaches();
-  if (status) await logSiteStatusChange(id, existing.name, status, { accountsUnchanged });
+  // 配置补丁只修改站点。连接的 disabled 可能是用户单独选择的，不能据此推断它应当恢复。
+  if (status && status !== existing.status) await logSiteStatusChange(id, existing.name, status, { accountsUnchanged: true });
   const site = await loadSiteWithApiEndpoints(id);
   return site ? { success: true, data: site } : siteError('not-found', '没有找到这个站点，请刷新页面');
 }

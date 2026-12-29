@@ -38,7 +38,7 @@ export function CheckinDetail({
   onRetry: () => void;
   onClose: () => void;
 }) {
-  const presets = useDomainResource(['sites'], (signal) => api.getSiteCheckinPresets(signal), {
+  const presets = useDomainResource(['sites'], (signal) => api.listCheckinPresets(signal), {
     enabled: item.presetId !== null,
   });
   const lamp = checkinLamp(item.status);

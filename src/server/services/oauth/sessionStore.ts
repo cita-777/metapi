@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, webcrypto } from 'node:crypto';
+import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
 import type { OAuthSessionEvent, OAuthSessionSnapshot } from '../../../shared/oauthSession.js';
 import { nowIso } from '../../shared/dateTime.js';
 import type { OAuthProviderExchangeResult } from './providers.js';
@@ -50,39 +50,43 @@ export type OauthRecovery = {
   sessionInvalid: boolean;
 };
 
-// 旧管理端遇到 404 就会停止轮询。只为已进入保存阶段的回调保留进度和恢复结果，
-// 不保存 state 原文、回调参数或会话对象。授权、回填和确认仍只查 byState / byId。
-type CallbackProgress = Pick<OAuthSessionRecord, 'provider' | 'createdAt' | 'updatedAt'> & {
+// 进入写入阶段后，授权可能先于回滚到期。只留下只读进度和短期恢复证据，
+// 不持有 state、授权材料或可用于再次回填、确认的会话对象。
+type CallbackProgress = {
+  snapshot: OAuthSessionSnapshot;
   recovery?: OauthRecovery;
-  expiresAt?: number;
+  discardAt?: number;
 };
 const callbackProgress = new Map<string, CallbackProgress>();
 
-function progressKey(state: string) {
-  return createHash('sha256').update(state).digest('hex');
-}
-
 export function trackOauthCallback(session: OAuthSessionRecord) {
-  if (session.intent || session.provider !== 'codex' || session.identityChange) return;
-  const { provider, createdAt, updatedAt } = session;
-  const key = progressKey(session.state);
-  const pending = { provider, createdAt, updatedAt };
-  callbackProgress.set(key, pending);
+  if (session.provider !== 'codex' || session.identityChange) return;
+  const { sessionId } = session;
+  const pending = { snapshot: snapshot(session) };
+  callbackProgress.set(sessionId, pending);
   return (recovery?: OauthRecovery) => {
-    if (callbackProgress.get(key) !== pending) return;
-    if (!recovery) callbackProgress.delete(key);
-    else callbackProgress.set(key, { ...pending, updatedAt: nowIso(), recovery, expiresAt: Date.now() + SESSION_TTL_MS });
+    if (callbackProgress.get(sessionId) !== pending) return;
+    if (!recovery) callbackProgress.delete(sessionId);
+    else callbackProgress.set(sessionId, {
+      snapshot: {
+        ...pending.snapshot, updatedAt: nowIso(), revision: pending.snapshot.revision + 1,
+        status: 'error', code: 'authorization_failed',
+      },
+      recovery, discardAt: Date.now() + SESSION_TTL_MS,
+    });
+    if (!byId.has(sessionId)) {
+      const result = getOauthCallbackProgress(sessionId);
+      for (const listener of listeners.get(sessionId) ?? []) {
+        listener.send(result ? { type: 'snapshot', session: result.snapshot } : { type: 'not_found' });
+      }
+    }
   };
 }
 
-function currentProgress(key: string) {
-  const result = callbackProgress.get(key);
-  if (result?.expiresAt === undefined || result.expiresAt > Date.now()) return result;
-  callbackProgress.delete(key);
-}
-
-export function getOauthCallbackProgress(state: string) {
-  return currentProgress(progressKey(state));
+export function getOauthCallbackProgress(sessionId: string) {
+  const result = callbackProgress.get(sessionId);
+  if (result?.discardAt === undefined || result.discardAt > Date.now()) return result;
+  callbackProgress.delete(sessionId);
 }
 
 type Subscription = {
@@ -128,13 +132,15 @@ function current(record: OAuthSessionRecord | undefined) {
   byId.delete(record.sessionId);
   byState.delete(record.state);
   clearExpiry(record.sessionId);
-  for (const listener of listeners.get(record.sessionId) ?? []) listener.send({ type: 'not_found' });
+  if (!getOauthCallbackProgress(record.sessionId)) {
+    for (const listener of listeners.get(record.sessionId) ?? []) listener.send({ type: 'not_found' });
+  }
   return null;
 }
 
 export function createOauthSession(input: SessionInput): OAuthSessionRecord {
   for (const record of byId.values()) current(record);
-  for (const key of callbackProgress.keys()) currentProgress(key);
+  for (const key of callbackProgress.keys()) getOauthCallbackProgress(key);
   const createdAt = nowIso();
   const record: OAuthSessionRecord = {
     ...input, status: 'pending', revision: 1, sessionId: randomUUID(),
@@ -237,10 +243,10 @@ export function subscribeOauthSession(
   listeners.set(sessionId, group);
   group.add(subscription);
   signal?.addEventListener('abort', unsubscribe, { once: true });
-  const session = getOauthSessionSnapshot(sessionId);
+  const session = getOauthSessionSnapshot(sessionId) ?? getOauthCallbackProgress(sessionId)?.snapshot;
   subscription.send(session ? { type: 'snapshot', session } : { type: 'not_found' });
   // 每个被观察的会话只有一个到期通知。无人观察时沿用读写时清理，无轮询。
-  if (session && !terminal && !timers.has(sessionId)) {
+  if (session && byId.has(sessionId) && !terminal && !timers.has(sessionId)) {
     scheduleExpiry(sessionId, session.expiresAt);
   }
   return unsubscribe;

@@ -8,7 +8,8 @@ import { DockProvider } from '@/components/shared/dock';
 import { inTurn } from '@/components/shared/inTurn';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { pause } from '@/testing/pause';
-import { account, site } from '@/testing/records';
+import { makeBatchResult } from '../../../../shared/batchWrite.js';
+import { account, accountHealth, site } from '@/testing/records';
 import SitesPage from './SitesPage';
 // 页面按需加载这些抽屉，先加载好，测试不用等。
 import './management/ConnectionEditor';
@@ -25,12 +26,12 @@ const loggedIn = {
 } as const;
 
 const SITES = [
-  site({ id: 1, name: '晨星', totalBalance: 5 }),
-  site({ id: 2, name: '远山', totalBalance: 80, platform: 'sub2api' }),
+  site({ id: 1, name: '晨星', totalBalanceUsd: 5 }),
+  site({ id: 2, name: '远山', totalBalanceUsd: 80, platform: 'sub2api' }),
   site({ id: 3, name: '空站', accountCount: 0 }),
   site({ id: 4, name: '旧站', status: 'disabled', accountCount: 0 }),
-  site({ id: 5, name: '订阅站', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex', accountCount: 0 }),
-  site({ id: 6, name: '云雀', totalBalance: 20 }),
+  site({ id: 5, name: '订阅站', platform: 'codex', oauthProvider: 'codex', url: 'https://chatgpt.com/backend-api/codex', accountCount: 0 }),
+  site({ id: 6, name: '云雀', totalBalanceUsd: 20 }),
   site({ id: 7, name: '松林', accountCount: 0 }),
 ];
 const ACCOUNTS = [
@@ -48,8 +49,14 @@ const ACCOUNTS = [
 /** 服务端保存着的站点和连接。 */
 let stored: { sites: ManagementSite[]; accounts: ManagementAccount[] };
 /** 会记住启停的接口。站点启停时，它的连接也一起改。 */
+function siteBatch(ids: number[], failures: Record<number, string> = {}) {
+  return makeBatchResult(ids, ids.map(id => failures[id]
+    ? { id, write: 'failed', reason: failures[id], sync: 'notRequired' }
+    : { id, write: 'updated', sync: 'notRequired' }));
+}
+
 const switching = {
-  'POST /api/sites/batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
+  'POST /api/trpc/sites.batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
     const on = action === 'enable';
     const status = on ? 'active' : 'disabled';
     stored = {
@@ -60,12 +67,11 @@ const switching = {
           : item,
       ),
     };
-    return { success: true, successIds: ids, failedItems: [] };
+    return siteBatch(ids);
   },
-  'PUT /api/accounts/:id': ({ params, body }: { params: { id: string }; body: { status: string } }) => {
-    const id = Number(params.id);
-    stored.accounts = stored.accounts.map((item) => (item.id === id ? { ...item, ...body } : item));
-    return { success: true, id, identityRevision: 1 };
+  'POST /api/trpc/accounts.batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
+    stored.accounts = stored.accounts.map((item) => ids.includes(item.id) ? { ...item, status: action === 'enable' ? 'active' : 'disabled' } : item);
+    return siteBatch(ids);
   },
   'POST /api/trpc/routes.rebuild': rebuilt,
 };
@@ -153,7 +159,7 @@ describe('从地址打开', () => {
     ['/sites?focusSiteId=2', '编辑站点', '站点名称', '远山'],
     ['/sites?connection=21', '编辑连接', '连接名称', '远山账号'],
   ])('%s 打开“%s”，关闭后移除参数', async (path, title, field, value) => {
-    server.on({ 'GET /api/sites/checkin-presets': [], 'GET /api/sites/:id/disabled-models': { models: [] } });
+    server.on({ 'GET /api/checkin-presets': [], 'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] } });
     const page = open(path);
     const editor = await screen.findByRole('dialog', { name: title });
     expect(within(editor).getByLabelText<HTMLInputElement>(field).value).toBe(value);
@@ -190,8 +196,8 @@ it.each([
 ])('改过%s的名称后点最近调用，先确认再去对应日志', async (name, action, field, destination) => {
   const page = open();
   server.on({
-    'GET /api/sites/checkin-presets': [],
-    'GET /api/sites/:id/disabled-models': { models: [] },
+    'GET /api/checkin-presets': [],
+    'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
     'GET /api/stats/proxy-logs': { items: [1, 2, 3, 4].map((id) => ({ id, status: 'success' })) },
   });
   await wall();
@@ -214,7 +220,7 @@ it('站点添加好后接着填写它的凭据', async () => {
   server.on({
     'POST /api/sites': () => {
       server.on({ 'GET /api/sites': [site({ id: 9, name: 'relay.example.test', accountCount: 0 })] });
-      return { success: true, id: 9 };
+      return reply(201, { id: 9, checkinPreset: 'auto', initializationPresetId: null });
     },
   });
   fireEvent.click(within(screen.getByRole('dialog', { name: '添加站点' })).getByRole('button', { name: '添加站点' }));
@@ -232,9 +238,9 @@ it('从仪表盘引导进入添加站点和连接，成功后回到仪表盘', a
   server.on({
     'POST /api/sites': () => {
       server.on({ 'GET /api/sites': [site({ id: 9, name: 'relay.example.test', accountCount: 0 })] });
-      return { success: true, id: 9 };
+      return reply(201, { id: 9, checkinPreset: 'auto', initializationPresetId: null });
     },
-    'POST /api/accounts': { success: true, id: 91, identityRevision: 1 },
+    'POST /api/accounts': { accountId: 91, identityRevision: 1, status: 'active', initialization: { status: 'completed' } },
   });
   fireEvent.click(within(screen.getByRole('dialog', { name: '添加站点' })).getByRole('button', { name: '添加站点' }));
   const editor = await screen.findByRole('dialog', { name: '添加连接' });
@@ -246,7 +252,7 @@ it('从仪表盘引导进入添加站点和连接，成功后回到仪表盘', a
 
 it('重复添加已存在的站点时，直接打开该站点的添加连接', async () => {
   server.on({
-    'POST /api/sites': reply(409, { error: 'already exists', reason: 'duplicate', existingSiteId: 1 }),
+    'POST /api/sites': reply(409, { message: 'already exists', code: 'DUPLICATE_SITE', existingSiteId: 1 }),
   });
   const page = open();
   await wall();
@@ -261,12 +267,12 @@ it('重复添加已存在的站点时，直接打开该站点的添加连接', a
 });
 
 it('操作没做成时用提示说明原因，再做一次就换成新的结果', async () => {
-  server.on({ 'POST /api/accounts/health/refresh': reply(500, { message: '检测超时' }) });
+  server.on({ 'POST /api/trpc/accounts.refreshHealth': reply(500, { message: '检测超时' }) });
   open();
   await wall();
   await chooseFromMenu('远山账号', '检测状态');
   expect(await alertText()).toBe('检测超时');
-  server.on({ 'POST /api/accounts/health/refresh': { success: true } });
+  server.on({ 'POST /api/trpc/accounts.refreshHealth': accountHealth({ accountId: 21, status: 'success', message: '正常' }) });
   await chooseFromMenu('远山账号', '检测状态');
   expect(await screen.findByText('状态检测已完成')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
@@ -340,8 +346,8 @@ describe('普通接入和订阅授权分开管理', () => {
 
   it('混合站点保留普通连接，不提供整站操作，批量全选只提交可见连接', async () => {
     server.on({
-      'POST /api/sites/batch': { success: true, successIds: [1], failedItems: [] },
-      'PUT /api/accounts/:id': { success: true, id: key.id, identityRevision: 2 },
+      'POST /api/trpc/sites.batch': siteBatch([1]),
+      'POST /api/trpc/accounts.batch': siteBatch([key.id]),
     });
     open('/sites', { sites: [SITES[0]!, host], accounts: [ACCOUNTS[0]!, key, subscription] });
     await wall();
@@ -359,10 +365,11 @@ describe('普通接入和订阅授权分开管理', () => {
     expect(screen.getByRole('checkbox', { name: '选择 普通密钥' })).toBeTruthy();
     batch('全选本页');
     batch('停用');
-    await waitFor(() => expect(server.writes()).toEqual(['POST /api/sites/batch', 'PUT /api/accounts/81']));
-    const request = server.requests('POST /api/sites/batch')[0]!;
-    expect(request.body).toEqual({ ids: [1], action: 'disable' });
-    expect(request.query.get('scope')).toBe('ordinary');
+    await waitFor(() => expect(server.writes()).toEqual(['POST /api/trpc/sites.batch', 'POST /api/trpc/accounts.batch']));
+    const request = server.requests('POST /api/trpc/sites.batch')[0]!;
+    expect(request.body).toEqual({ scope: 'ordinary', ids: [1], action: 'disable' });
+    expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [key.id], action: 'disable' });
+    expect(await screen.findByText('已停用 1 个站点和 1 个连接')).toBeTruthy();
   });
 
   it('普通连接切换到 Key 站点后不带入其他站点的会话或账号密码', async () => {
@@ -406,13 +413,13 @@ describe('批量操作', () => {
     const savingAccount = pause();
     server.on({
       ...switching,
-      'POST /api/sites/batch': async (request: Parameters<(typeof switching)['POST /api/sites/batch']>[0]) => {
+      'POST /api/trpc/sites.batch': async (request: Parameters<(typeof switching)['POST /api/trpc/sites.batch']>[0]) => {
         await savingSite.done;
-        return siteFails ? reply(409, { message: '站点已被修改' }) : switching['POST /api/sites/batch'](request);
+        return siteFails ? reply(409, { message: '站点已被修改' }) : switching['POST /api/trpc/sites.batch'](request);
       },
-      'PUT /api/accounts/:id': async (request: Parameters<(typeof switching)['PUT /api/accounts/:id']>[0]) => {
+      'POST /api/trpc/accounts.batch': async (request: Parameters<(typeof switching)['POST /api/trpc/accounts.batch']>[0]) => {
         await savingAccount.done;
-        return accountFails ? reply(409, { message: '连接已被修改' }) : switching['PUT /api/accounts/:id'](request);
+        return accountFails ? reply(409, { message: '连接已被修改' }) : switching['POST /api/trpc/accounts.batch'](request);
       },
     });
     return { savingSite, savingAccount };
@@ -420,8 +427,8 @@ describe('批量操作', () => {
 
   it('站点和单独选的连接一起停用，全部成功后清空选择', async () => {
     server.on({
-      'POST /api/sites/batch': { success: true, successIds: [2], failedItems: [] },
-      'PUT /api/accounts/:id': { success: true, id: 11, identityRevision: 1 },
+      'POST /api/trpc/sites.batch': siteBatch([2]),
+      'POST /api/trpc/accounts.batch': siteBatch([11]),
     });
     open();
     await wall();
@@ -431,8 +438,8 @@ describe('批量操作', () => {
     await waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
     expect(await screen.findByText('已停用 1 个站点和 1 个连接')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
-    expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [2], action: 'disable' });
-    expect(server.requests('PUT /api/accounts/:id')[0]).toMatchObject({ params: { id: '11' }, body: { status: 'disabled' } });
+    expect(server.requests('POST /api/trpc/sites.batch')[0]?.body).toEqual({ scope: 'ordinary', ids: [2], action: 'disable' });
+    expect(server.requests('POST /api/trpc/accounts.batch')[0]).toMatchObject({ body: { ids: [11], action: 'disable' } });
   });
 
   it.each([
@@ -448,8 +455,8 @@ describe('批量操作', () => {
     const { savingSite, savingAccount } = pauseSwitches({ siteFails, accountFails });
     const siteFirst = first === '远山';
     const second = siteFirst ? '主力' : '远山';
-    const post = 'POST /api/sites/batch';
-    const put = 'PUT /api/accounts/11';
+    const post = 'POST /api/trpc/sites.batch';
+    const put = 'POST /api/trpc/accounts.batch';
     const writes = siteFirst ? [post, put] : [put, post];
     open();
     await wall();
@@ -495,8 +502,8 @@ describe('批量操作', () => {
     pick('远山', '主力');
     batch('停用');
     try {
-      await waitFor(() => expect(server.writes()).toEqual(['POST /api/sites/batch', 'PUT /api/accounts/11']));
-      server.on({ 'POST /api/sites/batch': reply(409, { message: '站点已被修改' }) });
+      await waitFor(() => expect(server.writes()).toEqual(['POST /api/trpc/sites.batch', 'POST /api/trpc/accounts.batch']));
+      server.on({ 'POST /api/trpc/sites.batch': reply(409, { message: '站点已被修改' }) });
       batch('启用');
     } finally {
       savingAccount.finish();
@@ -508,9 +515,9 @@ describe('批量操作', () => {
 
   it('没成功的继续选着，并写明是哪一个、为什么', async () => {
     server.on({
-      'POST /api/sites/batch': () => {
-        switching['POST /api/sites/batch']({ body: { ids: [2], action: 'disable' } });
-        return { success: true, successIds: [2], failedItems: [{ id: 6, message: '站点已被删除' }] };
+      'POST /api/trpc/sites.batch': () => {
+        switching['POST /api/trpc/sites.batch']({ body: { ids: [2], action: 'disable' } });
+        return siteBatch([2, 6], { 6: '站点已被删除' });
       },
     });
     open();
@@ -532,7 +539,8 @@ describe('批量操作', () => {
     batch('启用');
     expect(await alertText()).toBe('1 个连接没有启用云雀账号凭据已失效，请先更新凭据');
     expect(await screen.findByText('已启用 2 个连接')).toBeTruthy();
-    expect(server.writes()).toEqual(['PUT /api/accounts/21']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.batch']);
+    expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [21], action: 'enable' });
   });
 
   it('保存之前即显示站点和连接停用，包含原来已停用或凭据失效的连接', async () => {
@@ -553,7 +561,7 @@ describe('批量操作', () => {
     await screen.findByText('已停用 2 个站点');
     await reread();
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
-    expect(server.writes()).toEqual(['POST /api/sites/batch']);
+    expect(server.writes()).toEqual(['POST /api/trpc/sites.batch']);
     expect(stored.accounts.filter(({ siteId }) => siteId === 1 || siteId === 6).map(({ status }) => status))
       .toEqual(['disabled', 'disabled', 'disabled']);
   });
@@ -576,7 +584,7 @@ describe('批量操作', () => {
     });
     fireEvent.click(screen.getByRole('switch', { name: '启用站点 远山' }));
     try {
-      await waitFor(() => expect(server.writes()).toEqual(['POST /api/sites/batch']));
+      await waitFor(() => expect(server.writes()).toEqual(['POST /api/trpc/sites.batch']));
       expect(line('远山账号')).toBe('已停用');
       pick('远山账号');
       await act(async () => { batch('停用'); });
@@ -584,7 +592,7 @@ describe('批量操作', () => {
       expect(screen.getByRole('checkbox', { name: '选择 远山账号' }).getAttribute('aria-checked')).toBe('true');
       savingSite.finish();
       if (siteFails) {
-        await waitFor(() => expect(server.requests('PUT /api/accounts/:id')).toHaveLength(1));
+        await waitFor(() => expect(server.requests('POST /api/trpc/accounts.batch')).toHaveLength(1));
         expect(server.requests('GET /api/accounts')).toHaveLength(1);
         expect(screen.queryByText('已停用 1 个连接')).toBeNull();
       }
@@ -597,7 +605,7 @@ describe('批量操作', () => {
         .toContain('1 个连接没有停用远山账号连接已被修改'));
       expect(line('远山账号')).toBe('可用');
       expect(screen.getByRole('checkbox', { name: '选择 远山账号' }).getAttribute('aria-checked')).toBe('true');
-      expect(server.writes()).toEqual(['POST /api/sites/batch', 'PUT /api/accounts/21']);
+      expect(server.writes()).toEqual(['POST /api/trpc/sites.batch', 'POST /api/trpc/accounts.batch']);
       server.on(switching);
       batch('停用');
     }
@@ -605,9 +613,9 @@ describe('批量操作', () => {
     expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
     await waitFor(() => expect([powered('远山'), line('远山新名称')]).toEqual([siteFails, '已停用']));
     expect(stored.accounts.find(({ id }) => id === 21)?.status).toBe('disabled');
-    expect(server.requests('POST /api/sites/batch')).toHaveLength(1);
-    expect(server.requests('PUT /api/accounts/:id').map(({ body }) => body))
-      .toEqual(Array(accountFails ? 2 : siteFails ? 1 : 0).fill({ status: 'disabled' }));
+    expect(server.requests('POST /api/trpc/sites.batch')).toHaveLength(1);
+    expect(server.requests('POST /api/trpc/accounts.batch').map(({ body }) => body))
+      .toEqual(Array(accountFails ? 2 : siteFails ? 1 : 0).fill({ ids: [21], action: 'disable' }));
   });
 
   it('可以直接停用凭据失效的连接，不改动所属站点', async () => {
@@ -620,8 +628,8 @@ describe('批量操作', () => {
     await reread();
     expect([powered('云雀'), line('云雀账号')]).toEqual([true, '已停用']);
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
-    expect(server.writes()).toEqual(['PUT /api/accounts/61']);
-    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toEqual({ status: 'disabled' });
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.batch']);
+    expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [61], action: 'disable' });
   });
 
   it('批量启用站点也会启用已开站点下单独停用的连接，完成后补建路由', async () => {
@@ -632,20 +640,20 @@ describe('批量操作', () => {
     batch('启用');
     await screen.findByText('已启用 2 个站点和 1 个连接');
     await waitFor(() => expect(server.writes()).toEqual([
-      'POST /api/sites/batch', 'PUT /api/accounts/12', 'POST /api/trpc/routes.rebuild',
+      'POST /api/trpc/sites.batch', 'POST /api/trpc/accounts.batch', 'POST /api/trpc/routes.rebuild',
     ]));
-    expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [4], action: 'enable' });
-    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toEqual({ status: 'active' });
+    expect(server.requests('POST /api/trpc/sites.batch')[0]?.body).toEqual({ scope: 'ordinary', ids: [4], action: 'enable' });
+    expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [12], action: 'enable' });
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull();
   });
 
   it('站点和单独选择的连接同时失败时，逐个说明原因，重试只保存这两项', async () => {
     server.on({
-      'POST /api/sites/batch': () => {
-        switching['POST /api/sites/batch']({ body: { ids: [2], action: 'disable' } });
-        return { success: true, successIds: [2], failedItems: [{ id: 6, message: '站点已被修改' }] };
+      'POST /api/trpc/sites.batch': () => {
+        switching['POST /api/trpc/sites.batch']({ body: { ids: [2], action: 'disable' } });
+        return siteBatch([2, 6], { 6: '站点已被修改' });
       },
-      'PUT /api/accounts/:id': reply(409, { message: '连接已被修改' }),
+      'POST /api/trpc/accounts.batch': reply(409, { message: '连接已被修改' }),
     });
     open();
     await wall();
@@ -659,8 +667,8 @@ describe('批量操作', () => {
     await screen.findByText('已停用 1 个站点和 1 个连接');
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
-    expect(server.requests('POST /api/sites/batch')[1]?.body).toEqual({ ids: [6], action: 'disable' });
-    expect(server.requests('PUT /api/accounts/:id').map(({ params }) => params.id)).toEqual(['11', '11']);
+    expect(server.requests('POST /api/trpc/sites.batch')[1]?.body).toEqual({ scope: 'ordinary', ids: [6], action: 'disable' });
+    expect(server.requests('POST /api/trpc/accounts.batch').map(({ body }) => body)).toEqual([{ ids: [11], action: 'disable' }, { ids: [11], action: 'disable' }]);
   });
 
   it('站点和连接还在排队时退出登录，不再保存或提示成功', async () => {
@@ -682,32 +690,32 @@ describe('批量操作', () => {
   });
 
   it('批量使用系统代理只作用于站点', async () => {
-    server.on({ 'POST /api/sites/batch': { success: true, successIds: [1, 2], failedItems: [] } });
+    server.on({ 'POST /api/trpc/sites.batch': siteBatch([1, 2]) });
     open();
     await wall();
     pick('晨星', '远山');
     await chooseFromMenu('所选站点', '使用系统代理');
     await waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
-    expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'enableSystemProxy' });
+    expect(server.requests('POST /api/trpc/sites.batch')[0]?.body).toEqual({ scope: 'ordinary', ids: [1, 2], action: 'enableSystemProxy' });
   });
 
   it('批量刷新余额跳过没有余额的连接，失败的写明原因', async () => {
     server.on({
-      'POST /api/accounts/:id/balance': ({ params }: { params: { id: string } }) =>
-        params.id === '61' ? reply(400, { message: '登录已过期' }) : { success: true, balance: 90 },
+      'POST /api/trpc/accounts.refreshBalance': ({ body }: { body: { id: number } }) =>
+        body.id === 61 ? reply(400, { message: '登录已过期' }) : { id: 21, skipped: false, balanceUsd: 90, usedUsd: null, quotaUsd: null },
     });
     open();
     await wall();
     pick('晨星', '远山', '云雀');
     batch('刷新余额');
     expect(await alertText()).toBe('部分操作未完成云雀账号登录已过期');
-    expect(server.writes()).toEqual(['POST /api/accounts/21/balance', 'POST /api/accounts/61/balance']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.refreshBalance', 'POST /api/trpc/accounts.refreshBalance']);
   });
 
   it('检测很多连接时写明进行到第几个，可以中途停下', async () => {
     server.on({
-      'POST /api/accounts/:id/coverage': ({ params }: { params: { id: string } }) =>
-        params.id === '11' ? { success: true, result: { status: 'success', modelCount: 1 } } : new Promise(() => {}),
+      'POST /api/trpc/accounts.refreshCoverage': ({ body }: { body: { id: number } }) =>
+        body.id === 11 ? { success: true, result: { accountId: 11, status: 'success', modelCount: 1 } } : new Promise(() => {}),
     });
     open();
     await wall();
@@ -715,19 +723,19 @@ describe('批量操作', () => {
     expect(await screen.findByText('正在检测 2/4')).toBeTruthy();
     press('停止');
     expect(await screen.findByText('已停止，检测了 1 个')).toBeTruthy();
-    expect(server.writes()).toEqual(['POST /api/accounts/11/coverage', 'POST /api/accounts/12/coverage']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.refreshCoverage', 'POST /api/trpc/accounts.refreshCoverage']);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '检测状态' }).disabled).toBe(false);
   });
 
   it('删除前要确认', async () => {
-    server.on({ 'POST /api/sites/batch': { success: true, successIds: [3], failedItems: [] } });
+    server.on({ 'POST /api/trpc/sites.batch': siteBatch([3]) });
     open();
     await wall();
     pick('空站');
     batch('删除');
     expect(server.writes()).toEqual([]);
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '删除' }));
-    await waitFor(() => expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [3], action: 'delete' }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/sites.batch')[0]?.body).toEqual({ scope: 'ordinary', ids: [3], action: 'delete' }));
   });
 });
 
@@ -735,8 +743,8 @@ describe('启用和停用', () => {
   it('一拨就显示结果，没保存上的弹回来写明原因，重试成功后消失', async () => {
     let busy = true;
     server.on({
-      'POST /api/sites/batch': (request: Parameters<(typeof switching)['POST /api/sites/batch']>[0]) =>
-        busy ? reply(500, { message: '数据库忙' }) : switching['POST /api/sites/batch'](request),
+      'POST /api/trpc/sites.batch': (request: Parameters<(typeof switching)['POST /api/trpc/sites.batch']>[0]) =>
+        busy ? reply(500, { message: '数据库忙' }) : switching['POST /api/trpc/sites.batch'](request),
     });
     open();
     await wall();
@@ -756,10 +764,10 @@ describe('启用和停用', () => {
     const saved: unknown[] = [];
     let finish: () => void = () => {};
     server.on({
-      'POST /api/sites/batch': async ({ body }: { body: { ids: number[] } }) => {
+      'POST /api/trpc/sites.batch': async ({ body }: { body: { ids: number[] } }) => {
         saved.push(body);
         if (saved.length === 1) await new Promise<void>((resolve) => (finish = resolve));
-        return { success: true, successIds: body.ids, failedItems: [] };
+        return siteBatch(body.ids);
       },
       'POST /api/trpc/routes.rebuild': rebuilt,
     });
@@ -775,8 +783,8 @@ describe('启用和停用', () => {
     await waitFor(() => expect(saved).toHaveLength(2));
     // 远山拨了四次又回到原样，不用保存。
     expect(saved).toEqual([
-      { ids: [1], action: 'disable' },
-      { ids: [6], action: 'disable' },
+      { scope: 'ordinary', ids: [1], action: 'disable' },
+      { scope: 'ordinary', ids: [6], action: 'disable' },
     ]);
   });
 
@@ -799,32 +807,32 @@ describe('启用和停用', () => {
     const enabled = pause();
     const waiting = connection({ id: 13, siteId: 1, displayName: '新连接', status: 'disabled', modelCount: 0 });
     server.on({
-      'PUT /api/accounts/:id': async (request: Parameters<(typeof switching)['PUT /api/accounts/:id']>[0]) => {
-        if (request.body.status === 'disabled') return reply(500, { message: '数据库忙' });
+      'POST /api/trpc/accounts.batch': async (request: Parameters<(typeof switching)['POST /api/trpc/accounts.batch']>[0]) => {
+        if (request.body.action === 'disable') return reply(500, { message: '数据库忙' });
         await enabled.done;
-        return switching['PUT /api/accounts/:id'](request);
+        return switching['POST /api/trpc/accounts.batch'](request);
       },
-      'POST /api/accounts/:id/coverage': () => {
+      'POST /api/trpc/accounts.refreshCoverage': () => {
         stored.accounts = [{ ...waiting, status: 'active', modelCount: 5 }];
-        return { success: true, result: { status: 'success', modelCount: 5 } };
+        return { success: true, result: { accountId: 13, status: 'success', modelCount: 5 } };
       },
     });
     open('/sites', { accounts: [waiting] });
     await wall();
     await chooseFromMenu('新连接', '启用');
-    await vi.waitFor(() => expect(server.requests('PUT /api/accounts/:id')).toHaveLength(1));
+    await vi.waitFor(() => expect(server.requests('POST /api/trpc/accounts.batch')).toHaveLength(1));
     await chooseFromMenu('新连接', '停用');
     enabled.finish();
     expect(await alertText()).toContain('没有停用：数据库忙');
     expect(await screen.findByTitle('5 个模型')).toBeTruthy();
     expect(line('新连接')).toBe('可用');
-    expect(server.writes()).toEqual(['PUT /api/accounts/13', 'PUT /api/accounts/13', 'POST /api/accounts/13/coverage']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.batch', 'POST /api/trpc/accounts.batch', 'POST /api/trpc/accounts.refreshCoverage']);
   });
 
   it('启用还没有模型的连接后接着读取，没读到就写在这一行，可以重试', async () => {
     const waiting = connection({ id: 13, siteId: 1, displayName: '新连接', status: 'disabled', modelCount: 0 });
     let result: object = { status: 'failed', errorMessage: '站点没有响应' };
-    server.on({ ...switching, 'POST /api/accounts/:id/coverage': () => ({ success: true, result }) });
+    server.on({ ...switching, 'POST /api/trpc/accounts.refreshCoverage': () => ({ success: true, result: { accountId: 13, ...result } }) });
     open('/sites', { accounts: [...ACCOUNTS, waiting] });
     await wall();
     await chooseFromMenu('新连接', '启用');
@@ -836,9 +844,9 @@ describe('启用和停用', () => {
     expect(await screen.findByTitle('5 个模型')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(server.writes()).toEqual([
-      'PUT /api/accounts/13',
-      'POST /api/accounts/13/coverage',
-      'POST /api/accounts/13/coverage',
+      'POST /api/trpc/accounts.batch',
+      'POST /api/trpc/accounts.refreshCoverage',
+      'POST /api/trpc/accounts.refreshCoverage',
     ]);
   });
 });
@@ -847,11 +855,8 @@ describe('连接的更多操作', () => {
   it.each(['刷新余额', '检测状态'])('连接或站点设置变更时，%s提示重试而不显示成功', async (item) => {
     const message = '连接或站点设置已变更，请重新刷新';
     server.on({
-      'POST /api/accounts/:id/balance': reply(409, { message }),
-      'POST /api/accounts/health/refresh': {
-        success: true, summary: { skipped: 1, success: 0, failed: 0 },
-        results: [{ accountId: 21, status: 'skipped', state: 'unknown', reason: 'identity_changed', message }],
-      },
+      'POST /api/trpc/accounts.refreshBalance': reply(409, { message }),
+      'POST /api/trpc/accounts.refreshHealth': accountHealth({ accountId: 21, status: 'skipped', state: 'unknown', reason: 'identity_changed', message }),
     });
     open();
     await wall();
@@ -861,10 +866,10 @@ describe('连接的更多操作', () => {
   });
 
   it.each<[string, string, string, unknown, string]>([
-    ['刷新余额', 'POST /api/accounts/:id/balance', 'POST /api/accounts/21/balance', { success: true }, '余额已刷新'],
+    ['刷新余额', 'POST /api/trpc/accounts.refreshBalance', 'POST /api/trpc/accounts.refreshBalance', { id: 21, skipped: false, balanceUsd: 90, usedUsd: null, quotaUsd: null }, '余额已刷新'],
     ['签到', 'POST /api/checkin/trigger/:id', 'POST /api/checkin/trigger/21', { success: true }, '签到已完成'],
-    ['检测状态', 'POST /api/accounts/health/refresh', 'POST /api/accounts/health/refresh', { success: true }, '状态检测已完成'],
-    ['置顶', 'PUT /api/accounts/:id', 'PUT /api/accounts/21', { success: true, id: 21, identityRevision: 1 }, '已置顶'],
+    ['检测状态', 'POST /api/trpc/accounts.refreshHealth', 'POST /api/trpc/accounts.refreshHealth', accountHealth({ accountId: 21, status: 'success', state: 'healthy', message: '正常' }), '状态检测已完成'],
+    ['置顶', 'POST /api/trpc/accounts.edit', 'POST /api/trpc/accounts.edit', { id: 21, identityRevision: 1 }, '已置顶'],
   ])('%s', async (item, route, write, response, message) => {
     server.on({ [route]: response });
     open();
@@ -876,8 +881,8 @@ describe('连接的更多操作', () => {
 
   it.each([
     ['签到', 'POST /api/checkin/trigger/:id', { success: false, message: '今天已经签到过' }, '今天已经签到过'],
-    ['刷新余额', 'POST /api/accounts/:id/balance', reply(502, { message: '站点没有响应' }), '站点没有响应'],
-    ['检测状态', 'POST /api/accounts/health/refresh', reply(500, { message: '检测超时' }), '检测超时'],
+    ['刷新余额', 'POST /api/trpc/accounts.refreshBalance', reply(502, { message: '站点没有响应' }), '站点没有响应'],
+    ['检测状态', 'POST /api/trpc/accounts.refreshHealth', reply(500, { message: '检测超时' }), '检测超时'],
   ])('%s失败时直接写原因', async (item, route, response, message) => {
     server.on({ [route]: response });
     open();
@@ -896,13 +901,14 @@ describe('连接的更多操作', () => {
   });
 
   it('删除前要确认，令牌和编辑各去对应的地方', async () => {
-    server.on({ 'DELETE /api/accounts/:id': { success: true } });
+    server.on({ 'POST /api/trpc/accounts.batch': siteBatch([21]) });
     const page = open();
     await wall();
     await chooseFromMenu('远山账号', '删除');
     expect(server.writes()).toEqual([]);
     await confirmWith('删除连接');
-    await waitFor(() => expect(server.writes()).toEqual(['DELETE /api/accounts/21']));
+    await waitFor(() => expect(server.writes()).toEqual(['POST /api/trpc/accounts.batch']));
+    expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [21], action: 'delete' });
     await chooseFromMenu('主力', '编辑');
     const editor = await screen.findByRole('dialog', { name: '编辑连接' });
     fireEvent.click(within(editor).getByRole('button', { name: '关闭编辑连接' }));
@@ -913,7 +919,7 @@ describe('连接的更多操作', () => {
 
   it('可以在整个站点禁用一个模型，其他禁用项保留', async () => {
     server.on({
-      'GET /api/accounts/:id/models': {
+      'GET /api/trpc/accounts.models': {
         siteId: 1,
         siteName: '晨星',
         totalCount: 2,
@@ -923,8 +929,8 @@ describe('连接的更多操作', () => {
           { name: 'model-b', latencyMs: null, disabled: true, isManual: false },
         ],
       },
-      'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-b', 'model-z'] },
-      'PUT /api/sites/:id/disabled-models': { siteId: 1, models: [] },
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: ['model-b', 'model-z'] },
+      'POST /api/trpc/sites.replaceDisabledModels': { siteId: 1, models: [] },
       'POST /api/trpc/routes.rebuild': rebuilt,
     });
     open();
@@ -934,16 +940,15 @@ describe('连接的更多操作', () => {
     await screen.findByText('模型已在这个站点禁用');
     fireEvent.click(screen.getByRole('button', { name: '恢复 model-b' }));
     await screen.findByText('模型已恢复');
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.query.get('scope')).toBe('ordinary');
-    expect(server.requests('PUT /api/sites/:id/disabled-models').map(({ body }) => body)).toEqual([
-      { models: ['model-b', 'model-z', 'model-a'] },
-      { models: ['model-z'] },
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels').map(({ body }) => body)).toEqual([
+      { siteId: 1, scope: 'ordinary', models: ['model-b', 'model-z', 'model-a'] },
+      { siteId: 1, scope: 'ordinary', models: ['model-z'] },
     ]);
     // 每次改动只重新生成一次路由，不重新读取模型。
     expect(server.writes()).toEqual([
-      'PUT /api/sites/1/disabled-models',
+      'POST /api/trpc/sites.replaceDisabledModels',
       'POST /api/trpc/routes.rebuild',
-      'PUT /api/sites/1/disabled-models',
+      'POST /api/trpc/sites.replaceDisabledModels',
       'POST /api/trpc/routes.rebuild',
     ]);
     expect(server.requests('POST /api/trpc/routes.rebuild')[0]?.body).toEqual({});
@@ -952,12 +957,12 @@ describe('连接的更多操作', () => {
   it('禁用的模型已保存但路由没有重新生成时写明原因', async () => {
     let disabled = false;
     server.on({
-      'GET /api/accounts/:id/models': () => ({
-        siteId: 1,
+      'GET /api/trpc/accounts.models': () => ({
+        siteId: 1, siteName: '晨星', totalCount: 1, disabledCount: 0,
         models: [{ name: 'model-a', latencyMs: null, disabled, isManual: false }],
       }),
-      'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
-      'PUT /api/sites/:id/disabled-models': () => {
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
+      'POST /api/trpc/sites.replaceDisabledModels': () => {
         disabled = true;
         return { siteId: 1, models: ['model-a'] };
       },
@@ -975,27 +980,40 @@ describe('连接的更多操作', () => {
 });
 
 describe('站点的更多操作', () => {
+  it.each([null, 'https://panel.example/#/checkin'])('只改站点名称时不回写签到地址（读到 %s）', async (externalCheckinUrl) => {
+    server.on({
+      'GET /api/checkin-presets': [],
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
+      'PATCH /api/sites/:id': { status: 'active', id: 1 },
+    });
+    open('/sites?edit=1', { sites: [site({ id: 1, externalCheckinUrl })] });
+    const editor = within(await screen.findByRole('dialog', { name: '编辑站点' }));
+    fireEvent.change(editor.getByLabelText('站点名称'), { target: { value: '更名' } });
+    fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(server.requests('PATCH /api/sites/:id')).toHaveLength(1));
+    expect(server.requests('PATCH /api/sites/:id')[0].body).not.toHaveProperty('externalCheckinUrl');
+  });
+
   it('置顶、打开网页和签到页', async () => {
     const openWindow = vi.fn();
     vi.stubGlobal('open', openWindow);
-    server.on({ 'PUT /api/sites/:id': { success: true, id: 1 } });
+    server.on({ 'PATCH /api/sites/:id': { status: 'active', id: 1 } });
     open('/sites', {
-      sites: [site({ id: 1, name: '晨星', externalCheckinUrl: 'https://checkin.example.test/' })],
+      sites: [site({ id: 1, name: '晨星', externalCheckinUrl: 'https://panel.example/#/checkin' })],
     });
     await wall();
     await chooseFromMenu('晨星', '置顶');
     await screen.findByText('已置顶');
-    expect(server.requests('PUT /api/sites/:id')[0]?.body).toEqual({ isPinned: true });
-    expect(server.requests('PUT /api/sites/:id')[0]?.query.get('scope')).toBe('ordinary');
+    expect(server.requests('PATCH /api/sites/:id')[0]?.body).toEqual({ scope: 'ordinary', isPinned: true });
     await chooseFromMenu('晨星', '打开站点网页');
     await chooseFromMenu('晨星', '打开签到页');
-    expect(openWindow.mock.calls.map(([url]) => url)).toEqual(['https://site-1.example.test', 'https://checkin.example.test/']);
+    expect(openWindow.mock.calls.map(([url]) => url)).toEqual(['https://site-1.example.test', 'https://panel.example/#/checkin']);
   });
 
   const testModels = async (dock = false) => {
     server.on({
-      'GET /api/accounts/:id/models': {
-        siteId: 1,
+      'GET /api/trpc/accounts.models': {
+        siteId: 1, siteName: '晨星', totalCount: 3, disabledCount: 0,
         models: ['model-a', 'model-b', 'embed-c'].map((name) => ({ name, latencyMs: null, disabled: false, isManual: false })),
       },
     });
@@ -1009,8 +1027,11 @@ describe('站点的更多操作', () => {
 
   const startStream = async (response: Response, dock = false) => {
     server.on({
-      'GET /api/sites/:id/available-models': ({ params }: { params: { id: string } }) => ({ models: ['site-' + params.id] }),
-      'GET /api/sites/:id/probe-stream': response,
+      'GET /api/trpc/sites.availableModels': ({ query }: { query: URLSearchParams }) => {
+        const { id } = JSON.parse(query.get('input')!);
+        return { siteId: id, models: ['site-' + id] };
+      },
+      'POST /api/sites/:id/probes/stream': response,
     });
     const panel = await testModels(dock);
     await chooseOption('使用的连接', '由站点选择，显示实时进度');
@@ -1025,17 +1046,18 @@ describe('站点的更多操作', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const panel = await startStream(new Response(new ReadableStream<Uint8Array>({
       start(controller) { stream = controller; },
-    })), true);
+    }), { headers: { 'content-type': 'text/event-stream' } }), true);
     const send = (event: string, value: unknown) =>
-      stream.enqueue(new TextEncoder().encode('event: ' + event + '\ndata: ' + JSON.stringify(value) + '\n\n'));
+      stream.enqueue(new TextEncoder().encode('event: ' + event + '\ndata: ' + JSON.stringify({ type: event, ...value as object }) + '\n\n'));
     const finish = () => {
-      send('complete', { success: true, details: [detail] });
+      send('action', { action: 'disabled', modelName: detail.modelName });
+      send('complete', { result: { scope: 'all', probed: 1, unsupported: 1, details: [detail] } });
       stream.close();
     };
-    send('start', { modelsCount: 1 });
+    send('start', { scope: 'all', modelsCount: 1, modelsToProbe: [detail.modelName] });
     send('model', detail);
     await panel.findByText('已测试 1 / 1 个模型');
-    const signal = fetchSpy.mock.calls.find(([url]) => String(url).includes('/probe-stream'))?.[1]?.signal;
+    const signal = fetchSpy.mock.calls.find(([url]) => String(url).includes('/probes/stream'))?.[1]?.signal;
     if (phase === '已完成') {
       finish();
       await panel.findByRole('button', { name: '恢复 site-1' });
@@ -1052,7 +1074,7 @@ describe('站点的更多操作', () => {
     await chooseOption('使用的连接', '由站点选择，显示实时进度');
     await next.findByPlaceholderText('site-2');
     expect(next.queryByPlaceholderText('site-1')).toBeNull();
-    expect(server.requests('PUT /api/sites/:id/disabled-models')).toHaveLength(0);
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')).toHaveLength(0);
   });
 
   it('关闭测试面板会取消正在读取的探测流', async () => {
@@ -1061,66 +1083,68 @@ describe('站点的更多操作', () => {
     const panel = await startStream(new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         stream = controller;
-        controller.enqueue(new TextEncoder().encode('event: start\ndata: {"modelsCount":1}\n\n'));
+        controller.enqueue(new TextEncoder().encode('event: start\ndata: {"type":"start","scope":"all","modelsCount":1,"modelsToProbe":["site-1"]}\n\n'));
       },
-    })), true);
+    }), { headers: { 'content-type': 'text/event-stream' } }), true);
     await panel.findByText('已测试 0 / 1 个模型');
-    const signal = fetchSpy.mock.calls.find(([url]) => String(url).includes('/probe-stream'))?.[1]?.signal;
+    const signal = fetchSpy.mock.calls.find(([url]) => String(url).includes('/probes/stream'))?.[1]?.signal;
     fireEvent.click(panel.getByRole('button', { name: '关闭测试模型' }));
     await waitFor(() => expect(signal?.aborted).toBe(true));
     stream.close();
-    expect(server.requests('PUT /api/sites/:id/disabled-models')).toHaveLength(0);
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')).toHaveLength(0);
   });
 
-  it.each(['complete', 'HTTP'])('探测失败提示不包含上游凭据（%s）', async (source) => {
+  it.each(['error', 'HTTP'])('探测失败提示不包含上游凭据（%s）', async (source) => {
     const error = 'Bearer sk-synthetic-secret';
     const panel = await startStream(source === 'HTTP' ? reply(502, { error })
-      : new Response('event: complete\ndata: ' + JSON.stringify({ success: false, error, details: [] }) + '\n\n'));
+      : new Response('event: error\ndata: ' + JSON.stringify({ type: 'error', code: 'PROBE_FAILED', message: error }) + '\n\n',
+        { headers: { 'content-type': 'text/event-stream' } }));
     const message = (await panel.findByRole('alert')).textContent;
     expect(message).not.toMatch(/Bearer|synthetic-secret|查看原文/);
     expect(message).toContain('请先核对禁用模型');
     if (source === 'HTTP') expect(message).toContain('HTTP 502');
-    expect(server.requests('GET /api/sites/:id/probe-stream')).toHaveLength(1);
+    expect(server.requests('POST /api/sites/:id/probes/stream')).toHaveLength(1);
   });
 
   it('由站点选择连接时显示实时探测结果，不重复发送指定连接的测试', async () => {
     const detail = { modelName: 'model-a', status: 'unsupported', latencyMs: 300, reason: 'sensitive upstream error' };
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const send = (event: string, data: unknown) =>
-      stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data as object })}\n\n`));
     server.on({
-      'GET /api/sites/:id/available-models': { models: ['model-a'] },
-      'GET /api/sites/:id/probe-stream': new Response(new ReadableStream<Uint8Array>({
+      'GET /api/trpc/sites.availableModels': { siteId: 1, models: ['model-a'] },
+      'POST /api/sites/:id/probes/stream': new Response(new ReadableStream<Uint8Array>({
         start: (controller) => { stream = controller; },
-      })),
+      }), { headers: { 'content-type': 'text/event-stream' } }),
     });
     const panel = await testModels();
     await chooseOption('使用的连接', '由站点选择，显示实时进度');
-    await panel.findByText('所选连接没有这个模型时，站点会测试该连接的第一个可用模型');
+    await panel.findByText('所选连接没有这个模型时，测试不会启动');
     fireEvent.click(panel.getByRole('button', { name: '全部模型' }));
     fireEvent.click(panel.getByRole('button', { name: '开始测试' }));
-    send('start', { modelsCount: 1 });
+    send('start', { scope: 'all', modelsCount: 1, modelsToProbe: [detail.modelName] });
     send('model', detail);
     expect(await panel.findByText('已测试 1 / 1 个模型')).toBeTruthy();
     const partial = within(await panel.findByRole('region', { name: '测试结果' }));
     expect(partial.getByText('model-a')).toBeTruthy();
     expect(partial.queryByText('sensitive upstream error')).toBeNull();
     expect(panel.queryByRole('button', { name: '恢复 model-a' })).toBeNull();
-    send('complete', { success: true, details: [detail] });
+    send('action', { action: 'disabled', modelName: detail.modelName });
+    send('complete', { result: { scope: 'all', probed: 1, unsupported: 1, details: [detail] } });
     stream.close();
     expect(await panel.findByText('0 / 1 个可用')).toBeTruthy();
     expect(panel.getByRole('button', { name: '恢复 model-a' })).toBeTruthy();
     expect(panel.queryByText('sensitive upstream error')).toBeNull();
-    const requests = server.requests('GET /api/sites/:id/probe-stream');
+    const requests = server.requests('POST /api/sites/:id/probes/stream');
     expect(requests).toHaveLength(1);
-    expect(Object.fromEntries(requests[0]!.query)).toEqual({ scope: 'all', siteScope: 'ordinary' });
-    expect(server.requests('POST /api/sites/:id/probe-now')).toHaveLength(0);
+    expect(requests[0]!.body).toEqual({ scope: 'all', siteScope: 'ordinary' });
+    expect(server.requests('POST /api/sites/:id/probes')).toHaveLength(0);
   });
 
   it('测试全部模型：写明哪些没有响应，恢复后从禁用模型里移除', async () => {
     server.on({
-      'POST /api/sites/:id/probe-now': {
-        success: true,
+      'POST /api/sites/:id/probes': {
+        probed: 3, unsupported: 1,
         scope: 'all',
         details: [
           { modelName: 'model-a', status: 'supported', latencyMs: 300 },
@@ -1128,8 +1152,8 @@ describe('站点的更多操作', () => {
           { modelName: 'embed-c', status: 'skipped', latencyMs: null, reason: 'skipped non-conversation model probe' },
         ],
       },
-      'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-b'] },
-      'PUT /api/sites/:id/disabled-models': { siteId: 1, models: [] },
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: ['model-b'] },
+      'POST /api/trpc/sites.replaceDisabledModels': { siteId: 1, models: [] },
       'POST /api/trpc/routes.rebuild': rebuilt,
     });
     const panel = await testModels();
@@ -1137,8 +1161,8 @@ describe('站点的更多操作', () => {
     fireEvent.change(panel.getByLabelText(/^最大延迟/), { target: { value: '5000' } });
     fireEvent.click(panel.getByRole('button', { name: '开始测试' }));
     const results = within(await panel.findByRole('region', { name: '测试结果' }));
-    expect(server.requests('POST /api/sites/:id/probe-now')[0]?.query.get('scope')).toBe('ordinary');
-    expect(server.requests('POST /api/sites/:id/probe-now')[0]?.body).toEqual({
+    expect(server.requests('POST /api/sites/:id/probes')[0]?.body).toEqual({
+      siteScope: 'ordinary',
       scope: 'all',
       accountId: 11,
       latencyThresholdMs: 5000,
@@ -1151,16 +1175,17 @@ describe('站点的更多操作', () => {
     expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(0);
     fireEvent.click(results.getByRole('button', { name: '恢复 model-b' }));
     expect(await results.findByText('已恢复')).toBeTruthy();
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.body).toEqual({ models: [] });
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')[0]?.body).toEqual({ siteId: 1, scope: 'ordinary', models: [] });
     expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(1);
   });
 
   it('只测一个模型；服务器没法测试时写明原因', async () => {
-    server.on({ 'POST /api/sites/:id/probe-now': { success: false, error: '该站点没有可用的活跃账号', details: [] } });
+    server.on({ 'POST /api/sites/:id/probes': reply(422, { code: 'PROBE_UNAVAILABLE', message: '该站点没有可用的活跃账号' }) });
     const panel = await testModels();
     fireEvent.click(panel.getByRole('button', { name: '开始测试' }));
     expect((await panel.findByRole('alert')).textContent).toBe('该站点没有可用的活跃账号');
-    expect(server.requests('POST /api/sites/:id/probe-now')[0]?.body).toEqual({
+    expect(server.requests('POST /api/sites/:id/probes')[0]?.body).toEqual({
+      siteScope: 'ordinary',
       scope: 'single',
       accountId: 11,
       modelName: 'model-a',
@@ -1173,7 +1198,7 @@ describe('站点的更多操作', () => {
     await wall();
     await chooseFromMenu('晨星', '停用');
     await waitFor(() => expect(line('主力')).toBe('已停用'));
-    expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [1], action: 'disable' });
+    expect(server.requests('POST /api/trpc/sites.batch')[0]?.body).toEqual({ scope: 'ordinary', ids: [1], action: 'disable' });
     await reread();
     press('更多操作 晨星');
     expect(await screen.findByRole('menuitem', { name: '启用' })).toBeTruthy();

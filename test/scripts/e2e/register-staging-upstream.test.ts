@@ -1,7 +1,10 @@
 import { taskStream, taskFrame } from '../../../src/web/test-utils/taskEvents.js';
+import { site } from '../../../src/web/v2g/src/testing/records.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseArgs, registerSiteAccount, registerStagingUpstream, siteBody } from './register-staging-upstream.mjs';
+
+const createdSite = { status: 201, text: async () => JSON.stringify({ id: 7, checkinPreset: 'auto', initializationPresetId: null }) };
 
 describe('staging upstream registration helper', () => {
   it('builds a loopback site and does not write a seed', () => {
@@ -28,8 +31,8 @@ describe('staging upstream registration helper', () => {
       fetchImpl: async (url: string, init: { headers: Record<string, string>; body: string }) => {
         calls.push(`${url} ${init.body}`);
         expect(init.headers.authorization).toBe(`Bearer ${token}`);
-        if (url.endsWith('/api/sites')) return { status: 200, text: async () => JSON.stringify({ id: 7 }) };
-        if (url.endsWith('/api/accounts')) return { status: 200, text: async () => JSON.stringify({ id: 8 }) };
+        if (url.endsWith('/api/sites')) return createdSite;
+        if (url.endsWith('/api/accounts')) return accountReceipt(8);
         if (url.endsWith('/routes.refreshAndRebuild')) return Response.json({ result: { data: { taskId: 'rebuild', reused: true } } });
         return taskStream(taskFrame('rebuild', { status: 'running' }), taskFrame('rebuild'));
       },
@@ -52,12 +55,14 @@ describe('staging upstream registration helper', () => {
     await expect(registerStagingUpstream({
       base: 'http://127.0.0.1:4100', upstream: 'http://127.0.0.1:9', token: 'test',
       fetchImpl: async (url: string) => {
+        if (url.endsWith('/api/sites')) return createdSite;
         if (url.endsWith('/routes.refreshAndRebuild')) {
           writes++;
           return Response.json({ result: { data: { taskId: 'rebuild', reused: false } } });
         }
         if (url.includes('tasks.watch')) return taskStream(frame);
-        return Response.json({ id: 1 });
+        if (url.endsWith('/api/accounts')) return accountReceipt(1);
+        throw new Error('Unexpected request');
       },
     })).rejects.toThrow(/^Could not confirm route refresh$/);
     expect(writes).toBe(1);
@@ -72,18 +77,19 @@ describe('staging upstream registration helper', () => {
       fetchImpl: async (url: string, init: { body: string }) => {
         calls.push(new URL(url).pathname);
         const body = JSON.parse(init.body);
+        if (url.endsWith('/api/sites')) return createdSite;
         if (url.endsWith('/api/accounts')) expect(body).toMatchObject({ skipModelFetch: true, accessToken: apiKey });
-        if (url.endsWith('/manual')) {
-          expect(body).toEqual({ models: ['mock-chat'] });
+        if (url.endsWith('/api/trpc/accounts.addModels')) {
+          expect(body).toEqual({ id: 7, models: ['mock-chat'] });
           return { status: 400, text: async () => apiKey };
         }
-        return { status: 200, text: async () => '{"id":7}' };
+        return accountReceipt(7);
       },
     };
     await expect(registerSiteAccount({ ...options, apiKey: '' })).rejects.toThrow('API key is required');
     expect(calls).toEqual([]);
     await expect(registerSiteAccount({ ...options, apiKey })).rejects.toThrow(/^POST .* returned 400$/);
-    expect(calls).toEqual(['/api/sites', '/api/accounts', '/api/accounts/7/models/manual']);
+    expect(calls).toEqual(['/api/sites', '/api/accounts', '/api/trpc/accounts.addModels']);
   });
 
   it('站点已预置时，只有显式允许才复用平台和地址都相同的站点', async () => {
@@ -92,24 +98,25 @@ describe('staging upstream registration helper', () => {
       { id: 1, platform: 'openai', url: 'http://127.0.0.1:9' },
       { id: 2, platform: 'gemini', url: 'http://127.0.0.1:9/other' },
       { id: 3, platform: 'gemini', url: 'http://127.0.0.1:9' },
-    ];
+    ].map(row => site(row));
     const options = {
       base: 'http://127.0.0.1:4100', token: 'admin', apiKey: 'synthetic', model: 'mock-chat',
-      site: { name: 'live-GEMINI', platform: 'gemini', url: 'http://127.0.0.1:9/', status: 'active' },
+      site: { name: 'live-GEMINI', platform: 'gemini', url: 'http://127.0.0.1:9/' },
       fetchImpl: async (url: string, init: { method: string; body?: string }) => {
         const path = new URL(url).pathname;
         calls.push(`${init.method} ${path}`);
         if (path === '/api/sites') {
           return init.method === 'GET'
             ? { status: 200, text: async () => JSON.stringify(sites) }
-            : { status: 409, text: async () => '{"error":"exists"}' };
+            : { status: 409, text: async () => '{"message":"exists","code":"DUPLICATE_SITE","existingSiteId":3}' };
         }
         if (path === '/api/accounts') expect(JSON.parse(init.body!)).toMatchObject({ siteId: 3 });
-        return { status: 200, text: async () => '{"id":8}' };
+        if (path === '/api/accounts') return accountReceipt(8);
+        return { status: 200, text: async () => JSON.stringify({ result: { data: { id: 8 } } }) };
       },
     };
     await expect(registerSiteAccount({ ...options, reuseExistingSite: true })).resolves.toEqual({ siteId: 3, accountId: 8 });
-    expect(calls).toEqual(['POST /api/sites', 'GET /api/sites', 'POST /api/accounts', 'POST /api/accounts/8/models/manual']);
+    expect(calls).toEqual(['POST /api/sites', 'GET /api/sites', 'POST /api/accounts', 'POST /api/trpc/accounts.addModels']);
 
     await expect(registerSiteAccount({
       ...options, reuseExistingSite: true, site: { ...options.site, url: 'http://127.0.0.1:9/v1beta/' },
@@ -143,3 +150,9 @@ describe('staging upstream registration helper', () => {
     expect(parseArgs(['--upstream', 'http://127.0.0.1:9', '--dry-run'])).toMatchObject({ platform: 'openai', dryRun: true });
   });
 });
+
+function accountReceipt(accountId: number) {
+  return { status: 201, text: async () => JSON.stringify({
+    accountId, identityRevision: 1, status: 'active', initialization: { status: 'skipped' },
+  }) };
+}

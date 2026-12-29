@@ -51,7 +51,7 @@ export function ModelTest({
     ['accounts'],
     async (signal) =>
       accountId === undefined
-        ? modelNames(await api.getSiteAvailableModels(siteId, { signal }))
+        ? modelNames(await api.sites.availableModels(siteId, { signal }))
         : (await api.getManagementAccountModels(accountId, { signal })).models.map(({ name }) => name),
     { resourceKey: String(siteId) + ':' + (accountId ?? 'site'), enabled: usable.length > 0 },
   );
@@ -66,8 +66,8 @@ export function ModelTest({
         setProbe({ siteId, details: [], complete: false });
         setRestored([]);
         const params = {
-          scope: all ? 'all' : 'single',
-          ...(all ? {} : { modelName: model }),
+          siteScope: 'ordinary',
+          ...(all ? { scope: 'all' as const } : { scope: 'single' as const, modelName: model }),
           ...(latency ? { latencyThresholdMs: Number(latency) } : {}),
         } as const;
         if (accountId === undefined) {
@@ -82,7 +82,7 @@ export function ModelTest({
                 ? { ...current, details: [...current.details, detail] }
                 : current);
             }, { signal });
-            if (result.success && !signal.aborted) setProbe({ siteId, details: result.details, complete: true });
+            if (!signal.aborted) setProbe({ siteId, details: result.details, complete: true });
             return result;
           } catch (error) {
             if (controller.signal.aborted) throw new Error('已停止测试，请核对禁用模型');
@@ -91,8 +91,8 @@ export function ModelTest({
             setStream(null);
           }
         }
-        const result = await api.probeSiteNow(siteId, { ...params, accountId }, options, 'ordinary');
-        if (result.success && !options.signal?.aborted) setProbe({ siteId, details: result.details, complete: true });
+        const result = await api.probeSite(siteId, { ...params, accountId }, options);
+        if (!options.signal?.aborted) setProbe({ siteId, details: result.details, complete: true });
         return result;
       },
       ['sites', 'accounts', 'models', 'routes'],
@@ -167,7 +167,7 @@ export function ModelTest({
             />
           </Field>
           {!all && (
-            <Field group label="模型" hint={accountId === undefined ? '所选连接没有这个模型时，站点会测试该连接的第一个可用模型' : undefined}>
+            <Field group label="模型" hint={accountId === undefined ? '所选连接没有这个模型时，测试不会启动' : undefined}>
               <Combobox
                 aria-label="模型"
                 translateLabels={false}

@@ -37,9 +37,9 @@ describe('accounts verify-token shield detection', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -72,8 +72,8 @@ describe('accounts verify-token shield detection', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'session-or-cookie-token',
       },
@@ -81,8 +81,7 @@ describe('accounts verify-token shield detection', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: false,
-      message: 'invalid access token，请在中转站重新生成系统访问令牌后重新绑定账号',
+      verified: false, reason: 'invalid-access-token',
     });
   });
 
@@ -98,17 +97,17 @@ describe('accounts verify-token shield detection', () => {
       extraConfig: JSON.stringify({ credentialMode: 'apikey', proxyUrl: 'http://saved-proxy.example.test:7890' }),
     }).returning().get();
     const verify = async (extra: Record<string, unknown>) => (await app.inject({
-      method: 'POST', url: '/api/accounts/verify-token',
+      method: 'POST', url: '/api/account-verifications',
       payload: { siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-new', ...extra },
     })).json();
 
-    expect(await verify({ accountId: account.id })).toMatchObject({ success: true });
-    expect(await verify({ accountId: account.id, proxyUrl: 'http://new-proxy.example.test:7890' })).toMatchObject({ success: true });
-    expect(await verify({ accountId: account.id, proxyUrl: null })).toMatchObject({ success: true });
+    expect(await verify({ accountId: account.id })).toMatchObject({ verified: true });
+    expect(await verify({ accountId: account.id, proxyUrl: 'http://new-proxy.example.test:7890' })).toMatchObject({ verified: true });
+    expect(await verify({ accountId: account.id, proxyUrl: null })).toMatchObject({ verified: true });
     expect(usedProxies).toEqual(['http://saved-proxy.example.test:7890', 'http://new-proxy.example.test:7890', null]);
 
     // 其他站点的连接不能借来验证。
-    expect(await verify({ siteId: otherSite.id, accountId: account.id })).toEqual({ success: false, message: '连接不存在' });
+    expect(await verify({ siteId: otherSite.id, accountId: account.id })).toMatchObject({ code: 'ACCOUNT_NOT_FOUND' });
     expect(usedProxies).toHaveLength(3);
   });
 
@@ -124,9 +123,9 @@ describe('accounts verify-token shield detection', () => {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const response = await app.inject({
         method: 'POST',
-        url: '/api/accounts/verify-token',
+        url: '/api/account-verifications',
         remoteAddress: '198.51.100.11',
-        payload: {
+        payload: { credentialMode: 'auto',
           siteId: site.id,
           accessToken: 'session-or-cookie-token',
         },
@@ -136,9 +135,9 @@ describe('accounts verify-token shield detection', () => {
 
     const limited = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       remoteAddress: '198.51.100.11',
-      payload: {
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'session-or-cookie-token',
       },
@@ -146,8 +145,7 @@ describe('accounts verify-token shield detection', () => {
 
     expect(limited.statusCode).toBe(429);
     expect(limited.json()).toMatchObject({
-      success: false,
-      message: '请求过于频繁，请稍后再试',
+      error: '请求过于频繁，请稍后再试',
     });
   });
 
@@ -168,8 +166,8 @@ describe('accounts verify-token shield detection', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'session-or-cookie-token',
       },
@@ -177,8 +175,7 @@ describe('accounts verify-token shield detection', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: false,
-      message: '令牌无效，既无法作为会话 Cookie 也不支持作为 API Key 使用',
+      verified: false, reason: 'unverified',
     });
     expect(fetchMock).toHaveBeenCalled();
   });
@@ -201,8 +198,8 @@ describe('accounts verify-token shield detection', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'session-or-cookie-token',
       },
@@ -210,11 +207,10 @@ describe('accounts verify-token shield detection', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: false,
-      message: '令牌无效，既无法作为会话 Cookie 也不支持作为 API Key 使用',
+      verified: false, reason: 'unverified',
     });
     expect(response.json()).not.toMatchObject({
-      shieldBlocked: true,
+      reason: 'shield-blocked',
     });
     expect(fetchMock).toHaveBeenCalled();
   });
@@ -237,8 +233,8 @@ describe('accounts verify-token shield detection', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'session-or-cookie-token',
       },
@@ -246,8 +242,7 @@ describe('accounts verify-token shield detection', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: false,
-      shieldBlocked: true,
+      verified: false, reason: 'shield-blocked',
     });
     expect(fetchMock).toHaveBeenCalled();
   });
@@ -270,8 +265,8 @@ describe('accounts verify-token shield detection', () => {
 
     const responsePromise = app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'slow-session-token',
       },
@@ -283,8 +278,7 @@ describe('accounts verify-token shield detection', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: false,
-      needsUserId: true,
+      verified: false, reason: 'needs-user-id',
     });
     expect(fetchMock).toHaveBeenCalled();
     vi.useRealTimers();
@@ -304,8 +298,8 @@ describe('accounts verify-token shield detection', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'token-without-user-id',
       },
@@ -313,8 +307,7 @@ describe('accounts verify-token shield detection', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: false,
-      needsUserId: true,
+      verified: false, reason: 'needs-user-id',
     });
     expect(verifyTokenMock).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -337,8 +330,8 @@ describe('accounts verify-token shield detection', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'token-with-wrong-user-id',
         platformUserId: 2,
@@ -347,11 +340,10 @@ describe('accounts verify-token shield detection', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: false,
-      invalidUserId: true,
+      verified: false, reason: 'invalid-user-id',
     });
     expect(response.json()).not.toMatchObject({
-      needsUserId: true,
+      reason: 'needs-user-id',
     });
     expect(fetchMock).toHaveBeenCalled();
   });
@@ -381,13 +373,13 @@ describe('accounts verify-token shield detection', () => {
       : Response.json({ success: false, message: 'Unauthorized, New-Api-User does not match logged in user' }, { status: 401 }));
 
     const response = await app.inject({
-      method: 'POST', url: '/api/accounts/verify-token',
+      method: 'POST', url: '/api/account-verifications',
       payload: { siteId: site.id, accessToken: 'fixture-key', credentialMode: 'apikey', proxyUrl },
     });
     expect(getModelsMock).toHaveBeenCalledWith(endpoint, 'fixture-key', undefined, undefined, site);
     expect(response.json()).toMatchObject(status === 200
-      ? { success: false, needsUserId: true }
-      : { success: false, message: 'API Key 无效' });
+      ? { verified: false, reason: 'needs-user-id' }
+      : { verified: false, reason: 'invalid-access-token' });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(status === 200
       ? [endpoint + '/v1/models', endpoint + '/api/user/self']
       : [endpoint + '/v1/models']);
@@ -407,11 +399,11 @@ describe('accounts verify-token shield detection', () => {
     getModelsMock.mockResolvedValueOnce(['gpt-test']);
     const ok = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       payload: { siteId: site.id, accessToken: 'sk-valid', credentialMode: 'apikey' },
     });
     expect(ok.statusCode).toBe(200);
-    expect(ok.json()).toMatchObject({ success: true, modelCount: 1 });
+    expect(ok.json()).toMatchObject({ verified: true, modelCount: 1 });
     expect(fetchMock).not.toHaveBeenCalled();
 
     // 上游明确返回 401 时提示 API Key 无效。
@@ -423,11 +415,11 @@ describe('accounts verify-token shield detection', () => {
     });
     const invalid = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       payload: { siteId: site.id, accessToken: 'sk-bad', credentialMode: 'apikey' },
     });
     expect(invalid.statusCode).toBe(200);
-    expect(invalid.json()).toEqual({ success: false, message: 'API Key 无效' });
+    expect(invalid.json()).toEqual({ verified: false, reason: 'invalid-access-token' });
 
     // 上游返回 404 或网页防护时仍提示未获取到可用模型。
     getModelsMock.mockResolvedValueOnce([]);
@@ -438,10 +430,10 @@ describe('accounts verify-token shield detection', () => {
     });
     const shielded = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       payload: { siteId: site.id, accessToken: 'sk-shield', credentialMode: 'apikey' },
     });
-    expect(shielded.json()).toEqual({ success: false, message: 'API Key 验证失败：未获取到可用模型' });
+    expect(shielded.json()).toEqual({ verified: false, reason: 'unverified' });
 
     // 添加连接遇到 403 JSON 时同样提示 API Key 无效。
     getModelsMock.mockResolvedValueOnce([]);
@@ -455,7 +447,7 @@ describe('accounts verify-token shield detection', () => {
       url: '/api/accounts',
       payload: { siteId: site.id, accessToken: 'sk-bad', credentialMode: 'apikey' },
     });
-    expect(added.statusCode).toBe(400);
-    expect(added.json()).toMatchObject({ success: false, message: 'API Key 无效' });
+    expect(added.statusCode).toBe(422);
+    expect(added.json()).toMatchObject({ code: 'invalid-access-token' });
   });
 });

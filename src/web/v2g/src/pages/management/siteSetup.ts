@@ -59,7 +59,9 @@ export function ordinarySites(sites: readonly ManagementSite[], accounts: readon
       ...site,
       name,
       accountCount: linked.length,
-      totalBalance: shared ? linked.reduce((sum, account) => sum + (account.balance ?? 0), 0) : site.totalBalance,
+      totalBalanceUsd: shared ? linked.reduce<number | null>((sum, account) =>
+        account.balance == null ? sum : (sum ?? 0) + account.balance, null) : site.totalBalanceUsd,
+      subscriptionSummary: shared ? null : site.subscriptionSummary,
     });
   }
   return { sites: visible, accounts: ordinary, accountsOf, sharedSiteIds };
@@ -151,6 +153,7 @@ export function isValidSiteUrl(text: string): boolean {
   try {
     const parsed = new URL(completeSiteUrl(text));
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
     const host = parsed.hostname.toLowerCase();
     if (!host) return false;
     if (host.startsWith('[') && host.endsWith(']')) return true;
@@ -163,21 +166,20 @@ export function isValidSiteUrl(text: string): boolean {
 }
 
 const SITE_ERRORS: Record<string, string> = {
-  undetected: '没有识别出平台类型，请检查地址能否访问，或者手动选择平台类型',
-  duplicate: '这个地址和平台的站点已经存在，可以直接为它添加连接',
-  conflict: '站点刚刚被其他操作修改过，请关闭后重新打开再编辑',
+  PLATFORM_UNDETECTED: '没有识别出平台类型，请检查地址能否访问，或者手动选择平台类型',
+  DUPLICATE_SITE: '这个地址和平台的站点已经存在，可以直接为它添加连接',
 };
 
 function siteErrorReason(error: unknown): unknown {
-  return error instanceof ApiError && isRecord(error.payload) ? error.payload.reason : undefined;
+  return error instanceof ApiError && isRecord(error.payload) ? error.payload.code : undefined;
 }
 
 export function isUndetectedPlatform(error: unknown): boolean {
-  return siteErrorReason(error) === 'undetected';
+  return siteErrorReason(error) === 'PLATFORM_UNDETECTED';
 }
 
 export function isDuplicateSite(error: unknown): boolean {
-  return siteErrorReason(error) === 'duplicate';
+  return siteErrorReason(error) === 'DUPLICATE_SITE';
 }
 
 export function duplicateSiteId(error: unknown): number | undefined {
@@ -189,10 +191,6 @@ export function duplicateSiteId(error: unknown): number | undefined {
 /** 共享站点冲突应保留服务端给出的具体原因，旧响应按错误类型说明。 */
 export function explainSiteError(error: unknown): never {
   const reason = siteErrorReason(error);
-  if (reason === 'conflict' && error instanceof ApiError && isRecord(error.payload)
-    && typeof error.payload.error === 'string' && error.payload.error.trim()) {
-    throw new Error(error.payload.error);
-  }
   if (typeof reason === 'string' && Object.hasOwn(SITE_ERRORS, reason)) throw new Error(SITE_ERRORS[reason]);
   throw error;
 }

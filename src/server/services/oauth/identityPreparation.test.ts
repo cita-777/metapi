@@ -60,7 +60,7 @@ async function fixture(subscription = false) {
     })
     .returning()
     .get();
-  const start = await oauth.startOauthProviderFlow({
+  const start = await oauth.startOauthSession({
     provider: 'fixture',
     identityChange: {
       accountId: account.id,
@@ -74,38 +74,39 @@ async function fixture(subscription = false) {
 
 describe('OAuth identity preparation', () => {
   it('returns the committed revision for ordinary authorization and keeps it stable after later replacement', async () => {
-    const start = await oauth.startOauthProviderFlow({
+    const start = await oauth.startOauthSession({
       provider: 'fixture',
       initialStatus: 'disabled',
     });
     const result = await oauth.handleOauthCallback({
       provider: 'fixture',
-      state: start.state,
+      state: new URL(start.authorizationUrl).searchParams.get('state')!,
       code: 'ordinary-code',
     });
     expect(result).toMatchObject({ identityRevision: 1 });
-    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({
+    expect(await oauth.readOauthSession(start.sessionId)).toMatchObject({
       status: 'success',
       identityRevision: 1,
     });
     await expect(oauth.handleOauthCallback({
-      provider: 'fixture', state: start.state, error: 'late-error',
+      provider: 'fixture', state: new URL(start.authorizationUrl).searchParams.get('state')!, error: 'late-error',
     })).rejects.toMatchObject({ statusCode: 409 });
     await database.db
       .update(database.schema.accounts)
       .set({ identityRevision: 2 })
       .where(eq(database.schema.accounts.id, result.accountId))
       .run();
-    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({ identityRevision: 1 });
+    expect(sessions.getOauthSessionSnapshot(start.sessionId)).toMatchObject({ identityRevision: 1 });
+    expect(await oauth.readOauthSession(start.sessionId)).toMatchObject({ status: 'error', code: 'identity_conflict' });
   });
 
   it('提交已准备的授权时再次核对目标站点', async () => {
     const { account, site, start } = await fixture();
-    await oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'code' });
+    await oauth.handleOauthCallback({ provider: 'fixture', state: new URL(start.authorizationUrl).searchParams.get('state')!, code: 'code' });
     await database.db.update(database.schema.sites).set({ url: 'https://other.example.test' })
       .where(eq(database.schema.sites.id, site.id)).run();
 
-    await expect(oauth.commitOauthIdentityChange(start.state, 'Bearer admin-a')).rejects.toMatchObject({ statusCode: 422 });
+    await expect(oauth.confirmOauthIdentityChange(start.sessionId, 'Bearer admin-a')).rejects.toMatchObject({ statusCode: 422 });
     expect(await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get())
       .toMatchObject({ accessToken: 'source-session', identityRevision: 1 });
     expect(await database.db.select().from(database.schema.resourceIdentityOperations).all()).toHaveLength(0);
@@ -115,9 +116,9 @@ describe('OAuth identity preparation', () => {
     const { db, schema } = database;
     const { account, site } = await fixture(true);
     await db.update(schema.sites).set({ url: site.url + '///' }).where(eq(schema.sites.id, site.id)).run();
-    const start = await oauth.startOauthProviderFlow({ provider: 'fixture', rebindAccountId: account.id, initialStatus: 'disabled' });
+    const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1 });
     await db.update(schema.sites).set({ url: site.url + '/other' }).where(eq(schema.sites.id, site.id)).run();
-    await expect(oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'code' }))
+    await expect(oauth.handleOauthCallback({ provider: 'fixture', state: new URL(start.authorizationUrl).searchParams.get('state')!, code: 'code' }))
       .rejects.toMatchObject({ statusCode: 422 });
     expect(await db.select().from(schema.sites).all()).toHaveLength(1);
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
@@ -125,11 +126,11 @@ describe('OAuth identity preparation', () => {
   });
 
   it('并发修改同一 OAuth 连接的代理配置时保留两个字段', async () => {
-    const start = await oauth.startOauthProviderFlow({ provider: 'fixture', initialStatus: 'disabled' });
-    const { accountId } = await oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'code' });
+    const start = await oauth.startOauthSession({ provider: 'fixture', initialStatus: 'disabled' });
+    const { accountId } = await oauth.handleOauthCallback({ provider: 'fixture', state: new URL(start.authorizationUrl).searchParams.get('state')!, code: 'code' });
     await Promise.all([
-      oauth.updateOauthConnectionProxySettings({ accountId, proxyUrl: 'http://proxy.example.test:8080' }),
-      oauth.updateOauthConnectionProxySettings({ accountId, useSystemProxy: true }),
+      oauth.updateOauthConnectionProxySettings({ accountId, expectedIdentityRevision: 1, proxyUrl: 'http://proxy.example.test:8080' }),
+      oauth.updateOauthConnectionProxySettings({ accountId, expectedIdentityRevision: 1, useSystemProxy: true }),
     ]);
     const saved = await database.db.select().from(database.schema.accounts)
       .where(eq(database.schema.accounts.id, accountId)).get();
@@ -155,8 +156,9 @@ describe('OAuth identity preparation', () => {
       return result;
     });
     try {
-      const start = await oauth.startOauthProviderFlow({ provider: 'fixture', rebindAccountId: account.id });
-      await expect(oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'code' })).rejects.toThrow();
+      exchange.mockResolvedValueOnce({ accountId: 'existing-fixture', accessToken: 'fixture-same-identity' });
+      const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1 });
+      await expect(oauth.handleOauthCallback({ provider: 'fixture', state: new URL(start.authorizationUrl).searchParams.get('state')!, code: 'code' })).rejects.toThrow();
       expect(pending).toHaveBeenCalledOnce();
       const models = await db.select({ name: schema.modelAvailability.modelName }).from(schema.modelAvailability)
         .where(eq(schema.modelAvailability.accountId, account.id)).orderBy(schema.modelAvailability.modelName).all();
@@ -172,17 +174,14 @@ describe('OAuth identity preparation', () => {
 
   it('pins ordinary reauthorization to the account revision captured before the code exchange', async () => {
     const { account } = await fixture(true);
-    const start = await oauth.startOauthProviderFlow({
-      provider: 'fixture',
-      rebindAccountId: account.id,
-    });
+    const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1 });
     await database.db
       .update(database.schema.accounts)
       .set({ identityRevision: 2, accessToken: 'replacement' })
       .where(eq(database.schema.accounts.id, account.id))
       .run();
     await expect(
-      oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'stale-code' }),
+      oauth.handleOauthCallback({ provider: 'fixture', state: new URL(start.authorizationUrl).searchParams.get('state')!, code: 'stale-code' }),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(
       await database.db
@@ -194,30 +193,30 @@ describe('OAuth identity preparation', () => {
   });
 
   it('普通重绑切换上游身份后，旧授权会话不能覆盖新凭据', async () => {
-    const create = await oauth.startOauthProviderFlow({ provider: 'fixture', initialStatus: 'disabled' });
-    const { accountId } = await oauth.handleOauthCallback({ provider: 'fixture', state: create.state, code: 'create' });
-    const rebind = () => oauth.startOauthProviderFlow({ provider: 'fixture', rebindAccountId: accountId, initialStatus: 'disabled' });
+    const create = await oauth.startOauthSession({ provider: 'fixture', initialStatus: 'disabled' });
+    const { accountId } = await oauth.handleOauthCallback({ provider: 'fixture', state: new URL(create.authorizationUrl).searchParams.get('state')!, code: 'create' });
+    const rebind = () => oauth.startOauthRebind(accountId, { expectedIdentityRevision: 1 });
     const first = await rebind();
     const stale = await rebind();
-    exchange.mockResolvedValueOnce({ accountId: 'replacement', accessToken: 'replacement-token' });
-    const result = await oauth.handleOauthCallback({ provider: 'fixture', state: first.state, code: 'replace' });
+    exchange.mockResolvedValueOnce({ accountId: 'fixture-identity', accessToken: 'replacement-token' });
+    const result = await oauth.handleOauthCallback({ provider: 'fixture', state: new URL(first.authorizationUrl).searchParams.get('state')!, code: 'replace' });
     expect(result).toMatchObject({ accountId, identityRevision: 2 });
-    await expect(oauth.handleOauthCallback({ provider: 'fixture', state: stale.state, code: 'late' }))
+    await expect(oauth.handleOauthCallback({ provider: 'fixture', state: new URL(stale.authorizationUrl).searchParams.get('state')!, code: 'late' }))
       .rejects.toMatchObject({ statusCode: 409 });
     expect(await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, accountId)).get())
-      .toMatchObject({ accessToken: 'replacement-token', oauthAccountKey: 'replacement', identityRevision: 2 });
+      .toMatchObject({ accessToken: 'replacement-token', oauthAccountKey: 'fixture-identity', identityRevision: 2 });
   });
 
   it('holds credentials server-side until an authenticated explicit commit and preserves account id', async () => {
     const { account, start } = await fixture();
     await oauth.handleOauthCallback({
       provider: 'fixture',
-      state: start.state,
+      state: new URL(start.authorizationUrl).searchParams.get('state')!,
       code: 'one-time-code',
     });
-    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({ status: 'prepared' });
-    expect(await oauth.getOauthSessionStatus(start.state)).not.toHaveProperty('identityRevision');
-    expect(JSON.stringify(await oauth.getOauthSessionStatus(start.state))).not.toContain('secret');
+    expect(await oauth.readOauthSession(start.sessionId)).toMatchObject({ status: 'prepared' });
+    expect(await oauth.readOauthSession(start.sessionId)).not.toHaveProperty('identityRevision');
+    expect(JSON.stringify(await oauth.readOauthSession(start.sessionId))).not.toContain('secret');
     expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(1);
     expect(
       (
@@ -229,9 +228,9 @@ describe('OAuth identity preparation', () => {
       ).accessToken,
     ).toBe('source-session');
     await expect(
-      oauth.commitOauthIdentityChange(start.state, 'Bearer admin-b'),
+      oauth.confirmOauthIdentityChange(start.sessionId, 'Bearer admin-b'),
     ).rejects.toMatchObject({ statusCode: 403 });
-    expect(await oauth.commitOauthIdentityChange(start.state, 'Bearer admin-a')).toMatchObject({
+    expect(await oauth.confirmOauthIdentityChange(start.sessionId, 'Bearer admin-a')).toMatchObject({
       committed: true,
       resourceId: account.id,
       revision: 2,
@@ -247,8 +246,8 @@ describe('OAuth identity preparation', () => {
       identityRevision: 2,
       accessToken: 'oauth-access-secret',
     });
-    expect(sessions.getOauthSession(start.state)?.preparedExchange).toBeUndefined();
-    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({
+    expect(sessions.getOauthSession(new URL(start.authorizationUrl).searchParams.get('state')!)?.preparedExchange).toBeUndefined();
+    expect(await oauth.readOauthSession(start.sessionId)).toMatchObject({
       status: 'success',
       identityRevision: 2,
     });
@@ -257,32 +256,30 @@ describe('OAuth identity preparation', () => {
       .set({ identityRevision: 3 })
       .where(eq(database.schema.accounts.id, account.id))
       .run();
-    expect(await oauth.commitOauthIdentityChange(start.state, 'Bearer admin-a')).toMatchObject({
+    expect(await oauth.confirmOauthIdentityChange(start.sessionId, 'Bearer admin-a')).toMatchObject({
       committed: true,
       resourceId: account.id,
       revision: 2,
     });
-    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({
-      status: 'success',
-      identityRevision: 2,
-    });
+    expect(sessions.getOauthSessionSnapshot(start.sessionId)).toMatchObject({ identityRevision: 2 });
+    expect(await oauth.readOauthSession(start.sessionId)).toMatchObject({ status: 'error', code: 'identity_conflict' });
   });
 
   it('rejects expired sessions, revision races and unsupported provider/site pairing without replacement', async () => {
     const { account, site, start } = await fixture();
-    await oauth.handleOauthCallback({ provider: 'fixture', state: start.state, code: 'code' });
+    await oauth.handleOauthCallback({ provider: 'fixture', state: new URL(start.authorizationUrl).searchParams.get('state')!, code: 'code' });
     await database.db
       .update(database.schema.accounts)
       .set({ identityRevision: 2 })
       .where(eq(database.schema.accounts.id, account.id))
       .run();
     await expect(
-      oauth.commitOauthIdentityChange(start.state, 'Bearer admin-a'),
+      oauth.confirmOauthIdentityChange(start.sessionId, 'Bearer admin-a'),
     ).rejects.toMatchObject({ statusCode: 409 });
-    const record = sessions.getOauthSession(start.state);
+    const record = sessions.getOauthSession(new URL(start.authorizationUrl).searchParams.get('state')!);
     if (record) record.expiresAt = '2000-01-01T00:00:00Z';
     await expect(
-      oauth.commitOauthIdentityChange(start.state, 'Bearer admin-a'),
+      oauth.confirmOauthIdentityChange(start.sessionId, 'Bearer admin-a'),
     ).rejects.toMatchObject({ statusCode: 404 });
     await database.db
       .update(database.schema.sites)
@@ -290,7 +287,7 @@ describe('OAuth identity preparation', () => {
       .where(eq(database.schema.sites.id, site.id))
       .run();
     await expect(
-      oauth.startOauthProviderFlow({
+      oauth.startOauthSession({
         provider: 'fixture',
         identityChange: {
           accountId: account.id,

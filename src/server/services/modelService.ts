@@ -415,7 +415,7 @@ async function retryOauthModelDiscoveryWithRefresh<T>(input: {
 export type ProbeSiteModelsResult = {
   success: boolean;
   error?: string;
-  conflict?: 'shared_site';
+  conflict?: 'shared_site' | 'not_found';
   scope: 'single' | 'all';
   probed: number;
   unsupported: number;
@@ -427,23 +427,38 @@ export type ProbeSiteModelsProgress =
   | { type: 'model'; modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null; latencyExceeded?: true; reason?: string }
   | { type: 'action'; modelName: string; action: 'disabled' };
 
+type SiteProbeOptions = {
+  scope?: 'single' | 'all'; modelName?: string; accountId?: number; concurrency?: number;
+  latencyThresholdMs?: number; signal?: AbortSignal; ordinaryOnly?: boolean;
+};
+
 export async function probeSiteModels(
   siteId: number,
-  options?: { scope?: 'single' | 'all'; modelName?: string; accountId?: number; concurrency?: number; latencyThresholdMs?: number; signal?: AbortSignal; ordinaryOnly?: boolean },
+  options?: SiteProbeOptions,
   onProgress?: (event: ProbeSiteModelsProgress) => void,
 ): Promise<ProbeSiteModelsResult> {
+  const prepared = await prepareSiteProbe(siteId, options);
+  return 'run' in prepared ? prepared.run(options?.signal, onProgress) : prepared;
+}
+
+// 开流前完成全部只读检查。启动时使用同一份已核实的站点、连接和模型列表。
+export async function prepareSiteProbe(siteId: number, options?: SiteProbeOptions) {
   const empty = (scope: 'single' | 'all', error: string): ProbeSiteModelsResult =>
     ({ success: false, error, scope, probed: 0, unsupported: 0, details: [] });
 
   const site = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();
-  if (!site) return empty('single', '站点不存在');
+  if (!site) return { ...empty('single', '站点不存在'), conflict: 'not_found' as const };
+  if (options?.ordinaryOnly && await siteHasOAuthAccounts(siteId)) {
+    return { ...empty('single', sharedOAuthSiteMessage), conflict: 'shared_site' as const };
+  }
+  if (site.status === 'disabled') return empty('single', '站点已禁用');
 
   const account = await db.select().from(schema.accounts)
     .where(and(eq(schema.accounts.siteId, siteId), eq(schema.accounts.status, 'active'), options?.accountId === undefined ? undefined : eq(schema.accounts.id, options.accountId)))
     .get();
   if (!account) return empty('single', '该站点没有可用的活跃账号');
   if (options?.ordinaryOnly && hasOauthProvider(account)) {
-    return { ...empty('single', sharedOAuthSiteMessage), conflict: 'shared_site' };
+    return { ...empty('single', sharedOAuthSiteMessage), conflict: 'shared_site' as const };
   }
 
   const modelRows = await db.select({ modelName: schema.modelAvailability.modelName })
@@ -455,7 +470,7 @@ export async function probeSiteModels(
     .all();
 
   const scope = options?.scope ?? (site.postRefreshProbeScope === 'all' ? 'all' : 'single');
-  const availableModels = modelRows.map((r) => r.modelName.trim()).filter((m) => m.length > 0);
+  const availableModels = [...new Set<string>(modelRows.map(row => row.modelName.trim()).filter(Boolean))];
   if (availableModels.length === 0) {
     return empty(scope, '该站点暂无已发现模型，请先刷新模型列表');
   }
@@ -465,84 +480,82 @@ export async function probeSiteModels(
     modelsToProbe = availableModels;
   } else {
     const configModel = ((options?.modelName ?? site.postRefreshProbeModel) || '').trim().toLowerCase();
-    const found = configModel
-      ? (availableModels.find((m) => m.toLowerCase() === configModel) ?? availableModels[0])
-      : availableModels[0];
-    modelsToProbe = [found];
+    const found = availableModels.find(model => model.toLowerCase() === configModel);
+    if (options?.modelName && !found) return empty(scope, '指定的模型不在可用列表中');
+    modelsToProbe = [found ?? availableModels[0]];
   }
 
-  onProgress?.({ type: 'start', scope, modelsCount: modelsToProbe.length, modelsToProbe });
+  return { run };
+  async function run(signal?: AbortSignal, onProgress?: (event: ProbeSiteModelsProgress) => void): Promise<ProbeSiteModelsResult> {
+    onProgress?.({ type: 'start', scope, modelsCount: modelsToProbe.length, modelsToProbe });
 
-  // Probe models concurrently, limited by modelAvailabilityProbeConcurrency
-  const concurrency = Math.max(1, options?.concurrency ?? 10);
-  const detailsMap = new Map<string, { modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null; reason?: string }>();
+    // Probe models concurrently, limited by modelAvailabilityProbeConcurrency
+    const concurrency = Math.max(1, options?.concurrency ?? 10);
+    const detailsMap = new Map<string, { modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null; reason?: string }>();
 
-  let cursor = 0;
-  async function worker() {
-    while (cursor < modelsToProbe.length) {
-      if (options?.signal?.aborted) break;
-      const modelName = modelsToProbe[cursor++];
-      try {
-        const result = await probeRuntimeModel({
-          site, account, modelName, timeoutMs: config.modelAvailabilityProbeTimeoutMs,
-        });
+    let cursor = 0;
+    async function worker() {
+      while (cursor < modelsToProbe.length) {
+        if (signal?.aborted) break;
+        const modelName = modelsToProbe[cursor++];
+        let result: Awaited<ReturnType<typeof probeRuntimeModel>>;
+        try {
+          result = await probeRuntimeModel({
+            site, account, modelName, signal, timeoutMs: config.modelAvailabilityProbeTimeoutMs, singleAttempt: true,
+          });
+        } catch {
+          if (signal?.aborted) break;
+          console.warn(`[probe-site-now] probe failed for site ${siteId}`);
+          result = { status: 'inconclusive', latencyMs: null, reason: '探测异常' };
+        }
+        if (result.failure === 'cancelled') break;
         const threshold = options?.latencyThresholdMs ?? 0;
-        const latencyExceeded = (
-          result.status === 'supported'
-          && threshold > 0
-          && result.latencyMs != null
-          && result.latencyMs > threshold
-        );
-        const effectiveStatus: RuntimeModelProbeStatus = latencyExceeded ? 'unsupported' : result.status;
-        const effectiveReason = latencyExceeded
-          ? `响应延迟 ${result.latencyMs}ms 超过阈值 ${threshold}ms`
-          : result.reason;
-        detailsMap.set(modelName, { modelName, status: effectiveStatus, latencyMs: result.latencyMs, reason: effectiveReason });
-        onProgress?.(latencyExceeded
-          ? { type: 'model', modelName, status: effectiveStatus, latencyMs: result.latencyMs, latencyExceeded: true, reason: effectiveReason }
-          : { type: 'model', modelName, status: effectiveStatus, latencyMs: result.latencyMs, reason: effectiveReason },
-        );
-      } catch (err) {
-        const errReason = err instanceof Error ? err.message : '探测异常';
-        console.warn(`[probe-site-now] probe failed for site ${siteId} model ${modelName}`, err);
-        detailsMap.set(modelName, { modelName, status: 'inconclusive', latencyMs: null, reason: errReason });
-        onProgress?.({ type: 'model', modelName, status: 'inconclusive', latencyMs: null, reason: errReason });
+        const latencyExceeded = result.status === 'supported' && threshold > 0
+          && result.latencyMs != null && result.latencyMs > threshold;
+        const detail = {
+          modelName,
+          status: latencyExceeded ? 'unsupported' as const : result.status,
+          latencyMs: result.latencyMs,
+          reason: latencyExceeded ? `响应延迟 ${result.latencyMs}ms 超过阈值 ${threshold}ms` : result.reason,
+        };
+        detailsMap.set(modelName, detail);
+        onProgress?.({ type: 'model', ...detail, ...(latencyExceeded && { latencyExceeded: true }) });
       }
     }
-  }
-  await Promise.all(Array.from({ length: Math.min(concurrency, modelsToProbe.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(concurrency, modelsToProbe.length) }, worker));
 
-  // 按原顺序汇总已完成的探测，中止时尚未开始的模型没有结果。
-  const details = modelsToProbe
-    .map((modelName) => detailsMap.get(modelName))
-    .filter((detail) => detail !== undefined);
+    // 按原顺序汇总已完成的探测，中止时尚未开始的模型没有结果。
+    const details = modelsToProbe
+      .map((modelName) => detailsMap.get(modelName))
+      .filter((detail) => detail !== undefined);
 
-  const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
-  if (unsupportedModels.length > 0) {
-    const checkedAt = new Date().toISOString();
-    const disabled = await db.transaction(async (database: typeof db) => {
-      if (options?.ordinaryOnly && await siteHasOAuthAccounts(siteId, database)) return false;
-      await lockAccountIdentity(database, account.id, account.identityRevision);
-      await disableProbedModels(database, account.id, siteId, unsupportedModels, checkedAt);
-      return true;
-    });
-    if (!disabled) {
-      return { ...empty(scope, sharedOAuthSiteMessage), conflict: 'shared_site' };
+    const unsupportedModels = details.filter((d) => d.status === 'unsupported' || d.status === 'inconclusive').map((d) => d.modelName);
+    if (unsupportedModels.length > 0) {
+      const checkedAt = new Date().toISOString();
+      const disabled = await db.transaction(async (database: typeof db) => {
+        if (options?.ordinaryOnly && await siteHasOAuthAccounts(siteId, database)) return false;
+        await lockAccountIdentity(database, account.id, account.identityRevision);
+        await disableProbedModels(database, account.id, siteId, unsupportedModels, checkedAt);
+        return true;
+      });
+      if (!disabled) {
+        return { ...empty(scope, sharedOAuthSiteMessage), conflict: 'shared_site' };
+      }
+      for (const modelName of unsupportedModels) onProgress?.({ type: 'action', modelName, action: 'disabled' });
+      const reason = unsupportedModels.length === 1
+        ? `手动探测失败：模型 ${unsupportedModels[0]} 不可用`
+        : `手动探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
+      await setAccountRuntimeHealth(account.id, {
+        expectedIdentityRevision: account.identityRevision,
+        state: 'unhealthy', reason, source: 'manual-probe', checkedAt,
+      });
+      rebuildTokenRoutesFromAvailability().catch(() => {
+        console.warn('[probe-site-now] route rebuild failed');
+      });
     }
-    for (const modelName of unsupportedModels) onProgress?.({ type: 'action', modelName, action: 'disabled' });
-    const reason = unsupportedModels.length === 1
-      ? `手动探测失败：模型 ${unsupportedModels[0]} 不可用`
-      : `手动探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
-    await setAccountRuntimeHealth(account.id, {
-      expectedIdentityRevision: account.identityRevision,
-      state: 'unhealthy', reason, source: 'manual-probe', checkedAt,
-    });
-    rebuildTokenRoutesFromAvailability().catch((err) => {
-      console.warn('[probe-site-now] route rebuild failed', err);
-    });
-  }
 
-  return { success: true, scope, probed: details.length, unsupported: unsupportedModels.length, details };
+    return { success: true, scope, probed: details.length, unsupported: unsupportedModels.length, details };
+  }
 }
 
 type PostRefreshProbePlan = {

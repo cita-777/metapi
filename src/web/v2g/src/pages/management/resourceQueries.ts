@@ -1,3 +1,4 @@
+import { readAccounts, readSiteAccounts } from '../../../../api';
 import { useIsPresent } from 'motion/react';
 import { useCallback, useLayoutEffect, useId, useRef, useState } from 'react';
 import { toast } from '@/components/ui/toast';
@@ -17,11 +18,15 @@ export { api, commandFailures, commandResult, commandWarnings };
 export type { ManagementAccount, ManagementSite, ManagementToken, ManagementDownstreamKey } from '../../../../../shared/managementResources';
 
 export function useSites(enabled = true) {
-  return useDomainResource(['sites'], (signal) => api.getManagementSites({ signal }), { enabled });
+  return useDomainResource(['sites'], (signal) => api.listSites({ signal }), { enabled });
+}
+
+export function useSiteAccounts() {
+  return useDomainResource(['accounts'], (signal, context) => readSiteAccounts(context.forceRefresh, { signal }));
 }
 
 export function useAccounts(pollIntervalMs?: number) {
-  return useDomainResource(['accounts'], (signal, context) => api.getManagementAccounts(context.forceRefresh, { signal }), { pollIntervalMs });
+  return useDomainResource(['accounts'], (signal, context) => readAccounts(context.forceRefresh, { signal }), { pollIntervalMs });
 }
 
 /** 只有登录类连接在站点上有令牌，API Key 和 OAuth 连接没有。 */
@@ -48,7 +53,7 @@ export async function saveSiteDisabledModels(
   options: ApiRequestOptions,
   scope?: 'ordinary',
 ): Promise<Record<string, unknown>> {
-  const saved = commandResult(await api.updateSiteDisabledModels(siteId, [...models], options, scope));
+  const saved = commandResult(await api.sites.replaceDisabledModels(siteId, [...models], options, scope));
   try {
     commandResult(await api.routes.rebuild(options));
   } catch (error) {
@@ -68,7 +73,7 @@ export async function setSiteModelsDisabled(
   options: ApiRequestOptions,
   scope?: 'ordinary',
 ): Promise<unknown> {
-  const current = modelNames(await api.getSiteDisabledModels(siteId, options));
+  const current = modelNames(await api.sites.disabledModels(siteId, options));
   const rest = current.filter((name) => !models.includes(name));
   return saveSiteDisabledModels(siteId, disabled ? [...rest, ...models] : rest, options, scope);
 }
@@ -192,7 +197,7 @@ export function useResourceAction({ floating = false } = {}) {
       const record = commandResult(result);
       const jobs = waitForCommandTasks(record, tasks.wait, signal);
       // 新连接已经保存，初始化是第二个结果。仅仅排队的命令等终态后再刷新。
-      if (!tasks.watching || record.batch || record.id != null) invalidateDomains(domains, session);
+      if (!tasks.watching || record.batch || record.id != null || record.accountId != null) invalidateDomains(domains, session);
       if (jobs) say(record.batch ? '连接已保存，正在初始化，可以先关闭'
         : typeof record.message === 'string' ? record.message : '任务已开始，正在等待结果…');
       const completion = jobs ? await jobs : null;
@@ -228,6 +233,7 @@ export function useResourceAction({ floating = false } = {}) {
       tasks.finish();
       pending.current = null;
       // 会话切换后丢弃结果，但仍需结束当前操作的等待状态。
+      if (floating && working && signal.aborted) toast.close(slot);
       if (!controller.signal.aborted) { setBusy(false); setNotice(''); }
     }
   };

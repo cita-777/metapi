@@ -34,8 +34,7 @@ beforeAll(async () => {
   const { isPublicApiRoute } = await import('../../desktop.js');
   app = await createRouteApp(async (server) => {
     server.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
-    await server.register((await import('./sites.js')).sitesRoutes);
-    await server.register((await import('./accounts.js')).accountsRoutes);
+    await server.register((await import('./adminHttp.js')).adminHttpRoutes);
     await server.register((await import('./downstreamApiKeys.js')).downstreamApiKeysRoutes);
     await server.register((await import('./accountTokens.js')).accountTokensRoutes);
     await server.register((await import('../../trpc/index.js')).registerAdminRpc);
@@ -63,36 +62,36 @@ describe('management resource projections', () => {
       siteId: site.id, username: 'subscription', accessToken: 'fixture-secret',
       extraConfig: JSON.stringify({ credentialMode: 'session', oauth: { provider: 'claude', accountKey: 'fixture' } }),
     }).returning().get();
-    const sites = await app.inject({ url: '/api/sites?view=management', headers });
-    const accounts = await app.inject({ url: '/api/accounts?view=management', headers });
+    const sites = await app.inject({ url: '/api/sites', headers });
+    const accounts = await app.inject({ url: '/api/accounts?refresh=true', headers });
     expect(sites.json()).toMatchObject([{ id: site.id, oauthAccountCount: 1, preserveOriginalContent: false }]);
     expect(accounts.json()).toMatchObject({ accounts: [{ id: account.id, oauthProvider: 'claude' }] });
     expect(accounts.body).not.toContain('fixture-secret');
   });
 
   it('persists probe and endpoint controls on creation and exposes editable non-secret settings', async () => {
-    const response = await app.inject({ method: 'POST', url: '/api/sites?view=management', headers, payload: {
+    const response = await app.inject({ method: 'POST', url: '/api/sites', headers, payload: {
       name: 'Configured site', platform: 'new-api', url: 'https://configured.example.test',
       customHeadersOverrideRequestHeaders: true, preserveOriginalContent: true, postRefreshProbeEnabled: true,
       postRefreshProbeModel: 'gpt-real', postRefreshProbeScope: 'all', postRefreshProbeLatencyThresholdMs: 1200,
       apiEndpoints: [{ url: 'https://fallback.example.test', enabled: false, sortOrder: 0 }],
     } });
-    expect(response.statusCode, response.body).toBe(200);
-    const sites = await app.inject({ url: '/api/sites?view=management', headers });
+    expect(response.statusCode, response.body).toBe(201);
+    const sites = await app.inject({ url: '/api/sites', headers });
     expect(sites.json()).toMatchObject([{
       id: response.json().id, customHeadersOverrideRequestHeaders: true, preserveOriginalContent: true, postRefreshProbeEnabled: true,
       postRefreshProbeModel: 'gpt-real', postRefreshProbeScope: 'all', postRefreshProbeLatencyThresholdMs: 1200,
       checkinDetection: null, apiEndpoints: [{ url: 'https://fallback.example.test', enabled: false }],
     }]);
     const url = '/api/sites/' + response.json().id;
-    const renamed = await app.inject({ method: 'PUT', url: url + '?scope=ordinary', headers, payload: { name: 'Renamed' } });
+    const renamed = await app.inject({ method: 'PATCH', url, headers, payload: { scope: 'ordinary', name: 'Renamed' } });
     expect(renamed.statusCode, renamed.body).toBe(200);
-    expect((await app.inject({ url: url + '?view=management', headers })).json()).toMatchObject({
+    expect((await app.inject({ url, headers })).json()).toMatchObject({
       name: 'Renamed', preserveOriginalContent: true,
     });
-    const invalid = await app.inject({ method: 'PUT', url, headers, payload: { preserveOriginalContent: 'true' } });
+    const invalid = await app.inject({ method: 'PATCH', url, headers, payload: { scope: 'ordinary', preserveOriginalContent: 'true' } });
     expect(invalid.statusCode).toBe(400);
-    const updated = await app.inject({ method: 'PUT', url, headers, payload: { preserveOriginalContent: false } });
+    const updated = await app.inject({ method: 'PATCH', url, headers, payload: { scope: 'ordinary', preserveOriginalContent: false } });
     expect(updated.statusCode).toBe(200);
     expect((await app.inject({ url: '/api/sites', headers })).json()).toMatchObject([{ preserveOriginalContent: false }]);
   });
@@ -101,65 +100,65 @@ describe('management resource projections', () => {
     const { db, schema } = database;
     const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test', apiKey: 'site-secret', proxyUrl: 'http://u:proxy-secret@localhost:8080', customHeaders: '{"Authorization":"header-secret"}' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'upstream', accessToken: 'access-secret', apiToken: 'api-secret', extraConfig: '{"credentialMode":"session","displayName":"Visible name","note":"Saved note","oauth":{"refreshToken":"refresh-secret"}}' }).returning().get();
-    const sites = await app.inject({ url: '/api/sites?view=management', headers });
+    const sites = await app.inject({ url: '/api/sites', headers });
     expect(sites.statusCode).toBe(200);
     expect(sites.json()).toMatchObject([{ id: site.id, accountCount: 1, hasProxy: true, hasCustomHeaders: true }]);
     expect(sites.body).not.toContain('secret');
-    const accounts = await app.inject({ url: '/api/accounts?view=management', headers });
-    expect(accounts.json()).toMatchObject({ accounts: [{ id: account.id, displayName: 'Visible name', note: 'Saved note', balance: null, identityRevision: 1 }] });
+    const accounts = await app.inject({ url: '/api/accounts?refresh=true', headers });
+    expect(accounts.json()).toMatchObject({ accounts: [{ id: account.id, displayName: 'Visible name', note: 'Saved note', balanceUsd: null, identityRevision: 1 }] });
     expect(accounts.body).not.toContain('secret');
-    const update = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}?view=management`, headers, payload: { displayName: 'New display', note: 'New note' } });
+    const update = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', headers, payload: { id: account.id, expectedIdentityRevision: account.identityRevision, displayName: 'New display', note: 'New note' } });
     expect(update.statusCode).toBe(200);
-    expect(update.json()).toEqual({ success: true, id: account.id, identityRevision: 1 });
+    expect(update.json().result.data).toEqual({ id: account.id, identityRevision: 1 });
     expect(update.body).not.toContain('secret');
     const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(saved.username).toBe('upstream');
     expect(JSON.parse(saved.extraConfig)).toMatchObject({ displayName: 'New display', note: 'New note', oauth: { refreshToken: 'refresh-secret' } });
   });
 
-  it('reads legacy site and account edits through the management view and reads management edits back', async () => {
+  it('keeps private site settings redacted across edits and preserves account projections', async () => {
     const site = await app.inject({
       method: 'POST', url: '/api/sites', headers,
       payload: { name: 'Before', platform: 'new-api', url: 'https://shared.example.test', customHeaders: { 'X-Fixture': 'site-setting' } },
     });
-    expect(site.statusCode, site.body).toBe(200);
+    expect(site.statusCode, site.body).toBe(201);
     const siteId = site.json().id;
-    const managementSites = await app.inject({ url: '/api/sites?view=management', headers });
+    const managementSites = await app.inject({ url: '/api/sites', headers });
     expect(managementSites.json()).toMatchObject([{ id: siteId, name: 'Before', hasCustomHeaders: true }]);
     expect(managementSites.body).not.toContain('site-setting');
 
-    const detail = await app.inject({ url: `/api/sites/${siteId}?view=management`, headers });
+    const detail = await app.inject({ url: `/api/sites/${siteId}`, headers });
     expect(detail.json()).toEqual(managementSites.json()[0]);
 
     const renamed = await app.inject({
-      method: 'PUT', url: `/api/sites/${siteId}?view=management`, headers, payload: { name: 'After' },
+      method: 'PATCH', url: `/api/sites/${siteId}`, headers, payload: { scope: 'ordinary', name: 'After' },
     });
-    expect(renamed.json()).toEqual({ success: true, id: siteId });
-    const legacySites = await app.inject({ url: '/api/sites', headers });
-    expect(legacySites.json()).toMatchObject([{ id: siteId, name: 'After', customHeaders: expect.stringContaining('site-setting') }]);
+    expect(renamed.json()).toEqual({ id: siteId, status: 'active' });
+    const updatedSites = await app.inject({ url: '/api/sites', headers });
+    expect(updatedSites.json()).toMatchObject([{ id: siteId, name: 'After', hasCustomHeaders: true }]);
 
     const created = await app.inject({
       method: 'POST', url: '/api/accounts', headers,
       payload: { siteId, accessToken: 'session-fixture', credentialMode: 'session' },
     });
-    expect(created.statusCode, created.body).toBe(200);
-    expect(created.json()).toMatchObject({ accessToken: 'session-fixture', username: 'upstream' });
-    const accountId = created.json().id;
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.body).not.toContain('session-fixture');
+    const accountId = created.json().accountId;
     const updated = await app.inject({
-      method: 'PUT', url: `/api/accounts/${accountId}?view=management`, headers,
-      payload: { note: 'Shared note', isPinned: true, expectedIdentityRevision: 1 },
+      method: 'POST', url: '/api/trpc/accounts.edit', headers,
+      payload: { id: accountId, note: 'Shared note', isPinned: true, expectedIdentityRevision: 1 },
     });
-    expect(updated.json()).toEqual({ success: true, id: accountId, identityRevision: 1 });
-    const accounts = await app.inject({ url: '/api/accounts?refresh=1', headers });
+    expect(updated.json().result.data).toEqual({ id: accountId, identityRevision: 1 });
+    const accounts = await app.inject({ url: '/api/accounts?refresh=true', headers });
     expect(accounts.json()).toMatchObject({
-      accounts: [{ id: accountId, username: 'upstream', isPinned: true, extraConfig: expect.stringContaining('Shared note') }],
+      accounts: [{ id: accountId, username: 'upstream', isPinned: true, note: 'Shared note' }],
       sites: [{ id: siteId }],
     });
-    const legacyEdit = await app.inject({
-      method: 'PUT', url: `/api/accounts/${accountId}`, headers, payload: { isPinned: false },
+    const secondEdit = await app.inject({
+      method: 'POST', url: '/api/trpc/accounts.edit', headers, payload: { id: accountId, expectedIdentityRevision: 1, isPinned: false },
     });
-    expect(legacyEdit.json()).toMatchObject({ id: accountId, isPinned: false });
-    const management = await app.inject({ url: '/api/accounts?view=management', headers });
+    expect(secondEdit.json().result.data.id).toBe(accountId);
+    const management = await app.inject({ url: '/api/accounts?refresh=true', headers });
     expect(management.json()).toMatchObject({ accounts: [{ id: accountId, isPinned: false, note: 'Shared note' }] });
     expect(management.body).not.toContain('session-fixture');
   });
@@ -207,9 +206,9 @@ describe('management resource projections', () => {
 
   it('persists initial disabled state before queuing initialization and omits secrets from creation result', async () => {
     const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
-    const response = await app.inject({ method: 'POST', url: '/api/accounts?view=management', headers, payload: { siteId: site.id, accessToken: 'session-secret', credentialMode: 'session', status: 'disabled', displayName: 'Disabled connection', note: 'Wait for enable' } });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ success: true, identityRevision: 1, queued: true, jobId: 'fixture-initialization' });
+    const response = await app.inject({ method: 'POST', url: '/api/accounts', headers, payload: { siteId: site.id, accessToken: 'session-secret', credentialMode: 'session', status: 'disabled', displayName: 'Disabled connection', note: 'Wait for enable' } });
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({ identityRevision: 1, initialization: { status: 'queued', taskId: 'fixture-initialization' } });
     expect(response.body).not.toContain('session-secret');
     const saved = await database.db.select().from(database.schema.accounts).get();
     expect(saved.status).toBe('disabled');
@@ -218,20 +217,20 @@ describe('management resource projections', () => {
 
   it('returns the committed revision for password creation without exposing the credential', async () => {
     const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
-    const response = await app.inject({ method: 'POST', url: '/api/accounts/login?view=management', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password', isPinned: true, sortOrder: 8, unitCost: 0.5 } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password', isPinned: true, sortOrder: 8, unitCost: 0.5 } });
     expect(response.statusCode).toBe(200);
     const saved = await database.db.select().from(database.schema.accounts).get();
-    expect(response.json()).toMatchObject({ success: true, account: { id: saved.id, identityRevision: saved.identityRevision } });
+    expect(response.json().result.data).toMatchObject({ success: true, accountId: saved.id, identityRevision: saved.identityRevision });
     expect(response.body).not.toContain('password-login-secret');
-    expect(response.json()).not.toHaveProperty('coverageRefresh');
+    expect(response.json().result.data).not.toHaveProperty('coverageRefresh');
     expect(saved).toMatchObject({ isPinned: true, sortOrder: 8, unitCost: 0.5 });
   });
 
   it('密码登录已创建连接但模型发现失败时，回执带上失败原因', async () => {
     const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
     convergence.mockResolvedValue({ modelRefreshResult: { status: 'failed', errorMessage: '模型获取失败（请求超时）' } });
-    const response = await app.inject({ method: 'POST', url: '/api/accounts/login?view=management', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password' } });
-    expect(response.json()).toMatchObject({ success: true, coverageRefresh: { refresh: [{ status: 'failed', errorMessage: '模型获取失败（请求超时）' }] } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password' } });
+    expect(response.json().result.data).toMatchObject({ coverageRefresh: { refresh: [{ status: 'failed', errorMessage: '模型获取失败（请求超时）' }] } });
   });
 
   it('does not report a successful account update when it is deleted during convergence', async () => {
@@ -239,7 +238,7 @@ describe('management resource projections', () => {
     const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'old-session' }).returning().get();
     convergence.mockImplementationOnce(async () => { await db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)).run(); return {}; });
-    const response = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}?view=management`, headers, payload: { note: 'new note', expectedIdentityRevision: 1 } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', headers, payload: { id: account.id, note: 'new note', expectedIdentityRevision: 1 } });
     expect(response.statusCode).toBe(409);
     expect(response.json()).not.toMatchObject({ success: true });
   });

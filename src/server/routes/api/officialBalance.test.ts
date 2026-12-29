@@ -40,7 +40,7 @@ beforeAll(async () => {
   dashboard = await import('../../services/dashboardSnapshotService.js');
   tasks = await import('../../services/backgroundTaskService.js');
   runtime = await import('../../services/runtimeSettingsService.js');
-  app = await createRouteApp((await import('./accounts.js')).accountsRoutes, (await import('./sites.js')).sitesRoutes);
+  app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc, (await import('./adminHttp.js')).adminHttpRoutes);
 });
 
 beforeEach(async () => {
@@ -76,19 +76,19 @@ it('定时刷新已有连接，折算后落库、汇总、提醒，两个视图�
   expect(await account()).toMatchObject({ balance: 0.5, balanceUsed: null, quota: null, lastBalanceRefresh: expect.any(String) });
   expect(JSON.parse((await account()).extraConfig)).toMatchObject({ note: '保留备注' });
   expect((await dashboard.getDashboardSummarySnapshot({ forceRefresh: true })).payload.totalBalance).toBe(3.75);
-  expect((await app.inject({ url: '/api/sites?view=management' })).json()).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: 1, totalBalance: 0.5 }), expect.objectContaining({ id: 2, totalBalance: 3.25 }),
+  expect((await app.inject({ url: '/api/sites' })).json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 1, totalBalanceUsd: 0.5 }), expect.objectContaining({ id: 2, totalBalanceUsd: 3.25 }),
   ]));
   expect(mocks.send).toHaveBeenCalledExactlyOnceWith('账号余额不足', expect.stringContaining('$0.5000'), 'warning');
   await runtime.saveRuntimeSettings({ balanceCnyPerUsd: 8 }, '');
-  for (const query of ['refresh=1', 'view=management']) {
+  for (const query of ['refresh=true', 'refresh=false']) {
     const response = await app.inject({ url: '/api/accounts?' + query });
     expect(response.json().accounts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 1, balance: 0.5, balanceConversion: { cny: 3.5, cnyPerUsd: 7 },
+      expect.objectContaining({ id: 1, balanceUsd: 0.5,
         capabilities: { canCheckin: false, canRefreshBalance: true, proxyOnly: false } }),
-      expect.objectContaining({ id: 2, balance: 3.25, balanceConversion: { cny: 14, usd: 1.25, cnyPerUsd: 7 } }),
+      expect.objectContaining({ id: 2, balanceUsd: 3.25 }),
     ]));
-    if (query === 'view=management') expect(response.body).not.toContain(apiKey);
+    expect(response.body).not.toContain(apiKey);
   }
   await balanceService.refreshAllBalances();
   expect((await dashboard.getDashboardSummarySnapshot({ forceRefresh: true })).payload.totalBalance).toBe(3.4375);
@@ -151,8 +151,8 @@ it.each([
     const response = await post('/api/accounts', {
       siteId: 1, credentialMode: 'session', accessToken: 'example-session', skipModelFetch: true,
     });
-    expect(response.statusCode).toBe(200);
-    const { id, jobId } = response.json();
+    expect(response.statusCode).toBe(201);
+    const { accountId: id, initialization: { taskId: jobId } } = response.json();
     await vi.waitFor(() => expect(list).toHaveBeenCalled());
     if (change === '连接换绑') {
       await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'example-replacement' })
@@ -187,9 +187,9 @@ it('跳过模型发现时余额 401 仍保留已保存的连接和余额，任�
   const { db, schema } = database;
   const pending = Promise.withResolvers<Response>();
   mocks.fetch.mockReturnValueOnce(pending.promise);
-  const response = await post('/api/accounts?view=management', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey, skipModelFetch: true });
-  const { id, jobId } = response.json();
-  expect(response.statusCode).toBe(200);
+  const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey, skipModelFetch: true });
+  const { accountId: id, initialization: { taskId: jobId } } = response.json();
+  expect(response.statusCode).toBe(201);
   await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledOnce());
   const lastBalanceRefresh = '2026-01-01T00:00:00.000Z';
   await db.update(schema.accounts).set({ balance: 12.5, lastBalanceRefresh }).where(eq(schema.accounts.id, id)).run();
@@ -218,8 +218,8 @@ it.each(['余额 429', '余额查询期间更换平台'])('初始化时%s，保�
     return Response.json(kimi);
   });
   const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey });
-  expect(response.statusCode).toBe(200);
-  const { id, jobId } = response.json();
+  expect(response.statusCode).toBe(201);
+  const { accountId: id, initialization: { taskId: jobId } } = response.json();
   const { task, event } = await completedInitialization(jobId);
   expect(task.result).toMatchObject({
     refreshedBalance: false, refreshedModels: true, rebuiltRoutes: true,
@@ -250,8 +250,8 @@ it.each([
   vi.spyOn(adapter, 'getBalance').mockRejectedValue(new Error(`HTTP ${status}: ${reason} ${session} ${apiKey} private-body`));
   try {
     const response = await post('/api/accounts', { siteId: 2, credentialMode: 'session', accessToken: session, skipModelFetch: true });
-    expect(response.statusCode).toBe(200);
-    const { id, jobId } = response.json();
+    expect(response.statusCode).toBe(201);
+    const { accountId: id, initialization: { taskId: jobId } } = response.json();
     const { task, event } = await completedInitialization(jobId);
     expect(task.message).toContain(`连接已保存，余额刷新失败（HTTP ${status}）`);
     expect(event).toMatchObject({ level: 'warning', message: task.message });
@@ -276,22 +276,22 @@ it.each([
   }
 });
 
-it.each(['', '?view=management'])('批量添加官方 Key 时每个回执都能查到对应连接的余额任务 %s', async (view) => {
+it('逐条添加官方 Key 时每个回执都能查到对应连接的余额任务', async () => {
   const keys = ['example-first', 'example-second'];
   mocks.fetch.mockImplementation(async (_url, options) =>
     new Headers(options.headers).get('authorization') === 'Bearer ' + keys[0]
       ? Response.json({ error: keys[0] }, { status: 429 })
       : Response.json(kimi));
-  const response = await post('/api/accounts' + view, { siteId: 1, accessTokens: keys, username: '测试', skipModelFetch: true });
-  expect(response.statusCode).toBe(200);
-  const { items } = response.json();
-  expect(items).toMatchObject(keys.map((_, index) => ({
-    status: 'created', username: `测试 #${index + 1}`, queued: true, jobId: expect.any(String),
-  })));
+  const items = [];
+  for (const [index, accessToken] of keys.entries()) {
+    const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken, username: `测试 #${index + 1}`, skipModelFetch: true });
+    expect(response.statusCode).toBe(201);
+    items.push(response.json());
+  }
   for (const [index, item] of items.entries()) {
-    const task = await tasks.waitForBackgroundTaskCompletion(item.jobId);
+    const task = await tasks.waitForBackgroundTaskCompletion(item.initialization.taskId);
     assert(task?.status === 'succeeded');
-    expect(task.result).toMatchObject({ accountId: item.id, refreshedBalance: index === 1 });
+    expect(task.result).toMatchObject({ accountId: item.accountId, refreshedBalance: index === 1 });
     if (!index) expect(task.result).toMatchObject({ coverageRefresh: { balance: { error: expect.stringContaining('HTTP 429') } } });
     for (const key of keys) expect(JSON.stringify([items, task])).not.toContain(key);
   }
@@ -299,10 +299,10 @@ it.each(['', '?view=management'])('批量添加官方 Key 时每个回执都能�
 
 it('跳过模型发现的新连接也自动刷新余额，成功时保持原来的完成提示', async () => {
   const result = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: apiKey, skipModelFetch: true });
-  expect(result.statusCode).toBe(200);
-  expect(result.json()).toMatchObject({ queued: true, capabilities: { canRefreshBalance: true } });
-  const { task, event } = await completedInitialization(result.json().jobId);
-  const title = '初始化连接 #' + result.json().id;
+  expect(result.statusCode).toBe(201);
+  expect(result.json().initialization.status).toBe('queued');
+  const { task, event } = await completedInitialization(result.json().initialization.taskId);
+  const title = '初始化连接 #' + result.json().accountId;
   expect(task).toMatchObject({ message: title + '已完成', result: { refreshedBalance: true } });
   expect(task.result).not.toHaveProperty('coverageRefresh');
   expect(event).toMatchObject({ level: 'info', title: title + ' 已完成', message: title + '已完成' });
@@ -388,9 +388,9 @@ it.each([true, false])('单个余额续期失败时按是否更换凭据（%s）
     return new Response(null, { status: 503 });
   });
   try {
-    const result = await post('/api/accounts/1/balance');
-    expect(result.statusCode).toBe(changed ? 409 : 400);
-    expect(result.json()).toEqual({ message: changed ? changedMessage : expect.stringContaining('HTTP 503') });
+    const result = await post('/api/trpc/accounts.refreshBalance', { id: 1 });
+    expect(result.statusCode).toBe(changed ? 409 : 422);
+    expect(result.json().error).toMatchObject({ message: changed ? changedMessage : expect.stringContaining('HTTP 503') });
     expect(read).toHaveBeenCalledOnce();
     expect(mocks.fetch).toHaveBeenCalledOnce();
   } finally {
@@ -400,24 +400,24 @@ it.each([true, false])('单个余额续期失败时按是否更换凭据（%s）
 
 it('批量刷新期间会话站点换址，旧请求返回 503 时保留该连接供重试', async () => {
   const result = await changeSiteDuringSessionQuery(
-    async () => post('/api/accounts/batch', { ids: [1], action: 'refreshBalance' }), 503,
+    async () => post('/api/trpc/accounts.batch', { ids: [1], action: 'refreshBalance' }), 503,
   );
   expect(result.statusCode).toBe(200);
-  expect(result.json()).toMatchObject({ successIds: [], failedItems: [{ id: 1, message: changedMessage }] });
+  expect(result.json().result.data.items).toMatchObject([{ id: 1, write: 'failed', reason: changedMessage }]);
 });
 
 it.each([200, 503])('单个刷新期间换址，旧请求返回 %i 时提示 409 而不报告成功', async (status) => {
-  const result = await changeSiteDuringSessionQuery(async () => post('/api/accounts/1/balance'), status);
+  const result = await changeSiteDuringSessionQuery(async () => post('/api/trpc/accounts.refreshBalance', { id: 1 }), status);
   expect(result.statusCode).toBe(409);
-  expect(result.json()).toEqual({ message: changedMessage });
+  expect(result.json().error).toMatchObject({ message: changedMessage });
 });
 
 it('健康检查期间换址，跳过旧请求，不把已有的降级状态当作本次检测结果', async () => {
   const result = await changeSiteDuringSessionQuery(
-    async () => post('/api/accounts/health/refresh', { accountId: 1, wait: true }), 503,
+    async () => post('/api/trpc/accounts.refreshHealth', { accountId: 1, wait: true }), 503,
   );
   expect(result.statusCode).toBe(200);
-  expect(result.json()).toMatchObject({
+  expect(result.json().result.data).toMatchObject({
     summary: { total: 1, success: 0, failed: 0, skipped: 1, unknown: 1, degraded: 0 },
     results: [{ accountId: 1, status: 'skipped', state: 'unknown', reason: 'identity_changed', message: changedMessage }],
   });
@@ -437,7 +437,7 @@ it.each(['换成 API Key', '站点换址', '删除账号'])('批量健康检查�
   const read = vi.spyOn(adapter, 'getBalance').mockReturnValue(pending.promise);
   const current = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, 2)).get();
   try {
-    const checking = post('/api/accounts/health/refresh', { wait: true });
+    const checking = post('/api/trpc/accounts.refreshHealth', { wait: true });
     await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
     if (change === '换成 API Key') {
       await db.update(schema.accounts).set({
@@ -453,7 +453,7 @@ it.each(['换成 API Key', '站点换址', '删除账号'])('批量健康检查�
     expect(read).toHaveBeenCalledOnce();
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(await current()).toEqual(before);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       summary: { total: 2, success: 1, failed: 0, skipped: 1 },
       results: [
         { accountId: 1, status: 'success' },
@@ -468,13 +468,13 @@ it.each(['换成 API Key', '站点换址', '删除账号'])('批量健康检查�
 it('站点禁用后单个刷新保留上次余额，未报告的累计消费和总额度仍为 null', async () => {
   const { db, schema } = database;
   await db.insert(schema.accounts).values({ ...source, id: 1 }).run();
-  const amounts = { balance: 0.5, used: null, quota: null };
-  expect((await post('/api/accounts/1/balance')).json()).toMatchObject(amounts);
+  const amounts = { balanceUsd: 0.5, usedUsd: null, quotaUsd: null };
+  expect((await post('/api/trpc/accounts.refreshBalance', { id: 1 })).json().result.data).toMatchObject(amounts);
 
   await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
-  const skipped = await post('/api/accounts/1/balance');
+  const skipped = await post('/api/trpc/accounts.refreshBalance', { id: 1 });
   expect(skipped.statusCode).toBe(200);
-  expect(skipped.json()).toMatchObject({ ...amounts, skipped: true, reason: 'site_disabled' });
+  expect(skipped.json().result.data).toMatchObject({ ...amounts, skipped: true, reason: 'site_disabled' });
   expect(mocks.fetch).toHaveBeenCalledOnce();
 });
 
@@ -489,22 +489,22 @@ it.each([
   if (hasModels) {
     await db.insert(schema.modelAvailability).values({ accountId: 1, modelName: 'example-model', available: true }).run();
   }
-  const health = async (query = 'refresh=1') => (await app.inject({ url: '/api/accounts?' + query })).json().accounts[0].runtimeHealth;
+  const health = async (query = 'refresh=true') => (await app.inject({ url: '/api/accounts?' + query })).json().accounts[0].runtimeHealth;
   await db.update(schema.sites).set({ status: 'disabled' }).where(eq(schema.sites.id, 1)).run();
-  expect((await post('/api/accounts/1/balance')).json()).toMatchObject({ skipped: true, reason: 'site_disabled' });
+  expect((await post('/api/trpc/accounts.refreshBalance', { id: 1 })).json().result.data).toMatchObject({ skipped: true, reason: 'site_disabled' });
   expect(mocks.fetch).not.toHaveBeenCalled();
-  expect(await health()).toMatchObject({ state: 'disabled', source: 'system' });
+  expect(await health()).toMatchObject({ state: 'disabled' });
 
   await db.update(schema.sites).set({ status: 'active' }).where(eq(schema.sites.id, 1)).run();
   const expected = { state, reason, checkedAt: null };
   expect(await health()).toMatchObject(expected);
   if (mode === 'apikey') {
-    expect((await post('/api/accounts/1/balance')).json()).toMatchObject({ balance: 0.5 });
+    expect((await post('/api/trpc/accounts.refreshBalance', { id: 1 })).json().result.data).toMatchObject({ balanceUsd: 0.5 });
   }
-  expect(await health('view=management')).toMatchObject(expected);
+  expect(await health('refresh=true')).toMatchObject(expected);
 
   await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, 1)).run();
-  expect(await health()).toMatchObject({ state: 'disabled', source: 'system' });
+  expect(await health()).toMatchObject({ state: 'disabled' });
 });
 
 it('站点已禁用、仅代理的连接在批量刷新时列出原因，单独刷新仍返回 200 和跳过回执', async () => {
@@ -518,17 +518,16 @@ it('站点已禁用、仅代理的连接在批量刷新时列出原因，单独�
     { ...source, id: 3, siteId: 3, balance: 9 },
   ]).run();
   for (const [id, reason] of [[2, 'site_disabled'], [3, 'proxy_only']] as const) {
-    const result = await post(`/api/accounts/${id}/balance`);
+    const result = await post('/api/trpc/accounts.refreshBalance', { id });
     expect(result.statusCode).toBe(200);
-    expect(result.json()).toMatchObject({ balance: 9, skipped: true, reason });
+    expect(result.json().result.data).toMatchObject({ balanceUsd: 9, skipped: true, reason });
   }
-  const batch = await post('/api/accounts/batch', { ids: [1, 2, 3], action: 'refreshBalance' });
-  expect(batch.json()).toMatchObject({
-    successIds: [1], failedItems: [
-      { id: 2, message: '站点已禁用未刷新余额' },
-      { id: 3, message: '当前连接不支持查询余额' },
-    ],
-  });
+  const batch = await post('/api/trpc/accounts.batch', { ids: [1, 2, 3], action: 'refreshBalance' });
+  expect(batch.json().result.data.items).toMatchObject([
+    { id: 1, write: 'updated' },
+    { id: 2, write: 'failed', reason: '站点已禁用未刷新余额' },
+    { id: 3, write: 'failed', reason: '当前连接不支持查询余额' },
+  ]);
   expect(mocks.fetch).toHaveBeenCalledOnce();
 });
 
@@ -555,16 +554,16 @@ it('刷新失败不覆盖余额、时间、转发状态或凭据，健康检查�
     [503, {}, /503/], [200, { ...kimi, code: 42 }, /42/], [200, {}, /余额/],
   ] as const) {
     mocks.fetch.mockResolvedValueOnce(Response.json(body, { status, headers: { Location: 'https://other.example.test/' } }));
-    const result = await post('/api/accounts/1/balance');
-    expect(result.statusCode).toBe(400);
-    expect(result.json().message).toMatch(reason);
+    const result = await post('/api/trpc/accounts.refreshBalance', { id: 1 });
+    expect(result.statusCode).toBe(422);
+    expect(result.json().error.message).toMatch(reason);
     expect(result.body).not.toContain(apiKey);
     expect(await account()).toEqual(saved);
   }
   mocks.fetch.mockRejectedValueOnce(new Error(apiKey));
   await expect(balanceService.refreshBalance(1)).rejects.toThrow(/余额/);
   mocks.fetch.mockClear();
-  await post('/api/accounts/health/refresh', { wait: true, accountId: 1 });
+  await post('/api/trpc/accounts.refreshHealth', { wait: true, accountId: 1 });
   expect(mocks.fetch).not.toHaveBeenCalled();
   expect(await account()).toEqual(saved);
 });
@@ -577,6 +576,6 @@ it('非官方主机、端点池中的官方地址与 OAuth 连接都不启用余
   await balanceService.refreshAllBalances();
   expect(mocks.fetch).not.toHaveBeenCalled();
   expect(await balanceService.refreshBalance(1)).toMatchObject({ reason: 'proxy_only', skipped: true });
-  const list = (await app.inject({ url: '/api/accounts?view=management' })).json();
+  const list = (await app.inject({ url: '/api/accounts?refresh=true' })).json();
   expect(list.accounts.map((item: { capabilities: { canRefreshBalance: boolean } }) => item.capabilities.canRefreshBalance)).toEqual([false, false]);
 });

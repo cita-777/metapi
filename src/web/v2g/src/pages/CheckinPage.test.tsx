@@ -59,10 +59,10 @@ function serve(items: CheckinItem[], { retry = [] as number[], accounts = [membe
         retryAccountIds: retry,
       };
     },
-    'GET /api/accounts': { generatedAt: '', accounts },
+    'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts },
     'GET /api/sites': [site({ id: 1, name: '甲站' })],
     'GET /api/settings/runtime': { ...settings, checkinEnabled: true, ...runtime },
-    'GET /api/sites/checkin-presets': [{ id: 'daily', label: '每日签到', platform: 'new-api' }],
+    'GET /api/checkin-presets': [{ id: 'daily', label: '每日签到', platform: 'new-api', automationMode: 'automatic', rewardKind: 'balance' }],
   });
 }
 
