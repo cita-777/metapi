@@ -13,10 +13,12 @@ export async function exportAdminBackup(input: unknown): ReturnType<typeof expor
 }
 
 function receipt(result: BackupImportResult) {
+  // 第三方导入的逐条说明含有文件里的标识，只返回需要用户处理的类别。
+  const codes = result.warnings?.map(warning => typeof warning === 'string' ? 'reviewSkippedEntries' as const : warning.code);
   return {
     outcome: result.outcome, allImported: result.allImported, committedSections: result.committedSections,
     sectionResults: result.sectionResults, application: result.application, summary: result.summary, routeRefresh: result.routeRefresh,
-    warningCount: result.warnings?.length ?? 0, message: result.message,
+    warningCount: codes?.length ?? 0, warningCodes: [...new Set(codes)], message: result.message,
   };
 }
 

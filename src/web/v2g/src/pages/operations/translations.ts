@@ -1,4 +1,7 @@
 export const operationsTranslations: Record<string, string> = {
+  "相关通道已按账号恢复，请重新创建 OAuth 路由单元": "Affected channels were restored by account. Recreate their OAuth routing units.",
+  "备份已导入，但 WebDAV 同步时间未保存，无需再次导入": "The backup was imported. The WebDAV sync time couldn't be saved. No need to import again.",
+  "请检查跳过的账号或凭据，补全站点地址和登录信息": "Review skipped accounts or credentials and provide the missing site URLs and login details.",
   "已上传到 WebDAV，但本地同步时间未保存": "Uploaded to WebDAV, but the sync time couldn't be saved locally",
   "导入有 {0} 项提醒，请核对导入结果": "Import warnings ({0}). Review the imported data.",
   "定时上传设置已保存，尚未生效。请重启服务后核对。": "The upload schedule was saved but is not active. Restart the service and check again.",

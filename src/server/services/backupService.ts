@@ -1,4 +1,5 @@
 import { BALANCE_CNY_PER_USD } from '../../shared/officialBalance.js';
+import type { ImportWarning } from '../../shared/operationResults.js';
 import { analyzePrimarySiteUrl } from '../../shared/sitePrimaryUrl.js';
 import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { errorMessage } from '../shared/errors.js';
@@ -257,7 +258,7 @@ export interface BackupImportResult {
     skippedAccounts: number;
     ignoredSections: string[];
   };
-  warnings?: string[];
+  warnings?: Array<string | { code: ImportWarning }>;
 }
 
 const EXCLUDED_SETTING_KEYS = new Set<string>([
@@ -1953,7 +1954,6 @@ export async function importBackup(data: RawBackupData): Promise<BackupImportRes
         if (webdav) validateBackupWebdavConfig(normalizeBackupWebdavConfig(webdav.value));
       }
       Object.assign(state, detectImportMetadata(data));
-      if (accounts && !accounts.oauthRouteUnits && accounts.routeChannels.some((row) => row.oauthRouteUnitId != null)) state.warnings = [...state.warnings ?? [], '旧备份未包含 OAuth 路由单元，相关通道按账号恢复；请重新创建路由单元。'];
       return { accounts, preferences };
     } catch (error) {
       state.message = error instanceof Error ? error.message : '备份校验失败';
@@ -1964,7 +1964,12 @@ export async function importBackup(data: RawBackupData): Promise<BackupImportRes
     for (const section of ['accounts', 'preferences'] as const) {
       if (state.sectionResults[section] === 'notRequested') continue;
       try {
-        if (section === 'accounts' && prepared.accounts) await importAccountsSection(prepared.accounts);
+        if (section === 'accounts' && prepared.accounts) {
+          await importAccountsSection(prepared.accounts);
+          if (!prepared.accounts.oauthRouteUnits && prepared.accounts.routeChannels.some((row) => row.oauthRouteUnitId != null)) {
+            (state.warnings ??= []).push({ code: 'recreateOauthRouteUnits' });
+          }
+        }
         if (section === 'preferences' && prepared.preferences) {
           const committed = await commitImportedRuntimeSettings(prepared.preferences.settings);
           state.appliedSettings = committed.appliedSettings;
@@ -2136,7 +2141,7 @@ export async function importBackupFromWebdav(expected: WebdavTarget) {
     const result = await importBackup(parsed);
     const syncedAt = new Date().toISOString();
     try { await writeBackupWebdavState({ lastSyncAt: syncedAt, lastError: null }); }
-    catch { result.warnings = [...result.warnings ?? [], '备份已导入，WebDAV 同步时间保存失败']; }
+    catch { (result.warnings ??= []).push({ code: 'webdavSyncTimeNotSaved' }); }
 
     return {
       fileUrl: config.fileUrl,

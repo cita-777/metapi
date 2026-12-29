@@ -2,6 +2,7 @@ import '../test-fixtures/isolatedDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
+import { ORIGINAL_EVENT_LIMIT } from '../proxy-core/originalStreamObserver.js';
 import { responseCompressionHook } from '../middleware/responseCompression.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -275,6 +276,22 @@ describe('测试台传输', () => {
     expect(response.body.match(/"type":"end"/g)).toHaveLength(1);
     expect(response.body).toContain(JSON.stringify({ type: 'end', status }));
     if (text.includes('雪')) expect(response.body).toContain('雪');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('前台流跳过超大事件时，即使收到 message_stop 也不能报成功', async () => {
+    const response = new ReadableStream({
+      start(sink) {
+        sink.enqueue(Buffer.from('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"'));
+        sink.enqueue(Buffer.alloc(ORIGINAL_EVENT_LIMIT, 97));
+        sink.enqueue(Buffer.from('"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'));
+        sink.close();
+      },
+    });
+    fetchMock.mockResolvedValueOnce(new Response(response, { headers: { 'content-type': 'text/event-stream' } }));
+    const result = await app.inject({ method: 'POST', url: call('stream'), headers, payload: { ...request, path: '/v1/messages', stream: true } });
+    expect(result.body).toContain('event: serialized-error');
+    expect(result.body).not.toContain('"type":"end"');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

@@ -21,6 +21,12 @@ const SECTION_STATES = {
   notStarted: '没有执行',
 };
 
+const WARNINGS: Record<NonNullable<ImportResult['warningCodes']>[number], string> = {
+  recreateOauthRouteUnits: '相关通道已按账号恢复，请重新创建 OAuth 路由单元',
+  webdavSyncTimeNotSaved: '备份已导入，但 WebDAV 同步时间未保存，无需再次导入',
+  reviewSkippedEntries: '请检查跳过的账号或凭据，补全站点地址和登录信息',
+};
+
 /** 从 All API Hub 导入时，服务器会说明导入和跳过了多少。 */
 function summaryText({ summary }: ImportResult): string {
   if (!summary) return '';
@@ -74,7 +80,10 @@ export function ImportOutcome({ result }: { result: ImportResult | null }) {
           </p>
         )}
         {summary && <p className="cb-muted mt-0.5 text-xs leading-relaxed">{summary}</p>}
-        {result && result.warningCount > 0 && (
+        {result?.warningCodes?.map(code => (
+          <p key={code} className="cb-muted mt-0.5 text-xs leading-relaxed">{WARNINGS[code]}</p>
+        ))}
+        {result && !result.warningCodes?.length && result.warningCount > 0 && (
           <p className="cb-muted mt-0.5 text-xs">{`导入有 ${result.warningCount} 项提醒，请核对导入结果`}</p>
         )}
         {webdavPending && (

@@ -102,6 +102,29 @@ describe('通知渠道', () => {
     expect(saved()).toEqual([]);
   });
 
+  it('渠道保存后仍有调度待生效时，说明原因，不发送测试也不重复保存', async () => {
+    serve({ ...telegram, pendingFields: ['checkinCron'], restartRequired: true });
+    server.on({
+      [RUNTIME]: () => {
+        stored = { ...stored, telegramChatId: '-1004567' };
+        return {
+          success: false, message: '设置已保存，部分设置待生效', persistedFields: ['telegramChatId'],
+          application: { state: 'pending', appliedFields: ['telegramChatId'], pendingFields: ['checkinCron'], restartRequired: true },
+        };
+      },
+    });
+    renderPage(<NotificationsPage />);
+    const editor = await openChannel('Telegram');
+    type('Chat ID', '-1004567');
+    fireEvent.click(editor.getByRole('button', { name: '发送测试' }));
+    await waitFor(() => expect(editor.getByRole('button', { name: '发送测试' }).hasAttribute('disabled')).toBe(false));
+    expect(editor.getByText('设置已保存，部分设置待生效')).toBeTruthy();
+    expect(server.writes()).toEqual([RUNTIME]);
+    fireEvent.click(editor.getByRole('button', { name: '保存' }));
+    await closed('Telegram');
+    expect(saved()).toEqual([{ telegramChatId: '-1004567' }]);
+  });
+
   it('发送测试先保存，只测当前渠道', async () => {
     server.on({
       [TEST]: {

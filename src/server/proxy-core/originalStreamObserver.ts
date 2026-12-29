@@ -310,6 +310,8 @@ export function createOriginalStreamObserver(
 
   return {
     get ready() { return ready || !!gap || !!failure; },
+    // 原样转发不依赖观察结果。只消费解析事件的调用方还必须确认没有跳帧。
+    get hasGap() { return gap !== undefined; },
     push(bytes: Uint8Array) {
       if (disabled) return;
       try {

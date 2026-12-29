@@ -126,10 +126,13 @@ async function readStream(
       signal.throwIfAborted();
       if (!part || part.done) break;
       observer.push(part.value);
+      if (observer.hasGap) break;
       if (write) await writeChunk(write, part.value, signal, events.splice(0));
       else chunks.push(part.value);
     }
-    if (!observer.finish({ interrupted }).confirmed || rejected) throw new AdminOperationError('UPSTREAM_FAILED', '流式响应已中断');
+    if (!observer.finish({ interrupted }).confirmed || observer.hasGap || rejected) {
+      throw new AdminOperationError('UPSTREAM_FAILED', '流式响应已中断');
+    }
     if (write && events.length) await writeChunk(write, new Uint8Array(), signal, events);
     return {
       status: incomplete ? 'incomplete' : 'succeeded',

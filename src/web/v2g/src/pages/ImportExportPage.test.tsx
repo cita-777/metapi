@@ -290,6 +290,18 @@ describe('导入结果', () => {
     expect(server.writes()).toEqual([IMPORT]);
   });
 
+  it('旧备份缺少 OAuth 路由单元时说明如何恢复，不展示文件中的提醒原文', async () => {
+    server.on({ [IMPORT]: {
+      ...result({ warningCount: 1, warningCodes: ['recreateOauthRouteUnits'] }),
+      warnings: ['private-backup-value'],
+    } });
+    await start();
+    await chooseBackup(payload);
+    await submit();
+    expect(await screen.findByText(/相关通道已按账号恢复，请重新创建 OAuth 路由单元/)).toBeTruthy();
+    expect(screen.queryByText(/private-backup-value/)).toBeNull();
+  });
+
   it('从 All API Hub 导入后写明导入、跳过和忽略了什么', async () => {
     server.on({
       [IMPORT]: result({

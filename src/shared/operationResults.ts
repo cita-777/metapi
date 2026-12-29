@@ -105,10 +105,13 @@ export const backupFileSchema = z.union([
 ]);
 const section = z.enum(['accounts', 'preferences']);
 const sectionStatus = z.enum(['notRequested', 'committed', 'failed', 'notStarted']);
+const importWarning = z.enum(['recreateOauthRouteUnits', 'webdavSyncTimeNotSaved', 'reviewSkippedEntries']);
+export type ImportWarning = z.output<typeof importWarning>;
 export const importResultSchema = z.object({
   outcome: z.enum(['complete', 'partial', 'failed']), allImported: flag, message: str,
   committedSections: z.array(section), sectionResults: z.object({ accounts: sectionStatus, preferences: sectionStatus }),
   application, routeRefresh: acceptedTaskSchema.nullish(), warningCount: count,
+  warningCodes: z.array(importWarning).optional(),
   summary: z.object({
     importedSites: count, importedAccounts: count, importedProfiles: count, importedApiKeyConnections: count,
     skippedAccounts: count, ignoredSections: z.array(str),

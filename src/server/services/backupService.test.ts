@@ -234,6 +234,19 @@ describe('backupService', () => {
     }
   });
 
+  it('旧备份按账号恢复缺失的 OAuth 路由单元时，管理回执提示重建且不回传备份内容', async () => {
+    const { importAdminBackup } = await import('./adminBackupService.js');
+    const result = await importAdminBackup({ data: { timestamp: Date.now(), accounts: {
+      sites: [{ ...native, id: 1, name: 'fixture' }],
+      accounts: [{ id: 1, siteId: 1, accessToken: 'private-backup-value' }],
+      accountTokens: [], tokenRoutes: [{ id: 1, modelPattern: 'demo' }],
+      routeChannels: [{ id: 1, accountId: 1, routeId: 1, oauthRouteUnitId: 7 }],
+    } } });
+    expect(await db.select().from(schema.routeChannels).all()).toMatchObject([{ accountId: 1, oauthRouteUnitId: null }]);
+    expect(result).toMatchObject({ allImported: true, warningCount: 1, warningCodes: ['recreateOauthRouteUnits'] });
+    expect(JSON.stringify(result)).not.toContain('private-backup-value');
+  });
+
   it('同站同凭据连接没有唯一对应时不把历史归给最后一行', async () => {
     const site = { ...native, id: 1, name: 'fixture' };
     await db.insert(schema.sites).values(site).run();

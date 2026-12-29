@@ -140,6 +140,7 @@ export function useSettingsForm(
   // 离开过的字段和点过保存之后才提示错误，不在刚开始输入时打断。
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState(false);
+  const [pendingApplication, setPendingApplication] = useState(false);
   const settings = resource.data;
   const saved = useMemo(() => {
     const stored: SettingsDraft = { ...settings };
@@ -164,6 +165,7 @@ export function useSettingsForm(
 
   /** `extra` 是和这次修改一起保存的其他设置。填错或保存失败时返回 false。 */
   const save = async (extra?: RuntimeSettingsPayload): Promise<boolean> => {
+    setPendingApplication(false);
     setChecked(new Set(visible.map((field) => field.key)));
     if (errors.size > 0) return false;
     if (changed.length === 0 && !extra) return true;
@@ -189,6 +191,7 @@ export function useSettingsForm(
       );
       const receipt = settingsSavedSchema.safeParse(result);
       if (!receipt.success) return false;
+      setPendingApplication(!receipt.data.success);
       // 落库后即使暂未生效也不能再提交，只能重试应用。
       // 等新值读回来再丢掉草稿，界面不会闪回旧值；保存期间又改过的字段继续保留。
       await resource.reload({ silent: true, dedupe: true });
@@ -222,8 +225,8 @@ export function useSettingsForm(
       setChecked(new Set());
     },
     busy: saving || action.busy,
-    /** 服务器拒绝保存的原因。改动都放弃以后就不用再看。 */
-    error: changed.length > 0 ? action.error : '',
+    /** 已落库的字段会从草稿移除，但仍需解释为什么没有继续发送测试。 */
+    error: changed.length > 0 || pendingApplication ? action.error : '',
   };
 }
 
