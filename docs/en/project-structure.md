@@ -1,8 +1,8 @@
 # Metapi Project Structure {#metapi-项目结构}
 
-This document only describes the main directories maintained long term in the current repository, helping contributors quickly determine where code, scripts, and documentation should go.
+This document describes only the main directories maintained long term in the current repository, helping contributors quickly determine where code, scripts, and documentation should go.
 
-## Top-level Directories {#顶层目录}
+## Top-Level Directories {#顶层目录}
 
 ```text
 metapi/
@@ -39,6 +39,7 @@ src/server/
 ├── desktop.ts            # 桌面模式下的静态资源与公开路由适配
 ├── nativeModuleGuard.ts  # better-sqlite3 ABI 兼容检查
 ├── contracts/            # 管理 API 请求载荷的校验与类型
+├── trpc/                 # 管理端内部过程、请求上下文与错误映射
 ├── db/                   # schema、连接、迁移、兼容列修复
 ├── middleware/           # 认证等通用中间件
 ├── proxy-core/           # 代理请求编排、重试、运行时与结算
@@ -50,28 +51,35 @@ src/server/
 └── transformers/         # 协议转换与共享归一化层
 ```
 
-- New admin interfaces should preferably go in `routes/api/`.
-- Register new `/v1/*` routes in `routes/proxy/`, parse the request there, and delegate orchestration to `proxy-core/`. The `executeEndpointFlow()` function in `src/server/proxy-core/orchestration/endpointFlow.ts` handles endpoint fallback.
-- Protocol format conversion or cross-protocol shared normalization should preferably go in `transformers/`, not in route files.
+- Internal admin operations go in `trpc/` and are called by `src/web/api.ts` through a unified session transport. Runtime validation and pure functions shared by the frontend and backend go in `src/shared/`.
+- Admin operations exposed to scripts are registered in `routes/api/adminHttp.ts`; the admin interface uses the same HTTP entry point. Each operation has an isolated successful-request example in `scripts/dev/admin-http-contract.ts`. Run `npm run admin:contract:generate` to generate OpenAPI 3.1 and client types, then use `npm run admin:contract:check` to verify the registrations, generated artifacts, and responses actually sent by Fastify.
+- New `/v1/*` routes are registered in `routes/proxy/`, where requests are parsed and delegated to `proxy-core/`. Endpoint fallback is handled by `executeEndpointFlow()` in `src/server/proxy-core/orchestration/endpointFlow.ts`.
+- Protocol format conversion or normalization shared across protocols should preferably go in `transformers/`, rather than in route files.
 
 ### `src/web` {#src-web}
 
 ```text
 src/web/
-├── main.tsx              # Vite 入口
-├── App.tsx               # 路由与页面装配
+├── v2g/                  # 2.x 唯一的管理端入口
+│   ├── index.html
+│   └── src/
+│       ├── main.tsx      # 挂载应用
+│       ├── app/          # 路由、登录、工作台和数据刷新
+│       ├── components/   # UI 原语、图表与跨页组件
+│       ├── pages/        # 页面、单页组件和页面测试
+│       └── demo/         # 演示请求处理与合成数据
 ├── api.ts                # 管理端 API 客户端
+├── apiTransport.ts       # 请求、流式读取与取消
 ├── authSession.ts        # 登录态管理
-├── appLocalState.ts      # 本地安装 / UI 状态
-├── docsLink.ts           # 文档链接映射
+├── appLocalState.ts      # 本地安装和界面偏好
 ├── i18n*.ts*             # 国际化
-├── components/           # 通用组件与图表组件
-├── pages/                # 路由页与页面级 helpers
-└── public/               # Web 静态资源
+├── components/           # 与领域逻辑共用的组件和钩子
+├── domain/               # 领域契约、业务规则和展示逻辑
+└── public/               # Web 和桌面端的静态资源
 ```
 
-- Page-level tests and helpers are maintained in the same directory as the page code.
-- General display components go in `components/`; pure logic consumed by only a single page should preferably go in `pages/helpers/`.
+- New pages, controls, and page tests go under `v2g/src/`, following the [V2g Development Guide](https://github.com/cita-777/metapi/tree/main/src/web/v2g).
+- Admin requests all go through `api.ts`. Shared modules do not depend on pages, and demo data is not loaded in production builds.
 
 ### `src/desktop` {#src-desktop}
 
