@@ -85,6 +85,7 @@ describe("snapshotCacheService", () => {
   it.each([false, true])("旧写入未完成时强制刷新仍加载新值，并按顺序落库（清空缓存 %s）", async (clear) => {
     const writing = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
     const persisted: number[] = [];
     const loader = vi.fn<() => Promise<number>>().mockResolvedValueOnce(1).mockResolvedValue(2);
     const options = {
@@ -97,6 +98,7 @@ describe("snapshotCacheService", () => {
             await finish.promise;
           }
           persisted.push(payload);
+          if (payload === 2) saved.resolve();
         },
       },
     };
@@ -104,14 +106,47 @@ describe("snapshotCacheService", () => {
     await writing.promise;
     if (clear) clearSnapshotCache(options.namespace);
     const force = () => readSnapshotCache({ ...options, forceRefresh: true });
-    const requests = [first, force(), force()];
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const visible = await readSnapshotCache(options);
-    finish.resolve();
-    expect((await Promise.all(requests)).map((item) => item.payload)).toEqual([1, 2, 2]);
-    expect(visible).toMatchObject({ cacheStatus: "hit", payload: 2 });
-    expect(loader).toHaveBeenCalledTimes(2);
+    try {
+      const results = await Promise.all([first, force(), force()]);
+      expect(results.map((item) => item.payload)).toEqual([1, 2, 2]);
+      expect(await readSnapshotCache(options)).toMatchObject({ cacheStatus: "hit", payload: 2 });
+      expect(loader).toHaveBeenCalledTimes(2);
+      expect(persisted).toEqual([]);
+    } finally {
+      finish.resolve();
+    }
+    await saved.promise;
     expect(persisted).toEqual([1, 2]);
+  });
+
+  it("旧查询晚到时不会挤掉排队中的最新快照", async () => {
+    const finish = Promise.withResolvers<void>();
+    const obsolete = Promise.withResolvers<number>();
+    const saved = Promise.withResolvers<void>();
+    const writes: number[] = [];
+    const options = {
+      namespace: "site-stats", key: "pending", ttlMs: 60_000, forceRefresh: true,
+      persistence: {
+        read: async () => null,
+        write: async ({ payload }: PersistedSnapshotRecord<number>) => {
+          writes.push(payload);
+          if (payload === 1) await finish.promise;
+          else saved.resolve();
+        },
+      },
+    };
+    const load = (value: number | Promise<number>) => readSnapshotCache({ ...options, loader: async () => value });
+    await load(1);
+    const old = load(obsolete.promise);
+    clearSnapshotCache(options.namespace);
+    await load(3);
+    await load(4);
+    obsolete.resolve(2);
+    expect((await old).payload).toBe(2);
+    expect(writes).toEqual([1]);
+    finish.resolve();
+    await saved.promise;
+    expect(writes).toEqual([1, 4]);
   });
 
   it("后台刷新按 namespace 独立限频，日志不包含 key、参数或原始错误", async () => {
@@ -164,7 +199,7 @@ describe("snapshotCacheService", () => {
 
       expect(result.payload).toEqual({ ok: true });
       expect(result.cacheStatus).toBe("miss");
-      expect(consoleWarn).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(consoleWarn).toHaveBeenCalledTimes(1));
       expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining(namespace));
       expect(consoleWarn.mock.calls.flat().join(" ")).not.toMatch(/persistence-failure|read failed|write failed/);
     } finally {

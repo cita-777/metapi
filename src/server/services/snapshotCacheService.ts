@@ -51,8 +51,9 @@ type ReadSnapshotOptions<T> = {
 const SNAPSHOT_CACHE_MAX_ENTRIES = 64;
 const failureReporters = new Map<string, ReturnType<typeof createBackgroundErrorReporter>>();
 const snapshotCache = new Map<string, SnapshotCacheEntry<unknown>>();
-// 缓存清空时已交给数据库的写入仍在执行。同一键的新写入要等它结束。
-const pendingWrites = new Map<string, Promise<void>>();
+// 已发出的写入无法撤回。同一键只留一个待写位置，慢写入期间反复刷新也只保存最新值。
+type SnapshotWrite = () => Promise<void>;
+const pendingWrites = new Map<string, SnapshotWrite | undefined>();
 
 function reportSnapshotFailure(namespace: string, error: unknown) {
   let report = failureReporters.get(namespace);
@@ -95,6 +96,24 @@ async function hydrate<T>(
   }
 }
 
+async function persist(key: string, namespace: string, write: SnapshotWrite) {
+  if (pendingWrites.has(key)) {
+    pendingWrites.set(key, write);
+    return;
+  }
+  let next: SnapshotWrite | undefined = write;
+  while (next) {
+    pendingWrites.set(key, undefined);
+    try {
+      await next();
+    } catch (error) {
+      reportSnapshotFailure(namespace, error);
+    }
+    next = pendingWrites.get(key);
+  }
+  pendingWrites.delete(key);
+}
+
 async function loadSnapshot<T>(
   entry: SnapshotCacheEntry<T>,
   { loader, ttlMs, staleMs }: ReadSnapshotOptions<T>,
@@ -119,22 +138,18 @@ async function refresh<T>(key: string, entry: SnapshotCacheEntry<T>, options: Re
     delete entry.refresh;
   });
   const { persistence, namespace } = options;
-  if (!persistence) return snapshot;
-
-  const previous = pendingWrites.get(key) ?? Promise.resolve();
-  const write = previous.then(() => {
-    // 排队期间可能已清空、淘汰或刷新，旧结果只交给原调用方。
-    if (snapshotCache.get(key)?.snapshot !== snapshot) return;
-    return persistence.write({
-      payload: snapshot.payload,
-      generatedAt: snapshot.generatedAt,
-      expiresAt: new Date(snapshot.expiresAt).toISOString(),
-      staleUntil: new Date(snapshot.staleUntil).toISOString(),
+  // 旧加载不能挤掉等待保存的新值。轮到写入时再检查一次，期间可能已清空或淘汰。
+  if (persistence && snapshotCache.get(key)?.snapshot === snapshot) {
+    void persist(key, namespace, async () => {
+      if (snapshotCache.get(key)?.snapshot !== snapshot) return;
+      await persistence.write({
+        payload: snapshot.payload,
+        generatedAt: snapshot.generatedAt,
+        expiresAt: new Date(snapshot.expiresAt).toISOString(),
+        staleUntil: new Date(snapshot.staleUntil).toISOString(),
+      });
     });
-  }).catch((error) => reportSnapshotFailure(namespace, error));
-  pendingWrites.set(key, write);
-  await write;
-  if (pendingWrites.get(key) === write) pendingWrites.delete(key);
+  }
   return snapshot;
 }
 
