@@ -247,7 +247,7 @@ export function ChannelRow({
               onCheckedChange={(on) => onPatch({ on })}
             />
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
+              <DropdownMenuTrigger>
                 <Button
                   size="icon-xs"
                   variant="ghost"
@@ -273,7 +273,7 @@ export function ChannelRow({
                     <DropdownMenuSeparator />
                   </>
                 )}
-                <DropdownMenuItem onSelect={onRemove}>
+                <DropdownMenuItem onClick={() => onRemove()}>
                   <X />
                   移除通道
                 </DropdownMenuItem>

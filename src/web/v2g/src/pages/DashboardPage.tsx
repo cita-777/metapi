@@ -55,7 +55,7 @@ type DashboardData = NonNullable<Resources['data']>;
 /** 第一次调用可能只赶上其中一项，两项分开读取，有一项算有就是调用过。 */
 const hasCalled = ({ summary, insights }: DashboardData) => summary.hasCalls || insights.scopeCounts.all > 0;
 
-export function DashboardPage() {
+export default function DashboardPage() {
   const { values, place, setter } = useFilters({ scope: CHANNEL_SCOPES, list: OPS_LISTS });
   const { scope } = values;
   const resources = useDashboardResources(scope, place);
@@ -333,5 +333,3 @@ function moodOf(corbel: DashboardProjection['corbel'], { busy, stale, ready }: {
   if (corbel.readyRoutes > 0) return 'success';
   return corbel.activeConnections > 0 ? 'warning' : 'idle';
 }
-
-export default DashboardPage;

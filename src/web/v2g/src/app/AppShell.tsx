@@ -67,7 +67,7 @@ function IconAction({ label, onClick, side = 'top', expanded, children }: {
 }) {
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
+      <TooltipTrigger>
         <Button variant="ghost" size="icon-xs" aria-label={label} aria-expanded={expanded} onClick={onClick} className={TOOL}>
           {children}
         </Button>
@@ -100,7 +100,7 @@ function AppSidebar({ name, onSearch, tools }: {
       </SidebarHeader>
       <div className="px-3 pb-1">
         <Tooltip disabled={!rail}>
-          <TooltipTrigger asChild>
+          <TooltipTrigger>
             <button
               type="button"
               onClick={() => {
@@ -128,7 +128,7 @@ function AppSidebar({ name, onSearch, tools }: {
                 <SidebarGroupLabel>{t(item.group)}</SidebarGroupLabel>
               )}
               <Tooltip disabled={!rail}>
-                <TooltipTrigger asChild>
+                <TooltipTrigger>
                   <NavLink
                     to={item.path}
                     end

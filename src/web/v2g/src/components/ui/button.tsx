@@ -71,7 +71,7 @@ function Button({
   ...props
 }: ButtonProps) {
   const child = asChild ? Children.only(children) : null;
-  const isChildElement = isValidElement(child);
+  const isChildElement = isValidElement<{ children?: ReactNode }>(child);
   // ButtonPrimitive 会给链接加上按钮角色，读屏听不出会跳转，所以链接只套样式。
   if (isLink(child))
     return cloneElement(
@@ -88,24 +88,15 @@ function Button({
       {...props}
       type={isChildElement ? undefined : type}
       {...(isChildElement
-        ? { render: child as ReactElement, nativeButton: false }
+        ? { render: child, nativeButton: false }
         : {})}
       disabled={props.disabled || loading}
       aria-busy={loading || undefined}
       className={cn(buttonVariants({ variant, size, className }))}
     >
-      {isValidElement<{ children?: ReactNode }>(child)
-        ? child.props.children
-        : children}
+      {isChildElement ? child.props.children : children}
     </ButtonPrimitive>
   );
-}
-
-export function nativeButtonFor(child: unknown): boolean {
-  if (!isValidElement<{ asChild?: boolean }>(child)) return true;
-  if (child.type === "button") return true;
-  if (child.type === Button) return !child.props.asChild;
-  return false;
 }
 
 export { Button };

@@ -409,7 +409,6 @@ export function RouteInspector({
     <SegmentedControl
       value={typed.mode}
       onValueChange={(mode) => switchMode(mode as MatchMode)}
-      size="sm"
       aria-label="匹配方式"
       className="grow"
     >
@@ -588,7 +587,6 @@ export function RouteInspector({
               <SegmentedControl
                 value={mode}
                 onValueChange={(next) => setMode(next as RouteMode)}
-                size="sm"
                 aria-label="调度方式"
                 className="w-full"
               >

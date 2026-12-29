@@ -1,81 +1,55 @@
-import {
-  Children,
-  isValidElement,
-  type ComponentProps,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { AlertDialog as AlertDialogPrimitive } from "@animate-ui/react/primitives/base-ui/alert-dialog";
 import { Popover as PopoverPrimitive } from "@animate-ui/react/primitives/base-ui/popover";
+import { DropdownMenuTrigger as MenuTrigger } from "./dropdown-menu";
 import {
-  AlertDialog as ShadcnAlertDialog,
-  AlertDialogContent as ShadcnAlertDialogContent,
-  AlertDialogDescription as ShadcnAlertDialogDescription,
-  AlertDialogFooter as ShadcnAlertDialogFooter,
-  AlertDialogHeader as ShadcnAlertDialogHeader,
-  AlertDialogTitle as ShadcnAlertDialogTitle,
-} from "./alert-dialog";
-import {
-  Dialog as ShadcnDialog,
-  DialogContent as ShadcnDialogContent,
-  DialogDescription as ShadcnDialogDescription,
-  DialogFooter as ShadcnDialogFooter,
-  DialogHeader as ShadcnDialogHeader,
-  DialogTitle as ShadcnDialogTitle,
-} from "./dialog";
-import {
-  DropdownMenu as ShadcnDropdownMenu,
-  DropdownMenuContent as ShadcnDropdownMenuContent,
-  DropdownMenuItem as ShadcnDropdownMenuItem,
-  DropdownMenuLabel as ShadcnDropdownMenuLabel,
-  DropdownMenuRadioGroup as ShadcnDropdownMenuRadioGroup,
-  DropdownMenuRadioItem as ShadcnDropdownMenuRadioItem,
-  DropdownMenuSeparator as ShadcnDropdownMenuSeparator,
-  DropdownMenuTrigger as ShadcnDropdownMenuTrigger,
-} from "./dropdown-menu";
-import {
-  Popover as ShadcnPopover,
-  PopoverContent as ShadcnPopoverContent,
-  PopoverDescription as ShadcnPopoverDescription,
-  PopoverTitle as ShadcnPopoverTitle,
-  PopoverTrigger as ShadcnPopoverTrigger,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger as BasePopoverTrigger,
 } from "./popover";
-import {
-  Sheet as ShadcnSheet,
-  SheetContent as ShadcnSheetContent,
-  SheetDescription as ShadcnSheetDescription,
-  SheetFooter as ShadcnSheetFooter,
-  SheetHeader as ShadcnSheetHeader,
-  SheetTitle as ShadcnSheetTitle,
-} from "./sheet";
-import {
-  Tooltip as ShadcnTooltip,
-  TooltipContent as ShadcnTooltipContent,
-  TooltipProvider as ShadcnTooltipProvider,
-  TooltipTrigger as ShadcnTooltipTrigger,
-} from "./tooltip";
-import { Button, nativeButtonFor } from "./button";
+import { TooltipTrigger as BaseTooltipTrigger } from "./tooltip";
+import { Button } from "./button";
 import { cn } from "@/lib/utils";
 
-function childRender(asChild: boolean | undefined, children: ReactNode) {
-  const child = asChild ? Children.only(children) : null;
-  return isValidElement(child)
-    ? {
-        render: child as ReactElement,
-        nativeButton: nativeButtonFor(child),
-        children: isValidElement<{ children?: ReactNode }>(child)
-          ? child.props.children
-          : undefined,
-      }
-    : { render: undefined, children };
+export {
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "./alert-dialog";
+export { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./dialog";
+export {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
+} from "./dropdown-menu";
+export { Popover, PopoverContent, PopoverTitle } from "./popover";
+export { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "./sheet";
+export { Tooltip, TooltipContent, TooltipProvider } from "./tooltip";
+
+type TriggerChild = ReactElement<{ children?: ReactNode; asChild?: boolean }>;
+type TriggerProps<Props> = Omit<Props, "children" | "render" | "nativeButton"> & { children: TriggerChild };
+
+function triggerProps(child: TriggerChild) {
+  return {
+    render: child,
+    nativeButton: child.type === "button" || (child.type === Button && !child.props.asChild),
+    children: child.props.children,
+  };
 }
 
-export const Dialog = ShadcnDialog;
-export const DialogTitle = ShadcnDialogTitle;
-export const DialogDescription = ShadcnDialogDescription;
-export const DialogContent = ShadcnDialogContent;
-export const DialogHeader = ShadcnDialogHeader;
-export const DialogFooter = ShadcnDialogFooter;
+export function PopoverTrigger({ children, ...props }: TriggerProps<ComponentProps<typeof BasePopoverTrigger>>) {
+  return <BasePopoverTrigger {...props} {...triggerProps(children)} />;
+}
+
+export function DropdownMenuTrigger({ children, ...props }: TriggerProps<ComponentProps<typeof MenuTrigger>>) {
+  return <MenuTrigger {...props} {...triggerProps(children)} />;
+}
+
+export function TooltipTrigger({ children, ...props }: TriggerProps<ComponentProps<typeof BaseTooltipTrigger>>) {
+  return (
+    <BaseTooltipTrigger {...props} render={children}>
+      {children.props.children}
+    </BaseTooltipTrigger>
+  );
+}
 
 export function DialogBody({ className, ...props }: ComponentProps<"div">) {
   return (
@@ -85,13 +59,6 @@ export function DialogBody({ className, ...props }: ComponentProps<"div">) {
     />
   );
 }
-
-export const Sheet = ShadcnSheet;
-export const SheetTitle = ShadcnSheetTitle;
-export const SheetDescription = ShadcnSheetDescription;
-export const SheetContent = ShadcnSheetContent;
-export const SheetHeader = ShadcnSheetHeader;
-export const SheetFooter = ShadcnSheetFooter;
 
 export function SheetBody({
   className,
@@ -108,38 +75,6 @@ export function SheetBody({
   );
 }
 
-export const Popover = ShadcnPopover;
-export function PopoverTrigger({
-  asChild,
-  children,
-  ...props
-}: ComponentProps<typeof ShadcnPopoverTrigger> & { asChild?: boolean }) {
-  return (
-    <ShadcnPopoverTrigger {...props} {...childRender(asChild, children)} />
-  );
-}
-export const PopoverContent = ShadcnPopoverContent;
-export const PopoverTitle = ShadcnPopoverTitle;
-
-export const Tooltip = ShadcnTooltip;
-export const TooltipProvider = ShadcnTooltipProvider;
-export function TooltipTrigger({
-  asChild,
-  children,
-  ...props
-}: ComponentProps<typeof ShadcnTooltipTrigger> & { asChild?: boolean }) {
-  // 提示的触发元素不一定是按钮，不认 nativeButton。
-  const { render, children: content } = childRender(asChild, children);
-  return (
-    <ShadcnTooltipTrigger {...props} render={render}>
-      {content}
-    </ShadcnTooltipTrigger>
-  );
-}
-export const TooltipContent = ShadcnTooltipContent;
-
-export const ConfirmationPopover = ShadcnPopover;
-export const ConfirmationPopoverTrigger = PopoverTrigger;
 export function ConfirmationPopoverContent({
   title,
   description,
@@ -149,7 +84,7 @@ export function ConfirmationPopoverContent({
   onCancel,
   variant = "destructive",
   ...props
-}: Omit<ComponentProps<typeof ShadcnPopoverContent>, "title"> & {
+}: Omit<ComponentProps<typeof PopoverContent>, "title"> & {
   title: ReactNode;
   description?: ReactNode;
   confirmLabel?: ReactNode;
@@ -159,14 +94,14 @@ export function ConfirmationPopoverContent({
   onCancel?: () => void;
 }) {
   return (
-    <ShadcnPopoverContent {...props}>
-      <ShadcnPopoverTitle className="text-control font-semibold">
+    <PopoverContent {...props}>
+      <PopoverTitle className="text-control font-semibold">
         {title}
-      </ShadcnPopoverTitle>
+      </PopoverTitle>
       {description && (
-        <ShadcnPopoverDescription className="text-xs leading-relaxed">
+        <PopoverDescription className="text-xs leading-relaxed">
           {description}
-        </ShadcnPopoverDescription>
+        </PopoverDescription>
       )}
       <div className="mt-2 flex justify-end gap-2">
         <PopoverPrimitive.Close
@@ -182,16 +117,9 @@ export function ConfirmationPopoverContent({
           {confirmLabel}
         </PopoverPrimitive.Close>
       </div>
-    </ShadcnPopoverContent>
+    </PopoverContent>
   );
 }
-
-export const AlertDialog = ShadcnAlertDialog;
-export const AlertDialogTitle = ShadcnAlertDialogTitle;
-export const AlertDialogDescription = ShadcnAlertDialogDescription;
-export const AlertDialogHeader = ShadcnAlertDialogHeader;
-export const AlertDialogFooter = ShadcnAlertDialogFooter;
-export const AlertDialogContent = ShadcnAlertDialogContent;
 
 export function AlertDialogCancel({
   size = "sm",
@@ -221,43 +149,6 @@ export function AlertDialogAction({
     <AlertDialogPrimitive.Close
       {...props}
       render={<Button variant={variant} size={size} />}
-    />
-  );
-}
-
-export const DropdownMenu = ShadcnDropdownMenu;
-export const DropdownMenuSeparator = ShadcnDropdownMenuSeparator;
-export const DropdownMenuContent = ShadcnDropdownMenuContent;
-export const DropdownMenuLabel = ShadcnDropdownMenuLabel;
-export const DropdownMenuRadioGroup = ShadcnDropdownMenuRadioGroup;
-export const DropdownMenuRadioItem = ShadcnDropdownMenuRadioItem;
-
-export function DropdownMenuTrigger({
-  asChild,
-  children,
-  ...props
-}: ComponentProps<typeof ShadcnDropdownMenuTrigger> & { asChild?: boolean }) {
-  return (
-    <ShadcnDropdownMenuTrigger {...props} {...childRender(asChild, children)} />
-  );
-}
-
-export function DropdownMenuItem({
-  onSelect,
-  variant = "default",
-  ...props
-}: Omit<ComponentProps<typeof ShadcnDropdownMenuItem>, "onSelect" | "variant"> & {
-  onSelect?: () => void;
-  variant?: "default" | "destructive";
-}) {
-  return (
-    <ShadcnDropdownMenuItem
-      {...props}
-      variant={variant}
-      onClick={(e) => {
-        props.onClick?.(e);
-        onSelect?.();
-      }}
     />
   );
 }

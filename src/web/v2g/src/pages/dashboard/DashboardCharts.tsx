@@ -123,7 +123,7 @@ const CHART_WORDS: ChartWords = {
   over: (limit) => `超过${limit}`,
 };
 
-export function DashboardCharts({ projection, scope }: {
+export default function DashboardCharts({ projection, scope }: {
   projection: DashboardProjection;
   scope: DashboardChannelScope;
 }) {
@@ -646,5 +646,3 @@ function LatencyCard({ latency, scope }: { latency: Liquid['latencyAnalytics']; 
     </ChartCard>
   );
 }
-
-export default DashboardCharts;

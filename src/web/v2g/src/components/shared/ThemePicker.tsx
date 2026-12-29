@@ -35,8 +35,8 @@ export function ThemePicker({ palette, onPaletteChange, mode, onModeChange, side
   return (
     <Popover>
       <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
+        <TooltipTrigger>
+          <PopoverTrigger>
             <Button
               variant="ghost"
               size="icon-xs"
@@ -62,8 +62,6 @@ export function ThemePicker({ palette, onPaletteChange, mode, onModeChange, side
           onValueChange={(value) => {
             if (value === 'light' || value === 'dark' || value === 'system') onModeChange(value);
           }}
-          size="sm"
-          shape="rounded"
           className="w-full"
           aria-label="外观模式"
         >
