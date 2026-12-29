@@ -640,6 +640,8 @@ export const serverTranslations: Record<string, string> = {
   '登录令牌已变化，请重新登录': 'The sign-in token has changed. Sign in again',
   '数据库连接地址与所选类型不匹配': 'The connection string does not match the selected database type',
   '不能将当前数据库迁移到自身': 'Choose a migration target other than the active database',
+  '无法确认目标数据库与当前数据库不同，已停止迁移': 'Migration stopped. Could not confirm that the target database differs from the active database',
+  '读取当前数据库快照失败，已停止迁移': 'Migration stopped. Could not read the active database snapshot',
   '写入基础设置失败，请核实重置结果': 'Failed to save the basic settings. Check the reset result',
   '调度未完全生效，请重启服务': 'Some scheduled tasks did not start. Restart the service',
   '请核实原库清理结果': 'Check whether cleanup of the original database completed',
