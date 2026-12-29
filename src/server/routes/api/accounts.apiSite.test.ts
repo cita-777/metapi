@@ -23,9 +23,9 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -63,7 +63,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       payload: {
         siteId: site.id,
         accessToken: 'sk-nihao',
@@ -73,8 +73,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: true,
-      tokenType: 'apikey',
+      verified: true, credentialMode: 'apikey',
       modelCount: 1,
     });
     expect(getModelsMock).toHaveBeenCalledWith('https://api.example.com', 'sk-nihao', undefined, undefined, site);
@@ -110,7 +109,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       payload: {
         siteId: site.id,
         accessToken: 'sk-rotate',
@@ -120,8 +119,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: true,
-      tokenType: 'apikey',
+      verified: true, credentialMode: 'apikey',
       modelCount: 1,
     });
     expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api-a.example.com', 'sk-rotate', undefined, undefined, site);
@@ -151,11 +149,11 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
     else getModelsMock.mockResolvedValueOnce([]);
 
     const response = await app.inject({
-      method: 'POST', url: `/api/accounts/${account.id}/identity-change`,
-      payload: { siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-target', expectedRevision: account.identityRevision, operationKey: randomUUID() },
+      method: 'POST', url: '/api/trpc/accounts.changeIdentity',
+      payload: { id: account.id, siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-target', expectedRevision: account.identityRevision, operationKey: randomUUID() },
     });
     expect(response.statusCode).toBe(422);
-    expect(response.json()).toEqual({ message });
+    expect(response.json().error.data.code).toBe('UNPROCESSABLE_CONTENT');
     expect(getModelsMock.mock.calls.map(([url]) => url)).toEqual(urls);
     expect(getModelsMock.mock.calls.map((call) => call[4])).toEqual([site, site]);
     const [first, second] = await db.select().from(schema.siteApiEndpoints).orderBy(schema.siteApiEndpoints.sortOrder).all();
@@ -175,8 +173,8 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       method: 'POST', url: '/api/accounts',
       payload: { siteId: site.id, credentialMode: 'apikey', accessToken: 'sk-target' },
     });
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({ success: false, message: '模型获取失败' });
+    expect(response.statusCode).toBe(422);
+    expect(response.json().code).toBe('VERIFICATION_REQUIRED');
     expect(await db.select().from(schema.accounts).all()).toEqual([]);
   });
 
@@ -204,7 +202,7 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       payload: {
         siteId: site.id,
         accessToken: 'session-token',
@@ -214,10 +212,9 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: true,
-      tokenType: 'session',
-      apiToken: 'sk-derived',
+      verified: true, credentialMode: 'session',
     });
+    expect(response.body).not.toContain('sk-derived');
     expect(verifyTokenMock).toHaveBeenCalledWith('https://console.example.com', 'session-token', undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(getModelsMock).not.toHaveBeenCalled();
   });
@@ -249,10 +246,8 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      tokenType: 'apikey',
-    });
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({ accountId: expect.any(Number), initialization: { status: 'queued' } });
     expect(getModelsMock).toHaveBeenCalledWith('https://api.example.com', 'sk-nihao-create', undefined, undefined, site);
   });
 
@@ -293,108 +288,16 @@ describe('accounts api endpoint host selection', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      tokenType: 'apikey',
-    });
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({ accountId: expect.any(Number), initialization: { status: 'queued' } });
     expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api-create-a.example.com', 'sk-nihao-create-rotate', undefined, undefined, site);
     expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api-create-b.example.com', 'sk-nihao-create-rotate', undefined, undefined, site);
   });
 
-  it('supports batch creating multiple API key connections for one site', async () => {
-    getModelsMock
-      .mockResolvedValueOnce(['gpt-4o-mini'])
-      .mockResolvedValueOnce(['gpt-4.1-mini']);
-
-    const site = await db.insert(schema.sites).values({
-      name: 'Nihao Batch Pool',
-      url: 'https://console.example.com',
-      platform: 'new-api',
-      status: 'active',
-    }).returning().get();
-
-    await db.insert(schema.siteApiEndpoints).values({
-      siteId: site.id,
-      url: 'https://api.example.com',
-      enabled: true,
-      sortOrder: 0,
-    }).run();
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/accounts',
-      payload: {
-        siteId: site.id,
-        username: 'batch-key',
-        accessToken: 'sk-batch-a\nsk-batch-b',
-        credentialMode: 'apikey',
-        isPinned: true,
-        sortOrder: 12,
-        unitCost: 0.25,
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
-      batch: true,
-      totalCount: 2,
-      createdCount: 2,
-      failedCount: 0,
-    });
-    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api.example.com', 'sk-batch-a', undefined, undefined, site);
-    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api.example.com', 'sk-batch-b', undefined, undefined, site);
-
-    const accounts = await db.select().from(schema.accounts).all();
-    expect(accounts).toHaveLength(2);
-    expect(accounts.map((item) => item.apiToken)).toEqual(['sk-batch-a', 'sk-batch-b']);
-    expect(accounts.map((item) => item.username)).toEqual(['batch-key #1', 'batch-key #2']);
-    expect(accounts.every((item) => item.isPinned === true && item.sortOrder === 12 && item.unitCost === 0.25)).toBe(true);
-  });
-
-  it('treats accessTokens payloads as batch API key creation even without credentialMode', async () => {
-    getModelsMock
-      .mockResolvedValueOnce(['gpt-4o-mini'])
-      .mockResolvedValueOnce(['gpt-4.1-mini']);
-
-    const site = await db.insert(schema.sites).values({
-      name: 'Nihao Batch Array',
-      url: 'https://console.example.com',
-      platform: 'new-api',
-      status: 'active',
-    }).returning().get();
-
-    await db.insert(schema.siteApiEndpoints).values({
-      siteId: site.id,
-      url: 'https://api.example.com',
-      enabled: true,
-      sortOrder: 0,
-    }).run();
-
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/accounts',
-      payload: {
-        siteId: site.id,
-        username: 'array-key',
-        accessTokens: ['sk-array-a', 'sk-array-b'],
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
-      batch: true,
-      totalCount: 2,
-      createdCount: 2,
-      failedCount: 0,
-    });
-    expect(getModelsMock).toHaveBeenNthCalledWith(1, 'https://api.example.com', 'sk-array-a', undefined, undefined, site);
-    expect(getModelsMock).toHaveBeenNthCalledWith(2, 'https://api.example.com', 'sk-array-b', undefined, undefined, site);
-
-    const accounts = await db.select().from(schema.accounts).all();
-    expect(accounts).toHaveLength(2);
-    expect(accounts.map((item) => item.apiToken)).toEqual(['sk-array-a', 'sk-array-b']);
-    expect(accounts.map((item) => item.username)).toEqual(['array-key #1', 'array-key #2']);
+  it.each([{ accessTokens: ['key-a', 'key-b'] }, { accessToken: 'key-a\nkey-b' }])('拒绝旧批量载荷，不能误建成一个连接', async (payload) => {
+    const response = await app.inject({ method: 'POST', url: '/api/accounts', payload: { siteId: 1, credentialMode: 'apikey', ...payload } });
+    expect(response.statusCode).toBe(400);
+    expect(getModelsMock).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
   });
 });

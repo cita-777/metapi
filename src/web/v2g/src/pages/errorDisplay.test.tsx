@@ -154,7 +154,7 @@ describe('界面错误提示中文化与英文回退', () => {
                 unknownAccessCount: 0,
               },
             },
-      'GET /api/accounts': { generatedAt: '', accounts: [] },
+      'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [] },
       'GET /api/sites': [],
       'GET /api/downstream-keys': { success: true, items: [] },
       'GET /api/settings/runtime': settings,

@@ -14,12 +14,13 @@ async function submitBatch() {
   const pending = deferred<unknown>();
   const vendor = site({ name: 'DeepSeek', platform: 'openai', url: 'https://api.deepseek.com', connectionModes: ['apikey'] });
   server.on({
+    'GET /api/trpc/accounts.balanceConversions': [],
     'GET /api/sites': [vendor], 'GET /api/accounts': { accounts: [] },
-    'POST /api/accounts': { success: true, batch: true, message: '批量添加完成：成功 2，失败 0', items: [
-      { status: 'created', id: 2, username: 'DeepSeek #1', jobId: 'init-2' },
-      { status: 'created', id: 3, username: 'DeepSeek #2', jobId: 'init-3' },
-    ] },
-    'POST /api/accounts/:id/models/manual': { success: true },
+    'POST /api/accounts': ({ body }: { body: { accessToken: string } }) => {
+      const accountId = body.accessToken === 'example-a' ? 2 : 3;
+      return { accountId, status: 'active', identityRevision: 1, initialization: { status: 'queued', taskId: 'init-' + accountId, reused: false } };
+    },
+    'POST /api/trpc/accounts.addModels': ({ body }: { body: { id: number } }) => ({ id: body.id }),
     'GET /api/trpc/tasks.watch': (request: { query: URLSearchParams }) => subscribedId(request) === 'init-2'
       ? pending.promise : taskReply('init-3', { result: { refreshedBalance: true } }),
   });
@@ -44,7 +45,7 @@ it.each(['zh', 'en'])('新版批量添加保留余额成功的连接，合并提
     : /Balance refresh failed for 1 connection:.*DeepSeek #1.*HTTP 429.*Try again later/);
   expect(await screen.findByTitle('$12.5')).toBeTruthy();
   expect(screen.queryByText(/批量添加完成|Batch add completed/)).toBeNull();
-  expect(server.requests('POST /api/accounts')).toHaveLength(1);
+  expect(server.requests('POST /api/accounts')).toHaveLength(2);
   expect(server.requests('GET /api/trpc/tasks.watch').map(subscribedId).sort()).toEqual(['init-2', 'init-3']);
   await waitFor(() => expect(screen.queryByRole('dialog', { name: /^(添加连接|Add connection)$/ })).toBeNull());
 });
@@ -64,9 +65,10 @@ it('新版余额初始化失败时说明连接已保存，模型成功不提示�
   const warning = '连接已保存，余额刷新失败（HTTP 429），请稍后再试';
   const vendor = site({ name: 'DeepSeek', platform: 'openai', url: 'https://api.deepseek.com', connectionModes: ['apikey'] });
   server.on({
+    'GET /api/trpc/accounts.balanceConversions': [],
     'GET /api/sites': [vendor], 'GET /api/accounts': { accounts: [] },
-    'POST /api/accounts': { success: true, id: 2, identityRevision: 1, queued: true, jobId: 'init-2' },
-    'POST /api/accounts/2/models/manual': { success: true },
+    'POST /api/accounts': { accountId: 2, status: 'active', identityRevision: 1, initialization: { status: 'queued', taskId: 'init-2', reused: false } },
+    'POST /api/trpc/accounts.addModels': { id: 2 },
     'GET /api/trpc/tasks.watch': taskReply('init-2', { result: {
       refreshedModels: true, rebuiltRoutes: true, refreshedBalance: false,
       coverageRefresh: { refresh: [{ accountId: 2, status: 'success', modelCount: 1 }], rebuild: null, balance: { success: false, error: warning } },
@@ -84,9 +86,10 @@ it('新版余额初始化失败时说明连接已保存，模型成功不提示�
 it.each([375, 1440])('新版 %i 宽度显示美元和本次折算明细，不显示累计消费', async (width) => {
   const vendor = site({ name: 'Kimi', platform: 'claude', url: 'https://api.moonshot.cn/anthropic' });
   server.on({
+    'GET /api/trpc/accounts.balanceConversions': [{ id: 1, identityRevision: 1, conversion: { cny: -10.5, cnyPerUsd: 7 } }],
     'GET /api/sites': [vendor],
     'GET /api/accounts': { accounts: [account({
-      site: vendor, displayName: '测试连接', balance: -1.5, balanceConversion: { cny: -10.5, cnyPerUsd: 7 },
+      site: vendor, displayName: '测试连接', balance: -1.5, id: 1, identityRevision: 1,
       capabilities: { canRefreshBalance: true, canCheckin: false, proxyOnly: false },
     })] },
   });

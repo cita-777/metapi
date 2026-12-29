@@ -10,7 +10,7 @@ setupPageTests();
 
 const session = (value: Partial<ManagementAccount> = {}) =>
   account({ id: 7, identityRevision: 3, displayName: '示例账号', username: 'demo', credentialMode: 'session', ...value });
-const saved = { success: true, id: 7, identityRevision: 3 };
+const saved = { id: 7, identityRevision: 3 };
 
 async function open(value?: ManagementAccount) {
   server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' })], 'GET /api/stats/proxy-logs': { items: [] } });
@@ -30,8 +30,8 @@ it('新建直接提示缺少 ID 时保留凭据，填好 ID 即可重试', async
   server.on({
     'POST /api/accounts': ({ body }: { body: { platformUserId?: number; accessToken: string } }) =>
       body.platformUserId === 42 && body.accessToken === 'session-value'
-        ? saved
-        : reply(400, { success: false, requiresVerification: true, needsUserId: true, message: '需要用户 ID' }),
+        ? { accountId: 7, identityRevision: 1, status: 'active', initialization: { status: 'completed' } }
+        : reply(422, { code: 'needs-user-id', message: '需要用户 ID' }),
   });
   await open();
   press('站点级访问令牌');
@@ -47,9 +47,8 @@ it('站点要求平台用户 ID 时，这一项出现在凭据下面，填好后
   server.on({
     'POST /api/accounts': ({ body }: { body: { platformUserId?: number } }) =>
       body.platformUserId
-        ? { success: true, id: 8, identityRevision: 1 }
-        : reply(400, { requiresVerification: true, message: 'Token verification failed' }),
-    'POST /api/accounts/verify-token': { success: false, needsUserId: true },
+        ? { accountId: 8, identityRevision: 1, status: 'active', initialization: { status: 'completed' } }
+        : reply(422, { code: 'needs-user-id', message: '需要用户 ID' }),
   });
   const closed = await open();
   press('站点级访问令牌');
@@ -66,12 +65,12 @@ it('站点要求平台用户 ID 时，这一项出现在凭据下面，填好后
 describe('更新账号连接的凭据', () => {
   it('更换凭据时提示补填 ID，换绑不匹配时可在原处纠正', async () => {
     server.on({
-      'PUT /api/accounts/:id': ({ body }: { body: { accessToken?: string } }) => body.accessToken
-        ? reply(400, { success: false, needsUserId: true, message: '需要用户 ID' })
+      'POST /api/trpc/accounts.edit': ({ body }: { body: { accessToken?: string } }) => body.accessToken
+        ? reply(422, { error: { data: { reason: 'needs-user-id' }, message: '需要用户 ID' } })
         : saved,
-      'POST /api/accounts/:id/rebind-session': ({ body }: { body: { platformUserId: number } }) => body.platformUserId === 42
-        ? { success: true, identityRevision: 4 }
-        : reply(400, { success: false, invalidUserId: true, message: '用户 ID 不匹配' }),
+      'PUT /api/accounts/:id/session': ({ body }: { body: { platformUserId: number } }) => body.platformUserId === 42
+        ? { accountId: 7, identityRevision: 4, status: 'active', initialization: { status: 'completed' } }
+        : reply(422, { code: 'invalid-user-id', message: '用户 ID 不匹配' }),
     });
     await open(session());
     fill('站点级访问令牌', 'session-value');
@@ -87,39 +86,40 @@ describe('更新账号连接的凭据', () => {
 
   it('更换平台用户 ID 时连同新凭据一起重新绑定，其他设置先保存', async () => {
     server.on({
-      'PUT /api/accounts/:id': saved,
-      'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
+      'POST /api/trpc/accounts.edit': saved,
+      'PUT /api/accounts/:id/session': { accountId: 7, identityRevision: 4, status: 'active', initialization: { status: 'completed' } },
     });
     const closed = await open(session({ platformUserId: 41 }));
     fill(/^平台用户 ID/, '42');
     fill('站点级访问令牌', 'session-value');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.writes()).toEqual(['PUT /api/accounts/7', 'POST /api/accounts/7/rebind-session']);
-    expect(server.requests('PUT /api/accounts/:id')[0]?.body).not.toHaveProperty('accessToken');
-    expect(server.requests('POST /api/accounts/:id/rebind-session')[0]?.body).toEqual({
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.edit', 'PUT /api/accounts/7/session']);
+    expect(server.requests('POST /api/trpc/accounts.edit')[0]?.body).not.toHaveProperty('accessToken');
+    expect(server.requests('PUT /api/accounts/:id/session')[0]?.body).toEqual({
       accessToken: 'session-value',
       platformUserId: 42,
+      status: 'active',
       expectedIdentityRevision: 3,
     });
   });
 
   it('停用的连接在重新绑定时直接保持停用，无需再次保存', async () => {
     server.on({
-      'PUT /api/accounts/:id': saved,
-      'POST /api/accounts/:id/rebind-session': { success: true, identityRevision: 4 },
+      'POST /api/trpc/accounts.edit': saved,
+      'PUT /api/accounts/:id/session': { accountId: 7, identityRevision: 4, status: 'disabled', initialization: { status: 'skipped' } },
     });
     const closed = await open(session({ status: 'disabled' }));
     fill(/^平台用户 ID/, '42');
     fill('站点级访问令牌', 'session-value');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.writes()).toEqual(['PUT /api/accounts/7', 'POST /api/accounts/7/rebind-session']);
-    expect(server.requests('POST /api/accounts/:id/rebind-session')[0]?.body).toEqual({
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.edit', 'PUT /api/accounts/7/session']);
+    expect(server.requests('PUT /api/accounts/:id/session')[0]?.body).toEqual({
       accessToken: 'session-value',
       platformUserId: 42,
-      expectedIdentityRevision: 3,
       status: 'disabled',
+      expectedIdentityRevision: 3,
     });
   });
 
@@ -132,15 +132,15 @@ describe('更新账号连接的凭据', () => {
   });
 
   it('可以用账号密码重新登录原来的连接', async () => {
-    server.on({ 'POST /api/accounts/login': { success: true, account: { id: 7, identityRevision: 4 } } });
+    server.on({ 'POST /api/trpc/accounts.login': { success: true, accountId: 7, identityRevision: 4, reusedAccount: true, tokenCount: 0, initialization: { status: 'completed' } } });
     const closed = await open(session({ status: 'expired' }));
     press('账号密码');
     expect(screen.getByLabelText<HTMLInputElement>('用户名').value).toBe('demo');
     fill('密码', 'test-password');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.writes()).toEqual(['POST /api/accounts/login']);
-    expect(server.requests('POST /api/accounts/login')[0]?.body).toMatchObject({ accountId: 7, siteId: 1, username: 'demo' });
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.login']);
+    expect(server.requests('POST /api/trpc/accounts.login')[0]?.body).toMatchObject({ accountId: 7, siteId: 1, username: 'demo' });
   });
 
   it('API Key 连接不能改用账号密码登录，也不显示改不了的平台用户 ID', async () => {
@@ -151,7 +151,7 @@ describe('更新账号连接的凭据', () => {
 
   it('把访问令牌填进 API Key 时可以直接改用站点级访问令牌，不用重新粘贴', async () => {
     const accessToken = `nap_${'0'.repeat(43)}`;
-    server.on({ 'POST /api/accounts/:id/identity-change': { success: true, committed: true, resourceId: 7, revision: 4 }, 'POST /api/accounts/:id/coverage': { success: true }, 'PUT /api/accounts/:id': saved });
+    server.on({ 'POST /api/trpc/accounts.changeIdentity': { committed: true, resourceId: 7, revision: 4, quarantinedTokens: 0, disabledChannels: 0, detachedOAuthUnits: 0, coverage: 'pending' }, 'POST /api/trpc/accounts.refreshCoverage': { success: true, result: { status: 'success', accountId: 7 } }, 'POST /api/trpc/accounts.edit': saved });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
     fill(/^API Key/, 'sk-regular');
     expect(screen.queryByText('这是站点级访问令牌，不是 API Key')).toBeNull();
@@ -164,20 +164,20 @@ describe('更新账号连接的凭据', () => {
     expect((screen.getByLabelText('站点级访问令牌') as HTMLInputElement).value).toBe(accessToken);
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('POST /api/accounts/verify-token')).toHaveLength(0);
-    expect(server.requests('POST /api/accounts/:id/identity-change')[0]?.body).toMatchObject({ credentialMode: 'session', accessToken });
+    expect(server.requests('POST /api/account-verifications')).toHaveLength(0);
+    expect(server.requests('POST /api/trpc/accounts.changeIdentity')[0]?.body).toMatchObject({ credentialMode: 'session', accessToken });
   });
 
   it('编辑连接更换 API Key 没通过验证时不提交保存，旧 Key 不变', async () => {
     server.on({
-      'POST /api/accounts/verify-token': { success: false, message: 'API Key 无效' },
-      'PUT /api/accounts/:id': saved,
+      'POST /api/account-verifications': { verified: false, reason: 'invalid-access-token' },
+      'POST /api/trpc/accounts.edit': saved,
     });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
     fill(/^API Key/, 'sk-bad');
     press('保存更改');
-    expect((await screen.findByRole('alert')).textContent).toBe('API Key 无效');
-    expect(server.requests('PUT /api/accounts/:id')).toHaveLength(0);
+    expect((await screen.findByRole('alert')).textContent).toBe('访问令牌无效或已过期');
+    expect(server.requests('POST /api/trpc/accounts.edit')).toHaveLength(0);
     expect(closed).not.toHaveBeenCalled();
   });
 
@@ -187,7 +187,7 @@ describe('更新账号连接的凭据', () => {
     const vendor = site({ id: 1, name: '自定站点', url, platform: 'openai' });
     server.on({
       'GET /api/sites': [vendor],
-      'PUT /api/accounts/:id': saved,
+      'POST /api/trpc/accounts.edit': saved,
     });
     const closed = vi.fn();
     server.on({ 'GET /api/stats/proxy-logs': { items: [] } });
@@ -202,7 +202,7 @@ describe('更新账号连接的凭据', () => {
     fill(/^API Key/, 'sk-preset-new');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.writes()).toEqual(['PUT /api/accounts/7']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.edit']);
   });
 
   it.each<[string, () => void, Record<string, unknown>]>([
@@ -211,8 +211,8 @@ describe('更新账号连接的凭据', () => {
     ['清除代理时不再使用代理', () => fireEvent.click(screen.getByRole('switch', { name: '清除已配置的代理' })), { proxyUrl: null }],
   ])('更换 Key 前验证：%s', async (_, change, proxy) => {
     server.on({
-      'POST /api/accounts/verify-token': { success: true, tokenType: 'apikey', modelCount: 1 },
-      'PUT /api/accounts/:id': saved,
+      'POST /api/account-verifications': { verified: true, credentialMode: 'apikey', modelCount: 1 },
+      'POST /api/trpc/accounts.edit': saved,
     });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key', hasProxy: true }));
     press('代理');
@@ -220,35 +220,35 @@ describe('更新账号连接的凭据', () => {
     fill(/^API Key/, 'sk-new');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('POST /api/accounts/verify-token')[0]?.body).toEqual({
+    expect(server.requests('POST /api/account-verifications')[0]?.body).toEqual({
       siteId: 1, accountId: 7, credentialMode: 'apikey', accessToken: 'sk-new', ...proxy,
     });
   });
 
   it('站点没有模型列表接口时，更换 Key 可以跳过验证直接保存', async () => {
     server.on({
-      'POST /api/accounts/verify-token': { success: false, message: 'API Key 验证失败：未获取到可用模型' },
-      'PUT /api/accounts/:id': saved,
+      'POST /api/account-verifications': { verified: false, reason: 'invalid-access-token' },
+      'POST /api/trpc/accounts.edit': saved,
     });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
     expect(screen.queryByRole('switch', { name: /^跳过模型列表验证/ })).toBeNull();
     fill(/^API Key/, 'sk-new');
     press('保存更改');
-    expect((await screen.findByRole('alert')).textContent).toContain('未获取到可用模型');
+    expect((await screen.findByRole('alert')).textContent).toContain('访问令牌无效或已过期');
     fireEvent.click(screen.getByRole('switch', { name: /^跳过模型列表验证/ }));
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('POST /api/accounts/verify-token')).toHaveLength(1);
-    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ apiToken: 'sk-new' });
+    expect(server.requests('POST /api/account-verifications')).toHaveLength(1);
+    expect(server.requests('POST /api/trpc/accounts.edit')[0]?.body).toMatchObject({ apiToken: 'sk-new' });
   });
 
   it('编辑 API Key 连接只改其他字段时不验证 Key', async () => {
-    server.on({ 'PUT /api/accounts/:id': saved });
+    server.on({ 'POST /api/trpc/accounts.edit': saved });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
     fill('连接名称', '新名称');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.writes()).toEqual(['PUT /api/accounts/7']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accounts.edit']);
   });
 
   it('所属站点末尾提供“其他站点”打开添加站点，不再显示右上角小按钮', async () => {
@@ -269,7 +269,7 @@ describe('更新账号连接的凭据', () => {
   });
 
   it('编辑默认以站点命名的连接时，抬头显示完整名称，只改备注保留原名', async () => {
-    server.on({ 'PUT /api/accounts/:id': saved });
+    server.on({ 'POST /api/trpc/accounts.edit': saved });
     const closed = await open(
       account({ id: 7, identityRevision: 3, displayName: '晨星 #2', site: site({ id: 1, name: '晨星' }) }),
     );
@@ -279,6 +279,6 @@ describe('更新账号连接的凭据', () => {
     fill('备注', '只改备注');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('PUT /api/accounts/:id')[0]?.body).toMatchObject({ displayName: '晨星 #2', note: '只改备注' });
+    expect(server.requests('POST /api/trpc/accounts.edit')[0]?.body).toMatchObject({ displayName: '晨星 #2', note: '只改备注' });
   });
 });

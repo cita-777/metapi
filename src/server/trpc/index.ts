@@ -1,13 +1,33 @@
-import { routeHandlers } from './routeHandlers.js';
+import { oauthServices } from './oauthServices.js';
+import { accountServices } from './accountServices.js';
+import { TRPCError } from '@trpc/server';
 import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/server/adapters/fastify';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { getRequestClientIp, isIpAllowed } from '../middleware/clientIp.js';
 import { subscribeToBackgroundTask } from '../services/backgroundTaskService.js';
+import { readSiteModels } from '../services/adminSiteService.js';
+import { batchUpdateSiteConfigurations, deleteSiteConfiguration, replaceSiteDisabledModels } from '../services/siteConfigurationService.js';
+import { sharedOAuthSiteMessage } from '../services/siteWriteScope.js';
 import { readRouteDefaults } from '../services/routeRoutingPreset.js';
 import { extractBearerToken } from '../shared/headers.js';
+import { routeHandlers } from './routeHandlers.js';
 import { appRouter, type AppRouter } from './router.js';
 import type { AdminContext } from './trpc.js';
+
+export const siteServices: AdminContext['sites'] = {
+  async remove(id) {
+    const result = await deleteSiteConfiguration(id, true);
+    if (result.write === 'failed') {
+      if (result.reason === '站点不存在') throw new TRPCError({ code: 'NOT_FOUND' });
+      throw new TRPCError({ code: result.reason === sharedOAuthSiteMessage ? 'CONFLICT' : 'INTERNAL_SERVER_ERROR' });
+    }
+    return result;
+  },
+  batch: (ids, action) => batchUpdateSiteConfigurations(ids, action, true),
+  readModels: readSiteModels,
+  replaceDisabledModels: replaceSiteDisabledModels,
+};
 
 export async function registerAdminRpc(app: FastifyInstance) {
   const shutdown = new AbortController();
@@ -34,7 +54,11 @@ export async function registerAdminRpc(app: FastifyInstance) {
         shutdown.signal.removeEventListener('abort', close);
       });
     }
-    return { requestId: req.id, clientIp, retryAfter, routes: routeHandlers, readRouteDefaults, canObserveTasks, subscribeToBackgroundTask };
+    return {
+      requestId: req.id, clientIp, retryAfter, routes: routeHandlers, sites: siteServices,
+      accounts: accountServices, oauth: oauthServices(req, clientIp, res),
+      readRouteDefaults, canObserveTasks, subscribeToBackgroundTask: (...args) => subscribeToBackgroundTask(...args),
+    };
   }
 
   await app.register(fastifyTRPCPlugin<AppRouter>, {

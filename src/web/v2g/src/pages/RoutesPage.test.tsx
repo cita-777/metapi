@@ -9,7 +9,7 @@ import { persistAuthSession } from '../../../authSession';
 import { taskReply } from '../../../test-utils/taskEvents';
 import { deferred } from '../../../test-utils/deferred';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
-import { account, channel, route, site } from '@/testing/records';
+import { account, accountBatch, channel, route, site } from '@/testing/records';
 import { routeDecision } from '@/demo/fixtures/routeDecisions';
 import { marketplace, marketplaceAccount, marketplaceModel } from './models/marketplaceModel.fixture';
 import './routes/RouteInspector';
@@ -624,9 +624,9 @@ describe('路由操作', () => {
     serve([one]);
     server.on({
       'GET /api/sites': [site()],
-      'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-old'] },
-      'GET /api/sites/:id/available-models': { siteId: 1, models: ['model-a', 'model-old'] },
-      'PUT /api/sites/:id/disabled-models': { siteId: 1, models: [] },
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: ['model-old'] },
+      'GET /api/trpc/sites.availableModels': { siteId: 1, models: ['model-a', 'model-old'] },
+      'POST /api/trpc/sites.replaceDisabledModels': { siteId: 1, models: [] },
       'POST /api/trpc/routes.rebuild': rebuilt,
     });
     renderPage(<RoutesPage />);
@@ -639,8 +639,8 @@ describe('路由操作', () => {
     fireEvent.click(await screen.findByRole('button', { name: '移除 model-old' }));
     save();
     expect(await screen.findByText('禁用的模型已保存')).toBeTruthy();
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]!.body).toEqual({ models: [] });
-    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild']);
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')[0]!.body).toEqual({ siteId: 1, scope: 'all', models: [] });
+    expect(changes()).toEqual(['POST /api/trpc/sites.replaceDisabledModels', 'POST /api/trpc/routes.rebuild']);
   });
 });
 
@@ -1433,8 +1433,8 @@ describe('编辑路由', () => {
     const { item, name, weight } = await failChannelsAfterRename(true);
     if (exclude) {
       server.on({
-        'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
-        'PUT /api/sites/:id/disabled-models': {},
+        'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
+        'POST /api/trpc/sites.replaceDisabledModels': { siteId: 1, models: ['model-a'] },
         'POST /api/trpc/routes.rebuild': () => {
           item.channels = item.channels.slice(1);
           return rebuilt;
@@ -1442,6 +1442,10 @@ describe('编辑路由', () => {
       });
       await disableModelOnSite();
       await screen.findByText('模型已在这个站点禁用');
+      expect(server.requests('GET /api/trpc/sites.disabledModels').map(({ query }) => JSON.parse(query.get('input')!))).toEqual([{ id: 1 }]);
+      expect(server.requests('POST /api/trpc/sites.replaceDisabledModels').map(({ body }) => body)).toEqual([
+        { siteId: 1, scope: 'all', models: ['model-a'] },
+      ]);
     }
     fireEvent.change(name, { target: { value: '' } });
     fireEvent.change(weight(), { target: { value: '10' } });
@@ -1648,15 +1652,15 @@ describe('编辑路由', () => {
     const reading = deferred<ManagedRoute[]>();
     serve([three({ channels: channels(7, { id: 1 }, { id: 2 }, { id: 3 }) })]);
     server.on({
-      'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-old'] },
-      'PUT /api/sites/:id/disabled-models': {},
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: ['model-old'] },
+      'POST /api/trpc/sites.replaceDisabledModels': { siteId: 1, models: ['model-old', 'model-a'] },
       'POST /api/trpc/routes.rebuild': rebuilt,
     });
     const { editor } = await openEditor('/routes?edit=7');
     server.on({ 'GET /api/trpc/routes.list': async () => rpc(await reading.promise) });
     await disableModelOnSite();
     expect(await screen.findByText('模型已在这个站点禁用')).toBeTruthy();
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[0]!.body).toEqual({ models: ['model-old', 'model-a'] });
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')[0]!.body).toEqual({ siteId: 1, scope: 'all', models: ['model-old', 'model-a'] });
     expect(server.requests('POST /api/trpc/routes.rebuild')[0]!.body).toEqual({});
     const weight = () => editor.getByRole('spinbutton', { name: 'user-2 权重' });
     fireEvent.change(weight(), { target: { value: '30' } });
@@ -1669,7 +1673,7 @@ describe('编辑路由', () => {
       expect(shownTiers()).toEqual([['user-2', 'user-3', 'user-4']]);
       expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
     });
-    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild']);
+    expect(changes()).toEqual(['POST /api/trpc/sites.replaceDisabledModels', 'POST /api/trpc/routes.rebuild']);
   });
 
   it.each([
@@ -1680,8 +1684,8 @@ describe('编辑路由', () => {
     const rebuild = deferred<typeof rebuilt>();
     serve([item]);
     server.on({
-      'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
-      'PUT /api/sites/:id/disabled-models': {},
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
+      'POST /api/trpc/sites.replaceDisabledModels': { siteId: 1, models: ['model-a'] },
       'POST /api/trpc/routes.rebuild': () => rebuild.promise,
       'POST /api/trpc/routes.update': routeSaved,
       'POST /api/trpc/routes.updateChannels': savedChannels,
@@ -1700,7 +1704,7 @@ describe('编辑路由', () => {
     rebuild.resolve(rebuilt);
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(changes()).toEqual([
-      'PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild', 'POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels',
+      'POST /api/trpc/sites.replaceDisabledModels', 'POST /api/trpc/routes.rebuild', 'POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels',
       ...(manualOverride ? ['POST /api/trpc/routes.removeChannel'] : []),
     ]);
     expect(server.requests('POST /api/trpc/routes.updateChannels')[0]!.body).toMatchObject({ updates: [{ id: 2, weight: 30 }] });
@@ -1717,8 +1721,8 @@ describe('编辑路由', () => {
     });
     serve([item]);
     server.on({
-      'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
-      'PUT /api/sites/:id/disabled-models': {},
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
+      'POST /api/trpc/sites.replaceDisabledModels': { siteId: 1, models: ['model-a'] },
       'POST /api/trpc/routes.rebuild': () => {
         item.channels = item.channels.filter(({ id }) => id !== 4);
         return rebuilt;
@@ -1733,7 +1737,7 @@ describe('编辑路由', () => {
     fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
     expect(await screen.findByText('模型已在这个站点禁用')).toBeTruthy();
     expect(shownTiers()).toEqual([['user-2', 'user-3 model-b']]);
-    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild']);
+    expect(changes()).toEqual(['POST /api/trpc/sites.replaceDisabledModels', 'POST /api/trpc/routes.rebuild']);
     save();
     expect((await editor.findByRole('alert')).textContent).toMatch(/通道仍在使用.*保留草稿/);
     expect(screen.queryByText('路由已保存')).toBeNull();
@@ -1747,7 +1751,7 @@ describe('编辑路由', () => {
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(changes()).toEqual([
-      'PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild',
+      'POST /api/trpc/sites.replaceDisabledModels', 'POST /api/trpc/routes.rebuild',
       'POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel', 'POST /api/trpc/routes.removeChannel',
     ]);
     expect(item.channels.map(({ id }) => id)).toEqual([2, 3]);
@@ -1800,9 +1804,9 @@ describe('编辑路由', () => {
     serve(routes);
     server.on({
       'POST /api/trpc/routes.matchModels': rpc({ matches: ['model-a'] }),
-      'PUT /api/accounts/:id': () => {
+      'POST /api/trpc/accounts.batch': () => {
         routes[0] = three({ modelPattern: 'model-b' });
-        return { success: true };
+        return accountBatch([1]);
       },
     });
     const { editor } = await openEditor('/routes?edit=7');
@@ -1816,7 +1820,8 @@ describe('编辑路由', () => {
     await editor.findByPlaceholderText('model-b');
     switchTo(mode);
     expect(editor.getByRole('textbox', { name: label })).toHaveProperty('value', text);
-    expect(changes()).toEqual(['PUT /api/accounts/1']);
+    expect(changes()).toEqual(['POST /api/trpc/accounts.batch']);
+    expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [1], action: 'enable' });
   });
 
   it('在编辑器里启用连接马上生效，没有启用时把原因写在这条通道', async () => {
@@ -1824,7 +1829,7 @@ describe('编辑路由', () => {
     serve([three({ channels: [{ ...first!, account: { ...first!.account, status: 'disabled' } }, ...others] })]);
     server.on({
       'GET /api/accounts': { accounts: [account({ id: 1, displayName: '主力' })] },
-      'PUT /api/accounts/:id': reply(500, { message: '数据库正忙' }),
+      'POST /api/trpc/accounts.batch': reply(500, { message: '数据库正忙' }),
     });
     await openEditor('/routes?edit=7');
     const item = () => within(screen.getByRole('listitem', { name: /^主力，/ }));
@@ -1832,12 +1837,15 @@ describe('编辑路由', () => {
     expect(item().queryByRole('button', { name: '启用连接' })).toBeNull();
     expect((await item().findByRole('alert')).textContent).toContain('没有启用：数据库正忙');
     expect(item().getByRole('button', { name: '启用连接' })).toBeTruthy();
-    server.on({ 'PUT /api/accounts/:id': { success: true } });
+    server.on({ 'POST /api/trpc/accounts.batch': accountBatch([1]) });
     fireEvent.click(item().getByRole('button', { name: '重试' }));
-    await waitFor(() => expect(server.requests('PUT /api/accounts/:id')).toHaveLength(2));
+    await waitFor(() => expect(server.requests('POST /api/trpc/accounts.batch')).toHaveLength(2));
     expect(item().queryByRole('alert')).toBeNull();
     // 连接当场启用，和这条路由要不要保存没有关系。
-    expect(changes()).toEqual(['PUT /api/accounts/1', 'PUT /api/accounts/1']);
+    expect(changes()).toEqual(['POST /api/trpc/accounts.batch', 'POST /api/trpc/accounts.batch']);
+    expect(server.requests('POST /api/trpc/accounts.batch').map(({ body }) => body)).toEqual([
+      { ids: [1], action: 'enable' }, { ids: [1], action: 'enable' },
+    ]);
   });
 
   it('路由已经不存在时关闭编辑器并清理地址', async () => {
@@ -1984,9 +1992,9 @@ describe('占比', () => {
     serve(routes);
     const order: string[] = [];
     server.on({
-      'PUT /api/accounts/:id': () => {
+      'POST /api/trpc/accounts.batch': () => {
         order.push('保存连接');
-        return { success: true };
+        return accountBatch([1]);
       },
       'POST /api/trpc/routes.preview': ({ body }: { body: RouteDraftPreview }) => {
         order.push('计算占比');

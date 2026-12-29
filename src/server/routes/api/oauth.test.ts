@@ -69,8 +69,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     rebuildRoutesOnly = routeRefreshWorkflow.rebuildRoutesOnly;
     config = configModule.config;
 
-    const { accountsRoutes } = await import('./accounts.js');
-    app = await createRouteApp(routesModule.oauthRoutes, accountsRoutes);
+    const { adminHttpRoutes } = await import('./adminHttp.js');
+    app = await createRouteApp(routesModule.oauthRoutes, adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -79,9 +79,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     undiciProxyAgentCtorMock.mockReset();
     withConfig({ systemProxyUrl: '' });
     const { resetRequestRateLimitStore } = await import('../../middleware/requestRateLimit.js');
-    const { resetOauthSensitiveRouteLimiterForTests } = await import('./oauth.js');
+
     resetRequestRateLimitStore();
-    resetOauthSensitiveRouteLimiterForTests();
+
     await db.delete(schema.routeChannels).run();
     await db.delete(schema.tokenRoutes).run();
     await db.delete(schema.tokenModelAvailability).run();
@@ -95,11 +95,12 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('shares the session write limit between manual callback and identity confirmation', async () => {
+    const sessionId = crypto.randomUUID();
     for (let i = 0; i < 30; i++) {
-      const result = await app.inject({ method: 'POST', url: '/api/oauth/sessions/test/manual-callback', payload: {} });
-      expect(result.statusCode).toBe(400);
+      const result = await app.inject({ method: 'POST', url: '/api/oauth/sessions/' + sessionId + '/callbacks', payload: { callbackUrl: 'http://localhost/' } });
+      expect(result.statusCode).toBe(404);
     }
-    const blocked = await app.inject({ method: 'POST', url: '/api/oauth/sessions/test/commit-identity' });
+    const blocked = await app.inject({ method: 'POST', url: '/api/trpc/oauth.confirmIdentity', payload: { sessionId } });
     expect(blocked.statusCode).toBe(429);
     expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
   });
@@ -200,23 +201,23 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }).returning().get();
     const prepare = { accountId: account.id, expectedRevision: account.identityRevision, siteId: site.id };
     const ordinary = await app.inject({
-      method: 'POST', url: '/api/oauth/providers/claude/start', payload: { accountId: account.id },
+      method: 'POST', url: '/api/oauth/providers/claude/sessions', payload: { accountId: account.id },
     });
     const wrongProvider = await app.inject({
-      method: 'POST', url: '/api/oauth/providers/codex/start', payload: { accountId: subscription.id },
+      method: 'POST', url: '/api/oauth/providers/codex/sessions', payload: { accountId: subscription.id },
     });
     const ambiguous = await app.inject({
-      method: 'POST', url: '/api/oauth/providers/claude/start',
+      method: 'POST', url: '/api/oauth/providers/claude/sessions',
       payload: { accountId: subscription.id, identityChange: prepare },
     });
     const explicit = await app.inject({
-      method: 'POST', url: '/api/oauth/providers/claude/start', payload: { identityChange: prepare },
+      method: 'POST', url: '/api/trpc/oauth.prepareIdentity', headers: { authorization: 'Bearer fixture' }, payload: { provider: 'claude', identityChange: prepare },
     });
-    expect(ordinary.statusCode).toBe(422);
-    expect(wrongProvider.statusCode).toBe(422);
+    expect(ordinary.statusCode).toBe(400);
+    expect(wrongProvider.statusCode).toBe(400);
     expect(ambiguous.statusCode).toBe(400);
     expect(explicit.statusCode).toBe(200);
-    expect(explicit.json()).toMatchObject({ provider: 'claude' });
+    expect(explicit.json().result.data).toMatchObject({ provider: 'claude' });
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
       .toMatchObject({ identityRevision: 1, oauthProvider: null, accessToken: 'local-fixture' });
   });
@@ -229,7 +230,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       siteId: site.id, accessToken: 'fixture', oauthProvider: 'claude',
     }).returning().get();
     const result = await app.inject({
-      method: 'POST', url: `/api/oauth/connections/${account.id}/rebind`, payload: {},
+      method: 'POST', url: `/api/oauth/connections/${account.id}/sessions`, payload: { expectedIdentityRevision: 1 },
     });
     expect(result.statusCode).toBe(422);
     expect(await db.select().from(schema.sites).all()).toHaveLength(1);
@@ -238,90 +239,92 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('rejects malformed oauth payloads at the route boundary', async () => {
     const invalidStartResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/antigravity/start',
+      url: '/api/oauth/providers/antigravity/sessions',
       payload: {
         accountId: '1',
       },
     });
     expect(invalidStartResponse.statusCode).toBe(400);
     expect(invalidStartResponse.json()).toMatchObject({
-      message: '连接 ID 无效，应为正整数',
+      code: 'BAD_REQUEST',
     });
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/antigravity/start',
+      payload: {}, url: '/api/oauth/providers/antigravity/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    expect(startResponse.statusCode).toBe(200);
-    const state = (startResponse.json() as { state: string }).state;
+    expect(startResponse.statusCode).toBe(201);
+    const { sessionId } = startResponse.json();
 
     const invalidCallbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(state)}/manual-callback`,
+      url: `/api/oauth/sessions/${sessionId}/callbacks`,
       payload: {
         callbackUrl: 123,
       },
     });
     expect(invalidCallbackResponse.statusCode).toBe(400);
     expect(invalidCallbackResponse.json()).toMatchObject({
-      message: '回调地址格式无效，应为字符串',
+      code: 'BAD_REQUEST',
     });
 
     const invalidRebindResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/connections/1/rebind',
+      url: '/api/oauth/connections/1/sessions',
       payload: {
+        expectedIdentityRevision: 1,
         proxyUrl: 123,
       },
     });
     expect(invalidRebindResponse.statusCode).toBe(400);
     expect(invalidRebindResponse.json()).toMatchObject({
-      message: '代理地址无效，应为字符串或空值',
+      code: 'BAD_REQUEST',
     });
 
     const invalidUseSystemProxyResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/antigravity/start',
+      url: '/api/oauth/providers/antigravity/sessions',
       payload: {
         useSystemProxy: 'yes',
       },
     });
     expect(invalidUseSystemProxyResponse.statusCode).toBe(400);
     expect(invalidUseSystemProxyResponse.json()).toMatchObject({
-      message: '使用系统代理开关无效，应为布尔值',
+      code: 'BAD_REQUEST',
     });
 
     const invalidProxyPatchResponse = await app.inject({
-      method: 'PATCH',
-      url: '/api/oauth/connections/1/proxy',
+      method: 'POST',
+      url: '/api/trpc/oauth.updateProxy',
       payload: {
+        accountId: 1, expectedIdentityRevision: 1,
         useSystemProxy: 'yes',
       },
     });
     expect(invalidProxyPatchResponse.statusCode).toBe(400);
     expect(invalidProxyPatchResponse.json()).toMatchObject({
-      message: '使用系统代理开关无效，应为布尔值',
+      error: { data: { code: 'BAD_REQUEST' } },
     });
   });
 
   it('starts an antigravity oauth session and returns provider metadata', async () => {
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/antigravity/start',
+      payload: {}, url: '/api/oauth/providers/antigravity/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
 
-    expect(startResponse.statusCode).toBe(200);
+    expect(startResponse.statusCode).toBe(201);
     const startBody = startResponse.json() as {
       provider: string;
-      state: string;
+      sessionId: string;
       authorizationUrl: string;
       instructions?: {
         redirectUri: string;
@@ -331,10 +334,10 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       };
     };
     expect(startBody.provider).toBe('antigravity');
-    expect(startBody.state).toMatch(/^[a-zA-Z0-9_-]{20,}$/);
+    expect(new URL(startBody.authorizationUrl).searchParams.get('state')!).toMatch(/^[a-zA-Z0-9_-]{20,}$/);
     expect(startBody.authorizationUrl).toContain('https://accounts.google.com/o/oauth2/v2/auth?');
     expect(startBody.authorizationUrl).toContain(encodeURIComponent('http://localhost:51121/oauth-callback'));
-    expect(startBody.authorizationUrl).toContain(`state=${encodeURIComponent(startBody.state)}`);
+    expect(startBody.authorizationUrl).toContain(`state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}`);
     expect(startBody.instructions).toMatchObject({
       redirectUri: 'http://localhost:51121/oauth-callback',
       callbackPort: 51121,
@@ -407,28 +410,28 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/antigravity/start',
+      payload: {}, url: '/api/oauth/providers/antigravity/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
+    expect(startResponse.statusCode).toBe(201);
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:51121/oauth-callback?state=${encodeURIComponent(startBody.state)}&code=antigravity-oauth-code-123`,
+        callbackUrl: `http://localhost:51121/oauth-callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=antigravity-oauth-code-123`,
       },
     });
     expect(callbackResponse.statusCode).toBe(200);
-    expect(callbackResponse.json()).toEqual({ success: true });
+    expect(callbackResponse.json()).toMatchObject({ sessionId: startBody.sessionId, status: 'success' });
 
     const sessionResponse = await app.inject({
       method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
+      url: `/api/oauth/sessions/${startBody.sessionId}`,
     });
     expect(sessionResponse.statusCode).toBe(200);
     expect(sessionResponse.json()).toMatchObject({
@@ -461,14 +464,14 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('ignores X-Forwarded-Host from untrusted peers when building ssh tunnel hints', async () => {
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      payload: {}, url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-host': 'attacker.invalid',
       },
     });
 
-    expect(startResponse.statusCode).toBe(200);
+    expect(startResponse.statusCode).toBe(201);
     const startBody = startResponse.json() as { instructions?: { sshTunnelCommand?: string } };
     expect(startBody.instructions?.sshTunnelCommand).toBe('ssh -L 1455:127.0.0.1:1455 root@metapi.example -p 22');
   });
@@ -476,17 +479,17 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('starts a codex oauth session and exposes pending status', async () => {
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      payload: {}, url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
 
-    expect(startResponse.statusCode).toBe(200);
+    expect(startResponse.statusCode).toBe(201);
     const startBody = startResponse.json() as {
       provider: string;
-      state: string;
+      sessionId: string;
       authorizationUrl: string;
       instructions?: {
         redirectUri: string;
@@ -497,11 +500,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       };
     };
     expect(startBody.provider).toBe('codex');
-    expect(startBody.state).toMatch(/^[a-zA-Z0-9_-]{20,}$/);
+    expect(new URL(startBody.authorizationUrl).searchParams.get('state')!).toMatch(/^[a-zA-Z0-9_-]{20,}$/);
     expect(startBody.authorizationUrl).toContain('https://auth.openai.com/oauth/authorize?');
     expect(startBody.authorizationUrl).toContain('client_id=');
     expect(startBody.authorizationUrl).toContain(encodeURIComponent('http://localhost:1455/auth/callback'));
-    expect(startBody.authorizationUrl).toContain(`state=${encodeURIComponent(startBody.state)}`);
+    expect(startBody.authorizationUrl).toContain(`state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}`);
     expect(startBody.authorizationUrl).toContain('code_challenge=');
     expect(startBody.instructions).toMatchObject({
       redirectUri: 'http://localhost:1455/auth/callback',
@@ -513,12 +516,12 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const sessionResponse = await app.inject({
       method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
+      url: `/api/oauth/sessions/${startBody.sessionId}`,
     });
     expect(sessionResponse.statusCode).toBe(200);
     expect(sessionResponse.json()).toMatchObject({
       provider: 'codex',
-      state: startBody.state,
+      sessionId: startBody.sessionId,
       status: 'pending',
     });
   });
@@ -526,16 +529,16 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('keeps the codex loopback callback for local origins', async () => {
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      payload: {}, url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'localhost:4000',
       },
     });
 
-    expect(startResponse.statusCode).toBe(200);
+    expect(startResponse.statusCode).toBe(201);
     const startBody = startResponse.json() as {
       provider: string;
-      state: string;
+      sessionId: string;
       authorizationUrl: string;
     };
     expect(startBody.provider).toBe('codex');
@@ -579,7 +582,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
@@ -588,17 +591,17 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         proxyUrl: 'http://127.0.0.1:7890',
       },
     });
-    const startBody = startResponse.json() as { state: string };
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-123`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-123`,
       },
     });
     expect(callbackResponse.statusCode).toBe(200);
-    expect(callbackResponse.json()).toEqual({ success: true });
+    expect(callbackResponse.json()).toMatchObject({ sessionId: startBody.sessionId, status: 'success' });
     expect(String(fetchMock.mock.calls[0]?.[1]?.body || '')).toContain(
       'redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback',
     );
@@ -606,7 +609,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const sessionResponse = await app.inject({
       method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
+      url: `/api/oauth/sessions/${startBody.sessionId}`,
     });
     expect(sessionResponse.statusCode).toBe(200);
     const sessionBody = sessionResponse.json() as {
@@ -765,20 +768,20 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      payload: {}, url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
+    expect(startResponse.statusCode).toBe(201);
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-proxy`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-proxy`,
       },
     });
     expect(callbackResponse.statusCode).toBe(200);
@@ -823,7 +826,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
@@ -832,14 +835,14 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         useSystemProxy: true,
       },
     });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
+    expect(startResponse.statusCode).toBe(201);
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-system-proxy`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-system-proxy`,
       },
     });
     expect(callbackResponse.statusCode).toBe(200);
@@ -871,7 +874,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const reboundJwt = buildJwt({
       email: 'codex-clear@example.com',
       'https://api.openai.com/auth': {
-        chatgpt_account_id: 'chatgpt-account-clear-rebound',
+        chatgpt_account_id: 'chatgpt-account-clear-existing',
         chatgpt_plan_type: 'team',
       },
     });
@@ -934,23 +937,24 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/connections/${existing.id}/rebind`,
+      url: `/api/oauth/connections/${existing.id}/sessions`,
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
       payload: {
+        expectedIdentityRevision: 1,
         proxyUrl: null,
       },
     });
-    expect(startResponse.statusCode).toBe(200);
-    const startBody = startResponse.json() as { state: string };
+    expect(startResponse.statusCode).toBe(201);
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-clear-proxy`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-clear-proxy`,
       },
     });
     expect(callbackResponse.statusCode).toBe(200);
@@ -963,7 +967,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.id)).get();
     expect(stored?.accessToken).toBe('rebound-access-token');
-    expect(stored?.oauthAccountKey).toBe('chatgpt-account-clear-rebound');
+    expect(stored?.oauthAccountKey).toBe('chatgpt-account-clear-existing');
     expect(JSON.parse(stored?.extraConfig || '{}')).toMatchObject({
       proxyUrl: null,
       oauth: {
@@ -980,10 +984,10 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       .mockRejectedValueOnce(new AccountUpdateConflictError('账号身份已变更'));
     try {
       const result = await app.inject({
-        method: 'PATCH', url: '/api/oauth/connections/42/proxy', payload: { useSystemProxy: true },
+        method: 'POST', url: '/api/trpc/oauth.updateProxy', payload: { accountId: 42, expectedIdentityRevision: 1, useSystemProxy: true },
       });
       expect(result.statusCode).toBe(409);
-      expect(result.json()).toEqual({ message: '账号身份已变更' });
+      expect(result.json().error.data.code).toBe('CONFLICT');
     } finally {
       update.mockRestore();
     }
@@ -1029,18 +1033,19 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PATCH',
-      url: `/api/oauth/connections/${account.id}/proxy`,
+      method: 'POST',
+      url: '/api/trpc/oauth.updateProxy',
       payload: {
+        accountId: account.id, expectedIdentityRevision: 1,
         proxyUrl: null,
         useSystemProxy: true,
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as Record<string, unknown>;
+    const body = response.json().result.data as Record<string, unknown>;
     expect(body).toMatchObject({
-      success: true,
+      modelRefresh: { status: 'success' },
     });
     expect(body).not.toHaveProperty('state');
     expect(body).not.toHaveProperty('authorizationUrl');
@@ -1118,21 +1123,22 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PATCH',
-      url: `/api/oauth/connections/${account.id}/proxy`,
+      method: 'POST',
+      url: '/api/trpc/oauth.updateProxy',
       payload: {
+        accountId: account.id, expectedIdentityRevision: 1,
         proxyUrl: null,
         useSystemProxy: true,
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as Record<string, unknown>;
+    const body = response.json().result.data as Record<string, unknown>;
     expect(body).toMatchObject({
-      success: true,
+      modelRefresh: { status: 'success' },
       accountId: account.id,
       useSystemProxy: true,
-      proxyUrl: null,
+      hasProxy: false,
     });
     expect(body).not.toHaveProperty('state');
     expect(body).not.toHaveProperty('authorizationUrl');
@@ -1174,7 +1180,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         name: 'fixture', url: 'https://chatgpt.com/backend-api/codex', platform: 'codex',
       }).returning().get();
       const account = await db.insert(schema.accounts).values({
-        siteId: site.id, oauthProvider: 'codex', oauthAccountKey: 'old', accessToken: 'old', status: 'disabled',
+        siteId: site.id, oauthProvider: 'codex', oauthAccountKey: 'chatgpt-account-fail', extraConfig: JSON.stringify({ oauth: { provider: 'codex', accountId: 'chatgpt-account-fail' } }), accessToken: 'old', status: 'active',
       }).returning().get();
       rebindId = account.id;
     }
@@ -1194,21 +1200,21 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
-      payload: { accountId: rebindId },
+      url: rebindId ? `/api/oauth/connections/${rebindId}/sessions` : '/api/oauth/providers/codex/sessions',
+      payload: rebindId ? { expectedIdentityRevision: 1 } : {},
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    const startBody = startResponse.json() as { state: string };
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const callback = app.inject({
         method: 'POST',
-        url: `/api/oauth/sessions/${startBody.state}/manual-callback`,
-        payload: { callbackUrl: `http://localhost:1455/auth/callback?state=${startBody.state}&code=fixture` },
+        url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
+        payload: { callbackUrl: `http://localhost:1455/auth/callback?state=${new URL(startBody.authorizationUrl).searchParams.get('state')!}&code=fixture` },
       }).then((response) => response);
       if (status === 'timeout') {
         await requestStarted.promise;
@@ -1216,8 +1222,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         lateResponse.resolve(new Response(null, { status: 503 }));
       }
       const response = await callback;
-      expect(response.statusCode).toBe(500);
-      expect(response.json()).toEqual({ message });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ status: 'error', code: 'authorization_failed' });
+      expect(response.body).not.toContain('private-upstream-body');
+      const { getOauthSessionById } = await import('../../services/oauth/sessionStore.js');
+      expect(getOauthSessionById(startBody.sessionId)?.error).toBe(message);
       if (status === 'timeout') expect(fetchMock.mock.lastCall?.[1].signal.aborted).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(stage === '令牌交换' ? 1 : 2);
     } finally {
@@ -1226,18 +1235,18 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const sessionResponse = await app.inject({
       method: 'GET',
-      url: `/api/oauth/sessions/${startBody.state}`,
+      url: `/api/oauth/sessions/${startBody.sessionId}`,
     });
     expect(sessionResponse.statusCode).toBe(200);
     expect(sessionResponse.json()).toMatchObject({
       provider: 'codex',
       status: 'error',
-      error: message,
+      code: 'authorization_failed',
     });
 
     const accounts = await db.select().from(schema.accounts).all();
     if (rebindId) {
-      expect(accounts).toMatchObject([{ id: rebindId, accessToken: 'old', status: 'disabled' }]);
+      expect(accounts).toMatchObject([{ id: rebindId, accessToken: 'old', status: 'active' }]);
       return;
     }
     expect(accounts).toEqual([]);
@@ -1294,7 +1303,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const reboundJwt = buildJwt({
       email: 'codex-existing@example.com',
       'https://api.openai.com/auth': {
-        chatgpt_account_id: 'chatgpt-account-rebound',
+        chatgpt_account_id: 'chatgpt-account-existing',
         chatgpt_plan_type: 'plus',
       },
     });
@@ -1320,25 +1329,26 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      url: `/api/oauth/connections/${existing.id}/sessions`,
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
       payload: {
-        accountId: existing.id,
+        expectedIdentityRevision: existing.identityRevision,
       },
     });
-    const startBody = startResponse.json() as { state: string };
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-rebind-fail`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-rebind-fail`,
       },
     });
-    expect(callbackResponse.statusCode).toBe(500);
+    expect(callbackResponse.statusCode).toBe(200);
+      expect(callbackResponse.json()).toMatchObject({ status: 'error', code: 'authorization_failed' });
 
     const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.id)).get();
     expect(stored).toMatchObject({
@@ -1401,11 +1411,12 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const reboundJwt = buildJwt({
       email: 'codex-existing@example.com',
       'https://api.openai.com/auth': {
-        chatgpt_account_id: 'chatgpt-account-rebound',
+        chatgpt_account_id: 'chatgpt-account-existing',
         chatgpt_plan_type: 'plus',
       },
     });
     const discoveryGate = createDeferred<ResponseLike>();
+    const discoveryStarted = createDeferred<void>();
     fetchMock
       .mockResolvedValueOnce({
         ok: true,
@@ -1419,32 +1430,29 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         }),
         text: async () => JSON.stringify({ ok: true }),
       })
-      .mockImplementationOnce(() => discoveryGate.promise);
+      .mockImplementationOnce(() => { discoveryStarted.resolve(); return discoveryGate.promise; });
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      url: `/api/oauth/connections/${existing.id}/sessions`,
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
       payload: {
-        accountId: existing.id,
+        expectedIdentityRevision: existing.identityRevision,
       },
     });
-    const startBody = startResponse.json() as { state: string };
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackPromise = app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-rebind-pending`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-rebind-pending`,
       },
-    });
-
-    while (fetchMock.mock.calls.length < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+    }).then(response => response);
+    await discoveryStarted.promise;
 
     const pendingRow = await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.id)).get();
     expect(pendingRow?.status).toBe('disabled');
@@ -1466,7 +1474,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       id: existing.id,
       status: 'active',
       accessToken: 'rebound-access-token',
-      oauthAccountKey: 'chatgpt-account-rebound',
+      oauthAccountKey: 'chatgpt-account-existing',
     });
   });
 
@@ -1523,7 +1531,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const reboundJwt = buildJwt({
       email: 'codex-existing@example.com',
       'https://api.openai.com/auth': {
-        chatgpt_account_id: 'chatgpt-account-rebound',
+        chatgpt_account_id: 'chatgpt-account-existing',
         chatgpt_plan_type: 'plus',
       },
     });
@@ -1558,26 +1566,27 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     try {
       const startResponse = await app.inject({
         method: 'POST',
-        url: '/api/oauth/providers/codex/start',
+        url: `/api/oauth/connections/${existing.id}/sessions`,
         headers: {
           host: 'metapi.example',
           'x-forwarded-proto': 'https',
         },
         payload: {
-          accountId: existing.id,
+          expectedIdentityRevision: existing.identityRevision,
         },
       });
-      const startBody = startResponse.json() as { state: string };
+      const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
       const callbackResponse = await app.inject({
         method: 'POST',
-        url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+        url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
         payload: {
-          callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-rebind-route-rebuild-fail`,
+          callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-rebind-route-rebuild-fail`,
         },
       });
 
-      expect(callbackResponse.statusCode).toBe(500);
+      expect(callbackResponse.statusCode).toBe(200);
+      expect(callbackResponse.json()).toMatchObject({ status: 'error', code: 'authorization_failed' });
 
       const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, existing.id)).get();
       expect(stored).toMatchObject({
@@ -1629,24 +1638,24 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      payload: {}, url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    const startBody = startResponse.json() as { state: string };
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(startBody.state)}&code=oauth-code-no-account-id`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(startBody.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-no-account-id`,
       },
     });
-    expect(callbackResponse.statusCode).toBe(500);
+    expect(callbackResponse.statusCode).toBe(200);
     expect(callbackResponse.json()).toMatchObject({
-      message: expect.stringContaining('chatgpt_account_id'),
+      status: 'error', code: 'authorization_failed',
     });
 
     const accounts = await db.select().from(schema.accounts).all();
@@ -1654,7 +1663,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('移除的上游不能启动授权', async () => {
-    const response = await app.inject({ method: 'POST', url: '/api/oauth/providers/gemini-cli/start', payload: {} });
+    const response = await app.inject({ method: 'POST', url: '/api/oauth/providers/gemini-cli/sessions', payload: {} });
     expect(response.statusCode).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -1662,7 +1671,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it.each(['gemini-cli', 'gemini'])('导入中包含不再支持的 %s 时先失败，不写入其他账号', async (type) => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         items: [
           { type: 'codex', email: 'fixture@example.test', access_token: 'fixture', disabled: true },
@@ -1672,7 +1681,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json().message).toContain('不支持的 OAuth 导入类型');
+    expect(response.json().error.message).toContain('不支持的 OAuth 导入类型');
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
     expect(await db.select().from(schema.sites).all()).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1779,7 +1788,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
           }),
           routeChannelCount: 1,
           lastModelSyncAt: '2026-03-17T08:00:00.000Z',
-          lastModelSyncError: 'Codex 模型获取失败（HTTP 403: forbidden）',
+          modelSyncFailed: true,
         }),
       ]),
       total: 1,
@@ -1789,10 +1798,10 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const deleteResponse = await app.inject({
       method: 'DELETE',
-      url: `/api/oauth/connections/${account.id}`,
+      payload: { expectedIdentityRevision: 1 }, url: `/api/oauth/connections/${account.id}`,
     });
-    expect(deleteResponse.statusCode).toBe(200);
-    expect(deleteResponse.json()).toEqual({ success: true });
+    expect(deleteResponse.statusCode).toBe(204);
+    expect(deleteResponse.body).toBe('');
 
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toEqual([]);
@@ -1861,15 +1870,15 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const codexRefresh = await app.inject({
       method: 'POST',
-      url: `/api/oauth/connections/${codexAccount.id}/quota/refresh`,
+      url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [codexAccount.id] },
     });
     expect(codexRefresh.statusCode).toBe(200);
-    expect(codexRefresh.json()).toMatchObject({
+    expect(codexRefresh.json().result.data.items[0]).toMatchObject({
       success: true,
       quota: expect.objectContaining({
         status: 'supported',
         source: 'official',
-        providerMessage: '额度来自 Codex 用量接口',
+
         subscription: expect.objectContaining({
           planType: 'plus',
           activeStart: '2026-03-01T00:00:00.000Z',
@@ -1907,14 +1916,14 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const antigravityRefresh = await app.inject({
       method: 'POST',
-      url: `/api/oauth/connections/${antigravityAccount.id}/quota/refresh`,
+      url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [antigravityAccount.id] },
     });
     expect(antigravityRefresh.statusCode).toBe(200);
-    expect(antigravityRefresh.json()).toMatchObject({
+    expect(antigravityRefresh.json().result.data.items[0]).toMatchObject({
       success: true,
       quota: expect.objectContaining({
         status: 'unsupported',
-        providerMessage: '当前 antigravity OAuth 未提供官方额度窗口',
+
       }),
     });
   });
@@ -1983,14 +1992,14 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const batchRefresh = await app.inject({
       method: 'POST',
-      url: '/api/oauth/connections/quota/refresh-batch',
+      url: '/api/trpc/oauth.refreshQuota',
       payload: {
         accountIds: [firstAccount.id, secondAccount.id],
       },
     });
 
     expect(batchRefresh.statusCode).toBe(200);
-    expect(batchRefresh.json()).toMatchObject({
+    expect(batchRefresh.json().result.data).toMatchObject({
       success: true,
       refreshed: 2,
       failed: 0,
@@ -2053,9 +2062,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }).returning().get();
     fetchMock.mockResolvedValueOnce(new Response('private-upstream-body', { status: 403 }));
     const response = await app.inject({
-      method: 'POST', url: '/api/oauth/connections/quota/refresh-batch', payload: { accountIds: [account.id] },
+      method: 'POST', url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [account.id] },
     });
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: false, refreshed: 0, failed: 1, items: [{ success: false, error: expect.stringContaining('HTTP 403') }],
     });
     expect(response.body).not.toContain('private-upstream-body');
@@ -2064,7 +2073,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('rejects oversized oauth quota refresh batches before dispatching upstream work', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/connections/quota/refresh-batch',
+      url: '/api/trpc/oauth.refreshQuota',
       payload: {
         accountIds: Array.from({ length: 101 }, (_, index) => index + 1),
       },
@@ -2072,7 +2081,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({
-      message: '单次最多选择 100 个连接',
+      error: { data: { code: 'BAD_REQUEST' } },
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -2129,7 +2138,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const batchRefreshPromise = app.inject({
       method: 'POST',
-      url: '/api/oauth/connections/quota/refresh-batch',
+      url: '/api/trpc/oauth.refreshQuota',
       payload: {
         accountIds: [firstAccount.id, secondAccount.id],
       },
@@ -2144,7 +2153,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const batchRefresh = await batchRefreshPromise;
     expect(batchRefresh.statusCode).toBe(200);
-    expect(batchRefresh.json()).toMatchObject({
+    expect(batchRefresh.json().result.data).toMatchObject({
       success: true,
       refreshed: 2,
       failed: 0,
@@ -2180,7 +2189,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     if (retryStatus) fetchMock.mockResolvedValueOnce(retryStatus === 200
       ? Response.json({ models: [{ id: 'new' }] }) : new Response('private-upstream-body', { status: retryStatus }));
     const response = await app.inject({
-      method: 'POST', url: '/api/oauth/import', payload: { data: {
+      method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
         type: 'codex', account_id: mode === '新建连接补齐主体' ? undefined : 'subject',
         access_token: 'expired', refresh_token: tokenStatus ? 'before' : undefined,
       } },
@@ -2207,14 +2216,14 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       expect(models).toMatchObject([{ modelName: 'new', available: true }]);
     } else {
       expect(response.statusCode).toBe(500);
-      expect(response.json().message).toContain('已保存换新后的凭据');
-      expect(response.json().message).toContain(`HTTP ${retryStatus}`);
+      expect(response.json().error.message).toContain('已保存换新后的凭据');
+      expect(response.json().error.message).toContain(`HTTP ${retryStatus}`);
       if (existing) {
         expect(rows[0]!.username).toBe('original');
         expect(stored.oauth.lastDiscoveredModels).toEqual(['old']);
         expect(models).toMatchObject([{ modelName: 'old', available: true }]);
       } else {
-        expect(response.json().message).toContain('已停用');
+        expect(response.json().error.message).toContain('已停用');
         expect(models).toEqual([]);
       }
     }
@@ -2233,7 +2242,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     };
     if (explicit) {
       const disabled = await app.inject({
-        method: 'POST', url: '/api/oauth/import', payload: { data: { ...data, disabled: true } },
+        method: 'POST', url: '/api/trpc/oauth.import', payload: { data: { ...data, disabled: true } },
       });
       expect(disabled.statusCode).toBe(200);
     }
@@ -2243,11 +2252,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         id_token: buildJwt({ email, 'https://api.openai.com/auth': { chatgpt_account_id: 'acct_verified' } }),
       }));
     if (retryStatus) fetchMock.mockResolvedValueOnce(Response.json({ models: [{ id: 'new' }] }, { status: retryStatus }));
-    const response = await app.inject({ method: 'POST', url: '/api/oauth/import', payload: { data } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/oauth.import', payload: { data } });
     const rows = await db.select().from(schema.accounts).all();
     if (!retryStatus) {
       expect(response.statusCode).toBe(400);
-      expect(response.json().message).toContain('Codex 账号与目标连接不一致');
+      expect(response.json().error.message).toContain('Codex 账号与目标连接不一致');
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(rows).toEqual([]);
       return;
@@ -2282,7 +2291,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   }
 
   const importExpiredCodex = () => app.inject({
-    method: 'POST', url: '/api/oauth/import', payload: { proxyUrl: null, data: {
+    method: 'POST', url: '/api/trpc/oauth.import', payload: { proxyUrl: null, data: {
       type: 'codex', account_id: 'subject', access_token: 'expired', refresh_token: 'imported',
     } },
   });
@@ -2293,7 +2302,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   const importReplacement = (accessToken = 'replacement', refreshToken = 'replacement-refresh') => app.inject({
-    method: 'POST', url: '/api/oauth/import', payload: { data: {
+    method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
       type: 'codex', account_id: 'subject', access_token: accessToken, refresh_token: refreshToken,
     } },
   }).then((response) => response);
@@ -2305,7 +2314,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       oauthAccountKey: 'alias', extraConfig: JSON.stringify({ oauth: { idToken, refreshToken: 'before' } }),
     }).where(eq(schema.accounts.id, account.id)).run();
     const reimport = (accountId: string) => app.inject({
-      method: 'POST', url: '/api/oauth/import', payload: { data: {
+      method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
         type: 'codex', account_key: 'alias', account_id: accountId, access_token: 'renewed', refresh_token: 'next',
       } },
     });
@@ -2315,9 +2324,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
         .mockResolvedValueOnce(renewedCodex()).mockResolvedValueOnce(codexUsage(41, 9));
       const response = await app.inject({
-        method: 'POST', url: `/api/oauth/connections/${account.id}/quota/refresh`,
+        method: 'POST', url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [account.id] },
       });
-      expect(response.json().quota.status).toBe('supported');
+      expect(response.json().result.data.items[0].quota.status).toBe('supported');
     } else {
       fetchMock.mockResolvedValueOnce(Response.json({ models: [{ id: 'new' }] }));
       expect((await reimport('subject')).statusCode).toBe(200);
@@ -2340,8 +2349,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const importing = importExpiredCodex().then((response) => response);
     await started.promise;
     const changeStatus = (next: 'enable' | 'disable') => mode === '批量'
-      ? app.inject({ method: 'POST', url: '/api/accounts/batch', payload: { ids: [account.id], action: next } })
-      : app.inject({ method: 'PUT', url: `/api/accounts/${account.id}`, payload: { status: next === 'enable' ? 'active' : 'disabled' } });
+      ? app.inject({ method: 'POST', url: '/api/trpc/accounts.batch', payload: { ids: [account.id], action: next } })
+      : app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', payload: { id: account.id, expectedIdentityRevision: account.identityRevision + 1, status: next === 'enable' ? 'active' : 'disabled' } });
     const enable = action === 'enable';
     const result = await changeStatus(action);
     const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
@@ -2351,12 +2360,12 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const completed = await importing;
     const message = 'OAuth 授权或导入尚未完成，请稍后刷新连接列表再操作';
     if (mode === '批量') {
-      expect(result.json()).toMatchObject({
-        successIds: enable ? [] : [account.id], failedItems: enable ? [{ id: account.id, message }] : [],
-      });
+      expect(result.json().result.data.items).toMatchObject([
+        enable ? { id: account.id, write: 'failed', reason: message } : { id: account.id, write: 'unchanged' },
+      ]);
     } else {
       expect(result.statusCode).toBe(enable ? 409 : 200);
-      if (enable) expect(result.json().message).toBe(message);
+      if (enable) expect(result.json().error.data.code).toBe('CONFLICT');
     }
     expect(staged).toMatchObject({ status: 'disabled', accessToken: 'expired' });
     expect(completed.statusCode).toBe(success ? 200 : 500);
@@ -2384,7 +2393,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       .mockImplementationOnce(() => { exchanging.resolve(); return exchange.promise; })
       .mockImplementationOnce(() => { discovering.resolve(); return catalog.promise; });
     const quota = app.inject({
-      method: 'POST', url: `/api/oauth/connections/${account.id}/quota/refresh`,
+      method: 'POST', url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [account.id] },
     }).then((response) => response);
     await exchanging.promise;
     const importing = importReplacement();
@@ -2421,7 +2430,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       .mockImplementationOnce(() => { exchanging.resolve(); return exchange.promise; })
       .mockResolvedValueOnce(new Response(null, { status: 503 }));
     const quota = app.inject({
-      method: 'POST', url: `/api/oauth/connections/${account.id}/quota/refresh`,
+      method: 'POST', url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [account.id] },
     }).then((response) => response);
     await exchanging.promise;
     expect((await importReplacement()).statusCode).toBe(500);
@@ -2445,7 +2454,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
     const saved = await read();
     if (mode !== '恢复原连接') {
-      expect(response.statusCode).not.toBe(200);
+      expect(response.json().result.data.items[0].success).toBe(false);
       expect(saved).toEqual(before);
       return;
     }
@@ -2454,7 +2463,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       proxyUrl: 'http://127.0.0.1:8080', oauth: { refreshToken: 'next', lastDiscoveredModels: ['old'] },
     });
     expect(await db.select().from(schema.modelAvailability).all()).toEqual([model]);
-    expect(response.json().quota.status).toBe('supported');
+    expect(response.json().result.data.items[0].quota.status).toBe('supported');
     expect(fetchMock.mock.calls.at(-1)?.[1].headers.Authorization).toBe('Bearer renewed');
   });
 
@@ -2471,11 +2480,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       .mockResolvedValueOnce(codexUsage(41, 9))
       .mockResolvedValueOnce(new Response(null, { status: 503 }));
     const quota = app.inject({
-      method: 'POST', url: `/api/oauth/connections/${account.id}/quota/refresh`,
+      method: 'POST', url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [account.id] },
     }).then((response) => response);
     await exchanging.promise;
     const first = app.inject({
-      method: 'POST', url: '/api/oauth/import', payload: { proxyUrl: null, data: {
+      method: 'POST', url: '/api/trpc/oauth.import', payload: { proxyUrl: null, data: {
         type: 'codex', account_id: 'subject', access_token: 'old', refresh_token: 'original-refresh', email: 'new@example.test',
       } },
     }).then((response) => response);
@@ -2547,7 +2556,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }).returning().get();
     fetchMock.mockResolvedValueOnce(Response.json({ models: [{ id: 'new' }] }));
     const result = await app.inject({
-      method: 'POST', url: '/api/oauth/import', payload: { data: {
+      method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
         type: 'codex', access_token: 'valid', refresh_token: 'replacement', account_id: 'acct-B',
         ...(!allowed && { account_key: key }), email: mode === '占位邮箱不符' ? 'other@example.test' : 'USER@example.test',
       } },
@@ -2561,7 +2570,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       return;
     }
     expect(result.statusCode).toBe(400);
-    expect(result.json().message).toContain('Codex 账号与当前连接不一致');
+    expect(result.json().error.message).toContain('Codex 账号与当前连接不一致');
     expect(fetchMock).not.toHaveBeenCalled();
     expect(accounts).toEqual([before]);
     expect(tokens).toEqual([token]);
@@ -2689,14 +2698,14 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       expect(fetchMock).toHaveBeenCalledTimes(renewed ? 3 : 2);
       const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
       if (renewed) {
-        expect(response.json().message).toContain('读取 Codex 模型超时');
-        expect(response.json().message).toContain('已保存换新后的凭据');
+        expect(response.json().error.message).toContain('读取 Codex 模型超时');
+        expect(response.json().error.message).toContain('已保存换新后的凭据');
         expect(saved).toMatchObject({ status: 'active', accessToken: 'renewed', username: 'original' });
         expect(JSON.parse(saved.extraConfig)).toMatchObject({
           proxyUrl: 'http://127.0.0.1:8080', oauth: { refreshToken: 'next', lastDiscoveredModels: ['old'] },
         });
       } else {
-        expect(response.json().message).toBe('Codex 令牌交换超时（12 秒），请检查此连接使用的代理');
+        expect(response.json().error.message).toBe('Codex 令牌交换超时（12 秒），请检查此连接使用的代理');
         expect(saved).toEqual({ ...account, identityRevision: expect.any(Number) });
       }
       expect(await db.select().from(schema.modelAvailability).all()).toEqual([model]);
@@ -2716,7 +2725,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const first = importExpiredCodex().then((response) => response);
     await started.promise;
     const second = await app.inject({
-      method: 'POST', url: '/api/oauth/import', payload: { data: {
+      method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
         type: 'codex', account_id: 'subject', access_token: 'expired', refresh_token: 'imported',
         disabled: true, email: 'later@example.test',
       } },
@@ -2744,11 +2753,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       .mockImplementationOnce(() => { started.resolve(); return exchange.promise; })
       .mockResolvedValueOnce(codexUsage(41, 9));
     const first = (importing ? importExpiredCodex() : app.inject({
-      method: 'POST', url: `/api/oauth/connections/${account.id}/quota/refresh`,
+      method: 'POST', url: '/api/trpc/oauth.refreshQuota', payload: { accountIds: [account.id] },
     })).then((response) => response);
     await started.promise;
     const second = await app.inject({
-      method: 'POST', url: '/api/oauth/import', payload: { data: {
+      method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
         type: 'codex', account_id: 'subject', disabled: true, email: 'later@example.test',
         access_token: importing ? 'expired' : 'old', refresh_token: importing ? 'imported' : 'original-refresh',
       } },
@@ -2782,7 +2791,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const first = importExpiredCodex().then((response) => response);
     await started.promise;
     const second = app.inject({
-      method: 'POST', url: '/api/oauth/import', payload: { data: {
+      method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
         type: 'codex', account_id: 'subject', access_token: 'expired', refresh_token: 'imported', email: 'later@example.test',
       } },
     }).then((response) => response);
@@ -2822,7 +2831,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       const response = await importExpiredCodex();
       expect(response.statusCode).toBe(500);
       expect(renew).toHaveBeenCalledWith(account.id, expect.any(Number), expect.objectContaining({ preserveStatus: true }));
-      expect(response.json().message).toContain('已保存换新后的凭据');
+      expect(response.json().error.message).toContain('已保存换新后的凭据');
       expect(response.body).not.toMatch(/private-|Failed query|身份已变更/);
       expect(fetchMock).toHaveBeenCalledTimes(2);
       const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
@@ -2849,7 +2858,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       .mockResolvedValueOnce(Response.json({ models: [{ id: 'foreign-model' }] }, { status }));
     try {
       const response = await importExpiredCodex();
-      expect(response.json().message).toBe('刷新令牌对应的 Codex 账号与目标连接不一致，原连接保持不变');
+      expect(response.json().error.message).toBe('刷新令牌对应的 Codex 账号与目标连接不一致，原连接保持不变');
       expect(response.statusCode).toBe(400);
       expect(renew).toHaveBeenCalledTimes(1);
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -2867,13 +2876,13 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const pending = app.inject({
-        method: 'POST', url: '/api/oauth/import', payload: { data: {
+        method: 'POST', url: '/api/trpc/oauth.import', payload: { data: {
           type: 'codex', account_id: 'subject', access_token: 'fixture',
         } },
       }).then((response) => response);
       await started.promise;
       await vi.advanceTimersByTimeAsync(12_000);
-      expect((await pending).json().message).toBe('已读取 Codex 令牌，但读取模型超时（12 秒）。本次连接未保存，请检查此连接使用的代理后重新导入');
+      expect((await pending).json().error.message).toBe('已读取 Codex 令牌，但读取模型超时（12 秒）。本次连接未保存，请检查此连接使用的代理后重新导入');
       expect(await db.select().from(schema.accounts).all()).toEqual([]);
     } finally {
       vi.useRealTimers();
@@ -2894,7 +2903,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         data: {
           type: 'codex',
@@ -2914,7 +2923,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: true,
       imported: 1,
       skipped: 0,
@@ -2995,7 +3004,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         items: [
           {
@@ -3019,7 +3028,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: true,
       imported: 2,
       failed: 0,
@@ -3059,9 +3068,10 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const { getOAuthProviderDefinition } = await import('../../services/oauth/providers.js');
     const provider = getOAuthProviderDefinition('codex')!;
     const start = await app.inject({
-      method: 'POST', url: '/api/oauth/providers/codex/start', payload: { initialStatus: 'disabled' },
+      method: 'POST', url: '/api/oauth/providers/codex/sessions', payload: { initialStatus: 'disabled' },
     });
-    const { state } = start.json();
+    const { sessionId, authorizationUrl } = start.json();
+    const state = new URL(authorizationUrl).searchParams.get('state')!;
     const query = new URLSearchParams({ state, code: 'example-code' });
     const prepare = await changeSiteBeforeOauthWrite();
     const exchange = vi.spyOn(provider, 'exchangeAuthorizationCode').mockResolvedValueOnce({
@@ -3070,20 +3080,20 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     try {
       const response = kind === '手动'
         ? await app.inject({
-          method: 'POST', url: `/api/oauth/sessions/${state}/manual-callback`,
+          method: 'POST', url: `/api/oauth/sessions/${sessionId}/callbacks`,
           payload: { callbackUrl: provider.loopback.redirectUri + '?' + query },
         })
         : await app.inject({ method: 'GET', url: '/api/oauth/callback/codex?' + query });
       expect(prepare).toHaveBeenCalledTimes(1);
       expect(response.statusCode).toBe(409);
       const message = '验证期间站点已变更，请重新打开表单';
-      if (kind === '手动') expect(response.json()).toEqual({ message });
+      if (kind === '手动') expect(response.json().code).toBe('OAUTH_CONFLICT');
       else {
         expect(response.body).toContain('OAuth 授权失败');
         expect(response.body).not.toContain(message);
       }
-      const session = await app.inject({ method: 'GET', url: '/api/oauth/sessions/' + state });
-      expect(session.json().error).toBe(message);
+      const session = await app.inject({ method: 'GET', url: '/api/oauth/sessions/' + sessionId });
+      expect(session.json().code).toBe('identity_conflict');
       expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
     } finally {
       prepare.mockRestore();
@@ -3095,11 +3105,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const prepare = await changeSiteBeforeOauthWrite();
     try {
       const response = await app.inject({
-        method: 'POST', url: '/api/oauth/import',
+        method: 'POST', url: '/api/trpc/oauth.import',
         payload: { items: [{ type: 'codex', access_token: 'example-session', account_id: 'example-id', disabled: true }] },
       });
       expect(prepare).toHaveBeenCalledTimes(1);
-      expect(response.json()).toMatchObject({
+      expect(response.json().result.data).toMatchObject({
         imported: 0, failed: 1, items: [{ status: 'failed', message: '验证期间站点已变更，请重新打开表单' }],
       });
       expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
@@ -3111,7 +3121,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('prefers explicit identity fields from native oauth json and preserves disabled status', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         data: {
           type: 'codex',
@@ -3132,7 +3142,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: true,
       imported: 1,
       skipped: 0,
@@ -3154,7 +3164,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('rejects a native oauth json object without access_token', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         data: {
           type: 'codex',
@@ -3164,7 +3174,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
+    expect(response.json().error).toMatchObject({
       message: 'OAuth 凭据缺少 access_token',
     });
   });
@@ -3172,7 +3182,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('rejects a native oauth json object with malformed expired', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         data: {
           type: 'codex',
@@ -3183,7 +3193,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
+    expect(response.json().error).toMatchObject({
       message: 'OAuth 过期时间格式无效',
     });
   });
@@ -3191,7 +3201,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('rejects legacy sub2api oauth envelopes', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         data: {
           type: 'sub2api-data',
@@ -3203,7 +3213,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
+    expect(response.json().error).toMatchObject({
       message: '请提供原生 OAuth JSON，不再支持 Sub2API 导出格式',
     });
   });
@@ -3211,7 +3221,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('rejects oauth import arrays', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         data: [
           {
@@ -3223,8 +3233,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      message: '导入内容必须是原生 OAuth JSON 对象',
+    expect(response.json().error).toMatchObject({
+      data: { code: 'BAD_REQUEST' },
     });
   });
 
@@ -3238,7 +3248,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         data: {
           type: 'codex',
@@ -3256,7 +3266,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(500);
-    expect(response.json()).toMatchObject({
+    expect(response.json().error).toMatchObject({
       message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试',
     });
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
@@ -3282,7 +3292,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         items: [
           {
@@ -3314,17 +3324,17 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: false,
       imported: 1,
       failed: 1,
       items: [
         expect.objectContaining({
-          name: 'batch-success@example.com',
+          name: '#1',
           status: 'imported',
         }),
         expect.objectContaining({
-          name: 'batch-failed@example.com',
+          name: '#2',
           status: 'failed',
           message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试',
         }),
@@ -3338,8 +3348,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('rate limits repeated oauth import requests', async () => {
-    const { resetOauthSensitiveRouteLimiterForTests } = await import('./oauth.js');
-    resetOauthSensitiveRouteLimiterForTests({ points: 1 });
+    for (let attempt = 1; attempt < 20; attempt++) {
+      const rejected = await app.inject({ method: 'POST', url: '/api/trpc/oauth.import', payload: { data: { type: 'unsupported' } } });
+      expect(rejected.statusCode).toBe(400);
+    }
+
 
     fetchMock.mockResolvedValueOnce({
       ok: true,
@@ -3367,18 +3380,18 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const first = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload,
     });
     const second = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload,
     });
 
     expect(first.statusCode).toBe(200);
     expect(second.statusCode).toBe(429);
-    expect(second.json()).toMatchObject({
+    expect(second.json().error).toMatchObject({
       message: '请求过于频繁，请稍后再试',
     });
   });
@@ -3447,7 +3460,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/route-units',
+      url: '/api/trpc/oauth.createUnit',
       payload: {
         accountIds: [accountA.id, accountB.id],
         name: 'Codex Pool',
@@ -3456,7 +3469,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(createResponse.statusCode).toBe(200);
-    expect(createResponse.json()).toMatchObject({
+    expect(createResponse.json().result.data).toMatchObject({
       success: true,
       routeUnit: expect.objectContaining({
         name: 'Codex Pool',
@@ -3498,11 +3511,11 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     const deleteResponse = await app.inject({
-      method: 'DELETE',
-      url: `/api/oauth/route-units/${groupedChannels[0]?.oauthRouteUnitId}`,
+      method: 'POST',
+      payload: { routeUnitId: groupedChannels[0]?.oauthRouteUnitId }, url: '/api/trpc/oauth.deleteUnit',
     });
     expect(deleteResponse.statusCode).toBe(200);
-    expect(deleteResponse.json()).toMatchObject({ success: true });
+    expect(deleteResponse.json().result.data).toMatchObject({ success: true });
 
     const splitChannels = await db.select().from(schema.routeChannels).all();
     expect(splitChannels).toHaveLength(2);
@@ -3567,7 +3580,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     try {
       const response = await app.inject({
         method: 'POST',
-        url: '/api/oauth/route-units',
+        url: '/api/trpc/oauth.createUnit',
         payload: {
           accountIds: [first.id, second.id],
           name: 'Rollback Pool',
@@ -3576,8 +3589,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       });
 
       expect(response.statusCode).toBe(500);
-      expect(response.json()).toMatchObject({
-        message: 'route rebuild failed',
+      expect(response.json().error).toMatchObject({
+        data: { code: 'INTERNAL_SERVER_ERROR' },
       });
       expect(await db.select().from(schema.oauthRouteUnits).all()).toHaveLength(0);
       expect(await db.select().from(schema.oauthRouteUnitMembers).all()).toHaveLength(0);
@@ -3642,7 +3655,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/route-units',
+      url: '/api/trpc/oauth.createUnit',
       payload: {
         accountIds: [first.id, second.id],
         name: 'Rollback Delete Pool',
@@ -3650,7 +3663,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       },
     });
     expect(createResponse.statusCode).toBe(200);
-    const routeUnitId = createResponse.json().routeUnit?.id as number;
+    const routeUnitId = createResponse.json().result.data.routeUnit?.id as number;
 
     const rebuildSpy = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly');
     rebuildSpy.mockImplementationOnce(async () => {
@@ -3659,13 +3672,13 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     try {
       const response = await app.inject({
-        method: 'DELETE',
-        url: `/api/oauth/route-units/${routeUnitId}`,
+        method: 'POST',
+        payload: { routeUnitId: routeUnitId }, url: '/api/trpc/oauth.deleteUnit',
       });
 
       expect(response.statusCode).toBe(500);
-      expect(response.json()).toMatchObject({
-        message: 'route rebuild failed',
+      expect(response.json().error).toMatchObject({
+        data: { code: 'INTERNAL_SERVER_ERROR' },
       });
 
       const routeUnits = await db.select().from(schema.oauthRouteUnits).all();
@@ -3733,7 +3746,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/route-units',
+      url: '/api/trpc/oauth.createUnit',
       payload: {
         accountIds: [first.id, second.id],
         name: 'Rollback Delete Double Fail Pool',
@@ -3741,7 +3754,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       },
     });
     expect(createResponse.statusCode).toBe(200);
-    const routeUnitId = createResponse.json().routeUnit?.id as number;
+    const routeUnitId = createResponse.json().result.data.routeUnit?.id as number;
 
     const rebuildSpy = vi.spyOn(routeRefreshWorkflow, 'rebuildRoutesOnly');
     rebuildSpy.mockImplementation(async () => {
@@ -3750,13 +3763,13 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     try {
       const response = await app.inject({
-        method: 'DELETE',
-        url: `/api/oauth/route-units/${routeUnitId}`,
+        method: 'POST',
+        payload: { routeUnitId: routeUnitId }, url: '/api/trpc/oauth.deleteUnit',
       });
 
       expect(response.statusCode).toBe(500);
-      expect(response.json()).toMatchObject({
-        message: 'route rebuild failed',
+      expect(response.json().error).toMatchObject({
+        data: { code: 'INTERNAL_SERVER_ERROR' },
       });
 
       const routeUnits = await db.select().from(schema.oauthRouteUnits).all();
@@ -3771,7 +3784,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }
   });
 
-  it('accepts normalized route unit strategy values from the HTTP payload', async () => {
+  it('rejects unnormalized route unit strategy values from the HTTP payload', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'ChatGPT Codex OAuth',
       url: 'https://chatgpt.com/backend-api/codex',
@@ -3824,7 +3837,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/route-units',
+      url: '/api/trpc/oauth.createUnit',
       payload: {
         accountIds: [first.id, second.id],
         name: 'Normalized Strategy Pool',
@@ -3832,13 +3845,13 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(createResponse.statusCode).toBe(200);
-    expect(createResponse.json()).toMatchObject({
-      success: true,
-      routeUnit: expect.objectContaining({
-        strategy: 'stick_until_unavailable',
-      }),
-    });
+    expect(createResponse.statusCode).toBe(400);
+    expect(createResponse.json().error.data.code).toBe('BAD_REQUEST');
+
+
+
+
+
   });
 
   it('imports multiple oauth json objects in one batch and applies the explicit system proxy setting', async () => {
@@ -3854,7 +3867,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         items: [
           {
@@ -3878,7 +3891,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: true,
       imported: 2,
       failed: 0,
@@ -3957,7 +3970,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/route-units',
+      url: '/api/trpc/oauth.createUnit',
       payload: {
         accountIds: [first.id, second.id],
         name: 'Codex Pool',
@@ -3966,7 +3979,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(createResponse.statusCode).toBe(200);
-    const createBody = createResponse.json() as { success?: boolean; routeUnit?: { id?: number } };
+    const createBody = createResponse.json().result.data as { success?: boolean; routeUnit?: { id?: number } };
     expect(createBody).toMatchObject({
       success: true,
       routeUnit: {
@@ -4005,12 +4018,12 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     const deleteResponse = await app.inject({
-      method: 'DELETE',
-      url: `/api/oauth/route-units/${createBody.routeUnit?.id}`,
+      method: 'POST',
+      payload: { routeUnitId: createBody.routeUnit?.id }, url: '/api/trpc/oauth.deleteUnit',
     });
 
     expect(deleteResponse.statusCode).toBe(200);
-    expect(deleteResponse.json()).toMatchObject({
+    expect(deleteResponse.json().result.data).toMatchObject({
       success: true,
     });
     expect(await db.select().from(schema.routeChannels).all()).toHaveLength(2);
@@ -4052,20 +4065,21 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PATCH',
-      url: `/api/oauth/connections/${account.id}/proxy`,
+      method: 'POST',
+      url: '/api/trpc/oauth.updateProxy',
       payload: {
+        accountId: account.id, expectedIdentityRevision: 1,
         useSystemProxy: true,
         proxyUrl: null,
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
+    expect(response.json().result.data).toMatchObject({
+      modelRefresh: { status: 'success' },
       useSystemProxy: true,
-      proxyUrl: null,
-      refreshedRoutes: true,
+      hasProxy: false,
+
     });
 
     const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
@@ -4114,7 +4128,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/import',
+      url: '/api/trpc/oauth.import',
       payload: {
         items: [
           {
@@ -4147,7 +4161,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: true,
       imported: 2,
       failed: 0,
@@ -4232,7 +4246,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/oauth/route-units',
+      url: '/api/trpc/oauth.createUnit',
       payload: {
         accountIds: [accountA.id, accountB.id],
         name: 'Codex Pool',
@@ -4241,7 +4255,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       success: true,
       routeUnit: {
         name: 'Codex Pool',
@@ -4262,9 +4276,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       items: expect.arrayContaining([
         expect.objectContaining({
           accountId: accountA.id,
-          routeParticipation: expect.objectContaining({
+          routeUnit: expect.objectContaining({
             kind: 'route_unit',
-            routeUnitId: expect.any(Number),
+            id: expect.any(Number),
             name: 'Codex Pool',
             strategy: 'round_robin',
             memberCount: 2,
@@ -4272,9 +4286,9 @@ describe('oauth routes', { timeout: 15_000 }, () => {
         }),
         expect.objectContaining({
           accountId: accountB.id,
-          routeParticipation: expect.objectContaining({
+          routeUnit: expect.objectContaining({
             kind: 'route_unit',
-            routeUnitId: expect.any(Number),
+            id: expect.any(Number),
             name: 'Codex Pool',
             strategy: 'round_robin',
             memberCount: 2,
@@ -4345,22 +4359,22 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const created = await app.inject({
       method: 'POST',
-      url: '/api/oauth/route-units',
+      url: '/api/trpc/oauth.createUnit',
       payload: {
         accountIds: [accountA.id, accountB.id],
         name: 'Codex Split Pool',
         strategy: 'stick_until_unavailable',
       },
     });
-    const routeUnitId = (created.json() as { routeUnit?: { id?: number } }).routeUnit?.id;
+    const routeUnitId = (created.json().result.data as { routeUnit?: { id?: number } }).routeUnit?.id;
     expect(typeof routeUnitId).toBe('number');
 
     const deleteResponse = await app.inject({
-      method: 'DELETE',
-      url: `/api/oauth/route-units/${routeUnitId}`,
+      method: 'POST',
+      payload: { routeUnitId: routeUnitId }, url: '/api/trpc/oauth.deleteUnit',
     });
     expect(deleteResponse.statusCode).toBe(200);
-    expect(deleteResponse.json()).toMatchObject({
+    expect(deleteResponse.json().result.data).toMatchObject({
       success: true,
     });
 
@@ -4372,8 +4386,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       url: '/api/oauth/connections',
     });
     expect(connectionsResponse.statusCode).toBe(200);
-    const items = (connectionsResponse.json() as { items: Array<{ routeParticipation?: { kind?: string } | null }> }).items;
-    expect(items.every((item) => item.routeParticipation?.kind !== 'route_unit')).toBe(true);
+    const items = (connectionsResponse.json() as { items: Array<{ routeUnit?: { kind?: string } | null }> }).items;
+    expect(items.every((item) => item.routeUnit?.kind !== 'route_unit')).toBe(true);
   });
 
   it('keeps multiple codex team workspaces with the same email as separate oauth connections', async () => {
@@ -4413,38 +4427,38 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     const startFirstResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      payload: {}, url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    const firstSession = startFirstResponse.json() as { state: string };
+    const firstSession = startFirstResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const submitFirstCallback = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(firstSession.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${firstSession.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(firstSession.state)}&code=oauth-code-team-a`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(firstSession.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-team-a`,
       },
     });
     expect(submitFirstCallback.statusCode).toBe(200);
 
     const startSecondResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/codex/start',
+      payload: {}, url: '/api/oauth/providers/codex/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    const secondSession = startSecondResponse.json() as { state: string };
+    const secondSession = startSecondResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const submitSecondCallback = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(secondSession.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${secondSession.sessionId}/callbacks`,
       payload: {
-        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(secondSession.state)}&code=oauth-code-team-b`,
+        callbackUrl: `http://localhost:1455/auth/callback?state=${encodeURIComponent(new URL(secondSession.authorizationUrl).searchParams.get('state')!)}&code=oauth-code-team-b`,
       },
     });
     expect(submitSecondCallback.statusCode).toBe(200);
@@ -4547,17 +4561,17 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   it('rejects malformed manual callback submissions', async () => {
     const startResponse = await app.inject({
       method: 'POST',
-      url: '/api/oauth/providers/claude/start',
+      payload: {}, url: '/api/oauth/providers/claude/sessions',
       headers: {
         host: 'metapi.example',
         'x-forwarded-proto': 'https',
       },
     });
-    const startBody = startResponse.json() as { state: string };
+    const startBody = startResponse.json() as { sessionId: string; authorizationUrl: string };
 
     const callbackResponse = await app.inject({
       method: 'POST',
-      url: `/api/oauth/sessions/${encodeURIComponent(startBody.state)}/manual-callback`,
+      url: `/api/oauth/sessions/${startBody.sessionId}/callbacks`,
       payload: {
         callbackUrl: 'not-a-valid-url',
       },
@@ -4565,7 +4579,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
 
     expect(callbackResponse.statusCode).toBe(400);
     expect(callbackResponse.json()).toMatchObject({
-      message: expect.stringContaining('OAuth 回调地址无效'),
+      code: 'BAD_REQUEST',
     });
   });
 
@@ -4583,7 +4597,8 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     });
     await db.update(schema.sites).set({ status: 'active' }).where(eq(schema.sites.id, site.id)).run();
     await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.siteId, site.id)).run();
-    const management = await app.inject({ method: 'GET', url: url + '&view=management' });
+    expect((await app.inject({ method: 'GET', url: url + '&view=management' })).statusCode).toBe(400);
+    const management = await app.inject({ method: 'GET', url });
     expect(management.json()).toMatchObject({
       items: [{ status: 'abnormal', accountStatus: 'disabled', site: { status: 'active' } }],
     });
@@ -4601,7 +4616,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     ]) {
       await db.insert(schema.accounts).values({ siteId, username, oauthProvider, accessToken: 'sample' }).run();
     }
-    const result = await app.inject({ method: 'GET', url: `/api/oauth/connections?view=management&siteId=${target.id}&limit=1` });
+    const result = await app.inject({ method: 'GET', url: `/api/oauth/connections?siteId=${target.id}&limit=1` });
     expect(result.statusCode).toBe(200);
     expect(result.json()).toMatchObject({ total: 1, items: [{ siteId: target.id, provider: 'claude' }] });
     const invalid = await app.inject({ method: 'GET', url: '/api/oauth/connections?siteId=1abc' });

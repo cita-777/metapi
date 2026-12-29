@@ -12,9 +12,10 @@ describe('sites status cascade', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./sites.js');
-
-    app = await createRouteApp(routesModule.sitesRoutes);
+    app = await createRouteApp(async server => {
+      await server.register((await import('./adminHttp.js')).adminHttpRoutes);
+      await server.register((await import('../../trpc/index.js')).registerAdminRpc);
+    });
   });
 
   beforeEach(async () => {
@@ -22,7 +23,7 @@ describe('sites status cascade', () => {
     await db.delete(schema.sites).run();
   });
 
-  it('disables and re-enables related accounts with site status', async () => {
+  it('配置补丁保留连接开关，普通站点显式批量启停仍联动连接', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'status-site',
       url: 'https://status-site.example.com',
@@ -36,23 +37,24 @@ describe('sites status cascade', () => {
       status: 'active',
     }).returning().get();
 
-    const disableResp = await app.inject({
-      method: 'PUT',
-      url: `/api/sites/${site.id}`,
-      payload: { status: 'disabled' },
+    const manuallyDisabled = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'paused', accessToken: 'unused', status: 'disabled',
+    }).returning().get();
+    for (const status of ['disabled', 'active'] as const) {
+      const patch = await app.inject({
+        method: 'PATCH', url: `/api/sites/${site.id}`, payload: { scope: 'ordinary', status },
+      });
+      expect(patch.json()).toEqual({ id: site.id, status });
+      expect(await db.select().from(schema.accounts).orderBy(schema.accounts.id).all()).toEqual([account, manuallyDisabled]);
+    }
+    const batch = (action: 'disable' | 'enable') => app.inject({
+      method: 'POST', url: '/api/trpc/sites.batch', payload: { scope: 'ordinary', ids: [site.id], action },
     });
-    expect(disableResp.statusCode).toBe(200);
-
+    expect((await batch('disable')).statusCode).toBe(200);
     const disabledAccount = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(disabledAccount?.status).toBe('disabled');
 
-    const enableResp = await app.inject({
-      method: 'PUT',
-      url: `/api/sites/${site.id}`,
-      payload: { status: 'active' },
-    });
-    expect(enableResp.statusCode).toBe(200);
-
+    expect((await batch('enable')).statusCode).toBe(200);
     const enabledAccount = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(enabledAccount?.status).toBe('active');
   });

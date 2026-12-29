@@ -1,36 +1,7 @@
 import type { BalanceConversion } from '../../shared/officialBalance.js';
-import type { CheckinDetection } from '../../shared/checkinDetection.js';
+import type { AdminSite } from '../../shared/adminAccountSchemas.js';
 
-export type ManagementSite = {
-  id: number;
-  name: string;
-  url: string;
-  platform: string;
-  status: string;
-  isPinned: boolean;
-  sortOrder: number;
-  globalWeight: number;
-  maxConcurrency: number;
-  useSystemProxy: boolean;
-  externalCheckinUrl: string | null;
-  checkinPreset: string;
-  checkinDetection: CheckinDetection | null;
-  customHeadersOverrideRequestHeaders: boolean;
-  preserveOriginalContent: boolean;
-  postRefreshProbeEnabled: boolean;
-  postRefreshProbeModel: string;
-  postRefreshProbeScope: 'single' | 'all';
-  postRefreshProbeLatencyThresholdMs: number;
-  apiEndpoints: Array<{ id: number; url: string; enabled: boolean; sortOrder: number }>;
-  accountCount: number;
-  /** 站点表单可用的普通凭据。授权提供方另行管理。 */
-  connectionModes?: Array<'apikey' | 'session' | 'password'>;
-  oauthProvider?: string | null;
-  oauthAccountCount?: number;
-  totalBalance: number;
-  hasProxy: boolean;
-  hasCustomHeaders: boolean;
-};
+export type ManagementSite = AdminSite;
 
 export type ManagementAccount = {
   id: number;
@@ -54,7 +25,7 @@ export type ManagementAccount = {
   lastBalanceRefresh: string | null;
   capabilities: { canCheckin: boolean; canRefreshBalance: boolean; proxyOnly: boolean };
   runtimeHealth: { state: string; reason: string; checkedAt: string | null };
-  site: Pick<ManagementSite, 'id' | 'name' | 'url' | 'platform' | 'status'>;
+  site: Pick<ManagementSite, 'id' | 'name' | 'url' | 'platform'> & { status: string };
   hasProxy: boolean;
   platformUserId: number | null;
 };

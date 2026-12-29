@@ -106,15 +106,15 @@ async function runProtocol(protocol, fileEnv, scenario, context) {
   try {
     const registration = {
       base: server.base, token: server.tokens.AUTH_TOKEN, apiKey, model,
-      site: { name: 'live-' + name, url, platform, status: 'active' }, fetchImpl,
+      site: { name: 'live-' + name, url, platform }, fetchImpl,
     };
     // 模拟实例已预置相同站点：先占用平台和地址，正式登记必须复用它。
     if (scenario === 'preset-site') {
       const preset = await fetchImpl(new URL('/api/sites', server.base), {
-        method: 'POST', body: JSON.stringify({ ...registration.site, name: 'preset' }),
+        method: 'POST', redirect: 'error', body: JSON.stringify({ ...registration.site, name: 'preset' }),
         headers: { authorization: 'Bearer ' + server.tokens.AUTH_TOKEN, 'content-type': 'application/json' },
       });
-      if (!preset.ok) throw new Error('preset site failed');
+      if (preset.status !== 201) throw new Error('preset site failed');
     }
     await registerSiteAccount({ ...registration, reuseExistingSite: true });
   } catch (error) {

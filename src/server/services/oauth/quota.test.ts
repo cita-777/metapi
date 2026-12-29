@@ -18,6 +18,13 @@ function buildJwt(payload: Record<string, unknown>) {
 }
 
 describe('oauth quota snapshot helpers', () => {
+  it('仅放行本地额度提示，不回传附在已知文案后的上游诊断', () => {
+    const message = 'Codex 用量接口暂时不可用（HTTP 503），请稍后重试';
+    expect(quota.publicQuotaFailure(message)).toBe(message);
+    expect(quota.publicQuotaFailure('读取 Codex 额度超时')).toBe('读取 Codex 额度超时');
+    expect(quota.publicQuotaFailure(message + ' upstream payload')).toBe('刷新 OAuth 额度失败');
+  });
+
   it('builds a codex quota snapshot from stored id_token claims and reset hint', () => {
     const snapshot = quota.buildQuotaSnapshotFromOauthInfo({
       provider: 'codex',

@@ -12,9 +12,9 @@ describe('accounts manual models endpoint', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   }, 30_000);
 
   beforeEach(async () => {
@@ -46,15 +46,15 @@ describe('accounts manual models endpoint', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
+      url: '/api/trpc/accounts.addModels',
+      payload: { id: account.id,
         models: ['gpt-4-manual', 'claude-3-manual'],
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json();
-    expect(body.success).toBe(true);
+    const body = response.json().result.data;
+    expect(body.id).toBe(account.id);
 
     const models = await db.select().from(schema.modelAvailability).where(
       eq(schema.modelAvailability.accountId, account.id)
@@ -87,8 +87,8 @@ describe('accounts manual models endpoint', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
+      url: '/api/trpc/accounts.addModels',
+      payload: { id: account.id,
         models: ['gpt-existing', 'gpt-new'],
       },
     });
@@ -110,8 +110,8 @@ describe('accounts manual models endpoint', () => {
   it('fails if account does not exist', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/999/models/manual',
-      payload: {
+      url: '/api/trpc/accounts.addModels',
+      payload: { id: 999,
         models: ['gpt-4-manual'],
       },
     });
@@ -133,8 +133,8 @@ describe('accounts manual models endpoint', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
+      url: '/api/trpc/accounts.addModels',
+      payload: { id: account.id,
         models: [],
       },
     });
@@ -156,16 +156,14 @@ describe('accounts manual models endpoint', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
+      url: '/api/trpc/accounts.addModels',
+      payload: { id: account.id,
         models: ['gpt-4-manual', 123],
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      message: '模型列表无效，应为字符串数组',
-    });
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('deletes only manual models for the target account', async () => {
@@ -202,15 +200,15 @@ describe('accounts manual models endpoint', () => {
     ]);
 
     const response = await app.inject({
-      method: 'DELETE',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.removeModels',
+      payload: { id: account.id,
         models: ['manual-a'],
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ success: true });
+    expect(response.json().result.data).toEqual({ id: account.id });
 
     const models = await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, account.id))
@@ -250,10 +248,10 @@ describe('accounts manual models endpoint', () => {
     ]);
 
     const response = await app.inject({
-      method: 'DELETE',
-      url: `/api/accounts/${account.id}/models/manual`,
-      payload: {
-        models: [' manual-a ', 'manual-a', '   '],
+      method: 'POST',
+      url: '/api/trpc/accounts.removeModels',
+      payload: { id: account.id,
+        models: [' manual-a ', 'manual-a'],
       },
     });
 

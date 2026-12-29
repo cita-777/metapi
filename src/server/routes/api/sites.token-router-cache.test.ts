@@ -15,13 +15,13 @@ describe('sites token-router cache invalidation', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./sites.js');
+    const routesModule = await import('./adminHttp.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
 
     tokenRouter = tokenRouterModule.tokenRouter;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
 
-    app = await createRouteApp(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes);
   });
 
   beforeEach(async () => {
@@ -104,9 +104,9 @@ describe('sites token-router cache invalidation', () => {
     expect(beforeTarget?.probability).toBeCloseTo(50, 1);
 
     const response = await app.inject({
-      method: 'PUT',
+      method: 'PATCH',
       url: `/api/sites/${targetSite.id}`,
-      payload: {
+      payload: { scope: 'ordinary',
         globalWeight: 100,
       },
     });

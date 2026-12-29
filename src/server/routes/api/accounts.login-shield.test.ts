@@ -20,9 +20,9 @@ describe('accounts login shield detection', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -54,7 +54,7 @@ describe('accounts login shield detection', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: {
         siteId: site.id,
         username: 'demo-user',
@@ -63,7 +63,7 @@ describe('accounts login shield detection', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { success?: boolean; shieldBlocked?: boolean; message?: string };
+    const body = response.json().result.data as { success?: boolean; shieldBlocked?: boolean; message?: string };
     expect(body.success).toBe(false);
     expect(body.shieldBlocked).toBe(true);
     expect(body.message || '').toContain('反爬验证');
@@ -85,7 +85,7 @@ describe('accounts login shield detection', () => {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const response = await app.inject({
         method: 'POST',
-        url: '/api/accounts/login',
+        url: '/api/trpc/accounts.login',
         remoteAddress: '198.51.100.10',
         payload: {
           siteId: site.id,
@@ -98,7 +98,7 @@ describe('accounts login shield detection', () => {
 
     const limited = await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       remoteAddress: '198.51.100.10',
       payload: {
         siteId: site.id,
@@ -108,16 +108,13 @@ describe('accounts login shield detection', () => {
     });
 
     expect(limited.statusCode).toBe(429);
-    expect(limited.json()).toMatchObject({
-      success: false,
-      message: '请求过于频繁，请稍后再试',
-    });
+    expect(limited.json().error.data.code).toBe('TOO_MANY_REQUESTS');
   });
 
   it('rejects malformed login payloads at the route boundary', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: {
         siteId: '1',
         username: 'demo-user',
@@ -126,9 +123,6 @@ describe('accounts login shield detection', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '站点 ID 无效，应为正整数',
-    });
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 });

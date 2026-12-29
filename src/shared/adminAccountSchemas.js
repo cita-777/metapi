@@ -27,17 +27,26 @@ const detection = z.union([
   z.strictObject({ ...detectionBase, state: z.literal('ambiguous'), candidates: z.array(text) }),
   z.strictObject({ ...detectionBase, state: z.enum(['unknown', 'needs_login', 'blocked', 'temporary_failure']) }),
 ]);
+// 站点地址会回显到列表。凭据只能放在代理和请求头等只写字段。
+const siteUrl = httpUrl.refine(value => {
+  try {
+    const url = new URL(value);
+    return !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+});
 const siteBase = { id, name: text, url: httpUrl, platform: text, status };
 const siteSettings = {
-  useSystemProxy: z.boolean(), externalCheckinUrl: httpUrl.nullable(), checkinPreset: text,
+  useSystemProxy: z.boolean(), externalCheckinUrl: siteUrl.nullable(), checkinPreset: z.string().min(1),
   customHeadersOverrideRequestHeaders: z.boolean(), preserveOriginalContent: z.boolean(),
   isPinned: z.boolean(), sortOrder: count, globalWeight: z.number().positive(), maxConcurrency: count.max(100000),
   postRefreshProbeEnabled: z.boolean(), postRefreshProbeModel: z.string(),
   postRefreshProbeScope: probeScope, postRefreshProbeLatencyThresholdMs: count,
 };
-const endpoint = z.strictObject({ url: httpUrl, enabled: z.boolean(), sortOrder: count });
+const endpoint = z.strictObject({ url: siteUrl, enabled: z.boolean(), sortOrder: count });
 const siteEdit = z.strictObject({
-  ...siteSettings, name: text, url: httpUrl, platform: text,
+  ...siteSettings, name: text, url: siteUrl, platform: text,
   customHeaders: z.record(text, z.string()).nullable(), proxyUrl,
   apiEndpoints: z.array(endpoint.partial({ enabled: true, sortOrder: true })).nullable(),
 }).partial();
@@ -47,21 +56,28 @@ const subscriptionSummary = z.strictObject({
   planNames: z.array(text), updatedAt: id.nullable(),
 });
 const site = z.strictObject({
-  ...siteBase, ...siteSettings, apiEndpoints: z.array(endpoint.extend({ id })),
+  ...siteBase, url: siteUrl, ...siteSettings, apiEndpoints: z.array(endpoint.extend({ id })),
   hasProxy: z.boolean(), hasCustomHeaders: z.boolean(), checkinDetection: detection.nullable(),
   connectionModes: z.array(z.enum(['apikey', 'session', 'password'])),
   oauthProvider: text.nullable(), oauthAccountCount: count, accountCount: count,
   totalBalanceUsd: z.number().nullable(), subscriptionSummary: subscriptionSummary.nullable(),
 });
-const probe = z.strictObject({
-  siteScope: z.enum(['ordinary', 'all']), scope: probeScope,
-  accountId: id.optional(), modelName: text.optional(), latencyThresholdMs: count.optional(),
-});
+const probeTarget = {
+  siteScope: z.enum(['ordinary', 'all']), accountId: id.optional(), latencyThresholdMs: count.optional(),
+};
+// 避免把指定了模型的矛盾请求扩大为一次全量探测。
+const probe = z.discriminatedUnion('scope', [
+  z.strictObject({ ...probeTarget, scope: z.literal('single'), modelName: text.optional() }),
+  z.strictObject({ ...probeTarget, scope: z.literal('all') }),
+]);
 const model = z.strictObject({
-  modelName: text, status: z.enum(['supported', 'unsupported', 'inconclusive']),
+  modelName: text, status: z.enum(['supported', 'unsupported', 'inconclusive', 'skipped']),
   latencyMs: count.nullable(), reason: text.optional(),
 });
-const probeResult = z.strictObject({ scope: probeScope, probed: count, unsupported: count, details: z.array(model) });
+const probeResult = z.strictObject({ scope: probeScope, probed: count, unsupported: count, details: z.array(model) })
+  .refine(({ probed, unsupported, details }) => probed === details.length
+    && new Set(details.map(item => item.modelName)).size === probed
+    && unsupported === details.filter(item => item.status === 'unsupported' || item.status === 'inconclusive').length);
 export const siteProbeEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('start'), scope: probeScope, modelsCount: count, modelsToProbe: z.array(text) }),
   model.extend({ type: z.literal('model'), latencyExceeded: z.literal(true).optional() }),
@@ -83,7 +99,7 @@ const account = z.strictObject({
   }),
   site: z.strictObject(siteBase), hasProxy: z.boolean(), platformUserId: id.nullable(),
 });
-const credential = { accessToken: text, platformUserId: id.optional() };
+const credential = { accessToken: text.regex(/^[^\r\n]+$/), platformUserId: id.optional() };
 const verification = { ...credential, siteId: id, credentialMode, proxyUrl };
 const refresh = { refreshToken: text.optional(), tokenExpiresAt: id.optional() };
 export const accountInitializationSchema = z.discriminatedUnion('status', [
@@ -117,7 +133,7 @@ const quotaWindow = z.strictObject({
   supported: z.boolean(), used: z.number().nullish(), remaining: z.number().nullish(),
   limit: z.number().nullish(), resetAt: text.nullish(),
 });
-const quota = z.strictObject({
+export const oauthQuotaSchema = z.strictObject({
   status: z.enum(['supported', 'unsupported', 'error']), source: z.enum(['official', 'reverse_engineered']),
   lastSyncAt: text.optional(),
   subscription: z.strictObject({ planType: text.optional(), activeStart: text.optional(), activeUntil: text.optional() }).optional(),
@@ -127,7 +143,7 @@ const connection = z.strictObject({
   accountId: id, identityRevision: id, accountStatus, siteId: id, site: z.strictObject(siteBase),
   provider: text, username: z.string().nullable(), email: text.optional(), accountKey: text.optional(),
   planType: text.optional(), projectId: text.optional(), modelCount: count, modelsPreview: z.array(text),
-  quota, status: z.enum(['healthy', 'abnormal']), routeChannelCount: count,
+  quota: oauthQuotaSchema, status: z.enum(['healthy', 'abnormal']), routeChannelCount: count,
   lastModelSyncAt: text.optional(), modelSyncFailed: z.boolean(),
   hasProxy: z.boolean(), useSystemProxy: z.boolean(),
   routeUnit: z.strictObject({
@@ -149,11 +165,11 @@ export const adminAccountSchemas = {
   },
   detectSiteCheckin: { params: idParams, response: detection },
   detectSite: {
-    body: z.strictObject({ url: httpUrl }),
-    response: z.strictObject({ url: httpUrl, platform: text, initializationPresetId: text.optional(), supportsCheckinPresets: z.boolean().optional() }),
+    body: z.strictObject({ url: siteUrl }),
+    response: z.strictObject({ url: siteUrl, platform: text, initializationPresetId: text.optional(), supportsCheckinPresets: z.boolean().optional() }),
   },
   createSite: {
-    body: siteEdit.extend({ name: text, url: httpUrl, initializationPresetId: text.optional() }),
+    body: siteEdit.extend({ name: text, url: siteUrl, initializationPresetId: text.optional() }),
     response: z.strictObject({ id, initializationPresetId: text.nullable(), checkinPreset: text }),
   },
   patchSite: {
@@ -193,7 +209,7 @@ export const adminAccountSchemas = {
       displayName: z.string().trim().max(120).optional(), note: z.string().max(2000).optional(),
       status: status.optional(), checkinEnabled: z.boolean().optional(), skipModelFetch: z.boolean().optional(),
       isPinned: z.boolean().optional(), sortOrder: count.optional(), unitCost: z.number().nonnegative().nullish(),
-      autoCreateModelKey: z.boolean().optional(), creationId: z.uuid().optional(), limitUsd: z.number().positive().optional(),
+      autoCreateModelKey: z.boolean().optional(), creationId: z.uuid().toLowerCase().optional(), limitUsd: z.number().positive().optional(),
     }),
     response: saved,
   },

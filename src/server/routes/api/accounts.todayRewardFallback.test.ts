@@ -1,6 +1,5 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
-import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 import {
   formatLocalDate,
@@ -13,18 +12,15 @@ type DbModule = typeof import('../../db/index.js');
 type RepairModule = typeof import('../../services/storedTimestampRepairService.js');
 
 describe('accounts api today reward fallback', () => {
-  let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let repairStoredCreatedAtValues: RepairModule['repairStoredCreatedAtValues'];
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
     const repairModule = await import('../../services/storedTimestampRepairService.js');
     repairStoredCreatedAtValues = repairModule.repairStoredCreatedAtValues;
 
-    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
@@ -70,17 +66,7 @@ describe('accounts api today reward fallback', () => {
       createdAt: `${today} 10:01:00`,
     }).run();
 
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/accounts',
-    });
-
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      generatedAt: string;
-      accounts: Array<{ id: number; todayReward: number }>;
-      sites: any[];
-    };
+    const { payload: body } = await (await import('../../services/accountsOverviewService.js')).getAccountsSnapshot();
     const rows = body.accounts;
     const target = rows.find((row) => row.id === account.id);
     expect(target?.todayReward).toBe(12.5);
@@ -108,17 +94,7 @@ describe('accounts api today reward fallback', () => {
     }).run();
     await repairStoredCreatedAtValues();
 
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/accounts',
-    });
-
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      generatedAt: string;
-      accounts: Array<{ id: number; todayReward: number }>;
-      sites: any[];
-    };
+    const { payload: body } = await (await import('../../services/accountsOverviewService.js')).getAccountsSnapshot();
     const rows = body.accounts;
     const target = rows.find((row) => row.id === account.id);
     expect(target?.todayReward).toBe(1.8);
@@ -154,17 +130,7 @@ describe('accounts api today reward fallback', () => {
       createdAt: `${today} 10:01:00`,
     }).run();
 
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/accounts',
-    });
-
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      generatedAt: string;
-      accounts: Array<{ id: number; todayReward: number }>;
-      sites: any[];
-    };
+    const { payload: body } = await (await import('../../services/accountsOverviewService.js')).getAccountsSnapshot();
     const rows = body.accounts;
     const target = rows.find((row) => row.id === account.id);
     expect(target?.todayReward).toBe(1.2);
@@ -211,17 +177,7 @@ describe('accounts api today reward fallback', () => {
       },
     ]).run();
 
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/accounts',
-    });
-
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      generatedAt: string;
-      accounts: Array<{ id: number; todaySpend: number }>;
-      sites: any[];
-    };
+    const { payload: body } = await (await import('../../services/accountsOverviewService.js')).getAccountsSnapshot();
     const rows = body.accounts;
     const target = rows.find((row) => row.id === account.id);
     expect(target?.todaySpend).toBe(2);
@@ -252,17 +208,7 @@ describe('accounts api today reward fallback', () => {
     }).run();
     await repairStoredCreatedAtValues();
 
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/accounts',
-    });
-
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      generatedAt: string;
-      accounts: Array<{ id: number; todaySpend: number }>;
-      sites: any[];
-    };
+    const { payload: body } = await (await import('../../services/accountsOverviewService.js')).getAccountsSnapshot();
     const rows = body.accounts;
     const target = rows.find((row) => row.id === account.id);
     expect(target?.todaySpend).toBe(2.25);
@@ -275,8 +221,8 @@ describe('accounts api today reward fallback', () => {
       { accountId: account.id, status: 'success', reward: '', message: 'checked in', createdAt: formatUtcSqlDateTime(new Date()) },
       { accountId: account.id, status: 'success', reward: '3', presetId: 'sub2api-pro-redeem', rewardKind: 'balance', verificationState: 'verified', message: 'preset reward', createdAt: formatUtcSqlDateTime(new Date()) },
     ]).run();
-    const response = await app.inject({ method: 'GET', url: '/api/accounts' });
-    expect(response.json().accounts.find((row: { id: number }) => row.id === account.id).todayReward).toBe(13);
+    const { payload } = await (await import('../../services/accountsOverviewService.js')).getAccountsSnapshot();
+    expect(payload.accounts.find((row: { id: number }) => row.id === account.id).todayReward).toBe(13);
   });
 
 });

@@ -60,7 +60,7 @@ async function withSlot<T>(session: AuthSession, signal: AbortSignal, run: () =>
   }
 }
 
-function delay(ms: number, signal: AbortSignal) {
+export function reconnectDelay(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const cancel = () => { clearTimeout(timer); reject(aborted()); };
     const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve(); }, ms);
@@ -135,7 +135,7 @@ export function createTaskWatcher(read: ReadEvents) {
         }
         // 断流和 tRPC 的 return 都只说明传输结束，重连只读订阅，绝不重放启动命令。
         if (attempt >= backoff.length) throw new TaskUnverifiedError();
-        await delay(backoff[attempt], signal);
+        await reconnectDelay(backoff[attempt], signal);
       }
     });
   };

@@ -42,13 +42,31 @@ export function commandFailures(result: Record<string, unknown>, options?: { exc
     if (item.status === 'skipped' && item.reason === 'identity_changed' && typeof item.message === 'string') {
       return [{ error: item.message }];
     }
+    if (item.status === 'created' && isRecord(item.initialization) && item.initialization.status === 'failed') {
+      return commandFailures({ initialization: item.initialization }, options).map(row => ({ ...row, name: '#' + String(item.id) }));
+    }
     if (item.status !== 'failed' && item.success !== false && !Array.isArray(result.failedItems)) return [];
     const id = item.id ?? item.accountId;
     // 批量添加 API Key 失败时没有连接 ID，按用户填写的行号从 1 起指出是哪一个。
     const name = id != null ? `#${String(id)}` : typeof item.index === 'number' ? `Key #${item.index + 1}` : String(item.name ?? '#');
     return [{ name, error: String(item.message ?? item.error ?? '操作失败') }];
   });
+  if (Array.isArray(result.syncFailures)) {
+    for (const row of result.syncFailures) if (isRecord(row)) failed.push({ error: String(row.message ?? '资源已保存，路由重建失败') });
+  }
   const coverage = coverageRows(result);
+  const init = result.initialization;
+  if (isRecord(init) && init.status === 'failed' && Array.isArray(init.failedSteps)) {
+    const messages: Record<string, string> = {
+      schedule: '连接已保存，初始化任务未启动', tokens: '连接已保存，令牌同步失败', balance: '余额刷新失败',
+      models: '模型覆盖刷新失败，可稍后重新发现模型', routes: '资源已保存，路由重建失败', quota: '额度刷新失败',
+    };
+    for (const step of init.failedSteps) {
+      if (step === 'models' && coverage.length || step === 'balance' && (options?.excludeBalance || balanceRefreshWarning(result))
+        || step === 'routes' && isRecord(result.coverageRefresh) && result.coverageRefresh.rebuild) continue;
+      failed.push({ error: messages[String(step)] ?? '连接已保存，初始化失败' });
+    }
+  }
   for (const row of coverage) {
     if (row.status !== 'failed') continue;
     const reason = typeof row.errorMessage === 'string' && row.errorMessage ? row.errorMessage : '模型覆盖刷新失败，可稍后重新发现模型';
@@ -81,14 +99,19 @@ export function waitForCommandTasks(
   wait: WaitForTask,
   signal: AbortSignal,
 ): Promise<CommandCompletion> | null {
+  if (isRecord(result.initialization) && result.initialization.status === 'queued') {
+    return wait(result.initialization.taskId).then(taskResult => ({ taskResult, refreshedBalance: taskResult.refreshedBalance === true }));
+  }
   if (typeof result.jobId === 'string' || result.queued === true) {
     return wait(result.jobId).then((taskResult) => ({ taskResult, refreshedBalance: taskResult.refreshedBalance === true }));
   }
   if (!result.batch || !Array.isArray(result.items)) return null;
   const jobs = result.items.flatMap((item) => {
-    if (!isRecord(item) || item.status !== 'created' || (typeof item.jobId !== 'string' && item.queued !== true)) return [];
+    if (!isRecord(item) || item.status !== 'created') return [];
+    const jobId = isRecord(item.initialization) && item.initialization.status === 'queued' ? item.initialization.taskId : item.jobId;
+    if (typeof jobId !== 'string' && item.queued !== true) return [];
     const name = asTrimmedString(item.username) || `#${item.id}`;
-    return [{ jobId: item.jobId, name: name.length > 28 ? `${name.slice(0, 20)}…${name.slice(-6)}` : name }];
+    return [{ jobId, name: name.length > 28 ? `${name.slice(0, 20)}…${name.slice(-6)}` : name }];
   });
   if (!jobs.length) return null;
   return mapWithConcurrency(jobs, 4, async ({ jobId, name }) => {

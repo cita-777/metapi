@@ -11,8 +11,8 @@ const token = 'a'.repeat(32);
 const missing = 'Unauthorized, New-Api-User header not provided';
 const mismatch = 'Unauthorized, New-Api-User does not match logged in user';
 const invalid = 'Unauthorized, invalid access token';
-const required = { needsUserId: true, message: '该站点需要填写用户 ID，请补充站点用户 ID 后重试' };
-const incorrect = { invalidUserId: true, message: '填写的用户 ID 与当前令牌不匹配，请核对站点用户 ID' };
+const required = { code: 'needs-user-id', message: '该站点需要填写用户 ID，请补充站点用户 ID 后重试' };
+const incorrect = { code: 'invalid-user-id', message: '填写的用户 ID 与当前令牌不匹配，请核对站点用户 ID' };
 const refused = (message: string) => Response.json({ success: false, message }, { status: message === invalid ? 200 : 401 });
 let app: FastifyInstance;
 let database: typeof import('../../db/index.js');
@@ -20,8 +20,8 @@ let siteId: number;
 
 beforeAll(async () => {
   database = await migrateTestDb();
-  const { accountsRoutes } = await import('./accounts.js');
-  app = await createRouteApp(accountsRoutes);
+  const { adminHttpRoutes } = await import('./adminHttp.js');
+  app = await createRouteApp(adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
 });
 beforeEach(async () => {
   resetRequestRateLimitStore();
@@ -39,10 +39,10 @@ describe('New API 旧凭据的平台用户 ID', () => {
       ? Response.json({ data: [{ id: 'fixture-model' }] })
       : refused(message));
     const result = await app.inject({
-      method: 'POST', url: '/api/accounts/verify-token',
+      method: 'POST', url: '/api/account-verifications',
       payload: { siteId, accessToken: 'fixture-key', credentialMode: 'apikey' },
     });
-    expect(result.json()).toMatchObject({ success: true, tokenType: 'apikey', models: ['fixture-model'] });
+    expect(result.json()).toMatchObject({ verified: true, credentialMode: 'apikey', models: ['fixture-model'] });
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v1/models']);
   });
 
@@ -50,7 +50,7 @@ describe('New API 旧凭据的平台用户 ID', () => {
     [missing, undefined, required],
     [mismatch, undefined, required],
     [mismatch, 42, incorrect],
-    [invalid, undefined, { message: '访问令牌无效或已过期' }],
+    [invalid, undefined, { code: 'invalid-access-token', message: '访问令牌无效或已过期' }],
   ] as const)('新建、验证、换绑和更换凭据一致处理 %s（ID %s）', async (message, platformUserId, expected) => {
     const { db, schema } = database;
     const account = await db.insert(schema.accounts).values({
@@ -63,16 +63,18 @@ describe('New API 旧凭据的平台用户 ID', () => {
       return refused(message);
     });
     for (const [method, url, body, status] of [
-      ['POST', '/api/accounts', payload, 400],
-      ['POST', '/api/accounts/verify-token', payload, 200],
-      ['POST', path + '/rebind-session', { accessToken: token, platformUserId }, 400],
-      ['PUT', path, { accessToken: token }, 400],
-      ['POST', path + '/identity-change', { ...payload, expectedRevision: account.identityRevision, operationKey: randomUUID() }, 422],
+      ['POST', '/api/accounts', payload, 422],
+      ['POST', '/api/account-verifications', payload, 200],
+      ['PUT', path + '/session', { accessToken: token, platformUserId, expectedIdentityRevision: 1, status: 'active' }, 422],
+      ['POST', '/api/trpc/accounts.edit', { id: account.id, expectedIdentityRevision: 1, accessToken: token }, 422],
+      ['POST', '/api/trpc/accounts.changeIdentity', { id: account.id, ...payload, expectedRevision: account.identityRevision, operationKey: randomUUID() }, 422],
     ] as const) {
       fetchMock.mockClear();
       const result = await app.inject({ method, url, payload: body });
       expect(result.statusCode, url).toBe(status);
-      expect(result.json(), url).toEqual({ success: false, ...expected });
+      if (status === 200) expect(result.json(), url).toEqual({ verified: false, reason: expected.code });
+      else if (url.includes('/trpc/')) expect(result.json().error.message).toBe(expected.message);
+      else expect(result.json(), url).toEqual(expected);
       expect(fetchMock.mock.calls.length, url).toBeLessThanOrEqual(4);
       const profiles = fetchMock.mock.calls.filter(([endpoint]) => endpoint.endsWith('/api/user/self'));
       expect(profiles.length).toBeGreaterThan(0);
@@ -93,7 +95,7 @@ describe('New API 旧凭据的平台用户 ID', () => {
     const result = await creation;
     pending.respond(refused(invalid));
     await vi.advanceTimersByTimeAsync(0);
-    expect(result.json()).toMatchObject({ success: false, ...(accepted ? { message: '令牌验证超时（10s）' } : required) });
+    expect(result.json()).toMatchObject(accepted ? { code: 'VERIFICATION_REQUIRED' } : required);
     expect(fetchMock).toHaveBeenCalledTimes(accepted ? 4 : 3);
   });
 
@@ -105,11 +107,11 @@ describe('New API 旧凭据的平台用户 ID', () => {
         : refused(missing);
     });
     const payload = { siteId, accessToken: token, credentialMode: 'session' };
-    const verified = await app.inject({ method: 'POST', url: '/api/accounts/verify-token', payload });
-    expect(verified.json()).toMatchObject({ success: true, tokenType: 'session', platformUserId: 5678 });
+    const verified = await app.inject({ method: 'POST', url: '/api/account-verifications', payload });
+    expect(verified.json()).toMatchObject({ verified: true, credentialMode: 'session', platformUserId: 5678 });
     const created = await app.inject({ method: 'POST', url: '/api/accounts', payload });
-    expect(created.statusCode).toBe(200);
-    expect(JSON.parse(created.json().extraConfig)).toMatchObject({ platformUserId: 5678 });
+    expect(created.statusCode).toBe(201);
+    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig)).toMatchObject({ platformUserId: 5678 });
   });
 
   it('旧访问令牌补填正确 ID 后新建成功，仅使用已确认的 ID 读取令牌', async () => {
@@ -123,15 +125,15 @@ describe('New API 旧凭据的平台用户 ID', () => {
     expect((await create()).json()).toMatchObject(required);
     fetchMock.mockClear();
     const saved = await create(42);
-    expect(saved.statusCode).toBe(200);
-    expect(JSON.parse(saved.json().extraConfig).platformUserId).toBe(42);
+    expect(saved.statusCode).toBe(201);
+    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig).platformUserId).toBe(42);
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v1/models', '/api/user/self', '/api/token/']);
   });
 
   it.each([
     [mismatch, required],
-    [invalid, { message: '访问令牌无效或已过期' }],
-    ['unknown', { message: '令牌验证超时（10s）' }],
+    [invalid, { code: 'invalid-access-token', message: '访问令牌无效或已过期' }],
+    ['unknown', { code: 'VERIFICATION_REQUIRED' }],
   ] as const)('新建验证超时只在有明确原因时改用具体提示（%s）', async (message, expected) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const pending = deferNextFetch();
@@ -140,8 +142,8 @@ describe('New API 旧凭据的平台用户 ID', () => {
     await pending.started;
     await vi.advanceTimersByTimeAsync(10_000);
     const result = await creation;
-    expect(result.statusCode).toBe(400);
-    expect(result.json()).toMatchObject({ success: false, ...expected });
+    expect(result.statusCode).toBe(422);
+    expect(result.json()).toMatchObject(expected);
     const count = fetchMock.mock.calls.length;
     if (message !== 'unknown') expect(count).toBe(2);
     pending.respond(Response.json({ success: false }));

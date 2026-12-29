@@ -55,16 +55,11 @@ export const connectionSwitch = {
   blocked: ({ status }: Switchable, on: boolean) =>
     on && status === 'expired' ? '凭据已失效，请先更新凭据' : undefined,
   save: async (accounts: readonly Switchable[], on: boolean, options: ApiRequestOptions) => {
-    const [only, ...rest] = accounts;
-    if (!only) return [];
-    if (rest.length === 0) {
-      commandResult(await api.updateManagementAccount(only.id, { status: on ? 'active' : 'disabled' }, options));
-      return [];
-    }
+    if (!accounts.length) return [];
     const ids = accounts.map(({ id }) => id);
-    const result = commandResult(await api.batchUpdateAccounts({ ids, action: on ? 'enable' : 'disable' }, options));
+    const result = await api.batchUpdateAccounts({ ids, action: on ? 'enable' : 'disable' }, options);
     const failed = failedItemsOf(result);
-    if (on && failed.length < accounts.length) catchUpRoutes();
+    if (result.syncFailures.length) toast.failed('路由没有更新', result.syncFailures.map(item => ({ error: item.message ?? '操作失败' })));
     return failed;
   },
   domains: CONNECTION_DOMAINS,

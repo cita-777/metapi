@@ -1,3 +1,4 @@
+import type { ManagementAccount } from '../../../../shared/managementResources';
 import type { ReactNode } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -60,7 +61,17 @@ async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise
   received.push({ route: found.route, request });
   const prepared = replies.get(found.route);
   const result: unknown = typeof prepared === 'function' ? await prepared(request) : prepared;
-  return result instanceof Response ? result.clone() : reply(200, result);
+  if (result instanceof Response) return result.clone();
+  if (method === 'GET' && path === '/api/accounts' && result && typeof result === 'object' && 'accounts' in result && Array.isArray(result.accounts)) {
+    const accounts = result.accounts.map(({ balance, balanceUsed, site, ...row }: ManagementAccount) => ({
+      ...row, displayName: row.displayName || row.username || '#' + row.id,
+      site: { id: site.id, name: site.name, url: site.url, status: site.status, platform: site.platform },
+      balanceUsd: balance, balanceUsedUsd: balanceUsed ?? null, todaySpendUsd: null,
+    }));
+    return reply(200, { generatedAt: 'now', sites: [], ...result, accounts });
+  }
+  if (method === 'POST' && (path === '/api/accounts' || /^\/api\/oauth\/(?:providers|connections)\/[^/]+\/sessions$/.test(path))) return reply(201, result);
+  return reply(200, /^\/api\/trpc\/(sites|accounts|oauth)\./.test(path) ? { result: { data: result } } : result);
 }
 
 /** 指定状态码的 JSON 响应，例如 `reply(409, { message: '连接已被修改' })`。 */

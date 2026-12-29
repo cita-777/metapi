@@ -18,8 +18,8 @@ export function DisabledModels({
     async (signal) => {
       if (siteId === undefined) return { disabled: [], available: [] };
       const [disabled, available] = await Promise.all([
-        api.getSiteDisabledModels(siteId, { signal }),
-        api.getSiteAvailableModels(siteId, { signal }),
+        api.sites.disabledModels(siteId, { signal }),
+        api.sites.availableModels(siteId, { signal }),
       ]);
       return {
         disabled: modelNames(disabled),

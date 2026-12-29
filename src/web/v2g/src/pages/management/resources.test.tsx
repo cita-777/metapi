@@ -10,7 +10,7 @@ import { subscribeDomains, type DomainId } from '@/app/domainResources';
 import { toast } from '@/components/ui/toast';
 import { I18nProvider } from '@/i18n';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
-import { account, site } from '@/testing/records';
+import { account, accountHealth, site } from '@/testing/records';
 import { commandResult, commandWarnings, failedItemsOf, runPicked, useResourceAction } from './resourceQueries';
 import { SiteEditor } from './SiteEditor';
 import { useConnectionActions } from './useConnectionActions';
@@ -361,8 +361,8 @@ describe('连接检测回执', () => {
     { quota: true, reason: '授权已过期' },
   ])('单条检测已完成但失败时仍刷新连接，并直接显示原因“$reason”', async ({ quota, reason }) => {
     server.on({
-      'POST /api/accounts/health/refresh': { success: true, results: [unhealthy] },
-      'POST /api/oauth/connections/quota/refresh-batch': {
+      'POST /api/trpc/accounts.refreshHealth': accountHealth(unhealthy),
+      'POST /api/trpc/oauth.refreshQuota': {
         success: false, refreshed: 0, failed: 1, items: [{ accountId: 1, success: false, error: reason }],
       },
     });
@@ -380,9 +380,7 @@ describe('连接检测回执', () => {
       accountId: 2, status: 'skipped', reason: 'identity_changed', message: '连接或站点设置已变更，请重新刷新',
     };
     server.on({
-      'POST /api/accounts/health/refresh': ({ body }: { body: { accountId: number } }) => ({
-        success: true, results: [body.accountId === 1 ? unhealthy : changed],
-      }),
+      'POST /api/trpc/accounts.refreshHealth': ({ body }: { body: { accountId: number } }) => accountHealth(body.accountId === 1 ? unhealthy : changed),
     });
     renderPage(<Check batch />);
     fireEvent.click(screen.getByRole('button', { name: '开始检测' }));
@@ -399,8 +397,8 @@ describe('添加站点', () => {
   it('站点已保存、禁用模型没保存时，再次保存只补上禁用模型', async () => {
     let attempts = 0;
     server.on({
-      'POST /api/sites': { success: true, id: 12 },
-      'PUT /api/sites/:id/disabled-models': () => {
+      'POST /api/sites': reply(201, { id: 12, checkinPreset: 'auto', initializationPresetId: null }),
+      'POST /api/trpc/sites.replaceDisabledModels': () => {
         attempts += 1;
         return attempts === 1 ? reply(500, { message: '禁用模型没有保存' }) : { siteId: 12, models: ['model-a'] };
       },
@@ -421,18 +419,18 @@ describe('添加站点', () => {
     await waitFor(() => expect(created).toHaveBeenCalledWith({ id: 12, name: 'relay.example.test' }));
     expect(server.writes()).toEqual([
       'POST /api/sites',
-      'PUT /api/sites/12/disabled-models',
-      'PUT /api/sites/12/disabled-models',
+      'POST /api/trpc/sites.replaceDisabledModels',
+      'POST /api/trpc/sites.replaceDisabledModels',
     ]);
-    expect(server.requests('PUT /api/sites/:id/disabled-models')[1]?.body).toEqual({ models: ['model-a'] });
+    expect(server.requests('POST /api/trpc/sites.replaceDisabledModels')[1]?.body).toEqual({ siteId: 12, scope: 'ordinary', models: ['model-a'] });
   });
 
   it('识别不出平台时说明原因，把平台类型放到地址下面，选好后可以继续', async () => {
     server.on({
       'POST /api/sites': ({ body }: { body: { platform: string } }) =>
         body.platform
-          ? { success: true, id: 12 }
-          : reply(400, { error: 'Could not detect platform', reason: 'undetected' }),
+          ? reply(201, { id: 12, checkinPreset: 'auto', initializationPresetId: null })
+          : reply(400, { message: 'Could not detect platform', code: 'PLATFORM_UNDETECTED' }),
     });
     const created = vi.fn();
     renderPage(<SiteEditor onClose={vi.fn()} onCreated={created} />);
@@ -470,7 +468,7 @@ describe('添加站点', () => {
   it('添加站点后直接打开连接抽屉时不弹“站点已添加”提示，重复站点直接进入添加连接', async () => {
     const success = vi.spyOn(toast, 'success').mockImplementation(() => '');
     server.on({
-      'POST /api/sites': reply(409, { error: 'already exists', reason: 'duplicate', existingSiteId: 5 }),
+      'POST /api/sites': reply(409, { message: 'already exists', code: 'DUPLICATE_SITE', existingSiteId: 5 }),
     });
     const closed = vi.fn();
     const created = vi.fn();
@@ -485,11 +483,11 @@ describe('添加站点', () => {
 
 describe('编辑站点', () => {
   beforeEach(() => {
-    server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/sites/:id/disabled-models': { models: [] } });
+    server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/trpc/sites.disabledModels': { siteId: 3, models: [] } });
   });
 
   it('回显原始内容保留设置，仅在保存时写入', async () => {
-    server.on({ 'PUT /api/sites/:id': { success: true, id: 3 } });
+    server.on({ 'PATCH /api/sites/:id': { status: 'active', id: 3 } });
     const closed = vi.fn();
     renderPage(<SiteEditor value={site({ id: 3, preserveOriginalContent: true })} onClose={closed} />);
     fireEvent.click(screen.getByRole('button', { name: '代理和请求头' }));
@@ -500,16 +498,16 @@ describe('编辑站点', () => {
     expect(server.writes()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
-    expect(server.requests('PUT /api/sites/:id')[0]?.body).toMatchObject({ preserveOriginalContent: false });
+    expect(server.requests('PATCH /api/sites/:id')[0]?.body).toMatchObject({ preserveOriginalContent: false });
   });
 
   it('改了禁用模型才重新生成路由；生成失败时留在编辑页，再次保存会重试', async () => {
     let rebuilds = 0;
     server.on({
-      'GET /api/sites/:id/disabled-models': { siteId: 3, models: ['model-old'] },
-      'GET /api/sites/:id/available-models': { siteId: 3, models: ['model-old'] },
-      'PUT /api/sites/:id': { success: true, id: 3 },
-      'PUT /api/sites/:id/disabled-models': { siteId: 3, models: [] },
+      'GET /api/trpc/sites.disabledModels': { siteId: 3, models: ['model-old'] },
+      'GET /api/trpc/sites.availableModels': { siteId: 3, models: ['model-old'] },
+      'PATCH /api/sites/:id': { status: 'active', id: 3 },
+      'POST /api/trpc/sites.replaceDisabledModels': { siteId: 3, models: [] },
       'POST /api/trpc/routes.rebuild': () => {
         rebuilds += 1;
         return rebuilds === 1 ? reply(500, { message: '数据库忙' }) : rebuilt;
@@ -522,7 +520,7 @@ describe('编辑站点', () => {
     fireEvent.change(screen.getByLabelText('站点名称'), { target: { value: '更名' } });
     save();
     await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
-    expect(server.writes()).toEqual(['PUT /api/sites/3']);
+    expect(server.writes()).toEqual(['PATCH /api/sites/3']);
     unmount();
 
     renderPage(<SiteEditor value={site({ id: 3 })} onClose={closed} />);

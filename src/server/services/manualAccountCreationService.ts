@@ -1,3 +1,5 @@
+import { AccountVerificationError } from './accountVerificationDiagnostics.js';
+import { isTokenExpiredError } from './alertRules.js';
 import { resolveApiKeyBalanceSource } from './platforms/base.js';
 import { modelKeyRebuildWarning, usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withUnchangedSite } from './siteWriteScope.js';
@@ -48,19 +50,11 @@ export type CreateManualAccountParams = {
   credentialMode: AccountCredentialMode;
   rawAccessToken: string;
   expectedPlatformUserId?: number;
-  usernameOverride?: string;
 };
 
 export type CreateManualAccountResult = {
   account: typeof schema.accounts.$inferSelect;
-  tokenType: 'session' | 'apikey' | 'unknown';
-  modelCount: number;
-  apiTokenFound: boolean;
-  usernameDetected: boolean;
   initialization: AccountInitialization;
-  queued: boolean;
-  jobId?: string;
-  message?: string;
 };
 
 export async function getModelsWithSiteApiEndpointPool(
@@ -152,22 +146,6 @@ async function initializeAccountInBackground({
   };
 }
 
-function buildQueuedAccountInitializationMessage(
-  tokenType: 'session' | 'apikey' | 'unknown',
-  skipModelFetch?: boolean,
-) {
-  if (tokenType === 'session' && skipModelFetch === true) {
-    return '账号已添加，后台正在同步令牌和余额信息。';
-  }
-  if (tokenType === 'session') {
-    return '账号已添加，后台正在同步令牌、余额和模型信息。';
-  }
-  if (skipModelFetch === true) {
-    return '已添加为 API Key 账号（可用于代理转发）。';
-  }
-  return '已添加为 API Key 账号，后台正在同步模型和路由信息。';
-}
-
 export async function createManualAccount(input: CreateManualAccountParams): Promise<CreateManualAccountResult> {
   const parsedProxy = parseSiteProxyUrlInput(input.body.proxyUrl);
   if (!parsedProxy.valid) throw new Error('代理地址无效');
@@ -188,83 +166,81 @@ async function createManualAccountWithProxy({
   adapter,
   credentialMode,
   rawAccessToken,
-  usernameOverride,
   expectedPlatformUserId,
 }: CreateManualAccountParams, proxyUrl: string | null, creation?: ModelKeyCreationOptions): Promise<CreateManualAccountResult> {
-  let username = typeof usernameOverride === 'string'
-    ? usernameOverride.trim()
-    : (body.username || '').trim();
+  let username = (body.username || '').trim();
   let accessToken = rawAccessToken;
   let apiToken = (body.apiToken || '').trim();
   let tokenType: 'session' | 'apikey' | 'unknown' = 'unknown';
-  let verifiedModels: string[] = [];
   let verifiedPlatformUserId: number | undefined;
 
   const managed = usesManagementKey(site.platform);
   let managementPrincipal: string | undefined;
-  if (managed) {
-    const result = await verifyTypedKey(site, adapter, rawAccessToken, credentialMode);
-    tokenType = result.tokenType;
-    managementPrincipal = result.managementPrincipal;
-    if (tokenType === 'apikey') {
-      if (creation) throw new Error('新建模型 Key 需要管理 Key');
-      accessToken = '';
-      apiToken = rawAccessToken;
-    } else if (apiToken) {
-      if (creation) throw new Error('请在新建和粘贴模型 Key 中选择一种');
-      await verifyTypedKey(site, adapter, apiToken, 'apikey');
-    }
-  } else if (credentialMode === 'apikey') {
-    const misuse = adapter.describeApiKeyMisuse?.(rawAccessToken);
-    if (misuse) throw new Error(misuse);
-    if (body.skipModelFetch === true) {
-      tokenType = 'apikey';
-      accessToken = '';
-      if (!apiToken) apiToken = rawAccessToken;
+  try {
+    if (managed) {
+      const result = await verifyTypedKey(site, adapter, rawAccessToken, credentialMode);
+      tokenType = result.tokenType;
+      managementPrincipal = result.managementPrincipal;
+      if (tokenType === 'apikey') {
+        if (creation) throw new Error('新建模型 Key 需要管理 Key');
+        accessToken = '';
+        apiToken = rawAccessToken;
+      } else if (apiToken) {
+        if (creation) throw new Error('请在新建和粘贴模型 Key 中选择一种');
+        await verifyTypedKey(site, adapter, apiToken, 'apikey');
+      }
+    } else if (credentialMode === 'apikey') {
+      const misuse = adapter.describeApiKeyMisuse?.(rawAccessToken);
+      if (misuse) throw new Error('这是站点级访问令牌，不是 API Key');
+      if (body.skipModelFetch === true) {
+        tokenType = 'apikey';
+        accessToken = '';
+        if (!apiToken) apiToken = rawAccessToken;
+      } else {
+        const models = await getModelsWithSiteApiEndpointPool(
+          site,
+          adapter,
+          rawAccessToken,
+          body.platformUserId,
+        );
+        const verifiedModels = models.filter((item) => typeof item === 'string' && item.trim().length > 0);
+        if (verifiedModels.length === 0) {
+          throw new Error(await isApiKeyRejected(site, rawAccessToken)
+            ? API_KEY_REJECTED_MESSAGE
+            : 'API Key 验证失败：未获取到可用模型');
+        }
+
+        tokenType = 'apikey';
+        accessToken = '';
+        if (!apiToken) apiToken = rawAccessToken;
+      }
     } else {
-      const models = await getModelsWithSiteApiEndpointPool(
-        site,
-        adapter,
-        rawAccessToken,
-        body.platformUserId,
-      );
-      verifiedModels = models.filter((item) => typeof item === 'string' && item.trim().length > 0);
-      if (verifiedModels.length === 0) {
-        const error = new Error(await isApiKeyRejected(site, rawAccessToken)
-          ? API_KEY_REJECTED_MESSAGE
-          : 'API Key 验证失败：未获取到可用模型');
-        (error as Error & { requiresVerification?: boolean }).requiresVerification = true;
-        throw error;
+      const verifyResult = await prepareAccountTokenVerification(site, adapter, rawAccessToken, body.platformUserId, expectedPlatformUserId).verify();
+      tokenType = verifyResult.tokenType;
+      verifiedPlatformUserId = verifyResult.platformUserId;
+      if (tokenType === 'unknown') {
+        throw new Error('Token 验证失败，请先点击“验证 Token”，验证成功后再绑定账号');
       }
 
-      tokenType = 'apikey';
-      accessToken = '';
-      if (!apiToken) apiToken = rawAccessToken;
-    }
-  } else {
-    const verifyResult = await prepareAccountTokenVerification(site, adapter, rawAccessToken, body.platformUserId, expectedPlatformUserId).verify();
-    tokenType = verifyResult.tokenType;
-    verifiedPlatformUserId = verifyResult.platformUserId;
-    if (tokenType === 'unknown') {
-      const error = new Error('Token 验证失败，请先点击“验证 Token”，验证成功后再绑定账号');
-      (error as Error & { requiresVerification?: boolean }).requiresVerification = true;
-      throw error;
+      if (credentialMode === 'session' && tokenType !== 'session') {
+        throw new Error('当前凭证是 API Key，请切换到 API Key 模式，或改用 Session Token');
+      }
+
+      if (tokenType === 'session') {
+        if (!username && verifyResult.userInfo?.username) username = String(verifyResult.userInfo.username).trim();
+        if (!apiToken && verifyResult.apiToken) apiToken = verifyResult.apiToken.trim();
+      } else if (tokenType === 'apikey') {
+        accessToken = '';
+        if (!apiToken) apiToken = rawAccessToken;
+      }
     }
 
-    if (credentialMode === 'session' && tokenType !== 'session') {
-      throw new Error('当前凭证是 API Key，请切换到 API Key 模式，或改用 Session Token');
-    }
-
-    if (tokenType === 'session') {
-      if (!username && verifyResult.userInfo?.username) username = String(verifyResult.userInfo.username).trim();
-      if (!apiToken && verifyResult.apiToken) apiToken = verifyResult.apiToken.trim();
-    } else if (tokenType === 'apikey') {
-      accessToken = '';
-      if (!apiToken) apiToken = rawAccessToken;
-      verifiedModels = Array.isArray(verifyResult.models)
-        ? verifyResult.models.filter((item: unknown) => typeof item === 'string' && item.trim().length > 0)
-        : [];
-    }
+  } catch (error) {
+    if (error instanceof AccountVerificationError) throw error;
+    if (error instanceof Error && isTokenExpiredError({ message: error.message })) throw new AccountVerificationError('invalid-access-token');
+    // 还没有开始主写。把验证失败与提交后结果不明区分开。
+    if (error instanceof Error) Object.assign(error, { requiresVerification: true });
+    throw error;
   }
 
   const resolvedPlatformUserId = managed ? undefined : resolveVerifiedPlatformUserId(verifiedPlatformUserId, body.platformUserId, username);
@@ -276,9 +252,7 @@ async function createManualAccountWithProxy({
   }
   if (site.platform.toLowerCase() === 'sub2api') {
     const managedRefreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
-    const managedTokenExpiresAt = typeof body.tokenExpiresAt === 'number'
-      ? Math.trunc(body.tokenExpiresAt)
-      : (typeof body.tokenExpiresAt === 'string' ? Number.parseInt(body.tokenExpiresAt.trim(), 10) : undefined);
+    const managedTokenExpiresAt = body.tokenExpiresAt;
     if (managedRefreshToken) {
       extraConfigPatch.sub2apiAuth = managedTokenExpiresAt && Number.isFinite(managedTokenExpiresAt) && managedTokenExpiresAt > 0
         ? { refreshToken: managedRefreshToken, tokenExpiresAt: managedTokenExpiresAt }
@@ -321,7 +295,6 @@ async function createManualAccountWithProxy({
   if (created) apiToken = created.token.token;
   const shouldQueueInitialization = tokenType === 'session' || body.skipModelFetch !== true || resolveApiKeyBalanceSource(adapter, site.url) !== null;
   let initialization: AccountInitialization = { status: 'skipped' };
-  let queuedMessage: string | undefined;
   if (shouldQueueInitialization) {
     const taskTitle = `初始化连接 #${result.id}`;
     try {
@@ -354,13 +327,9 @@ async function createManualAccountWithProxy({
         })),
       );
       initialization = { status: 'queued', taskId: task.id, reused: reused === true };
-      queuedMessage = managed
-        ? apiToken ? '连接已保存，正在刷新余额和模型' : '还没有可用于转发的模型 Key，请到令牌页新建或粘贴'
-        : buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
     } catch {
       // 账号事务已经提交，队列异常不能引导调用方再次创建账号或上游 Key。
       initialization = { status: 'failed', failedSteps: ['schedule'] };
-      queuedMessage = '连接已保存，但未能启动初始化，请单独刷新';
     }
   }
 
@@ -368,15 +337,5 @@ async function createManualAccountWithProxy({
   if (!account) {
     throw new Error(created ? 'OpenRouter 已创建模型 Key「metapi」，连接身份随后已变化，请先核对' : '创建账号失败');
   }
-  return {
-    account,
-    initialization,
-    tokenType,
-    modelCount: verifiedModels.length,
-    apiTokenFound: !!apiToken && !maskedDefault,
-    usernameDetected: !!(!body.username && username),
-    queued: initialization.status === 'queued',
-    jobId: initialization.status === 'queued' ? initialization.taskId : undefined,
-    message: queuedMessage,
-  };
+  return { account, initialization };
 }

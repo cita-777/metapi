@@ -45,13 +45,13 @@ describe('accounts background initialization', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
     getBackgroundTask = backgroundTaskModule.getBackgroundTask;
     waitForBackgroundTaskCompletion = backgroundTaskModule.waitForBackgroundTaskCompletion;
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -100,7 +100,7 @@ describe('accounts background initialization', () => {
     const responsePromise = app.inject({
       method: 'POST',
       url: '/api/accounts',
-      payload: {
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'session-token',
       },
@@ -109,32 +109,19 @@ describe('accounts background initialization', () => {
     try {
       // 令牌读取一直挂起。能拿到回执且任务仍在运行，就证明创建没有等初始化。
       const response = await responsePromise;
-      expect(response.statusCode).toBe(200);
-
-      const body = response.json() as {
-        id: number;
-        queued?: boolean;
-        jobId?: string;
-        usernameDetected?: boolean;
-        apiTokenFound?: boolean;
-      };
-
-      expect(body).toMatchObject({
-        queued: true,
-        usernameDetected: true,
-        apiTokenFound: true,
-      });
-      expect(body.jobId).toBeTruthy();
+      expect(response.statusCode).toBe(201);
+      const body = response.json().initialization;
+      expect(body).toMatchObject({ status: 'queued', taskId: expect.any(String), reused: false });
 
       const insertedAccounts = await db.select().from(schema.accounts).all();
       expect(insertedAccounts).toHaveLength(1);
-      expect(getBackgroundTask?.(body.jobId!)).toMatchObject({
+      expect(getBackgroundTask?.(body.taskId)).toMatchObject({
         status: expect.stringMatching(/pending|running/),
       });
 
       pendingTokens.resolve([{ name: 'default', value: 'sk-demo' }]);
 
-      const task = await waitForBackgroundTaskCompletion(body.jobId!);
+      const task = await waitForBackgroundTaskCompletion(body.taskId);
 
       expect(syncTokensFromUpstreamMock).toHaveBeenCalledTimes(1);
       expect(refreshBalanceMock).toHaveBeenCalledTimes(1);
@@ -163,9 +150,9 @@ describe('accounts background initialization', () => {
     else refreshBalanceMock.mockRejectedValue(new Error('balance-secret'));
     const response = await app.inject({
       method: 'POST', url: '/api/accounts',
-      payload: { siteId: site.id, accessToken: 'session-secret', skipModelFetch: true },
+      payload: { credentialMode: 'auto', siteId: site.id, accessToken: 'session-secret', skipModelFetch: true },
     });
-    const { id, jobId } = response.json();
+    const { accountId: id, initialization: { taskId: jobId } } = response.json();
     const task = await waitForBackgroundTaskCompletion(jobId);
     expect(task).toMatchObject({
       status: 'succeeded', result: { initialization: { status: 'failed', failedSteps: balance ? ['tokens'] : ['tokens', 'balance'] } },
@@ -193,10 +180,10 @@ describe('accounts background initialization', () => {
     rebuildTokenRoutesFromAvailabilityMock.mockResolvedValue({ createdRoutes: 0, createdChannels: 0 });
 
     const response = await app.inject({
-      method: 'POST', url: '/api/accounts?view=management',
-      payload: { siteId: site.id, accessToken: 'session-token' },
+      method: 'POST', url: '/api/accounts',
+      payload: { siteId: site.id, accessToken: 'session-token', credentialMode: 'session' },
     });
-    const task = await waitForBackgroundTaskCompletion(response.json().jobId);
+    const task = await waitForBackgroundTaskCompletion(response.json().initialization.taskId);
 
     expect(task).toMatchObject({
       status: 'succeeded',

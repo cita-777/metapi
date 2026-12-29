@@ -9,12 +9,13 @@ export function managementSite(scenario: Scenario, index: number): ManagementSit
   return {
     id, name: item.site, url: siteUrl(scenario, index), platform: 'openai', status: 'active',
     isPinned: false, sortOrder: index, globalWeight: 1,
-    maxConcurrency: scenario === 'ExtremeNumbers' ? 999999999 : 0, useSystemProxy: false,
+    maxConcurrency: scenario === 'ExtremeNumbers' ? 100000 : 0, useSystemProxy: false,
     externalCheckinUrl: null, checkinPreset: 'auto', checkinDetection: null,
     preserveOriginalContent: false,
     customHeadersOverrideRequestHeaders: false, postRefreshProbeEnabled: false,
     postRefreshProbeModel: '', postRefreshProbeScope: 'single', postRefreshProbeLatencyThresholdMs: 0,
-    apiEndpoints: [], accountCount: 1, totalBalance: item.amount, hasProxy: false, hasCustomHeaders: false,
+    apiEndpoints: [], accountCount: 1, totalBalanceUsd: item.amount,
+    connectionModes: ['apikey'], oauthProvider: null, oauthAccountCount: 0, subscriptionSummary: null, hasProxy: false, hasCustomHeaders: false,
   };
 }
 

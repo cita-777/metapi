@@ -55,22 +55,11 @@ OAuth 默认使用 Metapi 本机上的 loopback 回调地址，例如本机 `127
 
 ### 步骤 2：点击要连接的 provider
 
-页面会为 provider 发起一个 OAuth 会话，并弹出授权窗口。
-
-Metapi 会同时给出：
-
-- 授权链接
-- 本机回调端口
-- 手动回填等待时间
-- 如果当前是远程访问，还会给出 SSH 隧道命令模板
+点「开始 OAuth 授权」，再点「打开授权页面」。远程访问时也可以按页面提示建立 SSH 隧道。
 
 ### 步骤 3：在 provider 页面完成授权
 
-完成授权后，Metapi 会轮询当前会话状态：
-
-- `pending`：等待回调
-- `success`：授权成功
-- `error`：授权失败，需要重新检查浏览器回调或网络
+保持连接表单打开。管理端通过鉴权订阅接收授权结果，断线时会核对会话状态。浏览器回调页只显示授权是否完成。若提示需要确认身份变更，回到表单核实后保存。
 
 ### 步骤 4：必要时手动回填 callback URL
 
@@ -112,15 +101,15 @@ Metapi 按提供方登记的平台和地址创建或复用宿主站点，用于�
 
 | 接口 | 作用 |
 |------|------|
-| `GET /api/oauth/providers` | 获取当前可用 provider 列表 |
-| `POST /api/oauth/providers/:provider/start` | 启动 OAuth 流程 |
-| `GET /api/oauth/sessions/:state` | 轮询会话状态 |
-| `POST /api/oauth/sessions/:state/manual-callback` | 手动回填 callback URL |
-| `GET /api/oauth/connections` | 列出现有连接 |
-| `POST /api/oauth/connections/:accountId/rebind` | 重绑已有 OAuth 连接 |
-| `DELETE /api/oauth/connections/:accountId` | 删除 OAuth 连接 |
+| `GET /api/oauth/providers` | 查看可用提供方 |
+| `POST /api/oauth/providers/{provider}/sessions` | 开始授权 |
+| `GET /api/oauth/sessions/{sessionId}` | 按非机密会话 ID 核对结果 |
+| `POST /api/oauth/sessions/{sessionId}/callbacks` | 手动回填完整回调地址 |
+| `GET /api/oauth/connections` | 核对账号身份、状态和代次 |
+| `POST /api/oauth/connections/{accountId}/sessions` | 提交预期代次，为同一身份重新授权 |
+| `DELETE /api/oauth/connections/{accountId}` | 提交预期代次，删除核实过的连接 |
 
-脚本示例见 [管理 API](/management-api)。
+脚本示例见[管理 API](/management-api)。若授权未完成但已保留换新后的凭据，先在列表核对现有连接的主体和状态，按提示处理，无需重复创建。
 
 ---
 
@@ -150,7 +139,7 @@ Metapi 按提供方登记的平台和地址创建或复用宿主站点，用于�
 2. 若本次添加的连接仍在「已停用」中，打开它的编辑页。需要使用时，打开「启用连接」并保存。原本就想停用的连接可以继续停用。
 3. 保存后检查模型。若列表为空，打开连接的「模型」并点「重新读取」。如果提示凭据失效，在原连接上「重新授权」，无需再添加一个连接。
 
-脚本应先从 `GET /api/oauth/connections?view=management` 重新读取并核对连接。启用时向 `PUT /api/accounts/:id?view=management` 同时提交 `status: "active"` 和核对时的 `expectedIdentityRevision`（取自 `identityRevision`）。收到 409 时，重新读取并核实身份和状态，不要自动重试。
+脚本可用 `GET /api/oauth/connections` 重新读取连接。若会话返回了 `recovery`，请比对 `accountId`、`identityRevision` 和实际账号、工作区。启用操作在管理端的编辑页完成。收到 409 时，请刷新列表并重新核实身份和状态，不要自动重试。
 
 ### OAuth 连接需要系统代理吗
 

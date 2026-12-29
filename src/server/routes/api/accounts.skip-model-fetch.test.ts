@@ -19,9 +19,9 @@ describe('accounts skipModelFetch behavior', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -58,7 +58,7 @@ describe('accounts skipModelFetch behavior', () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode).toBe(201);
     // getModels should NOT be called when skipModelFetch is true
     expect(getModelsMock).toHaveBeenCalledTimes(0);
 
@@ -91,7 +91,7 @@ describe('accounts skipModelFetch behavior', () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode).toBe(201);
     // getModels is called TWICE: once for block validation, once asynchronously by refreshModelsForAccount
     expect(getModelsMock).toHaveBeenCalledTimes(2);
 

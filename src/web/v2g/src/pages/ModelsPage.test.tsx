@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { MarketplaceAccount, MarketplaceModel } from '../../../../server/shared/modelsMarketplace';
 import type { RouteSummary } from '../../../../shared/routingManagement';
 import { confirmWith, copied, renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
-import { account } from '@/testing/records';
+import { account, accountBatch } from '@/testing/records';
 import { marketplace, marketplaceAccount, marketplaceModel } from './models/marketplaceModel.fixture';
 import './models/ModelInspector';
 import ModelsPage from './ModelsPage';
@@ -50,15 +50,11 @@ function remember(accounts: MarketplaceAccount[], modelsOf: (accounts: Marketpla
     'GET /api/models/marketplace': () => marketplace(modelsOf(saved.accounts)),
     'GET /api/trpc/routes.summary': rpc([]),
     'GET /api/accounts': { accounts: [] },
-    'PUT /api/accounts/:id': ({ params, body }: ServedRequest) => {
+    'POST /api/trpc/accounts.batch': ({ body }: ServedRequest) => {
       if (saved.refuse) return reply(500, { message: '数据库正忙' });
-      turn([Number(params.id)], (body as { status: string }).status);
-      return { success: true };
-    },
-    'POST /api/accounts/batch': ({ body }: ServedRequest) => {
       const { ids, action } = body as { ids: number[]; action: string };
       turn(ids, action === 'enable' ? 'active' : 'disabled');
-      return { success: true, successIds: ids, failedItems: [] };
+      return accountBatch(ids);
     },
     'POST /api/trpc/routes.rebuild': rebuilt,
   });
@@ -311,7 +307,7 @@ describe('模型详情', () => {
     const { panel } = await open();
     fireEvent.click(power(panel, 'user-5'));
     expect(isOn(panel, 'user-5')).toBe(false);
-    await waitFor(() => expect(server.requests('PUT /api/accounts/:id')[0]?.body).toEqual({ status: 'disabled' }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/accounts.batch')[0]?.body).toEqual({ ids: [5], action: 'disable' }));
     await reread();
     expect(isOn(panel, 'user-5')).toBe(false);
     expect(isOn(panel, 'user-6')).toBe(true);
@@ -336,7 +332,7 @@ describe('模型详情', () => {
     const saved = remember([marketplaceAccount({ id: 5 })], only);
     let refuse = () => {};
     server.on({
-      'PUT /api/accounts/:id': () =>
+      'POST /api/trpc/accounts.batch': () =>
         new Promise((resolve) => {
           refuse = () => resolve(reply(500, { message: '数据库正忙' }));
         }),
@@ -387,18 +383,17 @@ describe('模型详情', () => {
     expect(isOn(panel, 'user-1')).toBe(false);
     await menu('全部启用');
     expect(await screen.findByText('已启用 3 个连接')).toBeTruthy();
-    expect(server.requests('POST /api/accounts/batch').map((item) => item.body)).toEqual([
+    expect(server.requests('POST /api/trpc/accounts.batch').map((item) => item.body)).toEqual([
       { ids: [1, 2], action: 'disable' },
       { ids: [1, 2, 3], action: 'enable' },
     ]);
-    // 批量启用时服务器不会更新路由，要再补一次。
-    await waitFor(() => expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(1));
+    expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(0);
   });
 
   it('有的连接没有启用时，写明是哪个、为什么', async () => {
     remember([marketplaceAccount({ id: 3, status: 'disabled' }), marketplaceAccount({ id: 4, status: 'disabled' })], only);
     server.on({
-      'POST /api/accounts/batch': { success: true, successIds: [4], failedItems: [{ id: 3, message: '站点已停用' }] },
+      'POST /api/trpc/accounts.batch': accountBatch([3, 4], { 3: '站点已停用' }),
     });
     const { panel } = await open();
     fireEvent.click(panel.getByRole('button', { name: '全部启用' }));

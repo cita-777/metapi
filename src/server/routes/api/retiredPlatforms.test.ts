@@ -7,7 +7,7 @@ let database: typeof import('../../db/index.js');
 let app: FastifyInstance;
 beforeAll(async () => {
   database = await migrateTestDb();
-  app = await createRouteApp((await import('./sites.js')).sitesRoutes, (await import('./checkin.js')).checkinRoutes);
+  app = await createRouteApp((await import('./adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc, (await import('./checkin.js')).checkinRoutes);
 });
 beforeEach(async () => {
   await database.db.delete(database.schema.events).run();
@@ -51,7 +51,7 @@ describe('平台写入和订阅宿主边界', () => {
     const site = { name: 'fixture', url: 'https://service.example.test', platform: 'new-api' };
     await db.insert(schema.sites).values({ ...site, id: 1 }).run();
     const create = await app.inject({ method: 'POST', url: '/api/sites', payload: { ...site, platform } });
-    const edit = await app.inject({ method: 'PUT', url: '/api/sites/1', payload: { platform } });
+    const edit = await app.inject({ method: 'PATCH', url: '/api/sites/1', payload: { scope: 'ordinary', platform } });
     expect(create.statusCode).toBe(400);
     expect(edit.statusCode).toBe(400);
     expect(await db.select().from(schema.sites).all()).toMatchObject([site]);
@@ -70,7 +70,7 @@ describe('平台写入和订阅宿主边界', () => {
       ['gemini', 'https://generativelanguage.googleapis.com', null, ['apikey']],
     ] as const;
     for (const [platform, url] of sites) await db.insert(s.sites).values({ name: platform, platform, url }).run();
-    const reply = await app.inject({ method: 'GET', url: '/api/sites?view=management' });
+    const reply = await app.inject({ method: 'GET', url: '/api/sites' });
     expect(reply.statusCode).toBe(200);
     for (const [platform, url, oauthProvider, connectionModes] of sites) {
       expect(reply.json()).toContainEqual(expect.objectContaining({ platform, url, oauthProvider, connectionModes }));
@@ -88,11 +88,11 @@ describe('平台写入和订阅宿主边界', () => {
       { siteId: 21, username: 'active', oauthProvider: 'claude', accessToken: 'sample', status: 'active' },
     ]).run();
     const restore = () => app.inject({
-      method: 'PUT', url: '/api/sites/21?view=management&scope=oauth', payload: { status: 'active' },
+      method: 'PATCH', url: '/api/sites/21', payload: { scope: 'oauth', status: 'active' },
     });
     for (const response of [await restore(), await restore()]) {
       expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ success: true, id: 21 });
+      expect(response.json()).toEqual({ status: 'active', id: 21 });
     }
     expect(await db.select().from(s.sites).where(eq(s.sites.id, 21)).get()).toMatchObject({ status: 'active' });
     const accounts = await db.select({ status: s.accounts.status }).from(s.accounts).orderBy(s.accounts.id).all();
@@ -110,13 +110,13 @@ describe('平台写入和订阅宿主边界', () => {
       { id: 25, name: 'Antigravity', platform: 'antigravity', url: 'https://cloudcode-pa.googleapis.com', status: 'disabled' },
     ]).run();
     const restore = (id: number, payload: Record<string, unknown> = { status: 'active' }) => app.inject({
-      method: 'PUT', url: `/api/sites/${id}?view=management&scope=oauth`, payload,
+      method: 'PATCH', url: `/api/sites/${id}`, payload: { scope: 'oauth', ...payload },
     });
     for (const payload of [{}, { status: 'disabled' }, { status: 'active', name: 'renamed' }, { status: 'active', extra: 1 }]) {
       expect((await restore(22, payload)).statusCode).toBe(400);
     }
     const invalidScope = await app.inject({
-      method: 'PUT', url: '/api/sites/22?scope=oauth&scope=ordinary', payload: { status: 'active' },
+      method: 'PATCH', url: '/api/sites/22?scope=oauth&scope=ordinary', payload: { scope: 'ordinary', status: 'active' },
     });
     expect(invalidScope.statusCode).toBe(400);
     expect((await restore(23)).statusCode).toBe(409);
@@ -139,24 +139,23 @@ describe('平台写入和订阅宿主边界', () => {
       { siteId: 1, username: 'ordinary', accessToken: '', apiToken: 'sample' },
       { siteId: 1, username: 'subscription', oauthProvider: 'claude', accessToken: 'sample' },
     ]).run();
-    const view = await app.inject({ method: 'GET', url: '/api/sites/1?view=management' });
+    const view = await app.inject({ method: 'GET', url: '/api/sites/1' });
     expect(view.json()).toMatchObject({ accountCount: 2, oauthAccountCount: 1 });
     const sites = await app.inject({ method: 'GET', url: '/api/sites' });
     expect(sites.json()).toContainEqual(expect.objectContaining({ id: 1, oauthAccountCount: 1 }));
-    const update = await app.inject({ method: 'PUT', url: '/api/sites/1?scope=ordinary', payload: { status: 'disabled' } });
-    const remove = await app.inject({ method: 'DELETE', url: '/api/sites/1?scope=ordinary' });
-    const models = await app.inject({ method: 'PUT', url: '/api/sites/1/disabled-models?scope=ordinary', payload: { models: ['a'] } });
-    const probe = await app.inject({ method: 'POST', url: '/api/sites/1/probe-now?scope=ordinary', payload: {} });
-    const sse = await app.inject({ method: 'GET', url: '/api/sites/1/probe-stream?scope=all&siteScope=ordinary' });
+    const update = await app.inject({ method: 'PATCH', url: '/api/sites/1', payload: { scope: 'ordinary', status: 'disabled' } });
+    const remove = await app.inject({ method: 'POST', url: '/api/trpc/sites.remove', payload: { id: 1 } });
+    const models = await app.inject({ method: 'POST', url: '/api/trpc/sites.replaceDisabledModels', payload: { siteId: 1, scope: 'ordinary', models: ['a'] } });
+    const payload = { scope: 'all', siteScope: 'ordinary' };
+    const probe = await app.inject({ method: 'POST', url: '/api/sites/1/probes', payload });
+    const sse = await app.inject({ method: 'POST', url: '/api/sites/1/probes/stream', payload });
     for (const response of [update, remove, models, probe, sse]) expect(response.statusCode).toBe(409);
     expect(sse.headers['content-type']).toMatch(/application\/json/);
-    expect((await app.inject('/api/sites/1/probe-stream?scope=ordinary')).statusCode).toBe(400);
-    expect((await app.inject('/api/sites/1/probe-stream?siteScope=ordinary&siteScope=other')).statusCode).toBe(400);
-    const ordinary = await app.inject('/api/sites/2/probe-stream?siteScope=ordinary&scope=single');
-    expect(ordinary.headers['content-type']).toMatch(/text\/event-stream/);
-    expect(ordinary.body).toContain('event: complete');
-    const batch = await app.inject({ method: 'POST', url: '/api/sites/batch?scope=ordinary', payload: { ids: [1, 2], action: 'disable' } });
-    expect(batch.json()).toMatchObject({ successIds: [2], failedItems: [{ id: 1 }] });
+    const ordinary = await app.inject({ method: 'POST', url: '/api/sites/2/probes/stream', payload });
+    expect(ordinary.statusCode).toBe(422);
+    expect(ordinary.headers['content-type']).toMatch(/application\/json/);
+    const batch = await app.inject({ method: 'POST', url: '/api/trpc/sites.batch', payload: { scope: 'ordinary', ids: [1, 2], action: 'disable' } });
+    expect(batch.json().result.data.items).toMatchObject([{ id: 1, write: 'failed' }, { id: 2, write: 'updated' }]);
     expect(await db.select().from(s.sites).where(eq(s.sites.id, 1)).get()).toMatchObject({ status: 'active' });
     expect(await db.select().from(s.accounts).all()).toMatchObject([{ status: 'active' }, { status: 'active' }]);
   });

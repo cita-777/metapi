@@ -22,9 +22,9 @@ describe('accounts add requires token verification success', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -55,16 +55,14 @@ describe('accounts add requires token verification success', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/accounts',
-      payload: {
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'invalid-token',
       },
     });
 
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-    });
+    expect(response.statusCode).toBe(422);
+    expect(response.json().code).toMatch(/VERIFICATION_REQUIRED|invalid-access-token/);
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
   });
 
@@ -80,17 +78,14 @@ describe('accounts add requires token verification success', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/accounts',
-      payload: {
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'invalid-token',
       },
     });
 
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '无权进行此操作，access token 无效，请在中转站重新生成系统访问令牌后重新绑定账号',
-    });
+    expect(response.statusCode).toBe(422);
+    expect(response.json().code).toMatch(/VERIFICATION_REQUIRED|invalid-access-token/);
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
   });
 
@@ -109,16 +104,15 @@ describe('accounts add requires token verification success', () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/accounts',
-      payload: {
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'sk-valid-key',
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as { tokenType?: string; apiTokenFound?: boolean };
-    expect(body.tokenType).toBe('apikey');
-    expect(body.apiTokenFound).toBe(true);
+    expect(response.statusCode).toBe(201);
+    expect(response.json().accountId).toBeGreaterThan(0);
+    expect(response.body).not.toContain('sk-valid-key');
 
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toHaveLength(1);

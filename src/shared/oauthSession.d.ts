@@ -11,7 +11,8 @@ export type OAuthSessionSnapshot = {
   | { status: 'pending' }
   | { status: 'prepared' }
   | { status: 'success'; accountId: number; siteId: number; identityRevision: number }
-  | { status: 'error'; code: 'identity_conflict' | 'authorization_failed' }
+  | { status: 'error'; code: 'identity_conflict' | 'authorization_failed';
+      recovery?: { accountId: number; identityRevision: number; created: boolean; sessionInvalid: boolean } }
 );
 export type OAuthSessionEvent = { type: 'snapshot'; session: OAuthSessionSnapshot } | { type: 'not_found' };
 export type OAuthSessionSubscription = { sessionId: string; afterRevision?: number };

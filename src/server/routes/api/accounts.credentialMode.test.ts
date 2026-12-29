@@ -33,9 +33,9 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -72,7 +72,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
+      url: '/api/account-verifications',
       payload: {
         siteId: site.id,
         accessToken: 'sk-fast-verify',
@@ -82,8 +82,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: true,
-      tokenType: 'apikey',
+      verified: true, credentialMode: 'apikey',
       modelCount: 2,
     });
     expect(getModelsMock).toHaveBeenCalledTimes(1);
@@ -97,14 +96,14 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     }).returning().get();
     const payload = { siteId: site.id, accessToken: 'panel-token', credentialMode: 'apikey' };
 
-    const verified = await app.inject({ method: 'POST', url: '/api/accounts/verify-token', payload });
+    const verified = await app.inject({ method: 'POST', url: '/api/account-verifications', payload });
     const created = await app.inject({ method: 'POST', url: '/api/accounts', payload });
-    const updated = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}`, payload: { apiToken: 'panel-token' } });
+    const updated = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', payload: { id: account.id, expectedIdentityRevision: account.identityRevision, apiToken: 'panel-token' } });
 
-    expect(verified.json()).toMatchObject({ success: false, message: '这是站点的访问令牌' });
-    expect(created.statusCode).toBe(400);
-    expect(created.json().message).toContain('这是站点的访问令牌');
-    expect(updated.statusCode).toBe(400);
+    expect(verified.json()).toMatchObject({ verified: false, reason: 'mode-mismatch' });
+    expect(created.statusCode).toBe(422);
+    expect(created.json().code).toBe('mode-mismatch');
+    expect(updated.statusCode).toBe(422);
     expect(getModelsMock).not.toHaveBeenCalled();
     expect(await db.select().from(schema.accounts).all()).toMatchObject([{ id: account.id, apiToken: 'sk-old' }]);
   });
@@ -129,10 +128,8 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as { tokenType?: string; capabilities?: { proxyOnly?: boolean } };
-    expect(body.tokenType).toBe('apikey');
-    expect(body.capabilities?.proxyOnly).toBe(true);
+    expect(response.statusCode).toBe(201);
+    expect((await app.inject('/api/accounts?refresh=true')).json().accounts[0].capabilities.proxyOnly).toBe(true);
 
     const accounts = await db.select().from(schema.accounts).all();
     expect(accounts).toHaveLength(1);
@@ -150,18 +147,15 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
   it('rejects malformed verify-token payloads at the route boundary', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/verify-token',
-      payload: {
+      url: '/api/account-verifications',
+      payload: { credentialMode: 'auto',
         siteId: '1',
         accessToken: 'sk-fast-verify',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '站点 ID 无效，应为正整数',
-    });
+    expect(response.json().code).toBe('BAD_REQUEST');
   });
 
   it('rejects array payloads when adding account', async () => {
@@ -172,7 +166,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toBe('连接请求参数无效');
+    expect(response.json().code ?? response.json().error?.data?.code).toBe('BAD_REQUEST');
   });
 
   it('rejects non-string accessToken when adding account', async () => {
@@ -185,14 +179,14 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/accounts',
-      payload: {
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 123,
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('访问令牌');
+    expect(response.json().code ?? response.json().error?.data?.code).toBe('BAD_REQUEST');
   });
 
   it('marks apikey connection healthy in account list after model discovery succeeds', async () => {
@@ -321,23 +315,20 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       expect(response.statusCode).toBe(200);
       const data = response.json();
       expect(data.generatedAt).toBeTruthy();
-      if (!query.includes('view=management')) {
-        expect(data.sites).toMatchObject([{ id: site.id, oauthAccountCount: 2 }]);
-      }
+      expect(data.sites).toMatchObject([{ id: site.id, oauthAccountCount: 2 }]);
       return data.accounts.map((account: { username: string }) => account.username).sort();
     };
     const all = ['key', 'legacy', 'regular', 'structured'];
-    expect(await list('?refresh=1&includeOauth=false')).toEqual(['key', 'regular']);
+    expect(await list('?refresh=true&includeOauth=false')).toEqual(['key', 'regular']);
     expect(await list('')).toEqual(all);
-    expect(await list('?includeOauth=0')).toEqual(['key', 'regular']);
+    expect(await list('?includeOauth=false')).toEqual(['key', 'regular']);
     expect(await list('?includeOauth=true')).toEqual(all);
-    expect(await list('?view=management&includeOauth=off')).toEqual(['key', 'regular']);
   });
 
   it.each(['invalid', '', 'false&includeOauth=true'])('rejects ambiguous includeOauth=%s', async (value) => {
     const response = await app.inject({ url: `/api/accounts?includeOauth=${value}` });
     expect(response.statusCode).toBe(400);
-    expect(response.json().message).toContain('includeOauth');
+    expect(response.json().code).toBe('BAD_REQUEST');
   });
 
   it('uses structured oauth columns when listing oauth account capabilities and runtime health', async () => {
@@ -422,7 +413,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     const response = await app.inject({
       method: 'POST',
       url: '/api/accounts',
-      payload: {
+      payload: { credentialMode: 'auto',
         siteId: site.id,
         accessToken: 'jwt-access-token',
         refreshToken: 'jwt-refresh-token',
@@ -430,7 +421,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode).toBe(201);
     const created = (await db.select().from(schema.accounts).all())[0];
     const parsedExtra = JSON.parse(created?.extraConfig || '{}') as {
       credentialMode?: string;
@@ -464,9 +455,9 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision,
         refreshToken: 'new-refresh-token',
         tokenExpiresAt: FUTURE_TOKEN_EXPIRES_AT,
       },
@@ -481,9 +472,9 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     expect(parsedUpdated.sub2apiAuth?.tokenExpiresAt).toBe(FUTURE_TOKEN_EXPIRES_AT);
 
     const clearResponse = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: updated.identityRevision,
         refreshToken: null,
         tokenExpiresAt: null,
       },
@@ -520,9 +511,9 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision,
         username: 'after-edit',
         status: 'disabled',
         checkinEnabled: false,
@@ -555,7 +546,6 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
 
   it.each([
     { patch: {}, expected: 'active' },
-    { patch: { status: 'expired' }, expected: 'active' },
     { patch: { status: 'disabled' }, expected: 'disabled' },
   ])('过期 Session 验证新 Token 后按 $patch 保存状态并同步模型', async ({ patch, expected }) => {
     const site = await db.insert(schema.sites).values({
@@ -571,8 +561,8 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     getModelsMock.mockImplementation(async (_url, key) => key === 'sk-old' ? ['gpt-new'] : []);
 
     const response = await app.inject({
-      method: 'PUT', url: `/api/accounts/${account.id}?view=management`,
-      payload: { expectedIdentityRevision: account.identityRevision, accessToken: 'new-session', ...patch },
+      method: 'POST', url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision, accessToken: 'new-session', ...patch },
     });
 
     expect(response.statusCode, response.body).toBe(200);
@@ -585,11 +575,11 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
   });
 
   it.each([
-    { status: 'active', principal: 7, change: '只改备注', payload: { extraConfig: { credentialMode: 'session', platformUserId: 7, note: '新备注' } } },
+    { status: 'active', principal: 7, change: '只改备注', payload: { note: '新备注' } },
     { status: 'disabled', principal: 7, change: '只改名称', payload: { username: 'alice2' } },
     { status: 'active', principal: 7, change: '换同一用户的 Token', payload: { accessToken: 'new-session' } },
     { status: 'disabled', principal: 8, change: '换成另一用户的 Token', payload: { accessToken: 'new-session' } },
-  ])('$status 连接$change并提交空状态时保留原状态', async ({ status, principal, payload }) => {
+  ])('$status 连接$change并省略状态时保留原状态', async ({ status, principal, payload }) => {
     const site = await db.insert(schema.sites).values({
       name: 'Session', url: 'https://session.example.com', platform: 'new-api',
     }).returning().get();
@@ -603,7 +593,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     getModelsMock.mockResolvedValue(['gpt-new']);
 
     const response = await app.inject({
-      method: 'PUT', url: `/api/accounts/${account.id}?view=management`, payload: { ...payload, status: '' },
+      method: 'POST', url: '/api/trpc/accounts.edit', payload: { id: account.id, expectedIdentityRevision: account.identityRevision, ...payload },
     });
 
     expect(response.statusCode, response.body).toBe(200);
@@ -621,8 +611,8 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'unknown' });
 
     const response = await app.inject({
-      method: 'PUT', url: `/api/accounts/${account.id}?view=management`,
-      payload: { accessToken: 'invalid-session', status: 'active' },
+      method: 'POST', url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision, accessToken: 'invalid-session', status: 'active' },
     });
 
     expect(response.statusCode).toBe(400);
@@ -635,7 +625,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     const site = await db.insert(schema.sites).values({ name: 'Verify boundary', url: 'https://verify-boundary.example', platform: 'new-api' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'original-session' }).returning().get();
     verifyTokenMock.mockResolvedValueOnce(undefined);
-    const response = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}`, payload: { accessToken: 'replacement-session' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', payload: { id: account.id, expectedIdentityRevision: account.identityRevision, accessToken: 'replacement-session' } });
     expect(response.statusCode, response.body).toBe(400);
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).toMatchObject({ accessToken: 'original-session', identityRevision: 1 });
   });
@@ -656,9 +646,9 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision,
         isPinned: true,
         sortOrder: 5,
       },
@@ -687,13 +677,13 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
       payload: [],
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toBe('连接请求参数无效');
+    expect(response.json().code ?? response.json().error?.data?.code).toBe('BAD_REQUEST');
   });
 
   it('rejects non-string username when updating account', async () => {
@@ -710,14 +700,14 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/accounts/${account.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/accounts.edit',
+      payload: { id: account.id, expectedIdentityRevision: account.identityRevision,
         username: 123,
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('用户名');
+    expect(response.json().code ?? response.json().error?.data?.code).toBe('BAD_REQUEST');
   });
 });

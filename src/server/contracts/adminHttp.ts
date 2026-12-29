@@ -11,11 +11,11 @@ export type AdminHttpOperation = {
   params?: z.ZodObject;
   query?: z.ZodObject;
   body?: z.ZodType;
-  responses: Record<number, { description: string; schema: z.ZodType | null }>;
+  responses: Record<number, { description: string; schema: z.ZodType | null; stream?: true }>;
 };
 
 const authError = z.strictObject({ error: z.string() });
-const requestError = z.strictObject({ code: z.string(), message: z.string() });
+export const requestError = z.strictObject({ code: z.string(), message: z.string() });
 const commonResponses = {
   400: { description: '请求参数无效', schema: requestError },
   401: { description: '缺少管理员凭据', schema: authError },
@@ -74,6 +74,7 @@ export function validateAdminOperations(operations: readonly AdminHttpOperation[
     for (const [status, response] of Object.entries(op.responses)) {
       if (Object.hasOwn(commonResponses, status)) throw new Error(`禁止覆盖公共错误响应 ${status} ${op.operationId}`);
       if (!/^[2-5]\d\d$/.test(status)) throw new Error(`无效的响应状态码 ${status} ${op.operationId}`);
+      if (response.stream && (!response.schema || status !== '200')) throw new Error('流式响应需要 200 和事件声明');
       if (['204', '205', '304'].includes(status) && response.schema !== null) {
         throw new Error(`${status} 响应禁止声明正文 ${op.operationId}`);
       }

@@ -1,9 +1,9 @@
-import { z } from 'zod';
-import { siteProbeDetailSchema, siteProbeResultSchema, type SiteProbeDetail } from './operationsContracts.js';
+import { adminAccountSchemas, siteProbeEventSchema } from '../../shared/adminAccountSchemas.js';
+import type { SiteProbeDetail } from './operationsContracts.js';
 
 const incomplete = '未收到测试结果，请先核对禁用模型';
 const knownFailures = new Set([
-  '站点不存在', '站点 ID 无效', '站点请求参数无效', '连接 ID 无效',
+  '站点已禁用', '指定的模型不在可用列表中', '站点不存在', '站点 ID 无效', '站点请求参数无效', '连接 ID 无效',
   '该站点没有可用的活跃账号', '该站点暂无已发现模型，请先刷新模型列表',
   '站点还有订阅账号，无法从普通连接页面更改整站设置', '演示模式只读，未保存任何修改',
 ]);
@@ -30,53 +30,47 @@ function safeDetail(detail: SiteProbeDetail) {
   return detail.reason ? { ...detail, reason: probeFailure(detail.reason) } : detail;
 }
 
-export function readProbeResult(value: unknown) {
-  const result = siteProbeResultSchema.parse(value);
-  if (!result.success) return { success: false, error: probeMessage(result.error), details: [] };
-  const details = result.details.map(safeDetail);
-  const unsupported = details.filter(({ status }) => status === 'unsupported' || status === 'inconclusive');
-  if (result.error || (result.probed !== undefined && result.probed !== details.length)
-    || (result.unsupported !== undefined && result.unsupported !== unsupported.length)) throw new Error(incomplete);
-  return { success: true, details };
+type Scope = 'single' | 'all';
+
+export function readProbeResult(value: unknown, scope: Scope) {
+  const result = adminAccountSchemas.probeSite.response.parse(value);
+  if (result.scope !== scope || !result.probed || (scope === 'single' && result.probed !== 1)) throw new Error(incomplete);
+  return { ...result, details: result.details.map(safeDetail) };
 }
 
-const startSchema = z.object({
-  modelsCount: z.number().int().positive(),
-  modelsToProbe: z.array(z.string()).optional(),
-});
-
-/** 并发探测按完成时间上报，回执按原顺序排列。只有逐项对应才允许据此恢复模型。 */
-export function siteProbeStream(onProgress: (tested: number, total: number, detail?: SiteProbeDetail) => void) {
-  let total: number | undefined;
+/** 逐项核对进度和汇总。只有收到完整的终态，才允许据此恢复模型。 */
+export function siteProbeStream(scope: Scope, onProgress: (tested: number, total: number, detail?: SiteProbeDetail) => void) {
   let expected: Set<string> | undefined;
   const received = new Map<string, SiteProbeDetail>();
+  const disabled = new Set<string>();
   let result: ReturnType<typeof readProbeResult> | undefined;
   const accept = (event: string, data: string) => {
-    if (result || event === 'error') throw new Error(incomplete);
-    if (event === 'start') {
-      if (total !== undefined) throw new Error(incomplete);
-      const { modelsCount, modelsToProbe } = startSchema.parse(JSON.parse(data));
-      if (modelsToProbe) {
-        expected = new Set(modelsToProbe);
-        if (expected.size !== modelsCount || modelsToProbe.length !== modelsCount) throw new Error(incomplete);
-      }
-      total = modelsCount;
-      onProgress(0, total);
-    } else if (event === 'model') {
-      const detail = safeDetail(siteProbeDetailSchema.parse(JSON.parse(data)));
-      if (total === undefined || received.size >= total || received.has(detail.modelName)
-        || (expected && !expected.has(detail.modelName))) throw new Error(incomplete);
+    const frame = siteProbeEventSchema.parse(JSON.parse(data));
+    if (result || frame.type !== event || frame.type === 'error') throw new Error(incomplete);
+    if (frame.type === 'start') {
+      if (expected || frame.scope !== scope || !frame.modelsCount) throw new Error(incomplete);
+      expected = new Set(frame.modelsToProbe);
+      if (expected.size !== frame.modelsCount || frame.modelsToProbe.length !== frame.modelsCount) throw new Error(incomplete);
+      onProgress(0, expected.size);
+      return;
+    }
+    if (!expected) throw new Error(incomplete);
+    if (frame.type === 'model') {
+      const { type: _type, latencyExceeded: _exceeded, ...raw } = frame;
+      if (received.has(raw.modelName) || !expected.has(raw.modelName)) throw new Error(incomplete);
+      const detail = safeDetail(raw);
       received.set(detail.modelName, detail);
-      onProgress(received.size, total, detail);
-    } else if (event === 'complete') {
-      result = readProbeResult(JSON.parse(data));
-      // 站点不可用等业务失败可在 start 前返回。
-      if (!result.success) return;
-      if (received.size !== total || result.details.length !== total) throw new Error(incomplete);
+      onProgress(received.size, expected.size, detail);
+    } else if (frame.type === 'action') {
+      const status = received.get(frame.modelName)?.status;
+      if ((status !== 'unsupported' && status !== 'inconclusive') || disabled.has(frame.modelName)) throw new Error(incomplete);
+      disabled.add(frame.modelName);
+    } else {
+      result = readProbeResult(frame.result, scope);
+      if (received.size !== expected.size || result.probed !== expected.size || disabled.size !== result.unsupported) throw new Error(incomplete);
       for (const detail of result.details) {
         const progress = received.get(detail.modelName);
         if (!progress || progress.status !== detail.status || progress.latencyMs !== detail.latencyMs) throw new Error(incomplete);
-        received.delete(detail.modelName);
       }
     }
   };

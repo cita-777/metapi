@@ -19,7 +19,7 @@ const gateway = site({ name: 'OpenRouter', platform: 'openrouter', connectionMod
 const notice = '保存后会在你的 OpenRouter 账号中新建一个模型 Key';
 
 async function openSiteEditor() {
-  server.on({ 'GET /api/sites': [], 'GET /api/accounts': { accounts: [] }, 'GET /api/sites/checkin-presets': [] });
+  server.on({ 'GET /api/sites': [], 'GET /api/accounts': { accounts: [] }, 'GET /api/checkin-presets': [] });
   renderPage(<SitesPage />, { path: '/sites?create=1' });
   await screen.findByRole('dialog', { name: '添加站点' });
   return screen.getByLabelText<HTMLInputElement>('站点地址');
@@ -69,11 +69,11 @@ it('切换平台可以替换预设地址，切离 OpenRouter 时清除自动填�
 it.each(['常用服务', '平台类型'])('通过%s选择 OpenRouter 后不提交上一平台的签到地址和预设', async (field) => {
   await openSiteEditor();
   server.on({
-    'GET /api/sites/checkin-presets': [{ id: 'example', label: '示例面板', platform: 'new-api', automationMode: 'automatic' }],
+    'GET /api/checkin-presets': [{ id: 'example', label: '示例面板', platform: 'new-api', automationMode: 'automatic', rewardKind: 'balance' }],
     'POST /api/sites': ({ body }: { body: { externalCheckinUrl?: string; checkinPreset?: string } }) => {
       if (body.externalCheckinUrl || body.checkinPreset === 'example') return reply(400, { message: '签到配置无效' });
       server.on({ 'GET /api/sites': [gateway] });
-      return { success: true, id: gateway.id };
+      return reply(201, { id: gateway.id, checkinPreset: 'auto', initializationPresetId: null });
     },
   });
   fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
@@ -88,13 +88,13 @@ it.each(['常用服务', '平台类型'])('通过%s选择 OpenRouter 后不提�
 });
 
 it('编辑 OpenRouter 时能清除历史签到地址，不显示签到方式', async () => {
-  server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/sites/:id/disabled-models': { models: [] } });
+  server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] } });
   const old = 'https://legacy.example.test';
   server.on({
     'GET /api/sites': [{ ...gateway, externalCheckinUrl: old }],
     'GET /api/accounts': { accounts: [] },
-    'PUT /api/sites/:id': ({ body }: { body: { externalCheckinUrl?: string } }) => body.externalCheckinUrl === ''
-      ? { success: true, id: gateway.id }
+    'PATCH /api/sites/:id': ({ body }: { body: { externalCheckinUrl?: string } }) => body.externalCheckinUrl === null
+      ? { status: 'active', id: gateway.id }
       : reply(400, { message: '仍有旧签到地址' }),
   });
   renderPage(<SitesPage />, { path: '/sites?edit=1' });
@@ -135,7 +135,7 @@ it.each([true, false])('管理 Key 表单说明远端操作，自动创建为 %s
   server.on({
     'GET /api/sites': [gateway],
     'GET /api/accounts': { accounts: [] },
-    'POST /api/accounts': { success: true, id: 2, identityRevision: 1 },
+    'POST /api/accounts': { status: 'active', accountId: 2, identityRevision: 1, initialization: { status: 'completed' } },
   });
   renderPage(<SitesPage />, { path: '/sites?connect=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
@@ -226,7 +226,7 @@ it.each([false, true])('自动建 Key 后重建失败时提示刷新模型并保
   server.on({
     'GET /api/sites': [gateway],
     'GET /api/accounts': { accounts: [] },
-    'POST /api/accounts': { success: true, id: 2, identityRevision: 1, ...(queued ? { queued, jobId: 'init-2' } : result) },
+    'POST /api/accounts': { status: 'active', accountId: 2, identityRevision: 1, initialization: queued ? { status: 'queued', taskId: 'init-2', reused: false } : { status: 'failed', failedSteps: ['routes'] } },
     'GET /api/trpc/tasks.watch': taskReply('init-2', { result }),
   });
   renderPage(<SitesPage />, { path: '/sites?connect=1' });
@@ -234,7 +234,7 @@ it.each([false, true])('自动建 Key 后重建失败时提示刷新模型并保
   fireEvent.click(dialog.getByRole('button', { name: '管理 Key' }));
   fireEvent.change(dialog.getByLabelText('管理 Key'), { target: { value: 'example-management' } });
   fireEvent.click(dialog.getByRole('button', { name: '添加连接' }));
-  expect((await dialog.findByRole('alert')).textContent).toContain(warning);
+  expect((await dialog.findByRole('alert')).textContent).toContain(queued ? warning : '资源已保存，路由重建失败');
   expect(screen.queryByText(/^连接已添加/)).toBeNull();
   expect(dialog.queryByRole('button', { name: '添加连接' })).toBeNull();
   expect(dialog.queryByRole('switch', { name: '自动创建模型 Key' })).toBeNull();

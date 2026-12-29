@@ -1,3 +1,5 @@
+import { getSiteConnectionModes } from '../../../../shared/siteConnectionModes.js';
+import type { AdminHttpOperations } from '../../../../shared/generated/adminHttp.js';
 import type { ManagementAccount, ManagementSite, ManagementToken } from '../../../../shared/managementResources';
 import type { ManagedRouteChannel, MarketplaceModel, OAuthConnectionInfo, OAuthConnectionsResponse, OAuthProvidersResponse } from '../../../api';
 import type { DemoClock } from './clock';
@@ -27,7 +29,8 @@ export function demoSite(site: ManagementSite): ManagementSite {
   const { platform, oauthProvider } = profileOf(site.id);
   return {
     ...site, platform, oauthProvider, oauthAccountCount: oauthProvider ? 1 : 0,
-    totalBalance: balanceOf(site.id, site.totalBalance) ?? 0,
+    connectionModes: getSiteConnectionModes(platform, Boolean(oauthProvider)),
+    totalBalanceUsd: balanceOf(site.id, site.totalBalanceUsd),
   };
 }
 
@@ -184,11 +187,11 @@ export const oauthProviders: OAuthProvidersResponse = {
   ],
 };
 
-type ManagementOAuthConnection = Omit<OAuthConnectionInfo, 'proxyUrl'> & { hasProxy: boolean };
+type ManagementOAuthConnection = OAuthConnectionInfo;
 
 function oauthQuota(providerId: string, clock: DemoClock): NonNullable<OAuthConnectionInfo['quota']> {
   const lastSyncAt = clock.iso(clock.now - 9 * 60_000);
-  const none = { supported: false, message: '该提供商不返回额度' };
+  const none = { supported: false };
   if (providerId === 'codex') {
     return {
       status: 'supported', source: 'reverse_engineered', lastSyncAt,
@@ -200,10 +203,9 @@ function oauthQuota(providerId: string, clock: DemoClock): NonNullable<OAuthConn
     };
   }
   if (providerId === 'claude') {
-    const lastError = '额度查询失败：模拟上游超时';
-    return { status: 'error', source: 'official', lastSyncAt, lastError, providerMessage: lastError, windows: { fiveHour: none, sevenDay: none } };
+    return { status: 'error', source: 'official', lastSyncAt, windows: { fiveHour: none, sevenDay: none } };
   }
-  return { status: 'unsupported', source: 'official', providerMessage: none.message, windows: { fiveHour: none, sevenDay: none } };
+  return { status: 'unsupported', source: 'official', windows: { fiveHour: none, sevenDay: none } };
 }
 
 export function oauthConnections(
@@ -218,22 +220,22 @@ export function oauthConnections(
     return {
       accountId: account.id, siteId: account.siteId, provider: providerId, username: connectionName(account.id),
       email: `demo-${account.id}@oauth.invalid`, accountKey: `demo-account-${account.id}`,
-      planType: providerId === 'codex' ? 'plus' : null,
-      projectId: null,
+      planType: providerId === 'codex' ? 'plus' : undefined,
+      accountStatus: account.status === 'disabled' || account.status === 'expired' ? account.status : 'active', identityRevision: account.identityRevision,
       modelCount: names.length, modelsPreview: names.slice(0, 10), status: 'healthy', quota: oauthQuota(providerId, clock),
       // 每条路由给它的每个连接各一条通道。
-      routeChannelCount: names.length, lastModelSyncAt: clock.iso(clock.now - 2 * 3_600_000), lastModelSyncError: null,
-      useSystemProxy: false, hasProxy: false, routeUnit: null, routeParticipation: null, site: { id, name, url, platform },
+      routeChannelCount: names.length, lastModelSyncAt: clock.iso(clock.now - 2 * 3_600_000), modelSyncFailed: false,
+      useSystemProxy: false, hasProxy: false, routeUnit: null, site: { id, name, url, platform, status: account.site.status === 'disabled' ? 'disabled' : 'active' },
     };
   }).sort((left, right) => right.accountId - left.accountId);
 }
 
-export function listOauthConnections(connections: readonly ManagementOAuthConnection[], params: URLSearchParams): OAuthConnectionsResponse {
-  const limit = Math.max(1, Math.min(200, Math.trunc(Number(params.get('limit') ?? 50)) || 50));
-  const offset = Math.max(0, Math.trunc(Number(params.get('offset') ?? 0)) || 0);
-  const accountId = params.get('accountId');
-  const siteId = params.get('siteId');
-  const scope = siteId ? connections.filter((item) => item.siteId === Number(siteId)) : connections;
-  const matched = accountId ? scope.filter((item) => item.accountId === Number(accountId)) : scope;
-  return { items: matched.slice(offset, offset + limit), total: scope.length, limit, offset };
+export function listOauthConnections(
+  connections: readonly ManagementOAuthConnection[],
+  { limit = 50, offset = 0, beforeId, accountId, siteId }: AdminHttpOperations['listOAuthConnections']['input']['query'],
+): OAuthConnectionsResponse {
+  const matched = connections.filter(item => (!siteId || item.siteId === siteId) && (!accountId || item.accountId === accountId));
+  if (beforeId) offset = 0;
+  const page = beforeId ? matched.filter(item => item.accountId < beforeId) : matched;
+  return { items: page.slice(offset, offset + limit), total: matched.length, limit, offset };
 }

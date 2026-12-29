@@ -1,9 +1,17 @@
+import { oauthSessionNotFoundMessage } from '../shared/oauthRecovery.js';
+import { oauthCommands, oauthOperations } from '../shared/oauthOperations.js';
+import { oauthSessionEventSchema, oauthSessionIdSchema, type OAuthSessionSnapshot } from '../shared/oauthSession.js';
+import {
+  accountOperations, accountIdSchema, accountModelsSchema, identityResultSchema, coverageResultSchema,
+  editResultSchema, loginResultSchema, healthResultSchema, balanceResultSchema, balanceConversionsSchema,
+} from '../shared/accountOperations.js';
 import { createTRPCClient, httpLink, isTRPCClientError, type TRPCClient } from '@trpc/client';
 import type { AppRouter } from '../server/trpc/router.js';
+import { resolveOfficialBalanceProvider } from '../shared/officialBalance.js';
 import { routeDefaultsSchema } from '../shared/routeDefaults.js';
 import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
 import { probeMessage, readProbeResult, siteProbeStream } from './domain/siteProbe.js';
-import { createTaskWatcher, TaskUnverifiedError } from './domain/taskSubscription.js';
+import { reconnectDelay, createTaskWatcher, TaskUnverifiedError } from './domain/taskSubscription.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { isRecord } from './valueHelpers.js';
@@ -16,14 +24,16 @@ import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsight
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 import type { ProtocolRoutingMode } from '../shared/tokenRouteContract';
 import type { z } from 'zod';
-import { parseBatchResult, type BatchResult } from '../shared/batchWrite.js';
+import { batchOutcomeSchema, parseBatchResult, runIdBatches, type BatchOutcome, type BatchResult } from '../shared/batchWrite.js';
 import * as routing from '../shared/routingManagement.js';
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 import type { ModelsMarketplaceResponse } from '../shared/modelsMarketplace';
 export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, ModelPricingSource } from '../shared/modelsMarketplace';
-import type { OpenRouterKeyAction, OpenRouterKeyResult, OpenRouterKeyScope, ManagementSite, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
-import type { CheckinDetection } from '../shared/checkinDetection.js';
-import { getAuthSession, isCurrentAuthSession, persistAuthSession, type AuthSession } from './authSession.js';
+import type { OpenRouterKeyAction, OpenRouterKeyResult, OpenRouterKeyScope, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
+import type { AdminHttpOperations } from '../shared/generated/adminHttp.js';
+import { adminAccountSchemas } from '../shared/adminAccountSchemas.js';
+import { siteModelsSchema, siteOperations } from '../shared/siteOperations.js';
+import { clearAuthSessionIfCurrent, getAuthSession, isCurrentAuthSession, persistAuthSession, type AuthSession } from './authSession.js';
 import { ApiError, fetchApiResponse, responseError, withApiResponse, type ApiRequestOptions, type RequestOptions } from './apiTransport.js';
 export { ApiError } from './apiTransport.js';
 export type { ApiRequestOptions } from './apiTransport.js';
@@ -146,7 +156,7 @@ async function routeWrite<T extends { result: BatchResult }>(
 }
 
 /** 创建账号或令牌时都只提交一次。断线时无法判断上游是否已创建模型 Key。 */
-function createAccountResource(url: string, data: Record<string, unknown>, options: ApiRequestOptions) {
+function createTokenResource(url: string, data: Record<string, unknown>, options: ApiRequestOptions) {
   const attempt = request(url, { ...options, method: 'POST', body: JSON.stringify(data) });
   if (!data?.creationId) return attempt;
   const uncertain = '可能已创建，请先到 OpenRouter 核对，勿重复提交';
@@ -218,6 +228,93 @@ const watchTask = createTaskWatcher(async (input, session, signal, receive) => {
   }
   await readSse(response, session, signal, receive, '任务事件不完整');
 });
+
+// 正常连接只接收事件。断流后只核实当前会话，绝不重新发起授权、回填或确认。
+async function watchOAuthSession(sessionId: string, options: ApiRequestOptions & {
+  onPrepared?: (snapshot: Extract<OAuthSessionSnapshot, { status: 'prepared' }>) => void;
+} = {}): Promise<OAuthSessionSnapshot> {
+  const auth = getAuthSession();
+  const signal = options.signal ? AbortSignal.any([options.signal, auth.signal]) : auth.signal;
+  const invalid = oauthSessionNotFoundMessage;
+  if (!oauthSessionIdSchema.safeParse(sessionId).success) throw new Error(invalid);
+  let afterRevision = 0;
+  const check = () => {
+    if (signal.aborted || !isCurrentAuthSession(auth)) throw new DOMException('请求已取消', 'AbortError');
+  };
+  // prepared 仍有截止时间。提醒表单可以保存后继续等确认或到期，回填和断线核实走同一条路径。
+  const receive = (next: OAuthSessionSnapshot) => {
+    check();
+    if (next.sessionId !== sessionId || next.revision < afterRevision) return;
+    if (next.revision === afterRevision && next.status !== 'error') return;
+    afterRevision = next.revision;
+    if (next.status === 'pending') return;
+    if (next.status === 'prepared' && options.onPrepared) {
+      options.onPrepared(next);
+      return;
+    }
+    return next;
+  };
+  const delays = [500, 1500, 3000];
+  for (let attempt = 0; ; attempt++) {
+    check();
+    const input = { sessionId, afterRevision } satisfies Parameters<TRPCClient<AppRouter>['oauth']['watch']['subscribe']>[0];
+    const idle = new AbortController();
+    const streamSignal = AbortSignal.any([signal, idle.signal]);
+    let timeout: ReturnType<typeof setTimeout>;
+    const heartbeat = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => idle.abort(), 45_000);
+    };
+    let result: OAuthSessionSnapshot | undefined;
+    let missing = false;
+    heartbeat();
+    try {
+      const response = await fetchApiResponse('/api/trpc/oauth.watch?input=' + encodeURIComponent(JSON.stringify(input)), {
+        method: 'GET', signal: streamSignal, cache: 'no-store', redirect: 'error', headers: { Accept: 'text/event-stream' },
+      });
+      if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+        await response.body?.cancel();
+        throw new Error();
+      }
+      await readSse(response, auth, streamSignal, (event, data) => {
+        heartbeat();
+        if (event === 'connected' || event === 'ping') return false;
+        if (event === 'return') return true;
+        if (event === 'serialized-error') {
+          if ([401, 403].includes(JSON.parse(data)?.data?.httpStatus)) clearAuthSessionIfCurrent(auth);
+          return true;
+        }
+        if (event !== 'message') return true;
+        const parsed = oauthSessionEventSchema.safeParse(JSON.parse(data));
+        if (!parsed.success) return true;
+        if (parsed.data.type === 'not_found') { missing = true; return true; }
+        result = receive(parsed.data.session);
+        return result !== undefined;
+      }, invalid);
+    } catch {
+      check();
+    } finally {
+      clearTimeout(timeout!);
+      idle.abort();
+    }
+    check();
+    if (missing) throw new Error(invalid);
+    if (result) return result;
+    if (attempt >= delays.length) throw new Error('无法确认授权结果，请先刷新连接列表核对');
+    await reconnectDelay(delays[attempt], signal);
+    check();
+    try {
+      const current = await adminRequest('getOAuthSession', { params: { sessionId } }, { signal });
+      check();
+      const terminal = receive(current);
+      if (terminal) return terminal;
+    } catch (error) {
+      check();
+      if (error instanceof ApiError && error.status === 404) throw new Error(invalid);
+      if (error instanceof ApiError && error.status < 500) throw error;
+    }
+  }
+}
 
 function buildQueryString(
   params?: Record<string, string | number | boolean | null | undefined>,
@@ -658,157 +755,13 @@ export type ProxyDebugTracesResponse = {
   items: ProxyDebugTraceListItem[];
 };
 
-export type OAuthProviderInfo = {
-  provider: string;
-  label: string;
-  platform: string;
-  enabled: boolean;
-  loginType: "oauth";
-  requiresProjectId: boolean;
-  supportsDirectAccountRouting: boolean;
-  supportsCloudValidation: boolean;
-  supportsNativeProxy: boolean;
-};
-
-export type OAuthProvidersResponse = {
-  providers: OAuthProviderInfo[];
-  defaults?: {
-    systemProxyConfigured?: boolean;
-  };
-};
-
-export type OAuthRouteUnitStrategy = "round_robin" | "stick_until_unavailable";
-
-export type OAuthRouteUnitSummary = {
-  id?: number;
-  routeUnitId?: number;
-  name: string;
-  strategy: OAuthRouteUnitStrategy;
-  memberCount: number;
-};
-
-export type OAuthRouteParticipation =
-  | {
-      kind: "single";
-    }
-  | ({
-      kind: "route_unit";
-    } & OAuthRouteUnitSummary);
-
-export type OAuthStartInstructions = {
-  redirectUri: string;
-  callbackPort: number;
-  callbackPath: string;
-  manualCallbackDelayMs: number;
-  sshTunnelCommand?: string;
-  sshTunnelKeyCommand?: string;
-};
-
-export type OAuthStartResponse = {
-  provider: string;
-  state: string;
-  authorizationUrl: string;
-  instructions: OAuthStartInstructions;
-};
-
-export type OAuthSessionInfo = {
-  provider: string;
-  state: string;
-  status: "pending" | "prepared" | "success" | "error";
-  accountId?: number;
-  siteId?: number;
-  identityRevision?: number;
-  error?: string;
-};
-
-export type OAuthQuotaWindowInfo = {
-  supported: boolean;
-  limit?: number | null;
-  used?: number | null;
-  remaining?: number | null;
-  resetAt?: string | null;
-  message?: string | null;
-};
-
-export type OAuthQuotaInfo = {
-  status: "supported" | "unsupported" | "error";
-  source: "official" | "reverse_engineered";
-  lastSyncAt?: string | null;
-  lastError?: string | null;
-  providerMessage?: string | null;
-  subscription?: {
-    planType?: string | null;
-    activeStart?: string | null;
-    activeUntil?: string | null;
-  } | null;
-  windows: {
-    fiveHour: OAuthQuotaWindowInfo;
-    sevenDay: OAuthQuotaWindowInfo;
-  };
-  lastLimitResetAt?: string | null;
-};
-
-export type OAuthConnectionInfo = {
-  accountId: number;
-  accountStatus?: string | null;
-  siteId: number;
-  provider: string;
-  username?: string | null;
-  email?: string | null;
-  accountKey?: string | null;
-  planType?: string | null;
-  projectId?: string | null;
-  modelCount: number;
-  modelsPreview: string[];
-  status: "healthy" | "abnormal";
-  quota?: OAuthQuotaInfo | null;
-  routeChannelCount?: number;
-  lastModelSyncAt?: string | null;
-  lastModelSyncError?: string | null;
-  proxyUrl?: string | null;
-  useSystemProxy?: boolean;
-  routeUnit?: OAuthRouteUnitSummary | null;
-  routeParticipation?: OAuthRouteParticipation | null;
-  site?: { id: number; name: string; url: string; platform: string; status?: string } | null;
-};
-
-export type OAuthConnectionsResponse = {
-  items: OAuthConnectionInfo[];
-  total: number;
-  limit: number;
-  offset: number;
-};
-
-export type OAuthQuotaBatchRefreshResponse = {
-  success: boolean;
-  refreshed: number;
-  failed: number;
-  items: Array<{
-    accountId: number;
-    success: boolean;
-    quota?: OAuthQuotaInfo;
-    error?: string;
-  }>;
-};
-
-export type OAuthImportResponse = {
-  success: boolean;
-  imported: number;
-  skipped: number;
-  failed: number;
-  items: Array<{
-    name: string;
-    status: "imported" | "skipped" | "failed";
-    accountId?: number;
-    provider?: string;
-    message?: string;
-  }>;
-};
-
-export type OAuthRouteUnitMutationResponse = {
-  success: boolean;
-  routeUnit?: OAuthRouteUnitSummary;
-};
+export type OAuthProvidersResponse = AdminResponse<'listOAuthProviders'>;
+export type OAuthRouteUnitStrategy = 'round_robin' | 'stick_until_unavailable';
+export type OAuthStartResponse = AdminResponse<'startOAuthSession'>;
+export type OAuthSessionInfo = OAuthSessionSnapshot;
+export type OAuthConnectionsResponse = AdminResponse<'listOAuthConnections'>;
+export type OAuthConnectionInfo = OAuthConnectionsResponse['items'][number];
+type OAuthInput<K extends keyof typeof oauthCommands> = Parameters<TRPCClient<AppRouter>['oauth'][K]['mutate']>[0];
 
 export type DownstreamApiKeyTrendBucket = {
   startUtc: string | null;
@@ -832,13 +785,63 @@ export type DownstreamApiKeyTrendResponse = {
   buckets: DownstreamApiKeyTrendBucket[];
 };
 
-export type SiteCheckinPreset = {
-  id: string;
-  label: string;
-  platform: string;
-  automationMode: string;
-  rewardKind: string;
-};
+type AccountRpc = TRPCClient<AppRouter>['accounts'];
+type AccountInput<K extends Exclude<keyof AccountRpc, 'models'>> = Parameters<AccountRpc[K]['mutate']>[0];
+const adminOperations = { ...siteOperations, ...accountOperations, ...oauthOperations };
+type AdminOperation = Exclude<keyof typeof adminOperations, 'streamSiteProbe' | 'deleteOAuthConnection'>;
+type SiteBody<K extends 'createSite' | 'patchSite' | 'probeSite' | 'streamSiteProbe'> = AdminHttpOperations[K]['input']['body'];
+type AdminResponse<K extends AdminOperation> = AdminHttpOperations[K]['responses'][keyof AdminHttpOperations[K]['responses'] & (200 | 201)];
+type SiteBatchAction = Parameters<TRPCClient<AppRouter>['sites']['batch']['mutate']>[0]['action'];
+export type SiteCheckinPreset = AdminResponse<'listCheckinPresets'>[number];
+
+async function adminRequest<K extends AdminOperation>(
+  name: K, input: AdminHttpOperations[K]['input'], options: ApiRequestOptions,
+): Promise<AdminResponse<K>> {
+  const { path, method } = adminOperations[name];
+  const url = ('params' in input ? Object.entries(input.params).reduce<string>(
+    (current, [key, value]) => current.replace('{' + key + '}', encodeURIComponent(String(value))), path,
+  ) : path) + ('query' in input ? buildQueryString(input.query) : '');
+  return withApiResponse(url, {
+    ...options, method, cache: 'no-store', redirect: 'error',
+    ...('body' in input && { body: JSON.stringify(input.body) }),
+  }, async response => {
+    if (!response.ok) throw await responseError(response);
+    const status = ['createSite', 'createAccount', 'startOAuthSession', 'startOAuthRebind'].includes(name) ? 201 : 200;
+    if (response.status !== status) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+    const parsed = adminAccountSchemas[name].response.safeParse(await response.json());
+    if (!parsed.success || ('params' in input && 'sessionId' in input.params && (!('sessionId' in parsed.data) || parsed.data.sessionId !== input.params.sessionId))
+      || ('params' in input && 'provider' in input.params && (!('provider' in parsed.data) || parsed.data.provider !== input.params.provider))
+      || ('params' in input && 'id' in input.params && (('id' in parsed.data && parsed.data.id !== input.params.id)
+      || ('accountId' in parsed.data && parsed.data.accountId !== input.params.id)))) {
+      throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+    }
+    // operationId 同时索引生成类型和共享的运行时 schema。
+    return parsed.data as AdminResponse<K>;
+  });
+}
+
+async function batchOutcomes(ids: number[], send: (chunk: number[]) => Promise<unknown>, options: ApiRequestOptions) {
+  const outcomes: BatchOutcome[] = [];
+  try {
+    for await (const result of runIdBatches(ids, send, options.signal ?? undefined)) outcomes.push(...result.items);
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    if (!outcomes.length) {
+      if (error instanceof ApiError || (error instanceof Error && error.name === 'AbortError')) throw error;
+      throw new Error('服务端未确认完成');
+    }
+    for (const id of [...new Set(ids)].slice(outcomes.length)) {
+      outcomes.push({ id, write: 'failed', reason: '服务端未确认完成', sync: 'notRequired' });
+    }
+  }
+  return outcomes;
+}
+
+async function siteModels(id: number, options: ApiRequestOptions, call: (client: TRPCClient<AppRouter>) => Promise<unknown>) {
+  const models = parseContract(siteModelsSchema, await requestRpc(options, call), ZOD_RESPONSE_ERROR_MESSAGE);
+  if (models.siteId !== id) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+  return models;
+}
 
 type ManagementTokenReceipt = Pick<ManagementToken, 'id' | 'accountId' | 'revision'> & {
   success: true;
@@ -865,252 +868,146 @@ function parseAuthInfo(value: unknown): AuthInfo {
   return { masked: value.masked };
 }
 
+export async function readAccounts(refresh = false, options: ApiRequestOptions = {}): Promise<ManagementAccountsResponse> {
+  const { accounts, generatedAt } = await api.listAccounts({ refresh: refresh || undefined }, options);
+  return { generatedAt, accounts: accounts.map(({ balanceUsd, balanceUsedUsd, ...account }) =>
+    ({ ...account, balance: balanceUsd, balanceUsed: balanceUsedUsd })) };
+}
+
+export async function readSiteAccounts(refresh: boolean, options: ApiRequestOptions) {
+  const page = await readAccounts(refresh, options);
+  if (!page.accounts.some(({ site, balance }) => balance != null && resolveOfficialBalanceProvider(site.platform, site.url))) return page;
+  const data = await requestRpc(options, client => client.accounts.balanceConversions.query({ generatedAt: page.generatedAt }));
+  const conversions = parseContract(balanceConversionsSchema, data, ZOD_RESPONSE_ERROR_MESSAGE);
+  const byId = new Map(conversions.map(row => [row.id, row]));
+  for (const account of page.accounts) {
+    const entry = byId.get(account.id);
+    if (entry && entry.identityRevision === account.identityRevision) account.balanceConversion = entry.conversion;
+  }
+  return page;
+}
+
 export const api = {
   // Sites
-  addManagementSite: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/sites?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
-  updateManagementSite: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}, scope: 'ordinary' | 'oauth' = 'ordinary') =>
-    request<{ success: true; id: number }>(`/api/sites/${id}?view=management&scope=${scope}`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
-  addManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => createAccountResource('/api/accounts?view=management', data, options),
-  loginManagementAccount: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/accounts/login?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
-  updateManagementAccount: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request<{ success: true; id: number; identityRevision: number; coverageRefresh?: unknown }>(`/api/accounts/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
-  rebindManagementAccountSession: (id: number, data: { accessToken: string; platformUserId: number; status?: 'disabled'; refreshToken?: string; tokenExpiresAt?: string; expectedIdentityRevision: number }, options: ApiRequestOptions = {}) => request<{ success: true; identityRevision: number }>(`/api/accounts/${id}/rebind-session?view=management`, { ...options, method: 'POST', body: JSON.stringify(data) }),
-  createManagementDownstreamKey: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/downstream-keys?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
-  updateManagementDownstreamKey: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/downstream-keys/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
-  getManagementSites: (options: ApiRequestOptions = {}) => request<ManagementSite[]>("/api/sites?view=management", options),
-  getManagementAccounts: (refresh = false, options: ApiRequestOptions = {}) => request<ManagementAccountsResponse>(`/api/accounts?view=management${refresh ? "&refresh=1" : ""}`, options),
-  getSites: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/sites", requestOptions),
-  detectSiteCheckin: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
-    request<CheckinDetection>(`/api/sites/${siteId}/checkin-detect`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  getSiteCheckinPresets: (signal?: AbortSignal) =>
-    request<SiteCheckinPreset[]>("/api/sites/checkin-presets", { signal }),
-  addSite: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/sites", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  updateSite: (id: number, data: any, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/sites/${id}?scope=ordinary`, {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  deleteSite: (id: number, requestOptions: ApiRequestOptions = {}, scope?: "ordinary") =>
-    request(`/api/sites/${id}${buildQueryString({ scope })}`, { ...requestOptions, method: "DELETE" }),
-  batchUpdateSites: (data: any, requestOptions: ApiRequestOptions = {}, scope?: "ordinary") =>
-    request<{ success: true; successIds: number[]; failedItems: Array<{ id: number; message: string }> }>(`/api/sites/batch${buildQueryString({ scope })}`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  detectSite: (url: string, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/sites/detect", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({ url }),
-    }),
-  getSiteDisabledModels: (
-    siteId: number,
-    requestOptions: ApiRequestOptions = {},
-  ) => request(`/api/sites/${siteId}/disabled-models`, requestOptions),
-  updateSiteDisabledModels: (
-    siteId: number,
-    models: string[],
-    requestOptions: ApiRequestOptions = {},
-    scope?: "ordinary",
-  ) =>
-    request(`/api/sites/${siteId}/disabled-models${buildQueryString({ scope })}`, {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify({ models }),
-    }),
-  getSiteAvailableModels: (
-    siteId: number,
-    requestOptions: ApiRequestOptions = {},
-  ) => request(`/api/sites/${siteId}/available-models`, requestOptions),
-  // 这个流由站点选择连接。指定账号时走 probe-now，不能静默忽略用户选择的账号。
+  listSites: (options: ApiRequestOptions = {}) => adminRequest('listSites', { query: {} }, options),
+  getSite: (id: number, options: ApiRequestOptions = {}) => adminRequest('getSite', { params: { id } }, options),
+  listCheckinPresets: (signal?: AbortSignal) => adminRequest('listCheckinPresets', { query: {} }, { signal }),
+  detectSiteCheckin: (id: number, options: ApiRequestOptions = {}) => adminRequest('detectSiteCheckin', { params: { id } }, options),
+  detectSite: (url: string, options: ApiRequestOptions = {}) => adminRequest('detectSite', { body: { url } }, options),
+  createSite: async (body: SiteBody<'createSite'>, options: ApiRequestOptions = {}) => {
+    try {
+      return await adminRequest('createSite', { body }, options);
+    } catch (error) {
+      if (error instanceof ApiError && error.status < 500 && error.status !== 408) throw error;
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      throw new Error('无法确认站点是否已创建，请先刷新站点列表核对');
+    }
+  },
+  patchSite: (id: number, body: SiteBody<'patchSite'>, options: ApiRequestOptions = {}) =>
+    adminRequest('patchSite', { params: { id }, body }, options),
+  probeSite: (id: number, body: SiteBody<'probeSite'>, options: ApiRequestOptions = {}) =>
+    adminRequest('probeSite', { params: { id }, body }, {
+      ...options, timeoutMs: options.timeoutMs ?? (body.scope === 'all' ? 120_000 : 30_000),
+    }).then(result => readProbeResult(result, body.scope)).catch(throwProbeError),
   streamSiteProbe: async (
-    siteId: number,
-    params: { scope: 'single' | 'all'; modelName?: string; latencyThresholdMs?: number },
+    id: number,
+    body: SiteBody<'streamSiteProbe'>,
     onProgress: (tested: number, total: number, detail?: SiteProbeDetail) => void,
     { signal }: ApiRequestOptions = {},
   ) => {
     const session = getAuthSession();
-    const query = buildQueryString({ ...params, siteScope: 'ordinary' });
-    const stream = siteProbeStream(onProgress);
+    const stream = siteProbeStream(body.scope, onProgress);
+    const operation = siteOperations.streamSiteProbe;
     try {
-      const response = await fetchApiResponse(`/api/sites/${siteId}/probe-stream${query}`, {
+      const response = await fetchApiResponse(operation.path.replace('{id}', String(id)), {
+        method: operation.method, body: JSON.stringify(body), redirect: 'error',
         headers: { Accept: 'text/event-stream' }, signal, timeoutMs: 0, cache: 'no-store',
       });
+      if (response.ok && response.headers.get('content-type')?.split(';')[0].trim() !== 'text/event-stream') {
+        await response.body?.cancel();
+        throw new Error(probeMessage());
+      }
       await readSse(response, session, signal ?? undefined, stream.accept, probeMessage());
       return stream.finish();
     } catch (error) {
       throwProbeError(error);
     }
   },
-  probeSiteNow: (
-    siteId: number,
-    options?: {
-      scope?: "single" | "all";
-      modelName?: string;
-      accountId?: number;
-      latencyThresholdMs?: number;
-    },
-    requestOptions: ApiRequestOptions = {},
-    scope?: "ordinary",
-  ) =>
-    request<unknown>(`/api/sites/${siteId}/probe-now${buildQueryString({ scope })}`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(options || {}),
-      timeoutMs:
-        requestOptions.timeoutMs ??
-        (options?.scope === "all" ? 120_000 : 30_000),
-    }).then(readProbeResult).catch(throwProbeError),
 
-  // Accounts
-  refreshAccountCoverage: (id: number, expectedRevision: number, options: ApiRequestOptions = {}) => request(`/api/accounts/${id}/coverage`, { ...options, method: "POST", body: JSON.stringify({ expectedRevision }), timeoutMs: options.timeoutMs ?? 120_000 }),
-  changeAccountIdentity: (id: number, data: { siteId: number; credentialMode: "session" | "apikey"; accessToken: string; platformUserId?: number; proxyUrl?: string | null; expectedRevision: number; operationKey: string }, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/accounts/${id}/identity-change`, { ...options, method: "POST", body: JSON.stringify(data) }),
-  reassignAccountToken: (id: number, data: { accountId: number; token: string; expectedRevision: number; targetIdentityRevision: number; operationKey: string }, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/account-tokens/${id}/reassign`, { ...options, method: "POST", body: JSON.stringify(data) }),
-  getAccounts: async (
-    params?: { includeOauth?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) => {
-    const result = await request<any>(
-      `/api/accounts${buildQueryString(params)}`,
-      requestOptions,
-    );
-    return Array.isArray(result?.accounts) ? result.accounts : result;
+  sites: {
+    remove: async (id: number, options: ApiRequestOptions = {}) => {
+      const response = await requestRpc(options, client => client.sites.remove.mutate({ id }));
+      const item = parseContract(batchOutcomeSchema, response, ZOD_RESPONSE_ERROR_MESSAGE);
+      if (item.id !== id || item.write === 'failed') throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+      if (item.sync === 'failed') throw new ApiError(500, item.syncReason, { committed: true });
+      return item;
+    },
+    batch: async (ids: number[], action: SiteBatchAction, options: ApiRequestOptions = {}) => {
+      const send = (chunk: number[]) => requestRpc(options, client =>
+        client.sites.batch.mutate({ ids: chunk, action, scope: 'ordinary' }));
+      return batchOutcomes(ids, send, options);
+    },
+    disabledModels: (id: number, options: ApiRequestOptions = {}) =>
+      siteModels(id, options, client => client.sites.disabledModels.query({ id })),
+    availableModels: (id: number, options: ApiRequestOptions = {}) =>
+      siteModels(id, options, client => client.sites.availableModels.query({ id })),
+    replaceDisabledModels: (siteId: number, models: string[], options: ApiRequestOptions = {}, scope: 'ordinary' | 'all' = 'all') =>
+      siteModels(siteId, options, client => client.sites.replaceDisabledModels.mutate({ siteId, models, scope })),
   },
-  getAccountsSnapshot: async (
-    options?: { refresh?: boolean; includeOauth?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) => {
-    const snapshot = await request<{
-      generatedAt: string;
-      accounts?: unknown;
-      sites?: unknown;
-    }>(
-      `/api/accounts${buildQueryString({ refresh: options?.refresh ? 1 : undefined, includeOauth: options?.includeOauth })}`,
-      requestOptions,
-    );
+
+  createManagementDownstreamKey: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/downstream-keys?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
+  updateManagementDownstreamKey: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/downstream-keys/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
+  reassignAccountToken: (id: number, data: { accountId: number; token: string; expectedRevision: number; targetIdentityRevision: number; operationKey: string }, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/account-tokens/${id}/reassign`, { ...options, method: "POST", body: JSON.stringify(data) }),
+  // Accounts
+  listAccounts: (query: AdminHttpOperations['listAccounts']['input']['query'] = {}, options: ApiRequestOptions = {}) =>
+    adminRequest('listAccounts', { query }, options),
+  verifyAccount: (body: AdminHttpOperations['verifyAccount']['input']['body'], options: ApiRequestOptions = {}) =>
+    adminRequest('verifyAccount', { body }, options),
+  createAccount: async (body: AdminHttpOperations['createAccount']['input']['body'], options: ApiRequestOptions = {}) => {
+    try {
+      return await adminRequest('createAccount', { body }, options);
+    } catch (error) {
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+      throw new Error(body.creationId ? '可能已创建，请先到 OpenRouter 核对，勿重复提交' : '服务端未确认完成，请先刷新连接列表核对');
+    }
+  },
+  replaceAccountSession: (id: number, body: AdminHttpOperations['replaceAccountSession']['input']['body'], options: ApiRequestOptions = {}) =>
+    adminRequest('replaceAccountSession', { params: { id }, body }, options),
+  loginManagementAccount: async (input: AccountInput<'login'>, options: ApiRequestOptions = {}) =>
+    parseContract(loginResultSchema, await requestRpc(options, client => client.accounts.login.mutate(input)), ZOD_RESPONSE_ERROR_MESSAGE),
+  updateManagementAccount: async (id: number, data: Omit<AccountInput<'edit'>, 'id'>, options: ApiRequestOptions = {}) => {
+    const result = parseContract(editResultSchema, await requestRpc(options, client => client.accounts.edit.mutate({ ...data, id })), ZOD_RESPONSE_ERROR_MESSAGE);
+    if (result.id !== id) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+    return result;
+  },
+  refreshAccountCoverage: async (id: number, expectedRevision: number, options: ApiRequestOptions = {}) =>
+    parseContract(coverageResultSchema, await requestRpc({ timeoutMs: 120_000, ...options },
+      client => client.accounts.refreshCoverage.mutate({ id, expectedRevision })), ZOD_RESPONSE_ERROR_MESSAGE),
+  changeAccountIdentity: async (id: number, data: Omit<AccountInput<'changeIdentity'>, 'id'>, options: ApiRequestOptions = {}) => {
+    const result = parseContract(identityResultSchema, await requestRpc(options,
+      client => client.accounts.changeIdentity.mutate({ ...data, id })), ZOD_RESPONSE_ERROR_MESSAGE);
+    if (result.resourceId !== id) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+    return result;
+  },
+  batchUpdateAccounts: async ({ ids, action }: AccountInput<'batch'>, options: ApiRequestOptions = {}) => {
+    const items = !ids.length ? [] : await batchOutcomes(ids, chunk => requestRpc(options, client => client.accounts.batch.mutate({ ids: chunk, action })), options);
     return {
-      ...snapshot,
-      accounts: Array.isArray(snapshot?.accounts) ? snapshot.accounts : [],
-      sites: Array.isArray(snapshot?.sites) ? snapshot.sites : [],
+      successIds: items.filter(row => row.write !== 'failed').map(row => row.id),
+      failedItems: items.flatMap(row => row.write === 'failed' ? [{ id: row.id, message: row.reason }] : []),
+      syncFailures: items.flatMap(row => row.sync === 'failed' ? [{ id: row.id, message: row.syncReason }] : []),
     };
   },
-  addAccount: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    createAccountResource('/api/accounts', data, requestOptions),
-  loginAccount: (
-    data: {
-      accountId?: number;
-      siteId: number;
-      username: string;
-      password: string;
-      status?: "active" | "disabled";
-      displayName?: string;
-      note?: string;
-      proxyUrl?: string | null;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/accounts/login", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  verifyToken: (
-    data: {
-      siteId: number;
-      accountId?: number;
-      accessToken: string;
-      platformUserId?: number;
-      credentialMode?: "auto" | "session" | "apikey";
-      proxyUrl?: string | null;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/accounts/verify-token", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  rebindAccountSession: (
-    id: number,
-    data: {
-      accessToken: string;
-      platformUserId?: number;
-      refreshToken?: string;
-      tokenExpiresAt?: number;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/accounts/${id}/rebind-session`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  updateAccount: (
-    id: number,
-    data: any,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/accounts/${id}`, {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  deleteAccount: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/accounts/${id}`, { ...requestOptions, method: "DELETE" }),
-  batchUpdateAccounts: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/accounts/batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  refreshBalance: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/accounts/${id}/balance`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  getManagementAccountModels: (id: number, options: ApiRequestOptions = {}) => request<{ siteId: number; siteName: string; models: Array<{ name: string; latencyMs: number | null; disabled: boolean; isManual: boolean }>; totalCount: number; disabledCount: number }>(`/api/accounts/${id}/models`, options),
-  getAccountModels: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/accounts/${id}/models`, requestOptions),
-  addAccountAvailableModels: (
-    accountId: number,
-    models: string[],
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/accounts/${accountId}/models/manual`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({ models }),
-    }),
-  removeAccountManualModels: (
-    accountId: number,
-    models: string[],
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/accounts/${accountId}/models/manual`, {
-      ...requestOptions,
-      method: "DELETE",
-      body: JSON.stringify({ models }),
-    }),
-  refreshAccountHealth: (
-    data?: { accountId?: number; wait?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/accounts/health/refresh", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data || {}),
-      timeoutMs: requestOptions.timeoutMs ?? (data?.wait ? 150_000 : 30_000),
-    }),
+  refreshBalance: async (id: number, options: ApiRequestOptions = {}) =>
+    parseContract(balanceResultSchema, await requestRpc(options, client => client.accounts.refreshBalance.mutate({ id })), ZOD_RESPONSE_ERROR_MESSAGE),
+  getManagementAccountModels: async (id: number, options: ApiRequestOptions = {}) =>
+    parseContract(accountModelsSchema, await requestRpc(options, client => client.accounts.models.query({ id })), ZOD_RESPONSE_ERROR_MESSAGE),
+  addAccountAvailableModels: async (id: number, models: string[], options: ApiRequestOptions = {}) =>
+    parseContract(accountIdSchema, await requestRpc(options, client => client.accounts.addModels.mutate({ id, models })), ZOD_RESPONSE_ERROR_MESSAGE),
+  removeAccountManualModels: async (id: number, models: string[], options: ApiRequestOptions = {}) =>
+    parseContract(accountIdSchema, await requestRpc(options, client => client.accounts.removeModels.mutate({ id, models })), ZOD_RESPONSE_ERROR_MESSAGE),
+  refreshAccountHealth: async (input: AccountInput<'refreshHealth'> = {}, options: ApiRequestOptions = {}) =>
+    parseContract(healthResultSchema, await requestRpc({ timeoutMs: input.wait ? 150_000 : 30_000, ...options },
+      client => client.accounts.refreshHealth.mutate(input)), ZOD_RESPONSE_ERROR_MESSAGE),
 
   // Account tokens
   manageOpenRouterKeys: async (data: OpenRouterKeyScope & OpenRouterKeyAction, options: ApiRequestOptions = {}) => {
@@ -1140,9 +1037,9 @@ export const api = {
       requestOptions,
     ),
   addAccountToken: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    createAccountResource('/api/account-tokens', data, requestOptions),
+    createTokenResource('/api/account-tokens', data, requestOptions),
   addManagementAccountToken: (data: Record<string, unknown>, options: ApiRequestOptions = {}): Promise<ManagementTokenReceipt | UnconfirmedPanelTokenReceipt> =>
-    createAccountResource('/api/account-tokens?view=management', data, options),
+    createTokenResource('/api/account-tokens?view=management', data, options),
   updateManagementAccountToken: (id: number, data: Record<string, unknown> & { expectedRevision: number }, options: ApiRequestOptions = {}) =>
     request<ManagementTokenReceipt>(`/api/account-tokens/${id}?view=management`, {
       ...options,
@@ -1408,7 +1305,7 @@ export const api = {
         `/api/stats/site-trend${query}`,
         requestOptions,
       ),
-      request<any[]>("/api/sites", requestOptions),
+      adminRequest('listSites', { query: {} }, requestOptions),
     ]);
     return {
       generatedAt: new Date().toISOString(),
@@ -1416,7 +1313,7 @@ export const api = {
         ? distribution.distribution
         : [],
       trend: Array.isArray(trend?.trend) ? trend.trend : [],
-      sites: Array.isArray(sites) ? sites : [],
+      sites,
     };
   },
   getModelBySite: (
@@ -1438,142 +1335,49 @@ export const api = {
     }),
 
   // OAuth
-  getOAuthProviders: (requestOptions: ApiRequestOptions = {}) =>
-    request(
-      "/api/oauth/providers",
-      requestOptions,
-    ) as Promise<OAuthProvidersResponse>,
-  startOAuthProvider: (
-    provider: string,
-    data?: {
-      accountId?: number;
-      initialStatus?: "active" | "disabled";
-      identityChange?: { accountId: number; siteId: number; expectedRevision: number };
-      projectId?: string;
-      proxyUrl?: string | null;
-      useSystemProxy?: boolean;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/oauth/providers/${encodeURIComponent(provider)}/start`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data || {}),
-    }) as Promise<OAuthStartResponse>,
-  commitOAuthIdentity: (state: string, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/oauth/sessions/${encodeURIComponent(state)}/commit-identity`, { ...options, method: "POST" }),
-  getOAuthSession: (state: string, requestOptions: ApiRequestOptions = {}) =>
-    request(
-      `/api/oauth/sessions/${encodeURIComponent(state)}`,
-      requestOptions,
-    ) as Promise<OAuthSessionInfo>,
-  submitOAuthManualCallback: (
-    state: string,
-    callbackUrl: string,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/oauth/sessions/${encodeURIComponent(state)}/manual-callback`,
-      {
-        ...requestOptions,
-        method: "POST",
-        body: JSON.stringify({ callbackUrl }),
-      },
-    ) as Promise<{ success: true }>,
-  getManagementOAuthConnections: (params: { limit?: number; offset?: number; accountId?: number; siteId?: number }, options: ApiRequestOptions = {}) => request<OAuthConnectionsResponse>(`/api/oauth/connections${buildQueryString({ ...params, view: "management" })}`, options),
-  getOAuthConnections: (
-    params?: { limit?: number; offset?: number; beforeId?: number; accountId?: number },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/oauth/connections${buildQueryString(params)}`,
-      requestOptions,
-    ) as Promise<OAuthConnectionsResponse>,
-  refreshOAuthConnectionQuota: (
-    accountId: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/oauth/connections/${accountId}/quota/refresh`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({}),
-    }) as Promise<{ success: true; quota: OAuthQuotaInfo }>,
-  refreshOAuthConnectionQuotaBatch: (
-    accountIds: number[],
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/oauth/connections/quota/refresh-batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({ accountIds }),
-    }) as Promise<OAuthQuotaBatchRefreshResponse>,
-  updateOAuthConnectionProxy: (
-    accountId: number,
-    data: { proxyUrl?: string | null; useSystemProxy?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/oauth/connections/${accountId}/proxy`, {
-      ...requestOptions,
-      method: "PATCH",
-      body: JSON.stringify(data),
-    }) as Promise<{ success: true }>,
-  rebindOAuthConnection: (
-    accountId: number,
-    data?: { proxyUrl?: string | null; useSystemProxy?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/oauth/connections/${accountId}/rebind`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data || {}),
-    }) as Promise<OAuthStartResponse>,
-  deleteOAuthConnection: (
-    accountId: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/oauth/connections/${accountId}`, {
-      ...requestOptions,
-      method: "DELETE",
-    }) as Promise<{ success: true }>,
-  importOAuthConnections: (
-    data: Record<string, unknown>,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/oauth/import", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(Array.isArray(data.items) ? data : { data }),
-    }) as Promise<OAuthImportResponse>,
-  createOAuthRouteUnit: (
-    data: {
-      accountIds: number[];
-      name: string;
-      strategy: OAuthRouteUnitStrategy;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/oauth/route-units", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }) as Promise<OAuthRouteUnitMutationResponse>,
-  updateOAuthRouteUnit: (
-    routeUnitId: number,
-    data: { name: string; strategy: OAuthRouteUnitStrategy },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/oauth/route-units/${routeUnitId}`, {
-      ...requestOptions,
-      method: "PATCH",
-      body: JSON.stringify(data),
-    }) as Promise<OAuthRouteUnitMutationResponse>,
-  deleteOAuthRouteUnit: (
-    routeUnitId: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/oauth/route-units/${routeUnitId}`, {
-      ...requestOptions,
-      method: "DELETE",
-    }) as Promise<{ success: true }>,
+  listOAuthProviders: (options: ApiRequestOptions = {}) => adminRequest('listOAuthProviders', { query: {} }, options),
+  startOAuthSession: (provider: string, body: AdminHttpOperations['startOAuthSession']['input']['body'], options: ApiRequestOptions = {}) =>
+    adminRequest('startOAuthSession', { params: { provider }, body }, options),
+  prepareOAuthIdentity: async (input: OAuthInput<'prepareIdentity'>, options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.prepareIdentity.output, await requestRpc(options, client => client.oauth.prepareIdentity.mutate(input)), ZOD_RESPONSE_ERROR_MESSAGE),
+  commitOAuthIdentity: async (sessionId: string, options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.confirmIdentity.output, await requestRpc(options, client => client.oauth.confirmIdentity.mutate({ sessionId })), ZOD_RESPONSE_ERROR_MESSAGE),
+  getOAuthSession: (sessionId: string, options: ApiRequestOptions = {}) =>
+    adminRequest('getOAuthSession', { params: { sessionId } }, options),
+  watchOAuthSession,
+  submitOAuthCallback: (sessionId: string, callbackUrl: string, options: ApiRequestOptions = {}) =>
+    adminRequest('submitOAuthCallback', { params: { sessionId }, body: { callbackUrl } }, options),
+  listOAuthConnections: (query: AdminHttpOperations['listOAuthConnections']['input']['query'] = {}, options: ApiRequestOptions = {}) =>
+    adminRequest('listOAuthConnections', { query }, options),
+  refreshOAuthConnectionQuotaBatch: async (accountIds: number[], options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.refreshQuota.output, await requestRpc({ timeoutMs: 120_000, ...options },
+      client => client.oauth.refreshQuota.mutate({ accountIds })), ZOD_RESPONSE_ERROR_MESSAGE),
+  updateOAuthConnectionProxy: async (accountId: number, data: Omit<OAuthInput<'updateProxy'>, 'accountId'>, options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.updateProxy.output, await requestRpc(options,
+      client => client.oauth.updateProxy.mutate({ accountId, ...data })), ZOD_RESPONSE_ERROR_MESSAGE),
+  startOAuthRebind: (accountId: number, body: AdminHttpOperations['startOAuthRebind']['input']['body'], options: ApiRequestOptions = {}) =>
+    adminRequest('startOAuthRebind', { params: { accountId }, body }, options),
+  deleteOAuthConnection: (accountId: number, expectedIdentityRevision: number, options: ApiRequestOptions = {}) => {
+    const { path, method } = oauthOperations.deleteOAuthConnection;
+    const body: AdminHttpOperations['deleteOAuthConnection']['input']['body'] = { expectedIdentityRevision };
+    return withApiResponse(path.replace('{accountId}', String(accountId)), {
+      ...options, method, redirect: 'error', body: JSON.stringify(body),
+    }, async response => {
+      if (!response.ok) throw await responseError(response);
+      if (response.status !== 204 || await response.text()) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+      return { success: true as const };
+    });
+  },
+  importOAuthConnections: async (input: OAuthInput<'import'>, options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.import.output, await requestRpc({ timeoutMs: 120_000, ...options },
+      client => client.oauth.import.mutate(input)), ZOD_RESPONSE_ERROR_MESSAGE),
+  createOAuthRouteUnit: async (input: OAuthInput<'createUnit'>, options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.createUnit.output, await requestRpc(options, client => client.oauth.createUnit.mutate(input)), ZOD_RESPONSE_ERROR_MESSAGE),
+  updateOAuthRouteUnit: async (routeUnitId: number, data: Omit<OAuthInput<'updateUnit'>, 'routeUnitId'>, options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.updateUnit.output, await requestRpc(options,
+      client => client.oauth.updateUnit.mutate({ routeUnitId, ...data })), ZOD_RESPONSE_ERROR_MESSAGE),
+  deleteOAuthRouteUnit: async (routeUnitId: number, options: ApiRequestOptions = {}) =>
+    parseContract(oauthCommands.deleteUnit.output, await requestRpc(options, client => client.oauth.deleteUnit.mutate({ routeUnitId })), ZOD_RESPONSE_ERROR_MESSAGE),
 
   getCheckinQuery: async (query: RecordQuery & { includeDetached?: boolean }, options: ApiRequestOptions = {}) =>
     parseContract(checkinQuerySchema, await request<unknown>(

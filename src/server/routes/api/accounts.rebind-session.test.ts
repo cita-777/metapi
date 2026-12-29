@@ -28,14 +28,14 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
     verifyTokenMock.mockReset();
-    convergeAccountMutationMock.mockReset();
+    convergeAccountMutationMock.mockReset().mockResolvedValue({});
 
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
@@ -51,7 +51,10 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
   it.each(['PUT', 'POST'] as const)('rejects an old editor revision before a %s credential update', async (method) => {
     const site = await db.insert(schema.sites).values({ name: 'revision', url: 'https://revision.example', platform: 'new-api' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'current', identityRevision: 2 }).returning().get();
-    const response = await app.inject({ method, url: `/api/accounts/${account.id}${method === 'POST' ? '/rebind-session' : '?view=management'}`, payload: { accessToken: 'late', expectedIdentityRevision: 1 } });
+    const response = await app.inject({
+      method, url: method === 'PUT' ? `/api/accounts/${account.id}/session` : '/api/trpc/accounts.edit',
+      payload: { ...(method === 'POST' && { id: account.id }), accessToken: 'late', expectedIdentityRevision: 1, status: 'active' },
+    });
     expect(response.statusCode).toBe(409);
     expect(verifyTokenMock).not.toHaveBeenCalled();
     expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).accessToken).toBe('current');
@@ -74,17 +77,15 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/${account.id}/rebind-session`,
-      payload: {
+      method: 'PUT',
+      url: `/api/accounts/${account.id}/session`,
+      payload: { status: 'active', expectedIdentityRevision: account.identityRevision,
         accessToken: 'new-access-token',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-    });
+    expect(response.json().code).toBe('INVALID_ACCOUNT');
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(latest?.accessToken).toBe('old-access-token');
@@ -106,15 +107,15 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/${account.id}/rebind-session`,
-      payload: {
+      method: 'PUT',
+      url: `/api/accounts/${account.id}/session`,
+      payload: { status: 'active', expectedIdentityRevision: account.identityRevision,
         accessToken: { value: 'bad-token' },
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('访问令牌');
+    expect(response.json().code).toBe('BAD_REQUEST');
     expect(verifyTokenMock).not.toHaveBeenCalled();
   });
 
@@ -135,18 +136,15 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/${account.id}/rebind-session`,
-      payload: {
+      method: 'PUT',
+      url: `/api/accounts/${account.id}/session`,
+      payload: { status: 'active', expectedIdentityRevision: account.identityRevision,
         accessToken: 'new-access-token',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '无权进行此操作，access token 无效，请在中转站重新生成系统访问令牌后重新绑定账号',
-    });
+    expect(response.json().code).toBe('INVALID_ACCOUNT');
   });
 
   it.each([false, true])('换绑停用连接时，身份提交、收敛和最终状态均保持停用（变更身份 %s）', async (identityChanged) => {
@@ -163,32 +161,39 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     const duringConvergence: string[] = [];
     convergeAccountMutationMock.mockImplementation(async () => {
       duringConvergence.push((await readAccount()).status);
+      return {};
     });
     const response = await app.inject({
-      method: 'POST', url: `/api/accounts/${account.id}/rebind-session?view=management`,
-      payload: { accessToken: 'updated-session', platformUserId, status: 'disabled' },
+      method: 'PUT', url: `/api/accounts/${account.id}/session`,
+      payload: { expectedIdentityRevision: account.identityRevision, accessToken: 'updated-session', platformUserId, status: 'disabled' },
     });
 
-    expect(response.json()).toMatchObject({ success: true, identityChanged });
+    if (identityChanged) {
+      expect(response.statusCode).toBe(422);
+      expect(verifyTokenMock).not.toHaveBeenCalled();
+      expect(await readAccount()).toMatchObject({ status: 'disabled', accessToken: 'old-session' });
+      return;
+    }
+    expect(response.json()).toMatchObject({ accountId: account.id, status: 'disabled' });
     expect(duringConvergence).toEqual(['disabled']);
     expect(await readAccount()).toMatchObject({ status: 'disabled', accessToken: 'updated-session' });
     expect(convergeAccountMutationMock.mock.calls[0][0].refreshBalance).not.toBe(true);
     expect(convergeAccountMutationMock.mock.calls[0][0].refreshModels).not.toBe(true);
   });
 
-  it.each(['active', 'expired', null, false])('换绑时拒绝非法 status %s，且不验证凭据', async (status) => {
+  it.each([undefined, 'expired', null, false])('换绑时拒绝非法 status %s，且不验证凭据', async (status) => {
     const response = await app.inject({
-      method: 'POST', url: '/api/accounts/1/rebind-session', payload: { accessToken: 'fixture-session', status },
+      method: 'PUT', url: '/api/accounts/1/session', payload: { expectedIdentityRevision: 1, accessToken: 'fixture-session', status },
     });
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({ success: false, message: '连接请求参数无效' });
+    expect(response.json()).toMatchObject({ code: 'BAD_REQUEST' });
     expect(verifyTokenMock).not.toHaveBeenCalled();
   });
 
   it('reactivates expired account when session token verification succeeds', async () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session',
-      userInfo: { username: 'fixture_1002' },
+      platformUserId: 1001, userInfo: { username: 'fixture_1002' },
       apiToken: 'sk-rebound-token',
     });
 
@@ -207,46 +212,39 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/${account.id}/rebind-session`,
-      payload: {
+      method: 'PUT',
+      url: `/api/accounts/${account.id}/session`,
+      payload: { status: 'active', expectedIdentityRevision: account.identityRevision,
         accessToken: 'new-session-token',
       },
     });
 
     expect(response.statusCode, response.body).toBe(200);
-    const body = response.json() as { success?: boolean; apiTokenFound?: boolean };
-    expect(body.success).toBe(true);
-    expect(body.apiTokenFound).toBe(true);
+    expect(response.json()).toMatchObject({ accountId: account.id, identityRevision: 2, status: 'active' });
+    expect(response.body).not.toContain('sk-rebound-token');
 
     const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(latest?.accessToken).toBe('new-session-token');
     expect(latest?.apiToken).toBe('sk-rebound-token');
     expect(latest?.username).toBe('fixture_1002');
     expect(latest?.status).toBe('active');
-    expect(convergeAccountMutationMock).toHaveBeenCalledWith({
-      accountId: account.id,
-      expectedIdentityRevision: account.identityRevision + 1,
-      preferredApiToken: 'sk-rebound-token',
-      defaultTokenSource: 'sync',
-      refreshBalance: true,
-      refreshModels: true,
-      rebuildRoutes: true,
-      continueOnError: true,
-    });
+    expect(convergeAccountMutationMock).toHaveBeenCalledWith(expect.objectContaining({
+      accountId: account.id, expectedIdentityRevision: account.identityRevision + 1,
+      refreshBalance: true, refreshModels: true, continueOnError: true,
+    }));
   });
 
-  it('persists the verified upstream user id instead of stale stored or guessed ids', async () => {
+  it('rejects a verified upstream user that conflicts with the saved identity', async () => {
     verifyTokenMock.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 5566, userInfo: { username: 'alice_999' } });
     const site = await db.insert(schema.sites).values({ name: 'Identity Site', url: 'https://identity.example.com', platform: 'new-api' }).returning().get();
     const account = await db.insert(schema.accounts).values({
       siteId: site.id, username: 'alice_999', accessToken: 'old', status: 'expired',
       extraConfig: JSON.stringify({ platformUserId: 123 }),
     }).returning().get();
-    const response = await app.inject({ method: 'POST', url: `/api/accounts/${account.id}/rebind-session`, payload: { accessToken: 'new' } });
-    expect(response.statusCode, response.body).toBe(200);
+    const response = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}/session`, payload: { status: 'active', expectedIdentityRevision: account.identityRevision, accessToken: 'new' } });
+    expect(response.statusCode, response.body).toBe(422);
     const stored = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-    expect(JSON.parse(stored.extraConfig).platformUserId).toBe(5566);
+    expect(JSON.parse(stored.extraConfig).platformUserId).toBe(123);
   });
 
   it('stores managed sub2api refresh token fields when provided during rebind', async () => {
@@ -275,9 +273,9 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/${account.id}/rebind-session`,
-      payload: {
+      method: 'PUT',
+      url: `/api/accounts/${account.id}/session`,
+      payload: { status: 'active', expectedIdentityRevision: account.identityRevision,
         accessToken: 'new-session-token',
         refreshToken: 'new-refresh-token',
         tokenExpiresAt: 1760000000000,
@@ -294,7 +292,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     expect(parsedExtra.sub2apiAuth?.tokenExpiresAt).toBe(1760000000000);
   });
 
-  it('keeps existing sub2api refresh token when rebind payload refreshToken is empty', async () => {
+  it('keeps existing sub2api refresh token when rebind payload refreshToken is omitted', async () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session',
       userInfo: { username: 'sub2_user' },
@@ -320,11 +318,10 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/${account.id}/rebind-session`,
-      payload: {
+      method: 'PUT',
+      url: `/api/accounts/${account.id}/session`,
+      payload: { status: 'active', expectedIdentityRevision: account.identityRevision,
         accessToken: 'new-session-token',
-        refreshToken: '',
         tokenExpiresAt: 1760000000000,
       },
     });
@@ -342,7 +339,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
   it('ignores managed sub2api refresh token fields for non-sub2api rebind', async () => {
     verifyTokenMock.mockResolvedValueOnce({
       tokenType: 'session',
-      userInfo: { username: 'fixture_1003' },
+      platformUserId: 1001, userInfo: { username: 'fixture_1003' },
     });
 
     const site = await db.insert(schema.sites).values({
@@ -360,9 +357,9 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'POST',
-      url: `/api/accounts/${account.id}/rebind-session`,
-      payload: {
+      method: 'PUT',
+      url: `/api/accounts/${account.id}/session`,
+      payload: { status: 'active', expectedIdentityRevision: account.identityRevision,
         accessToken: 'new-session-token',
         refreshToken: 'should-be-ignored',
         tokenExpiresAt: 1760000000000,

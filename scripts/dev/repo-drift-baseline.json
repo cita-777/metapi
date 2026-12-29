@@ -1,8 +1,8 @@
 {
   "tracked_debt": {
-    "escape-hatch-ratchet": 126,
-    "test-no-fixed-sleep": 10,
-    "web-test-no-react-test-renderer": 6,
+    "escape-hatch-ratchet": 122,
+    "test-no-fixed-sleep": 9,
+    "web-test-no-react-test-renderer": 5,
     "web-test-no-style-assertion": 1
   },
   "allowlistedFiles": {
@@ -11,7 +11,6 @@
       "src/desktop/navigationGuard.test.ts",
       "src/server/routes/api/accounts.healthRefreshRuntimeState.test.ts",
       "src/server/routes/api/checkin.lock.test.ts",
-      "src/server/routes/api/oauth.test.ts",
       "src/server/routes/proxy/responses.codex-oauth.test.ts",
       "src/server/routes/proxy/responses.websocket.test.ts",
       "src/server/services/runtimeModelProbe.test.ts",
@@ -23,7 +22,6 @@
       "src/web/i18n.preference.test.tsx",
       "src/web/v2g/src/app/domainResources.test.tsx",
       "src/web/v2g/src/app/useAdminSession.test.tsx",
-      "src/web/v2g/src/pages/management/OAuthAuthorization.test.tsx",
       "src/web/v2g/src/pages/operations/operations.test.tsx"
     ],
     "web-test-no-style-assertion": [
@@ -76,12 +74,6 @@
     "src/server/routes/api/accounts.credentialMode.test.ts": {
       "any": 3
     },
-    "src/server/routes/api/accounts.todayRewardFallback.test.ts": {
-      "any": 5
-    },
-    "src/server/routes/api/accounts.ts": {
-      "any": 7
-    },
     "src/server/routes/api/checkin.ts": {
       "any": 8
     },
@@ -94,17 +86,11 @@
     "src/server/routes/api/events.ts": {
       "any": 1
     },
-    "src/server/routes/api/oauth.ts": {
-      "any": 8
-    },
     "src/server/routes/api/settings.events.test.ts": {
       "any": 8
     },
     "src/server/routes/api/settings.ts": {
       "any": 10
-    },
-    "src/server/routes/api/sites.ts": {
-      "any": 1
     },
     "src/server/routes/api/stats.ts": {
       "any": 4
@@ -305,7 +291,7 @@
       "any": 2
     },
     "src/web/api.ts": {
-      "any": 16
+      "any": 8
     },
     "src/web/domain/modelTesterSession.test.ts": {
       "any": 1

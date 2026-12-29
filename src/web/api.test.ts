@@ -1,3 +1,4 @@
+import { makeBatchResult } from '../shared/batchWrite.js';
 import { taskFrame, taskStream } from './test-utils/taskEvents.js';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { TRPCClient } from '@trpc/client';
@@ -37,12 +38,12 @@ function installPendingFetch() {
   return fetchMock;
 }
 
-function installPendingBody(status = 200) {
+function installPendingBody(status = 200, contentType = 'application/json') {
   let bodyController: ReadableStreamDefaultController<Uint8Array>;
   const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
     const body = new ReadableStream<Uint8Array>({ start(controller) { bodyController = controller; } });
     init?.signal?.addEventListener('abort', () => bodyController.error(new DOMException('Aborted', 'AbortError')), { once: true });
-    return new Response(body, { status });
+    return new Response(body, { status, headers: { 'content-type': contentType } });
   });
   vi.stubGlobal('fetch', fetchMock);
   return { fetchMock, close: (text: string) => { bodyController.enqueue(new TextEncoder().encode(text)); bodyController.close(); } };
@@ -161,55 +162,77 @@ describe('api proxy test timeout handling', () => {
   });
 
   it('preserves explicit OAuth exclusion on fresh and cached account reads', async () => {
-    const fetchMock = vi.fn().mockImplementation(async () => Response.json({ accounts: [] }));
+    const fetchMock = vi.fn().mockImplementation(async () => Response.json({ generatedAt: "now", accounts: [], sites: [] }));
     vi.stubGlobal('fetch', fetchMock);
-    await api.getAccountsSnapshot({ includeOauth: false });
-    await api.getAccountsSnapshot({ includeOauth: false, refresh: true });
-    await api.getAccountsSnapshot();
+    await api.listAccounts({ includeOauth: false });
+    await api.listAccounts({ includeOauth: false, refresh: true });
+    await api.listAccounts();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/accounts?includeOauth=false',
-      '/api/accounts?refresh=1&includeOauth=false',
+      '/api/accounts?includeOauth=false&refresh=true',
       '/api/accounts',
     ]);
   });
 
-  it('normalizes missing lists in persisted account snapshots', async () => {
+  it('rejects missing lists in account snapshots', async () => {
     const accounts = [{ id: 7 }];
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ generatedAt: 'cached', accounts }))
       .mockResolvedValueOnce(Response.json({ accounts: null, sites: [{ id: 3 }] }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(api.getAccountsSnapshot()).resolves.toEqual({ generatedAt: 'cached', accounts, sites: [] });
-    await expect(api.getAccountsSnapshot()).resolves.toEqual({ accounts: [], sites: [{ id: 3 }] });
+    await expect(api.listAccounts()).rejects.toThrow();
+    await expect(api.listAccounts()).rejects.toThrow();
   });
 
   it('only uses the OAuth site scope when explicitly restoring a provider site', async () => {
-    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ success: true, id: 8 })));
+    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ status: 'active', id: 8 })));
     vi.stubGlobal('fetch', fetchMock);
-    await api.updateManagementSite(8, { status: 'active' });
-    await api.updateManagementSite(8, { status: 'active' }, {}, 'oauth');
+    await api.patchSite(8, { scope: 'ordinary', status: 'active' });
+    await api.patchSite(8, { scope: 'oauth', status: 'active' });
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
-      ['/api/sites/8?view=management&scope=ordinary', 'PUT', '{"status":"active"}'],
-      ['/api/sites/8?view=management&scope=oauth', 'PUT', '{"status":"active"}'],
+      ['/api/sites/8', 'PATCH', '{"scope":"ordinary","status":"active"}'],
+      ['/api/sites/8', 'PATCH', '{"scope":"oauth","status":"active"}'],
     ]);
   });
 
   it('keeps ordinary site writes separate from global route model settings', async () => {
-    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));
+    const models = { siteId: 7, models: ['demo'] };
+    const item = { id: 7, write: 'updated', sync: 'notRequired' } as const;
+    const rpc = (data: unknown) => Response.json({ result: { data } });
+    const fetchMock = vi.fn().mockResolvedValueOnce(rpc(item)).mockResolvedValueOnce(rpc(makeBatchResult([7], [item])))
+      .mockResolvedValueOnce(rpc(models)).mockResolvedValueOnce(rpc(models));
     vi.stubGlobal('fetch', fetchMock);
-    await api.updateSite(7, { status: 'active' });
-    await api.deleteSite(7, {}, 'ordinary');
-    await api.batchUpdateSites({ ids: [7], action: 'disable' }, {}, 'ordinary');
-    await api.updateSiteDisabledModels(7, ['demo'], {}, 'ordinary');
-    await api.updateSiteDisabledModels(7, ['demo']);
-    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
-      ['/api/sites/7?scope=ordinary', 'PUT'],
-      ['/api/sites/7?scope=ordinary', 'DELETE'],
-      ['/api/sites/batch?scope=ordinary', 'POST'],
-      ['/api/sites/7/disabled-models?scope=ordinary', 'PUT'],
-      ['/api/sites/7/disabled-models', 'PUT'],
+    await api.sites.remove(7);
+    await api.sites.batch([7], 'disable');
+    await api.sites.replaceDisabledModels(7, ['demo'], {}, 'ordinary');
+    await api.sites.replaceDisabledModels(7, ['demo']);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method, JSON.parse(init.body)])).toEqual([
+      ['/api/trpc/sites.remove', 'POST', { id: 7 }],
+      ['/api/trpc/sites.batch', 'POST', { ids: [7], action: 'disable', scope: 'ordinary' }],
+      ['/api/trpc/sites.replaceDisabledModels', 'POST', { ...models, scope: 'ordinary' }],
+      ['/api/trpc/sites.replaceDisabledModels', 'POST', { ...models, scope: 'all' }],
     ]);
+  });
+
+  it('站点创建回执不确定时提示核对，不重复创建', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ id: 7 }, { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.createSite({ name: '测试', url: 'https://example.test' })).rejects.toThrow('刷新站点列表核对');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('批量站点操作中断时保留已确认的首批，不发送后续批次', async () => {
+    const ids = Array.from({ length: 1001 }, (_, i) => i + 1);
+    const first = ids.slice(0, 500);
+    const data = makeBatchResult(first, first.map(id => ({ id, write: 'updated', sync: 'notRequired' })));
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ result: { data } })).mockRejectedValueOnce(new Error());
+    vi.stubGlobal('fetch', fetchMock);
+    const results = await api.sites.batch(ids, 'delete');
+    expect(results.slice(0, 500)).toEqual(data.items);
+    expect(results.slice(500).every(item => item.write === 'failed' && item.reason === '服务端未确认完成')).toBe(true);
+    expect(results).toHaveLength(1001);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('requests the legacy token and settings contracts by default and uses explicit management views for V2', async () => {
@@ -234,7 +257,7 @@ describe('api proxy test timeout handling', () => {
   it('keeps caller cancellation connected while reading a JSON body', async () => {
     installPendingBody();
     const controller = new AbortController();
-    const result = api.getSiteCheckinPresets(controller.signal).catch((error: Error) => error);
+    const result = api.listCheckinPresets(controller.signal).catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(1);
     controller.abort();
     await expect(result).resolves.toMatchObject({ name: 'AbortError' });
@@ -264,6 +287,100 @@ describe('api proxy test timeout handling', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('OAuth 连接正常时只等事件，断流只读核对一次并按版本重连，不接收其他授权的结果', async () => {
+    const sessionId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const session = { sessionId, provider: 'codex', revision: 2, createdAt: now, updatedAt: now, expiresAt: now, status: 'pending' };
+    const success = { ...session, status: 'success', revision: 3, accountId: 7, siteId: 1, identityRevision: 8 };
+    const frame = (value: unknown) => 'data: ' + JSON.stringify({ type: 'snapshot', session: value }) + '\n\n';
+    const stream = (body: string) => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    const send = vi.fn()
+      .mockResolvedValueOnce(stream(frame(session)))
+      .mockResolvedValueOnce(Response.json(session))
+      .mockResolvedValueOnce(stream(frame({ ...success, sessionId: crypto.randomUUID(), accountId: 8 }) + frame(success)));
+    vi.stubGlobal('fetch', send);
+    const pending = api.watchOAuthSession(sessionId);
+    await vi.advanceTimersByTimeAsync(501);
+    await expect(pending).resolves.toEqual(success);
+    expect(send).toHaveBeenCalledTimes(3);
+    for (const [url, init] of send.mock.calls) {
+      expect(init.method).toBe('GET');
+      expect(init.headers.get('authorization')).toBe('Bearer token-1');
+      expect(url).not.toMatch(/token-1|state|callback/);
+    }
+    expect(send.mock.calls[1][0]).toBe('/api/oauth/sessions/' + sessionId);
+    const retry = new URL(send.mock.calls[2][0], 'http://localhost');
+    expect(retry.pathname).toBe('/api/trpc/oauth.watch');
+    expect(JSON.parse(retry.searchParams.get('input')!)).toEqual({ sessionId, afterRevision: 2 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('OAuth 连续断流且回读失败时只重试读取当前会话，耗尽后提示核对', async () => {
+    const sessionId = crypto.randomUUID();
+    const read = '/api/oauth/sessions/' + sessionId;
+    const watch = '/api/trpc/oauth.watch';
+    const send = vi.fn().mockImplementation(async (url: string) => url === read
+      ? Response.json({}, { status: 503 })
+      : new Response('event: return\ndata: null\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', send);
+    const pending = api.watchOAuthSession(sessionId).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(pending).resolves.toMatchObject({ message: '无法确认授权结果，请先刷新连接列表核对' });
+    const paths = send.mock.calls.map(([url, init]) => {
+      expect(init.method).toBe('GET');
+      const { pathname, searchParams } = new URL(url, 'http://localhost');
+      if (pathname === watch) expect(JSON.parse(searchParams.get('input')!)).toEqual({ sessionId, afterRevision: 0 });
+      return pathname;
+    });
+    expect(paths).toEqual([watch, read, watch, read, watch, read, watch]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([401, 403])('OAuth 订阅收到 %s 时立即退出，不再回读或重连', async (httpStatus) => {
+    const denied = 'event: serialized-error\ndata: ' + JSON.stringify({ data: { httpStatus } }) + '\n\n';
+    const send = vi.fn().mockResolvedValue(new Response(denied, { headers: { 'content-type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', send);
+    await expect(api.watchOAuthSession(crypto.randomUUID())).rejects.toMatchObject({ name: 'AbortError' });
+    expect(getAuthToken()).toBeNull();
+    expect(send).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('准备好后只提示一次保存，继续监听同一条流直到确认', async () => {
+    const sessionId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const prepared = { sessionId, provider: 'codex', revision: 2, createdAt: now, updatedAt: now, expiresAt: now, status: 'prepared' };
+    const success = { ...prepared, status: 'success', revision: 3, accountId: 7, siteId: 1, identityRevision: 8 };
+    const body = [prepared, prepared, success].map(session =>
+      'data: ' + JSON.stringify({ type: 'snapshot', session }) + '\n\n').join('');
+    const send = vi.fn().mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', send);
+    const onPrepared = vi.fn();
+    await expect(api.watchOAuthSession(sessionId, { onPrepared })).resolves.toEqual(success);
+    expect(onPrepared).toHaveBeenCalledExactlyOnceWith(prepared);
+    expect(send).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('OAuth 等待期间不轮询，退出后取消读流且不重连', async () => {
+    const { fetchMock } = installPendingBody(200, 'text/event-stream');
+    const pending = api.watchOAuthSession(crypto.randomUUID()).catch(error => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    clearAuthSession();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('授权已过期则直接结束订阅，不重连或重放回填', async () => {
+    const send = vi.fn().mockResolvedValue(new Response('data: {"type":"not_found"}\n\n', { headers: { 'content-type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', send);
+    await expect(api.watchOAuthSession(crypto.randomUUID())).rejects.toThrow(/服务重启.*刷新.*核对当前账号和工作区.*身份匹配且连接仍停用/);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('用鉴权头订阅，按版本与日志序号分别去重，断线只带两个游标重订阅', async () => {
@@ -398,52 +515,56 @@ describe('api proxy test timeout handling', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  const allModels = { siteScope: 'ordinary', scope: 'all' } as const;
+  const model = { modelName: 'first', status: 'supported', latencyMs: 123 };
+  const frame = (event: string, data: object) => 'event: ' + event + '\ndata: ' + JSON.stringify({ type: event, ...data }) + '\n\n';
+  const sse = (events: string) => new Response(events, { headers: { 'content-type': 'text/event-stream' } });
+  const start = frame('start', { scope: 'all', modelsCount: 1, modelsToProbe: ['first'] });
+  const pair = frame('start', { scope: 'all', modelsCount: 2, modelsToProbe: ['first', 'second'] });
+  const progress = frame('model', model);
+  const result = { scope: 'all', probed: 1, unsupported: 0, details: [model] };
+  const complete = frame('complete', { result });
+
   it('实时探测在收到进度后断流时不能当成成功，也不能重发探测', async () => {
-    const progress = vi.fn();
-    const fetchMock = vi.fn().mockResolvedValue(new Response(
-      'event: start\ndata: {"modelsCount":2}\n\nevent: model\ndata: {"modelName":"first","status":"supported","latencyMs":123}\n\n',
-    ));
+    const update = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(sse(pair + progress));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(api.streamSiteProbe(7, { scope: 'all' }, progress)).rejects.toThrow('未收到测试结果');
-    expect(progress).toHaveBeenLastCalledWith(1, 2, { modelName: 'first', status: 'supported', latencyMs: 123 });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(api.streamSiteProbe(7, allModels, update)).rejects.toThrow('未收到测试结果');
+    expect(update).toHaveBeenLastCalledWith(1, 2, model);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/sites/7/probes/stream',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(allModels), redirect: 'error' }));
   });
 
-  const model = { modelName: 'first', status: 'supported', latencyMs: 123 };
-  const frame = (event: string, data: unknown) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
-  const start = frame('start', { modelsCount: 1 });
-  const progress = frame('model', model);
-  const complete = frame('complete', { success: true, details: [model] });
   it.each([
     ['结束帧缺少空行', start + progress + complete.trimEnd() + '\n'],
     ['重复结束', start + progress + complete + complete],
     ['缺少开始事件', complete],
-    ['声明数量与结果不符', frame('start', { modelsCount: 2 }) + progress + complete],
+    ['声明数量与结果不符', pair + progress + complete],
     ['缺少进度', start + complete],
-    ['结果与进度不符', start + progress + frame('complete', { success: true, details: [{ ...model, status: 'unsupported' }] })],
-    ['汇总数量不符', start + progress + frame('complete', { success: true, probed: 2, details: [model] })],
-    ['重复模型', frame('start', { modelsCount: 2 }) + progress + progress + frame('complete', { success: true, details: [model, model] })],
+    ['结果与进度不符', start + progress + frame('complete', { result: { ...result, details: [{ ...model, latencyMs: 321 }] } })],
+    ['汇总数量不符', start + progress + frame('complete', { result: { ...result, probed: 2 } })],
+    ['重复模型', pair + progress + progress + complete],
+    ['事件类型不符', start + progress + complete.replace('event: complete', 'event: model')],
   ])('实时探测拒绝不完整的回执且不重发：%s', async (_name, events) => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(events));
+    const fetchMock = vi.fn().mockResolvedValue(sse(events));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(api.streamSiteProbe(7, { scope: 'all' }, vi.fn())).rejects.toThrow('未收到测试结果');
+    await expect(api.streamSiteProbe(7, allModels, vi.fn())).rejects.toThrow('未收到测试结果');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('兼容 CRLF 与并发进度乱序，按最终回执的顺序展示', async () => {
     const second = { ...model, modelName: 'second', status: 'unsupported' };
-    const events = frame('start', { modelsCount: 2, modelsToProbe: ['first', 'second'] })
-      + frame('model', second) + progress + frame('action', { modelName: 'second', action: 'disabled' })
-      + frame('complete', { success: true, probed: 2, unsupported: 1, details: [model, second] });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(events.replaceAll('\n', '\r\n'))));
-    await expect(api.streamSiteProbe(7, { scope: 'all' }, vi.fn())).resolves.toMatchObject({ details: [model, second] });
+    const events = pair + frame('model', second) + progress + frame('action', { modelName: 'second', action: 'disabled' })
+      + frame('complete', { result: { scope: 'all', probed: 2, unsupported: 1, details: [model, second] } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse(events.replaceAll('\n', '\r\n'))));
+    await expect(api.streamSiteProbe(7, allModels, vi.fn())).resolves.toMatchObject({ details: [model, second] });
   });
 
   it('保留开始前返回的已知业务失败，不重发探测', async () => {
-    const failure = { success: false, error: '该站点没有可用的活跃账号', details: [] };
-    const fetchMock = vi.fn().mockResolvedValue(new Response(frame('complete', failure)));
+    const message = '该站点没有可用的活跃账号';
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ code: 'PROBE_UNAVAILABLE', message }, { status: 422 }));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(api.streamSiteProbe(7, { scope: 'all' }, vi.fn())).resolves.toEqual(failure);
+    await expect(api.streamSiteProbe(7, allModels, vi.fn())).rejects.toThrow(message);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -451,29 +572,27 @@ describe('api proxy test timeout handling', () => {
     const secret = 'Bearer sk-synthetic-secret';
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ error: secret }, { status: 502 }))
-      .mockResolvedValueOnce(Response.json({ success: true, details: [{ ...model, status: 'unsupported', reason: secret }] }));
+      .mockResolvedValueOnce(Response.json({ scope: 'single', probed: 1, unsupported: 1, details: [{ ...model, status: 'unsupported', reason: secret }] }));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(api.probeSiteNow(7, { accountId: 3 })).rejects.toMatchObject({
+    await expect(api.probeSite(7, { accountId: 3, scope: 'single', siteScope: 'ordinary' })).rejects.toMatchObject({
       status: 502, message: '未收到测试结果（HTTP 502），请先核对禁用模型', payload: undefined,
     });
-    const result = await api.probeSiteNow(7, { accountId: 3 });
+    const result = await api.probeSite(7, { accountId: 3, scope: 'single', siteScope: 'ordinary' });
     expect(result.details[0]?.reason).toBe('测试未通过');
     expect(JSON.stringify(result)).not.toContain(secret);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('不把探测异常中的上游原文暴露给界面', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
-      'event: error\ndata: {"message":"sensitive upstream error"}\n\n',
-    )));
-    await expect(api.streamSiteProbe(7, { scope: 'single' }, vi.fn())).rejects.toThrow(/^未收到测试结果，请先核对禁用模型$/);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse(start + frame('error', { code: 'PROBE_FAILED', message: 'sensitive upstream error' }))));
+    await expect(api.streamSiteProbe(7, allModels, vi.fn())).rejects.toThrow(/^未收到测试结果，请先核对禁用模型$/);
   });
 
   it('停止实时探测会取消读取，迟到的消息不能继续更新界面', async () => {
-    const { fetchMock } = installPendingBody();
+    const { fetchMock } = installPendingBody(200, 'text/event-stream');
     const controller = new AbortController();
     const progress = vi.fn();
-    const result = api.streamSiteProbe(7, { scope: 'all' }, progress, { signal: controller.signal });
+    const result = api.streamSiteProbe(7, allModels, progress, { signal: controller.signal });
     await vi.advanceTimersByTimeAsync(0);
     controller.abort();
     await expect(result).rejects.toMatchObject({ name: 'AbortError' });
@@ -485,7 +604,7 @@ describe('api proxy test timeout handling', () => {
     installPendingFetch();
 
     let settled = false;
-    const promise = api.probeSiteNow(1, { scope: 'all' });
+    const promise = api.probeSite(1, allModels);
     const handled = promise
       .then(() => ({ ok: true as const }))
       .catch((error: Error) => ({ ok: false as const, error }))
@@ -581,26 +700,27 @@ describe('api proxy test timeout handling', () => {
   });
 
   it('keeps trailing request options out of query parameters and mutation payloads', async () => {
-    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ success: true, details: [] })));
+    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json(result)));
     vi.stubGlobal('fetch', fetchMock);
     const options = { signal: new AbortController().signal, timeoutMs: 5000 };
 
-    await api.getAccounts({ includeOauth: true }, options);
+    fetchMock.mockResolvedValueOnce(Response.json({ generatedAt: 'now', accounts: [], sites: [] }));
+    await api.listAccounts({ includeOauth: true }, options);
     await api.getDashboardSnapshot(undefined, options);
-    await api.probeSiteNow(7, { scope: 'all' }, options);
+    await api.probeSite(7, allModels, options);
     fetchMock.mockResolvedValueOnce(Response.json({ result: { data: { taskId: 'rebuild', reused: false } } }));
     await api.routes.refreshAndRebuild(options);
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/accounts?includeOauth=true',
       '/api/stats/dashboard?view=summary',
-      '/api/sites/7/probe-now',
+      '/api/sites/7/probes',
       '/api/trpc/routes.refreshAndRebuild',
     ]);
     expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual([
       undefined,
       undefined,
-      JSON.stringify({ scope: 'all' }),
+      JSON.stringify(allModels),
       JSON.stringify({}),
     ]);
     for (const [, init] of fetchMock.mock.calls) {
@@ -664,7 +784,7 @@ describe('api proxy test timeout handling', () => {
   it('timeoutMs零关闭业务计时，但仍响应用户取消并释放所有监听', async () => {
     const fetchMock = installPendingFetch();
     const controller = new AbortController();
-    const pending = api.getSites({ timeoutMs: 0, signal: controller.signal }).catch((error: Error) => error);
+    const pending = api.listSites({ timeoutMs: 0, signal: controller.signal }).catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(120_000);
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
     controller.abort();
@@ -696,7 +816,7 @@ describe('api proxy test timeout handling', () => {
     const cancel = vi.fn();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))));
     const controller = new AbortController();
-    const pending = api.getSites({ signal: controller.signal }).catch((error: Error) => error);
+    const pending = api.listSites({ signal: controller.signal }).catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(1);
     controller.abort();
     await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
@@ -709,7 +829,7 @@ describe('api proxy test timeout handling', () => {
     const body = new ReadableStream<Uint8Array>({ cancel });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
     const controller = new AbortController();
-    const pending = api.getSites({ signal: controller.signal }).catch((error: Error) => error);
+    const pending = api.listSites({ signal: controller.signal }).catch((error: Error) => error);
 
     for (let index = 0; index < microtasks; index += 1) await Promise.resolve();
     controller.abort();
@@ -768,8 +888,8 @@ describe('api proxy test timeout handling', () => {
     ['Safari', 'Load failed'],
   ])('normalizes %s offline fetch TypeError into Chinese network guidance', async (_browser, raw) => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError(raw)));
-    const failure = await api.getSites().catch((error: Error) => error);
-    expect(failure).toBeInstanceOf(Error);
+    const failure = await api.listSites().catch((error: Error) => error);
+    if (!(failure instanceof Error)) throw new Error('Expected a network error');
     expect(failure.message).toBe(NETWORK_ERROR_MESSAGE);
     expect(failure.message).not.toContain(raw);
   });
@@ -785,7 +905,7 @@ describe('api proxy test timeout handling', () => {
         }),
       ),
     );
-    const failure = await api.getSites().catch((error: unknown) => error);
+    const failure = await api.listSites().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ApiError);
     expect(failure).toMatchObject({
       status: 502,
@@ -797,7 +917,7 @@ describe('api proxy test timeout handling', () => {
 
   it('throws a Chinese 401 ApiError when no auth token is present', async () => {
     clearAuthSession();
-    const failure = await api.getSites().catch((error: unknown) => error);
+    const failure = await api.listSites().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(ApiError);
     expect(failure).toMatchObject({
       status: 401,
@@ -808,11 +928,10 @@ describe('api proxy test timeout handling', () => {
   it('keeps AbortError name with a Chinese cancellation message instead of a network error', async () => {
     installPendingFetch();
     const controller = new AbortController();
-    const pending = api.getSites({ signal: controller.signal }).catch((error: Error) => error);
+    const pending = api.listSites({ signal: controller.signal }).catch((error: Error) => error);
     controller.abort();
     const failure = await pending;
     expect(failure).toMatchObject({ name: 'AbortError', message: '请求已取消' });
-    expect(failure.message).not.toBe(NETWORK_ERROR_MESSAGE);
   });
 
   it('preserves login error classification for 403 IP allowlist and 401 invalid token responses', async () => {

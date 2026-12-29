@@ -84,7 +84,7 @@ export default function OAuthPage() {
   const oauth = useDomainResource(
     ['oauth', 'accounts'],
     async (signal) => {
-      const result = await api.getManagementOAuthConnections({
+      const result = await api.listOAuthConnections({
         limit: BATCH, offset, ...(site ? { siteId: Number(site) } : {}),
       }, { signal });
       return { ...result, site };
@@ -104,7 +104,7 @@ export default function OAuthPage() {
 
   const connectionOf = new Map(oauth.data?.items.map((connection) => [connection.accountId, connection]));
   const accounts = (subscriptions ?? [])
-    .filter((account) => connectionOf.has(account.id))
+    .filter((account) => connectionOf.get(account.id)?.identityRevision === account.identityRevision)
     .sort(
       (left, right) =>
         Number(right.isPinned) - Number(left.isPinned) || left.sortOrder - right.sortOrder || left.id - right.id,
@@ -114,7 +114,7 @@ export default function OAuthPage() {
     attention: (account) =>
       Boolean(
         connectionProblem(account) ||
-          (account.status === 'active' && connectionOf.get(account.id)?.lastModelSyncError),
+          (account.status === 'active' && connectionOf.get(account.id)?.modelSyncFailed),
       ),
     disabled: (account) => account.status === 'disabled',
   };
@@ -151,7 +151,7 @@ export default function OAuthPage() {
 
   const unitOf = (account: ManagementAccount): EditableRouteUnit | null => {
     const unit = connectionOf.get(account.id)?.routeUnit;
-    const id = unit?.id ?? unit?.routeUnitId;
+    const id = unit?.id;
     return unit && id !== undefined ? { id, name: unit.name, strategy: unit.strategy } : null;
   };
   const menuOf = (account: ManagementAccount): RowAction[] => {
@@ -192,7 +192,13 @@ export default function OAuthPage() {
           onConfirm={() => {
             void runPicked(action, selected, {
               nameOf: ({ displayName }) => displayName,
-              request: (ids, options) => api.batchUpdateAccounts({ ids, action: 'delete' }, options),
+              atOnce: 1,
+              request: async ([id], options) => {
+                const account = selected.find(item => item.id === id);
+                if (!account) throw new Error('连接身份已变更');
+                await api.deleteOAuthConnection(id, account.identityRevision, options);
+                return { successIds: [id] };
+              },
               domains: CONNECTION_DOMAINS,
               message: '订阅账号已删除',
               drop,
@@ -257,7 +263,7 @@ export default function OAuthPage() {
                 confirmLabel="确认启用"
                 onConfirm={() => {
                   void action.run(
-                    (options) => api.updateManagementSite(host.id, { status: 'active' }, options, 'oauth'),
+                    (options) => api.patchSite(host.id, { scope: 'oauth', status: 'active' }, options),
                     CONNECTION_DOMAINS,
                     '站点已启用',
                   );

@@ -16,9 +16,9 @@ describe("accounts snapshot v2", () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import("./accounts.js");
+    const routesModule = await import("./adminHttp.js");
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -93,17 +93,15 @@ describe("accounts snapshot v2", () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.headers["x-accounts-snapshot-cache"]).toBe("miss");
+    expect(response.headers['cache-control']).toBe('no-store');
     const cached = await app.inject({ method: "GET", url: "/api/accounts" });
-    expect(cached.headers["x-accounts-snapshot-cache"]).toBe("hit");
     expect(cached.json()).toEqual(response.json());
     const body = response.json() as {
       generatedAt: string;
       accounts: Array<{
         id: number;
         site: { id: number; name: string };
-        todaySpend: number;
-        todayReward: number;
+        todaySpendUsd: number;
       }>;
       sites: Array<{ id: number; name: string }>;
     };
@@ -116,8 +114,7 @@ describe("accounts snapshot v2", () => {
       expect.objectContaining({
         id: account.id,
         site: expect.objectContaining({ id: site.id, name: "snapshot-site" }),
-        todaySpend: 1.25,
-        todayReward: 3.2,
+        todaySpendUsd: 1.25,
       }),
     ]);
   });

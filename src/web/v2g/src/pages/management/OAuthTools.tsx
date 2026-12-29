@@ -29,7 +29,7 @@ export type EditableRouteUnit = {
 };
 
 /** 一段 JSON 里可以是一个凭据，也可以是一组。 */
-function parseCredentials(text: string, source: string): unknown[] {
+function parseCredentials(text: string, source: string): Record<string, unknown>[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

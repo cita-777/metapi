@@ -19,9 +19,9 @@ describe('accounts batch routes', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -62,7 +62,7 @@ describe('accounts batch routes', () => {
   it('refreshes balance for selected accounts and reports failures', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/batch',
+      url: '/api/trpc/accounts.batch',
       payload: {
         ids: [1, 2, 999],
         action: 'refreshBalance',
@@ -70,20 +70,16 @@ describe('accounts batch routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      successIds?: number[];
-      failedItems?: Array<{ id: number; message: string }>;
-    };
-    expect(body.successIds).toEqual([1, 2]);
-    expect(body.failedItems).toHaveLength(1);
-    expect(body.failedItems?.[0]?.id).toBe(999);
+    expect(response.json().result.data.items).toMatchObject([
+      { id: 1, write: 'updated' }, { id: 2, write: 'updated' }, { id: 999, write: 'failed' },
+    ]);
     expect(refreshBalanceMock).toHaveBeenCalledTimes(3);
   });
 
   it('rejects invalid accounts batch action', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/batch',
+      url: '/api/trpc/accounts.batch',
       payload: {
         ids: [1],
         action: 'nope',
@@ -91,13 +87,13 @@ describe('accounts batch routes', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toBe('不支持的批量操作类型');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('rejects batch payloads whose ids include non-number values', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/batch',
+      url: '/api/trpc/accounts.batch',
       payload: {
         ids: [1, '2'],
         action: 'enable',
@@ -105,6 +101,6 @@ describe('accounts batch routes', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('连接 ID 列表');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 });

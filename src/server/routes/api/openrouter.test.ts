@@ -79,9 +79,9 @@ beforeAll(async () => {
   ({ detectSite } = await import('../../services/siteDetector.js'));
   typed = getAdapter('openrouter')!;
   app = await createRouteApp(
-    (await import('./accounts.js')).accountsRoutes,
+    (await import('../../trpc/index.js')).registerAdminRpc,
     (await import('./accountTokens.js')).accountTokensRoutes,
-    (await import('./sites.js')).sitesRoutes,
+    (await import('./adminHttp.js')).adminHttpRoutes,
   );
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const address = upstream.address();
@@ -114,9 +114,9 @@ const create = (body: Record<string, unknown> = {}) => post('/api/accounts', {
 const account = async (id: number) => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, id)).get();
 const tokens = async () => database.db.select().from(database.schema.accountTokens).all();
 const finish = async (response: Awaited<ReturnType<typeof create>>) => {
-  expect(response.statusCode).toBe(200);
+  expect(response.statusCode).toBe(201);
   expect(response.body.includes(management) || response.body.includes(modelKey)).toBe(false);
-  const { id, jobId } = response.json();
+  const { accountId: id, initialization: { taskId: jobId } } = response.json();
   await vi.waitFor(() => expect(getBackgroundTask(jobId)?.status).toBe('succeeded'));
   return id as number;
 };
@@ -218,8 +218,8 @@ describe('OpenRouter', () => {
   it('预览和提交均核对类型，即使跳过模型发现也不能混用两类 Key', async () => {
     for (const [accessToken, credentialMode] of [[management, 'apikey'], [modelKey, 'session']]) {
       const body = { siteId: 1, accessToken, credentialMode, skipModelFetch: true, autoCreateModelKey: true };
-      expect((await post('/api/accounts/verify-token', body)).json()).toMatchObject({ success: false, message: expect.stringContaining('切换') });
-      expect((await create(body)).json()).toMatchObject({ success: false, message: expect.stringContaining('切换') });
+      expect((await post('/api/account-verifications', { siteId: 1, accessToken, credentialMode })).json()).toMatchObject({ verified: false, reason: 'mode-mismatch' });
+      expect((await create({ ...body, autoCreateModelKey: false })).json().code).toBe('mode-mismatch');
     }
     expect(calls.every((call) => call.endsWith('GET /key'))).toBe(true);
     expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(0);
@@ -227,8 +227,8 @@ describe('OpenRouter', () => {
 
   it('校验成功只返回凭据类别，过期管理 Key 和无效限额都不会触发新建', async () => {
     for (const [key, mode] of [[management, 'session'], [modelKey, 'apikey']]) {
-      const result = await post('/api/accounts/verify-token', { siteId: 1, accessToken: key, credentialMode: mode });
-      expect(result.json()).toMatchObject({ success: true, tokenType: mode });
+      const result = await post('/api/account-verifications', { siteId: 1, accessToken: key, credentialMode: mode });
+      expect(result.json()).toMatchObject({ verified: true, credentialMode: mode });
       expect(result.body.includes(key)).toBe(false);
     }
     expect((await create({ autoCreateModelKey: true, limitUsd: -0.5 })).statusCode).toBe(400);
@@ -240,9 +240,9 @@ describe('OpenRouter', () => {
   it.each([401, 403, 429, 503])('校验 HTTP %i 不误报、不泄露凭据、不创建', async (status) => {
     verificationStatus = status;
     const response = await create({ autoCreateModelKey: true });
-    expect(response.statusCode).toBe(400);
+    expect(response.statusCode).toBe(422);
     expect(response.body.includes(management)).toBe(false);
-    expect(response.json().message.includes('无效')).toBe(status === 401);
+    expect(response.json().code === 'invalid-access-token').toBe(status === 401);
     expect(calls).toEqual(['management GET /key']);
   });
 
@@ -252,18 +252,18 @@ describe('OpenRouter', () => {
     expect(!saved.accessToken && saved.apiToken === modelKey).toBe(true);
     expect(saved).toMatchObject({ balance: 17.75, balanceUsed: 12.25, quota: 30, checkinEnabled: false });
     expect(calls).toContain('model GET /credits');
-    const list = await app.inject({ url: '/api/accounts?view=management' });
+    const list = await app.inject({ url: '/api/accounts?refresh=true' });
     expect(list.body.includes(modelKey)).toBe(false);
-    expect(list.json().accounts[0]).toMatchObject({ balance: 17.75, balanceUsed: 12.25, capabilities: { canCheckin: false, canRefreshBalance: true } });
+    expect(list.json().accounts[0]).toMatchObject({ balanceUsd: 17.75, balanceUsedUsd: 12.25, capabilities: { canCheckin: false, canRefreshBalance: true } });
     for (const status of [403, 401, 429, 503]) {
       creditStatus = status;
       if (status === 403) {
-        expect((await post('/api/accounts/' + id + '/balance', {})).json().message).toContain('此 Key 无权查看账户余额');
+        expect((await post('/api/trpc/accounts.refreshBalance', { id })).json().error.message).toContain('检查余额查询权限');
       }
       await expect(refreshBalance(id)).rejects.toThrow(status === 403 ? /无权查看账户余额/ : /OpenRouter/);
       expect(await account(id)).toMatchObject({ balance: 17.75, status: 'active', extraConfig: saved.extraConfig, lastBalanceRefresh: saved.lastBalanceRefresh });
     }
-    expect((await app.inject({ method: 'PUT', url: '/api/accounts/' + id, payload: { apiToken: management } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', payload: { id, expectedIdentityRevision: 1, apiToken: management } })).statusCode).toBe(400);
     expect((await account(id)).apiToken === modelKey).toBe(true);
   });
 
@@ -277,12 +277,12 @@ describe('OpenRouter', () => {
       { siteId: 1, accessToken: management, apiToken: modelKey },
       { siteId: 2, accessToken: 'fixture-session' },
     ]).run();
-    const sites = await app.inject({ url: '/api/sites?view=management' });
+    const sites = await app.inject({ url: '/api/sites' });
     expect(sites.json()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 1, platform: 'openrouter', connectionModes: ['apikey', 'session'] }),
       expect.objectContaining({ id: 2, platform: 'new-api', connectionModes: ['apikey', 'session', 'password'] }),
     ]));
-    const list = await app.inject({ url: '/api/accounts?view=management' });
+    const list = await app.inject({ url: '/api/accounts?refresh=true' });
     expect(list.body.includes(management) || list.body.includes(modelKey)).toBe(false);
     const accounts = list.json().accounts;
     expect(accounts.find((row: { siteId: number }) => row.siteId === 1)).toMatchObject({
@@ -291,11 +291,11 @@ describe('OpenRouter', () => {
     expect(accounts.find((row: { siteId: number }) => row.siteId === 2)).toMatchObject({
       site: { platform: 'new-api' }, capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
     });
-    const edit = (platform: string) => app.inject({ method: 'PUT', url: '/api/sites/2', payload: { platform } });
+    const edit = (platform: string) => app.inject({ method: 'PATCH', url: '/api/sites/2', payload: { scope: 'ordinary', platform } });
     expect((await edit('new-api')).statusCode).toBe(200);
     const blocked = await edit('openrouter');
     expect(blocked.statusCode).toBe(409);
-    expect(blocked.json()).toMatchObject({ reason: 'conflict', error: '已有连接的站点不能直接切换管理 Key 类型，请新建站点' });
+    expect(blocked.json()).toMatchObject({ code: 'SITE_CONFLICT', message: '已有连接的站点不能直接切换管理 Key 类型，请新建站点' });
     expect((await db.select().from(schema.sites).where(eq(schema.sites.id, 2)).get()).platform).toBe('anyrouter');
   });
 
@@ -408,7 +408,7 @@ describe('OpenRouter', () => {
     try {
       const response = await create({ autoCreateModelKey: true, skipModelFetch });
       const id = await finish(response);
-      const result = getBackgroundTask(response.json().jobId)?.result;
+      const result = getBackgroundTask(response.json().initialization.taskId)?.result;
       expect((await account(id)).apiToken === modelKey).toBe(true);
       expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
       expect(JSON.stringify(result)).not.toContain('internal route detail');
@@ -433,8 +433,8 @@ describe('OpenRouter', () => {
     modelStatus = 503;
     const input = { creationId: randomUUID(), autoCreateModelKey: true, limitUsd: 0.25 };
     const results = await Promise.all([create(input), create(input)]);
-    expect(results.map((row) => row.statusCode).sort()).toEqual([200, 400]);
-    const id = await finish(results.find((row) => row.statusCode === 200)!);
+    expect(results.map((row) => row.statusCode).sort()).toEqual([201, 409]);
+    const id = await finish(results.find((row) => row.statusCode === 201)!);
     expect(creationBody).toEqual({ name: 'metapi', limit: 0.25 });
     expect((await account(id)).apiToken === modelKey).toBe(true);
     expect((await tokens())[0].token === modelKey).toBe(true);
@@ -443,7 +443,7 @@ describe('OpenRouter', () => {
     expect(calls).not.toContain('management GET /models/user');
     modelStatus = 200;
     expect((await refreshModelsForAccount(id)).refreshed).toBe(true);
-    expect((await create(input)).statusCode).toBe(400);
+    expect((await create(input)).statusCode).toBe(409);
     expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
     const operation = await database.db.select().from(database.schema.resourceIdentityOperations)
       .where(eq(database.schema.resourceIdentityOperations.operationKey, 'model-key:' + input.creationId)).get();
@@ -457,7 +457,7 @@ describe('OpenRouter', () => {
     expect(batch.json().summary).toMatchObject({ synced: 0, skipped: 1, failed: 0 });
     expect((await tokens())[0].token === modelKey).toBe(true);
     expect(calls.some((call) => call.includes('GET /keys'))).toBe(false);
-    for (const path of ['/api/accounts?refresh=1', '/api/account-tokens', '/api/account-tokens/' + token.id + '/value']) {
+    for (const path of ['/api/accounts?refresh=true', '/api/account-tokens', '/api/account-tokens/' + token.id + '/value']) {
       const response = await app.inject({ url: path });
       expect(response.body.includes(management) || response.body.includes(modelKey)).toBe(false);
     }
@@ -511,7 +511,7 @@ describe('OpenRouter', () => {
     verificationStatus = 401;
     const rejected = await create({ ...input, allowIps: '127.0.0.1' });
     expect(rejected.statusCode).toBe(400);
-    expect(rejected.json().message).toContain('allowIps');
+    expect(rejected.json().code).toBe('BAD_REQUEST');
     expect(calls).toHaveLength(0);
     verificationStatus = 200;
     await finish(await create(input));
@@ -527,15 +527,15 @@ describe('OpenRouter', () => {
     const response = await create({ autoCreateModelKey: true, [field]: value });
     expect(calls).toEqual([]);
     expect(response.statusCode).toBe(400);
-    expect(response.json().message).toContain(field);
-    if (field === 'modelAllowlist') expect(response.json().message).toContain('先创建，再到令牌页设置模型范围');
+    expect(response.json().code).toBe('BAD_REQUEST');
     expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
     expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
     expect(await tokens()).toHaveLength(0);
   });
 
-  it.each([{ modelAllowlist: null }, { modelAllowlist: [] }])('自动创建接受空范围和首个令牌的默认选项 $modelAllowlist', async ({ modelAllowlist }) => {
-    await finish(await create({ autoCreateModelKey: true, modelAllowlist, enabled: true, isDefault: true, name: 'metapi' }));
+  it.each([{ modelAllowlist: null }, { modelAllowlist: [] }])('自动创建拒绝旧令牌字段空范围和首个令牌的默认选项 $modelAllowlist', async ({ modelAllowlist }) => {
+    expect((await create({ autoCreateModelKey: true, modelAllowlist, enabled: true, isDefault: true, name: 'metapi' })).statusCode).toBe(400);
+    await finish(await create({ autoCreateModelKey: true }));
     expect(creationBody).toEqual({ name: 'metapi' });
     expect(await tokens()).toMatchObject([{ name: 'metapi', enabled: true, isDefault: true, modelAllowlist: null }]);
   });
@@ -555,7 +555,8 @@ describe('OpenRouter', () => {
       const response = await submit();
       expect(calls).toEqual([]);
       expect(response.statusCode).toBe(400);
-      expect(response.json().message).toMatch(/UUID.*creationId.*重试.*同一个值/);
+      if (entry === '新建连接') expect(response.json().code).toMatch(/INVALID_ACCOUNT|BAD_REQUEST/);
+      else expect(response.json().message).toMatch(/UUID.*creationId.*重试.*同一个值/);
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
       expect(await tokens()).toHaveLength(0);
       expect(await db.select({ id: schema.accounts.id }).from(schema.accounts).all()).toHaveLength(entry === '新建连接' ? 0 : 1);
@@ -597,7 +598,7 @@ describe('OpenRouter', () => {
       await changeSite('禁用');
       calls.length = 0;
       const rejected = await submit();
-      expect(rejected.statusCode).toBe(400);
+      expect(rejected.statusCode).toBe(entry === '新建连接' ? 409 : 400);
       expect(rejected.json().message).toBe('站点已禁用，无法创建令牌');
       expect(calls).toHaveLength(0);
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
@@ -766,7 +767,7 @@ describe('OpenRouter', () => {
     await db.delete(schema.sites).run();
     await importBackup(JSON.parse(JSON.stringify(backup)));
     expect(await readOperations()).toEqual(before);
-    expect((await create(initial)).statusCode).toBe(400);
+    expect((await create(initial)).statusCode).toBe(409);
     expect((await post('/api/account-tokens', add)).statusCode).toBe(400);
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(2);
   });
@@ -817,7 +818,7 @@ describe('OpenRouter', () => {
       expect((await tokens()).filter((row) => row.token === modelKey && row.isDefault).length).toBe(1);
       expect(JSON.parse((await operations())[0].result)).toEqual({ committed: true, tokenId: result.json().id });
     } else {
-      expect(result.statusCode).toBe(400);
+      expect(result.statusCode).toBe(accountId === null ? 409 : 400);
       expect(result.json().message).toContain('OpenRouter 已创建模型 Key「metapi」');
       expect(result.json().message).toContain('核对并移除');
       expect(await snapshot() === restored).toBe(true);
@@ -827,7 +828,7 @@ describe('OpenRouter', () => {
   it('换到另一管理身份时保存请求中校验过的模型 Key 并隔离旧令牌', async () => {
     const id = await finish(await create({ autoCreateModelKey: true }));
     const change = (apiToken: string) => app.inject({
-      method: 'PUT', url: '/api/accounts/' + id, payload: { accessToken: otherManagement, apiToken },
+      method: 'POST', url: '/api/trpc/accounts.edit', payload: { id, expectedIdentityRevision: 1, accessToken: otherManagement, apiToken },
     });
     expect((await change(management)).statusCode).toBe(400);
     expect((await change(otherModelKey)).statusCode).toBe(200);
@@ -864,10 +865,10 @@ describe('OpenRouter', () => {
       return ['fixture-model'];
     });
     try {
-      const response = await post('/api/accounts?view=management', { siteId: 1, credentialMode: 'apikey', accessToken: 'example-model' });
+      const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: 'example-model' });
       expect(changed).toBe(true);
       expect(response.statusCode).toBe(409);
-      expect(response.json().jobId).toBeUndefined();
+      expect(response.json().initialization?.taskId).toBeUndefined();
       expect(response.json().message).toBe('验证期间站点已变更，请重新打开表单');
       expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
     } finally {
@@ -881,9 +882,9 @@ describe('OpenRouter', () => {
     await db.update(schema.sites).set({ platform: 'openai' }).run();
     const verify = vi.spyOn(getAdapter('openai')!, 'getModels').mockResolvedValue(['fixture-model']);
     try {
-      const response = await post('/api/accounts?view=management', { siteId: 1, credentialMode: 'apikey', accessToken: 'example-model' });
+      const response = await post('/api/accounts', { siteId: 1, credentialMode: 'apikey', accessToken: 'example-model' });
       const id = await finish(response);
-      expect(response.json()).toMatchObject({ id, success: true, queued: true, modelCount: 1, identityRevision: 1 });
+      expect(response.json()).toMatchObject({ accountId: id, initialization: { status: 'queued' }, identityRevision: 1 });
       expect((await account(id)).siteId).toBe(1);
       expect(await updateSiteConfiguration(1, { platform: 'openrouter' })).toMatchObject({
         success: false, reason: 'conflict', error: '已有连接的站点不能直接切换管理 Key 类型，请新建站点',
@@ -906,10 +907,10 @@ describe('OpenRouter', () => {
     const readKey = vi.spyOn(adapter, 'getApiToken').mockResolvedValue(null);
     const readKeys = vi.spyOn(adapter, 'getApiTokens').mockResolvedValue([]);
     try {
-      const response = await post('/api/accounts/login?view=management', { siteId: 1, username: 'example', password: 'fixture' });
+      const response = await post('/api/trpc/accounts.login', { siteId: 1, username: 'example', password: 'fixture' });
       expect(changed).toBe(true);
       expect(response.statusCode).toBe(409);
-      expect(response.json().message).toBe('验证期间站点已变更，请重新打开表单');
+      expect(response.json().error.message).toBe('验证期间站点已变更，请重新打开表单');
       expect(await db.select().from(schema.accounts).all()).toHaveLength(0);
     } finally {
       login.mockRestore();
@@ -939,11 +940,11 @@ describe('OpenRouter', () => {
       return [model];
     });
     try {
-      const response = await post('/api/accounts/' + id + '/identity-change', {
+      const response = await post('/api/trpc/accounts.changeIdentity', { id: id,
         siteId: 2, expectedRevision: 1, credentialMode: 'apikey', accessToken: modelKey, operationKey: randomUUID(),
       });
       expect(response.statusCode).toBe(409);
-      expect(response.json().message).toBe('验证期间站点已变更，请重新打开表单');
+      expect(response.json().error.message).toBe('验证期间站点已变更，请重新打开表单');
       expect((await account(id)).siteId).toBe(1);
     } finally {
       verify.mockRestore();
@@ -981,7 +982,7 @@ describe('OpenRouter', () => {
 
   it('旧表单的预期连接代次冲突时拒绝建 Key，不登记也不访问上游', async () => {
     const accountId = await finish(await create());
-    const snapshot = await app.inject({ method: 'GET', url: '/api/accounts?refresh=1' });
+    const snapshot = await app.inject({ method: 'GET', url: '/api/accounts?refresh=true' });
     expect(snapshot.json().accounts).toMatchObject([{ id: accountId, identityRevision: 1 }]);
     const creationId = randomUUID();
     calls.length = 0;
@@ -1034,10 +1035,10 @@ describe('OpenRouter', () => {
       const write = () => {
         if (action === '粘贴') return post('/api/account-tokens', { accountId, ...token });
         if (action === '替换') return app.inject({ method: 'PUT', url: '/api/account-tokens/' + rows[0].id, payload: token });
-        if (action === '换绑普通连接') return post('/api/accounts/' + accountId + '/identity-change', {
+        if (action === '换绑普通连接') return post('/api/trpc/accounts.changeIdentity', { id: accountId,
           siteId: 1, credentialMode: 'apikey', accessToken: otherModelKey, expectedRevision: 1, operationKey: randomUUID(),
         });
-        return app.inject({ method: 'PUT', url: '/api/accounts/' + accountId, payload: {
+        return app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', payload: { id: accountId, expectedIdentityRevision: 1,
           apiToken: otherModelKey,
           ...(action === '更换管理身份' ? { accessToken: otherManagement } : {}),
           ...(action === '轮换管理 Key' ? { accessToken: rotatedManagement } : {}),
@@ -1046,7 +1047,7 @@ describe('OpenRouter', () => {
       const response = await write();
       expect(changed).toBe(true);
       expect(response.statusCode).toBe(409);
-      expect(response.json().message).toContain('验证期间站点已变更');
+      expect(response.json().error?.message ?? response.json().message).toContain('验证期间站点已变更');
       const owner = await account(accountId);
       expect(owner.identityRevision).toBe(1);
       expect(owner.apiToken === modelKey).toBe(true);
@@ -1059,10 +1060,10 @@ describe('OpenRouter', () => {
     expect((await post('/api/account-tokens', { accountId: id, token: otherModelKey, enabled: false })).statusCode).toBe(200);
     const snapshot = async () => JSON.stringify([await account(id), await tokens()]);
     const before = await snapshot();
-    const result = await app.inject({ method: 'PUT', url: '/api/accounts/' + id,
-      payload: { apiToken: otherModelKey, displayName: '不应保存' } });
+    const result = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit',
+      payload: { id, expectedIdentityRevision: 1, apiToken: otherModelKey, displayName: '不应保存' } });
     expect(result.statusCode).toBe(409);
-    expect(result.json().message).toBe('该模型 Key 已停用，请先在令牌管理中启用');
+    expect(result.json().error.message).toBe('该模型 Key 已停用，请先在令牌管理中启用');
     expect(result.body.includes(otherModelKey)).toBe(false);
     expect(await snapshot() === before).toBe(true);
   });
@@ -1070,8 +1071,8 @@ describe('OpenRouter', () => {
   it.each([null, ''])('编辑连接清空 apiToken（%s）不验证模型 Key', async (apiToken) => {
     const id = await finish(await create({ apiToken: modelKey }));
     calls.length = 0;
-    const response = await app.inject({ method: 'PUT', url: '/api/accounts/' + id, payload: { apiToken } });
-    expect(response.statusCode).toBe(200);
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', payload: { id, expectedIdentityRevision: 1, apiToken } });
+    expect(response.statusCode).toBe(apiToken === null ? 200 : 400);
     expect(calls.some((call) => call.endsWith('GET /key'))).toBe(false);
   });
 
@@ -1084,7 +1085,7 @@ describe('OpenRouter', () => {
     expect(replaced.statusCode).toBe(200);
     expect((await account(accountId)).apiToken === otherModelKey).toBe(true);
     expect((await tokens()).some((row) => row.isDefault && row.token === otherModelKey)).toBe(true);
-    const updated = await app.inject({ method: 'PUT', url: '/api/accounts/' + accountId, payload: { apiToken: modelKey } });
+    const updated = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit', payload: { id: accountId, expectedIdentityRevision: 1, apiToken: modelKey } });
     expect(updated.statusCode).toBe(200);
     expect((await account(accountId)).apiToken === modelKey).toBe(true);
     expect((await tokens()).filter((row) => row.isDefault).map((row) => row.token === modelKey)).toEqual([true]);

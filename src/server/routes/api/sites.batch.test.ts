@@ -12,9 +12,9 @@ describe('sites batch routes', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./sites.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -45,22 +45,18 @@ describe('sites batch routes', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/batch',
+      url: '/api/trpc/sites.batch',
       payload: {
-        ids: [1, 2, 999],
+        scope: 'ordinary',
+        ids: [1, 2, 1, 999],
         action: 'enableSystemProxy',
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      successIds?: number[];
-      failedItems?: Array<{ id: number; message: string }>;
-    };
-    expect(body.successIds).toEqual([1, 2]);
-    expect(body.failedItems).toHaveLength(1);
-    expect(body.failedItems?.[0]?.id).toBe(999);
-
+    const body = response.json().result.data;
+    expect(body.items).toMatchObject([{ id: 1, write: 'updated' }, { id: 2, write: 'updated' }, { id: 999, write: 'failed' }]);
+    expect(body.summary).toMatchObject({ total: 3, updated: 2, failed: 1 });
     const rows = await db.select().from(schema.sites).all();
     expect(rows.every((row) => row.useSystemProxy === true)).toBe(true);
   });
@@ -72,16 +68,17 @@ describe('sites batch routes', () => {
     await db.run(sql`CREATE TRIGGER reject_account_disable BEFORE UPDATE OF status ON accounts
       WHEN NEW.status = 'disabled' BEGIN SELECT RAISE(ABORT, 'account update rejected'); END`);
     try {
-      const response = await app.inject({ method: 'POST', url: '/api/sites/batch', payload: { ids: [id], action: 'disable' } });
-      expect(response.json()).toMatchObject({ successIds: [], failedItems: [{ id, message: expect.stringContaining('update "accounts"') }] });
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/sites.batch', payload: { scope: 'ordinary', ids: [id], action: 'disable' } });
+      expect(response.json().result.data.items).toMatchObject([{ id, write: 'failed', reason: '批量操作失败' }]);
+      expect(response.body).not.toContain('account update rejected');
       expect((await app.inject(`/api/sites/${id}`)).json()).toMatchObject({ status: 'active' });
       expect(await db.select({ status: schema.accounts.status }).from(schema.accounts).where(eq(schema.accounts.siteId, id)).get())
         .toEqual({ status: 'active' });
     } finally {
       await db.run(sql`DROP TRIGGER reject_account_disable`);
     }
-    const retry = await app.inject({ method: 'POST', url: '/api/sites/batch', payload: { ids: [id], action: 'disable' } });
-    expect(retry.json()).toMatchObject({ successIds: [id], failedItems: [] });
+    const retry = await app.inject({ method: 'POST', url: '/api/trpc/sites.batch', payload: { scope: 'ordinary', ids: [id], action: 'disable' } });
+    expect(retry.json().result.data.items).toMatchObject([{ id, write: 'updated' }]);
     expect((await app.inject(`/api/sites/${id}`)).json()).toMatchObject({ status: 'disabled' });
     expect(await db.select({ status: schema.accounts.status }).from(schema.accounts).where(eq(schema.accounts.siteId, id)).get())
       .toEqual({ status: 'disabled' });
@@ -90,31 +87,31 @@ describe('sites batch routes', () => {
   it('rejects invalid sites batch action', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/batch',
+      url: '/api/trpc/sites.batch',
       payload: {
+        scope: 'ordinary',
         ids: [1],
         action: 'nope',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toBe('不支持的批量操作类型');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('rejects non-number site ids at the route boundary', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/sites/batch',
+      url: '/api/trpc/sites.batch',
       payload: {
+        scope: 'ordinary',
         ids: ['1'],
         action: 'enable',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      message: '站点 ID 列表无效，应为正整数数组',
-    });
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('删除站点和批量删除站点后会移除没有通道的路由', async () => {
@@ -152,15 +149,14 @@ describe('sites batch routes', () => {
     };
 
     const single = await seedSiteWithRoute('single-del', 'model-single');
-    const delResp = await app.inject({ method: 'DELETE', url: `/api/sites/${single.site.id}` });
+    const delResp = await app.inject({ method: 'POST', url: '/api/trpc/sites.remove', payload: { id: single.site.id } });
     expect(delResp.statusCode).toBe(200);
     expect(await db.select().from(schema.tokenRoutes).all()).toEqual([]);
 
     const batchOne = await seedSiteWithRoute('batch-del', 'model-batch');
     const batchResp = await app.inject({
       method: 'POST',
-      url: '/api/sites/batch',
-      payload: { ids: [batchOne.site.id], action: 'delete' },
+      url: '/api/trpc/sites.batch', payload: { scope: 'ordinary', ids: [batchOne.site.id], action: 'delete' },
     });
     expect(batchResp.statusCode).toBe(200);
     expect(await db.select().from(schema.tokenRoutes).all()).toEqual([]);

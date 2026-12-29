@@ -39,9 +39,9 @@ describe('accounts login insert boundary', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./accounts.js');
+    const routesModule = await import('./adminHttp.js');
 
-    app = await createRouteApp(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -72,7 +72,7 @@ describe('accounts login insert boundary', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/accounts/login',
+      url: '/api/trpc/accounts.login',
       payload: {
         siteId: site.id,
         username: 'demo-user',

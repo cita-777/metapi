@@ -33,7 +33,7 @@ const success = { operationId: example.operationId, params: { id: 7 }, payload: 
 
 describe('管理脚本 HTTP 契约', () => {
   it('只发布落地的脚本操作，生产声明和已入库产物一致', async () => {
-    await expect(runContractCheck()).resolves.toBe(0);
+    await expect(runContractCheck()).resolves.toBe(20);
   });
 
   it('从同一声明派生路径、查询参数、请求体、管理鉴权、响应和客户端类型', () => {

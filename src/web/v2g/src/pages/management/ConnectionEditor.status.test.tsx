@@ -12,16 +12,16 @@ const expired = { ...managementAccount('Normal', 0, 0), status: 'expired' };
 const saved = { success: true as const, id: expired.id, identityRevision: 2 };
 
 beforeEach(() => {
-  server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/oauth/connections': { items: [] } });
-  vi.spyOn(api, 'getManagementSites').mockResolvedValue([site]);
-  vi.spyOn(api, 'getOAuthProviders').mockResolvedValue({
-    providers: [{ provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, loginType: 'oauth', requiresProjectId: false, supportsDirectAccountRouting: true, supportsCloudValidation: true, supportsNativeProxy: true }],
+  server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/oauth/connections': { items: [], total: 0, limit: 50, offset: 0 } });
+  vi.spyOn(api, 'listSites').mockResolvedValue([site]);
+  vi.spyOn(api, 'listOAuthProviders').mockResolvedValue({
+    defaults: { systemProxyConfigured: false }, providers: [{ provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, loginType: 'oauth', requiresProjectId: false, supportsDirectAccountRouting: true, supportsCloudValidation: true, supportsNativeProxy: true }],
   });
 });
 
 async function openEditor(value?: ManagementAccount) {
   const update = vi.spyOn(api, 'updateManagementAccount').mockResolvedValue(saved);
-  vi.spyOn(api, 'verifyToken').mockResolvedValue({ success: true, tokenType: 'apikey', modelCount: 1 });
+  vi.spyOn(api, 'verifyAccount').mockResolvedValue({ verified: true, credentialMode: 'apikey', modelCount: 1 });
   const close = vi.fn();
   renderPage(<ConnectionEditor value={value} siteId={String(site.id)} onClose={close} />);
   if (value?.oauthProvider) await screen.findByRole('button', { name: 'Codex' });
@@ -51,8 +51,8 @@ it.each(['active', 'disabled'])('编辑 %s 连接时保留开关与提交状态'
 });
 
 it('新增连接默认启用，名称留空时使用站点名称', async () => {
-  vi.mocked(api.getManagementSites).mockResolvedValue([{ ...site, accountCount: 0 }]);
-  const create = vi.spyOn(api, 'addManagementAccount').mockResolvedValue(saved);
+  vi.mocked(api.listSites).mockResolvedValue([{ ...site, accountCount: 0 }]);
+  const create = vi.spyOn(api, 'createAccount').mockResolvedValue({ status: 'active', accountId: saved.id, identityRevision: 2, initialization: { status: 'completed' } });
   const { close } = await openEditor();
   await openAdvanced();
   expect(enabledSwitch(true)).toBeTruthy();
@@ -63,7 +63,7 @@ it('新增连接默认启用，名称留空时使用站点名称', async () => {
 });
 
 it('关闭开关后新增的连接保持停用', async () => {
-  const create = vi.spyOn(api, 'addManagementAccount').mockResolvedValue(saved);
+  const create = vi.spyOn(api, 'createAccount').mockResolvedValue({ status: 'active', accountId: saved.id, identityRevision: 2, initialization: { status: 'completed' } });
   const { close } = await openEditor();
   await openAdvanced();
   fireEvent.change(screen.getByLabelText('连接名称'), { target: { value: '新连接' } });
@@ -75,9 +75,9 @@ it('关闭开关后新增的连接保持停用', async () => {
 });
 
 it('DeepSeek 新连接按预设补录推荐模型并跳过验证', async () => {
-  vi.mocked(api.getManagementSites).mockResolvedValue([{ ...site, url: 'https://api.deepseek.com/v1' }]);
-  const create = vi.spyOn(api, 'addManagementAccount').mockResolvedValue(saved);
-  const addModels = vi.spyOn(api, 'addAccountAvailableModels').mockResolvedValue({ success: true });
+  vi.mocked(api.listSites).mockResolvedValue([{ ...site, url: 'https://api.deepseek.com/v1' }]);
+  const create = vi.spyOn(api, 'createAccount').mockResolvedValue({ status: 'active', accountId: saved.id, identityRevision: 2, initialization: { status: 'completed' } });
+  const addModels = vi.spyOn(api, 'addAccountAvailableModels').mockResolvedValue({ id: saved.id });
   const { close } = await openEditor();
   fillKey('sk-new');
   add();
@@ -87,9 +87,9 @@ it('DeepSeek 新连接按预设补录推荐模型并跳过验证', async () => {
 });
 
 it('旧 MiniMax 站点新建连接时读取模型列表，不把推荐项写成手动模型', async () => {
-  vi.mocked(api.getManagementSites).mockResolvedValue([{ ...site, url: 'https://api.minimaxi.com' }]);
-  const create = vi.spyOn(api, 'addManagementAccount').mockResolvedValue(saved);
-  const addModels = vi.spyOn(api, 'addAccountAvailableModels').mockResolvedValue({ success: true });
+  vi.mocked(api.listSites).mockResolvedValue([{ ...site, url: 'https://api.minimaxi.com' }]);
+  const create = vi.spyOn(api, 'createAccount').mockResolvedValue({ status: 'active', accountId: saved.id, identityRevision: 2, initialization: { status: 'completed' } });
+  const addModels = vi.spyOn(api, 'addAccountAvailableModels').mockResolvedValue({ id: saved.id });
   const { close } = await openEditor();
   fillKey('sk-new');
   add();
@@ -100,16 +100,16 @@ it('旧 MiniMax 站点新建连接时读取模型列表，不把推荐项写成�
 
 it('只支持授权的内置站点不进入普通编辑器，也不请求订阅提供商', async () => {
   const codex = { ...site, platform: 'codex', url: 'https://chatgpt.com/backend-api/codex', connectionModes: [] };
-  vi.mocked(api.getManagementSites).mockResolvedValue([codex]);
+  vi.mocked(api.listSites).mockResolvedValue([codex]);
   renderPage(<ConnectionEditor siteId={String(site.id)} onClose={vi.fn()} />);
   await screen.findByText('还没有站点');
   expect(screen.queryByLabelText(/^API Key/)).toBeNull();
   expect(screen.queryByRole('button', { name: /OAuth/ })).toBeNull();
-  expect(api.getOAuthProviders).not.toHaveBeenCalled();
+  expect(api.listOAuthProviders).not.toHaveBeenCalled();
 });
 
 it('连接已保存但没有读到模型时保持打开，再次保存重新提交凭据', async () => {
-  const refresh = (row: object) => ({ ...saved, coverageRefresh: { refresh: [{ accountId: expired.id, ...row }], rebuild: null } });
+  const refresh = (row: { status: 'success' | 'failed'; errorMessage?: string; modelCount?: number }) => ({ ...saved, coverageRefresh: { refresh: [{ accountId: expired.id, ...row }], rebuild: null } });
   const { update, close } = await openEditor(expired);
   update
     .mockResolvedValueOnce(refresh({ status: 'failed', errorMessage: '模型获取失败，API Key 已无效' }))
@@ -141,7 +141,7 @@ it.each([
   { mode: 'apikey', label: /^API Key/, field: 'apiToken', value: 'sk-new' },
   { mode: 'session', label: /^站点级访问令牌/, field: 'accessToken', value: 'new-session' },
 ] as const)('更换过期 $mode 凭据时一次保存且不指定状态', async ({ mode, label, field, value }) => {
-  vi.mocked(api.getManagementSites).mockResolvedValue([{ ...site, platform: 'new-api' }]);
+  vi.mocked(api.listSites).mockResolvedValue([{ ...site, platform: 'new-api', connectionModes: ['apikey', 'session', 'password'] }]);
   const { update, close } = await openEditor({ ...expired, credentialMode: mode });
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
   save();
@@ -175,13 +175,13 @@ it('停用已提交但模型发现失败，重新打开开关后重试明确提�
 });
 
 it('过期 OAuth 连接重新授权后保存表单沿用新代次且不覆盖状态', async () => {
-  const oauth = { provider: 'codex', state: 'test-state' };
-  vi.spyOn(api, 'rebindOAuthConnection').mockResolvedValue({
+  const oauth = { provider: 'codex', sessionId: crypto.randomUUID() };
+  vi.spyOn(api, 'startOAuthRebind').mockResolvedValue({
     ...oauth, authorizationUrl: 'https://example.com/auth',
     instructions: { redirectUri: 'https://example.com/callback', callbackPath: '/callback', callbackPort: 443, manualCallbackDelayMs: 0 },
   });
-  vi.spyOn(api, 'getOAuthSession').mockResolvedValue({
-    ...oauth, status: 'success', accountId: expired.id, identityRevision: 2,
+  vi.spyOn(api, 'watchOAuthSession').mockResolvedValue({
+    ...oauth, status: 'success', siteId: site.id, revision: 2, createdAt: 'now', updatedAt: 'now', expiresAt: 'later', accountId: expired.id, identityRevision: 2,
   });
   const { update, close } = await openEditor({ ...expired, credentialMode: 'session', oauthProvider: oauth.provider });
   fireEvent.click(screen.getByRole('button', { name: '开始 OAuth 授权' }));

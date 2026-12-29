@@ -196,6 +196,8 @@ For supported providers, use cases, and authorization steps, see [OAuth Manageme
 
 In 2.x, open “Account tokens” and select “Sync upstream tokens”. In 1.x, open “Tokens” under “Connections” and sync the upstream account's tokens.
 
+If 2.x says the default token was not saved and the provider only returns a masked key, syncing again cannot reveal the full key. In “Account tokens”, verify the connection and click “Enter full token” on the matching record. If there is no matching record, click “Create token”, choose the original connection and select “Enter an existing token”. Paste the full key, set it as the default if needed, and save. Return to “Models” on the original connection and click “Reload”. You do not need to add the connection again.
+
 - You can also create tokens on upstreams that support token management.
 
   ![Token Management](./screenshots/token-management.png)

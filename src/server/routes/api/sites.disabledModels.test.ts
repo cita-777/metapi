@@ -12,9 +12,9 @@ describe('sites disabled models API', () => {
 
     beforeAll(async () => {
         ({ db, schema } = await migrateTestDb());
-        const routesModule = await import('./sites.js');
+        const routesModule = await import('./adminHttp.js');
 
-        app = await createRouteApp(routesModule.sitesRoutes);
+        app = await createRouteApp(routesModule.adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
     });
 
     beforeEach(async () => {
@@ -31,12 +31,11 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         const resp = await app.inject({
-            method: 'GET',
-            url: `/api/sites/${site.id}/disabled-models`,
+            method: 'GET', url: '/api/trpc/sites.disabledModels', query: { input: JSON.stringify({ id: site.id }) },
         });
 
         expect(resp.statusCode).toBe(200);
-        const body = resp.json();
+        const body = resp.json().result.data;
         expect(body.siteId).toBe(site.id);
         expect(body.models).toEqual([]);
     });
@@ -52,7 +51,8 @@ describe('sites disabled models API', () => {
             BEGIN SELECT RAISE(FAIL, 'fixture insert failed'); END`);
         try {
             const response = await app.inject({
-                method: 'PUT', url: `/api/sites/${site.id}/disabled-models?scope=ordinary`, payload: { models: ['new'] },
+                method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['new'] },
             });
             expect(response.statusCode).toBe(500);
             expect(await db.select().from(schema.siteDisabledModels).all()).toMatchObject([{ modelName: 'old' }]);
@@ -70,30 +70,28 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         const putResp = await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: ['gpt-4o', 'claude-sonnet-4-5-20250929'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['gpt-4o', 'claude-sonnet-4-5-20250929'] },
         });
 
         expect(putResp.statusCode).toBe(200);
-        const putBody = putResp.json();
+        const putBody = putResp.json().result.data;
         expect(putBody.models).toHaveLength(2);
         expect(putBody.models).toContain('gpt-4o');
         expect(putBody.models).toContain('claude-sonnet-4-5-20250929');
 
         const getResp = await app.inject({
-            method: 'GET',
-            url: `/api/sites/${site.id}/disabled-models`,
+            method: 'GET', url: '/api/trpc/sites.disabledModels', query: { input: JSON.stringify({ id: site.id }) },
         });
 
         expect(getResp.statusCode).toBe(200);
-        const getBody = getResp.json();
+        const getBody = getResp.json().result.data;
         expect(getBody.models).toHaveLength(2);
         expect(getBody.models).toContain('gpt-4o');
         expect(getBody.models).toContain('claude-sonnet-4-5-20250929');
     });
 
-    it('replaces disabled models on subsequent PUT', async () => {
+    it('replaces disabled models on the next mutation', async () => {
         const site = await db.insert(schema.sites).values({
             name: 'test-site',
             url: 'https://test-site.example.com',
@@ -101,27 +99,24 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: ['gpt-4o', 'gpt-3.5-turbo'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['gpt-4o', 'gpt-3.5-turbo'] },
         });
 
         const putResp = await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: ['claude-sonnet-4-5-20250929'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['claude-sonnet-4-5-20250929'] },
         });
 
         expect(putResp.statusCode).toBe(200);
-        const body = putResp.json();
+        const body = putResp.json().result.data;
         expect(body.models).toEqual(['claude-sonnet-4-5-20250929']);
 
         // Verify old models are removed
         const getResp = await app.inject({
-            method: 'GET',
-            url: `/api/sites/${site.id}/disabled-models`,
+            method: 'GET', url: '/api/trpc/sites.disabledModels', query: { input: JSON.stringify({ id: site.id }) },
         });
-        const getBody = getResp.json();
+        const getBody = getResp.json().result.data;
         expect(getBody.models).toEqual(['claude-sonnet-4-5-20250929']);
     });
 
@@ -133,38 +128,33 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: ['gpt-4o'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['gpt-4o'] },
         });
 
         const putResp = await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: [] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: [] },
         });
 
         expect(putResp.statusCode).toBe(200);
-        expect(putResp.json().models).toEqual([]);
+        expect(putResp.json().result.data.models).toEqual([]);
 
         const getResp = await app.inject({
-            method: 'GET',
-            url: `/api/sites/${site.id}/disabled-models`,
+            method: 'GET', url: '/api/trpc/sites.disabledModels', query: { input: JSON.stringify({ id: site.id }) },
         });
-        expect(getResp.json().models).toEqual([]);
+        expect(getResp.json().result.data.models).toEqual([]);
     });
 
     it('returns 404 for non-existent site', async () => {
         const getResp = await app.inject({
-            method: 'GET',
-            url: '/api/sites/99999/disabled-models',
+            method: 'GET', url: '/api/trpc/sites.disabledModels', query: { input: JSON.stringify({ id: 99999 }) },
         });
         expect(getResp.statusCode).toBe(404);
 
         const putResp = await app.inject({
-            method: 'PUT',
-            url: '/api/sites/99999/disabled-models',
-            payload: { models: ['gpt-4o'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: 99999, models: ['gpt-4o'] },
         });
         expect(putResp.statusCode).toBe(404);
     });
@@ -177,9 +167,8 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         const resp = await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: 'not-an-array' },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: 'not-an-array' },
         });
         expect(resp.statusCode).toBe(400);
     });
@@ -192,12 +181,11 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         const resp = await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: ['gpt-4o', 123] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['gpt-4o', 123] },
         });
         expect(resp.statusCode).toBe(400);
-        expect(resp.json()).toMatchObject({ error: '模型列表无效，应为字符串数组' });
+        expect(resp.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
     });
 
     it('deduplicates model names', async () => {
@@ -208,13 +196,12 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         const putResp = await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: ['gpt-4o', 'gpt-4o', 'gpt-4o'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['gpt-4o', 'gpt-4o', 'gpt-4o'] },
         });
 
         expect(putResp.statusCode).toBe(200);
-        expect(putResp.json().models).toEqual(['gpt-4o']);
+        expect(putResp.json().result.data.models).toEqual(['gpt-4o']);
     });
 
     it('恢复测试时禁用的模型后，连接里的模型重新可用并能生成路由通道', async () => {
@@ -241,9 +228,8 @@ describe('sites disabled models API', () => {
             .filter((row) => row.available).map((row) => row.modelName);
 
         const response = await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${target.site.id}/disabled-models`,
-            payload: { models: ['still-disabled'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: target.site.id, models: ['still-disabled'] },
         });
 
         expect(response.statusCode).toBe(200);
@@ -268,7 +254,8 @@ describe('sites disabled models API', () => {
         await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-4o', available: false }).run();
         await db.insert(schema.siteDisabledModels).values({ siteId: site.id, modelName: 'gpt-4o' }).run();
 
-        await app.inject({ method: 'PUT', url: `/api/sites/${site.id}/disabled-models`, payload: { models: [] } });
+        await app.inject({ method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: [] } });
 
         const rows = await db.select().from(schema.modelAvailability)
             .where(eq(schema.modelAvailability.accountId, account.id)).all();
@@ -283,9 +270,8 @@ describe('sites disabled models API', () => {
         }).returning().get();
 
         await app.inject({
-            method: 'PUT',
-            url: `/api/sites/${site.id}/disabled-models`,
-            payload: { models: ['gpt-4o', 'claude-sonnet-4-5-20250929'] },
+            method: 'POST', url: '/api/trpc/sites.replaceDisabledModels',
+            payload: { scope: 'ordinary', siteId: site.id, models: ['gpt-4o', 'claude-sonnet-4-5-20250929'] },
         });
 
         await db.delete(schema.sites).where(eq(schema.sites.id, site.id)).run();

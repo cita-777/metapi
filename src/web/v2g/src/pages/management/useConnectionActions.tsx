@@ -191,7 +191,7 @@ export function useConnectionActions({
       disabled: action.busy,
       onSelect: () => {
         void action.run(
-          (options) => api.updateManagementAccount(account.id, { isPinned: !account.isPinned }, options),
+          (options) => api.updateManagementAccount(account.id, { expectedIdentityRevision: account.identityRevision, isPinned: !account.isPinned }, options),
           ['accounts'],
           account.isPinned ? '已取消置顶' : '已置顶',
         );
@@ -214,10 +214,10 @@ export function useConnectionActions({
       onSelect: () => {
         void action.run(
           (options) =>
-            inTurn(() =>
+            inTurn(async () =>
               account.oauthProvider
-                ? api.deleteOAuthConnection(account.id, options)
-                : api.deleteAccount(account.id, options),
+                ? api.deleteOAuthConnection(account.id, account.identityRevision, options)
+                : api.batchUpdateAccounts({ ids: [account.id], action: 'delete' }, options),
             ),
           CONNECTION_DOMAINS,
           '连接已删除',
