@@ -3,6 +3,7 @@ import { keyRpc, editToken, tokenBatch, tokenTarget, syncResult } from '../../te
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
+import { adminAccountSchemas } from '../../../shared/adminAccountSchemas.js';
 import { getBrand } from '../../../shared/modelBrand.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectPlatformByUrlHint, OPENROUTER_URL } from '../../../shared/platformIdentity.js';
@@ -113,12 +114,13 @@ const create = (body: Record<string, unknown> = {}) => post('/api/accounts', {
 });
 const account = async (id: number) => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, id)).get();
 const tokens = async () => database.db.select().from(database.schema.accountTokens).all();
-const finish = async (response: Awaited<ReturnType<typeof create>>) => {
+const finish = async (response: { statusCode: number; body: string; json(): unknown }) => {
   expect(response.statusCode).toBe(201);
   expect(response.body.includes(management) || response.body.includes(modelKey)).toBe(false);
-  const { accountId: id, initialization: { taskId: jobId } } = response.json();
-  await vi.waitFor(() => expect(getBackgroundTask(jobId)?.status).toBe('succeeded'));
-  return id as number;
+  const { accountId, initialization } = adminAccountSchemas.createAccount.response.parse(response.json());
+  if (initialization.status !== 'queued') throw new Error('未登记连接初始化任务');
+  await vi.waitFor(() => expect(getBackgroundTask(initialization.taskId)?.status).toBe('succeeded'));
+  return accountId;
 };
 
 describe('OpenRouter', () => {
@@ -350,7 +352,8 @@ describe('OpenRouter', () => {
     expect(await fetchModelPricingCatalog(input)).toBeNull();
     const bill = (tokenValue: string) => resolveAttemptBilling({
       surface: 'embeddings', selected: { ...input, tokenValue }, modelName: input.modelName, requestStartedAtMs: Date.now(),
-      latencyMs: 1, parsedUsage: { promptTokens: 1_000_000, completionTokens: 1_000_000, totalTokens: 2_000_000,
+      latencyMs: 1, upstreamUsagePresent: true, upstreamHeaders: null,
+      parsedUsage: { promptTokens: 1_000_000, completionTokens: 1_000_000, totalTokens: 2_000_000,
         cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: false },
     });
     await bill(management);
@@ -679,6 +682,31 @@ describe('OpenRouter', () => {
       expect(await tokens()).toHaveLength(1);
     });
 
+    it.each(['exception', 'true', 'false', 'timeout', 'unavailable'] as const)('适配器未返回完整创建回执时保留登记，只提示核对（%s）', async (failure) => {
+      const submit = await prepareSubmit();
+      const upstream = vi.spyOn(typed, 'createApiToken');
+      try {
+        if (failure === 'true' || failure === 'false') upstream.mockResolvedValueOnce(failure === 'true');
+        else if (failure === 'exception') upstream.mockRejectedValueOnce(new Error('private fixture ' + management));
+        else {
+          const { OpenRouterCreationError } = await import('../../services/platforms/openrouter.js');
+          upstream.mockRejectedValueOnce(new OpenRouterCreationError(failure === 'timeout' ? 408 : 503));
+        }
+        const first = await submit();
+        expect(first.statusCode).toBe(entry === '新建连接' ? 409 : 502);
+        expect(first.json().message).toContain('可能已创建');
+        expect(first.body).not.toContain(management);
+        expect(first.body).not.toContain('private fixture');
+        const duplicate = await submit();
+        expect(duplicate.statusCode).toBe(409);
+        expect(duplicate.json().message).toContain('已提交过本次操作');
+        expect(upstream).toHaveBeenCalledOnce();
+        expect(await tokens()).toHaveLength(0);
+      } finally {
+        upstream.mockRestore();
+      }
+    });
+
     it.each([0, 202, 203, 408, 503])('断线或响应异常 %i 时不重发，提示先去核对', async (status) => {
       const submit = await prepareSubmit();
       creationStatus = status;
@@ -708,13 +736,18 @@ describe('OpenRouter', () => {
     const { db } = database;
     await db.run(sql`CREATE TRIGGER reject_release BEFORE DELETE ON resource_identity_operations
       BEGIN SELECT RAISE(ABORT, 'release failed'); END`);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       creationStatus = 403;
       const input = { autoCreateModelKey: true, creationId: randomUUID() };
       expect((await create(input)).json().message).toContain('检查 Key 权限');
       expect((await create(input)).json().message).toContain('已提交过本次操作');
       expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
+      expect(warn).toHaveBeenCalledWith('[model-key] 释放创建登记失败', expect.stringMatching(/^(?:SQLITE_[A-Z_]+|Error)$/));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('release failed');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(input.creationId);
     } finally {
+      warn.mockRestore();
       await db.run(sql`DROP TRIGGER reject_release`);
     }
   });
