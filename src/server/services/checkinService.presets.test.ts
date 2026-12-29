@@ -166,6 +166,34 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
       .toMatchObject({ checkinEnabled: false, identityRevision: account.identityRevision });
   });
 
+  it('自动检测的预设在提交前变更又恢复，原批次跳过，随后手动核对并只领取一次', async () => {
+    const { db, schema } = database;
+    const { readCheckinTargets, runCheckinBatch, withCheckinClaims } = await import('./checkinService.js');
+    const detection = (id: string) => JSON.stringify({
+      state: 'matched', presetId: id, accountId: null, detectedAt: new Date().toISOString(),
+    });
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: 'auto', checkinDetection: detection(presetId),
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture-session' }).returning().get();
+    const held = new Promise<ServerResponse>(resolve => { statusReply = resolve; });
+    await withCheckinClaims(await readCheckinTargets({ accountId: account.id }), async members => {
+      const batch = runCheckinBatch(members);
+      const response = await held;
+      await db.update(schema.sites).set({ checkinDetection: detection('sub2api-pro-redeem') }).where(eq(schema.sites.id, site.id)).run();
+      json(response, baseStatus);
+      expect(await batch).toMatchObject([{ result: { status: 'skipped' } }]);
+      expect(checkinRequests().map(({ path }) => path)).toEqual([statusPath]);
+      await db.update(schema.sites).set({ checkinDetection: site.checkinDetection }).where(eq(schema.sites.id, site.id)).run();
+      statusReply = reply => json(reply, baseStatus);
+      const manual = await checkinAccount(account.id, { claim: members[0].claim });
+      expect(manual).toMatchObject({ status: 'success', reward: '5.75' });
+    });
+    expect(checkinRequests().map(({ path }) => path)).toEqual([statusPath, statusPath, claimPath]);
+    expect(await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).orderBy(schema.checkinLogs.id).all())
+      .toMatchObject([{ status: 'skipped', reward: null }, { status: 'success', reward: '5.75' }]);
+  });
+
   it.each(['提交前', '已提交', '已换绑', '查询失败'])('%s更改请求头，只有明确未提交且身份仍有效的新调用能继续', async (stage) => {
     const { db, schema } = database;
     const site = await db.insert(schema.sites).values({

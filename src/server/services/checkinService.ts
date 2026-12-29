@@ -268,12 +268,13 @@ function staleRetry(): CheckinReceipt {
 }
 
 /** 状态读取可能跨越一次换绑或设置变更，提交前统一复核当前连接和站点。 */
-async function readClaimContext(
+async function canSubmitCheckin(
   account: CheckinAccountRecord,
   site: CheckinSiteRecord,
   accessToken: string,
   accountProxyUrl: string | null,
   attempt: CheckinAttempt,
+  checkTarget?: (current: ClaimContext) => boolean,
 ) {
   const authorized = attempt.retryTarget ? (await readRetrySources([attempt.retryTarget]))[0] : await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -284,16 +285,17 @@ async function readClaimContext(
   attempt.claimPermitted ??= false;
   if (!latest || latest.status === 'disabled' || !matchesSiteSnapshot(latest, site)
     || !credential || credential.identityRevision !== account.identityRevision
-    || credential.status === 'disabled' || !hasCheckinSession(credential)) return null;
+    || credential.status === 'disabled' || !hasCheckinSession(credential)) return false;
   const current = { site: latest, account: credential };
   if (!matchesClaimSettings(current, site, accessToken, accountProxyUrl)
-    || (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled))) {
+    || (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled))
+    || (checkTarget && !checkTarget(current))) {
     if (!attempt.claimPermitted) attempt.blockedBy = current;
-    return null;
+    return false;
   }
   attempt.claimPermitted = true;
   attempt.blockedBy = undefined;
-  return current;
+  return true;
 }
 
 /** 只使用已绑定的 ID，回执不明确时不自动重登再提交。 */
@@ -306,11 +308,8 @@ async function runBoundCheckin(
 ) {
   const { userId } = bound;
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
-  const canSubmitClaim = async () => {
-    const current = await readClaimContext(account, site, account.accessToken, accountProxyUrl, attempt);
-    return !!current && readBoundPlatformUserId(current.account.extraConfig) === userId
-      && bound.reserveClaim();
-  };
+  const canSubmitClaim = () => canSubmitCheckin(account, site, account.accessToken, accountProxyUrl, attempt,
+    current => readBoundPlatformUserId(current.account.extraConfig) === userId && bound.reserveClaim());
   return withAccountProxyOverride(accountProxyUrl, () => adapter.checkin(site.url, account.accessToken, userId, canSubmitClaim));
 }
 
@@ -326,7 +325,7 @@ async function runLegacyCheckin(
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
   let activeAccessToken = account.accessToken;
   // 旧会话同样先读状态再提交。重登会更换凭据，两次都要在实际提交前按当前会话复核。
-  const canSubmitClaim = async () => !!await readClaimContext(account, site, activeAccessToken, accountProxyUrl, attempt);
+  const canSubmitClaim = () => canSubmitCheckin(account, site, activeAccessToken, accountProxyUrl, attempt);
   const checkin = () => withAccountProxyOverride(accountProxyUrl,
     () => adapter.checkin(site.url, activeAccessToken, platformUserId, canSubmitClaim));
   let result = await checkin();
@@ -427,18 +426,16 @@ async function resolvePresetOutcome(
       if (!latestAccount) return { kind: 'preset_pending', message: '签到账号设置已变更，请重试' };
       currentAccount = latestAccount;
       const accountProxyUrl = resolveProxyUrlFromExtraConfig(currentAccount.extraConfig);
+      const matchesPreset = ({ site: latest }: ClaimContext) => {
+        if (sessionConflict) return false;
+        if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
+        const detection = parseCheckinDetection(latest.checkinDetection, latest.platform);
+        return detection?.state === 'matched' && detection.presetId === setting;
+      };
       return runPresetCheckin({
         presetId: setting, platform, site, accessToken: currentAccount.accessToken, accountProxyUrl,
         refreshSession,
-        async canSubmitClaim() {
-          if (sessionConflict) return false;
-          const context = await readClaimContext(account, site, currentAccount.accessToken, accountProxyUrl, attempt);
-          if (!context) return false;
-          const { site: latest } = context;
-          if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
-          const detection = parseCheckinDetection(latest.checkinDetection, latest.platform);
-          return detection?.state === 'matched' && detection.presetId === setting;
-        },
+        canSubmitClaim: () => canSubmitCheckin(account, site, currentAccount.accessToken, accountProxyUrl, attempt, matchesPreset),
       });
     };
     execution = pending ?? await run();
@@ -624,7 +621,8 @@ function checkinOnce(account: CheckinAccountRecord, site: CheckinSiteRecord, opt
       if (!userId) return false;
       // 不同连接即使保存了同一 ID 也要各自通过身份核对，再共享重叠的提交。
       if (group.owner) {
-        bound.shared = group.owner;
+        // 已放行的适配器再次询问时，不能等待自己的回执。
+        if (group.owner.task !== task) bound.shared = group.owner;
         return false;
       }
       group.owner = { accountId, task };
@@ -747,13 +745,15 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     };
   }
 
+  // 另一连接已占用领取资格时，本连接虽未获放行，也必须保留共享回执，不能重发。
+  const claimReserved = boundCheckin?.shared ? true : attempt.claimPermitted;
   // 未请求许可时只认本地跳过和领取前的预设状态，不能从适配器文案或重试记录失效推断未提交。
-  const notSubmitted = attempt.claimPermitted === undefined
+  const notSubmitted = claimReserved === undefined
     ? outcome.kind === 'disabled' || outcome.kind === 'preset_disabled'
       || outcome.kind === 'preset_pending' || outcome.kind === 'not_eligible'
-    : !attempt.claimPermitted;
+    : !claimReserved;
   // 上游可能只读状态就返回“今日已签到”，这条路径不会经过提交许可。已放行的领取保留原身份的真实回执。
-  if (attempt.retryTarget && !attempt.claimPermitted && !(await readRetrySources([attempt.retryTarget])).length) {
+  if (attempt.retryTarget && !claimReserved && !(await readRetrySources([attempt.retryTarget])).length) {
     return { notSubmitted, receipt: staleRetry() };
   }
   const { result, status } = outcome;
@@ -838,9 +838,11 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       ...(status === 'skipped' ? { skipped: true } : {}),
       ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
     },
-    blockedBy: attempt.blockedBy,
+    blockedBy: notSubmitted ? attempt.blockedBy : undefined,
     notSubmitted,
-    notifications: notify(),
+    notifications: notify().catch((error: unknown) => {
+      console.warn(`[checkin] 账号 #${accountId} 的签到通知发送失败`, backgroundErrorSummary(error));
+    }),
     deferredEvent: options?.skipEvent ? event : undefined,
   };
 }

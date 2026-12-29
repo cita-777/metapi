@@ -57,7 +57,7 @@ function deferNotification() {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   sendNotification.mockImplementationOnce(() => { started.resolve(); return release.promise; });
-  return { started: started.promise, release: release.resolve };
+  return { started: started.promise, release: release.resolve, reject: () => release.reject(new Error('通知投递失败')) };
 }
 
 describe('签到执行与观察', () => {
@@ -375,24 +375,30 @@ describe('签到执行与观察', () => {
     expect(submitted).toHaveBeenCalledOnce();
   });
 
-  it.each(['首次即拦截', '放行后再拦截', '未请求许可'] as const)('站点恢复原设置后，手动和批量请求只在确认未提交时重新核对（%s）', async state => {
+  it.each([
+    ['站点', '首次即拦截'], ['站点', '放行后再拦截'], ['站点', '未请求许可'],
+    ['绑定用户', '首次即拦截'], ['绑定用户', '放行后再拦截'],
+  ] as const)('%s恢复原设置后，手动和批量请求只在确认未提交时重新核对（%s）', async (change, state) => {
     const { db, schema } = database;
     await db.update(schema.accounts).set({
       accessToken: 'nap_' + 'B'.repeat(43), extraConfig: JSON.stringify({ platformUserId: 42 }),
     }).run();
     const notification = deferNotification();
+    const setChanged = (changed: boolean) => change === '站点'
+      ? db.update(schema.sites).set({ status: changed ? 'disabled' : 'active' }).run()
+      : db.update(schema.accounts).set({ extraConfig: JSON.stringify({ platformUserId: changed ? 43 : 42 }) }).run();
     const submit = vi.fn(() => ({ success: true, message: 'ok', reward: '1' }));
     const failure = { success: false, message: '签到期间连接或站点设置已变更，未提交签到' };
     adapter.checkin.mockImplementationOnce(async (_url, _token, _user, canSubmit) => {
       if (state === '放行后再拦截' && await canSubmit()) submit();
-      await db.update(schema.sites).set({ status: 'disabled' }).run();
+      await setChanged(true);
       return state !== '未请求许可' && await canSubmit() ? submit() : failure;
     }).mockImplementation(async (_url, _token, _user, canSubmit) => await canSubmit() ? submit() : failure);
 
     const original = await commands.triggerAdminCheckin({});
     await notification.started;
     expect(submit).toHaveBeenCalledTimes(state === '放行后再拦截' ? 1 : 0);
-    await db.update(schema.sites).set({ status: 'active' }).run();
+    await setChanged(false);
     const [manual, selected] = await Promise.all([
       commands.triggerAdminCheckin({ accountId: 7 }),
       commands.triggerAdminCheckin({ accountIds: [7] }),
@@ -409,6 +415,23 @@ describe('签到执行与观察', () => {
     expect((await listCheckinLogs()).summary).toEqual({ success: shouldRecheck ? 1 : 0, failed: 1, skipped: 0 });
     expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, 7)).all())
       .toMatchObject([{ title: shouldRecheck ? '签到成功' : '签到失败' }]);
+  });
+
+  it('同一连接重复请求许可时只放行一次，保留首次领取的回执', async () => {
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({
+      accessToken: 'nap_' + 'B'.repeat(43), extraConfig: JSON.stringify({ platformUserId: 42 }),
+    }).run();
+    const submit = vi.fn(() => ({ success: true, message: 'ok', reward: '1' }));
+    adapter.checkin.mockImplementationOnce(async (_url, _token, _user, canSubmit) => {
+      const receipt = await canSubmit() ? submit() : { success: false, message: '提交已拦截' };
+      if (await canSubmit()) submit();
+      return receipt;
+    });
+    const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+    expect((await terminal(manual.taskId)).summary.success).toBe(1);
+    expect(submit).toHaveBeenCalledOnce();
+    expect((await listCheckinLogs()).items).toMatchObject([{ balanceReward: 1 }]);
   });
 
   it('同站排队时修改设置，旧批次跳过尚未开始的成员，新批次按自己的设置执行', async () => {
@@ -711,7 +734,7 @@ describe('L01 签到历史', () => {
       .toMatchObject([{ title: '签到成功' }]);
   });
 
-  it('手动签到被本地拦截，通知期间到达的重试在锁释放后重新核对原记录', async () => {
+  it.each(['成功', '失败'])('手动签到被本地拦截，通知投递%s后等待的重试重新核对原记录', async delivery => {
     const { db, schema } = database;
     const { retryTargets } = await listCheckinLogs();
     const notification = deferNotification();
@@ -725,14 +748,15 @@ describe('L01 签到历史', () => {
     const manual = await commands.triggerAdminCheckin({ accountId: 7 });
     await notification.started;
     await db.update(schema.accounts).set({ checkinEnabled: true }).run();
-    const retry = await commands.triggerAdminCheckin({ retryTargets }).finally(notification.release);
-    expect((await terminal(manual.taskId)).summary.failed).toBe(1);
+    const retry = await commands.triggerAdminCheckin({ retryTargets })
+      .finally(delivery === '失败' ? notification.reject : notification.release);
     expect((await terminal(retry.taskId)).summary.success).toBe(1);
+    expect((await terminal(manual.taskId)).summary.failed).toBe(1);
     expect(submit).toHaveBeenCalledOnce();
     expect(adapter.checkin).toHaveBeenCalledTimes(2);
   });
 
-  it('重试已放行但结果未确认，通知期间加入的手动签到立即补记一次事件且不再提交', async () => {
+  it.each(['成功', '失败'])('重试已放行但结果未确认，通知期间加入的手动签到立即补记一次事件且不再提交（通知%s）', async delivery => {
     const { db, schema } = database;
     const { retryTargets } = await listCheckinLogs();
     const notification = deferNotification();
@@ -748,7 +772,8 @@ describe('L01 签到历史', () => {
     try {
       await vi.waitFor(async () => expect(await events()).toMatchObject([{ title: '签到失败' }]));
     } finally {
-      notification.release();
+      if (delivery === '失败') notification.reject();
+      else notification.release();
     }
     const result = await terminal(retry.taskId);
     expect(result.results).toEqual([{ accountId: 7, status: 'failed', message: '未确认签到成功' }]);

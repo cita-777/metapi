@@ -230,9 +230,14 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toMatchObject([{ status: 'failed' }, { status: 'success', reward: '2' }]);
   });
 
-  it.each([false, true])('旧会话读取状态期间关闭自动签到，只有后来加入的手动调用可以提交（重登 %s）', async (renew) => {
+  it.each(['原会话', '重登', '通知失败'])('旧会话读取状态期间关闭自动签到，只有后来加入的手动调用可以提交（%s）', async mode => {
     const { db, schema } = database;
     const account = await fixture(123, 'session=legacy');
+    const renew = mode === '重登';
+    if (mode === '通知失败') {
+      const { sendNotification } = await import('./notifyService.js');
+      vi.mocked(sendNotification).mockRejectedValueOnce(new Error('通知投递失败'));
+    }
     if (renew) {
       fetchMock.mockResolvedValueOnce(Response.json({ success: false, message: 'access token expired' }, { status: 401 }));
       relogin.mockImplementationOnce(async () => {
@@ -261,6 +266,8 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(submitted()[0][1].headers.Cookie).toBe(renew ? 'session=renewed' : 'session=legacy');
     expect(await account.logs()).toMatchObject([{ status: 'failed' }, { status: 'success', reward: '2' }]);
     expect((await account.current()).checkinEnabled).toBe(false);
+    expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, account.id)).all())
+      .toMatchObject([{ title: '签到成功' }]);
   });
 
   it('冲突行使用通用签到状态，读取期间修改站点设置则不提交', async () => {
@@ -438,24 +445,42 @@ describe('New API 站点级令牌的签到与余额', () => {
     if (same) expect(JSON.parse(current.extraConfig).runtimeHealth.state).toBe('healthy');
   });
 
-  it('并发查询中迟到的未签状态不能在另一连接已完成领取后触发第二次提交', async () => {
+  it.each(['成功', '未确认'])('同用户另一连接已提交且结果%s，迟到的未签状态和随后加入批次的手动请求都不重发', async outcome => {
     const account = await fixture();
     const { db, schema } = database;
+    const { readCheckinTargets, runCheckinBatch, withCheckinClaims } = await import('./checkinService.js');
     const other = await account.addConnection();
+    const success = outcome === '成功';
     ok(profile);
     const pending = deferNextFetch();
-    const slow = checkinAccount(other.id);
-    await pending.started;
-    readyToClaim();
-    ok({ quota_per_unit: 500_000, quota_awarded: 250_000 });
-    ok(profile);
-    expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '0.5' });
-    ok(profile);
-    pending.respond(Response.json({ success: true, data: ready }));
-    expect(await slow).toMatchObject({ status: 'success', message: '今日已签到', reward: '0' });
+    await withCheckinClaims(await readCheckinTargets({ accountId: other.id }), async members => {
+      const slow = runCheckinBatch(members);
+      await pending.started;
+      readyToClaim();
+      if (success) {
+        ok({ quota_per_unit: 500_000, quota_awarded: 250_000 });
+        ok(profile);
+      } else {
+        fetchMock.mockRejectedValueOnce(new Error('回执丢失'));
+        ok(ready);
+      }
+      const owner = await checkinAccount(account.id);
+      if (success) ok(profile);
+      pending.respond(Response.json({ success: true, data: ready }));
+      const [shared] = await slow;
+      expect(owner).toMatchObject(success ? { status: 'success', reward: '0.5' } : { status: 'failed', reason: 'unconfirmed' });
+      expect(shared.result).toMatchObject(success
+        ? { status: 'success', message: '今日已签到', reward: '0' }
+        : { status: 'failed', reason: 'unconfirmed' });
+      // 两个连接的锁都已释放，原批次仍保留回执。即使上游仍显示未签，也不能重发。
+      readyToClaim();
+      expect((await triggerManual(other.id))?.result).toMatchObject({ results: [{ accountId: other.id, status: owner.status }] });
+    });
     expect(submitted()).toHaveLength(1);
     const logs = await db.select().from(schema.checkinLogs).all();
-    expect(logs.map((row) => row.reward).sort()).toEqual(['0', '0.5']);
+    expect(logs.map((row) => row.reward).sort()).toEqual(success ? ['0', '0.5'] : [null, null]);
+    expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, other.id)).all())
+      .toMatchObject([{ title: success ? '签到成功' : '签到失败' }]);
   });
 
   it('提交方令牌过期时，另一连接单独记录未确认结果并保留重试资格', async () => {
