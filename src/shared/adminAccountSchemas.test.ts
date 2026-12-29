@@ -86,22 +86,28 @@ describe('管理端站点、账号、订阅授权契约', () => {
     expect(adminAccountSchemas.listSites.query.safeParse({ view: 'legacy' }).success).toBe(false);
   });
 
-  it('手动签到页允许导航路由，主地址、检测和 API 地址仍不允许查询或片段', () => {
+  it.each([
+    'https://panel.example/#/checkin', 'https://panel.example/?tab=checkin',
+    'http://panel.example/#/user?tab=checkin', 'https://panel.example/#!/checkin?mode=basic',
+    'https://panel.example/user_center?tab=daily_checkin#/my_task-list?view=check_in',
+    'https://panel.example/basic/checkin', 'https://panel.example/#/basic/checkin',
+    'https://panel.example/?tab=basic-plan', 'https://panel.example/#!/basic%2Ftasks?view=basic%5Faccount',
+    'https://panel.example/basic/Overview?tab=basic-Options',
+    'https://basic-plan.example/checkin', 'https://panel.example/bearer/checkin',
+    'https://bearer-guide.example/#!/bearer/help?tab=bearer-plan', 'http://Bearer/2026',
+  ])('手动签到页允许普通导航，主地址、检测和 API 地址仍不允许查询或片段（%#）', (link) => {
     const { createSite, patchSite, getSite, listSites, detectSite } = adminAccountSchemas;
-    for (const link of [
-      'https://panel.example/#/checkin', 'https://panel.example/?tab=checkin',
-      'http://panel.example/#/user?tab=checkin', 'https://panel.example/#!/checkin?mode=basic',
-      'https://panel.example/user_center?tab=daily_checkin#/my_task-list?view=check_in',
-    ]) {
-      expect(createSite.body.safeParse({ name: 'new', url, externalCheckinUrl: link }).success).toBe(true);
-      expect(patchSite.body.safeParse({ scope: 'ordinary', externalCheckinUrl: link }).success).toBe(true);
-      expect(getSite.response.safeParse({ ...site, externalCheckinUrl: link }).success).toBe(true);
-      expect(listSites.response.safeParse([{ ...site, externalCheckinUrl: link }]).success).toBe(true);
-      expect(detectSite.body.safeParse({ url: link }).success).toBe(false);
-      for (const fields of [{ url: link }, { apiEndpoints: [{ url: link }] }]) {
-        expect(createSite.body.safeParse({ name: 'new', url, ...fields }).success).toBe(false);
-        expect(patchSite.body.safeParse({ scope: 'ordinary', ...fields }).success).toBe(false);
-      }
+    expect(createSite.body.safeParse({ name: 'new', url, externalCheckinUrl: link }).success).toBe(true);
+    expect(patchSite.body.safeParse({ scope: 'ordinary', externalCheckinUrl: link }).success).toBe(true);
+    expect(getSite.response.safeParse({ ...site, externalCheckinUrl: link }).success).toBe(true);
+    expect(listSites.response.safeParse([{ ...site, externalCheckinUrl: link }]).success).toBe(true);
+    const { search, hash } = new URL(link);
+    const validSiteUrl = !search && !hash;
+    expect(detectSite.body.safeParse({ url: link }).success).toBe(validSiteUrl);
+    expect(getSite.response.safeParse({ ...site, url: link }).success).toBe(validSiteUrl);
+    for (const fields of [{ url: link }, { apiEndpoints: [{ url: link }] }]) {
+      expect(createSite.body.safeParse({ name: 'new', url, ...fields }).success).toBe(validSiteUrl);
+      expect(patchSite.body.safeParse({ scope: 'ordinary', ...fields }).success).toBe(validSiteUrl);
     }
   });
 
@@ -112,7 +118,14 @@ describe('管理端站点、账号、订阅授权契约', () => {
     'https://panel.example/#/checkin?tab=Bearer%20private', 'https://panel.example/#/checkin/%73k-private',
     'https://panel.example/checkin/sk-private', 'https://panel.example/#/checkin?tab=eyJabc.def.ghi',
     'https://panel.example/#/checkin/access_token/private', 'https://sk-private.example/#/checkin',
-    ...['sk-example', 'nap_example', 'sess-example', 'AIzaExample'].flatMap(value => [
+    'https://panel.example/checkin?tab=basic-dXNlcjpwYXNz', 'https://panel.example/#!/basic%2FdTpw',
+    'https://panel.example/#/checkin?view=Basic%20dTpw', 'https://basic-dTpw.example/checkin',
+    'https://panel.example/basic-dH4%2FOmZha2U', 'https://panel.example/?tab=basic-dH4_OmZha2U',
+    'https://panel.example/Basic-plan/basic_dGVzdDp0ZXN0', 'https://panel.example/#/bearer/private',
+    'https://panel.example/?tab=bearer-abc123', 'https://bearer-0123456789abcdef.example/checkin',
+    'https://panel.example/#!/bearer-abc.def.ghi', 'https://panel.example/bearer-opaque~value',
+    'https://bearer-aBcDeFg.example/checkin', 'https://panel.example/?tab=basic_basic-dTpw',
+    ...['sk-example', 'nap_example', 'sess-example', 'AIzaExample', 'Basic%2DdXNlcjpwYXNz', 'Bearer%5Fsecret'].flatMap(value => [
       `https://panel.example/daily_${value}`, `https://panel.example/checkin?tab=daily_${value}`,
       `https://panel.example/#/daily%5F${value}`, `https://panel.example/#/checkin?tab=daily%5F${value}`,
       `https://panel.example/#!/daily%5F${value}`, `https://panel.example/#!/checkin?tab=daily%5F${value}`,

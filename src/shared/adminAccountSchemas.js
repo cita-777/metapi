@@ -39,13 +39,35 @@ const siteUrl = httpUrl.refine(value => {
 });
 // 手动签到跳转到浏览器。只接受页面路径和简单导航参数，不能把授权回调或不透明片段当作路由公开。
 const navigationParam = /^(?:action|from|lang|locale|mode|page|section|tab|type|view)$/i;
-const credentialValue = /(?:\b|_)(?:sk-|sess-|nap_|AIza|eyJ[\w-]*\.|(?:bearer|basic)[-_/])/i;
+const credentialPrefix = /(?:\b|_)(?:sk-|sess-|nap_|AIza|eyJ[\w-]*\.)/i;
 const credentialPath = /\/(?:auth(?:orization)?|(?:access|auth|refresh|id|session)?[-_]?token|(?:api[-_]?)?key|session|password|secret|code)\//i;
+const credentialName = /^(?:private|secret|token|credential|password|key|auth(?:orization)?|session)$/i;
+function hasBasicCredential(value) {
+  // 按 basic 标记分段，避免多次解码同一段路径。分隔符本身也可能出现在 Base64 中。
+  for (const part of value.split(/(?:\b|_)basic(?=[-_/])/i).slice(1)) {
+    const [encoded] = part.slice(1).split(/[^\w/-]/, 1);
+    const base64 = encoded.replaceAll('-', '+').replaceAll('_', '/');
+    const bytes = atob(base64.length % 4 === 1 ? base64.slice(0, -1) : base64);
+    if (!bytes.includes(':')) continue;
+    // 只认文本形式的 user:pass 前缀。普通单词也可能解出冒号，后面却是无效字节。
+    const text = new TextDecoder().decode(Uint8Array.from(bytes, char => char.charCodeAt(0)));
+    if (/^[^:\uFFFD]+:|^:[^\uFFFD]/.test(text)) return true;
+  }
+  return false;
+}
+function hasCredentialValue(value) {
+  if (credentialPrefix.test(value) || hasBasicCredential(value)) return true;
+  // Bearer 没有固定编码，只放行简短的导航单词，排除明确的凭据名称。
+  for (const [, word] of value.matchAll(/(?:\b|_)bearer[-_/]([\w.~-]+)/gi)) {
+    if (!/^[A-Z]?[a-z]{1,15}$/.test(word) || credentialName.test(word)) return true;
+  }
+  return false;
+}
 function isCheckinRoute(path, params) {
   const decoded = decodeURIComponent(path);
-  if (!/^\/(?!\/)[\p{L}\p{N}._~/-]*$/u.test(decoded) || credentialPath.test(decoded) || credentialValue.test(decoded)) return false;
+  if (!/^\/(?!\/)[\p{L}\p{N}._~/-]*$/u.test(decoded) || credentialPath.test(decoded) || hasCredentialValue(decoded)) return false;
   for (const [key, value] of params) {
-    if (!navigationParam.test(key) || !/^[\p{L}\p{N}_-]{1,64}$/u.test(value) || credentialValue.test(value)) return false;
+    if (!navigationParam.test(key) || !/^[\p{L}\p{N}_-]{1,64}$/u.test(value) || hasCredentialValue(value)) return false;
   }
   return true;
 }
@@ -53,7 +75,11 @@ function isCheckinRoute(path, params) {
 export const externalCheckinUrlSchema = httpUrl.refine(value => {
   try {
     const url = new URL(value);
-    if (url.href.length > maxUrlLength || credentialValue.test(url.hostname)) return false;
+    if (url.href.length > maxUrlLength || credentialPrefix.test(url.hostname)) return false;
+    if (url.hostname.split('.').some(hasCredentialValue)) return false;
+    // URL 会把主机名转为小写，改变凭据特征。补查原文时也要把主机名和后面的路径分开。
+    const originalHost = /^[^:]+:[/\\]*([^/?#\\]+)/.exec(value)?.[1];
+    if (originalHost && originalHost !== url.host && decodeURIComponent(originalHost).split('.').some(hasCredentialValue)) return false;
     if (!isCheckinRoute(url.pathname, url.searchParams)) return false;
     if (!url.hash) return true;
     const route = /^#!?(\/[^?]*)(?:\?(.*))?$/.exec(url.hash);
