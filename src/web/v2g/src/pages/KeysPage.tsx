@@ -32,7 +32,7 @@ import {
 import type { TrendRange } from "./management/keyTrend";
 import { keySearchText, matchesTags, parseKeySearch, tagNames } from "./management/keySearch";
 import { KeySummary } from "./management/KeySummary";
-import { KeyCard } from "./management/KeyCard";
+import { CONFIRM_KEY_NAME, KeyCard } from "./management/KeyCard";
 import { KEY_DOMAINS, keyProblem, keySwitch } from "./management/keyState";
 import { ResourceFeedback } from "./management/ResourceFeedback";
 import type { KeyUsageTarget } from "./management/KeyUsage";
@@ -162,7 +162,7 @@ export default function KeysPage() {
             confirm: {
               title: (
                 <>
-                  重置 <span translate="no">{key.name}</span> 的用量？
+                  重置 <span translate="no" className={CONFIRM_KEY_NAME}>{key.name}</span> 的用量？
                 </>
               ),
               description: "已用额度和请求次数归零，历史日志保留。重置后不能恢复。",
@@ -185,7 +185,7 @@ export default function KeysPage() {
       confirm: {
         title: (
           <>
-            删除 <span translate="no">{key.name}</span>？
+            删除 <span translate="no" className={CONFIRM_KEY_NAME}>{key.name}</span>？
           </>
         ),
         description: "使用这把密钥的应用会立即无法调用，历史日志保留。",

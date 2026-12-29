@@ -28,7 +28,7 @@ import {
 } from "../../../../domain/displayFormat";
 import { generateDownstreamSkKey } from "../../../../domain/generateDownstreamSkKey";
 import type { KeyUsageTarget } from "./KeyUsage";
-import { maskedKey } from "./KeyCard";
+import { CONFIRM_KEY_NAME, maskedKey } from "./KeyCard";
 import { KeyRouting } from "./KeyRouting";
 import { KeyStats } from "./KeyStats";
 import { ModelScope } from "./ModelScope";
@@ -93,7 +93,7 @@ function LimitField({
         used === undefined || (cap === null && used === 0) ? undefined : (
           <div className="grid gap-2">
             {cap !== null && <LampMeter value={over ? 1 : used / cap} label={meter} className="mt-1.5" />}
-            <p className="flex min-h-5 items-center justify-between gap-3 tabular-nums">
+            <p className="flex min-h-5 flex-wrap items-center justify-between gap-x-3 gap-y-1 wrap-anywhere tabular-nums">
               <span>{say.used(used)}</span>
               {over ? (
                 <span className="flex items-center gap-3">
@@ -190,7 +190,7 @@ export function KeyEditor({
       disabled={reset.busy}
       title={
         <>
-          重置 <span translate="no">{live.name}</span> 的用量？
+          重置 <span translate="no" className={CONFIRM_KEY_NAME}>{live.name}</span> 的用量？
         </>
       }
       description="已用额度和请求次数归零，历史日志保留。重置后不能恢复。"

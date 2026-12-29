@@ -1,17 +1,27 @@
 import type { ReactNode } from 'react';
-import { BigNumber } from './BigNumber';
+import { cn } from '@/lib/utils';
+import { BigNumber, numberFontSize } from './BigNumber';
 import { CopyButton } from './CopyButton';
 
 /** 抽屉顶部的几个关键数值，直接写在纸上。没有值的不显示。 */
-export function SpecFigures({ items }: { items: { label: string; value: string | false | null | undefined; title?: string; note?: string }[] }) {
+export function SpecFigures({ items, fit = false }: {
+  items: { label: string; value: string | false | null | undefined; title?: string; note?: string }[];
+  /** 独占一行时，大额读数可以按这一行的宽度缩小。 */
+  fit?: boolean;
+}) {
   const shown = items.filter((item) => item.value);
   if (shown.length === 0) return null;
   return (
-    <dl className="flex flex-wrap gap-x-10 gap-y-4">
+    <dl className={cn('flex flex-wrap gap-x-10 gap-y-4', fit && '@container wrap-anywhere')}>
       {shown.map((item) => (
         <div key={item.label} title={item.title} className="min-w-0">
           <dt className="cb-muted text-xs">{item.label}</dt>
-          <dd className="mt-1.5 text-[1.875rem] leading-none"><BigNumber text={item.value || ''} /></dd>
+          <dd
+            className="mt-1.5 text-[1.875rem] leading-none"
+            style={fit && item.value ? { fontSize: numberFontSize(item.value, 1.875) } : undefined}
+          >
+            <BigNumber text={item.value || ''} />
+          </dd>
           {item.note && <dd className="cb-muted mt-1 text-xs">{item.note}</dd>}
         </div>
       ))}
