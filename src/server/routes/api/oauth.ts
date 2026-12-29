@@ -14,6 +14,7 @@ import {
   isOauthIdentityError,
   listOauthConnections,
   listOauthProviders,
+  oauthSessionNotFoundMessage,
   OauthImportValidationError,
   refreshOauthConnectionQuotaBatch,
   refreshOauthConnectionQuota,
@@ -101,10 +102,6 @@ const OAUTH_CALLBACK_BAD_REQUEST_MESSAGES = new Set([
   'OAuth 回调 state 不匹配',
   'invalid oauth callback url',
   'oauth callback state mismatch',
-]);
-const OAUTH_SESSION_NOT_FOUND_MESSAGES = new Set([
-  'OAuth 会话不存在或已过期',
-  'oauth session not found',
 ]);
 const OAUTH_ACCOUNT_NOT_FOUND_MESSAGES = new Set([
   '没有找到这个 OAuth 连接，请刷新页面',
@@ -264,7 +261,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const session = await getOauthSessionStatus(request.params.state);
       if (!session) {
-        return reply.code(404).send({ message: 'OAuth 会话不存在或已过期' });
+        return reply.code(404).send({ message: oauthSessionNotFoundMessage });
       }
       return session;
     },
@@ -295,9 +292,6 @@ export async function oauthRoutes(app: FastifyInstance) {
         const message = error instanceof Error ? error.message : '提交 OAuth 回调失败';
         if (OAUTH_CALLBACK_BAD_REQUEST_MESSAGES.has(message)) {
           return reply.code(400).send({ message });
-        }
-        if (OAUTH_SESSION_NOT_FOUND_MESSAGES.has(message)) {
-          return reply.code(404).send({ message });
         }
         return reply.code(500).send({ message });
       }

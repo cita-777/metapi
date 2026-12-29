@@ -335,7 +335,7 @@ async function createManualAccountWithProxy({
           warningMessage: ({ result }) => {
             const receipt = result as Awaited<ReturnType<typeof initializeAccountInBackground>>;
             return [
-              receipt.defaultTokenSaveFailed && '连接已保存，但默认令牌未保存。拿到可用 Key 后，请刷新此连接的令牌和模型，无需重新创建',
+              receipt.defaultTokenSaveFailed && '连接已保存，但默认令牌未保存，无需重新添加连接。若上游始终只返回打码的 Key，单靠刷新无法补全。请在「账号令牌」中找到原连接，点「补全令牌」。没有对应记录时点「创建令牌」，选择原连接和「填写已有令牌」。填入完整 Key，按需设为默认并保存，再重新读取模型',
               receipt.coverageRefresh?.balance?.error,
             ].filter(Boolean).join('\n');
           },

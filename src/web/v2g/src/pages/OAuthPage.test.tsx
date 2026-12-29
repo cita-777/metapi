@@ -479,7 +479,7 @@ it('英文界面批量启用时显示正在验证的账号和英文原因，只�
   accounts = ['First', 'Second'].map((name, index) => subscription(index + 1, name, { status: 'disabled' }));
   server.on({
     'POST /api/accounts/batch': {
-      success: true, successIds: [2], failedItems: [{ id: 1, message: '该 OAuth 连接正在导入验证，请稍后再启用' }],
+      success: true, successIds: [2], failedItems: [{ id: 1, message: 'OAuth 授权或导入尚未完成，请稍后刷新连接列表再操作' }],
     },
     'POST /api/routes/rebuild': { success: true },
   });
@@ -492,7 +492,7 @@ it('英文界面批量启用时显示正在验证的账号和英文原因，只�
   expect(alert.getByText('1 subscription not enabled')).toBeTruthy();
   const failure = within(alert.getByRole('listitem'));
   expect(failure.getByText('First')).toBeTruthy();
-  expect(failure.getByText('This OAuth connection is being verified during import. Try enabling it again later')).toBeTruthy();
+  expect(failure.getByText('OAuth authorization or import is still in progress. Refresh the connection list and try again later')).toBeTruthy();
   expect(server.requests('POST /api/accounts/batch')[0]?.body).toEqual({ ids: [1, 2], action: 'enable' });
   expect(screen.getByRole('checkbox', { name: 'Select First', checked: true })).toBeTruthy();
   expect(screen.getByRole('checkbox', { name: 'Select Second', checked: false })).toBeTruthy();
@@ -584,7 +584,7 @@ describe('导入凭据', () => {
         success: false, imported: 0, skipped: 0, failed: 1,
         items: [{
           name: 'sample@example.test', status: 'failed',
-          message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试。已保存换新后的凭据，连接已停用，请检查后启用连接并刷新模型',
+          message: 'Codex 模型目录返回异常（HTTP 503），请稍后重试。已保存换新后的凭据，连接已停用。请先刷新「OAuth 管理」的连接列表，核对当前账号和工作区。若身份匹配且连接仍停用，可按需在编辑页启用并保存。未读到模型时，在「模型」中点「重新读取」。已有连接无需重复添加',
         }],
       },
     });
@@ -596,6 +596,7 @@ describe('导入凭据', () => {
     const message = (await editor.findByRole('alert')).textContent;
     expect(message).toContain('sample@example.test: Codex model catalog request failed (HTTP 503)');
     expect(message).toContain('The refreshed credentials were saved and the connection was disabled');
+    expect(message).toMatch(/verify the current account and workspace.*still disabled.*enable/);
   });
 
   it('部分凭据没有导入时保持打开并写明原因', async () => {

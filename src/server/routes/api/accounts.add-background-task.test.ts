@@ -175,7 +175,7 @@ describe('accounts background initialization', () => {
     const task = await waitForBackgroundTaskCompletion(jobId);
     expect(task).toMatchObject({
       status: 'succeeded', result: { initialization: { status: 'failed', failedSteps: balance ? ['tokens'] : ['tokens', 'balance'] } },
-      warning: expect.stringContaining('拿到可用 Key 后，请刷新此连接的令牌和模型，无需重新创建'),
+      warning: expect.stringMatching(/无需重新添加连接.*打码的 Key.*刷新无法补全.*账号令牌.*补全令牌.*创建令牌.*原连接.*填写已有令牌.*完整 Key.*重新读取模型/),
     });
     expect(task?.message).toBe(task?.warning);
     expect(task?.message.includes('余额刷新失败')).toBe(!balance);
