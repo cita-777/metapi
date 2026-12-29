@@ -952,6 +952,13 @@ describe('docker runner', () => {
     finally { fetchMock.mockRestore(); clock.mockRestore(); }
   });
 
+  it('SQLite 启动前拒绝外部连接串，不转换成工作目录中的文件名', () => {
+    const env = { DB_TYPE: 'sqlite', DB_URL: 'postgres://user:private-fixture@127.0.0.1:1/sample' };
+    expect(() => stableDatabaseEnv(env, '/app')).toThrow(/SQLite 连接串不能是网络 URL/);
+    expect(stableDatabaseEnv({ ...env, DB_TYPE: 'postgres' }, '/app').DB_URL).toBe(env.DB_URL);
+    expect(stableDatabaseEnv({ DB_TYPE: 'sqlite', DB_URL: 'file:///tmp/test%20db' }, '/app').DB_URL).toBe('file:///tmp/test%20db');
+  });
+
   it.each(['./data/hub.db', 'sqlite://./data/hub.db'])('resolves SQLite %s against a stable cwd', (DB_URL) => {
     const env = stableDatabaseEnv({ DB_TYPE: 'sqlite', DB_URL, DATA_DIR: './data' }, '/app');
     expect(env.DB_URL).toBe('/app/data/hub.db'); expect(env.DATA_DIR).toBe('/app/data');

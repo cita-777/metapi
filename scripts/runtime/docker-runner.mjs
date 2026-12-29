@@ -1,4 +1,4 @@
-import { databaseDialect, readDatabaseHighWater, recordDatabaseAttempt } from './database-state.mjs';
+import { databaseDialect, readDatabaseHighWater, recordDatabaseAttempt, resolveRuntimeSqlitePath } from './database-state.mjs';
 import { acquireRuntimeUpdateLock, withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState, normalizePending, readPending, writePending, removePending } from './runtime-state.mjs';
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
@@ -621,8 +621,10 @@ export function stableDatabaseEnv(env, cwd = process.cwd()) {
   if (env.DATA_DIR) next.DATA_DIR = resolve(cwd, env.DATA_DIR);
   const dialect = databaseDialect(env);
   const url = String(env.DB_URL || '').trim();
-  if (dialect === 'sqlite' && url && url !== ':memory:' && !url.startsWith('file://')) {
-    next.DB_URL = resolve(cwd, url.startsWith('sqlite://') ? url.slice('sqlite://'.length).trim() : url);
+  if (dialect === 'sqlite' && url) {
+    const path = resolveRuntimeSqlitePath(url, next.DATA_DIR, cwd);
+    // 文件 URL 已是稳定地址。传给子进程时保留原编码，避免重复解码。
+    if (!url.startsWith('file://')) next.DB_URL = path;
   }
   return next;
 }

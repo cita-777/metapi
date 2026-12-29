@@ -3,6 +3,7 @@ import { dataDir } from '../test-fixtures/tempDb.js';
 import { join } from 'node:path';
 import currentContractJson from '../db/generated/schemaContract.json' with { type: 'json' };
 import type { SchemaContract } from '../db/schemaContract.js';
+import { ensureRuntimeDatabaseSchema } from '../db/runtimeSchemaBootstrap.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   __databaseMigrationServiceTestUtils,
@@ -88,6 +89,16 @@ describe('databaseMigrationService', () => {
     });
   });
 
+  it('SQLite 迁移保留相对路径和文件 URL 解码，拒绝嵌套的外部连接串', () => {
+    const target = (connectionString: string) => normalizeMigrationInput({ dialect: 'sqlite', connectionString }).connectionString;
+    expect(target('sqlite:// ./data/test=x.db')).toBe('./data/test=x.db');
+    expect(target('SQLite:// ./data/Case.db')).toBe('./data/Case.db');
+    expect(target('FILE:///tmp/Case%20db')).toBe('/tmp/Case db');
+    expect(target('file:///tmp/test%20db%2Fhub.db')).toBe('/tmp/test db/hub.db');
+    expect(target(':memory:')).toBe(':memory:');
+    expect(() => target('sqlite://mysql://user:private-fixture@127.0.0.1:1/data')).toThrow(/SQLite 连接串不能是网络 URL/);
+  });
+
   it('rejects unknown dialect', () => {
     expect(() => normalizeMigrationInput({
       dialect: 'oracle',
@@ -149,7 +160,7 @@ describe('databaseMigrationService', () => {
     deleteContractColumn(liveContract, 'sites', 'custom_headers');
     deleteContractColumn(liveContract, 'sites', 'custom_headers_override_request_headers');
 
-    await __databaseMigrationServiceTestUtils.ensureSchema({
+    await ensureRuntimeDatabaseSchema({
       dialect,
       connectionString: dialect === 'sqlite' ? ':memory:' : `${dialect}://example.invalid/metapi`,
       ssl: false,
@@ -181,7 +192,7 @@ describe('databaseMigrationService', () => {
     const liveContract = cloneContract(currentContract);
     deleteContractColumn(liveContract, 'token_routes', 'decision_snapshot');
 
-    await __databaseMigrationServiceTestUtils.ensureSchema({
+    await ensureRuntimeDatabaseSchema({
       dialect,
       connectionString: `${dialect}://example.invalid/metapi`,
       ssl: false,
