@@ -419,6 +419,7 @@ export const serverTranslations: Record<string, string> = {
 
   // 签到、事件与通知（routes/api/checkin.ts, events.ts, checkinScheduler.ts, failureReasonService.ts, notifyService.ts）
   '全部账号签到任务失败：{0}': 'Check-in all task failed: {0}',
+  '无法读取签到账号': 'Could not load accounts for check-in',
   '签到账号范围无效，最多 500 项': 'Invalid check-in account scope (max 500 items)',
   '签到任务执行中，请稍后查看签到日志': 'Check-in task is already running. Check check-in logs later',
   '已开始全部签到，请稍后查看签到日志': 'Started check-in for all accounts. Check check-in logs later',
