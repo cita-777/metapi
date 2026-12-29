@@ -38,8 +38,7 @@ import { recordOauthQuotaHeadersSnapshot, recordOauthQuotaResetHint } from '../.
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
-import { hideCredentialEchoes } from '../../services/credentialDisplayText.js';
-import { readRuntimeResponseText, type RuntimeResponse } from '../executors/types.js';
+import { readRuntimeResponseText } from '../executors/types.js';
 import { selectProxyChannelForAttempt } from '../channelSelection.js';
 
 type SelectedChannel = Awaited<ReturnType<typeof tokenRouter.selectChannel>>;
@@ -351,12 +350,6 @@ export function handleSurfaceStreamReadError(error: unknown, headersSent: boolea
 }
 
 // 在地址池、通道、告警和下游看到错误正文之前去掉上游回显的凭据。
-export async function readDirectError(upstream: RuntimeResponse, tokenValue: string) {
-  const text = await readRuntimeResponseText(upstream, { strict: true })
-    .catch(() => `Unable to read upstream error (HTTP ${upstream.status})`);
-  return hideCredentialEchoes(tokenValue)(text);
-}
-
 export type DirectAttempt = {
   selected: NonNullable<SelectedChannel>;
   requestedModel: string;
@@ -392,7 +385,6 @@ function writeAttemptLog(attempt: DirectAttempt, entry: AttemptLogEntry) {
     downstreamApiKeyId: attempt.downstreamApiKeyId,
     isStream: attempt.isStream,
     retryCount: attempt.retryCount,
-    ...ZERO_PROXY_TOKENS,
     ...entry,
   });
 }
@@ -453,6 +445,7 @@ export async function recordProxyAttemptFailure(input: DirectAttempt & {
   latencyMs?: number;
   stream?: UsageResponseContext;
   malformedResponse?: boolean;
+  unconfirmed?: boolean;
   attemptTimedOut?: boolean;
 }) {
   const { surface, selected, httpStatus, errorText, modelName } = input;
@@ -474,7 +467,7 @@ export async function recordProxyAttemptFailure(input: DirectAttempt & {
       status: 'failed',
       httpStatus,
       errorMessage: errorText,
-      estimatedCost: 0,
+      ...(input.unconfirmed ? { usageSource: 'unknown' as const } : { ...ZERO_PROXY_TOKENS, estimatedCost: 0 }),
       attemptTimedOut: input.attemptTimedOut,
       firstByteLatencyMs: input.firstByteLatencyMs,
       latencyMs: input.latencyMs ?? Date.now() - input.requestStartedAtMs,

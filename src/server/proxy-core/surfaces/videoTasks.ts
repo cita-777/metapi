@@ -1,4 +1,4 @@
-import { fetch, type RequestInit } from 'undici';
+import { fetch } from 'undici';
 import type { ProxyResourceOwner } from '../../middleware/auth.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
 import { resolveProxyVideoTaskSite, saveProxyVideoTask, type ProxyVideoTaskRecord } from '../../services/proxyVideoTaskStore.js';
@@ -6,24 +6,8 @@ import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../s
 import { withSiteProxyRequestInit } from '../../services/siteProxy.js';
 import type { RuntimeResponse } from '../executors/types.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
-import { readDirectError, type DirectAttempt } from './sharedSurface.js';
-
-// 创建和删除都可能已在上游生效。没有明确回执时，地址池和通道都不能重发。
-export async function fetchVideoMutation(url: string, init: RequestInit, tokenValue: string) {
-  let upstream;
-  try {
-    upstream = await fetch(url, { ...init, redirect: 'error' });
-  } catch (cause) {
-    throw new SiteApiEndpointRequestError('network failure', { addressIndependent: true, cause });
-  }
-  if (upstream.status === 408 || upstream.status >= 500) {
-    const text = await readDirectError(upstream, tokenValue);
-    throw new SiteApiEndpointRequestError(text || `HTTP ${upstream.status}`, {
-      status: upstream.status, rawErrText: text, addressIndependent: true,
-    });
-  }
-  return upstream;
-}
+import { fetchMediaMutation, readDirectError } from './directUpstream.js';
+import type { DirectAttempt } from './sharedSurface.js';
 
 export async function mapVideoTask(
   owner: ProxyResourceOwner,
@@ -61,7 +45,7 @@ export async function requestMappedVideoTaskUpstream(
       },
     });
     const upstream = method === 'DELETE'
-      ? await fetchVideoMutation(targetUrl, init, mapping.tokenValue)
+      ? await fetchMediaMutation(targetUrl, init, mapping.tokenValue)
       : await fetch(targetUrl, init);
     if (upstream.ok) return { upstream };
     const errorText = await readDirectError(upstream, mapping.tokenValue);

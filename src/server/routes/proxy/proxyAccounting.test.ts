@@ -201,7 +201,8 @@ describe('代理接口的日志、用量与路由记账', () => {
     expect(warn).toHaveBeenCalledWith('[proxy/' + scope + '] failed to record channel failure', error);
     if (scope !== 'videos') {
       expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        status: 'failed', httpStatus: 0, firstByteLatencyMs: null, errorMessage: expect.stringContaining('[downstream:' + path + '] ' + detail),
+        status: 'failed', httpStatus: 0, firstByteLatencyMs: null,
+        errorMessage: expect.stringContaining('[downstream:' + path + '] ' + (scope === 'images' ? '[usage:unknown] ' : '') + detail),
       }));
     }
   });
@@ -350,6 +351,9 @@ describe('代理接口的日志、用量与路由记账', () => {
     expect(response.json().error.message).toBe(detail);
     expect(mocks.failure).toHaveBeenCalledExactlyOnceWith(11, { status: 502, errorText: detail, modelName: 'mapped' }, 33, sourceSnapshot);
     expect(warn).toHaveBeenCalledWith('[proxy/images] failed to record malformed upstream response', error);
-    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...zero, httpStatus: 502, estimatedCost: 0 }));
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      promptTokens: null, completionTokens: null, totalTokens: null, httpStatus: 502, estimatedCost: null,
+      errorMessage: expect.stringContaining('[usage:unknown]'),
+    }));
   });
 });

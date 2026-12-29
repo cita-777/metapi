@@ -1,5 +1,5 @@
 import { withConfig } from '../../test-fixtures/withConfig.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,12 +10,8 @@ const recordFailureMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const estimateProxyCostMock = vi.fn(async () => 0);
-const dbInsertMock = vi.fn((_arg?: any) => ({
-  values: () => ({
-    run: () => undefined,
-  }),
-}));
+const estimateProxyCostMock = vi.fn<typeof import('../../services/modelPricingService.js').estimateProxyCost>(async () => 0);
+const insertProxyLog = vi.fn<typeof import('../../services/proxyLogStore.js').insertProxyLog>();
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -39,19 +35,11 @@ vi.mock('../../services/alertRules.js', () => ({
   isTokenExpiredError: () => false,
 }));
 
-vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: (arg: any) => estimateProxyCostMock(arg),
-}));
-
-vi.mock('../../services/proxyRetryPolicy.js', () => ({
-  shouldRetryProxyRequest: () => false,
-  shouldAbortSameSiteEndpointFallback: () => false,
-  RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
-}));
+vi.mock(import('../../services/modelPricingService.js'), () => ({ estimateProxyCost: estimateProxyCostMock }));
+vi.mock(import('../../services/proxyLogStore.js'), () => ({ insertProxyLog }));
 
 vi.mock('../../db/index.js', () => ({
   db: {
-    insert: (arg: any) => dbInsertMock(arg),
     select: () => ({
       from: () => ({
         where: () => ({
@@ -70,7 +58,6 @@ vi.mock('../../db/index.js', () => ({
     }),
   },
   schema: {
-    proxyLogs: {},
     siteApiEndpoints: {
       id: {},
       siteId: {},
@@ -113,8 +100,8 @@ describe('/v1/images/edits route', () => {
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
-    estimateProxyCostMock.mockClear();
-    dbInsertMock.mockClear();
+    estimateProxyCostMock.mockReset();
+    insertProxyLog.mockClear();
 
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
@@ -154,8 +141,7 @@ describe('/v1/images/edits route', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(targetUrl).toBe('https://upstream.example.com/v1/images/edits');
+    expect(fetchMock).toHaveBeenCalledWith('https://upstream.example.com/v1/images/edits', expect.objectContaining({ method: 'POST' }));
   });
 
   it('forwards a normalized OpenAI image generation request and returns image data', async () => {
@@ -185,8 +171,7 @@ describe('/v1/images/edits route', () => {
       created: 1,
       data: [{ url: 'https://cdn.example.com/cat.png', revised_prompt: 'a cat' }],
     });
-    const [, requestInit] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(String(requestInit.body))).toEqual({
+    expect(postedJson().body).toEqual({
       model: 'upstream-gpt-image',
       prompt: 'draw a cat',
       size: '1024x1024',
@@ -238,7 +223,8 @@ describe('/v1/images/edits route', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('retries the next channel when image generation JSON is malformed', async () => {
+  function allowBackup() {
+    withConfig({ proxyMaxChannelAttempts: 2 });
     selectNextChannelMock.mockReturnValueOnce({
       channel: { id: 12, routeId: 23 },
       site: { id: 45, name: 'fallback-site', url: 'https://fallback.example.com', platform: 'openai' },
@@ -247,81 +233,63 @@ describe('/v1/images/edits route', () => {
       tokenValue: 'sk-fallback',
       actualModel: 'fallback-gpt-image',
     });
-    fetchMock
-      .mockResolvedValueOnce(new Response('not-json', {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        created: 2,
-        data: [{ b64_json: 'ZmFsbGJhY2s=' }],
-      }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }));
+  }
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/generations',
-      headers: {
-        authorization: 'Bearer sk-demo',
-      },
-      payload: {
-        model: 'gpt-image-1',
-        prompt: 'draw a cat',
-      },
+  function requestImage(kind: string) {
+    return app.inject({
+      method: 'POST', url: `/v1/images/${kind}`,
+      headers: { authorization: 'Bearer sk-demo' },
+      payload: { model: 'gpt-image-1', prompt: 'draw a cat', image: 'fixture' },
     });
+  }
 
+  it.each(['generations', 'edits'])('%s 上游明确限流仍可换通道，并且只结算成功的一次', async (kind) => {
+    allowBackup();
+    const image = { created: 2, data: [{ b64_json: 'ZmFsbGJhY2s=' }] };
+    fetchMock.mockResolvedValueOnce(new Response('rate limit', { status: 429 }))
+      .mockResolvedValueOnce(Response.json(image));
+    const response = await requestImage(kind);
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({
-      created: 2,
-      data: [{ b64_json: 'ZmFsbGJhY2s=' }],
-    });
+    expect(response.json()).toEqual(image);
     expect(selectNextChannelMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(postedJson(1).body.model).toBe('fallback-gpt-image');
+    expect(estimateProxyCostMock).toHaveBeenCalledOnce();
+    expect(insertProxyLog.mock.calls.map(([row]) => [row.httpStatus, row.retryCount])).toEqual([[429, 0], [200, 1]]);
   });
 
-  it('retries when an upstream 2xx response does not contain image data', async () => {
-    selectNextChannelMock.mockReturnValueOnce({
-      channel: { id: 12, routeId: 23 },
-      site: { id: 45, name: 'fallback-site', url: 'https://fallback.example.com', platform: 'openai' },
-      account: { id: 34, username: 'fallback-user' },
-      tokenName: 'fallback',
-      tokenValue: 'sk-fallback',
-      actualModel: 'fallback-gpt-image',
-    });
-    fetchMock
-      .mockResolvedValueOnce(new Response(JSON.stringify({ created: 1, data: [] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        created: 2,
-        data: [{ b64_json: 'ZmFsbGJhY2s=' }],
-      }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }));
+  it.each([
+    ['not-json', 'Upstream returned malformed JSON'],
+    ['not-json Bearer sk-demo', 'Upstream returned malformed JSON'],
+    [JSON.stringify({ created: 1, data: [] }), 'Upstream image response did not include data'],
+    [JSON.stringify({ data: [{ url: '  ' }] }), 'Upstream image response did not include an image'],
+  ])('图像成功响应缺少可用结果，不重发或透传错误正文 %#', async (body, message) => {
+    allowBackup();
+    fetchMock.mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(Response.json({ created: 2, data: [{ b64_json: 'ZmFsbGJhY2s=' }] }));
+    const response = await requestImage('generations');
+    expect(response.statusCode).toBe(502);
+    expect(response.json()).toEqual({ error: { type: 'upstream_error', message } });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(selectNextChannelMock).not.toHaveBeenCalled();
+    expect(estimateProxyCostMock).not.toHaveBeenCalled();
+    expect(insertProxyLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', estimatedCost: null, totalTokens: null, errorMessage: expect.stringContaining('[usage:unknown]'),
+    }));
+    expect(JSON.stringify([insertProxyLog.mock.calls, recordFailureMock.mock.calls])).not.toContain('sk-demo');
+  });
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/v1/images/generations',
-      headers: {
-        authorization: 'Bearer sk-demo',
-      },
-      payload: {
-        model: 'gpt-image-1',
-        prompt: 'draw a cat',
-      },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({
-      created: 2,
-      data: [{ b64_json: 'ZmFsbGJhY2s=' }],
-    });
-    expect(selectNextChannelMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+  it.each([408, 502, 503])('图像编辑 HTTP %i 回执不明，不换通道重发', async (status) => {
+    allowBackup();
+    fetchMock.mockResolvedValueOnce(new Response('error Bearer sk-demo', { status }));
+    const response = await requestImage('edits');
+    expect(response.statusCode).toBe(status);
+    expect(response.body).not.toContain('sk-demo');
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(selectNextChannelMock).not.toHaveBeenCalled();
+    expect(insertProxyLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', httpStatus: status, estimatedCost: null, totalTokens: null,
+    }));
   });
 
   it('keeps returning a successful image edit response when post-success accounting fails', async () => {
@@ -354,19 +322,22 @@ describe('/v1/images/edits route', () => {
     expect(recordFailureMock).not.toHaveBeenCalled();
   });
 
-  it.each(['generations', 'edits'])('sanitizes %s body-read failures and preserves channel fallback', async (kind) => {
-    const request = () => app.inject({ method: 'POST', url: `/v1/images/${kind}`, payload: { model: 'gpt-image-1', prompt: 'fixture', image: 'fixture' } });
+  it.each(['generations', 'edits'])('%s 读取成功正文中断时隐去内部错误，有备用通道也不能重发', async (kind) => {
     const failure = () => ({ ok: true, status: 200, headers: new Headers(), text: async () => { throw new Error('internal socket fixture details'); } });
     withConfig({ proxyMaxChannelAttempts: 1 });
     fetchMock.mockResolvedValue(failure());
-    const rejected = await request();
+    const rejected = await requestImage(kind);
     expect(rejected.statusCode).toBe(502);
     expect(rejected.json()).toEqual({ error: { message: 'Upstream transport error', type: 'upstream_error' } });
-    withConfig({ proxyMaxChannelAttempts: 2 });
-    selectNextChannelMock.mockReturnValue({ ...selectChannelMock(), channel: { id: 12, routeId: 22 } });
-    fetchMock.mockReset().mockResolvedValueOnce(failure()).mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: 'fixture' }] }), { status: 200 }));
-    expect((await request()).statusCode).toBe(200);
-    expect(selectNextChannelMock).toHaveBeenCalled();
+    allowBackup();
+    fetchMock.mockReset().mockResolvedValueOnce(failure()).mockResolvedValueOnce(Response.json({ data: [{ b64_json: 'fixture' }] }));
+    const second = await requestImage(kind);
+    expect(second.statusCode).toBe(502);
+    expect(second.json()).toEqual(rejected.json());
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(selectNextChannelMock).not.toHaveBeenCalled();
+    expect(insertProxyLog).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(insertProxyLog.mock.calls)).not.toContain('internal socket fixture details');
   });
 
   it('returns explicit not-supported error for /v1/images/variations', async () => {
