@@ -249,7 +249,7 @@ function requiresMysqlIndexPrefixForColumnType(columnType: string): boolean {
   return normalizedType.includes('text') || normalizedType.includes('blob');
 }
 
-async function queryRuntimeRows(
+export async function queryRuntimeRows(
   client: RuntimeSchemaClient,
   sqlText: string,
   params: unknown[] = [],
