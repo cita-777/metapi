@@ -1,7 +1,7 @@
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { assertModelResponseSuccess } from './modelPages.js';
-import { BasePlatformAdapter, emptyBalance, type BalanceInfo, type CheckinResult, type UserInfo } from './base.js';
+import { BasePlatformAdapter, emptyBalance, type BalanceInfo } from './base.js';
 import {
   ANTIGRAVITY_CLIENT_METADATA,
   ANTIGRAVITY_GOOGLE_API_CLIENT,
@@ -36,18 +36,6 @@ export class AntigravityAdapter extends BasePlatformAdapter {
 
   async detect(url: string): Promise<boolean> {
     return detectPlatformByUrlHint(url) === this.platformName;
-  }
-
-  override async login(_baseUrl: string, _username: string, _password: string) {
-    return { success: false, message: '该平台不支持账号密码登录' };
-  }
-
-  override async getUserInfo(_baseUrl: string, _accessToken: string): Promise<UserInfo | null> {
-    return null;
-  }
-
-  async checkin(_baseUrl: string, _accessToken: string): Promise<CheckinResult> {
-    return { success: false, message: '该平台不支持签到' };
   }
 
   async getBalance(_baseUrl: string, _accessToken: string): Promise<BalanceInfo> {

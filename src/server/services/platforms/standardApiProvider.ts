@@ -8,8 +8,6 @@ import {
   BasePlatformAdapter,
   emptyBalance,
   type BalanceInfo,
-  type CheckinResult,
-  type UserInfo,
 } from './base.js';
 import {
   buildEndpointModelContextLengthScope,
@@ -38,27 +36,6 @@ export function resolveVersionedModelsUrl(baseUrl: string): string {
 }
 
 export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter {
-  protected loginUnsupportedMessage = '该平台不支持账号密码登录';
-  protected checkinUnsupportedMessage = '该平台不支持签到';
-
-  override async login(_baseUrl: string, _username: string, _password: string) {
-    return {
-      success: false as const,
-      message: this.loginUnsupportedMessage,
-    };
-  }
-
-  override async getUserInfo(_baseUrl: string, _accessToken: string): Promise<UserInfo | null> {
-    return null;
-  }
-
-  override async checkin(_baseUrl: string, _accessToken: string): Promise<CheckinResult> {
-    return {
-      success: false,
-      message: this.checkinUnsupportedMessage,
-    };
-  }
-
   override async getBalance(baseUrl: string, apiKey: string, _platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo> {
     const provider = resolveOfficialBalanceProvider(this.platformName, baseUrl);
     return provider ? readOfficialBalance(provider, apiKey, site) : emptyBalance();

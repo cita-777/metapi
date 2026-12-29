@@ -126,7 +126,7 @@ describe('detectProxyFailure (empty content)', () => {
 
     const failure = detectProxyFailure({
       rawText,
-      usage: { promptTokens: 3.9, completionTokens: 0.6, totalTokens: 4.5 } as any,
+      usage: { promptTokens: 3.9, completionTokens: 0.6, totalTokens: 4.5 },
     });
 
     expect(failure).toMatchObject({ status: 502 });

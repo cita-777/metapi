@@ -156,38 +156,8 @@
     "src/server/services/oauth/oauthAccount.test.ts": {
       "any": 2
     },
-    "src/server/services/oauth/quota.ts": {
-      "any": 1
-    },
-    "src/server/services/oauth/service.ts": {
-      "any": 2
-    },
-    "src/server/services/platforms/base.ts": {
-      "any": 4
-    },
-    "src/server/services/platforms/newApi.ts": {
-      "any": 14
-    },
-    "src/server/services/platforms/sub2api.test.ts": {
-      "any": 1
-    },
-    "src/server/services/platforms/sub2api.ts": {
-      "any": 24
-    },
-    "src/server/services/proxyFailureJudge.test.ts": {
-      "any": 1
-    },
-    "src/server/services/proxyFailureJudge.ts": {
-      "any": 19
-    },
     "src/server/services/proxyFileStore.test.ts": {
       "any": 1
-    },
-    "src/server/services/proxyUsageFallbackService.ts": {
-      "any": 4
-    },
-    "src/server/services/proxyUsageParser.ts": {
-      "any": 5
     },
     "src/server/services/runtimeModelProbe.test.ts": {
       "any": 2

@@ -1,5 +1,6 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { coerceFiniteNumber, parseFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
+import { asRecord, isRecord, parseJsonSafe } from '../shared/values.js';
 import { sleep } from '../shared/async.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import type { ParsedProxyUsage } from './proxyUsageParser.js';
@@ -149,11 +150,9 @@ export function shouldLookupSelfLog(
 
 function getArrayNode(value: unknown): unknown[] | null {
   if (Array.isArray(value)) return value;
-  if (!value || typeof value !== 'object') return null;
-
-  const record = value as Record<string, unknown>;
-  if (Array.isArray(record.data)) return record.data;
-  if (Array.isArray(record.items)) return record.items;
+  if (!isRecord(value)) return null;
+  if (Array.isArray(value.data)) return value.data;
+  if (Array.isArray(value.items)) return value.items;
   return null;
 }
 
@@ -175,25 +174,14 @@ function normalizeTokenMatchValue(value: string | null | undefined): string {
 }
 
 function getPayloadList(payload: unknown): unknown[] | null {
-  const candidates = [
-    payload,
-    (payload as any)?.data,
-    (payload as any)?.data?.data,
-    (payload as any)?.data?.items,
-    (payload as any)?.items,
-  ];
-
-  for (const candidate of candidates) {
-    const list = getArrayNode(candidate);
-    if (list) return list;
-  }
-
-  return null;
+  const root = asRecord(payload);
+  const data = asRecord(root?.data);
+  return getArrayNode(payload) ?? getArrayNode(root?.data) ?? getArrayNode(data?.data)
+    ?? getArrayNode(data?.items) ?? getArrayNode(root?.items);
 }
 
-function mapSelfLogItem(raw: unknown, sub2api: boolean): SelfLogItem | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const row = raw as Record<string, unknown>;
+function mapSelfLogItem(row: unknown, sub2api: boolean): SelfLogItem | null {
+  if (!isRecord(row)) return null;
 
   const modelName = String(row.model_name ?? row.modelName ?? row.model ?? '').trim();
   if (!modelName) return null;
@@ -218,10 +206,7 @@ function mapSelfLogItem(raw: unknown, sub2api: boolean): SelfLogItem | null {
   const recoveredCost = sub2api
     ? parseFiniteNumber(row.actual_cost ?? row.actualCost)
     : roundCost(coerceFiniteNumber(row.actual_cost ?? row.actualCost ?? row.total_cost ?? row.totalCost));
-  const rawApiKey = row.api_key ?? row.apiKey;
-  const apiKeyRecord = rawApiKey && typeof rawApiKey === 'object'
-    ? rawApiKey as Record<string, unknown>
-    : null;
+  const apiKeyRecord = asRecord(row.api_key ?? row.apiKey);
   const tokenName = String(
     row.token_name
       ?? row.tokenName
@@ -282,19 +267,8 @@ function parseSub2ApiBillingMeta(
 }
 
 function parseSelfLogBillingMeta(rawOther: unknown): SelfLogBillingMeta | null {
-  let payload = rawOther;
-  if (typeof rawOther === 'string') {
-    const trimmed = rawOther.trim();
-    if (!trimmed) return null;
-    try {
-      payload = JSON.parse(trimmed);
-    } catch {
-      return null;
-    }
-  }
-
-  if (!payload || typeof payload !== 'object') return null;
-  const other = payload as Record<string, unknown>;
+  const other = typeof rawOther === 'string' ? parseJsonSafe(rawOther) : rawOther;
+  if (!isRecord(other)) return null;
 
   const modelRatio = normalizeRatio(other.model_ratio ?? other.modelRatio, 1);
   const completionRatio = normalizeRatio(

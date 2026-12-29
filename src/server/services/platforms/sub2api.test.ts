@@ -581,7 +581,7 @@ describe('Sub2ApiAdapter', () => {
   });
 
   it('logs in with email and password and returns the refresh token', async () => {
-    let loginBody: any = null;
+    let loginBody: unknown;
     await startServer((req, res) => {
       if (req.method !== 'POST' || req.url !== '/api/v1/auth/login') {
         res.writeHead(404).end();
@@ -696,9 +696,11 @@ describe('Sub2ApiAdapter', () => {
     expect(result.message).toContain('两步验证');
   });
 
-  it('accepts bearer-prefixed access tokens when verifying session tokens', async () => {
+  it('验证带 Bearer 前缀的会话时只读一次资料，同时取得身份和余额', async () => {
+    let profileRequests = 0;
     await startServer((req, res) => {
       if (req.url === '/api/v1/auth/me') {
+        profileRequests++;
         const auth = req.headers.authorization || '';
         if (auth !== 'Bearer jwt-token') {
           res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -719,6 +721,8 @@ describe('Sub2ApiAdapter', () => {
     const result = await adapter.verifyToken(baseUrl, 'Bearer jwt-token');
     expect(result.tokenType).toBe('session');
     expect(result.userInfo?.username).toBe('testuser');
+    expect(result.balance?.balance).toBe(5);
+    expect(profileRequests).toBe(1);
   });
 
   it('lists api keys when access token includes Bearer prefix', async () => {
@@ -786,8 +790,13 @@ describe('Sub2ApiAdapter', () => {
     expect(items.map((item) => [item.enabled, item.availabilityInferred])).toEqual([[true, true], [true, true], [true, undefined]]);
   });
 
-  it('fetches user groups from /api/v1/groups', async () => {
+  it('分组接口返回错误码时忽略随附的数据，使用下一个可用接口', async () => {
     await startServer((req, res) => {
+      if (req.url === '/api/v1/groups/available') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 1, message: 'unavailable', data: [{ id: 99 }] }));
+        return;
+      }
       if (req.url === '/api/v1/groups?page=1&page_size=100') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
