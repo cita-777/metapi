@@ -1,5 +1,6 @@
 import { mapWithConcurrency } from '../shared/async.js';
-import type { RuntimeModelProbeResult, RuntimeModelProbeStatus } from './runtimeModelProbe.js';
+import type { RuntimeModelProbeResult } from './runtimeModelProbe.js';
+import type { ModelAvailabilityProbeAccountResult, ModelAvailabilityProbeExecutionResult } from '../contracts/modelAvailabilityProbe.js';
 
 export type ModelProbeTarget = {
   kind: 'account' | 'token';
@@ -8,57 +9,21 @@ export type ModelProbeTarget = {
   lastKnownAvailable: boolean | null;
 };
 
-type ProbeItemResult = Pick<ModelProbeTarget, 'kind' | 'rowId' | 'modelName'> & {
-  status: RuntimeModelProbeStatus | 'timeout' | 'failed' | 'cancelled' | 'not_started' | 'write_unconfirmed';
-};
-
-export type ModelAvailabilityProbeAccountResult = {
-  accountId: number;
-  siteId: number;
-  status: 'success' | 'failed' | 'skipped' | 'cancelled';
-  scanned: number;
-  supported: number;
-  unsupported: number;
-  inconclusive: number;
-  skipped: number;
-  updatedRows: number;
-  message: string;
-  items: ProbeItemResult[];
-};
-
-type ProbeOutcome = 'completed' | 'cancelled' | 'infrastructure_error';
-type RebuildOutcome = 'unchanged' | 'deferred' | 'needs_verification' | 'completed' | 'failed';
-
-export type ModelAvailabilityProbeExecutionResult = {
-  outcome: ProbeOutcome;
-  rebuild: RebuildOutcome;
-  results: ModelAvailabilityProbeAccountResult[];
-  summary: {
-    totalAccounts: number;
-    success: number;
-    failed: number;
-    skipped: number;
-    cancelled: number;
-    scanned: number;
-    supported: number;
-    unsupported: number;
-    inconclusive: number;
-    skippedModels: number;
-    updatedRows: number;
-    rebuiltRoutes: boolean;
-  };
-};
+type ProbeItemResult = ModelAvailabilityProbeAccountResult['items'][number];
+type ProbeOutcome = ModelAvailabilityProbeExecutionResult['outcome'];
+type RebuildOutcome = ModelAvailabilityProbeExecutionResult['rebuild'];
 
 type ProbeInput = {
   accountId?: number;
   rebuildRoutes?: boolean;
   signal?: AbortSignal;
   concurrency: number;
+  onProgress?: (accountId: number, completed: number, total: number) => void;
 };
 
-type ProbeOperations<T extends ModelProbeTarget> = {
+export type ProbeOperations<T extends ModelProbeTarget> = {
   listAccountIds(): Promise<number[]>;
-  loadAccount(id: number): Promise<{ siteId: number; loadTargets(): Promise<T[]> } | null>;
+  loadAccount(id: number): Promise<{ siteId: number; loadTargets(signal: AbortSignal): Promise<T[]> } | null>;
   claim(id: number): (() => void) | null;
   isCurrent(target: T): Promise<boolean>;
   probe(target: T, signal: AbortSignal): Promise<RuntimeModelProbeResult>;
@@ -67,7 +32,7 @@ type ProbeOperations<T extends ModelProbeTarget> = {
 };
 
 function accountResult(
-  accountId: number, siteId: number, items: ProbeItemResult[], skippedMessage?: string,
+  accountId: number, siteId: number, items: ProbeItemResult[], targetLoad: 'busy' | 'cancelled' | 'completed',
 ): ModelAvailabilityProbeAccountResult {
   const counts = {
     supported: 0, unsupported: 0, inconclusive: 0, skipped: 0, timeout: 0,
@@ -75,22 +40,26 @@ function accountResult(
   };
   for (const item of items) counts[item.status]++;
   const { supported, unsupported, skipped } = counts;
-  const failed = counts.failed + counts.write_unconfirmed;
-  const cancelled = counts.cancelled + counts.not_started;
-  const skipReason = skippedMessage ?? (skipped === items.length ? '该连接的模型均已跳过' : undefined);
-  const status = skipReason ? 'skipped' : failed ? 'failed' : cancelled ? 'cancelled' : 'success';
-  return {
-    accountId, siteId, status, items,
+  const result = {
+    accountId, siteId, items,
     scanned: items.length - counts.not_started,
     supported,
     unsupported,
     inconclusive: counts.inconclusive + counts.timeout,
     skipped,
     updatedRows: supported + unsupported,
-    message: skipReason ?? (counts.write_unconfirmed ? '模型探测中断，有写入未确认，请核实结果'
-      : failed ? '模型可用性探测完成，存在部分失败'
-      : cancelled ? '模型可用性探测已取消' : '模型可用性探测完成'),
   };
+  if (targetLoad === 'busy') return { ...result, status: 'skipped', message: '该连接的模型可用性探测正在进行中' };
+  if (targetLoad === 'cancelled') {
+    return { ...result, status: 'cancelled', message: '模型可用性探测已取消，无法确认目标列表是否完整' };
+  }
+  if (skipped === items.length) {
+    return { ...result, status: 'skipped', message: items.length ? '该连接的模型均已跳过' : '没有可探测的已发现模型' };
+  }
+  if (counts.write_unconfirmed) return { ...result, status: 'failed', message: '模型探测中断，有写入未确认，请核实结果' };
+  if (counts.failed) return { ...result, status: 'failed', message: '模型可用性探测完成，存在部分失败' };
+  if (counts.cancelled || counts.not_started) return { ...result, status: 'cancelled', message: '模型可用性探测已取消' };
+  return { ...result, status: 'success', message: '模型可用性探测完成' };
 }
 
 function summarizeProbeResults(
@@ -178,13 +147,23 @@ async function runProbeBatch<T extends ModelProbeTarget>(
       if (!account) continue;
       const release = ops.claim(accountId);
       if (!release) {
-        results.push(accountResult(accountId, account.siteId, [], '该连接的模型可用性探测正在进行中'));
+        results.push(accountResult(accountId, account.siteId, [], 'busy'));
         continue;
       }
       try {
-        const targets = await account.loadTargets();
-        const items = await mapWithConcurrency(targets, input.concurrency, runItem);
-        results.push(accountResult(accountId, account.siteId, items, targets.length ? undefined : '没有可探测的已发现模型'));
+        const targets = await account.loadTargets(signal);
+        // 取消可能让加载器在查询令牌模型前返回。此处记录状态，避免把后续探测中的取消误算为读取中断。
+        const targetLoad = cancellation.aborted ? 'cancelled' : 'completed';
+        let completed = 0;
+        const items = await mapWithConcurrency(targets, input.concurrency, async target => {
+          const item = await runItem(target);
+          if (item.status !== 'not_started') {
+            // 进度发布失败不能让并发助手提前返回，仍须等待其他读取和写入。
+            try { input.onProgress?.(accountId, ++completed, targets.length); } catch { /* 只影响观察者 */ }
+          }
+          return item;
+        });
+        results.push(accountResult(accountId, account.siteId, items, targetLoad));
       } finally {
         release();
       }
@@ -208,13 +187,14 @@ async function runProbeBatch<T extends ModelProbeTarget>(
 }
 
 export function createModelProbeExecutor<T extends ModelProbeTarget>(ops: ProbeOperations<T>) {
-  let shutdown = new AbortController();
+  const shutdown = new AbortController();
   const running = new Set<Promise<ModelAvailabilityProbeExecutionResult>>();
   function assertAccepting() {
     shutdown.signal.throwIfAborted();
   }
   return {
     assertAccepting,
+    get stopped() { return shutdown.signal.aborted; },
     async execute(input: ProbeInput) {
       assertAccepting();
       const batch = runProbeBatch(ops, input, shutdown.signal);
@@ -226,10 +206,8 @@ export function createModelProbeExecutor<T extends ModelProbeTarget>(ops: ProbeO
       }
     },
     async stop() {
-      const current = shutdown;
-      current.abort(Object.assign(new Error('模型探测服务正在关闭'), { statusCode: 503 }));
+      shutdown.abort(Object.assign(new Error('模型探测服务正在关闭'), { statusCode: 503 }));
       await Promise.allSettled(running);
-      if (current === shutdown) shutdown = new AbortController();
     },
   };
 }

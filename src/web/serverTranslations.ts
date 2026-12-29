@@ -552,6 +552,7 @@ export const serverTranslations: Record<string, string> = {
   '该连接的模型均已跳过': 'All models for this connection were skipped',
   '模型探测中断，有写入未确认，请核实结果': 'Model probe interrupted. Some writes could not be confirmed. Check the saved results',
   '模型可用性探测已取消': 'Model availability probe cancelled',
+  '模型可用性探测已取消，无法确认目标列表是否完整': 'Model availability probe cancelled. The target list may be incomplete',
   '模型探测服务正在关闭': 'The model probe service is shutting down',
   '服务关闭，模型探测已取消': 'Model probe cancelled because the service is shutting down',
   '模型探测中断': 'Model probe interrupted',
@@ -722,11 +723,9 @@ export const serverTranslations: Record<string, string> = {
   '模型广场刷新失败：{0}': 'Failed to refresh model catalog: {0}',
   '无效接入范围': 'Invalid scope',
   '无效日志查询': 'Invalid log query',
-  '模型可用性探测任务不存在或已过期': 'Model availability probe task not found or expired',
-  '模型可用性探测失败': 'Model availability probe failed',
-  '模型可用性探测结果为空': 'Model availability probe returned no results',
-  '模型可用性探测任务进行中，请稍后查看任务列表': 'Model availability probe is already running. Check tasks later',
-  '已开始模型可用性探测，请稍后查看任务列表': 'Started model availability probe. Check tasks later',
+  '连接 #{0} 的模型探测进度 {1}/{2}': 'Model probe progress for connection #{0}: {1}/{2}',
+  '没有可探测的已启用连接': 'No active connection is available to probe',
+  '模型探测结果未确认，请核实已保存的结果': 'Model probe outcome unknown. Check the saved results',
 
   // 路由与通道管理（routes/api/tokens.ts）
   '路由选中概率刷新失败：{0}': 'Failed to refresh route selection probabilities: {0}',

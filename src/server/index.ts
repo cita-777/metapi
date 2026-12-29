@@ -11,6 +11,7 @@ import { responseCompressionHook } from './middleware/responseCompression.js';
 import { createAdminAuthHook } from './middleware/apiPath.js';
 import { spaFallback } from './middleware/spaFallback.js';
 import { registerAdminRpc } from './trpc/index.js';
+import { registerModelProbeCommands } from './trpc/models.js';
 import { adminHttpRoutes } from './routes/api/adminHttp.js';
 import { sitesRoutes } from './routes/api/sites.js';
 import { accountsRoutes } from './routes/api/accounts.js';
@@ -43,10 +44,7 @@ import { ensureOauthIdentityBackfill } from './services/oauth/oauthIdentityBackf
 import { ensureOauthProviderSitesExist } from './services/oauth/oauthSiteRegistry.js';
 import { startOAuthLoopbackCallbackServers, stopOAuthLoopbackCallbackServers } from './services/oauth/localCallbackServer.js';
 import { startSiteAnnouncementPolling, stopSiteAnnouncementPolling } from './services/siteAnnouncementPollingService.js';
-import {
-  startModelAvailabilityProbeScheduler,
-  stopModelAvailabilityProbeScheduler,
-} from './services/modelAvailabilityProbeService.js';
+import * as modelProbes from './services/modelAvailabilityProbeService.js';
 import {
   startChannelRecoveryProbeScheduler,
   stopChannelRecoveryProbeScheduler,
@@ -68,6 +66,7 @@ import { reloadBackupWebdavScheduler } from './services/backupService.js';
 import { ensureRuntimeDatabaseReady } from './runtimeDatabaseBootstrap.js';
 import { isPublicApiRoute, registerDesktopRoutes } from './desktop.js';
 import { existsSync } from 'fs';
+import { addAbortSignal } from 'node:stream';
 import { fileURLToPath } from 'url';
 import { dirname, normalize, resolve, sep } from 'path';
 import {
@@ -76,6 +75,7 @@ import {
 } from './runtimeSettingsHydration.js';
 import { normalizeLogCleanupRetentionDays } from './shared/logCleanupRetentionDays.js';
 import {
+  closeDbConnections,
   db,
   ensureProxyFileCompatibilityColumns,
   ensureProxyLogClientColumns,
@@ -222,6 +222,7 @@ await app.register(cors);
 app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
 
 // Register API routes
+registerModelProbeCommands(modelProbes);
 await app.register(registerAdminRpc);
 await app.register(adminHttpRoutes);
 await app.register(registerDesktopRoutes);
@@ -270,7 +271,7 @@ if (existsSync(webDir)) {
 await startScheduler();
 await reloadBackupWebdavScheduler();
 startSiteAnnouncementPolling();
-startModelAvailabilityProbeScheduler();
+modelProbes.startModelAvailabilityProbeScheduler();
 startChannelRecoveryProbeScheduler();
 startSub2ApiManagedRefreshScheduler();
 startUpdateCenterPolling();
@@ -283,18 +284,44 @@ try {
 }
 setLegacyProxyLogRetentionFallbackEnabled(!config.logCleanupConfigured);
 startProxyFileRetentionService();
+// HTTP 升级后的长连接也会阻塞 server.close()，等到 onClose 才断开就无法完成关停。
+const upgradedConnections = new AbortController();
+app.server.on('upgrade', (_request, socket) => addAbortSignal(upgradedConnections.signal, socket));
+let probeShutdown: Promise<void>;
+app.addHook('preClose', async () => {
+  // 立即停止派发，让 tRPC 的 preClose 同时断开订阅，不能在这里等探测收尾。
+  probeShutdown = modelProbes.shutdownModelAvailabilityProbeService();
+  upgradedConnections.abort();
+});
 app.addHook('onClose', async () => {
+  await probeShutdown;
   stopSiteAnnouncementPolling();
   stopUpdateCenterPolling();
   stopProxyFileRetentionService();
   stopProxyLogRetentionService();
-  stopModelAvailabilityProbeScheduler();
   stopChannelRecoveryProbeScheduler();
   await stopUsageAggregationProjectorScheduler();
   await stopAdminSnapshotWarmScheduler();
   await stopSub2ApiManagedRefreshScheduler();
   await stopOAuthLoopbackCallbackServers();
 });
+
+// Docker、桌面端和更新中心都通过进程信号请求退出。重复信号不能跳过在途写入。
+let closing = false;
+async function closeServer() {
+  if (closing) return;
+  closing = true;
+  try {
+    await app.close();
+    await closeDbConnections();
+  } catch {
+    app.log.error('Server shutdown failed');
+    process.exit(1);
+  }
+  process.exit(0);
+}
+process.on('SIGTERM', closeServer);
+process.on('SIGINT', closeServer);
 
 // Start server
 try {

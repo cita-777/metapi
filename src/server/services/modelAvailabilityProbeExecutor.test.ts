@@ -21,7 +21,7 @@ function harness() {
   const rebuildRoutes = vi.fn(async (_signal: AbortSignal) => {});
   const executor = createModelProbeExecutor({ listAccountIds, loadAccount, claim, isCurrent, probe, write, rebuildRoutes });
   const controller = new AbortController();
-  const run = (concurrency = 2) => executor.execute({ concurrency, signal: controller.signal });
+  const run = (concurrency = 2, onProgress?: () => void) => executor.execute({ concurrency, signal: controller.signal, onProgress });
   return { run, stop: executor.stop, controller, targets, listAccountIds, loadAccount, loadTargets, claim, release, isCurrent, probe, write, rebuildRoutes };
 }
 
@@ -252,6 +252,61 @@ describe('模型可用性批次执行器', () => {
     expect(h.loadTargets).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['cancel', 0], ['cancel', 2], ['shutdown', 0], ['shutdown', 2],
+  ] as const)('读取目标期间 %s，已读 %i 项只记为未开始，等读取结束再释放账号', async (stop, count) => {
+    const h = harness();
+    h.listAccountIds.mockResolvedValue([1, 4]);
+    const loading = Promise.withResolvers<void>();
+    const loaded = Promise.withResolvers<typeof h.targets>();
+    h.loadTargets.mockImplementationOnce(() => {
+      loading.resolve();
+      return loaded.promise;
+    });
+    const progress = vi.fn();
+    const pending = h.run(2, progress);
+    await loading.promise;
+    const stopping = stop === 'shutdown' ? h.stop() : h.controller.abort();
+    expect(h.release).not.toHaveBeenCalled();
+    const known = h.targets.slice(0, count);
+    loaded.resolve(known);
+    await stopping;
+    const result = await pending;
+    expect(result).toMatchObject({
+      outcome: 'cancelled', rebuild: 'unchanged',
+      summary: { totalAccounts: 1, cancelled: 1, skipped: 0, scanned: 0, skippedModels: 0, updatedRows: 0 },
+      results: [{
+        accountId: 1, status: 'cancelled', scanned: 0, skipped: 0,
+        message: expect.stringMatching(/已取消.*目标列表.*完整/),
+      }],
+    });
+    expect(result.results[0].items).toEqual(known.map(({ kind, rowId, modelName }) => ({
+      kind, rowId, modelName, status: 'not_started',
+    })));
+    expect(h.loadAccount.mock.calls).toEqual([[1]]);
+    expect(h.loadTargets).toHaveBeenCalledTimes(1);
+    expect(h.release).toHaveBeenCalledTimes(1);
+    expect(h.isCurrent).not.toHaveBeenCalled();
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+    expect(h.rebuildRoutes).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [0, '没有可探测的已发现模型'], [1, '该连接的模型均已跳过'],
+  ] as const)('完整读取 %i 项后仍区分没有目标和全部跳过', async (count, message) => {
+    const h = harness();
+    h.loadTargets.mockResolvedValueOnce(h.targets.slice(0, count));
+    h.isCurrent.mockResolvedValue(false);
+    expect(await h.run()).toMatchObject({
+      outcome: 'completed', rebuild: 'unchanged',
+      summary: { totalAccounts: 1, cancelled: 0, skipped: 1, scanned: count, skippedModels: count, updatedRows: 0 },
+      results: [{ status: 'skipped', message, items: count ? [{ status: 'skipped' }] : [] }],
+    });
+    expect(h.release).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['read', 'delayed', 'shutdown'] as const)('取消阶段 %s 等到读取真正结束，迟到结果不写回', async (phase) => {
     const h = harness();
     const entered = Promise.withResolvers<AbortSignal>();
@@ -287,6 +342,7 @@ describe('模型可用性批次执行器', () => {
     if (phase === 'shutdown') expect(active).toBe(0);
     const result = await pending;
     expect(result.outcome).toBe('cancelled');
+    expect(result.results[0].message).toBe('模型可用性探测已取消');
     expect(result.results[0].items.map((item) => item.status)).toEqual(['cancelled', 'not_started', 'not_started', 'not_started']);
     expect(h.claim).toHaveBeenCalledTimes(1);
     expect(h.release).toHaveBeenCalledTimes(1);
