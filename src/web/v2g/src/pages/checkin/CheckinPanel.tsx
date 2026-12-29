@@ -4,7 +4,7 @@ import { LampMatrix, LampPanel, LampStatus } from '@/components/shared/Lamps';
 import { Money } from '@/components/shared/Money';
 import { useI18n } from '@/i18n';
 import { siteBeside } from '../../../../domain/connectionLabel';
-import { formatDayLabel, formatTimeLocal } from '../../../../domain/displayFormat';
+import { formatDayLabel, formatTimeLocal, formatUsd } from '../../../../domain/displayFormat';
 import type { CheckinItem } from '../../../../domain/operationsContracts';
 import { rewardSum, type Punch } from './checkinPresentation';
 import { PunchCard } from './PunchCard';
@@ -12,6 +12,18 @@ import type { CheckinCard } from './useCheckinCard';
 
 /** 再多就不分天了，只看今天的，一个连接一盏小灯。 */
 const MAX_COLUMNS = 150;
+
+/** 正号也占一格。按每个字符约 0.55em 估算宽度，缩到正文字号仍放不下时再换行。 */
+function RewardReading({ value }: { value: number }) {
+  const widthInEm = (formatUsd(value).length + 1) * 0.55;
+  return (
+    <span translate="no" className="@container block wrap-anywhere whitespace-normal">
+      <span style={{ fontSize: `clamp(1rem, 100cqi / ${widthInEm}, 1em)` }}>
+        +<Money value={value} className="whitespace-normal" />
+      </span>
+    </span>
+  );
+}
 
 /** 签到总览：左边是今天签了几个，右边是每个连接最近一个月的打卡表。指到哪一格，读数就换成那一天。 */
 export function CheckinPanel({
@@ -60,6 +72,14 @@ export function CheckinPanel({
   const open = (cell: Punch) => cell.record && onOpen(cell.record);
   const point = (cell: Punch | null) => setActive(cell?.id ?? null);
   const site = shown && siteBeside(shown.name, shown.account.site.name);
+  const summary = todayUnavailable ? '无法读取签到状态' : (
+    <span className="flex flex-wrap gap-x-3.5 gap-y-1 tabular-nums wrap-anywhere whitespace-normal">
+      {failed > 0 && <span className="text-[var(--cb-down)]">{`${failed} 个失败`}</span>}
+      {skipped > 0 && <span>{`${skipped} 个跳过`}</span>}
+      {reward > 0 && <span>得到 <Money value={reward} className="inline-block max-w-full whitespace-normal" /></span>}
+      {total > reward && <span>{`近 ${days.length} 天`} <Money value={total} className="inline-block max-w-full whitespace-normal" /></span>}
+    </span>
+  );
   return (
     <LampPanel
       label="签到总览"
@@ -85,30 +105,27 @@ export function CheckinPanel({
             <span className="cb-faint font-normal"> / {today.length}</span>
           </>
         ) : shown.reward > 0 ? (
-          <>+<Money value={shown.reward} /></>
+          <RewardReading value={shown.reward} />
         ) : (
           <span className="text-2xl">{!shown.record ? '没有签到' : shown.state === 'on' ? '已签到' : shown.state === 'error' ? '失败' : '已跳过'}</span>
         )
       }
       note={
-        !records ? null : shown ? (
-          <span className="block wrap-anywhere whitespace-normal">
-            <LampStatus state={shown.state}>
-              <span className="tabular-nums first-letter:uppercase">
-                {formatDayLabel(new Date(shown.day).toISOString(), language)}
-                {shown.record?.createdAt && ` ${formatTimeLocal(shown.record.createdAt)}`}
-              </span>
-              {shown.state !== 'on' && shown.record && (
-                <span translate="no" className="ml-3">{shown.status}</span>
-              )}
-            </LampStatus>
-          </span>
-        ) : todayUnavailable ? '无法读取签到状态' : (
-          <span className="flex flex-wrap gap-x-3.5 gap-y-1 tabular-nums whitespace-normal">
-            {failed > 0 && <span className="text-[var(--cb-down)]">{`${failed} 个失败`}</span>}
-            {skipped > 0 && <span>{`${skipped} 个跳过`}</span>}
-            {reward > 0 && <span>得到 <Money value={reward} /></span>}
-            {total > reward && <span>{`近 ${days.length} 天`} <Money value={total} /></span>}
+        !records ? null : !shown ? summary : (
+          <span className="grid wrap-anywhere whitespace-normal">
+            {/* 汇总金额换行时保留它占的高度，免得查看某天时打卡表从指针下移走。 */}
+            <span aria-hidden="true" className="invisible [grid-area:1/1]">{summary}</span>
+            <span className="[grid-area:1/1]">
+              <LampStatus state={shown.state}>
+                <span className="tabular-nums first-letter:uppercase">
+                  {formatDayLabel(new Date(shown.day).toISOString(), language)}
+                  {shown.record?.createdAt && ` ${formatTimeLocal(shown.record.createdAt)}`}
+                </span>
+                {shown.state !== 'on' && shown.record && (
+                  <span translate="no" className="ml-3">{shown.status}</span>
+                )}
+              </LampStatus>
+            </span>
           </span>
         )
       }
