@@ -15,6 +15,14 @@ const BROTLI_OPTIONS = { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } };
 const GZIP_OPTIONS = { level: 6 };
 type Encoding = 'br' | 'gzip';
 
+const bufferedJsonReplies = new WeakSet<FastifyReply>();
+const NO_TRANSFORM = /(?:^|,)\s*no-transform\s*(?:,|$)/i;
+
+/** 只允许已完整序列化为 JSON 的管理查询。不能根据 URL 或 MIME 类型推断一个流可以读完。 */
+export function allowBufferedJsonCompression(reply: FastifyReply) {
+  bufferedJsonReplies.add(reply);
+}
+
 function negotiateEncoding(header: string | undefined): Encoding | null {
   if (!header?.trim()) return null;
   const qualities = new Map<string, number>();
@@ -71,6 +79,18 @@ function setCompressedHeaders(reply: FastifyReply, encoding: Encoding): void {
   if (typeof etag === 'string' && etag.startsWith('"')) reply.header('etag', `W/${etag}`);
 }
 
+// tRPC 把已序列化的查询结果包在 Response 里。Fastify 在 onSend 之后才会取出
+// 其中的响应头（包括已合并的 Vary），所以这里连同正文一起解包。
+function unwrapBufferedJson(reply: FastifyReply, payload: unknown) {
+  if (!bufferedJsonReplies.has(reply) || !(payload instanceof Response) || payload.status !== 200 || !payload.body) return;
+  const { headers } = payload;
+  if (headers.get('content-type') !== 'application/json' || headers.has('transfer-encoding')
+    || headers.has('content-encoding') || headers.has('content-range')
+    || NO_TRANSFORM.test(headers.get('cache-control') ?? '')) return;
+  for (const [name, value] of headers) reply.header(name, value);
+  return payload;
+}
+
 /** Register directly on the root instance, before API and static plugins. */
 export const responseCompressionHook: onSendHookHandler = (request, reply, payload, done) => {
   const path = normalizeRequestPath(request.url);
@@ -79,7 +99,7 @@ export const responseCompressionHook: onSendHookHandler = (request, reply, paylo
     || request.headers.upgrade
     || /(?:^|,)\s*upgrade\s*(?:,|$)/i.test(request.headers.connection ?? '')
     || reply.hasHeader('content-encoding')
-    || /(?:^|,)\s*no-transform\s*(?:,|$)/i.test(String(reply.getHeader('cache-control') ?? ''))) {
+    || NO_TRANSFORM.test(String(reply.getHeader('cache-control') ?? ''))) {
     done(null, payload);
     return;
   }
@@ -92,11 +112,11 @@ export const responseCompressionHook: onSendHookHandler = (request, reply, paylo
     return;
   }
 
+  const json = unwrapBufferedJson(reply, payload);
   const buffered = typeof payload === 'string' || Buffer.isBuffer(payload);
-  // Only disk streams outside the admin API are eligible. In particular, do
-  // not read/buffer CSV exports, SSE, Web streams or arbitrary proxy streams.
+  // 除了上面显式标记的 JSON，只处理普通字节和静态文件，不读取 CSV、SSE 或任意流。
   const staticStream = payload instanceof ReadStream && !isApiPath(path) && !isApiPath(matchedPath);
-  if ((!buffered && !staticStream) || !isCompressibleType(reply.getHeader('content-type'))) {
+  if ((!buffered && !staticStream && !json) || !isCompressibleType(reply.getHeader('content-type'))) {
     done(null, payload);
     return;
   }
@@ -106,12 +126,12 @@ export const responseCompressionHook: onSendHookHandler = (request, reply, paylo
     || [204, 205, 206].includes(reply.statusCode)
     || request.headers.range || reply.hasHeader('content-range')
     || size < MIN_COMPRESSION_BYTES) {
-    done(null, payload);
+    done(null, json?.body ?? payload);
     return;
   }
   const encoding = negotiateEncoding(request.headers['accept-encoding']);
   if (!encoding) {
-    done(null, payload);
+    done(null, json?.body ?? payload);
     return;
   }
 
@@ -135,6 +155,18 @@ export const responseCompressionHook: onSendHookHandler = (request, reply, paylo
     reply.header('content-length', compressed.length);
     done(null, compressed);
   };
-  if (encoding === 'br') brotliCompress(payload, BROTLI_OPTIONS, onCompressed);
-  else gzip(payload, GZIP_OPTIONS, onCompressed);
+  const compress = (body: string | Buffer) => {
+    if (encoding === 'br') brotliCompress(body, BROTLI_OPTIONS, onCompressed);
+    else gzip(body, GZIP_OPTIONS, onCompressed);
+  };
+  if (buffered) {
+    compress(payload);
+  } else if (json) {
+    // 只在协商到编码后读取。没有 Content-Length 时仍按实际 UTF-8 字节数判断。
+    json.arrayBuffer().then((bytes) => {
+      const body = Buffer.from(bytes);
+      if (body.length < MIN_COMPRESSION_BYTES) done(null, body);
+      else compress(body);
+    }, done);
+  }
 };

@@ -11,6 +11,7 @@ import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/serve
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { getRequestClientIp, isIpAllowed } from '../middleware/auth.js';
+import { allowBufferedJsonCompression } from '../middleware/responseCompression.js';
 import { triggerAdminCheckin } from '../services/checkinAdminService.js';
 import { subscribeToBackgroundTask } from '../services/backgroundTaskService.js';
 import { readSiteModels } from '../services/adminSiteService.js';
@@ -36,6 +37,12 @@ export const siteServices: AdminContext['sites'] = {
   replaceDisabledModels: replaceSiteDisabledModels,
 };
 
+// 这些读取使用 POST 以免搜索词等输入进入 URL。其他 mutation 可能返回密钥、备份或下载。
+const postReads = new Set([
+  'usage.page', 'usage.summary', 'messages.events', 'messages.announcements', 'search',
+  'routes.matchModels', 'routes.preview', 'routes.modelDecisions', 'routes.scopedDecisions', 'routes.decisions',
+]);
+
 export async function registerAdminRpc(app: FastifyInstance) {
   const download = registerUsageDownload(app);
   const shutdown = new AbortController();
@@ -50,12 +57,16 @@ export async function registerAdminRpc(app: FastifyInstance) {
 
   function createContext({ req, res, info }: CreateFastifyContextOptions): AdminContext {
     // 测试台前台流的输入只能放在 POST 正文里。不要将方法覆盖扩展到查询或只读订阅。
-    const stream = info.calls[0]?.path === 'playground.stream';
+    const path = info.calls[0]?.path;
+    const stream = path === 'playground.stream';
     if ((stream && req.method !== 'POST')
       || (!stream && req.method === 'POST' && (info.type === 'query' || info.type === 'subscription'))) {
       throw new TRPCError({ code: 'METHOD_NOT_SUPPORTED' });
     }
     const clientIp = getRequestClientIp(req);
+    if (!info.isBatchCall && (info.type === 'query' || (info.type === 'mutation' && postReads.has(path)))) {
+      allowBufferedJsonCompression(res);
+    }
     const preventCaching = () => { res.header('Cache-Control', 'no-store'); };
     const retryAfter = (seconds: number) => { res.header('retry-after', String(seconds)); };
     const session = adminSessionSignal();
