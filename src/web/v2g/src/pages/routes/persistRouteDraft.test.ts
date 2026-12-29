@@ -39,12 +39,85 @@ const second = { ...removed, tokenId: 8 };
 const switched = { ...draft, channels: [{ ...draft.channels[0]!, tokenId: 8 }] };
 const switchToken = () => persistRouteDraft(switched, new AbortController().signal, opened(kept, second));
 
-it('更新回执缺少已保存版本时停止，不重发或继续写通道', async () => {
-  serve(kept, removed);
-  server.on({ 'POST /api/trpc/routes.update': rpc(receipt([updated(1)])) });
-  await expect(save()).rejects.toThrow('无法确认写入结果');
-  expect(server.writes()).toEqual(['POST /api/trpc/routes.update']);
+const update = 'POST /api/trpc/routes.update';
+const list = 'GET /api/trpc/routes.list';
+const version = '2026-01-02T00:00:00.000Z';
+const written = route({ modelPattern: draft.modelId, channels: [kept, removed], updatedAt: version });
+
+async function loseReceipt(before = original, submitted = draft) {
+  const progress = {};
+  const attempt = (next = submitted) => persistRouteDraft(next, new AbortController().signal, before, undefined, progress);
+  server.on({ [update]: rpc(receipt([updated(Number(before.id))])) });
+  await expect(attempt()).rejects.toThrow('无法确认写入结果');
+  expect(server.writes()).toEqual([update]);
+  expect(server.requests(list)).toEqual([]);
   expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
+  return attempt;
+}
+
+it('回执缺少版本后，重试回读失败不会写入，之后核对到原提交才续存通道', async () => {
+  serve(kept, removed);
+  const retry = await loseReceipt();
+  server.on({ [list]: reply(503) });
+  await expect(retry()).rejects.toThrow(/核对/);
+  expect(server.writes()).toEqual([update]);
+  server.on({ [list]: rpc([written]) });
+  await expect(retry()).resolves.toBe(1);
+  expect(server.writes()).toEqual([update, 'POST /api/trpc/routes.removeChannel']);
+});
+
+it('只改通道时丢失主写回执，路由配置和原版本均相同才能续存', async () => {
+  serve(kept, removed);
+  const retry = await loseReceipt(original, { ...draft, modelId: original.modelId });
+  const row = { ...written, modelPattern: original.modelId };
+  server.on({ [list]: rpc([row]) });
+  await expect(retry()).rejects.toThrow('路由已变更');
+  server.on({ [list]: rpc([{ ...row, updatedAt: original.updatedAt }]) });
+  await expect(retry()).resolves.toBe(1);
+  expect(server.writes()).toEqual([update, 'POST /api/trpc/routes.removeChannel']);
+});
+
+it.each([
+  ['其他路由', [{ ...written, id: 2 }]],
+  ['重复编号', [written, written]],
+  ['版本没有推进', [{ ...written, updatedAt: original.updatedAt }]],
+  ['更早的版本', [{ ...written, updatedAt: '2025-01-01 00:00:00' }]],
+  ['没有版本', [{ ...written, updatedAt: null }]],
+  ['模式不同', [{ ...written, routeMode: 'explicit_group' }]],
+  ['只有新草稿匹配', [{ ...written, displayName: 'other' }]],
+  ['已被停用', [{ ...written, enabled: false }]],
+] as const)('回执缺失后读到%s，不能采纳版本或提交新草稿', async (_, rows) => {
+  const retry = await loseReceipt();
+  server.on({ [list]: rpc(rows) });
+  await expect(retry({ ...draft, name: 'other' })).rejects.toThrow(/路由不存在|路由已变更/);
+  expect(server.writes()).toEqual([update]);
+});
+
+it('核对合并路由时使用新对外名和来源集合，忽略等效的预设与空图标表示', async () => {
+  const before = { ...original, routeMode: 'explicit_group' as const, modelId: 'old', name: 'old', sourceRouteIds: [3, 4] };
+  const submitted = { ...before, name: ' group ', preset: 'balanced' as const, displayIcon: undefined };
+  const retry = await loseReceipt(before, submitted);
+  const group = route({ routeMode: 'explicit_group', modelPattern: 'group', displayName: 'group', updatedAt: version });
+  server.on({ [list]: rpc([{ ...group, sourceRouteIds: [3, 5] }]) });
+  await expect(retry()).rejects.toThrow(/路由已变更/);
+  server.on({ [list]: rpc([{ ...group, sourceRouteIds: [4, 3] }]) });
+  await expect(retry({ ...submitted, preset: undefined, displayIcon: null })).resolves.toBe(1);
+  expect(server.writes()).toEqual([update]);
+});
+
+it.each([
+  rpc({ ...receipt([{ id: 1, write: 'failed', reason: 'routeChanged', sync: 'notRequired' }]), updatedAt: null }),
+  reply(409, { message: '路由已变更' }),
+])('明确拒绝后不能把其他人写入的相同配置当作成功回执', async rejection => {
+  const progress = {};
+  server.on({ [update]: rejection, [list]: rpc([written]) });
+  for (let i = 0; i < 2; i++) {
+    await expect(persistRouteDraft(draft, new AbortController().signal, original, undefined, progress)).rejects.toThrow('路由已变更');
+  }
+  expect(server.requests(update).map(({ body }) => body)).toMatchObject([
+    { expectedUpdatedAt: original.updatedAt }, { expectedUpdatedAt: original.updatedAt },
+  ]);
+  expect(server.writes()).toEqual([update, update]);
 });
 
 it('移除令牌 8 再把 7 改成 8，重新匹配后只移除原来的 7，保留其他来源和路由池', async () => {

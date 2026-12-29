@@ -5,11 +5,14 @@ import { inTurn } from '@/components/shared/inTurn';
 import { toast } from '@/components/ui/toast';
 import {
   api,
+  ApiError,
   type ApiRequestOptions,
   type ManagedRoute,
   type ManagedRouteChannel,
   type MarketplaceModel,
+  type RouteWritePayload,
 } from '../../../../api';
+import { parseServerUtcDateTime } from '../../../../domain/displayFormat';
 import { useI18n } from '../../../../i18n';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
@@ -276,14 +279,59 @@ export function confirmRouteWrite(receipt: Receipt, onSyncFailure: OnSyncFailure
   return receipt.result.items[0]!.id;
 }
 
-export type RouteSaveProgress = { payload?: string; updatedAt?: string | null };
+export type RouteSaveProgress = {
+  payload?: string;
+  updatedAt?: string | null;
+  unconfirmed?: string;
+  syncUnconfirmed?: boolean;
+};
+
+// 只比对路由主配置。合并路由把对外名称写作匹配规则，来源顺序不参与匹配。
+function routeSignature(route: RouteWritePayload | ManagedRoute) {
+  const stored = 'id' in route;
+  const group = route.routeMode === 'explicit_group';
+  return JSON.stringify({
+    routeMode: route.routeMode,
+    modelPattern: group && !stored ? route.displayName : route.modelPattern,
+    displayName: route.displayName,
+    displayIcon: route.displayIcon ?? null,
+    modelMapping: route.modelMapping,
+    enabled: route.enabled,
+    sourceRouteIds: group ? [...new Set(route.sourceRouteIds)].sort((a, b) => a - b) : [],
+    routingStrategy: route.routingStrategy,
+    cost: stored ? !!route.routingConfig : route.routingPreset === 'cost',
+  });
+}
+
+async function verifyRouteUpdate(
+  id: number, signal: AbortSignal, signature: string, expected: string | null, changed: boolean,
+) {
+  // 列表的后台刷新可能早于本次保存，不能拿它当作重试时的版本。
+  const routes = await api.routes.list({ signal }).catch(() => {
+    signal.throwIfAborted();
+    throw new Error('无法确认写入结果，请重新读取并核对');
+  });
+  signal.throwIfAborted();
+  const matches = routes.filter(route => route.id === id);
+  const [route] = matches;
+  if (!route) throw new Error(failureReason('routeNotFound'));
+  // 已确认或原本就相同的配置必须仍是该版本。丢失回执且确有改动时，版本必须已经推进。
+  let validVersion = route.updatedAt === expected;
+  if (changed) {
+    const before = parseServerUtcDateTime(expected);
+    const after = parseServerUtcDateTime(route.updatedAt);
+    validVersion = !!after && (expected === null || (!!before && after > before));
+  }
+  if (matches.length !== 1 || !validVersion || routeSignature(route) !== signature) throw new Error(failureReason('routeChanged'));
+  return route;
+}
 
 export async function persistRouteDraft(
   draft: RouteItem,
   signal: AbortSignal,
   original: RouteItem | null,
   onSyncFailure: OnSyncFailure = () => {},
-  saved?: RouteSaveProgress,
+  saved: RouteSaveProgress = {},
 ): Promise<number> {
   const payload = routePayload(draft);
   const confirm = (receipt: Receipt) => confirmRouteWrite(receipt, onSyncFailure);
@@ -291,22 +339,38 @@ export async function persistRouteDraft(
   if (!original) return confirm(await api.routes.create(payload, { signal }));
 
   const id = Number(original.id);
-  const signature = JSON.stringify(payload);
-  if (saved?.payload !== signature) {
-    const { updatedAt: expectedUpdatedAt = original.updatedAt } = saved ?? {};
-    if (expectedUpdatedAt === undefined) throw new Error(failureReason('routeChanged'));
-    // 新写入若冲突或结果不明，改回旧内容也要重新校验最后确认的版本。
-    if (saved) delete saved.payload;
-    const receipt = await api.routes.update({ id, ...payload, expectedUpdatedAt }, { signal });
+  const signature = routeSignature(payload);
+  let { updatedAt: expectedUpdatedAt = original.updatedAt } = saved;
+  if (expectedUpdatedAt === undefined) throw new Error(failureReason('routeChanged'));
+  let verified: ManagedRoute | undefined;
+  if (saved.unconfirmed || saved.payload === signature) {
+    // 丢回执后用户可能已继续编辑，先核对上次真正发出的内容，再决定是否需要新的主写。
+    const submitted = saved.unconfirmed ?? signature;
+    const changed = !!saved.unconfirmed && submitted !== (saved.payload ?? routeSignature(routePayload(original)));
+    verified = await verifyRouteUpdate(id, signal, submitted, expectedUpdatedAt, changed);
+    expectedUpdatedAt = verified.updatedAt;
+    saved.updatedAt = expectedUpdatedAt;
+    saved.payload = submitted;
+    if (changed) saved.syncUnconfirmed = true;
+    delete saved.unconfirmed;
+  }
+  if (saved.payload !== signature) {
+    // 改过配置可能重新匹配通道，写前读到的通道不能复用。
+    verified = undefined;
+    const receipt = await api.routes.update({ id, ...payload, expectedUpdatedAt }, { signal }).catch(error => {
+      const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+      if (!rejected) saved.unconfirmed = signature;
+      throw error;
+    });
+    // 明确拒绝的写入不能通过下一次回读转成成功。
+    delete saved.payload;
     confirm(receipt);
-    if (saved) {
-      saved.updatedAt = receipt.updatedAt;
-      saved.payload = signature;
-    }
+    saved.updatedAt = receipt.updatedAt;
+    saved.payload = signature;
   }
   if (draft.routeMode === 'explicit_group' || JSON.stringify(draft.channels) === JSON.stringify(original.channels)) return id;
   try {
-    const current = await api.routes.channels(id, { signal });
+    const current = verified?.channels ?? await api.routes.channels(id, { signal });
     const { matched, removed, targets } = matchDraftChannels(id, original.channels, draft.channels, current);
     // 新通道的真实编号最后才返回，按草稿位置放回，避免把新通道全部排到档尾。
     const resolved: [number, RouteChannel][] = [];

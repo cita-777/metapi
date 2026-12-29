@@ -158,7 +158,10 @@ export function RoutesPage() {
   const [draftEntry, setDraftEntry] = useState<{ key: string; route: RouteItem } | null>(buildDraft);
   if (creation?.key !== draftEntry?.key) setDraftEntry(buildDraft());
 
-  const editingRoute = createFlag ? draftEntry?.route : routes.find((route) => route.id === editId);
+  // 正在核对的草稿不能因路由从列表消失而被卸载。切换会话时资源会清空。
+  const [dirtyRoute, setDirtyRoute] = useState<RouteItem>();
+  const editingRoute = createFlag ? draftEntry?.route : routes.find((route) => route.id === editId)
+    ?? (resource.data && dirtyRoute?.id === editId ? dirtyRoute : undefined);
 
   const closeEditor = useCallback(() => closeDrawer(DRAWER, createFlag ? ['model'] : []), [closeDrawer, createFlag]);
 
@@ -645,6 +648,7 @@ export function RoutesPage() {
             initial={editingRoute}
             create={createFlag}
             resources={resources}
+            onDirtyRoute={setDirtyRoute}
             onClose={closeEditor}
             onCreated={(id) => open({ edit: id, ...(!isDrawer(location.state) && { model: null }) })}
           />

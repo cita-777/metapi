@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { toast } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -99,12 +99,14 @@ export function RouteInspector({
   initial,
   create,
   resources,
+  onDirtyRoute,
   onClose,
   onCreated,
 }: {
   initial: RouteItem;
   create: boolean;
   resources: RoutesResources;
+  onDirtyRoute: (route: RouteItem | undefined) => void;
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
@@ -114,7 +116,10 @@ export function RouteInspector({
   const operation = useRef<AbortController | null>(null);
   const exclusion = useResourceAction({ floating: true });
   const [saving, setSaving] = useState(false);
-  useEffect(() => () => operation.current?.abort(), []);
+  const present = useIsPresent();
+  useLayoutEffect(() => {
+    if (present) return () => operation.current?.abort();
+  }, [present]);
   const [opened, setOpened] = useState({ route: initial, connById });
   // 只有采纳新基线才清掉主写回执。保留草稿时的后台刷新不能推进保存版本。
   useLayoutEffect(() => { saved.current = {}; }, [opened]);
@@ -123,6 +128,11 @@ export function RouteInspector({
   const [typed, setTyped] = useState(() => typedOf(initial));
   const signature = signatureOf(draft);
   const changed = signature !== signatureOf(opened.route);
+  useLayoutEffect(() => {
+    if (!present || create || !changed) return;
+    onDirtyRoute(opened.route);
+    return () => onDirtyRoute(undefined);
+  }, [present, changed, create, onDirtyRoute, opened.route]);
   if (initial !== opened.route && !saving) {
     // 只禁用了站点模型时，回读确认相关通道都已移除才跟随刷新。其他编辑仍留在草稿里。
     const confirmed = excluded.size > 0 && !initial.channels.some(channel =>
@@ -353,7 +363,7 @@ export function RouteInspector({
     return !patternError;
   };
   const handleSave = async (leaving: boolean) => {
-    if (operation.current || !valid(latest.current)) return;
+    if (!present || operation.current || !valid(latest.current)) return;
     const controller = new AbortController();
     operation.current = controller;
     setSaving(true);
@@ -378,7 +388,8 @@ export function RouteInspector({
         onClose();
         return;
       }
-      toast.success(create ? '路由已创建' : '路由已保存');
+      if (saved.current.syncUnconfirmed) toast.info('路由配置已核对，未收到上次的通道同步结果，请检查通道');
+      else toast.success(create ? '路由已创建' : '路由已保存');
       if (create && !leaving) onCreated(String(id));
       else onClose();
     } catch (error) {

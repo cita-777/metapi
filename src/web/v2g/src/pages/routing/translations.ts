@@ -794,6 +794,7 @@ export const routingTranslations: Record<string, string> = {
   '按站点禁用模型': 'Disable models by site',
   '模型已在这个站点禁用': 'Model disabled on this site',
   '路由已保存': 'Route saved',
+  '路由配置已核对，未收到上次的通道同步结果，请检查通道': 'Route settings verified. The previous channel sync result was not received. Check the channels.',
   '按模型名识别': 'Detect from model name',
   '不显示': 'No icon',
   '匹配方式': 'Match type',
