@@ -79,12 +79,18 @@ describe('版本状态', () => {
     expect(panel.queryByRole('button', { name: '升级' })).toBeNull();
   });
 
-  it('当前部署不能在应用内升级时说明原因，并指向部署文档', async () => {
-    serve({ supported: false, reason: '应用内升级只支持 Linux', lastError: '应用内升级只支持 Linux', canUpdate: false });
+  it.each(['idle', 'unsupported'] as const)('当前部署不能在应用内升级时说明原因，仍能手动检查更新（%s）', async updateState => {
+    serve({
+      supported: false, updateState, canUpdate: false, canRollback: false,
+      reason: '应用内升级只支持 Linux', lastError: '应用内升级只支持 Linux',
+    });
     renderPage(<UpdateCenterPanel />);
     expect(await screen.findByRole('link', { name: '部署文档' })).toBeTruthy();
     // 同一个原因不再当成错误重复一遍。
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: '升级' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '检查更新' })); });
+    expect(server.writes()).toEqual(['POST /api/update-center/check']);
   });
 
   it('英文界面里，原因带标点时说明仍是英文', async () => {
@@ -160,6 +166,72 @@ describe('安装和换回', () => {
   const expectLocked = (locked: boolean) => {
     for (const name of ['检查更新', '升级', '换回']) expect(screen.getByRole('button', { name })).toHaveProperty('disabled', locked);
   };
+
+  it.each(['healthy', 'rolled_back'] as const)('打开时为 %s，健康检查失败后可只读核实，确认就绪后才能切换', async updateState => {
+    vi.useFakeTimers();
+    serve({
+      installedVersions: [previous], updateState, runtime: { taskId: 'previous' },
+      lastError: updateState === 'rolled_back' ? '启动超时' : null,
+    });
+    server.on({ 'GET /healthz': reply(503) });
+    await act(async () => { renderPage(<UpdateCenterPanel />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(server.requests('GET /healthz')).toHaveLength(1);
+
+    for (const next of [{ ...health, ready: false }, { ...health, version: '2.0.1' }, health]) {
+      expect(screen.getByRole('button', { name: '检查更新' })).toHaveProperty('disabled', false);
+      for (const name of ['升级', '换回']) expect(screen.getByRole('button', { name })).toHaveProperty('disabled', true);
+      expect(screen.getByText('暂时无法确认当前版本是否就绪')).toBeTruthy();
+      expect(screen.queryByText(/已经在运行|已经换回|暂时无法确认任务结果/)).toBeNull();
+      const fresh = deferred<typeof health>();
+      server.on({ 'GET /healthz': () => fresh.promise });
+      fireEvent.click(verify()!);
+      expectLocked(true);
+      await act(async () => fresh.resolve(next));
+    }
+    expectLocked(false);
+    expect(verify()).toBeNull();
+    expect(screen.queryByText(/已经在运行/)).toBeNull();
+    expect(server.requests(statusPath)).toHaveLength(4);
+    expect(server.requests('GET /healthz')).toHaveLength(4);
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('重新读取状态时先取消又报错，可以继续只读核实，不能沿用上次的健康结果', async () => {
+    serve({ installedVersions: [previous], updateState: 'healthy' });
+    renderPage(<UpdateCenterPanel />);
+    await current();
+    server.on({ [statusPath]: () => { throw new DOMException('请求中止', 'AbortError'); } });
+    await act(async () => invalidateDomains(['settings']));
+    expectLocked(true);
+    expect(verify()).toBeTruthy();
+    server.on({ [statusPath]: reply(503) });
+    await act(async () => { fireEvent.click(verify()!); });
+    expectLocked(true);
+    server.on({ [statusPath]: () => status });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试' })); });
+    expectLocked(false);
+    expect(server.writes()).toEqual([]);
+  });
+
+  it('手动检查和随后的状态读取都失败时，仍能只读核实', async () => {
+    serve({ installedVersions: [previous], updateState: 'healthy' });
+    server.on({ 'GET /healthz': reply(503) });
+    renderPage(<UpdateCenterPanel />);
+    await current();
+    server.on({
+      'POST /api/update-center/check': reply(503, { message: '检查新版本失败' }),
+      [statusPath]: reply(503),
+    });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '检查更新' })); });
+    expectLocked(true);
+    expect(screen.getByRole('alert').textContent).toContain('检查新版本失败');
+    expect(verify()).toBeTruthy();
+    server.on({ [statusPath]: () => status, 'GET /healthz': () => health });
+    await act(async () => { fireEvent.click(verify()!); });
+    expectLocked(false);
+    expect(server.writes()).toEqual(['POST /api/update-center/check']);
+  });
 
   it.each(operations)('$path 受理后响应丢失，只读核实一次并跟踪运行任务', async ({ path, start, target }) => {
     serve({ installedVersions: [previous] });

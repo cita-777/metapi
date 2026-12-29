@@ -733,6 +733,7 @@ export const operationsTranslations: Record<string, string> = {
   '测试中…': 'Testing…',
   '测试': 'Test',
   '暂时无法确认任务结果，请刷新核实，勿重复提交': 'Task result unknown. Refresh to check before submitting again.',
+  '暂时无法确认当前版本是否就绪': 'Could not confirm that the current version is ready.',
   '刷新核实': 'Refresh to check',
   '任务事件不完整': 'The task event was incomplete',
   '较早的日志已清除，仅显示最近的记录': 'Only recent log entries are shown. Earlier entries are no longer available.',

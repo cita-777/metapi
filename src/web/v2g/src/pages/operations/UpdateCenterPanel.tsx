@@ -35,6 +35,9 @@ const SLOW_RESTART_MS = 70_000;
 const sameVersion = (left: string, right: string) =>
   typeof left === 'string' && typeof right === 'string' && left.length > 0 && left.replace(/^v/, '') === right.replace(/^v/, '');
 
+const needsHealthCheck = (status: UpdateCenterStatus) =>
+  !status.runningTask && (status.updateState === 'healthy' || status.updateState === 'rolled_back');
+
 /** 版本号下面的一句话：有没有新版本，不能装时为什么。 */
 function versionNote(
   status: UpdateCenterStatus,
@@ -56,10 +59,10 @@ function versionNote(
 }
 
 /** 上一次更新为什么没有成功。`reason` 只是说明当前部署不支持升级，在开关下面已经写了。 */
-function failureOf(status: UpdateCenterStatus, showPrevious: boolean): string {
+function failureOf(status: UpdateCenterStatus, showPrevious: boolean, rolledBack: boolean): string {
   const { lastError, lastFinishedTask: task } = status;
   if (lastError && lastError !== status.reason)
-    return status.updateState === 'rolled_back'
+    return rolledBack
       ? `新版本没有启动成功，已经换回 ${status.currentVersion}：${lastError}`
       : lastError;
   return (showPrevious && task?.status === 'failed' && task.error) || '';
@@ -81,7 +84,7 @@ export function UpdateCenterPanel() {
     ['settings', 'tasks'],
     async (signal) => {
       const status = await api.getUpdateCenterStatus({ signal });
-      const health = !status.runningTask && (status.updateState === 'healthy' || status.updateState === 'rolled_back')
+      const health = needsHealthCheck(status)
         ? await api.getRuntimeHealth({ signal }).catch(() => null)
         : null;
       return { status, health };
@@ -102,6 +105,16 @@ export function UpdateCenterPanel() {
   // 刷新期间 resource 保留上次成功读取的数据，不能据此解锁刚提交的操作。
   const settled = !!status && !observing && !status.runningTask && status.restartPending === false
     && !resource.loading && !resource.refreshing && !resource.error && !resource.cancelled;
+  // 原任务记录可能已经过期。能否继续操作只看当前服务状态，切换成功仍须核对任务和目标版本。
+  const inactive = settled && (status.updateState === 'idle' || status.updateState === 'failed');
+  const ready = settled && health?.status === 'ok' && health.ready === true && sameVersion(health.version, status.currentVersion);
+  const healthy = ready && status.updateState === 'healthy';
+  const rolledBack = ready && status.updateState === 'rolled_back';
+  const canSwitch = inactive || healthy || rolledBack;
+  // 没有待核实的切换时，即使无法确认进程健康或部署不支持应用内升级，也能检查新版本。
+  const working = !!status && WORKING_STATES.includes(status.updateState);
+  const canCheck = canSwitch || (settled && !working && !request && !activeTaskId);
+
   // 指针恢复成功后 runtime.taskId 会清空，仍能用最后完成的任务编号核对失败回执。
   const finished = settled && status.lastFinishedTask?.id === activeTaskId ? status.lastFinishedTask : null;
   const failed = current?.status === 'failed' || finished?.status === 'failed'
@@ -109,24 +122,23 @@ export function UpdateCenterPanel() {
   const showPrevious = !action.busy && !action.error && !request && !activeTaskId;
   const failure = current?.error || (finished?.status === 'failed' && (finished.error || '后台任务失败'))
     || (settled && (showPrevious || (matches && ['failed', 'rolled_back'].includes(status.updateState)))
-      ? failureOf(status, showPrevious) : '');
-
-  // 原任务记录可能已经过期。能否继续操作只看当前服务状态，切换成功仍须核对任务和目标版本。
-  const inactive = settled && (status.updateState === 'idle' || status.updateState === 'failed');
-  const ready = settled && health?.status === 'ok' && health.ready === true && sameVersion(health.version, status.currentVersion);
-  const healthy = ready && status.updateState === 'healthy';
-  const rolledBack = ready && status.updateState === 'rolled_back';
-  const canOperate = inactive || healthy || rolledBack;
-  const locked = action.busy || !canOperate;
+      ? failureOf(status, showPrevious, rolledBack) : '');
   const verified = healthy && !failed && matches && receipt && sameVersion(status.currentVersion, receipt.target);
   const restarting = !observing && !status?.runningTask && (
     !!status?.restartPending || status?.updateState === 'restarting'
-    || (current?.status === 'prepared' && !canOperate && !failed)
+    || (current?.status === 'prepared' && !canSwitch && !failed)
   );
   const uncertain = !observing && !verified && !(rolledBack && matches) && !failed && (
     request?.id === null || current?.status === 'unknown' || (!!request && (healthy || rolledBack))
     || (current?.status === 'prepared' && inactive)
   );
+  // 读取被取消或操作报错遮住了读取错误时，ResourceFeedback 不会提供重试按钮。
+  const retryStatus = resource.cancelled || (resource.error && action.error);
+  const verifyNotice = uncertain || slow
+    ? '暂时无法确认任务结果，请刷新核实，勿重复提交'
+    : retryStatus || (settled && needsHealthCheck(status) && !ready && !restarting)
+      ? '暂时无法确认当前版本是否就绪'
+      : null;
   const switching = receipt && !slow && (observing || (current?.status === 'prepared' && restarting));
   const submissionError = request?.id === null && !activeTaskId && !healthy && !rolledBack && !restarting ? request.error : '';
 
@@ -219,7 +231,6 @@ export function UpdateCenterPanel() {
     }, [], '');
   };
   const latest = status?.latestRelease;
-  const working = !!status && WORKING_STATES.includes(status.updateState);
   const note = status && versionNote(status, errorText);
   const otherVersions = status?.installedVersions.filter((version) => !version.current) ?? [];
   const shownLogs =
@@ -286,7 +297,7 @@ export function UpdateCenterPanel() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={locked}
+                  disabled={action.busy || !canCheck}
                   onClick={() => void check()}
                 >
                   检查更新
@@ -297,7 +308,7 @@ export function UpdateCenterPanel() {
                     title={`${status.updateAction === 'switch' ? '切换到正式版' : '升级到'} ${latest.displayVersion}`}
                     description="安装后会重启服务，正在处理的请求会中断。建议先导出一份备份。"
                     confirmLabel="开始安装"
-                    busy={locked}
+                    busy={action.busy || !canSwitch}
                     onConfirm={() => start('update', latest.rawVersion)}
                   >
                     {status.updateAction === 'switch' ? '切换到正式版' : '升级'}
@@ -313,9 +324,9 @@ export function UpdateCenterPanel() {
           )}
           {failure && !restarting && <ResourceFeedback error={failure} />}
           {logGap && <p role="status" className="cb-muted px-1 text-xs">较早的日志已清除，仅显示最近的记录</p>}
-          {(uncertain || slow) && (
+          {verifyNotice && (
             <div role="status" className="flex flex-wrap items-center gap-2 text-control">
-              暂时无法确认任务结果，请刷新核实，勿重复提交
+              {verifyNotice}
               <Button variant="secondary" size="sm" onClick={() => void reload()}>刷新核实</Button>
             </div>
           )}
@@ -407,7 +418,7 @@ export function UpdateCenterPanel() {
                     title={`换回 ${version.version}`}
                     description="切换后会重启服务，正在处理的请求会中断。"
                     confirmLabel="切换并重启"
-                    busy={locked || !status.canRollback || !!version.switchBlockedReason}
+                    busy={action.busy || !canSwitch || !status.canRollback || !!version.switchBlockedReason}
                     onConfirm={() => start('rollback', version.version)}
                   >
                     换回
