@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, render } from '@testing-library/react';
+import { setupBrowserTests } from '../../testing/browser';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../../App';
 import { toast } from './toast';
@@ -15,52 +15,12 @@ vi.mock('@/components/shared/PiMascot', async (importOriginal) => ({
   PiButton: () => null,
 }));
 
-let host: HTMLDivElement;
-let root: Root;
+setupBrowserTests();
+
 let previousClass: string;
 
 beforeEach(async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const storage = new Map<string, string>();
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => { storage.set(key, value); },
-    removeItem: (key: string) => { storage.delete(key); },
-    clear: () => storage.clear(),
-  });
-  vi.stubGlobal('CSS', { supports: () => false, escape: (value: string) => value });
-  vi.stubGlobal('SVGGeometryElement', window.SVGElement);
-  if (!Element.prototype.animate) {
-    Element.prototype.animate = (() => {
-      const anim = {
-        finished: Promise.resolve(),
-        // 立即完成的桩必须同步 playState，避免被当成仍在运行的标签动画。
-        playState: 'finished',
-        cancel() {},
-        finish() {},
-        pause() {},
-        play() {},
-        addEventListener() {},
-        removeEventListener() {},
-        onfinish: null as (() => void) | null,
-      };
-      queueMicrotask(() => anim.onfinish?.());
-      return anim;
-    }) as unknown as typeof Element.prototype.animate;
-  }
-  if (!Element.prototype.getAnimations) {
-    Element.prototype.getAnimations = () => [];
-  }
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: false,
-    media: query, onchange: null,
-    addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true,
-  }));
-  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   previousClass = document.documentElement.className;
-  localStorage.clear();
-  localStorage.setItem('app_language', 'zh');
   persistAuthSession(localStorage, 'test-token');
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -68,25 +28,14 @@ beforeEach(async () => {
     return Response.json({ result: { data } });
   }));
   window.history.replaceState(null, '', '/about');
-  host = document.createElement('div');
-  document.body.appendChild(host);
-  root = createRoot(host);
-  await act(async () => {
-    root.render(<App />);
-    await Promise.resolve();
-  });
+  await act(async () => { render(<App />); });
 });
 
-afterEach(async () => {
-  await act(async () => root.unmount());
-  host.remove();
+afterEach(() => {
   document.documentElement.className = previousClass;
   document.documentElement.removeAttribute('data-theme');
   document.documentElement.removeAttribute('data-palette');
   document.documentElement.removeAttribute('data-clarity');
-  localStorage.clear();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 async function hotkey(extra: KeyboardEventInit = {}) {
@@ -155,18 +104,19 @@ it('主题选择、顶栏切换与持久化使用同一个外观状态', async (
   const dark = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.trim() === '深色')!;
   await act(async () => dark.click());
   expect(localStorage.getItem('theme_mode')).toBe('dark');
-  expect(document.documentElement.classList.contains('dark')).toBe(true);
+  expect(picker.getAttribute('aria-expanded')).toBe('true');
   expect(dark.getAttribute('aria-selected')).toBe('true');
 
   const ocean = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')).find((option) => option.textContent?.includes('深海蔚蓝'))!;
   await act(async () => ocean.click());
-  expect(document.documentElement.getAttribute('data-palette')).toBe('ocean');
+  expect(ocean.getAttribute('aria-pressed')).toBe('true');
+  expect(picker.getAttribute('aria-label')).toContain('深海蔚蓝');
   expect(localStorage.getItem('metapi:corbel:palette')).toBe('ocean');
   expect(dark.getAttribute('aria-selected')).toBe('true');
 
   const system = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) => tab.textContent?.trim() === '跟随系统')!;
   await act(async () => system.click());
-  expect(document.documentElement.classList.contains('dark')).toBe(false);
+  expect(dark.getAttribute('aria-selected')).toBe('false');
   expect(system.getAttribute('aria-selected')).toBe('true');
   expect(localStorage.getItem('theme_mode')).toBe('system');
 });

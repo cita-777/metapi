@@ -1,71 +1,52 @@
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, tr, useI18n } from './i18n.js';
+import { resetBrowserStorage } from './test-utils/browserStorage.js';
 
 function LanguageProbe() {
-  const { language, toggleLanguage, t } = useI18n();
-  return <button data-language={language} data-runtime={tr('登录')} onClick={toggleLanguage}>{t('登录')}</button>;
+  const { toggleLanguage, t } = useI18n();
+  return <button onClick={toggleLanguage}>{t('登录')}</button>;
 }
 
 describe('管理端默认语言与偏好', () => {
-  let root: ReactTestRenderer | undefined;
-  let stored: Map<string, string>;
-  const setAttribute = vi.fn();
-
-  beforeEach(() => {
-    stored = new Map();
-    setAttribute.mockClear();
-    vi.stubGlobal('navigator', { language: 'en-US' });
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => stored.set(key, value),
-    });
-    vi.stubGlobal('document', { body: null, documentElement: { setAttribute } });
-  });
-
+  beforeEach(() => resetBrowserStorage());
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
-  const mount = () => act(() => { root = create(<I18nProvider><LanguageProbe /></I18nProvider>); });
-  const button = () => root!.root.findByType('button');
+  function mount(language: string) {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue(language);
+    return render(<I18nProvider><LanguageProbe /></I18nProvider>);
+  }
 
   it.each([
-    ['zh-CN', undefined, 'zh', '登录'],
-    ['zh-TW', undefined, 'zh', '登录'],
-    ['ZH', 'invalid', 'zh', '登录'],
+    ['zh-CN', undefined, 'zh-CN', '登录'],
+    ['zh-TW', undefined, 'zh-CN', '登录'],
+    ['ZH', 'invalid', 'zh-CN', '登录'],
     ['en-US', undefined, 'en', 'Sign In'],
     ['ja-JP', 'invalid', 'en', 'Sign In'],
-  ])('浏览器语言为 %s、偏好为 %s 时默认 %s', (browserLanguage, preference, language, label) => {
-    vi.stubGlobal('navigator', { language: browserLanguage });
-    if (preference) stored.set('app_language', preference);
-    mount();
-    expect(button().props['data-language']).toBe(language);
-    expect(button().props['data-runtime']).toBe(label);
-    expect(button().children).toEqual([label]);
-    expect(setAttribute).toHaveBeenLastCalledWith('lang', language === 'zh' ? 'zh-CN' : 'en');
-  });
-
-  it.each([['zh', 'en-US'], ['en', 'zh-CN']])('已保存 %s 时不受浏览器语言 %s 影响', (preference, browserLanguage) => {
-    vi.stubGlobal('navigator', { language: browserLanguage });
-    stored.set('app_language', preference);
-    mount();
-    expect(button().props['data-language']).toBe(preference);
-    expect(setAttribute).toHaveBeenLastCalledWith('lang', preference === 'zh' ? 'zh-CN' : 'en');
+    ['en-US', 'zh', 'zh-CN', '登录'],
+    ['zh-CN', 'en', 'en', 'Sign In'],
+  ])('浏览器语言为 %s、偏好为 %s 时使用 %s', (browserLanguage, preference, language, label) => {
+    if (preference) localStorage.setItem('app_language', preference);
+    mount(browserLanguage);
+    expect(document.documentElement.lang).toBe(language);
+    expect(tr('登录')).toBe(label);
+    expect(screen.getByRole('button', { name: label })).toBeDefined();
   });
 
   it('手动切换中文后再次打开仍为中文，也可切回英文', () => {
-    mount();
-    act(() => button().props.onClick());
-    expect(stored.get('app_language')).toBe('zh');
-    expect(button().children).toEqual(['登录']);
-    act(() => root!.unmount());
-    mount();
-    expect(button().props['data-language']).toBe('zh');
-    act(() => button().props.onClick());
-    expect(stored.get('app_language')).toBe('en');
-    expect(button().children).toEqual(['Sign In']);
+    const { unmount } = mount('en-US');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    expect(localStorage.getItem('app_language')).toBe('zh');
+    expect(screen.getByRole('button', { name: '登录' })).toBeDefined();
+    unmount();
+    mount('en-US');
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
+    expect(localStorage.getItem('app_language')).toBe('en');
+    expect(screen.getByRole('button', { name: 'Sign In' })).toBeDefined();
   });
 });

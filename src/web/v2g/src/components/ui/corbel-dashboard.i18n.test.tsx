@@ -1,12 +1,11 @@
-import { screen } from '@testing-library/react';
 // @vitest-environment jsdom
+import { resetBrowserStorage } from '../../../../test-utils/browserStorage';
+import { screen } from '@testing-library/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, useI18n } from '../../i18n';
 import { CorbelRiseTitle, CorbelSegmented } from './corbel-dashboard';
-
-declare const jsdom: { window: Window };
 
 function Harness() {
   const { toggleLanguage } = useI18n();
@@ -18,7 +17,7 @@ describe('逐字动画标题的语言切换', () => {
   let root: Root;
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('localStorage', jsdom.window.localStorage);
+    resetBrowserStorage();
     localStorage.setItem('app_language', 'en');
     host = document.createElement('div');
     document.body.append(host);

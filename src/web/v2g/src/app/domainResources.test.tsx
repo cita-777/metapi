@@ -1,64 +1,41 @@
-import { StrictMode } from 'react';
-import { act, create } from 'react-test-renderer';
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { resetBrowserStorage } from '../../../test-utils/browserStorage';
+import { deferred } from '../../../test-utils/deferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getAuthSession,
   persistAuthSession,
   clearAuthSession,
 } from '../../../authSession';
-import type {
-  AsyncLoader,
-  AsyncResource,
-} from '../../../components/useAsyncResource';
+import type { AsyncLoader } from '../../../components/useAsyncResource';
 import { invalidateDomains, useDomainResource } from './domainResources';
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((accept) => {
-    resolve = accept;
-  });
-  return { promise, resolve };
-}
-let latest: AsyncResource<string>;
-let root: ReturnType<typeof create> | undefined;
-function Harness({
-  loader,
-  resourceKey = 'a',
-  pollIntervalMs,
-}: {
-  loader: AsyncLoader<string>;
-  resourceKey?: string;
-  pollIntervalMs?: number;
-}) {
-  latest = useDomainResource(['sites', 'accounts'], loader, {
-    resourceKey,
-    pollIntervalMs,
-  });
-  return null;
+function mount(loader: AsyncLoader<string>, pollIntervalMs?: number, reactStrictMode = false) {
+  return act(async () => renderHook(
+    (resourceKey: string) => useDomainResource(['sites', 'accounts'], loader, { resourceKey, pollIntervalMs }),
+    { initialProps: 'a', reactStrictMode },
+  ));
 }
 
 describe('domain resource lifecycle', () => {
+  let visibility: DocumentVisibilityState;
+  function changeVisibility(state: DocumentVisibilityState) {
+    visibility = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const values = new Map<string, string>();
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        values.set(key, value);
-      },
-      removeItem: (key: string) => {
-        values.delete(key);
-      },
-    });
+    resetBrowserStorage();
+    visibility = 'visible';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
     persistAuthSession(undefined, 'token-a');
   });
-  afterEach(async () => {
-    await act(async () => {
-      root?.unmount();
-      root = undefined;
-    });
+  afterEach(() => {
+    cleanup();
+    clearAuthSession();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -67,20 +44,14 @@ describe('domain resource lifecycle', () => {
   it('only loads authenticated resources and cleans StrictMode bootstrap', async () => {
     clearAuthSession();
     const loader = vi.fn<AsyncLoader<string>>().mockResolvedValue('server');
-    await act(async () => {
-      root = create(
-        <StrictMode>
-          <Harness loader={loader} />
-        </StrictMode>,
-      );
-    });
+    const { result } = await mount(loader, undefined, true);
     expect(loader).not.toHaveBeenCalled();
-    expect(latest.status).toBe('idle');
+    expect(result.current.status).toBe('idle');
     await act(async () => {
       persistAuthSession(undefined, 'token');
     });
     expect(loader).toHaveBeenCalledOnce();
-    expect(latest.data).toBe('server');
+    expect(result.current.data).toBe('server');
   });
 
   it('cancels a changed resource key and rejects its late result', async () => {
@@ -89,18 +60,16 @@ describe('domain resource lifecycle', () => {
       .fn<AsyncLoader<string>>()
       .mockImplementationOnce(() => first.promise)
       .mockResolvedValue('b');
+    const { result, rerender } = await mount(loader);
     await act(async () => {
-      root = create(<Harness loader={loader} />);
-    });
-    await act(async () => {
-      root?.update(<Harness loader={loader} resourceKey="b" />);
+      rerender('b');
     });
     expect(loader.mock.calls[0][0].aborted).toBe(true);
     await act(async () => {
       first.resolve('a');
       await first.promise;
     });
-    expect(latest.data).toBe('b');
+    expect(result.current.data).toBe('b');
   });
 
   it('drops protected state on logout and ignores invalidation from the previous identity', async () => {
@@ -110,26 +79,24 @@ describe('domain resource lifecycle', () => {
       .mockResolvedValueOnce('private-a')
       .mockImplementationOnce(() => pending.promise)
       .mockResolvedValue('private-b');
-    await act(async () => {
-      root = create(<Harness loader={loader} />);
-    });
+    const { result } = await mount(loader);
     const previous = getAuthSession();
     await act(async () => {
-      void latest.reload({ silent: true });
+      void result.current.reload({ silent: true });
       clearAuthSession();
     });
-    expect(latest.data).toBeNull();
+    expect(result.current.data).toBeNull();
     expect(loader.mock.calls[1][0].aborted).toBe(true);
     await act(async () => {
       persistAuthSession(undefined, 'token-b');
     });
-    expect(latest.data).toBe('private-b');
+    expect(result.current.data).toBe('private-b');
     await act(async () => {
       invalidateDomains(['sites'], previous);
       pending.resolve('late-a');
       await pending.promise;
     });
-    expect(latest.data).toBe('private-b');
+    expect(result.current.data).toBe('private-b');
     expect(loader).toHaveBeenCalledTimes(3);
   });
 
@@ -139,9 +106,7 @@ describe('domain resource lifecycle', () => {
       .fn<AsyncLoader<string>>()
       .mockResolvedValueOnce('old')
       .mockImplementationOnce(() => refresh.promise);
-    await act(async () => {
-      root = create(<Harness loader={loader} />);
-    });
+    const { result } = await mount(loader);
     await act(async () => {
       invalidateDomains(['usage']);
     });
@@ -149,35 +114,27 @@ describe('domain resource lifecycle', () => {
     await act(async () => {
       invalidateDomains(['sites', 'accounts']);
     });
-    expect(latest.data).toBe('old');
-    expect(latest.refreshing).toBe(true);
+    expect(result.current.data).toBe('old');
+    expect(result.current.refreshing).toBe(true);
     expect(loader).toHaveBeenCalledTimes(2);
     await act(async () => {
       refresh.resolve('new');
       await refresh.promise;
     });
-    expect(latest.data).toBe('new');
+    expect(result.current.data).toBe('new');
   });
 
   it.each([
     { interval: 2000, toggleDelay: 200 },
     { interval: 60_000, toggleDelay: 2000 },
   ])('does not refresh fresh data on repeated visibility changes with a $interval ms interval', async ({ interval, toggleDelay }) => {
-    const page = Object.assign(new EventTarget(), {
-      visibilityState: 'visible',
-    });
-    vi.stubGlobal('document', page);
     const loader = vi.fn<AsyncLoader<string>>().mockResolvedValue('server');
-    await act(async () => {
-      root = create(<Harness loader={loader} pollIntervalMs={interval} />);
-    });
+    await mount(loader, interval);
     for (let index = 0; index < 7; index += 1) {
       await act(async () => {
-        page.visibilityState = 'hidden';
-        page.dispatchEvent(new Event('visibilitychange'));
+        changeVisibility('hidden');
         await vi.advanceTimersByTimeAsync(toggleDelay);
-        page.visibilityState = 'visible';
-        page.dispatchEvent(new Event('visibilitychange'));
+        changeVisibility('visible');
       });
     }
     expect(loader).toHaveBeenCalledOnce();
@@ -190,42 +147,30 @@ describe('domain resource lifecycle', () => {
     });
     expect(loader).toHaveBeenCalledTimes(2);
     await act(async () => {
-      page.visibilityState = 'hidden';
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('hidden');
       await vi.advanceTimersByTimeAsync(100);
-      page.visibilityState = 'visible';
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('visible');
     });
     expect(loader).toHaveBeenCalledTimes(2);
   });
 
   it.each([1000, 3000])('refreshes exactly once when returning after %i ms hidden with a 1000 ms interval', async (hiddenMs) => {
-    const page = Object.assign(new EventTarget(), {
-      visibilityState: 'visible',
-    });
-    vi.stubGlobal('document', page);
     const loader = vi.fn<AsyncLoader<string>>().mockResolvedValue('server');
+    await mount(loader, 1000);
     await act(async () => {
-      root = create(<Harness loader={loader} pollIntervalMs={1000} />);
-    });
-    await act(async () => {
-      page.visibilityState = 'hidden';
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('hidden');
       await vi.advanceTimersByTimeAsync(hiddenMs);
     });
     expect(loader).toHaveBeenCalledOnce();
     await act(async () => {
-      page.visibilityState = 'visible';
-      page.dispatchEvent(new Event('visibilitychange'));
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
     });
     expect(loader).toHaveBeenCalledTimes(2);
     expect(loader.mock.calls[1][1]).toEqual({ silent: true, forceRefresh: false });
     await act(async () => {
-      page.visibilityState = 'hidden';
-      page.dispatchEvent(new Event('visibilitychange'));
-      page.visibilityState = 'visible';
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('hidden');
+      changeVisibility('visible');
     });
     expect(loader).toHaveBeenCalledTimes(2);
   });
@@ -233,34 +178,26 @@ describe('domain resource lifecycle', () => {
   it.each(['invalidation', 'manual reload', 'resource key', 'auth session'] as const)(
     'counts a successful %s load when checking freshness on visibility changes',
     async (source) => {
-      const page = Object.assign(new EventTarget(), {
-        visibilityState: 'visible',
-      });
-      vi.stubGlobal('document', page);
       const pending = deferred<string>();
       const loader = vi
         .fn<AsyncLoader<string>>()
         .mockResolvedValueOnce('server')
         .mockImplementationOnce(() => pending.promise)
         .mockResolvedValue('server');
+      const { result, rerender } = await mount(loader, 1000);
       await act(async () => {
-        root = create(<Harness loader={loader} pollIntervalMs={1000} />);
-      });
-      await act(async () => {
-        page.visibilityState = 'hidden';
-        page.dispatchEvent(new Event('visibilitychange'));
+        changeVisibility('hidden');
         await vi.advanceTimersByTimeAsync(1500);
       });
       await act(async () => {
         if (source === 'invalidation') invalidateDomains(['sites']);
-        else if (source === 'manual reload') void latest.reload({ silent: true });
+        else if (source === 'manual reload') void result.current.reload({ silent: true });
         else if (source === 'resource key')
-          root?.update(<Harness loader={loader} resourceKey="b" pollIntervalMs={1000} />);
+          rerender('b');
         else persistAuthSession(undefined, 'token-b');
       });
       await act(async () => {
-        page.visibilityState = 'visible';
-        page.dispatchEvent(new Event('visibilitychange'));
+        changeVisibility('visible');
       });
       expect(loader).toHaveBeenCalledTimes(2);
       await act(async () => {
@@ -268,30 +205,23 @@ describe('domain resource lifecycle', () => {
         await pending.promise;
       });
       await act(async () => {
-        page.visibilityState = 'hidden';
-        page.dispatchEvent(new Event('visibilitychange'));
-        page.visibilityState = 'visible';
-        page.dispatchEvent(new Event('visibilitychange'));
+        changeVisibility('hidden');
+        changeVisibility('visible');
       });
       expect(loader).toHaveBeenCalledTimes(2);
     },
   );
 
   it('does not let an aborted old result postpone a stale resource refresh', async () => {
-    const page = Object.assign(new EventTarget(), {
-      visibilityState: 'hidden',
-    });
-    vi.stubGlobal('document', page);
+    visibility = 'hidden';
     const pending = deferred<string>();
     const loader = vi
       .fn<AsyncLoader<string>>()
       .mockImplementationOnce(() => pending.promise)
       .mockResolvedValue('current');
+    const { result, rerender } = await mount(loader, 1000);
     await act(async () => {
-      root = create(<Harness loader={loader} pollIntervalMs={1000} />);
-    });
-    await act(async () => {
-      root?.update(<Harness loader={loader} resourceKey="b" pollIntervalMs={1000} />);
+      rerender('b');
     });
     expect(loader.mock.calls[0][0].aborted).toBe(true);
     await act(async () => {
@@ -299,29 +229,22 @@ describe('domain resource lifecycle', () => {
       pending.resolve('old');
       await pending.promise;
     });
-    expect(latest.data).toBe('current');
+    expect(result.current.data).toBe('current');
     await act(async () => {
-      page.visibilityState = 'visible';
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('visible');
     });
     expect(loader).toHaveBeenCalledTimes(3);
   });
 
   it('keeps polling single-flight, stops when hidden, and cleans visibility listeners', async () => {
-    const page = Object.assign(new EventTarget(), {
-      visibilityState: 'visible',
-    });
-    const add = vi.spyOn(page, 'addEventListener');
-    const remove = vi.spyOn(page, 'removeEventListener');
-    vi.stubGlobal('document', page);
+    const add = vi.spyOn(document, 'addEventListener');
+    const remove = vi.spyOn(document, 'removeEventListener');
     const pending = deferred<string>();
     const loader = vi
       .fn<AsyncLoader<string>>()
       .mockImplementationOnce(() => pending.promise)
       .mockResolvedValue('next');
-    await act(async () => {
-      root = create(<Harness loader={loader} pollIntervalMs={1000} />);
-    });
+    const { unmount } = await mount(loader, 1000);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
@@ -330,29 +253,25 @@ describe('domain resource lifecycle', () => {
       pending.resolve('initial');
       await pending.promise;
     });
-    page.visibilityState = 'hidden';
     await act(async () => {
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('hidden');
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(loader).toHaveBeenCalledOnce();
-    page.visibilityState = 'visible';
     await act(async () => {
-      page.dispatchEvent(new Event('visibilitychange'));
+      changeVisibility('visible');
     });
     expect(loader).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      root?.unmount();
-      root = undefined;
-    });
+    unmount();
     expect(remove).toHaveBeenCalledWith(
       'visibilitychange',
       expect.any(Function),
     );
-    expect(remove.mock.calls).toEqual(add.mock.calls);
+    const visibilityListeners = ([event]: [string, ...unknown[]]) => event === 'visibilitychange';
+    expect(remove.mock.calls.filter(visibilityListeners)).toEqual(add.mock.calls.filter(visibilityListeners));
     expect(vi.getTimerCount()).toBe(0);
     await act(async () => {
-      page.dispatchEvent(new Event('visibilitychange'));
+      document.dispatchEvent(new Event('visibilitychange'));
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(loader).toHaveBeenCalledTimes(2);

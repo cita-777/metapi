@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, useState, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { setupBrowserTests } from '../../testing/browser';
+import { useState, type ReactNode } from 'react';
+import { act, render as renderComponent, waitFor } from '@testing-library/react';
 import { MotionGlobalConfig } from 'motion/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Button } from './button';
@@ -19,69 +20,16 @@ import {
 import { Notifications, toast } from './toast';
 import { I18nProvider, useI18n } from '../../i18n';
 
-declare const jsdom: { window: Window };
-
 // 内核在模块初始化时检测 CSS 特性；jsdom 尚未实现 CSS.supports。
 vi.hoisted(() => vi.stubGlobal('CSS', { supports: () => false, escape: (value: string) => value }));
 
-let host: HTMLDivElement;
-let root: Root;
-const previousActEnvironment = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+setupBrowserTests();
 
-beforeEach(() => {
-  vi.stubGlobal('localStorage', jsdom.window.localStorage);
-  localStorage.setItem('app_language', 'zh');
-  MotionGlobalConfig.skipAnimations = true;
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('CSS', { supports: () => false, escape: (value: string) => value });
-  // jsdom 尚未实现 ResizeObserver、matchMedia、Web Animations API 与 SVGGeometryElement。
-  vi.stubGlobal('SVGGeometryElement', window.SVGElement);
-  if (!Element.prototype.animate) {
-    Element.prototype.animate = (() => {
-      const anim = {
-        finished: Promise.resolve(),
-        cancel() {},
-        finish() {},
-        pause() {},
-        play() {},
-        addEventListener() {},
-        removeEventListener() {},
-        onfinish: null as (() => void) | null,
-      };
-      queueMicrotask(() => anim.onfinish?.());
-      return anim;
-    }) as unknown as typeof Element.prototype.animate;
-  }
-  if (!Element.prototype.getAnimations) {
-    Element.prototype.getAnimations = () => [];
-  }
-  vi.stubGlobal('ResizeObserver', class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  });
-  vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: false,
-    media: query, onchange: null,
-    addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {},
-    dispatchEvent: () => true,
-  }));
-  host = document.createElement('div');
-  document.body.appendChild(host);
-  root = createRoot(host);
-});
-
-afterEach(async () => {
-  await act(async () => root.unmount());
-  MotionGlobalConfig.skipAnimations = false;
-  host.remove();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
-});
+beforeEach(() => { MotionGlobalConfig.skipAnimations = true; });
+afterEach(() => { MotionGlobalConfig.skipAnimations = false; });
 
 async function render(node: ReactNode) {
-  await act(async () => root.render(<I18nProvider>{node}</I18nProvider>));
+  return act(async () => renderComponent(node, { wrapper: I18nProvider }));
 }
 
 function control(name: string, scope: ParentNode = document.body): HTMLElement {
@@ -179,12 +127,7 @@ describe('Base UI 组件适配后的用户行为', () => {
     expect(onConfirm).not.toHaveBeenCalled();
     await click(trigger);
     await key(control('取消'), 'Escape');
-    await vi.waitFor(async () => {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      });
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-    });
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(document.activeElement).toBe(trigger);
     expect(errors.mock.calls).toEqual([]);
   });
@@ -336,21 +279,11 @@ describe('Base UI 组件适配后的用户行为', () => {
     expect(control('站点类型').getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('[role="dialog"]')).toBe(drawer);
     await key(control('站点类型'), 'Escape');
-    await vi.waitFor(async () => {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      });
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-    });
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(document.activeElement).toBe(opener);
     await click(opener);
     await click(control('关闭站点编辑'));
-    await vi.waitFor(async () => {
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      });
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-    });
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
   });
 
   it('官方 Toast 显示调用结果并可以关闭', async () => {
@@ -358,7 +291,7 @@ describe('Base UI 组件适配后的用户行为', () => {
     await click(control('保存配置'));
     expect(document.body.textContent).toContain('演示配置已保存');
     await click(control('关闭'));
-    await vi.waitFor(() => expect(document.body.textContent).not.toContain('演示配置已保存'));
+    await waitFor(() => expect(document.body.textContent).not.toContain('演示配置已保存'));
   });
 });
 
@@ -388,21 +321,21 @@ describe('统一筛选组件', () => {
   it('短选项保持选择器，长选项翻译系统标签并保留用户名称', async () => {
     localStorage.setItem('app_language', 'en');
     const options = [{ value: 'all', label: '全部站点' }, ...Array.from({ length: 16 }, (_, i) => ({ value: String(i), label: `自定义站点${i}`, translate: false }))];
-    await render(<Choice label="站点" options={options} value="all" onChange={() => {}} />);
+    const { rerender } = await render(<Choice label="站点" options={options} value="all" onChange={() => {}} />);
     const field = document.querySelector<HTMLInputElement>('input[role="combobox"]')!;
     expect(field.placeholder).toBe('All sites');
     await click(control('Expand options'));
     await input(field, '自定义站点15');
     expect(control('自定义站点15')).toBeTruthy();
     await key(field, 'Escape');
-    await render(<Choice label="站点" options={options.slice(0, 2)} value="all" onChange={() => {}} />);
+    rerender(<Choice label="站点" options={options.slice(0, 2)} value="all" onChange={() => {}} />);
     expect(document.querySelector('input[role="combobox"]')).toBeNull();
     expect(document.querySelector('[data-slot="choice-trigger"]')).toBeTruthy();
   });
 
   it('文件选择通过共享按钮触发，保留原回调、可见文件名和禁用状态', async () => {
     const changed = vi.fn();
-    await render(<FilePicker label="选择文件" onChange={changed}><span>example.json · 94 B</span></FilePicker>);
+    const { rerender } = await render(<FilePicker label="选择文件" onChange={changed}><span>example.json · 94 B</span></FilePicker>);
     const field = document.querySelector<HTMLInputElement>('input[type="file"]')!;
     const open = vi.spyOn(field, 'click');
     expect(field.hidden).toBe(true);
@@ -411,7 +344,7 @@ describe('统一筛选组件', () => {
     expect(open).toHaveBeenCalledTimes(1);
     await act(async () => field.dispatchEvent(new Event('change', { bubbles: true })));
     expect(changed).toHaveBeenCalledTimes(1);
-    await render(<FilePicker label="选择文件" disabled onChange={changed} />);
+    rerender(<FilePicker label="选择文件" disabled onChange={changed} />);
     await click(control('选择文件'));
     expect(open).toHaveBeenCalledTimes(1);
   });

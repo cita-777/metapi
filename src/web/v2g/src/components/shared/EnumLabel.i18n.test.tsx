@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
+import { resetBrowserStorage } from '../../../../test-utils/browserStorage';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, useI18n } from '../../i18n';
 import { EnumLabel, ProviderLabel } from './EnumLabel';
-
-declare const jsdom: { window: Window };
 
 function Labels() {
   const { toggleLanguage } = useI18n();
@@ -24,8 +23,7 @@ describe('枚举标签语言往返与 DOM 翻译保护', () => {
   let root: Root;
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('localStorage', jsdom.window.localStorage);
-    localStorage.clear();
+    resetBrowserStorage();
     localStorage.setItem('app_language', 'en');
     container = document.createElement('div');
     document.body.append(container);

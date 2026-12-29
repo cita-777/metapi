@@ -7,17 +7,7 @@
       "src/server/routes/proxy/responses.codex-oauth.test.ts",
       "src/server/routes/proxy/responses.websocket.test.ts",
       "src/server/services/runtimeModelProbe.test.ts",
-      "src/server/services/snapshotCacheService.test.ts",
-      "src/web/v2g/src/components/ui/migration.test.tsx"
-    ],
-    "web-test-no-react-test-renderer": [
-      "src/web/components/useIsMobile.test.tsx",
-      "src/web/i18n.preference.test.tsx",
-      "src/web/v2g/src/app/domainResources.test.tsx",
-      "src/web/v2g/src/app/useAdminSession.test.tsx"
-    ],
-    "web-test-no-style-assertion": [
-      "src/web/v2g/src/components/ui/command-palette.test.tsx"
+      "src/server/services/snapshotCacheService.test.ts"
     ]
   },
   "escapeHatches": {
