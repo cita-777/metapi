@@ -552,6 +552,7 @@ export const serverTranslations: Record<string, string> = {
   '该连接的模型均已跳过': 'All models for this connection were skipped',
   '模型探测中断，有写入未确认，请核实结果': 'Model probe interrupted. Some writes could not be confirmed. Check the saved results',
   '模型可用性探测已取消': 'Model availability probe cancelled',
+  '模型可用性探测已取消，无法确认目标列表是否完整': 'Model availability probe cancelled. The target list may be incomplete',
   '模型探测服务正在关闭': 'The model probe service is shutting down',
   '服务关闭，模型探测已取消': 'Model probe cancelled because the service is shutting down',
   '模型探测中断': 'Model probe interrupted',
