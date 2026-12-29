@@ -56,9 +56,12 @@ const TokenEditor = lazy(() =>
 
 const TOKEN_DOMAINS: DomainId[] = ["tokens", "accounts", "models", "routes"];
 
+const pendingCreation = (token: ManagementToken) => token.source === "creation_pending" && token.valueStatus !== "ready";
+
 /** 令牌现在不能用的原因；能用或手动停用时为空。 */
 function tokenProblem(token: ManagementToken): string {
   if (token.identityStatus === "quarantined") return "所属连接换过账号，需要重新同步";
+  if (pendingCreation(token)) return "请到站点核对并补全令牌，补全后仍停用";
   return token.valueStatus === "ready" ? "" : "站点只返回了带星号的令牌";
 }
 
@@ -246,7 +249,8 @@ export default function TokensPage() {
             删除 <span translate="no">{token.name}</span>？
           </>
         ),
-        description: usesManagementKey(token.site.platform) ? "仅移除本地记录，OpenRouter 上的 Key 仍然存在" : "站点上的令牌也会一起删除。站点删除失败时，这里的记录会保留。",
+        description: pendingCreation(token) ? "仅删除本地待补全记录和限制。站点上的令牌仍然存在，下次同步可能自动启用。"
+          : usesManagementKey(token.site.platform) ? "仅移除本地记录，OpenRouter 上的 Key 仍然存在" : "站点上的令牌也会一起删除。站点删除失败时，这里的记录会保留。",
         confirmLabel: "删除令牌",
       },
       onSelect: () => {
@@ -398,7 +402,9 @@ export default function TokensPage() {
                 variant="ghost"
                 disabled={action.busy}
                 title={`删除所选的 ${ids.length} 个令牌？`}
-                description={all.some((token) => ids.includes(String(token.id)) && usesManagementKey(token.site.platform))
+                description={picked.some(pendingCreation)
+                  ? "待补全的创建记录仅删除本地记录和限制，下次同步可能自动启用对应令牌。其他令牌可能同时从站点删除。"
+                  : picked.some((token) => usesManagementKey(token.site.platform))
                   ? "OpenRouter 令牌仅从本地移除，其他站点的令牌会同时从上游删除"
                   : "站点上的令牌也会一起删除，使用它们的其他程序会无法调用。删除后不能恢复。"}
                 confirmLabel="删除令牌"

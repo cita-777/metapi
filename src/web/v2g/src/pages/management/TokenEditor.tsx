@@ -153,16 +153,20 @@ export function TokenEditor({
     expectedIdentityRevision: target?.identityRevision,
   });
   const createsUpstream = !savedTokenId && draft.mode === "upstream";
-  // 站点只返回了带星号的令牌时，填好完整令牌就直接启用；平时的启用和停用在列表里操作。
+  const createsOnPanel = createsUpstream && !managed;
+  // 未确认创建的占位可能带有停用选择，补全后仍由用户在列表里启用。
   const incomplete = value !== undefined && value.valueStatus !== "ready";
   const enables =
     incomplete &&
     value.identityStatus !== "quarantined" &&
+    value.source !== "creation_pending" &&
     draft.token.trim() !== "";
   const canBeDefault = value?.enabled !== false || enables;
   if (upstreamCreated) {
     return (
-      <Editor title="创建令牌" onClose={onClose} error={action.error} />
+      <Editor title="创建令牌" onClose={onClose} error={action.error}>
+        {!action.error && <p role="status">上游已创建令牌并同步列表，但无法确认对应的本地令牌。请核对列表，勿重复创建。</p>}
+      </Editor>
     );
   }
   if (!value && accounts.data && connections.length === 0) {
@@ -281,13 +285,14 @@ export function TokenEditor({
                 name: draft.name,
                 group: managed ? undefined : draft.group,
                 ...(enables ? { enabled: true } : {}),
-                isDefault: canBeDefault && draft.isDefault,
-                modelAllowlist: draft.modelAllowlist,
+                isDefault: createsOnPanel && !draft.isDefault ? undefined : canBeDefault && draft.isDefault,
+                modelAllowlist: createsOnPanel && !draft.modelAllowlist.length ? undefined : draft.modelAllowlist,
                 ...(draft.token ? { token: draft.token } : {}),
                 ...(!savedTokenId && managed
                   ? modelKeyCreation(draft.limitUsd, createsUpstream ? "create" : "paste")
                   : createsUpstream
                   ? {
+                      expectedIdentityRevision: target.identityRevision,
                       unlimitedQuota: draft.unlimitedQuota,
                       remainQuota: draft.unlimitedQuota
                         ? undefined
@@ -318,6 +323,11 @@ export function TokenEditor({
                       throw error;
                     }),
               );
+              if (result.createdViaUpstream === true && result.committed === true && result.local === "unconfirmed") {
+                setUpstreamCreated(true);
+                // 回执留在面板里，不再用相同内容的浮动提示遮住它。
+                return { ...result, message: "" };
+              }
               if (typeof result.id === "number")
                 setSavedTokenId(result.id);
               if (
@@ -341,7 +351,7 @@ export function TokenEditor({
             savedTokenId ? "令牌已保存" : "令牌已创建",
           )
           .then((result) => {
-            if (result && commandWarnings(commandResult(result)).length === 0)
+            if (result && result.local !== "unconfirmed" && commandWarnings(commandResult(result)).length === 0)
               onClose();
           });
       }}

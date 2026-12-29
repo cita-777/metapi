@@ -839,6 +839,17 @@ type ManagementTokenReceipt = Pick<ManagementToken, 'id' | 'accountId' | 'revisi
   coverageRefresh?: unknown;
 };
 
+type UnconfirmedPanelTokenReceipt = {
+  success: true;
+  committed: true;
+  createdViaUpstream: true;
+  synced: true;
+  accountId: number;
+  local: 'unconfirmed';
+  message: string;
+  coverageRefresh?: unknown;
+};
+
 export type AuthInfo = { masked: string };
 
 function parseAuthInfo(value: unknown): AuthInfo {
@@ -1124,7 +1135,7 @@ export const api = {
     ),
   addAccountToken: (data: any, requestOptions: ApiRequestOptions = {}) =>
     createAccountResource('/api/account-tokens', data, requestOptions),
-  addManagementAccountToken: (data: Record<string, unknown>, options: ApiRequestOptions = {}): Promise<ManagementTokenReceipt> =>
+  addManagementAccountToken: (data: Record<string, unknown>, options: ApiRequestOptions = {}): Promise<ManagementTokenReceipt | UnconfirmedPanelTokenReceipt> =>
     createAccountResource('/api/account-tokens?view=management', data, options),
   updateManagementAccountToken: (id: number, data: Record<string, unknown> & { expectedRevision: number }, options: ApiRequestOptions = {}) =>
     request<ManagementTokenReceipt>(`/api/account-tokens/${id}?view=management`, {

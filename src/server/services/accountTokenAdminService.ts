@@ -244,15 +244,10 @@ async function syncFromPanel(
     tokens = [{ name: '', key: fallback, availabilityInferred: true }];
   }
 
-  const imported = await withPanelTokenOwner(account, site, async (tx, current) => {
-    const synced = await syncTokensFromUpstreamInTransaction(account.id, tokens, tx, current, requested);
-    if (requested && requested.enabled !== false && synced.createdTokenIds?.length === 1) {
-      const token = await tx.select({ enabled: schema.accountTokens.enabled }).from(schema.accountTokens)
-        .where(eq(schema.accountTokens.id, synced.createdTokenIds[0])).get();
-      if (!token?.enabled) return { ...synced, createdTokenIds: [] };
-    }
-    return synced;
-  });
+  const imported = await withPanelTokenOwner(account, site, (tx, current) =>
+    syncTokensFromUpstreamInTransaction(account.id, tokens, tx, current, requested));
+  // 仅保存了创建限制，不能报告已同步到上游列表。
+  if (!tokens.length) return { accountId: account.id, status: 'skipped' as const, reason: 'no_upstream_tokens' as const };
   return { accountId: account.id, status: 'synced' as const, ...imported };
 }
 
@@ -275,7 +270,7 @@ async function createUpstream(command: Creation) {
     const saved = await withAccountProxyOverride(proxy, () => createManagedModelKey({
       account, site, adapter, managementKey: account.accessToken, name, enabled, isDefault, modelAllowlist, ...creation,
     }));
-    return saved.token.id;
+    return { id: saved.token.id };
   }
 
   if (command.limitUsd !== undefined || command.creationId !== undefined) throw new KeyAdminError('invalid_input');
@@ -288,15 +283,18 @@ async function createUpstream(command: Creation) {
     evidence, name: name ?? DEFAULT_API_TOKEN_NAME, group, enabled, isDefault,
     modelAllowlist: command.modelAllowlist === undefined ? undefined : modelAllowlist,
   }).catch(() => null);
-  return synced?.status === 'synced' && synced.createdTokenIds?.length === 1 ? synced.createdTokenIds[0] : null;
+  if (synced?.status === 'synced' && synced.createdTokenIds?.length === 1) {
+    return { id: synced.createdTokenIds[0], enabled: synced.createdTokenEnabled, synced: true };
+  }
+  return { id: null, synced: synced?.status === 'synced' };
 }
 
 export async function createAdminUpstreamToken(input: unknown) {
   const command = parseKeyInput(upstreamTokenCreateSchema, input);
   const { accountId } = command;
-  let id: number | null;
+  let result: Awaited<ReturnType<typeof createUpstream>>;
   try {
-    id = await withAccountTokenSyncLock(accountId, () => createUpstream(command));
+    result = await withAccountTokenSyncLock(accountId, () => createUpstream(command));
   } catch (error) {
     if (error instanceof ManagedModelKeySaveError) {
       return {
@@ -308,8 +306,8 @@ export async function createAdminUpstreamToken(input: unknown) {
     throw tokenFailure(error);
   }
   invalidateTokenRouterCache();
-  if (id === null) return { committed: true, accountId, id, local: 'unconfirmed', coverage: null } as const;
-  return { committed: true, accountId, id, local: 'saved', coverage: await refreshCoverage([command]) } as const;
+  if (result.id === null) return { committed: true, accountId, ...result, local: 'unconfirmed', coverage: null } as const;
+  return { committed: true, accountId, ...result, local: 'saved', coverage: await refreshCoverage([command]) } as const;
 }
 
 async function syncOwner(owner: TokenOwner, activeOnly: boolean, signal?: AbortSignal) {
@@ -329,7 +327,8 @@ async function syncOwner(owner: TokenOwner, activeOnly: boolean, signal?: AbortS
       type: 'token', relatedId: accountId, relatedType: 'account', createdAt: new Date().toISOString(),
       level: synced ? 'info' : result.status === 'failed' ? 'error' : 'warning',
       title: synced ? '令牌同步成功' : result.status === 'failed' ? '令牌同步失败' : '令牌同步跳过',
-      message: synced ? `新增 ${result.created}，更新 ${result.updated}` : result.reason,
+      message: synced ? `新增 ${result.created}，更新 ${result.updated}`
+        + ('deferred' in result && result.deferred ? `，暂缓导入 ${result.deferred} 个` : '') : result.reason,
     }).run();
   } catch { /* 事件记录不影响同步结果。 */ }
   return result;

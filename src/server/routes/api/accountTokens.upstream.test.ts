@@ -18,6 +18,10 @@ const upstream = createServer((req, res) => {
   const page = Number(url.searchParams.get(sub ? 'page' : 'p')) || 1;
   const path = '/' + scenario + '/' + platform + (sub ? '/api/v1/keys' : '/api/token');
   res.setHeader('content-type', 'application/json');
+  if (scenario === 'create' && req.method === 'POST' && url.pathname === path + (sub ? '' : '/')) {
+    res.end(JSON.stringify(sub ? { code: 0, data: true } : { success: true }));
+    return;
+  }
   if (req.method === 'DELETE' && url.pathname === path + '/101') {
     res.end(JSON.stringify(sub ? { code: 0, data: { id: 101 } } : { success: true }));
     return;
@@ -28,6 +32,15 @@ const upstream = createServer((req, res) => {
   }
   if (scenario === 'offline' || (page === 2 && scenario === 'interrupted')) {
     res.writeHead(503).end();
+    return;
+  }
+  if (scenario === 'create' && calls.some((call) => call.startsWith('POST '))) {
+    const items = [
+      { id: 101, name: 'target', key: 'target', status: 1 },
+      { id: 102, name: 'target', key: 'delayed-fixture', status: 1 },
+    ];
+    const data = { page, page_size: 100, total: items.length, items };
+    res.end(JSON.stringify(sub ? { code: 0, data } : { success: true, data }));
     return;
   }
   const items = page === 1
@@ -63,7 +76,28 @@ async function fixture(id: number, platform: string, scenario: string) {
   await db.insert(s.accountTokens).values({ id, accountId: id, token: 'target', name: 'target', enabled: true }).run();
 }
 
-describe.each(['sub2api', 'new-api'])('%s 令牌删除与上游确认', (platform) => {
+describe.each(['sub2api', 'new-api'])('%s 令牌创建、删除与上游确认', (platform) => {
+  it('创建前翻页读取，站点仅确认受理，后续管理同步仍保留待补全的范围和原默认令牌', async () => {
+    await fixture(1, platform, 'create');
+    const response = await app.inject({
+      method: 'POST', url: '/api/account-tokens?view=management',
+      payload: { accountId: 1, name: 'target', modelAllowlist: ['picked'] },
+    });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json()).toMatchObject({ committed: true, synced: true, local: 'unconfirmed' });
+    expect(calls.some((call) => call.includes(platform === 'sub2api' ? '?page=2' : '?p=2'))).toBe(true);
+    const { syncAdminAccountTokens } = await import('../../services/accountTokenAdminService.js');
+    const sync = await syncAdminAccountTokens({ accountId: 1, expectedIdentityRevision: 1 });
+    expect(sync).toMatchObject({ status: 'synced', created: 0, defaultTokenId: 1 });
+    const { db, schema } = database;
+    expect(await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all()).toMatchObject([
+      { token: 'target', enabled: true, isDefault: true, modelAllowlist: null },
+      { name: 'target', enabled: false, valueStatus: 'masked_pending', isDefault: false, modelAllowlist: '["picked"]' },
+    ]);
+    expect(calls.filter((call) => call.startsWith('POST '))).toHaveLength(1);
+    expect(JSON.stringify([response.json(), sync, await db.select().from(schema.events).all()])).not.toContain('delayed-fixture');
+  });
+
   it('目标在第 101 条时读取第二页并按 ID 删除', async () => {
     await fixture(1, platform, 'complete');
     const reply = await app.inject({ method: 'DELETE', url: '/api/account-tokens/1' });

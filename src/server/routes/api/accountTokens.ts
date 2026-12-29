@@ -17,9 +17,11 @@ import { exactTextMatch } from '../../db/textComparison.js';
 import { AccountUpdateConflictError } from '../../services/accountIdentityTransaction.js';
 import {
   ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
+  ACCOUNT_TOKEN_SOURCE_CREATION_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING,
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   externalAccountTokenSource,
+  hasPanelTokenPolicy,
   hasPanelTokenRestrictions,
   insertManualAccountToken,
   isMaskedPendingAccountToken,
@@ -88,6 +90,7 @@ type SyncExecutionResult = {
   synced: boolean;
   created: number;
   updated: number;
+  deferred?: number;
   maskedPending?: number;
   pendingTokenIds?: number[];
   createdTokenIds?: number[];
@@ -348,6 +351,13 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       ? await withPanelTokenOwner(row.accounts, row.sites, (tx, current) =>
         syncTokensFromUpstreamInTransaction(accountId, tokens ?? [], tx, current, newTokenOptions))
       : null;
+    if (imported && newTokenOptions && !newTokenOptions.evidence.returnedKey && hasPanelTokenRestrictions(newTokenOptions)) {
+      return {
+        ...base, ...imported, status: !tokens ? 'failed' : tokens.length ? 'synced' : 'skipped',
+        synced: !!tokens?.length, reason: 'creation_pending',
+        message: '上游已创建，限制已保留。请到站点核对后补全令牌，勿重复创建。补全前此连接暂缓自动导入未核实的新令牌。',
+      };
+    }
     // 仅保存回执上的限制不能证明清单同步成功。
     if (!tokens) throw new Error('令牌同步失败');
     if (tokens.length === 0) {
@@ -370,6 +380,12 @@ async function syncAccountTokens(row: AccountWithSiteRow, newTokenOptions?: NewA
       holdsTokenSyncLock: true,
       upstreamTokens: tokens,
     })).tokenSync!;
+    if (synced.deferred) {
+      return {
+        ...base, ...synced, status: 'synced', synced: true, reason: 'deferred_tokens',
+        message: '此连接有待核实的创建记录。请核对并补全令牌，再同步未导入的新令牌。',
+      };
+    }
     if ((synced.maskedPending || 0) > 0) {
       return {
         ...base,
@@ -410,6 +426,7 @@ async function appendTokenSyncEvent(result: SyncExecutionResult) {
     : (result.status === 'skipped' ? 'warning' : 'error');
   const detail = result.status === 'synced'
     ? `新增 ${result.created}，更新 ${result.updated}，待补全 ${result.maskedPending || 0}，总数 ${result.total}`
+      + (result.deferred ? `，暂缓导入 ${result.deferred} 个` : '')
     : (result.message || result.reason || '已跳过同步');
 
   try {
@@ -457,6 +474,7 @@ async function executeSyncAllAccountTokens() {
     failed: results.filter((item) => item.status === 'failed').length,
     created: results.reduce((acc, item) => acc + item.created, 0),
     updated: results.reduce((acc, item) => acc + item.updated, 0),
+    deferred: results.reduce((acc, item) => acc + (item.deferred ?? 0), 0),
   };
 
   return { summary, results, coverageRefresh };
@@ -555,7 +573,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
 
     const managed = usesManagementKey(row.sites.platform);
-    if (managed && body.expectedIdentityRevision !== undefined
+    if (body.expectedIdentityRevision !== undefined
       && body.expectedIdentityRevision !== row.accounts.identityRevision) {
       return reply.code(409).send({ success: false, message: '连接身份已变更，请重新读取并验证' });
     }
@@ -703,10 +721,17 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     }
     await appendTokenSyncEvent(syncResult);
 
+    const receipt = { committed: true, createdViaUpstream: true, accountId: account.id, synced: syncResult.synced };
+    if (syncResult.reason === 'creation_pending') {
+      invalidateTokenRouterCache();
+      return reply.code(syncResult.synced ? 409 : 502).send({
+        ...receipt, success: false, local: 'unconfirmed', message: syncResult.message,
+      });
+    }
     if (syncResult.status !== 'synced') {
       const message = syncResult.message || (syncResult.status === 'failed' ? '同步站点令牌失败' : '站点未返回可用令牌');
       return reply.code(502).send({
-        success: false, committed: true, createdViaUpstream: true, message: `${message}；上游已创建，请先同步核对，勿重复创建`,
+        ...receipt, success: false, local: 'unconfirmed', message: `${message}；上游已创建，请先同步核对，勿重复创建`,
       });
     }
 
@@ -719,23 +744,31 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       eq(schema.accountTokens.identityStatus, 'active'),
     )).get() : undefined;
     if (!createdToken) {
+      // 普通创建并同步无需认领某个本地 ID。定向的启停、默认或范围没有落实时仍提示核对。
+      if (!hasPanelTokenPolicy(body)) {
+        return {
+          ...(managementView ? {} : syncResult), ...receipt, success: true, local: 'unconfirmed',
+          message: '上游已创建令牌并同步列表，但无法确认对应的本地令牌。请核对列表，勿重复创建。',
+          coverageRefresh: await refreshCoverageForAccounts([account.id]),
+        };
+      }
       return reply.code(409).send({
-        success: false, committed: true, createdViaUpstream: true,
+        ...receipt, success: false, local: 'unconfirmed',
         message: '上游已创建，但无法唯一定位新令牌。请同步并核对后启用，勿重复创建。',
       });
     }
     if (body.enabled !== false && !createdToken.enabled) {
       return reply.code(409).send({
-        success: false, committed: true, createdViaUpstream: true, id: createdToken.id,
+        ...receipt, success: false, local: 'saved', id: createdToken.id,
         message: '上游已创建，但令牌尚不可用，未能启用或设为默认。请同步核对，勿重复创建。',
       });
     }
     const coverageRefresh = await refreshCoverageForAccounts([account.id]);
     if (managementView) {
-      return { ...managementTokenReceipt(createdToken), committed: true, createdViaUpstream: true, coverageRefresh };
+      return { ...managementTokenReceipt(createdToken), ...receipt, local: 'saved', coverageRefresh };
     }
     return {
-      success: true, committed: true, createdViaUpstream: true, ...syncResult, coverageRefresh,
+      success: true, ...receipt, local: 'saved', ...syncResult, coverageRefresh,
       token: { id: createdToken.id, accountId: account.id, revision: createdToken.revision, tokenMasked: maskToken(createdToken.token) },
     };
   });
@@ -953,7 +986,9 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       if (body.enabled !== undefined) updates.enabled = body.enabled;
       if (body.isDefault === false || body.enabled === false) updates.isDefault = false;
     }
-    if (body.enabled !== undefined || (updates.token !== undefined && updates.token !== existing.token)) {
+    if (existing.source === ACCOUNT_TOKEN_SOURCE_CREATION_PENDING && isMaskedPendingAccountToken(existing)) {
+      updates.source = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING ? existing.source : 'manual';
+    } else if (body.enabled !== undefined || (updates.token !== undefined && updates.token !== existing.token)) {
       updates.source = nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING && (body.enabled ?? existing.enabled) === false
         ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED
         : externalAccountTokenSource(body.source ?? existing.source);

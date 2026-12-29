@@ -1,5 +1,4 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import type { ApiTokenListObserver } from '../../services/platforms/base.js';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
@@ -12,10 +11,7 @@ const getUserGroupsMock = vi.fn();
 const deleteApiTokenMock = vi.fn();
 
 function emptyListBeforeCreation() {
-  getApiTokensMock.mockImplementationOnce(async (_url, _token, _userId, observe: ApiTokenListObserver) => {
-    observe([], true);
-    return [];
-  });
+  getApiTokensMock.mockResolvedValueOnce([]);
 }
 
 type AccountTokenServiceModule = typeof import('../../services/accountTokenService.js');
@@ -275,7 +271,7 @@ describe('account tokens sync routes with site status', () => {
 
   it('上游新建回执不能把首次读取时已无额度的记录启用', async () => {
     const { account } = await seedAccount({});
-    createApiTokenMock.mockResolvedValue(true);
+    createApiTokenMock.mockResolvedValue({ key: 'fixture-new' });
     emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValue([{ key: 'fixture-new', name: 'new', enabled: false, unavailableReason: 'quota_exhausted' }]);
     const create = await app.inject({
@@ -883,7 +879,7 @@ describe('account tokens sync routes with site status', () => {
       await db.insert(schema.accountTokens).values({
         accountId: account.id, token: 'sk-independent-local', name: 'Requested', enabled: true, source: 'manual',
       }).run();
-      return true;
+      return { key: 'sk-created-on-site' };
     });
     getApiTokensMock.mockResolvedValueOnce([{ name: 'Requested', key: 'sk-created-on-site', enabled: true }]);
     const created = await app.inject({
@@ -973,7 +969,18 @@ describe('account tokens sync routes with site status', () => {
     expect(await db.select().from(schema.accountTokens).all()).toEqual([]);
   });
 
-  it.each(['', '?view=management'])('无定向策略且无法确认新项时，保留普通同步结果但不报创建成功（%s）', async (view) => {
+  it.each(['', '?view=management'])('从旧连接发起的创建在上游写入前被拒绝（%s）', async (view) => {
+    const { account } = await seedAccount({});
+    const response = await app.inject({
+      method: 'POST', url: `/api/account-tokens${view}`,
+      payload: { accountId: account.id, expectedIdentityRevision: account.identityRevision + 1, enabled: false },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(getApiTokensMock).not.toHaveBeenCalled();
+    expect(createApiTokenMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['', '?view=management'])('无定向策略且无法确认新项时，报告上游创建和清单同步成功，不捏造本地 ID（%s）', async (view) => {
     const { account } = await seedAccount({});
     const found = { name: 'Requested', key: 'sk-found-SYNTHETIC', enabled: true };
     getApiTokensMock.mockResolvedValueOnce([]).mockResolvedValueOnce([found]);
@@ -981,8 +988,8 @@ describe('account tokens sync routes with site status', () => {
     const response = await app.inject({
       method: 'POST', url: `/api/account-tokens${view}`, payload: { accountId: account.id, name: found.name },
     });
-    expect(response.statusCode).toBe(409);
-    expect(response.json()).toMatchObject({ success: false, committed: true, createdViaUpstream: true });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ success: true, committed: true, createdViaUpstream: true, synced: true, local: 'unconfirmed' });
     expect(response.json()).not.toHaveProperty('id');
     expect(response.json()).not.toHaveProperty('token');
     expect(response.body).not.toContain(found.key);
@@ -990,6 +997,60 @@ describe('account tokens sync routes with site status', () => {
       .toMatchObject([{ token: found.key, enabled: true, modelAllowlist: null }]);
     expect(createApiTokenMock).toHaveBeenCalledOnce();
   });
+
+  it.each(['', '?view=management'].flatMap((view) => [false, true].map((failed) => ({ view, failed }))))(
+    '只有受理标记且清单不完整，普通同步和单 Key 回退不能绕过停用或模型范围（$view，回读失败 $failed）', async ({ view, failed }) => {
+      const { account } = await seedAccount({});
+      const item = { name: 'Requested', key: 'sk-delayed-SYNTHETIC', enabled: true };
+      getApiTokensMock.mockResolvedValueOnce([{ name: 'old', key: 'sk-old***' }]);
+      createApiTokenMock.mockResolvedValueOnce(true);
+      if (failed) getApiTokensMock.mockRejectedValueOnce(new Error(account.accessToken));
+      else getApiTokensMock.mockResolvedValueOnce([item]);
+      const policy = failed ? { enabled: false } : { modelAllowlist: ['picked'] };
+      const response = await app.inject({
+        method: 'POST', url: `/api/account-tokens${view}`, payload: { accountId: account.id, name: item.name, group: 'team', ...policy },
+      });
+      expect(response.statusCode).toBe(failed ? 502 : 409);
+      expect(response.json()).toMatchObject({
+        success: false, committed: true, createdViaUpstream: true, synced: !failed, local: 'unconfirmed',
+        message: expect.stringContaining('核对后补全令牌'),
+      });
+      expect(response.json()).not.toHaveProperty('id');
+      expect(response.json()).not.toHaveProperty('token');
+      getApiTokenMock.mockResolvedValue(item.key);
+      for (const list of [[], [item], [{ ...item, tokenGroup: 'team' }]]) {
+        // 刷新模型覆盖范围也可能再次读取同一份列表。
+        getApiTokensMock.mockResolvedValue(list);
+        const synced = await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+        expect(synced.json()).toMatchObject({ success: true, synced: true, created: 0 });
+        if (list.length) expect(synced.json()).toMatchObject({ reason: 'deferred_tokens', deferred: 1 });
+        expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{
+          name: item.name, enabled: false, isDefault: false, valueStatus: 'masked_pending', modelAllowlist: failed ? null : '["picked"]',
+        }]);
+        expect((await db.select().from(schema.accounts).get()).apiToken).toBeNull();
+      }
+      const pending = await db.select().from(schema.accountTokens).get();
+      const partial = await app.inject({
+        method: 'PUT', url: `/api/account-tokens/${pending.id}?view=management`,
+        payload: { token: 'sk-partial***', source: 'manual', expectedRevision: pending.revision },
+      });
+      expect(partial.json()).toMatchObject({ success: true, id: pending.id });
+      expect(await ensureDefaultTokenForAccount(account.id, item.key, { source: 'sync' })).toBeNull();
+      const filled = await app.inject({
+        method: 'PUT', url: `/api/account-tokens/${pending.id}?view=management`,
+        payload: { token: item.key, expectedRevision: partial.json().revision },
+      });
+      expect(filled.json()).toMatchObject({ success: true, id: pending.id });
+      getApiTokensMock.mockResolvedValue([{ ...item, tokenGroup: 'team' }, { name: 'Other', key: 'sk-another-SYNTHETIC', enabled: true }]);
+      await app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` });
+      expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{
+        id: pending.id, valueStatus: 'ready', enabled: false, isDefault: false, modelAllowlist: failed ? null : '["picked"]',
+      }, { name: 'Other', enabled: true, isDefault: true, modelAllowlist: null }]);
+      expect(createApiTokenMock).toHaveBeenCalledOnce();
+      const outputs = JSON.stringify([response.json(), filled.json(), await db.select().from(schema.events).all()]);
+      for (const marker of [account.accessToken, item.key]) expect(outputs).not.toContain(marker);
+    },
+  );
 
   it('leaves ambiguous or masked upstream creations disabled', async () => {
     const { account } = await seedAccount({});
@@ -1013,8 +1074,9 @@ describe('account tokens sync routes with site status', () => {
     expect(masked.json()).toMatchObject({ committed: true, createdViaUpstream: true });
     expect(masked.body).not.toContain('sk-mask');
     const tokens = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
-    expect(tokens).toHaveLength(3);
-    expect(tokens.every((token) => !token.enabled && !token.isDefault)).toBe(true);
+    expect(tokens).toMatchObject(['Shared', 'Masked'].map((name) => ({
+      name, enabled: false, isDefault: false, valueStatus: 'masked_pending', modelAllowlist: '["chosen"]',
+    })));
   });
 
   it.each([
@@ -1023,7 +1085,7 @@ describe('account tokens sync routes with site status', () => {
     [true, '?view=management', true],
   ])('创建时 enabled=%s（%s），先读到打码的 Key，之后读到完整 Key 时 enabled=%s', async (requested, view, expected) => {
     const { account } = await seedAccount({});
-    createApiTokenMock.mockResolvedValue(true);
+    createApiTokenMock.mockResolvedValue({ key: 'sk-mask-full-tail' });
     emptyListBeforeCreation();
     const masked = [{ name: 'Later', key: 'sk-mask***tail', enabled: true }];
     getApiTokensMock.mockResolvedValueOnce(masked);
@@ -1031,7 +1093,7 @@ describe('account tokens sync routes with site status', () => {
       method: 'POST', url: `/api/account-tokens${view}`,
       payload: { accountId: account.id, name: 'Later', enabled: requested },
     });
-    expect(created.statusCode, created.body).toBe(requested ? 409 : 200);
+    expect(created.statusCode, created.body).toBe(200);
     const id = created.json().id ?? created.json().token.id;
 
     const sync = async (tokens: unknown[]) => {
@@ -1040,14 +1102,14 @@ describe('account tokens sync routes with site status', () => {
       expect(synced.statusCode, synced.body).toBe(200);
       return db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, id)).get();
     };
-    expect(await sync(masked)).toMatchObject({ enabled: false, valueStatus: 'masked_pending' });
+    expect(await sync(masked)).toMatchObject({ token: 'sk-mask-full-tail', enabled: expected, valueStatus: 'ready' });
     expect(await sync([{ name: 'Later', key: 'sk-mask-full-tail', enabled: true }]))
       .toMatchObject({ token: 'sk-mask-full-tail', valueStatus: 'ready', enabled: expected, source: 'sync' });
   });
 
   it('创建停用的令牌时，同步写入那一刻就记下停用；同时发现的其他令牌不受影响', async () => {
     const { account } = await seedAccount({});
-    createApiTokenMock.mockResolvedValue(true);
+    createApiTokenMock.mockResolvedValue({ key: 'sk-mask-full-tail' });
     emptyListBeforeCreation();
     // 没有填名称时，站点上用的是 metapi。
     getApiTokensMock.mockResolvedValueOnce([
@@ -1077,7 +1139,7 @@ describe('account tokens sync routes with site status', () => {
 
   it.each([{ enabled: false }, { modelAllowlist: ['chosen'] }, {}])('新建令牌的选项 %o 只用在这个令牌上，同时发现的其他令牌按站点状态导入', async (options) => {
     const { account } = await seedAccount({});
-    createApiTokenMock.mockResolvedValue(true);
+    createApiTokenMock.mockResolvedValue({ key: 'sk-wanted-full' });
     emptyListBeforeCreation();
     getApiTokensMock.mockResolvedValueOnce([
       { name: 'Other', key: 'sk-other-full', enabled: true },
@@ -1095,14 +1157,14 @@ describe('account tokens sync routes with site status', () => {
     ]);
   });
 
-  it.each([{ name: 'Wanted' }, {}])('站点列表里找不到新建的令牌（%o）时，其他新发现的令牌沿用上游状态', async (requested) => {
+  it.each([{ name: 'Wanted' }, {}])('站点列表里找不到新建的令牌（%o）时，前置清单里已有的令牌沿用上游状态', async (requested) => {
     const { account } = await seedAccount({});
     createApiTokenMock.mockResolvedValue(true);
-    emptyListBeforeCreation();
     const upstream = [
       { name: 'First', key: 'sk-first-full', enabled: true },
       { name: 'Second', key: 'sk-seco***tail', enabled: true },
     ];
+    getApiTokensMock.mockResolvedValueOnce(upstream);
     const read = () => db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
     getApiTokensMock.mockResolvedValueOnce(upstream);
     const created = await app.inject({
@@ -1112,6 +1174,7 @@ describe('account tokens sync routes with site status', () => {
     const expected = [
       { name: 'First', enabled: true, modelAllowlist: null, source: 'sync' },
       { name: 'Second', enabled: false, modelAllowlist: null, source: 'sync' },
+      { name: requested.name ?? 'metapi', enabled: false, modelAllowlist: '["chosen"]', valueStatus: 'masked_pending' },
     ];
     expect(await read()).toMatchObject(expected);
 
@@ -1294,7 +1357,7 @@ describe('account tokens sync routes with site status', () => {
       other = app.inject({ method: 'POST', url: `/api/account-tokens/sync/${account.id}` }).then((response) => response.json());
       // 让出执行机会：没有排队时，另一次同步会在这里先把新令牌导入。
       for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-      return true;
+      return { key: upstream[0].key };
     });
     const created = await app.inject({
       method: 'POST', url: '/api/account-tokens?view=management',
