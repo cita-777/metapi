@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { protocolRecords } from '../../../test-fixtures/protocol/serialized.js';
 
 import {
   convertOpenAiBodyToAnthropicMessagesBody,
@@ -659,9 +660,10 @@ describe('convertOpenAiBodyToAnthropicMessagesBody', () => {
       ],
     });
 
-    const content = (result.messages as Array<any>)[0].content as Array<any>;
+    const [message] = protocolRecords(result.messages);
+    const content = protocolRecords(message.content);
     const anchoredIndexes = content
-      .map((item, index) => item?.cache_control ? index : -1)
+      .map((item, index) => item.cache_control ? index : -1)
       .filter((index) => index >= 0);
 
     expect(anchoredIndexes).toEqual([4, 24]);

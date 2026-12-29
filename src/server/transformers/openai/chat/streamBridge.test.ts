@@ -1,15 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { parseSsePayloads, protocolRecords } from '../../../test-fixtures/protocol/serialized.js';
 
 import { createClaudeDownstreamContext } from '../../shared/normalized.js';
 import { applyOpenAiChatStreamEvent, createOpenAiChatAggregateState, finalizeOpenAiChatAggregate } from './aggregator.js';
 import { normalizeOpenAiChatFinalToNormalized } from './responseBridge.js';
 import { openAiChatStream } from './streamBridge.js';
-
-function parseSsePayloads(lines: string[]): Array<Record<string, unknown>> {
-  return lines
-    .filter((line) => line.startsWith('data: ') && line.trim() !== 'data: [DONE]')
-    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>);
-}
 
 describe('openai chat stream bridge', () => {
   it('聚合结果与结束前交付的正文和推理尾部一致', () => {
@@ -239,7 +234,7 @@ describe('openai chat stream bridge', () => {
     const lines = openAiChatStream.serializeEvent({
       role: 'assistant',
       contentDelta: 'hello',
-    } as any, context, createClaudeDownstreamContext());
+    }, context, createClaudeDownstreamContext());
     const doneLines = openAiChatStream.serializeDone(context, createClaudeDownstreamContext());
 
     const payloads = parseSsePayloads(lines);
@@ -375,9 +370,9 @@ describe('openai chat stream bridge', () => {
     const payloads = parseSsePayloads(
       openAiChatStream.serializeEvent(continued, context, createClaudeDownstreamContext()),
     );
-    const toolCall = ((((payloads[0] as any).choices[0] as any).delta.tool_calls[0]) as Record<string, unknown>);
+    const [choice] = protocolRecords(payloads[0].choices);
 
-    expect((payloads[0] as any).choices[0]).toMatchObject({
+    expect(choice).toMatchObject({
       index: 1,
       delta: {
         tool_calls: [{
@@ -389,8 +384,8 @@ describe('openai chat stream bridge', () => {
       },
       finish_reason: null,
     });
-    expect(toolCall.id).toBeUndefined();
-    expect(toolCall.type).toBeUndefined();
-    expect((toolCall.function as Record<string, unknown>).name).toBeUndefined();
+    expect(choice).not.toHaveProperty('delta.tool_calls.0.id');
+    expect(choice).not.toHaveProperty('delta.tool_calls.0.type');
+    expect(choice).not.toHaveProperty('delta.tool_calls.0.function.name');
   });
 });

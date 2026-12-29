@@ -54,12 +54,12 @@ describe('openai chat response bridge', () => {
       toolCalls: [],
     };
 
-    const payload = buildNormalizedFinalToOpenAiChatPayload(normalized as any, {
+    const payload = buildNormalizedFinalToOpenAiChatPayload(normalized, {
       promptTokens: 11,
       completionTokens: 7,
       totalTokens: 18,
     });
-    const chunks = buildNormalizedFinalToOpenAiChatChunks(normalized as any);
+    const chunks = buildNormalizedFinalToOpenAiChatChunks(normalized);
 
     expect(payload).toMatchObject({
       id: 'chatcmpl-1',
@@ -226,12 +226,12 @@ describe('openai chat response bridge', () => {
       }],
     };
 
-    const payload = buildNormalizedFinalToOpenAiChatPayload(normalized as any, {
+    const payload = buildNormalizedFinalToOpenAiChatPayload(normalized, {
       promptTokens: 11,
       completionTokens: 7,
       totalTokens: 18,
     });
-    const chunks = buildNormalizedFinalToOpenAiChatChunks(normalized as any);
+    const chunks = buildNormalizedFinalToOpenAiChatChunks(normalized);
 
     expect(payload).toMatchObject({
       id: 'chatcmpl-tool-1',
@@ -284,7 +284,7 @@ describe('openai chat response bridge', () => {
   });
 
   it('builds synthetic chunks for multi-choice finals even when some choices omit toolCalls', () => {
-    const chunks = buildNormalizedFinalToOpenAiChatChunks({
+    const incomplete = {
       id: 'chatcmpl-multi-1',
       model: 'gpt-5',
       created: 123,
@@ -311,7 +311,8 @@ describe('openai chat response bridge', () => {
           finishReason: 'stop',
         },
       ],
-    } as any);
+    };
+    const chunks = buildNormalizedFinalToOpenAiChatChunks(incomplete);
 
     expect(chunks[0]).toMatchObject({
       choices: [
