@@ -329,23 +329,6 @@ export function __getBackgroundTaskSubscriberCountForTests() {
   return subscriptions.size;
 }
 
-export function summarizeCheckinResults(results: Array<{ result?: any }>): { total: number; success: number; skipped: number; failed: number } {
-  const summary = { total: results.length, success: 0, skipped: 0, failed: 0 };
-  for (const item of results) {
-    const status = item.result?.status;
-    if (status === 'skipped' || item.result?.skipped) {
-      summary.skipped += 1;
-      continue;
-    }
-    if (item.result?.success) {
-      summary.success += 1;
-      continue;
-    }
-    summary.failed += 1;
-  }
-  return summary;
-}
-
 export function __resetBackgroundTasksForTests() {
   shutdownBackgroundTaskSubscriptions();
   tasks.clear();

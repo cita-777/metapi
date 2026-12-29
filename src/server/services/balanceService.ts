@@ -1,6 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { fetch } from 'undici';
 import { backgroundErrorSummary, errorMessage } from '../shared/errors.js';
+import { asRecord, isNonNullObject, isRecord } from '../shared/values.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
 import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
@@ -108,15 +109,7 @@ function parseIncomeFromContent(content: unknown): number {
   return parsed;
 }
 
-function extractLogItems(payload: any): Array<{ quota?: unknown; content?: unknown }> {
-  if (Array.isArray(payload?.data?.items)) return payload.data.items;
-  if (Array.isArray(payload?.items)) return payload.items;
-  if (Array.isArray(payload?.data)) return payload.data;
-  return [];
-}
-
-function extractLogTotal(payload: any): number | null {
-  const candidates = [payload?.data?.total, payload?.total];
+function extractLogTotal(...candidates: unknown[]): number | null {
   for (const value of candidates) {
     if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
     if (typeof value === 'string') {
@@ -173,21 +166,23 @@ async function fetchTodayIncomeFromLogs(params: {
         if (!response.ok) break;
 
         const payload = await response.json().catch(() => null);
-        if (!payload || typeof payload !== 'object') break;
+        if (!isNonNullObject(payload)) break;
         hasAnyLogResponse = true;
 
-        const items = extractLogItems(payload);
+        const data = asRecord(payload.data);
+        const items = [data?.items, payload.items, payload.data].find(Array.isArray);
+        if (!items?.length) break;
         for (const item of items) {
-          const quotaRaw = parsePositiveNumber(item?.quota);
+          if (!isRecord(item)) continue;
+          const quotaRaw = parsePositiveNumber(item.quota);
           if (quotaRaw > 0) {
             totalIncome += quotaRaw / conversionFactor;
             continue;
           }
-          totalIncome += parseIncomeFromContent(item?.content);
+          totalIncome += parseIncomeFromContent(item.content);
         }
 
-        const total = extractLogTotal(payload);
-        if (items.length === 0) break;
+        const total = extractLogTotal(data?.total, payload.total);
         if (total != null && page * LOG_PAGE_SIZE >= total) break;
         page += 1;
       } catch {

@@ -2,10 +2,10 @@ import { getAdapter } from './platforms/index.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { coerceFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
-import { parseRecordOrEmpty } from '../shared/values.js';
+import { asNullableString, asRecord, isRecord, parseJsonSafe, parseRecordOrEmpty } from '../shared/values.js';
 import { normalizeRatio, roundCost } from './pricingMath.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
-import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { fetch } from 'undici';
 import { runOutsideLogicalRequest } from '../proxy-core/logicalRequestLifecycle.js';
 import { normalizeSiteUrl, withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
 import {
@@ -171,17 +171,13 @@ function normalizeModelPrice(value: unknown): number | null {
 function normalizeGroupRatio(raw: unknown): Record<string, number> {
   const result: Record<string, number> = {};
   if (raw && typeof raw === 'object') {
-    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    for (const [key, value] of Object.entries(raw)) {
       const ratio = coerceFiniteNumber(value, 1);
       if (ratio > 0) result[key] = ratio;
     }
   }
 
-  if (Object.keys(result).length === 0) {
-    result[DEFAULT_GROUP] = 1;
-  } else if (!(DEFAULT_GROUP in result)) {
-    result[DEFAULT_GROUP] = 1;
-  }
+  result[DEFAULT_GROUP] ??= 1;
 
   return result;
 }
@@ -205,38 +201,29 @@ function normalizePricingModels(rawModels: unknown[]): Map<string, PricingModel>
   const models = new Map<string, PricingModel>();
 
   for (const raw of rawModels) {
-    if (!raw || typeof raw !== 'object') continue;
+    if (!isRecord(raw)) continue;
 
-    const modelName = String((raw as any).model_name || '').trim();
+    const modelName = String(raw.model_name || '').trim();
     if (!modelName) continue;
 
-    const quotaType = roundNonNegativeInteger((raw as any).quota_type);
-    const modelRatio = coerceFiniteNumber((raw as any).model_ratio, 1);
-    const completionRatio = coerceFiniteNumber((raw as any).completion_ratio, 1);
+    const quotaType = roundNonNegativeInteger(raw.quota_type);
+    const modelRatio = coerceFiniteNumber(raw.model_ratio, 1);
+    const completionRatio = coerceFiniteNumber(raw.completion_ratio, 1);
     const cacheRatio = normalizeRatio(
-      (raw as any).cache_ratio ?? (raw as any).cacheRatio,
+      raw.cache_ratio ?? raw.cacheRatio,
       1,
     );
     const cacheCreationRatio = normalizeRatio(
-      (raw as any).cache_creation_ratio
-        ?? (raw as any).cacheCreationRatio
-        ?? (raw as any).create_cache_ratio
-        ?? (raw as any).createCacheRatio,
+      raw.cache_creation_ratio
+        ?? raw.cacheCreationRatio
+        ?? raw.create_cache_ratio
+        ?? raw.createCacheRatio,
       1,
     );
-    const enableGroupsRaw = (raw as any).enable_groups;
+    const enableGroupsRaw = raw.enable_groups;
     const enableGroups = Array.isArray(enableGroupsRaw)
       ? enableGroupsRaw.map((item: unknown) => String(item || '').trim()).filter(Boolean)
       : [DEFAULT_GROUP];
-    const modelDescriptionRaw = (raw as any).model_description;
-    const modelDescription = typeof modelDescriptionRaw === 'string'
-      ? (modelDescriptionRaw.trim() || null)
-      : null;
-    const tags = normalizeStringArray((raw as any).tags);
-    const supportedEndpointTypes = normalizeStringArray((raw as any).supported_endpoint_types);
-    const ownerByRaw = (raw as any).owner_by;
-    const ownerBy = typeof ownerByRaw === 'string' ? (ownerByRaw.trim() || null) : null;
-
     models.set(modelName, {
       modelName,
       quotaType,
@@ -244,74 +231,24 @@ function normalizePricingModels(rawModels: unknown[]): Map<string, PricingModel>
       completionRatio: completionRatio > 0 ? completionRatio : 1,
       cacheRatio,
       cacheCreationRatio,
-      modelPrice: normalizeModelPrice((raw as any).model_price),
+      modelPrice: normalizeModelPrice(raw.model_price),
       enableGroups: enableGroups.length > 0 ? enableGroups : [DEFAULT_GROUP],
-      modelDescription,
-      tags,
-      supportedEndpointTypes,
-      ownerBy,
+      modelDescription: asNullableString(raw.model_description),
+      tags: normalizeStringArray(raw.tags),
+      supportedEndpointTypes: normalizeStringArray(raw.supported_endpoint_types),
+      ownerBy: asNullableString(raw.owner_by),
     });
   }
 
   return models;
 }
 
-function unwrapPayload(payload: unknown): unknown {
-  if (!payload || typeof payload !== 'object') return payload;
-  if ('data' in (payload as any)) return (payload as any).data;
-  return payload;
-}
-
 function normalizeCommonPricingPayload(payload: unknown): PricingData | null {
-  const maybeData = unwrapPayload(payload);
-  if (!Array.isArray(maybeData)) return null;
-
-  const models = normalizePricingModels(maybeData);
-  if (models.size === 0) return null;
-
-  const groupRatio = normalizeGroupRatio((payload as any)?.group_ratio);
-  return { models, groupRatio };
-}
-
-async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unknown> {
-  const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => {
-    controller.abort();
-  }, PRICING_FETCH_TIMEOUT_MS);
-
-  try {
-    const response = await fetch(url, {
-      ...(await withSiteProxyRequestInit(url, {
-        ...options,
-        signal: controller.signal,
-        body: options?.body ?? undefined,
-        headers: {
-          'Content-Type': 'application/json',
-          ...options?.headers,
-        },
-      })),
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const text = await response.text();
-    if (!text) return null;
-
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
-      throw new Error(`pricing fetch timeout (${Math.round(PRICING_FETCH_TIMEOUT_MS / 1000)}s)`);
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutHandle);
-  }
+  const root = asRecord(payload);
+  const rows = Array.isArray(payload) ? payload : root?.data;
+  if (!Array.isArray(rows)) return null;
+  const models = normalizePricingModels(rows);
+  return models.size ? { models, groupRatio: normalizeGroupRatio(root?.group_ratio) } : null;
 }
 
 function buildTokenCandidates(input: EstimateProxyCostInput): string[] {
@@ -332,10 +269,14 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
     }, normalizeCommonPricingPayload);
   }
 
-  const headers: Record<string, string> = {};
+  const url = `${baseUrl}/api/pricing`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const payload = await fetchJson(`${baseUrl}/api/pricing`, { headers });
-  return normalizeCommonPricingPayload(payload);
+  const response = await fetch(url, await withSiteProxyRequestInit(url, {
+    headers, signal: AbortSignal.timeout(PRICING_FETCH_TIMEOUT_MS),
+  }));
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return normalizeCommonPricingPayload(parseJsonSafe(await response.text()));
 }
 
 export function getModelPricingCacheKey({ site, account }: Pick<EstimateProxyCostInput, 'site' | 'account'>): string {
