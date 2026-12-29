@@ -1,73 +1,36 @@
+import { FormData as UndiciFormData } from 'undici';
+import { asRecordOrEmpty, asTrimmedString } from '../shared/values.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
-type MultipartAwareFastify = FastifyInstance & {
-  __metapiMultipartParserRegistered?: boolean;
-};
-
-function getContentType(request: FastifyRequest): string {
-  return typeof request.headers['content-type'] === 'string'
-    ? request.headers['content-type']
-    : '';
-}
+const MULTIPART = /^multipart\/form-data(?:;.*)?$/i;
 
 export function ensureMultipartBufferParser(app: FastifyInstance): void {
-  const target = app as MultipartAwareFastify;
-  if (target.__metapiMultipartParserRegistered) return;
-
-  app.addContentTypeParser(/^multipart\/form-data(?:;.*)?$/i, { parseAs: 'buffer' }, (_request, body, done) => {
-    done(null, body);
-  });
-
-  target.__metapiMultipartParserRegistered = true;
+  if (app.hasContentTypeParser(MULTIPART)) return;
+  app.addContentTypeParser(MULTIPART, { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
 }
 
-export function isMultipartRequest(request: FastifyRequest): boolean {
-  return /^multipart\/form-data(?:;.*)?$/i.test(getContentType(request));
+export async function parseMultipartFormData(request: FastifyRequest): Promise<FormData | null> {
+  const contentType = request.headers['content-type'];
+  if (!contentType || !MULTIPART.test(contentType) || !(request.body instanceof Uint8Array)) return null;
+  return new Response(new Blob([Buffer.from(request.body)]), {
+    headers: { 'content-type': contentType },
+  }).formData();
 }
 
-export async function parseMultipartFormData(
-  request: FastifyRequest,
-): Promise<FormData | null> {
-  if (!isMultipartRequest(request)) return null;
-  const contentType = getContentType(request);
-  const body = request.body;
-  if (!Buffer.isBuffer(body) && !(body instanceof Uint8Array)) return null;
-
-  const response = new Response(new Blob([Buffer.from(body)]), {
-    headers: {
-      'content-type': contentType,
-    },
-  });
-  return response.formData();
+export async function readMediaRequest(request: FastifyRequest) {
+  const form = await parseMultipartFormData(request);
+  const body = form ? Object.fromEntries(form.entries()) : asRecordOrEmpty(request.body);
+  const requestedModel = asTrimmedString(form ? form.get('model') : body.model);
+  return { form, body, requestedModel };
 }
 
-export function cloneFormDataWithOverrides(
-  formData: FormData,
-  overrides: Record<string, string>,
-): FormData {
-  const next = new FormData();
-  const applied = new Set<string>();
-
-  for (const [key, value] of formData.entries()) {
-    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-      next.append(key, overrides[key] ?? '');
-      applied.add(key);
-      continue;
-    }
-
-    if (typeof value === 'string') {
-      next.append(key, value);
-      continue;
-    }
-
-    const fileLike = value as unknown as File;
-    next.append(key, value, fileLike.name || 'upload.bin');
+export function formWithModel(form: FormData, model: string): UndiciFormData {
+  const next = new UndiciFormData();
+  for (const [key, value] of form) {
+    if (key === 'model') next.append(key, model);
+    else if (typeof value === 'string') next.append(key, value);
+    else next.append(key, value, value.name || 'upload.bin');
   }
-
-  for (const [key, value] of Object.entries(overrides)) {
-    if (applied.has(key)) continue;
-    next.append(key, value);
-  }
-
+  if (!next.has('model')) next.append('model', model);
   return next;
 }

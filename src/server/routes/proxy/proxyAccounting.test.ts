@@ -1,3 +1,4 @@
+import { withConfig } from '../../test-fixtures/withConfig.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify from 'fastify';
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   log: vi.fn(), resolveUsage: vi.fn(), bill: vi.fn(), estimate: vi.fn(), charge: vi.fn(),
 }));
 vi.mock('../../services/tokenRouter.js', () => ({
-  tokenRouter: { selectPreferredChannel: mocks.select, recordSuccess: mocks.success, recordFailure: mocks.failure },
+  tokenRouter: { selectChannel: mocks.select, selectNextChannel: mocks.select, selectPreferredChannel: mocks.select, recordSuccess: mocks.success, recordFailure: mocks.failure },
 }));
 vi.mock('../../services/proxyLogStore.js', () => ({ insertProxyLog: mocks.log }));
 vi.mock('../../services/proxyUsageFallbackService.js', () => ({ resolveProxyUsageWithSelfLogFallback: mocks.resolveUsage }));
@@ -235,6 +236,38 @@ describe('代理接口的日志、用量与路由记账', () => {
       pending.resolve();
       await response;
     }
+  });
+
+  it.each(['/v1/embeddings', '/v1/search'])('%s 不把非 JSON 正文记成空结果成功', async (path) => {
+    fetchMock.mockResolvedValue(new Response('<html>unavailable</html>'));
+    const response = await inject(path);
+    expect(response.statusCode).toBe(502);
+    expect(response.json().error.type).toBe('upstream_error');
+    expect(response.body).not.toContain('<html>');
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'failed', httpStatus: 502 }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(metered)('$path 在选路前拒绝缺失、空白或非字符串模型', async ({ path }) => {
+    for (const model of [undefined, '  ', { id: 'model' }]) {
+      const response = await app.inject({ method: 'POST', url: path, payload: { ...payload, model } });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.type).toBe('invalid_request_error');
+    }
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(metered)('$path 收到成功响应后结算失败不重复请求', async ({ path }) => {
+    withConfig({ proxyMaxChannelAttempts: 2 });
+    mocks.bill.mockRejectedValue(new Error('local billing error'));
+    fetchMock.mockImplementation(() => Response.json(successBody));
+    const response = await app.inject({ method: 'POST', url: path, payload });
+    expect(response.statusCode).toBe(502);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(mocks.bill).toHaveBeenCalledOnce();
+    expect(response.body).not.toContain('local billing error');
   });
 
   it.each(metered)('$path 未知用量保留零与来源，计费异常走失败路径', async ({ path }) => {

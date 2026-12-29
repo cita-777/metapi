@@ -54,19 +54,10 @@
     "src/server/routes/proxy/chat.stream.test.ts": {
       "any": 114
     },
-    "src/server/routes/proxy/completions.ts": {
-      "any": 3
-    },
     "src/server/routes/proxy/downstreamClientContext.routes.test.ts": {
       "any": 13
     },
-    "src/server/routes/proxy/embeddings.ts": {
-      "any": 3
-    },
     "src/server/routes/proxy/images.edits.test.ts": {
-      "any": 3
-    },
-    "src/server/routes/proxy/images.ts": {
       "any": 3
     },
     "src/server/routes/proxy/responses.codex-oauth.test.ts": {
@@ -81,17 +72,8 @@
     "src/server/routes/proxy/search.test.ts": {
       "any": 3
     },
-    "src/server/routes/proxy/search.ts": {
-      "any": 2
-    },
     "src/server/routes/proxy/upstreamEndpoint.test.ts": {
       "any": 18
-    },
-    "src/server/routes/proxy/videos.test.ts": {
-      "any": 1
-    },
-    "src/server/routes/proxy/videos.ts": {
-      "any": 3
     },
     "src/server/services/backupService.test.ts": {
       "any": 5

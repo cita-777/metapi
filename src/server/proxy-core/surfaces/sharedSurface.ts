@@ -349,32 +349,28 @@ export function handleSurfaceStreamReadError(error: unknown, headersSent: boolea
   return { status: 'failed' as const, errorMessage: getErrorMessage(error, 'upstream stream interrupted') };
 }
 
-type RouteAttempt = {
+export type DirectAttempt = {
   selected: NonNullable<SelectedChannel>;
   requestedModel: string;
   modelName: string;
   request: FastifyRequest;
   requestStartedAtMs: number;
   retryCount: number;
-} & (
-  | { surface: 'videos' }
-  | {
-    surface: 'completions' | 'embeddings' | 'images' | 'search';
-    downstreamResponse?: SurfaceProxyLog['downstreamResponse'];
-    dispatchTrace: ProxyDispatchTrace;
-    downstreamPath: string;
-    clientContext: DownstreamClientContext;
-    downstreamApiKeyId: number | null;
-    isStream: boolean;
-  }
-);
+  surface: AttemptBillingInput['surface'];
+  downstreamResponse?: SurfaceProxyLog['downstreamResponse'];
+  dispatchTrace: ProxyDispatchTrace;
+  downstreamPath: string;
+  clientContext: DownstreamClientContext;
+  downstreamApiKeyId: number | null;
+  isStream: boolean;
+};
 
 type AttemptLogEntry = Pick<SurfaceProxyLog,
   'status' | 'httpStatus' | 'latencyMs' | 'firstByteLatencyMs' | 'attemptTimedOut' | 'errorMessage'
   | 'promptTokens' | 'completionTokens' | 'totalTokens' | 'estimatedCost' | 'billingDetails' | 'usageSource'
 >;
 
-function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, entry: AttemptLogEntry) {
+function writeAttemptLog(attempt: DirectAttempt, entry: AttemptLogEntry) {
   // 这些接口在发起日志写入后即可响应；Gemini 单独等待日志落库。
   void writeSurfaceProxyLog({
     warningScope: attempt.surface,
@@ -415,7 +411,7 @@ export async function recordMeteredSurfaceOutcome(input: Omit<SurfaceProxyLog, '
   });
 }
 
-export async function recordProxyAttemptSuccess(input: RouteAttempt & AttemptBillingInput & {
+export async function recordProxyAttemptSuccess(input: DirectAttempt & AttemptBillingInput & {
   httpStatus: number;
   latencyMs: number;
   firstByteLatencyMs?: number | null;
@@ -442,7 +438,7 @@ export async function recordProxyAttemptSuccess(input: RouteAttempt & AttemptBil
   }
 }
 
-export async function recordProxyAttemptFailure(input: RouteAttempt & {
+export async function recordProxyAttemptFailure(input: DirectAttempt & {
   httpStatus: number;
   errorText: string;
   firstByteLatencyMs?: number | null;

@@ -1,3 +1,4 @@
+import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,7 +44,7 @@ vi.mock('../../services/alertRules.js', () => ({
 }));
 
 vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: (arg: any) => estimateProxyCostMock(arg),
+  estimateProxyCost: estimateProxyCostMock,
 }));
 
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
@@ -199,6 +200,46 @@ describe('/v1/videos routes', () => {
     });
   });
 
+  it.each(['断开连接', '服务端错误', '映射保存失败', '回执正文中断'])('视频创建结果不确定时不向其他地址或通道重复提交（%s）', async (reason) => {
+    withConfig({ proxyMaxChannelAttempts: 2 });
+    siteApiEndpointRows = [1, 2].map(id => ({
+      id, siteId: 44, url: `https://video-${id}.example.com`, enabled: true, sortOrder: id,
+    }));
+    shouldRetryProxyRequestMock.mockReturnValue(true);
+    selectNextChannelMock.mockImplementation(() => ({
+      ...selectChannelMock(), channel: { id: 12, routeId: 22 },
+    }));
+    fetchMock.mockImplementation(async () => {
+      if (reason === '断开连接') throw new Error('connection reset');
+      if (reason === '服务端错误') return new Response('unconfirmed', { status: 502 });
+      if (reason === '回执正文中断') return new Response(new ReadableStream({
+        start(controller) { controller.error(new Error('interrupted')); },
+      }));
+      return Response.json({ id: 'upstream-task', status: 'queued' });
+    });
+    saveProxyVideoTaskMock.mockRejectedValue(new Error('storage error with private fields'));
+    const response = await app.inject({ method: 'POST', url: '/v1/videos', payload: { model: 'sora-2' } });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(selectNextChannelMock).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(502);
+    expect(response.body).not.toContain('private fields');
+    expect(JSON.stringify(recordFailureMock.mock.calls)).not.toContain('private fields');
+    expect(saveProxyVideoTaskMock).toHaveBeenCalledTimes(reason === '映射保存失败' ? 1 : 0);
+  });
+
+  it('视频创建被明确限流时仍可换通道，只保存已受理的任务', async () => {
+    withConfig({ proxyMaxChannelAttempts: 2 });
+    shouldRetryProxyRequestMock.mockReturnValue(true);
+    selectNextChannelMock.mockReturnValue({ ...selectChannelMock(), channel: { id: 12, routeId: 22 } });
+    fetchMock.mockResolvedValueOnce(new Response('rate limit', { status: 429 }))
+      .mockResolvedValueOnce(Response.json({ id: 'accepted' }));
+    saveProxyVideoTaskMock.mockResolvedValueOnce({ publicId: 'public' });
+    const response = await app.inject({ method: 'POST', url: '/v1/videos', payload: { model: 'sora-2' } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(saveProxyVideoTaskMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelId: 12, upstreamVideoId: 'accepted' }));
+    expect(response.json()).toEqual({ id: 'public' });
+  });
+
   it('accepts multipart video create requests', async () => {
     saveProxyVideoTaskMock.mockResolvedValue({
       publicId: 'vid_local_456',
@@ -279,7 +320,8 @@ describe('/v1/videos routes', () => {
     }));
   });
 
-  it('resolves local video ids back to the upstream task on GET', async () => {
+  it.each([false, true])('查询视频任务始终返回本地 ID（保存快照失败 %s）', async (failSnapshot) => {
+    if (failSnapshot) refreshProxyVideoTaskSnapshotMock.mockRejectedValueOnce(new Error('snapshot failed'));
     resolveProxyVideoTaskSiteMock.mockResolvedValue(null);
     getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'vid_local_123',
@@ -448,7 +490,25 @@ describe('/v1/videos routes', () => {
     expect(deleteProxyVideoTaskByPublicIdForOwnerMock).toHaveBeenCalledWith('vid_local_123', TEST_OWNER);
   });
 
-  it('preserves retryable upstream failures after mapped DELETE retries exhaust', async () => {
+  it.each(['断开连接', '上游错误'])('删除任务结果不确定时保留映射，避免重复删除（%s）', async (reason) => {
+    shouldRetryProxyRequestMock.mockReturnValue(true);
+    siteApiEndpointRows = [1, 2].map(id => ({
+      id, siteId: 44, url: `https://video-${id}.example.com`, enabled: true, sortOrder: id,
+    }));
+    resolveProxyVideoTaskSiteMock.mockResolvedValue(selectChannelMock().site);
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
+      publicId: 'local', upstreamVideoId: 'upstream', siteUrl: 'https://video.example.com', tokenValue: 'demo', accountId: 33,
+    });
+    if (reason === '断开连接') fetchMock.mockRejectedValue(new Error('connection reset'));
+    else fetchMock.mockImplementation(() => new Response('unknown', { status: 502 }));
+
+    const response = await app.inject({ method: 'DELETE', url: '/v1/videos/local' });
+    expect(response.statusCode).toBe(502);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(deleteProxyVideoTaskByPublicIdForOwnerMock).not.toHaveBeenCalled();
+  });
+
+  it('preserves the upstream failure after a mapped DELETE', async () => {
     shouldRetryProxyRequestMock.mockReturnValue(true);
     siteApiEndpointRows = [
       {

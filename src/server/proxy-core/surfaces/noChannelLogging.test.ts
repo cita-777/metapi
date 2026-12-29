@@ -419,7 +419,10 @@ describe('无可用通道的代理请求日志记录', () => {
     mocks.selectChannel.mockResolvedValueOnce(selected);
     mocks.selectNextChannel.mockResolvedValue(null);
     mocks.resolveUpstreamEndpointCandidates.mockResolvedValue([entry.endpointCandidate]);
-    fetchMock.mockResolvedValueOnce(new Response('upstream gateway error', { status: 502 }));
+    // 视频创建只有明确拒绝时才能切换通道，网关错误无法确认是否已受理。
+    fetchMock.mockResolvedValueOnce(entry.scope === 'videos'
+      ? new Response('rate limit', { status: 429 })
+      : new Response('upstream gateway error', { status: 502 }));
 
     const response = await app.inject({
       method: 'POST',

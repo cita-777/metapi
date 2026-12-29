@@ -1,41 +1,16 @@
 import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
-import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { fetch } from 'undici';
-import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
-import { isTokenExpiredError } from '../../services/alertRules.js';
-import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
-import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy } from '../../services/downstreamPolicyService.js';
-import { withSiteProxyRequestInit, withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
-import { getProxyUrlFromExtraConfig } from '../../services/accountExtraConfig.js';
-import { cloneFormDataWithOverrides, ensureMultipartBufferParser, parseMultipartFormData } from '../../services/multipart.js';
-import { buildUpstreamUrl } from '../../proxy-core/orchestration/upstreamRequest.js';
-import { detectDownstreamClientContext } from '../../proxy-core/downstreamClientContext.js';
-import { getProxyAuthContext, getProxyResourceOwner } from '../../middleware/auth.js';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { asRecord, parseJsonSafe } from '../../shared/values.js';
+import { ensureMultipartBufferParser, readMediaRequest } from '../../services/multipart.js';
+import { requestMappedVideoTaskUpstream } from '../../proxy-core/surfaces/videoTasks.js';
+import { handleDirectRequest } from '../../proxy-core/surfaces/directSurface.js';
+import { getProxyResourceOwner } from '../../middleware/auth.js';
 import {
   deleteProxyVideoTaskByPublicIdForOwner,
   getProxyVideoTaskByPublicIdForOwner,
   refreshProxyVideoTaskSnapshot,
-  resolveProxyVideoTaskSite,
-  saveProxyVideoTask,
-  type ProxyVideoTaskRecord,
 } from '../../services/proxyVideoTaskStore.js';
-import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
-import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog } from '../../proxy-core/surfaces/sharedSurface.js';
-import {
-  buildForcedChannelUnavailableMessage,
-  canRetryChannelSelection,
-  getTesterForcedChannelId,
-  selectProxyChannelForAttempt,
-} from '../../proxy-core/channelSelection.js';
-import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
-
-function rewriteVideoResponsePublicId(payload: unknown, publicId: string): unknown {
-  if (!payload || typeof payload !== 'object') return payload;
-  return {
-    ...(payload as Record<string, unknown>),
-    id: publicId,
-  };
-}
+import { SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 
 function sendMissingProxyAuthContext(reply: FastifyReply) {
   return reply.code(401).send({
@@ -57,180 +32,13 @@ export async function videosProxyRoute(app: FastifyInstance) {
     const owner = getProxyResourceOwner(request);
     if (!owner) return sendMissingProxyAuthContext(reply);
 
-    const multipartForm = await parseMultipartFormData(request);
-    const jsonBody = (!multipartForm && request.body && typeof request.body === 'object')
-      ? request.body as Record<string, unknown>
-      : null;
-    const requestedModel = typeof multipartForm?.get('model') === 'string'
-      ? String(multipartForm.get('model')).trim()
-      : (typeof jsonBody?.model === 'string' ? jsonBody.model.trim() : '');
-
-    if (!requestedModel) {
-      return reply.code(400).send({
-        error: { message: 'model is required', type: 'invalid_request_error' },
-      });
+    const media = await readMediaRequest(request);
+    if (!media.requestedModel) {
+      return reply.code(400).send({ error: { message: 'model is required', type: 'invalid_request_error' } });
     }
-    if (!await ensureModelAllowedForDownstreamKey(request, reply, requestedModel)) return;
-
-    const downstreamPolicy = getDownstreamRoutingPolicy(request);
-    const forcedChannelId = getTesterForcedChannelId({
-      headers: request.headers as Record<string, unknown>,
-      clientIp: request.ip,
+    return handleDirectRequest(request, reply, {
+      surface: 'videos', requestStartedAtMs, owner, ...media,
     });
-    const downstreamApiKeyId = getProxyAuthContext(request)?.keyId ?? null;
-    const downstreamPath = '/v1/videos';
-    const clientContext = detectDownstreamClientContext({
-      downstreamPath,
-      headers: request.headers as Record<string, unknown>,
-      body: jsonBody || Object.fromEntries(multipartForm?.entries?.() || []),
-    });
-    const excludeChannelIds: number[] = [];
-    let retryCount = 0;
-
-    while (retryCount <= getProxyMaxChannelRetries()) {
-      const selected = await selectProxyChannelForAttempt({
-        requestedModel,
-        downstreamPolicy,
-        excludeChannelIds,
-        retryCount,
-        forcedChannelId,
-      });
-
-      if (!selected) {
-        const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
-        await writeNoChannelProxyLog({
-          warningScope: 'videos',
-          modelRequested: requestedModel,
-          downstreamPath,
-          errorMessage: noChannelMessage,
-          retryCount,
-          // 视频的失败尝试只更新通道状态，不写日志。
-          unloggedAttempts: retryCount,
-          requestStartedAtMs,
-          isStream: false,
-          clientContext,
-          downstreamApiKeyId,
-        });
-        await reportProxyAllFailed({
-          model: requestedModel,
-          reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
-        });
-        return reply.code(503).send({
-          error: { message: noChannelMessage, type: 'server_error' },
-        });
-      }
-
-      excludeChannelIds.push(selected.channel.id);
-      const upstreamModel = selected.actualModel || requestedModel;
-      const startTime = Date.now();
-      const attempt = {
-        surface: 'videos' as const,
-        request,
-        selected,
-        requestedModel,
-        modelName: upstreamModel,
-        requestStartedAtMs: startTime, retryCount,
-      };
-
-      try {
-        const { upstream, text, baseUrl } = await runWithSiteApiEndpointPool(selected.site, async (target) => {
-          const targetUrl = buildUpstreamUrl(target.baseUrl, '/v1/videos');
-          const accountProxy = getProxyUrlFromExtraConfig(selected.account.extraConfig);
-          const requestInit = multipartForm
-            ? withSiteRecordProxyRequestInit(selected.site, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${selected.tokenValue}`,
-              },
-              body: cloneFormDataWithOverrides(multipartForm, {
-                model: upstreamModel,
-              }) as any,
-            }, accountProxy)
-            : withSiteRecordProxyRequestInit(selected.site, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${selected.tokenValue}`,
-              },
-              body: JSON.stringify({
-                ...(jsonBody || {}),
-                model: upstreamModel,
-              }),
-            }, accountProxy);
-          const response = await fetch(targetUrl, requestInit);
-          const responseText = await readRuntimeResponseText(response, { strict: true });
-          if (!response.ok) {
-            throw new SiteApiEndpointRequestError(responseText || 'unknown error', {
-              status: response.status,
-              rawErrText: responseText || null,
-            });
-          }
-          return {
-            baseUrl: target.baseUrl,
-            upstream: response,
-            text: responseText,
-          };
-        });
-
-        let data: any = {};
-        try { data = JSON.parse(text); } catch { data = {}; }
-        const upstreamVideoId = typeof data?.id === 'string' ? data.id.trim() : '';
-        if (!upstreamVideoId) {
-          return reply.code(502).send({
-            error: { message: 'Upstream video response did not include id', type: 'upstream_error' },
-          });
-        }
-
-        const mapping = await saveProxyVideoTask({
-          ...owner,
-          upstreamVideoId,
-          siteUrl: baseUrl,
-          tokenValue: selected.tokenValue,
-          requestedModel,
-          actualModel: upstreamModel,
-          channelId: typeof selected.channel.id === 'number' ? selected.channel.id : null,
-          accountId: typeof selected.account.id === 'number' ? selected.account.id : null,
-          statusSnapshot: data,
-          upstreamResponseMeta: {
-            contentType: upstream.headers.get('content-type') || 'application/json',
-          },
-          lastUpstreamStatus: upstream.status,
-        });
-
-        const latency = Date.now() - startTime;
-        await recordProxyAttemptSuccess({ ...attempt, httpStatus: upstream.status, latencyMs: latency });
-        return reply.code(upstream.status).send(rewriteVideoResponsePublicId(data, mapping.publicId));
-      } catch (error: any) {
-        const status = error instanceof SiteApiEndpointRequestError ? (error.status || 0) : 0;
-        const errorText = error?.message || 'network failure';
-        await recordProxyAttemptFailure({
-          ...attempt, httpStatus: status, errorText,
-        });
-        if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
-          await reportTokenExpired({
-            accountId: selected.account.id,
-            expectedIdentityRevision: selected.account.identityRevision,
-            username: selected.account.username,
-            siteName: selected.site.name,
-            detail: `HTTP ${status}`,
-          });
-        }
-        if ((status > 0 ? shouldRetryProxyRequest(status, errorText) : true) && canRetryChannelSelection(retryCount, forcedChannelId)) {
-          retryCount += 1;
-          continue;
-        }
-        await reportProxyAllFailed({
-          model: requestedModel,
-          reason: errorText || 'network failure',
-        });
-        return reply.code(status || 502).send({
-          error: {
-            message: status > 0 ? errorText : `Upstream error: ${errorText}`,
-            type: 'upstream_error',
-          },
-        });
-      }
-    }
   });
 
   async function handleVideoTask(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
@@ -246,11 +54,11 @@ export async function videosProxyRoute(app: FastifyInstance) {
     }
 
     const method = request.method === 'DELETE' ? 'DELETE' : 'GET';
-    let upstream: Awaited<ReturnType<typeof fetch>>;
+    let upstream;
     try {
       ({ upstream } = await requestMappedVideoTaskUpstream(mapping, method));
     } catch (error) {
-      if (isSiteApiEndpointFailure(error)) {
+      if (error instanceof SiteApiEndpointRequestError) {
         return sendVideoTaskEndpointFailure(reply, error);
       }
       throw error;
@@ -269,79 +77,31 @@ export async function videosProxyRoute(app: FastifyInstance) {
     }
 
     const text = await readRuntimeResponseText(upstream, { strict: true });
-    try {
-      const data = JSON.parse(text);
-      await refreshProxyVideoTaskSnapshot(mapping.publicId, owner, {
-        statusSnapshot: data,
-        upstreamResponseMeta: {
-          contentType: upstream.headers.get('content-type') || 'application/json',
-        },
-        lastUpstreamStatus: upstream.status,
-      });
-      return reply.code(upstream.status).send(rewriteVideoResponsePublicId(data, mapping.publicId));
-    } catch {
+    const data = asRecord(parseJsonSafe(text));
+    if (!data) {
       return reply.code(upstream.status).type(upstream.headers.get('content-type') || 'application/json').send(text);
     }
+    try {
+      await refreshProxyVideoTaskSnapshot(mapping.publicId, owner, {
+        statusSnapshot: data,
+        upstreamResponseMeta: { contentType: upstream.headers.get('content-type') || 'application/json' },
+        lastUpstreamStatus: upstream.status,
+      });
+    } catch {
+      // 快照不影响已获取的状态，响应始终使用本地任务 ID。
+      console.warn('[proxy/videos] failed to update task snapshot');
+    }
+    return reply.code(upstream.status).send({ ...data, id: mapping.publicId });
   }
 
   app.get('/v1/videos/:id', handleVideoTask);
   app.delete('/v1/videos/:id', handleVideoTask);
 }
 
-async function requestMappedVideoTaskUpstream(
-  mapping: ProxyVideoTaskRecord,
-  method: 'GET' | 'DELETE',
-): Promise<{ upstream: Awaited<ReturnType<typeof fetch>> }> {
-  const buildRequest = async (baseUrl: string) => {
-    const targetUrl = buildUpstreamUrl(baseUrl, `/v1/videos/${encodeURIComponent(mapping.upstreamVideoId)}`);
-    const upstream = await fetch(targetUrl, await withSiteProxyRequestInit(targetUrl, {
-      method,
-      headers: {
-        Authorization: `Bearer ${mapping.tokenValue}`,
-      },
-    }));
-    if (!upstream.ok) {
-      const errorText = await readRuntimeResponseText(upstream.clone(), { strict: true }).catch(() => '');
-      if (shouldRetryProxyRequest(upstream.status, errorText || `HTTP ${upstream.status}`)) {
-        await upstream.body?.cancel().catch(() => undefined);
-        throw new SiteApiEndpointRequestError(errorText || `HTTP ${upstream.status}`, {
-          status: upstream.status,
-          rawErrText: errorText || null,
-        });
-      }
-    }
-    return { upstream };
-  };
-
-  const site = await resolveProxyVideoTaskSite(mapping.accountId);
-  if (site) {
-    return runWithSiteApiEndpointPool(site, (target) => buildRequest(target.baseUrl));
-  }
-
-  return buildRequest(mapping.siteUrl);
-}
-
-function isSiteApiEndpointFailure(error: unknown): error is SiteApiEndpointRequestError {
-  return error instanceof SiteApiEndpointRequestError
-    || (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'SiteApiEndpointRequestError');
-}
-
-function sendVideoTaskEndpointFailure(
-  reply: FastifyReply,
-  error: { status?: number | null; rawErrText?: string | null; message?: string | null },
-) {
-  const status = typeof error.status === 'number' && error.status > 0 ? error.status : 502;
-  const rawText = (typeof error.rawErrText === 'string' && error.rawErrText.trim())
-    ? error.rawErrText
-    : (typeof error.message === 'string' ? error.message.trim() : '');
-  if (!rawText) {
-    return reply.code(status).send({
-      error: { message: 'Upstream request failed', type: 'upstream_error' },
-    });
-  }
-  try {
-    return reply.code(status).send(JSON.parse(rawText));
-  } catch {
-    return reply.code(status).type('text/plain').send(rawText);
-  }
+function sendVideoTaskEndpointFailure(reply: FastifyReply, error: SiteApiEndpointRequestError) {
+  const status = error.status || 502;
+  const text = error.rawErrText || error.message;
+  if (!text) return reply.code(status).send({ error: { message: 'Upstream request failed', type: 'upstream_error' } });
+  const data = parseJsonSafe(text);
+  return data === null ? reply.code(status).type('text/plain').send(text) : reply.code(status).send(data);
 }
