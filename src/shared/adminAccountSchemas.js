@@ -58,8 +58,9 @@ function hasBasicCredential(value) {
 }
 function hasCredentialValue(value) {
   if (credentialPrefix.test(value) || hasBasicCredential(value)) return true;
-  // Bearer 没有固定编码。带分隔符时只放行完整的签到页名称，不能只匹配前缀。
-  for (const [, word] of value.matchAll(/(?:\b|_)bearer[-_/]([\w.~-]+)/gi)) {
+  // 用前瞻保留分隔符和后续单词，让 bearer_bearer/... 中的第二个标记也能匹配。
+  for (const [, word] of value.matchAll(/(?:\b|_)bearer(?=[-_/]([\w.~-]+))/gi)) {
+    // Bearer 没有固定编码。带分隔符时只放行完整的签到页名称，不能只匹配前缀。
     if (checkinPageName.test(word)) continue;
     if (!/^[A-Z]?[a-z]{1,15}$/.test(word) || credentialName.test(word)) return true;
   }
