@@ -1,10 +1,12 @@
+import { logValues, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
-import Fastify, { type FastifyInstance } from 'fastify';
-import { createServer, type Server } from 'node:http';
-import { AddressInfo } from 'node:net';
+import { fetchMock, jsonRecords, postedJson } from '../../test-fixtures/undiciMock.js';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { z } from 'zod';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { config } from '../../config.js';
@@ -28,20 +30,12 @@ const consumeManagedKeyRequestMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage, upstreamUsagePresent }: any) => ({
-  ...usage,
-  usageSource: upstreamUsagePresent ? 'upstream' : 'unknown',
-  estimatedCostFromQuota: 0,
-  recoveredFromSelfLog: false,
-}));
+type Schema = typeof import('../../db/index.js').schema;
+type DebugRow = Schema['proxyDebugTraces']['$inferInsert'] | Schema['proxyDebugAttempts']['$inferInsert'];
+const debugValues = vi.fn((_row: DebugRow) => ({ run: () => ({ lastInsertRowid: 1 }) }));
+const proxyLogs = vi.hoisted(() => ({}));
 const trackedClientSockets = new Set<WebSocket>();
 let siteApiEndpointRows: Array<Record<string, unknown>> = [];
-const logValues = vi.fn((_: { errorMessage: string; requestBodyJson?: string | null }) => ({
-  run: () => ({ lastInsertRowid: 1 }),
-}));
-const dbInsertMock = vi.fn((_arg?: any) => ({
-  values: logValues,
-}));
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -84,21 +78,10 @@ vi.mock('../../services/alertRules.js', () => ({
   isTokenExpiredError: () => false,
 }));
 
-vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: async () => 0,
-  buildProxyBillingDetails: async () => null,
-  fetchModelPricingCatalog: async () => null,
-  getCachedModelEndpointTypes: () => undefined,
-}));
-
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
   shouldRetryProxyRequest: () => false,
   shouldAbortSameSiteEndpointFallback: () => false,
   RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
-}));
-
-vi.mock('../../services/proxyUsageFallbackService.js', () => ({
-  resolveProxyUsageWithSelfLogFallback: (arg: any) => resolveProxyUsageWithSelfLogFallbackMock(arg),
 }));
 
 vi.mock('../../services/oauth/quota.js', () => ({
@@ -108,7 +91,7 @@ vi.mock('../../services/oauth/quota.js', () => ({
 
 vi.mock('../../db/index.js', () => ({
   db: {
-    insert: (arg: any) => dbInsertMock(arg),
+    insert: (table: unknown) => ({ values: table === proxyLogs ? logValues : debugValues }),
     delete: () => ({ where: () => ({ run: () => ({ changes: 0 }) }) }),
     select: () => ({
       from: () => ({
@@ -128,7 +111,7 @@ vi.mock('../../db/index.js', () => ({
     }),
   },
   schema: {
-    proxyLogs: {},
+    proxyLogs,
     proxyDebugTraces: { id: {}, createdAt: {} },
     proxyDebugAttempts: {},
     siteApiEndpoints: {
@@ -211,63 +194,59 @@ function waitForSocketClose(socket: WebSocket) {
 }
 
 function waitForSocketUpgrade(socket: WebSocket) {
-  return new Promise<{ headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
-    socket.once('upgrade', (response) => resolve({ headers: response.headers as Record<string, string | string[] | undefined> }));
+  return new Promise<{ headers: IncomingHttpHeaders }>((resolve, reject) => {
+    socket.once('upgrade', (response) => resolve({ headers: response.headers }));
     socket.once('error', reject);
   });
 }
 
-function waitForSocketMessages(socket: WebSocket, count: number, timeoutMs = 1000) {
-  return new Promise<any[]>((resolve, reject) => {
-    const messages: any[] = [];
-    const timeout = setTimeout(() => {
-      socket.off('message', onMessage);
-      socket.off('error', onError);
-      reject(new Error(`Timed out waiting for ${count} websocket messages`));
-    }, timeoutMs);
-    const onMessage = (payload: WebSocket.RawData) => {
-      messages.push(JSON.parse(String(payload)));
-      if (messages.length >= count) {
-        clearTimeout(timeout);
-        socket.off('message', onMessage);
-        socket.off('error', onError);
-        resolve(messages);
-      }
-    };
-    const onError = (error: Error) => {
-      clearTimeout(timeout);
-      socket.off('message', onMessage);
-      reject(error);
-    };
-    socket.on('message', onMessage);
-    socket.once('error', onError);
-  });
+function upstreamUrl(server: WebSocketServer | Server) {
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  return `http://127.0.0.1:${address.port}/backend-api/codex`;
 }
 
-function waitForSocketMessageMatching(
-  socket: WebSocket,
-  predicate: (message: any) => boolean,
-  timeoutMs = 1000,
-) {
-  return new Promise<any>((resolve, reject) => {
+const messageBody = z.record(z.string(), z.unknown());
+const frameSchema = z.looseObject({
+  type: z.string(),
+  response: messageBody.optional(),
+});
+type Frame = z.infer<typeof frameSchema>;
+
+async function waitForSocketMessageMatching(socket: WebSocket, predicate: (message: Frame) => boolean, timeoutMs = 1000) {
+  const [message] = await waitForSocketMessages(socket, 1, timeoutMs, predicate);
+  return message;
+}
+
+function waitForSocketMessages(socket: WebSocket, count: number, timeoutMs = 1000, match?: (message: Frame) => boolean) {
+  return new Promise<Frame[]>((resolve, reject) => {
+    const messages: Frame[] = [];
     const timeout = setTimeout(() => {
-      socket.off('message', onMessage);
-      socket.off('error', onError);
-      reject(new Error('Timed out waiting for matching websocket message'));
+      const expected = match ? 'matching websocket message' : `${count} websocket messages`;
+      onError(new Error(`Timed out waiting for ${expected}`));
     }, timeoutMs);
-    const onMessage = (payload: WebSocket.RawData) => {
-      const message = JSON.parse(String(payload));
-      if (!predicate(message)) return;
+    function cleanup() {
       clearTimeout(timeout);
       socket.off('message', onMessage);
       socket.off('error', onError);
-      resolve(message);
-    };
-    const onError = (error: Error) => {
-      clearTimeout(timeout);
-      socket.off('message', onMessage);
+    }
+    function onError(error: unknown) {
+      cleanup();
       reject(error);
-    };
+    }
+    function onMessage(payload: WebSocket.RawData) {
+      try {
+        const message = frameSchema.parse(JSON.parse(String(payload)));
+        if (match && !match(message)) return;
+        messages.push(message);
+        if (messages.length === count) {
+          cleanup();
+          resolve(messages);
+        }
+      } catch (error) {
+        onError(error);
+      }
+    }
     socket.on('message', onMessage);
     socket.once('error', onError);
   });
@@ -326,16 +305,16 @@ describe('responses websocket transport', () => {
     const { responsesProxyRoute } = await import('./responses.js');
     const { proxyAuthMiddleware } = await import('../../middleware/auth.js');
     app = Fastify();
-    app.get('/v1/auth-check', { onRequest: proxyAuthMiddleware }, async () => ({ ok: true }));
+    const authenticate = (request: FastifyRequest, reply: FastifyReply) => proxyAuthMiddleware(request, reply);
+    app.get('/v1/auth-check', { onRequest: authenticate }, async () => ({ ok: true }));
     await app.register(async (proxy) => {
-      proxy.addHook('onRequest', proxyAuthMiddleware);
+      proxy.addHook('onRequest', authenticate);
       await proxy.register(responsesProxyRoute);
     });
-    await app.listen({ port: 0, host: '127.0.0.1' });
-    const address = app.server.address() as AddressInfo;
-    baseUrl = `ws://127.0.0.1:${address.port}`;
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    baseUrl = address.replace(/^http:/, 'ws:');
 
-    upstreamServer = new WebSocketServer({ port: 0 });
+    upstreamServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
     upstreamSockets = new Set();
     upstreamServer.on('connection', (socket, request) => {
       upstreamSockets.add(socket);
@@ -348,14 +327,13 @@ describe('responses websocket transport', () => {
           .map(([key, value]) => [key, Array.isArray(value) ? value[0] || '' : value || '']),
       );
       socket.on('message', (payload) => {
-        const parsed = JSON.parse(String(payload)) as Record<string, unknown>;
+        const parsed = messageBody.parse(JSON.parse(String(payload)));
         upstreamRequests.push(parsed);
         upstreamMessageHandler(socket, parsed, upstreamRequests.length);
       });
     });
-    await new Promise<void>((resolve) => upstreamServer.once('listening', () => resolve()));
-    const upstreamAddress = upstreamServer.address() as AddressInfo;
-    upstreamSiteUrl = `http://127.0.0.1:${upstreamAddress.port}/backend-api/codex`;
+    await once(upstreamServer, 'listening');
+    upstreamSiteUrl = upstreamUrl(upstreamServer);
 
     rejectedUpgradeServer = createServer();
     rejectedUpgradeServer.on('upgrade', (_request, socket) => {
@@ -370,9 +348,9 @@ describe('responses websocket transport', () => {
       );
       socket.destroy();
     });
-    await new Promise<void>((resolve) => rejectedUpgradeServer.listen(0, '127.0.0.1', () => resolve()));
-    const rejectedAddress = rejectedUpgradeServer.address() as AddressInfo;
-    rejectedUpgradeSiteUrl = `http://127.0.0.1:${rejectedAddress.port}/backend-api/codex`;
+    rejectedUpgradeServer.listen(0, '127.0.0.1');
+    await once(rejectedUpgradeServer, 'listening');
+    rejectedUpgradeSiteUrl = upstreamUrl(rejectedUpgradeServer);
   });
 
   beforeEach(() => {
@@ -385,14 +363,12 @@ describe('responses websocket transport', () => {
     recordSuccessMock.mockReset();
     recordFailureMock.mockReset();
     endpointUpdate.mockClear();
+    debugValues.mockClear();
     authorizeDownstreamTokenMock.mockReset();
     consumeManagedKeyRequestMock.mockReset();
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
-    resolveProxyUsageWithSelfLogFallbackMock.mockClear();
-    dbInsertMock.mockClear();
-    logValues.mockClear();
     siteApiEndpointRows = [];
 
     const selectedChannel = createSelectedChannel();
@@ -616,7 +592,7 @@ describe('responses websocket transport', () => {
       'response.output_text.delta',
       'response.completed',
     ]);
-    expect(messages[3]?.response?.output?.[0]?.content?.[0]?.text).toBe('pong');
+    expect(messages[3]).toHaveProperty('response.output.0.content.0.text', 'pong');
     expect(fetchMock).toHaveBeenCalledTimes(0);
     expect(upstreamConnectionCount).toBe(1);
   });
@@ -1062,7 +1038,7 @@ describe('responses websocket transport', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
     expect(logValues).toHaveBeenCalledWith(expect.objectContaining({ channelId, accountId, totalTokens: 2 }));
-    expect(parseProxyLogMetadata(logValues.mock.calls[0][0].errorMessage).protocol).toMatchObject({
+    expect(parseProxyLogMetadata(logValues.mock.calls[0][0].errorMessage ?? '').protocol).toMatchObject({
       downstreamTransport: 'websocket', upstreamTransport: 'sse', dispatchCount, retryReasons,
     });
     expect(recordSuccessMock).toHaveBeenCalledTimes(1);
@@ -1136,7 +1112,7 @@ describe('responses websocket transport', () => {
     ]);
     expect(messages.some((message) => message?.type === 'error')).toBe(false);
     const terminalMessage = messages[1];
-    expect(terminalMessage?.response?.incomplete_details?.reason).toBe('max_output_tokens');
+    expect(terminalMessage).toHaveProperty('response.incomplete_details.reason', 'max_output_tokens');
   });
 
   it('falls back to the HTTP responses executor when the upstream codex websocket upgrade returns 401', async () => {
@@ -1291,8 +1267,7 @@ describe('responses websocket transport', () => {
 
     expect(firstMessage?.type).toBe('response.completed');
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
+    const secondBody = postedJson(1).body;
     expect(secondBody.previous_response_id).toBe('resp_http_fallback_1');
     expect(secondBody.input).toEqual([
       {
@@ -1366,16 +1341,16 @@ describe('responses websocket transport', () => {
 
     expect(firstMessage?.type).toBe('response.incomplete');
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
-    expect(secondBody.input).toHaveLength(2);
-    expect(secondBody.input[0]).toMatchObject({
+    const secondBody = postedJson(1).body;
+    const inputItems = jsonRecords.parse(secondBody.input);
+    expect(inputItems).toHaveLength(2);
+    expect(inputItems[0]).toMatchObject({
       type: 'message',
       role: 'assistant',
       status: 'incomplete',
       content: [{ type: 'output_text', text: 'carry me' }],
     });
-    expect(secondBody.input[1]).toEqual({
+    expect(inputItems[1]).toEqual({
       type: 'message',
       role: 'user',
       content: [{ type: 'input_text', text: 'continue' }],
@@ -1453,25 +1428,25 @@ describe('responses websocket transport', () => {
     socket.close();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
+    const secondBody = postedJson(1).body;
     expect(secondBody.previous_response_id).toBeUndefined();
     expect(secondBody.model).toBe('gpt-4.1');
     expect(secondBody.instructions).toBe('be helpful');
-    expect(secondBody.input).toHaveLength(3);
-    expect(secondBody.input[0]).toEqual({
+    const inputItems = jsonRecords.parse(secondBody.input);
+    expect(inputItems).toHaveLength(3);
+    expect(inputItems[0]).toEqual({
       id: 'msg_user_1',
       type: 'message',
       role: 'user',
       content: [{ type: 'input_text', text: 'call the tool' }],
     });
-    expect(secondBody.input[1]).toMatchObject({
+    expect(inputItems[1]).toMatchObject({
       type: 'message',
       role: 'assistant',
       status: 'incomplete',
       content: [{ type: 'output_text', text: 'partial tool call' }],
     });
-    expect(secondBody.input[2]).toEqual({
+    expect(inputItems[2]).toEqual({
       id: 'tool_out_1',
       type: 'function_call_output',
       call_id: 'call_1',
@@ -1628,35 +1603,34 @@ describe('responses websocket transport', () => {
     socket.close();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, firstOptions] = fetchMock.mock.calls[0] as [string, RequestInit];
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const firstBody = JSON.parse(String(firstOptions.body));
-    const secondBody = JSON.parse(String(secondOptions.body));
+    const firstBody = postedJson().body;
+    const secondBody = postedJson(1).body;
 
     expect(firstBody.input).toHaveLength(1);
     expect(secondBody.previous_response_id).toBeUndefined();
     expect(secondBody.model).toBe('gpt-4.1');
     expect(secondBody.instructions).toBe('be helpful');
-    expect(secondBody.input).toHaveLength(4);
-    expect(secondBody.input[0]).toEqual({
+    const inputItems = jsonRecords.parse(secondBody.input);
+    expect(inputItems).toHaveLength(4);
+    expect(inputItems[0]).toEqual({
       id: 'msg_user_1',
       type: 'message',
       role: 'user',
       content: [{ type: 'input_text', text: 'call the tool' }],
     });
-    expect(secondBody.input[1]).toMatchObject({
+    expect(inputItems[1]).toMatchObject({
       id: 'fc_1',
       type: 'function_call',
       call_id: 'call_1',
     });
-    expect(secondBody.input[2]).toEqual({
+    expect(inputItems[2]).toEqual({
       id: 'msg_1',
       type: 'message',
       role: 'assistant',
       status: 'completed',
       content: [{ type: 'output_text', text: 'call tool' }],
     });
-    expect(secondBody.input[3]).toEqual({
+    expect(inputItems[3]).toEqual({
       id: 'tool_out_1',
       type: 'function_call_output',
       call_id: 'call_1',
@@ -1697,8 +1671,7 @@ describe('responses websocket transport', () => {
     await responsePromise;
     socket.close();
 
-    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    const forwardedBody = JSON.parse(String(options.body));
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.service_tier).toBeUndefined();
     config.openAiServiceTierRules = undefined;
   });
@@ -1732,7 +1705,7 @@ describe('responses websocket transport', () => {
     socket.close();
 
     expect(message.status).toBe(400);
-    expect(message.error.message).toContain('service_tier');
+    expect(message).toHaveProperty('error.message', expect.stringContaining('service_tier'));
     expect(fetchMock).not.toHaveBeenCalled();
     config.openAiServiceTierRules = undefined;
   });
@@ -1804,16 +1777,16 @@ describe('responses websocket transport', () => {
     socket.close();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
+    const secondBody = postedJson(1).body;
 
-    expect(secondBody.input).toHaveLength(4);
-    expect(secondBody.input[1]).toMatchObject({
+    const inputItems = jsonRecords.parse(secondBody.input);
+    expect(inputItems).toHaveLength(4);
+    expect(inputItems[1]).toMatchObject({
       id: 'fc_1',
       type: 'function_call',
       call_id: 'call_1',
     });
-    expect(secondBody.input[2]).toEqual({
+    expect(inputItems[2]).toEqual({
       id: 'msg_1',
       type: 'message',
       role: 'assistant',
@@ -1903,28 +1876,28 @@ describe('responses websocket transport', () => {
         id: 'resp_ws_2',
       },
     });
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
-    expect(secondBody.input).toHaveLength(4);
-    expect(secondBody.input[0]).toEqual({
+    const secondBody = postedJson(1).body;
+    const inputItems = jsonRecords.parse(secondBody.input);
+    expect(inputItems).toHaveLength(4);
+    expect(inputItems[0]).toEqual({
       id: 'msg_user_1',
       type: 'message',
       role: 'user',
       content: [{ type: 'input_text', text: 'call the tool' }],
     });
-    expect(secondBody.input[1]).toMatchObject({
+    expect(inputItems[1]).toMatchObject({
       id: 'fc_1',
       type: 'function_call',
       call_id: 'call_1',
     });
-    expect(secondBody.input[2]).toEqual({
+    expect(inputItems[2]).toEqual({
       id: 'msg_1',
       type: 'message',
       role: 'assistant',
       status: 'completed',
       content: [{ type: 'output_text', text: 'call tool' }],
     });
-    expect(secondBody.input[3]).toEqual({
+    expect(inputItems[3]).toEqual({
       id: 'tool_out_1',
       type: 'function_call_output',
       call_id: 'call_1',
@@ -1983,7 +1956,9 @@ describe('responses websocket transport', () => {
       });
       expect(terminal.type).toBe(status === 'error' ? 'error' : event.type);
       expect(upstreamRequests.length + fetchMock.mock.calls.length).toBe(index);
-      return http ? JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1].body)) : upstreamRequests.at(-1);
+      const request = http ? postedJson(-1).body : upstreamRequests.at(-1);
+      assert(request);
+      return request;
     }
 
     it.each([
@@ -2045,7 +2020,7 @@ describe('responses websocket transport', () => {
         trace.mockRestore();
         attempt.mockRestore();
       });
-      return () => JSON.stringify([logValues.mock.calls, trace.mock.calls, attempt.mock.calls]);
+      return () => JSON.stringify([logValues.mock.calls, debugValues.mock.calls, trace.mock.calls, attempt.mock.calls]);
     }
 
     it.each(['换通道', 'HTTP'] as const)('终帧输出为空时，%s 仍带上原样交付的思考和正文增量', async (target) => {
@@ -2118,7 +2093,7 @@ describe('responses websocket transport', () => {
           }
           upstreamMessageHandler = (upstream, request) => upstream.send(JSON.stringify(respond(request)));
           fetchMock.mockImplementation(async (_, init) => {
-            const event = respond(JSON.parse(init.body));
+            const event = respond(messageBody.parse(JSON.parse(init.body)));
             return event.type === 'error'
               ? Response.json(event, { status: Number(event.status) })
               : createSseResponse(['data: ' + JSON.stringify(event) + '\n\n', 'data: [DONE]\n\n']);
@@ -2387,7 +2362,7 @@ describe('responses websocket transport', () => {
           ] as const)('最近响应为 resp_ok，显式续接 %s 时%s', async (id, outcome) => {
             await begin(true, false);
             const second = await exchange(path, 11, { previous_response_id: 'resp_base', input: [user('second')] });
-            expect(second.terminal.response.id).toBe('resp_ok');
+            expect(second.terminal).toHaveProperty('response.id', 'resp_ok');
             const body = { previous_response_id: id, input: [user('branch')] };
             const { terminal, sent } = await exchange(path, outcome === '换路' ? 12 : 11, body,
               outcome === '被拒' ? missing : completed, completed);
@@ -2532,7 +2507,7 @@ describe('responses websocket transport', () => {
           selectChannelMock.mockReturnValue(createSelectedChannel({ siteUrl: rejectedUpgradeSiteUrl }));
           const withoutId: unknown[] = [];
           fetchMock.mockImplementation(async (_, init) => {
-            const body = JSON.parse(init.body);
+            const body = messageBody.parse(JSON.parse(init.body));
             if (!body.previous_response_id) withoutId.push(body.input);
             // 第一份完整正文也被拒绝，后续切换兼容请求头时仍要保留前文。
             if (withoutId.length < 2) {
@@ -2611,7 +2586,7 @@ describe('responses websocket transport', () => {
           await begin(false, false);
           await vi.waitFor(() => expect(logValues).toHaveBeenCalledTimes(1));
           logValues.mockClear();
-          resolveProxyUsageWithSelfLogFallbackMock.mockClear();
+          resolveUsage.mockClear();
           recordSuccessMock.mockClear();
           const stickyChannel = bindChannel(originalChannel(upstreamSiteUrl), 99);
           authorizeDownstreamTokenMock.mockResolvedValueOnce({
@@ -2637,8 +2612,8 @@ describe('responses websocket transport', () => {
           expect(logValues).toHaveBeenCalledTimes(1);
           const row = logValues.mock.calls[0][0];
           expect(row).toMatchObject({ status: 'failed', httpStatus: 400, promptTokens: 11, completionTokens: 3, totalTokens: 14 });
-          expect(parseProxyLogMetadata(row.errorMessage).usageSource).toBe('upstream');
-          expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledTimes(1);
+          expect(parseProxyLogMetadata(row.errorMessage ?? '').usageSource).toBe('upstream');
+          expect(resolveUsage).toHaveBeenCalledTimes(1);
           expect(recordManagedKeyCostUsage).toHaveBeenCalledExactlyOnceWith(99, 0.012);
           expect(recordFailureMock).not.toHaveBeenCalled();
           expect(recordSuccessMock).not.toHaveBeenCalled();
@@ -2700,8 +2675,8 @@ describe('responses websocket transport', () => {
               status: 'failed', httpStatus: 400, promptTokens: usage?.input_tokens ?? null,
               completionTokens: usage?.output_tokens ?? null, totalTokens: usage?.total_tokens ?? null,
             });
-            expect(parseProxyLogMetadata(row.errorMessage).usageSource).toBe(usage ? 'upstream' : 'unknown');
-            expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledTimes(usage ? 1 : 0);
+            expect(parseProxyLogMetadata(row.errorMessage ?? '').usageSource).toBe(usage ? 'upstream' : 'unknown');
+            expect(resolveUsage).toHaveBeenCalledTimes(usage ? 1 : 0);
             expect(recordCost).toHaveBeenCalledTimes(usage ? 1 : 0);
             expect(stickyChannel()).toBe(11);
             expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -2738,11 +2713,11 @@ describe('responses websocket transport', () => {
             }, event, completed);
             const restored = mode !== '客户端原文';
             expect(sent.at(-1)?.input).toEqual(restored ? [...prefix, ...input] : input);
-            const rows = logValues.mock.calls.map(([row]) => row).filter((row) => 'requestBodyJson' in row);
+            const rows = debugValues.mock.calls.map(([row]) => row).filter((row) => 'requestBodyJson' in row);
             expect(rows).toHaveLength(2);
-            expect(JSON.parse(rows[0].requestBodyJson!).input).toEqual(input);
+            expect(JSON.parse(z.string().parse(rows[0].requestBodyJson)).input).toEqual(input);
             if (restored) expect(rows[1].requestBodyJson).toBeNull();
-            else expect(JSON.parse(rows[1].requestBodyJson!).input).toEqual(input);
+            else expect(JSON.parse(z.string().parse(rows[1].requestBodyJson)).input).toEqual(input);
             expect(JSON.stringify(rows)).not.toContain('prefix');
           },
         );
@@ -2802,7 +2777,7 @@ describe('responses websocket transport', () => {
             .mockResolvedValueOnce(createSseResponse(['data: ' + JSON.stringify(completed) + '\n\n', 'data: [DONE]\n\n']));
         }
         return () => http
-          ? fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))
+          ? fetchMock.mock.calls.map((_, index) => postedJson(index).body)
           : upstreamRequests.slice(start);
       }
 
@@ -3124,8 +3099,7 @@ describe('responses websocket transport', () => {
         store: false,
       }),
     });
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
+    const secondBody = postedJson(1).body;
     expect(secondBody.previous_response_id).toBeUndefined();
     expect(secondBody.instructions).toBe('be helpful');
     expect(secondBody.stream).toBe(true);
@@ -3212,8 +3186,7 @@ describe('responses websocket transport', () => {
     expect(firstMessage?.type).toBe('response.completed');
     expect(upstreamConnectionCount).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
+    const secondBody = postedJson(1).body;
     expect(secondBody.previous_response_id).toBeUndefined();
     expect(secondBody.input).toEqual([
       {
@@ -3275,8 +3248,7 @@ describe('responses websocket transport', () => {
     socket.close();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    const forwardedBody = JSON.parse(String(options.body));
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.generate).toBeUndefined();
     expect(forwardedBody.previous_response_id).toBeUndefined();
     expect(forwardedBody.model).toBe('gpt-4.1');
@@ -3368,7 +3340,7 @@ describe('responses websocket transport', () => {
       'response.output_text.delta',
       'error',
     ]);
-    expect(messages[2]?.error?.message).toContain('stream closed before response.completed');
+    expect(messages[2]).toHaveProperty('error.message', expect.stringContaining('stream closed before response.completed'));
   });
 
   it('does not append websocket error after an upstream response.incomplete terminal event', async () => {
@@ -3416,7 +3388,7 @@ describe('responses websocket transport', () => {
     socket.close();
 
     expect(message?.type).toBe('response.incomplete');
-    expect(message?.response?.incomplete_details?.reason).toBe('max_output_tokens');
+    expect(message).toHaveProperty('response.incomplete_details.reason', 'max_output_tokens');
   });
 
   it('does not append websocket error after an upstream response.failed terminal event with output', async () => {
@@ -3465,8 +3437,8 @@ describe('responses websocket transport', () => {
     socket.close();
 
     expect(message?.type).toBe('response.failed');
-    expect(message?.response?.error?.message).toBe('tool crashed');
-    expect(message?.response?.output?.[0]?.content?.[0]?.text).toBe('partial before failure');
+    expect(message).toHaveProperty('response.error.message', 'tool crashed');
+    expect(message).toHaveProperty('response.output.0.content.0.text', 'partial before failure');
   });
 
   it('carries forward output from response.incomplete terminal payloads on non-incremental websocket turns', async () => {
@@ -3526,10 +3498,10 @@ describe('responses websocket transport', () => {
       },
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
-    expect(secondBody.input).toHaveLength(1);
-    expect(secondBody.input[0]).toMatchObject({
+    const secondBody = postedJson(1).body;
+    const inputItems = jsonRecords.parse(secondBody.input);
+    expect(inputItems).toHaveLength(1);
+    expect(inputItems[0]).toMatchObject({
       type: 'message',
       role: 'assistant',
       status: 'incomplete',
@@ -3594,15 +3566,15 @@ describe('responses websocket transport', () => {
       },
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
-    const secondBody = JSON.parse(String(secondOptions.body));
-    expect(secondBody.input).toHaveLength(1);
-    expect(secondBody.input[0]).toMatchObject({
+    const secondBody = postedJson(1).body;
+    const inputItems = jsonRecords.parse(secondBody.input);
+    expect(inputItems).toHaveLength(1);
+    expect(inputItems[0]).toMatchObject({
       type: 'message',
       role: 'assistant',
       content: [{ type: 'output_text', text: 'partial failure' }],
     });
-    expect(['failed', 'incomplete']).toContain(secondBody.input[0]?.status);
+    expect(['failed', 'incomplete']).toContain(inputItems[0]?.status);
     expect(secondBody.previous_response_id).toBeUndefined();
   });
 });

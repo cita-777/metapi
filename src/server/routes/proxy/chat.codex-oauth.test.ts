@@ -1,4 +1,5 @@
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { logValues } from '../../test-fixtures/proxyAccountingMock.js';
+import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,17 +10,7 @@ const recordFailureMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) => ({
-  ...usage,
-  estimatedCostFromQuota: 0,
-  recoveredFromSelfLog: false,
-}));
 const refreshOauthAccessTokenSingleflightMock = vi.fn();
-const dbInsertMock = vi.fn((_arg?: any) => ({
-  values: () => ({
-    run: () => undefined,
-  }),
-}));
 
 const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
 
@@ -45,21 +36,10 @@ vi.mock('../../services/alertRules.js', () => ({
   isTokenExpiredError: ({ status }: { status?: number }) => status === 401,
 }));
 
-vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: async () => 0,
-  buildProxyBillingDetails: async () => null,
-  fetchModelPricingCatalog: async () => null,
-  getCachedModelEndpointTypes: () => undefined,
-}));
-
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
   shouldRetryProxyRequest: () => false,
   shouldAbortSameSiteEndpointFallback: () => false,
   RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
-}));
-
-vi.mock('../../services/proxyUsageFallbackService.js', () => ({
-  resolveProxyUsageWithSelfLogFallback: (arg: any) => resolveProxyUsageWithSelfLogFallbackMock(arg),
 }));
 
 vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
@@ -68,7 +48,7 @@ vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
 
 vi.mock('../../db/index.js', () => ({
   db: {
-    insert: (arg: any) => dbInsertMock(arg),
+    insert: () => ({ values: logValues }),
     select: () => ({
       from: () => ({
         where: () => ({
@@ -132,9 +112,7 @@ describe('chat proxy codex oauth compatibility', () => {
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
-    resolveProxyUsageWithSelfLogFallbackMock.mockClear();
     refreshOauthAccessTokenSingleflightMock.mockReset();
-    dbInsertMock.mockClear();
 
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
@@ -196,8 +174,7 @@ describe('chat proxy codex oauth compatibility', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.stream).toBe(true);
     expect(forwardedBody.instructions).toBe(CODEX_DEFAULT_INSTRUCTIONS);
     expect(forwardedBody.store).toBe(false);
@@ -377,12 +354,12 @@ describe('chat proxy codex oauth compatibility', () => {
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
+    const { url: firstUrl, headers: firstHeaders } = postedJson();
+    const { url: secondUrl, headers: secondHeaders } = postedJson(1);
     expect(firstUrl).toBe('https://gateway.example.com/v1/responses');
     expect(secondUrl).toBe('https://gateway.example.com/v1/responses');
-    expect(firstOptions.headers.Authorization).toBe('Bearer expired-access-token');
-    expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');
+    expect(firstHeaders.Authorization).toBe('Bearer expired-access-token');
+    expect(secondHeaders.Authorization).toBe('Bearer fresh-access-token');
     expect(response.json()?.choices?.[0]?.message?.content).toBe('ok after refresh');
   });
 
@@ -424,8 +401,8 @@ describe('chat proxy codex oauth compatibility', () => {
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');
+    const { headers: secondHeaders } = postedJson(1);
+    expect(secondHeaders.Authorization).toBe('Bearer fresh-access-token');
     expect(response.json()?.choices?.[0]?.message?.content).toBe('ok after forbidden refresh');
   });
 });

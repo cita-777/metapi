@@ -1,5 +1,6 @@
+import { logValues } from '../../test-fixtures/proxyAccountingMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
@@ -12,19 +13,6 @@ const recordFailureMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const estimateProxyCostMock = vi.fn(async (_arg?: any) => 0);
-const buildProxyBillingDetailsMock = vi.fn(async (_arg?: any) => null);
-const fetchModelPricingCatalogMock = vi.fn(async (_arg?: any): Promise<any> => null);
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) => ({
-  ...usage,
-  estimatedCostFromQuota: 0,
-  recoveredFromSelfLog: false,
-}));
-const dbInsertMock = vi.fn((_arg?: any) => ({
-  values: () => ({
-    run: () => undefined,
-  }),
-}));
 
 const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
 
@@ -50,26 +38,15 @@ vi.mock('../../services/alertRules.js', () => ({
   isTokenExpiredError: () => false,
 }));
 
-vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: (arg: any) => estimateProxyCostMock(arg),
-  buildProxyBillingDetails: (arg: any) => buildProxyBillingDetailsMock(arg),
-  fetchModelPricingCatalog: (arg: any) => fetchModelPricingCatalogMock(arg),
-  getCachedModelEndpointTypes: () => undefined,
-}));
-
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
   shouldRetryProxyRequest: () => false,
   shouldAbortSameSiteEndpointFallback: () => false,
   RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
 }));
 
-vi.mock('../../services/proxyUsageFallbackService.js', () => ({
-  resolveProxyUsageWithSelfLogFallback: (arg: any) => resolveProxyUsageWithSelfLogFallbackMock(arg),
-}));
-
 vi.mock('../../db/index.js', () => ({
   db: {
-    insert: (arg: any) => dbInsertMock(arg),
+    insert: () => ({ values: logValues }),
     select: () => ({
       from: () => ({
         where: () => ({
@@ -119,11 +96,6 @@ describe('responses proxy compact upstream routing', () => {
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
-    estimateProxyCostMock.mockClear();
-    buildProxyBillingDetailsMock.mockClear();
-    fetchModelPricingCatalogMock.mockReset();
-    resolveProxyUsageWithSelfLogFallbackMock.mockClear();
-    dbInsertMock.mockClear();
 
     selectChannelMock.mockReturnValue({
       channel: { id: 11, routeId: 22 },
@@ -134,7 +106,6 @@ describe('responses proxy compact upstream routing', () => {
       actualModel: 'upstream-gpt',
     });
     selectNextChannelMock.mockReturnValue(null);
-    fetchModelPricingCatalogMock.mockResolvedValue(null);
   });
 
   afterAll(async () => {
@@ -165,7 +136,7 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/responses/compact');
   });
 
@@ -209,7 +180,7 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(404);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0] || '')).toContain('/v1/responses/compact');
+    expect(postedJson().url).toContain('/v1/responses/compact');
   });
 
   it('optionally falls back from compact to ordinary responses when compact is explicitly unsupported', async () => {
@@ -253,9 +224,10 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[0]?.[0] || '')).toContain('/v1/responses/compact');
-    expect(String(fetchMock.mock.calls[1]?.[0] || '')).toContain('/v1/responses');
-    expect(String(fetchMock.mock.calls[1]?.[0] || '')).not.toContain('/compact');
+    expect(postedJson().url).toContain('/v1/responses/compact');
+    const secondUrl = postedJson(1).url;
+    expect(secondUrl).toContain('/v1/responses');
+    expect(secondUrl).not.toContain('/compact');
     expect(response.json()).toMatchObject({
       object: 'response.compaction',
     });
@@ -302,9 +274,10 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[0]?.[0] || '')).toContain('/v1/responses/compact');
-    expect(String(fetchMock.mock.calls[1]?.[0] || '')).toContain('/v1/responses');
-    expect(String(fetchMock.mock.calls[1]?.[0] || '')).not.toContain('/compact');
+    expect(postedJson().url).toContain('/v1/responses/compact');
+    const secondUrl = postedJson(1).url;
+    expect(secondUrl).toContain('/v1/responses');
+    expect(secondUrl).not.toContain('/compact');
     expect(response.json()).toMatchObject({
       object: 'response.compaction',
       output: expect.any(Array),
@@ -358,12 +331,11 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[0]?.[0] || '')).toContain('/v1/responses/compact');
-    expect(String(fetchMock.mock.calls[1]?.[0] || '')).toContain('/v1/responses');
-    expect(String(fetchMock.mock.calls[1]?.[0] || '')).not.toContain('/compact');
-    const secondOptions = fetchMock.mock.calls[1]?.[1] as Record<string, any>;
-    const secondBody = JSON.parse(String(secondOptions?.body || '{}'));
-    expect(secondOptions?.headers?.accept).toBe('text/event-stream');
+    expect(postedJson().url).toContain('/v1/responses/compact');
+    const { url: secondUrl, headers: secondHeaders, body: secondBody } = postedJson(1);
+    expect(secondUrl).toContain('/v1/responses');
+    expect(secondUrl).not.toContain('/compact');
+    expect(secondHeaders.accept).toBe('text/event-stream');
     expect(secondBody).toMatchObject({
       stream: true,
       store: false,
@@ -415,7 +387,7 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(422);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0]?.[0] || '')).toContain('/v1/responses/compact');
+    expect(postedJson().url).toContain('/v1/responses/compact');
   });
 
   it('strips stream fields and store when forwarding compact requests to codex upstreams', async () => {
@@ -469,14 +441,13 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody, headers } = postedJson();
     expect(targetUrl).toContain('/responses/compact');
-    const forwardedBody = JSON.parse(String(options.body));
     expect(forwardedBody.stream).toBeUndefined();
     expect(forwardedBody.stream_options).toBeUndefined();
     expect(forwardedBody.instructions).toBe(CODEX_DEFAULT_INSTRUCTIONS);
     expect(forwardedBody.store).toBeUndefined();
-    expect(options.headers.Accept || options.headers.accept).toBe('application/json');
+    expect(headers.Accept || headers.accept).toBe('application/json');
   });
 
   it('strips stream fields and store when forwarding compact requests to sub2api upstreams', async () => {
@@ -519,13 +490,12 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody, headers } = postedJson();
     expect(targetUrl).toContain('/v1/responses/compact');
-    const forwardedBody = JSON.parse(String(options.body));
     expect(forwardedBody.stream).toBeUndefined();
     expect(forwardedBody.stream_options).toBeUndefined();
     expect(forwardedBody.store).toBeUndefined();
-    expect(options.headers.Accept || options.headers.accept).toBe('application/json');
+    expect(headers.Accept || headers.accept).toBe('application/json');
   });
 
   it('preserves native response.compaction payloads instead of coercing them into object=response', async () => {
@@ -712,9 +682,10 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(400);
     expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
-    for (const [targetUrl] of fetchMock.mock.calls as Array<[string, any]>) {
-      expect(String(targetUrl)).toContain('/v1/responses/compact');
-      expect(String(targetUrl)).not.toMatch(/\/v1\/responses$/);
+    for (const index of fetchMock.mock.calls.keys()) {
+      const targetUrl = postedJson(index).url;
+      expect(targetUrl).toContain('/v1/responses/compact');
+      expect(targetUrl).not.toMatch(/\/v1\/responses$/);
     }
   });
 
@@ -741,9 +712,10 @@ describe('responses proxy compact upstream routing', () => {
 
     expect(response.statusCode).toBe(400);
     expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
-    for (const [targetUrl] of fetchMock.mock.calls as Array<[string, any]>) {
-      expect(String(targetUrl)).toContain('/v1/responses/compact');
-      expect(String(targetUrl)).not.toMatch(/\/v1\/responses$/);
+    for (const index of fetchMock.mock.calls.keys()) {
+      const targetUrl = postedJson(index).url;
+      expect(targetUrl).toContain('/v1/responses/compact');
+      expect(targetUrl).not.toMatch(/\/v1\/responses$/);
     }
   });
 });

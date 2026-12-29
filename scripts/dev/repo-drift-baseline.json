@@ -42,32 +42,8 @@
     "src/server/routes/api/downstreamApiKeys.test.ts": {
       "any": 4
     },
-    "src/server/routes/proxy/chat.codex-oauth.test.ts": {
-      "any": 8
-    },
-    "src/server/routes/proxy/chat.count-tokens.test.ts": {
-      "any": 6
-    },
-    "src/server/routes/proxy/chat.siteApiEndpoint.test.ts": {
-      "any": 9
-    },
-    "src/server/routes/proxy/chat.stream.test.ts": {
-      "any": 114
-    },
-    "src/server/routes/proxy/downstreamClientContext.routes.test.ts": {
-      "any": 13
-    },
     "src/server/routes/proxy/images.edits.test.ts": {
       "any": 3
-    },
-    "src/server/routes/proxy/responses.codex-oauth.test.ts": {
-      "any": 26
-    },
-    "src/server/routes/proxy/responses.compact-upstream.test.ts": {
-      "any": 17
-    },
-    "src/server/routes/proxy/responses.websocket.test.ts": {
-      "any": 8
     },
     "src/server/routes/proxy/search.test.ts": {
       "any": 3
