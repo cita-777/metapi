@@ -127,7 +127,7 @@ describe('routing insights persisted facts', () => {
       protocol: { downstreamProtocol: 'chat', downstreamTransport: 'http', streamEndReason: null, dispatches: [] },
       downstreamPath: '/v1/chat/completions', errorMessage: body,
     });
-    await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage }).run();
+    await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage, createdAt: '2026-12-07 04:00:00' }).run();
     expect(await query.queryUsageLogs({ search: 'oauth_refresh' })).toMatchObject({
       items: [{ protocol: { downstreamProtocol: 'chat' }, errorMessage: `[downstream:/v1/chat/completions] ${body}` }],
       total: 1, summary: { totalCount: 1 },
@@ -143,7 +143,7 @@ describe('routing insights persisted facts', () => {
       'HTTP 502 [wire:1|responses|sse|completed] in body',
       '[wire:1|chat|http|] [downstream:/chat] [wire:1|responses|sse|completed] in body',
     ]) {
-      await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage }).run();
+      await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage, createdAt: '2026-12-07 04:00:00' }).run();
     }
     const page = await query.queryUsageLogs({ search: 'completed' });
     expect(page.total).toBe(5);
