@@ -59,7 +59,6 @@ describe('factoryResetService', () => {
     }).run();
 
     const switchRuntimeDatabase = vi.fn(async () => undefined);
-    const runSqliteMigrations = vi.fn(() => undefined);
     const ensureDefaultSitesSeeded = vi.fn(async () => ({
       seeded: 0,
       alreadyMarked: false,
@@ -70,14 +69,12 @@ describe('factoryResetService', () => {
     await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
     await performFactoryReset({
       switchRuntimeDatabase,
-      runSqliteMigrations,
       ensureDefaultSitesSeeded,
     });
 
     expect(mayHaveOriginalContentSite()).toBe(true);
     await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
     expect(switchRuntimeDatabase).toHaveBeenCalledWith('postgres', 'postgres://user:pass@127.0.0.1:5432/metapi', true);
-    expect(runSqliteMigrations).not.toHaveBeenCalled();
     expect(ensureDefaultSitesSeeded).toHaveBeenCalledTimes(1);
     expect(await db.select().from(schema.sites).all()).toHaveLength(0);
     expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);

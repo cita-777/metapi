@@ -1489,14 +1489,28 @@ export async function closeDbConnections(): Promise<void> {
   }
 }
 
-export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean): Promise<void> {
+type SqliteHandover = {
+  initializeTarget: () => Promise<void>;
+  retireSource: (source: typeof db) => Promise<void>;
+};
+
+export async function switchRuntimeDatabase(
+  nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean, handover?: SqliteHandover,
+): Promise<void> {
   await prepareUpdateCenterDatabaseAttempt({ dialect: nextDialect, connectionString: nextDbUrl, dataDir: config.dataDir });
   const previousDialect = runtimeDbDialect;
   const previousDbUrl = config.dbUrl;
   const previousConfigDialect = config.dbType;
   const previousDbSsl = config.dbSsl;
 
-  await closeDbConnections();
+  // 跨库重置只会从 SQLite 切出。保留原客户端及其队列，目标初始化失败时直接交还原连接。
+  const source = handover && { sqlite: requireSqliteConnection(), client: activeDb };
+  if (source) {
+    resetSchemaCapabilityCache();
+    sqliteConnection = null;
+  } else {
+    await closeDbConnections();
+  }
 
   runtimeDbDialect = nextDialect;
   config.dbType = nextDialect;
@@ -1514,17 +1528,34 @@ export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextD
       connectionString: nextDbUrl,
       ssl: config.dbSsl,
     });
+    // 新 SQLite 文件在 initDb 时还没有 proxy_logs，未登记进 journal 的 0005 要在建表后补齐。
+    if (nextDialect === 'sqlite') ensureProxyLogBillingDetailsSchema();
+    await handover?.initializeTarget();
   } catch (error) {
-    await closeDbConnections();
-    runtimeDbDialect = previousDialect;
-    config.dbType = previousConfigDialect;
-    config.dbUrl = previousDbUrl;
-    config.dbSsl = previousDbSsl;
-    activeDb = initDb();
+    try {
+      await closeDbConnections();
+    } finally {
+      runtimeDbDialect = previousDialect;
+      config.dbType = previousConfigDialect;
+      config.dbUrl = previousDbUrl;
+      config.dbSsl = previousDbSsl;
+      if (source) {
+        sqliteConnection = source.sqlite;
+        activeDb = source.client;
+      } else {
+        activeDb = initDb();
+      }
+    }
     throw error;
   } finally {
     // 目标库就绪或原库恢复后才接受新搜索，即使恢复时复用了原连接。
     if (sqliteConnection || mysqlPool || pgPool) snapshotLifetime = new AbortController();
+  }
+
+  // 初始化一旦提交，原库清理失败也不能把它重新设为运行库。
+  if (handover && source) {
+    try { await handover.retireSource(source.client); }
+    finally { source.sqlite.close(); }
   }
 }
 

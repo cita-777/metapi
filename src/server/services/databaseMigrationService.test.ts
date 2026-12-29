@@ -1,4 +1,6 @@
 import '../test-fixtures/isolatedDb.js';
+import { dataDir } from '../test-fixtures/tempDb.js';
+import { join } from 'node:path';
 import currentContractJson from '../db/generated/schemaContract.json' with { type: 'json' };
 import type { SchemaContract } from '../db/schemaContract.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -983,7 +985,7 @@ describe('databaseMigrationService', () => {
 
     const client = {
       dialect: 'sqlite',
-      connectionString: ':memory:',
+      connectionString: join(dataDir, 'announcements.db'),
       ssl: false,
       begin: vi.fn(async () => {}),
       commit: vi.fn(async () => {}),
@@ -1001,10 +1003,12 @@ describe('databaseMigrationService', () => {
     }));
 
     try {
+      vi.stubEnv('METAPI_RELEASE_ROOT', undefined);
+      vi.stubEnv('UPDATE_CENTER_RUNTIME_DIR', undefined);
       const { migrateCurrentDatabase } = await import('./databaseMigrationService.js');
       const summary = await migrateCurrentDatabase({
         dialect: 'sqlite',
-        connectionString: ':memory:',
+        connectionString: client.connectionString,
         overwrite: true,
       });
 
@@ -1013,6 +1017,7 @@ describe('databaseMigrationService', () => {
       expect(client.commit).toHaveBeenCalledTimes(1);
       expect(client.close).toHaveBeenCalledTimes(1);
     } finally {
+      vi.unstubAllEnvs();
       vi.doUnmock('../db/index.js');
       vi.doUnmock('../db/runtimeSchemaBootstrap.js');
       vi.resetModules();

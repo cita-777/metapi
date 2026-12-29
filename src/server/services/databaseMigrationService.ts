@@ -1,4 +1,4 @@
-﻿import { getTableColumns, getTableName } from 'drizzle-orm';
+﻿import { getTableColumns, getTableName, sql } from 'drizzle-orm';
 import { config } from '../config.js';
 import { asTrimmedString } from '../shared/values.js';
 import { parseSettingValue } from '../db/upsertSetting.js';
@@ -7,10 +7,12 @@ import { db, schema } from '../db/index.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { usageInteger } from '../db/usageInteger.js';
 import { prepareUpdateCenterDatabaseAttempt } from './updateCenterDatabaseCompatibility.js';
+import { compareMysqlDatabases, isCurrentDatabase } from './runtimeDatabaseIdentity.js';
 import {
   createLegacySchemaInspector,
   createRuntimeSchemaClient,
   ensureRuntimeDatabaseSchema,
+  queryRuntimeRows,
   type RuntimeSchemaClient,
   type RuntimeSchemaDialect,
 } from '../db/runtimeSchemaBootstrap.js';
@@ -191,6 +193,7 @@ export function normalizeMigrationInput(input: DatabaseMigrationInput): Normaliz
 export function maskConnectionString(connectionString: string): string {
   try {
     const parsed = new URL(connectionString);
+    if (parsed.protocol === 'mysql:') return parsed.protocol + '//' + parsed.host + parsed.pathname;
     if (!parsed.password) return connectionString;
     parsed.password = '***';
     return parsed.toString();
@@ -203,8 +206,20 @@ function quoteIdent(dialect: MigrationDialect, identifier: string): string {
   return dialect === 'mysql' ? `\`${identifier}\`` : `"${identifier}"`;
 }
 
-async function toBackupSnapshot(): Promise<BackupSnapshot> {
+export class DatabaseTargetConflictError extends Error {}
+const SELF_MIGRATION = '不能将当前数据库迁移到自身';
+const UNKNOWN_TARGET = '无法确认目标数据库与当前数据库不同，已停止迁移';
+
+async function toBackupSnapshot(mysqlTarget?: SqlClient): Promise<BackupSnapshot> {
   return db.transaction(async (tx: typeof db) => {
+    if (mysqlTarget) {
+      const identity = await compareMysqlDatabases(
+        (statement) => tx.execute(sql.raw(statement)),
+        (statement) => queryRuntimeRows(mysqlTarget, statement),
+      ).catch(() => 'unknown');
+      if (identity === 'same') throw new DatabaseTargetConflictError(SELF_MIGRATION);
+      if (identity !== 'different') throw new DatabaseTargetConflictError(UNKNOWN_TARGET);
+    }
     const accounts: BackupSnapshot['accounts'] = {};
     for (const key of migrationTables) {
       accounts[key] = await tx.select().from(schema[key]).all();
@@ -231,15 +246,13 @@ async function createClient(input: NormalizedDatabaseMigrationInput): Promise<Sq
   return createRuntimeSchemaClient(input);
 }
 
-export class DatabaseTargetNotEmptyError extends Error {}
-
 async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise<void> {
   if (overwrite) return;
   const inspector = createLegacySchemaInspector(client);
   for (const table of ['settings', ...migrationTables.map((key) => getTableName(schema[key]))]) {
     if (!await inspector.tableExists(table)) continue;
     const hasRows = await client.queryScalar(`SELECT 1 FROM ${quoteIdent(client.dialect, table)} LIMIT 1`);
-    if (hasRows) throw new DatabaseTargetNotEmptyError('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
+    if (hasRows) throw new DatabaseTargetConflictError('目标数据库已包含数据。若确认覆盖，请勾选“覆盖目标数据库现有数据”');
   }
 }
 
@@ -323,10 +336,30 @@ export async function bootstrapRuntimeDatabaseSchema(input: Pick<NormalizedDatab
   }
 }
 
+async function openMigration(input: NormalizedDatabaseMigrationInput) {
+  if (isCurrentDatabase(input.dialect, input.connectionString, input.ssl)) {
+    throw new DatabaseTargetConflictError(SELF_MIGRATION);
+  }
+  if (config.dbType !== 'mysql' || input.dialect !== 'mysql') {
+    return { snapshot: await toBackupSnapshot(), client: await createClient(input) };
+  }
+
+  // 用快照事务和后续写入的同一条目标连接核验，不能另开连接后再按地址重连。
+  const client = await createClient(input).catch(() => {
+    throw new DatabaseTargetConflictError(UNKNOWN_TARGET);
+  });
+  try {
+    return { snapshot: await toBackupSnapshot(client), client };
+  } catch (error) {
+    try { await client.close(); } catch { /* 保留原始拒绝原因，不透传驱动错误中的凭据。 */ }
+    if (error instanceof DatabaseTargetConflictError) throw error;
+    throw new Error('读取当前数据库快照失败，已停止迁移');
+  }
+}
+
 export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Promise<DatabaseMigrationSummary> {
   const normalized = normalizeMigrationInput(input);
-  const snapshot = await toBackupSnapshot();
-  const client = await createClient(normalized);
+  const { snapshot, client } = await openMigration(normalized);
 
   try {
     await ensureTargetState(client, normalized.overwrite);

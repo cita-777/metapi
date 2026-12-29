@@ -5,11 +5,10 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import { parseSettingFromMap } from '../runtimeSettingsHydration.js';
 import {
-  DatabaseTargetNotEmptyError, migrateCurrentDatabase, normalizeMigrationInput, testDatabaseConnection,
+  DatabaseTargetConflictError, migrateCurrentDatabase, normalizeMigrationInput, testDatabaseConnection,
   type MigrationDialect, type NormalizedDatabaseMigrationInput,
 } from './databaseMigrationService.js';
 import { AdminOperationError, guardAdminOperation, parseAdminInput, recordSettingsEvent } from './adminOperationGuard.js';
-import { isCurrentDatabase } from './runtimeDatabaseIdentity.js';
 import { serializeRuntimeSettingsWrite } from './runtimeSettingsService.js';
 
 type DatabaseTarget = Pick<NormalizedDatabaseMigrationInput, 'dialect' | 'connectionString' | 'ssl'>;
@@ -90,11 +89,8 @@ export async function testRuntimeDatabase(input: unknown) {
 export async function migrateRuntimeDatabase(input: unknown) {
   const target = parseTarget(input, true);
   return guardAdminOperation('数据库迁移失败', () => serializeRuntimeSettingsWrite(async () => {
-    if (isCurrentDatabase(target.dialect, target.connectionString)) {
-      throw new AdminOperationError('CONFLICT', '不能将当前数据库迁移到自身');
-    }
     const result = await migrateCurrentDatabase(target).catch((error) => {
-      if (error instanceof DatabaseTargetNotEmptyError) throw new AdminOperationError('CONFLICT', error.message);
+      if (error instanceof DatabaseTargetConflictError) throw new AdminOperationError('CONFLICT', error.message);
       throw error;
     });
     const { rows } = result;

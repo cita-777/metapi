@@ -13,6 +13,29 @@ describe('database floor outside the runtime volume', () => {
     expect(databaseFloorPath({ DB_TYPE: ' SQLite ', DB_URL: 'sqlite:// ./data/hub.db' }))
       .toBe(databaseFloorPath({ DB_TYPE: 'sqlite', DB_URL: './data/hub.db' }));
   });
+  it.each([
+    ['postgres', '8a37f3b6e3b6305ee34ea8c2a6206034c3dd9474343e7c5347ed9c93e583e746', 'dea1703a4724da82911e318e033116b3d441a815a345c5dadf4322437cca8ad1'],
+    ['mysql', '7cb3f68ca9b116e25214296ce6bdbca205566cd6f2ef819795f8ffe91ba6bb00', '73cda13ebfec574c5733fe63f5a589c0599cbc7a81998c17894b868630f43896'],
+  ])('%s 编码库名保留已发布的主身份，仍读取显式默认端口的历史高水位', async (dialect, primary, legacy) => {
+    const root = await mkdtemp(join(tmpdir(), 'database-encoded-'));
+    const runtime = join(root, 'runtime');
+    const env = { DB_TYPE: dialect, DB_URL: `${dialect}://app@localhost/%6Detapi`, DATA_DIR: root };
+    const previous = { schemaFingerprint: 'a'.repeat(64), migrations: [] };
+    const current = { schemaFingerprint: 'b'.repeat(64), migrations: [{ id: 'new', hash: 'c'.repeat(64) }] };
+    try {
+      const path = join(root, `.metapi-database-floor-${primary}.json`);
+      expect(databaseFloorPath(env)).toBe(path);
+      await writeFile(join(root, `.metapi-database-floor-${legacy}.json`), JSON.stringify({
+        databaseIdentity: legacy, databaseCompatibility: current,
+      }));
+      expect(readDatabaseHighWater(runtime, env)).toEqual(current);
+      expect(await readDatabaseHighWaterAsync(runtime, env)).toEqual(current);
+      expect(() => recordDatabaseAttempt(runtime, { version: '1.0.0', databaseCompatibility: previous }, 'start', env))
+        .toThrow('DATABASE_INCOMPATIBLE');
+      await recordDatabaseAttemptAsync(runtime, { version: '1.1.0', databaseCompatibility: current }, 'start', env);
+      expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ databaseIdentity: primary, databaseCompatibility: current });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
   it('keeps the attempted schema after runtime loss and binds it to the database identity', async () => {
     const root = await mkdtemp(join(tmpdir(), 'database-floor-'));
     const runtime = join(root, 'runtime'); const env = { DB_TYPE: 'sqlite', DB_URL: join(root, 'data', 'one.db') };

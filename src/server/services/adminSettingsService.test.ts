@@ -1,6 +1,7 @@
 import { dataDir, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
+import Database from 'better-sqlite3';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -24,7 +25,7 @@ beforeEach(async () => {
   for (const table of [schema.settings, schema.sites, schema.events, schema.analyticsProjectionCheckpoints, schema.tokenRoutes, schema.proxyLogs]) {
     await db.delete(table).run();
   }
-  withConfig({ workspaceName: 'before', smtpPass: 'private-password', protocolRoutingMode: 'strict' });
+  withConfig({ ...config, workspaceName: 'before', smtpPass: 'private-password', protocolRoutingMode: 'strict' });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -117,19 +118,19 @@ it('连接与迁移只用隔离 SQLite。拒绝错误方言、无效覆盖和再
 it('跨库重置在目标库写入失败时恢复原连接，两个临时库都保留原有业务行', async () => {
   const { db, schema, switchRuntimeDatabase } = database;
   const { performFactoryReset } = await import('./factoryResetService.js');
-  const { runSqliteMigrations } = await import('../db/migrate.js');
   const target = join(dataDir, 'reset-failure.db');
   await db.insert(schema.sites).values({ name: 'source', url: 'https://example.test', platform: 'new-api' }).run();
   try {
     await switchRuntimeDatabase('sqlite', target, false);
-    runSqliteMigrations();
     await db.insert(schema.sites).values({ name: 'target', url: 'https://example.test', platform: 'new-api' }).run();
     await switchRuntimeDatabase('sqlite', '', false);
+    await db.run(sql`CREATE TEMP TABLE source_connection AS SELECT 1 AS connected`);
     vi.stubEnv('DB_URL', target);
     const seed = vi.fn(async () => { throw new Error('seed failed'); });
     await expect(performFactoryReset({ ensureDefaultSitesSeeded: seed })).rejects.toThrow('seed failed');
     expect(seed).toHaveBeenCalledTimes(1);
     expect(config.dbUrl).toBe('');
+    expect(await db.get(sql`SELECT connected FROM source_connection`)).toEqual([1]);
     expect(await db.select().from(schema.sites).get()).toMatchObject({ name: 'source' });
     await switchRuntimeDatabase('sqlite', target, false);
     expect(await db.select().from(schema.sites).get()).toMatchObject({ name: 'target' });
@@ -138,26 +139,103 @@ it('跨库重置在目标库写入失败时恢复原连接，两个临时库都�
   }
 });
 
-it('目标库已提交后原库清理故障，单独报告部分完成且不重复初始化', async () => {
+it.each([false, true])('目标提交后原库清理失败，运行配置仍随目标生效且不重复初始化（调度失败 %s）', async (failSchedule) => {
   const { db, schema, switchRuntimeDatabase } = database;
   const seed = await import('./defaultSiteSeedService.js');
+  const payload = await import('./payloadRules.js');
+  const scheduler = await import('./checkinScheduler.js');
+  const balance = vi.spyOn(scheduler, 'updateBalanceRefreshCron');
+  if (failSchedule) balance.mockImplementationOnce(() => { throw new Error('private'); });
+  const invalidate = vi.spyOn(await import('./siteProxy.js'), 'invalidateSiteProxyCache');
+  payload.setLegacyPayloadSites([1]);
   const once = vi.spyOn(seed, 'ensureDefaultSitesSeeded');
-  const target = join(dataDir, 'reset-partial.db');
+  const target = join(dataDir, `reset-partial-${failSchedule}.db`);
   vi.stubEnv('DB_URL', target);
+  vi.stubEnv('PROXY_LOG_RETENTION_DAYS', '0');
+  vi.stubEnv('WORKSPACE_NAME', 'after');
+  vi.stubEnv('BALANCE_REFRESH_CRON', '30 1 * * *');
+  vi.stubEnv('CHECKIN_SCHEDULE_MODE', 'interval');
   await db.insert(schema.sites).values({ name: 'source', url: 'https://example.test', platform: 'new-api' }).run();
   await db.run(sql`CREATE TRIGGER deny_clear BEFORE DELETE ON sites BEGIN SELECT RAISE(ABORT, 'private'); END`);
   try {
-    await expect(settings.runAdminMaintenance({ action: 'factory-reset', confirmed: true })).rejects.toMatchObject({
-      statusCode: 500, message: expect.stringContaining('目标库已重置'),
+    const reset = settings.runAdminMaintenance({ action: 'factory-reset', confirmed: true });
+    await expect(reset).rejects.toMatchObject({ statusCode: 500, message: expect.stringMatching(/^目标库已重置(?!.*private).*原库/) });
+    await expect(reset).rejects.toMatchObject({
+      message: failSchedule ? expect.stringContaining('调度') : expect.not.stringContaining('调度'),
     });
     expect(once).toHaveBeenCalledTimes(1);
-    expect(config.dbUrl).toBe(target);
+    expect(config).toMatchObject({ dbUrl: target, workspaceName: 'after', smtpPass: '', checkinScheduleMode: 'interval' });
+    expect(payload.isLegacyPayloadSite(1)).toBe(false);
+    expect(balance).toHaveBeenCalledExactlyOnceWith('30 1 * * *');
+    expect(invalidate).toHaveBeenCalledOnce();
     expect(await db.select().from(schema.sites).all()).toHaveLength(4);
   } finally {
+    payload.setLegacyPayloadSites([]);
     await switchRuntimeDatabase('sqlite', '', false);
     await db.run(sql`DROP TRIGGER deny_clear`);
   }
   expect(await db.select().from(schema.sites).get()).toMatchObject({ name: 'source' });
+});
+
+it('跨库重置只连接目标一次，即使无法再次连接，也在目标工作并完整清理原库', async () => {
+  const { db, schema, switchRuntimeDatabase } = database;
+  const { performFactoryReset } = await import('./factoryResetService.js');
+  const { runUsageAggregationProjectionPass } = await import('./usageAggregationService.js');
+  const target = join(dataDir, 'reset-once.db');
+  vi.stubEnv('DB_URL', target);
+  await db.insert(schema.sites).values({ name: 'source', url: 'https://example.test', platform: 'new-api' }).run();
+  await db.insert(schema.proxyLogs).values({ status: 'success' }).run();
+  let targetConnections = 0;
+  let projection: ReturnType<typeof runUsageAggregationProjectionPass> | undefined;
+  const connect = vi.fn<typeof switchRuntimeDatabase>(async (...args) => {
+    if (args[1] === target && ++targetConnections > 1) throw new Error('unavailable');
+    // 切换前到达的投影要等重置结束，不能把原库日志读进来。
+    projection = runUsageAggregationProjectionPass();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return switchRuntimeDatabase(...args);
+  });
+  try {
+    await performFactoryReset({ switchRuntimeDatabase: connect });
+    expect(await projection).toMatchObject({ processedLogs: 0, watermarkId: 0 });
+    expect(connect).toHaveBeenCalledOnce();
+    expect(config.dbUrl).toBe(target);
+    expect(await db.select().from(schema.sites).all()).toHaveLength(4);
+  } finally {
+    await switchRuntimeDatabase('sqlite', '', false);
+  }
+  expect(await db.select().from(schema.sites).all()).toHaveLength(0);
+  expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(0);
+  expect(await db.select().from(schema.settings).all()).toEqual(expect.arrayContaining([
+    { key: 'auth_token', value: JSON.stringify(config.authToken) },
+    { key: 'db_url', value: '""' },
+  ]));
+});
+
+it('目标初始化期间原库租约被接管，保留原库数据和新租约，继续使用已提交的目标', async () => {
+  const { db, schema, switchRuntimeDatabase } = database;
+  const { performFactoryReset } = await import('./factoryResetService.js');
+  const { ensureDefaultSitesSeeded } = await import('./defaultSiteSeedService.js');
+  const target = join(dataDir, 'reset-lease.db');
+  vi.stubEnv('DB_URL', target);
+  await db.insert(schema.sites).values({ name: 'source', url: 'https://example.test', platform: 'new-api' }).run();
+  const source = new Database(join(dataDir, 'hub.db'), { fileMustExist: true });
+  try {
+    const seed = vi.fn(async (tx: typeof db) => {
+      source.exec("UPDATE analytics_projection_checkpoints SET lease_token = 'other', lease_expires_at = '2099-01-01T00:00:00.000Z'");
+      return ensureDefaultSitesSeeded(tx);
+    });
+    await expect(performFactoryReset({ ensureDefaultSitesSeeded: seed })).rejects.toMatchObject({
+      statusCode: 500, message: expect.stringContaining('目标库已重置'),
+    });
+    expect(seed).toHaveBeenCalledOnce();
+    expect(config.dbUrl).toBe(target);
+    expect(await db.select().from(schema.sites).all()).toHaveLength(4);
+    expect(source.prepare('SELECT name FROM sites').all()).toEqual([{ name: 'source' }]);
+    expect(source.prepare('SELECT lease_token FROM analytics_projection_checkpoints').get()).toEqual({ lease_token: 'other' });
+  } finally {
+    source.close();
+    await switchRuntimeDatabase('sqlite', '', false);
+  }
 });
 
 it.each(['switch', 'migration', 'seed'])('恢复出厂在 %s 失败时保留同库数据和登录凭据，不重放', async (phase) => {
@@ -166,10 +244,11 @@ it.each(['switch', 'migration', 'seed'])('恢复出厂在 %s 失败时保留同�
   await db.insert(schema.sites).values({ name: 'keep', url: 'https://example.test', platform: 'new-api' }).run();
   await db.insert(schema.settings).values({ key: 'auth_token', value: '"fixture-token"' }).run();
   const fail = () => { throw new Error('fixture failure'); };
-  const switchRuntimeDatabase = vi.fn(async () => { if (phase === 'switch') fail(); });
-  const runSqliteMigrations = vi.fn(() => { if (phase === 'migration') fail(); });
+  const switchRuntimeDatabase = vi.fn(database.switchRuntimeDatabase);
+  if (phase === 'switch') switchRuntimeDatabase.mockImplementationOnce(fail);
+  if (phase === 'migration') vi.spyOn(await import('../db/migrate.js'), 'runSqliteMigrations').mockImplementationOnce(fail);
   const ensureDefaultSitesSeeded = vi.fn(async () => fail());
-  await expect(performFactoryReset({ switchRuntimeDatabase, runSqliteMigrations, ensureDefaultSitesSeeded })).rejects.toThrow('fixture failure');
+  await expect(performFactoryReset({ switchRuntimeDatabase, ensureDefaultSitesSeeded })).rejects.toThrow('fixture failure');
   expect(switchRuntimeDatabase).toHaveBeenCalledTimes(1);
   expect(ensureDefaultSitesSeeded).toHaveBeenCalledTimes(phase === 'seed' ? 1 : 0);
   expect(await db.select().from(schema.settings).all()).toEqual([{ key: 'auth_token', value: '"fixture-token"' }]);
