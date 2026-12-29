@@ -1,14 +1,10 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { recordIdSchema, type RecordKind } from '../../shared/adminDataContract.js';
 import { and, desc, eq, gte, lt, sql, inArray, isNotNull, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
-import { listEvents, readAnnouncementPage, readUnreadCounts, markRecordsRead as markRead } from './messageRecordService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
-export { recordIdsSchema } from '../../shared/adminDataContract.js';
-export { readAnnouncement } from './messageRecordService.js';
 
 export const operationsQuerySchema = z.object({
   view: z.string().optional(), q: z.string().max(200).default(''), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).default(0),
@@ -65,29 +61,4 @@ export async function queryCheckinLogs(query: OperationsQuery, { includeDetached
       status: row.status, message: row.message, reward: row.reward, presetId: row.presetId, rewardKind: row.rewardKind, verificationState: row.verificationState, createdAt: row.createdAt, canRetry: canRetry(row) };
   }), total: Number(totals.total), limit: query.limit, offset: query.offset,
     summary: { success: Number(totals.success), failed: Number(totals.failed), skipped: Number(totals.skipped) }, retryAccountIds: latest.slice(0,500).filter(canRetry).map((row) => row.accountId), retryLimitReached: latest.length > 500 };
-}
-
-// 旧接口允许传入没有匹配项的区间或站点，空页仍需带上未读数。
-async function emptyMessagePage(kind: RecordKind, limit: number, offset: number) {
-  return { items: [], total: 0, globalUnread: (await readUnreadCounts())[kind], limit, offset };
-}
-
-export function queryEvents({ type, level, read, q, from, to, limit, offset }: OperationsQuery) {
-  if (from && to && Date.parse(from) >= Date.parse(to)) return emptyMessagePage('events', limit, offset);
-  return listEvents({ type, level, q, from, to, limit, offset, read: read === 'all' ? undefined : read === 'true' });
-}
-
-export function queryAnnouncements({ siteId, status, read, q, limit, offset }: OperationsQuery) {
-  if (siteId !== undefined && !recordIdSchema.safeParse(siteId).success) return emptyMessagePage('announcements', limit, offset);
-  return readAnnouncementPage({
-    siteId, q, limit, offset, read: read === 'all' ? undefined : read === 'true',
-    status: status === 'dismissed' || status === 'active' || status === 'expired' ? status : 'all',
-  });
-}
-
-export async function markRecordsRead(kind: 'events' | 'announcements', ids: number[]) {
-  const { items } = await markRead(kind, { ids });
-  const successIds = items.filter(item => item.status !== 'missing').map(item => item.id);
-  const failedItems = items.filter(item => item.status === 'missing').map(({ id }) => ({ id, message: '记录不存在' }));
-  return { success: failedItems.length === 0, successIds, failedItems };
 }

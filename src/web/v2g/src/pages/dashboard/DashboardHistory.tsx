@@ -40,11 +40,7 @@ export interface SiteTrendDay {
 export function useDashboardHistory(enabled: boolean) {
   return useDomainResource(
     ['usage', 'sites'],
-    async (signal) =>
-      (await api.getDashboardInsights(undefined, { signal })) as {
-        siteAvailability: SiteAvailability[];
-        modelAnalysis: { callRanking: WeeklyModel[] };
-      },
+    (signal) => api.getDashboardInsights({ signal }),
     { enabled, pollIntervalMs: 60_000 },
   );
 }
@@ -173,7 +169,7 @@ export function SiteTrendCard({ index }: { index: number }) {
   const [metric, setMetric] = useState<'spend' | 'calls'>('spend');
   const resource = useDomainResource(
     ['usage', 'sites'],
-    async (signal) => (await api.getSiteTrend(Number(days), { signal })) as { trend: SiteTrendDay[] },
+    (signal) => api.getSiteTrend(Number(days), { signal }),
     { resourceKey: days, pollIntervalMs: 60_000 },
   );
   const { series, rows, total } = useMemo(

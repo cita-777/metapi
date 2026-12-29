@@ -39,7 +39,6 @@ beforeAll(async () => {
   app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
   app.addHook('onSend', responseCompressionHook);
   await app.register(registerAdminRpc);
-  await app.register((await import('../routes/api/stats.js')).statsRoutes);
   app.setNotFoundHandler(spaFallback);
   origin = await app.listen({ host: '127.0.0.1', port: 0 });
 

@@ -1,5 +1,8 @@
 import { accountIdSchema } from '../../../../shared/accountOperations.js';
 import { adminAccountSchemas } from '../../../../shared/adminAccountSchemas.js';
+import * as data from '../../../../shared/adminDataContract.js';
+import { scopeSchema, siteStatsQuerySchema } from '../../../../shared/adminOverviewContract.js';
+import { usageCsvHeader, usageCsvRow, wallClockFormatter } from '../../../../shared/usageCsv.js';
 import { http, HttpResponse } from 'msw';
 import { siteIdSchema } from '../../../../shared/siteOperations.js';
 import { backgroundTaskEventSchema, backgroundTaskWatchSchema } from '../../../../shared/backgroundTaskEvents.js';
@@ -15,7 +18,7 @@ import { toPositiveInteger } from '../../../numberFormat';
 import { asTrimmedString, isRecord } from '../../../valueHelpers';
 import { countUnread, listAnnouncements, listCheckins, listEvents } from './activity';
 import { listOauthConnections, oauthProviders, placeholderToken, tokenGroups } from './credentials';
-import type { DemoDataset, DemoScope } from './dataset';
+import type { DemoDataset } from './dataset';
 import { marketplace } from './fixtures/routes';
 import { listUsageLogs } from './fixtures/usage';
 import { previewRoute } from './fixtures/routeDecisions';
@@ -23,7 +26,7 @@ import {
   checkinPresets, clientOptions, databaseState, demoSettings, health, listTraces, monitorConfig, updateCenterStatus, webdavState,
 } from './system';
 import { demoBilling } from './traffic';
-import { downstreamKeyValue, keyOverview, keySummary, keyTrend, siteTrend } from './usageStats';
+import { dashboardSummary, downstreamKeyValue, keyOverview, keySummary, keyTrend, siteTrend } from './usageStats';
 
 export const DEMO_TOKEN = 'metapi-demo-session';
 export const DEMO_READ_ONLY_MESSAGE = '演示模式只读，未保存任何修改';
@@ -32,9 +35,15 @@ export const DEMO_MISSING_MESSAGE = '演示模式未提供该接口的合成数�
 // 与开发服务器转发给后端的路径一致；同源的页面资源不在此列，照常加载。
 const SERVER_PATH = /^\/(?:api|v1|monitor-proxy)(?:\/|$)|^\/healthz$/;
 
-function scopeOf(request: Request): DemoScope {
-  const scope = paramsOf(request).get('scope');
-  return scope === 'account' || scope === 'oauth' ? scope : 'all';
+const rpc = (data: unknown) => HttpResponse.json({ result: { data } });
+const inputOf = (request: Request): unknown => JSON.parse(paramsOf(request).get('input') ?? '{}');
+const scopeOf = (request: Request) => scopeSchema.parse(inputOf(request)).scope;
+const idInput = (request: Request) => {
+  const input = inputOf(request);
+  return isRecord(input) ? idOf(input.id) : 0;
+};
+function asParams(value: object) {
+  return new URLSearchParams(Object.entries(value).map(([key, item]) => [key, String(item)]));
 }
 
 const paramsOf = (request: Request) => new URL(request.url).searchParams;
@@ -156,7 +165,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
         ? HttpResponse.json({ success: true, id: token.id, name: token.name, token: placeholderToken(token.id), tokenMasked: token.tokenMasked })
         : HttpResponse.json({ success: false, message: '当前仅保存了脱敏令牌，无法复制' }, { status: 409 });
     }),
-    http.get(at('/api/models/token-candidates'), () => HttpResponse.json(dataset.tokenCandidates)),
+    http.get(at('/api/trpc/catalog.candidates'), () => rpc(dataset.tokenCandidates)),
 
     http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: keys() })),
     http.post(at('/api/downstream-keys/batch'), async ({ request }) => {
@@ -239,40 +248,93 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
     }),
 
     http.get(at('/api/checkin/logs'), ({ request }) => HttpResponse.json(listCheckins(dataset.checkins(), paramsOf(request)))),
-    http.get(at('/api/events'), ({ request }) => HttpResponse.json(listEvents(dataset.events(), paramsOf(request)))),
-    http.get(at('/api/events/count'), () => HttpResponse.json({ count: countUnread(dataset.events()) })),
-    http.get(at('/api/site-announcements'), ({ request }) =>
-      HttpResponse.json(listAnnouncements(dataset.announcements(), paramsOf(request), dataset.now))),
-    http.get(at('/api/site-announcements/:id'), ({ params }) => {
-      const item = dataset.announcements().find(row => row.id === idOf(params.id));
-      return item ? HttpResponse.json(item) : notFound('公告不存在');
+    http.post(at('/api/trpc/messages.events'), async ({ request }) =>
+      rpc(listEvents(dataset.events(), asParams(data.eventQuerySchema.parse(await request.json()))))),
+    http.get(at('/api/trpc/messages.unread'), () => rpc({
+      events: countUnread(dataset.events()), announcements: dataset.announcements().filter(row => !row.readAt).length,
+    })),
+    http.post(at('/api/trpc/messages.announcements'), async ({ request }) =>
+      rpc(listAnnouncements(dataset.announcements(), asParams(data.announcementQuerySchema.parse(await request.json())), dataset.now))),
+    http.get(at('/api/trpc/messages.announcement'), ({ request }) => {
+      const id = idInput(request);
+      const item = dataset.announcements().find(row => row.id === id);
+      return item ? rpc(item) : notFound('公告不存在');
     }),
-
-    // 管理端只读历史图表这一种视图，其他视图落到下方的未提供接口。
-    http.get(at('/api/stats/dashboard'), ({ request }) =>
-      paramsOf(request).get('view') === 'insights' ? HttpResponse.json(dataset.history()) : undefined),
-    http.get(at('/api/stats/site-trend'), ({ request }) =>
-      HttpResponse.json({ trend: siteTrend(dataset.logs(), Number(paramsOf(request).get('days') ?? 7), clock) })),
-    http.get(at('/api/stats/routing-insights'), ({ request }) => HttpResponse.json(dataset.insights(scopeOf(request)))),
-    http.get(at('/api/stats/dashboard-resources'), ({ request }) =>
-      HttpResponse.json(dataset.resourceSummary(scopeOf(request)))),
-    http.get(at('/api/stats/resource-counts'), () => HttpResponse.json(dataset.resourceCounts)),
-    http.get(at('/api/stats/proxy-logs'), ({ request }) => {
-      const params = paramsOf(request);
-      // 筛选项单独读取。
-      if (params.get('view') === 'meta') return HttpResponse.json({ clientOptions, sites: [] });
-      return HttpResponse.json(listUsageLogs(recentLogs(), params, generatedAt));
+    http.get(at('/api/trpc/dashboard.summary'), () => rpc(dashboardSummary(dataset))),
+    http.get(at('/api/trpc/dashboard.history'), () => rpc(dataset.history())),
+    http.get(at('/api/trpc/dashboard.sites'), ({ request }) => {
+      const { days } = siteStatsQuerySchema.parse(inputOf(request));
+      const distribution = dataset.sites.map(({ id, name, platform }) => ({
+        siteId: id, siteName: name, platform, accountCount: 1, totalBalance: accountOf(id)?.balance ?? 0,
+        totalSpend: dataset.logs().reduce((sum, row) => sum + (row.siteId === id ? row.estimatedCost ?? 0 : 0), 0),
+      }));
+      return rpc({ distribution, trend: siteTrend(dataset.logs(), days, clock) });
     }),
-    // 只接管数字 id；导出等其他子路径落到下方的未提供接口。
-    http.get(at('/api/stats/proxy-logs/:id'), ({ params }) => {
-      if (!/^\d+$/.test(String(params.id))) return undefined;
-      const row = recentLogs().find(log => log.id === Number(params.id));
-      return row ? HttpResponse.json({ ...row, billingDetails: demoBilling(row) }) : notFound('日志不存在');
+    http.get(at('/api/trpc/dashboard.routing'), ({ request }) => rpc(dataset.insights(scopeOf(request)))),
+    http.get(at('/api/trpc/dashboard.resources'), ({ request }) => rpc(dataset.resourceSummary(scopeOf(request)))),
+    http.get(at('/api/trpc/dashboard.counts'), () => rpc(dataset.resourceCounts)),
+    http.get(at('/api/trpc/usage.clients'), () => rpc(clientOptions)),
+    http.post(at('/api/trpc/usage.page'), async ({ request }) =>
+      rpc(listUsageLogs(recentLogs(), data.usageLogQuerySchema.parse(await request.json()), live ? Date.now() : dataset.now))),
+    http.post(at('/api/trpc/usage.summary'), async ({ request }) => {
+      const { snapshot, summary } = listUsageLogs(recentLogs(), data.usageLogFilterSchema.parse(await request.json()), live ? Date.now() : dataset.now);
+      return rpc({ snapshot, summary });
     }),
-    http.get(at('/api/stats/proxy-debug/traces'), ({ request }) => HttpResponse.json(listTraces(dataset.traces(), paramsOf(request)))),
-    http.get(at('/api/stats/proxy-debug/traces/:id'), ({ params }) => {
-      const detail = dataset.traces().find(item => item.trace.id === idOf(params.id));
-      return detail ? HttpResponse.json(detail) : notFound('调试记录不存在');
+    http.post(at('/api/trpc/usage.export'), async ({ request }) => {
+      const input = data.usageLogExportSchema.safeParse(await request.json());
+      const reject = () => HttpResponse.json({ message: '请缩小日期范围后导出' }, { status: 422 });
+      if (!input.success) return reject();
+      const { limit = data.USAGE_LOG_EXPORT_LIMIT, ...filter } = input.data;
+      const { items, total, snapshot } = listUsageLogs(recentLogs(), { ...filter, limit }, live ? Date.now() : dataset.now);
+      const { to, maxId, timezone } = snapshot;
+      const from = snapshot.from ?? items.at(-1)?.createdAt ?? new Date(Date.parse(to) - data.USAGE_LOG_EXPORT_WINDOW_MS).toISOString();
+      if (total > limit || Date.parse(to) - Date.parse(from) > data.USAGE_LOG_EXPORT_WINDOW_MS) return reject();
+      const format = wallClockFormatter(timezone, { includeOffset: true });
+      const csv = items.reverse().map(log => usageCsvRow(log, format(new Date(log.createdAt!))));
+      return new HttpResponse(usageCsvHeader + csv.join(''), { headers: {
+        'content-type': 'text/csv; charset=utf-8', 'x-export-from': from, 'x-export-to': to, 'x-export-timezone': timezone,
+        'x-export-count': String(total), 'x-export-limit': String(limit), 'x-export-maximum-id': String(maxId), 'x-export-currency': 'USD',
+      } });
+    }),
+    http.get(at('/api/trpc/usage.detail'), ({ request }) => {
+      const id = idInput(request);
+      const row = recentLogs().find(log => log.id === id);
+      return row ? rpc({ ...row, billingDetails: demoBilling(row) }) : notFound('日志不存在');
+    }),
+    http.get(at('/api/trpc/usage.traces'), ({ request }) => {
+      const input = inputOf(request);
+      return rpc(listTraces(dataset.traces(), asParams(isRecord(input) ? input : {})));
+    }),
+    http.get(at('/api/trpc/usage.trace'), ({ request }) => {
+      const id = idInput(request);
+      const detail = dataset.traces().find(item => item.trace.id === id);
+      return detail ? rpc(detail) : notFound('调试记录不存在');
+    }),
+    http.post(at('/api/trpc/search'), async ({ request }) => {
+      const { query, limit = 20 } = data.globalSearchQuerySchema.parse(await request.json());
+      const matches = (...values: Array<string | null>) => values.some(value => value?.toLowerCase().includes(query.toLowerCase()));
+      const size = Math.min(Math.ceil(limit / 6), 10);
+      const result: data.GlobalSearchResult = {
+        sites: dataset.sites.filter(s => matches(s.name, s.url)).slice(0, size).map(({ id, name, url }) => ({ id, name, url })),
+        accounts: dataset.accounts.filter(a => matches(a.username, a.displayName, a.site.name)).slice(0, size).map(a => ({
+          id: a.id, username: a.username, displayName: a.displayName, balance: a.balance, status: a.status,
+          isOauth: !!a.oauthProvider, segment: a.credentialMode === 'apikey' ? 'apikey' : 'session', site: { name: a.site.name },
+        })),
+        accountTokens: dataset.tokens.filter(t => matches(t.name, t.site.name)).slice(0, size).map(t => ({
+          id: t.id, accountId: t.accountId, name: t.name, tokenGroup: t.tokenGroup, site: { name: t.site.name },
+          account: { username: t.account.username, segment: accountOf(t.accountId)?.credentialMode === 'apikey' ? 'apikey' : 'session' },
+        })),
+        models: dataset.models.filter(m => matches(m.name)).slice(0, size).map(m => ({
+          name: m.name, accountCount: m.accountCount, tokenCount: m.tokenCount, siteCount: new Set(m.accounts.map(a => a.site)).size,
+        })),
+        proxyLogs: recentLogs().filter(log => matches(log.modelRequested)).slice(0, size)
+          .map(({ id, modelRequested, status, latencyMs, createdAt }) => ({ id, modelRequested, status, latencyMs, createdAt })),
+        checkinLogs: dataset.checkins().flatMap(item => item.accountId && matches(item.message) ? [{
+          id: item.id, accountId: item.accountId, status: item.status, message: item.message, createdAt: item.createdAt,
+          account: { username: item.accountName },
+        }] : []).slice(0, size),
+      };
+      return rpc(result);
     }),
 
     http.get(at('/api/trpc/routes.list'), () => HttpResponse.json({ result: { data: dataset.routes } })),
@@ -332,20 +394,8 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
       return new HttpResponse('event: connected\ndata: {}\n\ndata: ' + JSON.stringify(event) + '\n\nevent: return\ndata: \n\n',
         { headers: { 'content-type': 'text/event-stream' } });
     }),
-    http.get(at('/api/models/marketplace'), ({ request }) => {
-      const query = paramsOf(request);
-      const response = marketplace(dataset.models);
-      if (query.get('refresh') === '1') {
-        response.meta.refreshRequested = true;
-        response.meta.refreshQueued = true;
-        response.meta.refreshJobId = 'demo-models-' + ++refreshNumber;
-      }
-      const scope = query.get('scope') === 'known' ? 'known' : 'connected';
-      return HttpResponse.json({
-        ...response,
-        meta: { ...response.meta, includePricing: query.get('includePricing') === '1', scope, generatedAt },
-      });
-    }),
+    http.get(at('/api/trpc/catalog.models'), () => rpc(marketplace(dataset.models))),
+    http.post(at('/api/trpc/catalog.refresh'), () => rpc({ taskId: 'demo-models-' + ++refreshNumber, reused: false })),
 
     // 保留同源静态资源加载，其他来源（例如品牌图标 CDN）和未覆盖的接口不转发。
     http.all('*', ({ request }) => {

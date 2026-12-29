@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { chooseFromMenu, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseFromMenu, confirmWith, readReceipt, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import type { EventItem } from '../../../domain/operationsContracts';
 import EventsPage from './EventsPage';
 
 setupPageTests();
 
-const LIST = 'GET /api/events';
+const LIST = 'POST /api/trpc/messages.events';
 
 function event(value: Partial<EventItem> = {}): EventItem {
   const id = value.id ?? 1;
@@ -35,24 +35,24 @@ const many = Array.from({ length: 6 }, (_, index) => event({ id: index + 1, read
 describe('程序日志', () => {
   it('点开没读过的一条：显示全文、类型和去处，并标为已读', async () => {
     serve([event({ id: 7, read: false, type: 'balance', relatedType: 'account', relatedId: 4, message: '第一行\n第二行' })]);
-    server.on({ 'POST /api/events/read-batch': { success: true } });
+    server.on({ 'POST /api/trpc/messages.read': readReceipt });
     renderPage(<EventsPage />);
     const row = await screen.findByRole('button', { name: /事件 7/ });
     fireEvent.click(row);
     expect(row.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('余额')).toBeTruthy();
     expect(screen.getByText('查看连接').closest('a')?.getAttribute('href')).toContain('4');
-    await waitFor(() => expect(server.requests('POST /api/events/read-batch')).toHaveLength(1));
-    expect(server.requests('POST /api/events/read-batch')[0]!.body).toEqual({ ids: [7] });
+    await waitFor(() => expect(server.requests('POST /api/trpc/messages.read')).toHaveLength(1));
+    expect(server.requests('POST /api/trpc/messages.read')[0]!.body).toEqual({ kind: 'events', ids: [7] });
   });
 
   it('标为已读失败时不打断阅读，全文照常显示', async () => {
     serve([event({ id: 7, read: false })]);
-    server.on({ 'POST /api/events/read-batch': reply(500, { message: '写入失败' }) });
+    server.on({ 'POST /api/trpc/messages.read': reply(500, { message: '写入失败' }) });
     renderPage(<EventsPage />);
     const row = await screen.findByRole('button', { name: /事件 7/ });
     fireEvent.click(row);
-    await waitFor(() => expect(server.requests('POST /api/events/read-batch')).toHaveLength(1));
+    await waitFor(() => expect(server.requests('POST /api/trpc/messages.read')).toHaveLength(1));
     expect(screen.getByText('说明 7')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -84,17 +84,31 @@ describe('程序日志', () => {
 
   it('可以只把当前页标为已读；当前页就是全部未读时不多给这一项', async () => {
     serve(many, 9);
-    server.on({ 'POST /api/events/read-batch': { success: true } });
+    server.on({ 'POST /api/trpc/messages.read': readReceipt });
     renderPage(<EventsPage />);
     await screen.findByRole('button', { name: /事件 1/ });
     await chooseFromMenu('程序日志', '当前页标为已读');
     expect(await screen.findByText('当前页已标为已读')).toBeTruthy();
-    expect(server.requests('POST /api/events/read-batch')[0]!.body).toEqual({ ids: [1, 2] });
+    expect(server.requests('POST /api/trpc/messages.read')[0]!.body).toEqual({ kind: 'events', ids: [1, 2] });
+  });
+
+  it('本页已读有缺失时提示部分失败，并重读实际未读数', async () => {
+    serve(many, 9);
+    server.on({ 'POST /api/trpc/messages.read': {
+      items: [{ id: 1, status: 'marked' }, { id: 2, status: 'missing' }], affected: 1, globalUnread: 7,
+    } });
+    renderPage(<EventsPage />);
+    await screen.findByRole('button', { name: /事件 1/ });
+    await chooseFromMenu('程序日志', '当前页标为已读');
+    expect(await screen.findByText(/部分操作失败/)).toBeTruthy();
+    expect(screen.queryByText('当前页已标为已读')).toBeNull();
+    expect(server.requests('POST /api/trpc/messages.read')).toHaveLength(1);
+    expect(server.requests(LIST)).toHaveLength(2);
   });
 
   it('全部标为已读', async () => {
     serve(many);
-    server.on({ 'POST /api/events/read-all': { success: true } });
+    server.on({ 'POST /api/trpc/messages.readAll': { affected: 2, globalUnread: 0 } });
     renderPage(<EventsPage />);
     fireEvent.click(await screen.findByRole('button', { name: '全部标为已读' }));
     expect(await screen.findByText('全部日志已标为已读')).toBeTruthy();
@@ -105,7 +119,7 @@ describe('程序日志', () => {
 
   it('清空前要确认', async () => {
     serve(many);
-    server.on({ 'DELETE /api/events': { success: true } });
+    server.on({ 'POST /api/trpc/messages.clear': { affected: 2, globalUnread: 0 } });
     renderPage(<EventsPage />);
     await screen.findByRole('button', { name: /事件 1/ });
     await chooseFromMenu('程序日志', '清空日志');
@@ -128,7 +142,7 @@ describe('程序日志', () => {
       reader.onload = () => resolve(String(reader.result));
       reader.readAsText(files[0]!);
     });
-    expect(JSON.parse(text)).toMatchObject({ level: 'all', read: 'all', items: [{ id: 7 }] });
+    expect(JSON.parse(text)).toMatchObject({ level: 'all', items: [{ id: 7 }] });
   });
 
   it('成功事件的英文说明原样显示，失败和跳过的才按报错转换', async () => {

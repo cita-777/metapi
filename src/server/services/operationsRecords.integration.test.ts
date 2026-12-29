@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from 'vitest';
 let database: typeof import('../db/index.js');
+let messages: typeof import('./messageRecordService.js');
 let records: typeof import('./operationsRecordService.js');
 let app:FastifyInstance;
 const originalDataDir=process.env.DATA_DIR;
 beforeAll(async()=>{
-  process.env.DATA_DIR=mkdtempSync(join(tmpdir(),'metapi-operations-records-'));await import('../db/migrate.js');database=await import('../db/index.js');records=await import('./operationsRecordService.js');app=Fastify();await app.register((await import('../routes/api/siteAnnouncements.js')).siteAnnouncementsRoutes);
+  process.env.DATA_DIR=mkdtempSync(join(tmpdir(),'metapi-operations-records-'));await import('../db/migrate.js');database=await import('../db/index.js');records=await import('./operationsRecordService.js');messages=await import('./messageRecordService.js');app=Fastify();await app.register((await import('../trpc/index.js')).registerAdminRpc);
 });
 beforeEach(async()=>{const {db,schema}=database;await db.delete(schema.events).run();await db.delete(schema.accounts).run();await db.delete(schema.sites).run();});
 afterAll(async()=>{await app.close();if(originalDataDir===undefined){delete process.env.DATA_DIR;return;}process.env.DATA_DIR=originalDataDir;});
@@ -25,19 +26,22 @@ describe('operation record queries',()=>{
   });
   it('uses the same event predicate for totals and pages and marks only the supplied IDs',async()=>{
     const {db,schema}=database;await db.insert(schema.events).values(Array.from({length:61},(_,index)=>({id:index+1,type:'status',title:index%2?'needle':'other',message:'message',level:index%3?'warning':'info',read:false}))).run();
-    const result=await records.queryEvents(records.operationsQuerySchema.parse({q:'needle',level:'warning',limit:5,offset:5}));expect(result.total).toBe(20);expect(result.items).toHaveLength(5);expect(result.globalUnread).toBe(61);
-    const ids=result.items.map((row:{id:number})=>row.id);const updated=await records.markRecordsRead('events',[...ids,9999]);expect(updated.success).toBe(false);expect(updated.successIds).toEqual(ids);expect(updated.failedItems).toEqual([{id:9999,message:'记录不存在'}]);
-    const after=await records.queryEvents(records.operationsQuerySchema.parse({q:'needle',level:'warning',read:'false'}));expect(after.total).toBe(15);expect(after.globalUnread).toBe(56);
+    const result=await messages.listEvents({q:'needle',level:'warning',limit:5,offset:5});expect(result.total).toBe(20);expect(result.items).toHaveLength(5);expect(result.globalUnread).toBe(61);
+    const ids=result.items.map((row:{id:number})=>row.id);const updated=await messages.markRecordsRead('events',{ids:[...ids,9999]});
+    expect(updated.affected).toBe(5);
+    expect(updated.items.filter(item => item.status === 'marked').map(item => item.id)).toEqual(ids);
+    expect(updated.items.at(-1)).toEqual({id:9999,status:'missing'});
+    const after=await messages.listEvents({q:'needle',level:'warning',read:false});expect(after.total).toBe(15);expect(after.globalUnread).toBe(56);
   });
   it('paginates searched announcements and preserves the explicit current-page read scope',async()=>{
     const {db,schema}=database;await db.insert(schema.sites).values({id:1,name:'site',url:'https://site.example',platform:'new-api'}).run();await db.insert(schema.siteAnnouncements).values(Array.from({length:37},(_,index)=>({id:index+1,siteId:1,platform:'new-api',sourceKey:String(index),title:'notice',content:index%2?'needle':'other',level:'info'}))).run();
-    const response=await app.inject({method:'GET',url:'/api/site-announcements?view=query&q=needle&limit=5&offset=5&read=false'});expect(response.statusCode).toBe(200);const result=response.json<{total:number;globalUnread:number;items:Array<{id:number}>}>();expect(result.total).toBe(18);expect(result.items).toHaveLength(5);
-    const marked=await app.inject({method:'POST',url:'/api/site-announcements/read-batch',payload:{ids:result.items.map((row)=>row.id)}});expect(marked.json().successIds).toHaveLength(5);const unread=await db.select().from(schema.siteAnnouncements).where(eq(schema.siteAnnouncements.id,1)).get();expect(unread.readAt).toBeNull();
+    const response=await app.inject({method:'POST',url:'/api/trpc/messages.announcements',payload:{q:'needle',limit:5,offset:5,read:false}});expect(response.statusCode).toBe(200);const result=response.json().result.data as {total:number;items:Array<{id:number}>};expect(result.total).toBe(18);expect(result.items).toHaveLength(5);
+    const marked=await app.inject({method:'POST',url:'/api/trpc/messages.read',payload:{kind:'announcements',ids:result.items.map((row)=>row.id)}});expect(marked.json().result.data.affected).toBe(5);const unread=await db.select().from(schema.siteAnnouncements).where(eq(schema.siteAnnouncements.id,1)).get();expect(unread.readAt).toBeNull();
   });
   it('签到事件的新旧标题用哪种写法都能搜到',async()=>{
     const {db,schema}=database;const titles=['checkin success','签到成功','checkin summary','签到汇总','余额已刷新'];
     await db.insert(schema.events).values(titles.map((title,index)=>({id:index+1,type:'status',title,message:'message',level:'info',read:false}))).run();
-    const found=async(q:string)=>(await records.queryEvents(records.operationsQuerySchema.parse({q}))).items.map((row:{title:string})=>row.title).sort();
+    const found=async(q:string)=>(await messages.listEvents({q})).items.map((row:{title:string})=>row.title).sort();
     expect(await found('checkin')).toEqual(titles.slice(0,4).sort());
     expect(await found('签到成功')).toEqual(['checkin success','签到成功'].sort());
     expect(await found('余额')).toEqual(['余额已刷新']);
@@ -46,7 +50,7 @@ describe('operation record queries',()=>{
     const {db,schema}=database;await db.insert(schema.sites).values({id:1,name:'site',url:'https://site.example',platform:'sub2api'}).run();
     const rows:Array<[string,string]>=[['notice:a','站点公告'],['notice:b','Site notice'],['announcement:11','公告 11'],['announcement:12','Announcement 12'],['announcement:13','维护公告 13']];
     await db.insert(schema.siteAnnouncements).values(rows.map(([sourceKey,title],index)=>({id:index+1,siteId:1,platform:'sub2api',sourceKey,title,content:'body',level:'info'}))).run();
-    const found=async(q:string)=>(await records.queryAnnouncements(records.operationsQuerySchema.parse({q}))).items.map((row:{id:number})=>row.id).sort();
+    const found=async(q:string)=>(await messages.listAnnouncements({q})).items.map((row:{id:number})=>row.id).sort();
     expect(await found('Site notice')).toEqual([1,2]);
     expect(await found('站点公告')).toEqual([1,2]);
     expect(await found('announcement 11')).toEqual([3]);

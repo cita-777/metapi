@@ -46,15 +46,4 @@ export function marketplaceModel(name: string, value: Partial<MarketplaceModel> 
   };
 }
 
-/** `/api/models/marketplace` 的返回内容。 */
-export const marketplace = (models: MarketplaceModel[], refreshJobId: string | null = null) => ({
-  models,
-  meta: {
-    refreshRequested: refreshJobId !== null,
-    refreshQueued: refreshJobId !== null,
-    refreshReused: false,
-    refreshRunning: false,
-    refreshJobId,
-    includePricing: false,
-  },
-});
+export const marketplace = (models: MarketplaceModel[]) => ({ models });

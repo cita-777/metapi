@@ -13,10 +13,10 @@ describe("stats snapshot v2 routes", () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import("./stats.js");
+    const routesModule = await import("../../trpc/index.js");
     const adminHttpRoutesModule = await import("./adminHttp.js");
 
-    app = await createRouteApp(routesModule.statsRoutes, adminHttpRoutesModule.adminHttpRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc, adminHttpRoutesModule.adminHttpRoutes);
   });
 
   beforeEach(async () => {
@@ -95,11 +95,10 @@ describe("stats snapshot v2 routes", () => {
 
     const summaryResponse = await app.inject({
       method: "GET",
-      url: "/api/stats/dashboard?view=summary",
+      url: "/api/trpc/dashboard.summary",
     });
     expect(summaryResponse.statusCode).toBe(200);
-    expect(summaryResponse.headers["x-dashboard-summary-cache"]).toBe("miss");
-    const summary = summaryResponse.json() as {
+    const summary = summaryResponse.json().result.data as {
       generatedAt: string;
       totalBalance: number;
       proxy24h: { total: number };
@@ -110,41 +109,31 @@ describe("stats snapshot v2 routes", () => {
 
     const insightsResponse = await app.inject({
       method: "GET",
-      url: "/api/stats/dashboard?view=insights",
+      url: "/api/trpc/dashboard.history",
     });
     expect(insightsResponse.statusCode).toBe(200);
-    const insights = insightsResponse.json() as {
-      generatedAt: string;
+    const insights = insightsResponse.json().result.data as {
       siteAvailability: Array<{ siteId: number }>;
-      modelAnalysis: { totals: { calls: number } };
+      modelAnalysis: { callRanking: Array<{ calls: number }> };
     };
-    expect(Date.parse(insights.generatedAt)).not.toBeNaN();
     expect(insights.siteAvailability).toEqual([
       expect.objectContaining({ siteId: site.id }),
     ]);
-    expect(insights.modelAnalysis.totals.calls).toBe(3);
+    expect(insights.modelAnalysis.callRanking.reduce((sum, row) => sum + row.calls, 0)).toBe(3);
 
     const siteDistributionResponse = await app.inject({
       method: "GET",
-      url: "/api/stats/site-distribution?days=7",
+      url: "/api/trpc/dashboard.sites?input=%7B%22days%22%3A7%7D",
     });
     expect(siteDistributionResponse.statusCode).toBe(200);
-    const siteDistribution = siteDistributionResponse.json() as {
+    const siteDistribution = siteDistributionResponse.json().result.data as {
       distribution: Array<{ siteId: number; totalSpend: number }>;
     };
     expect(siteDistribution.distribution).toEqual([
       expect.objectContaining({ siteId: site.id, totalSpend: 0.85 }),
     ]);
 
-    const siteTrendResponse = await app.inject({
-      method: "GET",
-      url: "/api/stats/site-trend?days=7",
-    });
-    expect(siteTrendResponse.statusCode).toBe(200);
-    const siteTrend = siteTrendResponse.json() as {
-      trend: Array<{ date: string }>;
-    };
-    expect(siteTrend.trend.length).toBeGreaterThan(0);
+    expect(siteDistributionResponse.json().result.data.trend.length).toBeGreaterThan(0);
 
     const sitesResponse = await app.inject({
       method: "GET",

@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { chatStreamChunks } from '../../fixtures/upstream/mock-upstream.mjs';
 import { buildReport, executeCases, loadCases, selectCases } from './box-staging-runner.mjs';
 
+const logResponse = (data: object) => Response.json({ result: { data } });
+
 const catalog = loadCases(new URL('../../fixtures/e2e/cases.json', import.meta.url));
 
 describe('box staging e2e runner', () => {
@@ -131,14 +133,16 @@ describe('box staging e2e runner', () => {
         fetchImpl: async (target: string, init: RequestInit) => {
           const url = new URL(target);
           calls.push(url.pathname);
-          if (init.method === 'POST') {
+          if (new Headers(init.headers).has('x-openai-client-user-agent')) {
             clientId = new Headers(init.headers).get('x-openai-client-user-agent') ?? '';
             expect(clientId).toMatch(/^metapi-staging-/);
             return Response.json({
               usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: scenario === 'bad reply usage' ? 0 : 4 },
             });
           }
-          expect(url.searchParams.get('client')).toBe(`app:${clientId}`);
+          expect(url.pathname).toBe('/api/trpc/usage.page');
+          expect(init.method).toBe('POST');
+          expect(JSON.parse(String(init.body))).toMatchObject({ clientAppId: clientId });
           const row = {
             clientAppId: scenario === 'unrelated' ? 'metapi-staging-other-request' : clientId,
             modelRequested: 'mock-chat',
@@ -152,7 +156,7 @@ describe('box staging e2e runner', () => {
             usageSource: 'upstream',
           };
           const items = scenario === 'empty' ? [] : scenario === 'duplicate' ? [row, row] : [row];
-          return Response.json({ items });
+          return logResponse({ items });
         },
       });
       expect(calls).toHaveLength(scenario === 'bad reply usage' ? 1 : 2);
@@ -166,12 +170,12 @@ describe('box staging e2e runner', () => {
     const result = await executeCases(cases, { base: 'http://127.0.0.1', billingWaitMs: 1000, billingPollMs: 1,
       env: { AUTH_TOKEN: 'fixture-admin', PROXY_TOKEN: 'fixture-proxy' },
       fetchImpl: async (_url: string, init: RequestInit) => {
-        if (init.method === 'POST') {
+        if (new Headers(init.headers).has('x-openai-client-user-agent')) {
           proxyRequests++; clientId = new Headers(init.headers).get('x-openai-client-user-agent')!;
           return Response.json({ usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } });
         }
         polls++;
-        return Response.json({ items: polls < 3 ? [] : [{ clientAppId: clientId, modelRequested: 'mock-chat', status: 'success', httpStatus: 200, isStream: false, promptTokens: 3, completionTokens: 1, totalTokens: 4, estimatedCost: 0.000008, usageSource: 'upstream' }] });
+        return logResponse({ items: polls < 3 ? [] : [{ clientAppId: clientId, modelRequested: 'mock-chat', status: 'success', httpStatus: 200, isStream: false, promptTokens: 3, completionTokens: 1, totalTokens: 4, estimatedCost: 0.000008, usageSource: 'upstream' }] });
       },
     });
     expect(result[0].ok).toBe(true); expect(polls).toBe(3); expect(proxyRequests).toBe(1);
@@ -186,15 +190,17 @@ describe('box staging e2e runner', () => {
       env: { AUTH_TOKEN: 'fixture-admin', PROXY_TOKEN: 'fixture-proxy' },
       fetchImpl: async (target: string, init: RequestInit) => {
         const url = new URL(target);
-        if (init.method === 'POST') {
+        if (new Headers(init.headers).has('x-openai-client-user-agent')) {
           clientId = new Headers(init.headers).get('x-openai-client-user-agent') ?? '';
           return Response.json(
             { error: { message: '[upstream:/v1/responses] Upstream returned HTTP 503: 当前分组上游负载已饱和', type: 'upstream_error' } },
             { status: 503 },
           );
         }
-        expect(url.searchParams.get('client')).toBe(`app:${clientId}`);
-        return Response.json({
+        expect(url.pathname).toBe('/api/trpc/usage.page');
+          expect(init.method).toBe('POST');
+          expect(JSON.parse(String(init.body))).toMatchObject({ clientAppId: clientId });
+        return logResponse({
           items: [
             { id: 10, clientAppId: clientId, modelRequested: 'mock-503-fallback-404', status: 'failed', httpStatus: 503, errorMessage: '[upstream:/v1/responses] 当前分组上游负载已饱和' },
             { id: 11, clientAppId: clientId, modelRequested: 'mock-503-fallback-404', status: 'failed', httpStatus: 404, errorMessage: '[upstream:/v1/chat/completions] 404 page not found' },
@@ -249,14 +255,14 @@ describe('box staging e2e runner', () => {
       billingWaitMs: 0,
       env: { AUTH_TOKEN: 'mock-admin', PROXY_TOKEN: 'mock-proxy' },
       fetchImpl: async (_target: string, init: RequestInit) => {
-        if (init.method === 'POST') {
+        if (new Headers(init.headers).has('x-openai-client-user-agent')) {
           clientId = new Headers(init.headers).get('x-openai-client-user-agent') ?? '';
           return Response.json(
             { error: { message: 'No available channels for this model', type: 'server_error' } },
             { status: 503 },
           );
         }
-        return Response.json({
+        return logResponse({
           items: [{
             clientAppId: clientId,
             modelRequested: 'missing-model-no-channel',

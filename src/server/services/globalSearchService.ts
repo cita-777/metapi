@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQuery, type GlobalSearchResult } from '../../shared/adminDataContract.js';
-import { AdminDataError, containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
+import { SearchQueueFullError, containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { platformForSearch } from './sitePlatformAliases.js';
 import { and, desc, eq, gt, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db, readSnapshotSignal, runtimeDbDialect, schema, withReadSnapshot, type RuntimeDbDialect } from '../db/index.js';
@@ -356,7 +356,7 @@ async function withSearchSlot<T>(signal: AbortSignal, run: () => Promise<T>): Pr
   signal.throwIfAborted();
   const queued = searching;
   if (queued) {
-    if (waitingSearches.size >= MAX_WAITING_SEARCHES) throw new AdminDataError('READ_FAILED', '搜索繁忙，请稍后重试');
+    if (waitingSearches.size >= MAX_WAITING_SEARCHES) throw new SearchQueueFullError();
     await new Promise<void>((resolve, reject) => {
       const start = () => {
         waitingSearches.delete(start);
@@ -384,7 +384,7 @@ async function withSearchSlot<T>(signal: AbortSignal, run: () => Promise<T>): Pr
   }
 }
 
-export async function searchManagementRecords(input: { query?: string; limit?: number }, requestSignal?: AbortSignal) {
+async function searchManagementRecords(input: { query?: string; limit?: number }, requestSignal?: AbortSignal) {
   requestSignal?.throwIfAborted();
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   if (!query) {

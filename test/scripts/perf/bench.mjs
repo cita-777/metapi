@@ -73,7 +73,7 @@ function targets() {
   return [
     ['GET /', '/', null],
     ['GET /api/sites', '/api/sites', 'admin'],
-    ['GET /api/stats/dashboard', '/api/stats/dashboard', 'admin'],
+    ['GET /api/trpc/dashboard.summary', '/api/trpc/dashboard.summary', 'admin'],
   ];
 }
 

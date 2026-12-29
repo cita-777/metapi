@@ -1,6 +1,8 @@
 import type { AccountServices } from './accounts.js';
 import type { OAuthServices } from './oauth.js';
 import type { RouteHandlers } from './routes.js';
+import { AdminDataError } from '../services/adminDataSupport.js';
+import type { AdminDataServices } from './data.js';
 import { initTRPC } from '@trpc/server';
 import { ZodError } from 'zod';
 import { httpStatusErrorMessage } from '../../shared/httpStatusErrorMessage.js';
@@ -12,6 +14,7 @@ export interface AdminContext {
   sites: SiteServices;
   accounts: AccountServices;
   oauth: OAuthServices;
+  data: AdminDataServices;
   requestId: string;
   routes: RouteHandlers;
   clientIp: string;
@@ -38,10 +41,11 @@ export const trpc = initTRPC.context<AdminContext>().create({
     const details = code === 'BAD_REQUEST' && error.cause instanceof ZodError
       ? error.cause.issues.map((issue) => issue.code)
       : undefined;
+    const domain = error.cause instanceof AdminDiagnostic || error.cause instanceof AdminDataError ? error.cause : null;
     return {
       code: shape.code,
-      message: error.cause instanceof AdminDiagnostic ? error.cause.message : httpStatusErrorMessage(httpStatus),
-      data: { code, httpStatus, details, reason: error.cause instanceof AdminDiagnostic ? error.cause.reason : undefined },
+      message: domain?.message ?? httpStatusErrorMessage(httpStatus),
+      data: { code, httpStatus, details, reason: domain instanceof AdminDataError ? domain.code : domain?.reason },
     };
   },
 });

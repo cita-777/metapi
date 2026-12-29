@@ -71,7 +71,7 @@ describe('root response compression', () => {
         reply.header('etag', '"original"').type('text/plain').send(textBody)
       ));
       api.get('/api/sse', async (_request, reply) => reply.type('text/event-stream; charset=utf-8').send(textBody));
-      api.get('/api/stats/proxy-logs/export', async (_request, reply) => (
+      api.get('/api/trpc/usage.export', async (_request, reply) => (
         reply.header('content-disposition', 'attachment; filename="logs.csv"').type('text/csv').send(Readable.from(textBody))
       ));
       api.get('/api/disk-download', async (_request, reply) => reply.type('text/html').send(createReadStream(join(root, 'index.html'))));
@@ -219,7 +219,7 @@ describe('root response compression', () => {
     expect(response.rawPayload).toEqual(jsonBytes);
   });
 
-  it.each(['/api/sse', '/events', '/api/stats/proxy-logs/export', '/unknown-stream', '/web-stream'])('does not encode SSE or stream %s', async (url) => {
+  it.each(['/api/sse', '/events', '/api/trpc/usage.export', '/unknown-stream', '/web-stream'])('does not encode SSE or stream %s', async (url) => {
     const response = await app.inject({ url, headers: acceptedHeaders });
     expect(response.headers['content-encoding']).toBeUndefined();
     expect(response.payload).toBe(textBody);

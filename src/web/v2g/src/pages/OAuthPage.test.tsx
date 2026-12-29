@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { rebuilt } from '@/testing/routeRpc';
 import { api } from '../../../api';
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount } from '../../../../shared/managementResources';
@@ -55,7 +56,7 @@ beforeEach(() => {
 
 function open(path = '/oauth') {
   server.on({
-    'GET /api/stats/proxy-logs': { items: [] },
+    'POST /api/trpc/usage.page': listUsageLogs([], {}),
     'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts }),
     'GET /api/oauth/connections': ({ query }: { query: URLSearchParams }) => {
       const only = Number(query.get('accountId'));

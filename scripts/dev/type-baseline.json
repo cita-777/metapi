@@ -6,8 +6,6 @@
     "src/server/routes/api/accountTokens.ts": 1,
     "src/server/routes/api/downstreamApiKeys.ts": 11,
     "src/server/routes/api/settings.ts": 1,
-    "src/server/routes/api/siteAnnouncements.ts": 1,
-    "src/server/routes/api/stats.ts": 5,
     "src/server/routes/proxy/responsesWebsocket.ts": 4,
     "src/server/services/accountIdentityService.ts": 3,
     "src/server/services/accountIdentityTransaction.ts": 1,

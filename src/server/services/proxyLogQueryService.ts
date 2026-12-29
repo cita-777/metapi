@@ -1,30 +1,24 @@
+import { usageCsvRow, usageCsvHeader, wallClockFormatter } from '../../shared/usageCsv.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import {
   USAGE_LOG_EXPORT_LIMIT, USAGE_LOG_EXPORT_WINDOW_MS, billingDetailsSchema, recordIdSchema, usageLogDetailSchema,
   usageLogExportMetadataSchema, usageLogExportSchema, usageLogFilterSchema, usageLogPageSchema,
   usageLogQuerySchema, usageLogSnapshotSchema, usageLogSummaryResultSchema,
-  type UsageLog, type UsageLogExport, type UsageLogFilter, type UsageLogPage, type UsageLogQuery,
-  type UsageLogSummary, type UsageLogSummaryResult,
+  type UsageLogExport, type UsageLogFilter, type UsageLogPage, type UsageLogQuery,
+  type UsageLogStatusCounts, type UsageLogSummary, type UsageLogSummaryResult,
 } from '../../shared/adminDataContract.js';
 import { usageInteger } from '../db/usageInteger.js';
-import { AdminDataError, sanitizeDisplayText, utcSecondBoundary, wallClockFormatter, withAdminDataErrors } from './adminDataSupport.js';
+import { AdminDataError, sanitizeDisplayText, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { and, asc, desc, eq, getTableColumns, gt, gte, isNull, like, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { proxyLogSearchText } from '../db/proxyLogSearch.js';
-import type {
-  InsightLogQuery,
-  InsightLogsResponse,
-} from '../shared/routingInsights.js';
 import { parseProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { parseProxyLogBillingDetails } from './proxyLogStore.js';
 import { projectProxyLogMessage } from './proxyLogMessage.js';
 import {
-  getResolvedTimeZone,
   parseStoredUtcDateTime,
 } from './localTimeService.js';
-
-export const INSIGHT_LOG_EXPORT_LIMIT = USAGE_LOG_EXPORT_LIMIT;
 
 export class InsightLogExportError extends AdminDataError {
   constructor(message: string) {
@@ -57,6 +51,7 @@ export function buildInsightLogFilter(query: UsageLogFilter): SQL | undefined {
   if (query.siteId) filters.push(sql`${snapshotNumber('siteId')} = ${query.siteId}`);
   if (query.downstreamApiKeyId)
     filters.push(eq(schema.proxyLogs.downstreamApiKeyId, query.downstreamApiKeyId));
+  if (query.clientAppId) filters.push(eq(schema.proxyLogs.clientAppId, query.clientAppId));
   if (query.clientFamily)
     filters.push(eq(schema.proxyLogs.clientFamily, query.clientFamily));
   if (query.accessType)
@@ -168,29 +163,51 @@ async function freezeScope(client: typeof db, filter: UsageLogFilter, nowMs: num
   const maxId = Math.min(filter.maxId ?? Infinity, usageInteger(upper?.id ?? 0));
   const to = new Date(Math.min(filter.to ? Date.parse(filter.to) : nowMs, nowMs)).toISOString();
   const snapshot = usageLogSnapshotSchema.parse({ ...filter, maxId, to, timezone: filter.timezone ?? 'UTC' });
-  return { snapshot, where: buildInsightLogFilter(snapshot) };
+  const { status, terminationReason, ...scope } = snapshot;
+  const base = buildInsightLogFilter(scope);
+  const selected = buildInsightLogFilter({ status, terminationReason });
+  // 状态栏复用选中行的计数，只补算其余行。IS NOT TRUE 也包括历史记录中状态或终止原因缺失的行。
+  const remaining = selected && and(sql`(${selected}) is not true`, base);
+  return { snapshot, where: and(selected, base), remaining };
 }
 
-async function aggregateLogs(client: typeof db, where: SQL | undefined): Promise<UsageLogSummary> {
-  const row = await client
-    .select({
-      totalCount: sql<number>`count(*)`,
-      successCount: sql<number>`sum(case when ${schema.proxyLogs.status} = 'success' then 1 else 0 end)`,
-      failedCount: sql<number>`sum(case when ${schema.proxyLogs.status} = 'failed' then 1 else 0 end)`,
-      retriedCount: sql<number>`sum(case when ${schema.proxyLogs.status} = 'retried' then 1 else 0 end)`,
-      clientAbortCount: sql<number>`sum(case when ${schema.proxyLogs.terminationReason} = 'client_abort' then 1 else 0 end)`,
-      totalTokens: sql<number>`sum(${schema.proxyLogs.totalTokens})`,
-      tokenSamples: sql<number>`count(${schema.proxyLogs.totalTokens})`,
-      estimatedCost: sql<number>`sum(${schema.proxyLogs.estimatedCost})`,
-      costSamples: sql<number>`count(${schema.proxyLogs.estimatedCost})`,
-      averageLatencyMs: sql<number>`avg(${schema.proxyLogs.latencyMs})`,
-      latencySamples: sql<number>`count(${schema.proxyLogs.latencyMs})`,
-      unknownAccessCount: sql<number>`sum(case when ${schema.proxyLogs.accessTypeSnapshot} is null then 1 else 0 end)`,
-    })
-    .from(schema.proxyLogs)
-    .leftJoin(schema.accounts, historicalAccountJoin())
-    .where(where)
-    .get();
+type LogScope = Awaited<ReturnType<typeof freezeScope>>;
+
+const statusFields = {
+  successCount: sql`count(case when ${schema.proxyLogs.status} = 'success' then 1 end)`,
+  failedCount: sql`count(case when ${schema.proxyLogs.status} = 'failed' then 1 end)`,
+  retriedCount: sql`count(case when ${schema.proxyLogs.status} = 'retried' then 1 end)`,
+  clientAbortCount: sql`count(case when ${schema.proxyLogs.terminationReason} = 'client_abort' then 1 end)`,
+};
+
+function readStatusCounts(row: Record<keyof UsageLogStatusCounts, unknown>, included?: UsageLogStatusCounts): UsageLogStatusCounts {
+  const count = (key: keyof UsageLogStatusCounts) => usageInteger(row[key]) + (included?.[key] ?? 0);
+  return {
+    successCount: count('successCount'),
+    failedCount: count('failedCount'),
+    retriedCount: count('retriedCount'),
+    clientAbortCount: count('clientAbortCount'),
+  };
+}
+
+function selectAggregate(client: typeof db, scope: LogScope, fields: Record<string, SQL>) {
+  // 只有搜索用户名才需要按日志里的身份代次关联历史账号。
+  const logs = client.select(fields).from(schema.proxyLogs);
+  return scope.snapshot.search ? logs.leftJoin(schema.accounts, historicalAccountJoin()) : logs;
+}
+
+async function aggregateLogs(client: typeof db, scope: LogScope): Promise<UsageLogSummary> {
+  const row = await selectAggregate(client, scope, {
+    ...statusFields,
+    totalCount: sql`count(*)`,
+    totalTokens: sql`sum(${schema.proxyLogs.totalTokens})`,
+    tokenSamples: sql`count(${schema.proxyLogs.totalTokens})`,
+    estimatedCost: sql`sum(${schema.proxyLogs.estimatedCost})`,
+    costSamples: sql`count(${schema.proxyLogs.estimatedCost})`,
+    averageLatencyMs: sql`avg(${schema.proxyLogs.latencyMs})`,
+    latencySamples: sql`count(${schema.proxyLogs.latencyMs})`,
+    unknownAccessCount: sql`count(case when ${schema.proxyLogs.accessTypeSnapshot} is null then 1 end)`,
+  }).where(scope.where).get();
   const totalCount = usageInteger(row.totalCount);
   const tokenSamples = usageInteger(row.tokenSamples);
   const costSamples = usageInteger(row.costSamples);
@@ -199,11 +216,8 @@ async function aggregateLogs(client: typeof db, where: SQL | undefined): Promise
   if (knownCostUsd !== null && !Number.isFinite(knownCostUsd)) throw new RangeError();
   return {
     totalCount,
-    successCount: usageInteger(row.successCount ?? 0),
-    failedCount: usageInteger(row.failedCount ?? 0),
-    retriedCount: usageInteger(row.retriedCount ?? 0),
-    clientAbortCount: usageInteger(row.clientAbortCount ?? 0),
-    unknownAccessCount: usageInteger(row.unknownAccessCount ?? 0),
+    ...readStatusCounts(row),
+    unknownAccessCount: usageInteger(row.unknownAccessCount),
     averageLatencyMs: row.averageLatencyMs == null ? null : Number(row.averageLatencyMs),
     latencySamples: usageInteger(row.latencySamples),
     tokenSamples, knownTokens, unknownTokenCount: totalCount - tokenSamples,
@@ -224,22 +238,31 @@ function selectLogs(client: typeof db, where: SQL | undefined, detail = false) {
 export async function summarizeUsageLogs(input: UsageLogFilter): Promise<UsageLogSummaryResult> {
   const filter = usageLogFilterSchema.parse(input);
   return withAdminDataErrors(async () => {
-    const { snapshot, where } = await freezeScope(db, filter, Date.now());
-    return usageLogSummaryResultSchema.parse({ snapshot, summary: await aggregateLogs(db, where) });
+    const scope = await freezeScope(db, filter, Date.now());
+    return usageLogSummaryResultSchema.parse({ snapshot: scope.snapshot, summary: await aggregateLogs(db, scope) });
   });
 }
 
 async function readPage(filter: UsageLogFilter, limit: number, offset: number) {
   // 同一次响应中的行和总计也要抵御保留期清理或账号改名。事务在投影和序列化前结束。
-  const { snapshot, rows, summary } = await db.transaction(async (tx: typeof db) => {
+  const { snapshot, rows, summary, statusCounts } = await db.transaction(async (tx: typeof db) => {
     const scope = await freezeScope(tx, filter, Date.now());
-    const rows: Row[] = await selectLogs(tx, scope.where).orderBy(desc(schema.proxyLogs.createdAt), desc(schema.proxyLogs.id))
-      .limit(limit).offset(offset).all();
-    return { snapshot: scope.snapshot, rows, summary: await aggregateLogs(tx, scope.where) };
+    const rows: Row[] = await selectLogs(tx, scope.where)
+      .orderBy(desc(schema.proxyLogs.createdAt), desc(schema.proxyLogs.id)).limit(limit).offset(offset).all();
+    const summary = await aggregateLogs(tx, scope);
+    const statusCounts = scope.remaining
+      ? readStatusCounts(await selectAggregate(tx, scope, statusFields).where(scope.remaining).get(), summary)
+      : readStatusCounts(summary);
+    return { snapshot: scope.snapshot, rows, summary, statusCounts };
   }, { isolationLevel: 'repeatable read' });
   return {
-    snapshot, summary, total: summary.totalCount, limit, offset,
-    items: rows.map((row: Row) => projectInsightLog(row.log, row.username)),
+    snapshot, summary, statusCounts, total: summary.totalCount, limit, offset,
+    items: rows.map((row: Row) => ({
+      ...projectInsightLog(row.log, row.username),
+      // 账单核对脚本按已知标识精确查询，普通列表不公开客户端标识。
+      ...(filter.clientAppId && row.log.clientAppId === filter.clientAppId
+        ? { clientAppId: sanitizeDisplayText(row.log.clientAppId) } : {}),
+    })),
   };
 }
 
@@ -248,20 +271,17 @@ export async function queryUsageLogs(input: UsageLogQuery): Promise<UsageLogPage
   return withAdminDataErrors(async () => usageLogPageSchema.parse(await readPage(filter, limit, offset)));
 }
 
-// 现有 HTTP 客户端以样本数区分已知小计与未知值。迁移时只需删除这层旧格式转换。
-export async function queryInsightLogs(query: InsightLogQuery): Promise<InsightLogsResponse> {
-  const { export: exporting, limit = 50, offset = 0, ...filter } = query;
-  // 旧列表允许未来起点。复用空快照，确保空页和汇总仍采用相同的口径。
-  const scope = filter.from && Date.parse(filter.from) >= Date.now() ? { maxId: 0 } : filter;
-  const page = await withAdminDataErrors(() =>
-    readPage(scope, exporting ? USAGE_LOG_EXPORT_LIMIT : limit, exporting ? 0 : offset));
-  const { summary, items, total } = page;
-  return {
-    items, total,
-    summary: { ...summary, totalTokens: summary.knownTokens ?? 0, estimatedCost: summary.knownCostUsd ?? 0 },
-    export: { limit: page.limit, returned: items.length, complete: items.length === total },
-    generatedAt: new Date().toISOString(),
-  };
+const familyLabels = new Map([
+  ['codex', 'Codex'], ['claude_code', 'Claude Code'], ['gemini_cli', 'Gemini CLI'],
+]);
+
+export async function listLogClients() {
+  const { clientFamily } = schema.proxyLogs;
+  const rows: Array<{ key: string | null }> = await db.selectDistinct({ key: clientFamily }).from(schema.proxyLogs).all();
+  return rows.flatMap(({ key }) => {
+    if (!key?.trim() || key.trim().toLowerCase() === 'generic' || key.length > 64 || sanitizeDisplayText(key) !== key) return [];
+    return [{ key, label: familyLabels.get(key.toLowerCase()) ?? key }];
+  }).sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
 }
 
 export async function getInsightLogDetail(id: number) {
@@ -272,55 +292,12 @@ export async function getInsightLogDetail(id: number) {
   });
 }
 
-const csvFields = [
-  'id',
-  'createdAt',
-  'modelRequested',
-  'modelActual',
-  'status',
-  'terminationReason',
-  'accessType',
-  'accountId',
-  'siteId',
-  'siteName',
-  'latencyMs',
-  'promptTokens',
-  'completionTokens',
-  'totalTokens',
-  'estimatedCost',
-  'usageSource',
-] as const;
-const protocolCsvFields = [
-  'downstreamProtocol', 'upstreamProtocol', 'upstreamEndpoint', 'downstreamTransport',
-  'upstreamTransport', 'converted', 'dispatchCount', 'retryReasons', 'streamEndReason',
-] as const;
-function csvCell(value: unknown): string {
-  const text = String(value ?? '').replace(/^[\t\r\n ]*[=+@-]/, "'$&");
-  return `"${text.replaceAll('"', '""')}"`;
-}
-
-function csvRow(log: UsageLog, format: (date: Date) => string) {
-  const time = parseStoredUtcDateTime(log.createdAt);
-  if (!time) throw new InsightLogExportError('日志时间无效，无法完成导出');
-  const formatted = log.estimatedCost?.toFixed(6);
-  const fields = {
-    ...log, createdAt: format(time),
-    // 旧记录可能比当前的六位美元精度更细，不能逐行舍入后丢掉可累计的小额费用。
-    estimatedCost: Number(formatted) === log.estimatedCost ? formatted : log.estimatedCost,
-  };
-  const values = [
-    ...csvFields.map(field => fields[field]),
-    ...protocolCsvFields.map(field => log.protocol?.[field]),
-  ];
-  return `${values.map(csvCell).join(',')}\r\n`;
-}
-
 async function* streamCsv(
   where: SQL | undefined, count: number, timezone: string, signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
   const format = wallClockFormatter(timezone, { includeOffset: true });
-  yield `\ufeff${[...csvFields, ...protocolCsvFields].join(',')}\r\n`;
+  yield usageCsvHeader;
   const { createdAt, id } = schema.proxyLogs;
   let cursor: SQL | undefined;
   let remaining = count;
@@ -342,7 +319,9 @@ async function* streamCsv(
     signal?.addEventListener('abort', release, { once: true });
     try {
       for (const row of rows) {
-        yield csvRow(projectInsightLog(row.log, row.username), format);
+        const time = parseStoredUtcDateTime(row.log.createdAt);
+        if (!time) throw new InsightLogExportError('日志时间无效，无法完成导出');
+        yield usageCsvRow(projectInsightLog(row.log, row.username), format(time));
         signal?.throwIfAborted();
       }
     } finally {
@@ -357,15 +336,16 @@ async function openExport(filter: UsageLogFilter, limit: number, nowMs: number, 
   if (filter.from && Date.parse(filter.from) >= nowMs) {
     throw new InsightLogExportError('导出时间范围最多为 31 天，请缩小日期范围');
   }
-  const { snapshot, where } = await freezeScope(db, filter, nowMs, signal);
+  const scope = await freezeScope(db, filter, nowMs, signal);
+  const { snapshot, where } = scope;
   signal?.throwIfAborted();
-  const aggregate = await db.select({
+  const totals = await selectAggregate(db, scope, {
     count: sql`count(*)`, first: sql`min(${schema.proxyLogs.createdAt})`,
-  }).from(schema.proxyLogs).leftJoin(schema.accounts, historicalAccountJoin()).where(where).get();
+  }).where(where).get();
   signal?.throwIfAborted();
-  const count = usageInteger(aggregate.count);
+  const count = usageInteger(totals.count);
   const { maxId, to, timezone } = snapshot;
-  const from = snapshot.from ?? parseStoredUtcDateTime(aggregate.first)?.toISOString()
+  const from = snapshot.from ?? parseStoredUtcDateTime(totals.first)?.toISOString()
     ?? new Date(Date.parse(to) - USAGE_LOG_EXPORT_WINDOW_MS).toISOString();
   if (Date.parse(from) >= Date.parse(to) || Date.parse(to) - Date.parse(from) > USAGE_LOG_EXPORT_WINDOW_MS) {
     throw new InsightLogExportError('导出时间范围最多为 31 天，请缩小日期范围');
@@ -378,11 +358,4 @@ async function openExport(filter: UsageLogFilter, limit: number, nowMs: number, 
 export async function prepareUsageLogExport(input: UsageLogExport, signal?: AbortSignal) {
   const { limit = USAGE_LOG_EXPORT_LIMIT, ...filter } = usageLogExportSchema.parse(input);
   return withAdminDataErrors(() => openExport(filter, limit, Date.now(), signal));
-}
-
-export async function prepareInsightLogExport(query: InsightLogQuery, nowMs = Date.now()) {
-  const { limit: _limit, offset: _offset, export: _export, ...filter } = query;
-  const result = await withAdminDataErrors(() =>
-    openExport({ ...filter, timezone: getResolvedTimeZone() }, USAGE_LOG_EXPORT_LIMIT, nowMs));
-  return { ...result, maximumId: result.maxId };
 }

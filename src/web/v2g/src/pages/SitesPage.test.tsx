@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { rebuilt } from '@/testing/routeRpc';
+import { listUsageLogs, usageLog } from '@/demo/fixtures/usage';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
@@ -79,7 +80,7 @@ const switching = {
 function open(path = '/sites', { sites = SITES, accounts = ACCOUNTS, width, dock }: { dock?: boolean; sites?: ManagementSite[]; accounts?: ManagementAccount[]; width?: number } = {}) {
   stored = { sites, accounts };
   server.on({
-    'GET /api/stats/proxy-logs': { items: [] },
+    'POST /api/trpc/usage.page': listUsageLogs([], {}),
     'GET /api/sites': () => stored.sites,
     'GET /api/accounts': () => ({ generatedAt: '2026-01-01T00:00:00Z', accounts: stored.accounts }),
   });
@@ -198,7 +199,7 @@ it.each([
   server.on({
     'GET /api/checkin-presets': [],
     'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
-    'GET /api/stats/proxy-logs': { items: [1, 2, 3, 4].map((id) => ({ id, status: 'success' })) },
+    'POST /api/trpc/usage.page': listUsageLogs([1, 2, 3, 4].map(id => usageLog('Normal', id - 1)), {}),
   });
   await wall();
   await chooseFromMenu(name, action);

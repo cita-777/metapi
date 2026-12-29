@@ -1283,6 +1283,8 @@ export const serverTranslations: Record<string, string> = {
   '搜索繁忙，请稍后重试': 'Search is busy. Try again later',
   '日志时间无效，无法完成导出': 'An invalid log timestamp prevented the export from completing',
   '日志已变动，请重新查询后导出': 'The logs have changed. Refresh the results before exporting',
+  '没有可同步公告的站点': 'No sites are available for announcement sync',
+  '公告同步结束，失败 {0} 个站点，不支持 {1} 个站点，外部通知失败 {2} 次': 'Announcement sync finished. Failed sites: {0}, unsupported sites: {1}, failed external notifications: {2}',
   '无法完成该站点的公告同步，请刷新后核实': 'Could not finish syncing announcements for this site. Refresh to check',
   '公告和站内事件已保存，部分外部通知未能送达': 'Announcements and in-app events were saved, but some external notifications could not be delivered',
   'Payload 规则 {0} 第 {1} 条的 models 必须是非空数组': 'Payload rule {0} #{1}: models must be a non-empty array',

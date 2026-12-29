@@ -56,8 +56,8 @@ function serve(
     'GET /api/trpc/routes.list': rpc(routes),
     'GET /api/trpc/routes.defaults': { result: { data: { preset: 'balanced' } } },
     'GET /api/accounts': { accounts: [] },
-    'GET /api/models/marketplace': marketplace(models),
-    'GET /api/models/token-candidates': { models: {}, modelsWithoutToken: {}, modelsMissingTokenGroups: {}, endpointTypesByModel: {} },
+    'GET /api/trpc/catalog.models': marketplace(models),
+    'GET /api/trpc/catalog.candidates': { models: {}, modelsWithoutToken: {}, modelsMissingTokenGroups: {}, endpointTypesByModel: {} },
     'POST /api/trpc/routes.decisions': rpc({
       decisions: Object.fromEntries(routes.map((item) => [item.id, decisionOf(item, candidates)])),
     }),
@@ -603,7 +603,7 @@ describe('路由操作', () => {
   it('缺少令牌的连接列在菜单里，可以直接去添加', async () => {
     serve([one]);
     server.on({
-      'GET /api/models/token-candidates': {
+      'GET /api/trpc/catalog.candidates': {
         models: {},
         endpointTypesByModel: {},
         modelsWithoutToken: { 'model-b': [{ accountId: 3, username: 'user-3', siteId: 1, siteName: '站点 1' }] },

@@ -63,10 +63,10 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
   const readTokenCandidates = async () => {
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
     expect(response.statusCode).toBe(200);
-    return response.json() as {
+    return response.json().result.data as {
       models: Record<string, Array<{ tokenId: number; accountId: number }>>;
       modelsWithoutToken: Record<string, Array<{ accountId: number }>>;
     };
@@ -75,9 +75,9 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
     const accountTokenRoutesModule = await import('./accountTokens.js');
-    const statsRoutesModule = await import('./stats.js');
+    const rpcModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(accountTokenRoutesModule.accountTokensRoutes, statsRoutesModule.statsRoutes);
+    app = await createRouteApp(accountTokenRoutesModule.accountTokensRoutes, rpcModule.registerAdminRpc);
   });
 
   beforeEach(async () => {

@@ -4,7 +4,7 @@ import type { InsightLog } from '../../../../api';
 import { formatInteger, formatUsd } from '../../../../domain/displayFormat';
 import { billingOf } from './logPresentation';
 
-function Line({ label, tokens, price, cost }: { label: string; tokens: number | null; price?: number; cost?: number }) {
+function Line({ label, tokens, price, cost }: { label: string; tokens?: number | null; price?: number; cost?: number }) {
   if (!tokens) return null;
   const each = price !== undefined && `× ${formatUsd(price, { exact: true })}/M`;
   return (
@@ -51,8 +51,8 @@ export function UsageBill({ log }: { log: InsightLog }) {
       )}
       {/* 等于输入加输出时不重复写。 */}
       {other && <Note label="总 Token">{formatInteger(totalTokens)}</Note>}
-      {billing && billing.pricing.groupRatio !== 1 && <Note label="分组倍率">{`× ${billing.pricing.groupRatio}`}</Note>}
-      {billing && <Note label="合计" strong>{formatUsd(billing.breakdown.totalCost, { exact: true })}</Note>}
+      {billing?.pricing.groupRatio != null && billing.pricing.groupRatio !== 1 && <Note label="分组倍率">{`× ${billing.pricing.groupRatio}`}</Note>}
+      {billing?.breakdown.totalCost != null && <Note label="合计" strong>{formatUsd(billing.breakdown.totalCost, { exact: true })}</Note>}
       {usageSource && usageSource !== 'unknown' && (
         <Note label="计费依据"><span className="cb-muted"><EnumLabel kind="usageSource" value={usageSource} /></span></Note>
       )}

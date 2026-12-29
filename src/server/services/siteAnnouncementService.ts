@@ -10,9 +10,7 @@ import { formatUtcSqlDateTime } from './localTimeService.js';
 import { lockSiteForWrite } from './siteWriteScope.js';
 import type { SiteAnnouncement } from './platforms/base.js';
 
-export type SiteAnnouncementSyncResult = Omit<AnnouncementSyncResult, 'unread'> & {
-  summary?: { failed: number };
-};
+export type SiteAnnouncementSyncResult = Omit<AnnouncementSyncResult, 'unread'>;
 
 function toStoredPayload(rawPayload: unknown): string | null {
   if (rawPayload === undefined) return null;
@@ -162,8 +160,6 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
   }
 
   if (result.notificationFailures > 0) {
-    // 旧任务页按 summary.failed 提示未完成项，顶层 failed 仍只统计同步失败的站点。
-    result.summary = { failed: result.failed + result.notificationFailures };
     result.warning = '公告和站内事件已保存，部分外部通知未能送达';
   }
   return result;

@@ -5,7 +5,7 @@ import { isPublicApiRoute, registerDesktopRoutes } from './desktop.js';
 describe('desktop server routes', () => {
   it('marks only the desktop health route as public', () => {
     expect(isPublicApiRoute('/api/desktop/health')).toBe(true);
-    expect(isPublicApiRoute('/api/stats/dashboard')).toBe(false);
+    expect(isPublicApiRoute('/api/trpc/dashboard.summary')).toBe(false);
   });
 
   it('registers a public desktop health probe', async () => {

@@ -101,10 +101,10 @@ export default function EventsPage() {
   const feed = useFeedState();
   const filters = useFilters(FILTERS);
   const { view, type, level } = filters.values;
-  const query = {
+  const query: Parameters<typeof useEvents>[0] = {
     q: feed.q,
     level: level ?? 'all',
-    read: view === 'all' ? 'all' : String(view === 'read'),
+    read: view === 'all' ? undefined : view === 'read',
     type: type ?? undefined,
     offset: feed.offset,
     limit: feed.limit,
@@ -125,7 +125,7 @@ export default function EventsPage() {
                 size="sm"
                 variant="secondary"
                 disabled={action.busy}
-                onClick={() => void action.run(api.markAllEventsRead, ['events'], '全部日志已标为已读')}
+                onClick={() => void action.run((options) => api.markAllRecordsRead('events', options), ['events'], '全部日志已标为已读')}
               >
                 <CheckCheck />
                 全部标为已读
@@ -141,7 +141,7 @@ export default function EventsPage() {
                           label: '当前页标为已读',
                           icon: <CheckCheck />,
                           disabled: action.busy,
-                          onSelect: () => void action.run((options) => api.markEventsRead(unreadIds, options), ['events'], '当前页已标为已读'),
+                          onSelect: () => void action.run((options) => api.markRecordsRead('events', unreadIds, options), ['events'], '当前页已标为已读'),
                         },
                       ]
                     : []),
@@ -154,7 +154,7 @@ export default function EventsPage() {
                     label: '清空日志',
                     icon: <Trash2 />,
                     disabled: action.busy,
-                    onSelect: () => void action.run(api.clearEvents, ['events'], '程序日志已清空'),
+                    onSelect: () => void action.run((options) => api.clearRecords('events', options), ['events'], '程序日志已清空'),
                     confirm: {
                       title: '清空程序日志？',
                       description: '所有程序日志都会删除，包括当前筛选之外的，删除后无法恢复。',

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BATCH_ID_LIMIT, batchIdsSchema } from './batchWrite.js';
 
 export const USAGE_LOG_EXPORT_LIMIT = 10_000;
 export const USAGE_LOG_EXPORT_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
@@ -37,6 +38,7 @@ const logFilters = {
   siteId: recordIdSchema.optional(),
   downstreamApiKeyId: recordIdSchema.optional(),
   clientFamily: z.string().trim().min(1).max(64).optional(),
+  clientAppId: z.string().max(128).regex(/^[a-zA-Z0-9._-]+$/).optional(),
   accessType: accessType.optional(),
   terminationReason: terminationReason.optional(),
 };
@@ -58,9 +60,11 @@ const text = z.string().nullable();
 const integer = z.int().nullable();
 const amount = z.number().nullable();
 const id = recordIdSchema.nullable();
-export const usageLogSummarySchema = z.strictObject({
-  totalCount: count, successCount: count, failedCount: count, retriedCount: count,
-  clientAbortCount: count, unknownAccessCount: count, latencySamples: count, averageLatencyMs: amount,
+const statusCounts = z.strictObject({
+  successCount: count, failedCount: count, retriedCount: count, clientAbortCount: count,
+});
+export const usageLogSummarySchema = statusCounts.extend({
+  totalCount: count, unknownAccessCount: count, latencySamples: count, averageLatencyMs: amount,
   totalTokens: integer, knownTokens: integer, tokenSamples: count, unknownTokenCount: count,
   currency: z.literal('USD'), estimatedCost: amount, knownCostUsd: amount, costSamples: count, unknownCostCount: count,
 }).refine(s =>
@@ -88,7 +92,7 @@ const logRow = {
   isStream: z.boolean().nullable(), promptTokens: integer, completionTokens: integer, totalTokens: integer,
   estimatedCost: amount, retryCount: integer, accessType, terminationReason, siteId: id, siteName: text, platform: text,
   username: text, errorMessage: text, usageSource: z.enum(['upstream', 'self-log', 'unknown']).nullable(),
-  clientFamily: text, protocol: protocolLog.optional(),
+  clientFamily: text, clientAppId: z.string().optional(), protocol: protocolLog.optional(),
 };
 // 历史计费 JSON 只取展示所需的数值，任何额外字段都不能穿透到明细。
 const numericFields = keys => z.object(Object.fromEntries(keys.map(key => [key, z.number().optional()])));
@@ -105,7 +109,7 @@ export const billingDetailsSchema = z.object({
 export const usageLogDetailSchema = z.strictObject({ ...logRow, billingDetails: billingDetailsSchema.nullable() });
 export const usageLogSummaryResultSchema = z.strictObject({ snapshot: usageLogSnapshotSchema, summary: usageLogSummarySchema });
 export const usageLogPageSchema = usageLogSummaryResultSchema.extend({
-  items: z.array(z.strictObject(logRow)), total: count, limit: pagination.limit.unwrap(), offset: count,
+  statusCounts, items: z.array(z.strictObject(logRow)), total: count, limit: pagination.limit.unwrap(), offset: count,
 }).refine(page => page.total === page.summary.totalCount && page.items.length <= page.limit);
 
 const messageFilters = {
@@ -120,12 +124,13 @@ export const announcementQuerySchema = z.strictObject({
 }).refine(ordered, orderError);
 export const recordKindSchema = z.enum(['events', 'announcements']);
 export const recordIdsSchema = z.strictObject({
-  ids: z.array(recordIdSchema).min(1).max(500).transform(ids => [...new Set(ids)]),
+  ids: z.array(recordIdSchema).max(BATCH_ID_LIMIT).pipe(batchIdsSchema),
 });
+export const recordReadInputSchema = recordIdsSchema.extend({ kind: recordKindSchema });
 export const unreadCountsSchema = z.strictObject({ events: count, announcements: count });
 export const recordMutationResultSchema = z.strictObject({ affected: count, globalUnread: count });
 export const recordReadResultSchema = recordMutationResultSchema.extend({
-  items: z.array(z.strictObject({ id: recordIdSchema, status: z.enum(['marked', 'alreadyRead', 'missing']) })).min(1).max(500),
+  items: z.array(z.strictObject({ id: recordIdSchema, status: z.enum(['marked', 'alreadyRead', 'missing']) })).min(1).max(BATCH_ID_LIMIT),
 }).refine(result => new Set(result.items.map(item => item.id)).size === result.items.length &&
   result.items.filter(item => item.status === 'marked').length === result.affected);
 const event = z.strictObject({

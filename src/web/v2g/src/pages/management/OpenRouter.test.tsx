@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { taskReply } from '../../../../test-utils/taskEvents';
 import { z } from 'zod';
 import { invalidateDomains } from '@/app/domainResources';
@@ -88,7 +89,7 @@ it.each(['常用服务', '平台类型'])('通过%s选择 OpenRouter 后不提�
 });
 
 it('编辑 OpenRouter 时能清除历史签到地址，不显示签到方式', async () => {
-  server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] } });
+  server.on({ 'POST /api/trpc/usage.page': listUsageLogs([], {}), 'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] } });
   const old = 'https://legacy.example.test';
   server.on({
     'GET /api/sites': [{ ...gateway, externalCheckinUrl: old }],

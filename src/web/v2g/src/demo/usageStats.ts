@@ -1,3 +1,4 @@
+import type { DemoDataset } from './dataset';
 import type { ManagementDownstreamKey, ManagementSite } from '../../../../shared/managementResources';
 import type { DownstreamApiKeyTrendResponse, InsightLog } from '../../../api';
 import type { SiteAvailability, SiteTrendDay, WeeklyModel } from '../pages/dashboard/DashboardHistory';
@@ -32,6 +33,26 @@ function groupBy<T, K>(rows: readonly T[], keyOf: (row: T) => K): Map<K, T[]> {
     else groups.set(key, [row]);
   }
   return groups;
+}
+
+export function dashboardSummary({ clock, accounts, checkins, logs }: DemoDataset) {
+  const active = accounts.filter(account => account.status === 'active' && account.site.status === 'active');
+  const today = clock.startOfDay(clock.now);
+  const checks = checkins().filter(row => Date.parse(row.createdAt ?? '') >= today);
+  const failed = checks.filter(row => row.status === 'failed').length;
+  const daily = totalsOf(logs().filter(row => timeOf(row) >= today));
+  const recent = logs().filter(row => timeOf(row) >= clock.now - DAY);
+  const { calls, success, tokens } = totalsOf(recent);
+  const minute = totalsOf(recent.filter(row => timeOf(row) >= clock.now - 60_000));
+  return {
+    generatedAt: clock.iso(clock.now), activeAccounts: active.length, totalAccounts: accounts.length,
+    totalBalance: micro(active.reduce((sum, row) => sum + (row.balance ?? 0), 0)),
+    totalUsed: micro(active.reduce((sum, row) => sum + (row.balanceUsed ?? 0), 0)),
+    todaySpend: micro(daily.spend), todayReward: micro(checks.reduce((sum, row) => sum + Number(row.reward ?? 0), 0)),
+    todayCheckin: { total: checks.length, success: checks.length - failed, failed },
+    proxy24h: { total: calls, success, failed: recent.filter(row => row.status === 'failed').length, totalTokens: tokens },
+    performance: { windowSeconds: 60, requestsPerMinute: minute.calls, tokensPerMinute: minute.tokens },
+  };
 }
 
 /** 近 24 小时的站点可用性和近 7 天的模型排行。 */

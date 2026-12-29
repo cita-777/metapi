@@ -1,7 +1,8 @@
 import { readAccounts } from '../../../api';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Download } from 'lucide-react';
+import { getAuthSession, isCurrentAuthSession } from '../../../authSession';
+import { Download, X } from 'lucide-react';
 import { api, type InsightLog, type InsightLogQuery, type InsightLogsResponse } from '../../../api';
 import { isAbortError } from '../../../components/useAsyncResource';
 import { useDomainResource } from '@/app/domainResources';
@@ -39,17 +40,27 @@ export default function LogsPage() {
   const { status: view, ...scope } = filters.values;
   const [exporting, setExporting] = useState(false);
   const exportController = useRef<AbortController | null>(null);
-  useEffect(() => () => exportController.current?.abort(), []);
-  const query: InsightLogQuery = {
-    limit: feed.limit,
-    offset: feed.offset,
+  const session = getAuthSession();
+  const filter: InsightLogQuery = {
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     search: feed.q,
     ...logQuery(filters.values),
   };
-  const resource = useDomainResource(['usage'], (signal) => api.getInsightLogs(query, { signal }), {
-    resourceKey: JSON.stringify(query),
+  const key = JSON.stringify([session.generation, filter]);
+  const { limit, offset } = feed;
+  const previous = useRef<{ key: string; offset: number; snapshot: InsightLogsResponse['snapshot'] }>(undefined);
+  const resource = useDomainResource(['usage'], async (signal) => {
+    // 翻页保持相同的截止时间和最大记录号。重新筛选、手动刷新和定时刷新读取新快照。
+    const last = previous.current;
+    const scope = last?.key === key && last.offset !== offset ? last.snapshot : filter;
+    const page = await api.getInsightLogs({ ...scope, limit, offset }, { signal });
+    if (!signal.aborted && isCurrentAuthSession(session)) previous.current = { key, offset, snapshot: page.snapshot };
+    return page;
+  }, {
+    resourceKey: JSON.stringify([key, limit, offset]),
     pollIntervalMs: refreshSeconds * 1000,
   });
+  useEffect(() => () => exportController.current?.abort(), [key]);
   const directory = useDomainResource(['accounts', 'sites'], async (signal) => {
     const [accounts, sites] = await Promise.all([
       readAccounts(false, { signal }),
@@ -59,35 +70,21 @@ export default function LogsPage() {
   });
   const accounts = directory.data?.accounts;
   const keys = useDownstreamKeys().data ?? undefined;
-  // 客户端名称由服务器给出，这里只去掉分类前缀。只有协议类的能用来筛选。
-  const clients = useDomainResource(['usage'], async (signal) => {
-    const { clientOptions } = await api.getProxyLogsMeta(undefined, { signal });
-    return clientOptions
-      .filter((item) => item.value.startsWith('family:'))
-      .map((item) => ({
-        key: item.value.slice('family:'.length),
-        label: item.label.replace(/^协议 · /, ''),
-        translate: false,
-      }));
-  }).data ?? [];
+  const clients = useDomainResource(['usage'], async (signal) =>
+    (await api.getUsageLogClients({ signal })).map(item => ({ ...item, translate: false })),
+  ).data ?? [];
   // 密钥删除后日志还在，本页出现过的仍然可以选。
   const deletedKeys = keys
     ? [...new Set([Number(scope.keyId ?? 0), ...(resource.data?.items ?? []).map((log) => log.downstreamApiKeyId ?? 0)])]
         .filter((id) => id > 0 && !keys.some((key) => key.id === id))
     : [];
-  // 只有“全部”的汇总带着每一段的数量，切到某一段后沿用。
-  const scopeKey = JSON.stringify([scope, feed.q]);
-  const counted = useRef<{ key: string; summary: InsightLogsResponse['summary'] }>(undefined);
-  if (view === 'all' && resource.data) counted.current = { key: scopeKey, summary: resource.data.summary };
-  const summary = counted.current?.key === scopeKey ? counted.current.summary : undefined;
-  const counts: Partial<Record<LogView, number>> = summary
-    ? {
-        success: summary.successCount,
-        failed: summary.failedCount,
-        retried: summary.retriedCount,
-        stopped: summary.clientAbortCount,
-      }
-    : {};
+  const statuses = resource.data?.statusCounts;
+  const counts: Partial<Record<LogView, number>> = {
+    success: statuses?.successCount,
+    failed: statuses?.failedCount,
+    retried: statuses?.retriedCount,
+    stopped: statuses?.clientAbortCount,
+  };
   // 整页共用一把尺，长短才能直接比。换条件重新读取时沿用上一次的，线不会跳。
   const lastLogs = useRef(resource.data?.items);
   if (resource.data) lastLogs.current = resource.data.items;
@@ -102,12 +99,17 @@ export default function LogsPage() {
   const mixedAccess =
     !!accounts?.some((item) => item.oauthProvider) && accounts.some((item) => !item.oauthProvider);
   const exportRows = async () => {
-    if (exportController.current) return;
+    if (exportController.current) {
+      exportController.current.abort();
+      return;
+    }
+    if (!resource.data) return;
     const controller = new AbortController();
     exportController.current = controller;
     setExporting(true);
     try {
-      const result = await api.exportInsightLogs(query, { signal: controller.signal });
+      const result = await api.exportInsightLogs(resource.data, { signal: controller.signal });
+      if (controller.signal.aborted || !isCurrentAuthSession(session)) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -120,7 +122,7 @@ export default function LogsPage() {
         toast.error(error instanceof Error ? error : '导出失败');
     } finally {
       exportController.current = null;
-      if (!controller.signal.aborted) setExporting(false);
+      setExporting(false);
     }
   };
   return (
@@ -136,12 +138,11 @@ export default function LogsPage() {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                title="导出当前结果，最多 31 天、10,000 条"
-                aria-label="导出当前结果"
-                disabled={exporting}
+                title={exporting ? '取消导出' : '导出当前结果，最多 31 天、10,000 条'}
+                aria-label={exporting ? '取消导出' : '导出当前结果'}
                 onClick={() => void exportRows()}
               >
-                <Download />
+                {exporting ? <X /> : <Download />}
               </Button>
             )}
           </>

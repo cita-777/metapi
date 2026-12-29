@@ -14,11 +14,11 @@ describe('stats proxy debug api', () => {
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
     const storeModule = await import('../../services/proxyDebugTraceStore.js');
-    const statsRoutesModule = await import('./stats.js');
+    const rpcModule = await import('../../trpc/index.js');
 
     store = storeModule;
 
-    app = await createRouteApp(statsRoutesModule.statsRoutes);
+    app = await createRouteApp(rpcModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -34,7 +34,7 @@ describe('stats proxy debug api', () => {
       traceHint: 'trace-x',
       requestedModel: 'gpt-4.1',
       requestHeaders: { authorization: 'Bearer test' },
-      requestBody: { model: 'gpt-4.1' },
+      requestBody: { model: 'gpt-4.1', nested: { access_token: 'private-value' } },
     });
     await store.insertProxyDebugAttempt({
       traceId: trace.id,
@@ -44,11 +44,11 @@ describe('stats proxy debug api', () => {
       targetUrl: 'https://example.com/v1/chat/completions',
       runtimeExecutor: 'default',
       requestHeaders: { authorization: 'Bearer test' },
-      requestBody: { model: 'gpt-4.1' },
+      requestBody: { model: 'gpt-4.1', nested: { access_token: 'private-value' } },
       responseStatus: 200,
       responseHeaders: { 'content-type': 'application/json' },
       responseBody: { id: 'chatcmpl_123' },
-      rawErrorText: null,
+      rawErrorText: 'Authorization: Bearer private-value',
       recoverApplied: false,
       downgradeDecision: false,
       downgradeReason: null,
@@ -64,26 +64,30 @@ describe('stats proxy debug api', () => {
 
     const listResponse = await app.inject({
       method: 'GET',
-      url: '/api/stats/proxy-debug/traces?limit=10',
+      url: '/api/trpc/usage.traces?input=%7B%22limit%22%3A10%7D',
     });
     expect(listResponse.statusCode).toBe(200);
-    const listBody = listResponse.json() as { items?: Array<{ id: number; finalStatus: string }> };
+    const listBody = listResponse.json().result.data as { items?: Array<{ id: number; finalStatus: string }> };
     expect(listBody.items).toHaveLength(1);
     expect(listBody.items?.[0]?.finalStatus).toBe('success');
 
     const detailResponse = await app.inject({
       method: 'GET',
-      url: `/api/stats/proxy-debug/traces/${trace.id}`,
+      url: `/api/trpc/usage.trace?input=${encodeURIComponent(JSON.stringify({ id: trace.id }))}`,
     });
     expect(detailResponse.statusCode).toBe(200);
-    const detailBody = detailResponse.json() as {
+    const detailBody = detailResponse.json().result.data as {
       trace?: { requestedModel?: string; sessionId?: string };
       attempts?: Array<{ endpoint?: string; responseStatus?: number }>;
     };
     expect(detailBody.trace).toMatchObject({
       requestedModel: 'gpt-4.1',
-      sessionId: 'sess-9',
     });
+    for (const body of [listResponse.body, detailResponse.body]) {
+      expect(body).not.toContain('sess-9');
+      expect(body).not.toContain('trace-x');
+      expect(body).not.toContain('private-value');
+    }
     expect(detailBody.attempts?.[0]).toMatchObject({
       endpoint: 'chat',
       responseStatus: 200,

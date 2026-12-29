@@ -144,6 +144,8 @@ export const messages: Readonly<Record<string, string>> = {
   '配色：{name}': 'Palette: {name}',
   '搜索页面、站点、模型…': 'Search pages, sites, models…',
   '正在搜索…': 'Searching…',
+  '搜索繁忙，请稍后重试': 'Search is busy. Try again in a moment.',
+  '无法搜索记录，请稍后重试': 'Could not search records. Try again in a moment.',
   '添加订阅账号': 'Add subscription account',
   '，错误': ', error',
   '，警告': ', warning',

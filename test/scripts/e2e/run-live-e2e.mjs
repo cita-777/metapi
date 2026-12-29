@@ -11,15 +11,16 @@ import {
 } from './live-checks.mjs';
 
 async function findLogs({ base, tokens }, client, signal) {
-  const url = new URL('/api/stats/proxy-logs?view=query&limit=2', base);
-  url.searchParams.set('client', 'app:' + client);
+  const url = new URL('/api/trpc/usage.page', base);
   const deadline = Date.now() + 5_000;
   do {
     const response = await fetch(url, {
-      redirect: 'error', signal, headers: { authorization: 'Bearer ' + tokens.AUTH_TOKEN },
+      method: 'POST', redirect: 'error', signal,
+      headers: { authorization: 'Bearer ' + tokens.AUTH_TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ limit: 2, clientAppId: client }),
     });
     if (!response.ok) throw new Error('log query failed');
-    const rows = (await response.json()).items.filter(row => row.clientAppId === client);
+    const rows = (await response.json()).result.data.items.filter(row => row.clientAppId === client);
     if (rows.length) return rows;
     await delay(100, undefined, { signal });
   } while (Date.now() < deadline);

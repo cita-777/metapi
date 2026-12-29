@@ -1,76 +1,13 @@
-import type { ProxyProtocolLog } from '../../shared/proxyLogMeta.js';
+import type { UsageLog, UsageLogDetail, UsageLogQuery, UsageLogPage, UsageLogSummary } from '../../shared/adminDataContract.js';
 import type { RoutingInsightAggregates } from '../../shared/routingInsightAggregation.js';
 
-export type InsightAccessType = 'account' | 'oauth' | 'unknown';
-export type InsightTermination =
-  'completed' | 'upstream_error' | 'client_abort' | 'timeout' | 'unknown';
-export type InsightLog = {
-  protocol?: ProxyProtocolLog;
-  id: number;
-  createdAt: string | null;
-  routeId: number | null;
-  channelId: number | null;
-  accountId: number | null;
-  downstreamApiKeyId: number | null;
-  modelRequested: string | null;
-  modelActual: string | null;
-  status: string | null;
-  httpStatus: number | null;
-  latencyMs: number | null;
-  firstByteLatencyMs: number | null;
-  isStream: boolean | null;
-  promptTokens: number | null;
-  completionTokens: number | null;
-  totalTokens: number | null;
-  estimatedCost: number | null;
-  retryCount: number | null;
-  accessType: InsightAccessType;
-  terminationReason: InsightTermination;
-  siteId: number | null;
-  siteName: string | null;
-  platform: string | null;
-  username: string | null;
-  errorMessage: string | null;
-  usageSource: string | null;
-  clientFamily: string | null;
-  billingDetails?: unknown;
-};
-export type InsightLogQuery = {
-  limit?: number;
-  offset?: number;
-  status?: 'all' | 'success' | 'failed' | 'retried';
-  search?: string;
-  accountId?: number;
-  siteId?: number;
-  downstreamApiKeyId?: number;
-  clientFamily?: string;
-  accessType?: InsightAccessType;
-  terminationReason?: InsightTermination;
-  from?: string;
-  to?: string;
-  export?: boolean;
-};
-export type InsightLogSummary = {
-  totalCount: number;
-  successCount: number;
-  failedCount: number;
-  retriedCount: number;
-  clientAbortCount: number;
-  totalTokens: number;
-  tokenSamples: number;
-  estimatedCost: number;
-  costSamples: number;
-  averageLatencyMs: number | null;
-  latencySamples: number;
-  unknownAccessCount: number;
-};
-export type InsightLogsResponse = {
-  items: InsightLog[];
-  total: number;
-  summary: InsightLogSummary;
-  export: { limit: number; returned: number; complete: boolean };
-  generatedAt: string;
-};
+export type InsightAccessType = UsageLog['accessType'];
+export type InsightTermination = UsageLog['terminationReason'];
+export type InsightLog = UsageLog & Partial<Pick<UsageLogDetail, 'billingDetails'>>;
+export type InsightLogQuery = UsageLogQuery;
+export type InsightLogSummary = UsageLogSummary;
+export type InsightLogsResponse = UsageLogPage;
+
 export type DashboardInsightSample = Pick<
   InsightLog,
   | 'id'

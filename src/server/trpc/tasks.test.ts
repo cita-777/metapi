@@ -89,6 +89,7 @@ it('读端暂停时合并进度，恢复后窗口截断和最后一个终态均�
     get oauth(): never { throw new Error('unexpected OAuth call'); },
     requestId: 'test', clientIp: '127.0.0.1',
     routes: (await import('./routeHandlers.js')).routeHandlers,
+    get data(): never { throw new Error('订阅测试不应读取管理数据'); },
     readRouteDefaults: async () => ({ preset: 'balanced' }),
     canObserveTasks: () => true,
     subscribeToBackgroundTask: tasks.subscribeToBackgroundTask,

@@ -15,12 +15,7 @@ let database: typeof import('../db/index.js');
 
 beforeAll(async () => {
   database = await migrateTestDb();
-  app = await createRouteApp(
-    (await import('../routes/api/events.js')).eventsRoutes,
-    (await import('../routes/api/stats.js')).statsRoutes,
-    (await import('../routes/api/search.js')).searchRoutes,
-    (await import('../routes/api/siteAnnouncements.js')).siteAnnouncementsRoutes,
-  );
+  app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
 });
 
 beforeEach(async () => {
@@ -29,44 +24,19 @@ beforeEach(async () => {
   await db.insert(s.sites).values({ id: 1, name: 'Test', platform: 'new-api', url: 'https://site.invalid' }).run();
 });
 
-it('旧事件查询允许空时间段并保留分页和全局未读数，新查询拒绝空区间', async () => {
-  const { db, schema: s } = database;
-  await db.insert(s.events).values({ type: 'status', title: 'Notice', read: false }).run();
-  const { listEvents } = await import('./messageRecordService.js');
+it('拒绝空时间段、未来起点和溢出的记录编号', async () => {
   const from = '2026-01-01T00:00:00Z';
   for (const to of [from, '2025-12-31T16:00:00-08:00', '2025-12-31T00:00:00Z']) {
-    const response = await app.inject({
-      method: 'GET', url: '/api/events', query: { view: 'query', from, to, limit: '7', offset: '3' },
-    });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ items: [], total: 0, globalUnread: 1, limit: 7, offset: 3 });
-    expect(() => listEvents({ from, to })).toThrow();
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/messages.events', payload: { from, to } });
+    expect(response.statusCode).toBe(400);
   }
-});
-
-it('旧日志查询对未来起点返回完整空页，新查询仍报告范围错误', async () => {
-  const { db, schema: s } = database;
-  await db.insert(s.proxyLogs).values({ status: 'success', totalTokens: 10, estimatedCost: 1 }).run();
-  const from = '2099-01-01T00:00:00Z';
-  const response = await app.inject({
-    method: 'GET', url: '/api/stats/proxy-logs', query: { summaryScope: 'filtered', from, limit: '7' },
-  });
-  expect(response.statusCode).toBe(200);
-  expect(response.json()).toMatchObject({
-    items: [], total: 0, export: { limit: 7, returned: 0, complete: true },
-    summary: { totalCount: 0, totalTokens: 0, tokenSamples: 0, estimatedCost: 0, costSamples: 0 },
-  });
-  const { queryUsageLogs } = await import('./proxyLogQueryService.js');
-  await expect(queryUsageLogs({ from })).rejects.toMatchObject({ code: 'INVALID_RANGE' });
-});
-
-it('超出主键范围的日志和公告按缺失处理', async () => {
-  for (const url of ['/api/stats/proxy-logs/3000000000?view=insights', '/api/site-announcements/3000000000']) {
-    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(404);
+  const response = await app.inject({ method: 'POST', url: '/api/trpc/usage.page', payload: { from: '2099-01-01T00:00:00Z' } });
+  expect(response.statusCode).toBe(422);
+  expect(response.json().error.data.reason).toBe('INVALID_RANGE');
+  for (const name of ['usage.detail', 'messages.announcement']) {
+    const invalid = await app.inject({ method: 'GET', url: '/api/trpc/' + name, query: { input: JSON.stringify({ id: 3000000000 }) } });
+    expect(invalid.statusCode).toBe(400);
   }
-  const page = await app.inject({ method: 'GET', url: '/api/site-announcements?view=query&siteId=3000000000' });
-  expect(page.statusCode).toBe(200);
-  expect(page.json()).toMatchObject({ items: [], total: 0 });
 });
 
 it.each(['令牌', '直连'])('%s模型快捷入口跳过连续多页疑似密钥，保留 sk- 开头的合法名称', async source => {
@@ -84,29 +54,39 @@ it.each(['令牌', '直连'])('%s模型快捷入口跳过连续多页疑似密�
     await db.insert(s.accounts).values({ id: 1, siteId: 1, accessToken: '', apiToken: 'fixture' }).run();
     await db.insert(s.modelAvailability).values(names.map(modelName => ({ accountId: 1, modelName, available: true }))).run();
   }
-  const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'sk-', limit: 6 } });
+  const response = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query: 'sk-', limit: 6 } });
   expect(response.statusCode).toBe(200);
   const counts = { accountCount: 1, tokenCount: source === '令牌' ? 1 : 0, siteCount: 1 };
-  expect(response.json().models).toEqual([{ name: 'sk-model-v1', ...counts }]);
+  expect(response.json().result.data.models).toEqual([{ name: 'sk-model-v1', ...counts }]);
   const { queryGlobalSearch } = await import('./globalSearchService.js');
   const { models } = await queryGlobalSearch({ query: 'sk-' });
   expect(models).toEqual([{ name: 'sk-model-v1', ...counts }, { name: 'sk-vision-model-instruct-v2', ...counts }]);
   expect((await queryGlobalSearch({ query: 'sk-000', limit: 6 })).models).toEqual([]);
 });
 
-it('旧任务保留公告和事件写入结果，另行提示外部投递失败', async () => {
+it('任务保留公告和事件写入结果，另行提示外部投递失败', async () => {
   notify.mockResolvedValue({ succeeded: 1, failed: 1, channels: [{ error: 'private-error' }] });
-  const queued = await app.inject({ method: 'POST', url: '/api/site-announcements/sync', payload: { siteId: 1 } });
-  const { taskId } = queued.json();
+  const queued = await app.inject({ method: 'POST', url: '/api/trpc/messages.sync', payload: { siteId: 1 } });
+  const { taskId } = queued.json().result.data;
   const { waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
   const task = await waitForBackgroundTaskCompletion(taskId);
   expect(task).toMatchObject({
-    status: 'succeeded',
+    status: 'succeeded', warning: expect.stringContaining('通知'),
     result: {
       inserted: 1, events: 1, failed: 0, notificationFailures: 1,
-      summary: { failed: 1 }, warning: expect.stringContaining('通知'),
+      unread: { announcements: 1, events: 2 }, warning: expect.stringContaining('通知'),
     },
   });
   expect(JSON.stringify(task)).not.toContain('private-error');
   expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it('目标站点已移除时任务以警告完成，不报告已同步', async () => {
+  const queued = await app.inject({ method: 'POST', url: '/api/trpc/messages.sync', payload: { siteId: 99 } });
+  const { waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
+  const task = await waitForBackgroundTaskCompletion(queued.json().result.data.taskId);
+  expect(task).toMatchObject({
+    status: 'succeeded', warning: '没有可同步公告的站点',
+    result: { scannedSites: 0, inserted: 0, warning: '没有可同步公告的站点' },
+  });
 });

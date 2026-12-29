@@ -68,13 +68,13 @@ describe('routing insights persisted facts', () => {
         { modelRequested: 'd', status: 'success', createdAt },
       ])
       .run();
-    const models = async (filter: Parameters<typeof query.queryInsightLogs>[0]) => {
-      const page = await query.queryInsightLogs(filter);
-      const exported = await query.prepareInsightLogExport({
+    const models = async (filter: Parameters<typeof query.queryUsageLogs>[0]) => {
+      const page = await query.queryUsageLogs(filter);
+      const exported = await query.prepareUsageLogExport({
         ...filter,
         from: '2026-12-07T00:00:00Z',
         to: '2026-12-08T00:00:00Z',
-      }, Date.parse('2026-12-08T00:00:00Z'));
+      });
       expect(page.summary.totalCount).toBe(page.items.length);
       expect(exported.count).toBe(page.items.length);
       return page.items.map((row) => row.modelRequested).sort();
@@ -91,7 +91,7 @@ describe('routing insights persisted facts', () => {
       modelRequested: 'alpha', status: 'success', createdAt, errorMessage: wire,
     }).run();
     for (const search of ['http', 'sse', 'completed', 'responses', 'oauth_refresh', '1']) {
-      const page = await query.queryInsightLogs({ search });
+      const page = await query.queryUsageLogs({ search });
       expect(page, search).toMatchObject({ items: [], total: 0, summary: { totalCount: 0 } });
     }
 
@@ -102,7 +102,7 @@ describe('routing insights persisted facts', () => {
       { modelRequested: 'gamma', status: 'failed', createdAt, errorMessage: `${legacy} ${error}` },
     ]).run();
     for (const search of ['codex', 'turn-x', 'responses', '/messages', 'self-log', 'HTTP 502', '[wire:provider]', 'gateway']) {
-      const page = await query.queryInsightLogs({ search, limit: 1, offset: 1 });
+      const page = await query.queryUsageLogs({ search, limit: 1, offset: 1 });
       const message = page.items[0]?.errorMessage;
       expect(message).not.toContain('turn-x');
       expect(message?.replace(/\[session:[a-f0-9]+\]/, '[session:turn-x]')).toBe(`${legacy} ${error}`);
@@ -112,7 +112,7 @@ describe('routing insights persisted facts', () => {
       });
     }
     for (const [search, count] of [['oauth_refresh', 0], ['HTTP 502', 2]] as const) {
-      const prepared = await query.prepareInsightLogExport({ search }, Date.parse('2026-12-08T00:00:00Z'));
+      const prepared = await query.prepareUsageLogExport({ search, to: '2026-12-08T00:00:00Z' });
       const rows: string[] = [];
       for await (const row of prepared.csv) rows.push(row);
       expect(prepared.count).toBe(count);
@@ -128,11 +128,11 @@ describe('routing insights persisted facts', () => {
       downstreamPath: '/v1/chat/completions', errorMessage: body,
     });
     await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage }).run();
-    expect(await query.queryInsightLogs({ search: 'oauth_refresh' })).toMatchObject({
+    expect(await query.queryUsageLogs({ search: 'oauth_refresh' })).toMatchObject({
       items: [{ protocol: { downstreamProtocol: 'chat' }, errorMessage: `[downstream:/v1/chat/completions] ${body}` }],
       total: 1, summary: { totalCount: 1 },
     });
-    expect((await query.queryInsightLogs({ search: 'wire:1|chat' })).total).toBe(0);
+    expect((await query.queryUsageLogs({ search: 'wire:1|chat' })).total).toBe(0);
   });
 
   it('格式错误、版本未知、出现在正文中的 wire 文本保持可搜索', async () => {
@@ -145,21 +145,21 @@ describe('routing insights persisted facts', () => {
     ]) {
       await db.insert(schema.proxyLogs).values({ status: 'failed', errorMessage }).run();
     }
-    const page = await query.queryInsightLogs({ search: 'completed' });
+    const page = await query.queryUsageLogs({ search: 'completed' });
     expect(page.total).toBe(5);
     expect(page.items.every((item) => item.errorMessage?.includes('completed'))).toBe(true);
   });
 
-  it('密钥和客户端条件从查询串读取，非法值会被拒绝', async () => {
-    const { insightLogQuerySchema } = await import('../contracts/insightLogQuery.js');
-    expect(insightLogQuerySchema.parse({ downstreamApiKeyId: '7', clientFamily: 'codex' })).toEqual({
+  it('密钥和客户端条件从请求体读取，非法值会被拒绝', async () => {
+    const { usageLogQuerySchema } = await import('../../shared/adminDataContract.js');
+    expect(usageLogQuerySchema.parse({ downstreamApiKeyId: 7, clientFamily: 'codex' })).toEqual({
       downstreamApiKeyId: 7,
       clientFamily: 'codex',
     });
-    expect(insightLogQuerySchema.parse({})).toEqual({});
-    expect(insightLogQuerySchema.safeParse({ downstreamApiKeyId: '0' }).success).toBe(false);
-    expect(insightLogQuerySchema.safeParse({ clientFamily: '' }).success).toBe(false);
-    expect(insightLogQuerySchema.safeParse({ clientFamily: 'x'.repeat(65) }).success).toBe(false);
+    expect(usageLogQuerySchema.parse({})).toEqual({});
+    expect(usageLogQuerySchema.safeParse({ downstreamApiKeyId: '0' }).success).toBe(false);
+    expect(usageLogQuerySchema.safeParse({ clientFamily: '' }).success).toBe(false);
+    expect(usageLogQuerySchema.safeParse({ clientFamily: 'x'.repeat(65) }).success).toBe(false);
   });
   it('uses the identical combined filter for pagination, summary and exports beyond a page', async () => {
     const { account, source } = await owner();
@@ -200,20 +200,19 @@ describe('routing insights persisted facts', () => {
       from: '2026-12-07T00:00:00Z',
       to: '2026-12-08T00:00:00Z',
     };
-    const page = await query.queryInsightLogs({ ...filter, limit: 50 });
-    const exported = await query.queryInsightLogs({ ...filter, export: true });
+    const page = await query.queryUsageLogs({ ...filter, limit: 50 });
+    const exported = await query.prepareUsageLogExport(page.snapshot);
     expect(page.items).toHaveLength(50);
-    expect(exported.items).toHaveLength(151);
-    expect(exported.export.complete).toBe(true);
-    expect(page.summary).toEqual(exported.summary);
+    expect(exported.count).toBe(151);
+    expect((await query.summarizeUsageLogs(page.snapshot)).summary).toEqual(page.summary);
     expect(page.summary).toMatchObject({
       totalCount: 151,
       failedCount: 151,
       successCount: 0,
       tokenSamples: 150,
-      totalTokens: 1500,
+      totalTokens: null, knownTokens: 1500,
       costSamples: 150,
-      estimatedCost: 0,
+      estimatedCost: null, knownCostUsd: 0,
       latencySamples: 150,
       averageLatencyMs: 74.5,
     });
@@ -256,7 +255,7 @@ describe('routing insights persisted facts', () => {
       .set({ name: 'Renamed' })
       .where(eq(schema.sites.id, site.id))
       .run();
-    const before = await query.queryInsightLogs({});
+    const before = await query.queryUsageLogs({});
     expect(before.items.find((row) => row.accessType === 'account')?.siteName).toBe(
       'Original site',
     );
@@ -264,8 +263,8 @@ describe('routing insights persisted facts', () => {
     expect(before.items.find((row) => row.modelActual === 'old-model')?.accessType).toBe('unknown');
     await db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)).run();
     await db.delete(schema.sites).where(eq(schema.sites.id, site.id)).run();
-    expect((await query.queryInsightLogs({ siteId: source.siteId })).total).toBe(1);
-    expect((await query.queryInsightLogs({ accountId: account.id })).total).toBe(2);
+    expect((await query.queryUsageLogs({ siteId: source.siteId })).total).toBe(1);
+    expect((await query.queryUsageLogs({ accountId: account.id })).total).toBe(2);
     const { cleanupUsageLogs } = await import('./logCleanupService.js');
     await cleanupUsageLogs(1, Date.parse('2026-12-07T12:00:00Z'));
     expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(0);
@@ -335,9 +334,8 @@ describe('routing insights persisted facts', () => {
         })),
       )
       .run();
-    const prepared = await query.prepareInsightLogExport(
-      { status: 'failed', from: '2026-12-07T00:00:00Z', to: '2026-12-08T00:00:00Z' },
-      Date.parse('2026-12-07T12:00:00Z'),
+    const prepared = await query.prepareUsageLogExport(
+      { status: 'failed', from: '2026-12-07T00:00:00Z', to: '2026-12-07T12:00:00Z' },
     );
     await db
       .insert(schema.proxyLogs)
@@ -357,9 +355,8 @@ describe('routing insights persisted facts', () => {
     expect(parts.join('')).toContain('\' =HYPERLINK(""bad"")');
     expect(parts.join('')).not.toContain('late-backdated');
     await expect(
-      query.prepareInsightLogExport(
-        { from: '2026-10-01T00:00:00Z' },
-        Date.parse('2026-12-07T12:00:00Z'),
+      query.prepareUsageLogExport(
+        { from: '2026-10-01T00:00:00Z', to: '2026-12-07T12:00:00Z' },
       ),
     ).rejects.toThrow('31 天');
     for (let batch = 0; batch < 9; batch += 1)
@@ -373,9 +370,8 @@ describe('routing insights persisted facts', () => {
         )
         .run();
     await expect(
-      query.prepareInsightLogExport(
-        { from: '2026-12-07T00:00:00Z' },
-        Date.parse('2026-12-07T12:00:00Z'),
+      query.prepareUsageLogExport(
+        { from: '2026-12-07T00:00:00Z', to: '2026-12-07T12:00:00Z' },
       ),
     ).rejects.toThrow('10000');
   });

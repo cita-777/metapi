@@ -9,7 +9,7 @@ import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { ModelPicker } from './ModelPicker';
 
 vi.mock('./BrandAvatar', () => ({ BrandAvatar: () => null }));
-const catalog: ModelsMarketplaceResponse = { models: [], meta: { refreshRequested: false, refreshQueued: false, refreshReused: false, refreshRunning: false, refreshJobId: null, includePricing: false } };
+const catalog: ModelsMarketplaceResponse = { models: [] };
 beforeEach(() => {
   // jsdom 不实现下拉选项高亮使用的 Web Animations API。
   Object.defineProperties(Element.prototype, {

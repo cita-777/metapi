@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
+import { taskFrame, taskStream } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { chooseFromMenu, confirmWith, renderPage, server, setupPageTests } from '@/testing/page';
+import { chooseFromMenu, confirmWith, readReceipt, renderPage, server, setupPageTests } from '@/testing/page';
 import { site } from '@/testing/records';
 import type { AnnouncementItem } from '../../../domain/operationsContracts';
 import AnnouncementsPage from './AnnouncementsPage';
 
 setupPageTests();
 
-const LIST = 'GET /api/site-announcements';
-const READ = 'POST /api/site-announcements/read-batch';
+const LIST = 'POST /api/trpc/messages.announcements';
+const READ = 'POST /api/trpc/messages.read';
 
 function notice(value: Partial<AnnouncementItem> = {}): AnnouncementItem {
   const id = value.id ?? 1;
@@ -20,7 +21,7 @@ function notice(value: Partial<AnnouncementItem> = {}): AnnouncementItem {
     content: `正文 ${id}`,
     platform: 'new-api',
     level: 'info',
-    sourceUrl: null,
+    sourceUrl: null, sourceKey: String(id), upstreamUpdatedAt: null, lastSeenAt: null, startsAt: null, dismissedAt: null,
     upstreamCreatedAt: '2026-01-02T03:04:05.000Z',
     firstSeenAt: '2026-01-02T04:00:00.000Z',
     readAt: '2026-01-02T05:00:00.000Z',
@@ -39,6 +40,28 @@ function serve(items: AnnouncementItem[], globalUnread = items.filter((item) => 
 const lastQuery = () => Object.fromEntries(server.requests(LIST).at(-1)!.query);
 
 describe('站点公告', () => {
+  it('同步只提交一次，重复完成事件只刷新一次，通知失败不提示全部成功', async () => {
+    serve([notice()]);
+    const frame = taskFrame('notice-sync', { warning: '部分通知未送达', result: {
+      scannedSites: 1, inserted: 1, updated: 0, unsupported: 0, notifications: 0, notificationFailures: 1,
+      events: 1, failed: 0, failedSites: [], warning: '部分通知未送达', unread: { announcements: 1, events: 1 },
+    } });
+    server.on({
+      'POST /api/trpc/messages.sync': { taskId: 'notice-sync', reused: true },
+      'GET /api/trpc/tasks.watch': taskStream(frame, frame),
+    });
+    renderPage(<AnnouncementsPage />);
+    await screen.findByRole('button', { name: /公告 1/ });
+    const sync = screen.getByRole('button', { name: '同步' });
+    fireEvent.click(sync);
+    fireEvent.click(sync);
+    expect(await screen.findByText('部分通知未送达')).toBeTruthy();
+    expect(screen.queryByText('公告已同步')).toBeNull();
+    await waitFor(() => expect(server.requests(LIST)).toHaveLength(2));
+    expect(server.requests('POST /api/trpc/messages.sync')).toHaveLength(1);
+    expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(1);
+  });
+
   it('没读过的警告除了灯的颜色，也写进名称里', async () => {
     serve([notice({ id: 1 }), notice({ id: 2, level: 'warning', readAt: null })]);
     renderPage(<AnnouncementsPage />);
@@ -48,7 +71,7 @@ describe('站点公告', () => {
 
   it('宽屏不自动打开公告，点开没读过的才标为已读', async () => {
     serve([notice({ id: 1, readAt: null }), notice({ id: 2, readAt: null })]);
-    server.on({ [READ]: { success: true } });
+    server.on({ [READ]: readReceipt });
     renderPage(<AnnouncementsPage />);
     await screen.findByRole('button', { name: /公告 1/ });
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -56,7 +79,7 @@ describe('站点公告', () => {
     fireEvent.click(screen.getByRole('button', { name: /公告 2/ }));
     expect(await screen.findByRole('dialog', { name: '公告 2' })).toBeTruthy();
     await vi.waitFor(() => expect(server.requests(LIST)).toHaveLength(2));
-    expect(server.requests(READ).map(({ body }) => body)).toEqual([{ ids: [2] }]);
+    expect(server.requests(READ).map(({ body }) => body)).toEqual([{ kind: 'announcements', ids: [2] }]);
   });
 
   it('正文按 Markdown 排版，脚本和不安全的链接去掉', async () => {
@@ -81,12 +104,12 @@ describe('站点公告', () => {
 
   it.each(['detail', 'focusAnnouncementId'])('通过 %s 打开页外未读公告，等到详情后只标记一次', async (param) => {
     serve([notice({ id: 1 })]);
-    const detail = 'GET /api/site-announcements/:id';
+    const detail = 'GET /api/trpc/messages.announcement';
     let load!: (value: AnnouncementItem) => void;
     const pending = new Promise<AnnouncementItem>((resolve) => { load = resolve; });
     server.on({
       [detail]: () => pending,
-      [READ]: { success: true },
+      [READ]: readReceipt,
     });
     renderPage(<AnnouncementsPage />, { path: `/site-announcements?${param}=30` });
     await vi.waitFor(() => expect(server.requests(detail)).toHaveLength(1));
@@ -94,7 +117,7 @@ describe('站点公告', () => {
     load(notice({ id: 30, title: '较早的公告', readAt: null }));
     expect(await screen.findByRole('dialog', { name: '较早的公告' })).toBeTruthy();
     await vi.waitFor(() => expect(server.requests(LIST)).toHaveLength(2));
-    expect(server.requests(READ).map(({ body }) => body)).toEqual([{ ids: [30] }]);
+    expect(server.requests(READ).map(({ body }) => body)).toEqual([{ kind: 'announcements', ids: [30] }]);
   });
 
   it('通过链接打开已读公告、切换到另一条已读公告时都不重复标记', async () => {
@@ -108,7 +131,7 @@ describe('站点公告', () => {
 
   it('正在读的公告写进地址，关闭后再筛选不会带上旧详情', async () => {
     serve([1, 2, 3, 4, 5, 6].map((id) => notice({ id, readAt: null })));
-    server.on({ [READ]: { success: true } });
+    server.on({ [READ]: readReceipt });
     const page = renderPage(<AnnouncementsPage />, { path: '/site-announcements' });
     fireEvent.click(await screen.findByRole('button', { name: /公告 2/ }));
     await screen.findByRole('dialog', { name: '公告 2' });
@@ -131,19 +154,19 @@ describe('站点公告', () => {
 
   it('可以只看已读的，也可以只把当前页标为已读', async () => {
     serve([1, 2, 3, 4, 5, 6].map((id) => notice({ id, readAt: id < 3 ? null : '2026-01-02T05:00:00.000Z' })), 8);
-    server.on({ [READ]: { success: true } });
+    server.on({ [READ]: readReceipt });
     renderPage(<AnnouncementsPage />);
     await screen.findByRole('button', { name: /公告 1/ });
     await chooseFromMenu('站点公告', '当前页标为已读');
     expect(await screen.findByText('当前页已标为已读')).toBeTruthy();
-    expect(server.requests(READ)[0]!.body).toEqual({ ids: [1, 2] });
+    expect(server.requests(READ)[0]!.body).toEqual({ kind: 'announcements', ids: [1, 2] });
     fireEvent.click(screen.getByRole('button', { name: '已读' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ read: 'true' }));
   });
 
   it('清空前要确认', async () => {
     serve([notice()]);
-    server.on({ 'DELETE /api/site-announcements': { success: true } });
+    server.on({ 'POST /api/trpc/messages.clear': { affected: 2, globalUnread: 0 } });
     renderPage(<AnnouncementsPage />);
     await screen.findByRole('button', { name: /公告 1/ });
     await chooseFromMenu('站点公告', '清空公告');

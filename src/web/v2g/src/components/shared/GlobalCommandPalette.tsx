@@ -158,7 +158,7 @@ export function GlobalCommandPalette({
               placeholder="搜索页面、站点、模型…"
             />
           </ComboboxInputGroup>
-          <ComboboxEmpty>{records.searching ? '正在搜索…' : '没有找到匹配结果'}</ComboboxEmpty>
+          <ComboboxEmpty>{records.searching ? '正在搜索…' : records.error ?? '没有找到匹配结果'}</ComboboxEmpty>
           <ComboboxList className="mt-2 max-h-[55dvh]">
             {(item: Command) => (
               <ComboboxItem key={item.id} value={item}>

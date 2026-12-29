@@ -14,10 +14,10 @@ import LogsPage from '../LogsPage';
 
 setupPageTests();
 
-const logs = 'GET /api/stats/proxy-logs';
+const logs = 'POST /api/trpc/usage.page';
 const keys = 'GET /api/downstream-keys';
 const routes = 'GET /api/trpc/routes.list';
-const empty = { items: [], total: 0 };
+const empty = listUsageLogs([], {});
 const failed = (message: string) => reply(503, { message });
 const card = async (name: string) => within(await screen.findByRole('region', { name }));
 
@@ -36,8 +36,8 @@ function insights(estimatedCost: number | null, {
 
 beforeEach(() => {
   server.on({
-    'GET /api/stats/routing-insights': insights(0),
-    'GET /api/stats/dashboard-resources': { totalModels: 1, siteModelCounts: {}, totalRoutes: 1, readyRoutes: 1, hasCalls: true },
+    'GET /api/trpc/dashboard.routing': insights(0),
+    'GET /api/trpc/dashboard.resources': { totalModels: 1, siteModelCounts: {}, totalRoutes: 1, readyRoutes: 1, hasCalls: true },
     'GET /api/accounts': { accounts: [account(), account({ id: 2, oauthProvider: 'codex' })] },
     'GET /api/sites': [site()],
     [keys]: { success: true, items: [] },
@@ -59,7 +59,7 @@ it('用完 1 次的密钥只给出一个提高到 2 次的选项，提交相同�
 
 it('插座弹层里的链接正好落在连线上时，只打开链接指定的路由', async () => {
   const call = { ...usageLog('Normal', 0), modelRequested: 'chat' };
-  server.on({ [logs]: { items: [call], total: 1 } });
+  server.on({ [logs]: listUsageLogs([call], {}) });
   const page = renderPage(<DashboardPage />);
   const board = await card('总机');
   fireEvent.click(await board.findByRole('button', { name: 'chat，1 次请求' }));
@@ -75,7 +75,7 @@ it('总机按日志原始状态计数，能配对的失败记录也不计入换�
   const first = { ...usageLog('Normal', 4), status: 'failed', id: 1, channelId: 1, createdAt: '2026-12-02T23:30:00Z' };
   const next = { ...first, id: 2, channelId: 2, retryCount: 1, status: 'success', createdAt: '2026-12-02T23:30:02Z' };
   const retried = { ...first, id: 3, status: 'retried', modelRequested: 'other' };
-  server.on({ [logs]: { items: [retried, next, first], total: 3 } });
+  server.on({ [logs]: listUsageLogs([retried, next, first], {}, Date.parse(next.createdAt)) });
   const page = renderPage(<DashboardPage />);
   const board = await card('总机');
   expect((await board.findByRole('link', { name: /^失败\s*1$/ })).getAttribute('href')).toBe('/logs?status=failed');
@@ -96,8 +96,8 @@ it.each(['all', 'oauth', 'account'] as const)('%s 总机和小时柱保留渠道
   const to = '2026-12-02T23:34:45.678Z';
   const access = scope === 'all' ? null : scope;
   server.on({
-    'GET /api/stats/routing-insights': insights(1, { to }),
-    [logs]: { items: [usageLog('Normal', 0)], total: 1 },
+    'GET /api/trpc/dashboard.routing': insights(1, { to }),
+    [logs]: listUsageLogs([usageLog('Normal', 0)], {}),
   });
   const page = renderPage(
     <Routes>
@@ -112,10 +112,10 @@ it.each(['all', 'oauth', 'account'] as const)('%s 总机和小时柱保留渠道
   const trend = await card('24h 趋势');
   const chart = trend.getByRole('group', { name: '近 24 小时每小时消耗' });
   server.on({
-    [logs]: ({ query }: ServedRequest) => query.get('view') === 'meta'
-      ? { clientOptions: [], sites: [] } : listUsageLogs([], query),
+    [logs]: empty,
+    'GET /api/trpc/usage.clients': [],
     'GET /api/settings/runtime': settings,
-    'GET /api/stats/proxy-debug/traces': empty,
+    'GET /api/trpc/usage.traces': empty,
   });
   fireEvent.click(within(chart).getAllByRole('button').at(-1)!);
   const target = new URL(page.address(), 'http://localhost');
@@ -132,7 +132,7 @@ it.each(['all', 'oauth', 'account'] as const)('%s 总机和小时柱保留渠道
 });
 
 it('有调用但费用缺失时提示没有费用记录，不以空闲时段的 0 作为调用费用', async () => {
-  server.on({ 'GET /api/stats/routing-insights': insights(null) });
+  server.on({ 'GET /api/trpc/dashboard.routing': insights(null) });
   renderPage(<DashboardPage />);
   const trend = await card('24h 趋势');
   expect(trend.getByText('近 24 小时的调用没有费用记录')).toBeTruthy();
@@ -140,7 +140,7 @@ it('有调用但费用缺失时提示没有费用记录，不以空闲时段的 
 });
 
 it('有费用但缺少 Token 时，切换指标后提示没有 Token 记录', async () => {
-  server.on({ 'GET /api/stats/routing-insights': insights(1, { totalTokens: null }) });
+  server.on({ 'GET /api/trpc/dashboard.routing': insights(1, { totalTokens: null }) });
   renderPage(<DashboardPage />);
   const trend = await card('24h 趋势');
   expect(trend.getByRole('group', { name: '近 24 小时每小时消耗' })).toBeTruthy();
@@ -264,7 +264,7 @@ it('密钥和失败记录都没有读到时不报平稳，一次重试只重读�
 
 function noChannelLogs({ query }: ServedRequest) {
   const row = { ...usageLog('Normal', 4), status: 'failed', accountId: null, channelId: null, modelRequested: 'chat' };
-  return query.has('status') ? { items: [row, { ...row, id: 6 }], total: 2 } : empty;
+  return query.has('status') ? listUsageLogs([row, { ...row, id: 6 }], {}) : empty;
 }
 
 it('有无通道记录时必须读到完整路由，读取失败不能误报没有路由或运行平稳', async () => {
@@ -301,11 +301,11 @@ it.each(['账号', '站点'])('路由和通道都启用但所属%s已停用时�
 });
 
 it('单独看 OAuth 只依赖本渠道的最近调用，切换时保留总机，失败后清掉旧记录并允许重试', async () => {
-  server.on({ [keys]: failed('密钥暂时不可用'), [logs]: { items: [usageLog('Normal', 0)], total: 1 } });
+  server.on({ [keys]: failed('密钥暂时不可用'), [logs]: listUsageLogs([usageLog('Normal', 0)], {}) });
   renderPage(<DashboardPage />);
   const board = await card('总机');
   expect(await board.findByText('最近 1 次请求')).toBeTruthy();
-  let finish: () => void;
+  let finish: (() => void) | undefined;
   server.on({
     [logs]: () => new Promise((resolve) => { finish = () => resolve(failed('最近调用暂时不可用')); }),
   });
@@ -313,7 +313,8 @@ it('单独看 OAuth 只依赖本渠道的最近调用，切换时保留总机，
   await vi.waitFor(() => expect(server.requests(logs).at(-1)?.query.get('accessType')).toBe('oauth'));
   expect(board.getByText('最近 1 次请求')).toBeTruthy();
   expect(screen.queryByText('运行平稳')).toBeNull();
-  await act(async () => finish());
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await act(async () => finish!());
   expect((await board.findByRole('alert')).textContent).toContain('最近调用暂时不可用');
   expect(board.queryByText('最近 1 次请求')).toBeNull();
   expect(screen.queryByText('运行平稳')).toBeNull();
@@ -331,7 +332,7 @@ it('单独看 OAuth 只依赖本渠道的最近调用，切换时保留总机，
 });
 
 it('同渠道后台刷新失败时保留总机记录，重新核对成功前不宣告平稳', async () => {
-  server.on({ [logs]: { items: [usageLog('Normal', 0)], total: 1 } });
+  server.on({ [logs]: listUsageLogs([usageLog('Normal', 0)], {}) });
   renderPage(<DashboardPage />);
   const board = await card('总机');
   expect(await screen.findByText('运行平稳')).toBeTruthy();
@@ -347,14 +348,15 @@ it('同渠道后台刷新失败时保留总机记录，重新核对成功前不�
   expect(within(pi).getByText('1 条路由可用')).toBeTruthy();
 
   // 下一次后台刷新会先清空错误，此时仍然只有上次失败时的缓存。
-  let finish: () => void;
+  let finish: (() => void) | undefined;
   server.on({
     [logs]: ({ query }: ServedRequest) => query.has('status') ? empty
       : new Promise((resolve) => { finish = () => resolve(failed('最近调用仍未更新')); }),
   });
   act(() => invalidateDomains(['usage']));
   expect(screen.queryByText('运行平稳')).toBeNull();
-  await act(async () => finish());
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await act(async () => finish!());
   expect((await list.findByRole('alert')).textContent).toContain('最近调用仍未更新');
 
   server.on({ [logs]: empty });

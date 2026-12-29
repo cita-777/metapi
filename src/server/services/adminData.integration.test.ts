@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
@@ -59,9 +59,10 @@ beforeAll(async () => {
 
 const window = { from: '2026-03-08T00:00:00-08:00', to: '2026-03-09T00:00:00-07:00', timezone: 'America/Los_Angeles' };
 const createdAt = '2026-03-08 08:00:00';
-const source = JSON.stringify(captureProxySourceSnapshot({
+const sourceSnapshot = captureProxySourceSnapshot({
   account: { id: 1 }, token: null, site: { id: 1, platform: 'new-api', name: 'Frozen site' },
-}));
+});
+const source = JSON.stringify(sourceSnapshot);
 const log = {
   accountId: 1, sourceSnapshot: source, createdAt, status: 'failed', accessTypeSnapshot: 'account',
   downstreamApiKeyId: 7, clientFamily: 'codex', terminationReason: 'upstream_error', modelRequested: 'alpha',
@@ -110,7 +111,8 @@ for (const [dialect, url] of [
     it('空快照即使后来有数据也保持为空，越界页保留原汇总', async () => {
       const { db, schema: s } = database;
       const empty = await logs.queryUsageLogs(window);
-      expect(empty).toMatchObject({ items: [], total: 0, snapshot: { maxId: 0 } });
+      expect(empty).toMatchObject({ items: [], total: 0, snapshot: { maxId: 0 },
+        statusCounts: { successCount: 0, failedCount: 0, retriedCount: 0, clientAbortCount: 0 } });
       await db.insert(s.proxyLogs).values(log).run();
       expect((await logs.queryUsageLogs(empty.snapshot)).items).toEqual([]);
       const file = await logs.prepareUsageLogExport(empty.snapshot);
@@ -138,6 +140,7 @@ for (const [dialect, url] of [
         downstreamApiKeyId: 7, clientFamily: 'codex', terminationReason: 'upstream_error', search: 'alice' } as const;
       const first = await logs.queryUsageLogs({ ...filter, limit: 2 });
       expect(first.items.map(row => row.id)).toEqual([4, 3]);
+      expect(first.statusCounts).toEqual({ successCount: 1, failedCount: 3, retriedCount: 0, clientAbortCount: 0 });
       expect(first.summary).toMatchObject({
         currency: 'USD', totalCount: 3, failedCount: 3, tokenSamples: 2, costSamples: 2,
         totalTokens: null, estimatedCost: null, knownTokens: 3_000_000_000, knownCostUsd: 123456.000001,
@@ -147,10 +150,12 @@ for (const [dialect, url] of [
       const last = await logs.queryUsageLogs({ ...first.snapshot, offset: 2, limit: 2 });
       expect(last.items.map(row => row.id)).toEqual([2]);
       expect(last.summary).toEqual(first.summary);
+      expect(last.statusCounts).toEqual(first.statusCounts);
       expect((await logs.summarizeUsageLogs(first.snapshot)).summary).toEqual(first.summary);
       expect((await logs.summarizeUsageLogs(filter)).summary.totalCount).toBe(4);
       const success = await logs.queryUsageLogs({ ...filter, status: 'success' });
       expect(success.summary).toMatchObject({ totalCount: 1, totalTokens: 0, estimatedCost: 0, unknownCostCount: 0 });
+      expect(success.statusCounts).toEqual({ ...first.statusCounts, failedCount: 4 });
       await expect(logs.prepareUsageLogExport({ ...first.snapshot, limit: 2 })).rejects.toThrow('2');
       const file = await logs.prepareUsageLogExport({ ...first.snapshot, limit: 3 });
       expect(file).toMatchObject({ maxId: 7, count: 3, limit: 3, timezone: window.timezone, currency: 'USD' });
@@ -161,6 +166,39 @@ for (const [dialect, url] of [
       expect(rows.map(row => row.split(',').slice(13, 15))).toEqual([
         ['"3000000000"', '"123456.000001"'], ['"0"', '"0.000000"'], ['""', '""'],
       ]);
+    });
+
+    it('状态栏只移除状态和终止原因，客户端断开可与各状态重叠，汇总与导出仍限于选中记录', async () => {
+      const { db, schema: s } = database;
+      const row = { ...log, clientAppId: 'fixture', terminationReason: 'client_abort' } as const;
+      await db.insert(s.proxyLogs).values([
+        { ...row, id: 1 },
+        { ...row, id: 2, status: 'success', estimatedCost: 0, totalTokens: 0 },
+        { ...row, id: 3, status: 'retried', estimatedCost: 5, totalTokens: 100 },
+        { ...row, id: 4, terminationReason: null },
+        { ...row, id: 5, clientAppId: 'other' },
+        { ...row, id: 6, downstreamApiKeyId: 8 },
+        { ...row, id: 7, accessTypeSnapshot: 'oauth' },
+        { ...row, id: 8, sourceSnapshot: JSON.stringify({ ...sourceSnapshot, accountId: 2 }) },
+        { ...row, id: 9, sourceSnapshot: JSON.stringify({ ...sourceSnapshot, siteId: 2 }) },
+        { ...row, id: 10, modelRequested: 'other' },
+        { ...row, id: 11, status: null },
+      ]).run();
+      const scope = { ...window, accountId: 1, siteId: 1, downstreamApiKeyId: 7, clientFamily: 'codex',
+        clientAppId: 'fixture', accessType: 'account', search: 'alpha' } as const;
+      const counts = { successCount: 1, failedCount: 2, retriedCount: 1, clientAbortCount: 4 };
+      const page = await logs.queryUsageLogs({ ...scope, status: 'failed', terminationReason: 'client_abort' });
+      expect(page).toMatchObject({ items: [{ id: 1 }], total: 1, statusCounts: counts, summary: {
+        failedCount: 1, clientAbortCount: 1, successCount: 0, retriedCount: 0,
+        estimatedCost: null, totalTokens: null, unknownTokenCount: 1, unknownCostCount: 1,
+      } });
+      expect(await logs.summarizeUsageLogs(page.snapshot)).toEqual({ snapshot: page.snapshot, summary: page.summary });
+      const file = await logs.prepareUsageLogExport(page.snapshot);
+      expect(file.count).toBe(1);
+      expect((await collect(file.csv)).slice(1).map(line => line.split(',')[0])).toEqual(['"1"']);
+      expect(await logs.queryUsageLogs({ ...scope, terminationReason: 'client_abort' })).toMatchObject({ total: 4, statusCounts: counts });
+      expect(await logs.queryUsageLogs({ ...scope, status: 'all', terminationReason: 'unknown' }))
+        .toMatchObject({ items: [{ id: 4 }], total: 1, statusCounts: counts });
     });
 
     it('夏令时回拨后同名的本地时间能从 CSV 单独还原为不同的绝对时刻', async () => {
@@ -177,7 +215,7 @@ for (const [dialect, url] of [
       expect((await collect(utc.csv))[1]).toContain('"2025-11-02T08:30:00+00:00"');
     });
 
-    it('小于一微美元的费用在新旧汇总、明细和 CSV 中保持一致', async () => {
+    it('小于一微美元的费用在汇总、明细和 CSV 中保持一致', async () => {
       const { db, schema: s } = database;
       const estimatedCost = 0.0000001;
       await db.insert(s.proxyLogs).values({ ...log, estimatedCost }).run();
@@ -185,8 +223,6 @@ for (const [dialect, url] of [
       expect(page.items[0].estimatedCost).toBe(estimatedCost);
       expect(page.summary).toMatchObject({ knownCostUsd: estimatedCost, estimatedCost, costSamples: 1 });
       expect((await logs.summarizeUsageLogs(page.snapshot)).summary).toEqual(page.summary);
-      const legacy = await logs.queryInsightLogs({ from: window.from, to: window.to });
-      expect(legacy.summary.estimatedCost).toBe(estimatedCost);
       const [, row] = await collect((await logs.prepareUsageLogExport(page.snapshot)).csv);
       expect(Number(row.split(',')[14].slice(1, -1))).toBe(estimatedCost);
       await db.insert(s.proxyLogs).values({ ...log, estimatedCost: null }).run();
@@ -525,6 +561,47 @@ for (const [dialect, url] of [
         code: 'READ_FAILED', message: expect.not.stringContaining('private-error'),
       });
       await expect(search.queryGlobalSearch(input)).resolves.toMatchObject({ sites: [{ id: 1 }] });
+    });
+
+    if (dialect === 'sqlite') it('搜索排队到上限时 tRPC 提示繁忙，断开的请求让出队位', async () => {
+      const app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+      const url = '/api/trpc/search';
+      const input = { query: 'target' };
+      const scan = holdNextModelScan();
+      const first = search.queryGlobalSearch(input);
+      await scan.started;
+      const waiting = new AbortController();
+      const queued = Promise.allSettled(Array.from({ length: 15 }, () => search.queryGlobalSearch(input, waiting.signal)));
+      const client = new AbortController();
+      const run = vi.spyOn(search, 'queryGlobalSearch');
+      const pending = fetch(origin + url, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: client.signal,
+      }).catch(error => error);
+      try {
+        await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+        const signal = run.mock.calls[0]![1];
+        expect(signal?.aborted).toBe(false);
+        const busy = await app.inject({ method: 'POST', url, payload: { query: 'private-input' } });
+        expect(busy.statusCode).toBe(503);
+        expect(busy.json().error).toMatchObject({
+          message: '搜索繁忙，请稍后重试', data: { code: 'SERVICE_UNAVAILABLE', reason: 'READ_FAILED' },
+        });
+        expect(busy.body).not.toContain('private-input');
+        client.abort();
+        expect(await pending).toMatchObject({ name: 'AbortError' });
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+        const next = app.inject({ method: 'POST', url, payload: input });
+        await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+        waiting.abort();
+        scan.resume();
+        expect((await next).json().result.data.sites).toMatchObject([{ id: 1 }]);
+      } finally {
+        client.abort();
+        waiting.abort();
+        scan.resume();
+        await Promise.allSettled([first, queued, pending]);
+      }
     });
 
     if (dialect === 'sqlite') it('切换运行库时，扫描中和排队中的搜索都不能跟到新连接', async () => {

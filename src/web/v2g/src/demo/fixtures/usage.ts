@@ -1,4 +1,4 @@
-import type { InsightLog, InsightLogsResponse } from '../../../../api';
+import type { InsightLog, InsightLogQuery, InsightLogsResponse } from '../../../../api';
 import { generatedAt, sample, type Scenario } from './scenarios';
 
 // slot 选择样本组：默认按 6 组循环，演示数据按站点指定。
@@ -23,48 +23,60 @@ const sum = (values: number[]) => values.reduce((total, value) => total + value,
 const known = (rows: InsightLog[], key: 'latencyMs' | 'totalTokens' | 'estimatedCost') =>
   rows.map(row => row[key]).filter((value): value is number => value !== null);
 const count = (rows: InsightLog[], match: (row: InsightLog) => boolean) => rows.filter(match).length;
+const countStatuses = (rows: InsightLog[]) => ({
+  successCount: count(rows, row => row.status === 'success'),
+  failedCount: count(rows, row => row.status === 'failed'),
+  retriedCount: count(rows, row => row.status === 'retried'),
+  clientAbortCount: count(rows, row => row.terminationReason === 'client_abort'),
+});
 
-// 筛选与汇总口径对齐服务端 /api/stats/proxy-logs：summary 统计筛选后的全部行，items 只取当前页。
+// 列表、汇总和导出使用同一份筛选及截止范围。
 export function listUsageLogs(
   logs: readonly InsightLog[],
-  params: URLSearchParams,
-  now = generatedAt,
+  params: InsightLogQuery,
+  now = Date.parse(generatedAt),
 ): InsightLogsResponse {
-  const limit = Number(params.get('limit') ?? 50);
-  const offset = Number(params.get('offset') ?? 0);
-  const { status, accessType, terminationReason, siteId, accountId, downstreamApiKeyId, clientFamily, from, to } = Object.fromEntries(params);
-  const search = params.get('search')?.trim();
-  const filtered = logs.filter(row => {
+  const { limit = 50, offset = 0, ...filter } = params;
+  const { status, accessType, terminationReason, siteId, accountId, downstreamApiKeyId, clientFamily, from } = filter;
+  const search = filter.search?.trim().toLowerCase();
+  const maxId = Math.min(filter.maxId ?? Infinity, logs.reduce((max, row) => Math.max(max, row.id), 0));
+  const to = new Date(Math.min(filter.to ? Date.parse(filter.to) : Infinity, now + 1)).toISOString();
+  const scope = logs.filter(row => {
     const time = Date.parse(row.createdAt ?? '');
-    return (!search || [row.modelRequested, row.modelActual, row.errorMessage, row.username, row.clientFamily]
-      .some(text => text?.includes(search))) &&
-      (!status || status === 'all' || row.status === status) &&
+    return row.id <= maxId && (!search || [row.modelRequested, row.modelActual, row.errorMessage, row.username, row.clientFamily]
+      .some(text => text?.toLowerCase().includes(search))) &&
       (!accessType || row.accessType === accessType) &&
-      (!terminationReason || row.terminationReason === terminationReason) &&
       (!siteId || row.siteId === Number(siteId)) &&
       (!accountId || row.accountId === Number(accountId)) &&
       (!downstreamApiKeyId || row.downstreamApiKeyId === Number(downstreamApiKeyId)) &&
+      (!filter.clientAppId || row.clientAppId === filter.clientAppId) &&
       (!clientFamily || row.clientFamily === clientFamily) &&
       (!from || time >= Date.parse(from)) &&
-      (!to || time < Date.parse(to));
+      (time < Date.parse(to));
   });
+  const statusCounts = countStatuses(scope);
+  const filtered = (status && status !== 'all') || terminationReason
+    ? scope.filter(row => (!status || status === 'all' || row.status === status) &&
+        (!terminationReason || row.terminationReason === terminationReason))
+    : scope;
   const items = filtered.slice(offset, offset + limit);
   const latency = known(filtered, 'latencyMs');
   const tokens = known(filtered, 'totalTokens');
   const costs = known(filtered, 'estimatedCost');
   return {
-    items, total: filtered.length, generatedAt: now,
+    items, total: filtered.length, limit, offset, statusCounts,
+    snapshot: { ...filter, maxId, to, timezone: filter.timezone ?? 'UTC' },
     summary: {
       totalCount: filtered.length,
-      successCount: count(filtered, row => row.status === 'success'),
-      failedCount: count(filtered, row => row.status === 'failed'),
-      retriedCount: count(filtered, row => row.status === 'retried'),
-      clientAbortCount: count(filtered, row => row.terminationReason === 'client_abort'),
+      ...(filtered === scope ? statusCounts : countStatuses(filtered)),
       unknownAccessCount: count(filtered, row => row.accessType === 'unknown'),
       averageLatencyMs: latency.length ? sum(latency) / latency.length : null,
       tokenSamples: tokens.length, costSamples: costs.length, latencySamples: latency.length,
-      totalTokens: sum(tokens), estimatedCost: sum(costs),
+      currency: 'USD',
+      unknownCostCount: filtered.length - costs.length, unknownTokenCount: filtered.length - tokens.length,
+      knownTokens: tokens.length ? sum(tokens) : null, knownCostUsd: costs.length ? sum(costs) : null,
+      totalTokens: tokens.length && tokens.length === filtered.length ? sum(tokens) : null,
+      estimatedCost: costs.length && costs.length === filtered.length ? sum(costs) : null,
     },
-    export: { limit, returned: items.length, complete: items.length === filtered.length },
   };
 }

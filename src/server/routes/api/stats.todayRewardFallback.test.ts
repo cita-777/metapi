@@ -20,11 +20,11 @@ describe('stats dashboard today reward fallback', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./stats.js');
+    const routesModule = await import('../../trpc/index.js');
     const repairModule = await import('../../services/storedTimestampRepairService.js');
     repairStoredCreatedAtValues = repairModule.repairStoredCreatedAtValues;
 
-    app = await createRouteApp(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -72,11 +72,11 @@ describe('stats dashboard today reward fallback', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { todayReward: number };
+    const body = response.json().result.data as { todayReward: number };
     expect(body.todayReward).toBe(4.8);
   });
 
@@ -104,11 +104,11 @@ describe('stats dashboard today reward fallback', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { todayReward: number };
+    const body = response.json().result.data as { todayReward: number };
     expect(body.todayReward).toBe(3.6);
   });
 
@@ -155,11 +155,11 @@ describe('stats dashboard today reward fallback', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { todaySpend: number };
+    const body = response.json().result.data as { todaySpend: number };
     expect(body.todaySpend).toBe(3);
   });
 
@@ -190,11 +190,11 @@ describe('stats dashboard today reward fallback', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { todaySpend: number };
+    const body = response.json().result.data as { todaySpend: number };
     expect(body.todaySpend).toBe(6.4);
   });
 });

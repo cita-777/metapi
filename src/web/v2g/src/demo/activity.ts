@@ -1,14 +1,13 @@
+import type { MessagePage } from '../../../../shared/adminDataContract.js';
 import type { z } from 'zod';
 import type { ManagementAccount, ManagementToken } from '../../../../shared/managementResources';
 import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import type { InsightLog } from '../../../api';
 import type {
   AnnouncementItem,
-  announcementsQuerySchema,
   CheckinItem,
   checkinQuerySchema,
   EventItem,
-  eventsQuerySchema,
 } from '../../../domain/operationsContracts';
 import type { DemoClock } from './clock';
 
@@ -66,7 +65,7 @@ const NOTICES: readonly {
   { accountId: 2, hoursAgo: 400, level: 'info', title: '欢迎使用', content: '有问题可以在站内留言。', read: true, dismissed: true },
 ];
 
-export type DemoAnnouncement = AnnouncementItem & { dismissedAt: string | null };
+export type DemoAnnouncement = AnnouncementItem;
 
 /** 从新到旧。 */
 export function demoAnnouncements(accounts: readonly ManagementAccount[], clock: DemoClock): DemoAnnouncement[] {
@@ -76,6 +75,7 @@ export function demoAnnouncements(accounts: readonly ManagementAccount[], clock:
     const { site } = accounts.find((account) => account.id === accountId)!;
     return {
       id, siteId: site.id, platform: site.platform, level, title, content,
+      sourceKey: String(id), startsAt: null, upstreamUpdatedAt: null, lastSeenAt: at(hoursAgo),
       sourceUrl: new URL(`/notice/${id}`, site.url).href,
       upstreamCreatedAt: at(hoursAgo + 1), firstSeenAt: at(hoursAgo),
       readAt: read ? at(hoursAgo - 2) : null,
@@ -194,7 +194,7 @@ export function listCheckins(records: readonly CheckinItem[], params: URLSearchP
 
 export const countUnread = (events: readonly EventItem[]) => events.filter((event) => !event.read).length;
 
-export function listEvents(records: readonly EventItem[], params: URLSearchParams): z.infer<typeof eventsQuerySchema> {
+export function listEvents(records: readonly EventItem[], params: URLSearchParams): MessagePage<EventItem> {
   const query = readQuery(params);
   const [type, level, read] = [query.choice('type'), query.choice('level'), query.choice('read')];
   const rows = records.filter((event) =>
@@ -207,7 +207,7 @@ export function listAnnouncements(
   records: readonly DemoAnnouncement[],
   params: URLSearchParams,
   now: number,
-): z.infer<typeof announcementsQuerySchema> {
+): MessagePage<AnnouncementItem> {
   const query = readQuery(params);
   const [status, read] = [query.choice('status'), query.choice('read')];
   const stateOf = (item: DemoAnnouncement) => {
@@ -216,7 +216,8 @@ export function listAnnouncements(
   };
   const rows = records.filter((item) =>
     query.sameId('siteId', item.siteId) && (!read || String(item.readAt !== null) === read) &&
-    (!status || stateOf(item) === status) && query.matches(item.title, item.content));
+    (!status || stateOf(item) === status) && query.inTime(item.firstSeenAt) &&
+    (!query.choice('platform') || query.choice('platform') === item.platform) && query.matches(item.title, item.content));
   return {
     items: query.page(rows), total: rows.length, globalUnread: records.filter((item) => !item.readAt).length,
     limit: query.limit, offset: query.offset,

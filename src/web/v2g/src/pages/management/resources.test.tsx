@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { rebuilt } from '@/testing/routeRpc';
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { subscribedId, taskReply, taskStream } from '../../../../test-utils/taskEvents';
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -483,7 +484,7 @@ describe('添加站点', () => {
 
 describe('编辑站点', () => {
   beforeEach(() => {
-    server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/trpc/sites.disabledModels': { siteId: 3, models: [] } });
+    server.on({ 'POST /api/trpc/usage.page': listUsageLogs([], {}), 'GET /api/trpc/sites.disabledModels': { siteId: 3, models: [] } });
   });
 
   it('回显原始内容保留设置，仅在保存时写入', async () => {

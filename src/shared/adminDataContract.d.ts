@@ -18,7 +18,7 @@ type AccessType = 'account' | 'oauth' | 'unknown';
 type Termination = 'completed' | 'upstream_error' | 'client_abort' | 'timeout' | 'unknown';
 export type UsageLogFilter = TimeRange & {
   maxId?: number; status?: 'all' | 'success' | 'failed' | 'retried'; search?: string;
-  accountId?: number; siteId?: number; downstreamApiKeyId?: number; clientFamily?: string;
+  accountId?: number; siteId?: number; downstreamApiKeyId?: number; clientFamily?: string; clientAppId?: string;
   accessType?: AccessType; terminationReason?: Termination;
 };
 export type UsageLogQuery = UsageLogFilter & Pagination;
@@ -27,9 +27,11 @@ export type UsageLogExport = UsageLogFilter & { limit?: number };
 export type UsageLogExportMetadata = {
   maxId: number; from: string; to: string; timezone: string; count: number; limit: number; currency: 'USD';
 };
-export type UsageLogSummary = {
-  totalCount: number; successCount: number; failedCount: number; retriedCount: number;
-  clientAbortCount: number; unknownAccessCount: number; latencySamples: number; averageLatencyMs: Numeric;
+export type UsageLogStatusCounts = {
+  successCount: number; failedCount: number; retriedCount: number; clientAbortCount: number;
+};
+export type UsageLogSummary = UsageLogStatusCounts & {
+  totalCount: number; unknownAccessCount: number; latencySamples: number; averageLatencyMs: Numeric;
   totalTokens: Numeric; knownTokens: Numeric; tokenSamples: number; unknownTokenCount: number;
   currency: 'USD'; estimatedCost: Numeric; knownCostUsd: Numeric; costSamples: number; unknownCostCount: number;
 };
@@ -39,7 +41,7 @@ export type UsageLog = {
   isStream: boolean | null; promptTokens: Numeric; completionTokens: Numeric; totalTokens: Numeric;
   estimatedCost: Numeric; retryCount: Numeric; accessType: AccessType; terminationReason: Termination;
   siteId: Numeric; siteName: Text; platform: Text; username: Text; errorMessage: Text; usageSource: ProxyLogUsageSource;
-  clientFamily: Text; protocol?: ProxyProtocolLog;
+  clientFamily: Text; clientAppId?: string; protocol?: ProxyProtocolLog;
 };
 export type BillingDetails = {
   quotaType?: number;
@@ -52,7 +54,10 @@ export type BillingDetails = {
 };
 export type UsageLogDetail = UsageLog & { billingDetails: BillingDetails | null };
 export type UsageLogSummaryResult = { snapshot: UsageLogSnapshot; summary: UsageLogSummary };
-export type UsageLogPage = UsageLogSummaryResult & Page<UsageLog>;
+export type UsageLogPage = UsageLogSummaryResult & Page<UsageLog> & {
+  /** 同一快照去掉状态与终止原因筛选。客户端断开可与任一状态重叠。 */
+  statusCounts: UsageLogStatusCounts;
+};
 export const usageLogFilterSchema: Contract<UsageLogFilter>;
 export const usageLogQuerySchema: Contract<UsageLogQuery>;
 export const usageLogSnapshotSchema: Contract<UsageLogSnapshot>;
@@ -91,6 +96,7 @@ export const eventQuerySchema: Contract<EventQuery>;
 export const announcementQuerySchema: Contract<AnnouncementQuery>;
 export const recordKindSchema: Contract<RecordKind>;
 export const recordIdsSchema: Contract<RecordIds>;
+export const recordReadInputSchema: Contract<RecordIds & { kind: RecordKind }>;
 export const unreadCountsSchema: Contract<UnreadCounts>;
 export const recordMutationResultSchema: Contract<RecordMutationResult>;
 export const recordReadResultSchema: Contract<RecordReadResult>;

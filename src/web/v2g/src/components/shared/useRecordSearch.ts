@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { api } from '../../../../api';
+import type { GlobalSearchResult } from '../../../../../shared/adminDataContract.js';
+import { getAuthSession, isCurrentAuthSession, subscribeAuthSession } from '../../../../authSession';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { api, ApiError } from '../../../../api';
 import { formatDateTimeMinuteLocal } from '../../../../domain/displayFormat';
 
 export interface FoundRecord {
@@ -12,16 +14,6 @@ export interface FoundRecord {
   path: string;
 }
 
-/** 搜索接口返回整行数据，这里只列出界面用到的字段。 */
-interface SearchResponse {
-  sites: { id: number; name: string; url: string }[];
-  accounts: { id: number; username: string | null; displayName?: string | null; isOauth: boolean; site: { name: string } }[];
-  accountTokens: { id: number; name: string; site: { name: string } }[];
-  models: { name: string; siteCount: number }[];
-  proxyLogs: { id: number; modelRequested: string | null; createdAt: string | null }[];
-  checkinLogs: { id: number; status: string; message: string | null; account: { username: string | null } }[];
-}
-
 interface RouteOption {
   id: number;
   modelPattern: string;
@@ -31,7 +23,7 @@ interface RouteOption {
 const MAX_ROUTES = 4;
 const DELAY = 200;
 
-function toRecords(found: SearchResponse, routes: readonly RouteOption[]): FoundRecord[] {
+function toRecords(found: GlobalSearchResult, routes: readonly RouteOption[]): FoundRecord[] {
   return [
     ...found.sites.map((site) => ({ label: site.name, kind: '站点', path: `/sites?siteId=${site.id}` })),
     ...found.accounts.map((account) => ({
@@ -73,24 +65,28 @@ function toRecords(found: SearchResponse, routes: readonly RouteOption[]): Found
   ];
 }
 
-/** 按输入搜索站点、连接、模型、路由、令牌和日志。搜索失败时只是没有这些结果，页面跳转照常可用。 */
-export function useRecordSearch(query: string): { items: FoundRecord[]; searching: boolean } {
+/** 按输入搜索站点、连接、模型、路由、令牌和日志。搜索失败时提示原因，页面跳转照常可用。 */
+export function useRecordSearch(query: string): { items: FoundRecord[]; searching: boolean; error?: string } {
+  const session = useSyncExternalStore(subscribeAuthSession, getAuthSession, getAuthSession);
   const text = query.trim();
-  const [found, setFound] = useState<{ text: string; items: FoundRecord[] }>({ text: '', items: [] });
+  const [found, setFound] = useState<{ text: string; items: FoundRecord[]; generation: number; error?: string }>({ text: '', items: [], generation: session.generation });
   // 路由没有搜索接口，打开后第一次搜索时读一份列表。
-  const routes = useRef<Promise<RouteOption[]> | null>(null);
+  const routes = useRef<{ generation: number; data: Promise<RouteOption[]> } | null>(null);
   useEffect(() => {
     if (!text) {
       routes.current = null;
-      setFound({ text: '', items: [] });
+      setFound({ text: '', items: [], generation: session.generation });
       return;
     }
     const controller = new AbortController();
     const timer = setTimeout(() => {
       const needle = text.toLowerCase();
-      routes.current ??= api.routes.choices().catch(() => []);
-      const search: Promise<SearchResponse> = api.search(text, { signal: controller.signal });
-      Promise.all([search, routes.current])
+      if (!isCurrentAuthSession(session)) return;
+      if (routes.current?.generation !== session.generation) {
+        routes.current = { generation: session.generation, data: api.routes.choices({ signal: session.signal }).catch(() => []) };
+      }
+      const search: Promise<GlobalSearchResult> = api.search(text, { signal: controller.signal });
+      Promise.all([search, routes.current.data])
         .then(([result, options]) =>
           toRecords(
             result,
@@ -99,16 +95,20 @@ export function useRecordSearch(query: string): { items: FoundRecord[]; searchin
               .slice(0, MAX_ROUTES),
           ),
         )
-        .catch(() => [])
-        .then((items) => {
-          if (!controller.signal.aborted) setFound({ text, items });
+        .then(items => {
+          if (!controller.signal.aborted && isCurrentAuthSession(session)) setFound({ text, items, generation: session.generation });
+        }, (cause: unknown) => {
+          if (controller.signal.aborted || !isCurrentAuthSession(session)) return;
+          const error = cause instanceof ApiError && cause.status === 503 ? '搜索繁忙，请稍后重试' : '无法搜索记录，请稍后重试';
+          setFound({ text, items: [], generation: session.generation, error });
         });
     }, DELAY);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [text]);
+  }, [text, session]);
   // 换了词就不再显示上一个词的结果，免得这时按回车打开错的一条。
-  return { items: found.text === text ? found.items : [], searching: found.text !== text };
+  const current = found.text === text && found.generation === session.generation;
+  return { items: current ? found.items : [], searching: !current, error: current ? found.error : undefined };
 }
