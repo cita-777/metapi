@@ -8,5 +8,5 @@
     "noImplicitAny": false
   },
   "include": ["src/server/**/*.ts"],
-  "exclude": ["src/server/**/*.test.ts"]
+  "exclude": ["src/server/**/*.test.ts", "src/server/test-fixtures"]
 }

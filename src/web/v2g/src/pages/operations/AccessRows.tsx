@@ -5,14 +5,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
 import { useDomainResource } from '@/app/domainResources';
 import { getAuthSession } from '../../../../authSession';
-import { isRecord } from '../../../../valueHelpers';
+import { toast } from '@/components/ui/toast';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import type { SettingsField, SettingsForm } from './settingsForm';
 import { FieldRow, SettingRow } from './SettingsRows';
-import { api, useOperationsAction } from './useOperations';
+import { api } from './useOperations';
 
 export function AdminTokenRow() {
   const [open, setOpen] = useState(false);
-  const info = useDomainResource(['settings'], (signal) => api.getAuthInfo({ signal }));
+  const info = useDomainResource(['settings'], (signal) => api.credentials.info({ signal }));
   return (
     <SettingRow label="管理员令牌">
       <div className="flex min-w-0 items-center gap-3">
@@ -29,7 +30,7 @@ export function AdminTokenRow() {
 }
 
 function AdminTokenEditor({ onClose }: { onClose: () => void }) {
-  const action = useOperationsAction();
+  const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState({ current: '', next: '', repeated: '' });
   const [error, setError] = useState('');
   const field = (key: keyof typeof draft, label: string, hint?: string) => (
@@ -46,7 +47,8 @@ function AdminTokenEditor({ onClose }: { onClose: () => void }) {
     </Field>
   );
   const save = async () => {
-    // 服务器核对不通过时按登录失效处理，会直接退回登录页，所以先在这里比对。
+    if (saving) return;
+    // 先在本地检查，避免输错当前令牌消耗轮换次数。
     if (draft.current.trim() !== getAuthSession().token) {
       setError('当前令牌不对');
       return;
@@ -57,20 +59,25 @@ function AdminTokenEditor({ onClose }: { onClose: () => void }) {
       return;
     }
     setError('');
-    const result = await action.run(
-      (options) => api.changeAuthToken(draft.current.trim(), draft.next.trim(), options),
-      [],
-      '管理员令牌已更新，其他设备要重新登录',
-    );
-    if (isRecord(result) && result.success === true) onClose();
+    setSaving(true);
+    try {
+      // 轮换会立即终止旧会话的所有操作。收到确认后仍须关闭编辑框。
+      await api.credentials.rotate(draft.current.trim(), draft.next.trim());
+      toast.success('管理员令牌已更新，其他设备要重新登录');
+      onClose();
+    } catch (cause) {
+      if (!isAbortError(cause)) setError(cause instanceof Error ? cause.message : '操作失败');
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <Editor
       title="修改管理员令牌"
       draft={draft}
       saveLabel="更新令牌"
-      saving={action.busy}
-      error={error || action.error}
+      saving={saving}
+      error={error}
       onClose={onClose}
       onSave={() => void save()}
     >

@@ -1989,7 +1989,7 @@ describe('backupService', () => {
       value: JSON.stringify('zh-CN'),
     }).run();
 
-    const result = await (backupService as any).exportBackupToWebdav();
+    const result = await backupService.exportBackupToWebdav();
 
     expect(result).toMatchObject({
       success: true,
@@ -2094,7 +2094,9 @@ describe('backupService', () => {
       }),
     }).run();
 
-    const result = await (backupService as any).importBackupFromWebdav();
+    const result = await backupService.importBackupFromWebdav({
+      fileUrl: 'https://dav.example.com/backups/metapi-all.json', username: 'alice', exportType: 'all',
+    });
 
     expect(result.success).toBe(true);
     expect(result.sections.accounts).toBe(true);
@@ -2180,7 +2182,9 @@ describe('backupService', () => {
         }),
       }).run();
 
-      const importAssertion = expect(backupService.importBackupFromWebdav()).rejects.toThrow('WebDAV 请求超时');
+      const importAssertion = expect(backupService.importBackupFromWebdav({
+        fileUrl: 'https://dav.example.com/backups/metapi.json', username: 'alice', exportType: 'all',
+      })).rejects.toThrow('WebDAV 请求超时');
       await vi.advanceTimersByTimeAsync(16_000);
       await importAssertion;
     } finally {

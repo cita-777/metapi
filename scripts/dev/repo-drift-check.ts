@@ -331,9 +331,13 @@ function createRules(cssTokens: Set<string>, controlVariants: Set<string>): Rule
     {
       id: 'update-center-route-io',
       description: 'The local update service owns release archive and network I/O',
-      fileFilter: (file) => file === 'src/server/routes/api/updateCenter.ts',
+      fileFilter: (file) => [
+        'src/server/trpc/operations.ts',
+        'src/server/trpc/operationServices.ts',
+        'src/server/services/updateCenterCommandService.ts',
+      ].includes(file),
       sourceMatches: importsMatching(/^(?:(?:node:)?(?:fs|crypto)|tar|undici)(?:\/|$)/),
-      message: 'update center route imports a filesystem, archive, hash or network implementation',
+      message: 'update center command imports a filesystem, archive, hash or network implementation',
     },
     {
       id: 'runtime-lock-nonblocking',

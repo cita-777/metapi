@@ -147,6 +147,15 @@ export const backupExportSchema: z.ZodObject<{
 export const backupImportSchema: z.ZodObject<{
     data: z.ZodRecord<z.ZodString, z.ZodUnknown>;
 }, z.core.$strict>;
+export const webdavTransferSchema: z.ZodObject<{
+    fileUrl: z.ZodString;
+    username: z.ZodString;
+    exportType: z.ZodEnum<{
+        all: "all";
+        accounts: "accounts";
+        preferences: "preferences";
+    }>;
+}, z.core.$strict>;
 export const backupWebdavSchema: z.ZodObject<{
     enabled: z.ZodOptional<z.ZodBoolean>;
     fileUrl: z.ZodOptional<z.ZodString>;

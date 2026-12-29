@@ -15,7 +15,7 @@ vi.mock('../../services/checkinScheduler.js', () => ({
 
 const headers = { authorization: 'Bearer fixture-admin' };
 const trigger = '/api/trpc/checkin.trigger';
-const schedule = '/api/trpc/checkin.saveSchedule';
+const schedule = '/api/trpc/settings.save';
 const logs = '/api/checkin/logs';
 let database: Awaited<ReturnType<typeof migrateTestDb>>;
 let app: Awaited<ReturnType<typeof createRouteApp>>;
@@ -58,6 +58,7 @@ describe('管理端签到', () => {
     for (const url of ['/api/checkin/trigger', '/api/checkin/trigger/7', '/api/checkin/schedule']) {
       expect((await app.inject({ url, headers, method: url.endsWith('schedule') ? 'PUT' : 'POST' })).statusCode).toBe(404);
     }
+    expect((await post('/api/trpc/checkin.saveSchedule', { mode: 'interval', intervalHours: 2 })).statusCode).toBe(404);
     expect((await app.inject({ url: '/api/trpc/checkin.listLogs', headers })).statusCode).toBe(404);
     const target = { logId: 10, accountId: 7, identityRevision: 1 };
     for (const payload of [
@@ -131,19 +132,34 @@ describe('管理端签到', () => {
   });
 
   it('排程不接受旧载荷或时区覆盖，区分已生效与已保存待应用', async () => {
-    const cron = { mode: 'cron', cron: '0 8 * * *' };
-    for (const invalid of [{ cron: cron.cron }, { ...cron, timeZone: 'UTC' }, { ...cron, cron: 'bad cron' }, { mode: 'interval', intervalHours: 25 }]) {
+    const cron = { checkinScheduleMode: 'cron', checkinCron: '0 8 * * *' };
+    for (const invalid of [
+      { cron: cron.checkinCron }, { ...cron, timeZone: 'UTC' }, { ...cron, checkinCron: 'bad cron' },
+      { checkinScheduleMode: 'interval', checkinIntervalHours: 1.5 },
+    ]) {
       expect((await post(schedule, invalid)).statusCode).toBe(400);
     }
     expect(apply).not.toHaveBeenCalled();
+    const read = async () => (await app.inject({ url: '/api/trpc/settings.read', headers })).json().result.data;
     const serverTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    expect((await post(schedule, cron)).json().result.data).toEqual({ ...cron, committed: true, application: 'applied', serverTimeZone });
-    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ mode: 'cron', cronExpr: cron.cron }));
+    expect((await post(schedule, { checkinEnabled: false })).statusCode).toBe(200);
+    expect((await post(schedule, cron)).json().result.data).toMatchObject({
+      success: true, persistedFields: Object.keys(cron), application: { state: 'applied' },
+    });
+    expect(await read()).toMatchObject({ ...cron, serverTimeZone });
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ mode: 'cron', cronExpr: cron.checkinCron }));
     apply.mockImplementationOnce(() => { throw new Error('scheduler-marker'); });
-    const interval = { mode: 'interval', intervalHours: 13 };
+    const interval = { checkinScheduleMode: 'interval', checkinIntervalHours: 13 };
     const saved = await post(schedule, interval);
     expect(saved.statusCode).toBe(200);
-    expect(saved.json().result.data).toEqual({ ...interval, committed: true, application: 'pending', serverTimeZone });
+    expect(saved.json().result.data).toMatchObject({
+      success: false, persistedFields: Object.keys(interval), application: { state: 'pending', pendingFields: Object.keys(interval) },
+    });
+    expect(saved.body).not.toContain('scheduler-marker');
+    expect(await read()).toMatchObject({ ...interval, serverTimeZone, pendingFields: Object.keys(interval) });
+    expect((await post('/api/trpc/settings.applyPending', {})).json().result.data.success).toBe(true);
+    expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'interval', intervalHours: 13 }));
+    expect(await read()).toMatchObject({ ...interval, checkinEnabled: false, pendingFields: [] });
     expect(adapter.checkin).not.toHaveBeenCalled();
   });
 });

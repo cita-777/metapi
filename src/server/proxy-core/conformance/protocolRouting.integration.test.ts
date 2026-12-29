@@ -19,9 +19,8 @@ let adminUrl: string;
 const bodies: string[] = [];
 const upstreamTesterHeaders: string[] = [];
 beforeAll(async () => {
-  const { settingsRoutes } = await import('../../routes/api/settings.js');
   const { registerAdminRpc } = await import('../../trpc/index.js');
-  const admin = await createRouteApp(settingsRoutes, registerAdminRpc);
+  const admin = await createRouteApp(registerAdminRpc);
   adminUrl = await admin.listen({ host: '127.0.0.1', port: 0 });
   upstream = await startMockUpstream({
     onJsonBody(text: string, headers: IncomingHttpHeaders) {
@@ -39,8 +38,8 @@ beforeEach(() => {
 });
 
 function putMode(protocolRoutingMode: string) {
-  return fetch(adminUrl + '/api/settings/runtime', {
-    method: 'PUT', headers: { 'content-type': 'application/json' },
+  return fetch(adminUrl + '/api/trpc/settings.save', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ protocolRoutingMode }),
   });
 }
@@ -48,7 +47,9 @@ function putMode(protocolRoutingMode: string) {
 async function saveMode(mode: string) {
   const result = await putMode(mode);
   expect(result.status, await result.clone().text()).toBe(200);
-  expect(await result.json()).toMatchObject({ success: true, protocolRoutingMode: mode, restartRequired: false });
+  expect(await result.json()).toMatchObject({ result: { data: { success: true, application: { restartRequired: false } } } });
+  const view = await fetch(adminUrl + '/api/trpc/settings.read');
+  expect(await view.json()).toMatchObject({ result: { data: { protocolRoutingMode: mode } } });
 }
 
 const same = { chat: 'gemini', messages: 'claude', responses: 'codex', gemini: 'gemini' };
@@ -117,8 +118,8 @@ it('缺省和恢复默认时选路和请求字节相同，非法值不会改动�
   expect(bodies[0]).toBe('{"model":"first","stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"ping","cache_control":{"type":"ephemeral"}}]}],"max_tokens":32}');
   await saveMode('strict');
   expect((await putMode('other')).status).toBe(400);
-  const view = await fetch(adminUrl + '/api/settings/runtime?view=management');
-  expect(await view.json()).toMatchObject({ protocolRoutingMode: 'strict' });
+  const view = await fetch(adminUrl + '/api/trpc/settings.read');
+  expect(await view.json()).toMatchObject({ result: { data: { protocolRoutingMode: 'strict' } } });
   await send();
   await saveMode('default');
   await send();

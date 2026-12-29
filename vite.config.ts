@@ -34,6 +34,8 @@ export default defineConfig(({ mode }) => {
   const demo = mode === 'demo';
   const root = resolve(projectRoot, release.root);
   const demoRoot = normalizePath(resolve(root, 'src/demo')) + '/';
+  const serverRoot = normalizePath(resolve(projectRoot, 'src/server')) + '/';
+  const legacyRoot = normalizePath(resolve(projectRoot, 'src/web/pages')) + '/';
   const env = loadEnv(mode, projectRoot, '');
   const proxyTarget = demo ? null : resolveDevProxyTarget(env);
   console.log(proxyTarget ? `[vite] dev proxy target: ${proxyTarget}` : '[vite] demo mode: API requests are served by MSW');
@@ -55,14 +57,20 @@ export default defineConfig(({ mode }) => {
         name: 'metapi-web-release',
         transformIndexHtml: () => [{ tag: 'meta', attrs: { name: webVersionMetaName, content: version } }],
         generateBundle(_options, bundle) {
-          if (demo) return;
+          // 检查实际输出的异步分块。@trpc/client 会复用 tRPC 自带的协议工具。
           for (const output of Object.values(bundle)) {
             if (output.type !== 'chunk') continue;
-            const demoModule = output.moduleIds.find((id) => {
+            for (const id of output.moduleIds) {
               const path = normalizePath(id);
-              return path.startsWith(demoRoot) || path.includes('/node_modules/msw/');
-            });
-            if (demoModule) this.error('Demo module in production build: ' + demoModule);
+              if (path.startsWith(serverRoot)
+                || /\/node_modules\/(?:fastify|@fastify|effect|@effect|drizzle-orm|better-sqlite3|mysql2|pg)\//.test(path)) {
+                this.error('Server module in web build: ' + id);
+              }
+              if (path.startsWith(legacyRoot)) this.error('Legacy page in web build: ' + id);
+              if (!demo && (path.startsWith(demoRoot) || path.includes('/node_modules/msw/'))) {
+                this.error('Demo module in production build: ' + id);
+              }
+            }
           }
         },
       },

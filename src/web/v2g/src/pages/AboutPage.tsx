@@ -11,7 +11,7 @@ import { resolveUpdateReminderCandidate } from '../../../../shared/updateCenterR
 import { useDomainResource } from '@/app/domainResources';
 
 export default function AboutPage() {
-  const status = useDomainResource(['settings', 'tasks'], (signal) => api.getUpdateCenterStatus({ signal }));
+  const status = useDomainResource(['settings', 'tasks'], (signal) => api.updates.status({ signal }));
   const update = status.data ? resolveUpdateReminderCandidate(status.data) : null;
   const pending = status.data?.restartPending === true;
   return (
@@ -20,9 +20,13 @@ export default function AboutPage() {
       <div className="flex flex-1 items-center justify-center pt-6">
         <PiCapsule
           state={status.error ? 'unknown' : 'idle'}
-          className={cn('pl-7', status.data && (pending || update) ? 'justify-between' : 'justify-center pr-7')}
+          className={cn(
+            status.data && (pending || update)
+              ? 'justify-between max-sm:flex-col max-sm:rounded-4xl! max-sm:pt-4 sm:pl-7'
+              : 'justify-center px-7',
+          )}
           below={
-            <div className="flex gap-1">
+            <div className="flex flex-wrap justify-center gap-1 max-sm:-mx-3 max-sm:[&_a]:px-2">
               <Button asChild variant="ghost">
                 <Link to="/settings#update-center">更新中心</Link>
               </Button>
@@ -43,17 +47,17 @@ export default function AboutPage() {
             <>
               <p
                 translate="no"
-                className="min-w-0 truncate text-2xl font-semibold tracking-[-0.03em] tabular-nums sm:text-[1.75rem]"
+                className="min-w-0 text-center text-2xl wrap-anywhere font-semibold tracking-[-0.03em] tabular-nums sm:text-[1.75rem]"
               >
                 {status.data.currentVersion}
               </p>
               {pending ? (
-                <p role="status" className="cb-muted shrink-0 pr-5 text-sm">
+                <p role="status" className="cb-muted shrink-0 text-sm max-sm:pb-2 sm:pr-5">
                   重启后更新
                 </p>
               ) : (
                 update && (
-                  <Button asChild className="h-13 min-w-0 px-5">
+                  <Button asChild className="h-auto min-h-13 min-w-0 max-w-full px-5 py-2 text-center whitespace-normal wrap-anywhere max-sm:w-full max-sm:px-3">
                     <Link to="/settings#update-center">{`发现新版本 ${update.displayVersion}`}</Link>
                   </Button>
                 )

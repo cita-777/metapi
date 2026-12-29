@@ -21,6 +21,7 @@ setupPageTests();
 const LIST = 'GET /api/checkin/logs';
 const TRIGGER = 'POST /api/trpc/checkin.trigger';
 const WATCH = 'GET /api/trpc/tasks.watch';
+const SETTINGS = 'GET /api/trpc/settings.read';
 
 function receipt(ids: number[], exceptions: Record<number, { status: 'failed' | 'skipped'; message: string }> = {}) {
   const results = ids.map(accountId => ({ accountId, ...(exceptions[accountId] ?? { status: 'success', message: '签到成功' }) }));
@@ -80,7 +81,7 @@ function serve(items: CheckinItem[], { accounts = [member(1), member(2)], runtim
     },
     'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts },
     'GET /api/sites': [site({ id: 1, name: '甲站' })],
-    'GET /api/settings/runtime': { ...settings, checkinEnabled: true, ...runtime },
+    [SETTINGS]: { ...settings, checkinEnabled: true, ...runtime },
   });
 }
 
@@ -260,7 +261,7 @@ describe('签到记录', () => {
     const before = reads();
     fireEvent.click(verify);
     await waitFor(() => expect(reads().every((count, i) => count > before[i])).toBe(true));
-    expect(server.requests('GET /api/settings/runtime')).toHaveLength(1);
+    expect(server.requests(SETTINGS)).toHaveLength(1);
     expect(server.writes()).toEqual([TRIGGER]);
     expect(server.requests(WATCH)).toHaveLength(failure === 'receipt' ? 0 : 1);
     expect(screen.queryByText('签到已完成')).toBeNull();

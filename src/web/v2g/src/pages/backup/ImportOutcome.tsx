@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { refreshCompletedTasks } from '@/app/taskEvents';
+import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { LineLamp, type LampState } from '@/components/shared/Lamps';
 import { Button } from '@/components/ui/button';
@@ -36,18 +38,27 @@ function summaryText({ summary }: ImportResult): string {
 /** 导入结果。没有收到服务器的结果时传 null。 */
 export function ImportOutcome({ result }: { result: ImportResult | null }) {
   const action = useOperationsAction();
-  const title = result ? TITLES[result.outcome] : { text: '不确定导入是否完成', state: 'warn' as const };
   // 重新应用成功以后，这一次导入的结果就不再有待生效的设置。
   const [applied, setApplied] = useState<ImportResult | null>(null);
-  const pending = result === applied ? 0 : (result?.application.pendingFields.length ?? 0);
+  const fields = result?.application.pendingFields ?? [];
+  const pending = result === applied ? 0 : fields.filter((name) =>
+    name !== 'routeRefresh' && name !== 'backup_webdav_config_v1').length;
+  const webdavPending = fields.includes('backup_webdav_config_v1');
+  function importTitle(): { text: string; state: LampState } {
+    if (!result) return { text: '不确定导入是否完成', state: 'warn' };
+    if (!result.allImported) return TITLES[result.outcome];
+    if (pending || webdavPending || (result !== applied && result.application.state === 'failed')) return { text: '数据已导入，设置待生效', state: 'warn' };
+    if (fields.includes('routeRefresh')) return { text: '数据已导入', state: 'warn' };
+    return TITLES.complete;
+  }
+  const title = importTitle();
   const summary = result && summaryText(result);
   const apply = async () => {
-    const response = await action.run(api.applyRuntimeSettings);
+    const response = await action.run(api.settings.applyPending);
     if (isRecord(response) && response.success === true) setApplied(result);
   };
-  const detail = result
-    ? result.message
-    : '没有收到服务器的结果，可能已经导入了一部分，请先核对站点、连接和设置';
+  const detail = result?.allImported ? null
+    : result?.message ?? '没有收到服务器的结果，可能已经导入了一部分，请先核对站点、连接和设置';
   return (
     <section
       aria-label="导入结果"
@@ -57,24 +68,22 @@ export function ImportOutcome({ result }: { result: ImportResult | null }) {
       <LineLamp state={title.state} />
       <div className="min-w-0 flex-1 basis-64">
         <p className="text-control font-semibold">{title.text}</p>
-        {detail !== title.text && (
+        {detail && detail !== title.text && (
           <p className="cb-muted mt-0.5 text-xs leading-relaxed break-words">
-            {result && result.outcome !== 'complete' ? (
-              <ErrorText error={detail} expandable />
-            ) : (
-              detail
-            )}
+            {result ? <ErrorText error={detail} expandable /> : detail}
           </p>
         )}
         {summary && <p className="cb-muted mt-0.5 text-xs leading-relaxed">{summary}</p>}
-        {result?.warnings && (
-          <ul className="cb-muted mt-0.5 max-h-40 overflow-y-auto text-xs leading-relaxed break-words">
-            {result.warnings.map((warning) => (
-              <li key={warning}>
-                <ErrorText error={warning} expandable />
-              </li>
-            ))}
-          </ul>
+        {result && result.warningCount > 0 && (
+          <p className="cb-muted mt-0.5 text-xs">{`导入有 ${result.warningCount} 项提醒，请核对导入结果`}</p>
+        )}
+        {webdavPending && (
+          <p className="cb-muted mt-0.5 text-xs">重启服务后 WebDAV 设置才会生效</p>
+        )}
+        {result?.sectionResults.accounts === 'committed' && (
+          result.routeRefresh
+            ? <RouteRefresh key={result.routeRefresh.taskId} taskId={result.routeRefresh.taskId} />
+            : <p className="cb-muted mt-0.5 text-xs">路由重建未启动，请到路由页重新生成</p>
         )}
         {action.error && (
           <p role="alert" className="mt-0.5 text-xs text-[var(--cb-down)]">
@@ -82,7 +91,7 @@ export function ImportOutcome({ result }: { result: ImportResult | null }) {
           </p>
         )}
       </div>
-      {result && result.outcome !== 'complete' && (
+      {result && !result.allImported && (
         <dl className="flex gap-6 text-xs">
           {Object.entries(result.sectionResults).map(([name, status]) => (
             <div key={name}>
@@ -104,4 +113,23 @@ export function ImportOutcome({ result }: { result: ImportResult | null }) {
       )}
     </section>
   );
+}
+
+/** 已导入的连接保留，重建失败也不能重发导入。 */
+function RouteRefresh({ taskId }: { taskId: string }) {
+  const [status, setStatus] = useState('正在刷新模型和路由…');
+  useEffect(() => {
+    const controller = new AbortController();
+    const session = getAuthSession();
+    const signal = AbortSignal.any([controller.signal, session.signal]);
+    void api.watchTask(taskId, { signal }).then((task) => {
+      if (signal.aborted || !isCurrentAuthSession(session)) return;
+      refreshCompletedTasks(session, [task.id + ':' + task.revision], ['routes', 'models', 'accounts']);
+      setStatus(task.status === 'failed' ? '路由重建失败，请到路由页重新生成' : '模型和路由已刷新');
+    }, () => {
+      if (!signal.aborted && isCurrentAuthSession(session)) setStatus('路由重建结果未确认，请到路由页核实');
+    });
+    return () => controller.abort();
+  }, [taskId]);
+  return <p className="cb-muted mt-0.5 text-xs">{status}</p>;
 }

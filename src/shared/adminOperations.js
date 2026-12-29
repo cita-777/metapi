@@ -25,7 +25,7 @@ const secret = z.enum(['serverChanKey', 'telegramBotToken', 'smtpPass']);
 export const runtimeSettingsPatchSchema = z.strictObject({
   workspaceName: text.trim().min(1).max(80),
   checkinEnabled: flag, checkinScheduleMode: z.enum(['cron', 'interval']),
-  checkinCron: text, checkinIntervalHours: z.number().min(1).max(24),
+  checkinCron: text, checkinIntervalHours: z.int().min(1).max(24),
   balanceRefreshCron: text,
   balanceCnyPerUsd: z.number().min(BALANCE_CNY_PER_USD.min).max(BALANCE_CNY_PER_USD.max),
   defaultRoutePreset: z.enum(['balanced', 'stable', 'cost']),
@@ -56,7 +56,8 @@ export const runtimeSettingsPatchSchema = z.strictObject({
     balanceWeight: nonnegative, usageWeight: nonnegative,
   }).partial(),
   proxyErrorKeywords: list, globalBlockedBrands: list, globalAllowedModels: list,
-}).partial().refine((patch) => !patch.clearSecrets?.some((key) => patch[key]));
+}).partial().refine((patch) =>
+  Object.keys(patch).length > 0 && !patch.clearSecrets?.some((key) => patch[key]));
 
 export const databaseTargetSchema = z.strictObject({
   dialect: z.enum(['sqlite', 'mysql', 'postgres']),
@@ -74,6 +75,7 @@ export const backupExportSchema = z.strictObject({ type: backupType.optional() }
 export const backupImportSchema = z.strictObject({
   data: z.record(text, z.unknown()).refine((data) => data.timestamp != null && data.version !== 1),
 });
+export const webdavTransferSchema = z.strictObject({ fileUrl: text.min(1), username: text, exportType: backupType });
 export const backupWebdavSchema = z.strictObject({
   enabled: flag, fileUrl: text, username: text, password: text, clearPassword: flag,
   exportType: backupType, autoSyncEnabled: flag, autoSyncCron: text,

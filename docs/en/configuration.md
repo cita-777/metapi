@@ -189,6 +189,8 @@ Session stickiness applies to upstream connections using Session, OAuth, and API
 
 ## Notification Channel Details {#通知渠道详细说明}
 
+Use the final delivery URL. Both test and automatic notifications stop at an HTTP redirect and report its status code. The first request may already have delivered the message. Check the delivery history before sending it again.
+
 ### Webhook {#webhook}
 
 | UI / Variable | Description | Default |

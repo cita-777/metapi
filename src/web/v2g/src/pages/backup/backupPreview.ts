@@ -1,7 +1,13 @@
+import type { api } from '../../../../api';
 import { formatInteger } from '../../../../domain/displayFormat';
 import { isRecord } from '../../../../valueHelpers';
 
 export const MAX_BACKUP_BYTES = 15 * 1024 * 1024;
+
+export type RestoreBackup = (source:
+  | { data: Record<string, unknown> }
+  | { webdav: Parameters<typeof api.backup.importWebdav>[0] }
+) => Promise<boolean>;
 
 export interface BackupPreview {
   root: Record<string, unknown>;

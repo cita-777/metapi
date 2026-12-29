@@ -1,8 +1,8 @@
 {
   "tracked_debt": {
-    "escape-hatch-ratchet": 117,
+    "escape-hatch-ratchet": 113,
     "test-no-fixed-sleep": 8,
-    "web-test-no-react-test-renderer": 5,
+    "web-test-no-react-test-renderer": 4,
     "web-test-no-style-assertion": 1
   },
   "allowlistedFiles": {
@@ -20,8 +20,7 @@
       "src/web/components/useIsMobile.test.tsx",
       "src/web/i18n.preference.test.tsx",
       "src/web/v2g/src/app/domainResources.test.tsx",
-      "src/web/v2g/src/app/useAdminSession.test.tsx",
-      "src/web/v2g/src/pages/operations/operations.test.tsx"
+      "src/web/v2g/src/app/useAdminSession.test.tsx"
     ],
     "web-test-no-style-assertion": [
       "src/web/v2g/src/components/ui/command-palette.test.tsx"
@@ -72,12 +71,6 @@
     },
     "src/server/routes/api/downstreamApiKeys.test.ts": {
       "any": 4
-    },
-    "src/server/routes/api/settings.events.test.ts": {
-      "any": 8
-    },
-    "src/server/routes/api/settings.ts": {
-      "any": 10
     },
     "src/server/routes/proxy/chat.codex-oauth.test.ts": {
       "any": 8
@@ -137,7 +130,7 @@
       "any": 1
     },
     "src/server/services/backupService.test.ts": {
-      "any": 7
+      "any": 5
     },
     "src/server/services/backupService.ts": {
       "any": 3
@@ -270,12 +263,6 @@
     },
     "src/server/transformers/shared/chatFormatsCore.ts": {
       "any": 19
-    },
-    "src/web/api.test.ts": {
-      "any": 2
-    },
-    "src/web/api.ts": {
-      "any": 1
     },
     "src/web/domain/modelTesterSession.test.ts": {
       "any": 1

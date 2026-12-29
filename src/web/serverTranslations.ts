@@ -294,7 +294,7 @@ export const serverTranslations: Record<string, string> = {
   '分组操作类型无效，应为字符串': 'Invalid group action. Expected a string',
   '标签操作类型无效，应为字符串': 'Invalid tag action. Expected a string',
 
-  // 系统设置与站点参数校验（contracts/settingsRoutePayloads.ts、shared/adminAccountSchemas.js、contracts/supportRoutePayloads.ts）
+  // 系统设置与站点参数校验
   '导出类型无效，仅支持 all、accounts 或 preferences': 'Invalid export type. Only all, accounts, or preferences is supported',
   '数据库类型无效，仅支持 sqlite、mysql 或 postgres': 'Invalid database dialect. Only sqlite, mysql, or postgres is supported',
   '数据库连接地址不能为空': 'Database connection string cannot be empty',
@@ -332,9 +332,7 @@ export const serverTranslations: Record<string, string> = {
   '未能确认操作结果，请先核对，勿重复提交': 'The outcome is unknown. Check the current state before submitting again.',
   '新增 {0}，更新 {1}': 'Added {0}, updated {1}',
   '账号签到': 'Account check-in',
-  '签到排程参数无效': 'Invalid check-in schedule',
   '签到记录、同范围汇总及可重试连接，余额奖励为美元': 'Check-in history, matching totals and retryable connections. Balance rewards are in USD.',
-  '签到排程保存结果未确认': 'Could not confirm whether the check-in schedule was saved',
   '签到日志读取失败': 'Could not load check-in logs',
 
   // 账号令牌接口（routes/api/accountTokens.ts）
@@ -618,7 +616,6 @@ export const serverTranslations: Record<string, string> = {
   '上游请求失败（HTTP {0}）': 'Upstream request failed (HTTP {0})',
   '请先选择模型': 'Select a model first',
   '消息列表不能为空': 'Messages cannot be empty',
-  '旧版 /api/test/chat 接口不支持 Gemini 格式，请改用代理测试的 Gemini 路径': 'Legacy /api/test/chat does not support Gemini format. Use the Gemini proxy test path instead',
   '下游密钥 ID 必须是正整数': 'Downstream key ID must be a positive integer',
   '下游密钥和指定通道不能同时选择': 'Downstream key and specific channel cannot both be selected',
   '请求路径不能为空': 'Request path cannot be empty',
@@ -690,7 +687,7 @@ export const serverTranslations: Record<string, string> = {
   '自定义请求头格式无效，应为 JSON 对象，例如 {"x-header":"value"}': 'Invalid custom headers. Expected a JSON object such as {"x-header":"value"}',
   '自定义请求头格式无效：{0}': 'Invalid custom headers: {0}',
 
-  // 监控、设置与统计（routes/api/monitor.ts, settings.ts, stats.ts）
+  // 监控、设置与统计（services/adminMonitorService.ts, services/adminSettingsService.ts）
   '备份导出失败': 'Failed to export the backup',
   '备份导入结果未确认，请核实已提交的数据': 'Import status unknown. Check which data was saved',
   '读取 WebDAV 配置失败': 'Failed to read WebDAV settings',
@@ -741,6 +738,7 @@ export const serverTranslations: Record<string, string> = {
   '数据库迁移失败': 'Database migration failed',
   '导出类型无效，仅支持 all/accounts/preferences': 'Invalid export type. Only all, accounts, or preferences is supported',
   '导入数据格式错误：需要 JSON 对象': 'Invalid import payload: expected a JSON object',
+  'WebDAV 配置已变更，请刷新页面后重新确认': 'WebDAV settings have changed. Refresh the page and confirm again',
   'WebDAV 配置保存失败': 'Failed to save WebDAV configuration',
   'WebDAV 导出失败': 'WebDAV export failed',
   'WebDAV 导入失败': 'WebDAV import failed',
@@ -804,7 +802,7 @@ export const serverTranslations: Record<string, string> = {
   '路由重建任务执行中，请稍后查看程序日志': 'Route rebuild is already running. Check system logs later',
   '已开始路由重建，请稍后查看程序日志': 'Started route rebuild. Check system logs later',
 
-  // 更新中心（routes/api/updateCenter.ts, services/updateCenter*）
+  // 更新中心（services/updateCenter*）
   '重启请求未发送：{0}': 'Restart request was not sent: {0}',
   '更新失败': 'Update failed',
   '目标版本格式无效，必须是发布版 SemVer': 'Invalid target version. Must be a release SemVer',

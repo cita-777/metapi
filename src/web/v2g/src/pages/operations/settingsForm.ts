@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { settingsSavedSchema } from '../../../../../shared/operationResults';
 import {
   parseContract,
   runtimeSettingsPatchSchema,
@@ -167,36 +168,37 @@ export function useSettingsForm(
     if (errors.size > 0) return false;
     if (changed.length === 0 && !extra) return true;
     const cleared = changed.filter((field) => edits[field.key] === CLEARED);
-    const payload = parseContract(
-      runtimeSettingsPatchSchema,
-      {
-        ...extra,
-        ...Object.fromEntries(
-          changed
-            .filter((field) => !cleared.includes(field))
-            .map((field) => [field.key, submittedValue(field, edits[field.key])]),
-        ),
-        ...(cleared.length > 0 ? { clearSecrets: cleared.map((field) => field.key) } : {}),
-      },
-      '提交的设置格式无效，请检查填写的内容',
-    );
+    const payload = {
+      ...extra,
+      ...Object.fromEntries(
+        changed
+          .filter((field) => !cleared.includes(field))
+          .map((field) => [field.key, submittedValue(field, edits[field.key])]),
+      ),
+      ...(cleared.length > 0 ? { clearSecrets: cleared.map((field) => field.key) } : {}),
+    };
     setSaving(true);
     try {
       const result = await action.run(
-        (options) => api.updateOperationsSettings(payload, options),
+        (options) => api.settings.save(
+          parseContract(runtimeSettingsPatchSchema, payload, '提交的设置格式无效，请检查填写的内容'),
+          options,
+        ),
         ['settings'],
         '设置已保存',
       );
-      if (!isRecord(result) || result.success !== true) return false;
+      const receipt = settingsSavedSchema.safeParse(result);
+      if (!receipt.success) return false;
+      // 落库后即使暂未生效也不能再提交，只能重试应用。
       // 等新值读回来再丢掉草稿，界面不会闪回旧值；保存期间又改过的字段继续保留。
       await resource.reload({ silent: true, dedupe: true });
       setEdits((current) =>
         Object.fromEntries(
-          Object.entries(current).filter(([key, value]) => value !== edits[key]),
+          Object.entries(current).filter(([key, value]) => value !== edits[key] || !receipt.data.persistedFields.includes(key)),
         ),
       );
       setChecked(new Set());
-      return true;
+      return receipt.data.success;
     } finally {
       setSaving(false);
     }

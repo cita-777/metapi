@@ -1,4 +1,10 @@
 export const playgroundTranslations: Record<string, string> = {
+  '上游返回的内容不完整': 'The upstream response was incomplete',
+  '测试任务可能已提交，请先核对调用日志，勿重复发送': 'The job may have started. Check the request logs before sending again.',
+  '测试任务编号无效': 'Invalid test job ID',
+  '上传失败': 'Upload failed',
+  '停止查看': 'Stop watching',
+  '取消任务': 'Cancel job',
   '附件': 'Attachment',
   '给模型发消息': 'Message the model',
   '添加附件': 'Add attachment',

@@ -62,9 +62,9 @@ describe('demo handlers', () => {
   });
 
   it('serves the dashboard, resource lists and settings through the real api client', async () => {
-    await expect(api.getAuthInfo()).resolves.toEqual({ masked: 'demo****' });
-    await expect(api.getWorkspaceInfo()).resolves.toEqual({ workspaceName: settings.workspaceName });
-    await expect(api.getOperationsSettings()).resolves.toMatchObject({ workspaceName: settings.workspaceName, protocolRoutingMode: 'default' });
+    await expect(api.credentials.info()).resolves.toEqual({ masked: 'demo****' });
+    await expect(api.settings.workspace()).resolves.toEqual({ workspaceName: settings.workspaceName });
+    await expect(api.settings.read()).resolves.toMatchObject({ workspaceName: settings.workspaceName, protocolRoutingMode: 'default' });
 
     const sites = await api.listSites();
     const { accounts } = await api.listAccounts();
@@ -227,7 +227,7 @@ describe('demo handlers', () => {
     }
     expect(modelAnalysis.callRanking).toHaveLength(9);
 
-    const { trend } = await api.getSiteTrend(7);
+    const { distribution, trend } = await api.getSiteTrend(7);
     expect(trend).toHaveLength(7);
     expect(trend.at(-1)?.date).toBe('2026-12-15');
     const calls = trend.flatMap((day: { sites: Record<string, { calls: number }> }) => Object.values(day.sites))
@@ -235,10 +235,8 @@ describe('demo handlers', () => {
     expect(calls).toBe(modelAnalysis.callRanking.reduce((sum: number, model: { calls: number }) => sum + model.calls, 0));
     expect((await api.getSiteTrend(90)).trend).toHaveLength(90);
     await expect(api.getDashboardSummary()).resolves.toMatchObject({ totalAccounts: dataset.accounts.length });
-    const snapshot = await api.getSiteSnapshot(7);
-    expect(snapshot.distribution).toHaveLength(dataset.sites.length);
-    expect(snapshot.trend).toEqual(trend);
-    expect(snapshot.sites).toEqual(dataset.sites);
+    expect(distribution).toHaveLength(dataset.sites.length);
+    await expect(api.listSites()).resolves.toEqual(dataset.sites);
   });
 
   it('签到记录支持筛选、分页和重试名单', async () => {
@@ -274,7 +272,7 @@ describe('demo handlers', () => {
     await expect(api.checkin.trigger({})).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
     const { retryTargets } = await api.listCheckinLogs();
     await expect(api.checkin.trigger({ retryTargets })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
-    await expect(api.checkin.saveSchedule({ mode: 'interval', intervalHours: 2 })).rejects.toMatchObject({ status: 405 });
+    await expect(api.settings.save({ checkinScheduleMode: 'interval', checkinIntervalHours: 2 })).rejects.toMatchObject({ status: 405 });
   });
 
   it('公告和程序日志支持筛选，数量与未读数一致', async () => {
@@ -365,11 +363,11 @@ describe('demo handlers', () => {
   });
 
   it('系统页面、站点编辑和调试记录都能读取', async () => {
-    await expect(api.getOperationsWebdav()).resolves.toMatchObject({ config: { fileUrl: expect.stringContaining('.invalid/') } });
-    await expect(api.getRuntimeDatabaseConfig()).resolves.toMatchObject({ success: true, saved: null, restartRequired: false });
-    const status = await api.getUpdateCenterStatus();
-    await expect(api.getRuntimeHealth()).resolves.toMatchObject({ ready: true, version: status.currentVersion });
-    await expect(api.getMonitorConfig()).resolves.toEqual({ ldohCookieConfigured: false, ldohCookieMasked: '' });
+    await expect(api.backup.webdav()).resolves.toMatchObject({ config: { fileUrl: expect.stringContaining('.invalid/') } });
+    await expect(api.database.state()).resolves.toMatchObject({ saved: null, restartRequired: false });
+    const status = await api.updates.status();
+    await expect(api.updates.health()).resolves.toMatchObject({ ready: true, version: status.currentVersion });
+    await expect(api.monitor.settings()).resolves.toEqual({ ldohCookieConfigured: false, ldohCookieMasked: '' });
     const presets = await api.listCheckinPresets();
     const used = (await api.listCheckinLogs({ siteId: 7 })).items.map(item => item.presetId);
     expect(presets.map(preset => preset.id)).toEqual(expect.arrayContaining(used));
@@ -456,6 +454,15 @@ describe('demo handlers', () => {
     expect((await api.downstreamKeys.list())).toEqual(keys);
   });
 
+  it('演示不启动真实授权，查询合法会话编号时按公开契约报告会话不存在', async () => {
+    await expect(api.startOAuthSession('codex', {})).rejects.toMatchObject({ status: 405 });
+    await expect(api.getOAuthSession('00000000-0000-4000-8000-000000000001')).rejects.toMatchObject({
+      status: 404, payload: { code: 'OAUTH_NOT_FOUND' },
+    });
+    await expect(api.getOAuthSession('unknown')).rejects.toMatchObject({ status: 400 });
+    expect(getAuthToken()).toBe(DEMO_TOKEN);
+  });
+
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {
     await expect(api.patchSite(1, { scope: 'ordinary', name: 'x' })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
     await expect(api.routes.setEnabled({ ids: [1], enabled: false })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
@@ -467,10 +474,10 @@ describe('demo handlers', () => {
   });
 
   it('answers auth info only for a bearer token and keeps other origins off the network', async () => {
-    const anonymous = await getResponse(handlers, new Request(`${ORIGIN}/api/settings/auth/info`));
+    const anonymous = await getResponse(handlers, new Request(`${ORIGIN}/api/trpc/credentials.info`));
     expect(anonymous?.status).toBe(401);
 
-    const invalid = await getResponse(handlers, new Request(`${ORIGIN}/api/settings/auth/info`, {
+    const invalid = await getResponse(handlers, new Request(`${ORIGIN}/api/trpc/credentials.info`, {
       headers: { authorization: 'Basic example' },
     }));
     expect(invalid?.status).toBe(401);

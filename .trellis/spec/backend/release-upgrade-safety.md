@@ -21,7 +21,7 @@
 | Gate | 名称 | 触发路径 |
 | --- | --- | --- |
 | `database` | 数据库迁移 | `drizzle/**` `drizzle.config.ts` `src/server/db/**` `scripts/dev/db-smoke.ts` `scripts/dev/generate-schema-contract.ts` `scripts/dev/generate-upgrade-fixture.ts` `scripts/dev/copy-runtime-db-generated.ts` |
-| `update-center` | 更新中心 | `src/server/services/updateCenter*` `src/server/routes/api/updateCenter*` `src/server/shared/updateCenterReminder.ts` `src/shared/updateCenterReminder*` `src/web/v2g/src/pages/operations/UpdateCenterPanel*` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `scripts/release/release-metadata.mjs` `test/fixtures/mock-release/**` `docker/Dockerfile` `docker/docker-compose*.yml` `.nvmrc` |
+| `update-center` | 更新中心 | `src/server/services/updateCenter*` `src/server/trpc/updateCenter*` `src/server/trpc/operations.ts` `src/server/trpc/operationServices.ts` `src/server/routes/health.ts` `src/shared/operationResults.ts` `src/server/shared/updateCenterReminder.ts` `src/shared/updateCenterReminder*` `src/web/v2g/src/pages/operations/UpdateCenterPanel*` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `scripts/release/release-metadata.mjs` `test/fixtures/mock-release/**` `docker/Dockerfile` `docker/docker-compose*.yml` `.nvmrc` |
 | `desktop` | 桌面打包 | `src/desktop/**` `scripts/desktop/**` `electron-builder.yml` `build/**` `tsconfig.desktop.json` `scripts/runtime/**` `package.json` `package-lock.json` `.github/workflows/release.yml` |
 | `docker` | Docker 多架构 | `docker/**` `.dockerignore` `.nvmrc` `scripts/runtime/**` `scripts/release/build-server-bundle.mjs` `package.json` `package-lock.json` `.github/workflows/release.yml` `.github/workflows/promote-release.yml` `.github/workflows/publish-ghcr.yml` |
 | `auth-boundary` | 鉴权边界 | `src/server/middleware/**` `src/server/desktop.ts` `src/server/config.ts` `test/ci/auth-boundary-allow.txt` `test/scripts/ci/auth-boundary-guard.mjs` |
@@ -46,7 +46,7 @@ DB_PARITY_SQLITE=false DB_PARITY_MYSQL_URL= DB_PARITY_POSTGRES_URL=<一次性 Po
 #### `update-center` 更新中心
 
 ```bash
-npx vitest run --root . test/fixtures/mock-release src/server/services/updateCenter src/server/routes/api/updateCenter scripts/runtime
+npx vitest run --root . test/fixtures/mock-release src/server/services/updateCenter src/server/trpc/updateCenter src/web/v2g/src/pages/operations/UpdateCenterPanel scripts/runtime
 ```
 
 命令全部通过后仍需人工核对。安装服务测试覆盖校验和冲突、缺失与内容不符，但替代了远端请求和签名验证。[模拟发布包](../../../test/fixtures/mock-release/)未接入更新中心的黑盒流程，仍需核对归档条目、版本不符等场景是否有对应的服务测试。

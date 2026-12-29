@@ -1,17 +1,17 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-let database: typeof import('../../db/index.js');
-let projector: typeof import('../../services/usageAggregationService.js');
-let cleanup: typeof import('../../services/logCleanupService.js');
+let database: typeof import('../db/index.js');
+let projector: typeof import('../services/usageAggregationService.js');
+let cleanup: typeof import('../services/logCleanupService.js');
 let app: FastifyInstance;
 beforeAll(async () => {
   database = await migrateTestDb();
-  projector = await import('../../services/usageAggregationService.js');
-  cleanup = await import('../../services/logCleanupService.js');
-  app = await createRouteApp((await import('./settings.js')).settingsRoutes);
+  projector = await import('../services/usageAggregationService.js');
+  cleanup = await import('../services/logCleanupService.js');
+  app = await createRouteApp((await import('./index.js')).registerAdminRpc);
 });
 beforeEach(async () => {
   const { db, schema } = database;
@@ -47,9 +47,9 @@ describe('explicit usage maintenance', () => {
     expect(await db.select().from(schema.insightDayUsage).all()).toHaveLength(1);
     await db.insert(schema.settings).values([{ key: 'insight_raw_retained_from', value: '"2026-01-01"' }, { key: 'workspace_name', value: '"Keep workspace"' }]).run();
     await db.insert(schema.adminSnapshots).values({ namespace: 'dashboard-insights', snapshotKey: 'all', payload: '{}', generatedAt: '2026-01-01', expiresAt: '2099-01-01', staleUntil: '2099-01-02' }).run();
-    const response = await app.inject({ method: 'POST', url: '/api/settings/maintenance/clear-usage' });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/settings.maintain', payload: { action: 'clear-usage', confirmed: true } });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ success: true, deletedProxyLogs: 1 });
+    expect(response.json().result.data).toMatchObject({ action: 'clear-usage', deletedProxyLogs: 1 });
     await expectUsageCleared();
     expect(await db.select().from(schema.accounts).get()).toMatchObject({ id: account.id, balanceUsed: 0 });
     expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ id: channel.id, successCount: 0, failCount: 0, totalCost: 0 });
@@ -72,7 +72,7 @@ describe('explicit usage maintenance', () => {
     await fixture();
     await projector.runUsageAggregationProjectionPass();
     await db.run(sql`CREATE TRIGGER fail_usage_clear BEFORE DELETE ON insight_day_usage BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
-    const response = await app.inject({ method: 'POST', url: '/api/settings/maintenance/clear-usage' });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/settings.maintain', payload: { action: 'clear-usage', confirmed: true } });
     expect(response.statusCode).toBe(500);
     expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(1);
     expect(await db.select().from(schema.insightDayUsage).all()).toHaveLength(1);
@@ -84,7 +84,7 @@ describe('explicit usage maintenance', () => {
     await fixture();
     await db.insert(schema.analyticsProjectionCheckpoints).values({ projectorKey: 'usage-aggregates-v1', leaseOwner: 'another-instance', leaseToken: 'held', leaseExpiresAt: '2099-01-01T00:00:00.000Z' }).run();
     try {
-      const response = await app.inject({ method: 'POST', url: '/api/settings/maintenance/clear-usage' });
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/settings.maintain', payload: { action: 'clear-usage', confirmed: true } });
       expect(response.statusCode).toBe(409);
       expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(1);
       expect(await db.select().from(schema.routeChannels).get()).toMatchObject({ successCount: 2, totalCost: 8 });

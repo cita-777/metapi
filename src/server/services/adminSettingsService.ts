@@ -6,7 +6,6 @@ import {
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { AdminOperationError, guardAdminOperation, parseAdminInput, recordSettingsEvent } from './adminOperationGuard.js';
-import { getAllBrandNames } from './brandMatcher.js';
 import { performFactoryReset } from './factoryResetService.js';
 import { clearUsageData } from './logCleanupService.js';
 import { sendNotification } from './notifyService.js';
@@ -17,10 +16,6 @@ import { normalizeSiteProxyUrl, withExplicitProxyRequestInit } from './siteProxy
 
 export function readWorkspace() {
   return { workspaceName: config.workspaceName };
-}
-
-export function listSettingsBrands() {
-  return { brands: getAllBrandNames() };
 }
 
 export function readAdminSettings(clientIp: string) {
@@ -88,7 +83,7 @@ export async function testSystemProxy(input: unknown, signal?: AbortSignal) {
       headers: { 'cache-control': 'no-cache', 'user-agent': 'metapi-system-proxy-tester/1.0' },
     }));
     await response.body?.cancel().catch(() => {});
-    return { reachable: true, ok: response.ok, statusCode: response.status, latencyMs: Math.max(1, Date.now() - startedAt), probeUrl };
+    return { reachable: true as const, ok: response.ok, statusCode: response.status, latencyMs: Math.max(1, Date.now() - startedAt), probeUrl };
   } catch (error) {
     throw new AdminOperationError('UPSTREAM_FAILED', proxyFailure(error));
   }
@@ -104,12 +99,12 @@ export async function runAdminMaintenance(input: unknown) {
     return await guardAdminOperation('维护结果未确认，请先核实系统状态', () => serializeRuntimeSettingsWrite(async () => {
       if (action === 'factory-reset') {
         await performFactoryReset();
-        return { action };
+        return { action } as const;
       }
       if (action === 'clear-usage') {
         const { deletedProxyLogs } = await clearUsageData();
         await recordSettingsEvent('占用统计与使用日志已清理', `已清理使用日志 ${deletedProxyLogs} 条，并重置路由与账号占用统计`, 'status', 'warning');
-        return { action, deletedProxyLogs };
+        return { action, deletedProxyLogs } as const;
       }
       const deleted = await db.transaction(async (tx: typeof db) => ({
         deletedModelAvailability: (await tx.delete(schema.modelAvailability).run()).changes,
@@ -118,9 +113,9 @@ export async function runAdminMaintenance(input: unknown) {
       }));
       try {
         const { task, reused } = queueModelRefreshAndRouteRebuild();
-        return { action, ...deleted, rebuild: { taskId: task.id, reused } };
+        return { action, ...deleted, rebuild: { taskId: task.id, reused } } as const;
       } catch {
-        return { action, ...deleted, rebuild: null };
+        return { action, ...deleted, rebuild: null } as const;
       }
     }));
   } finally {

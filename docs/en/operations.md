@@ -51,20 +51,22 @@ pg_dump -h <HOST> -U <USER> -d metapi -F c -f metapi-backup-$(date +%Y%m%d).dump
 **Managed cloud databases:** RDS, PlanetScale, Neon, and others can use their platforms’ automatic snapshot features.
 
 Recommendations:
-- Make a database-level backup before upgrading, migrating, or running “Reinitialize System”
+- Make a database-level backup before upgrading, migrating, or running “Factory reset”
 - Back up the active database Metapi is using, not just the local `data/`
 - After restoring, restart Metapi once and confirm that it has reconnected to the correct database
 - Keep the most recent 7–30 days of backups and regularly remove expired files
 
 ### Method 3: In-App Export {#方式三-应用内导出}
 
-In the admin console → “Import/Export” page:
+On the “Import and export” page, select a scope and download the JSON file.
 
-- **Full export**: sites, accounts, tokens, routes, and settings
-- **Accounts only**: site and account information
-- **Preferences only**: settings and notification configuration
+- **All** includes both accounts and routes, and settings.
+- **Accounts and routes** includes sites, connections, tokens, routes, and downstream keys.
+- **Settings** includes portable preferences and notification settings.
 
-Exports are saved as JSON files and can be used to migrate across instances.
+Keep the backup private. It may contain credentials and keys. In-app exports omit usage logs and cannot replace a full database backup.
+
+Check the WebDAV account, file URL, and backup scope first. “Upload now” overwrites the destination file. If the schedule was saved but is not active, restart the service and check the upload schedule on this page. If an upload result is uncertain, check the remote file before overwriting it again.
 
 ## Data Recovery {#数据恢复}
 
@@ -86,7 +88,11 @@ docker compose up -d
 
 ### In-App Import {#应用内导入}
 
-In the admin console → “Import/Export” page, upload the JSON file exported earlier. The system will automatically validate the data integrity.
+Select the backup file on the “Import and export” page and review the preview before confirming. Importing “Accounts and routes” replaces existing data and deletes entries missing from the backup. Export your current configuration first.
+
+A WebDAV restore uses the contents of the remote file. An older backup can still include accounts and routes even if you now upload only settings. If another page changed the file URL, account, or upload scope, the operation stops. Refresh the page and verify the settings again.
+
+Accounts and routes may be saved separately from settings. After an interruption, check which sections were imported. If the data was saved and only the route rebuild failed, regenerate the routes on the “Routes” page without repeating the import.
 
 ### Database Recovery (MySQL / PostgreSQL) {#数据库恢复-mysql-postgresql}
 
@@ -181,10 +187,10 @@ Use the following operations when the model list (`GET /v1/models`), route list,
 
 | Operation | Location | Use case |
 |------|------|----------|
-| **Clear Cache and Rebuild Routes** | Settings → Clear Cache and Rebuild Routes | Global refresh: clear the model discovery cache, automatic routes, and automatic channels; trigger a model refresh and route rebuild in the background |
-| **Rebuild Routes** | TokenRoutes → Rebuild Routes | Local refresh: manually regenerate automatic routes after adjusting accounts, tokens, or routing rules |
+| **Refresh models and regenerate** | Routes → More actions | Fetch models and regenerate routes after changing connections, tokens, or routing rules |
+| **Reset all routes** | System settings → Maintenance | Clear the model discovery cache, delete all routes and channels, then start a background rebuild |
 
-Prefer “Rebuild Routes” for a local refresh. If the issue persists, then use the global cache-clearing operation.
+Try “Refresh models and regenerate” first. A reset deletes even the routes you created or adjusted manually. Requests may fail during the rebuild. After a reset, select the routes again for any downstream keys restricted to specific routes.
 
 ### Bulk Operations {#批量操作}
 
@@ -198,14 +204,14 @@ After a bulk operation completes, the interface shows the number of successes an
 
 ### Reinitialize System {#重新初始化系统}
 
-This is a high-risk operation, located under “Settings → Dangerous Operations”.
+Before choosing “System settings → Maintenance → Factory reset”, back up your active database and confirm you can sign in with the current administrator token.
 
-- This will clear all business data currently used by metapi.
-- If metapi is currently running on an external MySQL / Postgres database, its metapi data will be cleared first, and then it will switch back to the default SQLite database.
-- The administrator Token will be reset to `change-me-admin-token`.
-- The current login session will end immediately. After refreshing the page, you will return to the initial setup state.
+- The reset deletes sites, connections, tokens, downstream keys, routes, logs, and other application data. It recreates the default sites.
+- With MySQL or PostgreSQL, Metapi resets the current external database and continues using it.
+- With SQLite, the startup configuration determines the target database. If it differs from the active database, back up both. Metapi clears the original database after resetting the target.
+- The administrator token, global access token, and system proxy are preserved. Sign in again with the same administrator token.
 
-It is recommended that you export your data or back up the database before proceeding.
+If the page reports that the target database was reset, check the cleanup or scheduler status as directed. Avoid repeating the reset.
 
 ## Next steps {#下一步}
 

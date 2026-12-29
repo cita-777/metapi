@@ -57,73 +57,83 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 
 ## 通用约定
 
-| 项目 | 说明 |
-|------|------|
-| 接口前缀 | 管理接口统一在 `/api/*` |
-| 请求体 | 默认使用 `application/json` |
-| 认证方式 | `Authorization: Bearer <AUTH_TOKEN>` |
-| 成功判定 | 检查 HTTP 状态码，再按各接口的说明核对返回字段 |
-| 业务失败返回 | 有些接口会返回 `200`，但响应体里是 `success: false` |
-| 常见错误码 | `400` 参数错误、`401/403` 认证失败、`409` 资源冲突、`429` 触发限流 |
+使用 `application/json` 提交请求体。按操作检查 HTTP 状态码和回执字段。验证请求返回 `200` 时还要检查 `verified`，授权会话要检查 `status`。创建账号返回 `201` 表示已保存，初始化进度另看 `initialization.status`。删除授权连接成功返回 `204`，不要解析空响应体。
 
-> [!TIP]
-> 对脚本来说，最稳妥的做法是：
-> 1. 先检查 HTTP 状态码
-> 2. 再核对业务结果，例如创建站点成功时会返回 `id`，重复时会返回 `code`
-> 3. 不要只靠 `200` 判断调用成功
+遇到 `400` 检查参数，`401` 或 `403` 核对管理员令牌和来源 IP，`409` 重新读取目标并核对身份。若写请求超时、断开或回执不完整，先核对实际状态。自动重发可能重复创建资源或触发上游操作。
+
+## 迁移到 2.x
+
+以下 21 项是脚本可用的管理操作。升级前请对照部署版本的 [OpenAPI 3.1 文件](https://github.com/cita-777/metapi/blob/main/src/server/contracts/generated/admin.openapi.json) 更新参数、状态码和响应解析。即使路径相同，回执也可能改变。移除旧的 `view=management` 参数。OAuth 会话改用发起授权时返回的 `sessionId`，站点探测流改用 POST 并等到 `complete` 事件。
+
+设置、凭据轮换、备份、监控、更新和测试台等功能请使用管理界面。内部通信接口随版本变化。桌面健康检查、授权回调和下游代理继续使用各自的协议。
+
+| 升级前 | 2.x | OpenAPI 操作名 | 状态码与回执 |
+| --- | --- | --- | --- |
+| `GET /api/sites` | `GET /api/sites` | `listSites` | 200 `totalBalanceUsd` |
+| `GET /api/sites/{id}` | `GET /api/sites/{id}` | `getSite` | 200 `id` · 404 |
+| `GET /api/sites/checkin-presets` | `GET /api/checkin-presets` | `listCheckinPresets` | 200 `automationMode` |
+| `POST /api/sites/{id}/checkin-detect` | `POST /api/sites/{id}/checkin-detections` | `detectSiteCheckin` | 200 `state` |
+| `POST /api/sites/detect` | `POST /api/site-detections` | `detectSite` | 200 `platform` · 400 |
+| `POST /api/sites` | `POST /api/sites` | `createSite` | 201 `id` · 409 |
+| `PUT /api/sites/{id}` | `PATCH /api/sites/{id}` | `patchSite` | 200 `status` · 409 |
+| `POST /api/sites/{id}/probe-now` | `POST /api/sites/{id}/probes` | `probeSite` | 200 `details` |
+| `GET /api/sites/{id}/probe-stream` | `POST /api/sites/{id}/probes/stream` | `streamSiteProbe` | 200 SSE `complete` / `error` |
+| `GET /api/accounts` | `GET /api/accounts` | `listAccounts` | 200 `accounts`, `sites` |
+| `POST /api/accounts/verify-token` | `POST /api/account-verifications` | `verifyAccount` | 200 `verified` |
+| `POST /api/accounts` | `POST /api/accounts` | `createAccount` | 201 `accountId` · 409 |
+| `POST /api/accounts/{id}/rebind-session` | `PUT /api/accounts/{id}/session` | `replaceAccountSession` | 200 `identityRevision` · 409 |
+| `GET /api/oauth/providers` | `GET /api/oauth/providers` | `listOAuthProviders` | 200 `providers` |
+| `POST /api/oauth/providers/{provider}/start` | `POST /api/oauth/providers/{provider}/sessions` | `startOAuthSession` | 201 `sessionId` |
+| `GET /api/oauth/sessions/{state}` | `GET /api/oauth/sessions/{sessionId}` | `getOAuthSession` | 200 `status` · 404 |
+| `POST /api/oauth/sessions/{state}/manual-callback` | `POST /api/oauth/sessions/{sessionId}/callbacks` | `submitOAuthCallback` | 200 `status` · 409 |
+| `GET /api/oauth/connections` | `GET /api/oauth/connections` | `listOAuthConnections` | 200 `items`, `total` |
+| `POST /api/oauth/connections/{accountId}/rebind` | `POST /api/oauth/connections/{accountId}/sessions` | `startOAuthRebind` | 201 `sessionId` · 409 |
+| `DELETE /api/oauth/connections/{accountId}` | `DELETE /api/oauth/connections/{accountId}` | `deleteOAuthConnection` | 204 · 409 |
+| `GET /api/checkin/logs` | `GET /api/checkin/logs` | `listCheckinLogs` | 200 `items` |
 
 ## 常用脚本流程
 
-脚本化添加一个新站点并绑定账号，通常按下面顺序：
+下面的 Node.js 26 示例会探测并创建一个新的 New API 站点，验证上游 API Key，再保存一个**停用**的账号。确认目标是可信站点，准备好上面的两个管理员环境变量，再通过环境变量提供站点地址 `METAPI_SITE_URL` 和对应的 `METAPI_UPSTREAM_KEY`。脚本会联系上游。遇到错误后请先核对站点和账号列表，不要直接重跑。完成后在管理界面检查初始化结果，按需启用。
 
-1. `POST /api/site-detections` 自动识别平台
-2. 如命中官方预设，记下返回的 `initializationPresetId`
-3. `POST /api/sites` 创建站点
-4. `POST /api/account-verifications` 验证凭证
-5. `POST /api/accounts` 保存账号
-
-如果你要自动化的是 Codex / Claude / Antigravity 这类 provider 授权，则改看本文后面的 **OAuth 接口**，不要强行走普通账号导入。
-
-最小流程示例：
+使用官方预设时，按[预设创建说明](#_4-使用官方预设创建站点)传递 `initializationPresetId`。订阅授权请使用 [OAuth 接口](#oauth-接口)。
 
 ```bash
-# 1. 自动识别站点类型
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/site-detections" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://api.example.com"
-  }'
+node --input-type=module <<'JS'
+const {
+  METAPI_ADMIN_BASE_URL: base, METAPI_AUTH_TOKEN: token,
+  METAPI_SITE_URL: url, METAPI_UPSTREAM_KEY: accessToken,
+} = process.env
+if (![base, token, url, accessToken].every(value => value?.trim())) {
+  throw new Error('Set all four environment variables first')
+}
 
-# 2. 创建站点
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "My New API",
-    "url": "https://api.example.com",
-    "platform": "new-api"
-  }'
+async function post(path, body, expected) {
+  const response = await fetch(base.replace(/\/$/, '') + path, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (response.status !== expected) throw new Error(path + ' HTTP ' + response.status)
+  return response.json().catch(() => { throw new Error(path + ' invalid receipt') })
+}
 
-# 3. 验证 API Key 或 Session Token
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "siteId": 1,
-    "accessToken": "sk-or-session-token",
-    "credentialMode": "apikey"
-  }'
+const { platform } = await post('/api/site-detections', { url }, 200)
+if (platform !== 'new-api') throw new Error('Check the site platform')
+const { id: siteId } = await post('/api/sites', { name: 'Relay', url, platform }, 201)
+if (!Number.isSafeInteger(siteId) || siteId < 1) throw new Error('Check the saved site')
 
-# 4. 保存账号
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "siteId": 1,
-    "accessToken": "sk-or-session-token",
-    "credentialMode": "apikey"
-  }'
+const credentials = { siteId, credentialMode: 'apikey', accessToken }
+const check = await post('/api/account-verifications', credentials, 200)
+if (check.verified !== true || check.credentialMode !== 'apikey') {
+  throw new Error('Check the credential and site')
+}
+const account = await post('/api/accounts', { ...credentials, status: 'disabled' }, 201)
+if (!Number.isSafeInteger(account.accountId) || account.accountId < 1 ||
+    account.status !== 'disabled' || !['queued', 'skipped', 'completed', 'failed'].includes(account.initialization?.status)) {
+  throw new Error('Check the saved account')
+}
+console.log({ siteId, accountId: account.accountId, initialization: account.initialization.status })
+JS
 ```
 
 ## 站点接口
@@ -275,6 +285,8 @@ data: {"type":"complete","result":{"scope":"single","probed":1,"unsupported":0,"
 
 ## 账号接口
 
+以下示例中的站点 ID 为 `7`，请替换成你已核对的站点编号。
+
 ### 1. 获取账号列表
 
 `GET /api/accounts`
@@ -292,11 +304,11 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts?refresh=true&includeOauth=false"
 指定 `credentialMode` 为 `apikey`、`session` 或 `auto`。HTTP 200 时先看 `verified`，成功后读取识别出的 `credentialMode`，失败时按 `reason` 处理。凭据只放在请求体，不会返回派生的 Key。
 
 ```bash
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":1,"credentialMode":"apikey","accessToken":"example-api-key"}'
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":7,"credentialMode":"apikey","accessToken":"example-api-key"}'
 ```
 
 ```bash
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":1,"credentialMode":"session","accessToken":"example-session","platformUserId":42}'
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":7,"credentialMode":"session","accessToken":"example-session","platformUserId":42}'
 ```
 
 ### 3. 保存账号
@@ -306,7 +318,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization:
 每次提交一个账号。HTTP 201 和有效的 `accountId` 表示账号已经保存。用列表按 ID 核对，不要因初始化失败、断线或响应不完整而重复创建。OpenRouter 自动建模型 Key 还需要 `autoCreateModelKey: true` 和本次操作唯一的 UUID `creationId`。
 
 ```bash
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":1,"credentialMode":"apikey","accessToken":"example-api-key"}'
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":7,"credentialMode":"apikey","accessToken":"example-api-key"}'
 ```
 
 ```json
@@ -347,11 +359,46 @@ HTTP 500 且 `code` 为 `OAUTH_DELETED_ROUTE_REBUILD_FAILED` 表示连接已删�
 
 超时、断线或结果不明时，先用 `GET /api/oauth/connections?accountId={accountId}` 核对连接，不要直接重发 `DELETE`。只有确认 Metapi 在写入前限流（HTTP 429、正文为 `{"error":"请求过于频繁，请稍后再试"}`、`Retry-After` 为 1–60 的整数）时，才可等待指定秒数后沿用原 `expectedIdentityRevision` 重试。
 
-例如，先按停用状态创建连接。在浏览器打开返回的授权链接，完成授权后用返回的 UUID 作为 `SESSION_ID` 查询。
+先查提供方是否可用。以下示例选择 Codex，并让新连接初始停用。
 
 ```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/providers" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/providers/codex/sessions" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"initialStatus":"disabled"}'
+```
+
+在浏览器打开返回的 `authorizationUrl`。把发起时收到的 `sessionId` 设为 `SESSION_ID`，再查询授权结果。
+
+```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/${SESSION_ID}" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
+```
+
+仅当自动回调无法到达 Metapi 时，才手动回填一次。以下 HTTP 示例省略了相同的鉴权头。替换会话编号和完整跳转地址，请勿自行拼接授权码。
+
+```http
+POST /api/oauth/sessions/<sessionId>/callbacks HTTP/1.1
+Content-Type: application/json
+
+{"callbackUrl":"https://example.test/callback?code=example-code&state=example-state"}
+```
+
+重新授权或删除前，先查连接列表，核对提供方、账号主体和最新身份代次。以下两个写请求是独立示例，假设账号编号为 `42`，当前身份代次为 `3`。删除会移除连接。
+
+```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=20" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
+```
+
+```http
+POST /api/oauth/connections/42/sessions HTTP/1.1
+Content-Type: application/json
+
+{"expectedIdentityRevision":3}
+```
+
+```http
+DELETE /api/oauth/connections/42 HTTP/1.1
+Content-Type: application/json
+
+{"expectedIdentityRevision":3}
 ```
 
 即使返回 HTTP 200，也要读取 `status`。`pending` 表示仍在处理，`prepared` 需要在管理端确认身份变更，`success` 返回 `accountId`、`siteId` 和 `identityRevision`。`error` 时检查 `code`。遇到冲突或写入结果不明确，请先重新读取连接并核实，不自动重发写请求。

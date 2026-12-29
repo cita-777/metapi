@@ -1,5 +1,5 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { withConfig } from '../../test-fixtures/withConfig.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -9,13 +9,13 @@ const { startModelAvailabilityProbeSchedulerMock, stopModelAvailabilityProbeSche
   stopModelAvailabilityProbeSchedulerMock: vi.fn(),
 }));
 
-vi.mock('../../services/modelAvailabilityProbeService.js', () => ({
+vi.mock('../services/modelAvailabilityProbeService.js', () => ({
   startModelAvailabilityProbeScheduler: startModelAvailabilityProbeSchedulerMock,
   stopModelAvailabilityProbeScheduler: stopModelAvailabilityProbeSchedulerMock,
 }));
 
-type ConfigModule = typeof import('../../config.js');
-type DbModule = typeof import('../../db/index.js');
+type ConfigModule = typeof import('../config.js');
+type DbModule = typeof import('../db/index.js');
 
 describe('settings model availability probe runtime setting', () => {
   let app: FastifyInstance;
@@ -25,12 +25,12 @@ describe('settings model availability probe runtime setting', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const configModule = await import('../../config.js');
-    const settingsRoutesModule = await import('./settings.js');
+    const configModule = await import('../config.js');
+    const { registerAdminRpc } = await import('./index.js');
 
     config = configModule.config;
 
-    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -42,15 +42,15 @@ describe('settings model availability probe runtime setting', () => {
 
   it('persists enabling the model availability probe and starts the scheduler', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         modelAvailabilityProbeEnabled: true,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { modelAvailabilityProbeEnabled?: boolean };
+    const updated = (await app.inject('/api/trpc/settings.read')).json().result.data as { modelAvailabilityProbeEnabled?: boolean };
     expect(updated.modelAvailabilityProbeEnabled).toBe(true);
     expect(config.modelAvailabilityProbeEnabled).toBe(true);
     expect(startModelAvailabilityProbeSchedulerMock).toHaveBeenCalledTimes(1);
@@ -61,25 +61,25 @@ describe('settings model availability probe runtime setting', () => {
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    expect((getResponse.json() as { modelAvailabilityProbeEnabled?: boolean }).modelAvailabilityProbeEnabled).toBe(true);
+    expect((getResponse.json().result.data as { modelAvailabilityProbeEnabled?: boolean }).modelAvailabilityProbeEnabled).toBe(true);
   });
 
   it('persists disabling the model availability probe and stops the scheduler', async () => {
     config.modelAvailabilityProbeEnabled = true;
 
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         modelAvailabilityProbeEnabled: false,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { modelAvailabilityProbeEnabled?: boolean };
+    const updated = (await app.inject('/api/trpc/settings.read')).json().result.data as { modelAvailabilityProbeEnabled?: boolean };
     expect(updated.modelAvailabilityProbeEnabled).toBe(false);
     expect(config.modelAvailabilityProbeEnabled).toBe(false);
     expect(stopModelAvailabilityProbeSchedulerMock).toHaveBeenCalledTimes(1);

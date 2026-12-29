@@ -57,73 +57,83 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 
 ## General Conventions {#通用约定}
 
-| Item | Description |
-|------|------|
-| Endpoint prefix | Management endpoints all use `/api/*` |
-| Request body | Uses `application/json` by default |
-| Authentication | `Authorization: Bearer <AUTH_TOKEN>` |
-| Success criteria | Check the HTTP status code and the response fields documented for each endpoint |
-| Business failure response | Some endpoints may return `200`, while the response body contains `success: false` |
-| Common error codes | `400` invalid parameters, `401/403` authentication failure, `409` resource conflict, `429` rate limit exceeded |
+Send request bodies as `application/json`. Check the HTTP status and the operation's result. For HTTP `200`, inspect `verified` for credential checks and `status` for OAuth sessions. HTTP `201` on account creation means the account was saved. Read `initialization.status` separately. A successful OAuth connection deletion returns `204` with no body to parse.
 
-> [!TIP]
-> For scripts, the safest approach is:
-> 1. Check the HTTP status code first
-> 2. Check the result. For example, creating a site returns an `id` on success and a `code` for a duplicate
-> 3. Do not rely only on `200` to determine whether a call succeeded
+For `400`, check the parameters. For `401` or `403`, check the admin token and source IP. For `409`, read the resource again and verify its identity. If a write times out, disconnects, or returns an incomplete receipt, check the actual state first. Automatic retries may create duplicates or repeat upstream actions.
+
+## Migrating to 2.x {#迁移到-2-x}
+
+Scripts can use the 21 operations below. Before upgrading, check the parameters, status codes and response schemas in the [OpenAPI 3.1 file](https://github.com/cita-777/metapi/blob/main/src/server/contracts/generated/admin.openapi.json) for your release. Responses may change even when the path stays the same. Remove the old `view=management` parameter. Use the `sessionId` returned at OAuth session creation. Switch streaming site probes to POST and wait for the `complete` event.
+
+Use the admin UI for settings, credential rotation, backups, monitoring, updates and the playground. Internal interfaces may change between releases. Desktop health checks, OAuth callbacks and downstream proxy clients keep their dedicated protocols.
+
+| Before upgrade | 2.x | OpenAPI operation ID | Status and result |
+| --- | --- | --- | --- |
+| `GET /api/sites` | `GET /api/sites` | `listSites` | 200 `totalBalanceUsd` |
+| `GET /api/sites/{id}` | `GET /api/sites/{id}` | `getSite` | 200 `id` · 404 |
+| `GET /api/sites/checkin-presets` | `GET /api/checkin-presets` | `listCheckinPresets` | 200 `automationMode` |
+| `POST /api/sites/{id}/checkin-detect` | `POST /api/sites/{id}/checkin-detections` | `detectSiteCheckin` | 200 `state` |
+| `POST /api/sites/detect` | `POST /api/site-detections` | `detectSite` | 200 `platform` · 400 |
+| `POST /api/sites` | `POST /api/sites` | `createSite` | 201 `id` · 409 |
+| `PUT /api/sites/{id}` | `PATCH /api/sites/{id}` | `patchSite` | 200 `status` · 409 |
+| `POST /api/sites/{id}/probe-now` | `POST /api/sites/{id}/probes` | `probeSite` | 200 `details` |
+| `GET /api/sites/{id}/probe-stream` | `POST /api/sites/{id}/probes/stream` | `streamSiteProbe` | 200 SSE `complete` / `error` |
+| `GET /api/accounts` | `GET /api/accounts` | `listAccounts` | 200 `accounts`, `sites` |
+| `POST /api/accounts/verify-token` | `POST /api/account-verifications` | `verifyAccount` | 200 `verified` |
+| `POST /api/accounts` | `POST /api/accounts` | `createAccount` | 201 `accountId` · 409 |
+| `POST /api/accounts/{id}/rebind-session` | `PUT /api/accounts/{id}/session` | `replaceAccountSession` | 200 `identityRevision` · 409 |
+| `GET /api/oauth/providers` | `GET /api/oauth/providers` | `listOAuthProviders` | 200 `providers` |
+| `POST /api/oauth/providers/{provider}/start` | `POST /api/oauth/providers/{provider}/sessions` | `startOAuthSession` | 201 `sessionId` |
+| `GET /api/oauth/sessions/{state}` | `GET /api/oauth/sessions/{sessionId}` | `getOAuthSession` | 200 `status` · 404 |
+| `POST /api/oauth/sessions/{state}/manual-callback` | `POST /api/oauth/sessions/{sessionId}/callbacks` | `submitOAuthCallback` | 200 `status` · 409 |
+| `GET /api/oauth/connections` | `GET /api/oauth/connections` | `listOAuthConnections` | 200 `items`, `total` |
+| `POST /api/oauth/connections/{accountId}/rebind` | `POST /api/oauth/connections/{accountId}/sessions` | `startOAuthRebind` | 201 `sessionId` · 409 |
+| `DELETE /api/oauth/connections/{accountId}` | `DELETE /api/oauth/connections/{accountId}` | `deleteOAuthConnection` | 204 · 409 |
+| `GET /api/checkin/logs` | `GET /api/checkin/logs` | `listCheckinLogs` | 200 `items` |
 
 ## Common Script Workflow {#常用脚本流程}
 
-To add a new site and bind an account using a script, the usual sequence is:
+This Node.js 26 example detects and creates a new New API site, verifies an upstream API key, and saves a **disabled** account. Check that you trust the target site. In addition to the two admin variables above, supply its URL as `METAPI_SITE_URL` and the matching key as `METAPI_UPSTREAM_KEY`. This contacts the upstream service. Check the site and account lists before rerunning after any error. Review initialization in the admin UI before enabling the account.
 
-1. `POST /api/site-detections` automatically detects the platform
-2. If an official preset matches, note the returned `initializationPresetId`
-3. `POST /api/sites` creates the site
-4. `POST /api/account-verifications` validates the credentials
-5. `POST /api/accounts` saves the account
-
-If you’re automating provider authorization for Codex / Claude / Antigravity, see the **OAuth API** section later in this document instead of trying to use the regular account import flow.
-
-Minimal workflow example:
+For an official preset, pass `initializationPresetId` as shown in [Create a site using an official preset](#_4-使用官方预设创建站点). For subscriptions, use the [OAuth API](#oauth-接口).
 
 ```bash
-# 1. 自动识别站点类型
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/site-detections" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://api.example.com"
-  }'
+node --input-type=module <<'JS'
+const {
+  METAPI_ADMIN_BASE_URL: base, METAPI_AUTH_TOKEN: token,
+  METAPI_SITE_URL: url, METAPI_UPSTREAM_KEY: accessToken,
+} = process.env
+if (![base, token, url, accessToken].every(value => value?.trim())) {
+  throw new Error('Set all four environment variables first')
+}
 
-# 2. 创建站点
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "My New API",
-    "url": "https://api.example.com",
-    "platform": "new-api"
-  }'
+async function post(path, body, expected) {
+  const response = await fetch(base.replace(/\/$/, '') + path, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (response.status !== expected) throw new Error(path + ' HTTP ' + response.status)
+  return response.json().catch(() => { throw new Error(path + ' invalid receipt') })
+}
 
-# 3. 验证 API Key 或 Session Token
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "siteId": 1,
-    "accessToken": "sk-or-session-token",
-    "credentialMode": "apikey"
-  }'
+const { platform } = await post('/api/site-detections', { url }, 200)
+if (platform !== 'new-api') throw new Error('Check the site platform')
+const { id: siteId } = await post('/api/sites', { name: 'Relay', url, platform }, 201)
+if (!Number.isSafeInteger(siteId) || siteId < 1) throw new Error('Check the saved site')
 
-# 4. 保存账号
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
-  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "siteId": 1,
-    "accessToken": "sk-or-session-token",
-    "credentialMode": "apikey"
-  }'
+const credentials = { siteId, credentialMode: 'apikey', accessToken }
+const check = await post('/api/account-verifications', credentials, 200)
+if (check.verified !== true || check.credentialMode !== 'apikey') {
+  throw new Error('Check the credential and site')
+}
+const account = await post('/api/accounts', { ...credentials, status: 'disabled' }, 201)
+if (!Number.isSafeInteger(account.accountId) || account.accountId < 1 ||
+    account.status !== 'disabled' || !['queued', 'skipped', 'completed', 'failed'].includes(account.initialization?.status)) {
+  throw new Error('Check the saved account')
+}
+console.log({ siteId, accountId: account.accountId, initialization: account.initialization.status })
+JS
 ```
 
 ## Site Endpoints {#站点接口}
@@ -275,6 +285,8 @@ data: {"type":"complete","result":{"scope":"single","probed":1,"unsupported":0,"
 
 ## Account Endpoints {#账号接口}
 
+The examples use site `7`. Replace it with the ID of the site you verified.
+
 ### 1. Get the Account List {#_1-获取账号列表}
 
 `GET /api/accounts`
@@ -292,11 +304,11 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts?refresh=true&includeOauth=false"
 Set `credentialMode` to `apikey`, `session` or `auto`. On HTTP 200, check `verified`. Read `credentialMode` on success or `reason` on failure. Send credentials only in the body. Derived keys are never returned.
 
 ```bash
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":1,"credentialMode":"apikey","accessToken":"example-api-key"}'
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":7,"credentialMode":"apikey","accessToken":"example-api-key"}'
 ```
 
 ```bash
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":1,"credentialMode":"session","accessToken":"example-session","platformUserId":42}'
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":7,"credentialMode":"session","accessToken":"example-session","platformUserId":42}'
 ```
 
 ### 3. Save Account {#_3-保存账号}
@@ -306,7 +318,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/account-verifications" -H "Authorization:
 Submit one account per request. HTTP 201 with a valid `accountId` confirms the save. Check the account list by ID after a failed initialization, disconnect or incomplete response. Avoid submitting the creation again. Automatic OpenRouter key creation also requires `autoCreateModelKey: true` and a unique UUID `creationId` for this operation.
 
 ```bash
-curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":1,"credentialMode":"apikey","accessToken":"example-api-key"}'
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"siteId":7,"credentialMode":"apikey","accessToken":"example-api-key"}'
 ```
 
 ```json
@@ -347,11 +359,46 @@ HTTP 500 with `code` set to `OAUTH_DELETED_ROUTE_REBUILD_FAILED` means the conne
 
 After a timeout, disconnect, or other uncertain outcome, first check `GET /api/oauth/connections?accountId={accountId}`. Retry `DELETE` only if Metapi rate-limited the request before the write (HTTP 429, body `{"error":"请求过于频繁，请稍后再试"}`, and a `Retry-After` header containing an integer from 1 to 60). Wait that many seconds and reuse the original `expectedIdentityRevision`.
 
-For example, start a disabled connection and check the result after opening the returned link in your browser. Substitute the returned UUID for `SESSION_ID`.
+Check that the provider is available, then start a session with the connection initially disabled.
 
 ```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/providers" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/providers/codex/sessions" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" -H 'Content-Type: application/json' -d '{"initialStatus":"disabled"}'
+```
+
+Open the returned `authorizationUrl` in the browser. Set `SESSION_ID` to the returned `sessionId` before checking the result.
+
+```bash
 curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/${SESSION_ID}" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
+```
+
+Only if the callback cannot reach Metapi, submit the redirect URL once. Use the same authorization header. Replace the session ID and the entire redirect URL. Do not assemble it from a code and state.
+
+```http
+POST /api/oauth/sessions/<sessionId>/callbacks HTTP/1.1
+Content-Type: application/json
+
+{"callbackUrl":"https://example.test/callback?code=example-code&state=example-state"}
+```
+
+Before reauthorizing or deleting a connection, fetch the current account ID and identity revision. Verify the provider and account owner. The next two requests are independent examples for account `42` at revision `3`. Deletion removes the connection.
+
+```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/connections?limit=20" -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
+```
+
+```http
+POST /api/oauth/connections/42/sessions HTTP/1.1
+Content-Type: application/json
+
+{"expectedIdentityRevision":3}
+```
+
+```http
+DELETE /api/oauth/connections/42 HTTP/1.1
+Content-Type: application/json
+
+{"expectedIdentityRevision":3}
 ```
 
 Check `status` even on HTTP 200. `pending` means work is still in progress. `prepared` requires you to confirm a change of identity in the admin UI. `success` includes `accountId`, `siteId` and `identityRevision`. For `error`, check `code`. After a conflict or an uncertain write, read the connection again before taking any further action. Never retry a write automatically.

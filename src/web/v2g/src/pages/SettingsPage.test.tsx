@@ -16,7 +16,7 @@ import SettingsPage from './SettingsPage';
 
 setupPageTests();
 
-const RUNTIME = 'PUT /api/settings/runtime';
+const RUNTIME = 'POST /api/trpc/settings.save';
 let stored: RuntimeSettingsView;
 
 /** 保存后再读取时返回新值，和真实的服务器一样。 */
@@ -39,12 +39,16 @@ function serve(change: Partial<RuntimeSettingsView> = {}) {
     ...change,
   };
   server.on({
-    'GET /api/settings/runtime': () => stored,
-    'GET /api/settings/auth/info': { masked: 'test****oken' },
+    'GET /api/trpc/settings.read': () => stored,
+    'GET /api/trpc/credentials.info': { masked: 'test****oken' },
     'GET /api/trpc/catalog.models': { models: [] },
     [RUNTIME]: ({ body }: { body: Partial<RuntimeSettingsView> }) => {
       stored = { ...stored, ...body };
-      return { success: true };
+      const fields = Object.keys(body).filter(key => key !== 'clearSecrets');
+      return {
+        success: true, message: '设置已保存', persistedFields: fields,
+        application: { state: 'applied', appliedFields: fields, pendingFields: [], restartRequired: false },
+      };
     },
   });
 }
@@ -161,12 +165,40 @@ describe('保存设置', () => {
     expect(screen.getByRole('tab', { name: /访问与安全/ }).getAttribute('aria-selected')).toBe('true');
   });
 
+  it('保存已提交但调度未生效时清掉草稿，重试只重新应用', async () => {
+    serve({ checkinEnabled: true });
+    const apply = 'POST /api/trpc/settings.applyPending';
+    server.on({
+      [RUNTIME]: () => {
+        stored = { ...stored, checkinEnabled: false, pendingFields: ['checkinEnabled'], restartRequired: true };
+        return {
+          success: false, persistedFields: ['checkinEnabled'], message: '设置已保存，调度待生效',
+          application: { state: 'pending', pendingFields: ['checkinEnabled'], appliedFields: [], restartRequired: true },
+        };
+      },
+      [apply]: () => {
+        stored = { ...stored, pendingFields: [], restartRequired: false };
+        return { success: true, message: '运行设置已生效', pendingFields: [], restartRequired: false };
+      },
+    });
+    open('schedule');
+    fireEvent.click(await screen.findByRole('switch', { name: '自动签到', checked: true }));
+    save();
+    const retry = await screen.findByRole('button', { name: '重新应用' });
+    await waitFor(() => expect(dock()).toBeNull());
+    expect(screen.getByRole('switch', { name: '自动签到', checked: false })).toBeTruthy();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByText('有设置还没有生效')).toBeNull());
+    expect(server.writes()).toEqual([RUNTIME, apply]);
+    expect(saved()).toEqual([{ checkinEnabled: false }]);
+  });
+
   it('没有生效的设置写明是哪几项，可以重新应用', async () => {
     serve({ pendingFields: ['checkinCron'] });
     server.on({
-      'POST /api/settings/runtime/apply': () => {
+      'POST /api/trpc/settings.applyPending': () => {
         stored = { ...stored, pendingFields: [] };
-        return { success: true };
+        return { success: true, message: '运行设置已生效', pendingFields: [], restartRequired: false };
       },
     });
     open('general');
@@ -397,21 +429,21 @@ describe('定时任务', () => {
 
 describe('系统代理', () => {
   it('测试输入框里的地址，不用先保存', async () => {
-    server.on({ 'POST /api/settings/system-proxy/test': { success: true, latencyMs: 120 } });
+    server.on({ 'POST /api/trpc/settings.testProxy': { ok: true, reachable: true, statusCode: 204, latencyMs: 120 } });
     open('general');
     await screen.findByLabelText('系统代理');
     type('系统代理', 'http://127.0.0.1:7890');
     fireEvent.click(screen.getByRole('button', { name: '测试' }));
     expect(await screen.findByText(/^代理可以使用/)).toBeTruthy();
-    expect(server.requests('POST /api/settings/system-proxy/test')[0]!.body).toEqual({
+    expect(server.requests('POST /api/trpc/settings.testProxy')[0]!.body).toEqual({
       proxyUrl: 'http://127.0.0.1:7890',
     });
-    expect(server.writes()).toEqual(['POST /api/settings/system-proxy/test']);
+    expect(server.writes()).toEqual(['POST /api/trpc/settings.testProxy']);
   });
 
   it('连不上时把原因写在这一行，改了地址就不再显示', async () => {
     serve({ systemProxyUrl: 'http://127.0.0.1:7890' });
-    server.on({ 'POST /api/settings/system-proxy/test': reply(502, { message: '代理没有响应' }) });
+    server.on({ 'POST /api/trpc/settings.testProxy': reply(502, { message: '代理没有响应' }) });
     open('general');
     await screen.findByLabelText('系统代理');
     fireEvent.click(screen.getByRole('button', { name: '测试' }));
@@ -460,7 +492,7 @@ describe('访问与安全', () => {
 });
 
 describe('修改管理员令牌', () => {
-  const CHANGE = 'POST /api/settings/auth/change';
+  const CHANGE = 'POST /api/trpc/credentials.rotate';
   const openEditor = async () => {
     open('access');
     expect(await screen.findByText('test****oken')).toBeTruthy();
@@ -490,7 +522,7 @@ describe('修改管理员令牌', () => {
   });
 
   it('更新成功后关闭', async () => {
-    server.on({ [CHANGE]: { success: true } });
+    server.on({ [CHANGE]: { success: true, session: 'refresh' } });
     const editor = await openEditor();
     fill('test-admin-token', 'new-token-1', 'new-token-1');
     fireEvent.click(editor.getByRole('button', { name: '更新令牌' }));
@@ -504,10 +536,13 @@ describe('修改管理员令牌', () => {
 
 describe('维护', () => {
   it.each([
-    ['重置', '重置全部路由', '删除并重新生成', 'POST /api/settings/maintenance/clear-cache'],
-    ['清空', '清空使用数据', '清空使用数据', 'POST /api/settings/maintenance/clear-usage'],
-  ])('“%s”先说明后果，取消不执行，确认后才执行', async (button, title, confirm, route) => {
-    server.on({ [route]: { success: true } });
+    ['重置', '重置全部路由', '删除并重新生成', 'clear-cache'],
+    ['清空', '清空使用数据', '清空使用数据', 'clear-usage'],
+  ])('“%s”先说明后果，取消不执行，确认后才执行', async (button, title, confirm, action) => {
+    const route = 'POST /api/trpc/settings.maintain';
+    server.on({ [route]: action === 'clear-cache'
+      ? { action, deletedTokenRoutes: 1, deletedRouteChannels: 2, deletedModelAvailability: 3, rebuild: null }
+      : { action, deletedProxyLogs: 3 } });
     open('maintenance');
     fireEvent.click(await screen.findByRole('button', { name: button }));
     let dialog = await screen.findByRole('dialog', { name: title });
@@ -519,10 +554,13 @@ describe('维护', () => {
     dialog = await screen.findByRole('dialog', { name: title });
     fireEvent.click(within(dialog).getByRole('button', { name: confirm }));
     await waitFor(() => expect(server.writes()).toEqual([route]));
+    expect(server.requests(route)[0]!.body).toEqual({ action, confirmed: true });
+    if (action === 'clear-cache') expect(await screen.findByText(/路由已删除，重建未启动/)).toBeTruthy();
+    else expect(await screen.findByText('使用数据已清空')).toBeTruthy();
   });
 
   it('恢复出厂设置失败时说明原因，留在当前页面', async () => {
-    server.on({ 'POST /api/settings/maintenance/factory-reset': reply(500, { message: '数据库正忙' }) });
+    server.on({ 'POST /api/trpc/settings.maintain': reply(500, { message: '数据库正忙' }) });
     open('maintenance');
     fireEvent.click(await screen.findByRole('button', { name: '恢复' }));
     const dialog = await screen.findByRole('dialog', { name: '恢复出厂设置' });

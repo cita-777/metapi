@@ -1,10 +1,10 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { withConfig } from '../../test-fixtures/withConfig.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-type ConfigModule = typeof import('../../config.js');
+type ConfigModule = typeof import('../config.js');
 
 describe('settings system proxy test route', () => {
   let app: FastifyInstance;
@@ -12,12 +12,12 @@ describe('settings system proxy test route', () => {
 
   beforeAll(async () => {
     await migrateTestDb();
-    const configModule = await import('../../config.js');
-    const settingsRoutesModule = await import('./settings.js');
+    const configModule = await import('../config.js');
+    const { registerAdminRpc } = await import('./index.js');
 
     config = configModule.config;
 
-    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(() => {
@@ -33,23 +33,19 @@ describe('settings system proxy test route', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/system-proxy/test',
+      url: '/api/trpc/settings.testProxy',
       payload: {
         proxyUrl: 'http://127.0.0.1:7890',
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
-      proxyUrl: 'http://127.0.0.1:7890',
-      probeUrl: 'https://www.gstatic.com/generate_204',
-      finalUrl: 'https://www.gstatic.com/generate_204',
+    expect(response.json().result.data).toMatchObject({
       reachable: true,
       ok: true,
       statusCode: 204,
     });
-    expect((response.json() as { latencyMs?: number }).latencyMs).toBeGreaterThanOrEqual(1);
+    expect((response.json().result.data as { latencyMs?: number }).latencyMs).toBeGreaterThanOrEqual(1);
 
     const [url, requestInit] = fetchMock.mock.calls[0] as [string, Record<string, unknown>];
     expect(url).toBe('https://www.gstatic.com/generate_204');
@@ -63,49 +59,50 @@ describe('settings system proxy test route', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/system-proxy/test',
+      url: '/api/trpc/settings.testProxy',
       payload: {},
     });
 
     expect(response.statusCode).toBe(200);
-    expect((response.json() as { proxyUrl?: string }).proxyUrl).toBe('socks5://127.0.0.1:1080');
+    expect(response.json().result.data.ok).toBe(true);
+    expect(response.body).not.toContain('127.0.0.1');
   });
 
   it('rejects missing system proxy url', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/system-proxy/test',
+      url: '/api/trpc/settings.testProxy',
       payload: {},
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('请先填写系统代理地址');
+    expect((response.json().error as { message?: string }).message).toContain('请先填写系统代理地址');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('rejects array payloads for system proxy test', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/system-proxy/test',
+      url: '/api/trpc/settings.testProxy',
       payload: [],
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toBe('系统设置请求参数无效');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('rejects non-string proxyUrl payloads for system proxy test', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/system-proxy/test',
+      url: '/api/trpc/settings.testProxy',
       payload: {
         proxyUrl: 123,
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('string');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -116,14 +113,14 @@ describe('settings system proxy test route', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/system-proxy/test',
+      url: '/api/trpc/settings.testProxy',
       payload: {
         proxyUrl: 'http://127.0.0.1:7890',
       },
     });
 
     expect(response.statusCode).toBe(502);
-    expect((response.json() as { message?: string }).message).toContain('连接被拒绝');
-    expect((response.json() as { message?: string }).message).not.toContain('fetch failed');
+    expect((response.json().error as { message?: string }).message).toContain('连接被拒绝');
+    expect((response.json().error as { message?: string }).message).not.toContain('fetch failed');
   });
 });

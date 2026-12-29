@@ -1,5 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
-import { z } from 'zod';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { EnumLabel } from '@/components/shared/EnumLabel';
 import { LampStatus, LineLamp } from '@/components/shared/Lamps';
 import { Choice, Field } from '@/components/shared/ManagementUi';
@@ -8,9 +7,8 @@ import { Input, Switch } from '@/components/ui/controls';
 import { useDomainResource } from '@/app/domainResources';
 import { formatInteger } from '../../../../domain/displayFormat';
 import { enumLabelText, enumOptions, resolveEnumLabel } from '../../../../domain/enumLabels';
-import { parseContract } from '../../../../domain/operationsContracts';
+import { databaseStateSchema, databaseTargetViewSchema, migrationResultSchema } from '../../../../../shared/operationResults';
 import { useI18n } from '../../../../i18n';
-import { isRecord } from '../../../../valueHelpers';
 import { ResourceFeedback } from '../management/ResourceFeedback';
 import {
   DEFAULT_PORTS,
@@ -24,13 +22,6 @@ import { ConfirmAction } from './OperationsUi';
 import { MoreSettings, SettingRow } from './SettingsRows';
 import { api, useOperationsAction } from './useOperations';
 
-const databaseSchema = z.object({ dialect: z.string(), connection: z.string(), ssl: z.boolean() });
-const databaseStateSchema = z.object({
-  success: z.boolean(),
-  active: databaseSchema,
-  saved: databaseSchema.nullable(),
-  restartRequired: z.boolean(),
-});
 const EXAMPLES = {
   sqlite: '/app/data/hub.db',
   mysql: 'mysql://用户名:密码@主机:3306/数据库名',
@@ -38,7 +29,6 @@ const EXAMPLES = {
 };
 type Step = 'test' | 'migrate' | 'save';
 
-const migratedSchema = z.object({ rows: z.record(z.string(), z.number()) });
 const MIGRATED = [
   ['sites', '个站点'],
   ['accounts', '个连接'],
@@ -50,22 +40,17 @@ const MIGRATED = [
 
 /** 复制了多少内容，用来和原来的数量核对。 */
 function migratedText(result: unknown): string {
-  const parsed = migratedSchema.safeParse(result);
+  const parsed = migrationResultSchema.safeParse(result);
   if (!parsed.success) return '';
   const { rows } = parsed.data;
-  return `已复制 ${MIGRATED.map(([key, name]) => `${formatInteger(rows[key] ?? 0)} ${name}`).join('、')}`;
+  return `已复制 ${MIGRATED.map(([key, name]) => `${formatInteger(rows[key])} ${name}`).join('、')}`;
 }
 
 export function DatabasePanel() {
   const { t } = useI18n();
   const id = useId();
-  const resource = useDomainResource(['settings'], async (signal) =>
-    parseContract(
-      databaseStateSchema,
-      await api.getRuntimeDatabaseConfig({ signal }),
-      '服务器返回的数据库配置格式不正确，请刷新页面',
-    ),
-  );
+  const resource = useDomainResource(['settings'], (signal) => api.database.state({ signal }));
+  const revision = useRef(0);
   const action = useOperationsAction();
   const [form, setForm] = useState({
     dialect: 'postgres' as Dialect,
@@ -80,6 +65,7 @@ export function DatabasePanel() {
   const [migrated, setMigrated] = useState('');
   const { dialect, ssl } = form;
   const change = (next: Partial<typeof form>) => {
+    revision.current += 1;
     setForm((current) => ({ ...current, ...next }));
     // 换了目标，前面几步都要重做。
     setDone([]);
@@ -111,10 +97,15 @@ export function DatabasePanel() {
     } else change({ whole: true, text: target.connectionString });
   };
   const run = async (step: Step, operation: Parameters<typeof action.run>[0], message?: string) => {
+    const submitted = revision.current;
     const result = await action.run(operation, step === 'save' ? ['settings'] : [], message);
-    if (!isRecord(result) || result.success !== true) return;
-    setDone((steps) => [...steps, step]);
-    if (step === 'migrate') setMigrated(migratedText(result));
+    if (submitted !== revision.current) return;
+    if (step === 'migrate') {
+      const text = migratedText(result);
+      if (!text) return;
+      setMigrated(text);
+    } else if (!(step === 'test' ? databaseTargetViewSchema : databaseStateSchema).safeParse(result).success) return;
+    setDone((steps) => steps.includes(step) ? steps : [...steps, step]);
   };
   const name = enumLabelText(resolveEnumLabel('databaseDialect', dialect), t);
   const blocked = action.busy || !target.connectionString;
@@ -221,7 +212,7 @@ export function DatabasePanel() {
                 onClick={() =>
                   void run(
                     'test',
-                    (options) => api.testExternalDatabaseConnection(target, options),
+                    (options) => api.database.test(target, options),
                     '可以连接到目标数据库',
                   )
                 }
@@ -239,7 +230,7 @@ export function DatabasePanel() {
                 onConfirm={() =>
                   run(
                     'migrate',
-                    (options) => api.migrateExternalDatabase({ ...target, overwrite }, options),
+                    (options) => api.database.migrate({ ...target, overwrite }, options),
                     '数据已迁移',
                   )
                 }
@@ -254,7 +245,7 @@ export function DatabasePanel() {
                 description={`下次重启后使用目标 ${name} 数据库。请先完成数据迁移，否则重启后看不到现有的站点和连接。`}
                 busy={blocked}
                 onConfirm={() =>
-                  run('save', (options) => api.updateRuntimeDatabaseConfig(target, options))
+                  run('save', (options) => api.database.save(target, options))
                 }
               >
                 保存

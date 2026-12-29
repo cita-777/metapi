@@ -41,9 +41,7 @@ function negotiateEncoding(header: string | undefined): Encoding | null {
 }
 
 function isForwardedPath(path: string): boolean {
-  return isProxyApiPath(path)
-    || path.startsWith('/monitor-proxy')
-    || /^\/api\/test\/(?:proxy|chat)(?:\/|$)/.test(path);
+  return isProxyApiPath(path) || path.startsWith('/monitor-proxy');
 }
 
 function isCompressibleType(header: unknown): boolean {

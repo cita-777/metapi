@@ -20,7 +20,7 @@ type Job = {
   result?: unknown;
 };
 
-// 每个服务实例持有一个管理器，关闭时 dispose。与独立后台任务、旧 HTTP 测试作业分开存放。
+// 每个服务实例持有一个管理器，关闭时 dispose。与独立后台任务分开存放。
 export class PlaygroundJobManager {
   private readonly jobs = new Map<string, Job>();
   private closed = false;
@@ -57,7 +57,7 @@ export class PlaygroundJobManager {
     return { snapshot, result };
   }
 
-  subscribe(input: unknown, connection: AbortSignal, listener: Listener) {
+  subscribe(input: unknown, connection: AbortSignal, listener: Listener, onComplete?: () => void) {
     const { jobId, afterRevision = 0 } = parseAdminInput(playgroundSubscriptionSchema, input);
     const job = this.lookup(jobId);
     if (afterRevision > job.snapshot.revision) throw new AdminOperationError('INVALID_INPUT', '请求参数无效');
@@ -71,9 +71,11 @@ export class PlaygroundJobManager {
       if (signal.aborted || !job.listeners.has(deliver)) return;
       const terminal = snapshot.status !== 'pending';
       if (terminal) unsubscribe();
-      if (snapshot.revision <= last) return;
-      last = snapshot.revision;
-      try { Promise.resolve(listener(snapshot)).catch(unsubscribe); } catch { unsubscribe(); }
+      if (snapshot.revision > last) {
+        last = snapshot.revision;
+        try { Promise.resolve(listener(snapshot)).catch(unsubscribe); } catch { unsubscribe(); }
+      }
+      if (terminal) onComplete?.();
     };
     if (!signal.aborted) {
       job.listeners.add(deliver);

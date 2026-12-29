@@ -132,7 +132,7 @@ export function DebugRecords() {
                     disabled={action.busy}
                     onClick={() =>
                       void action.run(
-                        (options) => api.updateOperationsSettings({ proxyDebugTraceEnabled: false }, options),
+                        (options) => api.settings.save({ proxyDebugTraceEnabled: false }, options),
                         ['settings', 'usage'],
                         '已停止记录',
                       )

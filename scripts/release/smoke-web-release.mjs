@@ -5,7 +5,7 @@ import { assertBuiltWebVersion } from './web-release.mjs';
 export async function verifyServedWebRelease(origin, webDir, version) {
   const index = readFileSync(join(webDir, 'index.html'), 'utf8');
   assertBuiltWebVersion(index, version);
-  for (const route of ['/', '/sites', '/accounts?segment=tokens', '/settings/notify']) {
+  for (const route of ['/', '/sites', '/accounts?segment=tokens', '/settings/notify', '/settings/import-export', '/playground', '/monitor']) {
     const page = await fetch(new URL(route, origin), { signal: AbortSignal.timeout(2000) });
     if (!page.ok || await page.text() !== index) throw new Error(`${route} does not serve the packaged web entry`);
   }

@@ -79,7 +79,7 @@ describe('root response compression', () => {
         nested.get('/api/nested/json', async () => jsonBody);
       });
     });
-    for (const path of ['/monitor-proxy/ldoh', '/monitor-proxy-extra', '/api/test/proxy', '/api/test/chat/stream']) {
+    for (const path of ['/monitor-proxy/ldoh', '/monitor-proxy-extra']) {
       app.get(path, async () => jsonBody);
     }
     app.get('/events', async (_request, reply) => reply.type('text/event-stream').send(Readable.from(textBody)));
@@ -213,7 +213,7 @@ describe('root response compression', () => {
     expect(response.headers.etag).toBe('W/"original"');
   });
 
-  it.each(['/monitor-proxy/ldoh', '/monitor-proxy-extra', '/api/test/proxy', '/api/test/chat/stream'])('does not encode forwarding entry %s', async (url) => {
+  it.each(['/monitor-proxy/ldoh', '/monitor-proxy-extra'])('does not encode forwarding entry %s', async (url) => {
     const response = await app.inject({ url, headers: acceptedHeaders });
     expect(response.headers['content-encoding']).toBeUndefined();
     expect(response.rawPayload).toEqual(jsonBytes);

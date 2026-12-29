@@ -72,7 +72,7 @@ it('恢复作业退订只停读。重连按版本补发唯一终态，不重跑�
   try {
     jobs.subscribe({ jobId, afterRevision: 1 }, reader.signal, events);
     expect(events).not.toHaveBeenCalled();
-    pending.respond(Response.json({ id: 'private-result' }));
+    pending.respond(Response.json({ id: 'private-result', choices: [{ finish_reason: 'stop' }] }));
     await expect(terminal.promise).resolves.toMatchObject({ jobId, revision: 2, status: 'succeeded' });
     expect(interval).not.toHaveBeenCalled();
   } finally { interval.mockRestore(); }
@@ -80,7 +80,7 @@ it('恢复作业退订只停读。重连按版本补发唯一终态，不重跑�
   expect(disconnected).toHaveBeenCalledTimes(1);
   expect(getEventListeners(reader.signal, 'abort')).toHaveLength(0);
   const last = jobs.read({ jobId });
-  expect(last.result).toEqual({ id: 'private-result' });
+  expect(last.result).toEqual({ id: 'private-result', choices: [{ finish_reason: 'stop' }] });
   expect(playgroundSnapshotSchema.parse(last.snapshot)).toEqual(last.snapshot);
   expect(JSON.stringify(events.mock.calls)).not.toMatch(/private-|ownerToken/);
   expect(JSON.stringify(last)).not.toContain(ownership.ownerToken);
@@ -229,9 +229,36 @@ it('身份切换中断等待写入的前台流和订阅，临时作业仍可在�
   vi.mocked(auth.adminSessionSignal).mockReturnValue(new AbortController().signal);
   const terminal = deferred<unknown>();
   jobs.subscribe({ jobId, afterRevision: 1 }, reader.signal, terminal.resolve);
-  pending.respond(Response.json({ id: 'result' }));
+  pending.respond(Response.json({ id: 'result', choices: [{ finish_reason: 'stop' }] }));
   await expect(terminal.promise).resolves.toMatchObject({ status: 'succeeded' });
   expect(observer).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['/v1/responses', { status: 'queued', id: 'pending' }],
+  ['/v1/responses', { status: 'in_progress', output: [] }],
+  ['/v1/responses', { status: 'cancelled' }],
+  ['/v1/chat/completions', { choices: [{ finish_reason: null }] }],
+  ['/v1/messages', { type: 'message', stop_reason: null }],
+  ['/v1beta/models/demo:generateContent', { candidates: [{ content: {} }] }],
+] as const)('非流式 %s 未确认生成完成时保留原回执，不标记成功或重发', async (path, result) => {
+  fetchMock.mockResolvedValueOnce(Response.json(result));
+  const { snapshot: { jobId } } = jobs.start({ path });
+  const done = deferred<unknown>();
+  jobs.subscribe({ jobId, afterRevision: 1 }, new AbortController().signal, done.resolve);
+  await expect(done.promise).resolves.toMatchObject({ jobId, status: 'incomplete' });
+  expect(jobs.read({ jobId }).result).toEqual(result);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['/v1/responses', { status: 'completed' }],
+  ['/v1/responses/compact', { object: 'response.compaction', output: [] }],
+  ['/v1beta/models/demo:countTokens', { totalTokens: 12 }],
+  ['/v1/videos', { id: 'video-1', status: 'queued' }],
+] as const)('非流式 %s 按原操作确认，不要求额外生成事件', async (path, result) => {
+  fetchMock.mockResolvedValueOnce(Response.json(result));
+  await expect(runForegroundPlayground({ path }, new AbortController().signal)).resolves.toEqual({ status: 'succeeded', result });
 });
 
 it('请求流式输出却收到 JSON 时，仍须有明确终态', async () => {
@@ -241,6 +268,23 @@ it('请求流式输出却收到 JSON 时，仍须有明确终态', async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: 'stop' }] }));
   await expect(send()).resolves.toMatchObject({ status: 'succeeded' });
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it.each(['error', ' '])('Messages 整包回退时不能用 %j 确认完成', async (stop_reason) => {
+  fetchMock.mockResolvedValueOnce(Response.json({ type: 'message', stop_reason }));
+  await expect(runForegroundPlayground({ path: '/v1/messages', stream: true }, new AbortController().signal))
+    .rejects.toMatchObject({ statusCode: 502 });
+});
+
+it('整包拆流要确认每个不同候选的结束原因', async () => {
+  const send = () => runForegroundPlayground({ ...request, stream: true, jsonBody: { n: 2 } }, new AbortController().signal);
+  const first = { index: 0, finish_reason: 'stop' };
+  for (const other of [first, { index: 1, finish_reason: 'unknown' }]) {
+    fetchMock.mockResolvedValueOnce(Response.json({ choices: [first, other] }));
+    await expect(send()).rejects.toMatchObject({ statusCode: 502 });
+  }
+  fetchMock.mockResolvedValueOnce(Response.json({ choices: [{ index: 1, finish_reason: 'length' }, first] }));
+  await expect(send()).resolves.toMatchObject({ status: 'succeeded' });
 });
 
 it.each([
@@ -389,7 +433,7 @@ it.each([true, false])('文件下载只返回完整内容，释放读取锁和�
 it('旧路径、混用身份、非白名单和附加凭据在回环前拒绝', () => {
   for (const input of [
     { ...request, downstreamKeyId: 1, forcedChannelId: 1 }, { ...request, token: 'private-token' },
-    { path: '/api/settings/runtime' }, { path: '/gemini/v1/models/../../../api/settings/runtime' },
+    { path: '/api/trpc/settings.read' }, { path: '/gemini/v1/models/../../../api/trpc/settings.read' },
     { path: '/v1beta/models/fixture:generateContent?%6bey=private' },
     { path: '/v1/files', method: 'DELETE', requestKind: 'json' },
   ]) expect(() => jobs.start(input)).toThrow(expect.objectContaining({ statusCode: 400 }));

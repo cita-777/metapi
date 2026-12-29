@@ -136,8 +136,8 @@
     "targetHash": "0e2023939576493b5f04e53ed7633f397c9e3d4083dc3aa01fa3bc287b2da042"
   },
   "docs/configuration.md": {
-    "sourceHash": "df62f9f36eb98152babfee8531f30ffaa674a233a458373e0cd4ffde8a75f1c0",
-    "targetHash": "a2514614f0a8cca8c7339e99bdd5aad6cbac70d7274ccc3395bacc60ae5e264c"
+    "sourceHash": "04e8332da1b0c2d79816fa61745f80a0bded2d911ad07a9b214732bf0c76f63a",
+    "targetHash": "0385192e5cb0e8b8b853eb01a7367b40c77009f6e3d9cba7a63d4f8d05994400"
   },
   "docs/deployment.md": {
     "sourceHash": "874c9151ec97d0f332d500b9b1ba7c4e7914b853e89a5364f85c7b94ae8546e9",
@@ -156,16 +156,16 @@
     "targetHash": "33a227ac1d5f404b132a622779e22ed7768f0b8c745f378cb7ea51db1ef71913"
   },
   "docs/management-api.md": {
-    "sourceHash": "2b634eb15da7ced3f14fe05de866363715bac2b7785a672be9e040971cb7ecdb",
-    "targetHash": "abc05f47e6a1aad46a4bcc2fb9c819977b6e37bf186a4b7903703d23bff70ce0"
+    "sourceHash": "0a63a8b9b8b4b7876d33ea5265de3799dd9bd6700fc3fbf7637d3bb2f4424fe3",
+    "targetHash": "92bbcd8fcac0289f62915346dfff297002602da01275a57d527e59df432548ee"
   },
   "docs/oauth.md": {
     "sourceHash": "d9172a85786912fc44aca380eff751897930c519dc376eb9c0612522a6716fc2",
     "targetHash": "a2d2f05ee024f377f8cc74ce4274f75cb588214b4ec5c5838075ee134d441a55"
   },
   "docs/operations.md": {
-    "sourceHash": "f5c7db1202ac6b89206e21f5783a028a488a46668fc0b5954de2d727222b0eee",
-    "targetHash": "1a94f188a853022971abed56860efefb48bf39ec7a779a30119fcf1ecb21fce3"
+    "sourceHash": "09f93248e1f573d84e30ff42a1abc75109351885982f4f96fd2c9ff6798ced6a",
+    "targetHash": "0bf9b905010d22260ffb7b2981ea254a59c83b567c0738aa603b8172b0b3fc34"
   },
   "docs/project-structure.md": {
     "sourceHash": "56d01bda21a0d7c5adf32d5c39062597330526981dabd69129855f5f9cb22f7a",

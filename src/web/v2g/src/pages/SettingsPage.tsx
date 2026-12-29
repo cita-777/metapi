@@ -193,7 +193,7 @@ function PendingSettings({ fields }: { fields: string[] }) {
         size="sm"
         variant="secondary"
         disabled={action.busy}
-        onClick={() => void action.run(api.applyRuntimeSettings)}
+        onClick={() => void action.run(api.settings.applyPending)}
       >
         重新应用
       </Button>

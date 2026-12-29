@@ -1,4 +1,4 @@
-import { backupExportSchema, backupImportSchema, backupWebdavSchema, emptyCommandSchema } from '../../shared/adminOperations.js';
+import { backupExportSchema, backupImportSchema, backupWebdavSchema, webdavTransferSchema } from '../../shared/adminOperations.js';
 import { AdminOperationError, guardAdminOperation, parseAdminInput } from './adminOperationGuard.js';
 import {
   BackupImportError, BackupWebdavConfigError, exportBackup, exportBackupToWebdav, getBackupWebdavConfig, importBackup,
@@ -55,14 +55,14 @@ export async function saveAdminWebdav(input: unknown) {
 }
 
 export async function exportAdminWebdav(input: unknown) {
-  const { type } = parseAdminInput(backupExportSchema, input);
+  const target = parseAdminInput(webdavTransferSchema, input);
   return guardAdminOperation('WebDAV 导出失败', async () => {
-    const { exportType, syncedAt, stateSaved } = await exportBackupToWebdav(type);
+    const { exportType, syncedAt, stateSaved } = await exportBackupToWebdav(target);
     return { exportType, syncedAt, stateSaved };
   });
 }
 
 export async function importAdminWebdav(input: unknown) {
-  parseAdminInput(emptyCommandSchema, input);
-  return importSections(importBackupFromWebdav);
+  const target = parseAdminInput(webdavTransferSchema, input);
+  return importSections(() => importBackupFromWebdav(target));
 }

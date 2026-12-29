@@ -78,7 +78,7 @@ function MasterSwitch({ settings }: { settings: RuntimeSettingsView }) {
         disabled={action.busy}
         onCheckedChange={(notifyEnabled) =>
           void action.run(
-            (options) => api.updateOperationsSettings({ notifyEnabled }, options),
+            (options) => api.settings.save({ notifyEnabled }, options),
             ['settings'],
             notifyEnabled ? '已开启自动发送' : '已关闭自动发送',
           )
@@ -127,7 +127,7 @@ function ChannelCard({
           disabled={action.busy}
           onCheckedChange={(next) =>
             void action.run(
-              (options) => api.updateOperationsSettings({ [channel.enabled]: next }, options),
+              (options) => api.settings.save({ [channel.enabled]: next }, options),
               ['settings'],
               next ? `已启用 ${channel.title}` : `已停用 ${channel.title}`,
             )

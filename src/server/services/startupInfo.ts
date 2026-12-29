@@ -22,7 +22,7 @@ export function buildStartupEndpoints(input: StartupSummaryInput): StartupEndpoi
   const displayHost = resolveDisplayHost(input.host);
   const baseUrl = `http://${displayHost}:${input.port}`;
 
-  const adminApiExample = `${baseUrl}/api/trpc/dashboard.summary`;
+  const adminApiExample = `${baseUrl}/api/sites`;
   const proxyApiExample = `${baseUrl}/v1/chat/completions`;
 
   return {

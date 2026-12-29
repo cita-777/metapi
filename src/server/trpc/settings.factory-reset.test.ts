@@ -1,11 +1,11 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { withConfig } from '../../test-fixtures/withConfig.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 
-type DbModule = typeof import('../../db/index.js');
-type ConfigModule = typeof import('../../config.js');
+type DbModule = typeof import('../db/index.js');
+type ConfigModule = typeof import('../config.js');
 
 describe('settings factory reset api', () => {
   let app: FastifyInstance;
@@ -15,12 +15,12 @@ describe('settings factory reset api', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const configModule = await import('../../config.js');
-    const settingsRoutesModule = await import('./settings.js');
+    const configModule = await import('../config.js');
+    const { registerAdminRpc } = await import('./index.js');
 
     config = configModule.config;
 
-    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -55,9 +55,9 @@ describe('settings factory reset api', () => {
     await db.insert(schema.analyticsProjectionCheckpoints).values(checkpoint).run();
     await db.insert(schema.proxyLogs).values({ status: 'success' }).run();
     try {
-      const response = await app.inject({ method: 'POST', url: '/api/settings/maintenance/factory-reset' });
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/settings.maintain', payload: { action: 'factory-reset', confirmed: true } });
       expect(response.statusCode).toBe(409);
-      expect(response.json()).toMatchObject({ success: false, message: expect.stringContaining('重试') });
+      expect(response.json().error.data).toMatchObject({ code: 'CONFLICT' });
       expect(await db.select().from(schema.analyticsProjectionCheckpoints).get()).toMatchObject(checkpoint);
       expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(1);
     } finally {
@@ -70,7 +70,7 @@ describe('settings factory reset api', () => {
     await db.run(sql`CREATE TRIGGER block_reset BEFORE INSERT ON settings
       WHEN new.key = 'db_type' BEGIN SELECT RAISE(ABORT, 'private-driver-detail'); END`);
     try {
-      const response = await app.inject({ method: 'POST', url: '/api/settings/maintenance/factory-reset' });
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/settings.maintain', payload: { action: 'factory-reset', confirmed: true } });
       expect(response.statusCode).toBe(500);
       expect(response.body).not.toMatch(/before-reset-token|private-driver-detail|INSERT INTO/i);
       expect(await db.select().from(schema.settings).all()).toEqual([{ key: 'workspace_name', value: '"before"' }]);
@@ -164,11 +164,11 @@ describe('settings factory reset api', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/maintenance/factory-reset',
+      url: '/api/trpc/settings.maintain', payload: { action: 'factory-reset', confirmed: true },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ success: true });
+    expect(response.json().result.data).toEqual({ action: 'factory-reset' });
     expect(config.authToken).toBe('before-reset-token');
     expect(config.dbType).toBe('sqlite');
     expect(config.dbUrl).toBe('');

@@ -12,7 +12,7 @@ export const enumLabels = {
   usageSource: { upstream: '上游用量', 'self-log': '站点日志', unknown: '未知' },
   eventLevel: { info: '信息', warning: '警告', error: '错误' },
   eventType: { checkin: '签到', balance: '余额', proxy: '代理请求', status: '状态', token: '令牌', maintenance: '维护', site_notice: '站点公告', 'site-announcements-sync': '公告同步' },
-  jobStatus: { pending: '待处理', running: '运行中', succeeded: '已完成', failed: '失败', cancelled: '已取消' },
+  jobStatus: { pending: '待处理', running: '运行中', succeeded: '已完成', incomplete: '未完成', failed: '失败', cancelled: '已取消', expired: '已过期' },
   updateState: { idle: '待命', checking: '正在检查更新', downloading: '正在下载更新', staging: '正在准备新版本', switching: '正在切换版本', restarting: '正在重启', healthy: '运行正常', failed: '更新任务失败', rolled_back: '已回滚版本', unsupported: '不支持应用内更新' },
   verificationState: { verified: '已验证', unverified: '未验证', not_applicable: '不适用' },
   databaseDialect: { sqlite: 'SQLite', mysql: 'MySQL', postgres: 'PostgreSQL' },

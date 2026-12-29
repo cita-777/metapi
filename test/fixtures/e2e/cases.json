@@ -30,19 +30,19 @@
     },
     {
       "id": "database-runtime-read",
-      "title": "GET /api/settings/database/runtime returns 200",
+      "title": "GET /api/trpc/database.state returns 200",
       "tags": ["migration", "smoke"],
       "method": "GET",
-      "path": "/api/settings/database/runtime",
+      "path": "/api/trpc/database.state",
       "auth": "admin",
       "expect": { "status": 200 }
     },
     {
       "id": "backup-config-read",
-      "title": "GET /api/settings/backup/webdav returns 200",
+      "title": "GET /api/trpc/backup.webdav returns 200",
       "tags": ["backup", "smoke"],
       "method": "GET",
-      "path": "/api/settings/backup/webdav",
+      "path": "/api/trpc/backup.webdav",
       "auth": "admin",
       "expect": { "status": 200 }
     },

@@ -76,7 +76,7 @@ async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise
     return reply(200, { generatedAt: 'now', sites: [], ...result, accounts });
   }
   if (method === 'POST' && (path === '/api/accounts' || /^\/api\/oauth\/(?:providers|connections)\/[^/]+\/sessions$/.test(path))) return reply(201, result);
-  return reply(200, dataRpc || /^\/api\/trpc\/(sites|accounts|oauth|checkin)\./.test(path) ? { result: { data: result } } : result);
+  return reply(200, path.startsWith('/api/trpc/') ? { result: { data: result } } : result);
 }
 
 /** 指定状态码的 JSON 响应，例如 `reply(409, { message: '连接已被修改' })`。 */

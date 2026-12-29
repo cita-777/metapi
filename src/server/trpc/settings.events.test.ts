@@ -1,12 +1,12 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { withConfig } from '../../test-fixtures/withConfig.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
+import { resetRequestRateLimitStore } from '../middleware/requestRateLimit.js';
 
-type DbModule = typeof import('../../db/index.js');
-type ConfigModule = typeof import('../../config.js');
+type DbModule = typeof import('../db/index.js');
+type ConfigModule = typeof import('../config.js');
 
 describe('settings and auth events', () => {
   let app: FastifyInstance;
@@ -16,13 +16,12 @@ describe('settings and auth events', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const configModule = await import('../../config.js');
-    const settingsRoutesModule = await import('./settings.js');
-    const authRoutesModule = await import('./auth.js');
+    const configModule = await import('../config.js');
+    const { registerAdminRpc } = await import('./index.js');
 
     config = configModule.config;
 
-    app = await createRouteApp(settingsRoutesModule.settingsRoutes, authRoutesModule.authRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -77,53 +76,28 @@ describe('settings and auth events', () => {
     });
   });
 
-  it('keeps the legacy runtime fields and the persisted management view in sync across partial edits', async () => {
-    const originalWorkspace = config.workspaceName;
-    const originalTimeout = config.proxyFirstByteTimeoutSec;
-    try {
-      const legacy = await app.inject({
-        method: 'PUT', url: '/api/settings/runtime', payload: { proxyFirstByteTimeoutSec: 18 },
-      });
-      expect(legacy.statusCode, legacy.body).toBe(200);
-      expect(legacy.json()).toMatchObject({ success: true, proxyFirstByteTimeoutSec: 18 });
-      const management = await app.inject({
-        method: 'PUT', url: '/api/settings/runtime?view=management', payload: { workspaceName: 'Shared workspace' },
-      });
-      expect(management.json()).toMatchObject({ success: true, persistedFields: ['workspaceName'] });
-      const reread = await app.inject({ url: '/api/settings/runtime' });
-      const settings = { workspaceName: 'Shared workspace', proxyFirstByteTimeoutSec: 18 };
-      expect(reread.json()).toMatchObject({ ...settings, effectiveValues: settings, persistedValues: settings });
-    } finally {
-      config.workspaceName = originalWorkspace;
-      config.proxyFirstByteTimeoutSec = originalTimeout;
-    }
-  });
+  const read = async () => (await app.inject('/api/trpc/settings.read')).json().result.data;
 
-  it('preserves empty management secrets and clears explicitly emptied legacy secrets', async () => {
-    const previousPassword = config.smtpPass;
-    try {
-      const write = (view: string, payload: Record<string, unknown>) => app.inject({
-        method: 'PUT', url: '/api/settings/runtime' + view, payload,
-      });
-      const legacy = await write('', { smtpPass: 'fixture-password' });
-      expect(legacy.statusCode, legacy.body).toBe(200);
-      const masked = legacy.json().smtpPassMasked;
-      expect(masked).toBeTruthy();
-      expect(legacy.body).not.toContain('fixture-password');
-      const unchanged = await write('?view=management', { smtpPass: '' });
-      expect(unchanged.json().smtpPassMasked).toBe(masked);
-      const cleared = await write('', { smtpPass: '' });
-      expect(cleared.json()).toMatchObject({ success: true, smtpPassMasked: '', persistedValues: { smtpPassMasked: '' } });
-      expect((await write('', { proxyToken: '' })).statusCode).toBe(400);
-    } finally {
-      config.smtpPass = previousPassword;
-    }
+  it('局部保存保留旧值，只按明确要求清除秘密项', async () => {
+    const save = (payload: object) => app.inject({ method: 'POST', url: '/api/trpc/settings.save', payload });
+    withConfig({ smtpPass: '' });
+    const first = await save({ smtpPass: 'fixture-password', proxyFirstByteTimeoutSec: 18 });
+    expect(first.statusCode).toBe(200);
+    expect(first.body).not.toContain('fixture-password');
+    const masked = (await read()).smtpPassMasked;
+    expect(masked).toContain('****');
+    expect((await save({ smtpPass: '', workspaceName: 'Shared workspace' })).json().result.data.persistedFields)
+      .toEqual(['workspaceName']);
+    expect(await read()).toMatchObject({ smtpPassMasked: masked, workspaceName: 'Shared workspace', proxyFirstByteTimeoutSec: 18 });
+    expect((await save({ clearSecrets: ['smtpPass'] })).statusCode).toBe(200);
+    expect((await read()).smtpPassMasked).toBe('');
+    expect(config.smtpPass).toBe('');
   });
 
   it('appends event when runtime settings are updated', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         proxyToken: 'sk-new-proxy-token-456',
         checkinCron: '5 9 * * *',
@@ -145,8 +119,8 @@ describe('settings and auth events', () => {
 
   it('persists and returns checkin interval mode from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         checkinScheduleMode: 'interval',
         checkinIntervalHours: 8,
@@ -155,7 +129,7 @@ describe('settings and auth events', () => {
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { checkinScheduleMode?: string; checkinIntervalHours?: number };
+    const updated = await read() as { checkinScheduleMode?: string; checkinIntervalHours?: number };
     expect(updated.checkinScheduleMode).toBe('interval');
     expect(updated.checkinIntervalHours).toBe(8);
 
@@ -167,8 +141,8 @@ describe('settings and auth events', () => {
 
   it('persists codex upstream websocket and session lease settings from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         codexUpstreamWebsocketEnabled: true,
         proxySessionChannelConcurrencyLimit: 6,
@@ -177,7 +151,7 @@ describe('settings and auth events', () => {
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as {
+    const updated = await read() as {
       codexUpstreamWebsocketEnabled?: boolean;
       proxySessionChannelConcurrencyLimit?: number;
       proxySessionChannelQueueWaitMs?: number;
@@ -199,8 +173,8 @@ describe('settings and auth events', () => {
 
   it('persists proxy debug runtime settings from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         proxyDebugTraceEnabled: true,
         proxyDebugCaptureHeaders: true,
@@ -215,7 +189,7 @@ describe('settings and auth events', () => {
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as {
+    const updated = await read() as {
       proxyDebugTraceEnabled?: boolean;
       proxyDebugCaptureHeaders?: boolean;
       proxyDebugCaptureBodies?: boolean;
@@ -260,8 +234,8 @@ describe('settings and auth events', () => {
 
   it('persists payload rules and returns the normalized runtime value', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         payloadRules: {
           override: [
@@ -285,7 +259,7 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const payload = response.json() as {
+    const payload = await read() as {
       payloadRules?: {
         default?: unknown[];
         defaultRaw?: unknown[];
@@ -327,8 +301,8 @@ describe('settings and auth events', () => {
 
   it('rejects invalid payload raw rules with a clear message', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         payloadRules: {
           'override-raw': [
@@ -344,10 +318,7 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: 'Payload 规则 override-raw 第 1 条的 response_format 不是合法 JSON',
-    });
+    expect(response.json().error.data.reason).toBe('INVALID_INPUT');
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'payload_rules')).get();
     expect(saved).toBeFalsy();
@@ -357,7 +328,7 @@ describe('settings and auth events', () => {
     withConfig({ trustedProxies: [] });
     const response = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
       remoteAddress: '10.0.0.8',
       headers: {
         'x-forwarded-for': '203.0.113.5, 10.0.0.8',
@@ -365,7 +336,7 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { currentAdminIp?: string; serverTimeZone?: string };
+    const body = response.json().result.data as { currentAdminIp?: string; serverTimeZone?: string };
     expect(body.currentAdminIp).toBe('10.0.0.8');
     expect(typeof body.serverTimeZone).toBe('string');
     expect((body.serverTimeZone || '').length).toBeGreaterThan(0);
@@ -376,7 +347,7 @@ describe('settings and auth events', () => {
     try {
       const response = await app.inject({
         method: 'GET',
-        url: '/api/settings/runtime',
+        url: '/api/trpc/settings.read',
         remoteAddress: '10.0.0.8',
         headers: {
           'x-forwarded-for': '203.0.113.5, 10.0.0.8',
@@ -384,7 +355,7 @@ describe('settings and auth events', () => {
       });
 
       expect(response.statusCode).toBe(200);
-      const body = response.json() as { currentAdminIp?: string };
+      const body = response.json().result.data as { currentAdminIp?: string };
       expect(body.currentAdminIp).toBe('203.0.113.5');
     } finally {
       withConfig({ trustedProxies: [] });
@@ -393,22 +364,22 @@ describe('settings and auth events', () => {
 
   it('rejects proxy token that does not start with sk-', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         proxyToken: 'new-proxy-token-456',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('sk-');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('rejects invalid bark url when bark channel is enabled', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         barkEnabled: true,
         barkUrl: 'juricek.chen@gmail.com',
@@ -416,14 +387,14 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('Bark URL');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('rejects invalid webhook url when webhook channel is enabled', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         webhookEnabled: true,
         webhookUrl: 'not-a-url',
@@ -431,29 +402,29 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('Webhook URL');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('rejects non-boolean webhookEnabled payloads instead of coercing them', async () => {
     withConfig({ webhookEnabled: false });
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         webhookEnabled: 'false',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('Webhook 开关');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
     expect(config.webhookEnabled).toBe(false);
   });
 
   it('rejects telegram config when bot token is missing but telegram is enabled', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         telegramEnabled: true,
         telegramChatId: '-1001234567890',
@@ -462,14 +433,14 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('Telegram Bot Token');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('rejects telegram config when chat id is missing but telegram is enabled', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         telegramEnabled: true,
         telegramBotToken: '123456:telegram-token',
@@ -478,66 +449,66 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('Telegram Chat ID');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('persists and returns telegram api base url from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         telegramApiBaseUrl: 'https://tg-proxy.example.com/custom/',
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { telegramApiBaseUrl?: string };
+    const updated = await read() as { telegramApiBaseUrl?: string };
     expect(updated.telegramApiBaseUrl).toBe('https://tg-proxy.example.com/custom');
-    expect((config as any).telegramApiBaseUrl).toBe('https://tg-proxy.example.com/custom');
+    expect(config.telegramApiBaseUrl).toBe('https://tg-proxy.example.com/custom');
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'telegram_api_base_url')).get();
     expect(saved?.value).toBe(JSON.stringify('https://tg-proxy.example.com/custom'));
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { telegramApiBaseUrl?: string };
+    const runtime = getResponse.json().result.data as { telegramApiBaseUrl?: string };
     expect(runtime.telegramApiBaseUrl).toBe('https://tg-proxy.example.com/custom');
   });
 
   it('persists and returns telegram message thread id from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         telegramMessageThreadId: '77',
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { telegramMessageThreadId?: string };
+    const updated = await read() as { telegramMessageThreadId?: string };
     expect(updated.telegramMessageThreadId).toBe('77');
-    expect((config as any).telegramMessageThreadId).toBe('77');
+    expect(config.telegramMessageThreadId).toBe('77');
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'telegram_message_thread_id')).get();
     expect(saved?.value).toBe(JSON.stringify('77'));
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { telegramMessageThreadId?: string };
+    const runtime = getResponse.json().result.data as { telegramMessageThreadId?: string };
     expect(runtime.telegramMessageThreadId).toBe('77');
   });
 
   it('rejects invalid telegram api base url when telegram is enabled', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         telegramEnabled: true,
         telegramBotToken: '123456:telegram-token',
@@ -547,61 +518,61 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('Telegram API Base URL');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('persists and returns telegram use system proxy from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         telegramUseSystemProxy: true,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { telegramUseSystemProxy?: boolean };
+    const updated = await read() as { telegramUseSystemProxy?: boolean };
     expect(updated.telegramUseSystemProxy).toBe(true);
-    expect((config as any).telegramUseSystemProxy).toBe(true);
+    expect(config.telegramUseSystemProxy).toBe(true);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'telegram_use_system_proxy')).get();
     expect(saved?.value).toBe(JSON.stringify(true));
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { telegramUseSystemProxy?: boolean };
+    const runtime = getResponse.json().result.data as { telegramUseSystemProxy?: boolean };
     expect(runtime.telegramUseSystemProxy).toBe(true);
   });
 
   it('rejects non-boolean telegram use system proxy payloads instead of coercing them', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         telegramUseSystemProxy: 'false',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('Telegram 使用系统代理');
-    expect((config as any).telegramUseSystemProxy).toBe(false);
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(config.telegramUseSystemProxy).toBe(false);
   });
 
   it('persists and returns routing fallback unit cost from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         routingFallbackUnitCost: 0.25,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { routingFallbackUnitCost?: number };
+    const updated = await read() as { routingFallbackUnitCost?: number };
     expect(updated.routingFallbackUnitCost).toBe(0.25);
     expect(config.routingFallbackUnitCost).toBe(0.25);
 
@@ -611,36 +582,36 @@ describe('settings and auth events', () => {
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { routingFallbackUnitCost?: number };
+    const runtime = getResponse.json().result.data as { routingFallbackUnitCost?: number };
     expect(runtime.routingFallbackUnitCost).toBe(0.25);
   });
 
   it('persists and returns token router failure cooldown cap from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         tokenRouterFailureCooldownMaxSec: 2 * 24 * 60 * 60,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { tokenRouterFailureCooldownMaxSec?: number };
+    const updated = await read() as { tokenRouterFailureCooldownMaxSec?: number };
     expect(updated.tokenRouterFailureCooldownMaxSec).toBe(2 * 24 * 60 * 60);
-    expect((config as any).tokenRouterFailureCooldownMaxSec).toBe(2 * 24 * 60 * 60);
+    expect(config.tokenRouterFailureCooldownMaxSec).toBe(2 * 24 * 60 * 60);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'token_router_failure_cooldown_max_sec')).get();
     expect(saved?.value).toBe(JSON.stringify(2 * 24 * 60 * 60));
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { tokenRouterFailureCooldownMaxSec?: number };
+    const runtime = getResponse.json().result.data as { tokenRouterFailureCooldownMaxSec?: number };
     expect(runtime.tokenRouterFailureCooldownMaxSec).toBe(2 * 24 * 60 * 60);
   });
 
@@ -648,17 +619,17 @@ describe('settings and auth events', () => {
     const ninetyDaysSec = 90 * 24 * 60 * 60;
     const thirtyDaysSec = 30 * 24 * 60 * 60;
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         tokenRouterFailureCooldownMaxSec: ninetyDaysSec,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { tokenRouterFailureCooldownMaxSec?: number };
+    const updated = await read() as { tokenRouterFailureCooldownMaxSec?: number };
     expect(updated.tokenRouterFailureCooldownMaxSec).toBe(thirtyDaysSec);
-    expect((config as any).tokenRouterFailureCooldownMaxSec).toBe(thirtyDaysSec);
+    expect(config.tokenRouterFailureCooldownMaxSec).toBe(thirtyDaysSec);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'token_router_failure_cooldown_max_sec')).get();
     expect(saved?.value).toBe(JSON.stringify(thirtyDaysSec));
@@ -666,68 +637,68 @@ describe('settings and auth events', () => {
 
   it('persists and returns first-byte timeout from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         proxyFirstByteTimeoutSec: 7,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { proxyFirstByteTimeoutSec?: number };
+    const updated = await read() as { proxyFirstByteTimeoutSec?: number };
     expect(updated.proxyFirstByteTimeoutSec).toBe(7);
-    expect((config as any).proxyFirstByteTimeoutSec).toBe(7);
+    expect(config.proxyFirstByteTimeoutSec).toBe(7);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'proxy_first_byte_timeout_sec')).get();
     expect(saved?.value).toBe(JSON.stringify(7));
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { proxyFirstByteTimeoutSec?: number };
+    const runtime = getResponse.json().result.data as { proxyFirstByteTimeoutSec?: number };
     expect(runtime.proxyFirstByteTimeoutSec).toBe(7);
   });
 
   it('persists and returns disable cross protocol fallback from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         disableCrossProtocolFallback: true,
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { disableCrossProtocolFallback?: boolean };
+    const updated = await read() as { disableCrossProtocolFallback?: boolean };
     expect(updated.disableCrossProtocolFallback).toBe(true);
-    expect((config as any).disableCrossProtocolFallback).toBe(true);
+    expect(config.disableCrossProtocolFallback).toBe(true);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'disable_cross_protocol_fallback')).get();
     expect(saved?.value).toBe(JSON.stringify(true));
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
 
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { disableCrossProtocolFallback?: boolean };
+    const runtime = getResponse.json().result.data as { disableCrossProtocolFallback?: boolean };
     expect(runtime.disableCrossProtocolFallback).toBe(true);
   });
 
   it('persists and returns system proxy url from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         systemProxyUrl: 'http://127.0.0.1:7890',
       },
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as { systemProxyUrl?: string };
+    const updated = await read() as { systemProxyUrl?: string };
     expect(updated.systemProxyUrl).toBe('http://127.0.0.1:7890');
     expect(config.systemProxyUrl).toBe('http://127.0.0.1:7890');
 
@@ -737,17 +708,17 @@ describe('settings and auth events', () => {
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as { systemProxyUrl?: string };
+    const runtime = getResponse.json().result.data as { systemProxyUrl?: string };
     expect(runtime.systemProxyUrl).toBe('http://127.0.0.1:7890');
   });
 
   it('splits proxy error keywords on newlines and commas when saving runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         proxyErrorKeywords: 'quota exceeded\nbad gateway,too many requests',
         proxyEmptyContentFailEnabled: true,
@@ -755,7 +726,7 @@ describe('settings and auth events', () => {
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as {
+    const updated = await read() as {
       proxyErrorKeywords?: string[];
       proxyEmptyContentFailEnabled?: boolean;
     };
@@ -783,10 +754,10 @@ describe('settings and auth events', () => {
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as {
+    const runtime = getResponse.json().result.data as {
       proxyErrorKeywords?: string[];
       proxyEmptyContentFailEnabled?: boolean;
     };
@@ -800,8 +771,8 @@ describe('settings and auth events', () => {
 
   it('persists global model and brand filters as JSON arrays', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         globalAllowedModels: ['model-alpha', ' model-beta ', 'model-alpha', 'model-gamma'],
         globalBlockedBrands: ['Codex', ' Codex ', 'Gemini'],
@@ -809,7 +780,7 @@ describe('settings and auth events', () => {
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as {
+    const updated = await read() as {
       globalAllowedModels?: string[];
       globalBlockedBrands?: string[];
     };
@@ -826,8 +797,8 @@ describe('settings and auth events', () => {
 
   it('persists and returns log cleanup settings from runtime settings', async () => {
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         logCleanupCron: '15 4 * * *',
         logCleanupUsageLogsEnabled: true,
@@ -837,7 +808,7 @@ describe('settings and auth events', () => {
     });
 
     expect(updateResponse.statusCode).toBe(200);
-    const updated = updateResponse.json() as {
+    const updated = await read() as {
       logCleanupCron?: string;
       logCleanupUsageLogsEnabled?: boolean;
       logCleanupProgramLogsEnabled?: boolean;
@@ -861,10 +832,10 @@ describe('settings and auth events', () => {
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/runtime',
+      url: '/api/trpc/settings.read',
     });
     expect(getResponse.statusCode).toBe(200);
-    const runtime = getResponse.json() as {
+    const runtime = getResponse.json().result.data as {
       logCleanupCron?: string;
       logCleanupUsageLogsEnabled?: boolean;
       logCleanupProgramLogsEnabled?: boolean;
@@ -878,24 +849,24 @@ describe('settings and auth events', () => {
 
   it('rejects invalid log cleanup cron and retention days', async () => {
     const invalidCronResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         logCleanupCron: 'invalid cron',
       },
     });
     expect(invalidCronResponse.statusCode).toBe(400);
-    expect((invalidCronResponse.json() as { message?: string }).message).toContain('日志清理 Cron');
+    expect(invalidCronResponse.json().error.data.code).toBe('BAD_REQUEST');
 
     const invalidRetentionResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         logCleanupRetentionDays: 0,
       },
     });
     expect(invalidRetentionResponse.statusCode).toBe(400);
-    expect((invalidRetentionResponse.json() as { message?: string }).message).toContain('保留天数');
+    expect(invalidRetentionResponse.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('invalidates cached site proxy resolution when system proxy url changes', async () => {
@@ -906,11 +877,11 @@ describe('settings and auth events', () => {
       useSystemProxy: true,
     }).run();
 
-    const { resolveSiteProxyUrlByRequestUrl } = await import('../../services/siteProxy.js');
+    const { resolveSiteProxyUrlByRequestUrl } = await import('../services/siteProxy.js');
 
     const firstUpdate = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         systemProxyUrl: 'http://127.0.0.1:7890',
       },
@@ -919,8 +890,8 @@ describe('settings and auth events', () => {
     expect(await resolveSiteProxyUrlByRequestUrl('https://proxy-site.example.com/v1/chat/completions')).toBe('http://127.0.0.1:7890');
 
     const secondUpdate = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       payload: {
         systemProxyUrl: 'http://127.0.0.1:7891',
       },
@@ -931,8 +902,8 @@ describe('settings and auth events', () => {
 
   it('rejects allowlist update that does not include current request IP', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       remoteAddress: '198.51.100.10',
       payload: {
         adminIpAllowlist: ['198.51.100.11'],
@@ -940,9 +911,8 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('白名单');
-    expect(body.message).toContain('198.51.100.10');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'admin_ip_allowlist')).get();
     expect(saved).toBeFalsy();
@@ -950,8 +920,8 @@ describe('settings and auth events', () => {
 
   it('allows allowlist update when current request IP is included', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       remoteAddress: '198.51.100.10',
       payload: {
         adminIpAllowlist: ['198.51.100.10', '198.51.100.11'],
@@ -959,7 +929,7 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { adminIpAllowlist?: string[] };
+    const body = await read() as { adminIpAllowlist?: string[] };
     expect(body.adminIpAllowlist).toEqual(['198.51.100.10', '198.51.100.11']);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'admin_ip_allowlist')).get();
@@ -968,8 +938,8 @@ describe('settings and auth events', () => {
 
   it('allows allowlist update when current request IP is covered by a CIDR range', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       remoteAddress: '198.51.100.10',
       payload: {
         adminIpAllowlist: ['198.51.100.0/24'],
@@ -977,7 +947,7 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { adminIpAllowlist?: string[] };
+    const body = await read() as { adminIpAllowlist?: string[] };
     expect(body.adminIpAllowlist).toEqual(['198.51.100.0/24']);
 
     const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'admin_ip_allowlist')).get();
@@ -986,8 +956,8 @@ describe('settings and auth events', () => {
 
   it('rejects allowlist update when current request IP is outside the CIDR range', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       remoteAddress: '198.51.100.10',
       payload: {
         adminIpAllowlist: ['198.51.101.0/24'],
@@ -995,15 +965,14 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('白名单');
-    expect(body.message).toContain('198.51.100.10');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('rejects allowlist update when it contains malformed CIDR entries', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/runtime',
+      method: 'POST',
+      url: '/api/trpc/settings.save',
       remoteAddress: '198.51.100.10',
       payload: {
         adminIpAllowlist: ['198.51.100.0/99'],
@@ -1011,15 +980,14 @@ describe('settings and auth events', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { message?: string };
-    expect(body.message).toContain('IP 白名单');
-    expect(body.message).toContain('198.51.100.0/99');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
+    expect(response.body).not.toMatch(/198\.51\.100|fixture-password|stack/);
   });
 
   it('appends event when admin auth token changes', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/auth/change',
+      url: '/api/trpc/credentials.rotate',
       payload: {
         oldToken: 'old-admin-token-123',
         newToken: 'new-admin-token-456',
@@ -1041,7 +1009,7 @@ describe('settings and auth events', () => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const response = await app.inject({
         method: 'POST',
-        url: '/api/settings/auth/change',
+        url: '/api/trpc/credentials.rotate',
         remoteAddress: '198.51.100.12',
         payload: {
           oldToken: config.authToken,
@@ -1054,7 +1022,7 @@ describe('settings and auth events', () => {
 
     const limited = await app.inject({
       method: 'POST',
-      url: '/api/settings/auth/change',
+      url: '/api/trpc/credentials.rotate',
       remoteAddress: '198.51.100.12',
       payload: {
         oldToken: config.authToken,
@@ -1063,8 +1031,8 @@ describe('settings and auth events', () => {
     });
 
     expect(limited.statusCode).toBe(429);
-    expect(limited.json()).toMatchObject({
-      success: false,
+    expect(limited.json().error).toMatchObject({
+      data: { code: 'TOO_MANY_REQUESTS' },
       message: '请求过于频繁，请稍后再试',
     });
   });

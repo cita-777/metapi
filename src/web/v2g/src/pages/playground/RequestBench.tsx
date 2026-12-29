@@ -142,7 +142,7 @@ export const RequestBench = memo(function RequestBench({
     download.current = controller;
     setDownloading(true);
     try {
-      const file = await api.getProxyTestFileContentDataUrl(id, currentAccess, {
+      const file = await api.playground.file(id, currentAccess, {
         signal: controller.signal,
       });
       const link = document.createElement('a');
@@ -527,9 +527,9 @@ export const RequestBench = memo(function RequestBench({
               </Button>
             ))}
             <span className="ml-auto" />
-            {execution.running && (
+            {(execution.running || execution.canCancel) && (
               <Button size="sm" variant="ghost" onClick={() => void execution.stop()}>
-                停止
+                {execution.canCancel ? '取消任务' : execution.request ? '停止' : '停止查看'}
               </Button>
             )}
             {output !== null && (

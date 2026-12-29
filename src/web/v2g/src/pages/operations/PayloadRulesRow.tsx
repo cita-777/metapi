@@ -149,7 +149,7 @@ function PayloadRulesEditor({
     if (!value.success) return;
     const payloadRules = printRules(value.value) ? value.value : null;
     const result = await action.run(
-      (options) => api.updateOperationsSettings({ payloadRules }, options),
+      (options) => api.settings.save({ payloadRules }, options),
       ['settings'],
       '规则已保存',
     );

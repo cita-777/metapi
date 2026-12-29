@@ -14,6 +14,7 @@ export const enumTranslations: Record<string, string> = {
   '代理请求': 'Proxy requests',
   '公告同步': 'Announcement sync',
   '运行中': 'Running',
+  '未完成': 'Incomplete',
   '正在重启': 'Restarting',
   '运行正常': 'Healthy',
   '不支持应用内更新': 'In-app updates unavailable',

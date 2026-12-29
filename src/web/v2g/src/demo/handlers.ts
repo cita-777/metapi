@@ -1,6 +1,7 @@
 import { keyHandlers } from './keyHandlers';
 import { checkinLogOperation } from '../../../../shared/checkinAdminContracts.js';
 import { accountIdSchema } from '../../../../shared/accountOperations.js';
+import { oauthSessionNotFoundMessage } from '../../../../shared/oauthRecovery.js';
 import { adminAccountSchemas } from '../../../../shared/adminAccountSchemas.js';
 import * as data from '../../../../shared/adminDataContract.js';
 import { scopeSchema, siteStatsQuerySchema } from '../../../../shared/adminOverviewContract.js';
@@ -84,20 +85,20 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
   };
   return [
     // 任意非空令牌都视为演示会话，响应不回显输入内容。
-    http.get(at('/api/settings/auth/info'), ({ request }) => {
+    http.get(at('/api/trpc/credentials.info'), ({ request }) => {
       const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
       return token
-        ? HttpResponse.json({ masked: 'demo****' })
+        ? HttpResponse.json({ result: { data: { masked: 'demo****' } } })
         : HttpResponse.json({ message: '缺少演示会话' }, { status: 401 });
     }),
-    http.get(at('/api/settings/workspace'), () => HttpResponse.json({ workspaceName: settings.workspaceName })),
-    http.get(at('/api/settings/runtime'), () => HttpResponse.json(settings)),
+    http.get(at('/api/trpc/settings.workspace'), () => HttpResponse.json({ result: { data: { workspaceName: settings.workspaceName } } })),
+    http.get(at('/api/trpc/settings.read'), () => HttpResponse.json({ result: { data: settings } })),
 
-    http.get(at('/api/settings/database/runtime'), () => HttpResponse.json(databaseState)),
-    http.get(at('/api/settings/backup/webdav'), () => HttpResponse.json(webdavState(clock))),
-    http.get(at('/api/update-center/status'), () => HttpResponse.json(updateCenterStatus(clock))),
+    http.get(at('/api/trpc/database.state'), () => HttpResponse.json({ result: { data: databaseState } })),
+    http.get(at('/api/trpc/backup.webdav'), () => HttpResponse.json({ result: { data: webdavState(clock) } })),
+    http.get(at('/api/trpc/updates.status'), () => HttpResponse.json({ result: { data: updateCenterStatus(clock) } })),
     http.get(at('/healthz'), () => HttpResponse.json(health)),
-    http.get(at('/api/monitor/config'), () => HttpResponse.json(monitorConfig)),
+    http.get(at('/api/trpc/monitor.settings'), () => HttpResponse.json({ result: { data: monitorConfig } })),
 
     http.get(at('/api/sites'), ({ request }) =>
       paramsOf(request).size ? invalidSiteRequest() : HttpResponse.json(dataset.sites)),
@@ -133,6 +134,13 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
     }),
     http.get(at('/api/oauth/providers'), ({ request }) => paramsOf(request).size
       ? invalidSiteRequest() : HttpResponse.json(adminAccountSchemas.listOAuthProviders.response.parse(oauthProviders))),
+    // 演示不发起外部授权，也就没有可以恢复的会话。
+    http.get(at('/api/oauth/sessions/:sessionId'), ({ request, params }) => {
+      if (paramsOf(request).size || !adminAccountSchemas.getOAuthSession.params.safeParse(params).success) {
+        return invalidSiteRequest();
+      }
+      return HttpResponse.json({ code: 'OAUTH_NOT_FOUND', message: oauthSessionNotFoundMessage }, { status: 404 });
+    }),
     http.get(at('/api/oauth/connections'), ({ request }) => {
       const parsed = adminAccountSchemas.listOAuthConnections.query.safeParse(accountQuery(request));
       if (!parsed.success) return invalidSiteRequest();

@@ -1,4 +1,4 @@
-﻿import { createRouteApp, dataDir, migrateTestDb } from '../../test-fixtures/tempDb.js';
+﻿import { createRouteApp, dataDir, migrateTestDb } from '../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
@@ -6,10 +6,10 @@ import { linkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
-import { createTempDir } from '../../test-fixtures/tempDir.js';
-import { withConfig } from '../../test-fixtures/withConfig.js';
+import { createTempDir } from '../test-fixtures/tempDir.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 
-type DbModule = typeof import('../../db/index.js');
+type DbModule = typeof import('../db/index.js');
 
 describe('settings database migration api', () => {
   let app: FastifyInstance;
@@ -18,9 +18,9 @@ describe('settings database migration api', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const settingsRoutesModule = await import('./settings.js');
+    const { registerAdminRpc } = await import('./index.js');
 
-    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -37,7 +37,7 @@ describe('settings database migration api', () => {
     const targetPath = join(dataDir, 'target-connect.db');
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/database/test-connection',
+      url: '/api/trpc/database.test',
       payload: {
         dialect: 'sqlite',
         connectionString: targetPath,
@@ -45,8 +45,7 @@ describe('settings database migration api', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { success?: boolean; dialect?: string };
-    expect(body.success).toBe(true);
+    const body = response.json().result.data as { dialect?: string };
     expect(body.dialect).toBe('sqlite');
   });
 
@@ -55,11 +54,11 @@ describe('settings database migration api', () => {
     ['postgres', '编码库名', '', ''],
     ['mysql', '编码库名', '', ''],
     ['mysql', 'socket 点路径', socketQuery(`${dataDir}/mysql.sock`), socketQuery(`${dataDir}/./mysql.sock`)],
-  ] as const)('%s 两个迁移入口都在读取快照和打开目标前拒绝覆盖当前库（%s）', async (dialect, _, source, target) => {
+  ] as const)('%s 迁移过程和服务都在读取快照和打开目标前拒绝覆盖当前库（%s）', async (dialect, _, source, target) => {
     await expectSelfMigrationRejected(dialect, source, target);
   });
 
-  it.runIf(process.platform === 'linux')('两个迁移入口都拒绝通过 MySQL socket 的硬链接覆盖当前库', async () => {
+  it.runIf(process.platform === 'linux')('迁移过程和服务都拒绝通过 MySQL socket 的硬链接覆盖当前库', async () => {
     const dir = createTempDir('metapi-sock-');
     const socket = join(dir, 'source.sock');
     const alias = join(dir, 'alias.sock');
@@ -70,18 +69,18 @@ describe('settings database migration api', () => {
   });
 
   async function expectSelfMigrationRejected(dialect: 'postgres' | 'mysql', source: string, target: string) {
-    const { migrateRuntimeDatabase } = await import('../../services/adminDatabaseService.js');
-    const database = await import('../../db/index.js');
-    const bootstrap = await import('../../db/runtimeSchemaBootstrap.js');
+    const { migrateRuntimeDatabase } = await import('../services/adminDatabaseService.js');
+    const database = await import('../db/index.js');
+    const bootstrap = await import('../db/runtimeSchemaBootstrap.js');
     const transaction = vi.fn().mockRejectedValue(new Error('unexpected snapshot'));
     const sourceDb = vi.spyOn(database, 'db', 'get').mockReturnValue({ transaction });
     const create = vi.spyOn(bootstrap, 'createRuntimeSchemaClient').mockRejectedValue(new Error('unexpected connection'));
     withConfig({ dbType: dialect, dbUrl: `${dialect}://app@localhost/metapi${source}` });
     const payload = { dialect, connectionString: `${dialect}://other@localhost/%6Detapi${target}`, overwrite: true };
     try {
-      const response = await app.inject({ method: 'POST', url: '/api/settings/database/migrate', payload });
-      expect(response.statusCode).toBe(400);
-      expect.soft(response.json()).toEqual({ success: false, message: '不能将当前数据库迁移到自身' });
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/database.migrate', payload });
+      expect(response.statusCode).toBe(409);
+      expect.soft(response.json().error).toMatchObject({ message: '不能将当前数据库迁移到自身' });
       await expect.soft(migrateRuntimeDatabase(payload)).rejects.toMatchObject({ statusCode: 409, message: '不能将当前数据库迁移到自身' });
       expect(transaction).not.toHaveBeenCalled();
       expect(create).not.toHaveBeenCalled();
@@ -104,9 +103,9 @@ describe('settings database migration api', () => {
     afterEach(() => { vi.restoreAllMocks(); });
 
     async function mockMigration(active: string, source: Variables = instance, target: Variables = instance, name: string | null = 'metapi') {
-      const database = await import('../../db/index.js');
-      const bootstrap = await import('../../db/runtimeSchemaBootstrap.js');
-      const compatibility = await import('../../services/updateCenterDatabaseCompatibility.js');
+      const database = await import('../db/index.js');
+      const bootstrap = await import('../db/runtimeSchemaBootstrap.js');
+      const compatibility = await import('../services/updateCenterDatabaseCompatibility.js');
       withConfig({ dbType: 'mysql', dbUrl: active });
       const variables = (values: Variables) =>
         Object.entries(values).map(([Variable_name, Value]) => ({ Variable_name, Value }));
@@ -130,11 +129,11 @@ describe('settings database migration api', () => {
       const prepare = vi.spyOn(compatibility, 'prepareUpdateCenterDatabaseAttempt').mockResolvedValue();
       const ddl = vi.spyOn(bootstrap, 'ensureRuntimeDatabaseSchema').mockResolvedValue();
       async function expectRejected(connectionString: string, options: { overwrite?: boolean }, message: string) {
-        const { migrateRuntimeDatabase } = await import('../../services/adminDatabaseService.js');
+        const { migrateRuntimeDatabase } = await import('../services/adminDatabaseService.js');
         const payload = { dialect: 'mysql', connectionString, ...options };
-        const response = await app.inject({ method: 'POST', url: '/api/settings/database/migrate', payload });
-        expect(response.statusCode).toBe(400);
-        expect(response.json()).toEqual({ success: false, message });
+        const response = await app.inject({ method: 'POST', url: '/api/trpc/database.migrate', payload });
+        expect(response.statusCode).toBe(409);
+        expect(response.json().error).toMatchObject({ message });
         await expect(migrateRuntimeDatabase(payload)).rejects.toMatchObject({ statusCode: 409, message });
         expect(select).not.toHaveBeenCalled();
         expect(prepare).not.toHaveBeenCalled();
@@ -171,10 +170,11 @@ describe('settings database migration api', () => {
       const { select, client, prepare, ddl } = await mockMigration(tcp, instance, otherInstance);
       select.mockImplementationOnce(() => { throw new Error('mysql://app:private@localhost/metapi'); });
       const response = await app.inject({
-        method: 'POST', url: '/api/settings/database/migrate', payload: { dialect: 'mysql', connectionString: socket },
+        method: 'POST', url: '/api/trpc/database.migrate', payload: { dialect: 'mysql', connectionString: socket },
       });
-      expect(response.statusCode).toBe(400);
-      expect(response.json()).toEqual({ success: false, message: '读取当前数据库快照失败，已停止迁移' });
+      expect(response.statusCode).toBe(500);
+      expect(response.json().error).toMatchObject({ message: '数据库迁移失败' });
+      expect(response.body).not.toContain('private');
       expect(prepare).not.toHaveBeenCalled();
       expect(ddl).not.toHaveBeenCalled();
       expect(client.begin).not.toHaveBeenCalled();
@@ -193,7 +193,7 @@ describe('settings database migration api', () => {
       address.password = 'private';
       address.searchParams.set('password1', 'private');
       const response = await app.inject({
-        method: 'POST', url: '/api/settings/database/migrate', payload: { dialect: 'mysql', connectionString: address.href, overwrite: true },
+        method: 'POST', url: '/api/trpc/database.migrate', payload: { dialect: 'mysql', connectionString: address.href, overwrite: true },
       });
       expect(response.statusCode).toBe(200);
       expect(response.body).not.toContain('private');
@@ -246,15 +246,17 @@ describe('settings database migration api', () => {
       updatedAt: new Date().toISOString(),
     }).run();
 
-    await db.insert(schema.settings).values({
-      key: 'routing_fallback_unit_cost',
-      value: JSON.stringify(0.25),
-    }).run();
+    await db.insert(schema.settings).values([
+      { key: 'routing_fallback_unit_cost', value: JSON.stringify(0.25) },
+      { key: 'db_type', value: JSON.stringify('sqlite') },
+      { key: 'db_url', value: JSON.stringify('prior.db') },
+      { key: 'db_ssl', value: JSON.stringify(false) },
+    ]).run();
 
     const targetPath = join(dataDir, 'target-migrate.db');
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/database/migrate',
+      url: '/api/trpc/database.migrate',
       payload: {
         dialect: 'sqlite',
         connectionString: targetPath,
@@ -263,8 +265,7 @@ describe('settings database migration api', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { success?: boolean; rows?: Record<string, number> };
-    expect(body.success).toBe(true);
+    const body = response.json().result.data as { rows?: Record<string, number> };
     expect(body.rows?.sites).toBe(1);
     expect(body.rows?.accounts).toBe(1);
     expect(body.rows?.accountTokens).toBe(1);
@@ -288,7 +289,7 @@ describe('settings database migration api', () => {
     const targetPath = join(dataDir, 'target-migrate-invalid.db');
     const response = await app.inject({
       method: 'POST',
-      url: '/api/settings/database/migrate',
+      url: '/api/trpc/database.migrate',
       payload: {
         dialect: 'sqlite',
         connectionString: targetPath,
@@ -297,6 +298,6 @@ describe('settings database migration api', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('覆盖模式');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 });

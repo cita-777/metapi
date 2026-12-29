@@ -6,13 +6,12 @@ import MonitorsPage from './MonitorsPage';
 
 setupPageTests();
 
-const CONFIG = 'GET /api/monitor/config';
-const SAVE = 'PUT /api/monitor/config';
-const SESSION = 'POST /api/monitor/session';
+const CONFIG = 'GET /api/trpc/monitor.settings';
+const SAVE = 'POST /api/trpc/monitor.save';
+const SESSION = 'POST /api/trpc/monitor.session';
 let saved: { ldohCookieConfigured: boolean; ldohCookieMasked: string };
 
 const session = (minutes = 60) => ({
-  success: true,
   expiresAt: new Date(Date.now() + minutes * 60_000).toISOString(),
 });
 
@@ -24,7 +23,7 @@ beforeEach(() => {
       saved = body.ldohCookie
         ? { ldohCookieConfigured: true, ldohCookieMasked: 'newnew****wxyz' }
         : { ldohCookieConfigured: false, ldohCookieMasked: '' };
-      return { success: true, message: body.ldohCookie ? 'LDOH Cookie 已保存' : 'LDOH Cookie 已清空', ...saved };
+      return saved;
     },
     [SESSION]: () => session(),
   });

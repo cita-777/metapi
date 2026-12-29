@@ -19,7 +19,7 @@ function Notice({ role, text, children }: { role: 'alert' | 'status'; text: Reac
 
 /** 经服务端代理打开的 LDOH。要先换到监控会话，会话过期后重新换一次。 */
 export function LdohFrame({ onReload, onUpdateCookie }: { onReload: () => void; onUpdateCookie: () => void }) {
-  const session = useDomainResource([], (signal) => api.initMonitorSession({ signal }));
+  const session = useDomainResource([], (signal) => api.monitor.session({ signal }));
   const [expired, setExpired] = useState(false);
   const [frameState, setFrameState] = useState<'loading' | 'loaded' | 'unavailable'>('loading');
   const [slow, setSlow] = useState(false);

@@ -12,7 +12,7 @@ import { useAdminSession } from './useAdminSession';
 
 setupPageTests();
 
-const INFO = 'GET /api/settings/auth/info';
+const INFO = 'GET /api/trpc/credentials.info';
 
 function App() {
   const auth = useAdminSession();

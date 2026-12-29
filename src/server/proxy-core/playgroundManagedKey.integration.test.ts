@@ -22,7 +22,7 @@ beforeAll(async () => {
   router = await import('../services/tokenRouter.js');
   const auth = await import('../middleware/auth.js');
   const { embeddingsProxyRoute } = await import('../routes/proxy/embeddings.js');
-  const { testRoutes } = await import('../routes/api/test.js');
+  const { registerAdminRpc } = await import('../trpc/index.js');
 
   upstream = Fastify();
   upstream.get('/api/pricing', async () => ({ data: [{ model_name: 'embed-real', quota_type: 0, model_ratio: 1, completion_ratio: 1 }], group_ratio: { default: 1 } }));
@@ -46,7 +46,7 @@ beforeAll(async () => {
   app = Fastify();
   await app.register(async (api) => {
     api.addHook('onRequest', auth.authMiddleware);
-    await api.register(testRoutes);
+    await api.register(registerAdminRpc);
   });
   await app.register(async (proxy) => {
     proxy.addHook('onRequest', auth.proxyAuthMiddleware);
@@ -79,13 +79,13 @@ afterAll(async () => {
 });
 
 const envelope = () => ({ method: 'POST', path: '/v1/embeddings', requestKind: 'json', downstreamKeyId: keyId, jsonBody: { model: 'embed-alias', input: 'integration request' } });
-const request = (payload = envelope()) => app.inject({ method: 'POST', url: '/api/test/proxy', headers: { authorization: 'Bearer local-playground-admin' }, payload });
+const request = (payload = envelope()) => app.inject({ method: 'POST', url: '/api/trpc/playground.run', headers: { authorization: 'Bearer local-playground-admin' }, payload });
 
 describe('操练场真实下游 Key 回环', () => {
   it('一格并发下只鉴权计数一次，以实际模型执行白名单并结算一次费用', async () => {
     const response = await request();
     expect(response.statusCode, response.body).toBe(200);
-    expect(response.json()).toMatchObject({ model: 'embed-real' });
+    expect(response.json().result.data.result).toMatchObject({ model: 'embed-real' });
     expect(calls).toEqual([{ authorization: 'Bearer sk-upstream-owned', model: 'embed-real' }]);
     await vi.waitFor(async () => {
       const key = await database.db.select().from(database.schema.downstreamApiKeys).where(eq(database.schema.downstreamApiKeys.id, keyId)).get();
@@ -105,7 +105,7 @@ describe('操练场真实下游 Key 回环', () => {
     try {
       const response = await request();
       expect(response.statusCode, response.body).toBe(429);
-      expect(response.json()).toMatchObject({ error: { code: 'rejected' } });
+      expect(response.json().error.data).toMatchObject({ code: 'TOO_MANY_REQUESTS', reason: 'RATE_LIMITED' });
       expect(calls).toHaveLength(0);
       expect(await database.db.select().from(database.schema.proxyLogs).all()).toHaveLength(0);
       expect(await database.db.select().from(database.schema.downstreamApiKeys).where(eq(database.schema.downstreamApiKeys.id, keyId)).get()).toMatchObject({ usedRequests: 1, usedCost: 0 });

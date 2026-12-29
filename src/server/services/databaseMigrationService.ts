@@ -315,11 +315,15 @@ function buildInsertSql(dialect: MigrationDialect, statement: InsertStatement): 
   };
 }
 
-async function insertAllRows(client: SqlClient, statements: InsertStatement[]): Promise<void> {
+async function insertAllRows(client: SqlClient, statements: InsertStatement[]) {
+  let settings = 0;
   for (const statement of statements) {
     const { sqlText, params } = buildInsertSql(client.dialect, statement);
     await client.execute(sqlText, params);
+    // 源库的运行库选择不会复制，回执只统计实际写入的设置。
+    if (statement.table === 'settings') settings++;
   }
+  return settings;
 }
 
 export async function bootstrapRuntimeDatabaseSchema(input: Pick<NormalizedDatabaseMigrationInput, 'dialect' | 'connectionString' | 'ssl'>): Promise<void> {
@@ -360,6 +364,7 @@ async function openMigration(input: NormalizedDatabaseMigrationInput) {
 export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Promise<DatabaseMigrationSummary> {
   const normalized = normalizeMigrationInput(input);
   const { snapshot, client } = await openMigration(normalized);
+  let settings: number;
 
   try {
     await ensureTargetState(client, normalized.overwrite);
@@ -377,7 +382,7 @@ export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Pro
       if (normalized.overwrite) {
         await clearTargetData(client);
       }
-      await insertAllRows(client, buildStatements(snapshot));
+      settings = await insertAllRows(client, buildStatements(snapshot));
       if (client.dialect === 'postgres') {
         await advanceRestoredPostgresSequences(migrationTables.map((key) => schema[key]), (statement) => client.execute(statement));
       }
@@ -398,7 +403,7 @@ export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Pro
     timestamp: snapshot.timestamp,
     rows: Object.fromEntries([
       ...migrationTables.map((key) => [key, snapshot.accounts[key]?.length ?? 0]),
-      ['settings', snapshot.preferences.settings.length],
+      ['settings', settings],
     ]) as DatabaseMigrationSummary['rows'],
   };
 }

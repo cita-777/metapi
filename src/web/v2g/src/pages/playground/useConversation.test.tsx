@@ -10,7 +10,7 @@ import {
 } from './useConversation';
 const mocks = vi.hoisted(() => ({ stream: vi.fn(), buffered: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../../../../api', () => ({
-  api: { consumeProxyTestEvents: mocks.stream, proxyTest: mocks.buffered },
+  api: { playground: { stream: mocks.stream, run: mocks.buffered } },
 }));
 vi.mock('../../../../authSession', () => ({
   getAuthSession: () => ({ token: 'test' }),
@@ -147,7 +147,7 @@ it('encodes Anthropic and Gemini natively and keeps missing usage unknown', () =
 });
 
 it('uploads attachments once and replays real file references with conversation history', async () => {
-  mocks.buffered.mockResolvedValue({ id: 'file-metapi-real' });
+  mocks.buffered.mockResolvedValue({ status: 'succeeded', result: { id: 'file-metapi-real' } });
   mocks.stream.mockResolvedValue(undefined);
   await act(() =>
     controller.start(options, 'read this', false, [

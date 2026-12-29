@@ -20,7 +20,6 @@ export const checkinPresets: SiteCheckinPreset[] = [
 export const monitorConfig = { ldohCookieConfigured: false, ldohCookieMasked: '' };
 
 export const databaseState = {
-  success: true,
   active: { dialect: 'sqlite', connection: '/app/data/hub.db', ssl: false },
   saved: null,
   restartRequired: false,
@@ -33,7 +32,7 @@ export function webdavState(clock: DemoClock): z.infer<typeof webdavSchema> {
       enabled: true, fileUrl: 'https://dav.example.invalid/metapi-demo.json', username: 'demo', hasPassword: true,
       passwordMasked: '****', exportType: 'all', autoSyncEnabled: true, autoSyncCron: '0 3 * * *',
     },
-    state: { lastSyncAt: clock.iso(clock.daily(2, 3 * 3_600_000)[0]), lastError: null },
+    state: { lastSyncAt: clock.iso(clock.daily(2, 3 * 3_600_000)[0]), lastError: null, schedulePending: false },
   };
 }
 

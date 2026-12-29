@@ -69,7 +69,7 @@ describe('界面错误提示中文化与英文回退', () => {
   it('不认识的英文错误在中文界面提供可展开的原文，且原文带 translate="no"；英文界面直接显示原文', async () => {
     const raw = 'upstream edge proxy rejected handshake';
     server.on({
-      'GET /api/update-center/status': reply(502, { message: raw }),
+      'GET /api/trpc/updates.status': reply(502, { message: raw }),
     });
 
     const zhView = renderPage(<AboutPage />);
@@ -137,7 +137,7 @@ describe('界面错误提示中文化与英文回退', () => {
       'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [] },
       'GET /api/sites': [],
       'GET /api/trpc/downstreamKeys.list': [],
-      'GET /api/settings/runtime': settings,
+      'GET /api/trpc/settings.read': settings,
       'GET /api/trpc/usage.traces': { items: [], total: 0 },
       'GET /api/trpc/usage.detail': { ...item, billingDetails: null },
     });

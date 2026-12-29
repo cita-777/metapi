@@ -1,10 +1,10 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { withConfig } from '../../test-fixtures/withConfig.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 
-type DbModule = typeof import('../../db/index.js');
+type DbModule = typeof import('../db/index.js');
 
 describe('settings database runtime config api', () => {
   let app: FastifyInstance;
@@ -13,9 +13,9 @@ describe('settings database runtime config api', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const settingsRoutesModule = await import('./settings.js');
+    const { registerAdminRpc } = await import('./index.js');
 
-    app = await createRouteApp(settingsRoutesModule.settingsRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -31,17 +31,15 @@ describe('settings database runtime config api', () => {
   it('gets runtime database config state', async () => {
     const response = await app.inject({
       method: 'GET',
-      url: '/api/settings/database/runtime',
+      url: '/api/trpc/database.state',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      success?: boolean;
+    const body = response.json().result.data as {
       active?: { dialect?: string };
       saved?: unknown;
       restartRequired?: boolean;
     };
-    expect(body.success).toBe(true);
     expect(body.active?.dialect).toBe('sqlite');
     expect(body.saved).toBeNull();
     expect(body.restartRequired).toBe(false);
@@ -49,8 +47,8 @@ describe('settings database runtime config api', () => {
 
   it('saves runtime database config and marks restart required', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/database/runtime',
+      method: 'POST',
+      url: '/api/trpc/database.save',
       payload: {
         dialect: 'postgres',
         connectionString: 'postgres://metapi:secret@127.0.0.1:5432/postgres',
@@ -58,14 +56,13 @@ describe('settings database runtime config api', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      success?: boolean;
+    const body = response.json().result.data as {
       saved?: { dialect?: string; connection?: string };
       restartRequired?: boolean;
     };
-    expect(body.success).toBe(true);
     expect(body.saved?.dialect).toBe('postgres');
-    expect(body.saved?.connection).toContain('***');
+    expect(body.saved?.connection).toBe('postgres://127.0.0.1:5432/postgres');
+    expect(response.body).not.toContain('secret');
     expect(body.restartRequired).toBe(true);
 
     const dbType = await db.select().from(schema.settings).where(eq(schema.settings.key, 'db_type')).get();
@@ -76,8 +73,8 @@ describe('settings database runtime config api', () => {
 
   it('rejects invalid runtime database config payload', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/database/runtime',
+      method: 'POST',
+      url: '/api/trpc/database.save',
       payload: {
         dialect: 'postgres',
         connectionString: 'mysql://root:pass@127.0.0.1:3306/mysql',
@@ -85,15 +82,13 @@ describe('settings database runtime config api', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { success?: boolean; message?: string };
-    expect(body.success).toBe(false);
-    expect(body.message || '').toContain('postgres');
+    expect(response.json().error.data.reason).toBe('INVALID_INPUT');
   });
 
   it('rejects sqlite dialect with network url connection string', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/database/runtime',
+      method: 'POST',
+      url: '/api/trpc/database.save',
       payload: {
         dialect: 'sqlite',
         connectionString: 'postgres://metapi:secret@127.0.0.1:5432/postgres',
@@ -101,15 +96,13 @@ describe('settings database runtime config api', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    const body = response.json() as { success?: boolean; message?: string };
-    expect(body.success).toBe(false);
-    expect(body.message || '').toContain('SQLite');
+    expect(response.json().error.data.reason).toBe('INVALID_INPUT');
   });
 
   it('saves and loads ssl setting correctly', async () => {
     const putResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/database/runtime',
+      method: 'POST',
+      url: '/api/trpc/database.save',
       payload: {
         dialect: 'mysql',
         connectionString: 'mysql://root:pass@tidb.example.com:4000/db',
@@ -118,11 +111,9 @@ describe('settings database runtime config api', () => {
     });
 
     expect(putResponse.statusCode).toBe(200);
-    const putBody = putResponse.json() as {
-      success?: boolean;
+    const putBody = putResponse.json().result.data as {
       saved?: { dialect?: string; ssl?: boolean };
     };
-    expect(putBody.success).toBe(true);
     expect(putBody.saved?.ssl).toBe(true);
 
     const dbSsl = await db.select().from(schema.settings).where(eq(schema.settings.key, 'db_ssl')).get();
@@ -130,20 +121,18 @@ describe('settings database runtime config api', () => {
 
     const getResponse = await app.inject({
       method: 'GET',
-      url: '/api/settings/database/runtime',
+      url: '/api/trpc/database.state',
     });
-    const getBody = getResponse.json() as {
-      success?: boolean;
+    const getBody = getResponse.json().result.data as {
       saved?: { ssl?: boolean };
     };
-    expect(getBody.success).toBe(true);
     expect(getBody.saved?.ssl).toBe(true);
   });
 
   it('defaults ssl to false when not provided', async () => {
     const putResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/database/runtime',
+      method: 'POST',
+      url: '/api/trpc/database.save',
       payload: {
         dialect: 'postgres',
         connectionString: 'postgres://user:pass@db.example.com:5432/mydb',
@@ -151,18 +140,16 @@ describe('settings database runtime config api', () => {
     });
 
     expect(putResponse.statusCode).toBe(200);
-    const putBody = putResponse.json() as {
-      success?: boolean;
+    const putBody = putResponse.json().result.data as {
       saved?: { ssl?: boolean };
     };
-    expect(putBody.success).toBe(true);
     expect(putBody.saved?.ssl).toBe(false);
   });
 
   it('rejects non-boolean ssl payload when saving runtime database config', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/settings/database/runtime',
+      method: 'POST',
+      url: '/api/trpc/database.save',
       payload: {
         dialect: 'postgres',
         connectionString: 'postgres://user:pass@db.example.com:5432/mydb',
@@ -171,16 +158,16 @@ describe('settings database runtime config api', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('SSL 开关');
+    expect(response.json().error.data.code).toBe('BAD_REQUEST');
   });
 
   it('includes ssl in active runtime state', async () => {
     const response = await app.inject({
       method: 'GET',
-      url: '/api/settings/database/runtime',
+      url: '/api/trpc/database.state',
     });
 
-    const body = response.json() as {
+    const body = response.json().result.data as {
       active?: { ssl?: boolean };
     };
     expect(typeof body.active?.ssl).toBe('boolean');

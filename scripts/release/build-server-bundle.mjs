@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -77,6 +77,13 @@ function removeSymlinks(root) {
   }
 }
 
+export function stageServerDependencies(source, target) {
+  // 工作树的 node_modules 可能指向共享目录。只解析顶层链接，避免清理和裁剪写回源目录。
+  cpSync(realpathSync(source), target, { recursive: true });
+  // npm 的 .bin 等便捷链接仅供开发使用，更新器要求整个安装包不含符号链接。
+  removeSymlinks(target);
+}
+
 function removeNativeTestArtifacts(root) {
   if (!existsSync(root)) return;
   for (const path of collectFiles(root)) {
@@ -86,15 +93,16 @@ function removeNativeTestArtifacts(root) {
   }
 }
 
-function removeRuntimeNoise(distRoot) {
-  for (const path of [
-    'desktop',
-    'shared',
-  ]) {
-    rmSync(join(distRoot, path), { recursive: true, force: true });
+// 开发者可能刚在同一工作树构建过演示版或桌面端。服务器包只收录两个运行目录。
+export function stageServerDist(source, target) {
+  for (const name of ['server', 'web']) {
+    cpSync(join(source, name), join(target, name), { recursive: true });
   }
-  if (!existsSync(distRoot)) return;
-  for (const path of collectFiles(distRoot)) {
+  removeSymlinks(target);
+  if (existsSync(join(target, 'web', 'mockServiceWorker.js'))) {
+    throw new Error('Demo frontend found in server bundle. Run npm run build:web.');
+  }
+  for (const path of collectFiles(target)) {
     if (path.endsWith('.d.ts')) rmSync(path, { force: true });
   }
 }
@@ -164,20 +172,14 @@ async function main() {
   mkdirSync(staging, { recursive: true });
 
   try {
-    copyIfPresent(resolve(SCRIPT_ROOT, 'dist'), join(staging, 'dist'));
+    stageServerDist(resolve(SCRIPT_ROOT, 'dist'), join(staging, 'dist'));
     mkdirSync(join(staging, 'scripts/runtime'), { recursive: true });
     for (const file of readdirSync(resolve(SCRIPT_ROOT, 'scripts/runtime')).filter((name) => name.endsWith('.mjs'))) {
       copyIfPresent(resolve(SCRIPT_ROOT, 'scripts/runtime', file), join(staging, 'scripts/runtime', file));
     }
-    removeSymlinks(join(staging, 'dist'));
-    removeRuntimeNoise(join(staging, 'dist'));
     assertBuiltWebVersion(readFileSync(join(staging, 'dist/web/index.html'), 'utf8'), version);
     copyIfPresent(resolve(SCRIPT_ROOT, 'drizzle'), join(staging, 'drizzle'));
-    copyIfPresent(resolve(SCRIPT_ROOT, 'node_modules'), join(staging, 'node_modules'));
-    // npm creates convenience links under node_modules/.bin.  They are not
-    // needed at runtime and are deliberately removed so the updater can
-    // reject every symlink in an untrusted archive.
-    removeSymlinks(join(staging, 'node_modules'));
+    stageServerDependencies(resolve(SCRIPT_ROOT, 'node_modules'), join(staging, 'node_modules'));
     writeFileSync(join(staging, 'package.json'), packageContents);
     copyIfPresent(resolve(SCRIPT_ROOT, 'package-lock.json'), join(staging, 'package-lock.json'));
     await bundleServerEntries(staging);

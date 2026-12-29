@@ -8,8 +8,8 @@ import NotificationsPage from './NotificationsPage';
 
 setupPageTests();
 
-const RUNTIME = 'PUT /api/settings/runtime';
-const TEST = 'POST /api/settings/notify/test';
+const RUNTIME = 'POST /api/trpc/settings.save';
+const TEST = 'POST /api/trpc/settings.testNotification';
 let stored: RuntimeSettingsView;
 
 function serve(change: Partial<RuntimeSettingsView> = {}) {
@@ -21,7 +21,7 @@ function serve(change: Partial<RuntimeSettingsView> = {}) {
     ...change,
   };
   server.on({
-    'GET /api/settings/runtime': () => stored,
+    'GET /api/trpc/settings.read': () => stored,
     [RUNTIME]: ({ body }: { body: Partial<RuntimeSettingsView> & { clearSecrets?: string[]; telegramBotToken?: string } }) => {
       const { clearSecrets = [], telegramBotToken, ...plain } = body;
       stored = {
@@ -30,7 +30,12 @@ function serve(change: Partial<RuntimeSettingsView> = {}) {
         ...(telegramBotToken ? { telegramBotTokenMasked: '1234****wxyz' } : {}),
         ...Object.fromEntries(clearSecrets.map((key) => [`${key}Masked`, ''])),
       };
-      return { success: true };
+      const fields = Object.keys(body).filter(key => key !== 'clearSecrets');
+      fields.push(...clearSecrets);
+      return {
+        success: true, message: '设置已保存', persistedFields: fields,
+        application: { state: 'applied', appliedFields: fields, pendingFields: [], restartRequired: false },
+      };
     },
   });
 }
@@ -114,7 +119,7 @@ describe('通知渠道', () => {
     type('Chat ID', '-1001234');
     fireEvent.click(editor.getByRole('button', { name: '发送测试' }));
     expect(await screen.findByText('已发送，请查收')).toBeTruthy();
-    expect(server.writes()).toEqual(['PUT /api/settings/runtime', 'POST /api/settings/notify/test']);
+    expect(server.writes()).toEqual(['POST /api/trpc/settings.save', 'POST /api/trpc/settings.testNotification']);
     expect(saved()[0]).toEqual({
       telegramBotToken: '123456:ABC',
       telegramChatId: '-1001234',

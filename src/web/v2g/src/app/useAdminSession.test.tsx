@@ -60,7 +60,7 @@ describe('admin session lifecycle', () => {
   it('does not request protected content before login and persists only a verified token', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(Response.json({ masked: 'test****' }));
+      .mockResolvedValue(Response.json({ result: { data: { masked: 'test****' } } }));
     vi.stubGlobal('fetch', fetchMock);
     await mount();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -69,7 +69,7 @@ describe('admin session lifecycle', () => {
       expect(await latest.login(' token-a ')).toBe(true);
     });
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/settings/auth/info');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/credentials.info');
     expect(getAuthToken()).toBe('token-a');
     expect(latest.authInfo?.masked).toBe('test****');
     expect(latest.status).toBe('authenticated');
@@ -109,7 +109,7 @@ describe('admin session lifecycle', () => {
       expect(await latest.login('metapi-demo-session')).toBe(false);
     });
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/settings/auth/info');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/credentials.info');
     expect(getAuthToken()).toBeNull();
     expect(latest.status).toBe('login');
     expect(latest.authInfo).toBeNull();
@@ -133,7 +133,7 @@ describe('admin session lifecycle', () => {
       latest.cancelLogin();
     });
     expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
-    finish(Response.json({ masked: 'old****' }));
+    finish(Response.json({ result: { data: { masked: 'old****' } } }));
     await act(async () => {
       expect(await pending).toBe(false);
     });
@@ -146,7 +146,7 @@ describe('admin session lifecycle', () => {
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new TypeError('offline'))
-      .mockResolvedValueOnce(Response.json({ masked: 'saved****' }));
+      .mockResolvedValueOnce(Response.json({ result: { data: { masked: 'saved****' } } }));
     vi.stubGlobal('fetch', fetchMock);
     await mount();
     expect(latest.status).toBe('error');
@@ -188,7 +188,7 @@ describe('admin session lifecycle', () => {
     persistAuthSession(undefined, 'saved', 1000);
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(Response.json({ masked: 'saved****' }));
+      .mockResolvedValue(Response.json({ result: { data: { masked: 'saved****' } } }));
     vi.stubGlobal('fetch', fetchMock);
     await mount(true);
     expect(fetchMock).toHaveBeenCalledOnce();

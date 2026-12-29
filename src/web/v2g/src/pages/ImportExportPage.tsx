@@ -3,40 +3,58 @@ import { Download } from 'lucide-react';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { Choice, PageHeading } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
-import { importResultSchema, type ImportResult } from '../../../domain/operationsContracts';
+import { ApiError } from '../../../api';
+import type { ImportResult } from '../../../domain/operationsContracts';
 import { isRecord } from '../../../valueHelpers';
-import { BACKUP_SCOPES, isBackupScope, type BackupScope } from './backup/backupPreview';
+import { BACKUP_SCOPES, isBackupScope, type BackupScope, type RestoreBackup } from './backup/backupPreview';
 import { ImportOutcome } from './backup/ImportOutcome';
 import { ImportPanel } from './backup/ImportPanel';
 import { WebdavCard } from './backup/WebdavCard';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { downloadOperationsJson } from './operations/OperationsUi';
-import { api, useBackup, useOperationsAction } from './operations/useOperations';
+import { api, operationsDomains, useBackup, useOperationsAction } from './operations/useOperations';
 
 export default function ImportExportPage() {
   const resource = useBackup();
   // undefined 是还没有导入过，null 是没有收到结果。
   const [outcome, setOutcome] = useState<ImportResult | null | undefined>(undefined);
-  /** 返回这份备份是否已经全部写入。 */
-  const finishImport = (response: unknown) => {
-    const parsed = importResultSchema.safeParse(response);
-    setOutcome(parsed.success ? parsed.data : null);
-    return parsed.success && (parsed.data.success || parsed.data.allImported === true);
+  // 两个入口都会覆盖当前数据。共享同一次提交，切换来源也不能在等待回执时再写一次。
+  const restore = useOperationsAction();
+  const submit: RestoreBackup = async (source) => {
+    if (restore.busy) return false;
+    setOutcome(undefined);
+    let rejected = false;
+    const result = await restore.run(async options => {
+      try {
+        return await ('webdav' in source
+          ? api.backup.importWebdav(source.webdav, options)
+          : api.backup.import(source.data, options));
+      } catch (error) {
+        // 校验失败和网盘目标变更都会在导入前返回。其他异常无法排除已提交。
+        rejected = error instanceof ApiError && (error.status === 400 || ('webdav' in source && error.status === 409));
+        throw error;
+      }
+    }, operationsDomains, '');
+    if (rejected) return false;
+    setOutcome(result ?? null);
+    return !result || result.committedSections.length > 0;
   };
   return (
     <div className="space-y-5">
       <PageHeading title="导入与导出" />
-      {outcome !== undefined && <ImportOutcome result={outcome} />}
+      {outcome !== undefined
+        ? <ImportOutcome result={outcome} />
+        : <ResourceFeedback error={restore.error} />}
       <div className="grid gap-5 lg:grid-cols-2">
         <ExportPanel />
-        <ImportPanel onResult={finishImport} />
+        <ImportPanel restore={submit} restoring={restore.busy} />
       </div>
       <ResourceFeedback
         loading={resource.loading}
         error={resource.error}
         retry={() => void resource.reload()}
       />
-      {resource.data && <WebdavCard webdav={resource.data} onResult={finishImport} />}
+      {resource.data && <WebdavCard webdav={resource.data} restore={submit} restoring={restore.busy} />}
     </div>
   );
 }
@@ -45,7 +63,7 @@ function ExportPanel() {
   const action = useOperationsAction();
   const [scope, setScope] = useState<BackupScope>('all');
   const download = async () => {
-    const response = await action.run((options) => api.exportBackup(scope, options), [], '');
+    const response = await action.run((options) => api.backup.export(scope, options), [], '');
     if (isRecord(response) && 'timestamp' in response)
       downloadOperationsJson(`metapi-${scope}-${new Date().toISOString().slice(0, 10)}`, response);
   };

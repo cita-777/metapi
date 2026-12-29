@@ -167,7 +167,7 @@ export function SettingRow({
             id={noteId}
             role={error ? 'alert' : undefined}
             className={cn(
-              'mt-0.5 text-xs leading-relaxed text-pretty',
+              'mt-0.5 text-xs leading-relaxed text-pretty wrap-anywhere',
               error ? 'font-medium text-[var(--cb-down)]' : 'cb-faint',
             )}
           >

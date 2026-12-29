@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { assertBuiltWebVersion } from './web-release.mjs';
 
@@ -9,6 +10,8 @@ import {
   normalizeArch,
   normalizeVersion,
   parseArgs,
+  stageServerDist,
+  stageServerDependencies,
 } from './build-server-bundle.mjs';
 
 describe('server release bundle builder', () => {
@@ -62,10 +65,50 @@ describe('server release bundle builder', () => {
     }
   });
 
-  it('keeps the published bundle focused on server runtime files', () => {
+  it('先构建演示版再打服务器包时只带正式网页和服务端', () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'metapi-dist-'));
+    try {
+      const source = resolve(dir, 'dist');
+      const target = resolve(dir, 'staged');
+      for (const file of ['desktop/main.js', 'web-demo/mockServiceWorker.js', 'web/index.html',
+        'server/index.js', 'server/index.d.ts', 'shared/extra.js', 'old-web/index.html']) {
+        mkdirSync(resolve(source, file, '..'), { recursive: true });
+        writeFileSync(resolve(source, file), file);
+      }
+      stageServerDist(source, target);
+      expect(readdirSync(target).sort()).toEqual(['server', 'web']);
+      expect(readdirSync(resolve(target, 'server'))).toEqual(['index.js']);
+      expect(readFileSync(resolve(target, 'web/index.html'), 'utf8')).toBe('web/index.html');
+      writeFileSync(resolve(source, 'web/mockServiceWorker.js'), '');
+      expect(() => stageServerDist(source, resolve(dir, 'mixed'))).toThrow(/Demo frontend/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('工作树复用依赖目录时只清理包内链接，保留原工作树的工具', () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'metapi-staged-deps-'));
+    try {
+      const shared = resolve(dir, 'shared');
+      const worktree = resolve(dir, 'node_modules');
+      const staged = resolve(dir, 'staged');
+      mkdirSync(resolve(shared, 'module'), { recursive: true });
+      writeFileSync(resolve(shared, 'module/index.js'), 'ok');
+      symlinkSync(resolve(shared, 'module'), resolve(shared, 'shortcut'), 'junction');
+      symlinkSync(shared, worktree, 'junction');
+
+      stageServerDependencies(worktree, staged);
+      expect(readFileSync(resolve(worktree, 'shortcut/index.js'), 'utf8')).toBe('ok');
+      expect(readdirSync(staged)).toEqual(['module']);
+      writeFileSync(resolve(staged, 'module/index.js'), 'staged');
+      expect(readFileSync(resolve(shared, 'module/index.js'), 'utf8')).toBe('ok');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rebuilds native dependencies without test extensions', () => {
     const builderSource = readFileSync(new URL('./build-server-bundle.mjs', import.meta.url), 'utf8');
-    expect(builderSource).toContain("'desktop'");
-    expect(builderSource).toContain("path.endsWith('.d.ts')");
     expect(builderSource).toContain("['rebuild', 'better-sqlite3'");
     expect(builderSource).toContain("test_extension.node");
   });

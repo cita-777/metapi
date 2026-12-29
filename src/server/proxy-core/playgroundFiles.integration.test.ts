@@ -24,7 +24,7 @@ beforeAll(async () => {
   app = Fastify();
   await app.register(async (api) => {
     api.addHook('onRequest', auth.authMiddleware);
-    await api.register((await import('../routes/api/test.js')).testRoutes);
+    await api.register((await import('../trpc/index.js')).registerAdminRpc);
   });
   await app.register(async (proxy) => {
     proxy.addHook('onRequest', auth.proxyAuthMiddleware);
@@ -41,7 +41,7 @@ it('uploads and downloads binary content under the selected key and denies a dif
   const content = Buffer.from([0, 255, 10, 13, 128, 42]);
   const uploaded = await app.inject({
     method: 'POST',
-    url: '/api/test/proxy',
+    url: '/api/trpc/playground.run',
     headers: { authorization: 'Bearer files-admin' },
     payload: {
       method: 'POST',
@@ -60,11 +60,12 @@ it('uploads and downloads binary content under the selected key and denies a dif
     },
   });
   expect(uploaded.statusCode, uploaded.body).toBe(200);
-  const fileId = uploaded.json<{ id: string }>().id;
+  const fileId = uploaded.json().result.data.result.id;
+  expect(fileId).toBeTruthy();
   const download = (keyId: number) =>
     app.inject({
       method: 'POST',
-      url: '/api/test/proxy',
+      url: '/api/trpc/playground.run',
       headers: { authorization: 'Bearer files-admin' },
       payload: {
         method: 'GET',
@@ -75,7 +76,7 @@ it('uploads and downloads binary content under the selected key and denies a dif
     });
   const result = await download(ids[0]);
   expect(result.statusCode, result.body).toBe(200);
-  expect(result.json()).toMatchObject({
+  expect(result.json().result.data.result).toMatchObject({
     mimeType: 'application/pdf',
     data: `data:application/pdf;base64,${content.toString('base64')}`,
   });

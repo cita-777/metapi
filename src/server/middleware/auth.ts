@@ -9,7 +9,7 @@ import { getCurrentRequestLifecycle, throwIfRequestTerminated } from '../proxy-c
 import { createRateLimitCheck } from './requestRateLimit.js';
 import { getRequestClientIp, isIpAllowed } from './clientIp.js';
 
-export { extractClientIp, findInvalidIpAllowlistEntries, getRequestClientIp, isIpAllowed } from './clientIp.js';
+export { extractClientIp, findInvalidIpAllowlistEntries, isIpAllowed } from './clientIp.js';
 
 const checkAdminFailures = createRateLimitCheck({ bucket: 'admin-auth', max: 60, windowMs: 60_000 });
 const checkProxyFailures = createRateLimitCheck({ bucket: 'proxy-auth', max: 120, windowMs: 60_000 });

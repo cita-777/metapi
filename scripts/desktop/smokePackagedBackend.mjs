@@ -72,6 +72,18 @@ export async function smokePackagedBackend(target) {
         if (healthStatus.version !== expectedVersion) throw new Error('Packaged runtime version does not match package.json');
         const response = await fetch(`http://127.0.0.1:${port}/api/sites`, { headers: { Authorization: 'Bearer local-package-smoke' }, signal: AbortSignal.timeout(1000) });
         if (response.status !== 200 || !adminAccountSchemas.listSites.response.safeParse(await response.json()).success) throw new Error('Packaged database API failed');
+        const origin = 'http://127.0.0.1:' + port;
+        const desktop = await fetch(origin + '/api/desktop/health', { signal: AbortSignal.timeout(1000) });
+        if (!desktop.ok || (await desktop.json()).ok !== true) throw new Error('Packaged desktop health check failed');
+        const workspace = origin + '/api/trpc/settings.workspace';
+        const anonymous = await fetch(workspace, { signal: AbortSignal.timeout(1000) });
+        if (anonymous.status !== 401) throw new Error('Packaged management API must require authentication');
+        const settings = await fetch(workspace, {
+          headers: { Authorization: 'Bearer local-package-smoke' }, signal: AbortSignal.timeout(1000),
+        });
+        if (!settings.ok || typeof (await settings.json()).result?.data?.workspaceName !== 'string') {
+          throw new Error('Packaged management RPC failed');
+        }
         await verifyServedWebRelease(`http://127.0.0.1:${port}`, webDir, expectedVersion);
         return;
       }

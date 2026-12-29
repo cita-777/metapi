@@ -6,6 +6,8 @@ import type { OAuthServices } from './oauth.js';
 import type { RouteHandlers } from './routes.js';
 import { AdminDataError } from '../services/adminDataSupport.js';
 import type { AdminDataServices } from './data.js';
+import type { PlaygroundServices } from './playground.js';
+import type { OperationServices } from './operations.js';
 import { initTRPC } from '@trpc/server';
 import { ZodError } from 'zod';
 import { httpStatusErrorMessage } from '../../shared/httpStatusErrorMessage.js';
@@ -21,6 +23,8 @@ export interface AdminContext {
   checkin: CheckinServices;
   oauth: OAuthServices;
   data: AdminDataServices;
+  operations: OperationServices;
+  playground: PlaygroundServices;
   requestId: string;
   routes: RouteHandlers;
   clientIp: string;
@@ -34,9 +38,9 @@ export interface AdminContext {
   readRouteDefaults(): Promise<RouteDefaults>;
 }
 
-// 只接受服务已归类、完全由本地文案组成的诊断。
+// 仅服务端已分类的本地提示可以跨过错误边界。
 export class AdminDiagnostic extends Error {
-  constructor(message: string, readonly reason?: string) { super(message); }
+  constructor(message: string, readonly reason?: string, readonly retryAfterSec?: number) { super(message); }
 }
 
 export const trpc = initTRPC.context<AdminContext>().create({
@@ -51,7 +55,11 @@ export const trpc = initTRPC.context<AdminContext>().create({
     return {
       code: shape.code,
       message: domain?.message ?? httpStatusErrorMessage(httpStatus),
-      data: { code, httpStatus, details, reason: domain instanceof AdminDataError ? domain.code : domain?.reason },
+      data: {
+        code, httpStatus, details,
+        reason: domain instanceof AdminDataError ? domain.code : domain?.reason,
+        retryAfterSec: domain instanceof AdminDiagnostic ? domain.retryAfterSec : undefined,
+      },
     };
   },
 });
