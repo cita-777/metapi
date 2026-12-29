@@ -91,52 +91,59 @@ function ConnectionLine({
         data-state={lamp}
         className="cb-lamp h-4 w-1.5 shrink-0 rounded-full"
       />
-      <div className="min-w-0 flex-1">
-        <button
-          type="button"
-          data-line-main
-          data-record="connection"
-          aria-current={open || undefined}
-          data-dim={dim}
-          aria-label={`${account.displayName}，${statusText}`}
-          onClick={onOpen}
-          className="block w-full"
-        >
-          <span
-            translate={label === account.displayName ? 'no' : undefined}
-            title={details}
-            className="block truncate font-medium"
+      {/* 只让中间的内容换行，选择框、状态灯和菜单始终留在两侧。 */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+        <div className={cn('min-w-0 grow', hasBalanceDetails ? 'basis-36' : 'basis-14')}>
+          <button
+            type="button"
+            data-line-main
+            data-record="connection"
+            aria-current={open || undefined}
+            data-dim={dim}
+            aria-label={`${account.displayName}，${statusText}`}
+            onClick={onOpen}
+            className="block w-full"
           >
-            {label}
-          </span>
-          {problem && !failure && account.site.status === 'active' && (
             <span
-              translate="no"
-              title={problem}
-              className={cn(
-                'block text-xs',
-                account.hasModelKey === false ? 'whitespace-normal wrap-anywhere' : 'truncate',
-                lamp === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]',
-              )}
+              translate={label === account.displayName ? 'no' : undefined}
+              title={details}
+              className="block truncate font-medium"
             >
-              {shortReason(problem)}
+              {label}
             </span>
-          )}
-          {hasBalanceDetails && (
-            <span className="cb-faint flex flex-wrap gap-x-3 text-xs wrap-anywhere">
-              {account.balanceConversion && <BalanceConversionNote conversion={account.balanceConversion} />}
-              {account.balanceUsed != null && <span>累计消费 <Money value={account.balanceUsed} /></span>}
-            </span>
-          )}
-        </button>
-        {failure && <RowFailure failure={failure} />}
+            {problem && !failure && account.site.status === 'active' && (
+              <span
+                translate="no"
+                title={problem}
+                className={cn(
+                  'block text-xs',
+                  account.hasModelKey === false ? 'whitespace-normal wrap-anywhere' : 'truncate',
+                  lamp === 'error' ? 'text-[var(--cb-down)]' : 'text-[var(--cb-warn)]',
+                )}
+              >
+                {shortReason(problem)}
+              </span>
+            )}
+            {hasBalanceDetails && (
+              <span className="cb-faint flex flex-wrap gap-x-3 text-xs wrap-anywhere">
+                {account.balanceConversion && <BalanceConversionNote conversion={account.balanceConversion} />}
+                {account.balanceUsed != null && (
+                  <span>
+                    累计消费 <Money value={account.balanceUsed} className="inline-block max-w-full whitespace-normal" />
+                  </span>
+                )}
+              </span>
+            )}
+          </button>
+          {failure && <RowFailure failure={failure} />}
+        </div>
+        {repair || <span data-dim={dim} className="max-w-full wrap-anywhere">{models}</span>}
+        {account.balance !== null && (
+          <span data-dim={dim} className="max-w-full text-sm font-semibold">
+            <Money value={account.balance} className="whitespace-normal wrap-anywhere" />
+          </span>
+        )}
       </div>
-      {repair || <span data-dim={dim} className="shrink-0">{models}</span>}
-      {account.balance !== null && (
-        <span data-dim={dim} className="shrink-0 text-sm font-semibold">
-          <Money value={account.balance} />
-        </span>
-      )}
       <span data-quiet className="cb-reveal -mr-1 -ml-1.5 inline-flex">
         <RowMenu name={account.displayName} items={menu} />
       </span>
@@ -240,7 +247,7 @@ export function SiteCard({
               <span translate="no" title={`${t(platformLabel(site.platform))} ${site.url}`} className="truncate">
                 {shortUrl(site.url)}
               </span>
-              <span className="flex shrink-0 items-baseline gap-3">
+              <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 wrap-anywhere">
                 {limits.length > 0 && (
                   <span title={proxied ? (site.hasProxy ? '使用单独的代理' : '使用系统代理') : undefined}>
                     {limits.join('  ')}
@@ -250,7 +257,10 @@ export function SiteCard({
                 {balances.length > 1 && (
                   <span className="font-semibold">
                     <span className="sr-only">余额合计 </span>
-                    <Money value={balances.reduce((sum, account) => sum + (account.balance ?? 0), 0)} />
+                    <Money
+                      value={balances.reduce((sum, account) => sum + (account.balance ?? 0), 0)}
+                      className="whitespace-normal"
+                    />
                   </span>
                 )}
               </span>
