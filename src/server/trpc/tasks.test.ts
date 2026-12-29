@@ -85,6 +85,7 @@ it('读端暂停时合并进度，恢复后窗口截断和最后一个终态均�
   const { appRouter } = await import('./router.js');
   const caller = appRouter.createCaller({
     requestId: 'test', clientIp: '127.0.0.1',
+    routes: (await import('./routeHandlers.js')).routeHandlers,
     readRouteDefaults: async () => ({ preset: 'balanced' }),
     canObserveTasks: () => true,
     subscribeToBackgroundTask: tasks.subscribeToBackgroundTask,

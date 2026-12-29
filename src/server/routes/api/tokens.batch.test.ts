@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 
-describe('PUT /api/channels/batch', () => {
+describe('逐项路由和通道命令', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -44,9 +44,9 @@ describe('PUT /api/channels/batch', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./tokens.js');
+    const routesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -57,145 +57,69 @@ describe('PUT /api/channels/batch', () => {
     await db.delete(schema.sites).run();
   });
 
-  it('returns 400 when updates is missing or empty', async () => {
-    const missingRes = await app.inject({
-      method: 'PUT',
-      url: '/api/channels/batch',
-      payload: {},
-    });
-    expect(missingRes.statusCode).toBe(400);
-    expect(missingRes.json()).toMatchObject({ success: false });
+  const send = (name: string, payload: object) =>
+    app.inject({ method: 'POST', url: '/api/trpc/routes.' + name, payload });
 
-    const emptyRes = await app.inject({
-      method: 'PUT',
-      url: '/api/channels/batch',
-      payload: { updates: [] },
-    });
-    expect(emptyRes.statusCode).toBe(400);
-    expect(emptyRes.json()).toMatchObject({ success: false });
+  it.each([{}, { updates: [] }, { updates: [{ id: '1', priority: 1 }] },
+    { updates: [{ id: 1, priority: null }] }, { updates: [{ id: 1, priority: 1.5 }] },
+    { updates: [{ id: 1, enabled: false, extra: true }] },
+  ])('拒绝无效通道更新 %j', async payload => {
+    expect((await send('updateChannels', payload)).statusCode).toBe(400);
   });
 
-  it('returns 400 when an update item is invalid', async () => {
-    const invalidIdRes = await app.inject({
-      method: 'PUT',
-      url: '/api/channels/batch',
-      payload: {
-        updates: [{ id: '1', priority: 1 }],
-      },
-    });
-    expect(invalidIdRes.statusCode).toBe(400);
-    expect(invalidIdRes.json()).toMatchObject({ success: false });
-
-    const invalidPriorityRes = await app.inject({
-      method: 'PUT',
-      url: '/api/channels/batch',
-      payload: {
-        updates: [{ id: 1, priority: null }],
-      },
-    });
-    expect(invalidPriorityRes.statusCode).toBe(400);
-    expect(invalidPriorityRes.json()).toMatchObject({ success: false });
+  it('批量排序只改确认的通道，重复 ID 保留首个配置，保留权重', async () => {
+    const a = await seedChannel({ priority: 9, weight: 17 });
+    const b = await seedChannel({ priority: 8, weight: 23 });
+    const response = await send('updateChannels', { updates: [
+      { id: a.id, priority: 3 }, { id: b.id, priority: 0 }, { id: a.id, priority: 7 },
+      { id: b.id + 10, priority: 2 },
+    ] });
+    expect(response.json().result.data.result.items).toMatchObject([
+      { id: a.id, write: 'updated' }, { id: b.id, write: 'updated' },
+      { id: b.id + 10, write: 'failed', reason: 'channelNotFound' },
+    ]);
+    const rows = await db.select().from(schema.routeChannels).orderBy(schema.routeChannels.id).all();
+    expect(rows).toMatchObject([
+      { id: a.id, priority: 3, weight: 17, manualOverride: true },
+      { id: b.id, priority: 0, weight: 23, manualOverride: true },
+    ]);
   });
 
-  it('updates priorities in batch, sets manualOverride, and keeps weight unchanged', async () => {
-    const channelA = await seedChannel({ priority: 9, weight: 17, manualOverride: false });
-    const channelB = await seedChannel({ priority: 8, weight: 23, manualOverride: false });
-
-    const res = await app.inject({
-      method: 'PUT',
-      url: '/api/channels/batch',
-      payload: {
-        updates: [
-          { id: channelA.id, priority: 3.8 },
-          { id: channelB.id, priority: -7.2 },
-        ],
-      },
-    });
-
-    expect(res.statusCode).toBe(200);
-    const body = res.json() as {
-      success: boolean;
-      channels: Array<{ id: number; priority: number; weight: number; manualOverride: boolean }>;
-    };
-    expect(body.success).toBe(true);
-    expect(body.channels).toHaveLength(2);
-
-    const returnedA = body.channels.find((channel) => channel.id === channelA.id);
-    const returnedB = body.channels.find((channel) => channel.id === channelB.id);
-    expect(returnedA).toBeDefined();
-    expect(returnedB).toBeDefined();
-    expect(returnedA?.priority).toBe(3);
-    expect(returnedB?.priority).toBe(0);
-    expect(returnedA?.weight).toBe(17);
-    expect(returnedB?.weight).toBe(23);
-    expect(returnedA?.manualOverride).toBe(true);
-    expect(returnedB?.manualOverride).toBe(true);
-
-    const dbA = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelA.id)).get();
-    const dbB = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelB.id)).get();
-    expect(dbA?.priority).toBe(3);
-    expect(dbB?.priority).toBe(0);
-    expect(dbA?.weight).toBe(17);
-    expect(dbB?.weight).toBe(23);
-    expect(dbA?.manualOverride).toBe(true);
-    expect(dbB?.manualOverride).toBe(true);
+  it('拒绝非法或超过 500 个不同 ID 的请求，整批不写入。合法混合批次按输入顺序确认', async () => {
+    const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'a', enabled: true }).returning().get();
+    const other = await db.insert(schema.tokenRoutes).values({ modelPattern: 'b', enabled: false }).returning().get();
+    const ids = Array.from({ length: 501 }, (_, i) => route.id + i);
+    for (const selection of [[], ids, [route.id, '1'], [0], [-1], [2.1], [Number.MAX_SAFE_INTEGER + 1]]) {
+      expect((await send('setEnabled', { ids: selection, enabled: false })).statusCode).toBe(400);
+    }
+    expect((await send('decisions', { routeIds: ids })).statusCode).toBe(400);
+    expect((await send('retrySync', { ids })).statusCode).toBe(400);
+    expect((await send('updateChannels', { updates: ids.map(id => ({ id, enabled: false })) })).statusCode).toBe(400);
+    expect((await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, route.id)).get()).enabled).toBe(true);
+    const response = await send('setEnabled', { ids: [route.id, ...ids.slice(0, 500)], enabled: false });
+    expect(response.json().result.data.result.summary).toMatchObject({ total: 500, updated: 1, unchanged: 1, failed: 498 });
+    expect(response.json().result.data.result.items.slice(0, 3)).toEqual([
+      { id: route.id, write: 'updated', sync: 'notRequired' },
+      { id: other.id, write: 'unchanged', sync: 'notRequired' },
+      { id: route.id + 2, write: 'failed', reason: 'routeNotFound', sync: 'notRequired' },
+    ]);
+    expect((await send('setEnabled', { ids: [route.id], enabled: true })).json().result.data.result.summary.updated).toBe(1);
   });
 
-  it('reports the number of routes actually updated in route batch operations', async () => {
-    const route = await db.insert(schema.tokenRoutes).values({
-      modelPattern: 'gpt-4o-mini',
-      enabled: true,
-    }).returning().get();
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/routes/batch',
-      payload: {
-        ids: [route.id, route.id + 999],
-        action: 'disable',
-      },
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({
-      success: true,
-      updatedCount: 1,
-    });
-
-    const updatedRoute = await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, route.id)).get();
-    expect(updatedRoute?.enabled).toBe(false);
+  it('通过管理入口校验匹配表达式，版本不一致时保留当前规则', async () => {
+    const match = await app.inject({ method: 'POST', url: '/api/trpc/routes.matchModels',
+      headers: { 'content-type': 'application/json' }, payload: JSON.stringify('re:[') });
+    expect(match.json().result.data).toEqual({ matches: [], error: '无效或不支持的正则表达式' });
+    const { id } = await db.insert(schema.tokenRoutes).values({ modelPattern: 'a' }).returning().get();
+    const stale = { id, expectedUpdatedAt: '2020-01-01 00:00:00' };
+    for (const response of [await send('update', { ...stale, modelPattern: 'b' }), await send('remove', stale)]) {
+      expect(response.json().result.data.result.items).toEqual([{ id, write: 'failed', reason: 'routeChanged', sync: 'notRequired' }]);
+    }
+    expect((await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, id)).get()).modelPattern).toBe('a');
   });
 
-  it('rejects route batch payloads whose ids include non-number values', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/routes/batch',
-      payload: {
-        ids: ['1'],
-        action: 'disable',
-      },
-    });
-
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({
-      success: false,
-      message: '路由 ID 列表无效，应为正整数数组',
-    });
-  });
-
-  it('rejects non-boolean wait when rebuilding routes', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/routes/rebuild',
-      payload: {
-        wait: 'true',
-      },
-    });
-
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({
-      success: false,
-      message: '等待参数无效，应为布尔值',
-    });
+  it('拒绝已退役的等待参数和批量动作别名', async () => {
+    expect((await send('rebuild', { wait: true })).statusCode).toBe(400);
+    expect((await send('setEnabled', { ids: [1], action: 'enable' })).statusCode).toBe(400);
   });
 });

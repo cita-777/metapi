@@ -6,7 +6,7 @@ type DbModule = typeof import('../../db/index.js');
 type BackgroundTaskModule = typeof import('../../services/backgroundTaskService.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
 
-describe('POST /api/routes/decision/refresh', () => {
+describe('routes.refreshDecisions', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -19,7 +19,7 @@ describe('POST /api/routes/decision/refresh', () => {
     vi.resetModules();
 
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./tokens.js');
+    const routesModule = await import('../../trpc/index.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
@@ -29,7 +29,7 @@ describe('POST /api/routes/decision/refresh', () => {
     vi.spyOn(tokenRouter, 'refreshPricingReferenceCostsForRoute').mockResolvedValue(undefined);
     vi.spyOn(tokenRouter, 'refreshRouteWidePricingReferenceCosts').mockResolvedValue(undefined);
 
-    app = await createRouteApp(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -125,33 +125,25 @@ describe('POST /api/routes/decision/refresh', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes/decision/refresh',
-      payload: {},
+      url: '/api/trpc/routes.refreshDecisions', payload: {},
     });
 
-    expect(response.statusCode).toBe(202);
-    const body = response.json() as {
-      success: boolean;
-      queued: boolean;
-      jobId: string;
-      status: string;
-    };
-    expect(body.success).toBe(true);
-    expect(body.queued).toBe(true);
-    expect(body.jobId.length).toBeGreaterThan(10);
-    expect(body.status).toBe('pending');
+    expect(response.statusCode).toBe(200);
+    const body = response.json().result.data;
+    expect(body.reused).toBe(false);
+    expect(body.taskId.length).toBeGreaterThan(10);
 
-    const task = await waitForBackgroundTaskCompletion(body.jobId);
+    const task = await waitForBackgroundTaskCompletion(body.taskId);
     expect(task).toMatchObject({ status: 'succeeded' });
     expect(tokenRouter.refreshPricingReferenceCostsForRoute).toHaveBeenCalledTimes(2);
 
     const routesResponse = await app.inject({
       method: 'GET',
-      url: '/api/routes',
+      url: '/api/trpc/routes.list',
     });
 
     expect(routesResponse.statusCode).toBe(200);
-    const routes = routesResponse.json() as Array<{
+    const routes = routesResponse.json().result.data as Array<{
       id: number;
       decisionSnapshot?: { matched?: boolean; routeId?: number; candidates?: Array<unknown> } | null;
     }>;

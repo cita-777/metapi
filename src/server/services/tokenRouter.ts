@@ -8,9 +8,8 @@ import { isSiteDisabled } from '../shared/siteStatus.js';
 import { and, eq, exists, inArray } from 'drizzle-orm';
 import { captureProxySourceSnapshot, type ProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getCurrentRequestLifecycle, getRequestTerminationCause } from '../proxy-core/logicalRequestLifecycle.js';
-import type { RoutePreviewPayload } from '../contracts/routePreviewPayload.js';
 import { parseRouteRoutingConfig, resolveEffectiveRoutingWeights, resolveNewRouteRouting, resolveUpdatedRouteRouting } from './routeRoutingPreset.js';
-import type { RoutingPreset, RoutingWeights } from '../shared/routingManagement.js';
+import type { RoutePreviewPayload, RoutingPreset, RoutingWeights } from '../../shared/routingManagement.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
@@ -330,25 +329,17 @@ function rememberStableFirstObservationSiteCooldown(
   }
 }
 
-function fibonacciNumber(index: number): number {
-  if (index <= 2) return 1;
-  let prev = 1;
-  let current = 1;
-  for (let i = 3; i <= index; i += 1) {
-    const next = prev + current;
-    prev = current;
+function resolveFailureBackoffSec(failCount?: number | null): number {
+  const failures = Math.max(1, Math.trunc(failCount ?? 0));
+  // 批量解释选路时会为每个通道计算退避。达到原有上限后，历史失败次数再大也不改变结果。
+  let previous = FAILURE_BACKOFF_BASE_SEC;
+  let current = FAILURE_BACKOFF_BASE_SEC;
+  for (let i = 3; i <= failures && current < MAX_FAILURE_BACKOFF_SEC; i += 1) {
+    const next = previous + current;
+    previous = current;
     current = next;
   }
-  return current;
-}
-
-/**
- * Weighted-route failures use a Fibonacci backoff, but the resulting cooldown must stay
- * representable as a JavaScript Date for downstream `toISOString()` calls.
- */
-function resolveFailureBackoffSec(failCount?: number | null): number {
-  const normalizedFailCount = Math.max(1, Math.trunc(failCount ?? 0));
-  return Math.min(FAILURE_BACKOFF_BASE_SEC * fibonacciNumber(normalizedFailCount), MAX_FAILURE_BACKOFF_SEC);
+  return Math.min(current, MAX_FAILURE_BACKOFF_SEC);
 }
 
 function resolveConfiguredFailureCooldownMaxMs(): number {
@@ -1892,6 +1883,8 @@ function isExplicitTokenChannel(candidate: RouteChannelCandidate): boolean {
   return typeof candidate.channel.tokenId === 'number' && candidate.channel.tokenId > 0;
 }
 
+export class InvalidRoutePreview extends Error {}
+
 export class TokenRouter {
   constructor(private readonly stableState = liveStableFirstSelectionState) {}
 
@@ -1900,7 +1893,7 @@ export class TokenRouter {
     const stored: typeof schema.tokenRoutes.$inferSelect | undefined = input.route.id
       ? await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, input.route.id)).get()
       : undefined;
-    if (input.route.id && !stored) throw new Error('路由不存在');
+    if (input.route.id && !stored) throw new InvalidRoutePreview('路由不存在');
     const routing = stored
       ? resolveUpdatedRouteRouting(input.route, stored)
       : await resolveNewRouteRouting(input.route);
@@ -1910,19 +1903,19 @@ export class TokenRouter {
       routeMode: input.route.routeMode, sourceRouteIds: input.route.sourceRouteIds,
       ...routing, enabled: input.route.enabled, decisionSnapshot: null, decisionRefreshedAt: null, createdAt: null, updatedAt: null,
     };
-    if (isTokenRouteRegexPattern(route.modelPattern) && !parseTokenRouteRegexPattern(route.modelPattern).regex) throw new Error('无效或不支持的正则表达式');
+    if (isTokenRouteRegexPattern(route.modelPattern) && !parseTokenRouteRegexPattern(route.modelPattern).regex) throw new InvalidRoutePreview('无效或不支持的正则表达式');
     if (!input.route.enabled) return { snapshotAt: new Date().toISOString(), iterations: input.iterations, counts: {}, decision: this.explainSelectionFromMatch(null, input.model), channelIds: {} };
     const sourceRoutes: Array<typeof schema.tokenRoutes.$inferSelect> = input.route.sourceRouteIds.length
       ? await db.select().from(schema.tokenRoutes).where(inArray(schema.tokenRoutes.id, input.route.sourceRouteIds)).all() : [];
-    if (route.routeMode === 'explicit_group' && (sourceRoutes.length !== input.route.sourceRouteIds.length || sourceRoutes.some((source) => isExplicitGroupRoute(source) || !isExactTokenRouteModelPattern(source.modelPattern)))) throw new Error('显式群组来源必须是存在的精确路由');
+    if (route.routeMode === 'explicit_group' && (sourceRoutes.length !== input.route.sourceRouteIds.length || sourceRoutes.some((source) => isExplicitGroupRoute(source) || !isExactTokenRouteModelPattern(source.modelPattern)))) throw new InvalidRoutePreview('显式群组来源必须是存在的精确路由');
     const sourceIds = route.routeMode === 'explicit_group' ? sourceRoutes.filter((source) => source.enabled).map((source) => source.id) : stored ? [stored.id] : [];
     const storedChannels: ChannelRow[] = sourceIds.length ? await db.select().from(schema.routeChannels).where(inArray(schema.routeChannels.routeId, sourceIds)).all() : [];
     const channelIds: Record<number, number | string> = {};
     const channels: ChannelRow[] = route.routeMode === 'explicit_group' ? storedChannels : input.route.channels.map((draft, index) => {
       const existing = typeof draft.id === 'number' ? storedChannels.find((channel) => channel.id === draft.id) : undefined;
-      if (typeof draft.id === 'number' && !existing) throw new Error(`通道 ${draft.id} 不属于当前路由`);
-      if (existing && (existing.accountId !== draft.accountId || (existing.oauthRouteUnitId ?? null) !== (draft.oauthRouteUnitId ?? null))) throw new Error('通道身份与已保存配置不一致');
-      if (!existing && draft.oauthRouteUnitId) throw new Error('OAuth 路由池由资源工作流创建');
+      if (typeof draft.id === 'number' && !existing) throw new InvalidRoutePreview(`通道 ${draft.id} 不属于当前路由`);
+      if (existing && (existing.accountId !== draft.accountId || (existing.oauthRouteUnitId ?? null) !== (draft.oauthRouteUnitId ?? null))) throw new InvalidRoutePreview('通道身份与已保存配置不一致');
+      if (!existing && draft.oauthRouteUnitId) throw new InvalidRoutePreview('OAuth 路由池由资源工作流创建');
       const id = existing?.id ?? -(index + 1);
       channelIds[id] = draft.id;
       return { id, routeId: stored?.id ?? 0, accountId: draft.accountId, tokenId: draft.tokenId, oauthRouteUnitId: draft.oauthRouteUnitId ?? null,
@@ -1939,9 +1932,9 @@ export class TokenRouter {
     const [units, members] = await Promise.all([loadOauthRouteUnitSummariesByIds(unitIds), listOauthRouteUnitMembersByUnitIds(unitIds)]);
     const match: RouteMatch = { route, channels: channels.map((channel) => {
       const owner = accountRows.find((row) => row.accounts.id === channel.accountId);
-      if (!owner) throw new Error(`账号 ${channel.accountId} 不存在`);
+      if (!owner) throw new InvalidRoutePreview(`账号 ${channel.accountId} 不存在`);
       const token = channel.tokenId ? tokenRows.find((row) => row.id === channel.tokenId && row.accountId === channel.accountId) : tokenRows.find((row) => row.accountId === channel.accountId && row.token === owner.accounts.apiToken);
-      if (channel.tokenId && !token) throw new Error('令牌不存在或不属于当前账号');
+      if (channel.tokenId && !token) throw new InvalidRoutePreview('令牌不存在或不属于当前账号');
       const unitId = channel.oauthRouteUnitId ?? 0;
       return { channel: { ...channel }, account: owner.accounts, site: owner.sites, token: token ?? null,
         routeUnit: units.get(unitId) ?? null, routeUnitMembers: (members.get(unitId) ?? []).map((member) => ({ member: member.member, account: member.account, site: member.site, token: null })) };

@@ -13,11 +13,11 @@ describe('route decision snapshots', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./tokens.js');
+    const routesModule = await import('../../trpc/index.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
 
-    app = await createRouteApp(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -66,7 +66,7 @@ describe('route decision snapshots', () => {
 
     const refreshResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes/decision/batch',
+      url: '/api/trpc/routes.modelDecisions',
       payload: {
         models: ['gpt-4o-mini'],
         persistSnapshots: true,
@@ -77,11 +77,11 @@ describe('route decision snapshots', () => {
 
     const routesResponse = await app.inject({
       method: 'GET',
-      url: '/api/routes',
+      url: '/api/trpc/routes.list',
     });
 
     expect(routesResponse.statusCode).toBe(200);
-    const body = routesResponse.json() as Array<{
+    const body = routesResponse.json().result.data as Array<{
       id: number;
       decisionSnapshot?: { matched: boolean; candidates: Array<unknown> } | null;
       decisionRefreshedAt?: string | null;
@@ -138,7 +138,7 @@ describe('route decision snapshots', () => {
 
     const refreshResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes/decision/route-wide/batch',
+      url: '/api/trpc/routes.decisions',
       payload: {
         routeIds: [route.id],
         persistSnapshots: true,
@@ -149,11 +149,11 @@ describe('route decision snapshots', () => {
 
     const routesResponse = await app.inject({
       method: 'GET',
-      url: '/api/routes',
+      url: '/api/trpc/routes.list',
     });
 
     expect(routesResponse.statusCode).toBe(200);
-    const body = routesResponse.json() as Array<{
+    const body = routesResponse.json().result.data as Array<{
       id: number;
       decisionSnapshot?: { matched: boolean; routeId?: number } | null;
       decisionRefreshedAt?: string | null;

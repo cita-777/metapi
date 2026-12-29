@@ -6,7 +6,7 @@ import { describe, expect, it, beforeAll, beforeEach, afterAll, vi } from 'vites
 type DbModule = typeof import('../../db/index.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
 
-describe('POST /api/routes/decision/batch', () => {
+describe('routes.modelDecisions', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -51,11 +51,11 @@ describe('POST /api/routes/decision/batch', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./tokens.js');
+    const routesModule = await import('../../trpc/index.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
 
-    app = await createRouteApp(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -76,18 +76,16 @@ describe('POST /api/routes/decision/batch', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes/decision/batch',
+      url: '/api/trpc/routes.modelDecisions',
       payload: {
-        models: ['gpt-4o-mini', 'gpt-4o-mini', 'unknown-model', ''],
+        models: ['gpt-4o-mini', 'gpt-4o-mini', 'unknown-model'],
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      success: boolean;
+    const body = response.json().result.data as {
       decisions: Record<string, { matched: boolean; candidates: Array<unknown> }>;
     };
-    expect(body.success).toBe(true);
     expect(Object.keys(body.decisions).sort()).toEqual(['gpt-4o-mini', 'unknown-model']);
     expect(body.decisions['gpt-4o-mini']?.matched).toBe(true);
     expect(Array.isArray(body.decisions['gpt-4o-mini']?.candidates)).toBe(true);
@@ -142,18 +140,16 @@ describe('POST /api/routes/decision/batch', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes/decision/by-route/batch',
+      url: '/api/trpc/routes.scopedDecisions',
       payload: {
         items: [{ routeId: wildcardRoute.id, model: 'claude-opus-4-6' }],
       },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      success: boolean;
+    const body = response.json().result.data as {
       decisions: Record<string, Record<string, { routeId?: number; matched: boolean; candidates: Array<{ channelId: number }> }>>;
     };
-    expect(body.success).toBe(true);
 
     const decision = body.decisions[String(wildcardRoute.id)]?.['claude-opus-4-6'];
     expect(decision?.matched).toBe(true);
@@ -203,20 +199,18 @@ describe('POST /api/routes/decision/batch', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes/decision/route-wide/batch',
+      url: '/api/trpc/routes.decisions',
       payload: { routeIds: [route.id] },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      success: boolean;
+    const body = response.json().result.data as {
       decisions: Record<string, {
         matched: boolean;
         routeId?: number;
         candidates: Array<{ channelId: number; probability: number }>;
       }>;
     };
-    expect(body.success).toBe(true);
 
     const decision = body.decisions[String(route.id)];
     expect(decision?.matched).toBe(true);
@@ -234,12 +228,12 @@ describe('POST /api/routes/decision/batch', () => {
     await db.insert(schema.routeChannels).values(routes.map((route) => ({ routeId: route.id, accountId: account.id, tokenId: null, priority: 0, weight: 10, enabled: true }))).run();
     invalidateTokenRouterCache();
     const select = vi.spyOn(Database.prototype, 'prepare');
-    const response = await app.inject({ method: 'POST', url: '/api/routes/decision/route-wide/batch', payload: { routeIds: routes.map((route) => route.id) } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/routes.decisions', payload: { routeIds: routes.map((route) => route.id) } });
     expect(response.statusCode).toBe(200);
     expect(select.mock.calls.filter(([query]) => /^select/i.test(query)).length).toBeLessThanOrEqual(6);
     select.mockRestore();
     const { tokenRouter } = await import('../../services/tokenRouter.js');
-    const decisions = response.json().decisions;
+    const decisions = response.json().result.data.decisions;
     for (const route of routes) {
       expect(decisions[String(route.id)]).toEqual(await tokenRouter.explainSelectionRouteWide(route.id));
     }

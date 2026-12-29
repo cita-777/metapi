@@ -32,7 +32,7 @@ export function catchUpRoutes() {
     async () => {
       catchingUp = undefined;
       if (!isCurrentAuthSession(session)) return;
-      commandResult(await api.rebuildRoutes(false, true, { signal: session.signal }));
+      commandResult(await api.routes.rebuild({ signal: session.signal }));
       invalidateDomains(['routes', 'models'], session);
     },
     { behind: true },

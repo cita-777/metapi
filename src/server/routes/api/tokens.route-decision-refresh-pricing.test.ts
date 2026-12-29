@@ -30,7 +30,7 @@ function buildPricingPayload(modelName: string, modelRatio: number) {
   };
 }
 
-describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
+describe('routes.modelDecisions refreshPricingCatalog', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -40,13 +40,13 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./tokens.js');
+    const routesModule = await import('../../trpc/index.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
     const modelPricingServiceModule = await import('../../services/modelPricingService.js');
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
     fetchModelPricingCatalog = modelPricingServiceModule.fetchModelPricingCatalog;
 
-    app = await createRouteApp(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -163,7 +163,7 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes/decision/batch',
+      url: '/api/trpc/routes.modelDecisions',
       payload: {
         models: ['gpt-4o-mini'],
         refreshPricingCatalog: true,
@@ -171,14 +171,12 @@ describe('POST /api/routes/decision/batch refreshPricingCatalog', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      success: boolean;
+    const body = response.json().result.data as {
       decisions: Record<string, {
         matched: boolean;
         candidates: Array<{ siteName: string; probability: number; reason: string }>;
       }>;
     };
-    expect(body.success).toBe(true);
 
     const decision = body.decisions['gpt-4o-mini'];
     expect(decision?.matched).toBe(true);

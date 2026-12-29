@@ -6,7 +6,7 @@ import {
   matchesTokenRouteModelPattern,
   parseTokenRouteRegexPattern,
 } from '../../../../shared/tokenRoutePatterns.js';
-import type { RouteDraftPreview } from '../../../api';
+import { routeDecisionsSchema, routePreviewPayloadSchema } from '../../../../shared/routingManagement.js';
 import { getAuthSession } from '../../../authSession';
 import { toPositiveInteger } from '../../../numberFormat';
 import { asTrimmedString, isRecord } from '../../../valueHelpers';
@@ -15,7 +15,7 @@ import { listOauthConnections, oauthProviders, placeholderToken, tokenGroups } f
 import type { DemoDataset, DemoScope } from './dataset';
 import { marketplace } from './fixtures/routes';
 import { listUsageLogs } from './fixtures/usage';
-import { previewRoute } from './routing';
+import { previewRoute } from './fixtures/routeDecisions';
 import {
   checkinPresets, clientOptions, databaseState, demoSettings, health, listTraces, monitorConfig, updateCenterStatus, webdavState,
 } from './system';
@@ -47,6 +47,7 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
   const generatedAt = clock.iso(dataset.now);
   const settings = demoSettings(clock);
   let refreshNumber = 0;
+  let decisionNumber = 0;
   const accountOf = (id: unknown) => dataset.accounts.find(item => item.id === idOf(id));
   // 站点与连接一一对应，编号相同。
   const siteModels = (id: unknown) => dataset.accountModels(idOf(id));
@@ -233,33 +234,41 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
       return detail ? HttpResponse.json(detail) : notFound('调试记录不存在');
     }),
 
-    http.get(at('/api/routes'), () => HttpResponse.json(dataset.routes)),
-    http.get(at('/api/routes/summary'), () => HttpResponse.json(dataset.routeSummaries)),
+    http.get(at('/api/trpc/routes.list'), () => HttpResponse.json({ result: { data: dataset.routes } })),
+    http.get(at('/api/trpc/routes.summary'), () => HttpResponse.json({ result: { data: dataset.routeSummaries } })),
+    http.get(at('/api/trpc/routes.choices'), () => HttpResponse.json({ result: {
+      data: dataset.routes.map(({ id, modelPattern, displayName }) => ({ id, modelPattern, displayName })),
+    } })),
     http.get(at('/api/trpc/routes.defaults'), () => HttpResponse.json({ result: { data: { preset: settings.defaultRoutePreset } } })),
-    // 与服务端 /api/routes/match-models 使用同一套模式匹配规则。
-    http.get(at('/api/routes/match-models'), ({ request }) => {
-      const pattern = paramsOf(request).get('pattern') ?? '';
-      if (isTokenRouteRegexPattern(pattern) && !parseTokenRouteRegexPattern(pattern).regex) {
-        return HttpResponse.json({ matches: [], error: '无效或不支持的正则表达式' });
-      }
-      return HttpResponse.json({
-        matches: dataset.models.filter(model => matchesTokenRouteModelPattern(model.name, pattern)).map(model => model.name),
-      });
+    http.post(at('/api/trpc/routes.matchModels'), async ({ request }) => {
+      const pattern = await request.json();
+      if (typeof pattern !== 'string') return new HttpResponse(null, { status: 400 });
+      const data = isTokenRouteRegexPattern(pattern) && !parseTokenRouteRegexPattern(pattern).regex
+        ? { matches: [], error: '无效或不支持的正则表达式' }
+        : { matches: dataset.models.filter(model => matchesTokenRouteModelPattern(model.name, pattern)).map(model => model.name) };
+      return HttpResponse.json({ result: { data } });
     }),
-    http.get(at('/api/routes/:id/channels'), ({ params }) => {
-      const route = dataset.routes.find(item => item.id === Number(params.id));
-      return route ? HttpResponse.json(route.channels) : notFound('路由不存在');
+    http.get(at('/api/trpc/routes.channels'), ({ request }) => {
+      const route = dataset.routes.find(item => item.id === Number(paramsOf(request).get('input')));
+      return route ? HttpResponse.json({ result: { data: route.channels } }) : notFound('路由不存在');
     }),
-    // 下面两个选路计算不会保存任何内容。
-    http.post(at('/api/routes/decision/route-wide/batch'), async ({ request }) => {
-      const body: unknown = await request.json().catch(() => null);
-      const ids = isRecord(body) && Array.isArray(body.routeIds) ? body.routeIds : [];
-      const decisions = Object.fromEntries(ids.flatMap(id =>
-        dataset.decisions[String(id)] ? [[String(id), dataset.decisions[String(id)]]] : []));
-      return HttpResponse.json({ success: true, decisions });
+    http.post(at('/api/trpc/routes.decisions'), async ({ request }) => {
+      const parsed = routeDecisionsSchema.safeParse(await request.json());
+      if (!parsed.success) return new HttpResponse(null, { status: 400 });
+      const decisions = Object.fromEntries(parsed.data.routeIds.map(id => [id, dataset.decisions[String(id)] ?? {
+        requestedModel: `route:${id}`, actualModel: `route:${id}`, matched: false, summary: [], candidates: [],
+      }]));
+      return HttpResponse.json({ result: { data: { decisions } } });
     }),
-    http.post(at('/api/routes/preview'), async ({ request }) =>
-      HttpResponse.json(previewRoute(dataset, await request.json() as RouteDraftPreview))),
+    http.post(at('/api/trpc/routes.preview'), async ({ request }) => {
+      const parsed = routePreviewPayloadSchema.safeParse(await request.json());
+      if (!parsed.success) return new HttpResponse(null, { status: 400 });
+      return HttpResponse.json({ result: { data: previewRoute(dataset, parsed.data, generatedAt) } });
+    }),
+    http.post(at('/api/trpc/routes.refreshAndRebuild'), () =>
+      HttpResponse.json({ result: { data: { taskId: 'demo-models-' + ++refreshNumber, reused: false } } })),
+    http.post(at('/api/trpc/routes.refreshDecisions'), () =>
+      HttpResponse.json({ result: { data: { taskId: 'demo-decisions-' + ++decisionNumber, reused: false } } })),
     http.get(at('/api/trpc/tasks.watch'), ({ request }) => {
       if (!request.headers.get('authorization')?.match(/^Bearer\s+\S+$/i)) return new HttpResponse(null, { status: 401 });
       let raw: unknown;
@@ -268,11 +277,13 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
       if (!input.success) return new HttpResponse(null, { status: 400 });
       const { taskId } = input.data;
       const number = /^demo-models-([1-9]\d*)$/.exec(taskId)?.[1];
-      const event = backgroundTaskEventSchema.parse(number && Number(number) <= refreshNumber ? {
+      const decision = /^demo-decisions-([1-9]\d*)$/.exec(taskId)?.[1];
+      const found = decision ? Number(decision) <= decisionNumber : number && Number(number) <= refreshNumber;
+      const event = backgroundTaskEventSchema.parse(found ? {
         type: 'snapshot', logs: [], logGap: false,
         snapshot: {
-          id: taskId, revision: 3, type: 'model-refresh', title: '', status: 'succeeded',
-          message: '', warning: null, error: null, result: { refresh: [] },
+          id: taskId, revision: 3, type: decision ? 'route-decision.refresh' : 'model-refresh', title: '', status: 'succeeded',
+          message: '', warning: null, error: null, result: decision ? { exactModelCount: dataset.routes.length, wildcardRouteCount: 0 } : { refresh: [] },
           createdAt: generatedAt, startedAt: generatedAt, updatedAt: generatedAt, finishedAt: generatedAt,
           firstLogSeq: null, lastLogSeq: 0, logsTruncated: false,
         },

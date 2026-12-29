@@ -2,7 +2,7 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import type { RoutePreviewPayload } from '../../contracts/routePreviewPayload.js';
+import type { RoutePreviewPayload } from '../../../shared/routingManagement.js';
 
 type Database = typeof import('../../db/index.js');
 describe('V2 routing persistence and preview', () => {
@@ -13,7 +13,7 @@ describe('V2 routing persistence and preview', () => {
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
     router = await import('../../services/tokenRouter.js');
-    app = await createRouteApp((await import('./tokens.js')).tokensRoutes);
+    app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc);
   });
   beforeEach(async () => {
     await db.delete(schema.settings).run();
@@ -26,15 +26,17 @@ describe('V2 routing persistence and preview', () => {
 
   it('applies the current default only on creation, preserves clones and clears cost on strategy changes', async () => {
     const balanced = (
-      await app.inject({ method: 'POST', url: '/api/routes', payload: { modelPattern: 'model-a' } })
-    ).json();
+      await app.inject({ method: 'POST', url: '/api/trpc/routes.create', payload: { modelPattern: 'model-a' } })
+    ).json().result.data;
     await db
       .insert(schema.settings)
       .values({ key: 'default_route_preset', value: JSON.stringify('cost') })
       .run();
-    const cost = (
-      await app.inject({ method: 'POST', url: '/api/routes', payload: { modelPattern: 'model-b' } })
-    ).json();
+    const createdCost = (
+      await app.inject({ method: 'POST', url: '/api/trpc/routes.create', payload: { modelPattern: 'model-b' } })
+    ).json().result.data;
+    const cost = await db.select().from(schema.tokenRoutes)
+      .where(eq(schema.tokenRoutes.id, createdCost.result.items[0].id)).get();
     expect(cost.routingStrategy).toBe('weighted');
     expect(JSON.parse(cost.routingConfig).weights).toMatchObject({
       costWeight: 1,
@@ -46,27 +48,27 @@ describe('V2 routing persistence and preview', () => {
         await db
           .select()
           .from(schema.tokenRoutes)
-          .where(eq(schema.tokenRoutes.id, balanced.id))
+          .where(eq(schema.tokenRoutes.id, balanced.result.items[0].id))
           .get()
       ).routingConfig,
     ).toBeNull();
     const conflict = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: { modelPattern: 'bad', routingPreset: 'cost', routingStrategy: 'stable_first' },
     });
     expect(conflict.statusCode).toBe(400);
     const copied = (
-      await app.inject({ method: 'POST', url: `/api/routes/${cost.id}/copy` })
-    ).json();
+      await app.inject({ method: 'POST', url: '/api/trpc/routes.copy', payload: JSON.stringify(cost.id), headers: { 'content-type': 'application/json' } })
+    ).json().result.data;
     expect(
       (await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, copied.id)).get())
         .routingConfig,
     ).toBe(cost.routingConfig);
     await app.inject({
-      method: 'PUT',
-      url: `/api/routes/${cost.id}`,
-      payload: { routingStrategy: 'round_robin' },
+      method: 'POST',
+      url: '/api/trpc/routes.update',
+      payload: { id: cost.id, routingStrategy: 'round_robin' },
     });
     expect(
       (await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, cost.id)).get())
@@ -83,13 +85,14 @@ describe('V2 routing persistence and preview', () => {
       modelPattern: 'model-b', routingStrategy: 'weighted', routingConfig,
     }).returning().get();
     const saved = await app.inject({
-      method: 'PUT', url: `/api/routes/${route.id}`,
-      payload: { displayName: 'Renamed', routingStrategy: 'weighted', routingPreset: 'cost' },
+      method: 'POST', url: '/api/trpc/routes.update',
+      payload: { id: route.id, displayName: 'Renamed', routingStrategy: 'weighted', routingPreset: 'cost', expectedUpdatedAt: route.updatedAt },
     });
     expect(saved.statusCode).toBe(200);
-    for (const url of ['/api/routes', '/api/routes?view=management']) {
+    expect(saved.json().result.data.result.items).toMatchObject([{ id: route.id, write: 'updated' }]);
+    for (const url of ['/api/trpc/routes.list', '/api/trpc/routes.summary']) {
       const read = await app.inject({ url });
-      expect(read.json()).toMatchObject([{ id: route.id, displayName: 'Renamed', routingConfig }]);
+      expect(read.json().result.data).toMatchObject([{ id: route.id, displayName: 'Renamed', routingConfig }]);
     }
   });
 
@@ -141,9 +144,12 @@ describe('V2 routing persistence and preview', () => {
 
   it('persists same-priority ordering and previews isolated round-robin without changing live timestamps or logs', async () => {
     const { route, channels } = await seed();
+    await db.insert(schema.tokenModelAvailability).values(channels.map(channel => ({
+      tokenId: channel.tokenId, modelName: 'actual-model', available: true,
+    }))).run();
     await app.inject({
-      method: 'PUT',
-      url: '/api/channels/batch',
+      method: 'POST',
+      url: '/api/trpc/routes.updateChannels',
       payload: {
         updates: channels.map((channel, index) => ({
           id: channel.id,
@@ -153,8 +159,8 @@ describe('V2 routing persistence and preview', () => {
       },
     });
     const read = (
-      await app.inject({ method: 'GET', url: `/api/routes/${route.id}/channels?view=management` })
-    ).json();
+      await app.inject({ method: 'GET', url: '/api/trpc/routes.channels?input=' + route.id })
+    ).json().result.data;
     expect(read.map((channel: { id: number }) => channel.id)).toEqual(
       channels.map((channel) => channel.id).reverse(),
     );
@@ -183,69 +189,66 @@ describe('V2 routing persistence and preview', () => {
       },
     };
     const before = await db.select().from(schema.routeChannels).all();
-    const response = await app.inject({ method: 'POST', url: '/api/routes/preview', payload });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/routes.preview', payload });
     expect(response.statusCode).toBe(200);
-    expect(Object.values(response.json().counts)).toEqual([50, 50]);
+    expect(Object.values(response.json().result.data.counts)).toEqual([50, 50]);
     expect(await db.select().from(schema.routeChannels).all()).toEqual(before);
     expect(await db.select().from(schema.proxyLogs).all()).toHaveLength(0);
     expect(router.__tokenRouterTestUtils.getStableFirstRotationCacheSize()).toBe(0);
   });
 
-  it('serves the same channels in the legacy and management views and preserves presets on ordinary edits', async () => {
+  it('serves only safe channel fields in the list and channel reads and preserves presets on ordinary edits', async () => {
     const { route, account, channels } = await seed();
     const saved = await app.inject({
-      method: 'PUT', url: `/api/routes/${route.id}`, payload: { routingPreset: 'cost' },
+      method: 'POST', url: '/api/trpc/routes.update', payload: { id: route.id, routingPreset: 'cost' },
     });
     expect(saved.statusCode, saved.body).toBe(200);
     const renamed = await app.inject({
-      method: 'PUT', url: `/api/routes/${route.id}`, payload: { displayName: 'Legacy edit' },
+      method: 'POST', url: '/api/trpc/routes.update', payload: { id: route.id, displayName: 'Renamed' },
     });
     expect(renamed.statusCode, renamed.body).toBe(200);
 
-    for (const path of ['/api/routes', `/api/routes/${route.id}/channels`]) {
-      const legacy = await app.inject({ url: path });
-      const management = await app.inject({ url: path + '?view=management' });
-      expect(legacy.statusCode).toBe(200);
-      expect(management.statusCode).toBe(200);
-      const full = path === '/api/routes';
-      const legacyChannels = full ? legacy.json()[0].channels : legacy.json();
-      const managementChannels = full ? management.json()[0].channels : management.json();
-      expect(legacyChannels[0]).toMatchObject({ account: { id: account.id, accessToken: 'session' } });
-      expect(managementChannels.map((channel: { id: number }) => channel.id)).toEqual(channels.map((channel) => channel.id));
-      expect(managementChannels[0].account).not.toHaveProperty('accessToken');
-      expect(management.body).not.toContain('sk-one');
-      if (full) {
-        expect(management.json()[0].displayName).toBe('Legacy edit');
-        expect(JSON.parse(management.json()[0].routingConfig).preset).toBe('cost');
-      }
+    const full = await app.inject({ url: '/api/trpc/routes.list' });
+    const list = full.json().result.data[0];
+    expect(renamed.json().result.data.updatedAt).toBe(list.updatedAt);
+    const read = await app.inject({ url: '/api/trpc/routes.channels?input=' + route.id });
+    expect(read.json().result.data).toEqual(list.channels);
+    expect(list.channels.map((channel: { id: number }) => channel.id)).toEqual(channels.map(channel => channel.id));
+    expect(list.channels[0].account.id).toBe(account.id);
+    expect(list.displayName).toBe('Renamed');
+    expect(JSON.parse(list.routingConfig).preset).toBe('cost');
+    for (const response of [full, read]) {
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.body).not.toMatch(/accessToken|sk-one|session/);
     }
-
     const strategy = await app.inject({
-      method: 'PUT', url: `/api/routes/${route.id}`, payload: { routingStrategy: ' ROUND_ROBIN ' },
+      method: 'POST', url: '/api/trpc/routes.update', payload: { id: route.id, routingStrategy: 'round_robin' },
     });
     expect(strategy.statusCode, strategy.body).toBe(200);
-    expect((await app.inject({ url: '/api/routes/summary' })).json()[0]).toMatchObject({
+    expect((await app.inject({ url: '/api/trpc/routes.summary' })).json().result.data[0]).toMatchObject({
       routingStrategy: 'round_robin', routingConfig: null,
     });
   });
 
   it('preserves disabled draft channels and individual ordering through create, update and batch reorder', async () => {
     const { account, token } = await seed();
-    const route = await app.inject({ method: 'POST', url: '/api/routes', payload: { modelPattern: 'new-*' } });
-    const path = `/api/routes/${route.json().id}/channels`;
+    const route = await app.inject({ method: 'POST', url: '/api/trpc/routes.create', payload: { modelPattern: 'new-*' } });
+    const routeId = route.json().result.data.result.items[0].id;
+    const path = '/api/trpc/routes.channels?input=' + routeId;
     const created = await app.inject({
-      method: 'POST', url: path,
-      payload: { accountId: account.id, tokenId: token.id, sourceModel: 'actual-model', priority: 2, sortOrder: 3, enabled: false },
+      method: 'POST', url: '/api/trpc/routes.createChannels',
+      payload: { routeId, channels: [{ id: 1, accountId: account.id, tokenId: token.id, sourceModel: 'actual-model', priority: 2, sortOrder: 3, enabled: false }] },
     });
     expect(created.statusCode, created.body).toBe(200);
-    expect(created.json()).toMatchObject({ enabled: false, priority: 2, sortOrder: 3 });
-    const id = created.json().id;
-    const updated = await app.inject({ method: 'PUT', url: `/api/channels/${id}`, payload: { sortOrder: 4 } });
+    expect((await app.inject({ url: path })).json().result.data).toMatchObject([{ enabled: false, priority: 2, sortOrder: 3 }]);
+    const id = created.json().result.data.channels[1].id;
+    const updated = await app.inject({ method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id: id, sortOrder: 4 }] } });
     expect(updated.statusCode, updated.body).toBe(200);
-    expect((await app.inject({ url: path })).json()).toMatchObject([{ id, enabled: false, priority: 2, sortOrder: 4 }]);
-    const batch = await app.inject({ method: 'PUT', url: '/api/channels/batch', payload: { updates: [{ id, priority: 1 }] } });
-    expect(batch.json()).toMatchObject({ success: true, channels: [{ id, priority: 1, sortOrder: 4 }] });
-    expect((await app.inject({ url: path + '?view=management' })).json()).toMatchObject([{ id, sortOrder: 4 }]);
+    expect(updated.json().result.data.result.items).toMatchObject([{ id, write: 'updated' }]);
+    expect((await app.inject({ url: path })).json().result.data).toMatchObject([{ id, enabled: false, priority: 2, sortOrder: 4 }]);
+    const batch = await app.inject({ method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id, priority: 1 }] } });
+    expect(batch.json().result.data.result.items).toMatchObject([{ id, write: 'updated' }]);
+    expect((await app.inject({ url: path })).json().result.data).toMatchObject([{ id, priority: 1, sortOrder: 4 }]);
   });
 
   it('uses the mapped upstream model for policy and fails closed on fallback credentials or changed identities', async () => {
@@ -392,28 +395,34 @@ describe('V2 routing persistence and preview', () => {
       .set({ accountId: foreign.id })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    const update = (enabled: boolean) =>
-      app.inject({ method: 'PUT', url: `/api/channels/${channels[0].id}`, payload: { enabled } });
-    expect((await update(false)).statusCode).toBe(200);
-    expect((await update(true)).statusCode).toBe(400);
+    const id = channels[0].id;
+    const update = async (enabled: boolean) => {
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id, enabled }] } });
+      expect(response.statusCode).toBe(200);
+      const items = response.json().result.data.result.items;
+      expect(items).toMatchObject([{ id }]);
+      return items[0];
+    };
+    expect(['updated', 'unchanged']).toContain((await update(false)).write);
+    expect(await update(true)).toMatchObject({ write: 'failed', reason: 'invalidChannelToken' });
     await db
       .update(schema.accountTokens)
       .set({ accountId: account.id, identityStatus: 'quarantined' })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    expect((await update(true)).statusCode).toBe(400);
+    expect(await update(true)).toMatchObject({ write: 'failed', reason: 'invalidChannelToken' });
     await db
       .update(schema.accountTokens)
       .set({ identityStatus: 'active', accountIdentityRevision: 2 })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    expect((await update(true)).statusCode).toBe(400);
+    expect(await update(true)).toMatchObject({ write: 'failed', reason: 'invalidChannelToken' });
     await db
       .update(schema.accountTokens)
       .set({ accountIdentityRevision: account.identityRevision })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    expect((await update(true)).statusCode).toBe(200);
+    expect(await update(true)).toMatchObject({ write: 'updated' });
     expect(
       await db
         .select()

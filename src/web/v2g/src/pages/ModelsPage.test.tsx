@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rpc, rebuilt } from '@/testing/routeRpc';
 import { subscribedId, taskReply } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -34,7 +35,7 @@ const summary = (id: number, value: Partial<RouteSummary> = {}): RouteSummary =>
 function serve(models: MarketplaceModel[], routes: RouteSummary[] = []) {
   server.on({
     'GET /api/models/marketplace': marketplace(models),
-    'GET /api/routes/summary': routes,
+    'GET /api/trpc/routes.summary': rpc(routes),
     'GET /api/accounts': { accounts: [] },
   });
 }
@@ -47,7 +48,7 @@ function remember(accounts: MarketplaceAccount[], modelsOf: (accounts: Marketpla
   };
   server.on({
     'GET /api/models/marketplace': () => marketplace(modelsOf(saved.accounts)),
-    'GET /api/routes/summary': [],
+    'GET /api/trpc/routes.summary': rpc([]),
     'GET /api/accounts': { accounts: [] },
     'PUT /api/accounts/:id': ({ params, body }: ServedRequest) => {
       if (saved.refuse) return reply(500, { message: '数据库正忙' });
@@ -59,7 +60,7 @@ function remember(accounts: MarketplaceAccount[], modelsOf: (accounts: Marketpla
       turn(ids, action === 'enable' ? 'active' : 'disabled');
       return { success: true, successIds: ids, failedItems: [] };
     },
-    'POST /api/routes/rebuild': { success: true },
+    'POST /api/trpc/routes.rebuild': rebuilt,
   });
   return saved;
 }
@@ -391,7 +392,7 @@ describe('模型详情', () => {
       { ids: [1, 2, 3], action: 'enable' },
     ]);
     // 批量启用时服务器不会更新路由，要再补一次。
-    await waitFor(() => expect(server.requests('POST /api/routes/rebuild')).toHaveLength(1));
+    await waitFor(() => expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(1));
   });
 
   it('有的连接没有启用时，写明是哪个、为什么', async () => {

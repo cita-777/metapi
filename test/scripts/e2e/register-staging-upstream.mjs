@@ -1,3 +1,6 @@
+import { createTRPCClient, httpLink } from '@trpc/client';
+import { backgroundTaskEventSchema, backgroundTaskWatchSchema } from '../../../src/shared/backgroundTaskEvents.js';
+import { parseSseBlock } from '../../../src/web/domain/sse.ts';
 import { analyzePrimarySiteUrl } from '../../../src/shared/sitePrimaryUrl.js';
 import { stripTrailingSlashes } from '../../../src/shared/urlNormalization.js';
 // Register a staging-only site, account, and route refresh against a loopback mock upstream.
@@ -108,6 +111,41 @@ export async function registerSiteAccount({
   return { siteId, accountId };
 }
 
+// 受理并不等于完成。只提交一次，订阅到同一任务的成功终态才允许继续。
+async function refreshAndWait(fetchImpl, base, token) {
+  const url = stripTrailingSlashes(base) + '/api/trpc';
+  const headers = { authorization: `Bearer ${token}` };
+  const signal = AbortSignal.timeout(120_000);
+  /** @type {import('@trpc/client').TRPCClient<import('../../../src/server/trpc/router.js').AppRouter>} */
+  const client = createTRPCClient({ links: [httpLink({
+    url, headers,
+    fetch: (path, init) => fetchImpl(path, { ...init, redirect: 'error', signal }),
+  })] });
+  try {
+    const accepted = await client.routes.refreshAndRebuild.mutate({});
+    const input = backgroundTaskWatchSchema.parse({ taskId: accepted.taskId });
+    if (typeof accepted.reused !== 'boolean') throw new Error();
+    const response = await fetchImpl(url + '/tasks.watch?input=' + encodeURIComponent(JSON.stringify(input)), {
+      method: 'GET', headers: { ...headers, accept: 'text/event-stream' }, redirect: 'error', signal,
+    });
+    if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'text/event-stream') throw new Error();
+    // tasks.watch 发送终态后关闭。半帧、断流和其他任务的事件都不能确认本次重建。
+    const frames = (await response.text()).split(/\r?\n\r?\n/);
+    if (frames.pop()?.trim()) throw new Error();
+    for (const frame of frames) {
+      const { event, data } = parseSseBlock(frame);
+      if (event === 'connected' || event === 'ping' || event === 'return') continue;
+      if (event !== 'message' || data === null) throw new Error();
+      const update = backgroundTaskEventSchema.parse(JSON.parse(data));
+      if (update.type !== 'snapshot' || update.snapshot.id !== input.taskId || update.snapshot.status === 'failed') throw new Error();
+      if (update.snapshot.status === 'succeeded') return;
+    }
+  } catch {
+    // 不输出 RPC 原文或任务详情。
+  }
+  throw new Error('Could not confirm route refresh');
+}
+
 export async function registerStagingUpstream({
   base,
   upstream,
@@ -122,7 +160,7 @@ export async function registerStagingUpstream({
   const { siteId, accountId } = await registerSiteAccount({
     base, token, site: body, apiKey: 'staging-mock-key', fetchImpl,
   });
-  await send(fetchImpl, base, token, 'POST', '/api/routes/rebuild', { refreshModels: true, wait: true });
+  await refreshAndWait(fetchImpl, base, token);
   return { siteId, accountId, name, platform: body.platform, upstream: body.url };
 }
 
@@ -169,7 +207,7 @@ if (isMain) {
     if (options.dryRun) {
       console.log(`POST /api/sites ${JSON.stringify(site)}`);
       console.log('POST /api/accounts after the site id is returned');
-      console.log('POST /api/routes/rebuild {"refreshModels":true,"wait":true}');
+      console.log('POST /api/trpc/routes.refreshAndRebuild {} then GET /api/trpc/tasks.watch');
       return;
     }
     const created = await registerStagingUpstream(options);

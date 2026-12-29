@@ -3,7 +3,7 @@ import { batchIdSchema, batchIdsSchema } from '../../shared/batchWrite.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
 import { schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
-import type { RouteWritePayload, RoutingStrategy } from '../shared/routingManagement.js';
+import type { RouteWritePayload, RoutingStrategy } from '../../shared/routingManagement.js';
 import {
   isExactSourceRoute, isPatternGroupRoute, populateRouteChannelsInTransaction, pruneIneligiblePatternChannelsInTransaction,
   removeAutomaticChannelsInTransaction,
@@ -123,10 +123,12 @@ export async function createRoute(input: RouteWritePayload): Promise<RouteWriteR
 
 export async function updateRoute(
   id: number, input: RouteWritePayload, expectedUpdatedAt?: string | null,
-): Promise<RouteWriteResult> {
+): Promise<RouteWriteResult & { updatedAt: string | null }> {
   batchIdSchema.parse(id);
   const sourceIds = input.sourceRouteIds?.length ? batchIdsSchema.parse(input.sourceRouteIds) : input.sourceRouteIds;
-  return commitRouteWrites([id], async (tx) => {
+  // 提交后同步通道期间可能已有其他编辑生效，只返回这次事务确认的版本。
+  let updatedAt: string | null = null;
+  const saved = await commitRouteWrites([id], async (tx) => {
     const rows = await lockRoutes(tx, [id, ...(sourceIds ?? [])]);
     const stored = rows.get(id);
     if (!stored) return [{ id, write: 'failed', reason: 'routeNotFound' }];
@@ -169,12 +171,14 @@ export async function updateRoute(
     }
     const keys = Object.keys(next) as (keyof typeof next)[];
     if (!sourcesChanged && !invalidateAlso.length && keys.every((key) => next[key] === stored[key])) {
+      updatedAt = stored.updatedAt;
       return [{ id, write: 'unchanged' }];
     }
     const renamed = modelPattern !== stored.modelPattern;
     const toggled = next.enabled !== stored.enabled;
     const retired = await sourceChannels(tx, renamed || (toggled && !next.enabled) ? [stored] : []);
-    await tx.update(tokenRoutes).set({ ...next, updatedAt: nextRouteTimestamp([stored]) }).where(eq(tokenRoutes.id, id)).run();
+    updatedAt = nextRouteTimestamp([stored]);
+    await tx.update(tokenRoutes).set({ ...next, updatedAt }).where(eq(tokenRoutes.id, id)).run();
     const source = { modelPattern, routeMode, enabled: next.enabled };
     const rematch = isPatternGroupRoute(source) && (renamed || toggled && !!next.enabled);
     if (rematch && isPatternGroupRoute(stored)) {
@@ -189,6 +193,7 @@ export async function updateRoute(
       retiredChannels: retired.get(id), rematch,
     }];
   });
+  return { ...saved, updatedAt };
 }
 
 export async function deleteRoute(id: number, expectedUpdatedAt?: string | null): Promise<RouteWriteResult> {

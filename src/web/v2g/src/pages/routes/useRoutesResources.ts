@@ -1,19 +1,25 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BATCH_ID_LIMIT, runIdBatches, type BatchResult } from '../../../../../shared/batchWrite.js';
+import { getAuthSession, isCurrentAuthSession, subscribeAuthSession } from '../../../../authSession';
+import { inTurn } from '@/components/shared/inTurn';
+import { toast } from '@/components/ui/toast';
 import {
   api,
+  ApiError,
   type ApiRequestOptions,
   type ManagedRoute,
   type ManagedRouteChannel,
   type MarketplaceModel,
+  type RouteWritePayload,
 } from '../../../../api';
+import { parseServerUtcDateTime } from '../../../../domain/displayFormat';
 import { useI18n } from '../../../../i18n';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
-import { useDomainResource } from '@/app/domainResources';
+import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { useSwitches } from '@/components/shared/useSwitches';
 import { resolveBrand } from '@/lib/modelPresentation';
 import type { Model } from '@/types';
 import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
-import { BATCH_LIMIT, commandResult, savedResourceId } from '../management/resourceQueries';
 import { connectionSwitch } from '../management/useConnectionSwitches';
 import {
   ACCOUNT_STATES,
@@ -46,6 +52,7 @@ function channelRecord(channel: ManagedRouteChannel, nameOf: ConnectionNamer): C
 function channelView(channel: ManagedRouteChannel): RouteChannel {
   return {
     id: String(channel.id),
+    identityRevision: channel.account.identityRevision,
     connId: `channel:${channel.id}`,
     accountId: channel.accountId,
     tokenId: channel.tokenId,
@@ -121,6 +128,7 @@ export function projectRoutesResources(
     }
     return {
       id: String(route.id),
+      updatedAt: route.updatedAt,
       modelId: route.modelPattern,
       name: route.displayName ?? undefined,
       enabled: route.enabled === true,
@@ -181,7 +189,7 @@ function changedOrder(ordered: { actual: ManagedRouteChannel; priority: number }
   });
 }
 
-function sameChannelIdentity(item: ManagedRouteChannel | RouteChannel, channel: RouteChannel) {
+export function sameChannelIdentity(item: ManagedRouteChannel | RouteChannel, channel: RouteChannel) {
   return (
     item.accountId === channel.accountId &&
     item.tokenId === channel.tokenId &&
@@ -242,60 +250,188 @@ function matchDraftChannels(routeId: number, original: RouteChannel[], draft: Ro
   return { matched, removed, targets };
 }
 
+type Receipt = { result: BatchResult; retryRouteIds: number[] };
+type OnSyncFailure = (ids: number[]) => void;
+
+function failureReason(reason: string) {
+  switch (reason) {
+    case 'routeNotFound': return '路由不存在';
+    case 'routeModeConflict': return '路由模式已变更，请重新打开后核对';
+    case 'routeChanged': return '路由已变更，请重新打开后核对';
+    case 'invalidSourceRoutes': return '请选择有效的来源路由';
+    case 'routingStrategyConflict': return '路由预设和调度方式不匹配';
+    case 'missingModelPattern': return '请填写模型匹配规则';
+    case 'channelNotFound': return '通道不存在';
+    case 'channelConflict': return channelConflict;
+    case 'groupChannelsReadOnly': return '请在来源路由中修改通道';
+    case 'invalidChannelToken': return '令牌不可用，请重新选择';
+    case 'unsupportedModel': return '该令牌不支持当前模型';
+    case 'accountChanged': return '连接身份已变更，请重新打开后核对';
+    case 'accountNotFound': return '连接不存在';
+    default: return '操作失败，请重新读取并核对';
+  }
+}
+
+export function confirmRouteWrite(receipt: Receipt, onSyncFailure: OnSyncFailure) {
+  if (receipt.retryRouteIds.length) onSyncFailure(receipt.retryRouteIds);
+  const failed = receipt.result.items.filter(item => item.write === 'failed');
+  if (failed.length) throw new Error(failed.map(item => `#${item.id} ${failureReason(item.reason)}`).join('，'));
+  return receipt.result.items[0]!.id;
+}
+
+export type RouteSaveProgress = {
+  confirmed?: { signature: string; updatedAt: string | null };
+  failure?: 'rejected' | { submitted: string };
+  syncUnconfirmed?: boolean;
+};
+
+// 只比对路由主配置。合并路由把对外名称写作匹配规则，来源顺序不参与匹配。
+function routeSignature(route: RouteWritePayload | ManagedRoute) {
+  const stored = 'id' in route;
+  const group = route.routeMode === 'explicit_group';
+  return JSON.stringify({
+    routeMode: route.routeMode,
+    modelPattern: group && !stored ? route.displayName : route.modelPattern,
+    displayName: route.displayName,
+    displayIcon: route.displayIcon ?? null,
+    modelMapping: route.modelMapping,
+    enabled: route.enabled,
+    sourceRouteIds: group ? [...new Set(route.sourceRouteIds)].sort((a, b) => a - b) : [],
+    routingStrategy: route.routingStrategy,
+    cost: stored ? !!route.routingConfig : route.routingPreset === 'cost',
+  });
+}
+
+function versionAdvanced(expected: string | null, current: string | null) {
+  const before = parseServerUtcDateTime(expected);
+  const after = parseServerUtcDateTime(current);
+  return !!after && (expected === null || (!!before && after > before));
+}
+
+async function verifyRouteUpdate(
+  id: number, signal: AbortSignal, expected: string | null, baseline: string, submitted?: string,
+) {
+  // 列表的后台刷新可能早于本次保存，不能拿它当作重试时的版本。
+  const routes = await api.routes.list({ signal }).catch(() => {
+    signal.throwIfAborted();
+    throw new Error('无法确认写入结果，请重新读取并核对');
+  });
+  signal.throwIfAborted();
+  const matches = routes.filter(route => route.id === id);
+  const [route] = matches;
+  if (!route) throw new Error(failureReason('routeNotFound'));
+  const signature = routeSignature(route);
+  const unchanged = route.updatedAt === expected && signature === baseline;
+  // 组策略未变时，setGroupSources 仍可能把独享来源从默认的 weighted 改为组策略。
+  const mayUpdateSources = route.routeMode === 'explicit_group'
+    && route.routingStrategy !== 'weighted' && route.sourceRouteIds.length > 0;
+  const applied = signature === submitted && (signature !== baseline || mayUpdateSources)
+    && versionAdvanced(expected, route.updatedAt);
+  if (matches.length !== 1 || (!unchanged && !applied)) throw new Error(failureReason('routeChanged'));
+  return { route, signature, applied };
+}
+
 export async function persistRouteDraft(
   draft: RouteItem,
   signal: AbortSignal,
   original: RouteItem | null,
+  onSyncFailure: OnSyncFailure = () => {},
+  saved: RouteSaveProgress = {},
 ): Promise<number> {
   const payload = routePayload(draft);
-  // 新建时由服务端匹配通道或写入来源路由，拿到有效 ID 就已完成创建。
-  if (!original) return savedResourceId(await api.addRoute(payload, { signal }));
+  const confirm = (receipt: Receipt) => confirmRouteWrite(receipt, onSyncFailure);
+  // 创建只写一次。通道由服务端匹配，回读后打开真实编号。
+  if (!original) return confirm(await api.routes.create(payload, { signal }));
 
   const id = Number(original.id);
-  commandResult(await api.updateRoute(id, payload, { signal }));
-  // 只改路由属性时服务端也可能重新匹配通道，不能用打开时的旧名单覆盖。
+  const signature = routeSignature(payload);
+  const { confirmed, failure } = saved;
+  let expectedUpdatedAt = confirmed ? confirmed.updatedAt : original.updatedAt;
+  if (expectedUpdatedAt === undefined) throw new Error(failureReason('routeChanged'));
+  let verified: ManagedRoute | undefined;
+  if (failure !== 'rejected' && (failure || confirmed?.signature === signature)) {
+    // 写入前就中断时，仍以最后确认的配置为准。只有用户再次保存才会提交当前草稿。
+    const baseline = confirmed?.signature ?? routeSignature(routePayload(original));
+    const checked = await verifyRouteUpdate(id, signal, expectedUpdatedAt, baseline, failure?.submitted);
+    expectedUpdatedAt = checked.route.updatedAt;
+    saved.confirmed = { signature: checked.signature, updatedAt: expectedUpdatedAt };
+    if (checked.applied) saved.syncUnconfirmed = true;
+    delete saved.failure;
+    // 改过配置可能重新匹配通道，只在无需主写时复用这次读取。
+    if (checked.signature === signature) verified = checked.route;
+  }
+  if (!verified) {
+    const receipt = await api.routes.update({ id, ...payload, expectedUpdatedAt }, { signal }).catch(error => {
+      const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+      saved.failure = rejected ? 'rejected' : { submitted: signature };
+      throw error;
+    });
+    // 明确拒绝不能通过回读转成成功，也不能抹掉之前部分保存的基线。
+    if (receipt.result.summary.failed) saved.failure = 'rejected';
+    confirm(receipt);
+    saved.confirmed = { signature, updatedAt: receipt.updatedAt };
+    delete saved.failure;
+  }
   if (draft.routeMode === 'explicit_group' || JSON.stringify(draft.channels) === JSON.stringify(original.channels)) return id;
   try {
-    const current = await api.getManagementRouteChannels(id, { signal });
+    const current = verified?.channels ?? await api.routes.channels(id, { signal });
     const { matched, removed, targets } = matchDraftChannels(id, original.channels, draft.channels, current);
-    const retained = new Map<number, RouteChannel>();
-    for (const { channel, actual } of matched) {
+    // 新通道的真实编号最后才返回，按草稿位置放回，避免把新通道全部排到档尾。
+    const resolved: [number, RouteChannel][] = [];
+    const updates: Parameters<typeof api.routes.updateChannels>[0]['updates'] = [];
+    const additions: Parameters<typeof api.routes.createChannels>[0]['channels'] = [];
+    const remove = async (target: number) => {
+      confirm(await api.routes.removeChannel({ id: target, expectedRouteId: id }, { signal }));
+      targets.delete(target);
+    };
+    for (const [index, { channel, actual }] of matched.entries()) {
       if (actual) {
-        // 提交过的通道会被记成手动设置，之后不再跟着连接自动增减，所以只提交改过的内容。
         const stored = channelView(actual);
         const changes = {
           ...(channel.tokenId !== stored.tokenId && { tokenId: channel.tokenId }),
           ...(channel.weight !== stored.weight && { weight: channel.weight }),
           ...(channel.on !== stored.on && { enabled: channel.on }),
         };
-        if (Object.keys(changes).length > 0) commandResult(await api.updateChannel(actual.id, changes, { signal }));
-        retained.set(actual.id, channel);
+        if (Object.keys(changes).length > 0) {
+          // 换到同一草稿里刚移除的令牌时，先释放明确移除的旧绑定，避免生成两个相同来源。
+          const occupied = current.find(item => targets.has(item.id) && sameChannelIdentity(item, channel));
+          if (occupied) await remove(occupied.id);
+          updates.push({ id: actual.id, ...changes, expectedRouteId: id, expectedIdentityRevision: channel.identityRevision });
+        }
+        resolved[index] = [actual.id, channel];
         continue;
       }
       if (channel.oauthRouteUnitId) throw new Error('OAuth 路由池已变化，请回读后重试');
-      const created = await api.addChannel(
-        id,
-        {
-          accountId: channel.accountId,
-          tokenId: channel.tokenId,
-          sourceModel: channel.sourceModel,
-          priority: channel.priority,
-          weight: channel.weight,
-          enabled: channel.on,
-        },
-        { signal },
-      );
-      const channelId = savedResourceId(created);
-      // 新增时未指定令牌，服务端可能在创建回执里返回实际选用的默认令牌。
-      const tokenId: unknown = created.tokenId;
-      if (channel.tokenId === null && tokenId != null) {
-        if (typeof tokenId !== 'number' || !Number.isSafeInteger(tokenId) || tokenId <= 0) throw new Error(channelConflict);
-        retained.set(channelId, { ...channel, tokenId });
-      } else retained.set(channelId, channel);
+      additions.push({
+        id: index + 1, accountId: channel.accountId, tokenId: channel.tokenId,
+        sourceModel: channel.sourceModel, priority: channel.priority, weight: channel.weight, enabled: channel.on,
+        expectedIdentityRevision: channel.identityRevision,
+      });
     }
+
+    const update = async (changes: typeof updates) => {
+      for (let start = 0; start < changes.length; start += BATCH_ID_LIMIT) {
+        signal.throwIfAborted();
+        confirm(await api.routes.updateChannels({ updates: changes.slice(start, start + BATCH_ID_LIMIT) }, { signal }));
+      }
+    };
+    await update(updates);
+    for (let start = 0; start < additions.length; start += BATCH_ID_LIMIT) {
+      signal.throwIfAborted();
+      const channels = additions.slice(start, start + BATCH_ID_LIMIT);
+      const receipt = await api.routes.createChannels({ routeId: id, channels }, { signal });
+      confirm(receipt);
+      for (const row of channels) {
+        const channel = draft.channels[row.id - 1]!;
+        const created = receipt.channels[row.id]!;
+        if (channel.tokenId !== null && created.tokenId !== channel.tokenId) throw new Error(channelConflict);
+        resolved[row.id - 1] = [created.id, { ...channel, tokenId: created.tokenId }];
+      }
+    }
+    const retained = new Map(resolved);
     if (retained.size !== draft.channels.length) throw new Error(channelConflict);
-    for (const target of targets) commandResult(await api.deleteChannel(target, { signal }));
-    const reread = await api.getManagementRouteChannels(id, { signal });
+    for (const target of targets) await remove(target);
+    const reread = await api.routes.channels(id, { signal });
     for (const item of reread) {
       if (retained.has(item.id)) continue;
       if (removed.some((channel) => matchesRemovedChannel(item, channel))) throw new Error(unconfirmed);
@@ -307,7 +443,9 @@ export async function persistRouteDraft(
       return { actual, priority: channel.priority };
     });
     const ordering = changedOrder(ordered);
-    if (ordering.length) commandResult(await api.batchUpdateChannels(ordering, { signal }));
+    await update(ordering.map(item => ({
+      ...item, expectedRouteId: id, expectedIdentityRevision: retained.get(item.id)?.identityRevision,
+    })));
     return id;
   } catch (error) {
     const partial = `路由 ${id} 已保存部分配置`;
@@ -320,26 +458,62 @@ const routeSwitch = {
   isOn: ({ enabled }: RouteItem) => enabled !== false,
   turn: (route: RouteItem, enabled: boolean): RouteItem => ({ ...route, enabled }),
   nameOf: ({ name, modelId }: RouteItem) => name || modelId,
-  /** 一次启停多条路由时，服务器只重建一次。 */
-  save: async (routes: readonly RouteItem[], enabled: boolean, options: ApiRequestOptions) => {
-    const ids = routes.map(({ id }) => Number(id));
-    if (ids.length === 1) {
-      commandResult(await api.updateRoute(ids[0]!, { enabled }, options));
-      return;
-    }
-    const { updatedCount } = commandResult(await api.batchUpdateRoutes({ ids, action: enabled ? 'enable' : 'disable' }, options));
-    if (updatedCount === ids.length) return;
-    // 回执没有逐条结果，交给 useSwitches 保留选择并重新读取实际状态。
-    if (typeof updatedCount === 'number' && Number.isInteger(updatedCount) && updatedCount >= 0 && updatedCount < ids.length)
-      throw new Error(`服务器仅更新了 ${ids.length} 条路由中的 ${updatedCount} 条`);
-    throw new Error('服务器未返回有效的路由更新数量，请核对状态后重试');
-  },
-  atOnce: BATCH_LIMIT,
+  atOnce: BATCH_ID_LIMIT,
+  stopOnError: true,
 };
+
+function useRouteSync() {
+  const [pending, setPending] = useState<number[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const running = useRef<Set<number> | null>(null);
+  useEffect(() => subscribeAuthSession(() => {
+    running.current = null;
+    setPending([]);
+    setError('');
+    setBusy(false);
+  }), []);
+  const remember = useCallback((ids: number[]) => {
+    // 同一目标再次失败后，上一轮回执不再能确认它的状态。
+    for (const id of ids) running.current?.delete(id);
+    setPending(previous => [...new Set([...previous, ...ids])]);
+  }, []);
+  const retry = async () => {
+    if (running.current || !pending.length) return;
+    const outstanding = new Set(pending);
+    running.current = outstanding;
+    setError('');
+    setBusy(true);
+    const session = getAuthSession();
+    try {
+      await inTurn(async () => {
+        for await (const result of runIdBatches(pending, ids => api.routes.retrySync(ids, { signal: session.signal }), session.signal)) {
+          if (!isCurrentAuthSession(session)) return;
+          const items = result.items.filter(item => outstanding.has(item.id));
+          for (const item of items) outstanding.delete(item.id);
+          const done = new Set(items.filter(item => item.sync === 'succeeded' || item.reason === 'patternRouteNotFound').map(item => item.id));
+          if (items.some(item => item.reason === 'patternRouteNotFound')) toast.info('部分路由已移除或不再需要同步');
+          if (done.size < items.length) setError('部分通道仍未同步，请重试');
+          setPending(previous => previous.filter(id => !done.has(id)));
+        }
+      });
+    } catch {
+      if (outstanding.size && isCurrentAuthSession(session)) setError('无法确认通道同步结果，请重新读取并核对');
+    } finally {
+      if (isCurrentAuthSession(session)) {
+        running.current = null;
+        setBusy(false);
+        invalidateDomains(['routes', 'models'], session);
+      }
+    }
+  };
+  return { pending, busy, error, remember, retry };
+}
 
 /** `view` 是当前的筛选、排序和页码，`inspected` 是正在编辑的路由。 */
 export function useRoutesResources({ view, inspected }: { view: string; inspected: string | null }) {
   const { t } = useI18n();
+  const sync = useRouteSync();
   const defaults = useDomainResource(
     ['settings'],
     (signal) => api.routes.defaults({ signal }),
@@ -349,17 +523,14 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
     ['routes', 'models', 'accounts', 'tokens', 'oauth', 'sites', 'settings'],
     async (signal) => {
       const [routes, marketplace, connections] = await Promise.all([
-        api.getManagementRoutes({ signal }),
+        api.routes.list({ signal }),
         api.getModelsMarketplace({ scope: 'known' }, { signal }),
         readConnections({ signal }),
       ]);
       const decisions: Record<string, RouteDecision> = {};
-      for (let offset = 0; offset < routes.length; offset += 500) {
-        const result = await api.getRouteWideDecisionsBatch(
-          routes.slice(offset, offset + 500).map((route) => route.id),
-          {},
-          { signal },
-        );
+      for (let offset = 0; offset < routes.length; offset += BATCH_ID_LIMIT) {
+        const routeIds = routes.slice(offset, offset + BATCH_ID_LIMIT).map(route => route.id);
+        const result = await api.routes.decisions({ routeIds }, { signal });
         Object.assign(decisions, result.decisions);
       }
       return { routes, decisions, models: marketplace.models, connections };
@@ -369,6 +540,13 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
   const read = useMemo(() => projectRoutesResources(resource.data, nameOf), [resource.data, nameOf]);
   const routeSwitches = useSwitches<RouteItem>({
     ...routeSwitch,
+    save: async (rows, enabled, options: ApiRequestOptions) => {
+      const ids = rows.map(row => Number(row.id));
+      const receipt = await api.routes.setEnabled({ ids, enabled }, options);
+      if (receipt.retryRouteIds.length) sync.remember(receipt.retryRouteIds);
+      return receipt.result.items.flatMap(item => item.write === 'failed'
+        ? [{ id: String(item.id), message: failureReason(item.reason) }] : []);
+    },
     rows: read.routes,
     source: resource.data,
     domains: ['routes', 'models'],
@@ -406,6 +584,7 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
     modelById: read.modelById,
     nameOf,
     routeSwitches,
+    sync,
     connectionSwitches,
     defaults,
   };

@@ -6,13 +6,13 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 type DbModule = typeof import('../../db/index.js');
 type ProxyRouterModule = typeof import('./router.js');
 type TokenRouterModule = typeof import('../../services/tokenRouter.js');
-type TokensRoutesModule = typeof import('../api/tokens.js');
+type TokensRoutesModule = typeof import('../../trpc/index.js');
 
 describe('/v1/models route', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let proxyRoutes: ProxyRouterModule['proxyRoutes'];
-  let tokensRoutes: TokensRoutesModule['tokensRoutes'];
+  let registerAdminRpc: TokensRoutesModule['registerAdminRpc'];
   let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
   let app: FastifyInstance;
 
@@ -20,13 +20,13 @@ describe('/v1/models route', () => {
     ({ db, schema } = await migrateTestDb());
     const proxyRouterModule = await import('./router.js');
     const tokenRouterModule = await import('../../services/tokenRouter.js');
-    const tokensRoutesModule = await import('../api/tokens.js');
+    const registerAdminRpcModule = await import('../../trpc/index.js');
 
     proxyRoutes = proxyRouterModule.proxyRoutes;
-    tokensRoutes = tokensRoutesModule.tokensRoutes;
+    registerAdminRpc = registerAdminRpcModule.registerAdminRpc;
     invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
 
-    app = await createRouteApp(tokensRoutes, proxyRoutes);
+    app = await createRouteApp(registerAdminRpc, proxyRoutes);
   });
 
   beforeEach(async () => {
@@ -487,7 +487,7 @@ describe('/v1/models route', () => {
 
     const groupResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6',
@@ -495,7 +495,7 @@ describe('/v1/models route', () => {
       },
     });
     expect(groupResponse.statusCode).toBe(200);
-    const groupId = (groupResponse.json() as { id: number }).id;
+    const groupId = groupResponse.json().result.data.result.items[0].id;
 
     await db.insert(schema.downstreamApiKeys).values({
       name: 'managed-explicit-group-key',

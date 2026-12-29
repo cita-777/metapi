@@ -4,7 +4,7 @@ import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, type RouteDraftPreview } from '../../../../api';
 import { deferred } from '../../../../test-utils/deferred';
-import { routeDecision } from '@/demo/routing';
+import { routeDecision } from '@/demo/fixtures/routeDecisions';
 import { channel as savedChannel } from '@/testing/records';
 import { buildDraftNewRoute, candidateOf, type RouteChannel } from './routePresentation';
 import { useRoutePreview } from './useRoutePreview';
@@ -85,7 +85,7 @@ it('指定协议下换令牌后计算失败，重试成功前不沿用旧令牌�
   });
   decision.summary = ['按令牌 1 计算'];
   decision.candidates[0]!.reason = '令牌 1 已停用';
-  const preview = vi.spyOn(api, 'previewRoute')
+  const preview = vi.spyOn(api.routes, 'preview')
     .mockResolvedValueOnce({ ...ANSWER, decision, channelIds: { [-1]: '1', [-2]: '2' } })
     .mockRejectedValueOnce(new Error('计算失败'))
     .mockResolvedValueOnce({ ...ANSWER, decision: { ...ANSWER.decision, summary: ['按令牌 2 计算'] } });
@@ -119,7 +119,7 @@ it('换模型立即清除判断，旧响应晚到或没有可预览的模型、�
   const channels = [channel('1', 10), channel('2', 10)];
   const route = { ...buildDraftNewRoute('model-*'), channels, decision: ANSWER.decision };
   const slow = deferred<void>();
-  const preview = vi.spyOn(api, 'previewRoute').mockImplementation(async ({ model }) => {
+  const preview = vi.spyOn(api.routes, 'preview').mockImplementation(async ({ model }) => {
     if (model === 'model-b') await slow.promise;
     return { ...ANSWER, decision: { ...ANSWER.decision, requestedModel: model, summary: [model] } };
   });
@@ -147,7 +147,7 @@ it('换模型立即清除判断，旧响应晚到或没有可预览的模型、�
 
 it('未指定协议时，匹配规则的列表快照也不能当作单个模型的判断', async () => {
   const route = { ...buildDraftNewRoute('model-*'), channels: [channel('1', 10)], decision: ANSWER.decision };
-  vi.spyOn(api, 'previewRoute').mockRejectedValue(new Error('计算失败'));
+  vi.spyOn(api.routes, 'preview').mockRejectedValue(new Error('计算失败'));
   const { result } = renderHook(() => useRoutePreview({ route, model: 'model-a', connById, data: null, settled }));
   expect(result.current.route.decision).toBeUndefined();
   await pass(0);
@@ -158,7 +158,7 @@ it('未指定协议时，匹配规则的列表快照也不能当作单个模型�
 it('只改权重时按已知倍率即时估算，计算失败和重试都不用重算备用档', async () => {
   const channels = ['1', '2', '3', '4'].map((id, index) => ({ ...channel(id, 10), priority: index < 2 ? 0 : 1 }));
   const route = { ...buildDraftNewRoute('model-a'), channels };
-  const preview = vi.spyOn(api, 'previewRoute').mockImplementation(async (body) => {
+  const preview = vi.spyOn(api.routes, 'preview').mockImplementation(async (body) => {
     const decision = decisionOf(body);
     if (body.route.channels[0]!.enabled && body.route.channels[0]!.weight === 10) {
       decision.candidates[0]!.reason = '按权重随机（概率≈25%）';
@@ -193,7 +193,7 @@ it('换协议后主档和备用档都重算，失败或旧请求晚到也不带�
   const channels = [channel('1', 10), { ...channel('2', 10), priority: 1 }, { ...channel('3', 30), priority: 1 }];
   const route = { ...buildDraftNewRoute('model-a'), channels, decision: ANSWER.decision };
   const slow = deferred<void>();
-  const preview = vi.spyOn(api, 'previewRoute').mockImplementation(async (body) => {
+  const preview = vi.spyOn(api.routes, 'preview').mockImplementation(async (body) => {
     if (body.protocol === 'messages') await slow.promise;
     if (body.protocol === 'responses') throw new Error('计算失败');
     return { ...ANSWER, decision: decisionOf(body) };
@@ -232,7 +232,7 @@ it('可用通道的概率被舍入为零时保留 0 / 100，不把零当作反�
   });
   decision.candidates[0]!.probability = 0;
   decision.candidates[1]!.probability = 100;
-  vi.spyOn(api, 'previewRoute').mockResolvedValue({
+  vi.spyOn(api.routes, 'preview').mockResolvedValue({
     ...ANSWER, decision, channelIds: { [-1]: '1', [-2]: '2' },
   });
   const { result } = renderHook(() => useRoutePreview({ route, model: route.modelId, connById, data: null, settled }));
@@ -252,7 +252,7 @@ it('未指定协议时打开精确路由，保留列表里的零占比并立即�
   decision.candidates[0]!.probability = 0;
   decision.candidates[1]!.probability = 100;
   const route = { ...buildDraftNewRoute('model-a'), channels, decision };
-  vi.spyOn(api, 'previewRoute').mockImplementation(async (body) => ({ ...ANSWER, decision: decisionOf(body) }));
+  vi.spyOn(api.routes, 'preview').mockImplementation(async (body) => ({ ...ANSWER, decision: decisionOf(body) }));
   const { result } = renderHook(() => useRoutePreview({ route, model: route.modelId, connById, data: null, settled }));
   expect(Object.fromEntries(result.current.mixOf(channels)!)).toEqual({ 1: 0, 2: 100 });
   await pass(0);
@@ -269,7 +269,7 @@ it('未评估、冷却或刚失败被避让的通道都不会被记成倍率为�
   Object.assign(decision.candidates[0]!, { eligible: false, reason: '冷却中', probability: 0 });
   Object.assign(decision.candidates[1]!, { avoidedByRecentFailure: true, recentlyFailed: true, probability: 0 });
   decision.candidates[2]!.probability = 100;
-  vi.spyOn(api, 'previewRoute').mockResolvedValue({ ...ANSWER, decision });
+  vi.spyOn(api.routes, 'preview').mockResolvedValue({ ...ANSWER, decision });
   const { result, rerender } = renderHook((draft) => useRoutePreview({
     route: draft, model: route.modelId, connById, data: null, settled,
   }), { initialProps: route });
@@ -287,7 +287,7 @@ it('只在服务端实际评估的档位认定零概率，保留备用档单独�
   const channels = [channel('1', 10), channel('2', 10), channel('3', 10)]
     .map((entry, index) => ({ ...entry, priority: index === 0 ? 0 : 1 }));
   const route = { ...buildDraftNewRoute('model-a'), channels };
-  vi.spyOn(api, 'previewRoute').mockImplementation(async (body) => {
+  vi.spyOn(api.routes, 'preview').mockImplementation(async (body) => {
     const decision = decisionOf(body);
     if (!body.route.channels[0]!.enabled) {
       decision.candidates[1]!.probability = 0;
@@ -308,7 +308,7 @@ it('只在服务端实际评估的档位认定零概率，保留备用档单独�
 });
 
 it('连着改只算最后一次；抽屉开始关上时，还没发出的不再发', async () => {
-  const previewRoute = vi.spyOn(api, 'previewRoute').mockResolvedValue(ANSWER);
+  const previewRoute = vi.spyOn(api.routes, 'preview').mockResolvedValue(ANSWER);
   const view = render(<Host weight={10} />);
   await pass(0);
   expect(previewRoute).toHaveBeenCalledTimes(1);
@@ -326,7 +326,7 @@ it('连着改只算最后一次；抽屉开始关上时，还没发出的不再�
 
 it('正在算的时候关上抽屉，请求随之取消', async () => {
   let signal: AbortSignal | null | undefined;
-  vi.spyOn(api, 'previewRoute').mockImplementation((_draft, options) => {
+  vi.spyOn(api.routes, 'preview').mockImplementation((_draft, options) => {
     signal = options?.signal;
     return new Promise(() => {});
   });

@@ -14,8 +14,10 @@ import {
 } from './domain/operationsContracts';
 import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
-import type { ProtocolRoutingMode, RouteDecision } from '../shared/tokenRouteContract';
-import type { RouteSummary, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
+import type { ProtocolRoutingMode } from '../shared/tokenRouteContract';
+import type { z } from 'zod';
+import { parseBatchResult, type BatchResult } from '../shared/batchWrite.js';
+import * as routing from '../shared/routingManagement.js';
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 import type { ModelsMarketplaceResponse } from '../shared/modelsMarketplace';
 export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, ModelPricingSource } from '../shared/modelsMarketplace';
@@ -117,6 +119,30 @@ async function requestRpc<T>(
     if (cause instanceof Error && !(cause instanceof SyntaxError)) throw cause;
     throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
   }
+}
+
+type RouteClient = TRPCClient<AppRouter>['routes'];
+type MutationInput<K extends keyof RouteClient> = RouteClient[K] extends { mutate: (value: infer I) => unknown } ? I : never;
+
+async function routeRpc<T>(
+  schema: z.ZodType<T>, options: ApiRequestOptions, call: (routes: RouteClient) => Promise<T>,
+  message = ZOD_RESPONSE_ERROR_MESSAGE,
+) {
+  return parseContract(schema, await requestRpc(options, client => call(client.routes)), message);
+}
+
+const invalidReceipt = '无法确认写入结果，请重新读取并核对';
+
+async function routeWrite<T extends { result: BatchResult }>(
+  ids: number[], schema: z.ZodType<T>, options: ApiRequestOptions, call: (routes: RouteClient) => Promise<T>,
+) {
+  const receipt = await routeRpc(schema, options, call, invalidReceipt);
+  try {
+    parseBatchResult(ids, receipt.result);
+  } catch {
+    throw new Error(invalidReceipt);
+  }
+  return receipt;
 }
 
 /** 创建账号或令牌时都只提交一次。断线时无法判断上游是否已创建模型 Key。 */
@@ -1201,178 +1227,46 @@ export const api = {
       body: JSON.stringify({ cron }),
     }),
 
-  // Routes
-  getManagementRoutes: (options: ApiRequestOptions = {}) =>
-    request<ManagedRoute[]>('/api/routes?view=management', options),
-  getManagementRouteChannels: (routeId: number, options: ApiRequestOptions = {}) =>
-    request<ManagedRouteChannel[]>(`/api/routes/${routeId}/channels?view=management`, options),
-  getRoutes: (requestOptions: ApiRequestOptions = {}) =>
-    request<ManagedRoute[]>("/api/routes", requestOptions),
-  getRoutesLite: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/routes/lite", requestOptions),
-  getRoutesSummary: (requestOptions: ApiRequestOptions = {}) =>
-    request<RouteSummary[]>("/api/routes/summary", requestOptions),
-  getRouteChannels: (routeId: number, requestOptions: ApiRequestOptions = {}) =>
-    request<ManagedRouteChannel[]>(`/api/routes/${routeId}/channels`, requestOptions),
-  batchAddChannels: (
-    routeId: number,
-    channels: Array<{
-      accountId: number;
-      tokenId?: number;
-      sourceModel?: string;
-    }>,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/routes/${routeId}/channels/batch`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({ channels }),
-    }),
-  addRoute: (data: RouteWritePayload, requestOptions: ApiRequestOptions = {}) =>
-    request<ManagedRoute>("/api/routes", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  updateRoute: (
-    id: number,
-    data: RouteWritePayload,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/routes/${id}`, {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
   routes: {
-    defaults: async (options: ApiRequestOptions = {}) => parseContract(
-      routeDefaultsSchema,
-      await requestRpc(options, (client) => client.routes.defaults.query()),
-      ZOD_RESPONSE_ERROR_MESSAGE,
-    ),
+    defaults: (options: ApiRequestOptions = {}) => routeRpc(routeDefaultsSchema, options, rpc => rpc.defaults.query()),
+    list: (options: ApiRequestOptions = {}) => routeRpc(routing.routesSchema, options, rpc => rpc.list.query()),
+    summary: (options: ApiRequestOptions = {}) => routeRpc(routing.routeSummariesSchema, options, rpc => rpc.summary.query()),
+    choices: (options: ApiRequestOptions = {}) => routeRpc(routing.routeChoicesSchema, options, rpc => rpc.choices.query()),
+    channels: (id: number, options: ApiRequestOptions = {}) =>
+      routeRpc(routing.channelsSchema, options, rpc => rpc.channels.query(id)),
+    matchModels: (pattern: string, options: ApiRequestOptions = {}) =>
+      routeRpc(routing.matchesSchema, options, rpc => rpc.matchModels.mutate(pattern)),
+    preview: (input: MutationInput<'preview'>, options: ApiRequestOptions = {}) =>
+      routeRpc(routing.previewResultSchema, options, rpc => rpc.preview.mutate(input)),
+    decisions: (input: MutationInput<'decisions'>, options: ApiRequestOptions = {}) =>
+      routeRpc(routing.decisionsSchema, options, rpc => rpc.decisions.mutate(input)),
+    refreshDecisions: (options: ApiRequestOptions = {}) =>
+      routeRpc(routing.routeTaskSchema, options, rpc => rpc.refreshDecisions.mutate({})),
+    refreshAndRebuild: (options: ApiRequestOptions = {}) =>
+      routeRpc(routing.routeTaskSchema, options, rpc => rpc.refreshAndRebuild.mutate({})),
+    rebuild: (options: ApiRequestOptions = {}) =>
+      routeRpc(routing.rebuildSchema, { timeoutMs: 150_000, ...options }, rpc => rpc.rebuild.mutate({})),
+    clearCooldown: (id: number, options: ApiRequestOptions = {}) =>
+      routeRpc(routing.cooldownSchema, options, rpc => rpc.clearCooldown.mutate(id)),
+    copy: (id: number, options: ApiRequestOptions = {}) =>
+      routeRpc(routing.copiedRouteSchema, options, rpc => rpc.copy.mutate(id)),
+    create: (input: MutationInput<'create'>, options: ApiRequestOptions = {}) =>
+      routeRpc(routing.createdRouteSchema, options, rpc => rpc.create.mutate(input), '服务器未返回已保存的资源 ID'),
+    update: (input: MutationInput<'update'>, options: ApiRequestOptions = {}) =>
+      routeWrite([input.id], routing.updatedRouteSchema, options, rpc => rpc.update.mutate(input)),
+    remove: (input: MutationInput<'remove'>, options: ApiRequestOptions = {}) =>
+      routeWrite([input.id], routing.routeReceiptSchema, options, rpc => rpc.remove.mutate(input)),
+    setEnabled: (input: MutationInput<'setEnabled'>, options: ApiRequestOptions = {}) =>
+      routeWrite(input.ids, routing.routeReceiptSchema, options, rpc => rpc.setEnabled.mutate(input)),
+    createChannels: (input: MutationInput<'createChannels'>, options: ApiRequestOptions = {}) =>
+      routeWrite(input.channels.map(item => item.id), routing.createdChannelsSchema, options, rpc => rpc.createChannels.mutate(input)),
+    updateChannels: (input: MutationInput<'updateChannels'>, options: ApiRequestOptions = {}) =>
+      routeWrite(input.updates.map(item => item.id), routing.routeReceiptSchema, options, rpc => rpc.updateChannels.mutate(input)),
+    removeChannel: (input: MutationInput<'removeChannel'>, options: ApiRequestOptions = {}) =>
+      routeWrite([input.id], routing.routeReceiptSchema, options, rpc => rpc.removeChannel.mutate(input)),
+    retrySync: async (ids: number[], options: ApiRequestOptions = {}) =>
+      parseBatchResult(ids, await routeRpc(routing.retrySyncSchema, options, rpc => rpc.retrySync.mutate({ ids }), invalidReceipt)),
   },
-  matchRouteModels: (pattern: string, requestOptions: ApiRequestOptions = {}) => request<{ matches: string[]; error?: string }>(`/api/routes/match-models?pattern=${encodeURIComponent(pattern)}`, requestOptions),
-  copyRoute: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request<{ success: boolean; id: number }>(`/api/routes/${id}/copy`, { ...requestOptions, method: 'POST' }),
-  previewRoute: (data: RouteDraftPreview, requestOptions: ApiRequestOptions = {}) =>
-    request<{ success: boolean; snapshotAt: string; iterations: number; counts: Record<string, number>; decision: RouteDecision; channelIds: Record<number, number | string> }>('/api/routes/preview', { ...requestOptions, method: 'POST', body: JSON.stringify(data) }),
-  deleteRoute: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/routes/${id}`, { ...requestOptions, method: "DELETE" }),
-  clearRouteCooldown: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/routes/${id}/cooldown/clear`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  batchUpdateRoutes: (
-    data: { ids: number[]; action: "enable" | "disable" },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/routes/batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  addChannel: (
-    routeId: number,
-    data: any,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/routes/${routeId}/channels`, {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  updateChannel: (
-    id: number,
-    data: any,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/channels/${id}`, {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  batchUpdateChannels: (
-    updates: Array<{ id: number; priority: number; sortOrder?: number }>,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/channels/batch", {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify({ updates }),
-    }),
-  deleteChannel: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/channels/${id}`, { ...requestOptions, method: "DELETE" }),
-  rebuildRoutes: (
-    refreshModels = true,
-    wait = false,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/routes/rebuild", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({ refreshModels, ...(wait ? { wait: true } : {}) }),
-      timeoutMs: requestOptions.timeoutMs ?? (wait ? 150_000 : 30_000),
-    }),
-  refreshRouteDecisionSnapshots: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/routes/decision/refresh", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({}),
-    }),
-  getRouteDecision: (model: string, requestOptions: ApiRequestOptions = {}) =>
-    request(
-      `/api/routes/decision?model=${encodeURIComponent(model)}`,
-      requestOptions,
-    ),
-  getRouteDecisionsBatch: (
-    models: string[],
-    options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/routes/decision/batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({
-        models,
-        ...(options?.refreshPricingCatalog
-          ? { refreshPricingCatalog: true }
-          : {}),
-        ...(options?.persistSnapshots ? { persistSnapshots: true } : {}),
-      }),
-    }),
-  getRouteDecisionsByRouteBatch: (
-    items: Array<{ routeId: number; model: string }>,
-    options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/routes/decision/by-route/batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({
-        items,
-        ...(options?.refreshPricingCatalog
-          ? { refreshPricingCatalog: true }
-          : {}),
-        ...(options?.persistSnapshots ? { persistSnapshots: true } : {}),
-      }),
-    }),
-  getRouteWideDecisionsBatch: (
-    routeIds: number[],
-    options?: { refreshPricingCatalog?: boolean; persistSnapshots?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<{ success: boolean; decisions: Record<string, RouteDecision> }>("/api/routes/decision/route-wide/batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({
-        routeIds,
-        ...(options?.refreshPricingCatalog
-          ? { refreshPricingCatalog: true }
-          : {}),
-        ...(options?.persistSnapshots ? { persistSnapshots: true } : {}),
-      }),
-    }),
 
   // Stats
   getDashboard: (requestOptions: ApiRequestOptions = {}) =>

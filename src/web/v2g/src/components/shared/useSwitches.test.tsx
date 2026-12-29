@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useMemo, useState } from 'react';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { Switch } from '@/components/ui/controls';
 import { renderPage, setupPageTests } from '@/testing/page';
@@ -325,4 +325,28 @@ it('退出登录以后，剩下的不再保存，也不再提示', async () => {
   });
   expect(save).not.toHaveBeenCalled();
   expect(screen.queryByText(/条/)).toBeNull();
+});
+
+it.each(['完成', '取消', '回执不明'])('501 条路由分批保存，第一批%s后只确认有回执的记录', async mode => {
+  const rows = things(...Array.from({ length: 501 }, (_, i) => String(i + 1)));
+  const stop = new AbortController();
+  const save = vi.fn(async (part: Thing[]) => {
+    if (mode === '回执不明') throw new Error('无法确认写入结果');
+    if (mode === '取消') stop.abort();
+    return part.length === 500 ? [{ id: 2, message: '路由不存在' }] : [];
+  });
+  const { result } = renderHook(() => useSwitches<Thing>({
+    rows, view: '', domains: [], atOnce: 500, stopOnError: true,
+    isOn: row => row.on, turn: (row, on) => ({ ...row, on }), nameOf: row => row.name, save,
+  }));
+  await act(async () => {
+    const { done, failed } = await result.current.setAll(rows, false, stop.signal);
+    expect(done).toHaveLength(mode === '完成' ? 500 : mode === '取消' ? 499 : 0);
+    expect(failed).toHaveLength(501 - done.length);
+    if (mode !== '回执不明') expect(failed[0]?.row.id).toBe(2);
+    if (mode !== '完成') expect(failed.at(-1)).toMatchObject({ row: { id: 501 }, error: expect.stringContaining('尚未提交') });
+  });
+  expect(save.mock.calls.map(([part]) => part.map(row => row.id))).toEqual([
+    rows.slice(0, 500).map(row => row.id), ...(mode === '完成' ? [[501]] : []),
+  ]);
 });

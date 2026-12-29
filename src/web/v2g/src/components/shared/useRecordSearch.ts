@@ -88,7 +88,7 @@ export function useRecordSearch(query: string): { items: FoundRecord[]; searchin
     const controller = new AbortController();
     const timer = setTimeout(() => {
       const needle = text.toLowerCase();
-      routes.current ??= api.getRoutesLite().catch(() => []);
+      routes.current ??= api.routes.choices().catch(() => []);
       const search: Promise<SearchResponse> = api.search(text, { signal: controller.signal });
       Promise.all([search, routes.current])
         .then(([result, options]) =>

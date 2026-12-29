@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
 import { toast } from '@/components/ui/toast';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -36,7 +36,7 @@ import {
   type RouteMode,
 } from './routePresentation';
 import { useRoutePreview } from './useRoutePreview';
-import { persistRouteDraft, type RoutesResources } from './useRoutesResources';
+import { persistRouteDraft, sameChannelIdentity, type RouteSaveProgress, type RoutesResources } from './useRoutesResources';
 import { api, type RouteDraftPreview } from '../../../../api';
 import { previewProtocolOptions } from '../../../../domain/protocolRouting';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
@@ -99,30 +99,44 @@ export function RouteInspector({
   initial,
   create,
   resources,
+  onDirtyRoute,
   onClose,
   onCreated,
 }: {
   initial: RouteItem;
   create: boolean;
   resources: RoutesResources;
+  onDirtyRoute: (route: RouteItem | undefined) => void;
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
   const { t } = useI18n();
   const { resource, routes, accounts, connById, connectionSwitches } = resources;
+  const saved = useRef<RouteSaveProgress>({});
   const operation = useRef<AbortController | null>(null);
   const exclusion = useResourceAction({ floating: true });
   const [saving, setSaving] = useState(false);
-  useEffect(() => () => operation.current?.abort(), []);
+  const present = useIsPresent();
+  useLayoutEffect(() => {
+    if (present) return () => operation.current?.abort();
+  }, [present]);
   const [opened, setOpened] = useState({ route: initial, connById });
+  // 只有采纳新基线才清掉主写回执。保留草稿时的后台刷新不能推进保存版本。
+  useLayoutEffect(() => { saved.current = {}; }, [opened]);
   const [draft, setDraft] = useState(initial);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   const [typed, setTyped] = useState(() => typedOf(initial));
   const signature = signatureOf(draft);
   const changed = signature !== signatureOf(opened.route);
+  useLayoutEffect(() => {
+    if (!present || create || !changed) return;
+    onDirtyRoute(opened.route);
+    return () => onDirtyRoute(undefined);
+  }, [present, changed, create, onDirtyRoute, opened.route]);
   if (initial !== opened.route && !saving) {
     // 只禁用了站点模型时，回读确认相关通道都已移除才跟随刷新。其他编辑仍留在草稿里。
-    const confirmed = excluded.size > 0 && !initial.channels.some(({ id }) => excluded.has(id))
+    const confirmed = excluded.size > 0 && !initial.channels.some(channel =>
+      excluded.has(channel.id) || opened.route.channels.some(old => excluded.has(old.id) && sameChannelIdentity(channel, old)))
       && signature === signatureOf(withoutChannels(opened.route, excluded));
     if (!changed || confirmed) {
       setOpened({ route: initial, connById });
@@ -187,7 +201,7 @@ export function RouteInspector({
   const patterned = !grouped && (typed.mode === 'glob' || typed.mode === 'regex');
   const matching = useDomainResource(
     ['models'],
-    (signal) => api.matchRouteModels(draft.modelId, { signal }),
+    (signal) => api.routes.matchModels(draft.modelId, { signal }),
     { resourceKey: draft.modelId, enabled: patterned },
   );
   const matched = patterned ? matching.data : null;
@@ -349,7 +363,7 @@ export function RouteInspector({
     return !patternError;
   };
   const handleSave = async (leaving: boolean) => {
-    if (operation.current || !valid(latest.current)) return;
+    if (!present || operation.current || !valid(latest.current)) return;
     const controller = new AbortController();
     operation.current = controller;
     setSaving(true);
@@ -362,7 +376,7 @@ export function RouteInspector({
       await settled();
       if (!current() || !valid(latest.current)) return;
       const { draft: latestDraft, original } = latest.current;
-      const id = await persistRouteDraft(latestDraft, signal, create ? null : original);
+      const id = await persistRouteDraft(latestDraft, signal, create ? null : original, resources.sync.remember, saved.current);
       created = create;
       if (!current()) return;
       invalidateDomains(['routes', 'models'], session);
@@ -374,7 +388,8 @@ export function RouteInspector({
         onClose();
         return;
       }
-      toast.success(create ? '路由已创建' : '路由已保存');
+      if (saved.current.syncUnconfirmed) toast.info('路由配置已核对，未收到上次的通道同步结果，请检查通道');
+      else toast.success(create ? '路由已创建' : '路由已保存');
       if (create && !leaving) onCreated(String(id));
       else onClose();
     } catch (error) {

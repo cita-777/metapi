@@ -21,8 +21,8 @@ const upstreamTesterHeaders: string[] = [];
 beforeAll(async () => {
   const { settingsRoutes } = await import('../../routes/api/settings.js');
   const { statsRoutes } = await import('../../routes/api/stats.js');
-  const { tokensRoutes } = await import('../../routes/api/tokens.js');
-  const admin = await createRouteApp(settingsRoutes, statsRoutes, tokensRoutes);
+  const { registerAdminRpc } = await import('../../trpc/index.js');
+  const admin = await createRouteApp(settingsRoutes, statsRoutes, registerAdminRpc);
   adminUrl = await admin.listen({ host: '127.0.0.1', port: 0 });
   upstream = await startMockUpstream({
     onJsonBody(text: string, headers: IncomingHttpHeaders) {
@@ -168,11 +168,11 @@ it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能�
         ({ id, accountId, tokenId, sourceModel, priority, weight, enabled: true })),
     },
   };
-  const post = (path: string, payload: unknown) => fetch(adminUrl + '/api/routes/' + path, {
+  const post = (path: string, payload: unknown) => fetch(adminUrl + '/api/trpc/routes.' + path, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
   });
-  const batch = await post('decision/route-wide/batch', { routeIds: [route.id], persistSnapshots: true });
-  const generic = (await batch.json()).decisions[route.id];
+  const batch = await post('decisions', { routeIds: [route.id], persistSnapshots: true });
+  const generic = (await batch.json()).result.data.decisions[route.id];
   const counts = await readCounts();
   expect(counts.chat).toEqual({ supported: 1, unknown: 0, unsupported: 1 });
   for (const mode of ['prefer', 'strict', 'default']) {
@@ -180,7 +180,7 @@ it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能�
     for (const routingStrategy of ['round_robin', 'stable_first', 'weighted']) {
       const preview = await post('preview', { ...draft, route: { ...draft.route, routingStrategy }, protocol: 'chat' });
       expect(preview.status, await preview.clone().text()).toBe(200);
-      const simulated = await preview.json();
+      const simulated = (await preview.json()).result.data;
       if (mode !== 'default') expect(simulated.counts).toEqual({ [channelIds[1]]: 10 });
       const candidate = simulated.decision.candidates.find((item: { channelId: number }) => item.channelId === channelIds[0]);
       if (mode === 'default') {

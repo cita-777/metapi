@@ -1,3 +1,4 @@
+import { routeHandlers } from './routeHandlers.js';
 import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/server/adapters/fastify';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
@@ -18,6 +19,8 @@ export async function registerAdminRpc(app: FastifyInstance) {
 
   function createContext({ req, res, info }: CreateFastifyContextOptions): AdminContext {
     const clientIp = getRequestClientIp(req);
+    if (info.calls.some(call => call.path.startsWith('routes.'))) res.header('Cache-Control', 'no-store');
+    const retryAfter = (seconds: number) => { res.header('retry-after', String(seconds)); };
     const canObserveTasks = () => !shutdown.signal.aborted && !res.raw.destroyed
       && extractBearerToken(req.headers.authorization) === config.authToken
       && isIpAllowed(getRequestClientIp(req), config.adminIpAllowlist);
@@ -31,7 +34,7 @@ export async function registerAdminRpc(app: FastifyInstance) {
         shutdown.signal.removeEventListener('abort', close);
       });
     }
-    return { requestId: req.id, clientIp, readRouteDefaults, canObserveTasks, subscribeToBackgroundTask };
+    return { requestId: req.id, clientIp, retryAfter, routes: routeHandlers, readRouteDefaults, canObserveTasks, subscribeToBackgroundTask };
   }
 
   await app.register(fastifyTRPCPlugin<AppRouter>, {

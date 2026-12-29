@@ -50,7 +50,7 @@ export async function saveSiteDisabledModels(
 ): Promise<Record<string, unknown>> {
   const saved = commandResult(await api.updateSiteDisabledModels(siteId, [...models], options, scope));
   try {
-    commandResult(await api.rebuildRoutes(false, true, options));
+    commandResult(await api.routes.rebuild(options));
   } catch (error) {
     if (options.signal?.aborted) throw error;
     const reason = error instanceof Error ? `：${error.message}` : '';

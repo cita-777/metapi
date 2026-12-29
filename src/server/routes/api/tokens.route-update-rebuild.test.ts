@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 
-describe('PUT /api/routes/:id route rebuild', () => {
+describe('routes.update route rebuild', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -52,10 +52,10 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./tokens.js');
-    resetTokenRouteReadLimitersForTests = routesModule.resetTokenRouteReadLimitersForTests;
+    const routesModule = await import('../../trpc/index.js');
+    resetTokenRouteReadLimitersForTests = (await import('../../trpc/routes.js')).resetTokenRouteReadLimitersForTests;
 
-    app = await createRouteApp(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -107,16 +107,16 @@ describe('PUT /api/routes/:id route rebuild', () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/routes/${route.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/routes.update',
+      payload: { id: route.id,
         modelPattern: 're:^gemini-.*$',
         displayName: 'new-group',
       },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect((await app.inject({ url: '/api/trpc/routes.list' })).json().result.data[0]).toMatchObject({
       id: route.id,
       modelPattern: 're:^gemini-.*$',
       displayName: 'new-group',
@@ -149,19 +149,19 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const firstSummary = await app.inject({
       method: 'GET',
-      url: '/api/routes/summary',
+      url: '/api/trpc/routes.summary',
     });
     const secondSummary = await app.inject({
       method: 'GET',
-      url: '/api/routes/summary',
+      url: '/api/trpc/routes.summary',
     });
     const firstRoutes = await app.inject({
       method: 'GET',
-      url: '/api/routes',
+      url: '/api/trpc/routes.list',
     });
     const secondRoutes = await app.inject({
       method: 'GET',
-      url: '/api/routes',
+      url: '/api/trpc/routes.list',
     });
 
     expect(firstSummary.statusCode).toBe(200);
@@ -212,7 +212,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6',
@@ -222,13 +222,13 @@ describe('PUT /api/routes/:id route rebuild', () => {
     });
 
     expect(createResponse.statusCode).toBe(200);
-    expect(createResponse.json()).toMatchObject({
+    expect((await app.inject({ url: '/api/trpc/routes.list' })).json().result.data.find((item: { id: number }) => item.id === createResponse.json().result.data.result.items[0].id)).toMatchObject({
       displayName: 'claude-opus-4-6',
       routeMode: 'explicit_group',
       sourceRouteIds: [exactRouteA.id, exactRouteB.id],
     });
 
-    const createdRouteId = (createResponse.json() as { id: number }).id;
+    const createdRouteId = createResponse.json().result.data.result.items[0].id;
 
     const storedChannels = await db.select().from(schema.routeChannels)
       .where(eq(schema.routeChannels.routeId, createdRouteId))
@@ -237,10 +237,10 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const summaryResponse = await app.inject({
       method: 'GET',
-      url: '/api/routes/summary',
+      url: '/api/trpc/routes.summary',
     });
     expect(summaryResponse.statusCode).toBe(200);
-    expect(summaryResponse.json()).toContainEqual(expect.objectContaining({
+    expect(summaryResponse.json().result.data).toContainEqual(expect.objectContaining({
       id: createdRouteId,
       routeMode: 'explicit_group',
       sourceRouteIds: [exactRouteA.id, exactRouteB.id],
@@ -249,15 +249,15 @@ describe('PUT /api/routes/:id route rebuild', () => {
       requestCount: 24,
       siteNames: expect.arrayContaining([sourceA.site.name, sourceB.site.name]),
     }));
-    expect(summaryResponse.json()).toContainEqual(expect.objectContaining({ id: exactRouteA.id, requestCount: 15 }));
-    expect(summaryResponse.json()).toContainEqual(expect.objectContaining({ id: exactRouteB.id, requestCount: 9 }));
+    expect(summaryResponse.json().result.data).toContainEqual(expect.objectContaining({ id: exactRouteA.id, requestCount: 15 }));
+    expect(summaryResponse.json().result.data).toContainEqual(expect.objectContaining({ id: exactRouteB.id, requestCount: 9 }));
 
     const channelsResponse = await app.inject({
       method: 'GET',
-      url: `/api/routes/${createdRouteId}/channels`,
+      url: '/api/trpc/routes.channels?input=' + createdRouteId,
     });
     expect(channelsResponse.statusCode).toBe(200);
-    expect(channelsResponse.json()).toEqual(expect.arrayContaining([
+    expect(channelsResponse.json().result.data).toEqual(expect.arrayContaining([
       expect.objectContaining({
         routeId: exactRouteA.id,
         accountId: sourceA.account.id,
@@ -269,6 +269,31 @@ describe('PUT /api/routes/:id route rebuild', () => {
         sourceModel: 'claude-sonnet-4-5',
       }),
     ]));
+
+    // 列表同时加载停用来源自己的通道，合并路由仍应与单独读取和实际选路一致。
+    for (const enabled of [false, true]) {
+      const toggle = await app.inject({
+        method: 'POST', url: '/api/trpc/routes.setEnabled', payload: { ids: [exactRouteA.id], enabled },
+      });
+      expect(toggle.json().result.data.result.items).toMatchObject([{ id: exactRouteA.id, write: 'updated' }]);
+      const channels = (await app.inject({ url: '/api/trpc/routes.channels?input=' + createdRouteId })).json().result.data;
+      expect(channels).toHaveLength(enabled ? 2 : 1);
+      const decisions = await app.inject({
+        method: 'POST', url: '/api/trpc/routes.decisions', payload: { routeIds: [createdRouteId] },
+      });
+      expect(decisions.json().result.data.decisions[createdRouteId].candidates).toHaveLength(channels.length);
+      const list = (await app.inject({ url: '/api/trpc/routes.list' })).json().result.data;
+      expect(list).toContainEqual(expect.objectContaining({
+        id: exactRouteA.id, enabled, channels: [expect.objectContaining({ accountId: sourceA.account.id })],
+      }));
+      expect(list).toContainEqual(expect.objectContaining({
+        id: createdRouteId, sourceRouteIds: [exactRouteA.id, exactRouteB.id], channels,
+      }));
+      const summary = (await app.inject({ url: '/api/trpc/routes.summary' })).json().result.data;
+      expect(summary).toContainEqual(expect.objectContaining({
+        id: createdRouteId, channelCount: channels.length, enabledChannelCount: channels.length, requestCount: enabled ? 24 : 9,
+      }));
+    }
   });
 
   it('syncs explicit-group routing strategy to unique source routes', async () => {
@@ -288,7 +313,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6',
@@ -309,11 +334,11 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(refreshedRouteA?.routingStrategy).toBe('stable_first');
     expect(refreshedRouteB?.routingStrategy).toBe('stable_first');
 
-    const groupRouteId = (createResponse.json() as { id: number }).id;
+    const groupRouteId = createResponse.json().result.data.result.items[0].id;
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: `/api/routes/${groupRouteId}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/routes.update',
+      payload: { id: groupRouteId,
         routingStrategy: 'round_robin',
       },
     });
@@ -342,7 +367,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const firstGroupResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6',
@@ -358,7 +383,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const secondGroupResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6-alt',
@@ -413,7 +438,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const createResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'deepseekv1',
@@ -422,15 +447,15 @@ describe('PUT /api/routes/:id route rebuild', () => {
     });
 
     expect(createResponse.statusCode).toBe(200);
-    const createdRouteId = (createResponse.json() as { id: number }).id;
+    const createdRouteId = createResponse.json().result.data.result.items[0].id;
 
     const channelsResponse = await app.inject({
       method: 'GET',
-      url: `/api/routes/${createdRouteId}/channels`,
+      url: '/api/trpc/routes.channels?input=' + createdRouteId,
     });
 
     expect(channelsResponse.statusCode).toBe(200);
-    expect(channelsResponse.json()).toEqual(expect.arrayContaining([
+    expect(channelsResponse.json().result.data).toEqual(expect.arrayContaining([
       expect.objectContaining({
         routeId: exactRouteA.id,
         accountId: sourceA.account.id,
@@ -447,7 +472,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
   it('rejects invalid explicit-group payloads', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: '',
@@ -456,9 +481,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-    });
+    expect(response.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
   });
 
   it('rejects non-string displayName when creating explicit-group routes', async () => {
@@ -469,7 +492,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 123,
@@ -478,16 +501,13 @@ describe('PUT /api/routes/:id route rebuild', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '显示名称无效，应为字符串或空值',
-    });
+    expect(response.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
   });
 
   it('rejects non-number sourceRouteIds when creating explicit-group routes', async () => {
     const response = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6',
@@ -496,10 +516,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '来源路由列表无效，应为正整数数组',
-    });
+    expect(response.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
   });
 
   it('rejects non-boolean enabled when updating routes', async () => {
@@ -509,18 +526,15 @@ describe('PUT /api/routes/:id route rebuild', () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/routes/${route.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/routes.update',
+      payload: { id: route.id,
         enabled: 'false',
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '启用状态无效，应为布尔值',
-    });
+    expect(response.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
   });
 
   it('rejects non-number accountId when adding route channels', async () => {
@@ -532,18 +546,15 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/routes/${route.id}/channels`,
-      payload: {
+      url: '/api/trpc/routes.createChannels',
+      payload: { routeId: route.id, channels: [{ id: 1,
         accountId: String(seeded.account.id),
         tokenId: seeded.token.id,
-      },
+      }] },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '连接 ID 无效，应为正整数',
-    });
+    expect(response.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
   });
 
   it('rejects non-boolean enabled when updating channels', async () => {
@@ -564,18 +575,15 @@ describe('PUT /api/routes/:id route rebuild', () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/channels/${channel.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/routes.updateChannels',
+      payload: { updates: [{ id: channel.id,
         enabled: 'false',
-      },
+      }] },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '启用状态无效，应为布尔值',
-    });
+    expect(response.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
   });
 
   it('rejects non-number accountId when batch-adding route channels', async () => {
@@ -587,10 +595,12 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/routes/${route.id}/channels/batch`,
+      url: '/api/trpc/routes.createChannels',
       payload: {
+        routeId: route.id,
         channels: [
           {
+            id: 1,
             accountId: String(seeded.account.id),
             tokenId: seeded.token.id,
           },
@@ -599,10 +609,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: '通道连接 ID 无效，应为正整数',
-    });
+    expect(response.json()).toMatchObject({ error: { data: { code: 'BAD_REQUEST' } } });
   });
 
   it('accepts null tokenId when updating a channel and falls back to the account default token', async () => {
@@ -636,18 +643,15 @@ describe('PUT /api/routes/:id route rebuild', () => {
     }).returning().get();
 
     const response = await app.inject({
-      method: 'PUT',
-      url: `/api/channels/${channel.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/routes.updateChannels',
+      payload: { updates: [{ id: channel.id,
         tokenId: null,
-      },
+      }] },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      id: channel.id,
-      tokenId: seeded.token.id,
-    });
+    expect(response.json().result.data.result.items).toMatchObject([{ id: channel.id, write: 'updated' }]);
 
     const updated = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get();
     expect(updated?.tokenId).toBe(seeded.token.id);
@@ -690,14 +694,14 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const patternResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         modelPattern: 're:^gpt-5.*$',
         displayName: 'gpt-5-group',
       },
     });
     expect(patternResponse.statusCode).toBe(200);
-    const patternRouteId = patternResponse.json().id as number;
+    const patternRouteId = patternResponse.json().result.data.result.items[0].id as number;
 
     const initialPatternChannels = await db.select().from(schema.routeChannels)
       .where(eq(schema.routeChannels.routeId, patternRouteId))
@@ -720,8 +724,8 @@ describe('PUT /api/routes/:id route rebuild', () => {
     }).returning().get();
 
     const deleteResponse = await app.inject({
-      method: 'DELETE',
-      url: `/api/channels/${sourceBChannel.id}`,
+      method: 'POST',
+      url: '/api/trpc/routes.removeChannel', payload: { id: sourceBChannel.id },
     });
     expect(deleteResponse.statusCode).toBe(200);
 
@@ -733,15 +737,15 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const addResponse = await app.inject({
       method: 'POST',
-      url: `/api/routes/${exactRouteB.id}/channels`,
-      payload: {
+      url: '/api/trpc/routes.createChannels',
+      payload: { routeId: exactRouteB.id, channels: [{ id: 1,
         accountId: sourceB.account.id,
         tokenId: sourceB.token.id,
         sourceModel: 'gpt-5-mini',
-      },
+      }] },
     });
     expect(addResponse.statusCode).toBe(200);
-    const readdedSourceBChannelId = addResponse.json().id as number;
+    const readdedSourceBChannelId = addResponse.json().result.data.channels[1].id as number;
 
     patternChannels = await db.select().from(schema.routeChannels)
       .where(eq(schema.routeChannels.routeId, patternRouteId))
@@ -749,12 +753,12 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(patternChannels.map((channel) => channel.sourceModel).sort()).toEqual(['gpt-5-alpha', 'gpt-5-mini', 'manual-special']);
 
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: `/api/channels/${readdedSourceBChannelId}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/routes.updateChannels',
+      payload: { updates: [{ id: readdedSourceBChannelId,
         priority: 6,
         weight: 4,
-      },
+      }] },
     });
     expect(updateResponse.statusCode).toBe(200);
 
@@ -768,10 +772,10 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const disableResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes/batch',
+      url: '/api/trpc/routes.setEnabled',
       payload: {
         ids: [exactRouteB.id],
-        action: 'disable',
+        enabled: false,
       },
     });
     expect(disableResponse.statusCode).toBe(200);
@@ -817,14 +821,14 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const patternResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         modelPattern: 're:^gpt-5-route.*$',
         displayName: 'gpt-route-unit-group',
       },
     });
     expect(patternResponse.statusCode).toBe(200);
-    const patternRouteId = patternResponse.json().id as number;
+    const patternRouteId = patternResponse.json().result.data.result.items[0].id as number;
 
     let patternChannels = await db.select().from(schema.routeChannels)
       .where(eq(schema.routeChannels.routeId, patternRouteId))
@@ -841,11 +845,11 @@ describe('PUT /api/routes/:id route rebuild', () => {
     });
 
     const updateResponse = await app.inject({
-      method: 'PUT',
-      url: `/api/channels/${exactChannel.id}`,
-      payload: {
+      method: 'POST',
+      url: '/api/trpc/routes.updateChannels',
+      payload: { updates: [{ id: exactChannel.id,
         priority: 7,
-      },
+      }] },
     });
     expect(updateResponse.statusCode).toBe(200);
 
@@ -879,14 +883,14 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const patternResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         modelPattern: 're:^gpt-5.*$',
         displayName: 'gpt-5-group',
       },
     });
     expect(patternResponse.statusCode).toBe(200);
-    const patternRouteId = patternResponse.json().id as number;
+    const patternRouteId = patternResponse.json().result.data.result.items[0].id as number;
 
     let patternChannels = await db.select().from(schema.routeChannels)
       .where(eq(schema.routeChannels.routeId, patternRouteId))
@@ -894,8 +898,8 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(patternChannels.map((channel) => channel.sourceModel)).toEqual(['gpt-5-delete-me']);
 
     const deleteResponse = await app.inject({
-      method: 'DELETE',
-      url: `/api/routes/${exactRoute.id}`,
+      method: 'POST',
+      url: '/api/trpc/routes.remove', payload: { id: exactRoute.id },
     });
     expect(deleteResponse.statusCode).toBe(200);
 
@@ -943,7 +947,7 @@ describe('PUT /api/routes/:id route rebuild', () => {
 
     const groupResponse = await app.inject({
       method: 'POST',
-      url: '/api/routes',
+      url: '/api/trpc/routes.create',
       payload: {
         routeMode: 'explicit_group',
         displayName: 'claude-opus-4-6',
@@ -954,16 +958,16 @@ describe('PUT /api/routes/:id route rebuild', () => {
     expect(groupResponse.statusCode).toBe(200);
 
     const decisionResponse = await app.inject({
-      method: 'GET',
-      url: '/api/routes/decision?model=claude-opus-4-6',
+      method: 'POST',
+      url: '/api/trpc/routes.modelDecisions',
+      payload: { models: ['claude-opus-4-6'] },
     });
 
     expect(decisionResponse.statusCode).toBe(200);
-    expect(decisionResponse.json()).toMatchObject({
-      success: true,
-      decision: {
+    expect(decisionResponse.json().result.data.decisions).toMatchObject({
+      'claude-opus-4-6': {
         matched: true,
-        routeId: groupResponse.json().id,
+        routeId: groupResponse.json().result.data.result.items[0].id,
         actualModel: 'claude-opus-4-5',
       },
     });

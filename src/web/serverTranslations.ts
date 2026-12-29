@@ -291,27 +291,6 @@ export const serverTranslations: Record<string, string> = {
   '目标标签格式无效，应为字符串': 'Invalid target tag format. Expected a string',
   '目标修订版本格式无效，应为字符串': 'Invalid target digest format. Expected a string',
 
-  // 路由参数校验（contracts/tokenRoutePayloads.ts）
-  '路由模式无效，应为字符串': 'Invalid route mode. Expected a string',
-  '模型匹配规则无效，应为字符串': 'Invalid model pattern. Expected a string',
-  '显示名称无效，应为字符串或空值': 'Invalid display name. Expected a string or empty value',
-  '显示图标无效，应为字符串或空值': 'Invalid display icon. Expected a string or empty value',
-  '模型映射无效，应为字符串或空值': 'Invalid model mapping. Expected a string or empty value',
-  '路由预设无效，仅支持 balanced、stable 或 cost': 'Invalid routing preset. Only balanced, stable, or cost is supported',
-  '路由策略无效，应为字符串': 'Invalid routing strategy. Expected a string',
-  '来源路由列表无效，应为正整数数组': 'Invalid source route list. Expected an array of positive integers',
-  '路由 ID 列表无效，应为正整数数组': 'Invalid route ID list. Expected an array of positive integers',
-  '账号令牌 ID 无效，应为正整数或空值': 'Invalid account token ID. Expected a positive integer or empty value',
-  '来源模型无效，应为字符串或空值': 'Invalid source model. Expected a string or empty value',
-  '优先级无效，应为数字': 'Invalid priority. Expected a number',
-  '权重无效，应为数字': 'Invalid weight. Expected a number',
-  '刷新模型开关无效，应为布尔值': 'Invalid refresh models toggle. Expected a boolean',
-  '通道连接 ID 无效，应为正整数': 'Invalid channel connection ID. Expected a positive integer',
-  '通道令牌 ID 无效，应为正整数或空值': 'Invalid channel token ID. Expected a positive integer or empty value',
-  '通道来源模型无效，应为字符串': 'Invalid channel source model. Expected a string',
-  '通道列表格式无效，应为通道数组': 'Invalid channel list. Expected an array of channels',
-  '路由请求参数无效': 'Invalid route request parameters',
-
   // 令牌、密钥与签到管理
   '当前身份无权读取密钥': 'You do not have permission to reveal this key',
   '连接身份或令牌已变更，请重新读取': 'The connection identity or token changed. Refresh and try again.',

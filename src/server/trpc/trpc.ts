@@ -1,3 +1,4 @@
+import type { RouteHandlers } from './routes.js';
 import { initTRPC } from '@trpc/server';
 import { ZodError } from 'zod';
 import { httpStatusErrorMessage } from '../../shared/httpStatusErrorMessage.js';
@@ -6,7 +7,9 @@ import type { RouteDefaults } from '../../shared/routeDefaults.js';
 
 export interface AdminContext {
   requestId: string;
+  routes: RouteHandlers;
   clientIp: string;
+  retryAfter?(seconds: number): void;
   canObserveTasks(): boolean;
   subscribeToBackgroundTask(
     taskId: string,

@@ -1,6 +1,5 @@
-import type { RouteDecision } from '../../../../shared/tokenRouteContract';
-import type { ManagedRoute, ManagedRouteChannel, RouteDraftPreview } from '../../../api';
-import type { DemoDataset } from './dataset';
+import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
+import type { ManagedRoute, ManagedRouteChannel, RouteDraftPreview } from '../../../../api';
 
 /** 选路只看这些，编辑到一半的通道也有。 */
 type Candidate = Pick<ManagedRouteChannel, 'id' | 'accountId' | 'sourceModel' | 'priority' | 'weight' | 'enabled'> & {
@@ -73,7 +72,11 @@ export function routeDecision({ modelPattern, routingStrategy, cheapFirst, chann
 }
 
 /** 按还没有保存的改动选路，只计算，不修改数据。 */
-export function previewRoute({ accounts, tokens, routes, now, clock }: DemoDataset, draft: RouteDraftPreview) {
+export function previewRoute({ accounts, tokens, routes }: {
+  accounts: readonly { id: number; username: string | null; site: Candidate['site'] }[];
+  tokens: readonly { id: number; name: string }[];
+  routes: readonly ManagedRoute[];
+}, draft: RouteDraftPreview, snapshotAt: string) {
   const { route, model, iterations } = draft;
   const saved = routes.find(item => item.id === route.id)?.channels ?? [];
   const channelIds: Record<number, number | string> = {};
@@ -107,5 +110,5 @@ export function previewRoute({ accounts, tokens, routes, now, clock }: DemoDatas
       drawn.count += count;
       return [String(channelIds[candidate.channelId]), count];
     }));
-  return { success: true, snapshotAt: clock.iso(now), iterations, counts, decision, channelIds };
+  return { snapshotAt, iterations, counts, decision, channelIds };
 }

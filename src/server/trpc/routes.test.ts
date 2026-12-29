@@ -17,12 +17,10 @@ describe('管理端路由默认预设', () => {
     const { config } = await import('../config.js');
     config.authToken = 'test-admin';
     const { authMiddleware } = await import('../middleware/auth.js');
-    const { tokensRoutes } = await import('../routes/api/tokens.js');
     const { registerAdminRpc } = await import('./index.js');
     app = await createRouteApp();
     app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
     await app.register(registerAdminRpc);
-    await app.register(tokensRoutes);
     app.setNotFoundHandler(spaFallback);
   });
 
@@ -70,8 +68,16 @@ describe('管理端路由默认预设', () => {
     expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
   });
 
-  it.each(['/api/routes/defaults', '/api/routes/routing-defaults'])('旧地址 %s 不返回 SPA', async (path) => {
-    const response = await app.inject({ url: path, headers });
+  it.each([
+    ...['/defaults', '/routing-defaults', '/match-models', '/lite', '/summary', '/1/channels', '', '/decision']
+      .map(path => ['GET', '/api/routes' + path] as const),
+    ...['/preview', '/1/copy', '/1/cooldown/clear', '/1/channels/batch', '/decision/batch',
+      '/decision/by-route/batch', '/decision/route-wide/batch', '/decision/refresh', '', '/batch',
+      '/1/channels', '/rebuild'].map(path => ['POST', '/api/routes' + path] as const),
+    ['PUT', '/api/routes/1'], ['DELETE', '/api/routes/1'], ['PUT', '/api/channels/batch'],
+    ['PUT', '/api/channels/1'], ['DELETE', '/api/channels/1'],
+  ] as const)('旧地址 %s %s 不返回 SPA', async (method, path) => {
+    const response = await app.inject({ method, url: path, headers });
     expect(response.statusCode).toBe(404);
     expect(response.headers['content-type']).toContain('application/json');
     expect(response.json()).toEqual({ error: '接口不存在' });

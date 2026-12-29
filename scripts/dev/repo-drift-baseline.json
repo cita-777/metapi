@@ -1,6 +1,6 @@
 {
   "tracked_debt": {
-    "escape-hatch-ratchet": 127,
+    "escape-hatch-ratchet": 126,
     "test-no-fixed-sleep": 10,
     "web-test-no-react-test-renderer": 6,
     "web-test-no-style-assertion": 1
@@ -108,9 +108,6 @@
     },
     "src/server/routes/api/stats.ts": {
       "any": 4
-    },
-    "src/server/routes/api/tokens.ts": {
-      "any": 3
     },
     "src/server/routes/proxy/chat.codex-oauth.test.ts": {
       "any": 8
@@ -308,7 +305,7 @@
       "any": 2
     },
     "src/web/api.ts": {
-      "any": 18
+      "any": 16
     },
     "src/web/domain/modelTesterSession.test.ts": {
       "any": 1

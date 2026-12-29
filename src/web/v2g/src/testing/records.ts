@@ -187,6 +187,7 @@ export function route(value: Partial<ManagedRoute> = {}): ManagedRoute {
     enabled: true,
     decisionSnapshot: null,
     decisionRefreshedAt: null,
+    updatedAt: '2026-01-01 00:00:00',
     channels: [channel({ routeId: id })],
     ...value,
   };
