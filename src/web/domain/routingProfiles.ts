@@ -34,12 +34,6 @@ export const ROUTING_PROFILE_PRESETS: Record<Exclude<RoutingProfilePresetId, 'cu
 
 const EPSILON = 1e-6;
 
-export function applyRoutingProfilePreset(presetId: Exclude<RoutingProfilePresetId, 'custom'>): RoutingWeights {
-  return {
-    ...ROUTING_PROFILE_PRESETS[presetId],
-  };
-}
-
 function weightsAlmostEqual(a: RoutingWeights, b: RoutingWeights): boolean {
   return (
     Math.abs(a.baseWeightFactor - b.baseWeightFactor) <= EPSILON

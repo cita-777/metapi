@@ -1,4 +1,4 @@
-export function isTruthyFlag(input: string | null): boolean {
+function isTruthyFlag(input: string | null): boolean {
   if (!input) return false;
   return ['1', 'true', 'yes'].includes(input.trim().toLowerCase());
 }
@@ -21,7 +21,7 @@ export function buildSiteFocusPath(siteId: number): string {
   return `/sites?${FOCUS_SITE_ID_KEY}=${normalizedId}`;
 }
 
-export function buildAnnouncementFocusPath(announcementId: number): string {
+function buildAnnouncementFocusPath(announcementId: number): string {
   const normalizedId = normalizePositiveId(announcementId);
   if (!normalizedId) return '/site-announcements';
   return `/site-announcements?${FOCUS_ANNOUNCEMENT_ID_KEY}=${normalizedId}`;
@@ -37,15 +37,6 @@ export function buildAccountFocusPath(
   if (options?.segment && options.segment !== 'session') params.set('segment', options.segment);
   params.set(FOCUS_ACCOUNT_ID_KEY, String(normalizedId));
   if (options?.openRebind) params.set(OPEN_REBIND_KEY, '1');
-  return `/accounts?${params.toString()}`;
-}
-
-export function buildTokenFocusPath(tokenId: number): string {
-  const normalizedId = normalizePositiveId(tokenId);
-  if (!normalizedId) return '/accounts?segment=tokens';
-  const params = new URLSearchParams();
-  params.set('segment', 'tokens');
-  params.set(FOCUS_TOKEN_ID_KEY, String(normalizedId));
   return `/accounts?${params.toString()}`;
 }
 
@@ -65,11 +56,6 @@ export function readFocusAccountIntent(search: string): { accountId: number | nu
     accountId: normalizePositiveId(params.get(FOCUS_ACCOUNT_ID_KEY)),
     openRebind: isTruthyFlag(params.get(OPEN_REBIND_KEY)),
   };
-}
-
-export function readFocusTokenId(search: string): number | null {
-  const params = new URLSearchParams(search);
-  return normalizePositiveId(params.get(FOCUS_TOKEN_ID_KEY));
 }
 
 export function clearFocusParams(search: string): string {

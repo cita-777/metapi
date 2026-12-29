@@ -7,7 +7,7 @@ import { FilePicker } from '@/components/shared/FilePicker';
 import { PiPerch } from '@/components/shared/PiPerch';
 import type { PiState } from '@/components/shared/PiMascot';
 import { cn } from '@/lib/utils';
-import type { ConversationUploadedFile } from '../../../../domain/modelTesterSession';
+import type { ConversationUploadedFile } from '../../../../domain/conversationRequest';
 import {
   buildConversationFileAccept,
   isConversationUploadedFileSupported,
