@@ -196,6 +196,7 @@ type AccountCheckinEvent = {
 type CheckinTask = Promise<{
   receipt: CheckinReceipt;
   blockedBy?: ClaimContext;
+  notSubmitted?: boolean;
   notifications?: Promise<void>;
   deferredEvent?: AccountCheckinEvent;
   eventWrite?: Promise<void>;
@@ -222,13 +223,17 @@ function matchesClaimSettings(
 
 // 任务可被查询。会话、代理和请求头只参与进程内比较，不能出现在去重键里。
 const checkinTargetSecret = randomBytes(32);
-function checkinTargetKey(account: CheckinAccountRecord, site: CheckinSiteRecord) {
-  return createHmac('sha256', checkinTargetSecret).update(JSON.stringify([
-    account.id, account.identityRevision, account.status === 'disabled', account.checkinEnabled,
-    site.id, site.platform, site.url, site.status,
+function checkinTargetKeys(account: CheckinAccountRecord, site: CheckinSiteRecord) {
+  const digest = (fields: unknown[]) => createHmac('sha256', checkinTargetSecret).update(JSON.stringify(fields)).digest('hex');
+  const identityKey = digest([
+    account.id, account.identityRevision, site.id, site.platform, site.url,
     usesNewApiAccessToken(site.platform, account.accessToken) && readBoundPlatformUserId(account.extraConfig),
+  ]);
+  const key = digest([
+    identityKey, account.status === 'disabled', account.checkinEnabled, site.status,
     ...claimSettings(site, account.accessToken, resolveProxyUrlFromExtraConfig(account.extraConfig)),
-  ])).digest('hex');
+  ]);
+  return { identityKey, key };
 }
 
 /** 状态读取可能跨越一次换绑或设置变更，提交前统一复核当前连接和站点。 */
@@ -491,6 +496,10 @@ async function writeAccountCheckinEvent({ accountId, identityRevision, success, 
 }
 
 export async function checkinAccount(accountId: number, options?: CheckinOptions) {
+  return (await checkinWithSubmissionState(accountId, options)).receipt;
+}
+
+async function checkinWithSubmissionState(accountId: number, options?: CheckinOptions) {
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -498,13 +507,13 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
     .where(eq(schema.accounts.id, accountId))
     .all();
 
-  if (rows.length === 0) return { success: false, message: '没有找到这个连接，请刷新页面' };
+  if (rows.length === 0) return { notSubmitted: true, receipt: { success: false, message: '没有找到这个连接，请刷新页面' } };
 
   const { accounts: account, sites: site } = rows[0];
   // 批次内同站连接串行执行，轮到这条连接时可能已经换绑。旧任务不能改用新身份签到。
   if (account.status === 'disabled' || (options?.trigger === 'batch' && (account.status !== 'active' || !account.checkinEnabled))
-    || (options?.expectedTarget !== undefined && options.expectedTarget !== checkinTargetKey(account, site))) {
-    return { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' };
+    || (options?.expectedTarget !== undefined && options.expectedTarget !== checkinTargetKeys(account, site).key)) {
+    return { notSubmitted: true, receipt: { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' } };
   }
   const first = checkinOnce(account, site, options);
   let completed = await first.task;
@@ -521,7 +530,7 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
     completed.eventWrite ??= writeAccountCheckinEvent(completed.deferredEvent);
   }
   await Promise.all([completed.eventWrite, completed.notifications]);
-  return completed.receipt;
+  return { receipt: completed.receipt, notSubmitted: completed.notSubmitted };
 }
 
 // 日志落库后立即把事件交给手动调用者。通知仍属于同一次签到，结束前继续共用原锁。
@@ -776,6 +785,9 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
     },
     blockedBy: attempt.blockedBy,
+    // 只认本地拦截和预设在领取前返回的状态。不能从适配器的失败或跳过文案推断未提交。
+    notSubmitted: !attempt.claimPermitted && (!!attempt.blockedBy || outcome.kind === 'disabled'
+      || outcome.kind === 'preset_disabled' || outcome.kind === 'preset_pending' || outcome.kind === 'not_eligible'),
     notifications: notify(),
     deferredEvent: options?.skipEvent ? event : undefined,
   };
@@ -794,7 +806,7 @@ export async function readCheckinTargets(scope: { accountId?: number; accountIds
     .orderBy(schema.accounts.id)
     .all();
   return rows.map(({ accounts: account, sites: site }) => ({
-    accountId: account.id, siteId: site.id, key: checkinTargetKey(account, site), ...checkinDisplayNames(account, site),
+    accountId: account.id, siteId: site.id, ...checkinTargetKeys(account, site), ...checkinDisplayNames(account, site),
   }));
 }
 
@@ -802,9 +814,8 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
   return runCheckinBatch(await readCheckinTargets({ accountIds: options?.accountIds }), options?.scheduleMode);
 }
 
-export type CheckinBatchMember = Awaited<ReturnType<typeof readCheckinTargets>>[number] & {
-  task?: ReturnType<typeof checkinAccount>;
-};
+export type CheckinBatchClaim = { targetKey?: string; task?: ReturnType<typeof checkinWithSubmissionState> };
+export type CheckinBatchMember = Awaited<ReturnType<typeof readCheckinTargets>>[number] & { claim?: CheckinBatchClaim };
 
 export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMode?: CheckinOptions['scheduleMode']) {
   const results: Array<{ accountId: number; username: string | null; site: string; result: Awaited<ReturnType<typeof checkinAccount>> }> = [];
@@ -819,14 +830,26 @@ export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMod
 
   const promises = Array.from(grouped.values()).map(async (siteRows) => {
     for (const row of siteRows) {
-      row.task ??= checkinAccount(row.accountId, {
-        trigger: 'batch', skipEvent: true, scheduleMode, expectedTarget: row.key,
-      });
-      results.push({ accountId: row.accountId, username: row.username, site: row.siteName, result: await row.task });
+      const claim = row.claim ?? {};
+      if (!claim.task || claim.targetKey !== row.key) {
+        const run = () => checkinWithSubmissionState(row.accountId, {
+          trigger: 'batch', skipEvent: true, scheduleMode, expectedTarget: row.key,
+        });
+        // 同一身份按到达顺序核对。只有确认前一次未提交，才按本批次自己的设置重新执行。
+        claim.task = claim.task?.then((previous) => previous.notSubmitted ? run() : previous) ?? run();
+        claim.targetKey = row.key;
+      }
+      results.push({ accountId: row.accountId, username: row.username, site: row.siteName, result: (await claim.task).receipt });
     }
   });
 
-  await Promise.all(promises);
+  try {
+    await Promise.all(promises);
+  } catch (error) {
+    // 一个站点抛错不会取消其他站点的队列。管理批次须等队列结束再释放共享回执。
+    if (members.some((member) => member.claim)) await Promise.allSettled(promises);
+    throw error;
+  }
   if (results.length > 0) {
     const success = results.filter(({ result }) => 'status' in result && result.status === 'success').length;
     const skipped = results.filter(({ result }) => 'status' in result && result.status === 'skipped').length;

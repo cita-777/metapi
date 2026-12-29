@@ -227,6 +227,160 @@ describe('签到执行与观察', () => {
     ]);
   });
 
+  it.each([
+    { outcome: { success: false, claimState: 'unconfirmed', message: '未确认签到成功' }, status: 'failed' },
+    { outcome: { success: false, message: 'upstream busy' }, status: 'failed' },
+    { outcome: { success: true, message: 'ok', reward: '1' }, status: 'success' },
+  ])('活动批次中仅改请求头，账号锁释放后仍共用同一身份的回执（%#）', async ({ outcome, status }) => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'session-8' }).run();
+    adapter.checkin.mockResolvedValueOnce(outcome);
+    const waiting = deferCheckin();
+    adapter.checkin.mockResolvedValue({ success: true, message: 'new' });
+    const first = await commands.triggerAdminCheckin({ accountIds: [7, 8] });
+    await waiting.started; // 同站串行，7 已完成且释放了账号锁。
+    await db.update(schema.sites).set({ customHeaders: '{"x-test":"header-fixture"}' }).run();
+    const second = await commands.triggerAdminCheckin({ accountIds: [8, 7] })
+      .finally(() => waiting.reply({ success: true, message: 'ok' }));
+    expect(second.reused).toBe(false);
+    const [original, current] = await Promise.all([terminal(first.taskId), terminal(second.taskId)]);
+    expect(adapter.checkin).toHaveBeenCalledTimes(2);
+    expect(current).toEqual(original);
+    expect(current.results).toMatchObject([{ accountId: 7, status }, { accountId: 8, status: 'success' }]);
+    expect((await listCheckinLogs({ accountId: 7 })).total).toBe(1);
+    const events = await db.select().from(schema.events).where(eq(schema.events.type, 'checkin')).all();
+    expect(events.map((event) => event.title)).toEqual(['签到汇总', '签到汇总']);
+    const displayed = JSON.stringify([tasks.listBackgroundTasks(), events, await listCheckinLogs()]);
+    for (const marker of ['header-fixture', 'session-fixture', 'session-8']) expect(displayed).not.toContain(marker);
+
+    const later = await commands.triggerAdminCheckin({ accountIds: [7, 8] });
+    expect((await terminal(later.taskId)).summary.success).toBe(2);
+    expect(adapter.checkin).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([false, true])('请求头变更拦下旧批次，只有确定未提交才按新设置继续（此前放行过领取 %s）', async (permitted) => {
+    const { db, schema } = database;
+    const probing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const submitted = vi.fn();
+    adapter.checkin.mockImplementation(async (_url, _session, _userId, canSubmit) => {
+      if (adapter.checkin.mock.calls.length === 1) {
+        if (permitted && await canSubmit()) submitted();
+        probing.resolve();
+        await release.promise;
+      }
+      if (!await canSubmit()) return { success: false, message: '签到期间站点或账号设置已变更，请重试' };
+      submitted();
+      return { success: true, message: 'ok' };
+    });
+    const old = await commands.triggerAdminCheckin({});
+    await probing.promise;
+    await db.update(schema.sites).set({ customHeaders: '{"x-test":"changed"}' }).run();
+    const current = await commands.triggerAdminCheckin({}).finally(() => release.resolve());
+    expect((await terminal(old.taskId)).summary.failed).toBe(1);
+    expect((await terminal(current.taskId)).summary.success).toBe(permitted ? 0 : 1);
+    expect(adapter.checkin).toHaveBeenCalledTimes(permitted ? 1 : 2);
+    expect(submitted).toHaveBeenCalledOnce();
+  });
+
+  it('同站排队时修改设置，旧批次跳过尚未开始的成员，新批次按自己的设置执行', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'session-8' }).run();
+    const waiting = deferCheckin();
+    adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
+    const first = await commands.triggerAdminCheckin({});
+    await waiting.started;
+    await db.update(schema.sites).set({ customHeaders: '{"x-test":"changed"}' }).run();
+    const second = await commands.triggerAdminCheckin({}).finally(() => waiting.reply({ success: true, message: 'ok' }));
+    expect((await terminal(first.taskId)).results).toMatchObject([{ status: 'success' }, { accountId: 8, status: 'skipped' }]);
+    expect((await terminal(second.taskId)).summary.success).toBe(2);
+    expect(adapter.checkin).toHaveBeenCalledTimes(2);
+    expect((await listCheckinLogs({ accountId: 8 })).total).toBe(1);
+  });
+
+  it('另一站仍在签到时重新启用站点，新批次可以执行先前在本地跳过的成员', async () => {
+    const { db, schema } = database;
+    await db.update(schema.sites).set({ status: 'disabled' }).run();
+    await db.insert(schema.sites).values({ id: 5, name: 'Other', url: 'https://other.example.test', platform: 'new-api' }).run();
+    await db.insert(schema.accounts).values({ id: 8, siteId: 5, accessToken: 'session-8' }).run();
+    const waiting = deferCheckin();
+    adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
+    const first = await commands.triggerAdminCheckin({});
+    await waiting.started;
+    await vi.waitFor(async () => expect((await listCheckinLogs({ accountId: 7 })).total).toBe(1));
+    await db.update(schema.sites).set({ status: 'active' }).where(eq(schema.sites.id, 4)).run();
+    const second = await commands.triggerAdminCheckin({}).finally(() => waiting.reply({ success: true, message: 'ok' }));
+    expect((await terminal(first.taskId)).summary.skipped).toBe(1);
+    expect((await terminal(second.taskId)).summary.success).toBe(2);
+    expect(adapter.checkin).toHaveBeenCalledTimes(2);
+  });
+
+  it('多批次重叠时首批结束不能清掉仍在使用的回执，换绑成员独立执行', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'session-8' }).run();
+    const gate = () => ({ started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+    const original = gate();
+    const replacement = gate();
+    adapter.checkin.mockImplementation(async (_url, session) => {
+      if (session === 'session-fixture') return { success: false, claimState: 'unconfirmed', message: '未确认签到成功' };
+      const waiting = session === 'session-8' ? original : replacement;
+      waiting.started.resolve();
+      await waiting.release.promise;
+      return { success: true, message: 'ok' };
+    });
+    const scope = { accountIds: [7, 8] };
+    const first = await commands.triggerAdminCheckin(scope);
+    await original.started.promise;
+    await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'replacement' })
+      .where(eq(schema.accounts.id, 8)).run();
+    const second = await commands.triggerAdminCheckin(scope);
+    await replacement.started.promise;
+    original.release.resolve();
+    await terminal(first.taskId);
+    await db.update(schema.sites).set({ customHeaders: '{"x-test":"changed"}' }).run();
+    const third = await commands.triggerAdminCheckin(scope).finally(() => replacement.release.resolve());
+    const results = await Promise.all([terminal(second.taskId), terminal(third.taskId)]);
+    expect(adapter.checkin).toHaveBeenCalledTimes(3);
+    expect(results[0]).toEqual(results[1]);
+    expect((await listCheckinLogs({ accountId: 7 })).total).toBe(1);
+    expect((await listCheckinLogs({ accountId: 8 })).total).toBe(2);
+  });
+
+  it('并行站点先抛错时，仍在执行的同站队列保留回执，全部结束后释放', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.sites).values({ id: 5, name: 'Other', url: 'https://other.example.test', platform: 'new-api' }).run();
+    await db.insert(schema.accounts).values([
+      { id: 8, siteId: 4, accessToken: 'session-8' }, { id: 9, siteId: 5, accessToken: 'session-9' },
+    ]).run();
+    const failed = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    adapter.checkin.mockImplementation(async (_url, session) => {
+      if (session === 'session-9') {
+        failed.resolve();
+        throw new Error('session-9');
+      }
+      if (session === 'session-fixture') {
+        await failed.promise;
+        return { success: false, claimState: 'unconfirmed', message: '未确认签到成功' };
+      }
+      started.resolve();
+      await release.promise;
+      return { success: true, message: 'ok' };
+    });
+    const first = await commands.triggerAdminCheckin({});
+    await started.promise;
+    await db.update(schema.sites).set({ customHeaders: '{"x-test":"changed"}' }).run();
+    const second = await commands.triggerAdminCheckin({}).finally(() => release.resolve());
+    const results = await Promise.all([first, second].map(({ taskId }) => tasks.waitForBackgroundTaskCompletion(taskId)));
+    expect(results.map((result) => result?.status)).toEqual(['failed', 'failed']);
+    expect(JSON.stringify(results)).not.toContain('session-9');
+    expect(adapter.checkin).toHaveBeenCalledTimes(3);
+    adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
+    const later = await commands.triggerAdminCheckin({});
+    expect((await terminal(later.taskId)).summary.success).toBe(3);
+  });
+
   it('回执里回显的会话和默认密钥不进入任务、日志、事件和健康状态', async () => {
     const { db, schema } = database;
     const key = 'sk-echo-fixture';

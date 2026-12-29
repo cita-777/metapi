@@ -4,29 +4,32 @@ import {
 } from '../../shared/checkinAdminContracts.js';
 import { config } from '../config.js';
 import { startBackgroundTask, summarizeCheckinResults } from './backgroundTaskService.js';
-import { checkinAccount, readCheckinTargets, runCheckinBatch, type CheckinBatchMember } from './checkinService.js';
+import {
+  checkinAccount, readCheckinTargets, runCheckinBatch, type CheckinBatchClaim, type CheckinBatchMember,
+} from './checkinService.js';
 import { classifyFailureReason } from './failureReasonService.js';
 import { getResolvedTimeZone } from './localTimeService.js';
 import { RuntimeSettingsValidationError } from './runtimeSettingRegistry.js';
 import { saveRuntimeSettings } from './runtimeSettingsService.js';
 
-const activeBatchMembers = new Map<string, CheckinBatchMember & { memberKey: string; batches: number }>();
+type ActiveBatchMember = CheckinBatchClaim & { batches: number };
+const activeBatchMembers = new Map<string, ActiveBatchMember>();
 
 async function runAdminBatch(scopeKey: string, targets: CheckinBatchMember[]) {
-  // 同一范围内有成员换绑时，其他成员即便已完成也要共享原回执，尤其不能重发未确认的领取。
+  // 改设置会创建新任务，但同范围、同身份仍共享领取回执。每个批次保留自己的执行条件。
   // 排队前就登记所有成员，避免等待同站前一个账号时，另一批次先结束并释放了回执。
   const members = targets.map((target) => {
-    const memberKey = `${scopeKey}:${target.key}`;
-    const member = activeBatchMembers.get(memberKey) ?? { ...target, memberKey, batches: 0 };
-    member.batches++;
-    activeBatchMembers.set(memberKey, member);
-    return member;
+    const memberKey = `${scopeKey}:${target.identityKey}`;
+    const claim: ActiveBatchMember = activeBatchMembers.get(memberKey) ?? { batches: 0 };
+    claim.batches++;
+    activeBatchMembers.set(memberKey, claim);
+    return { ...target, memberKey, claim };
   });
   try {
     return await runCheckinBatch(members, config.checkinScheduleMode);
   } finally {
-    for (const member of members) {
-      if (--member.batches === 0) activeBatchMembers.delete(member.memberKey);
+    for (const { memberKey, claim } of members) {
+      if (--claim.batches === 0) activeBatchMembers.delete(memberKey);
     }
   }
 }
