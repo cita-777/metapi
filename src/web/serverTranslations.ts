@@ -188,7 +188,7 @@ export const serverTranslations: Record<string, string> = {
   '请填写不含 Key 的名称': 'Choose a name that does not contain the key',
   '无法登记操作，未创建模型 Key': 'Could not record the operation. No model key was created',
   'OpenRouter 已创建模型 Key「{0}」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key': 'OpenRouter created the model key “{0}”, but saving failed or the connection changed. Check and remove it in OpenRouter',
-  'OpenRouter 已创建模型 Key「metapi」，连接身份随后已变化，请先核对': 'OpenRouter created the model key “metapi”, but the connection changed. Check OpenRouter first',
+  'OpenRouter 已创建模型 Key「{0}」，连接身份随后已变化，请先核对': 'OpenRouter created the model key “{0}”, but the connection changed. Check OpenRouter first',
   '请使用美元消费限额（USD）': 'Use the spending limit in USD',
   'OpenRouter 新建模型 Key 不支持字段 {0}': 'The {0} field is not supported when creating an OpenRouter model key',
   'OpenRouter 新建模型 Key 不支持字段 {0}，请使用美元消费限额（USD）': 'The {0} field is not supported when creating an OpenRouter model key. Use the spending limit in USD',
