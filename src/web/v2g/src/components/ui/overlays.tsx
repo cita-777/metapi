@@ -23,7 +23,6 @@ import {
   DialogHeader as ShadcnDialogHeader,
   DialogTitle as ShadcnDialogTitle,
 } from "./dialog";
-import { Drawer as ShadcnDrawer } from "./drawer";
 import {
   DropdownMenu as ShadcnDropdownMenu,
   DropdownMenuContent as ShadcnDropdownMenuContent,
@@ -87,8 +86,6 @@ export function DialogBody({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-export type DrawerSide = "bottom" | "top" | "left" | "right";
-export const Drawer = ShadcnDrawer;
 export const Sheet = ShadcnSheet;
 export const SheetTitle = ShadcnSheetTitle;
 export const SheetDescription = ShadcnSheetDescription;

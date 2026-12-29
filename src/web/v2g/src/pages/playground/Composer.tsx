@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowUp, Paperclip, SlidersHorizontal, Square, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/primitives';
+import { Textarea } from '@/components/ui/textarea';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { FilePicker } from '@/components/shared/FilePicker';
 import { PiPerch } from '@/components/shared/PiPerch';

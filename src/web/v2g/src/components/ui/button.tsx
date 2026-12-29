@@ -108,4 +108,4 @@ export function nativeButtonFor(child: unknown): boolean {
   return false;
 }
 
-export { Button, buttonVariants };
+export { Button };

@@ -4,7 +4,7 @@ import { ErrorText } from '@/components/shared/ErrorText';
 import { FileDrop } from '@/components/shared/FilePicker';
 import { SpecFigures } from '@/components/shared/Specs';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/primitives';
+import { Textarea } from '@/components/ui/textarea';
 import { formatDateTimeLocal, formatInteger } from '../../../../domain/displayFormat';
 import { ConfirmAction } from '../operations/OperationsUi';
 import {

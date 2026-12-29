@@ -14,7 +14,6 @@ import {
   CollapsibleTrigger as ShadcnCollapsibleTrigger,
 } from "./collapsible";
 import { Input as ShadcnInput } from "./input";
-import { Progress as ShadcnProgress } from "./progress";
 import {
   Select as ShadcnSelect,
   SelectContent as ShadcnSelectContent,
@@ -22,8 +21,6 @@ import {
   SelectTrigger as ShadcnSelectTrigger,
   SelectValue as ShadcnSelectValue,
 } from "./select";
-import { Separator as ShadcnSeparator } from "./separator";
-import { Slider as ShadcnSlider } from "./slider";
 import { Switch as ShadcnSwitch } from "./switch";
 import {
   Tabs as ShadcnTabs,
@@ -34,7 +31,7 @@ import {
 import { nativeButtonFor } from "./button";
 import { cn } from "@/lib/utils";
 
-export function WorkbenchInput({
+export function Input({
   className,
   start,
   end,
@@ -64,10 +61,8 @@ export function WorkbenchInput({
     </div>
   );
 }
-export { WorkbenchInput as Input };
 
 export const Switch = ShadcnSwitch;
-export const Separator = ShadcnSeparator;
 
 export function Checkbox({
   checked,
@@ -261,55 +256,6 @@ export function SegmentedControlItem({
     <ShadcnTabsTrigger
       {...props}
       className={cn("px-3.5 text-control", className)}
-    />
-  );
-}
-
-export function Slider({
-  value,
-  onValueChange,
-  onValueCommitted,
-  valueBubble,
-  "aria-label": label,
-  className,
-  ...props
-}: Omit<
-  ComponentProps<typeof ShadcnSlider>,
-  "value" | "onValueChange" | "onValueCommitted"
-> & {
-  value: number[];
-  valueBubble?: boolean;
-  onValueChange?: (v: number[]) => void;
-  onValueCommitted?: (v: number[]) => void;
-}) {
-  return (
-    <ShadcnSlider
-      {...props}
-      aria-label={label}
-      valueBubble={valueBubble}
-      value={value}
-      onValueChange={(v) => onValueChange?.(Array.isArray(v) ? v : [v])}
-      onValueCommitted={
-        onValueCommitted
-          ? (v) => onValueCommitted(Array.isArray(v) ? v : [v])
-          : undefined
-      }
-      className={className}
-    />
-  );
-}
-
-export function Progress({
-  value,
-  className,
-  variant,
-  ...props
-}: ComponentProps<typeof ShadcnProgress> & { variant?: string }) {
-  return (
-    <ShadcnProgress
-      {...props}
-      value={value}
-      className={cn("w-full", className)}
     />
   );
 }

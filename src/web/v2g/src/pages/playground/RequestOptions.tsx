@@ -1,7 +1,7 @@
 import type { ManagedRoute, MarketplaceModel } from '../../../../api';
 import { matchesTokenRouteModelPattern } from '../../../../../shared/tokenRoutePatterns';
 import { Input } from '@/components/ui/controls';
-import { Textarea } from '@/components/ui/primitives';
+import { Textarea } from '@/components/ui/textarea';
 import { Choice, Field, FormSection, Toggle } from '@/components/shared/ManagementUi';
 import { RawRecord } from '@/components/shared/Specs';
 import type { ConversationOptions } from './useConversation';

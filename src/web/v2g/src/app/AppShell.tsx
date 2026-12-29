@@ -15,7 +15,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/overlays';
-import { Kbd } from '@/components/ui/primitives';
+import { Kbd } from '@/components/ui/kbd';
 import {
   Sidebar,
   SidebarContent,
