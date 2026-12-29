@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyRpc, editToken, tokenBatch, tokenTarget } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -22,11 +23,11 @@ describe('account token batch routes', () => {
 
   beforeAll(async () => {
     const dbModule = await migrateTestDb();
-    const routesModule = await import('./accountTokens.js');
+    const routesModule = await import('../../trpc/index.js');
     db = dbModule.db;
     schema = dbModule.schema;
 
-    app = await createRouteApp(routesModule.accountTokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -70,24 +71,31 @@ describe('account token batch routes', () => {
     ]).run();
   });
 
+  it('只向有效管理身份返回指定明文，拒绝不同版本的重复目标和过期删除', async () => {
+    const target = await tokenTarget(1);
+    const denied = await app.inject({ method: 'POST', url: '/api/trpc/accountTokens.readSecret', payload: target });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.body).not.toContain('sk-token-1');
+    const secret = await keyRpc(app, 'accountTokens.readSecret', target);
+    expect(secret.headers['cache-control']).toBe('no-store');
+    expect(secret.json()).toEqual({ id: 1, value: 'sk-token-1' });
+    const changed = { ...target, expectedRevision: target.expectedRevision + 1 };
+    const duplicate = await keyRpc(app, 'accountTokens.batch', { action: 'delete', targets: [target, changed] });
+    expect(duplicate.statusCode).toBe(400);
+    const stale = await keyRpc(app, 'accountTokens.batch', { action: 'delete', targets: [changed] });
+    expect(stale.json().outcomes).toMatchObject([{ id: 1, status: 'failed', code: 'conflict' }]);
+    expect(stale.body).not.toContain('sk-token-1');
+    expect(deleteApiTokenMock).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.accountTokens).all()).toHaveLength(2);
+  });
+
   it('enables selected account tokens and reports failures', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/account-tokens/batch',
-      payload: {
-        ids: [1, 2, 999],
-        action: 'enable',
-      },
-    });
+    const response = await tokenBatch(app, [1, 2, 999], 'enable');
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      successIds?: number[];
-      failedItems?: Array<{ id: number; message: string }>;
-    };
-    expect(body.successIds).toEqual([1, 2]);
-    expect(body.failedItems).toHaveLength(1);
-    expect(body.failedItems?.[0]?.id).toBe(999);
+    expect(response.json().outcomes).toMatchObject([
+      { id: 1, status: 'updated' }, { id: 2, status: 'updated' }, { id: 999, status: 'failed', code: 'not_found' },
+    ]);
 
     const rows = await db.select().from(schema.accountTokens).all();
     expect(rows.every((row) => row.enabled === true)).toBe(true);
@@ -96,17 +104,15 @@ describe('account token batch routes', () => {
   it('keeps old-identity tokens disabled through batch and individual management commands', async () => {
     await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, 1)).run();
     await db.update(schema.accountTokens).set({ identityStatus: 'quarantined' }).where(eq(schema.accountTokens.id, 1)).run();
-    const batch = await app.inject({
-      method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [1, 2], action: 'enable' },
-    });
-    expect(batch.json()).toMatchObject({ successIds: [], failedItems: [{ id: 1 }, { id: 2 }] });
+    const batch = await tokenBatch(app, [1, 2], 'enable');
+    expect(batch.json().outcomes).toMatchObject([1, 2].map(id => ({ id, status: 'failed', code: 'conflict' })));
     for (const id of [1, 2]) {
-      const updated = await app.inject({ method: 'PUT', url: `/api/account-tokens/${id}`, payload: { enabled: true } });
+      const updated = await editToken(app, id, { enabled: true });
       expect(updated.statusCode).toBe(409);
-      const selected = await app.inject({ method: 'POST', url: `/api/account-tokens/${id}/default` });
+      const selected = await keyRpc(app, 'accountTokens.setDefault', await tokenTarget(id));
       expect(selected.statusCode).toBe(409);
     }
-    const deleted = await app.inject({ method: 'DELETE', url: '/api/account-tokens/1' });
+    const deleted = await tokenBatch(app, [1], 'delete');
     expect(deleted.statusCode).toBe(200);
     expect(deleteApiTokenMock).not.toHaveBeenCalled();
     const remaining = await db.select().from(schema.accountTokens).all();
@@ -123,26 +129,12 @@ describe('account token batch routes', () => {
       .where(eq(schema.accountTokens.id, 1))
       .run();
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/account-tokens/batch',
-      payload: {
-        ids: [1, 2],
-        action: 'enable',
-      },
-    });
+    const response = await tokenBatch(app, [1, 2], 'enable');
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
-      successIds?: number[];
-      failedItems?: Array<{ id: number; message: string }>;
-    };
-    expect(body.successIds).toEqual([2]);
-    expect(body.failedItems).toEqual([
-      expect.objectContaining({
-        id: 1,
-        message: expect.stringContaining('待补全令牌'),
-      }),
+    expect(response.json().outcomes).toMatchObject([
+      { id: 1, status: 'failed', code: 'masked_pending', message: '请先补全令牌' },
+      { id: 2, status: 'updated' },
     ]);
 
     const rows = await db.select().from(schema.accountTokens).all();
@@ -151,14 +143,7 @@ describe('account token batch routes', () => {
   });
 
   it('deletes selected account tokens through the upstream adapter', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/account-tokens/batch',
-      payload: {
-        ids: [1],
-        action: 'delete',
-      },
-    });
+    const response = await tokenBatch(app, [1], 'delete');
 
     expect(response.statusCode).toBe(200);
     expect(deleteApiTokenMock).toHaveBeenCalledTimes(1);
@@ -167,28 +152,15 @@ describe('account token batch routes', () => {
   });
 
   it('accepts the edit-panel payload when updating account token metadata without changing token value', async () => {
-    const response = await app.inject({
-      method: 'PUT',
-      url: '/api/account-tokens/1',
-      payload: {
+    const response = await editToken(app, 1, {
         name: 'token-1-updated',
         group: 'default',
         enabled: true,
         isDefault: false,
-      },
-    });
+      });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
-      token: {
-        id: 1,
-        name: 'token-1-updated',
-        tokenGroup: 'default',
-        enabled: true,
-        isDefault: false,
-      },
-    });
+    expect(response.json()).toMatchObject({ id: 1, committed: true, accountId: 1 });
 
     const row = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, 1)).get();
     expect(row).toMatchObject({
@@ -200,30 +172,16 @@ describe('account token batch routes', () => {
   });
 
   it('rejects invalid account token batch action', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/account-tokens/batch',
-      payload: {
-        ids: [1],
-        action: 'nope',
-      },
-    });
+    const response = await tokenBatch(app, [1], 'nope');
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toBe('不支持的批量操作类型');
+    expect(response.json().data.code).toBe('BAD_REQUEST');
   });
 
   it('rejects batch payloads whose ids include non-number values', async () => {
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/account-tokens/batch',
-      payload: {
-        ids: [1, '2'],
-        action: 'enable',
-      },
-    });
+    const response = await tokenBatch(app, [1, '2'], 'enable');
 
     expect(response.statusCode).toBe(400);
-    expect((response.json() as { message?: string }).message).toContain('令牌 ID 列表');
+    expect(response.json().data.code).toBe('BAD_REQUEST');
   });
 });

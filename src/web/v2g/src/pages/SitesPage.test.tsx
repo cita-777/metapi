@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { taskReply } from '../../../test-utils/taskEvents';
 import { rebuilt } from '@/testing/routeRpc';
 import { listUsageLogs, usageLog } from '@/demo/fixtures/usage';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -868,7 +869,6 @@ describe('连接的更多操作', () => {
 
   it.each<[string, string, string, unknown, string]>([
     ['刷新余额', 'POST /api/trpc/accounts.refreshBalance', 'POST /api/trpc/accounts.refreshBalance', { id: 21, skipped: false, balanceUsd: 90, usedUsd: null, quotaUsd: null }, '余额已刷新'],
-    ['签到', 'POST /api/checkin/trigger/:id', 'POST /api/checkin/trigger/21', { success: true }, '签到已完成'],
     ['检测状态', 'POST /api/trpc/accounts.refreshHealth', 'POST /api/trpc/accounts.refreshHealth', accountHealth({ accountId: 21, status: 'success', state: 'healthy', message: '正常' }), '状态检测已完成'],
     ['置顶', 'POST /api/trpc/accounts.edit', 'POST /api/trpc/accounts.edit', { id: 21, identityRevision: 1 }, '已置顶'],
   ])('%s', async (item, route, write, response, message) => {
@@ -881,7 +881,25 @@ describe('连接的更多操作', () => {
   });
 
   it.each([
-    ['签到', 'POST /api/checkin/trigger/:id', { success: false, message: '今天已经签到过' }, '今天已经签到过'],
+    ['success', '签到已完成'], ['skipped', '今天已经签到过'], ['failed', '站点没有响应'],
+  ] as const)('单连接签到等待任务后显示 %s 及原因', async (status, message) => {
+    server.on({
+      'POST /api/trpc/checkin.trigger': { taskId: 'sign', reused: false },
+      'GET /api/trpc/tasks.watch': taskReply('sign', { type: 'checkin', result: {
+        summary: { total: 1, success: 0, skipped: 0, failed: 0, [status]: 1 },
+        results: [{ accountId: 21, status, message }],
+      } }),
+    });
+    open();
+    await wall();
+    await chooseFromMenu('远山账号', '签到');
+    if (status === 'success') expect(await screen.findByText(message)).toBeTruthy();
+    else expect(await alertText()).toBe(message);
+    expect(server.writes()).toEqual(['POST /api/trpc/checkin.trigger']);
+    expect(server.requests('POST /api/trpc/checkin.trigger')[0]?.body).toEqual({ accountId: 21 });
+  });
+
+  it.each([
     ['刷新余额', 'POST /api/trpc/accounts.refreshBalance', reply(502, { message: '站点没有响应' }), '站点没有响应'],
     ['检测状态', 'POST /api/trpc/accounts.refreshHealth', reply(500, { message: '检测超时' }), '检测超时'],
   ])('%s失败时直接写原因', async (item, route, response, message) => {

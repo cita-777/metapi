@@ -48,16 +48,17 @@ export function KeyMetadata({
           return;
         }
         void runPicked(action, keys, {
+          keyBatch: true,
           nameOf: ({ name }) => name,
           request: (ids, options) =>
-            api.batchDownstreamApiKeys(
+            api.downstreamKeys.batch(
               {
                 ids,
                 action: "updateMetadata",
                 groupOperation: draft.operation,
                 ...(draft.operation === "set" ? { groupName: group } : {}),
                 tagOperation: draft.tags.length > 0 ? "append" : "keep",
-                tags: draft.tags,
+                tags: draft.tags.length ? draft.tags : undefined,
               },
               options,
             ),

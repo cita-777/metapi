@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyRpc, editToken, tokenBatch } from '../../test-fixtures/keyRpc.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
@@ -67,7 +68,7 @@ let app: Awaited<ReturnType<typeof createRouteApp>>;
 let url: string;
 beforeAll(async () => {
   database = await migrateTestDb();
-  app = await createRouteApp((await import('./accountTokens.js')).accountTokensRoutes);
+  app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc);
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const address = upstream.address();
   if (!address || typeof address === 'string') throw new Error();
@@ -91,8 +92,7 @@ beforeEach(async () => {
   beforeDetail = beforeWrite = undefined;
 });
 
-const post = (payload: Record<string, unknown>, path = '/api/account-tokens/openrouter') =>
-  app.inject({ method: 'POST', url: path, payload: { ...owner, ...payload } });
+const post = (payload: Record<string, unknown>) => keyRpc(app, 'accountTokens.openRouter', { ...owner, ...payload });
 const list = async () => {
   const result = await post({ action: 'list' });
   expect(result.statusCode).toBe(200);
@@ -157,7 +157,7 @@ it('核对单条期间站点变动则拒绝发送；提交后换绑也不修改�
   await db.insert(schema.accountTokens).values({ accountId: 1, name: '甲', token: modelKey }).run();
   const conflict = await update(ref, { disabled: true });
   expect(conflict.statusCode).toBe(409);
-  expect(conflict.json()).toMatchObject({ refreshRequired: true, message: '上游操作已完成，本地状态未同步，请刷新列表核对' });
+  expect(conflict.json()).toMatchObject({ data: { reason: 'refresh_required' }, message: '上游操作已完成，本地状态未同步，请刷新列表核对' });
   expect(await local()).toMatchObject([{ enabled: true }]);
 });
 
@@ -211,7 +211,7 @@ it.each(['delete', 'disable', 'limit'])('%s 连接断开只写一次，提示核
     const response = await submit(ref);
     expect(writes).toHaveLength(1);
     expect(response.json().message).toContain(status === 403 ? '权限' : '结果未确认，请刷新列表核对');
-    expect(response.json().refreshRequired === true).toBe(status !== 403);
+    expect(response.json().data.reason).toBe(status === 403 ? 'openrouter_rejected' : 'refresh_required');
     for (const value of [modelKey, management, keys[0].hash]) expect(response.body).not.toContain(value);
   }
 });
@@ -227,14 +227,14 @@ it('仅按完整值与 hash 匹配，粘贴和备份恢复后保持关联，移�
   await importBackup(backup);
   const [row] = await local();
   expect((await list())[0].local).toBe('enabled');
-  expect((await app.inject({ method: 'DELETE', url: '/api/account-tokens/' + row.id })).statusCode).toBe(200);
+  expect((await tokenBatch(app, [row.id], 'delete')).statusCode).toBe(200);
   expect((await list())[0].local).toBeNull();
   expect(writes).toHaveLength(0);
 });
 
 it('停用已创建的 Key 后清理默认回退并停止选路，恢复上游不替用户启用本地', async () => {
   const { tokenRouter } = await import('../../services/tokenRouter.js');
-  const created = await post({ creationId: randomUUID() }, '/api/account-tokens');
+  const created = await keyRpc(app, 'accountTokens.createUpstream', { accountId: 1, expectedIdentityRevision: 1, creationId: randomUUID() });
   expect(created.statusCode).toBe(200);
   const [{ ref, local: state }] = await list();
   expect(state).toBe('enabled');
@@ -257,7 +257,7 @@ it.each([200, 404])('删除上游（%i）保留本地记录，处理重复值，
   const [{ ref }] = await list();
   writeStatus = status;
   const response = await remove(ref);
-  expect(response.json()).toMatchObject({ success: true, item: null, missing: status === 404 });
+  expect(response.json()).toMatchObject({ item: null, missing: status === 404 });
   expect(await local()).toMatchObject([{ enabled: false }, { enabled: false }, { enabled: true }, { enabled: true, isDefault: true }]);
   expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, 1)).get()).apiToken).toBe('other');
 });
@@ -265,7 +265,7 @@ it.each([200, 404])('删除上游（%i）保留本地记录，处理重复值，
 it('已关联的手填 Key 经备份恢复后列表缺失，须以单条 404 为准；改值后不能沿用旧关联', async () => {
   const { db, schema } = database;
   const { exportBackup, importBackup } = await import('../../services/backupService.js');
-  expect((await post({ token: modelKey }, '/api/account-tokens')).statusCode).toBe(200);
+  expect((await keyRpc(app, 'accountTokens.save', { accountId: 1, expectedIdentityRevision: 1, token: modelKey })).statusCode).toBe(200);
   const [first] = await list();
   expect(first.local).toBe('enabled');
   const backup = await exportBackup('accounts');
@@ -293,10 +293,10 @@ it('上游停用或过期时不允许从本地单条或批量重新启用，恢�
   const items = await list();
   expect(items[0].local).toBe('disabled');
   expect(items[3].local).toBe('disabled');
-  const enable = () => app.inject({ method: 'PUT', url: '/api/account-tokens/31', payload: { enabled: true } });
+  const enable = () => editToken(app, 31, { enabled: true });
   expect((await enable()).statusCode).toBe(409);
-  const bulk = await app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [31, 32], action: 'enable' } });
-  expect(bulk.json().successIds).toEqual([]);
+  const bulk = await tokenBatch(app, [31, 32], 'enable');
+  expect(bulk.json().outcomes).toMatchObject([31, 32].map(id => ({ id, status: 'failed' })));
   expect((await update(items[2].ref, { disabled: false })).json().item.local).toBe('disabled');
   expect((await update(items[0].ref, { disabled: false })).json().item.local).toBe('disabled');
   expect((await enable()).statusCode).toBe(200);
@@ -317,14 +317,14 @@ it('批量恢复本地前仍要复核单条查询期间的连接代次', async (
   await db.insert(schema.accountTokens).values({ id: 41, accountId: 1, name: 'A', token: modelKey, enabled: false }).run();
   await list();
   beforeDetail = async () => { await db.update(schema.accounts).set({ identityRevision: 2 }).run(); };
-  const response = await app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [41], action: 'enable' } });
-  expect(response.json().successIds).toEqual([]);
+  const response = await tokenBatch(app, [41], 'enable');
+  expect(response.json().outcomes).toMatchObject([{ id: 41, status: 'failed', code: 'conflict' }]);
   expect(await local()).toMatchObject([{ enabled: false }]);
 });
 
 const restoreToken = (batch: boolean) => batch
-  ? app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [51], action: 'enable' } })
-  : app.inject({ method: 'PUT', url: '/api/account-tokens/51', payload: { enabled: true } });
+  ? tokenBatch(app, [51], 'enable')
+  : editToken(app, 51, { enabled: true });
 
 it.each([false, true])('上游正在停用时，本地恢复排队后核对最新状态（批量 %s）', async (batch) => {
   const { db, schema } = database;
@@ -353,7 +353,7 @@ it.each([false, true])('上游正在停用时，本地恢复排队后核对最�
   }
   expect((await disabling).statusCode).toBe(200);
   const restored = await restoring;
-  if (batch) expect(restored.json()).toMatchObject({ successIds: [], failedItems: [{ id: 51 }] });
+  if (batch) expect(restored.json()).toMatchObject({ outcomes: [{ status: 'failed', id: 51 }] });
   else expect(restored.statusCode).toBe(409);
   expect(await local()).toMatchObject([{ enabled: false }]);
 });
@@ -366,7 +366,7 @@ it('恢复等锁超时单条返回 409、批量逐项失败，普通编辑不排
   const holding = withAccountTokenSyncLock(1, () => release.promise);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const edit = await app.inject({ method: 'PUT', url: '/api/account-tokens/51', payload: { name: '已改名' } });
+    const edit = await editToken(app, 51, { name: '已改名' });
     expect(edit.statusCode).toBe(200);
     const single = restoreToken(false).then((res) => res);
     const bulk = restoreToken(true).then((res) => res);
@@ -375,7 +375,7 @@ it('恢复等锁超时单条返回 409、批量逐项失败，普通编辑不排
     const message = '这个账号正在新建或同步令牌，请稍后再试';
     expect((await single).statusCode).toBe(409);
     expect((await single).json()).toMatchObject({ message });
-    expect((await bulk).json()).toMatchObject({ successIds: [], failedItems: [{ id: 51, message }] });
+    expect((await bulk).json()).toMatchObject({ outcomes: [{ status: 'failed', id: 51, message }] });
   } finally {
     vi.useRealTimers();
     release.resolve();
@@ -423,7 +423,7 @@ it.each(['PATCH', 'DELETE'])('%s 已确认而本地更新失败，明确提示�
   try {
     const result = await (method === 'DELETE' ? remove(ref) : update(ref, { disabled: true }));
     expect(result.json()).toMatchObject({
-      success: false, refreshRequired: true, message: '上游操作已完成，本地状态未同步，请刷新列表核对',
+      data: { reason: 'refresh_required' }, message: '上游操作已完成，本地状态未同步，请刷新列表核对',
     });
     expect(await local()).toMatchObject([{ enabled: true }]);
   } finally {

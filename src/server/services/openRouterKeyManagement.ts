@@ -195,7 +195,7 @@ async function execute(owner: Owner, input: Command): Promise<OpenRouterKeyResul
         if ((await currentTokens(tx, current)).some((row) => row.token === input.token)) throw stale();
         const now = Date.now();
         if (expiredAt(selected, now)) throw new ResourceIdentityError(400, '上游 Key 已停用或过期');
-        const tokenId = await insertManualAccountTokenForDatabase(current, { token: input.token, name, modelAllowlist: null }, tx);
+        const { id: tokenId } = await insertManualAccountTokenForDatabase(current, { token: input.token, name, modelAllowlist: null }, tx);
         await recordModelKeyLink(tx, current, tokenId, hash);
         return now;
       });

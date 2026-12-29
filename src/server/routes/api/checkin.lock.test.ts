@@ -1,127 +1,149 @@
-import Fastify from 'fastify';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isPublicApiRoute } from '../../desktop.js';
+import { createAdminAuthHook } from '../../middleware/apiPath.js';
+import { checkinTaskResultSchema, listCheckinLogsPageSchema } from '../../../shared/checkinAdminContracts.js';
 
-const checkinAllMock = vi.fn();
-const checkinAccountMock = vi.fn();
-const saveRuntimeSettingsMock = vi.fn().mockResolvedValue({ success: true });
-
-vi.mock('../../services/runtimeSettingsService.js', () => ({ saveRuntimeSettings: (...args: unknown[]) => saveRuntimeSettingsMock(...args) }));
-
-vi.mock('../../services/checkinService.js', () => ({
-  checkinAll: (...args: unknown[]) => checkinAllMock(...args),
-  checkinAccount: (...args: unknown[]) => checkinAccountMock(...args),
-}));
-
+const adapter = vi.hoisted(() => ({ checkin: vi.fn(), supportsCheckin: true }));
+const apply = vi.hoisted(() => vi.fn());
+vi.mock('../../services/platforms/index.js', () => ({ getAdapter: () => adapter }));
+vi.mock('../../services/notifyService.js', () => ({ sendNotification: vi.fn() }));
+vi.mock('../../services/balanceService.js', () => ({ refreshBalance: vi.fn() }));
 vi.mock('../../services/checkinScheduler.js', () => ({
-  updateCheckinSchedule: vi.fn(),
+  updateCheckinSchedule: apply, updateBalanceRefreshCron: vi.fn(), updateLogCleanupSettings: vi.fn(),
 }));
 
-vi.mock('../../db/index.js', () => {
-  const insertChain = {
-    values: () => insertChain,
-    onConflictDoUpdate: () => insertChain,
-    run: () => ({ changes: 1 }),
-  };
+const headers = { authorization: 'Bearer fixture-admin' };
+const trigger = '/api/trpc/checkin.trigger';
+const schedule = '/api/trpc/checkin.saveSchedule';
+const logs = '/api/checkin/logs';
+let database: Awaited<ReturnType<typeof migrateTestDb>>;
+let app: Awaited<ReturnType<typeof createRouteApp>>;
+let tasks: typeof import('../../services/backgroundTaskService.js');
+const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
 
-  const queryChain = {
-    where: () => queryChain,
-    all: () => [],
-    limit: () => queryChain,
-    offset: () => queryChain,
-    orderBy: () => queryChain,
-    innerJoin: () => queryChain,
-    from: () => queryChain,
-  };
-
-  return {
-    db: {
-      insert: () => insertChain,
-      select: () => queryChain,
-    },
-    hasProxyLogStreamTimingColumns: async () => false,
-    schema: {
-      settings: { key: 'key' },
-      checkinLogs: { accountId: 'accountId', createdAt: 'createdAt' },
-      accounts: { id: 'id' },
-      events: { id: 'id' },
-    },
-  };
+beforeAll(async () => {
+  database = await migrateTestDb();
+  tasks = await import('../../services/backgroundTaskService.js');
+  const { config } = await import('../../config.js');
+  config.authToken = 'fixture-admin';
+  const { authMiddleware } = await import('../../middleware/auth.js');
+  app = await createRouteApp();
+  app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
+  await app.register((await import('./adminHttp.js')).adminHttpRoutes);
+  await app.register((await import('../../trpc/index.js')).registerAdminRpc);
 });
 
-describe('POST /api/checkin/trigger background task dedupe', () => {
-  beforeEach(async () => {
-    checkinAllMock.mockReset();
-    checkinAccountMock.mockReset();
-    checkinAccountMock.mockResolvedValue({ success: true, message: 'ok' });
-    const { __resetBackgroundTasksForTests } = await import('../../services/backgroundTaskService.js');
-    __resetBackgroundTasksForTests();
-  });
+beforeEach(async () => {
+  const { db, schema } = database;
+  await db.delete(schema.settings).run();
+  await db.delete(schema.checkinLogs).run();
+  await db.delete(schema.events).run();
+  await db.delete(schema.sites).run();
+  await db.insert(schema.sites).values({ id: 1, name: 'Panel', url: 'http://127.0.0.1', platform: 'new-api' }).run();
+  await db.insert(schema.accounts).values({ id: 7, siteId: 1, accessToken: 'fixture-session', apiToken: 'sk-fixture-key' }).run();
+});
+afterEach(() => {
+  tasks.__resetBackgroundTasksForTests();
+  vi.clearAllMocks();
+});
 
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('reuses the same background task while checkin-all is already running', async () => {
-    let resolveFirst: (value: Array<unknown>) => void = () => {};
-    const firstRun = new Promise<Array<unknown>>((resolve) => {
-      resolveFirst = resolve;
-    });
-    checkinAllMock.mockImplementation(() => firstRun);
-
-    const { checkinRoutes } = await import('./checkin.js');
-    const app = Fastify();
-    await app.register(checkinRoutes);
-
-    const firstResponse = await app.inject({ method: 'POST', url: '/api/checkin/trigger' });
-    expect(firstResponse.statusCode).toBe(202);
-    const firstBody = firstResponse.json() as { success: boolean; queued: boolean; jobId: string };
-    expect(firstBody.success).toBe(true);
-    expect(firstBody.queued).toBe(true);
-    expect(typeof firstBody.jobId).toBe('string');
-    expect(firstBody.jobId.length).toBeGreaterThan(10);
-
-    const secondResponse = await app.inject({ method: 'POST', url: '/api/checkin/trigger' });
-    expect(secondResponse.statusCode).toBe(202);
-    const secondBody = secondResponse.json() as { reused: boolean; jobId: string };
-    expect(secondBody.reused).toBe(true);
-    expect(secondBody.jobId).toBe(firstBody.jobId);
-    expect(checkinAllMock).toHaveBeenCalledTimes(1);
-
-    resolveFirst([]);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await app.close();
-  });
-
-  it('reports a committed but unapplied schedule using the legacy error field', async () => {
-    saveRuntimeSettingsMock.mockResolvedValueOnce({ success: false, message: '设置已保存，调度尚未生效' });
-    const app = Fastify();
-    await app.register((await import('./checkin.js')).checkinRoutes);
-    try {
-      const result = await app.inject({ method: 'PUT', url: '/api/checkin/schedule', payload: { cron: '0 8 * * *' } });
-      expect(result.statusCode).toBe(200);
-      expect(result.json()).toEqual({ error: '设置已保存，调度尚未生效' });
-    } finally {
-      await app.close();
+describe('管理端签到', () => {
+  it('鉴权覆盖命令与历史，旧写路径与重复的内部查询均不可用', async () => {
+    for (const url of [trigger, schedule, logs]) {
+      const method = url === logs ? 'GET' : 'POST';
+      expect((await app.inject({ method, url })).statusCode).toBe(401);
+      expect((await app.inject({ method, url, headers: { authorization: 'Bearer wrong' } })).statusCode).toBe(403);
     }
+    for (const url of ['/api/checkin/trigger', '/api/checkin/trigger/7', '/api/checkin/schedule']) {
+      expect((await app.inject({ url, headers, method: url.endsWith('schedule') ? 'PUT' : 'POST' })).statusCode).toBe(404);
+    }
+    expect((await app.inject({ url: '/api/trpc/checkin.listLogs', headers })).statusCode).toBe(404);
+    const target = { logId: 10, accountId: 7, identityRevision: 1 };
+    for (const payload of [
+      { accountId: '7' }, { accountIds: [] }, { accountIds: Array(501).fill(7) }, { extra: 'credential-marker' },
+      { retryTargets: [] }, { retryTargets: [{ accountId: 7, logId: 10 }] }, { accountId: 7, retryTargets: [target] },
+      { retryTargets: [target, { ...target, logId: 11 }] }, { retryTargets: [target, { ...target, accountId: 8 }] },
+      { retryTargets: Array.from({ length: 501 }, (_, i) => ({ logId: i + 1, accountId: i + 1, identityRevision: 1 })) },
+    ]) {
+      const response = await post(trigger, payload);
+      expect(response.statusCode).toBe(400);
+      expect(response.body).not.toMatch(/credential-marker|stack/);
+    }
+    expect(tasks.listBackgroundTasks()).toHaveLength(0);
+    expect(adapter.checkin).not.toHaveBeenCalled();
   });
 
-  it('accepts the legacy cron-only schedule payload', async () => {
-    const { checkinRoutes } = await import('./checkin.js');
-    const app = Fastify();
-    await app.register(checkinRoutes);
-
-    const response = await app.inject({
-      method: 'PUT',
-      url: '/api/checkin/schedule',
-      payload: { cron: '0 8 * * *' },
+  it('全量、单账号与指定范围重叠只领取一次，重连与读取历史仅观察脱敏结果', async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    adapter.checkin.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { success: true, message: 'ok fixture-session sk-fixture-key', reward: '0.5' };
     });
+    const first = await post(trigger, {});
+    expect(first.statusCode).toBe(200);
+    const { taskId } = first.json().result.data;
+    expect(taskId.length).toBeGreaterThan(10);
+    expect(first.json().result.data).toEqual({ taskId, reused: false });
+    await started.promise;
+    const one = await post(trigger, { accountId: 7 });
+    const selected = await post(trigger, { accountIds: [7, 7] });
+    const again = await post(trigger, {});
+    release.resolve();
+    expect(again.json().result.data).toEqual({ taskId, reused: true });
+    for (const id of [taskId, one.json().result.data.taskId, selected.json().result.data.taskId]) {
+      const task = await tasks.waitForBackgroundTaskCompletion(id);
+      expect(task?.status).toBe('succeeded');
+      expect(checkinTaskResultSchema.parse(task?.result)).toEqual({
+        summary: { total: 1, success: 1, skipped: 0, failed: 0 },
+        results: [{ accountId: 7, status: 'success', message: '签到成功' }],
+      });
+    }
+    for (const sinceRevision of [0, 2]) {
+      const stream = await app.inject({ headers: { ...headers, accept: 'text/event-stream' },
+        url: '/api/trpc/tasks.watch?input=' + encodeURIComponent(JSON.stringify({ taskId, sinceRevision })) });
+      expect(stream.body).toContain('"status":"succeeded"');
+      expect(stream.body).not.toMatch(/fixture-session|sk-fixture-key|dedupeKey|identityKey/);
+      const history = await app.inject({ url: logs, headers });
+      expect(history.headers['cache-control']).toBe('no-store');
+      expect(listCheckinLogsPageSchema.parse(history.json())).toMatchObject({
+        limit: 30, offset: 0, total: 1, items: [{ accountId: 7, balanceReward: 0.5, reward: '0.5' }],
+      });
+      expect(history.body).not.toMatch(/fixture-session|sk-fixture-key|accessToken|identitySnapshot/);
+    }
+    expect(adapter.checkin).toHaveBeenCalledOnce();
+    expect(tasks.__getBackgroundTaskSubscriberCountForTests()).toBe(0);
+  });
 
-    expect(response.statusCode).toBe(200);
-    expect(saveRuntimeSettingsMock).toHaveBeenCalledWith({
-      checkinScheduleMode: 'cron',
-      checkinCron: '0 8 * * *',
-      checkinIntervalHours: undefined,
-    }, expect.any(String));
-    await app.close();
+  it('非法筛选统一返回 400，不回显查询参数', async () => {
+    for (const query of [
+      'limit=1&limit=2', 'limit=1.0', 'offset=-0', 'accountId=0', 'siteId=2e1', 'includeDetached=TRUE',
+      'view=query', 'unknown=credential-marker', 'status=active', 'q=' + 'x'.repeat(201),
+      'from=2026-01-01T00:00:00', 'from=2026-01-01T00:00:00.0001Z&to=2026-01-01T00:00:00Z',
+    ]) {
+      const response = await app.inject({ url: logs + '?' + query, headers });
+      expect(response.statusCode, query).toBe(400);
+      expect(response.json()).toEqual({ code: 'BAD_REQUEST', message: '请求参数无效（HTTP 400）' });
+    }
+    expect(adapter.checkin).not.toHaveBeenCalled();
+  });
+
+  it('排程不接受旧载荷或时区覆盖，区分已生效与已保存待应用', async () => {
+    const cron = { mode: 'cron', cron: '0 8 * * *' };
+    for (const invalid of [{ cron: cron.cron }, { ...cron, timeZone: 'UTC' }, { ...cron, cron: 'bad cron' }, { mode: 'interval', intervalHours: 25 }]) {
+      expect((await post(schedule, invalid)).statusCode).toBe(400);
+    }
+    expect(apply).not.toHaveBeenCalled();
+    const serverTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect((await post(schedule, cron)).json().result.data).toEqual({ ...cron, committed: true, application: 'applied', serverTimeZone });
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ mode: 'cron', cronExpr: cron.cron }));
+    apply.mockImplementationOnce(() => { throw new Error('scheduler-marker'); });
+    const interval = { mode: 'interval', intervalHours: 13 };
+    const saved = await post(schedule, interval);
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().result.data).toEqual({ ...interval, committed: true, application: 'pending', serverTimeZone });
+    expect(adapter.checkin).not.toHaveBeenCalled();
   });
 });

@@ -93,13 +93,14 @@ export function token(value: Partial<ManagementToken> = {}): ManagementToken {
     source: 'manual',
     enabled: true,
     isDefault: false,
-    revision: 0,
-    accountIdentityRevision: 0,
+    revision: 1, createdAt: null, updatedAt: null,
+    accountIdentityRevision: 1,
     identityStatus: 'active',
     modelAllowlist: null,
-    account: { id: accountId, username: `user-${accountId}`, status: 'active' },
-    site: { id: 1, name: '站点 1', url: 'https://site-1.example.test', platform: 'new-api' },
+    account: { id: accountId, identityRevision: 1, username: `user-${accountId}`, status: 'active' },
     ...value,
+    site: value.site ? { id: value.site.id, name: value.site.name, platform: value.site.platform }
+      : { id: 1, name: '站点 1', platform: 'new-api' },
   };
 }
 

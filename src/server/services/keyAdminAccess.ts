@@ -5,6 +5,7 @@ const failures = {
   invalid_input: [400, '请求参数无效'],
   forbidden: [403, '当前身份无权读取密钥'],
   not_found: [404, '记录不存在'],
+  duplicate: [409, 'API key 已存在'],
   conflict: [409, '连接身份或令牌已变更，请重新读取'],
   busy: [409, '这个账号正在新建或同步令牌，请稍后再试'],
   masked_pending: [409, '请先补全令牌'],

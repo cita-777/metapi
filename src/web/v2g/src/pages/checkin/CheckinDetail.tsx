@@ -1,5 +1,4 @@
 import { Link } from 'react-router-dom';
-import { useDomainResource } from '@/app/domainResources';
 import { EnumLabel } from '@/components/shared/EnumLabel';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { LampStatus } from '@/components/shared/Lamps';
@@ -7,7 +6,6 @@ import { Editor, FormSection } from '@/components/shared/ManagementUi';
 import { FactList, RawRecord } from '@/components/shared/Specs';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { api } from '../../../../api';
 import { formatDateTimeLocal } from '../../../../domain/displayFormat';
 import type { CheckinItem } from '../../../../domain/operationsContracts';
 import { editConnectionPath } from '../management/siteSetup';
@@ -38,11 +36,8 @@ export function CheckinDetail({
   onRetry: () => void;
   onClose: () => void;
 }) {
-  const presets = useDomainResource(['sites'], (signal) => api.listCheckinPresets(signal), {
-    enabled: item.presetId !== null,
-  });
   const lamp = checkinLamp(item.status);
-  const preset = item.presetId && (presets.data?.find((entry) => entry.id === item.presetId)?.label ?? item.presetId);
+  const preset = item.presetLabel ?? item.presetId;
   return (
     <Editor
       title={name}
@@ -66,10 +61,10 @@ export function CheckinDetail({
     >
       {lamp === 'on' ? (
         <div className="grid gap-2.5">
-          {item.reward && (
+          {(item.reward || item.balanceReward > 0) && (
             <p className="text-[2.125rem] leading-none font-semibold tracking-[-0.035em] tabular-nums"><CheckinReward item={item} /></p>
           )}
-          <p className="cb-muted text-sm"><LampStatus state={lamp}>{item.message || '已签到'}</LampStatus></p>
+          <p className="cb-muted text-sm"><LampStatus state={lamp}>{item.message || item.outcomeLabel}</LampStatus></p>
         </div>
       ) : (
         <div
@@ -79,9 +74,9 @@ export function CheckinDetail({
           )}
         >
           <p className="flex items-center font-semibold"><LampStatus state={lamp}>{RESULTS[lamp]}</LampStatus></p>
-          {item.message && (
+          {(item.message || item.outcomeLabel) && (
             <p className="break-words whitespace-pre-wrap">
-              <ErrorText error={item.message} expandable />
+              <ErrorText error={item.message || item.outcomeLabel} expandable />
             </p>
           )}
         </div>

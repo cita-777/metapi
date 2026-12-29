@@ -1,6 +1,5 @@
-import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
-import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
+import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
 import { and, eq, ne } from 'drizzle-orm';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
 import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
@@ -8,7 +7,6 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import type { ApiTokenInfo } from './platforms/base.js';
 import type { PanelTokenEvidence } from './panelTokenCreation.js';
 import { getInsertedRowId, insertAndGetById } from '../db/insertHelpers.js';
-import { isApiKeyConnection } from './accountExtraConfig.js';
 
 export type UpstreamApiToken = Pick<ApiTokenInfo, 'unavailableReason' | 'availabilityInferred'> & {
   name?: string | null;
@@ -444,7 +442,7 @@ export async function insertManualAccountTokenForDatabase(owner: TokenOwner, inp
     if (tx) await setDefaultInTransaction(tx, created);
     else await setDefaultToken(created.id);
   }
-  return created.id;
+  return { id: created.id, revision: created.revision };
 }
 
 export function tokenVersionWhere(token: AccountTokenRow) {
@@ -750,7 +748,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
 
   if (pendingCreation) {
     // 没有凭据的受理回执也要跨同步保留限制。占位只代表这次请求，不作为创建 ID 返回。
-    const id = await insertManualAccountTokenForDatabase(owner, {
+    const { id } = await insertManualAccountTokenForDatabase(owner, {
       token: '***', name: unverified.name, group: unverified.group,
       modelAllowlist: unverified.modelAllowlist ?? null, source: ACCOUNT_TOKEN_SOURCE_CREATION_PENDING,
     }, database);
@@ -780,40 +778,6 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     total: existing.length + (pendingCreation ? 1 : 0),
     defaultTokenId: repaired?.id || null,
   };
-}
-
-export async function listTokensWithRelations(accountId?: number) {
-  const base = db.select()
-    .from(schema.accountTokens)
-    .innerJoin(schema.accounts, eq(schema.accountTokens.accountId, schema.accounts.id))
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id));
-
-  const rows = accountId
-    ? await base.where(eq(schema.accountTokens.accountId, accountId)).all()
-    : await base.all();
-
-  return rows
-    .filter((row) => !isApiKeyConnection(row.accounts))
-    .map((row) => {
-    const { token, ...tokenMeta } = row.account_tokens;
-    return {
-      ...tokenMeta,
-      modelAllowlist: readAccountTokenModelAllowlist(tokenMeta.modelAllowlist),
-      valueStatus: resolveAccountTokenValueStatus(row.account_tokens),
-      tokenMasked: maskToken(token, row.sites.platform),
-      account: {
-        id: row.accounts.id,
-        username: row.accounts.username,
-        status: row.accounts.status,
-      },
-      site: {
-        id: row.sites.id,
-        name: row.sites.name,
-        url: row.sites.url,
-        platform: normalizePlatformAlias(row.sites.platform),
-      },
-    };
-    });
 }
 
 export { withTokenOwnerTransaction };

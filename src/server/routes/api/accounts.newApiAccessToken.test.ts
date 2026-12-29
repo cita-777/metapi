@@ -5,7 +5,14 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ background: vi.fn(), converge: vi.fn(), diagnose: vi.fn() }));
-vi.mock('../../services/backgroundTaskService.js', () => ({ startBackgroundTask: mocks.background }));
+vi.mock(import('../../services/backgroundTaskService.js'), async load => {
+  const tasks = await load();
+  return {
+    ...tasks,
+    startBackgroundTask: (options, run) => options.type === 'checkin'
+      ? tasks.startBackgroundTask(options, run) : mocks.background(options, run),
+  };
+});
 vi.mock('../../services/accountMutationWorkflow.js', () => ({
   convergeAccountMutation: mocks.converge, rebuildRoutesBestEffort: vi.fn(),
 }));
@@ -26,8 +33,7 @@ let requestId = 0;
 beforeAll(async () => {
   database = await migrateTestDb();
   const { adminHttpRoutes } = await import('./adminHttp.js');
-  const { checkinRoutes } = await import('./checkin.js');
-  app = await createRouteApp(adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc, checkinRoutes);
+  app = await createRouteApp(adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
 });
 
 beforeEach(async () => {
@@ -169,7 +175,12 @@ describe('New API 站点级访问令牌验证和保存', () => {
       siteId, username: 'test_456', accessToken: `nap_${'D'.repeat(43)}`,
       extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: previousId }),
     }).returning().get();
-    const trigger = () => app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
+    const { waitForBackgroundTaskCompletion } = await import('../../services/backgroundTaskService.js');
+    const trigger = async () => {
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/checkin.trigger', payload: { accountId: account.id } });
+      expect(response.statusCode).toBe(200);
+      return waitForBackgroundTaskCompletion(response.json().result.data.taskId);
+    };
     const reply = (data: unknown) => fetchMock.mockResolvedValueOnce(Response.json({ success: true, data }));
     const ready = { enabled: true, stats: { checked_in_today: false } };
     reply({ ...profile, id: previousId });
@@ -199,11 +210,18 @@ describe('New API 站点级访问令牌验证和保存', () => {
     } finally {
       claim.respond(Response.json({ success: true, data: { quota_per_unit: 500_000, quota_awarded: 250_000 } }));
     }
-    expect((await first).json()).toMatchObject({ status: 'success', reward: '0.5' });
-    expect((await second).json()).toMatchObject({ status: 'success', reward: changed ? '0' : '0.5' });
+    for (const task of await Promise.all([first, second])) {
+      expect(task).toMatchObject({ status: 'succeeded', result: { results: [{ accountId: account.id, status: 'success' }] } });
+    }
     expect(claims()).toHaveLength(changed ? 2 : 1);
     const logs = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).all();
     expect(logs.map((row) => row.reward).sort()).toEqual(changed ? ['0', '0.5'] : ['0.5']);
+    const history = await app.inject(`/api/checkin/logs?accountId=${account.id}`);
+    expect(history.json().items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ identityRevision: account.identityRevision, reward: '0.5', balanceReward: 0.5, canRetry: false }),
+      ...(changed ? [expect.objectContaining({ identityRevision: current.identityRevision, reward: '0', balanceReward: 0 })] : []),
+    ]));
+    expect(history.json().total).toBe(changed ? 2 : 1);
   });
 
   it.each([

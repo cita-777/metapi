@@ -1,3 +1,7 @@
+import { createKeyAdminApi } from './keyAdminApi.js';
+export { tokenTarget, type DownstreamApiKeyTrendBucket, type DownstreamApiKeyTrendResponse } from './keyAdminApi.js';
+import { checkinLogOperation, checkinScheduleResultSchema, type checkinScheduleSchema, type checkinTriggerSchema } from '../shared/checkinAdminContracts.js';
+import { taskReceiptSchema } from '../shared/adminOverviewContract.js';
 import { oauthSessionNotFoundMessage } from '../shared/oauthRecovery.js';
 import { oauthCommands, oauthOperations } from '../shared/oauthOperations.js';
 import { oauthSessionEventSchema, oauthSessionIdSchema, type OAuthSessionSnapshot } from '../shared/oauthSession.js';
@@ -18,8 +22,8 @@ import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { isRecord } from './valueHelpers.js';
 import {
-  type SiteProbeDetail, keySummarySchema,
-  runtimeSettingsSchema, checkinQuerySchema, webdavSchema, parseContract, type RecordQuery,
+  type SiteProbeDetail,
+  runtimeSettingsSchema, webdavSchema, parseContract,
 } from './domain/operationsContracts';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 import type { ProtocolRoutingMode } from '../shared/tokenRouteContract';
@@ -28,7 +32,7 @@ import { batchOutcomeSchema, parseBatchResult, runIdBatches, type BatchOutcome, 
 import * as routing from '../shared/routingManagement.js';
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
 export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, ModelPricingSource } from '../shared/modelsMarketplace';
-import type { OpenRouterKeyAction, OpenRouterKeyResult, OpenRouterKeyScope, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
+import type { ManagementAccountsResponse } from '../shared/managementResources.js';
 import type { AdminHttpOperations } from '../shared/generated/adminHttp.js';
 import { adminAccountSchemas } from '../shared/adminAccountSchemas.js';
 import { siteModelsSchema, siteOperations } from '../shared/siteOperations.js';
@@ -89,7 +93,7 @@ async function request<T = any>(
 }
 
 async function requestRpc<T>(
-  options: ApiRequestOptions,
+  options: ApiRequestOptions & Pick<RequestInit, 'redirect'>,
   call: (client: TRPCClient<AppRouter>) => Promise<T>,
 ): Promise<T> {
   // httpLink 会先异步准备请求头，必须在这个间隙之前确定会话代次。
@@ -152,20 +156,6 @@ async function routeWrite<T extends { result: BatchResult }>(
     throw new Error(invalidReceipt);
   }
   return receipt;
-}
-
-/** 创建账号或令牌时都只提交一次。断线时无法判断上游是否已创建模型 Key。 */
-function createTokenResource(url: string, data: Record<string, unknown>, options: ApiRequestOptions) {
-  const attempt = request(url, { ...options, method: 'POST', body: JSON.stringify(data) });
-  if (!data?.creationId) return attempt;
-  const uncertain = '可能已创建，请先到 OpenRouter 核对，勿重复提交';
-  return attempt.then((receipt) => {
-    if (!Number.isSafeInteger(receipt?.id)) throw new Error(uncertain);
-    return receipt;
-  }, (error: unknown) => {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
-    throw new Error(uncertain);
-  });
 }
 
 // 原始错误和响应体都可能带凭据，不能交给页面的“查看原文”。
@@ -570,31 +560,10 @@ export type OAuthConnectionsResponse = AdminResponse<'listOAuthConnections'>;
 export type OAuthConnectionInfo = OAuthConnectionsResponse['items'][number];
 type OAuthInput<K extends keyof typeof oauthCommands> = Parameters<TRPCClient<AppRouter>['oauth'][K]['mutate']>[0];
 
-export type DownstreamApiKeyTrendBucket = {
-  startUtc: string | null;
-  totalRequests: number;
-  successRequests: number;
-  failedRequests: number;
-  successRate: number | null;
-  totalTokens: number;
-  totalCost: number;
-};
-
-export type DownstreamApiKeyTrendResponse = {
-  success: boolean;
-  range: "24h" | "7d" | "all";
-  item: {
-    id: number;
-    name: string;
-  };
-  bucketSeconds: number;
-  timeZone?: string | null;
-  buckets: DownstreamApiKeyTrendBucket[];
-};
-
 type AccountRpc = TRPCClient<AppRouter>['accounts'];
 type AccountInput<K extends Exclude<keyof AccountRpc, 'models'>> = Parameters<AccountRpc[K]['mutate']>[0];
-const adminOperations = { ...siteOperations, ...accountOperations, ...oauthOperations };
+const adminOperations = { ...siteOperations, ...accountOperations, ...oauthOperations, listCheckinLogs: checkinLogOperation };
+const adminSchemas = { ...adminAccountSchemas, listCheckinLogs: checkinLogOperation };
 type AdminOperation = Exclude<keyof typeof adminOperations, 'streamSiteProbe' | 'deleteOAuthConnection'>;
 type SiteBody<K extends 'createSite' | 'patchSite' | 'probeSite' | 'streamSiteProbe'> = AdminHttpOperations[K]['input']['body'];
 type AdminResponse<K extends AdminOperation> = AdminHttpOperations[K]['responses'][keyof AdminHttpOperations[K]['responses'] & (200 | 201)];
@@ -615,7 +584,7 @@ async function adminRequest<K extends AdminOperation>(
     if (!response.ok) throw await responseError(response);
     const status = ['createSite', 'createAccount', 'startOAuthSession', 'startOAuthRebind'].includes(name) ? 201 : 200;
     if (response.status !== status) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
-    const parsed = adminAccountSchemas[name].response.safeParse(await response.json());
+    const parsed = adminSchemas[name].response.safeParse(await response.json());
     if (!parsed.success || ('params' in input && 'sessionId' in input.params && (!('sessionId' in parsed.data) || parsed.data.sessionId !== input.params.sessionId))
       || ('params' in input && 'provider' in input.params && (!('provider' in parsed.data) || parsed.data.provider !== input.params.provider))
       || ('params' in input && 'id' in input.params && (('id' in parsed.data && parsed.data.id !== input.params.id)
@@ -649,22 +618,6 @@ async function siteModels(id: number, options: ApiRequestOptions, call: (client:
   if (models.siteId !== id) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
   return models;
 }
-
-type ManagementTokenReceipt = Pick<ManagementToken, 'id' | 'accountId' | 'revision'> & {
-  success: true;
-  coverageRefresh?: unknown;
-};
-
-type UnconfirmedPanelTokenReceipt = {
-  success: true;
-  committed: true;
-  createdViaUpstream: true;
-  synced: true;
-  accountId: number;
-  local: 'unconfirmed';
-  message: string;
-  coverageRefresh?: unknown;
-};
 
 export type AuthInfo = { masked: string };
 
@@ -719,6 +672,7 @@ const dataApi = createAdminDataApi(requestRpc);
 
 export const api = {
   ...dataApi,
+  ...createKeyAdminApi(requestRpc, ApiError),
   exportInsightLogs,
   // Sites
   listSites: (options: ApiRequestOptions = {}) => adminRequest('listSites', { query: {} }, options),
@@ -787,9 +741,6 @@ export const api = {
       siteModels(siteId, options, client => client.sites.replaceDisabledModels.mutate({ siteId, models, scope })),
   },
 
-  createManagementDownstreamKey: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/downstream-keys?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
-  updateManagementDownstreamKey: (id: number, data: Record<string, unknown>, options: ApiRequestOptions = {}) => request(`/api/downstream-keys/${id}?view=management`, { ...options, method: 'PUT', body: JSON.stringify(data) }),
-  reassignAccountToken: (id: number, data: { accountId: number; token: string; expectedRevision: number; targetIdentityRevision: number; operationKey: string }, options: ApiRequestOptions = {}) => request<{ committed: true; resourceId: number; revision: number }>(`/api/account-tokens/${id}/reassign`, { ...options, method: "POST", body: JSON.stringify(data) }),
   // Accounts
   listAccounts: (query: AdminHttpOperations['listAccounts']['input']['query'] = {}, options: ApiRequestOptions = {}) =>
     adminRequest('listAccounts', { query }, options),
@@ -841,120 +792,23 @@ export const api = {
     parseContract(healthResultSchema, await requestRpc({ timeoutMs: input.wait ? 150_000 : 30_000, ...options },
       client => client.accounts.refreshHealth.mutate(input)), ZOD_RESPONSE_ERROR_MESSAGE),
 
-  // Account tokens
-  manageOpenRouterKeys: async (data: OpenRouterKeyScope & OpenRouterKeyAction, options: ApiRequestOptions = {}) => {
-    const uncertain = '结果未确认，请刷新列表核对';
-    try {
-      const result = await request<OpenRouterKeyResult>('/api/account-tokens/openrouter', {
-        ...options, method: 'POST', body: JSON.stringify(data), timeoutMs: options.timeoutMs ?? 60_000,
-      });
-      if (data.action === 'list' ? !('items' in result && Array.isArray(result.items)) : !('item' in result)) {
-        throw new Error('OpenRouter 返回的数据格式无效');
+  listCheckinLogs: (query: AdminHttpOperations['listCheckinLogs']['input']['query'] = {}, options: ApiRequestOptions = {}) =>
+    adminRequest('listCheckinLogs', { query }, options),
+  checkin: {
+    trigger: async (scope: z.input<typeof checkinTriggerSchema>, options: ApiRequestOptions = {}) => {
+      try {
+        const receipt = await requestRpc({ ...options, redirect: 'error' }, client => client.checkin.trigger.mutate(scope));
+        return taskReceiptSchema.parse(receipt);
+      } catch (error) {
+        if (error instanceof ApiError && error.status < 500 && error.status !== 408) throw error;
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        throw new TaskUnverifiedError();
       }
-      return result;
-    } catch (error) {
-      if (data.action === 'list' || options.signal?.aborted) throw error;
-      if (error instanceof ApiError && error.status !== 408 && typeof error.payload === 'object'
-        && error.payload && 'success' in error.payload && error.payload.success === false) throw error;
-      throw new ApiError(502, uncertain, { refreshRequired: true });
-    }
+    },
+    saveSchedule: async (schedule: z.input<typeof checkinScheduleSchema>, options: ApiRequestOptions = {}) =>
+      parseContract(checkinScheduleResultSchema, await requestRpc({ ...options, redirect: 'error' },
+        client => client.checkin.saveSchedule.mutate(schedule)), ZOD_RESPONSE_ERROR_MESSAGE),
   },
-  getManagementAccountTokens: (accountId?: number, options: ApiRequestOptions = {}) => request<ManagementToken[]>(`/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`, options),
-  getAccountTokens: (
-    accountId?: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`,
-      requestOptions,
-    ),
-  addAccountToken: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    createTokenResource('/api/account-tokens', data, requestOptions),
-  addManagementAccountToken: (data: Record<string, unknown>, options: ApiRequestOptions = {}): Promise<ManagementTokenReceipt | UnconfirmedPanelTokenReceipt> =>
-    createTokenResource('/api/account-tokens?view=management', data, options),
-  updateManagementAccountToken: (id: number, data: Record<string, unknown> & { expectedRevision: number }, options: ApiRequestOptions = {}) =>
-    request<ManagementTokenReceipt>(`/api/account-tokens/${id}?view=management`, {
-      ...options,
-      method: 'PUT',
-      body: JSON.stringify(data),
-    }),
-  updateAccountToken: (
-    id: number,
-    data: any,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/account-tokens/${id}`, {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  deleteAccountToken: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/account-tokens/${id}`, {
-      ...requestOptions,
-      method: "DELETE",
-    }),
-  batchUpdateAccountTokens: (
-    data: any,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/account-tokens/batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  getAccountTokenGroups: (
-    accountId: number,
-    requestOptions: ApiRequestOptions = {},
-  ) => request(`/api/account-tokens/groups/${accountId}`, requestOptions),
-  setDefaultAccountToken: (
-    id: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/account-tokens/${id}/default`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  getAccountTokenValue: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/account-tokens/${id}/value`, requestOptions),
-  syncAccountTokens: (
-    accountId: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/account-tokens/sync/${accountId}`, {
-      ...requestOptions,
-      method: "POST",
-      timeoutMs: requestOptions.timeoutMs ?? 45_000,
-    }),
-  syncAllAccountTokens: (
-    wait = false,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/account-tokens/sync-all", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(wait ? { wait: true } : {}),
-      timeoutMs: requestOptions.timeoutMs ?? (wait ? 150_000 : 30_000),
-    }),
-
-  // Check-in
-  triggerCheckinAll: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/checkin/trigger", { ...requestOptions, method: "POST" }),
-  triggerCheckin: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/checkin/trigger/${id}`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  getCheckinLogs: (params?: string, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/checkin/logs${params ? "?" + params : ""}`, requestOptions),
-  updateCheckinSchedule: (
-    cron: string,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/checkin/schedule", {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify({ cron }),
-    }),
 
   routes: {
     defaults: (options: ApiRequestOptions = {}) => routeRpc(routeDefaultsSchema, options, rpc => rpc.defaults.query()),
@@ -1049,12 +903,6 @@ export const api = {
   deleteOAuthRouteUnit: async (routeUnitId: number, options: ApiRequestOptions = {}) =>
     parseContract(oauthCommands.deleteUnit.output, await requestRpc(options, client => client.oauth.deleteUnit.mutate({ routeUnitId })), ZOD_RESPONSE_ERROR_MESSAGE),
 
-  getCheckinQuery: async (query: RecordQuery & { includeDetached?: boolean }, options: ApiRequestOptions = {}) =>
-    parseContract(checkinQuerySchema, await request<unknown>(
-      `/api/checkin/logs${buildQueryString({ ...query, view: 'query', includeDetached: query.includeDetached === false ? 0 : 1 })}`,
-      options,
-    ), ZOD_RESPONSE_ERROR_MESSAGE),
-  triggerCheckinBatch: (accountIds: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/checkin/trigger', { ...options, method: 'POST', body: JSON.stringify({ accountIds }) }),
   getWorkspaceInfo: (options: ApiRequestOptions = {}) => request<{ workspaceName: string }>('/api/settings/workspace', options),
   getOperationsSettings: async (options: ApiRequestOptions = {}) => parseContract(runtimeSettingsSchema, await request<unknown>('/api/settings/runtime', options), ZOD_RESPONSE_ERROR_MESSAGE),
   updateOperationsSettings: (data: RuntimeSettingsPayload, options: ApiRequestOptions = {}) =>
@@ -1206,92 +1054,6 @@ export const api = {
       body: JSON.stringify(data),
       timeoutMs: requestOptions.timeoutMs ?? 120_000,
     }),
-  getManagementDownstreamKeys: (options: ApiRequestOptions = {}) => request<{ success: true; items: ManagementDownstreamKey[] }>("/api/downstream-keys?view=management", options),
-  resetManagementDownstreamKeyUsage: (id: number, options: ApiRequestOptions = {}) => request(`/api/downstream-keys/${id}/reset-usage?view=management`, { ...options, method: "POST" }),
-  getDownstreamKeyValue: (id: number, options: ApiRequestOptions = {}) => request<{ success: true; key: string }>(`/api/downstream-keys/${id}/value`, options),
-  getDownstreamApiKeys: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/downstream-keys", requestOptions),
-  createDownstreamApiKey: (data: any, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/downstream-keys", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  updateDownstreamApiKey: (
-    id: number,
-    data: any,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/downstream-keys/${id}`, {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  deleteDownstreamApiKey: (
-    id: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/downstream-keys/${id}`, {
-      ...requestOptions,
-      method: "DELETE",
-    }),
-  batchDownstreamApiKeys: (
-    data: {
-      ids: number[];
-      action: "enable" | "disable" | "delete" | "resetUsage" | "updateMetadata";
-      groupOperation?: "keep" | "set" | "clear";
-      groupName?: string;
-      tagOperation?: "keep" | "append";
-      tags?: string[];
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<{
-      success: true;
-      successIds: number[];
-      failedItems: Array<{ id: number; message: string }>;
-    }>("/api/downstream-keys/batch", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  resetDownstreamApiKeyUsage: (
-    id: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/downstream-keys/${id}/reset-usage`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  getDownstreamApiKeysSummary: (
-    params?: {
-      range?: "24h" | "7d" | "all";
-      status?: "all" | "enabled" | "disabled";
-      search?: string;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<unknown>(
-      `/api/downstream-keys/summary${buildQueryString({ ...params, view: 'management' })}`,
-      requestOptions,
-    ).then((data) => {
-      const result = parseContract(keySummarySchema, data, ZOD_RESPONSE_ERROR_MESSAGE);
-      if (params?.range && result.range !== params.range) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
-      return result;
-    }),
-  getDownstreamApiKeyOverview: (
-    id: number,
-    requestOptions: ApiRequestOptions = {},
-  ) => request(`/api/downstream-keys/${id}/overview`, requestOptions),
-  getDownstreamApiKeyTrend: (
-    id: number,
-    params?: { range?: "24h" | "7d" | "all"; timeZone?: string },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<DownstreamApiKeyTrendResponse>(
-      `/api/downstream-keys/${id}/trend${buildQueryString(params)}`,
-      requestOptions,
-    ),
   exportBackup: (
     type: "all" | "accounts" | "preferences" = "all",
     requestOptions: ApiRequestOptions = {},

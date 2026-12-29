@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { subscribedId, taskReply } from '../../../test-utils/taskEvents';
+import { keyReceipt } from '@/testing/keyRpc';
+import { subscribedId, taskReply, taskStream } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { chooseFromMenu, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseFromMenu, copied, renderPage, server, setupPageTests } from '@/testing/page';
 import { account, token } from '@/testing/records';
 import type { ManagementToken } from './management/resourceQueries';
 import './management/TokenEditor';
@@ -16,7 +17,7 @@ const owner = (id: number, displayName: string) => account({ id, displayName, cr
 function serve(initial: ManagementToken[], refused: Record<number, string> = {}) {
   let stored = initial;
   server.on({
-    'GET /api/account-tokens': ({ query }: { query: URLSearchParams }) => {
+    'GET /api/trpc/accountTokens.list': ({ query }: { query: URLSearchParams }) => {
       const id = Number(query.get('accountId'));
       return id ? stored.filter((item) => item.accountId === id) : stored;
     },
@@ -24,14 +25,20 @@ function serve(initial: ManagementToken[], refused: Record<number, string> = {})
       generatedAt: '2026-01-01T00:00:00.000Z',
       accounts: [owner(1, '主账号'), owner(2, '备用账号')],
     },
-    'POST /api/account-tokens/batch': ({ body: { ids, action } }: { body: { ids: number[]; action: string } }) => {
+    'POST /api/trpc/accountTokens.batch': ({ body }: { body: { targets: { id: number }[]; action: string } }) => {
+      const { targets, action } = body;
+      const ids = targets.map(target => target.id);
+      for (const target of targets) {
+        const row = stored.find(item => item.id === target.id)!;
+        expect(target).toEqual({ id: row.id, accountId: row.accountId, expectedRevision: row.revision, expectedIdentityRevision: row.account.identityRevision });
+      }
       const failedItems = ids.flatMap((id) => (refused[id] ? [{ id, message: refused[id] }] : []));
       const successIds = ids.filter((id) => !refused[id]);
       stored = stored.flatMap((item) => {
         if (!successIds.includes(item.id)) return [item];
         return action === 'delete' ? [] : [{ ...item, enabled: action === 'enable', tokenGroup: '重新读到' }];
       });
-      return { success: true, successIds, failedItems };
+      return keyReceipt(successIds, failedItems);
     },
   });
 }
@@ -47,7 +54,10 @@ const pick = (...targets: string[]) => {
 };
 const toolbar = () => screen.getByRole('toolbar', { name: '批量操作' });
 const batch = (name: string) => fireEvent.click(within(toolbar()).getByRole('button', { name }));
-const batches = () => server.requests('POST /api/account-tokens/batch').map(({ body }) => body);
+const batches = () => server.requests('POST /api/trpc/accountTokens.batch').map(({ body }) => {
+  const { targets, action } = body as { targets: { id: number }[]; action: string };
+  return { ids: targets.map(target => target.id), action };
+});
 const many = Array.from({ length: 6 }, (_, index) =>
   token({ id: index + 1, name: `工作 ${index + 1}`, accountId: index < 4 ? 1 : 2, tokenGroup: index === 0 ? 'vip' : null }));
 
@@ -105,7 +115,7 @@ describe('账号令牌', () => {
       token({ id: 2, name: '低价' }),
       token({ id: 3, name: '独立', accountId: 2 }),
     ]);
-    server.on({ 'POST /api/account-tokens/:id/default': { success: true } });
+    server.on({ 'POST /api/trpc/accountTokens.setDefault': { committed: true, id: 2, accountId: 1 } });
     renderPage(<TokensPage />);
     await rows();
     // 只有一个令牌的连接不需要这一项。
@@ -116,12 +126,13 @@ describe('账号令牌', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     await chooseFromMenu('低价', '设为默认');
     expect(await screen.findByText('默认令牌已更换')).toBeTruthy();
-    expect(server.writes()).toEqual(['POST /api/account-tokens/2/default']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accountTokens.setDefault']);
+    expect(server.requests('POST /api/trpc/accountTokens.setDefault')[0]?.body).toEqual({ id: 2, accountId: 1, expectedRevision: 1, expectedIdentityRevision: 1 });
   });
 
   it('复制令牌时读取完整内容', async () => {
     serve([token({ id: 1, name: '日常' })]);
-    server.on({ 'GET /api/account-tokens/:id/value': { success: true, token: 'sk-full-value' } });
+    server.on({ 'POST /api/trpc/accountTokens.readSecret': { id: 1, value: 'sk-full-value' } });
     renderPage(<TokensPage />);
     await rows();
     await chooseFromMenu('日常', '复制令牌');
@@ -174,28 +185,21 @@ describe('账号令牌', () => {
   });
 
   /** 同步全部是后台任务，结果写在任务里。 */
-  const serveSync = (results: object[], summary: object) =>
+  const coverage = { refresh: [], rebuild: null };
+  const serveSync = (results: object[]) =>
     server.on({
-      'POST /api/account-tokens/sync-all': reply(202, {
-        success: true,
-        queued: true,
-        jobId: 'sync-1',
-        message: '已开始全部账号令牌同步，请稍后查看程序日志',
-      }),
-      'GET /api/trpc/tasks.watch': taskReply('sync-1', {
-        result: { summary, results, coverageRefresh: { refresh: [], rebuild: null } },
-      }),
+      'POST /api/trpc/accountTokens.syncAll': { taskId: 'sync-1', reused: false },
+      'GET /api/trpc/tasks.watch': taskReply('sync-1', { result: { results, coverage } }),
     });
 
   it('同步全部连接后写明新增、更新和跳过的数量，不算没有令牌的 API Key 连接', async () => {
     serve(many);
     serveSync(
       [
-        { accountId: 1, status: 'synced' },
-        { accountId: 2, status: 'skipped', reason: 'site_disabled', message: '站点已禁用' },
-        { accountId: 3, status: 'skipped', reason: 'apikey_connection', message: 'API Key 连接不支持账号令牌' },
+        { accountId: 1, status: 'synced', created: 2, updated: 1, defaultTokenId: 1 },
+        { accountId: 2, status: 'skipped', reason: 'site_disabled' },
+        { accountId: 3, status: 'skipped', reason: 'apikey_connection' },
       ],
-      { created: 2, updated: 1, skipped: 2, failed: 0 },
     );
     renderPage(<TokensPage />);
     await rows();
@@ -204,26 +208,44 @@ describe('账号令牌', () => {
     expect(server.requests('GET /api/trpc/tasks.watch').map(subscribedId)).toEqual(['sync-1']);
   });
 
+  it('同步任务已不可查时只刷新列表核实，不重复提交', async () => {
+    serve(many);
+    server.on({
+      'POST /api/trpc/accountTokens.syncAll': { taskId: 'sync-lost', reused: false },
+      'GET /api/trpc/tasks.watch': taskStream('data: {"type":"not_found","taskId":"sync-lost"}\n\n'),
+    });
+    renderPage(<TokensPage />);
+    await rows();
+    press('同步上游令牌');
+    const verify = await screen.findByRole('button', { name: '刷新核实' });
+    expect(screen.getByText('暂时无法确认任务结果，请刷新核实，勿重复提交')).toBeTruthy();
+    const reads = () => server.requests('GET /api/trpc/accountTokens.list').length;
+    const before = reads();
+    fireEvent.click(verify);
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    expect(server.requests('GET /api/trpc/tasks.watch').map(subscribedId)).toEqual(['sync-lost']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accountTokens.syncAll']);
+  });
+
   it('有连接没同步成时，写明是哪个连接、为什么', async () => {
     serve(many);
     serveSync(
       [
-        { accountId: 1, status: 'synced' },
-        { accountId: 2, status: 'failed', message: '登录已过期' },
+        { accountId: 1, status: 'synced', created: 1, updated: 0, defaultTokenId: 1 },
+        { accountId: 2, status: 'failed', reason: 'upstream_failed' },
       ],
-      { created: 1, updated: 0, skipped: 0, failed: 1 },
     );
     renderPage(<TokensPage />);
     await rows();
     press('同步上游令牌');
-    expect(await alertText()).toBe('部分操作未完成备用账号登录已过期');
+    expect(await alertText()).toBe('部分操作未完成备用账号请求上游失败');
   });
 
   it.each([true, false])('同步后说明暂缓导入的数量和补全办法（全部连接 %s）', async (all) => {
     serve(many);
-    const result = { accountId: 1, status: 'synced', created: 0, updated: 1, deferred: 2 };
-    if (all) serveSync([result], result);
-    else server.on({ 'POST /api/account-tokens/sync/:id': { success: true, ...result } });
+    const result = { accountId: 1, status: 'synced', created: 0, updated: 1, defaultTokenId: null, deferred: 2 };
+    if (all) serveSync([result]);
+    else server.on({ 'POST /api/trpc/accountTokens.sync': { result, coverage } });
     renderPage(<TokensPage />, { path: all ? '/tokens' : '/tokens?accountId=1' });
     await rows();
     press('同步上游令牌');
@@ -233,7 +255,7 @@ describe('账号令牌', () => {
   it('只同步一个连接却被跳过时，说明原因，不说已完成', async () => {
     serve(many);
     server.on({
-      'POST /api/account-tokens/sync/:id': { success: true, status: 'skipped', reason: 'site_disabled', message: '站点已禁用', created: 0, updated: 0 },
+      'POST /api/trpc/accountTokens.sync': { result: { accountId: 2, status: 'skipped', reason: 'site_disabled' }, coverage: null },
     });
     renderPage(<TokensPage />, { path: '/tokens?accountId=2' });
     await rows();
@@ -244,12 +266,13 @@ describe('账号令牌', () => {
 
   it('从连接跳来时只显示和同步这个连接，清除后看到全部', async () => {
     serve(many);
-    server.on({ 'POST /api/account-tokens/sync/:id': { success: true, created: 0, updated: 0 } });
+    server.on({ 'POST /api/trpc/accountTokens.sync': { result: { accountId: 2, status: 'synced', created: 0, updated: 0, defaultTokenId: null }, coverage } });
     const page = renderPage(<TokensPage />, { path: '/tokens?accountId=2' });
     expect(await rows()).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: '同步上游令牌' }));
     expect(await screen.findByText('令牌同步已完成')).toBeTruthy();
-    expect(server.writes()).toEqual(['POST /api/account-tokens/sync/2']);
+    expect(server.writes()).toEqual(['POST /api/trpc/accountTokens.sync']);
+    expect(server.requests('POST /api/trpc/accountTokens.sync')[0]?.body).toEqual({ accountId: 2, expectedIdentityRevision: 1 });
     fireEvent.click(await screen.findByRole('button', { name: '清除连接筛选' }));
     await waitFor(async () => expect(await rows()).toHaveLength(6));
     expect(page.address()).toBe('/tokens');

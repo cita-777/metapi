@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyRpc } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -13,9 +14,9 @@ describe('downstream api keys routes', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./downstreamApiKeys.js');
+    const routesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(routesModule.downstreamApiKeysRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -51,10 +52,7 @@ describe('downstream api keys routes', () => {
       enabled: true,
     }).returning().get();
 
-    const createRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const createRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'portal-key',
         key: 'sk-portal-key-001',
         description: 'portal consumer',
@@ -66,13 +64,12 @@ describe('downstream api keys routes', () => {
         supportedModels: ['gpt-5.2', 'claude-sonnet-4-5'],
         allowedRouteIds: [route.id],
         siteWeightMultipliers: { [site.id]: 1.2 },
-      },
-    });
+      });
 
     expect(createRes.statusCode).toBe(200);
     const createdBody = createRes.json();
-    expect(createdBody.success).toBe(true);
-    expect(createdBody.item).toMatchObject({
+    expect(createRes.body).not.toContain('sk-portal-key-001');
+    expect(createdBody).toMatchObject({
       name: 'portal-key',
       keyMasked: expect.any(String),
       groupName: '项目A',
@@ -83,12 +80,9 @@ describe('downstream api keys routes', () => {
       allowedRouteIds: [route.id],
     });
 
-    const keyId = createdBody.item.id as number;
+    const keyId = createdBody.id as number;
 
-    const updateRes = await app.inject({
-      method: 'PUT',
-      url: `/api/downstream-keys/${keyId}`,
-      payload: {
+    const updateRes = await keyRpc(app, 'downstreamKeys.edit', { id: keyId, patch: {
         name: 'portal-key-updated',
         key: 'sk-portal-key-001',
         groupName: '项目B',
@@ -96,21 +90,17 @@ describe('downstream api keys routes', () => {
         enabled: false,
         maxCost: 20,
         maxRequests: 900,
-      },
-    });
+      } });
 
     expect(updateRes.statusCode).toBe(200);
     expect(updateRes.json()).toMatchObject({
-      success: true,
-      item: {
-        id: keyId,
-        name: 'portal-key-updated',
-        groupName: '项目B',
-        tags: ['批量候选', 'VIP'],
-        enabled: false,
-        maxCost: 20,
-        maxRequests: 900,
-      },
+      id: keyId,
+      name: 'portal-key-updated',
+      groupName: '项目B',
+      tags: ['批量候选', 'VIP'],
+      enabled: false,
+      maxCost: 20,
+      maxRequests: 900,
     });
 
     await db.update(schema.downstreamApiKeys).set({
@@ -118,13 +108,10 @@ describe('downstream api keys routes', () => {
       usedRequests: 123,
     }).where(eq(schema.downstreamApiKeys.id, keyId)).run();
 
-    const resetRes = await app.inject({
-      method: 'POST',
-      url: `/api/downstream-keys/${keyId}/reset-usage`,
-    });
+    const resetRes = await keyRpc(app, 'downstreamKeys.batch', { ids: [keyId], action: 'resetUsage' });
 
     expect(resetRes.statusCode).toBe(200);
-    expect(resetRes.json()).toMatchObject({ success: true });
+    expect(resetRes.json().outcomes).toEqual([{ id: keyId, status: 'updated' }]);
 
     const resetRow = await db.select().from(schema.downstreamApiKeys)
       .where(eq(schema.downstreamApiKeys.id, keyId))
@@ -132,27 +119,18 @@ describe('downstream api keys routes', () => {
     expect(resetRow?.usedCost).toBe(0);
     expect(resetRow?.usedRequests).toBe(0);
 
-    const deleteRes = await app.inject({
-      method: 'DELETE',
-      url: `/api/downstream-keys/${keyId}`,
-    });
+    const deleteRes = await keyRpc(app, 'downstreamKeys.batch', { ids: [keyId], action: 'delete' });
 
     expect(deleteRes.statusCode).toBe(200);
-    expect(deleteRes.json()).toMatchObject({ success: true });
+    expect(deleteRes.json().outcomes).toEqual([{ id: keyId, status: 'updated' }]);
 
-    const listRes = await app.inject({
-      method: 'GET',
-      url: '/api/downstream-keys',
-    });
+    const listRes = await keyRpc(app, 'downstreamKeys.list');
     expect(listRes.statusCode).toBe(200);
-    expect(listRes.json()).toMatchObject({ success: true, items: [] });
+    expect(listRes.json()).toEqual([]);
   });
 
   it('clears nullable editor fields when updating a downstream api key', async () => {
-    const createRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const createRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'editor-key',
         key: 'sk-editor-key-001',
         description: 'editor consumer',
@@ -161,16 +139,12 @@ describe('downstream api keys routes', () => {
         expiresAt: '2026-12-31T00:00:00.000Z',
         maxCost: 12.5,
         maxRequests: 500,
-      },
-    });
+      });
 
     expect(createRes.statusCode).toBe(200);
-    const keyId = (createRes.json() as { item: { id: number } }).item.id;
+    const keyId = createRes.json().id;
 
-    const updateRes = await app.inject({
-      method: 'PUT',
-      url: `/api/downstream-keys/${keyId}`,
-      payload: {
+    const updateRes = await keyRpc(app, 'downstreamKeys.edit', { id: keyId, patch: {
         name: 'editor-key-updated',
         key: 'sk-editor-key-001',
         description: '',
@@ -179,21 +153,17 @@ describe('downstream api keys routes', () => {
         expiresAt: null,
         maxCost: null,
         maxRequests: null,
-      },
-    });
+      } });
 
     expect(updateRes.statusCode).toBe(200);
     expect(updateRes.json()).toMatchObject({
-      success: true,
-      item: {
-        id: keyId,
-        name: 'editor-key-updated',
-        description: null,
-        groupName: null,
-        expiresAt: null,
-        maxCost: null,
-        maxRequests: null,
-      },
+      id: keyId,
+      name: 'editor-key-updated',
+      description: null,
+      groupName: null,
+      expiresAt: null,
+      maxCost: null,
+      maxRequests: null,
     });
 
     const row = await db.select().from(schema.downstreamApiKeys)
@@ -253,10 +223,7 @@ describe('downstream api keys routes', () => {
       enabled: true,
     }).returning().get();
 
-    const createRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const createRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'exclude-key',
         key: 'sk-exclude-key-001',
         allowedRouteIds: [route.id],
@@ -265,56 +232,40 @@ describe('downstream api keys routes', () => {
           { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
           { kind: 'account_token', siteId: siteA.id, accountId: accountA.id, tokenId: tokenA.id },
         ],
-      },
-    });
+      });
 
     expect(createRes.statusCode).toBe(200);
     expect(createRes.json()).toMatchObject({
-      success: true,
-      item: {
-        excludedSiteIds: [siteB.id],
-        excludedCredentialRefs: [
-          { kind: 'account_token', siteId: siteA.id, accountId: accountA.id, tokenId: tokenA.id },
-          { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
-        ],
-      },
+      excludedSiteIds: [siteB.id],
+      excludedCredentialRefs: [
+        { kind: 'account_token', siteId: siteA.id, accountId: accountA.id, tokenId: tokenA.id },
+        { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
+      ],
     });
 
-    const keyId = createRes.json().item.id as number;
-    const updateRes = await app.inject({
-      method: 'PUT',
-      url: `/api/downstream-keys/${keyId}`,
-      payload: {
+    const keyId = createRes.json().id as number;
+    const updateRes = await keyRpc(app, 'downstreamKeys.edit', { id: keyId, patch: {
         excludedSiteIds: [siteB.id, siteA.id, siteB.id],
         excludedCredentialRefs: [
           { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
           { kind: 'account_token', siteId: siteA.id, accountId: accountA.id, tokenId: tokenA.id },
           { kind: 'account_token', siteId: siteA.id, accountId: accountA.id, tokenId: tokenA.id },
         ],
-      },
-    });
+      } });
 
     expect(updateRes.statusCode).toBe(200);
     expect(updateRes.json()).toMatchObject({
-      success: true,
-      item: {
-        excludedSiteIds: [siteA.id, siteB.id],
-        excludedCredentialRefs: [
-          { kind: 'account_token', siteId: siteA.id, accountId: accountA.id, tokenId: tokenA.id },
-          { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
-        ],
-      },
+      excludedSiteIds: [siteA.id, siteB.id],
+      excludedCredentialRefs: [
+        { kind: 'account_token', siteId: siteA.id, accountId: accountA.id, tokenId: tokenA.id },
+        { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
+      ],
     });
 
-    const listRes = await app.inject({
-      method: 'GET',
-      url: '/api/downstream-keys',
-    });
+    const listRes = await keyRpc(app, 'downstreamKeys.list');
 
     expect(listRes.statusCode).toBe(200);
-    expect(listRes.json()).toMatchObject({
-      success: true,
-      items: [
+    expect(listRes.json()).toMatchObject([
         expect.objectContaining({
           id: keyId,
           excludedSiteIds: [siteA.id, siteB.id],
@@ -323,8 +274,7 @@ describe('downstream api keys routes', () => {
             { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
           ],
         }),
-      ],
-    });
+    ]);
   });
 
   it('rejects unknown or mismatched exclusion references', async () => {
@@ -363,41 +313,29 @@ describe('downstream api keys routes', () => {
       valueStatus: 'ready',
     }).returning().get();
 
-    const unknownSiteRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const unknownSiteRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'bad-site',
         key: 'sk-bad-site-001',
         excludedSiteIds: [999999],
-      },
-    });
+      });
     expect(unknownSiteRes.statusCode).toBe(400);
 
-    const mismatchedTokenRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const mismatchedTokenRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'bad-token',
         key: 'sk-bad-token-001',
         excludedCredentialRefs: [
           { kind: 'account_token', siteId: siteB.id, accountId: accountA.id, tokenId: tokenA.id },
         ],
-      },
-    });
+      });
     expect(mismatchedTokenRes.statusCode).toBe(400);
 
-    const missingDefaultApiKeyRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const missingDefaultApiKeyRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'bad-default',
         key: 'sk-bad-default-001',
         excludedCredentialRefs: [
           { kind: 'default_api_key', siteId: siteB.id, accountId: accountB.id },
         ],
-      },
-    });
+      });
     expect(missingDefaultApiKeyRes.statusCode).toBe(400);
   });
 
@@ -419,44 +357,31 @@ describe('downstream api keys routes', () => {
       },
     ]).returning().all();
 
-    const disableRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys/batch',
-      payload: {
+    const disableRes = await keyRpc(app, 'downstreamKeys.batch', {
         ids: [inserted[0].id, inserted[1].id],
         action: 'disable',
-      },
-    });
+      });
     expect(disableRes.statusCode).toBe(200);
     expect(disableRes.json()).toMatchObject({
-      success: true,
-      successIds: [inserted[0].id, inserted[1].id],
-      failedItems: [],
+      outcomes: [{ id: inserted[0].id, status: 'updated' }, { id: inserted[1].id, status: 'unchanged' }],
+
     });
 
     const disabledRows = await db.select().from(schema.downstreamApiKeys).all();
     expect(disabledRows.every((row) => row.enabled === false)).toBe(true);
 
-    const resetRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys/batch',
-      payload: {
+    const resetRes = await keyRpc(app, 'downstreamKeys.batch', {
         ids: [inserted[0].id, inserted[1].id],
         action: 'resetUsage',
-      },
-    });
+      });
     expect(resetRes.statusCode).toBe(200);
     const resetRows = await db.select().from(schema.downstreamApiKeys).all();
     expect(resetRows.every((row) => Number(row.usedCost) === 0 && Number(row.usedRequests) === 0)).toBe(true);
 
-    const deleteRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys/batch',
-      payload: {
+    const deleteRes = await keyRpc(app, 'downstreamKeys.batch', {
         ids: [inserted[0].id, inserted[1].id],
         action: 'delete',
-      },
-    });
+      });
     expect(deleteRes.statusCode).toBe(200);
     expect(await db.select().from(schema.downstreamApiKeys).all()).toHaveLength(0);
   });
@@ -478,24 +403,19 @@ describe('downstream api keys routes', () => {
       },
     ]).returning().all();
 
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys/batch',
-      payload: {
+    const res = await keyRpc(app, 'downstreamKeys.batch', {
         ids: inserted.map((item) => item.id),
         action: 'updateMetadata',
         groupOperation: 'set',
         groupName: '新分组',
         tagOperation: 'append',
         tags: ['项目A', '公共'],
-      },
-    });
+      });
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
-      success: true,
-      successIds: inserted.map((item) => item.id),
-      failedItems: [],
+      outcomes: inserted.map(({ id }) => ({ id, status: 'updated' })),
+
     });
 
     const rows = await db.select().from(schema.downstreamApiKeys).all();
@@ -513,139 +433,94 @@ describe('downstream api keys routes', () => {
   });
 
   it('rejects duplicate key creation and invalid batch action', async () => {
-    const firstRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const firstRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'dup-a',
         key: 'sk-dup-key-001',
-      },
-    });
+      });
     expect(firstRes.statusCode).toBe(200);
 
-    const duplicateRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const duplicateRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'dup-b',
         key: 'sk-dup-key-001',
-      },
-    });
+      });
     expect(duplicateRes.statusCode).toBe(409);
     expect(duplicateRes.json()).toMatchObject({
-      success: false,
       message: 'API key 已存在',
     });
 
-    const invalidBatchRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys/batch',
-      payload: {
+    const invalidBatchRes = await keyRpc(app, 'downstreamKeys.batch', {
         ids: [999],
         action: 'archive',
-      },
-    });
+      });
     expect(invalidBatchRes.statusCode).toBe(400);
     expect(invalidBatchRes.json()).toMatchObject({
-      success: false,
-      message: '不支持的批量操作类型',
+      data: { code: 'BAD_REQUEST' },
     });
   });
 
   it('rejects duplicate key update with conflict status', async () => {
-    const firstRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const firstRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'dup-a',
         key: 'sk-dup-key-001',
-      },
-    });
+      });
     expect(firstRes.statusCode).toBe(200);
 
-    const secondRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const secondRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'dup-b',
         key: 'sk-dup-key-002',
-      },
-    });
+      });
     expect(secondRes.statusCode).toBe(200);
 
-    const secondId = secondRes.json().item.id as number;
-    const duplicateUpdateRes = await app.inject({
-      method: 'PUT',
-      url: `/api/downstream-keys/${secondId}`,
-      payload: {
+    const secondId = secondRes.json().id as number;
+    const duplicateUpdateRes = await keyRpc(app, 'downstreamKeys.edit', { id: secondId, patch: {
         name: 'dup-b-updated',
         key: 'sk-dup-key-001',
-      },
-    });
+      } });
 
     expect(duplicateUpdateRes.statusCode).toBe(409);
     expect(duplicateUpdateRes.json()).toMatchObject({
-      success: false,
       message: 'API key 已存在',
     });
   });
 
   it('rejects malformed create, update, and batch payloads at the route boundary', async () => {
-    const invalidCreateRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const invalidCreateRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'bad-create',
         key: 'sk-bad-create-001',
         enabled: 'false',
-      },
-    });
+      });
     expect(invalidCreateRes.statusCode).toBe(400);
     expect(invalidCreateRes.json()).toMatchObject({
-      success: false,
-      message: '启用状态无效，应为布尔值',
+      data: { code: 'BAD_REQUEST' },
     });
 
-    const createRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const createRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'shape-ok',
         key: 'sk-shape-ok-001',
-      },
-    });
+      });
     expect(createRes.statusCode).toBe(200);
-    const keyId = createRes.json().item.id as number;
+    const keyId = createRes.json().id as number;
 
-    const invalidUpdateRes = await app.inject({
-      method: 'PUT',
-      url: `/api/downstream-keys/${keyId}`,
-      payload: {
+    const invalidUpdateRes = await keyRpc(app, 'downstreamKeys.edit', { id: keyId, patch: {
         tags: ['valid', 123],
-      },
-    });
+      } });
     expect(invalidUpdateRes.statusCode).toBe(400);
     expect(invalidUpdateRes.json()).toMatchObject({
-      success: false,
-      message: '标签格式无效，应为字符串或字符串数组',
+      data: { code: 'BAD_REQUEST' },
     });
 
-    const invalidBatchRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys/batch',
-      payload: {
+    const invalidBatchRes = await keyRpc(app, 'downstreamKeys.batch', {
         ids: [String(keyId)],
         action: 'disable',
-      },
-    });
+      });
     expect(invalidBatchRes.statusCode).toBe(400);
     expect(invalidBatchRes.json()).toMatchObject({
-      success: false,
-      message: '密钥 ID 列表无效，应为正整数数组',
+      data: { code: 'BAD_REQUEST' },
     });
   });
 
   it('区分没有请求、全部未知、部分未知和已知为零的用量，Token 和费用分别统计', async () => {
+    const createdAt = new Date().toISOString();
     const known = { totalTokens: 50, estimatedCost: 1.25 };
     const unknown = { totalTokens: null, estimatedCost: null };
     const cases = [
@@ -660,31 +535,39 @@ describe('downstream api keys routes', () => {
         name: 'summary-' + index, key: 'sk-test-summary-' + index,
       }).returning().get();
       if (sample.logs.length) await db.insert(schema.proxyLogs).values(
-        sample.logs.map((log) => ({ ...log, downstreamApiKeyId: key.id, status: 'success' })),
+        sample.logs.map((log) => ({ ...log, downstreamApiKeyId: key.id, status: 'success', createdAt })),
       ).run();
-      expected.set(key.id, {
+      const totals = {
         totalRequests: sample.logs.length, totalTokens: sample.tokens, totalCost: sample.cost,
-        unknownTokensRequests: sample.unknownTokens, unknownCostRequests: sample.unknownCost, usageUnavailable: false,
-      });
+        unknownTokensRequests: sample.unknownTokens, unknownCostRequests: sample.unknownCost,
+      };
+      expected.set(key.id, { ...totals, usageUnavailable: false });
+      // 分别走本地自然日和数据库小时分桶，未知用量不能被聚合成已知的零。
+      for (const range of ['all', '24h']) {
+        const trend = await keyRpc(app, 'downstreamKeys.trend', { id: key.id, range });
+        expect(trend.json().buckets).toMatchObject(sample.logs.length ? [totals] : []);
+      }
     }
-    const response = await app.inject({ method: 'GET', url: '/api/downstream-keys/summary?range=all&view=management' });
+    const response = await keyRpc(app, 'downstreamKeys.summary', { range: 'all' });
     expect(response.statusCode).toBe(200);
     expect(response.json().items).toHaveLength(cases.length);
     for (const { id, rangeUsage } of response.json().items) expect(rangeUsage).toMatchObject(expected.get(id));
   });
 
   it('不能将日志关联到密钥时标明汇总不可用', async () => {
-    await db.insert(schema.downstreamApiKeys).values({ name: 'unavailable', key: 'sk-test-unavailable' }).run();
-    const column = vi.spyOn(await import('../../db/index.js'), 'hasProxyLogDownstreamApiKeyIdColumn').mockResolvedValueOnce(false);
+    const { id } = await db.insert(schema.downstreamApiKeys).values({ name: 'unavailable', key: 'sk-test-unavailable' }).returning().get();
+    const column = vi.spyOn(await import('../../db/index.js'), 'hasProxyLogDownstreamApiKeyIdColumn').mockResolvedValue(false);
     try {
-      const response = await app.inject({ method: 'GET', url: '/api/downstream-keys/summary?range=all' });
+      const response = await keyRpc(app, 'downstreamKeys.summary', { range: 'all' });
       expect(response.json().items[0].rangeUsage.usageUnavailable).toBe(true);
+      const trend = await keyRpc(app, 'downstreamKeys.trend', { id, range: '24h' });
+      expect(trend.json()).toMatchObject({ id, usageUnavailable: true, buckets: [] });
     } finally {
       column.mockRestore();
     }
   });
 
-  it('returns summary, overview and trend aggregated from proxy logs', async () => {
+  it('returns summary for all ranges and trend aggregated from proxy logs', async () => {
     const inserted = await db.insert(schema.downstreamApiKeys).values({
       name: 'analytics-key',
       key: 'sk-analytics-key-001',
@@ -730,24 +613,16 @@ describe('downstream api keys routes', () => {
       },
     ]).run();
 
-    const summaryRes = await app.inject({
-      method: 'GET',
-      url: '/api/downstream-keys/summary?range=24h&status=enabled&search=analytics',
-    });
+    const summaryRes = await keyRpc(app, 'downstreamKeys.summary', { range: '24h' });
 
     expect(summaryRes.statusCode).toBe(200);
     expect(summaryRes.json()).toMatchObject({
-      success: true,
       range: '24h',
-      status: 'enabled',
-      search: 'analytics',
-      group: '',
-      tags: [],
-      tagMatch: 'any',
+
       items: [
         {
           id: inserted.id,
-          name: 'analytics-key',
+
           rangeUsage: {
             totalRequests: 2,
             successRequests: 1,
@@ -760,24 +635,27 @@ describe('downstream api keys routes', () => {
       ],
     });
 
-    const overviewRes = await app.inject({
-      method: 'GET',
-      url: `/api/downstream-keys/${inserted.id}/overview`,
-    });
-
-    expect(overviewRes.statusCode).toBe(200);
-    expect(overviewRes.json()).toMatchObject({
-      success: true,
-      item: { id: inserted.id, name: 'analytics-key' },
+    const list = await keyRpc(app, 'downstreamKeys.list');
+    expect(list.json()).toMatchObject([{ id: inserted.id, name: 'analytics-key' }]);
+    const ranges = ['24h', '7d', 'all'] as const;
+    const usage: Record<string, unknown> = {};
+    for (const range of ranges) {
+      const response = await keyRpc(app, 'downstreamKeys.summary', { range });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ range, items: [{ id: inserted.id }] });
+      usage[range] = response.json().items[0].rangeUsage;
+    }
+    expect({ usage }).toMatchObject({
       usage: {
-        last24h: {
+
+        '24h': {
           totalRequests: 2,
           successRequests: 1,
           failedRequests: 1,
           totalTokens: 1500,
           totalCost: 0.15,
         },
-        last7d: {
+        '7d': {
           totalRequests: 3,
           successRequests: 2,
           failedRequests: 1,
@@ -794,16 +672,13 @@ describe('downstream api keys routes', () => {
       },
     });
 
-    const trendRes = await app.inject({
-      method: 'GET',
-      url: `/api/downstream-keys/${inserted.id}/trend?range=all`,
-    });
+    const trendRes = await keyRpc(app, 'downstreamKeys.trend', { id: inserted.id, range: 'all' });
 
     expect(trendRes.statusCode).toBe(200);
     const trendBody = trendRes.json();
-    expect(trendBody.success).toBe(true);
+    expect(trendBody.usageUnavailable).toBe(false);
     expect(trendBody.range).toBe('all');
-    expect(trendBody.item).toMatchObject({ id: inserted.id, name: 'analytics-key' });
+    expect(trendBody.id).toBe(inserted.id);
     expect(Array.isArray(trendBody.buckets)).toBe(true);
     expect(trendBody.buckets.length).toBeGreaterThanOrEqual(3);
     expect(trendBody.buckets.some((bucket: any) => bucket.totalTokens === 1500)).toBe(true);
@@ -845,14 +720,10 @@ describe('downstream api keys routes', () => {
       },
     ]).run();
 
-    const trendRes = await app.inject({
-      method: 'GET',
-      url: `/api/downstream-keys/${inserted.id}/trend?range=all&timeZone=${encodeURIComponent('Asia/Shanghai')}`,
-    });
+    const trendRes = await keyRpc(app, 'downstreamKeys.trend', { id: inserted.id, range: 'all', timeZone: 'Asia/Shanghai' });
 
     expect(trendRes.statusCode).toBe(200);
     expect(trendRes.json()).toMatchObject({
-      success: true,
       range: 'all',
       timeZone: 'Asia/Shanghai',
       buckets: [
@@ -877,18 +748,13 @@ describe('downstream api keys routes', () => {
   });
 
   it('rejects unknown route ids and site ids in downstream policy payloads', async () => {
-    const createRes = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const createRes = await keyRpc(app, 'downstreamKeys.create', {
         name: 'invalid-policy',
         key: 'sk-invalid-policy-001',
         allowedRouteIds: [999],
-      },
-    });
+      });
     expect(createRes.statusCode).toBe(400);
     expect(createRes.json()).toMatchObject({
-      success: false,
       message: 'allowedRouteIds 包含不存在的路由: 999',
     });
 
@@ -902,44 +768,28 @@ describe('downstream api keys routes', () => {
       modelPattern: 'gpt-5.2',
       enabled: true,
     }).returning().get();
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/downstream-keys',
-      payload: {
+    const created = await keyRpc(app, 'downstreamKeys.create', {
         name: 'valid-policy',
         key: 'sk-valid-policy-001',
         allowedRouteIds: [route.id],
         siteWeightMultipliers: { [site.id]: 1.2 },
-      },
-    });
+      });
     expect(created.statusCode).toBe(200);
-    const keyId = created.json().item.id as number;
+    const keyId = created.json().id as number;
 
-    const updateRes = await app.inject({
-      method: 'PUT',
-      url: `/api/downstream-keys/${keyId}`,
-      payload: {
+    const updateRes = await keyRpc(app, 'downstreamKeys.edit', { id: keyId, patch: {
         siteWeightMultipliers: { 999: 1.5 },
-      },
-    });
+      } });
     expect(updateRes.statusCode).toBe(400);
     expect(updateRes.json()).toMatchObject({
-      success: false,
       message: '策略中包含不存在的站点: 999',
     });
 
-    const filteredSummaryRes = await app.inject({
-      method: 'GET',
-      url: '/api/downstream-keys/summary?range=all&group=__ungrouped__&tags=foo,bar&tagMatch=all',
-    });
-    expect(filteredSummaryRes.statusCode).toBe(200);
-    expect(filteredSummaryRes.json()).toMatchObject({
-      success: true,
-      range: 'all',
-      group: '__ungrouped__',
-      tags: ['foo', 'bar'],
-      tagMatch: 'all',
-      items: [],
+    const summaryRes = await keyRpc(app, 'downstreamKeys.summary', { range: 'all' });
+    expect(summaryRes.statusCode).toBe(200);
+    expect(summaryRes.json()).toMatchObject({
+      range: 'all', items: [{ id: keyId }],
+
     });
   });
 });

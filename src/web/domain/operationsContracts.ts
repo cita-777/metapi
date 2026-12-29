@@ -6,18 +6,6 @@ const str = z.string();
 const num = z.number().finite();
 const flag = z.boolean();
 export type SiteProbeDetail = import('../../shared/generated/adminHttp.js').AdminHttpOperations['probeSite']['responses'][200]['details'][number];
-export const keySummarySchema = z.object({
-  success: z.literal(true),
-  range: z.enum(['24h', '7d', 'all']),
-  items: z.array(z.object({
-    id: num,
-    rangeUsage: z.object({
-      totalRequests: num.int().nonnegative(), totalTokens: num, totalCost: num,
-      unknownTokensRequests: num.int().nonnegative(), unknownCostRequests: num.int().nonnegative(),
-      usageUnavailable: flag,
-    }).refine((usage) => usage.unknownTokensRequests <= usage.totalRequests && usage.unknownCostRequests <= usage.totalRequests),
-  })),
-});
 const runtimeSettingsFields = z.object({
   protocolRoutingMode: z.enum(protocolRoutingModes),
   workspaceName: str, checkinEnabled: flag, defaultRoutePreset: routingPresetSchema,
@@ -44,11 +32,8 @@ export const runtimeSettingsSchema = runtimeSettingsFields.extend({
   balanceCnyPerUsd: runtimeSettingsFields.shape.balanceCnyPerUsd.default(BALANCE_CNY_PER_USD.default),
 });
 export type RuntimeSettingsView = z.infer<typeof runtimeSettingsSchema>;
-export const checkinItemSchema = z.object({ id: num, accountId: num.nullable(), accountName: str.nullable(), siteId: num.nullable(), siteName: str.nullable(), identityRevision: num.nullable(), status: str, message: str.nullable(), reward: str.nullable(), createdAt: str.nullable(), presetId: str.nullable(), rewardKind: str.nullable(), verificationState: str.nullable(), canRetry: flag });
-export const checkinQuerySchema = z.object({ items: z.array(checkinItemSchema), total: num, limit: num, offset: num, summary: z.object({ success: num, failed: num, skipped: num }), retryAccountIds: z.array(num), retryLimitReached: flag.default(false) });
-export type CheckinItem = z.infer<typeof checkinItemSchema>;
+export type { CheckinLog as CheckinItem } from '../../shared/checkinAdminContracts.js';
 export type { EventRecord as EventItem, Announcement as AnnouncementItem } from '../../shared/adminDataContract.js';
-export type RecordQuery = { limit?: number; offset?: number; q?: string; accountId?: number; siteId?: number; status?: string; level?: string; type?: string; read?: string; from?: string; to?: string };
 export const webdavSchema = z.object({ success: flag, config: z.object({ enabled: flag, fileUrl: str, username: str, hasPassword: flag, passwordMasked: str, exportType: z.enum(['all', 'accounts', 'preferences']), autoSyncEnabled: flag, autoSyncCron: str }), state: z.object({ lastSyncAt: str.nullable(), lastError: str.nullable() }) });
 export const importResultSchema = z.object({ success: flag, allImported: flag.optional(), outcome: z.enum(['complete', 'partial', 'failed']), message: str, committedSections: z.array(str), sectionResults: z.record(str, z.enum(['notRequested', 'committed', 'failed', 'notStarted'])), application: z.object({ state: z.enum(['applied', 'pending', 'failed']), pendingFields: z.array(str), appliedFields: z.array(str), restartRequired: flag }), warnings: z.array(str).optional(), summary: z.object({ importedSites: num, importedAccounts: num, importedProfiles: num, skippedAccounts: num, ignoredSections: z.array(str) }).optional() });
 export type ImportResult = z.infer<typeof importResultSchema>;

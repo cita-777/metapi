@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { keyError } from '@/testing/keyRpc';
 import { useEffect, useState } from 'react';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Input, SearchField } from '@/components/ui/controls';
 import { KeyEditor } from '@/pages/management/KeyEditor';
-import { chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseOption, renderPage, server, setupPageTests } from '@/testing/page';
 import { downstreamKey } from '@/testing/records';
 import { Drawers } from './Drawers';
 import { DockProvider } from './dock';
@@ -271,14 +272,14 @@ describe('密钥编辑器里的日志跳转', () => {
   const path = '/downstream-keys?edit=3';
   async function open() {
     server.on({
-      'GET /api/downstream-keys/:id/trend': {
-        success: true,
+      'GET /api/trpc/downstreamKeys.trend': {
+        id: 3, range: '24h', timeZone: 'UTC', bucketSeconds: 3600, usageUnavailable: false,
         buckets: [{
           startUtc: new Date().toISOString(), totalRequests: 8, successRequests: 6,
-          failedRequests: 2, successRate: 75, totalTokens: 900, totalCost: 1.5,
+          failedRequests: 2, successRate: 75, totalTokens: 900, totalCost: 1.5, unknownTokensRequests: 0, unknownCostRequests: 0,
         }],
       },
-      'PUT /api/downstream-keys/:id': { success: true },
+      'POST /api/trpc/downstreamKeys.edit': downstreamKey({ id: 3 }),
     });
     function Keys() {
       const [editing, setEditing] = useState(true);
@@ -316,12 +317,12 @@ describe('密钥编辑器里的日志跳转', () => {
     const save = name === '时段灯柱';
     fireEvent.click(dialog.getByRole('button', { name: save ? '保存' : '不保存' }));
     await vi.waitFor(() => expect(page.address()).toMatch(expected));
-    expect(server.writes()).toEqual(save ? ['PUT /api/downstream-keys/3'] : []);
+    expect(server.writes()).toEqual(save ? ['POST /api/trpc/downstreamKeys.edit'] : []);
   });
 
   it('保存失败后不会在下次关闭面板时跳到之前选择的日志', async () => {
     const page = await open();
-    server.on({ 'PUT /api/downstream-keys/:id': reply(409, { message: '密钥名称已存在' }) });
+    server.on({ 'POST /api/trpc/downstreamKeys.edit': keyError(409, '密钥名称已存在') });
     fireEvent.change(screen.getByRole('textbox', { name: '密钥名称' }), { target: { value: '重名' } });
     fireEvent.click(screen.getByRole('link', { name: '使用日志' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '保存' }));

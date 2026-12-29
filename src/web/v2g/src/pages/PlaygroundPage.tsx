@@ -110,12 +110,12 @@ export default function PlaygroundPage() {
     const [models, routes, keys] = await Promise.all([
       api.getModelsMarketplace({ scope: 'known' }, { signal }),
       api.routes.list({ signal }),
-      api.getManagementDownstreamKeys({ signal }),
+      api.downstreamKeys.list({ signal }),
     ]);
     return {
       models: models.models,
       routes,
-      keys: keys.items.filter((key) => key.enabled),
+      keys: keys.filter((key) => key.enabled),
     };
   });
   const [params, setParams] = useSearchParams();

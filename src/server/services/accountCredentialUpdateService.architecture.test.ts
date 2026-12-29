@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 describe('account credential mutation ownership', () => {
   it('keeps OpenRouter key references and upstream requests behind the token route', () => {
-    const routes = readFileSync(resolve('src/server/routes/api/accountTokens.ts'), 'utf8');
-    const handler = routes.slice(routes.indexOf("'/api/account-tokens/openrouter'"), routes.indexOf("'/api/account-tokens/:id/reassign'"));
+    const routes = readFileSync(resolve('src/server/trpc/accountTokens.ts'), 'utf8');
+    const handler = routes.slice(routes.indexOf('openRouter: keyProcedure'), routes.indexOf('batch: keyProcedure'));
     expect(handler).toContain('manageOpenRouterKeys(');
     expect(handler).not.toMatch(/\b(?:db|adapter)\.|accessToken|\.hash/);
     const service = readFileSync(resolve('src/server/services/openRouterKeyManagement.ts'), 'utf8');

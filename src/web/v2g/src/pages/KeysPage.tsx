@@ -1,3 +1,4 @@
+import { resetUsage, singleKey, withBatchStop } from "./management/keyActions";
 import { useI18n } from "@/i18n";
 import { lazy, useMemo, useState } from "react";
 import { ChartNoAxesColumn, Power, RotateCcw, ScrollText, Trash2 } from "lucide-react";
@@ -170,7 +171,7 @@ export default function KeysPage() {
             },
             onSelect: () => {
               void action.run(
-                (options) => inTurn(() => api.resetManagementDownstreamKeyUsage(key.id, options)),
+                (options) => inTurn(() => resetUsage(key.id, options)),
                 ["downstreamKeys"],
                 "用量已重置",
               );
@@ -193,7 +194,7 @@ export default function KeysPage() {
       },
       onSelect: () => {
         void action.run(
-          (options) => inTurn(() => api.deleteDownstreamApiKey(key.id, options)),
+          (options) => inTurn(() => singleKey(api.downstreamKeys.batch({ ids: [key.id], action: "delete" }, options))),
           KEY_DOMAINS,
           "密钥已删除",
         );
@@ -306,11 +307,12 @@ export default function KeysPage() {
         batch={(ids, drop) => {
           const picked = all.filter((key) => ids.includes(String(key.id)));
           const setEnabled = (enabled: boolean) =>
-            void flipPicked(power, picked, enabled, (count) => `${count} 把密钥`, drop);
+            void withBatchStop(picked.length, keySwitch.atOnce, stop => flipPicked(power, picked, enabled, (count) => `${count} 把密钥`, drop, stop));
           const update = (kind: "resetUsage" | "delete", message: string) =>
             void runPicked(action, picked, {
+              keyBatch: true,
               nameOf: keySwitch.nameOf,
-              request: (chosen, options) => api.batchDownstreamApiKeys({ ids: chosen, action: kind }, options),
+              request: (chosen, options) => api.downstreamKeys.batch({ ids: chosen, action: kind }, options),
               domains: KEY_DOMAINS,
               message,
               drop,

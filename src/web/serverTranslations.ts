@@ -180,6 +180,8 @@ export const serverTranslations: Record<string, string> = {
   '自动创建模型 Key 不支持字段 {0}，请到令牌页新建或粘贴': 'Automatic creation does not support the {0} field. Create or paste a key on the Tokens page.',
   '验证期间站点已变更，请重新打开表单': 'The site changed during verification. Reopen the form.',
   'OpenRouter 地址必须使用 HTTPS': 'OpenRouter URLs must use HTTPS',
+  '。模型或路由刷新未完成，请单独刷新模型': '. Model or route refresh was incomplete. Refresh models separately.',
+  '全部账号令牌同步结果未确认，请核对列表': 'Token sync was not confirmed. Check the token list.',
   '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型': 'Model key saved. Model or route refresh was incomplete. Refresh models separately.',
   '可能已创建，请先到 OpenRouter 核对，勿重复提交': 'A key may have been created. Check OpenRouter before submitting again',
   '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交': 'Creation is in progress or was already submitted. Check OpenRouter before submitting again',
@@ -236,7 +238,7 @@ export const serverTranslations: Record<string, string> = {
   '缺少成功响应 {0}': 'Missing success response for {0}',
   '未声明的响应状态': 'Undeclared response status',
 
-  // 账号令牌参数校验（contracts/accountTokensRoutePayloads.ts）
+  // 账号令牌参数校验
   '连接 ID 无效，应为正整数': 'Invalid connection ID. Expected a positive integer',
   '令牌内容无效，应为字符串': 'Invalid token value. Expected a string',
   '令牌名称无效，应为字符串': 'Invalid token name. Expected a string',
@@ -274,7 +276,7 @@ export const serverTranslations: Record<string, string> = {
   '连接查询参数 {0} 无效': 'Invalid connection query parameter {0}',
   '连接查询参数无效': 'Invalid connection query parameters',
 
-  // 下游密钥参数校验（contracts/downstreamApiKeyRoutePayloads.ts）
+  // 下游密钥参数校验
   '密钥名称无效，应为字符串': 'Invalid key name. Expected a string',
   '密钥值无效，应为字符串': 'Invalid key value. Expected a string',
   '备注说明无效，应为字符串或空值': 'Invalid description. Expected a string or empty value',
@@ -331,6 +333,7 @@ export const serverTranslations: Record<string, string> = {
   '新增 {0}，更新 {1}': 'Added {0}, updated {1}',
   '账号签到': 'Account check-in',
   '签到排程参数无效': 'Invalid check-in schedule',
+  '签到记录、同范围汇总及可重试连接，余额奖励为美元': 'Check-in history, matching totals and retryable connections. Balance rewards are in USD.',
   '签到排程保存结果未确认': 'Could not confirm whether the check-in schedule was saved',
   '签到日志读取失败': 'Could not load check-in logs',
 
@@ -1128,6 +1131,7 @@ export const serverTranslations: Record<string, string> = {
   '签到请求过于频繁（HTTP 429）': 'Too many check-in requests (HTTP 429)',
   '签到服务异常（HTTP {0}）': 'Check-in service error (HTTP {0})',
   '未确认签到成功': 'Check-in could not be confirmed',
+  '这条记录已无法重试，请刷新核实': 'This check-in can no longer be retried. Refresh to verify.',
   '签到成功，奖励未知': 'Check-in confirmed. Reward unknown',
   '需要 PoW 工作量证明': 'Proof of work (PoW) is required',
   '人工签到：需要 PoW 工作量证明': 'Manual check-in required to complete proof of work (PoW)',

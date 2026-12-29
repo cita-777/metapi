@@ -64,7 +64,13 @@ export async function recordModelKeyLink(tx: typeof db, account: Account, tokenI
 }
 
 const pending = new Set<string>();
-const duplicateMessage = '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交';
+export class DuplicateModelKeyCreation extends Error {
+  readonly code = 'unconfirmed';
+
+  constructor() {
+    super('正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交');
+  }
+}
 
 // 只允许未设置或等同于未设置的面板选项。New API 用 -1 表示永不过期，0 表示已过期。
 const inactiveCreationOptions: Record<string, readonly unknown[]> = {
@@ -108,7 +114,7 @@ export function assertModelKeyCreationAllowed(site: Site) {
 /** 同一管理 Key 的并发请求在验证前合并，避免慢验证在首次创建完成后再发起一次。 */
 export async function withModelKeyCreationLock<T>(managementKey: string, action: () => Promise<T>): Promise<T> {
   const fingerprint = createHash('sha256').update(managementKey).digest('hex');
-  if (pending.has(fingerprint)) throw new Error(duplicateMessage);
+  if (pending.has(fingerprint)) throw new DuplicateModelKeyCreation();
   pending.add(fingerprint);
   try {
     return await action();
@@ -167,7 +173,7 @@ export async function createManagedModelKey(input: CreateInput) {
     } catch (error) {
       if (error instanceof AccountUpdateConflictError) throw error;
       if (await db.select({ key: operations.operationKey }).from(operations).where(eq(operations.operationKey, operationKey)).get()) {
-        throw new Error(duplicateMessage);
+        throw new DuplicateModelKeyCreation();
       }
       throw new Error('无法登记操作，未创建模型 Key');
     }

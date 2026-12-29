@@ -1515,4 +1515,83 @@ export interface AdminHttpOperations {
       };
     };
   };
+  "listCheckinLogs": {
+    method: "GET";
+    path: "/api/checkin/logs";
+    input: {
+      query: {
+          limit?: number;
+          offset?: number;
+          accountId?: number | undefined;
+          siteId?: number | undefined;
+          q?: string;
+          status?: "all" | "success" | "skipped" | "failed";
+          from?: string | undefined;
+          to?: string | undefined;
+          includeDetached?: boolean;
+      };
+    };
+    responses: {
+      200: {
+          items: {
+              id: number;
+              accountId: number | null;
+              accountName: string | null;
+              siteId: number | null;
+              siteName: string | null;
+              identityRevision: number | null;
+              status: "success" | "skipped" | "failed";
+              message: string | null;
+              reward: string | null;
+              presetId: string | null;
+              presetLabel: string | null;
+              outcomeLabel: string;
+              rewardKind: ("balance" | "points" | "welfare" | "expiring") | null;
+              verificationState: ("verified" | "unverified" | "not_applicable") | null;
+              balanceReward: number;
+              createdAt: string | null;
+              canRetry: boolean;
+          }[];
+          total: number;
+          limit: number;
+          offset: number;
+          summary: {
+              success: number;
+              skipped: number;
+              failed: number;
+          };
+          retryTargets: {
+              logId: number;
+              accountId: number;
+              identityRevision: number;
+          }[];
+          retryLimitReached: boolean;
+      };
+      400: {
+          code: string;
+          message: string;
+      };
+      401: {
+          error: string;
+      };
+      403: {
+          error: string;
+      };
+      413: {
+          code: string;
+          message: string;
+      };
+      415: {
+          code: string;
+          message: string;
+      };
+      429: {
+          error: string;
+      };
+      500: {
+          code: string;
+          message: string;
+      };
+    };
+  };
 }

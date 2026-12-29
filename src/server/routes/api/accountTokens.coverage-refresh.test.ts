@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyRpc } from '../../test-fixtures/keyRpc.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -74,10 +75,9 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const accountTokenRoutesModule = await import('./accountTokens.js');
     const rpcModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(accountTokenRoutesModule.accountTokensRoutes, rpcModule.registerAdminRpc);
+    app = await createRouteApp(rpcModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -113,15 +113,11 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
       return [];
     });
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/account-tokens',
-      payload: {
+    const response = await keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1,
         accountId: account.id,
         name: 'manual-token',
         token: 'sk-manual-token',
-      },
-    });
+      });
 
     expect(response.statusCode).toBe(200);
 
@@ -160,10 +156,7 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
       return [];
     });
 
-    const response = await app.inject({
-      method: 'POST',
-      url: `/api/account-tokens/sync/${account.id}`,
-    });
+    const response = await keyRpc(app, 'accountTokens.sync', { accountId: account.id, expectedIdentityRevision: 1 });
 
     expect(response.statusCode).toBe(200);
 

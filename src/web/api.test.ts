@@ -248,20 +248,15 @@ describe('api proxy test timeout handling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('requests the legacy token and settings contracts by default and uses explicit management views for V2', async () => {
+  it('requests the legacy settings contract by default and uses explicit management views for V2', async () => {
     const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));
     vi.stubGlobal('fetch', fetchMock);
-    const token = { accountId: 3, name: 'primary', token: 'test-token' };
     const settings = { workspaceName: 'Office' };
 
-    await api.addAccountToken(token);
-    await api.addManagementAccountToken(token);
     await api.updateRuntimeSettings(settings);
     await api.updateOperationsSettings(settings);
 
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body])).toEqual([
-      ['/api/account-tokens', 'POST', JSON.stringify(token)],
-      ['/api/account-tokens?view=management', 'POST', JSON.stringify(token)],
       ['/api/settings/runtime', 'PUT', JSON.stringify(settings)],
       ['/api/settings/runtime?view=management', 'PUT', JSON.stringify(settings)],
     ]);
@@ -275,6 +270,39 @@ describe('api proxy test timeout handling', () => {
     controller.abort();
     await expect(result).resolves.toMatchObject({ name: 'AbortError' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('凭据读取只向管理端发送一次带身份的 POST，切换会话后中止未读完的响应', async () => {
+    const { fetchMock } = installPendingBody();
+    const target = { id: 12, expectedRevision: 3, accountId: 4, expectedIdentityRevision: 5 };
+    const pending = api.accountTokens.readSecret(target).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(1);
+    const [url, request] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/trpc/accountTokens.readSecret');
+    expect(request).toMatchObject({ method: 'POST', cache: 'no-store', redirect: 'error' });
+    expect(JSON.parse(String(request?.body))).toEqual(target);
+    expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer token-1');
+    persistAuthSession(undefined, 'token-2');
+    await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
+    expect(request?.signal?.aborted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('不返回其他密钥的明文，批量回执缺项和写入断线都不能重发或转述原文', async () => {
+    const marker = 'sk-synthetic-must-stay-private';
+    const response = (data: unknown) => Response.json({ result: { data } });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ id: 8, value: marker }))
+      .mockResolvedValueOnce(response({ outcomes: [{ id: 1, status: 'updated' }] }))
+      .mockRejectedValueOnce(new Error(marker));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.downstreamKeys.readSecret(7)).rejects.toThrow(ZOD_RESPONSE_ERROR_MESSAGE);
+    const unknownResult = { status: 502, payload: { reason: 'unconfirmed' }, message: '未能确认操作结果，请先核对，勿重复提交' };
+    await expect(api.downstreamKeys.batch({ ids: [1, 2], action: 'resetUsage' })).rejects.toMatchObject(unknownResult);
+    await expect(api.downstreamKeys.create({ name: '本地测试', key: marker })).rejects.toMatchObject(unknownResult);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/trpc/downstreamKeys.readSecret', '/api/trpc/downstreamKeys.batch', '/api/trpc/downstreamKeys.create',
+    ]);
   });
 
   it('waits for the server-owned model policy rebuild and reports a saved but pending change', async () => {
@@ -694,22 +722,41 @@ describe('api proxy test timeout handling', () => {
     expect(api.proxyTestStream).toBe(api.testProxyStream);
   });
 
-  it('签到列表声明支持已解除关联的历史记录，保留空账号和不可重试状态', async () => {
+  it('签到历史只用 L01，显式包含解除关联的记录并拒绝旧投影和不一致的汇总', async () => {
     const row = {
       id: 17, accountId: null, accountName: '历史账号', siteId: 3, siteName: '保留站点', identityRevision: 1,
       status: 'failed', message: null, reward: null, createdAt: null, presetId: null, rewardKind: null,
-      verificationState: null, canRetry: false,
+      verificationState: null, canRetry: false, presetLabel: null, outcomeLabel: '签到失败', balanceReward: 0,
     };
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({
-      total: 1, limit: 30, offset: 0, items: [row], summary: { success: 0, failed: 1, skipped: 0 }, retryAccountIds: [],
-    }));
+    const page = {
+      total: 1, limit: 30, offset: 0, items: [row], summary: { success: 0, failed: 1, skipped: 0 },
+      retryTargets: [], retryLimitReached: false,
+    };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(page));
     vi.stubGlobal('fetch', fetchMock);
-    const response = await api.getCheckinQuery({});
-    const params = new URL(fetchMock.mock.calls[0][0], 'https://demo.example.test').searchParams;
-    expect(params.get('view')).toBe('query');
-    expect(params.get('includeDetached')).toBe('1');
-    expect(response.items).toEqual([row]);
-    expect(response.retryAccountIds).toEqual([]);
+    expect(await api.listCheckinLogs({ includeDetached: true })).toEqual(page);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/checkin/logs?includeDetached=true');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'GET', cache: 'no-store', redirect: 'error' });
+    for (const invalid of [
+      [{ checkin_logs: row }], { ...page, total: 2 }, { ...page, items: [{ ...row, canRetry: true }] },
+      { ...page, retryTargets: [7] }, { ...page, retryTargets: [{ logId: 17, accountId: 7 }] },
+      { ...page, retryLimitReached: true },
+    ]) {
+      fetchMock.mockResolvedValueOnce(Response.json(invalid));
+      await expect(api.listCheckinLogs()).rejects.toThrow();
+    }
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/checkin/logs');
+  });
+
+  it('独立排程用内部过程，保留已保存待应用与服务端时区', async () => {
+    const input = { mode: 'interval' as const, intervalHours: 6 };
+    const data = { ...input, serverTimeZone: 'Asia/Shanghai', committed: true, application: 'pending' };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ result: { data } }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await api.checkin.saveSchedule(input)).toEqual(data);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/checkin.saveSchedule');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'POST', body: JSON.stringify(input), redirect: 'error' });
   });
 
   it('keeps trailing request options out of query parameters and mutation payloads', async () => {

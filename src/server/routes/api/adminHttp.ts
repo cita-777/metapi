@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, RouteHandlerMethod 
 import { z } from 'zod';
 import { httpStatusErrorMessage } from '../../../shared/httpStatusErrorMessage.js';
 import { fastifyPath, parameterFields, responsesFor, validateAdminOperations, type AdminHttpOperation } from '../../contracts/adminHttp.js';
+import { bindCheckinLogs } from './checkin.js';
 import { bindSiteOperations } from './sites.js';
 import { bindAccountOperations } from './accounts.js';
 import { appRouter } from '../../trpc/router.js';
@@ -31,7 +32,8 @@ const wireScalar = {
 function urlParameters(schema?: z.ZodObject) {
   if (!schema) return z.strictObject({});
   const fields = parameterFields(schema).map(({ name, schema: field }) => [
-    name, wireScalar[field.type].optional(),
+    // 自带预处理的字段保留原始字面量，由声明校验（如签到历史允许 0/1，拒绝 -0）。
+    name, (schema.shape[name] instanceof z.ZodPreprocess ? z.string() : wireScalar[field.type]).optional(),
   ]);
   // 先完整解析线上的字符串，再由原声明校验必填、范围、枚举和默认值。
   return z.strictObject(Object.fromEntries(fields)).pipe(schema);
@@ -89,7 +91,10 @@ export function bindAdminOperation<const Op extends AdminHttpOperation>(
 }
 
 // 只登记已完成迁移的脚本操作。其他管理路由及专用协议不参与文档生成。
-export const publishedOperations: readonly Binding[] = [...bindSiteOperations(bindAdminOperation), ...bindAccountOperations(bindAdminOperation), ...bindOauthOperations(bindAdminOperation)];
+export const publishedOperations: readonly Binding[] = [
+  ...bindSiteOperations(bindAdminOperation), ...bindAccountOperations(bindAdminOperation),
+  ...bindOauthOperations(bindAdminOperation), bindCheckinLogs(bindAdminOperation),
+];
 
 export async function adminHttpRoutes(
   app: FastifyInstance,

@@ -35,8 +35,7 @@ beforeAll(async () => {
   app = await createRouteApp(async (server) => {
     server.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
     await server.register((await import('./adminHttp.js')).adminHttpRoutes);
-    await server.register((await import('./downstreamApiKeys.js')).downstreamApiKeysRoutes);
-    await server.register((await import('./accountTokens.js')).accountTokensRoutes);
+
     await server.register((await import('../../trpc/index.js')).registerAdminRpc);
     await server.register((await import('./settings.js')).settingsRoutes);
   });
@@ -173,10 +172,11 @@ describe('management resource projections', () => {
       accountId: account.id, name: 'Shared token', token: 'sk-link-fixture', enabled: true,
     }).returning().get();
     const edited = await app.inject({
-      method: 'PUT', url: `/api/account-tokens/${token.id}?view=management`, headers,
-      payload: { accountId: account.id, expectedRevision: token.revision, modelAllowlist: ['linked-model'] },
+      method: 'POST', url: '/api/trpc/accountTokens.edit', headers,
+      payload: { id: token.id, accountId: account.id, expectedIdentityRevision: 1, expectedRevision: token.revision, modelAllowlist: ['linked-model'] },
+
     });
-    expect(edited.json()).toEqual({ success: true, id: token.id, accountId: account.id, revision: token.revision + 1 });
+    expect(edited.json().result.data).toEqual({ committed: true, id: token.id, accountId: account.id, revision: token.revision + 1 });
     const settings = await app.inject({
       method: 'PUT', url: '/api/settings/runtime?view=management', headers, payload: { defaultRoutePreset: 'stable' },
     });
@@ -193,11 +193,13 @@ describe('management resource projections', () => {
       id: channel.json().result.data.channels[1].id, account: { id: account.id }, site: { id: site.id }, token: { id: token.id },
     }] }]);
     expect(management.body).not.toContain('site-session');
-    const legacy = await app.inject({ url: `/api/account-tokens?accountId=${account.id}`, headers });
-    expect(legacy.json()).toMatchObject([{ id: token.id, modelAllowlist: ['linked-model'] }]);
+    const query = encodeURIComponent(JSON.stringify({ accountId: account.id }));
+    const tokens = await app.inject({ url: '/api/trpc/accountTokens.list?input=' + query, headers });
+    expect(tokens.json().result.data).toMatchObject([{ id: token.id, modelAllowlist: ['linked-model'] }]);
+
   });
 
-  it.each(['/api/sites', '/api/accounts', '/api/account-tokens', '/api/trpc/routes.list', '/api/settings/runtime', '/api/downstream-keys'])('authenticates both representations of %s', async (url) => {
+  it.each(['/api/sites', '/api/accounts', '/api/trpc/accountTokens.list', '/api/trpc/routes.list', '/api/settings/runtime', '/api/trpc/downstreamKeys.list'])('authenticates both representations of %s', async (url) => {
     for (const suffix of ['', '?view=management']) {
       expect((await app.inject({ url: url + suffix })).statusCode).toBe(401);
       expect((await app.inject({ url: url + suffix, headers: { authorization: 'Bearer invalid' } })).statusCode).toBe(403);
@@ -245,16 +247,22 @@ describe('management resource projections', () => {
 
   it('keeps key list and normal update masked, reveals only on authenticated directed reads, and preserves zero budgets', async () => {
     const key = await database.db.insert(database.schema.downstreamApiKeys).values({ name: 'fixture', key: 'sk-super-secret-test', maxCost: 0 }).returning().get();
-    const list = await app.inject({ url: '/api/downstream-keys?view=management', headers });
-    expect(list.json()).toMatchObject({ items: [{ id: key.id, maxCost: 0 }] });
+    const list = await app.inject({ url: '/api/trpc/downstreamKeys.list', headers });
+    expect(list.json().result.data).toMatchObject([{ id: key.id, maxCost: 0 }]);
+    expect(list.headers['cache-control']).toBe('no-store');
+
     expect(list.body).not.toContain('sk-super-secret-test');
-    const changed = await app.inject({ method: 'PUT', url: `/api/downstream-keys/${key.id}?view=management`, headers, payload: { enabled: false } });
+    const changed = await app.inject({ method: 'POST', url: '/api/trpc/downstreamKeys.edit', headers, payload: { id: key.id, patch: { enabled: false } } });
     expect(changed.statusCode).toBe(200);
     expect(changed.body).not.toContain('sk-super-secret-test');
-    expect((await app.inject({ url: `/api/downstream-keys/${key.id}/value` })).statusCode).toBe(401);
-    const reveal = await app.inject({ url: `/api/downstream-keys/${key.id}/value`, headers });
+    const url = '/api/trpc/downstreamKeys.readSecret';
+    const command = { method: 'POST', url, payload: { id: key.id } } as const;
+    expect((await app.inject(command)).statusCode).toBe(401);
+    expect((await app.inject({ url, headers })).statusCode).toBe(405);
+    const reveal = await app.inject({ ...command, headers });
     expect(reveal.headers['cache-control']).toBe('no-store');
-    expect(reveal.json()).toMatchObject({ key: 'sk-super-secret-test' });
-    expect((await app.inject({ url: '/api/downstream-keys/999999/value', headers })).statusCode).toBe(404);
+    expect(reveal.json().result.data).toEqual({ id: key.id, value: 'sk-super-secret-test' });
+    expect((await app.inject({ ...command, payload: { id: 999999 }, headers })).statusCode).toBe(404);
+
   });
 });

@@ -1,3 +1,4 @@
+import { resetUsage } from '../management/keyActions';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { ApiRequestOptions, DashboardInsightResponse, InsightLog } from '../../../../api';
 import { invalidateDomains, useDomainResource, type DomainId } from '@/app/domainResources';
@@ -182,10 +183,10 @@ export function useAttention({ scope, shownScope, view, enabled, accounts, recen
           : null,
     check: (account: ManagementAccount) =>
       void fixes.fix(`connection:${account.id}`, '没有检测完', (options) => checkConnection(account, options), ['accounts', 'oauth', 'models', 'routes']),
-    editKey: (key: ManagementDownstreamKey, what: string, changes: Record<string, unknown>) =>
-      void fixes.fix(`key:${key.id}`, what, (options) => api.updateManagementDownstreamKey(key.id, changes, options), keySwitch.domains),
+    editKey: (key: ManagementDownstreamKey, what: string, changes: Parameters<typeof api.downstreamKeys.edit>[1]) =>
+      void fixes.fix(`key:${key.id}`, what, (options) => api.downstreamKeys.edit(key.id, changes, options), keySwitch.domains),
     resetKey: (key: ManagementDownstreamKey) =>
-      void fixes.fix(`key:${key.id}`, '没有重置', (options) => api.resetManagementDownstreamKeyUsage(key.id, options), keySwitch.domains),
+      void fixes.fix(`key:${key.id}`, '没有重置', (options) => resetUsage(key.id, options), keySwitch.domains),
   };
 }
 

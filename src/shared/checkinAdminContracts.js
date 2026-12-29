@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BATCH_ID_LIMIT } from './batchWrite.js';
 
 const id = z.int().min(1);
 const status = z.enum(['success', 'skipped', 'failed']);
@@ -37,7 +38,7 @@ export const listCheckinLogsQuerySchema = z.strictObject({
     if (value === '1' || value === 'true') return true;
     if (value === '0' || value === 'false') return false;
     return value;
-  }, z.boolean().default(false)),
+  }, z.boolean().default(false).describe('默认只含已关联的记录。除 true 和 false 外，查询字符串也接受 1 和 0。')),
 }).refine(({ from, to }) => {
   if (!from || !to) return true;
   const start = instantParts(from);
@@ -52,25 +53,42 @@ export const checkinLogSchema = z.strictObject({
   rewardKind: z.enum(['balance', 'points', 'welfare', 'expiring']).nullable(),
   verificationState: z.enum(['verified', 'unverified', 'not_applicable']).nullable(),
   balanceReward: z.number().nonnegative(), createdAt: nullableText, canRetry: z.boolean(),
-}).refine((row) => row.accountId !== null || !row.canRetry)
+}).refine((row) => !row.canRetry || (row.accountId !== null && row.identityRevision !== null && row.siteId !== null && row.status !== 'success'))
   .refine((row) => row.balanceReward === 0 || (row.status === 'success'
     && row.verificationState !== 'unverified' && (row.rewardKind === 'balance' || (!row.rewardKind && !row.presetId))));
 
+// 即使目标不在当前页，重试也只能引用看到的日志和身份。回执按账号逐项对应。
+const retryTargets = z.array(z.strictObject({ logId: id, accountId: id, identityRevision: id }))
+  .max(BATCH_ID_LIMIT).refine(targets => new Set(targets.map(t => t.accountId)).size === targets.length
+    && new Set(targets.map(t => t.logId)).size === targets.length);
 export const listCheckinLogsPageSchema = z.strictObject({
   items: z.array(checkinLogSchema).max(100), total: count, limit: id.max(100), offset: count,
   summary: z.strictObject({ success: count, skipped: count, failed: count }),
-  retryAccountIds: z.array(id).max(500), retryLimitReached: z.boolean(),
-}).refine((page) => page.items.length <= page.limit && page.total === page.summary.success + page.summary.skipped + page.summary.failed);
+  retryTargets, retryLimitReached: z.boolean(),
+}).refine((page) => page.items.length <= page.limit && page.total === page.summary.success + page.summary.skipped + page.summary.failed
+  && (!page.retryLimitReached || page.retryTargets.length === BATCH_ID_LIMIT));
+
+export const checkinLogOperation = {
+  method: 'GET', path: '/api/checkin/logs', query: listCheckinLogsQuerySchema, response: listCheckinLogsPageSchema,
+};
 
 export const checkinTriggerSchema = z.union([
   z.strictObject({ accountId: id }),
-  z.strictObject({ accountIds: z.array(id).min(1).max(500).optional() }),
+  z.strictObject({ accountIds: z.array(id).min(1).max(BATCH_ID_LIMIT).optional() }),
+  z.strictObject({ retryTargets: retryTargets.min(1) }),
 ]);
 export const checkinScheduleSchema = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('cron'), cron: z.string().trim().min(1) }),
   z.strictObject({ mode: z.literal('interval'), intervalHours: id.max(24) }),
 ]);
+export const checkinScheduleResultSchema = z.discriminatedUnion('mode', checkinScheduleSchema.options.map(option =>
+  option.extend({ committed: z.literal(true), application: z.enum(['applied', 'pending']), serverTimeZone: z.string().min(1) }),
+));
 export const checkinTaskResultSchema = z.strictObject({
   results: z.array(z.strictObject({ accountId: id, status, message: z.string() })),
   summary: z.strictObject({ total: count, success: count, skipped: count, failed: count }),
+}).refine(({ results, summary }) => {
+  const ids = new Set(results.map(row => row.accountId));
+  return ids.size === results.length && results.length === summary.total
+    && status.options.every(key => results.filter(row => row.status === key).length === summary[key]);
 });

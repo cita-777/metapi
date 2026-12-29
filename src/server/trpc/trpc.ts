@@ -1,4 +1,7 @@
+import type { AccountTokenServices } from './accountTokens.js';
+import type { DownstreamKeyServices } from './downstreamKeys.js';
 import type { AccountServices } from './accounts.js';
+import type { CheckinServices } from './checkin.js';
 import type { OAuthServices } from './oauth.js';
 import type { RouteHandlers } from './routes.js';
 import { AdminDataError } from '../services/adminDataSupport.js';
@@ -11,8 +14,11 @@ import type { RouteDefaults } from '../../shared/routeDefaults.js';
 import type { SiteServices } from './sites.js';
 
 export interface AdminContext {
+  accountTokens: AccountTokenServices;
+  downstreamKeys: DownstreamKeyServices;
   sites: SiteServices;
   accounts: AccountServices;
+  checkin: CheckinServices;
   oauth: OAuthServices;
   data: AdminDataServices;
   requestId: string;

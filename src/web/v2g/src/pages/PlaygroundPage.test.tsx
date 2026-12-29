@@ -49,7 +49,7 @@ function serve(routes: Record<string, unknown> = {}) {
   server.on({
     'GET /api/trpc/catalog.models': { models: [model('chat-model'), model('text-embedding-3')], meta: {} },
     'GET /api/trpc/routes.list': rpc([]),
-    'GET /api/downstream-keys': { success: true, items: [] },
+    'GET /api/trpc/downstreamKeys.list': [],
     'POST /api/test/proxy/stream': () => answer('收到'),
     ...routes,
   });
@@ -304,7 +304,7 @@ describe('对话', () => {
   it('换了密钥后重新上传附件，密钥没变时不重复上传', async () => {
     let count = 0;
     serve({
-      'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 3, name: '命令行' })] },
+      'GET /api/trpc/downstreamKeys.list': [downstreamKey({ id: 3, name: '命令行' })],
       'POST /api/test/proxy': () => ({ id: `file-${(count += 1)}` }),
     });
     renderPage(<PlaygroundPage />);
@@ -516,13 +516,10 @@ describe('参数', () => {
   it('密钥和通道只能选一个，停用的密钥不列出来', async () => {
     serve({
       'GET /api/trpc/routes.list': rpc([route({ id: 5, modelPattern: 'chat-*', channels: [channel({ id: 7 })] })]),
-      'GET /api/downstream-keys': {
-        success: true,
-        items: [
+      'GET /api/trpc/downstreamKeys.list': [
           downstreamKey({ id: 3, name: '命令行' }),
           downstreamKey({ id: 4, name: '旧密钥', enabled: false }),
         ],
-      },
     });
     renderPage(<PlaygroundPage />);
     await ready();

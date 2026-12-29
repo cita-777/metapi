@@ -1,3 +1,4 @@
+import { useCredentialSession } from "./keyActions";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,7 +27,7 @@ export type KeyUsageTarget = {
   saved?: ManagementDownstreamKey;
 };
 
-function CopyRow({ label, value, copy = value }: { label: string; value: string; copy?: string | (() => Promise<string>) }) {
+function CopyRow({ label, value, canCopy = true }: { label: string; value: string; canCopy?: boolean }) {
   const { t } = useI18n();
   return (
     <div className="grid gap-2">
@@ -35,7 +36,7 @@ function CopyRow({ label, value, copy = value }: { label: string; value: string;
         <code className="min-w-0 flex-1 self-center py-1.5 font-mono text-control leading-relaxed break-all">
           {value}
         </code>
-        <CopyButton aria-label={formatMessage("复制 {label}", { label: t(label) }, t)} value={copy} />
+        <CopyButton aria-label={formatMessage("复制 {label}", { label: t(label) }, t)} disabled={!canCopy} value={value} />
       </div>
     </div>
   );
@@ -50,9 +51,10 @@ export function KeyUsage({
   onClose,
 }: KeyUsageTarget & { onClose: () => void }) {
   const { language } = useI18n();
+  const current = useCredentialSession(onClose);
   const id = saved?.id ?? 0;
-  const full = useDomainResource([], (signal) => readKeyValue(id, { signal }), { enabled: !apiKey, resourceKey: id });
-  const key = apiKey ?? full.data;
+  const full = useDomainResource([], (signal) => readKeyValue(id, { signal }), { enabled: current && !apiKey, resourceKey: id });
+  const key = current ? apiKey ?? full.data : undefined;
   const { origin } = window.location;
   const { present, remove } = useShell("dialog");
   return (
@@ -71,9 +73,9 @@ export function KeyUsage({
           <CopyRow
             label="API Key"
             value={key ?? (saved ? maskedKey(saved) : "")}
-            copy={key ?? (() => readKeyValue(id))}
+            canCopy={Boolean(key)}
           />
-          {full.error && (
+          {current && full.error && (
             <RowFailure
               className="-mt-3"
               failure={{ what: "没有读到完整的密钥", error: full.error, retry: () => void full.reload() }}

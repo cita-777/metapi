@@ -1,3 +1,4 @@
+import { createKeyServices } from './keyServices.js';
 import { oauthServices } from './oauthServices.js';
 import { accountServices } from './accountServices.js';
 import { TRPCError } from '@trpc/server';
@@ -7,6 +8,7 @@ import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/serve
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { getRequestClientIp, isIpAllowed } from '../middleware/clientIp.js';
+import { saveAdminCheckinSchedule, triggerAdminCheckin } from '../services/checkinAdminService.js';
 import { subscribeToBackgroundTask } from '../services/backgroundTaskService.js';
 import { readSiteModels } from '../services/adminSiteService.js';
 import { batchUpdateSiteConfigurations, deleteSiteConfiguration, replaceSiteDisabledModels } from '../services/siteConfigurationService.js';
@@ -42,7 +44,8 @@ export async function registerAdminRpc(app: FastifyInstance) {
 
   function createContext({ req, res, info }: CreateFastifyContextOptions): AdminContext {
     const clientIp = getRequestClientIp(req);
-    if (info.calls.some(call => call.path.startsWith('routes.'))) res.header('Cache-Control', 'no-store');
+    const preventCaching = () => { res.header('Cache-Control', 'no-store'); };
+    if (info.calls.some(call => /^(routes|accountTokens|downstreamKeys)\./.test(call.path))) preventCaching();
     const retryAfter = (seconds: number) => { res.header('retry-after', String(seconds)); };
     const canObserveTasks = () => !shutdown.signal.aborted && !res.raw.destroyed
       && extractBearerToken(req.headers.authorization) === config.authToken
@@ -59,7 +62,9 @@ export async function registerAdminRpc(app: FastifyInstance) {
     }
     const data = createAdminDataServices(req, res, clientIp, download(res, canObserveTasks));
     return {
+      ...createKeyServices({ preventCaching, canReadSecret: canObserveTasks }),
       requestId: req.id, clientIp, retryAfter, routes: routeHandlers, sites: siteServices, data,
+      checkin: { trigger: triggerAdminCheckin, saveSchedule: saveAdminCheckinSchedule },
       accounts: accountServices, oauth: oauthServices(req, clientIp, res),
       readRouteDefaults, canObserveTasks, subscribeToBackgroundTask: (...args) => subscribeToBackgroundTask(...args),
     };

@@ -9,11 +9,11 @@ export async function listCheckinLogs(input: unknown = {}) {
   if (!parsed.success) {
     throw Object.assign(new Error('签到查询参数无效'), { code: 'invalid_input', statusCode: 400 });
   }
-  const { includeDetached, from, to, ...filters } = parsed.data;
+  const { from, to, ...filters } = parsed.data;
   try {
     const page = await queryCheckinLogs({
-      ...filters, from: checkinLogSecondBoundary(from), to: checkinLogSecondBoundary(to), level: 'all', read: 'all',
-    }, { includeDetached });
+      ...filters, from: checkinLogSecondBoundary(from), to: checkinLogSecondBoundary(to),
+    });
     const items = page.items.map((row) => {
       const { presetLabel, outcomeLabel } = describeCheckinLog(row);
       const reward = row.status === 'success' ? readCheckinLogReward(row) : null;

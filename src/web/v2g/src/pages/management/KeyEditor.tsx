@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { resetUsage as resetKeyUsage, useCredentialSession } from "./keyActions";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { Input } from "@/components/ui/controls";
 import { Textarea } from "@/components/ui/primitives";
 import {
@@ -176,6 +177,10 @@ export function KeyEditor({
   });
   const action = useResourceAction();
   const reset = useResourceAction({ floating: true });
+  const current = useCredentialSession(onClose);
+  useLayoutEffect(() => {
+    if (!current) setDraft(previous => previous.key ? { ...previous, key: "" } : previous);
+  }, [current]);
   const newKey = draft.key.trim();
   const patch = (change: Partial<typeof draft>) =>
     setDraft((previous) => ({ ...previous, ...change }));
@@ -197,7 +202,7 @@ export function KeyEditor({
       confirmLabel="重置用量"
       onConfirm={() => {
         void reset.run(
-          (options) => inTurn(() => api.resetManagementDownstreamKeyUsage(live.id, options)),
+          (options) => inTurn(() => resetKeyUsage(live.id, options)),
           ["downstreamKeys"],
           "用量已重置",
         );
@@ -250,8 +255,9 @@ export function KeyEditor({
       saveLabel={value ? undefined : "创建密钥"}
       savingLabel={value ? undefined : "正在创建…"}
       error={action.error}
-      draft={draft}
+      draft={current ? { ...draft, key: Boolean(draft.key) } : undefined}
       onSave={() => {
+        if (!current) return;
         void action
           .run(
             async (options) => {
@@ -270,15 +276,15 @@ export function KeyEditor({
                   draft.maxRequests === "" ? null : Number(draft.maxRequests),
               };
               return value
-                ? api.updateManagementDownstreamKey(value.id, payload, options)
-                : api.createManagementDownstreamKey(payload, options);
+                ? api.downstreamKeys.edit(value.id, payload, options)
+                : api.downstreamKeys.create({ ...payload, key: newKey }, options);
             },
             ["downstreamKeys", "routes"],
             // 有新密钥时由对话框显示结果，不再重复提示。
             newKey ? "" : "密钥已保存",
           )
           .then((result) => {
-            if (!result) return;
+            if (!result) { patch({ key: "" }); return; }
             onClose();
             if (newKey)
               onKeySaved({
@@ -430,18 +436,19 @@ export function KeyEditor({
           label={value ? "新的密钥" : "密钥"}
           hint={value ? "替换后旧密钥立即失效" : "需以 sk- 开头"}
           action={
-            value && (
+            (value || !newKey) && (
               <FieldAction onClick={() => patch({ key: generateDownstreamSkKey("sk-") })}>生成新密钥</FieldAction>
             )
           }
         >
           <Input
             required={!value}
+            type="password"
             autoComplete="off"
             spellCheck={false}
             className="font-mono"
             placeholder={value ? "留空则不修改" : undefined}
-            value={draft.key}
+            value={current ? draft.key : ""}
             onChange={(event) => patch({ key: event.target.value })}
           />
         </Field>

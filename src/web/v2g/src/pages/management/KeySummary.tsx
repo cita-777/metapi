@@ -15,7 +15,7 @@ export function KeySummary({ ids, range, onRangeChange }: {
 }) {
   const { t } = useI18n();
   const resource = useDomainResource(['usage', 'downstreamKeys'], async (signal) => {
-    const result = await api.getDownstreamApiKeysSummary({ range }, { signal });
+    const result = await api.downstreamKeys.summary({ range }, { signal });
     const usageByKey = new Map(result.items.map(({ id, rangeUsage }) => [id, rangeUsage]));
     if (usageByKey.size !== result.items.length) throw new Error('密钥用量记录重复，请刷新后重试');
     return usageByKey;

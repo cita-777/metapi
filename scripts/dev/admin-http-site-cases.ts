@@ -41,16 +41,31 @@ export async function withSiteCases(app: FastifyInstance, verify: (cases: WireCa
       { id: 1, name: 'Local', url, platform: 'openai' },
       { id: 2, name: 'Panel', url, platform: 'sub2api', checkinPreset: 'none' },
       { id: 3, name: 'Subscription', url: 'https://api.anthropic.com', platform: 'claude', status: 'disabled' },
+      { id: 7, name: 'Local panel', url, platform: 'new-api' },
     ]).run();
     await db.insert(schema.accounts).values([
       { id: 1, siteId: 1, accessToken: '', apiToken: 'local-fixture-key', status: 'active' },
       { id: 3, siteId: 2, accessToken: 'old', username: 'test', status: 'disabled', extraConfig: '{"platformUserId":42}' },
       { id: 4, siteId: 3, accessToken: 'other-fixture-session', status: 'disabled', oauthProvider: 'claude' },
       { id: 2, siteId: 3, accessToken: 'local-fixture-session', status: 'disabled', oauthProvider: 'claude' },
+      { id: 5, siteId: 7, accessToken: 'local-checkin-session', identityRevision: 2 },
     ]).run();
     await db.insert(schema.modelAvailability).values([
       { accountId: 1, modelName: 'gpt-4o-mini', available: true },
       { accountId: 1, modelName: 'redirect-test', available: true },
+    ]).run();
+
+    const identitySnapshot = JSON.stringify({
+      version: 1, accountId: 1, accountName: 'Example', siteId: 1, siteName: 'Local', platform: 'openai',
+      accountIdentityRevision: 1, credentialType: 'session',
+    });
+    await db.insert(schema.checkinLogs).values([
+      { accountId: 1, identitySnapshot, status: 'success', message: 'Example', reward: '1.25', createdAt: '2026-01-01 10:00:00' },
+      { accountId: null, identitySnapshot, status: 'failed', createdAt: '2026-01-01 11:00:00' },
+      { id: 16, accountId: 5, status: 'failed', createdAt: '2026-01-01 09:00:00', identitySnapshot: JSON.stringify({
+        version: 1, accountId: 5, accountName: 'Example', siteId: 7, siteName: 'Local panel', platform: 'new-api',
+        accountIdentityRevision: 2, credentialType: 'session',
+      }) },
     ]).run();
 
     const headers = { authorization: 'Bearer contract-admin' };
@@ -115,12 +130,26 @@ export async function withSiteCases(app: FastifyInstance, verify: (cases: WireCa
       { operationId: 'startOAuthRebind', params: connection, payload: { expectedIdentityRevision: 1 }, status: 201 },
       { operationId: 'deleteOAuthConnection', params: connection, payload: { expectedIdentityRevision: 2 }, status: 409 },
       { operationId: 'deleteOAuthConnection', params: connection, payload: { expectedIdentityRevision: 1 }, status: 204 },
+      { operationId: 'listCheckinLogs', status: 200 },
+      { operationId: 'listCheckinLogs', status: 200, query: {
+        accountId: '1', siteId: '1', q: 'Example', status: 'success', limit: '1', offset: '0',
+        from: '2026-01-01T00:00:00Z', to: '2026-01-02T00:00:00Z', includeDetached: 'false',
+      } },
+      { operationId: 'listCheckinLogs', status: 200, query: { includeDetached: '1' } },
+      { operationId: 'listCheckinLogs', status: 200, query: { siteId: '7', limit: '1', offset: '1' } },
+      { operationId: 'listCheckinLogs', status: 400, query: { view: 'query' } },
+      { operationId: 'listCheckinLogs', status: 400, query: { limit: '101' } },
+      { operationId: 'listCheckinLogs', status: 400, query: { includeDetached: 'yes' } },
+      { operationId: 'listCheckinLogs', status: 400, query: { from: '2026-01-01T00:00:00Z', to: '2026-01-01T08:00:00+08:00' } },
     ];
     await verify([
       ...cases.map(item => ({ ...item, headers })),
       ...cases.filter(item => item.status < 300).map(item => ({ ...item, status: 401 })),
     ]);
     assert.equal(probes, 3, '每个站点探测只允许发送一次上游请求');
+    const history = (await app.inject({ headers, url: '/api/checkin/logs?siteId=7&limit=1&offset=1' })).json();
+    assert.deepEqual(history.items, []);
+    assert.deepEqual(history.retryTargets, [{ logId: 16, accountId: 5, identityRevision: 2 }]);
     const accounts: Pick<typeof schema.accounts.$inferSelect, 'id' | 'status'>[] = await db
       .select({ id: schema.accounts.id, status: schema.accounts.status })
       .from(schema.accounts).all();

@@ -22,9 +22,15 @@ beforeAll(async () => {
   database = await migrateTestDb();
   ({ checkinAccount, checkinAll } = await import('./checkinService.js'));
   ({ refreshBalance } = await import('./balanceService.js'));
-  const { checkinRoutes } = await import('../routes/api/checkin.js');
-  app = await createRouteApp(checkinRoutes);
+  app = await createRouteApp((await import('../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../trpc/index.js')).registerAdminRpc);
 });
+
+async function triggerManual(accountId: number) {
+  const { waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
+  const response = await app.inject({ method: 'POST', url: '/api/trpc/checkin.trigger', payload: { accountId } });
+  expect(response.statusCode).toBe(200);
+  return waitForBackgroundTaskCompletion(response.json().result.data.taskId);
+}
 
 beforeEach(async () => {
   fetchMock.mockReset();
@@ -164,8 +170,9 @@ describe('New API 站点级令牌的签到与余额', () => {
       ok(ready);
       ok({ quota_per_unit: 500_000, quota_awarded: 250_000 });
       ok(profile);
-      const response = await app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
-      expect(response.json()).toMatchObject({ status: 'success', reward: '0.5' });
+      const response = await triggerManual(account.id);
+      expect(response).toMatchObject({ status: 'succeeded', result: { results: [{ accountId: account.id, status: 'success' }] } });
+      expect((await app.inject('/api/checkin/logs')).json().items).toMatchObject([{ reward: '0.5', balanceReward: 0.5 }]);
       expect(submitted()).toHaveLength(1);
       expect(await account.logs()).toMatchObject([{ status: 'success', reward: '0.5' }]);
       expect((await account.current()).checkinEnabled).toBe(false);
@@ -191,7 +198,7 @@ describe('New API 站点级令牌的签到与余额', () => {
     const status = deferNextFetch();
     const pending = trigger === 'batch'
       ? checkinAll({ scheduleMode: 'cron' })
-      : app.inject({ method: 'POST', url: `/api/checkin/trigger/${account.id}` });
+      : triggerManual(account.id);
     await status.started;
     await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
     status.respond(Response.json({ success: true, data: ready }));
@@ -344,6 +351,32 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await second).toMatchObject({ status: 'success', reward: '2' });
   });
 
+  it.each([true, false])('历史重试读取状态期间换绑，即使原身份今天已签到也不报告成功（%s）', async checked => {
+    const account = await fixture();
+    const { db, schema } = database;
+    const { siteId } = await account.current();
+    await db.insert(schema.checkinLogs).values({
+      accountId: account.id, status: 'failed', identitySnapshot: JSON.stringify({
+        version: 1, accountId: account.id, accountName: 'test', siteId, siteName: 'fixture',
+        platform: 'new-api', accountIdentityRevision: 1, credentialType: 'session',
+      }),
+    }).run();
+    const { retryTargets } = (await app.inject('/api/checkin/logs')).json();
+    expect(retryTargets).toHaveLength(1);
+    ok(profile);
+    const waiting = deferNextFetch();
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/checkin.trigger', payload: { retryTargets } });
+    expect(response.statusCode).toBe(200);
+    await waiting.started;
+    await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'replacement' }).run();
+    waiting.respond(Response.json({ success: true, data: { enabled: true, stats: { checked_in_today: checked } } }));
+    const { waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
+    const task = await waitForBackgroundTaskCompletion(response.json().result.data.taskId);
+    expect(task?.result).toMatchObject({ results: [{ accountId: account.id, status: 'skipped' }] });
+    expect(submitted()).toHaveLength(0);
+    expect(await account.logs()).toMatchObject([{ status: 'failed' }]);
+  });
+
   it.each([123, 456])('读取状态期间更换令牌绑定 %s，旧请求不再提交，新的签到也不复用旧请求', async (id) => {
     const account = await fixture();
     const { db, schema } = database;
@@ -446,8 +479,11 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, other.id)).get())
       .toMatchObject({ status: 'active', lastCheckinAt: null });
     expect(submitted()).toHaveLength(1);
-    const records = (await app.inject({ method: 'GET', url: '/api/checkin/logs?view=query' })).json();
-    expect(records).toMatchObject({ retryAccountIds: [other.id], summary: { failed: 2, success: 0 } });
+    const records = (await app.inject({ method: 'GET', url: '/api/checkin/logs' })).json();
+    const log = records.items.find((row: { accountId: number }) => row.accountId === other.id);
+    expect(records).toMatchObject({
+      retryTargets: [{ accountId: other.id, logId: log.id, identityRevision: 1 }], summary: { failed: 2, success: 0 },
+    });
   });
 
   it.each([

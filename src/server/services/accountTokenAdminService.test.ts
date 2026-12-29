@@ -22,6 +22,11 @@ const other = 'sk-test-SYNTHETIC-02b8';
 const owner = { accountId: 11, expectedIdentityRevision: 3 };
 const target = { ...owner, id: 17, expectedRevision: 2 };
 
+async function targets(...ids: number[]) {
+  const rows = await service.listAdminAccountTokens();
+  return ids.map(id => ({ ...owner, id, expectedRevision: rows.find(row => row.id === id)?.revision ?? 1 }));
+}
+
 beforeAll(async () => {
   database = await migrateTestDb();
   service = await import('./accountTokenAdminService.js');
@@ -92,7 +97,7 @@ describe('账号令牌的身份和默认选择', () => {
 
   it.each(['掩码在前', '完整值在前'])('完整 Key 改名时，旧名的过期掩码不能停用默认令牌（%s）', async (order) => {
     await service.setAdminDefaultToken(target);
-    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    await service.maintainAccountTokens({ targets: await targets(16), action: 'disable' });
     const renamed = { name: 'renamed', key: secret, enabled: true, availabilityInferred: true };
     const expired = { name: 'chosen', key: 'sk-tes***88d1', enabled: false, unavailableReason: 'expired' };
     upstream.getApiTokens.mockResolvedValueOnce(order === '掩码在前' ? [expired, renamed] : [renamed, expired]);
@@ -168,7 +173,7 @@ describe('账号令牌的身份和默认选择', () => {
     ['过期项在前', '启用项'], ['启用项在前', '启用项'],
   ])('上游两条掩码都匹配唯一默认令牌时保持启用和默认选择（%s，%s省略分组）', async (order, missing) => {
     await service.setAdminDefaultToken(target);
-    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    await service.maintainAccountTokens({ targets: await targets(16), action: 'disable' });
     const masked = { name: 'chosen', key: 'sk-tes***88d1' };
     const enabled = { ...masked, enabled: true, tokenGroup: missing === '启用项' ? undefined : 'paid' };
     const expired = { ...masked, enabled: false, unavailableReason: 'expired', tokenGroup: missing === '过期项' ? undefined : 'paid' };
@@ -212,7 +217,7 @@ describe('账号令牌的身份和默认选择', () => {
   it('省略分组的掩码也匹配待补全项时，不暂停或恢复另一个分组的默认令牌', async () => {
     const { db, schema } = database;
     await service.setAdminDefaultToken(target);
-    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    await service.maintainAccountTokens({ targets: await targets(16), action: 'disable' });
     const masked = { name: 'chosen', key: 'sk-tes***88d1' };
     await db.insert(schema.accountTokens).values({
       id: 19, accountId: 11, accountIdentityRevision: 3, name: masked.name, tokenGroup: 'chosen',
@@ -245,7 +250,7 @@ describe('账号令牌的身份和默认选择', () => {
     { token: 'sk-tes***d2', group: 'paid', ambiguous: false },
   ])('导入的待补全项与上游过期掩码按可见前后缀和分组排除歧义（%#）', async ({ token, group, ambiguous }) => {
     await service.setAdminDefaultToken(target);
-    await service.maintainAccountTokens({ ids: [16], action: 'disable' });
+    await service.maintainAccountTokens({ targets: await targets(16), action: 'disable' });
     const pending = await service.saveAdminAccountToken({
       ...owner, token, name: 'chosen', group, enabled: false, modelAllowlist: ['limited'],
     });
@@ -485,7 +490,9 @@ describe('账号令牌的身份和默认选择', () => {
       });
       const state = JSON.stringify([saved, await db.select().from(schema.resourceIdentityOperations).all()]);
       for (const marker of [secret, session, other, 'private-storage-detail']) expect(state).not.toContain(marker);
-      await expect(service.createAdminUpstreamToken(input)).rejects.toMatchObject({ code: 'unconfirmed' });
+      await expect(service.createAdminUpstreamToken(input)).rejects.toMatchObject({
+        code: 'unconfirmed', message: expect.stringContaining('已提交过本次操作'),
+      });
       expect(upstream.createApiToken).toHaveBeenCalledOnce();
       expect(upstream.refresh).not.toHaveBeenCalled();
       expect(await service.listAdminAccountTokens()).toHaveLength(3);
@@ -876,16 +883,16 @@ describe('账号令牌的身份和默认选择', () => {
       { id: 21, accountId: 11, accountIdentityRevision: 3, name: 'masked', token: 'sk-***', enabled: false },
       { id: 22, accountId: 11, accountIdentityRevision: 2, name: 'past', token: 'sk-past', enabled: false },
     ]).run();
-    expect(await service.maintainAccountTokens({ ids: [16, 99, 16], action: 'disable' })).toMatchObject({
+    expect(await service.maintainAccountTokens({ targets: await targets(16, 99, 16), action: 'disable' })).toMatchObject({
       outcomes: [{ id: 16, status: 'updated' }, { id: 99, status: 'failed', code: 'not_found' }],
     });
     expect((await readOwner()).apiToken).toBe(secret);
-    expect(await service.maintainAccountTokens({ ids: [16, 17, 21, 22], action: 'enable' })).toMatchObject({
+    expect(await service.maintainAccountTokens({ targets: await targets(16, 17, 21, 22), action: 'enable' })).toMatchObject({
       outcomes: [{ id: 16, status: 'updated' }, { id: 17, status: 'unchanged' },
         { id: 21, status: 'failed', code: 'masked_pending' }, { id: 22, status: 'failed', code: 'conflict' }],
     });
     upstream.deleteApiToken.mockRejectedValueOnce(new Error(secret));
-    expect((await service.maintainAccountTokens({ ids: [17, 17], action: 'delete' })).outcomes).toMatchObject([{ id: 17, status: 'unconfirmed' }]);
+    expect((await service.maintainAccountTokens({ targets: await targets(17, 17), action: 'delete' })).outcomes).toMatchObject([{ id: 17, status: 'unconfirmed' }]);
     expect(upstream.deleteApiToken).toHaveBeenCalledTimes(1);
     expect((await readOwner()).apiToken).toBe(secret);
   });

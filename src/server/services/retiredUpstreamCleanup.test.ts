@@ -649,12 +649,11 @@ describe('退出上游一次性清理', () => {
       history(1, 2, 'one-hub'), history(2, 1, 'sub2api'), history(2, 2, 'one-hub'),
     ]).run();
     await cleanup();
-    const records = await import('./operationsRecordService.js');
-    const page = await records.queryCheckinLogs(records.operationsQuerySchema.parse({}));
+    const { listCheckinLogs } = await import('./checkinLogQueryService.js');
+    const page = await listCheckinLogs({ includeDetached: true });
     expect(page.items).toMatchObject([{ accountId: null, siteId: 1, siteName: 'sub2api', canRetry: false }]);
-    expect(page.retryAccountIds).toEqual([]);
-    const { listCheckinLogs } = await import('./checkinLogService.js');
-    expect(await listCheckinLogs({ limit: 10, offset: 0 })).toEqual([]);
+    expect(page.retryTargets).toEqual([]);
+    expect(await listCheckinLogs({ limit: 10, offset: 0 })).toMatchObject({ items: [], total: 0 });
   });
 
   it('旧版回退重新创建的宿主不因完成标记而漏清理', async () => {

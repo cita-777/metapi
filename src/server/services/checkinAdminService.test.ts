@@ -82,25 +82,59 @@ describe('签到执行与观察', () => {
     ]));
   });
 
-  it.each([{}, { accountIds: [7] }])('新旧批次 %j 只共享账号领取，保持不同任务与返回契约', async (scope) => {
-    const { checkinRoutes } = await import('../routes/api/checkin.js');
-    const app = await createRouteApp(checkinRoutes);
+  it.each([{}, { accountIds: [7] }])('同范围 %j 的命令和管理过程复用任务，另一范围只共用领取', async (scope) => {
+    const app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
     const { started, reply } = deferCheckin();
     const admin = await commands.triggerAdminCheckin(scope);
     await started;
-    const legacy = await app.inject({ method: 'POST', url: '/api/checkin/trigger', payload: scope });
-    const { jobId, reused } = legacy.json();
+    const trigger = (payload: object) => app.inject({ method: 'POST', url: '/api/trpc/checkin.trigger', payload });
+    const same = await trigger(scope);
+    const other = await trigger('accountIds' in scope ? {} : { accountIds: [7] });
     reply({ success: true, message: 'ok', reward: '2.5' });
-    const result = await terminal(admin.taskId);
-    const legacyTask = await tasks.waitForBackgroundTaskCompletion(jobId);
+    expect(same.json().result.data).toEqual({ ...admin, reused: true });
+    const { taskId, reused } = other.json().result.data;
     expect(reused).toBe(false);
-    expect(jobId).not.toBe(admin.taskId);
-    expect(legacyTask?.result).toMatchObject({
-      total: 1, results: [{ accountId: 7, result: { status: 'success', reward: '2.5' } }],
-    });
+    expect(taskId).not.toBe(admin.taskId);
+    const result = await terminal(admin.taskId);
+    expect(await terminal(taskId)).toEqual(result);
     expect(result.results).toMatchObject([{ accountId: 7, status: 'success' }]);
     expect(adapter.checkin).toHaveBeenCalledOnce();
     expect(await listCheckinLogs()).toMatchObject({ total: 1, items: [{ balanceReward: 2.5 }] });
+  });
+
+  it.each([
+    ['admin', 7], ['admin', 9], ['cron', 7], ['interval', 9],
+  ] as const)('%s 仍在同站队列中，单账号和指定范围共用账号 %i 的未确认结果', async (entry, id) => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values([
+      { id: 8, siteId: 4, accessToken: 'session-8' }, { id: 9, siteId: 4, accessToken: 'session-9' },
+    ]).run();
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    adapter.checkin.mockImplementation(async (_url, session) => {
+      if (session === 'session-8') { started.resolve(); await gate.promise; }
+      return { success: false, claimState: 'unconfirmed', message: 'HTTP 503' };
+    });
+    const { checkinAll } = await import('./checkinService.js');
+    const finished = entry === 'admin'
+      ? terminal((await commands.triggerAdminCheckin({})).taskId)
+      : checkinAll({ scheduleMode: entry });
+    await started.promise;
+    try {
+      const single = await commands.triggerAdminCheckin({ accountId: id });
+      expect(await terminal(single.taskId)).toMatchObject({
+        summary: { failed: 1 }, results: [{ accountId: id, status: 'failed', message: '未确认签到成功' }],
+      });
+      const selected = await commands.triggerAdminCheckin({ accountIds: [id] });
+      expect((await terminal(selected.taskId)).summary.failed).toBe(1);
+    } finally {
+      gate.resolve();
+      await finished;
+    }
+    expect(adapter.checkin).toHaveBeenCalledTimes(3);
+    expect((await listCheckinLogs({ accountId: id })).total).toBe(1);
+    const events = await db.select().from(schema.events).where(eq(schema.events.relatedId, id)).all();
+    expect(events.filter(event => event.type === 'checkin')).toHaveLength(1);
   });
 
   it.each([
@@ -170,7 +204,7 @@ describe('签到执行与观察', () => {
     const summary = { total: 3, success: 2, skipped: 0, failed: 1 };
     const results = [
       { accountId: 7, result: { status: 'success', reward: '1' } },
-      { accountId: 8, result: { status: 'failed', success: false, message: '未确认签到成功' } },
+      { accountId: 8, result: { status: 'failed', success: false, reason: 'unconfirmed', message: '未确认签到成功' } },
       { accountId: 9, result: { status: 'success', reward: '2' } },
     ];
     if (entry === '管理端') {
@@ -179,12 +213,15 @@ describe('签到执行与观察', () => {
         summary, results: results.map(({ accountId, result }) => ({ accountId, status: result.status })),
       });
     } else if (entry === 'HTTP') {
-      const app = await createRouteApp((await import('../routes/api/checkin.js')).checkinRoutes);
-      const response = await app.inject({ method: 'POST', url: '/api/checkin/trigger' });
-      expect(response.statusCode).toBe(202);
-      const task = await tasks.waitForBackgroundTaskCompletion(response.json().jobId);
-      expect(task).toMatchObject({ status: 'succeeded', error: null, result: { total: 3, summary, results } });
-      expect(task?.message).toContain('未确认签到成功');
+      const app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/checkin.trigger', payload: {} });
+      expect(response.statusCode).toBe(200);
+      const task = await tasks.waitForBackgroundTaskCompletion(response.json().result.data.taskId);
+      expect(task).toMatchObject({ status: 'succeeded', error: null, result: {
+        summary, results: results.map(({ accountId, result }) => ({ accountId, status: result.status })),
+      } });
+      expect(task?.message).toContain('失败 1');
+      expect(task?.result).toMatchObject({ results: [{}, { message: '未确认签到成功' }, {}] });
     } else {
       const { checkinAll } = await import('./checkinService.js');
       const rows = await checkinAll(entry === 'cron'
@@ -455,6 +492,29 @@ describe('签到执行与观察', () => {
     expect(output).not.toContain(key);
   });
 
+  it('账号名和消息中回显的刷新令牌、余额异常名称不进入签到记录、任务、事件或调试输出', async () => {
+    const { db, schema } = database;
+    const refreshToken = 'private-refresh-marker';
+    await db.update(schema.accounts).set({
+      username: refreshToken, extraConfig: JSON.stringify({ sub2apiAuth: { refreshToken } }),
+    }).run();
+    adapter.checkin.mockResolvedValueOnce({ success: true, message: 'ok ' + refreshToken, reward: '0.50' });
+    const { refreshBalance } = await import('./balanceService.js');
+    vi.mocked(refreshBalance).mockRejectedValueOnce(Object.assign(new Error('private-error-marker'), { name: refreshToken }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { taskId } = await commands.triggerAdminCheckin({ accountId: 7 });
+      expect((await terminal(taskId)).summary.success).toBe(1);
+      expect(warn).toHaveBeenCalledOnce();
+      const logs = await listCheckinLogs();
+      expect(logs.items).toMatchObject([{ balanceReward: 0.5 }]);
+      expect(JSON.stringify([tasks.getBackgroundTask(taskId), logs, await db.select().from(schema.events).all(), warn.mock.calls]))
+        .not.toMatch(/private-refresh-marker|private-error-marker/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('非法范围不会创建任务，适配器抛错不会泄漏凭据或自动重试', async () => {
     for (const input of [{ accountId: 0 }, { accountIds: [] }, { accountIds: Array(501).fill(1) }, { accountId: 7, accountIds: [7] }]) {
       await expect(commands.triggerAdminCheckin(input)).rejects.toMatchObject({ code: 'invalid_input' });
@@ -517,6 +577,128 @@ describe('L01 签到历史', () => {
     await db.delete(schema.accounts).where(eq(schema.accounts.id, 8)).run();
   });
 
+  it('跨页重试逐项核对原身份，换绑项不能借用新身份正在执行的成功任务', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values({ id: 9, siteId: 4, accessToken: 'session-9' }).run();
+    await db.insert(schema.checkinLogs).values({ id: 9, accountId: 9, identitySnapshot: snapshot(9), status: 'failed' }).run();
+    const page = await listCheckinLogs({ limit: 1 });
+    expect(page.items).toMatchObject([{ id: 9 }]);
+    expect(page.retryTargets).toEqual([
+      { accountId: 7, logId: 5, identityRevision: 1 }, { accountId: 9, logId: 9, identityRevision: 1 },
+    ]);
+    await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'new-session' }).where(eq(schema.accounts.id, 7)).run();
+    const { started, reply } = deferCheckin();
+    adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
+    const current = await commands.triggerAdminCheckin({ accountId: 7 });
+    await started;
+    try {
+      const retry = await commands.triggerAdminCheckin({ retryTargets: page.retryTargets });
+      expect(retry.taskId).not.toBe(current.taskId);
+      const receipt = await terminal(retry.taskId);
+      expect(receipt.summary).toEqual({ total: 2, success: 1, failed: 0, skipped: 1 });
+      expect(receipt.results).toEqual(expect.arrayContaining([
+        expect.objectContaining({ accountId: 7, status: 'skipped', message: expect.stringContaining('无法重试') }),
+        expect.objectContaining({ accountId: 9, status: 'success' }),
+      ]));
+      expect((await listCheckinLogs({ status: 'success' })).items.filter(row => row.id > 9))
+        .toMatchObject([{ accountId: 9, identityRevision: 1 }]);
+    } finally {
+      reply({ success: true, message: 'ok' });
+      await terminal(current.taskId);
+    }
+    expect(adapter.checkin).toHaveBeenCalledTimes(2);
+    expect((await listCheckinLogs({ accountId: 7, status: 'success' })).items.filter(row => row.id > 9))
+      .toMatchObject([{ identityRevision: 2 }]);
+  });
+
+  it('本人重试和手动、定时签到共用一次领取，重连只观察原任务', async () => {
+    const { retryTargets } = await listCheckinLogs();
+    const { checkinAll } = await import('./checkinService.js');
+    const { started, reply } = deferCheckin();
+    const retry = await commands.triggerAdminCheckin({ retryTargets });
+    await started;
+    const again = await commands.triggerAdminCheckin({ retryTargets });
+    const cron = checkinAll({ scheduleMode: 'cron' });
+    const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+    reply({ success: true, message: 'ok' });
+    expect(again).toEqual({ ...retry, reused: true });
+    const receipt = await terminal(retry.taskId);
+    expect(receipt.summary.success).toBe(1);
+    expect(await terminal(manual.taskId)).toEqual(receipt);
+    expect(await terminal(retry.taskId)).toEqual(receipt);
+    expect(await cron).toMatchObject([{ accountId: 7, result: { status: 'success' } }]);
+    expect(adapter.checkin).toHaveBeenCalledOnce();
+    expect((await listCheckinLogs()).items[0]).toMatchObject({ accountId: 7, identityRevision: 1, status: 'success' });
+  });
+
+  it.each(['脱离', '删除记录', '删除连接', '停用自动签到', '成功记录', '错误账号', '错误站点', '空快照', '旧代次'])(
+    '重试只剩一个目标时仍核实原日志和批次资格（%s）', async change => {
+      const { db, schema } = database;
+      const { retryTargets } = await listCheckinLogs();
+      const log = eq(schema.checkinLogs.id, 5);
+      switch (change) {
+        case '脱离': await db.update(schema.checkinLogs).set({ accountId: null }).where(log).run(); break;
+        case '删除记录': await db.delete(schema.checkinLogs).where(log).run(); break;
+        case '删除连接': await db.delete(schema.accounts).where(eq(schema.accounts.id, 7)).run(); break;
+        case '停用自动签到': await db.update(schema.accounts).set({ checkinEnabled: false }).run(); break;
+        case '成功记录': await db.update(schema.checkinLogs).set({ status: 'success' }).where(log).run(); break;
+        case '错误账号': await db.update(schema.checkinLogs).set({ identitySnapshot: snapshot(9) }).where(log).run(); break;
+        case '错误站点': await db.update(schema.checkinLogs).set({ identitySnapshot: JSON.stringify({ ...JSON.parse(snapshot(7)), siteId: 5 }) }).where(log).run(); break;
+        case '空快照': await db.update(schema.checkinLogs).set({ identitySnapshot: null }).where(log).run(); break;
+        case '旧代次': await db.update(schema.accounts).set({ identityRevision: 2 }).run(); break;
+      }
+      const before = await listCheckinLogs({ includeDetached: true });
+      expect(before.retryTargets).toEqual([]);
+      const retry = await commands.triggerAdminCheckin({ retryTargets });
+      expect((await terminal(retry.taskId)).results).toMatchObject([{ accountId: 7, status: 'skipped' }]);
+      expect(adapter.checkin).not.toHaveBeenCalled();
+      expect(await listCheckinLogs({ includeDetached: true })).toEqual(before);
+      if (change === '停用自动签到') {
+        adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
+        const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+        expect((await terminal(manual.taskId)).summary.success).toBe(1);
+        expect(adapter.checkin).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.each(['换绑', '解除关联'])('已选入任务，在适配器准备提交期间%s也必须拦截', async change => {
+    const { db, schema } = database;
+    const { retryTargets } = await listCheckinLogs();
+    const submit = vi.fn();
+    adapter.checkin.mockImplementationOnce(async (_url, _token, _user, canSubmit) => {
+      if (change === '换绑') await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'replacement' }).run();
+      else await db.update(schema.checkinLogs).set({ accountId: null }).where(eq(schema.checkinLogs.id, 5)).run();
+      if (await canSubmit()) submit();
+      return { success: false, message: '提交已拦截' };
+    });
+    const retry = await commands.triggerAdminCheckin({ retryTargets });
+    expect((await terminal(retry.taskId)).results).toMatchObject([{ accountId: 7, status: 'skipped' }]);
+    expect(adapter.checkin).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
+    expect((await listCheckinLogs({ includeDetached: true })).total).toBe(6);
+  });
+
+  it('500 项上限只计仍可重试的连接，越过整页失效历史后还能找到第 501 个', async () => {
+    const { db, schema } = database;
+    const ids = Array.from({ length: 1001 }, (_, i) => i + 10);
+    await db.insert(schema.accounts).values(ids.map(id => ({
+      id, siteId: 4, accessToken: 'fixture', identityRevision: id < 511 ? 2 : 1,
+    }))).run();
+    await db.insert(schema.checkinLogs).values(ids.map(id => ({
+      id, accountId: id, identitySnapshot: snapshot(id), status: 'failed',
+    }))).run();
+    const first = await listCheckinLogs({ limit: 1 });
+    expect(first.retryTargets).toHaveLength(500);
+    expect(first.retryTargets.at(-1)).toEqual({ accountId: 1009, logId: 1009, identityRevision: 1 });
+    expect(first.retryLimitReached).toBe(true);
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, 7)).run();
+    const exact = await listCheckinLogs({ limit: 1, offset: 2 });
+    expect(exact.retryTargets).toHaveLength(500);
+    expect(exact.retryTargets.at(-1)).toEqual({ accountId: 1010, logId: 1010, identityRevision: 1 });
+    expect(exact.retryLimitReached).toBe(false);
+  });
+
   it.each(['签到成功，获得了 1.25 USD', 'checkin success, reward is $1.25'])('从旧面板成功日志还原余额奖励（%s）', async (message) => {
     const { db, schema } = database;
     await db.update(schema.checkinLogs).set({ message }).where(eq(schema.checkinLogs.id, 1)).run();
@@ -528,11 +710,11 @@ describe('L01 签到历史', () => {
     const page = await listCheckinLogs({ limit: '1' });
     expect(page).toMatchObject({
       total: 5, limit: 1, offset: 0, summary: { success: 3, failed: 1, skipped: 1 },
-      items: [{ id: 5, accountId: 7, accountName: 'at-claim-7', canRetry: true }], retryAccountIds: [7],
+      items: [{ id: 5, accountId: 7, accountName: 'at-claim-7', canRetry: true }], retryTargets: [{ logId: 5, accountId: 7, identityRevision: 1 }],
     });
     const history = await listCheckinLogs({ includeDetached: '1', limit: '1' });
     expect(history).toMatchObject({
-      total: 6, summary: { success: 3, failed: 2, skipped: 1 }, retryAccountIds: [7],
+      total: 6, summary: { success: 3, failed: 2, skipped: 1 }, retryTargets: [{ logId: 5, accountId: 7, identityRevision: 1 }],
       items: [{ id: 6, accountId: null, accountName: 'at-claim-8', siteName: 'Previous', canRetry: false }],
     });
     expect(await listCheckinLogs({ includeDetached: true, limit: 1 })).toEqual(history);
@@ -567,7 +749,7 @@ describe('L01 签到历史', () => {
     const { db, schema } = database;
     await db.update(schema.accounts).set({ identityRevision: 2 }).run();
     expect(await listCheckinLogs({ status: 'failed' })).toMatchObject({
-      items: [{ canRetry: false, balanceReward: 0 }], retryAccountIds: [],
+      items: [{ canRetry: false, balanceReward: 0 }], retryTargets: [],
     });
   });
 

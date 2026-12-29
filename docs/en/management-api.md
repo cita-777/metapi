@@ -347,9 +347,41 @@ A missing or expired session returns 404. If a credential renewal is still being
 
 ## Check-in Logs {#签到日志}
 
-If an account is deleted after being moved to another site, check-in records retained by the original site may no longer be associated with an account. By default, `GET /api/checkin/logs?view=query` returns only records that are still associated with an account. Clients that support empty account IDs can add `includeDetached=1` so pagination and statistics include records that have been disassociated. For these records, `accountId` is `null`; the displayed name is taken from the snapshot at check-in time, and the record cannot be retried.
+`GET /api/checkin/logs` (`listCheckinLogs`) reads check-in history. Remove `view=query` and read `items` instead of a top-level array. Each record now exposes its fields directly. The response omits the nested `checkin_logs` object and full account and site data. Scripts cannot submit check-ins or change the schedule. If a submission has an unknown outcome, check the history first.
 
-`GET /api/checkin/logs` supports `limit`, `offset`, and `accountId`. The original list, without `view=query`, paginates only records still associated with an account and site. Each result’s `checkin_logs` contains `presetId`, `rewardKind` (`balance`, `points`, `welfare`, or `expiring`), and `verificationState` (`verified`, `unverified`, or `not_applicable`). These are `null` when no corresponding record exists. Results also provide `presetLabel` and `outcomeLabel`. Unverified balance rewards are retained in the logs but are not counted as balance earnings.
+This example reads one day of check-ins for site 7, including retained records that no longer have an account. Use `--data-urlencode` to preserve the plus sign in the time zone offset.
+
+```bash
+curl -sS -G "${METAPI_ADMIN_BASE_URL}/api/checkin/logs" \
+  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
+  --data-urlencode 'siteId=7' --data-urlencode 'includeDetached=true' \
+  --data-urlencode 'from=2026-01-01T00:00:00+08:00' \
+  --data-urlencode 'to=2026-01-02T00:00:00+08:00' \
+  --data-urlencode 'limit=1' --data-urlencode 'offset=0'
+```
+
+```json
+{
+  "items": [{
+    "id": 17, "accountId": null, "accountName": "Example", "identityRevision": 1,
+    "siteId": 7, "siteName": "Local", "status": "success", "message": "OK",
+    "reward": "1.25", "rewardKind": "balance", "verificationState": "verified",
+    "presetId": null, "presetLabel": null, "outcomeLabel": "OK",
+    "balanceReward": 1.25, "createdAt": "2026-01-01 10:00:00", "canRetry": false
+  }],
+  "total": 2, "limit": 1, "offset": 0,
+  "summary": { "success": 1, "skipped": 0, "failed": 1 },
+  "retryTargets": [{ "logId": 16, "accountId": 5, "identityRevision": 2 }],
+  "retryLimitReached": false
+}
+```
+
+- `limit` defaults to 30 and accepts 1 through 100. `offset` starts at 0. Records appear newest first, with higher record IDs first within a second. HTTP 200 includes `total` and `summary` for all matching records across pages.
+- Filter by positive integer `siteId` or `accountId` and by `status` (`all`, `success`, `skipped`, `failed`). Use up to 200 characters in `q` to search account and site names at check-in time, messages and rewards. Use ISO 8601 timestamps with a time zone. The range includes `from` and excludes `to`. The server reports `createdAt` in UTC.
+- `includeDetached` defaults to `false` and also accepts `true`, `1` and `0`. Enabling it includes retained records in pagination and totals and shows names from the original snapshot. Records with a null `accountId` are read-only and have a false `canRetry` value. Records from a previous identity are also read-only.
+- `retryTargets` lists connections whose latest check-in in the range failed and remains eligible for retry. It ignores the status filter and pagination. Each entry gives the log ID, account ID and identity revision at check-in time. In this example the failed record appears on the next page. The admin interface rechecks the original record and identity before retrying and skips invalid entries. The list includes up to 500 eligible entries in ascending account ID order. Narrow the range if `retryLimitReached` is true.
+- The fields `presetId`, `presetLabel`, `rewardKind` (`balance`, `points`, `welfare`, `expiring`) and `verificationState` (`verified`, `unverified`, `not_applicable`) can be null. Read `outcomeLabel` for the result and `reward` for the reward text. Sum only `balanceReward` for credited US dollars. It excludes points, other non-balance rewards and unverified amounts.
+- Obsolete parameters, repeated fields, invalid numbers or invalid time ranges return HTTP 400 with `{"code":"BAD_REQUEST","message":"…"}`. Missing credentials return 401, rejected credentials or source addresses return 403, and rate limits return 429. Read `error` for those three responses.
 
 ## Common Error Responses {#常见失败返回}
 

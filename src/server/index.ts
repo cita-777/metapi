@@ -13,13 +13,10 @@ import { spaFallback } from './middleware/spaFallback.js';
 import { registerAdminRpc } from './trpc/index.js';
 import { registerModelProbeCommands } from './trpc/models.js';
 import { adminHttpRoutes } from './routes/api/adminHttp.js';
-import { checkinRoutes } from './routes/api/checkin.js';
 import { authRoutes } from './routes/api/auth.js';
 import { settingsRoutes } from './routes/api/settings.js';
-import { accountTokensRoutes } from './routes/api/accountTokens.js';
 import { testRoutes } from './routes/api/test.js';
 import { monitorRoutes } from './routes/api/monitor.js';
-import { downstreamApiKeysRoutes } from './routes/api/downstreamApiKeys.js';
 import { oauthRoutes } from './routes/api/oauth.js';
 import { updateCenterRoutes } from './routes/api/updateCenter.js';
 import { proxyRoutes } from './routes/proxy/router.js';
@@ -219,14 +216,11 @@ registerModelProbeCommands(modelProbes);
 await app.register(registerAdminRpc);
 await app.register(adminHttpRoutes);
 await app.register(registerDesktopRoutes);
-await app.register(checkinRoutes);
 await app.register(authRoutes);
 await app.register(settingsRoutes);
-await app.register(accountTokensRoutes);
 await app.register(updateCenterRoutes);
 await app.register(testRoutes);
 await app.register(monitorRoutes);
-await app.register(downstreamApiKeysRoutes);
 await app.register(oauthRoutes);
 
 // Register OpenAI-compatible proxy routes

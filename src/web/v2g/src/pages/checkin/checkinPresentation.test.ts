@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { readCheckinLogReward } from '../../../../../shared/checkinReward.js';
 import { account } from '@/testing/records';
 import type { CheckinItem } from '../../../../domain/operationsContracts';
 import { balanceReward, checkinLamp, checksIn, punchCard } from './checkinPresentation';
 
-const record = (value: Partial<CheckinItem>) =>
-  ({ id: 1, accountId: 1, status: 'success', message: null, reward: null, rewardKind: null, verificationState: null, createdAt: null, ...value }) as CheckinItem;
+function record(value: Partial<CheckinItem>): CheckinItem {
+  const row: CheckinItem = {
+    id: 1, accountId: 1, accountName: null, identityRevision: 1, siteId: 1, siteName: null, status: 'success',
+    message: null, reward: null, rewardKind: null, verificationState: null, createdAt: null, presetId: null,
+    canRetry: true, outcomeLabel: '签到成功', presetLabel: null, balanceReward: 0, ...value,
+  };
+  const reward = readCheckinLogReward(row);
+  return { ...row, balanceReward: value.balanceReward ?? (row.status === 'success' && reward.kind === 'balance' ? reward.amount : 0) };
+}
 const member = (id: number, change = {}) =>
   account({
     id,
@@ -20,8 +28,9 @@ describe('签到结果', () => {
   });
 
   it('失败记录里的数字、积分和没有核实的奖励都不算余额', () => {
-    const reward = { reward: '1.5', rewardKind: 'balance', verificationState: 'verified' };
+    const reward = { reward: '1.5', rewardKind: 'balance', verificationState: 'verified' } as const;
     expect(balanceReward(record(reward))).toBe(1.5);
+    expect(balanceReward(record({ ...reward, balanceReward: 0.25 }))).toBe(0.25);
     expect(balanceReward(record({ ...reward, status: 'failed' }))).toBe(0);
     expect(balanceReward(record({ ...reward, rewardKind: 'points' }))).toBe(0);
     expect(balanceReward(record({ ...reward, verificationState: 'unverified' }))).toBe(0);

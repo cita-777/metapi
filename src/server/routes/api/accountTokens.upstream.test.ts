@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyRpc, tokenBatch } from '../../test-fixtures/keyRpc.js';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -52,7 +53,7 @@ const upstream = createServer((req, res) => {
 
 beforeAll(async () => {
   database = await migrateTestDb();
-  app = await createRouteApp((await import('./accountTokens.js')).accountTokensRoutes);
+  app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc);
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   base = 'http://127.0.0.1:' + (upstream.address() as AddressInfo).port;
 });
@@ -79,11 +80,8 @@ async function fixture(id: number, platform: string, scenario: string) {
 describe.each(['sub2api', 'new-api'])('%s 令牌创建、删除与上游确认', (platform) => {
   it('创建前翻页读取，站点仅确认受理，后续管理同步仍保留待补全的范围和原默认令牌', async () => {
     await fixture(1, platform, 'create');
-    const response = await app.inject({
-      method: 'POST', url: '/api/account-tokens?view=management',
-      payload: { accountId: 1, name: 'target', modelAllowlist: ['picked'] },
-    });
-    expect(response.statusCode, response.body).toBe(409);
+    const response = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId: 1, name: 'target', modelAllowlist: ['picked'] });
+    expect(response.statusCode, response.body).toBe(200);
     expect(response.json()).toMatchObject({ committed: true, synced: true, local: 'unconfirmed' });
     expect(calls.some((call) => call.includes(platform === 'sub2api' ? '?page=2' : '?p=2'))).toBe(true);
     const { syncAdminAccountTokens } = await import('../../services/accountTokenAdminService.js');
@@ -100,7 +98,7 @@ describe.each(['sub2api', 'new-api'])('%s 令牌创建、删除与上游确认',
 
   it('目标在第 101 条时读取第二页并按 ID 删除', async () => {
     await fixture(1, platform, 'complete');
-    const reply = await app.inject({ method: 'DELETE', url: '/api/account-tokens/1' });
+    const reply = await tokenBatch(app, [1], 'delete');
     expect(reply.statusCode).toBe(200);
     expect(calls.some((call) => call.includes(platform === 'sub2api' ? '?page=2' : '?p=2'))).toBe(true);
     expect(calls.filter((call) => call.startsWith('DELETE'))).toEqual([
@@ -112,8 +110,8 @@ describe.each(['sub2api', 'new-api'])('%s 令牌创建、删除与上游确认',
   // 翻页之间目标移入已读页，总数未变、两页也没有重复 ID，仍然不能确认目标不存在。
   it.each(['offline', 'interrupted', 'masked', 'moved'])('无法确认上游状态时保留本地 Key（%s）', async (scenario) => {
     await fixture(1, platform, scenario);
-    const reply = await app.inject({ method: 'DELETE', url: '/api/account-tokens/1' });
-    expect(reply.statusCode).toBe(502);
+    const reply = await tokenBatch(app, [1], 'delete');
+    expect(reply.json().outcomes).toMatchObject([{ id: 1, status: 'failed', code: 'upstream_failed' }]);
     expect(calls.some((call) => call.startsWith('DELETE'))).toBe(false);
     expect(await database.db.select().from(database.schema.accountTokens).all()).toMatchObject([{ id: 1, enabled: true }]);
   });
@@ -123,12 +121,9 @@ describe.each(['sub2api', 'new-api'])('%s 令牌创建、删除与上游确认',
     await fixture(2, platform, 'interrupted');
     const { db, schema } = database;
     const before = await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all();
-    const reply = await app.inject({
-      method: 'POST', url: '/api/account-tokens/1/reassign',
-      payload: { accountId: 2, token: 'target', expectedRevision: 1, targetIdentityRevision: 1, operationKey: randomUUID() },
-    });
+    const reply = await keyRpc(app, 'accountTokens.reassign', { id: 1, accountId: 2, token: 'target', expectedRevision: 1, targetIdentityRevision: 1, operationKey: randomUUID() });
     expect(reply.statusCode).toBe(422);
-    expect(reply.json()).toEqual({ message: '目标账户令牌列表获取失败，原令牌保持不变' });
+    expect(reply.json().data.reason).toBe('verification_failed');
     expect(calls).toHaveLength(2);
     expect(await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all()).toEqual(before);
     expect(await db.select().from(schema.resourceIdentityOperations).all()).toEqual([]);
@@ -138,8 +133,8 @@ describe.each(['sub2api', 'new-api'])('%s 令牌创建、删除与上游确认',
     await fixture(1, platform, 'interrupted');
     await fixture(2, platform, 'complete');
     await fixture(3, platform, 'moved');
-    const reply = await app.inject({ method: 'POST', url: '/api/account-tokens/batch', payload: { ids: [1, 2, 3], action: 'delete' } });
-    expect(reply.json()).toMatchObject({ successIds: [2], failedItems: [{ id: 1 }, { id: 3 }] });
+    const reply = await tokenBatch(app, [1, 2, 3], 'delete');
+    expect(reply.json().outcomes).toMatchObject([{ id: 1, status: 'failed' }, { id: 2, status: 'updated' }, { id: 3, status: 'failed' }]);
     const { db, schema: s } = database;
     expect(await db.select().from(s.accountTokens).orderBy(s.accountTokens.id).all()).toMatchObject([{ id: 1 }, { id: 3 }]);
   });

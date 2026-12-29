@@ -9,12 +9,11 @@ import { useTaskScope } from '@/app/taskEvents';
 import type { WaitForTask } from '../../../../domain/commandResult';
 import { commandFailures } from '../management/resourceQueries';
 import type { EventQuery, AnnouncementQuery, RecordKind } from '../../../../../shared/adminDataContract.js';
-import type { RecordQuery } from '../../../../domain/operationsContracts';
 
 export { api };
 export const operationsDomains: DomainId[] = ['settings', 'sites', 'accounts', 'tokens', 'routes', 'models', 'downstreamKeys', 'oauth', 'checkin', 'events', 'announcements', 'usage'];
 export function useRuntimeSettings() { return useDomainResource(['settings'], (signal) => api.getOperationsSettings({ signal })); }
-export function useCheckinLogs(query: RecordQuery) { return useDomainResource(['checkin'], (signal) => api.getCheckinQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
+export function useCheckinLogs(query: Parameters<typeof api.listCheckinLogs>[0]) { return useDomainResource(['checkin'], (signal) => api.listCheckinLogs({ ...query, includeDetached: true }, { signal }), { resourceKey: JSON.stringify(query) }); }
 export function useEvents(query: EventQuery) { return useDomainResource(['events'], (signal) => api.getEventsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
 export function useAnnouncements(query: AnnouncementQuery) { return useDomainResource(['announcements'], (signal) => api.getAnnouncementsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
 

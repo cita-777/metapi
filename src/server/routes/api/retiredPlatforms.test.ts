@@ -7,7 +7,7 @@ let database: typeof import('../../db/index.js');
 let app: FastifyInstance;
 beforeAll(async () => {
   database = await migrateTestDb();
-  app = await createRouteApp((await import('./adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc, (await import('./checkin.js')).checkinRoutes);
+  app = await createRouteApp((await import('./adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
 });
 beforeEach(async () => {
   await database.db.delete(database.schema.events).run();
@@ -28,18 +28,17 @@ describe('平台写入和订阅宿主边界', () => {
       { accountId: 12, status: 'success', identitySnapshot: identity(12), createdAt: '2026-01-01 01:00:00' },
       { accountId: null, status: 'failed', identitySnapshot: identity(14), createdAt: '2026-01-01 02:00:00' },
     ]).run();
-    const legacy = '/api/checkin/logs?limit=1';
-    expect((await app.inject(legacy)).json()).toMatchObject([{
-      checkin_logs: { accountId: 12 }, accounts: { username: 'live' }, sites: { name: '保留站' },
-    }]);
-    expect((await app.inject(legacy + '&offset=1')).json()).toEqual([]);
-    expect((await app.inject(legacy + '&accountId=14')).json()).toEqual([]);
-    const list = '/api/checkin/logs?view=query&limit=1';
-    expect((await app.inject(list)).json()).toMatchObject({
-      total: 1, summary: { success: 1, failed: 0 }, items: [{ accountId: 12 }],
+    const list = '/api/checkin/logs?limit=1';
+    const first = await app.inject(list);
+    expect(first.json()).toMatchObject({
+      total: 1, summary: { success: 1, failed: 0 }, items: [{ accountId: 12, accountName: 'user-12', siteName: '保留站' }],
     });
+    expect(first.body).not.toMatch(/fixture|checkin_logs|accessToken|identitySnapshot|accounts|sites/);
+    expect((await app.inject(list + '&offset=1')).json()).toMatchObject({ total: 1, items: [] });
+    expect((await app.inject(list + '&accountId=14')).json()).toMatchObject({ total: 0, items: [] });
+    expect((await app.inject(list + '&view=query')).statusCode).toBe(400);
     expect((await app.inject(list + '&includeDetached=1')).json()).toMatchObject({
-      total: 2, summary: { success: 1, failed: 1 }, retryAccountIds: [],
+      total: 2, summary: { success: 1, failed: 1 }, retryTargets: [],
       items: [{ accountId: null, accountName: 'user-14', canRetry: false }],
     });
     expect((await app.inject(list + '&includeDetached=1&offset=1')).json()).toMatchObject({ items: [{ accountId: 12 }] });

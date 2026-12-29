@@ -85,8 +85,8 @@ function CheckinRow({
   const errorText = useErrorText();
   const lamp = checkinLamp(item.status);
   // 成功时灯和奖励已经说明结果，只写没有签到的原因。
-  const reason = lamp !== 'on' && item.message ? errorText(item.message) : '';
-  const reward = !!item.reward && item.status === 'success' && (
+  const reason = lamp !== 'on' ? errorText(item.message || item.outcomeLabel) : '';
+  const reward = (!!item.reward || item.balanceReward > 0) && item.status === 'success' && (
     <span className="shrink-0 text-sm font-semibold tabular-nums"><CheckinReward item={item} /></span>
   );
   return (
@@ -178,14 +178,13 @@ export default function CheckinPage() {
   if (view === 'all' && data) counted.current = { key: scopeKey, summary: data.summary };
   const counts = counted.current?.key === scopeKey ? counted.current.summary : undefined;
   const chosen = accounts.data?.accounts.find((item) => String(item.id) === account && checksIn(item));
-  const retryIds = data?.retryAccountIds ?? [];
+  const retryTargets = data?.retryTargets ?? [];
   const participants = accounts.data?.accounts.filter(checksIn) ?? [];
   // 每个连接只在最近的那条失败记录上重试。
-  const latestFailures = new Set<number>();
-  for (const id of retryIds) {
-    const row = data?.items.find((item) => item.accountId === id && item.status === 'failed');
-    if (row) latestFailures.add(row.id);
-  }
+  const latestFailures = new Set(retryTargets.map(target => target.logId));
+  const retryRecord = ({ id: logId, accountId, identityRevision }: CheckinItem) => {
+    if (accountId != null && identityRevision != null) checkin({ retryTargets: [{ logId, accountId, identityRevision }] });
+  };
   return (
     <div className="space-y-5">
       <PageHeading
@@ -200,14 +199,14 @@ export default function CheckinPage() {
                 </Link>
               </Button>
             )}
-            {retryIds.length > 0 && (
+            {retryTargets.length > 0 && (
               <Button
                 size="sm"
                 variant="secondary"
                 disabled={busy}
-                onClick={() => checkin(retryIds)}
+                onClick={() => checkin({ retryTargets })}
               >
-                {`重试失败项（${retryIds.length}）`}
+                {`重试失败项（${retryTargets.length}）`}
               </Button>
             )}
             {participants.length > 0 && (
@@ -307,7 +306,7 @@ export default function CheckinPage() {
         }
       >
         {(item) => {
-          const retryable = item.accountId != null && latestFailures.has(item.id) ? item.accountId : null;
+          const retryable = item.canRetry && item.status === 'failed' && latestFailures.has(item.id) ? item.accountId : null;
           return (
             <CheckinRow
               item={item}
@@ -316,7 +315,7 @@ export default function CheckinPage() {
               waiting={retryable !== null && checking.includes(retryable)}
               open={item.id === detail?.id}
               onOpen={() => drawer.open({ detail: item.id })}
-              onRetry={retryable === null ? undefined : () => checkin([retryable])}
+              onRetry={retryable === null ? undefined : () => retryRecord(item)}
             />
           );
         }}
@@ -326,13 +325,13 @@ export default function CheckinPage() {
           <CheckinDetail
             item={detail}
             name={identify(detail).name}
-            history={card.rows.find((cells) => cells[0]?.account.id === detail.accountId)}
+            history={card.rows.find((cells) => cells[0]?.account.id === detail.accountId && cells[0].account.identityRevision === detail.identityRevision)}
             onOpen={(item) => drawer.open({ detail: item.id })}
-            connected={accounts.data?.accounts.some((item) => item.id === detail.accountId) ?? false}
+            connected={accounts.data?.accounts.some((item) => item.id === detail.accountId && item.identityRevision === detail.identityRevision) ?? false}
             busy={busy}
             onRetry={() => {
               drawer.close();
-              if (detail.accountId != null) checkin([detail.accountId]);
+              retryRecord(detail);
             }}
             onClose={drawer.close}
           />

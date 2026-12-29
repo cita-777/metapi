@@ -24,7 +24,7 @@ export function useCheckinName(
     return (item) => {
       const account = item.accountId == null ? undefined : byId.get(item.accountId);
       const username = item.accountName?.trim() ?? '';
-      const known = account && resolveConnectionLabel(account);
+      const known = account && account.identityRevision === item.identityRevision && resolveConnectionLabel(account);
       const name = known
         ? known.translate ? t(known.label) : known.label
         : username || (item.accountId == null ? t('连接已移除') : `#${item.accountId}`);
@@ -39,21 +39,16 @@ export function checkinLamp(status: string): LampState {
   return status === 'failed' ? 'error' : 'off';
 }
 
-/** 只有成功的记录才有奖励。失败原因里的状态码等数字不能当成金额。 */
-function rewardOf(item: CheckinItem) {
-  return item.status === 'success' ? readCheckinLogReward(item) : { kind: null, amount: 0 };
-}
-
 /** 到账的余额。奖励是积分等其他单位，或还没有核实时为 0。 */
 export function balanceReward(item: CheckinItem): number {
-  const { kind, amount } = rewardOf(item);
-  return kind === 'balance' ? amount : 0;
+  return item.balanceReward;
 }
 
 export function CheckinReward({ item }: { item: CheckinItem }) {
-  const { kind, amount } = rewardOf(item);
+  if (item.balanceReward > 0) return <span className="whitespace-nowrap">+<Money value={item.balanceReward} /></span>;
+  const kind = item.rewardKind;
+  const amount = item.status === 'success' && kind && kind !== 'balance' ? readCheckinLogReward(item).amount : 0;
   if (amount <= 0) return item.reward ? <span translate="no" className="cb-faint font-normal">{item.reward}</span> : null;
-  if (kind === 'balance') return <span className="whitespace-nowrap">+<Money value={amount} /></span>;
   return (
     <span className="whitespace-nowrap">
       <span translate="no">+{amount.toLocaleString()}</span>
@@ -107,14 +102,14 @@ export function punchCard(
   for (const record of records) {
     const time = parseServerUtcDateTime(record.createdAt)?.getTime();
     if (record.accountId == null || time === undefined) continue;
-    const key = `${record.accountId}:${dayOf(time)}`;
+    const key = `${record.accountId}:${record.identityRevision}:${dayOf(time)}`;
     const cell = byCell.get(key);
     if (cell) cell.push(record);
     else byCell.set(key, [record]);
   }
   const rows = accounts.filter(checksIn).map((account) =>
     days.map((day, index) => {
-      const found = byCell.get(`${account.id}:${index}`) ?? [];
+      const found = byCell.get(`${account.id}:${account.identityRevision}:${index}`) ?? [];
       // 先签到成功、后来又重复执行时，仍然算已签到。
       const record = found.find((item) => item.status === 'success') ?? found[0];
       return { account, day, record, latest: found[0]?.id ?? 0, reward: found.reduce((sum, item) => sum + balanceReward(item), 0) };

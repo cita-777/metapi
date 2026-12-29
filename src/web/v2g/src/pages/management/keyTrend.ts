@@ -9,6 +9,8 @@ export interface TrendTotals {
   failed: number;
   tokens: number;
   cost: number;
+  unknownTokens: number;
+  unknownCost: number;
 }
 
 export interface TrendSlot extends LampItem, TrendTotals {
@@ -22,7 +24,7 @@ const DAY = 24 * HOUR;
 /** “全部”最多画这么多格，再长就把几天合成一格。 */
 const MAX_SLOTS = 60;
 
-const NONE: TrendTotals = { requests: 0, success: 0, failed: 0, tokens: 0, cost: 0 };
+const NONE: TrendTotals = { requests: 0, success: 0, failed: 0, tokens: 0, cost: 0, unknownTokens: 0, unknownCost: 0 };
 
 function add(sum: TrendTotals, bucket: DownstreamApiKeyTrendBucket): TrendTotals {
   return {
@@ -31,6 +33,8 @@ function add(sum: TrendTotals, bucket: DownstreamApiKeyTrendBucket): TrendTotals
     failed: sum.failed + bucket.failedRequests,
     tokens: sum.tokens + bucket.totalTokens,
     cost: sum.cost + bucket.totalCost,
+    unknownTokens: sum.unknownTokens + bucket.unknownTokensRequests,
+    unknownCost: sum.unknownCost + bucket.unknownCostRequests,
   };
 }
 
