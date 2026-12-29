@@ -25,7 +25,6 @@ const timeRange = { from: instant.optional(), to: instant.optional(), timezone: 
 const pagination = { limit: z.int().min(1).max(100).optional(), offset: count.optional() };
 const ordered = ({ from, to }) => !from || !to || Date.parse(from) < Date.parse(to);
 const orderError = { message: '开始时间必须早于结束时间', path: ['from'] };
-export const timeRangeSchema = z.strictObject(timeRange).refine(ordered, orderError);
 
 const accessType = z.enum(['account', 'oauth', 'unknown']);
 const terminationReason = z.enum(['completed', 'upstream_error', 'client_abort', 'timeout', 'unknown']);

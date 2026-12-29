@@ -46,7 +46,7 @@ export const listCheckinLogsQuerySchema = z.strictObject({
   return start.wholeSecondMs === end.wholeSecondMs ? start.fraction < end.fraction : start.wholeSecondMs < end.wholeSecondMs;
 }, { path: ['to'] });
 
-export const checkinLogSchema = z.strictObject({
+const checkinLogSchema = z.strictObject({
   id, accountId: id.nullable(), accountName: nullableText, siteId: id.nullable(), siteName: nullableText,
   identityRevision: id.nullable(), status, message: nullableText, reward: nullableText,
   presetId: nullableText, presetLabel: nullableText, outcomeLabel: z.string(),
