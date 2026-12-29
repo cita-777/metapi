@@ -185,6 +185,20 @@ describe('api proxy test timeout handling', () => {
     await expect(api.listAccounts()).rejects.toThrow();
   });
 
+  it('浏览器把 204 暴露为空流时确认 OAuth 删除，正文异常时仍不确认', async () => {
+    const browserResponse = (text: string) => {
+      const response = new Response(text);
+      Object.defineProperty(response, 'status', { value: 204 });
+      return response;
+    };
+    const fetchMock = vi.fn().mockResolvedValueOnce(browserResponse('')).mockResolvedValueOnce(browserResponse('unexpected'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.deleteOAuthConnection(7, 3)).resolves.toEqual({ status: 'deleted' });
+    await expect(api.deleteOAuthConnection(8, 4)).rejects.toThrow(ZOD_RESPONSE_ERROR_MESSAGE);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('only uses the OAuth site scope when explicitly restoring a provider site', async () => {
     const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({ status: 'active', id: 8 })));
     vi.stubGlobal('fetch', fetchMock);

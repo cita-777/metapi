@@ -58,19 +58,58 @@ describe('sites proxy settings', () => {
     expect(payload.globalWeight).toBe(1.5);
   });
 
-  it('历史地址含凭据时仍能读取列表和详情，不暴露认证信息或改写原记录', async () => {
+  it('新建和修改站点时保留手动签到页的导航参数、片段和末尾斜杠', async () => {
+    const externalCheckinUrl = 'https://panel.example/#/checkin';
+    const created = await app.inject({
+      method: 'POST', url: '/api/sites',
+      payload: { name: 'panel', url: 'https://panel.example', platform: 'new-api', externalCheckinUrl },
+    });
+    expect(created.statusCode).toBe(201);
+    expect((await detailOf(created)).externalCheckinUrl).toBe(externalCheckinUrl);
+
+    const edited = 'https://panel.example/?lang=zh-CN#/user/checkin/';
+    const patched = await app.inject({
+      method: 'PATCH', url: '/api/sites/' + created.json().id,
+      payload: { scope: 'ordinary', externalCheckinUrl: edited },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect((await detailOf(patched)).externalCheckinUrl).toBe(edited);
+    expect((await app.inject('/api/sites')).json()[0].externalCheckinUrl).toBe(edited);
+  });
+
+  it('已有站点的签到路由能从列表和详情原样读回，其他设置的变更不改写链接', async () => {
+    const externalCheckinUrl = 'https://panel.example/#/checkin';
+    const { id } = await db.insert(schema.sites).values({
+      name: 'legacy', url: 'https://panel.example', platform: 'new-api', externalCheckinUrl,
+    }).returning().get();
+    expect((await app.inject('/api/sites')).json()[0].externalCheckinUrl).toBe(externalCheckinUrl);
+    const response = await app.inject({ method: 'PATCH', url: '/api/sites/' + id, payload: { scope: 'ordinary', isPinned: true } });
+    expect(response.statusCode).toBe(200);
+    expect((await detailOf(response)).externalCheckinUrl).toBe(externalCheckinUrl);
+    expect((await db.select().from(schema.sites).get()).externalCheckinUrl).toBe(externalCheckinUrl);
+  });
+
+  it.each([
+    'https://relay.example.test/checkin#private',
+    'https://user:private@relay.example.test/#/checkin',
+    'https://relay.example.test/#/checkin?access_token=private',
+    'https://relay.example.test/checkin/sk-private',
+    'invalid-private',
+  ])('历史地址含凭据或格式异常时仍能读取列表和详情，不公开或改写原链接（%#）', async (externalCheckinUrl) => {
     const url = 'https://user:private@relay.example.test/panel?key=private';
     const { id } = await db.insert(schema.sites).values({
-      name: 'legacy', url, platform: 'new-api', externalCheckinUrl: 'https://relay.example.test/checkin#private',
+      name: 'legacy', url, platform: 'new-api', externalCheckinUrl,
     }).returning().get();
     await db.insert(schema.siteApiEndpoints).values({ siteId: id, url: 'https://relay.example.test/v1?token=private' }).run();
     for (const path of ['/api/sites', `/api/sites/${id}`]) {
       const response = await app.inject(path);
       expect(response.statusCode).toBe(200);
       expect(response.body).not.toContain('private');
-      expect(response.body).toContain('https://relay.example.test/panel');
+      expect(path === '/api/sites' ? response.json()[0] : response.json()).toMatchObject({
+        url: 'https://relay.example.test/panel', externalCheckinUrl: null,
+      });
     }
-    expect((await db.select().from(schema.sites).get()).url).toBe(url);
+    expect(await db.select().from(schema.sites).get()).toMatchObject({ url, externalCheckinUrl });
   });
 
   it('returns a conflict response when the same platform and url already exist', async () => {
@@ -297,6 +336,10 @@ describe('sites proxy settings', () => {
       { url: 'https://user:private@site.example.test' },
       { apiEndpoints: [{ url: 'https://api.example.test/?key=private' }] },
       { externalCheckinUrl: 'https://site.example.test/checkin#private' },
+      { externalCheckinUrl: 'https://user:private@site.example.test/#/checkin' },
+      { externalCheckinUrl: 'https://site.example.test/?token=private#/checkin' },
+      { externalCheckinUrl: 'https://site.example.test/#/checkin?code=private' },
+      { externalCheckinUrl: 'https://site.example.test/checkin/sk-private' },
       { apiKey: 'private' },
     ]) {
       const response = await app.inject({ method: 'POST', url: '/api/sites', payload: { ...payload, ...fields } });

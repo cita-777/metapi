@@ -86,6 +86,39 @@ describe('管理端站点、账号、订阅授权契约', () => {
     expect(adminAccountSchemas.listSites.query.safeParse({ view: 'legacy' }).success).toBe(false);
   });
 
+  it('手动签到页允许导航路由，主地址、检测和 API 地址仍不允许查询或片段', () => {
+    const { createSite, patchSite, getSite, listSites, detectSite } = adminAccountSchemas;
+    for (const link of [
+      'https://panel.example/#/checkin', 'https://panel.example/?tab=checkin',
+      'http://panel.example/#/user?tab=checkin', 'https://panel.example/#!/checkin?mode=basic',
+    ]) {
+      expect(createSite.body.safeParse({ name: 'new', url, externalCheckinUrl: link }).success).toBe(true);
+      expect(patchSite.body.safeParse({ scope: 'ordinary', externalCheckinUrl: link }).success).toBe(true);
+      expect(getSite.response.safeParse({ ...site, externalCheckinUrl: link }).success).toBe(true);
+      expect(listSites.response.safeParse([{ ...site, externalCheckinUrl: link }]).success).toBe(true);
+      expect(detectSite.body.safeParse({ url: link }).success).toBe(false);
+      for (const fields of [{ url: link }, { apiEndpoints: [{ url: link }] }]) {
+        expect(createSite.body.safeParse({ name: 'new', url, ...fields }).success).toBe(false);
+        expect(patchSite.body.safeParse({ scope: 'ordinary', ...fields }).success).toBe(false);
+      }
+    }
+  });
+
+  it('手动签到链接不接受凭据、授权回调和不透明片段，读写契约保持一致', () => {
+    for (const externalCheckinUrl of [
+      'https://user:pass@panel.example/#/checkin', 'https://panel.example/#private',
+      'https://panel.example/#access_token=private', 'https://panel.example/?api_key=private#/checkin',
+      'https://panel.example/#/checkin?%74oken=private', 'https://panel.example/#/checkin?tab=ok&code=private',
+      'https://panel.example/#/checkin?tab=Bearer%20private', 'https://panel.example/#/checkin/%73k-private',
+      'https://panel.example/checkin/sk-private', 'https://panel.example/#/checkin?tab=eyJabc.def.ghi',
+      'https://panel.example/#/checkin/access_token/private', 'https://sk-private.example/#/checkin',
+    ]) {
+      expect(adminAccountSchemas.createSite.body.safeParse({ name: 'new', url, externalCheckinUrl }).success).toBe(false);
+      expect(adminAccountSchemas.patchSite.body.safeParse({ scope: 'ordinary', externalCheckinUrl }).success).toBe(false);
+      expect(adminAccountSchemas.getSite.response.safeParse({ ...site, externalCheckinUrl }).success).toBe(false);
+    }
+  });
+
   it('写入前提必须是正整数，身份、授权材料和平台凭据只出现于约定位置', () => {
     for (const operation of ['replaceAccountSession', 'startOAuthRebind', 'deleteOAuthConnection'] as const) {
       const { body } = adminAccountSchemas[operation];

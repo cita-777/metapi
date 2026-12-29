@@ -1394,6 +1394,9 @@ export async function deleteAdminOauthConnection(accountId: number, body: { expe
   await deleteOauthConnection(accountId, expectedIdentityRevision);
 }
 
+/** 只在删除事务已提交后抛出，不能再让调用方重试删除。 */
+export class OauthDeletionSyncError extends Error {}
+
 export async function deleteOauthConnection(accountId: number, expectedIdentityRevision: number) {
   const account = await db.select().from(schema.accounts)
     .where(eq(schema.accounts.id, accountId))
@@ -1410,7 +1413,11 @@ export async function deleteOauthConnection(accountId: number, expectedIdentityR
     return ids;
   });
   restoredOauthRevisionByAccountId.delete(accountId);
-  await routeRefreshWorkflow.rebuildRoutesOnly({ deletedOwnerSourceIds: new Set(sourceIds) });
+  try {
+    await routeRefreshWorkflow.rebuildRoutesOnly({ deletedOwnerSourceIds: new Set(sourceIds) });
+  } catch {
+    throw new OauthDeletionSyncError('连接已删除，路由重建失败，请单独重建路由');
+  }
   return { success: true };
 }
 

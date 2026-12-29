@@ -21,6 +21,15 @@ export function parseBatchApiKeys(input: unknown): string[] {
 export function buildBatchApiKeyConnectionName(baseName: string | null | undefined, index: number, total: number): string {
   const normalized = baseName?.trim() ?? '';
   if (!normalized) return '';
-  if (total <= 1) return normalized;
-  return `${normalized} #${index + 1}`;
+  const suffix = total > 1 ? ` #${index + 1}` : '';
+  // displayName 的 120 个码点包含序号。按完整字素截取，避免切开组合表情。
+  let remaining = 120 - suffix.length;
+  if (normalized.length <= remaining) return normalized + suffix;
+  let prefix = '';
+  for (const { segment } of new Intl.Segmenter().segment(normalized)) {
+    remaining -= Array.from(segment).length;
+    if (remaining < 0) break;
+    prefix += segment;
+  }
+  return (prefix.trimEnd() + suffix).trimStart();
 }

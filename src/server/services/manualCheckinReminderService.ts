@@ -5,6 +5,7 @@ import { getLocalDayRangeUtc, toLocalDayKeyFromStoredUtc } from './localTimeServ
 import { sendNotification } from './notifyService.js';
 import { checkinVerificationKind } from './alertRules.js';
 import { getAdapter } from './platforms/index.js';
+import { publicCheckinUrl } from './managementResourceProjection.js';
 
 const reminderSettingKey = 'manual_checkin_last_reminder_date';
 const manualReasonPrefix = '人工签到：';
@@ -39,19 +40,6 @@ function isWaiting(row: CheckinCandidate, day: string): boolean {
   const health = extractRuntimeHealth(row.extraConfig);
   return health?.source === 'checkin' && isManualReason(health.reason)
     && toLocalDayKeyFromStoredUtc(health.checkedAt) === day;
-}
-
-function notificationUrl(value: string | null): string | null {
-  if (!value) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    url.username = '';
-    url.password = '';
-    return url.href;
-  } catch {
-    return null;
-  }
 }
 
 function singleLine(value: string): string {
@@ -115,7 +103,7 @@ function buildReminderBody(waiting: CheckinCandidate[]): string {
       const label = name && Buffer.byteLength(name) <= siteNameMaxBytes ? name : `站点 ID:${row.siteId}`;
       site = {
         heading: `- ${label}`,
-        url: notificationUrl(row.externalCheckinUrl) ?? notificationUrl(row.siteUrl),
+        url: publicCheckinUrl(row.externalCheckinUrl) ?? publicCheckinUrl(row.siteUrl),
         accounts: [],
       };
       bySite.set(row.siteId, site);
