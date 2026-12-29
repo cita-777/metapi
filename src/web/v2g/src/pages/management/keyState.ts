@@ -1,7 +1,8 @@
+import { keyFailures } from './keyActions';
 import type { ApiRequestOptions } from '../../../../api';
 import type { DomainId } from '@/app/domainResources';
 import { parseServerUtcDateTime } from '../../../../domain/displayFormat';
-import { api, BATCH_LIMIT, commandResult, failedItemsOf, type ManagementDownstreamKey } from './resourceQueries';
+import { api, BATCH_LIMIT, type ManagementDownstreamKey } from './resourceQueries';
 
 export const KEY_DOMAINS: DomainId[] = ['downstreamKeys', 'routes'];
 
@@ -25,8 +26,8 @@ export const keySwitch = {
   nameOf: ({ name }: ManagementDownstreamKey) => name,
   save: async (keys: readonly ManagementDownstreamKey[], on: boolean, options: ApiRequestOptions) => {
     const ids = keys.map(({ id }) => id);
-    const result = await api.batchDownstreamApiKeys({ ids, action: on ? 'enable' : 'disable' }, options);
-    return failedItemsOf(commandResult(result), ids);
+    const result = await api.downstreamKeys.batch({ ids, action: on ? 'enable' : 'disable' }, options);
+    return keyFailures(result);
   },
   atOnce: BATCH_LIMIT,
   stopOnError: true,

@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyRpc, editToken, tokenBatch, tokenTarget, syncResult } from '../../test-fixtures/keyRpc.js';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
@@ -80,7 +81,6 @@ beforeAll(async () => {
   typed = getAdapter('openrouter')!;
   app = await createRouteApp(
     (await import('../../trpc/index.js')).registerAdminRpc,
-    (await import('./accountTokens.js')).accountTokensRoutes,
     (await import('./adminHttp.js')).adminHttpRoutes,
   );
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
@@ -449,16 +449,18 @@ describe('OpenRouter', () => {
       .where(eq(database.schema.resourceIdentityOperations.operationKey, 'model-key:' + input.creationId)).get();
     expect(JSON.parse(operation.afterIdentity)).toMatchObject({ accountId: id, hash: 'example-id' });
     expect(JSON.stringify(operation).includes(modelKey) || JSON.stringify(operation).includes(management)).toBe(false);
-    const result = await post('/api/account-tokens/sync/' + id, {});
-    expect(result.json()).toMatchObject({ status: 'skipped', synced: false, reason: 'metadata_only' });
+    const result = await keyRpc(app, 'accountTokens.sync', { accountId: id, expectedIdentityRevision: 1 });
+    expect(result.json().result).toMatchObject({ status: 'skipped', reason: 'metadata_only' });
     const token = (await tokens())[0];
     expect(token.token === modelKey && token.enabled && token.isDefault).toBe(true);
-    const batch = await post('/api/account-tokens/sync-all', { wait: true });
-    expect(batch.json().summary).toMatchObject({ synced: 0, skipped: 1, failed: 0 });
+    const batch = await keyRpc(app, 'accountTokens.syncAll', {});
+    expect((await syncResult(batch.json().taskId)).results).toEqual([{ accountId: id, status: 'skipped', reason: 'metadata_only' }]);
     expect((await tokens())[0].token === modelKey).toBe(true);
     expect(calls.some((call) => call.includes('GET /keys'))).toBe(false);
-    for (const path of ['/api/accounts?refresh=true', '/api/account-tokens', '/api/account-tokens/' + token.id + '/value']) {
-      const response = await app.inject({ url: path });
+    const secret = await keyRpc(app, 'accountTokens.readSecret', await tokenTarget(token.id));
+    expect(secret.statusCode).toBe(422);
+    for (const response of [await app.inject({ url: '/api/accounts?refresh=true' }), await keyRpc(app, 'accountTokens.list', {}), secret]) {
+
       expect(response.body.includes(management) || response.body.includes(modelKey)).toBe(false);
     }
   });
@@ -487,19 +489,20 @@ describe('OpenRouter', () => {
   ] as const)('新建模型 Key 在验证前拒绝不支持的 %s=%s', async (field, value) => {
     const accountId = await finish(await create());
     calls.length = 0;
-    const response = await post('/api/account-tokens', { accountId, creationId: randomUUID(), [field]: value });
+    const response = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId, creationId: randomUUID(), [field]: value });
     expect(response.statusCode).toBe(400);
-    expect(response.json().message).toContain(field);
+    expect(response.json().data.code).toBe('BAD_REQUEST');
     expect(calls).toHaveLength(0);
     expect(await database.db.select().from(database.schema.resourceIdentityOperations).all()).toHaveLength(0);
     expect(await tokens()).toHaveLength(0);
   });
 
-  it.each([-1, ' -1 ', '  '])('新建模型 Key 接受无限制选项（expiredTime=%s），保留本地模型范围和美元限额', async (expiredTime) => {
+  it('新建模型 Key 省略面板限额，保留本地模型范围和美元限额', async () => {
     const accountId = await finish(await create());
-    const response = await post('/api/account-tokens', {
-      accountId, creationId: randomUUID(), limitUsd: 0.5, modelAllowlist: [model], source: 'manual',
-      unlimitedQuota: true, remainQuota: '', expiredTime, allowIps: ' ', modelLimitsEnabled: false, modelLimits: '', group: '',
+    const response = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1,
+      accountId, creationId: randomUUID(), limitUsd: 0.5, modelAllowlist: [model],
+      unlimitedQuota: true, modelLimitsEnabled: false,
+
     });
     expect(response.statusCode).toBe(200);
     expect(creationBody).toEqual({ name: 'metapi', limit: 0.5 });
@@ -544,7 +547,7 @@ describe('OpenRouter', () => {
     async function prepareSubmit({ creationId }: { creationId?: string } = { creationId: randomUUID() }) {
       if (entry === '新建连接') return (id = creationId) => create({ autoCreateModelKey: true, creationId: id });
       const accountId = await finish(await create());
-      return (id = creationId) => post('/api/account-tokens', { accountId, creationId: id });
+      return (id = creationId) => keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId, creationId: id });
     }
 
     it.each([undefined, 'invalid'])('缺少或误填 creationId（%s）时不验证、不登记、不创建', async (creationId) => {
@@ -556,7 +559,7 @@ describe('OpenRouter', () => {
       expect(calls).toEqual([]);
       expect(response.statusCode).toBe(400);
       if (entry === '新建连接') expect(response.json().code).toMatch(/INVALID_ACCOUNT|BAD_REQUEST/);
-      else expect(response.json().message).toMatch(/UUID.*creationId.*重试.*同一个值/);
+      else expect(response.json().data.code).toBe('BAD_REQUEST');
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
       expect(await tokens()).toHaveLength(0);
       expect(await db.select({ id: schema.accounts.id }).from(schema.accounts).all()).toHaveLength(entry === '新建连接' ? 0 : 1);
@@ -598,8 +601,8 @@ describe('OpenRouter', () => {
       await changeSite('禁用');
       calls.length = 0;
       const rejected = await submit();
-      expect(rejected.statusCode).toBe(entry === '新建连接' ? 409 : 400);
-      expect(rejected.json().message).toBe('站点已禁用，无法创建令牌');
+      expect(rejected.statusCode).toBe(entry === '新建连接' ? 409 : 422);
+      expect(rejected.json().message).toBe(entry === '新建连接' ? '站点已禁用，无法创建令牌' : '不支持的操作');
       expect(calls).toHaveLength(0);
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
       expect(await tokens()).toHaveLength(0);
@@ -617,7 +620,7 @@ describe('OpenRouter', () => {
       onVerify = () => changeSite(change);
       const rejected = await submit();
       expect(rejected.statusCode).toBe(409);
-      expect(rejected.json().message).toBe('验证期间站点已变更，请重新打开表单');
+      expect(rejected.json().message).toBe(entry === '新建连接' ? '验证期间站点已变更，请重新打开表单' : '连接身份或令牌已变更，请重新读取');
       expect(calls).toEqual(['management GET /key']);
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
       expect(await tokens()).toHaveLength(0);
@@ -670,7 +673,7 @@ describe('OpenRouter', () => {
       creationStatus = 201;
       const retried = await submit();
       if (entry === '新建连接') await finish(retried);
-      else expect(retried.json()).toMatchObject({ success: true, createdViaUpstream: true });
+      else expect(retried.json()).toMatchObject({ committed: true, local: 'saved' });
       expect((await submit()).json().message).toContain('已提交过本次操作');
       expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(2);
       expect(await tokens()).toHaveLength(1);
@@ -697,7 +700,7 @@ describe('OpenRouter', () => {
       site, adapter: typed, managementKey: management, account: await account(accountId), creationId, limitUsd: 0,
     })).rejects.toMatchObject({ outcome: 'not_created' });
     expect(calls.some((call) => call.endsWith('POST /keys'))).toBe(false);
-    expect((await post('/api/account-tokens', { accountId, creationId, limitUsd: 1 })).statusCode).toBe(200);
+    expect((await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId, creationId, limitUsd: 1 })).statusCode).toBe(200);
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
   });
 
@@ -727,18 +730,19 @@ describe('OpenRouter', () => {
       .toMatchObject({ status: 'inconclusive' });
     expect(await fetchModelPricingCatalog({ site, account: owner, modelName: model })).toBeNull();
     expect(calls).toEqual(['management GET /key', 'management GET /credits']);
-    const add = (body: Record<string, unknown>) => post('/api/account-tokens', { accountId, ...body });
-    expect((await add({ token: management })).statusCode).toBe(400);
+    const add = (body: Record<string, unknown>) => keyRpc(app, 'token' in body ? 'accountTokens.save' : 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId, ...body });
+    expect((await add({ token: management })).statusCode).toBe(422);
     expect((await add({ token: ' ' })).statusCode).toBe(400);
     expect((await add({ limitUsd: 0 })).statusCode).toBe(400);
     expect((await add({ remainQuota: 1 })).statusCode).toBe(400);
     const result = await add({ name: 'custom', creationId: randomUUID() });
-    expect(result.json()).toMatchObject({ success: true, createdViaUpstream: true });
+    expect(result.json()).toMatchObject({ committed: true, local: 'saved' });
     expect(creationBody).toEqual({ name: 'custom' });
     const id = result.json().id;
-    expect((await app.inject({ method: 'PUT', url: '/api/account-tokens/' + id, payload: { token: management } })).statusCode).toBe(400);
-    const removed = await app.inject({ method: 'DELETE', url: '/api/account-tokens/' + id });
-    expect(removed.json().message).toContain('仅移除本地');
+    expect((await editToken(app, id, { token: management })).statusCode).toBe(422);
+    const removed = await tokenBatch(app, [id], 'delete');
+    expect(removed.json().outcomes).toEqual([{ id, status: 'updated' }]);
+    expect(calls.some(call => call.includes('DELETE'))).toBe(false);
     expect((await account(accountId)).apiToken).toBeNull();
     expect((await add({ token: modelKey })).statusCode).toBe(200);
     expect((await account(accountId)).apiToken === modelKey).toBe(true);
@@ -751,7 +755,7 @@ describe('OpenRouter', () => {
     const initial = { autoCreateModelKey: true, creationId: randomUUID() };
     const accountId = await finish(await create(initial));
     const add = { accountId, creationId: randomUUID() };
-    expect((await post('/api/account-tokens', add)).statusCode).toBe(200);
+    expect((await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, ...add })).statusCode).toBe(200);
     const { db, schema } = database;
     const readOperations = () => db.select().from(schema.resourceIdentityOperations)
       .orderBy(schema.resourceIdentityOperations.operationKey).all();
@@ -768,7 +772,7 @@ describe('OpenRouter', () => {
     await importBackup(JSON.parse(JSON.stringify(backup)));
     expect(await readOperations()).toEqual(before);
     expect((await create(initial)).statusCode).toBe(409);
-    expect((await post('/api/account-tokens', add)).statusCode).toBe(400);
+    expect((await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, ...add })).statusCode).toBe(409);
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(2);
   });
 
@@ -783,7 +787,7 @@ describe('OpenRouter', () => {
     const release = Promise.withResolvers<void>();
     onCreate = () => { entered.resolve(); return release.promise; };
     const request = accountId === null ? create({ autoCreateModelKey: true })
-      : post('/api/account-tokens', { accountId, creationId: randomUUID(), isDefault: true });
+      : keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId, creationId: randomUUID(), isDefault: true });
     const response = request.then((result) => result);
     const operations = () => db.select().from(schema.resourceIdentityOperations).all();
     const snapshot = async () => JSON.stringify({
@@ -818,7 +822,8 @@ describe('OpenRouter', () => {
       expect((await tokens()).filter((row) => row.token === modelKey && row.isDefault).length).toBe(1);
       expect(JSON.parse((await operations())[0].result)).toEqual({ committed: true, tokenId: result.json().id });
     } else {
-      expect(result.statusCode).toBe(accountId === null ? 409 : 400);
+      expect(result.statusCode).toBe(accountId === null ? 409 : 200);
+      if (accountId !== null) expect(result.json()).toMatchObject({ committed: true, id: null, local: 'unconfirmed' });
       expect(result.json().message).toContain('OpenRouter 已创建模型 Key「metapi」');
       expect(result.json().message).toContain('核对并移除');
       expect(await snapshot() === restored).toBe(true);
@@ -841,7 +846,7 @@ describe('OpenRouter', () => {
     const fresh = rows.find((row) => row.token === otherModelKey);
     expect(fresh?.accountIdentityRevision).toBe(2);
     expect(fresh?.isDefault).toBe(true);
-    expect((await app.inject({ method: 'DELETE', url: '/api/account-tokens/' + fresh.id })).statusCode).toBe(200);
+    expect((await tokenBatch(app, [fresh.id], 'delete')).statusCode).toBe(200);
     expect((await account(id)).apiToken).toBeNull();
   });
 
@@ -963,7 +968,7 @@ describe('OpenRouter', () => {
       return [{ name: 'example', key: otherModelKey, enabled: true }];
     });
     try {
-      const response = await post('/api/account-tokens/' + token.id + '/reassign', {
+      const response = await keyRpc(app, 'accountTokens.reassign', { id: token.id,
         accountId: target.id, token: otherModelKey, expectedRevision: token.revision,
         targetIdentityRevision: target.identityRevision, operationKey: randomUUID(),
       });
@@ -986,7 +991,7 @@ describe('OpenRouter', () => {
     expect(snapshot.json().accounts).toMatchObject([{ id: accountId, identityRevision: 1 }]);
     const creationId = randomUUID();
     calls.length = 0;
-    const submit = (expectedIdentityRevision: number) => post('/api/account-tokens', { accountId, creationId, expectedIdentityRevision });
+    const submit = (expectedIdentityRevision: number) => keyRpc(app, 'accountTokens.createUpstream', { accountId, creationId, expectedIdentityRevision });
     expect((await submit(2)).statusCode).toBe(409);
     expect(calls).toEqual([]);
     expect(await database.db.select().from(database.schema.resourceIdentityOperations).all()).toHaveLength(0);
@@ -998,9 +1003,9 @@ describe('OpenRouter', () => {
     const { db, schema } = database;
     await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, accountId)).run();
     calls.length = 0;
-    const response = await post('/api/account-tokens', { accountId, token: modelKey, expectedIdentityRevision: 1 });
+    const response = await keyRpc(app, 'accountTokens.save', { accountId, token: modelKey, expectedIdentityRevision: 1 });
     expect(response.statusCode).toBe(409);
-    expect(response.json().message).toBe('连接身份已变更，请重新读取并验证');
+    expect(response.json().data.reason).toBe('conflict');
     expect(calls).toEqual([]);
     expect(await tokens()).toHaveLength(0);
   });
@@ -1012,9 +1017,9 @@ describe('OpenRouter', () => {
     onVerify = async () => {
       await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, accountId)).run();
     };
-    const response = await post('/api/account-tokens', { accountId, token: modelKey, expectedIdentityRevision: 1 });
+    const response = await keyRpc(app, 'accountTokens.save', { accountId, token: modelKey, expectedIdentityRevision: 1 });
     expect(response.statusCode).toBe(409);
-    expect(response.json().message).toContain('身份已变更');
+    expect(response.json().data.reason).toBe('conflict');
     expect(calls).toEqual(['model GET /key']);
     expect(await tokens()).toHaveLength(0);
     expect((await account(accountId)).apiToken).toBeFalsy();
@@ -1033,8 +1038,8 @@ describe('OpenRouter', () => {
       };
       const token = { token: otherModelKey, isDefault: true };
       const write = () => {
-        if (action === '粘贴') return post('/api/account-tokens', { accountId, ...token });
-        if (action === '替换') return app.inject({ method: 'PUT', url: '/api/account-tokens/' + rows[0].id, payload: token });
+        if (action === '粘贴') return keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1, accountId, ...token });
+        if (action === '替换') return editToken(app, rows[0].id, token);
         if (action === '换绑普通连接') return post('/api/trpc/accounts.changeIdentity', { id: accountId,
           siteId: 1, credentialMode: 'apikey', accessToken: otherModelKey, expectedRevision: 1, operationKey: randomUUID(),
         });
@@ -1047,7 +1052,8 @@ describe('OpenRouter', () => {
       const response = await write();
       expect(changed).toBe(true);
       expect(response.statusCode).toBe(409);
-      expect(response.json().error?.message ?? response.json().message).toContain('验证期间站点已变更');
+      if (action === '粘贴' || action === '替换') expect(response.json().data.reason).toBe('conflict');
+      else expect(response.json().error?.message ?? response.json().message).toContain('验证期间站点已变更');
       const owner = await account(accountId);
       expect(owner.identityRevision).toBe(1);
       expect(owner.apiToken === modelKey).toBe(true);
@@ -1057,7 +1063,7 @@ describe('OpenRouter', () => {
 
   it('编辑连接选中停用的模型 Key 时明确拒绝，并回滚连接和默认项', async () => {
     const id = await finish(await create({ apiToken: modelKey }));
-    expect((await post('/api/account-tokens', { accountId: id, token: otherModelKey, enabled: false })).statusCode).toBe(200);
+    expect((await keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1, accountId: id, token: otherModelKey, enabled: false })).statusCode).toBe(200);
     const snapshot = async () => JSON.stringify([await account(id), await tokens()]);
     const before = await snapshot();
     const result = await app.inject({ method: 'POST', url: '/api/trpc/accounts.edit',
@@ -1078,10 +1084,9 @@ describe('OpenRouter', () => {
 
   it('地址未变时依次粘贴、替换和编辑模型 Key，同步更新默认项', async () => {
     const accountId = await finish(await create());
-    const added = await post('/api/account-tokens', { accountId, token: modelKey });
+    const added = await keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1, accountId, token: modelKey });
     expect(added.statusCode).toBe(200);
-    const replaced = await app.inject({ method: 'PUT', url: '/api/account-tokens/' + added.json().id,
-      payload: { token: otherModelKey, expectedRevision: added.json().revision } });
+    const replaced = await editToken(app, added.json().id, { token: otherModelKey });
     expect(replaced.statusCode).toBe(200);
     expect((await account(accountId)).apiToken === otherModelKey).toBe(true);
     expect((await tokens()).some((row) => row.isDefault && row.token === otherModelKey)).toBe(true);
@@ -1091,9 +1096,11 @@ describe('OpenRouter', () => {
     expect((await tokens()).filter((row) => row.isDefault).map((row) => row.token === modelKey)).toEqual([true]);
   });
 
-  it('粘贴未传代次时兼容旧客户端，保留默认项、启用状态和模型范围', async () => {
+  it('粘贴必须传连接代次，保留默认项、启用状态和模型范围', async () => {
     const accountId = await finish(await create());
-    const add = (payload: Record<string, unknown>) => post('/api/account-tokens', { accountId, ...payload });
+    expect((await keyRpc(app, 'accountTokens.save', { accountId, token: modelKey })).statusCode).toBe(400);
+    expect(await tokens()).toHaveLength(0);
+    const add = (payload: Record<string, unknown>) => keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1, accountId, ...payload });
     expect((await add({ token: modelKey })).statusCode).toBe(200);
     const response = await add({ name: '备用', token: otherModelKey, enabled: false, modelAllowlist: [model] });
     expect(response.statusCode).toBe(200);
@@ -1107,13 +1114,15 @@ describe('OpenRouter', () => {
 
   it('已创建但刷新异常时回执可提示用户单独刷新，不附带内部错误', async () => {
     const accountId = await finish(await create());
-    const workflow = await import('../../services/accountMutationWorkflow.js');
-    const refresh = vi.spyOn(workflow, 'refreshAccountCoverageBatch').mockRejectedValueOnce(new Error('internal detail'));
+    const workflow = await import('../../services/modelService.js');
+    const refresh = vi.spyOn(workflow, 'refreshModelsForAccount').mockRejectedValueOnce(new Error('internal detail'));
+
     try {
-      const result = await post('/api/account-tokens', { accountId, creationId: randomUUID() });
+      const result = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId, creationId: randomUUID() });
       expect(result.json()).toMatchObject({
-        committed: true, success: true, createdViaUpstream: true,
-        coverageRefresh: { refresh: [{ accountId, status: 'failed', errorMessage: expect.stringContaining('已保存') }] },
+        committed: true, local: 'saved',
+        coverage: { refresh: [{ accountId, status: 'failed' }] },
+
       });
       expect(result.body.includes('internal detail')).toBe(false);
       expect(await tokens()).toHaveLength(1);
@@ -1124,9 +1133,10 @@ describe('OpenRouter', () => {
 
   it('不同表单并发为同一管理 Key 新建时也只提交一次', async () => {
     const accountId = await finish(await create());
-    const add = () => post('/api/account-tokens', { accountId, creationId: randomUUID() });
+    const add = () => keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId, creationId: randomUUID() });
     const responses = await Promise.all([add(), add()]);
-    expect(responses.map((entry) => entry.statusCode).sort()).toEqual([200, 400]);
+    expect(responses.map((entry) => entry.statusCode).sort()).toEqual([200, 409]);
+    expect(responses.find(entry => entry.statusCode === 409)?.json().data.reason).toBe('unconfirmed');
     expect(calls.filter((item) => item.includes('POST'))).toHaveLength(1);
     expect(await tokens()).toHaveLength(1);
   });
@@ -1136,7 +1146,7 @@ describe('OpenRouter', () => {
       const { db, schema } = database;
       const accountId = await finish(await create());
       const creationId = randomUUID();
-      const submit = (id: number) => post('/api/account-tokens', { accountId: id, creationId });
+      const submit = (id: number, expectedIdentityRevision = 1) => keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision, accountId: id, creationId });
       const target = eq(schema.accounts.id, accountId);
       calls.length = 0;
       onVerify = async () => {
@@ -1155,13 +1165,18 @@ describe('OpenRouter', () => {
       const rejected = await submit(accountId);
       expect(calls).toEqual(['management GET /key']);
       expect(rejected.statusCode).toBe(409);
-      expect(rejected.json().message).toContain('身份已变更');
+      expect(rejected.json().data.reason).toBe('conflict');
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toHaveLength(0);
       expect(await tokens()).toHaveLength(0);
       onVerify = undefined;
       if (change === '改绑站点') await db.update(schema.accounts).set({ siteId: 1 }).where(target).run();
       const retryId = change === '删除连接' ? await finish(await create()) : accountId;
-      expect((await submit(retryId)).json().committed).toBe(true);
+      const { identityRevision } = await account(retryId);
+      if (identityRevision !== 1) {
+        expect((await submit(retryId)).statusCode).toBe(409);
+        expect(calls).toEqual(['management GET /key']);
+      }
+      expect((await submit(retryId, identityRevision)).json().committed).toBe(true);
       expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
       expect(await tokens()).toHaveLength(1);
     },
@@ -1172,13 +1187,13 @@ describe('OpenRouter', () => {
     const { db, schema } = database;
     onCreate = async () => { await db.update(schema.accounts).set({ identityRevision: 2 }).where(eq(schema.accounts.id, accountId)).run(); };
     const input = { accountId, name: 'example', creationId: randomUUID() };
-    const result = await post('/api/account-tokens', input);
+    const result = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, ...input });
     expect(result.json().message).toContain('已创建模型 Key「example」');
     expect(result.json().message).toContain('请到 OpenRouter 核对并移除');
     const operation = await db.select().from(schema.resourceIdentityOperations).get();
     expect(JSON.parse(operation.result).submitted).toBe(true);
     expect(result.body.includes(modelKey)).toBe(false);
-    expect((await post('/api/account-tokens', input)).json().message).toContain('已提交过本次操作');
+    expect((await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, ...input })).json().data.reason).toBe('conflict');
     expect(calls.filter((call) => call.endsWith('POST /keys'))).toHaveLength(1);
     expect(await tokens()).toHaveLength(0);
   });

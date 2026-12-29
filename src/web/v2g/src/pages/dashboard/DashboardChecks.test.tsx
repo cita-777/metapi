@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { keyError } from '@/testing/keyRpc';
 import { rpc } from '@/testing/routeRpc';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { Route, Routes } from 'react-router-dom';
@@ -15,7 +16,7 @@ import LogsPage from '../LogsPage';
 setupPageTests();
 
 const logs = 'POST /api/trpc/usage.page';
-const keys = 'GET /api/downstream-keys';
+const keys = 'GET /api/trpc/downstreamKeys.list';
 const routes = 'GET /api/trpc/routes.list';
 const empty = listUsageLogs([], {});
 const failed = (message: string) => reply(503, { message });
@@ -40,21 +41,21 @@ beforeEach(() => {
     'GET /api/trpc/dashboard.resources': { totalModels: 1, siteModelCounts: {}, totalRoutes: 1, readyRoutes: 1, hasCalls: true },
     'GET /api/accounts': { accounts: [account(), account({ id: 2, oauthProvider: 'codex' })] },
     'GET /api/sites': [site()],
-    [keys]: { success: true, items: [] },
+    [keys]: [],
     [logs]: empty,
   });
 });
 
 it('用完 1 次的密钥只给出一个提高到 2 次的选项，提交相同的整数', async () => {
   server.on({
-    [keys]: { success: true, items: [downstreamKey({ maxRequests: 1, usedRequests: 1 })] },
-    'PUT /api/downstream-keys/1': { success: true },
+    [keys]: [downstreamKey({ maxRequests: 1, usedRequests: 1 })],
+    'POST /api/trpc/downstreamKeys.edit': downstreamKey({ id: 1 }),
   });
   renderPage(<DashboardPage />);
   const list = await card('需要处理');
   fireEvent.click(await list.findByRole('button', { name: '提高次数' }));
   fireEvent.click(await screen.findByRole('menuitem', { name: '提高到 2 次' }));
-  await vi.waitFor(() => expect(server.requests('PUT /api/downstream-keys/1')[0]?.body).toEqual({ maxRequests: 2 }));
+  await vi.waitFor(() => expect(server.requests('POST /api/trpc/downstreamKeys.edit')[0]?.body).toEqual({ id: 1, patch: { maxRequests: 2 } }));
 });
 
 it('插座弹层里的链接正好落在连线上时，只打开链接指定的路由', async () => {
@@ -211,14 +212,14 @@ it('检测成功后概况读取失败，保留错误和重试，允许再次检�
 it('提高密钥次数后核对失败，等概况也读完才结束忙碌，重读时不再锁住按钮', async () => {
   const item = downstreamKey({ maxRequests: 1, usedRequests: 1 });
   server.on({
-    [keys]: { success: true, items: [item] },
-    'PUT /api/downstream-keys/1': { success: true },
+    [keys]: [item],
+    'POST /api/trpc/downstreamKeys.edit': downstreamKey({ id: 1 }),
   });
   renderPage(<DashboardPage />);
   const list = await card('需要处理');
   fireEvent.click(await list.findByRole('button', { name: '提高次数' }));
   const refresh = deferred<Response>();
-  server.on({ [keys]: failed('密钥没有更新'), 'GET /api/accounts': () => refresh.promise });
+  server.on({ [keys]: keyError(502, '密钥没有更新'), 'GET /api/accounts': () => refresh.promise });
   fireEvent.click(await screen.findByRole('menuitem', { name: '提高到 2 次' }));
   const alert = await list.findByRole('alert');
   expect(alert.textContent).toContain('密钥没有更新');
@@ -230,13 +231,13 @@ it('提高密钥次数后核对失败，等概况也读完才结束忙碌，重�
   server.on({ [keys]: () => retry.promise });
   fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
   expect(action).toHaveProperty('disabled', false);
-  await act(async () => retry.resolve(failed('密钥仍未更新')));
+  await act(async () => retry.resolve(keyError(502, '密钥仍未更新')));
   expect((await list.findByRole('alert')).textContent).toContain('密钥仍未更新');
 });
 
 it('密钥和失败记录都没有读到时不报平稳，一次重试只重读这两项', async () => {
   server.on({
-    [keys]: failed('密钥暂时不可用'),
+    [keys]: keyError(502, '密钥暂时不可用'),
     [logs]: ({ query }: ServedRequest) => query.has('status') ? failed('失败记录暂时不可用') : empty,
   });
   renderPage(<DashboardPage />);
@@ -250,7 +251,7 @@ it('密钥和失败记录都没有读到时不报平稳，一次重试只重读�
   expect(within(pi).getByText('1 条路由可用')).toBeTruthy();
   expect(within(pi).queryByText(/畅通/)).toBeNull();
 
-  server.on({ [keys]: { success: true, items: [] }, [logs]: empty });
+  server.on({ [keys]: [], [logs]: empty });
   fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
   expect(await screen.findByText('运行平稳')).toBeTruthy();
   fireEvent.click(pi);
@@ -301,7 +302,7 @@ it.each(['账号', '站点'])('路由和通道都启用但所属%s已停用时�
 });
 
 it('单独看 OAuth 只依赖本渠道的最近调用，切换时保留总机，失败后清掉旧记录并允许重试', async () => {
-  server.on({ [keys]: failed('密钥暂时不可用'), [logs]: listUsageLogs([usageLog('Normal', 0)], {}) });
+  server.on({ [keys]: keyError(502, '密钥暂时不可用'), [logs]: listUsageLogs([usageLog('Normal', 0)], {}) });
   renderPage(<DashboardPage />);
   const board = await card('总机');
   expect(await board.findByText('最近 1 次请求')).toBeTruthy();

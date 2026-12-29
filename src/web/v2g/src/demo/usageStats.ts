@@ -137,14 +137,9 @@ export function demoKeys(logs: readonly InsightLog[], clock: DemoClock): Managem
   ];
 }
 
-export const downstreamKeyValue = (key: ManagementDownstreamKey) => ({ success: true, key: placeholderKey(key.id) });
+export const downstreamKeyValue = (key: ManagementDownstreamKey) => ({ id: key.id, value: placeholderKey(key.id) });
 
 type KeyRange = DownstreamApiKeyTrendResponse['range'];
-const rangeOf = (params: URLSearchParams): KeyRange => {
-  const range = params.get('range');
-  return range === '7d' || range === 'all' ? range : '24h';
-};
-
 function rowsIn(logs: readonly InsightLog[], keyId: number, range: KeyRange, now: number) {
   const since = range === 'all' ? -Infinity : now - (range === '7d' ? 7 : 1) * DAY;
   return logs.filter((row) => row.downstreamApiKeyId === keyId && timeOf(row) >= since);
@@ -153,14 +148,11 @@ function rowsIn(logs: readonly InsightLog[], keyId: number, range: KeyRange, now
 function keyUsage(rows: readonly InsightLog[]) {
   const { calls, success, tokens, spend } = totalsOf(rows);
   return {
+    unknownTokensRequests: rows.filter(row => row.totalTokens == null).length,
+    unknownCostRequests: rows.filter(row => row.estimatedCost == null).length,
     totalRequests: calls, successRequests: success, failedRequests: calls - success,
     successRate: percent(success, calls), totalTokens: tokens, totalCost: micro(spend),
   };
-}
-
-export function keyOverview(key: ManagementDownstreamKey, logs: readonly InsightLog[], now: number) {
-  const usage = (range: KeyRange) => keyUsage(rowsIn(logs, key.id, range, now));
-  return { success: true, item: key, usage: { last24h: usage('24h'), last7d: usage('7d'), all: usage('all') } };
 }
 
 function clockFor(timezone: string | null, clock: DemoClock): DemoClock {
@@ -176,14 +168,13 @@ function clockFor(timezone: string | null, clock: DemoClock): DemoClock {
 export function keyTrend(
   key: ManagementDownstreamKey,
   logs: readonly InsightLog[],
-  params: URLSearchParams,
+  range: KeyRange, timeZone: string | undefined,
   clock: DemoClock,
 ): DownstreamApiKeyTrendResponse {
-  const range = rangeOf(params);
-  const zoned = clockFor(params.get('timeZone'), clock);
+  const zoned = clockFor(timeZone ?? null, clock);
   const startOf = range === 'all' ? zoned.startOfDay : zoned.startOfHour;
   return {
-    success: true, range, item: { id: key.id, name: key.name },
+    id: key.id, range, usageUnavailable: false,
     bucketSeconds: range === 'all' ? 86_400 : 3600, timeZone: zoned.timezone,
     buckets: [...groupBy(rowsIn(logs, key.id, range, clock.now), (row) => startOf(timeOf(row)))]
       .sort(([left], [right]) => left - right)
@@ -192,29 +183,10 @@ export function keyTrend(
 }
 
 export function keySummary(
-  keys: readonly ManagementDownstreamKey[],
-  logs: readonly InsightLog[],
-  params: URLSearchParams,
-  now: number,
+  keys: readonly ManagementDownstreamKey[], logs: readonly InsightLog[], range: KeyRange, now: number,
 ) {
-  const range = rangeOf(params);
-  const requested = params.get('status');
-  const status = requested === 'enabled' || requested === 'disabled' ? requested : 'all';
-  const search = params.get('search')?.trim() ?? '';
-  const items = keys.filter((key) =>
-    (status === 'all' || key.enabled === (status === 'enabled')) &&
-    (!search || `${key.name} ${key.description ?? ''}`.toLowerCase().includes(search.toLowerCase())),
-  ).sort((left, right) => right.id - left.id);
   return {
-    success: true, range, status, search,
-    items: items.map((key) => {
-      const rows = rowsIn(logs, key.id, range, now);
-      return { ...key, rangeUsage: {
-        ...keyUsage(rows),
-        unknownTokensRequests: rows.filter((row) => row.totalTokens == null).length,
-        unknownCostRequests: rows.filter((row) => row.estimatedCost == null).length,
-        usageUnavailable: false,
-      } };
-    }),
+    range,
+    items: keys.map(({ id }) => ({ id, rangeUsage: { ...keyUsage(rowsIn(logs, id, range, now)), usageUnavailable: false } })),
   };
 }

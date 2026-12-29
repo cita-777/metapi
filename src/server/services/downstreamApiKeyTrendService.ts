@@ -17,6 +17,8 @@ export type DownstreamKeyTrendBucket = {
   successRate: number | null;
   totalTokens: number;
   totalCost: number;
+  unknownTokensRequests: number;
+  unknownCostRequests: number;
 };
 
 type DownstreamTrendLogRow = {
@@ -34,6 +36,8 @@ type DownstreamTrendBucketAccumulator = {
   failedRequests: number;
   totalTokens: number;
   totalCost: number;
+  unknownTokensRequests: number;
+  unknownCostRequests: number;
 };
 
 type TimeZoneDateTimeParts = {
@@ -194,12 +198,14 @@ function accumulateTrendRows(
       successRequests: 0,
       failedRequests: 0,
       totalTokens: 0,
-      totalCost: 0,
+      totalCost: 0, unknownTokensRequests: 0, unknownCostRequests: 0,
     };
     const isSuccess = (row.status || '').trim().toLowerCase() === 'success';
     bucket.totalRequests += 1;
     bucket.successRequests += isSuccess ? 1 : 0;
     bucket.failedRequests += isSuccess ? 0 : 1;
+    if (row.totalTokens == null) bucket.unknownTokensRequests++;
+    if (row.totalCost == null) bucket.unknownCostRequests++;
     bucket.totalTokens += row.totalTokens || 0;
     bucket.totalCost += row.totalCost || 0;
     accumulator.set(startUtc, bucket);
@@ -216,6 +222,7 @@ function finalizeTrendBuckets(accumulator: Map<string, DownstreamTrendBucketAccu
       failedRequests: bucket.failedRequests,
       successRate: bucket.totalRequests > 0 ? Math.round((bucket.successRequests / bucket.totalRequests) * 1000) / 10 : null,
       totalTokens: bucket.totalTokens,
+      unknownTokensRequests: bucket.unknownTokensRequests, unknownCostRequests: bucket.unknownCostRequests,
       totalCost: Math.round(bucket.totalCost * 1_000_000) / 1_000_000,
     }));
 }
@@ -292,6 +299,8 @@ async function readWindowedTrendBuckets(
     totalRequests: sql<number>`count(*)`,
     successRequests: sql<number>`coalesce(sum(case when ${schema.proxyLogs.status} = 'success' then 1 else 0 end), 0)`,
     failedRequests: sql<number>`coalesce(sum(case when ${schema.proxyLogs.status} = 'success' then 0 else 1 end), 0)`,
+    unknownTokensRequests: sql<number>`count(*) - count(${schema.proxyLogs.totalTokens})`,
+    unknownCostRequests: sql<number>`count(*) - count(${schema.proxyLogs.estimatedCost})`,
     totalTokens: sql<number>`coalesce(sum(coalesce(${schema.proxyLogs.totalTokens}, 0)), 0)`,
     totalCost: sql<number>`coalesce(sum(coalesce(${schema.proxyLogs.estimatedCost}, 0)), 0)`,
   })
@@ -311,6 +320,7 @@ async function readWindowedTrendBuckets(
       successRequests,
       failedRequests: Number(row.failedRequests || 0),
       successRate: totalRequests > 0 ? Math.round((successRequests / totalRequests) * 1000) / 10 : null,
+      unknownTokensRequests: Number(row.unknownTokensRequests), unknownCostRequests: Number(row.unknownCostRequests),
       totalTokens: Number(row.totalTokens || 0),
       totalCost: Math.round(Number(row.totalCost || 0) * 1_000_000) / 1_000_000,
     };

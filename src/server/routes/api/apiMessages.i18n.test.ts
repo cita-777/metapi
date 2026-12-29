@@ -132,7 +132,12 @@ type CollectedMessage = {
 
 function collectApiResponseMessages(): CollectedMessage[] {
   const collected: CollectedMessage[] = [];
-  for (const fullPath of walkApiRouteFiles(apiRoot)) {
+  // 管理端迁到 tRPC 后，HTTP 响应体里的文案改由领域服务生成。
+  const services = resolve(apiRoot, '../../services');
+  const diagnostics = walkApiRouteFiles(services).filter((path) =>
+    /new (?:ResourceIdentityError|OpenRouterKeyRefreshError|KeyAdminError)\(/.test(readFileSync(path, 'utf8')));
+  const routes = [...walkApiRouteFiles(apiRoot), ...walkApiRouteFiles(resolve(apiRoot, '../../trpc'))];
+  for (const fullPath of [...routes, ...diagnostics]) {
     const relFile = relative(repositoryRoot, fullPath).replaceAll('\\', '/');
     const sourceFile = ts.createSourceFile(
       fullPath,
@@ -172,7 +177,19 @@ function collectApiResponseMessages(): CollectedMessage[] {
 
     const visit = (node: ts.Node) => {
       if (!isInsideLoggerOrConsoleCall(node, sourceFile)) {
-        if (ts.isPropertyAssignment(node)) {
+        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.arguments) {
+          const name = node.expression.text;
+          if (name === 'AdminDiagnostic') record(extractStringsFromExpression(node.arguments[0], bindings), 'error');
+          if (['ResourceIdentityError', 'OpenRouterKeyRefreshError'].includes(name)) {
+            record(extractStringsFromExpression(node.arguments[1], bindings), 'error');
+          }
+        } else if (relFile === 'src/server/services/keyAdminAccess.ts' && ts.isArrayLiteralExpression(node)
+          && node.elements.length === 2 && ts.isNumericLiteral(node.elements[0])) {
+          record(extractStringsFromExpression(node.elements[1], bindings), 'error');
+        } else if (relFile === 'src/server/services/downstreamApiKeyAdminService.ts' && ts.isReturnStatement(node)
+          && node.expression && ts.isTemplateExpression(node.expression)) {
+          record(extractStringsFromExpression(node.expression, bindings), 'error');
+        } else if (ts.isPropertyAssignment(node)) {
           const propName = ts.isIdentifier(node.name)
             ? node.name.text
             : ts.isStringLiteralLike(node.name) ? node.name.text : undefined;
@@ -209,7 +226,7 @@ describe('管理接口响应文案中文化与 V2g 词条覆盖', () => {
     Object.keys({ ...sharedMessages, ...messages, ...serverTranslations }).map((key) => normalize(key)),
   );
 
-  it('src/server/routes/api 响应里的 message 与 error 字面量必须包含中文（允许清单除外）', () => {
+  it('管理接口的响应与领域错误文案必须包含中文（允许清单除外）', () => {
     expect(apiMessages.length).toBeGreaterThan(150);
 
     const nonChinese: string[] = [];
@@ -228,7 +245,7 @@ describe('管理接口响应文案中文化与 V2g 词条覆盖', () => {
     expect([...seenAllowed].sort()).toEqual(Object.keys(ALLOWED_ENGLISH_API_MESSAGES).sort());
   });
 
-  it('src/server/routes/api 响应里的中文提示都在 V2g 词条中有英文翻译', () => {
+  it('管理接口的响应与领域错误中的中文提示都在 V2g 词条中有英文翻译', () => {
     const missing = new Map<string, string>();
     for (const item of apiMessages) {
       if (!HAN.test(item.text)) continue;

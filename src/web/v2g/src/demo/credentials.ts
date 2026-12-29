@@ -81,7 +81,7 @@ export function demoTokens(accounts: readonly ManagementAccount[], models: reado
   return TOKENS.map(({ accountId, name, group, state, limited }, index) => {
     const id = index + 1;
     const account = accounts.find((item) => item.id === accountId)!;
-    const { id: siteId, name: siteName, url, platform } = account.site;
+    const { id: siteId, name: siteName, platform } = account.site;
     const firstModel = models.find((model) => model.accounts.some((item) => item.id === accountId));
     return {
       id, accountId, name, tokenGroup: group ?? 'default', tokenMasked: maskToken(placeholderToken(id)),
@@ -89,8 +89,9 @@ export function demoTokens(accounts: readonly ManagementAccount[], models: reado
       enabled: state === undefined, isDefault: name === 'default', revision: 1,
       accountIdentityRevision: account.identityRevision, identityStatus: 'active',
       modelAllowlist: limited && firstModel ? [firstModel.name] : null,
-      account: { id: accountId, username: account.username, status: account.status },
-      site: { id: siteId, name: siteName, url, platform },
+      createdAt: null, updatedAt: null,
+      account: { id: accountId, username: account.username, status: account.status, identityRevision: account.identityRevision },
+      site: { id: siteId, name: siteName, platform },
     };
   });
 }

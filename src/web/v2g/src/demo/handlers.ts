@@ -1,3 +1,5 @@
+import { keyHandlers } from './keyHandlers';
+import { checkinLogOperation } from '../../../../shared/checkinAdminContracts.js';
 import { accountIdSchema } from '../../../../shared/accountOperations.js';
 import { adminAccountSchemas } from '../../../../shared/adminAccountSchemas.js';
 import * as data from '../../../../shared/adminDataContract.js';
@@ -6,18 +8,16 @@ import { usageCsvHeader, usageCsvRow, wallClockFormatter } from '../../../../sha
 import { http, HttpResponse } from 'msw';
 import { siteIdSchema } from '../../../../shared/siteOperations.js';
 import { backgroundTaskEventSchema, backgroundTaskWatchSchema } from '../../../../shared/backgroundTaskEvents.js';
-import { parseDistinctBatchIds } from '../../../../shared/numbers.js';
 import {
   isTokenRouteRegexPattern,
   matchesTokenRouteModelPattern,
   parseTokenRouteRegexPattern,
 } from '../../../../shared/tokenRoutePatterns.js';
 import { routeDecisionsSchema, routePreviewPayloadSchema } from '../../../../shared/routingManagement.js';
-import { getAuthSession } from '../../../authSession';
 import { toPositiveInteger } from '../../../numberFormat';
-import { asTrimmedString, isRecord } from '../../../valueHelpers';
+import { isRecord } from '../../../valueHelpers';
 import { countUnread, listAnnouncements, listCheckins, listEvents } from './activity';
-import { listOauthConnections, oauthProviders, placeholderToken, tokenGroups } from './credentials';
+import { listOauthConnections, oauthProviders } from './credentials';
 import type { DemoDataset } from './dataset';
 import { marketplace } from './fixtures/routes';
 import { listUsageLogs } from './fixtures/usage';
@@ -26,7 +26,7 @@ import {
   checkinPresets, clientOptions, databaseState, demoSettings, health, listTraces, monitorConfig, updateCenterStatus, webdavState,
 } from './system';
 import { demoBilling } from './traffic';
-import { dashboardSummary, downstreamKeyValue, keyOverview, keySummary, keyTrend, siteTrend } from './usageStats';
+import { dashboardSummary, siteTrend } from './usageStats';
 
 export const DEMO_TOKEN = 'metapi-demo-session';
 export const DEMO_READ_ONLY_MESSAGE = '演示模式只读，未保存任何修改';
@@ -82,13 +82,6 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
     const models = available ? site.models.map(model => model.name) : [];
     return HttpResponse.json({ result: { data: { siteId: site.siteId, models } } });
   };
-  let copy: { generation: number; items: ReturnType<DemoDataset['keys']> } | undefined;
-  const keys = () => {
-    const { generation } = getAuthSession();
-    if (copy?.generation !== generation) copy = { generation, items: structuredClone(dataset.keys()) };
-    return copy.items;
-  };
-  const keyOf = (id: unknown) => keys().find(item => item.id === idOf(id));
   return [
     // 任意非空令牌都视为演示会话，响应不回显输入内容。
     http.get(at('/api/settings/auth/info'), ({ request }) => {
@@ -146,108 +139,13 @@ export function createDemoHandlers(dataset: DemoDataset, origin: string, { live 
       return HttpResponse.json(adminAccountSchemas.listOAuthConnections.response.parse(listOauthConnections(dataset.oauthConnections, parsed.data)));
     }),
 
-    http.get(at('/api/account-tokens'), ({ request }) => {
-      const accountId = paramsOf(request).get('accountId');
-      return HttpResponse.json(accountId ? dataset.tokens.filter(token => token.accountId === Number(accountId)) : dataset.tokens);
-    }),
-    http.get(at('/api/account-tokens/groups/:accountId'), ({ params }) => {
-      const account = accountOf(params.accountId);
-      if (!account) return notFound('账号不存在');
-      const groups = tokenGroups(dataset.tokens, account);
-      return groups
-        ? HttpResponse.json({ success: true, groups })
-        : HttpResponse.json({ success: false, message: '该连接不支持拉取账号令牌分组' }, { status: 400 });
-    }),
-    http.get(at('/api/account-tokens/:id/value'), ({ params }) => {
-      const token = dataset.tokens.find(item => item.id === idOf(params.id));
-      if (!token) return notFound('令牌不存在');
-      return token.valueStatus === 'ready'
-        ? HttpResponse.json({ success: true, id: token.id, name: token.name, token: placeholderToken(token.id), tokenMasked: token.tokenMasked })
-        : HttpResponse.json({ success: false, message: '当前仅保存了脱敏令牌，无法复制' }, { status: 409 });
-    }),
+    ...keyHandlers(dataset, origin),
     http.get(at('/api/trpc/catalog.candidates'), () => rpc(dataset.tokenCandidates)),
 
-    http.get(at('/api/downstream-keys'), () => HttpResponse.json({ success: true, items: keys() })),
-    http.post(at('/api/downstream-keys/batch'), async ({ request }) => {
-      // 读取请求正文时可能重新登录，只能写入收到请求时的副本。
-      const items = keys();
-      const body: unknown = await request.json().catch(() => null);
-      if (!isRecord(body)) return undefined;
-      const action = asTrimmedString(body.action);
-      if (!['enable', 'disable', 'delete', 'resetUsage', 'updateMetadata'].includes(action)) return undefined;
-      if (!Array.isArray(body.ids) || !body.ids.length || body.ids.some(id => !Number.isInteger(id) || id <= 0)) {
-        return HttpResponse.json({ success: false, message: '密钥 ID 列表无效，应为正整数数组' }, { status: 400 });
-      }
-      const groupOperation = asTrimmedString(body.groupOperation) || 'keep';
-      const tagOperation = asTrimmedString(body.tagOperation) || 'keep';
-      const group = asTrimmedString(body.groupName).slice(0, 64);
-      const tags = new Map<string, string>();
-      if (action === 'updateMetadata') {
-        if (!['keep', 'set', 'clear'].includes(groupOperation)) {
-          return HttpResponse.json({ success: false, message: '分组操作类型无效' }, { status: 400 });
-        }
-        if (!['keep', 'append'].includes(tagOperation)) {
-          return HttpResponse.json({ success: false, message: '标签操作类型无效' }, { status: 400 });
-        }
-        if (groupOperation === 'set' && !group) {
-          return HttpResponse.json({ success: false, message: '设置分组时必须填写分组名称' }, { status: 400 });
-        }
-        const values = Array.isArray(body.tags) ? body.tags : asTrimmedString(body.tags).split(/[\r\n,，]+/);
-        for (const value of values) {
-          const tag = asTrimmedString(value).slice(0, 32);
-          if (tag && !tags.has(tag.toLowerCase())) tags.set(tag.toLowerCase(), tag);
-          if (tags.size === 20) break;
-        }
-        if (tagOperation === 'append' && !tags.size) {
-          return HttpResponse.json({ success: false, message: '追加标签时至少填写一个标签' }, { status: 400 });
-        }
-      }
-      const successIds: number[] = [];
-      const failedItems: { id: number; message: string }[] = [];
-      for (const id of parseDistinctBatchIds(body.ids)) {
-        const index = items.findIndex(item => item.id === id);
-        const key = items[index];
-        if (!key) {
-          failedItems.push({ id, message: 'API key 不存在' });
-          continue;
-        }
-        if (action === 'delete') {
-          items.splice(index, 1);
-        } else {
-          if (action === 'resetUsage') {
-            key.usedCost = 0;
-            key.usedRequests = 0;
-          } else if (action === 'updateMetadata') {
-            if (groupOperation === 'set') key.groupName = group;
-            if (groupOperation === 'clear') key.groupName = null;
-            if (tagOperation === 'append') {
-              key.tags = [...new Map([...key.tags, ...tags.values()].map(tag => [tag.toLowerCase(), tag])).values()];
-            }
-          } else {
-            key.enabled = action === 'enable';
-          }
-          key.updatedAt = generatedAt;
-        }
-        successIds.push(id);
-      }
-      return HttpResponse.json({ success: true, successIds, failedItems });
+    http.get(at(checkinLogOperation.path), ({ request }) => {
+      const page = listCheckins(dataset.checkins(), paramsOf(request));
+      return page ? HttpResponse.json(page) : invalidSiteRequest();
     }),
-    http.get(at('/api/downstream-keys/summary'), ({ request }) =>
-      HttpResponse.json(keySummary(keys(), dataset.logs(), paramsOf(request), dataset.now))),
-    http.get(at('/api/downstream-keys/:id/value'), ({ params }) => {
-      const key = keyOf(params.id);
-      return key ? HttpResponse.json(downstreamKeyValue(key)) : notFound('密钥不存在');
-    }),
-    http.get(at('/api/downstream-keys/:id/overview'), ({ params }) => {
-      const key = keyOf(params.id);
-      return key ? HttpResponse.json(keyOverview(key, dataset.logs(), dataset.now)) : notFound('密钥不存在');
-    }),
-    http.get(at('/api/downstream-keys/:id/trend'), ({ params, request }) => {
-      const key = keyOf(params.id);
-      return key ? HttpResponse.json(keyTrend(key, dataset.logs(), paramsOf(request), clock)) : notFound('密钥不存在');
-    }),
-
-    http.get(at('/api/checkin/logs'), ({ request }) => HttpResponse.json(listCheckins(dataset.checkins(), paramsOf(request)))),
     http.post(at('/api/trpc/messages.events'), async ({ request }) =>
       rpc(listEvents(dataset.events(), asParams(data.eventQuerySchema.parse(await request.json()))))),
     http.get(at('/api/trpc/messages.unread'), () => rpc({

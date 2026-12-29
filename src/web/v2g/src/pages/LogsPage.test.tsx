@@ -77,7 +77,7 @@ function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => Insig
     'GET /api/trpc/usage.clients': [{ key: 'codex', label: 'Codex' }, { key: 'claude_code', label: 'Claude Code' }],
     'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [account({ id: 1, displayName: '主账号' }), account({ id: 2, displayName: '备用' })] },
     'GET /api/sites': [site({ id: 1, name: '甲站' }), site({ id: 2, name: '旧站', accountCount: 0 })],
-    'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 1, name: '命令行' })] },
+    'GET /api/trpc/downstreamKeys.list': [downstreamKey({ id: 1, name: '命令行' })],
     'GET /api/settings/runtime': settings,
     'GET /api/trpc/usage.traces': { items: [], total: 0 },
   });
@@ -105,9 +105,9 @@ describe('从图表打开使用日志', () => {
     persistAuthSession(undefined, 'trend-test');
     serve(page(many));
     server.on({
-      'GET /api/downstream-keys/1/trend': {
-        success: true, range: '24h', bucketSeconds: 3600,
-        buckets: [{ startUtc: from, totalRequests: 3, successRequests: 3, failedRequests: 0, totalTokens: 90, totalCost: 1 }],
+      'GET /api/trpc/downstreamKeys.trend': {
+        id: 1, range: '24h', bucketSeconds: 3600, timeZone: 'UTC', usageUnavailable: false,
+        buckets: [{ startUtc: from, totalRequests: 3, successRequests: 3, failedRequests: 0, successRate: 100, totalTokens: 90, totalCost: 1, unknownTokensRequests: 0, unknownCostRequests: 0 }],
       },
     });
     const view = renderPage(
@@ -118,7 +118,7 @@ describe('从图表打开使用日志', () => {
     );
     fireEvent.click(await screen.findByRole('button', { name: /，3 次请求$/ }));
     await list();
-    const requestedZone = server.requests('GET /api/downstream-keys/1/trend')[0]?.query.get('timeZone');
+    const requestedZone = server.requests('GET /api/trpc/downstreamKeys.trend')[0]?.query.get('timeZone');
     expect(requestedZone).toBe(new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone);
     const url = new URL(view.address(), 'http://localhost');
     expect(Object.fromEntries(url.searchParams)).toEqual({ keyId: '1', from, to });

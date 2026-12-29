@@ -1,6 +1,7 @@
 import { getResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type RoutingStrategy } from '../../../api';
+import { keySearchText, parseKeySearch } from '../pages/management/keySearch';
+import { api, tokenTarget, type RoutingStrategy } from '../../../api';
 import { getAuthToken, persistAuthSession } from '../../../authSession';
 import { createDemoDataset } from './dataset';
 import { createDemoHandlers, DEMO_MISSING_MESSAGE, DEMO_READ_ONLY_MESSAGE, DEMO_TOKEN } from './handlers';
@@ -45,6 +46,20 @@ describe('demo handlers', () => {
     await expect(api.watchTask('missing')).rejects.toThrow('暂时无法确认任务结果');
   });
 
+
+  it('演示凭据拒绝过期管理身份，不缓存也不回显错误输入', async () => {
+    const marker = 'sk-synthetic-never-echo';
+    for (const procedure of ['downstreamKeys.readSecret', 'accountTokens.readSecret']) {
+      const url = '/api/trpc/' + procedure;
+      const request = { method: 'POST', body: JSON.stringify({ id: 1, key: marker }) };
+      const denied = await fetch(url, { ...request, headers: { authorization: 'Bearer old-session' } });
+      expect(denied.status).toBe(401);
+      expect(denied.headers.get('cache-control')).toBe('no-store');
+      const invalid = await fetch(url, { ...request, headers: { authorization: 'Bearer ' + DEMO_TOKEN } });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.text()).not.toContain(marker);
+    }
+  });
 
   it('serves the dashboard, resource lists and settings through the real api client', async () => {
     await expect(api.getAuthInfo()).resolves.toEqual({ masked: 'demo****' });
@@ -227,24 +242,39 @@ describe('demo handlers', () => {
   });
 
   it('签到记录支持筛选、分页和重试名单', async () => {
-    const all = await api.getCheckinQuery({ limit: 100 });
+    const all = await api.listCheckinLogs({ limit: 100 });
     expect(all.items).toHaveLength(100);
     expect(all.total).toBe(105);
     expect(all.summary.success + all.summary.failed + all.summary.skipped).toBe(all.total);
-    expect(all.retryAccountIds).toEqual([5]);
-    const rest = await api.getCheckinQuery({ limit: 100, offset: 100 });
+    const latest = all.items.find(item => item.accountId === 5)!;
+    expect(all.retryTargets).toEqual([{ accountId: 5, logId: latest.id, identityRevision: latest.identityRevision }]);
+    expect(all.items.find(item => item.accountId === 4 && item.status === 'success')?.balanceReward).toBe(999999.99);
+    const rest = await api.listCheckinLogs({ limit: 100, offset: 100 });
+    expect(rest.retryTargets).toEqual(all.retryTargets);
     expect(new Set([...all.items, ...rest.items].map(item => item.id)).size).toBe(all.total);
 
     const { accounts } = await api.listAccounts();
     const participants = accounts.filter(account => account.checkinEnabled && account.capabilities.canCheckin);
     expect(new Set(all.items.map(item => item.accountId))).toEqual(new Set(participants.map(account => account.id)));
 
-    const failed = await api.getCheckinQuery({ status: 'failed', accountId: 5, limit: 100 });
+    const failed = await api.listCheckinLogs({ status: 'failed', accountId: 5, limit: 100 });
     expect(failed.total).toBeGreaterThan(0);
     expect(failed.items.every(item => item.status === 'failed' && item.accountId === 5)).toBe(true);
-    const today = await api.getCheckinQuery({ from: '2026-12-14T16:00:00.000Z', to: '2026-12-15T16:00:00.000Z', limit: 100 });
+    const today = await api.listCheckinLogs({ from: '2026-12-14T16:00:00.000Z', to: '2026-12-15T16:00:00.000Z', limit: 100 });
     expect(today.total).toBe(participants.length);
-    await expect(api.getCheckinQuery({ q: '人工验证', siteId: 7 })).resolves.toMatchObject({ summary: { success: 0, failed: 0, skipped: 7 } });
+    await expect(api.listCheckinLogs({ q: '人工验证', siteId: 7 })).resolves.toMatchObject({ summary: { success: 0, failed: 0, skipped: 7 } });
+  });
+
+  it('演示拒绝旧签到日志参数和重复字段，提交命令保持只读', async () => {
+    for (const query of ['view=query', 'limit=1&limit=2', 'offset=-1', 'status=expired']) {
+      const response = await fetch('/api/checkin/logs?' + query);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    await expect(api.checkin.trigger({})).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
+    const { retryTargets } = await api.listCheckinLogs();
+    await expect(api.checkin.trigger({ retryTargets })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
+    await expect(api.checkin.saveSchedule({ mode: 'interval', intervalHours: 2 })).rejects.toMatchObject({ status: 405 });
   });
 
   it('公告和程序日志支持筛选，数量与未读数一致', async () => {
@@ -270,32 +300,32 @@ describe('demo handlers', () => {
   });
 
   it('下游密钥的用量、趋势和汇总都来自使用日志', async () => {
-    const { items } = await api.getManagementDownstreamKeys();
+    const items = await api.downstreamKeys.list();
     expect(items).toHaveLength(6);
     for (const key of items) {
       const logs = await api.getInsightLogs({ downstreamApiKeyId: key.id, limit: 1 });
       expect(key.usedRequests).toBe(logs.total);
       expect(key.lastUsedAt).toBe(logs.items[0]?.createdAt ?? null);
       expect(key.usedCost).toBeCloseTo(logs.summary.estimatedCost!, 2);
-      const trend = await api.getDownstreamApiKeyTrend(key.id, { range: 'all', timeZone: 'America/New_York' });
+      const trend = await api.downstreamKeys.trend({ id: key.id, range: 'all', timeZone: 'America/New_York' });
       expect(trend.timeZone).toBe('America/New_York');
       expect(trend.buckets.reduce((sum, bucket) => sum + bucket.totalRequests, 0)).toBe(logs.total);
       expect(new Set(trend.buckets.map(bucket => new Date(bucket.startUtc!).toLocaleTimeString('en-GB', { timeZone: 'America/New_York' }))))
         .toEqual(new Set(logs.total ? ['00:00:00'] : []));
     }
-    const hourly = await api.getDownstreamApiKeyTrend(1, { range: '24h' });
+    const hourly = await api.downstreamKeys.trend({ id: 1, range: '24h' });
     expect(hourly.buckets.length).toBeGreaterThan(1);
     expect(hourly.buckets.every(bucket => bucket.startUtc!.endsWith(':00:00.000Z'))).toBe(true);
-    const overview = await api.getDownstreamApiKeyOverview(1);
-    expect(overview.usage.last24h.totalRequests).toBe(hourly.buckets.reduce((sum, bucket) => sum + bucket.totalRequests, 0));
-    expect(overview.usage.all.totalRequests).toBe(items[0].usedRequests);
-
-    const summary = await api.getDownstreamApiKeysSummary({ range: 'all', status: 'disabled' });
-    expect(summary.items.map((key: { id: number }) => key.id)).toEqual([5]);
-    const found = await api.getDownstreamApiKeysSummary({ search: '自动化' });
-    expect(found.items.map((key: { id: number }) => key.id)).toEqual([2]);
-    await expect(api.getDownstreamKeyValue(1)).resolves.toMatchObject({ key: expect.stringContaining('placeholder') });
-    await expect(api.getDownstreamApiKeyTrend(999)).rejects.toMatchObject({ status: 404 });
+    const lastDay = await api.downstreamKeys.summary({ range: '24h' });
+    const summary = await api.downstreamKeys.summary({ range: 'all' });
+    expect(lastDay.items.find(key => key.id === 1)?.rangeUsage.totalRequests).toBe(hourly.buckets.reduce((sum, bucket) => sum + bucket.totalRequests, 0));
+    expect(summary.items.find(key => key.id === 1)?.rangeUsage.totalRequests).toBe(items[0].usedRequests);
+    const ids = new Set(summary.items.map(key => key.id));
+    expect(items.filter(key => !key.enabled && ids.has(key.id)).map(key => key.id)).toEqual([5]);
+    const search = parseKeySearch('自动化');
+    expect(items.filter(key => search.matches?.(keySearchText(key, new Map())) && ids.has(key.id)).map(key => key.id)).toEqual([2]);
+    await expect(api.downstreamKeys.readSecret(1)).resolves.toContain('placeholder');
+    await expect(api.downstreamKeys.trend({ id: 999, range: '24h' })).rejects.toMatchObject({ status: 404 });
 
     const clientOptions = await api.getUsageLogClients();
     for (const { key } of clientOptions) {
@@ -305,15 +335,15 @@ describe('demo handlers', () => {
 
   it('令牌、订阅账号与连接、路由通道互相对应', async () => {
     const { accounts } = await api.listAccounts();
-    const tokens = await api.getManagementAccountTokens();
+    const tokens = await api.accountTokens.list();
     const withTokens = accounts.filter(account => account.credentialMode === 'session' && !account.oauthProvider);
     expect(new Set(tokens.map(token => token.accountId))).toEqual(new Set(withTokens.map(account => account.id)));
-    expect((await api.getManagementAccountTokens(1)).map(token => token.id)).toEqual([1, 2]);
-    await expect(api.getAccountTokenGroups(1)).resolves.toEqual({ success: true, groups: ['default', 'vip'] });
-    await expect(api.getAccountTokenGroups(8)).rejects.toMatchObject({ status: 400 });
-    await expect(api.getAccountTokenValue(1)).resolves.toMatchObject({ token: expect.stringContaining('placeholder') });
+    expect((await api.accountTokens.list(1)).map(token => token.id)).toEqual([1, 2]);
+    await expect(api.accountTokens.groups({ accountId: 1, expectedIdentityRevision: 1 })).resolves.toEqual(['default', 'vip']);
+    await expect(api.accountTokens.groups({ accountId: 8, expectedIdentityRevision: 1 })).rejects.toMatchObject({ status: 400 });
+    await expect(api.accountTokens.readSecret(tokenTarget(tokens.find(row => row.id === 1)!))).resolves.toContain('placeholder');
     const masked = tokens.find(token => token.valueStatus !== 'ready')!;
-    await expect(api.getAccountTokenValue(masked.id)).rejects.toMatchObject({ status: 409 });
+    await expect(api.accountTokens.readSecret(tokenTarget(masked))).rejects.toMatchObject({ status: 409 });
     const candidates = await api.getModelTokenCandidates();
     expect(Object.keys(candidates.modelsMissingTokenGroups)).toHaveLength(3);
 
@@ -341,7 +371,7 @@ describe('demo handlers', () => {
     await expect(api.getRuntimeHealth()).resolves.toMatchObject({ ready: true, version: status.currentVersion });
     await expect(api.getMonitorConfig()).resolves.toEqual({ ldohCookieConfigured: false, ldohCookieMasked: '' });
     const presets = await api.listCheckinPresets();
-    const used = (await api.getCheckinQuery({ siteId: 7 })).items.map(item => item.presetId);
+    const used = (await api.listCheckinLogs({ siteId: 7 })).items.map(item => item.presetId);
     expect(presets.map(preset => preset.id)).toEqual(expect.arrayContaining(used));
     await expect(api.sites.disabledModels(1)).resolves.toEqual({ siteId: 1, models: [] });
     expect((await api.sites.availableModels(1)).models).toHaveLength(3);
@@ -381,49 +411,49 @@ describe('demo handlers', () => {
   });
 
   it('批量启停只影响本次演示会话，每把密钥只处理一次，找不到的单独报告', async () => {
-    const keys = (await api.getManagementDownstreamKeys()).items;
-    await expect(api.batchDownstreamApiKeys({ ids: [1, 2, 1, 999], action: 'disable' })).resolves.toEqual({
-      success: true, successIds: [1, 2], failedItems: [{ id: 999, message: 'API key 不存在' }],
+    const keys = (await api.downstreamKeys.list());
+    await expect(api.downstreamKeys.batch({ ids: [1, 2, 1, 999], action: 'disable' })).resolves.toEqual({
+      outcomes: [{ id: 1, status: 'updated' }, { id: 2, status: 'updated' }, { id: 999, status: 'failed', code: 'not_found', message: '记录不存在' }],
     });
-    await api.batchDownstreamApiKeys({ ids: [2], action: 'enable' });
-    expect((await api.getManagementDownstreamKeys()).items.slice(0, 2)).toMatchObject([
+    await api.downstreamKeys.batch({ ids: [2], action: 'enable' });
+    expect((await api.downstreamKeys.list()).slice(0, 2)).toMatchObject([
       { id: 1, enabled: false }, { id: 2, enabled: true },
     ]);
     expect(dataset.keys()).toEqual(keys);
   });
 
   it('批量分组、追加标签、重置用量和删除只改演示密钥副本', async () => {
-    const keys = (await api.getManagementDownstreamKeys()).items;
-    await api.batchDownstreamApiKeys({
+    const keys = (await api.downstreamKeys.list());
+    await api.downstreamKeys.batch({
       ids: [1, 2], action: 'updateMetadata', groupOperation: 'set', groupName: ' 新分组 ',
       tagOperation: 'append', tags: ['客户端', ' 测试 ', 'SDK', 'sdk'],
     });
-    await api.batchDownstreamApiKeys({ ids: [1], action: 'resetUsage' });
-    await api.batchDownstreamApiKeys({ ids: [2], action: 'updateMetadata', groupOperation: 'clear' });
-    expect((await api.getManagementDownstreamKeys()).items.slice(0, 2)).toMatchObject([
+    await api.downstreamKeys.batch({ ids: [1], action: 'resetUsage' });
+    await api.downstreamKeys.batch({ ids: [2], action: 'updateMetadata', groupOperation: 'clear' });
+    expect((await api.downstreamKeys.list()).slice(0, 2)).toMatchObject([
       { id: 1, groupName: '新分组', tags: ['客户端', '测试', 'SDK'], usedCost: 0, usedRequests: 0 },
       { id: 2, groupName: null, tags: ['脚本', '定时任务', '客户端', '测试', 'SDK'] },
     ]);
-    await expect(api.batchDownstreamApiKeys({ ids: [1], action: 'delete' })).resolves.toEqual({
-      success: true, successIds: [1], failedItems: [],
+    await expect(api.downstreamKeys.batch({ ids: [1], action: 'delete' })).resolves.toEqual({
+      outcomes: [{ id: 1, status: 'updated' }],
     });
-    expect((await api.getManagementDownstreamKeys()).items.some(key => key.id === 1)).toBe(false);
-    await expect(api.getDownstreamKeyValue(1)).rejects.toMatchObject({ status: 404 });
+    expect((await api.downstreamKeys.list()).some(key => key.id === 1)).toBe(false);
+    await expect(api.downstreamKeys.readSecret(1)).rejects.toMatchObject({ status: 404 });
     expect(dataset.keys()).toEqual(keys);
     // 同一页面重新登录，不能沿用上次登录时修改过的密钥。
     persistAuthSession(undefined, DEMO_TOKEN);
-    expect((await api.getManagementDownstreamKeys()).items).toEqual(keys);
+    expect((await api.downstreamKeys.list())).toEqual(keys);
   });
 
   it('演示模式先校验整次操作，分组或标签无效时不写入其他字段', async () => {
-    const keys = (await api.getManagementDownstreamKeys()).items;
-    await expect(api.batchDownstreamApiKeys({
+    const keys = (await api.downstreamKeys.list());
+    await expect(api.downstreamKeys.batch({
       ids: [1], action: 'updateMetadata', groupOperation: 'set', groupName: ' ', tagOperation: 'append', tags: ['测试'],
-    })).rejects.toMatchObject({ status: 400, message: '设置分组时必须填写分组名称' });
-    await expect(api.batchDownstreamApiKeys({
+    })).rejects.toMatchObject({ status: 400, message: '请求参数无效' });
+    await expect(api.downstreamKeys.batch({
       ids: [1], action: 'updateMetadata', groupOperation: 'clear', tagOperation: 'append', tags: [' '],
-    })).rejects.toMatchObject({ status: 400, message: '追加标签时至少填写一个标签' });
-    expect((await api.getManagementDownstreamKeys()).items).toEqual(keys);
+    })).rejects.toMatchObject({ status: 400, message: '请求参数无效' });
+    expect((await api.downstreamKeys.list())).toEqual(keys);
   });
 
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {

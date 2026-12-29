@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import type { z } from 'zod';
 import {
-  accountTokenBatchSchema, accountTokenListSchema, accountTokenReassignSchema, accountTokenSaveSchema,
+  accountTokenBatchSchema, accountTokenEditSchema, accountTokenListSchema, accountTokenReassignSchema, accountTokenSaveSchema,
   accountTokenTargetSchema, maskedAccountTokenSchema, tokenOwnerSchema, upstreamTokenCreateSchema, type AccountTokenTarget, type TokenOwner,
 } from '../../shared/keyAdminContracts.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
@@ -15,6 +15,7 @@ import { reassignAccountToken, ResourceIdentityError } from './accountIdentitySe
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist, serializeAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
 import {
+  ACCOUNT_TOKEN_SOURCE_CREATION_PENDING, ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED,
   AccountTokenSyncBusyError, ensureDefaultTokenForAccount,
   externalAccountTokenSource, hasPanelTokenRestrictions, insertManualAccountToken, type NewAccountTokenOptions,
   isMaskedPendingAccountToken, isMaskedTokenValue, isUsableAccountToken, maskToken, normalizeTokenForDisplay,
@@ -24,11 +25,12 @@ import {
 import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { verifyModelKey } from './accountTokenVerification.js';
 import { KeyAdminError, parseKeyInput, readKeyData, readKeySecret, runKeyBatch, type SecretReadAccess } from './keyAdminAccess.js';
-import { createManagedModelKey, ManagedModelKeySaveError, requireModelKeyCreationOptions } from './managedModelKeyService.js';
+import { createManagedModelKey, DuplicateModelKeyCreation, ManagedModelKeySaveError, requireModelKeyCreationOptions } from './managedModelKeyService.js';
 import { createPanelToken, withPanelTokenOwner } from './panelTokenCreation.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type PlatformAdapter } from './platforms/base.js';
 import { refreshModelsForAccount } from './modelService.js';
 import { restoreOpenRouterToken } from './openRouterKeyManagement.js';
+import { OpenRouterCreationError } from './platforms/openrouter.js';
 import { getAdapter } from './platforms/index.js';
 import { rebuildRoutesOnly } from './routeRefreshWorkflow.js';
 import { withAccountProxyOverride } from './siteProxy.js';
@@ -85,11 +87,16 @@ async function readToken(id: number) {
   return row;
 }
 
-function checkTarget(token: Token, owner: Account, target: AccountTokenTarget) {
+function checkVersion(token: Token, owner: Account, target: AccountTokenTarget) {
   if (owner.id !== target.accountId || owner.identityRevision !== target.expectedIdentityRevision
-    || token.revision !== target.expectedRevision || !isAccountTokenCurrentIdentity(token, owner)) {
+    || token.revision !== target.expectedRevision) {
     throw new KeyAdminError('conflict');
   }
+}
+
+function checkTarget(token: Token, owner: Account, target: AccountTokenTarget) {
+  checkVersion(token, owner, target);
+  if (!isAccountTokenCurrentIdentity(token, owner)) throw new KeyAdminError('conflict');
   if (isMaskedPendingAccountToken(token) || !token.token.trim()) throw new KeyAdminError('masked_pending');
 }
 
@@ -186,9 +193,9 @@ export async function saveAdminAccountToken(input: unknown) {
       throw new KeyAdminError('verification_failed');
     }
   }
-  let id: number;
+  let saved;
   try {
-    id = await insertManualAccountToken(account, {
+    saved = await insertManualAccountToken(account, {
       verifiedSite: site, token: command.token, name: command.name, group: command.group,
       enabled: command.enabled, isDefault: command.isDefault,
       modelAllowlist: serializeAccountTokenModelAllowlist(command.modelAllowlist ?? null),
@@ -197,7 +204,7 @@ export async function saveAdminAccountToken(input: unknown) {
     throw tokenFailure(error);
   }
   invalidateTokenRouterCache();
-  return { committed: true, id, accountId: account.id, coverage: await refreshCoverage([command]) } as const;
+  return { committed: true, ...saved, accountId: account.id, coverage: await refreshCoverage([command]) } as const;
 }
 
 async function importAccountTokens(owner: TokenOwner, activeOnly: boolean) {
@@ -251,8 +258,7 @@ async function syncFromPanel(
   return { accountId: account.id, status: 'synced' as const, ...imported };
 }
 
-async function createUpstream(command: Creation) {
-  const { accounts: account, sites: site } = await readConnection(command);
+async function createUpstream(command: Creation, { accounts: account, sites: site }: Connection) {
   const adapter = getAdapter(site.platform);
   if (!adapter || isApiKeyConnection(account) || !account.accessToken.trim() || isSiteDisabled(site.status)) {
     throw new KeyAdminError('unsupported');
@@ -294,8 +300,18 @@ export async function createAdminUpstreamToken(input: unknown) {
   const { accountId } = command;
   let result: Awaited<ReturnType<typeof createUpstream>>;
   try {
-    result = await withAccountTokenSyncLock(accountId, () => createUpstream(command));
+    const owner = await readConnection(command);
+    // 托管 Key 的创建锁拒绝并发提交。若排在面板同步锁后，第二个表单会等首次创建结束后再花一次钱。
+    result = usesManagementKey(owner.sites.platform)
+      ? await createUpstream(command, owner)
+      : await withAccountTokenSyncLock(accountId, async () => {
+        const current = await readConnection(command);
+        if (current.sites.id !== owner.sites.id || current.sites.platform !== owner.sites.platform
+          || current.sites.url !== owner.sites.url) throw new KeyAdminError('conflict');
+        return createUpstream(command, current);
+      });
   } catch (error) {
+    if (error instanceof DuplicateModelKeyCreation || error instanceof OpenRouterCreationError) throw error;
     if (error instanceof ManagedModelKeySaveError) {
       return {
         committed: true, accountId, id: null, local: 'unconfirmed', coverage: null,
@@ -306,8 +322,8 @@ export async function createAdminUpstreamToken(input: unknown) {
     throw tokenFailure(error);
   }
   invalidateTokenRouterCache();
-  if (result.id === null) return { committed: true, accountId, ...result, local: 'unconfirmed', coverage: null } as const;
-  return { committed: true, accountId, ...result, local: 'saved', coverage: await refreshCoverage([command]) } as const;
+  if (result.id === null) return { committed: true, accountId, id: null, synced: 'synced' in result && result.synced, local: 'unconfirmed', coverage: null } as const;
+  return { committed: true, accountId, ...result, id: result.id, local: 'saved', coverage: await refreshCoverage([command]) } as const;
 }
 
 async function syncOwner(owner: TokenOwner, activeOnly: boolean, signal?: AbortSignal) {
@@ -377,10 +393,12 @@ async function deleteToken({ accounts: account, sites: site, account_tokens: tok
 
 export async function maintainAccountTokens(input: unknown, signal?: AbortSignal) {
   const command = parseKeyInput(accountTokenBatchSchema, input);
-  return runKeyBatch(command.ids, async (id) => {
+  const targets = new Map(command.targets.map(target => [target.id, target]));
+  return runKeyBatch([...targets.keys()], async (id) => {
     try {
       const row = await readToken(id);
       const { accounts: owner, sites: site, account_tokens: token } = row;
+      checkVersion(token, owner, targets.get(id)!);
       if (command.action === 'delete') {
         await deleteToken(row);
       } else {
@@ -402,4 +420,76 @@ export async function maintainAccountTokens(input: unknown, signal?: AbortSignal
       throw tokenFailure(error);
     }
   }, signal);
+}
+
+export async function editAdminAccountToken(input: unknown) {
+  const command = parseKeyInput(accountTokenEditSchema, input);
+  try {
+    const { accounts: owner, sites: site, account_tokens: existing } = await readToken(command.id);
+    checkVersion(existing, owner, command);
+    if ((command.enabled || command.isDefault || command.token) && !isAccountTokenCurrentIdentity(existing, owner)) {
+      throw new KeyAdminError('conflict');
+    }
+    const managed = usesManagementKey(site.platform);
+    const patch: Partial<Token> = { revision: existing.revision + 1, updatedAt: new Date().toISOString() };
+    if (command.modelAllowlist !== undefined) patch.modelAllowlist = serializeAccountTokenModelAllowlist(command.modelAllowlist);
+    if (command.name !== undefined) patch.name = command.name;
+    if (command.group !== undefined) patch.tokenGroup = command.group;
+    if (command.token !== undefined) {
+      if (managed) {
+        try {
+          await verifyModelKey(site, command.token, getProxyUrlFromExtraConfig(owner.extraConfig));
+        } catch {
+          throw new KeyAdminError('verification_failed');
+        }
+      }
+      patch.token = command.token;
+      patch.valueStatus = isMaskedTokenValue(command.token) ? 'masked_pending' : 'ready';
+    }
+    const pending = (patch.valueStatus ?? resolveAccountTokenValueStatus(existing)) === 'masked_pending';
+    if (pending) {
+      if (command.enabled || command.isDefault) throw new KeyAdminError('masked_pending');
+      patch.enabled = false;
+      patch.isDefault = false;
+    } else {
+      if (command.isDefault && !(command.enabled ?? existing.enabled)) throw new KeyAdminError('disabled');
+      if (command.enabled !== undefined) patch.enabled = command.enabled;
+      if (command.isDefault === false || command.enabled === false) patch.isDefault = false;
+    }
+    if (existing.source === ACCOUNT_TOKEN_SOURCE_CREATION_PENDING && isMaskedPendingAccountToken(existing)) {
+      if (!pending) patch.source = 'manual';
+    } else if (command.enabled !== undefined || (patch.token !== undefined && patch.token !== existing.token)) {
+      patch.source = pending && (command.enabled ?? existing.enabled) === false
+        ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : externalAccountTokenSource(existing.source);
+    }
+    const restoring = managed && command.enabled && !existing.enabled && (patch.token ?? existing.token) === existing.token;
+    const latest = restoring
+      ? await restoreOpenRouterToken(owner, existing, site, patch, command.isDefault)
+      : await updateManualAccountToken(owner, existing, patch, command.isDefault, site);
+    if (!latest) throw new KeyAdminError('unconfirmed');
+    invalidateTokenRouterCache();
+    return { committed: true, id: latest.id, accountId: latest.accountId, revision: latest.revision } as const;
+  } catch (error) {
+    throw tokenFailure(error);
+  }
+}
+
+export async function readAdminTokenGroups(input: unknown) {
+  const owner = parseKeyInput(tokenOwnerSchema, input);
+  return readKeyData(async () => {
+    const { accounts: account, sites: site } = await readConnection(owner);
+    const adapter = getAdapter(site.platform);
+    if (!adapter || isApiKeyConnection(account) || usesManagementKey(site.platform) || !account.accessToken.trim()) {
+      throw new KeyAdminError('unsupported');
+    }
+    const userId = resolvePlatformUserId(account.extraConfig, account.username);
+    const groups = await withAccountProxyOverride(getProxyUrlFromExtraConfig(account.extraConfig),
+      () => adapter.getUserGroups(site.url, account.accessToken, userId))
+      .catch(() => { throw new KeyAdminError('upstream_failed'); });
+    const current = await readConnection(owner);
+    if (current.sites.id !== site.id || current.accounts.accessToken !== account.accessToken) throw new KeyAdminError('conflict');
+    const hide = hideCredentialEchoes(account.accessToken, account.apiToken);
+    const names = new Set(groups.map(group => group.trim()).filter(group => group && hide(group) === group));
+    return names.size ? [...names] : ['default'];
+  });
 }

@@ -57,7 +57,7 @@ async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise
     return reply(501, { message: `测试没有准备接口 ${method} ${path}` });
   }
   const body = typeof init.body === 'string' ? JSON.parse(init.body) : (init.body ?? undefined);
-  const dataRpc = /^\/api\/trpc\/(?:dashboard\.|catalog\.|messages\.|usage\.|search$)/.test(path);
+  const dataRpc = /^\/api\/trpc\/(?:accountTokens\.|downstreamKeys\.|dashboard\.|catalog\.|messages\.|usage\.|search$)/.test(path);
   // 测试按字段查看输入。实际 POST 正文原样留给需要检查请求形状的用例。
   const fields = dataRpc ? (method === 'GET' ? JSON.parse(query.get('input') ?? '{}') : body) : undefined;
   const params = found.params;
@@ -76,7 +76,7 @@ async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise
     return reply(200, { generatedAt: 'now', sites: [], ...result, accounts });
   }
   if (method === 'POST' && (path === '/api/accounts' || /^\/api\/oauth\/(?:providers|connections)\/[^/]+\/sessions$/.test(path))) return reply(201, result);
-  return reply(200, dataRpc || /^\/api\/trpc\/(sites|accounts|oauth)\./.test(path) ? { result: { data: result } } : result);
+  return reply(200, dataRpc || /^\/api\/trpc\/(sites|accounts|oauth|checkin)\./.test(path) ? { result: { data: result } } : result);
 }
 
 /** 指定状态码的 JSON 响应，例如 `reply(409, { message: '连接已被修改' })`。 */

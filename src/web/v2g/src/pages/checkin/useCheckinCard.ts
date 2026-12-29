@@ -31,7 +31,7 @@ interface Records {
 /** 只要仍有关联的记录。第一页告诉有多少，其余的同时读。 */
 async function readRecords(from: number, to: number | undefined, options: ApiRequestOptions): Promise<Records> {
   const read = (offset: number) =>
-    api.getCheckinQuery(
+    api.listCheckinLogs(
       {
         from: new Date(from).toISOString(),
         to: to === undefined ? undefined : new Date(to).toISOString(),

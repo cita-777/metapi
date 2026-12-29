@@ -1,3 +1,5 @@
+import { tokenTarget } from "../../../api";
+import { keyFailures, singleKey, withBatchStop } from "./management/keyActions";
 import { OpenRouterKeys, useOpenRouterKeySync, type KeyActionProps } from "../../../components/OpenRouterKeys";
 import { usesManagementKey } from "../../../domain/modelKey";
 import { formatMessage, useI18n } from '../../../i18n';
@@ -35,8 +37,7 @@ import { resolveConnectionLabel } from "../../../domain/connectionLabel";
 import { connectionNamer } from "./management/connectionNames";
 import {
   api,
-  commandResult,
-  failedItemsOf,
+  BATCH_LIMIT,
   hasSiteTokens,
   runPicked,
   useAccounts,
@@ -76,20 +77,16 @@ const tokenSwitch = {
   nameOf,
   blocked: (token: ManagementToken, on: boolean) => (on ? tokenProblem(token) || undefined : undefined),
   save: async (tokens: readonly ManagementToken[], on: boolean, options: ApiRequestOptions) => {
-    const ids = tokens.map(({ id }) => id);
-    return failedItemsOf(
-      commandResult(await api.batchUpdateAccountTokens({ ids, action: on ? "enable" : "disable" }, options)),
-    );
+    const result = await api.accountTokens.batch({ targets: tokens.map(tokenTarget), action: on ? "enable" : "disable" }, options);
+    return keyFailures(result);
   },
+  atOnce: BATCH_LIMIT,
+  keepSelectedVersion: true,
+  stopOnError: true,
   domains: TOKEN_DOMAINS,
 };
 
-/** 完整的令牌不放在列表里，用到时才读。 */
-async function readToken({ id }: ManagementToken): Promise<string> {
-  const { token } = commandResult(await api.getAccountTokenValue(id));
-  if (typeof token !== "string") throw new Error("服务器未返回完整令牌");
-  return token;
-}
+const readToken = (token: ManagementToken) => api.accountTokens.readSecret(tokenTarget(token));
 
 const FILTERS = {
   view: ["all", "attention", "disabled"],
@@ -196,7 +193,7 @@ export default function TokensPage() {
     tokensPerAccount.set(token.accountId, (tokensPerAccount.get(token.accountId) ?? 0) + 1);
   const sync = () => {
     const connections = connectionNamer(accounts.data?.accounts ?? [], t);
-    void slow.run((options, say, wait) => syncTokens(accountId, connections, options, say, wait), TOKEN_DOMAINS);
+    void slow.run((options, say, wait) => syncTokens(accountId, accounts.data?.accounts.find(row => row.id === accountId)?.identityRevision, connections, options, say, wait), TOKEN_DOMAINS);
   };
   const menuOf = (token: ManagementToken): RowAction[] => [
     ...(usesManagementKey(token.site.platform) ? [] : [{
@@ -213,10 +210,10 @@ export default function TokensPage() {
           {
             label: "设为默认",
             icon: <Check />,
-            disabled: action.busy,
+            disabled: action.busy || power.awaitingRead(token),
             onSelect: () => {
               void action.run(
-                (options) => inTurn(() => api.setDefaultAccountToken(token.id, options)),
+                (options) => inTurn(() => api.accountTokens.setDefault(tokenTarget(token), options)),
                 TOKEN_DOMAINS,
                 "默认令牌已更换",
               );
@@ -234,6 +231,7 @@ export default function TokensPage() {
           {
             label: token.enabled ? "停用" : "启用",
             icon: <Power />,
+            disabled: power.awaitingRead(token),
             onSelect: () => void power.set(token, !token.enabled),
           },
         ]
@@ -242,7 +240,7 @@ export default function TokensPage() {
     {
       label: "删除",
       icon: <Trash2 />,
-      disabled: action.busy,
+      disabled: action.busy || power.awaitingRead(token),
       confirm: {
         title: (
           <>
@@ -255,7 +253,7 @@ export default function TokensPage() {
       },
       onSelect: () => {
         void action.run(
-          (options) => inTurn(() => api.deleteAccountToken(token.id, options)),
+          (options) => inTurn(() => singleKey(api.accountTokens.batch({ targets: [tokenTarget(token)], action: "delete" }, options))),
           TOKEN_DOMAINS,
           "令牌已删除",
         );
@@ -387,20 +385,24 @@ export default function TokensPage() {
         }
         batch={(ids, drop) => {
           const picked = all.filter((token) => ids.includes(String(token.id)));
+          // 启停回执只有逐项结果，下一次写入需要列表返回的 revision。
+          const waiting = picked.filter(power.awaitingRead);
+          // 同向的在途请求仍可并入批量，共用一份回执。
+          const canSet = (enabled: boolean) => waiting.every(token => power.saving(token) && token.enabled === enabled);
           const setEnabled = (enabled: boolean) =>
-            void flipPicked(power, picked, enabled, (count) => `${count} 个令牌`, drop);
+            void withBatchStop(picked.length, tokenSwitch.atOnce, stop => flipPicked(power, picked, enabled, (count) => `${count} 个令牌`, drop, stop));
           return (
             <>
-              <Button size="xs" variant="ghost" onClick={() => setEnabled(true)}>
+              <Button size="xs" variant="ghost" disabled={!canSet(true)} onClick={() => setEnabled(true)}>
                 启用
               </Button>
-              <Button size="xs" variant="ghost" onClick={() => setEnabled(false)}>
+              <Button size="xs" variant="ghost" disabled={!canSet(false)} onClick={() => setEnabled(false)}>
                 停用
               </Button>
               <ConfirmButton
                 size="xs"
                 variant="ghost"
-                disabled={action.busy}
+                disabled={action.busy || waiting.length > 0}
                 title={`删除所选的 ${ids.length} 个令牌？`}
                 description={picked.some(pendingCreation)
                   ? "待补全的创建记录仅删除本地记录和限制，下次同步可能自动启用对应令牌。其他令牌可能同时从站点删除。"
@@ -410,9 +412,10 @@ export default function TokensPage() {
                 confirmLabel="删除令牌"
                 onConfirm={() => {
                   void runPicked(action, picked, {
+                    keyBatch: true,
                     nameOf,
                     request: (chosen, options) =>
-                      api.batchUpdateAccountTokens({ ids: chosen, action: "delete" }, options),
+                      api.accountTokens.batch({ targets: picked.filter(row => chosen.includes(row.id)).map(tokenTarget), action: "delete" }, options),
                     domains: TOKEN_DOMAINS,
                     message: "令牌已删除",
                     drop,
@@ -426,6 +429,7 @@ export default function TokensPage() {
         }}
         line={({ token }) => {
           const problem = tokenProblem(token);
+          const failure = power.failure(token);
           const group = token.tokenGroup && token.tokenGroup !== "default" ? token.tokenGroup : "";
           return {
             name: token.name,
@@ -463,14 +467,15 @@ export default function TokensPage() {
                     size="sm"
                     className="max-md:hidden"
                     aria-label={`启用令牌 ${token.name}`}
-                    disabled={token.identityStatus === "quarantined"}
+                    disabled={token.identityStatus === "quarantined" || power.awaitingRead(token)}
                     {...power.propsOf(token)}
                   />
                 )}
               </span>
             ),
             menu: menuOf(token),
-            failure: power.failure(token),
+            // 读到最新版本前只说明原因，回读失败时由页首重试读取列表。
+            failure: failure && power.awaitingRead(token) ? { ...failure, retry: undefined } : failure,
             dim: token.enabled !== true && !problem,
             onOpen: () => open(token),
           };

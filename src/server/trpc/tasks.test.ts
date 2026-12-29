@@ -86,6 +86,7 @@ it('读端暂停时合并进度，恢复后窗口截断和最后一个终态均�
   const caller = appRouter.createCaller({
     sites: (await import('./index.js')).siteServices,
     accounts: (await import('./accountServices.js')).accountServices,
+    get checkin(): never { throw new Error('unexpected check-in'); },
     get oauth(): never { throw new Error('unexpected OAuth call'); },
     requestId: 'test', clientIp: '127.0.0.1',
     routes: (await import('./routeHandlers.js')).routeHandlers,

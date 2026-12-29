@@ -1,3 +1,4 @@
+import { runCheckin } from '../checkin/useCheckin';
 import { createModelKeyPath } from './siteSetup';
 import { Link } from 'react-router-dom';
 import {
@@ -218,9 +219,10 @@ export function useConnectionActions({
             disabled: action.busy,
             onSelect: () => {
               void action.run(
-                (options) => api.triggerCheckin(account.id, options),
+                (options, say, wait) => runCheckin([account.id], options, say, wait, () => account.displayName),
                 ['checkin', 'accounts', 'sites'],
                 '签到已完成',
+                { single: true },
               );
             },
           },

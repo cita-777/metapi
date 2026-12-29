@@ -136,7 +136,7 @@ describe('界面错误提示中文化与英文回退', () => {
       'POST /api/trpc/usage.page': listUsageLogs([item], {}),
       'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [] },
       'GET /api/sites': [],
-      'GET /api/downstream-keys': { success: true, items: [] },
+      'GET /api/trpc/downstreamKeys.list': [],
       'GET /api/settings/runtime': settings,
       'GET /api/trpc/usage.traces': { items: [], total: 0 },
       'GET /api/trpc/usage.detail': { ...item, billingDetails: null },

@@ -1,4 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import type { CheckinRetryTarget } from '../../shared/checkinAdminContracts.js';
+import { canRetryCheckin, checkinLogIdentity } from './checkinLogService.js';
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
@@ -45,7 +47,7 @@ import { normalizeSiteUrl, withAccountProxyOverride } from './siteProxy.js';
 const SESSION_CHANGED_MESSAGE = '签到期间站点或账号设置已变更，请重试';
 type CheckinHealth = { state: RuntimeHealthState; reason: string };
 type CheckinOutcome = {
-  result: CheckinResult;
+  result: CheckinResult & { reason?: string };
   logMessage: string;
   presetLog?: Pick<typeof schema.checkinLogs.$inferInsert, 'presetId' | 'rewardKind' | 'verificationState'>;
   refreshedBalance?: number;
@@ -100,7 +102,7 @@ function classifyLegacyCheckin(
     return {
       kind: 'failed',
       status: 'failed',
-      result,
+      result: claimState === 'unconfirmed' ? { ...result, reason: 'unconfirmed' } : result,
       logMessage: message,
       health: { state: 'unhealthy', reason: message || '签到失败' },
       cloudflare,
@@ -158,8 +160,13 @@ function inferRewardFromBalanceDelta(previousBalance: unknown, latestBalance: un
 
 type CheckinAccountRecord = typeof schema.accounts.$inferSelect;
 type CheckinSiteRecord = typeof schema.sites.$inferSelect;
+function checkinRedactor(account: CheckinAccountRecord, activeAccessToken?: string) {
+  return hideCredentialEchoes(account.accessToken, account.apiToken, activeAccessToken,
+    getSub2ApiAuthFromExtraConfig(account.extraConfig)?.refreshToken);
+}
+
 function checkinDisplayNames(account: CheckinAccountRecord, site: CheckinSiteRecord) {
-  const hide = hideCredentialEchoes(account.accessToken, account.apiToken);
+  const hide = checkinRedactor(account);
   return { username: account.username && hide(account.username), siteName: hide(site.name) };
 }
 
@@ -168,6 +175,7 @@ type CheckinOptions = {
   scheduleMode?: 'cron' | 'interval';
   trigger?: 'manual' | 'batch';
   expectedTarget?: string | null;
+  retryTarget?: CheckinRetryTarget;
 };
 function checkinTrigger(options?: CheckinOptions) {
   // 旧调用只传 scheduleMode 表示定时任务，单连接路由显式声明手动触发。
@@ -175,15 +183,15 @@ function checkinTrigger(options?: CheckinOptions) {
 }
 type CheckinAttempt = {
   trigger: 'manual' | 'batch';
+  retryTarget?: CheckinRetryTarget;
   scheduleMode?: CheckinOptions['scheduleMode'];
   claimPermitted?: boolean;
   blockedBy?: ClaimContext;
 };
 type ClaimContext = { account: CheckinAccountRecord; site: CheckinSiteRecord };
-type CheckinReceipt = CheckinResult & {
+type CheckinReceipt = CheckinOutcome['result'] & {
   status: CheckinOutcome['status'];
   skipped?: boolean;
-  reason?: string;
 };
 type AccountCheckinEvent = {
   accountId: number;
@@ -236,32 +244,58 @@ function checkinTargetKeys(account: CheckinAccountRecord, site: CheckinSiteRecor
   return { identityKey, key };
 }
 
+type TargetSource = { accounts: CheckinAccountRecord; sites: CheckinSiteRecord; retryTarget?: CheckinRetryTarget };
+
+// 一次联查得到历史和实际要执行的身份，避免先检查旧日志、再按账号编号取到新身份。
+async function readRetrySources(targets: CheckinRetryTarget[]): Promise<TargetSource[]> {
+  const byLog = new Map(targets.map(target => [target.logId, target]));
+  const rows: Array<TargetSource & { log: typeof schema.checkinLogs.$inferSelect }> = await db
+    .select({ log: schema.checkinLogs, accounts: schema.accounts, sites: schema.sites })
+    .from(schema.checkinLogs)
+    .innerJoin(schema.accounts, eq(schema.checkinLogs.accountId, schema.accounts.id))
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(inArray(schema.checkinLogs.id, [...byLog.keys()])).orderBy(schema.accounts.id).all();
+  return rows.flatMap(({ log, accounts, sites }) => {
+    const retryTarget = byLog.get(log.id);
+    if (!retryTarget || retryTarget.accountId !== accounts.id || retryTarget.identityRevision !== accounts.identityRevision
+      || !canRetryCheckin(log, checkinLogIdentity(log.identitySnapshot), accounts, sites)) return [];
+    return [{ accounts, sites, retryTarget }];
+  });
+}
+
+function staleRetry(): CheckinReceipt {
+  return { success: false, status: 'skipped', skipped: true, reason: 'stale_retry', message: '这条记录已无法重试，请刷新核实' };
+}
+
 /** 状态读取可能跨越一次换绑或设置变更，提交前统一复核当前连接和站点。 */
-async function readClaimContext(
+async function canSubmitCheckin(
   account: CheckinAccountRecord,
   site: CheckinSiteRecord,
   accessToken: string,
   accountProxyUrl: string | null,
   attempt: CheckinAttempt,
+  checkTarget?: (current: ClaimContext) => boolean,
 ) {
-  const authorized = await db.select().from(schema.accounts)
+  const authorized = attempt.retryTarget ? (await readRetrySources([attempt.retryTarget]))[0] : await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
     .where(and(eq(schema.accounts.id, account.id), eq(schema.sites.id, site.id))).get();
   const latest: CheckinSiteRecord | undefined = authorized?.sites;
   const credential: CheckinAccountRecord | undefined = authorized?.accounts;
+  // 未请求许可与明确拦截不同。适配器可能多次询问，一旦放行过，后续拦截就不能再证明未提交。
+  attempt.claimPermitted ??= false;
   if (!latest || latest.status === 'disabled' || !matchesSiteSnapshot(latest, site)
     || !credential || credential.identityRevision !== account.identityRevision
-    || credential.status === 'disabled' || !hasCheckinSession(credential)) return null;
+    || credential.status === 'disabled' || !hasCheckinSession(credential)) return false;
   const current = { site: latest, account: credential };
   if (!matchesClaimSettings(current, site, accessToken, accountProxyUrl)
-    || (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled))) {
-    // 适配器可能多次请求提交许可。一旦放行过，就不能再把后续拦截当成未提交的证据。
+    || (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled))
+    || (checkTarget && !checkTarget(current))) {
     if (!attempt.claimPermitted) attempt.blockedBy = current;
-    return null;
+    return false;
   }
   attempt.claimPermitted = true;
   attempt.blockedBy = undefined;
-  return current;
+  return true;
 }
 
 /** 只使用已绑定的 ID，回执不明确时不自动重登再提交。 */
@@ -274,11 +308,8 @@ async function runBoundCheckin(
 ) {
   const { userId } = bound;
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
-  const canSubmitClaim = async () => {
-    const current = await readClaimContext(account, site, account.accessToken, accountProxyUrl, attempt);
-    return !!current && readBoundPlatformUserId(current.account.extraConfig) === userId
-      && bound.reserveClaim();
-  };
+  const canSubmitClaim = () => canSubmitCheckin(account, site, account.accessToken, accountProxyUrl, attempt,
+    current => readBoundPlatformUserId(current.account.extraConfig) === userId && bound.reserveClaim());
   return withAccountProxyOverride(accountProxyUrl, () => adapter.checkin(site.url, account.accessToken, userId, canSubmitClaim));
 }
 
@@ -294,7 +325,7 @@ async function runLegacyCheckin(
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
   let activeAccessToken = account.accessToken;
   // 旧会话同样先读状态再提交。重登会更换凭据，两次都要在实际提交前按当前会话复核。
-  const canSubmitClaim = async () => !!await readClaimContext(account, site, activeAccessToken, accountProxyUrl, attempt);
+  const canSubmitClaim = () => canSubmitCheckin(account, site, activeAccessToken, accountProxyUrl, attempt);
   const checkin = () => withAccountProxyOverride(accountProxyUrl,
     () => adapter.checkin(site.url, activeAccessToken, platformUserId, canSubmitClaim));
   let result = await checkin();
@@ -361,7 +392,7 @@ async function resolvePresetOutcome(
           sessionConflict = error;
           throw error;
         }
-        console.warn(`[checkin] 账号 #${account.id} 的会话刷新失败`, error instanceof Error ? error.name : typeof error);
+        console.warn(`[checkin] 账号 #${account.id} 的会话刷新失败`, backgroundErrorSummary(error));
         return null;
       }
     };
@@ -395,18 +426,16 @@ async function resolvePresetOutcome(
       if (!latestAccount) return { kind: 'preset_pending', message: '签到账号设置已变更，请重试' };
       currentAccount = latestAccount;
       const accountProxyUrl = resolveProxyUrlFromExtraConfig(currentAccount.extraConfig);
+      const matchesPreset = ({ site: latest }: ClaimContext) => {
+        if (sessionConflict) return false;
+        if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
+        const detection = parseCheckinDetection(latest.checkinDetection, latest.platform);
+        return detection?.state === 'matched' && detection.presetId === setting;
+      };
       return runPresetCheckin({
         presetId: setting, platform, site, accessToken: currentAccount.accessToken, accountProxyUrl,
         refreshSession,
-        async canSubmitClaim() {
-          if (sessionConflict) return false;
-          const context = await readClaimContext(account, site, currentAccount.accessToken, accountProxyUrl, attempt);
-          if (!context) return false;
-          const { site: latest } = context;
-          if (latest.checkinPreset !== 'auto') return latest.checkinPreset === setting;
-          const detection = parseCheckinDetection(latest.checkinDetection, latest.platform);
-          return detection?.state === 'matched' && detection.presetId === setting;
-        },
+        canSubmitClaim: () => canSubmitCheckin(account, site, currentAccount.accessToken, accountProxyUrl, attempt, matchesPreset),
       });
     };
     execution = pending ?? await run();
@@ -475,7 +504,8 @@ async function resolvePresetOutcome(
 
 function sharedCheckinReceipt({ receipt }: Awaited<CheckinTask>): CheckinResult {
   if (receipt.status === 'success') return { success: true, message: '今日已签到', reward: '0' };
-  return { success: false, message: receipt.status === 'skipped' ? receipt.message : '未确认签到成功' };
+  if (receipt.status === 'skipped') return { success: false, message: receipt.message };
+  return { success: false, claimState: 'unconfirmed', message: '未确认签到成功' };
 }
 
 const pendingCheckins = new Map<string, CheckinTask>();
@@ -495,25 +525,42 @@ async function writeAccountCheckinEvent({ accountId, identityRevision, success, 
   }).run();
 }
 
-export async function checkinAccount(accountId: number, options?: CheckinOptions) {
-  return (await checkinWithSubmissionState(accountId, options)).receipt;
+export async function checkinAccount(accountId: number, options?: CheckinOptions & { claim?: CheckinBatchClaim }) {
+  const claim = options?.claim ?? {};
+  // 排队期间原记录可能已经失效，不能直接拿同账号正在执行或已完成的回执。
+  if (options?.retryTarget && claim.task && !(await readRetrySources([options.retryTarget])).length) return staleRetry();
+  // 设置可能已改回原值。同一身份的后续请求依次核对，只有确认前一次未提交才重新执行。
+  const run = () => checkinWithSubmissionState(accountId, options);
+  claim.task = claim.task?.then(async previous => {
+    if (!previous.notSubmitted) return previous;
+    await previous.notifications;
+    return run();
+  }) ?? run();
+  const completed = await claim.task;
+  // 手动请求即使在账号锁释放后加入批次，也只补记一次原身份的事件。
+  if (!options?.skipEvent && completed.deferredEvent) {
+    completed.eventWrite ??= writeAccountCheckinEvent(completed.deferredEvent);
+  }
+  await Promise.all([completed.eventWrite, completed.notifications]);
+  return completed.receipt;
 }
 
-async function checkinWithSubmissionState(accountId: number, options?: CheckinOptions) {
-  const rows = await db
+async function checkinWithSubmissionState(accountId: number, options?: CheckinOptions): CheckinTask {
+  const rows = options?.retryTarget ? await readRetrySources([options.retryTarget]) : await db
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
     .where(eq(schema.accounts.id, accountId))
     .all();
 
-  if (rows.length === 0) return { notSubmitted: true, receipt: { success: false, message: '没有找到这个连接，请刷新页面' } };
+  if (rows.length === 0) return { notSubmitted: true, receipt: options?.retryTarget ? staleRetry()
+    : { success: false, status: 'failed', message: '没有找到这个连接，请刷新页面' } };
 
   const { accounts: account, sites: site } = rows[0];
   // 批次内同站连接串行执行，轮到这条连接时可能已经换绑。旧任务不能改用新身份签到。
   if (account.status === 'disabled' || (options?.trigger === 'batch' && (account.status !== 'active' || !account.checkinEnabled))
     || (options?.expectedTarget !== undefined && options.expectedTarget !== checkinTargetKeys(account, site).key)) {
-    return { notSubmitted: true, receipt: { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' } };
+    return { notSubmitted: true, receipt: { success: true, status: 'skipped', skipped: true, message: '签到已跳过' } };
   }
   const first = checkinOnce(account, site, options);
   let completed = await first.task;
@@ -525,12 +572,7 @@ async function checkinWithSubmissionState(accountId: number, options?: CheckinOp
     await completed.notifications;
     completed = await checkinOnce(account, site, options).task;
   }
-  // 批次只记汇总。加入同一次领取的手动调用共用一条账号事件，沿用领取时的脱敏快照。
-  if (!options?.skipEvent && completed.deferredEvent) {
-    completed.eventWrite ??= writeAccountCheckinEvent(completed.deferredEvent);
-  }
-  await Promise.all([completed.eventWrite, completed.notifications]);
-  return { receipt: completed.receipt, notSubmitted: completed.notSubmitted };
+  return completed;
 }
 
 // 日志落库后立即把事件交给手动调用者。通知仍属于同一次签到，结束前继续共用原锁。
@@ -579,7 +621,8 @@ function checkinOnce(account: CheckinAccountRecord, site: CheckinSiteRecord, opt
       if (!userId) return false;
       // 不同连接即使保存了同一 ID 也要各自通过身份核对，再共享重叠的提交。
       if (group.owner) {
-        bound.shared = group.owner;
+        // 已放行的适配器再次询问时，不能等待自己的回执。
+        if (group.owner.task !== task) bound.shared = group.owner;
         return false;
       }
       group.owner = { accountId, task };
@@ -647,7 +690,7 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
 
 async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, options?: CheckinOptions, boundCheckin?: BoundCheckin): CheckinTask {
   const accountId = account.id;
-  const attempt: CheckinAttempt = { trigger: checkinTrigger(options), scheduleMode: options?.scheduleMode };
+  const attempt: CheckinAttempt = { trigger: checkinTrigger(options), scheduleMode: options?.scheduleMode, retryTarget: options?.retryTarget };
   const { username, siteName } = checkinDisplayNames(account, site);
   const identitySnapshot = JSON.stringify({
     ...captureProxySourceSnapshot({ account, site, token: null }),
@@ -702,12 +745,23 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     };
   }
 
+  // 另一连接已占用领取资格时，本连接虽未获放行，也必须保留共享回执，不能重发。
+  const claimReserved = boundCheckin?.shared ? true : attempt.claimPermitted;
+  // 未请求许可时只认本地跳过和领取前的预设状态，不能从适配器文案或重试记录失效推断未提交。
+  const notSubmitted = claimReserved === undefined
+    ? outcome.kind === 'disabled' || outcome.kind === 'preset_disabled'
+      || outcome.kind === 'preset_pending' || outcome.kind === 'not_eligible'
+    : !claimReserved;
+  // 上游可能只读状态就返回“今日已签到”，这条路径不会经过提交许可。已放行的领取保留原身份的真实回执。
+  if (attempt.retryTarget && !claimReserved && !(await readRetrySources([attempt.retryTarget])).length) {
+    return { notSubmitted, receipt: staleRetry() };
+  }
   const { result, status } = outcome;
   // 先从原始奖励字段取数，明确的零也要保留。脱敏只影响展示，不能让汇总改读消息里的天数。
   let logReward = readCheckinRewardAmount(result.reward);
   const messageReward = logReward === undefined && outcome.kind === 'claimed' && !outcome.presetLog
     ? readCheckinMessageReward(outcome.logMessage) : undefined;
-  const hide = hideCredentialEchoes(account.accessToken, account.apiToken, activeAccessToken);
+  const hide = checkinRedactor(account, activeAccessToken);
   const logMessage = hide(outcome.logMessage);
   // 旧客户端只读消息中的第一个数字。它可能是日期或天数，甚至恰好等于被脱敏的奖励。
   if (messageReward !== undefined && (logMessage !== outcome.logMessage || readCheckinRewardAmount(logMessage) !== messageReward)) {
@@ -725,7 +779,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     try {
       refreshedBalanceInfo = await refreshBalance(account.id, account.identityRevision, site);
     } catch (error) {
-      console.warn(`[checkin] 账号 #${account.id} 签到后的余额刷新失败`, error instanceof Error ? error.name : typeof error);
+      console.warn(`[checkin] 账号 #${account.id} 签到后的余额刷新失败`, backgroundErrorSummary(error));
     }
 
     if (outcome.inferReward && refreshedBalanceInfo && !refreshedBalanceInfo.skipped
@@ -784,17 +838,17 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       ...(status === 'skipped' ? { skipped: true } : {}),
       ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
     },
-    blockedBy: attempt.blockedBy,
-    // 只认本地拦截和预设在领取前返回的状态。不能从适配器的失败或跳过文案推断未提交。
-    notSubmitted: !attempt.claimPermitted && (!!attempt.blockedBy || outcome.kind === 'disabled'
-      || outcome.kind === 'preset_disabled' || outcome.kind === 'preset_pending' || outcome.kind === 'not_eligible'),
-    notifications: notify(),
+    blockedBy: notSubmitted ? attempt.blockedBy : undefined,
+    notSubmitted,
+    notifications: notify().catch((error: unknown) => {
+      console.warn(`[checkin] 账号 #${accountId} 的签到通知发送失败`, backgroundErrorSummary(error));
+    }),
     deferredEvent: options?.skipEvent ? event : undefined,
   };
 }
 
-export async function readCheckinTargets(scope: { accountId?: number; accountIds?: number[] }) {
-  const rows: Array<{ accounts: CheckinAccountRecord; sites: CheckinSiteRecord }> = await db
+export async function readCheckinTargets(scope: { accountId?: number; accountIds?: number[]; retryTargets?: CheckinRetryTarget[] }) {
+  const rows: TargetSource[] = scope.retryTargets ? await readRetrySources(scope.retryTargets) : await db
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -805,20 +859,47 @@ export async function readCheckinTargets(scope: { accountId?: number; accountIds
     ))
     .orderBy(schema.accounts.id)
     .all();
-  return rows.map(({ accounts: account, sites: site }) => ({
-    accountId: account.id, siteId: site.id, ...checkinTargetKeys(account, site), ...checkinDisplayNames(account, site),
+  return rows.map(({ accounts: account, sites: site, retryTarget }) => ({
+    accountId: account.id, siteId: site.id, retryTarget, ...checkinTargetKeys(account, site), ...checkinDisplayNames(account, site),
   }));
 }
 
-export async function checkinAll(options?: { accountIds?: number[]; scheduleMode?: 'cron' | 'interval' }) {
-  return runCheckinBatch(await readCheckinTargets({ accountIds: options?.accountIds }), options?.scheduleMode);
+type CheckinTarget = Awaited<ReturnType<typeof readCheckinTargets>>[number];
+type CheckinBatchClaim = { task?: CheckinTask };
+type CheckinBatchMember = CheckinTarget & { claim: CheckinBatchClaim };
+type ActiveClaim = CheckinBatchClaim & { users: number };
+const activeClaims = new Map<string, ActiveClaim>();
+
+// 在同站排队前登记所有身份。管理端与定时批次都结束后才释放回执，避免后来者重复领取。
+export async function withCheckinClaims<T>(targets: CheckinTarget[], run: (members: CheckinBatchMember[]) => Promise<T>) {
+  const members = targets.map(target => {
+    const claim: ActiveClaim = activeClaims.get(target.identityKey) ?? { users: 0 };
+    claim.users++;
+    activeClaims.set(target.identityKey, claim);
+    return { ...target, claim };
+  });
+  try {
+    return await run(members);
+  } finally {
+    for (const { identityKey, claim } of members) {
+      if (--claim.users === 0) activeClaims.delete(identityKey);
+    }
+  }
 }
 
-export type CheckinBatchClaim = { targetKey?: string; task?: ReturnType<typeof checkinWithSubmissionState> };
-export type CheckinBatchMember = Awaited<ReturnType<typeof readCheckinTargets>>[number] & { claim?: CheckinBatchClaim };
+export async function checkinAll(options?: { accountIds?: number[]; scheduleMode?: 'cron' | 'interval' }) {
+  const targets = await readCheckinTargets({ accountIds: options?.accountIds });
+  return withCheckinClaims(targets, members => runCheckinBatch(members, options?.scheduleMode));
+}
 
-export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMode?: CheckinOptions['scheduleMode']) {
+export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMode?: CheckinOptions['scheduleMode'], retryTargets?: CheckinRetryTarget[]) {
   const results: Array<{ accountId: number; username: string | null; site: string; result: Awaited<ReturnType<typeof checkinAccount>> }> = [];
+  if (retryTargets) {
+    const eligible = new Set(members.map(member => member.accountId));
+    for (const { accountId } of retryTargets) {
+      if (!eligible.has(accountId)) results.push({ accountId, username: null, site: '', result: staleRetry() });
+    }
+  }
 
   const grouped = new Map<number, typeof members>();
   for (const row of members) {
@@ -830,20 +911,10 @@ export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMod
 
   await Promise.all(Array.from(grouped.values(), async (siteRows) => {
     for (const row of siteRows) {
-      const claim = row.claim ?? {};
-      if (!claim.task || claim.targetKey !== row.key) {
-        const run = () => checkinWithSubmissionState(row.accountId, {
-          trigger: 'batch', skipEvent: true, scheduleMode, expectedTarget: row.key,
-        });
-        // 同一身份按到达顺序核对。只有确认前一次未提交，才按本批次自己的设置重新执行。
-        claim.task = claim.task?.then((previous) => previous.notSubmitted ? run() : previous) ?? run();
-        claim.targetKey = row.key;
-      }
-      // 抛错不能证明未提交。只转换本批次的回执，保留共享任务的拒绝状态，避免设置变更后重复领取。
-      const result = await claim.task.then(
-        ({ receipt }) => receipt,
-        (): CheckinReceipt => ({ success: false, status: 'failed', message: '未确认签到成功' }),
-      );
+      // 抛错不能证明未提交。只转换本批次的回执，保留共享任务的拒绝状态。
+      const result = await checkinAccount(row.accountId, {
+        trigger: 'batch', skipEvent: true, scheduleMode, expectedTarget: row.key, claim: row.claim, retryTarget: row.retryTarget,
+      }).catch((): CheckinReceipt => ({ success: false, status: 'failed', reason: 'unconfirmed', message: '未确认签到成功' }));
       results.push({ accountId: row.accountId, username: row.username, site: row.siteName, result });
     }
   }));

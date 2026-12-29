@@ -1,7 +1,7 @@
 {
   "tracked_debt": {
-    "escape-hatch-ratchet": 120,
-    "test-no-fixed-sleep": 9,
+    "escape-hatch-ratchet": 117,
+    "test-no-fixed-sleep": 8,
     "web-test-no-react-test-renderer": 5,
     "web-test-no-style-assertion": 1
   },
@@ -10,7 +10,6 @@
       "scripts/runtime/runtime-state-async.test.ts",
       "src/desktop/navigationGuard.test.ts",
       "src/server/routes/api/accounts.healthRefreshRuntimeState.test.ts",
-      "src/server/routes/api/checkin.lock.test.ts",
       "src/server/routes/proxy/responses.codex-oauth.test.ts",
       "src/server/routes/proxy/responses.websocket.test.ts",
       "src/server/services/runtimeModelProbe.test.ts",
@@ -68,20 +67,11 @@
     "src/server/routes/api/accountTokens.sync.test.ts": {
       "any": 18
     },
-    "src/server/routes/api/accountTokens.ts": {
-      "any": 7
-    },
     "src/server/routes/api/accounts.credentialMode.test.ts": {
       "any": 3
     },
-    "src/server/routes/api/checkin.ts": {
-      "any": 8
-    },
     "src/server/routes/api/downstreamApiKeys.test.ts": {
       "any": 4
-    },
-    "src/server/routes/api/downstreamApiKeys.ts": {
-      "any": 6
     },
     "src/server/routes/api/settings.events.test.ts": {
       "any": 8
@@ -285,7 +275,7 @@
       "any": 2
     },
     "src/web/api.ts": {
-      "any": 6
+      "any": 1
     },
     "src/web/domain/modelTesterSession.test.ts": {
       "any": 1

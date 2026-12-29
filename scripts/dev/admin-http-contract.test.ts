@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { type AdminHttpOperation, validateAdminOperations } from '../../src/server/contracts/adminHttp.js';
 import { isPublicApiRoute } from '../../src/server/desktop.js';
 import { createAdminAuthHook } from '../../src/server/middleware/apiPath.js';
-import { adminHttpRoutes, bindAdminOperation } from '../../src/server/routes/api/adminHttp.js';
+import { adminHttpRoutes, bindAdminOperation, publishedOperations } from '../../src/server/routes/api/adminHttp.js';
 import { generateContract, observeRoutes, runContractCheck, verifyArtifacts, verifyContract } from './admin-http-contract.js';
 
 const example = {
@@ -33,7 +33,14 @@ const success = { operationId: example.operationId, params: { id: 7 }, payload: 
 
 describe('管理脚本 HTTP 契约', () => {
   it('只发布落地的脚本操作，生产声明和已入库产物一致', async () => {
-    await expect(runContractCheck()).resolves.toBe(20);
+    const allowed = [
+      'listSites', 'getSite', 'listCheckinPresets', 'detectSiteCheckin', 'detectSite', 'createSite', 'patchSite',
+      'probeSite', 'streamSiteProbe', 'listAccounts', 'verifyAccount', 'createAccount', 'replaceAccountSession',
+      'listOAuthProviders', 'startOAuthSession', 'getOAuthSession', 'submitOAuthCallback', 'listOAuthConnections',
+      'startOAuthRebind', 'deleteOAuthConnection', 'listCheckinLogs',
+    ];
+    expect(publishedOperations.map(({ operation }) => operation.operationId).sort()).toEqual(allowed.sort());
+    await expect(runContractCheck()).resolves.toBe(21);
   });
 
   it('从同一声明派生路径、查询参数、请求体、管理鉴权、响应和客户端类型', () => {

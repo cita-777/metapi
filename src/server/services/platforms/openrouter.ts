@@ -61,8 +61,15 @@ function readRemoteKey(raw: unknown, management: string): RemoteKey {
   };
 }
 
+/** 诊断只由状态码生成，不转发上游响应。 */
+export class OpenRouterCreationError extends ApiTokenCreationError {
+  constructor(status?: number) {
+    super(status ? 'not_created' : 'unknown', status ? requestFailureMessage(status, '/keys') : '可能已创建，请先到 OpenRouter 核对，勿重复提交');
+  }
+}
+
 function uncertainCreation() {
-  return new ApiTokenCreationError('unknown', '可能已创建，请先到 OpenRouter 核对，勿重复提交');
+  return new OpenRouterCreationError();
 }
 
 function requestFailureMessage(status: number, path: string) {
@@ -167,7 +174,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
       const message = requestFailureMessage(status, path);
       if (method === 'GET') throw new OpenRouterRequestError(message, status);
       if (status >= 400 && status < 500 && status !== 408) {
-        if (method === 'POST') throw new ApiTokenCreationError('not_created', message);
+        if (method === 'POST') throw new OpenRouterCreationError(status);
         throw new OpenRouterRequestError(message, status);
       }
       throw uncertain();

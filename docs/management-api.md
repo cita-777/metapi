@@ -360,9 +360,41 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/oauth/sessions/${SESSION_ID}" -H "Authori
 
 ## 签到日志
 
-若账号更换站点后被删除，原站点保留的签到记录可能没有关联账号。`GET /api/checkin/logs?view=query` 默认只返回仍有关联账号的记录。支持空账号 ID 的客户端可加上 `includeDetached=1`，让分页和统计包含已解除关联的记录。这些记录的 `accountId` 为 `null`，按签到时的快照显示名称，不能重试。
+`GET /api/checkin/logs`（`listCheckinLogs`）只读历史。迁移时去掉 `view=query`，把原来的数组读取改为读取 `items`。每条记录直接提供字段，不再嵌套 `checkin_logs` 或返回完整账号和站点。脚本无法触发签到或修改排程。提交结果不明时，请先查历史核实。
 
-`GET /api/checkin/logs` 支持 `limit`、`offset` 和 `accountId`。不带 `view=query` 的原版列表只对仍关联账号和站点的记录分页。每个结果的 `checkin_logs` 包含 `presetId`、`rewardKind`（`balance`、`points`、`welfare` 或 `expiring`）及 `verificationState`（`verified`、`unverified` 或 `not_applicable`）。没有相应记录时为 `null`。结果还提供 `presetLabel` 和 `outcomeLabel`。未验证余额奖励保留在日志中，但不计入余额收益。
+以下示例查找站点 7 在指定日期的签到，包含保留的已解除关联记录。使用 `--data-urlencode` 可以保留时区偏移的加号。
+
+```bash
+curl -sS -G "${METAPI_ADMIN_BASE_URL}/api/checkin/logs" \
+  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
+  --data-urlencode 'siteId=7' --data-urlencode 'includeDetached=true' \
+  --data-urlencode 'from=2026-01-01T00:00:00+08:00' \
+  --data-urlencode 'to=2026-01-02T00:00:00+08:00' \
+  --data-urlencode 'limit=1' --data-urlencode 'offset=0'
+```
+
+```json
+{
+  "items": [{
+    "id": 17, "accountId": null, "accountName": "Example", "identityRevision": 1,
+    "siteId": 7, "siteName": "Local", "status": "success", "message": "OK",
+    "reward": "1.25", "rewardKind": "balance", "verificationState": "verified",
+    "presetId": null, "presetLabel": null, "outcomeLabel": "OK",
+    "balanceReward": 1.25, "createdAt": "2026-01-01 10:00:00", "canRetry": false
+  }],
+  "total": 2, "limit": 1, "offset": 0,
+  "summary": { "success": 1, "skipped": 0, "failed": 1 },
+  "retryTargets": [{ "logId": 16, "accountId": 5, "identityRevision": 2 }],
+  "retryLimitReached": false
+}
+```
+
+- `limit` 默认为 30，范围为 1 至 100。`offset` 从 0 开始。按时间从新到旧排列，同秒按记录 ID 降序。HTTP 200 的 `total` 和 `summary` 统计满足全部条件的记录，翻页不改变统计范围。
+- 可按正整数 `siteId`、`accountId` 和 `status`（`all`、`success`、`skipped`、`failed`）筛选。`q` 最长 200 个字符，匹配签到时的账号名、站点名、消息和奖励。时间用带时区的 ISO 8601，包含 `from`，不包含 `to`。`createdAt` 使用 UTC。
+- `includeDetached` 默认为 `false`，也接受 `true`、`1` 和 `0`。设为真时，仍保留的旧记录参与分页和统计，按快照显示名称。`accountId` 为空的记录只能查看，`canRetry` 为假。换绑前的记录也只能查看。
+- `retryTargets` 列出同一范围内各连接最近一次签到失败且仍可重试的记录，忽略状态筛选和分页。每项包含日志 ID、账号 ID 和签到时的身份代次。上例的失败记录在下一页。管理端重试时会重新核对原记录和身份，失效项会跳过。清单按账号 ID 升序，最多 500 项。若 `retryLimitReached` 为真，请缩小范围。
+- `presetId`、`presetLabel`、`rewardKind`（`balance`、`points`、`welfare`、`expiring`）和 `verificationState`（`verified`、`unverified`、`not_applicable`）可为空。`outcomeLabel` 说明结果。`reward` 保留奖励文本，统计到账美元只累加 `balanceReward`，积分等非余额奖励和未核实的金额不计入。
+- 旧参数、重复字段、非法数字或无效时间范围返回 HTTP 400 和 `{"code":"BAD_REQUEST","message":"…"}`。缺少管理凭据返回 401，凭据或来源地址不允许返回 403，限流返回 429，这三种响应读取 `error`。
 
 ## 常见失败返回
 

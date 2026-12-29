@@ -1,12 +1,12 @@
 import type { MessagePage } from '../../../../shared/adminDataContract.js';
-import type { z } from 'zod';
+import { BATCH_ID_LIMIT } from '../../../../shared/batchWrite.js';
+import { checkinLogSecondBoundary, listCheckinLogsQuerySchema } from '../../../../shared/checkinAdminContracts.js';
 import type { ManagementAccount, ManagementToken } from '../../../../shared/managementResources';
 import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import type { InsightLog } from '../../../api';
 import type {
   AnnouncementItem,
   CheckinItem,
-  checkinQuerySchema,
   EventItem,
 } from '../../../domain/operationsContracts';
 import type { DemoClock } from './clock';
@@ -42,9 +42,11 @@ export function demoCheckins(accounts: readonly ManagementAccount[], clock: Demo
       accountId: account.id, accountName: account.username, siteId: account.siteId, siteName: account.site.name,
       identityRevision: account.identityRevision, ...result,
       createdAt: clock.iso(time + position * 2000),
-      presetId: preset ? 'sub2api-native-daily' : null, rewardKind: preset ? 'balance' : null,
-      verificationState: preset ? (result.status === 'success' ? 'verified' : 'not_applicable') : null,
-      canRetry: true,
+      presetId: preset ? 'sub2api-native-daily' : null, rewardKind: preset ? 'balance' as const : null,
+      presetLabel: preset ? 'Sub2API（内置每日签到）' : null, outcomeLabel: result.message ?? '签到成功',
+      balanceReward: Number(result.reward ?? 0),
+      verificationState: preset ? (result.status === 'success' ? 'verified' as const : 'not_applicable' as const) : null,
+      canRetry: result.status !== 'success',
     };
   })).filter((item) => Date.parse(item.createdAt) <= clock.now)
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
@@ -170,10 +172,16 @@ function readQuery(params: URLSearchParams) {
   };
 }
 
-export function listCheckins(records: readonly CheckinItem[], params: URLSearchParams): z.infer<typeof checkinQuerySchema> {
-  const query = readQuery(params);
+export function listCheckins(records: readonly CheckinItem[], params: URLSearchParams) {
+  if (new Set(params.keys()).size !== params.size) return null;
+  const parsed = listCheckinLogsQuerySchema.safeParse(Object.fromEntries(params));
+  if (!parsed.success) return null;
+  const { includeDetached, from, to } = parsed.data;
+  const filters = new URLSearchParams(params);
+  if (from) filters.set('from', checkinLogSecondBoundary(from)!);
+  if (to) filters.set('to', checkinLogSecondBoundary(to)!);
+  const query = readQuery(filters);
   const status = query.choice('status');
-  const includeDetached = params.get('includeDetached') === '1';
   const inWindow = records.filter((item) =>
     (includeDetached || item.accountId != null) &&
     query.sameId('accountId', item.accountId) && query.sameId('siteId', item.siteId) && query.inTime(item.createdAt) &&
@@ -183,12 +191,14 @@ export function listCheckins(records: readonly CheckinItem[], params: URLSearchP
   // 每个连接看最近一次，与结果筛选无关。
   const latest = new Map<number, CheckinItem>();
   for (const item of inWindow) if (item.accountId != null && !latest.has(item.accountId)) latest.set(item.accountId, item);
+  const failures = [...latest.values()].flatMap(({ id: logId, accountId, identityRevision, status, canRetry }) =>
+    status === 'failed' && canRetry && accountId != null && identityRevision != null ? [{ logId, accountId, identityRevision }] : [])
+    .sort((left, right) => left.accountId - right.accountId);
   return {
     items: query.page(rows), total: rows.length, limit: query.limit, offset: query.offset,
     summary: { success: count('success'), failed: count('failed'), skipped: count('skipped') },
-    retryAccountIds: [...latest.values()].filter((item) => item.status === 'failed' && item.canRetry)
-      .flatMap((item) => item.accountId == null ? [] : [item.accountId]).sort((left, right) => left - right),
-    retryLimitReached: false,
+    retryTargets: failures.slice(0, BATCH_ID_LIMIT),
+    retryLimitReached: failures.length > BATCH_ID_LIMIT,
   };
 }
 

@@ -1,9 +1,11 @@
+import { modelKeyRebuildWarning } from "../../../../../shared/siteConnectionModes";
+import type { TokenOwner } from "../../../../../shared/keyAdminContracts";
+import { isUnconfirmedKeyWrite, useCredentialSession } from "./keyActions";
 import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
 import { ModelKeyLimit } from "./ModelKeyLimit";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../../../../api";
 import { createUuid } from "../../../../browser";
-import { isRecord } from "../../../../valueHelpers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
 import { CopyButton } from "@/components/shared/CopyButton";
@@ -27,37 +29,31 @@ import { ModelScope } from "./ModelScope";
 import { ResourceFeedback } from "./ResourceFeedback";
 import {
   api,
-  commandResult,
-  commandWarnings,
   hasSiteTokens,
   useAccounts,
   useResourceAction,
   type ManagementToken,
 } from "./resourceQueries";
 
+const incompleteCoverage = (coverage: Awaited<ReturnType<typeof api.accountTokens.refreshCoverage>>) =>
+  coverage.rebuild !== "success" || !coverage.refresh.length || coverage.refresh.some(row => row.status !== "success");
+
 /** 分组由站点定义。读取失败时改为手动填写，不挡住保存。 */
 function TokenGroupField({
   accountId,
+  expectedIdentityRevision,
   value,
   onChange,
 }: {
   accountId?: number;
+  expectedIdentityRevision?: number;
   value: string;
   onChange: (group: string) => void;
 }) {
   const groups = useDomainResource(
     [],
-    async (signal) => {
-      const result = commandResult(
-        await api.getAccountTokenGroups(accountId!, { signal }),
-      );
-      return Array.isArray(result.groups)
-        ? result.groups.filter(
-            (group): group is string => typeof group === "string",
-          )
-        : [];
-    },
-    { enabled: accountId !== undefined, resourceKey: accountId },
+    (signal) => api.accountTokens.groups({ accountId: accountId!, expectedIdentityRevision: expectedIdentityRevision! }, { signal }),
+    { enabled: !!accountId && !!expectedIdentityRevision, resourceKey: `${accountId}:${expectedIdentityRevision}` },
   );
   if (groups.error)
     return (
@@ -134,7 +130,12 @@ export function TokenEditor({
     value?.revision ?? 0,
   );
   const [savedTokenId, setSavedTokenId] = useState(value?.id);
-  const [upstreamCreated, setUpstreamCreated] = useState(false);
+  const [receipt, setReceipt] = useState("");
+  const [coverageOwner, setCoverageOwner] = useState<TokenOwner>();
+  const current = useCredentialSession(onClose);
+  useLayoutEffect(() => {
+    if (!current || receipt) setDraft(previous => previous.token ? { ...previous, token: "" } : previous);
+  }, [current, receipt]);
   const operationKey = useRef(createUuid());
   const patch = (change: Partial<typeof draft>) => {
     setDraft((previous) => ({ ...previous, ...change }));
@@ -149,23 +150,36 @@ export function TokenEditor({
     (account) => String(account.id) === accountId,
   );
   const managed = usesManagementKey(target?.site.platform);
-  const modelKeyCreation = useModelKeyCreation(managed ? Number(accountId) : 0, {
-    expectedIdentityRevision: target?.identityRevision,
+  const modelKeyCreation = useModelKeyCreation(target?.id ?? 0, {
+    expectedIdentityRevision: target?.id === value?.accountId ? value?.account.identityRevision : target?.identityRevision,
   });
+  const expectedIdentityRevision = target && modelKeyCreation("", "paste").expectedIdentityRevision;
   const createsUpstream = !savedTokenId && draft.mode === "upstream";
   const createsOnPanel = createsUpstream && !managed;
-  // 未确认创建的占位可能带有停用选择，补全后仍由用户在列表里启用。
+  // 用户手动停用或上游状态未确认的占位，补全后仍由用户在列表里启用。
   const incomplete = value !== undefined && value.valueStatus !== "ready";
   const enables =
     incomplete &&
     value.identityStatus !== "quarantined" &&
     value.source !== "creation_pending" &&
-    draft.token.trim() !== "";
+    value.source !== "created_disabled" &&
+    (draft.token.trim() !== "" || (coverageOwner !== undefined && coverageOwner.accountId === target?.id));
   const canBeDefault = value?.enabled !== false || enables;
-  if (upstreamCreated) {
+  if (receipt) {
     return (
-      <Editor title="创建令牌" onClose={onClose} error={action.error}>
-        {!action.error && <p role="status">上游已创建令牌并同步列表，但无法确认对应的本地令牌。请核对列表，勿重复创建。</p>}
+      <Editor title={value ? "编辑令牌" : "创建令牌"} onClose={onClose} error={action.error || receipt}>
+        {coverageOwner && savedTokenId && !value && (
+          <Button disabled={action.busy} onClick={() => { action.clearError(); setReceipt(""); }}>继续编辑</Button>
+        )}
+        {coverageOwner && (
+          <Button disabled={action.busy} onClick={() => {
+            void action.run(async options => {
+              const coverage = await api.accountTokens.refreshCoverage(coverageOwner, options);
+              if (incompleteCoverage(coverage)) throw new Error(receipt);
+              return { coverage };
+            }, ["tokens", "accounts", "models", "routes"], "模型已刷新").then(result => { if (result) onClose(); });
+          }}>刷新模型</Button>
+        )}
       </Editor>
     );
   }
@@ -255,104 +269,107 @@ export function TokenEditor({
       saveLabel={savedTokenId ? undefined : "创建令牌"}
       savingLabel={savedTokenId ? undefined : "正在创建…"}
       error={action.error}
-      draft={draft}
+      draft={current ? { ...draft, token: Boolean(draft.token) } : undefined}
       onSave={() => {
         void action
           .run(
             async (options) => {
-              if (!target) throw new Error("请选择所属连接");
-              if (/[*•]/.test(draft.token))
-                throw new Error("带星号的令牌不完整，请从站点复制完整令牌");
-              let expectedRevision = committedRevision;
-              if (savedTokenId && target.id !== committedOwner) {
-                const committed = await api.reassignAccountToken(
-                  savedTokenId,
-                  {
-                    accountId: target.id,
-                    token: draft.token,
-                    targetIdentityRevision: target.identityRevision,
-                    expectedRevision: committedRevision,
-                    operationKey: operationKey.current,
-                  },
-                  options,
-                );
-                setCommittedOwner(target.id);
-                setCommittedRevision(committed.revision);
-                expectedRevision = committed.revision;
-              }
-              const payload = {
-                accountId: target.id,
-                name: draft.name,
-                group: managed ? undefined : draft.group,
-                ...(enables ? { enabled: true } : {}),
-                isDefault: createsOnPanel && !draft.isDefault ? undefined : canBeDefault && draft.isDefault,
-                modelAllowlist: createsOnPanel && !draft.modelAllowlist.length ? undefined : draft.modelAllowlist,
-                ...(draft.token ? { token: draft.token } : {}),
-                ...(!savedTokenId && managed
-                  ? modelKeyCreation(draft.limitUsd, createsUpstream ? "create" : "paste")
-                  : createsUpstream
-                  ? {
-                      expectedIdentityRevision: target.identityRevision,
-                      unlimitedQuota: draft.unlimitedQuota,
-                      remainQuota: draft.unlimitedQuota
-                        ? undefined
-                        : Number(draft.remainQuota),
-                      expiredTime: draft.expiresAt
-                        ? Math.trunc(new Date(draft.expiresAt).getTime() / 1000)
-                        : undefined,
-                      allowIps: draft.allowIps,
-                      modelLimitsEnabled: Boolean(draft.modelLimits),
-                      modelLimits: draft.modelLimits,
+              if (!current) return;
+              try {
+                if (!target || !expectedIdentityRevision) throw new Error("请选择所属连接");
+                if (/[*•]/.test(draft.token)) throw new Error("带星号的令牌不完整，请从站点复制完整令牌");
+                const owner = { accountId: target.id, expectedIdentityRevision };
+                const settings = {
+                  ...owner,
+                  name: draft.name.trim() || undefined,
+                  isDefault: createsOnPanel && !draft.isDefault ? undefined : canBeDefault && draft.isDefault,
+                  modelAllowlist: createsOnPanel && !draft.modelAllowlist.length ? undefined : draft.modelAllowlist,
+                };
+                const group = managed ? undefined : draft.group.trim() || undefined;
+                const token = draft.token.trim();
+                if (savedTokenId) {
+                  let expectedRevision = committedRevision;
+                  const moving = target.id !== committedOwner;
+                  if (moving) {
+                    if (!token) throw new Error("迁移需要完整令牌");
+                    const committed = await api.accountTokens.reassign({
+                      id: savedTokenId, accountId: target.id, token, targetIdentityRevision: expectedIdentityRevision,
+                      expectedRevision, operationKey: operationKey.current,
+                    }, options);
+                    setCommittedOwner(target.id);
+                    setCommittedRevision(committed.revision);
+                    expectedRevision = committed.revision;
+                    setCoverageOwner(owner);
+                    // 迁移已经写入凭据。后续设置被拒绝时，只重提未完成的部分。
+                    setDraft(previous => previous.token === draft.token ? { ...previous, token: "" } : previous);
+                  }
+                  const edited = await api.accountTokens.edit({
+                    ...settings, id: savedTokenId, expectedRevision,
+                    group: managed || (moving && !group) ? undefined : group ?? null,
+                    token: moving ? undefined : token || undefined,
+                    ...(enables ? { enabled: true } : {}),
+                  }, options);
+                  setCommittedRevision(edited.revision);
+                  if (moving || coverageOwner) {
+                    const coverage = await api.accountTokens.refreshCoverage(owner, options).catch(() => null);
+                    if (!coverage || incompleteCoverage(coverage)) {
+                      setCoverageOwner(owner);
+                      setReceipt("令牌已保存，模型或路由刷新未完成，请单独刷新模型");
+                      return { ...edited, message: "" };
                     }
-                  : {}),
-              };
-              if (!savedTokenId && !createsUpstream && !draft.token.trim())
-                throw new Error("请填写完整令牌，或改为在站点上创建");
-              const result = commandResult(
-                savedTokenId
-                  ? await api.updateManagementAccountToken(
-                      savedTokenId,
-                      { ...payload, expectedRevision },
-                      options,
-                    )
-                  : await api.addManagementAccountToken(payload, options).catch((error: unknown) => {
-                      if (error instanceof ApiError && isRecord(error.payload)
-                        && error.payload.createdViaUpstream === true && error.payload.committed === true) {
-                        setUpstreamCreated(true);
-                      }
-                      throw error;
-                    }),
-              );
-              if (result.createdViaUpstream === true && result.committed === true && result.local === "unconfirmed") {
-                setUpstreamCreated(true);
-                // 回执留在面板里，不再用相同内容的浮动提示遮住它。
-                return { ...result, message: "" };
+                  }
+                  return edited;
+                }
+                if (!createsUpstream && !token) throw new Error("请填写完整令牌，或改为在站点上创建");
+                const result = createsUpstream
+                  ? await api.accountTokens.createUpstream({
+                      ...settings, group,
+                      ...(managed ? modelKeyCreation(draft.limitUsd) : {
+                        unlimitedQuota: draft.unlimitedQuota,
+                        remainQuota: draft.unlimitedQuota ? undefined : Number(draft.remainQuota),
+                        expiredTime: draft.expiresAt ? Math.trunc(new Date(draft.expiresAt).getTime() / 1000) : undefined,
+                        allowIps: draft.allowIps.trim() || undefined,
+                        modelLimitsEnabled: Boolean(draft.modelLimits.trim()),
+                        modelLimits: draft.modelLimits.trim() || undefined,
+                      }),
+                      expectedIdentityRevision,
+                    }, options)
+                  : await api.accountTokens.save({ ...settings, group, token }, options);
+                let warning = "";
+                if ("local" in result && result.local === "unconfirmed") {
+                  warning = result.message ?? (result.synced
+                    ? "上游已创建令牌并同步列表，但无法确认对应的本地令牌。请核对列表，勿重复创建。"
+                    : "上游已创建，但本地保存未确认。请同步核对，勿重复创建。");
+                } else if ("enabled" in result && result.enabled === false) {
+                  warning = "上游已创建，但令牌尚不可用，未能启用或设为默认。请同步核对，勿重复创建。";
+                } else if (result.coverage && incompleteCoverage(result.coverage)) {
+                  setCoverageOwner(owner);
+                  if ("revision" in result) {
+                    setSavedTokenId(result.id);
+                    setCommittedRevision(result.revision);
+                    setCommittedOwner(result.accountId);
+                  }
+                  warning = managed
+                    ? result.coverage.rebuild === "failed" ? modelKeyRebuildWarning : "模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型"
+                    : "令牌已保存，模型或路由刷新未完成，请单独刷新模型";
+                }
+                if (warning) setReceipt(warning);
+                return { ...result, message: warning ? "" : undefined };
+              } catch (error) {
+                if (!options.signal?.aborted && isUnconfirmedKeyWrite(error)) {
+                  const message = managed && createsUpstream ? "可能已创建，请先到 OpenRouter 核对，勿重复提交" : error.message;
+                  setCoverageOwner(undefined);
+                  setReceipt(message);
+                  throw new ApiError(error.status, message, error.payload);
+                }
+                throw error;
               }
-              if (typeof result.id === "number")
-                setSavedTokenId(result.id);
-              if (
-                typeof result.revision !== "number" ||
-                !Number.isSafeInteger(result.revision) ||
-                result.revision <= 0
-              ) {
-                throw new Error(
-                  "令牌已保存，但服务器未返回已提交代次，请重新读取令牌",
-                );
-              }
-              setCommittedRevision(result.revision);
-              setCommittedOwner(
-                typeof result.accountId === "number"
-                  ? result.accountId
-                  : target.id,
-              );
-              return result;
             },
             ["tokens", "accounts", "models", "routes"],
             savedTokenId ? "令牌已保存" : "令牌已创建",
           )
           .then((result) => {
-            if (result && result.local !== "unconfirmed" && commandWarnings(commandResult(result)).length === 0)
-              onClose();
+            if (result && !("message" in result && result.message === "")) onClose();
           });
       }}
     >
@@ -410,13 +427,14 @@ export function TokenEditor({
             autoComplete="off"
             autoFocus={incomplete}
             placeholder={incomplete ? "填写后才能启用" : undefined}
-            value={draft.token}
+            value={current ? draft.token : ""}
             onChange={(event) => patch({ token: event.target.value })}
           />
         </Field>
       )}
       {!managed && <TokenGroupField
         accountId={target?.id}
+        expectedIdentityRevision={expectedIdentityRevision}
         value={draft.group}
         onChange={(group) => patch({ group })}
       />}
@@ -523,7 +541,7 @@ export function TokenEditor({
                 placeholder={
                   target?.id === committedOwner ? "留空则不修改" : undefined
                 }
-                value={draft.token}
+                value={current ? draft.token : ""}
                 onChange={(event) => patch({ token: event.target.value })}
               />
             </Field>

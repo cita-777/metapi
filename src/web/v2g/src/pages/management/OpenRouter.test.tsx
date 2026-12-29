@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { keyError } from '@/testing/keyRpc';
 import { listUsageLogs } from '@/demo/fixtures/usage';
 import { taskReply } from '../../../../test-utils/taskEvents';
 import { z } from 'zod';
@@ -124,7 +125,7 @@ it('管理连接缺少可转发凭据时提供令牌入口，同时展示累计�
 it('删除令牌前告知只移除本地记录', async () => {
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session' })] },
-    'GET /api/account-tokens': [token({ site: gateway, name: 'metapi' })],
+    'GET /api/trpc/accountTokens.list': [token({ site: gateway, name: 'metapi' })],
   });
   renderPage(<TokensPage />, { path: '/tokens' });
   await screen.findByText('metapi');
@@ -167,8 +168,8 @@ it.each([true, false])('管理 Key 表单说明远端操作，自动创建为 %s
 it('没有模型 Key 时可以从连接入口新建或粘贴，限额不用面板的额度单位', async () => {
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', hasModelKey: false, identityRevision: 7 })] },
-    'GET /api/account-tokens': [],
-    'POST /api/account-tokens': { success: true, id: 3, revision: 1, accountId: 1 },
+    'GET /api/trpc/accountTokens.list': [],
+    'POST /api/trpc/accountTokens.createUpstream': { committed: true, local: 'saved', id: 3, accountId: 1, coverage: { refresh: [], rebuild: null } },
   });
   renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
@@ -179,8 +180,8 @@ it('没有模型 Key 时可以从连接入口新建或粘贴，限额不用面�
   fireEvent.click(dialog.getByRole('button', { name: '在站点上创建' }));
   fireEvent.change(dialog.getByRole('spinbutton', { name: /^消费限额/ }), { target: { value: '0.1' } });
   fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
-  await waitFor(() => expect(server.requests('POST /api/account-tokens')).toHaveLength(1));
-  const body = server.requests('POST /api/account-tokens')[0]!.body as Record<string, unknown>;
+  await waitFor(() => expect(server.requests('POST /api/trpc/accountTokens.createUpstream')).toHaveLength(1));
+  const body = server.requests('POST /api/trpc/accountTokens.createUpstream')[0]!.body as Record<string, unknown>;
   expect(body.limitUsd).toBe(0.1);
   expect(body.expectedIdentityRevision).toBe(7);
   expect(body.remainQuota).toBeUndefined();
@@ -192,8 +193,8 @@ it('V2g 粘贴模型 Key 在列表刷新后仍发送首次选中的代次，不�
   const message = '连接身份已变更，请重新读取并验证';
   server.on({
     'GET /api/accounts': { accounts: [target] },
-    'GET /api/account-tokens': [],
-    'POST /api/account-tokens': reply(409, { message }),
+    'GET /api/trpc/accountTokens.list': [],
+    'POST /api/trpc/accountTokens.save': keyError(409, message),
   });
   renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
@@ -206,7 +207,7 @@ it('V2g 粘贴模型 Key 在列表刷新后仍发送首次选中的代次，不�
   await dialog.findByPlaceholderText('已换绑');
   fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
   expect((await dialog.findByRole('alert')).textContent).toContain(message);
-  const requests = server.requests('POST /api/account-tokens');
+  const requests = server.requests('POST /api/trpc/accountTokens.save');
   expect(requests).toHaveLength(1);
   const body = requests[0]!.body as Record<string, unknown>;
   expect(body.expectedIdentityRevision).toBe(7);
@@ -246,15 +247,15 @@ it.each([false, true])('自动建 Key 后重建失败时提示刷新模型并保
 it('网关返回 502 时提示先核对上游，不自动重复提交', async () => {
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session' })] },
-    'GET /api/account-tokens': [],
-    'POST /api/account-tokens': reply(502, { message: 'Bad gateway' }),
+    'GET /api/trpc/accountTokens.list': [],
+    'POST /api/trpc/accountTokens.createUpstream': reply(502, { message: 'Bad gateway' }),
   });
   renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
   await dialog.findByText(notice);
   fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
   expect((await screen.findByRole('alert')).textContent).toContain('可能已创建，请先到 OpenRouter 核对');
-  expect(server.requests('POST /api/account-tokens')).toHaveLength(1);
+  expect(server.requests('POST /api/trpc/accountTokens.createUpstream')).toHaveLength(1);
 });
 
 it('新建连接切换凭据类型和站点后，仍按站点复用本次创建 ID', async () => {
@@ -292,8 +293,8 @@ it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及
       account({ site: gateway, credentialMode: 'session', displayName: '连接甲', identityRevision: 3 }),
       account({ site: gateway, credentialMode: 'session', displayName: '连接乙', id: 2, identityRevision: 5 }),
     ] },
-    'GET /api/account-tokens': [],
-    'POST /api/account-tokens': reply(502, { message: 'Bad gateway' }),
+    'GET /api/trpc/accountTokens.list': [],
+    'POST /api/trpc/accountTokens.createUpstream': keyError(400, '请求被拒绝', 'openrouter_rejected'),
   });
   renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '创建令牌' }));
@@ -301,7 +302,7 @@ it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及
   const submit = async () => {
     fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
     await dialog.findByRole('alert');
-    return server.requests('POST /api/account-tokens').at(-1)!.body as { creationId: string; expectedIdentityRevision: number };
+    return server.requests('POST /api/trpc/accountTokens.createUpstream').at(-1)!.body as { creationId: string; expectedIdentityRevision: number };
   };
   const first = await submit();
   expect(z.uuidv4().safeParse(first.creationId).success).toBe(true);
@@ -321,17 +322,18 @@ it('创建令牌切换填写方式和所属连接后保留各自的创建 ID 及
   expect(other.expectedIdentityRevision).toBe(5);
   await chooseOption('所属连接', /连接甲/);
   expect(await submit()).toMatchObject({ creationId: first.creationId, expectedIdentityRevision: 3 });
-  expect(server.requests('POST /api/account-tokens')).toHaveLength(5);
+  expect(server.requests('POST /api/trpc/accountTokens.createUpstream')).toHaveLength(5);
 });
 
 it('建 Key 后刷新失败保留已提交的令牌和刷新提示，不能再次新建', async () => {
   const warning = '模型 Key 已保存，模型或路由刷新未完成，请单独刷新模型';
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 1 })] },
-    'GET /api/account-tokens': [],
-    'POST /api/account-tokens': {
-      id: 3, accountId: 1, revision: 1, success: true, committed: true, createdViaUpstream: true,
-      coverageRefresh: { refresh: [{ accountId: 1, status: 'failed', errorMessage: warning }], rebuild: null },
+    'GET /api/trpc/accountTokens.list': [],
+    'POST /api/trpc/accountTokens.createUpstream': {
+      id: 3, accountId: 1, committed: true, local: 'saved',
+      coverage: { refresh: [{ accountId: 1, status: 'failed' }], rebuild: null },
+
     },
   });
   renderPage(<TokensPage />, { path: '/tokens?accountId=1&create=1' });
@@ -340,19 +342,19 @@ it('建 Key 后刷新失败保留已提交的令牌和刷新提示，不能再�
   fireEvent.click(dialog.getByRole('button', { name: '创建令牌' }));
   expect((await dialog.findByRole('alert')).textContent).toContain(warning);
   expect(dialog.queryByRole('button', { name: '创建令牌' })).toBeNull();
-  expect(server.requests('POST /api/account-tokens')).toHaveLength(1);
+  expect(server.requests('POST /api/trpc/accountTokens.createUpstream')).toHaveLength(1);
 });
 
 it('上游 Key 只在打开后读取，改限额不覆盖周期，删除要再次确认且说明外部影响', async () => {
-  const item = { ref: 'one', name: '演示', label: 'sk-or-v1-key...001', local: 'disabled', limit: 10, remaining: 6, usage: 4, reset: 'daily' };
-  const path = 'POST /api/account-tokens/openrouter';
+  const item = { expired: false, expiresAt: null, disabled: false, currentManagement: false, ref: 'one', name: '演示', label: 'sk-or-v1-key...001', local: 'disabled', limit: 10, remaining: 6, usage: 4, reset: 'daily' };
+  const path = 'POST /api/trpc/accountTokens.openRouter';
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 7 })] },
-    'GET /api/account-tokens': [],
+    'GET /api/trpc/accountTokens.list': [],
     [path]: ({ body }: { body: { action: string; changes?: { limit: number | null } } }) => {
-      if (body.action === 'list') return { items: [item] };
-      if (body.action === 'delete') return { item: null, missing: true };
-      return { item: { ...item, limit: body.changes?.limit, remaining: 0.25 } };
+      if (body.action === 'list') return { items: [item], localChanged: false };
+      if (body.action === 'delete') return { item: null, missing: true, localChanged: false };
+      return { item: { ...item, limit: body.changes?.limit, remaining: 0.25 }, localChanged: false };
     },
   });
   const page = renderPage(<TokensPage />, { path: '/tokens?accountId=1', width: 375 });
@@ -386,12 +388,12 @@ it('上游 Key 只在打开后读取，改限额不覆盖周期，删除要再�
 });
 
 it('上游变更结果不明时停止提交，刷新后以重新读取的状态为准', async () => {
-  const path = 'POST /api/account-tokens/openrouter';
-  const item = { ref: 'one', name: '演示', label: 'sk-or-v1-key...001', limit: 10, remaining: 6, usage: 4, reset: 'daily' };
+  const path = 'POST /api/trpc/accountTokens.openRouter';
+  const item = { expired: false, expiresAt: null, disabled: false, currentManagement: false, ref: 'one', name: '演示', label: 'sk-or-v1-key...001', local: null, limit: 10, remaining: 6, usage: 4, reset: 'daily' };
   server.on({
     'GET /api/accounts': { accounts: [account({ site: gateway, credentialMode: 'session', identityRevision: 7 })] },
-    'GET /api/account-tokens': [],
-    [path]: { items: [item] },
+    'GET /api/trpc/accountTokens.list': [],
+    [path]: { items: [item], localChanged: false },
   });
   renderPage(<TokensPage />, { path: '/tokens' });
   fireEvent.click(await screen.findByRole('button', { name: '管理上游 Key' }));
@@ -402,15 +404,15 @@ it('上游变更结果不明时停止提交，刷新后以重新读取的状态�
   expect((await panel.findByRole('alert')).textContent).toBe('结果未确认，请刷新列表核对');
   expect(disable.disabled).toBe(true);
   expect(server.requests(path)).toHaveLength(2);
-  server.on({ [path]: { items: [{ ...item, disabled: true }] } });
+  server.on({ [path]: { items: [{ ...item, disabled: true }], localChanged: false } });
   fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
   expect((await panel.findByRole<HTMLButtonElement>('button', { name: '启用上游' })).disabled).toBe(false);
   expect(server.requests(path)).toHaveLength(3);
 });
 
-const keyEndpoint = 'POST /api/account-tokens/openrouter';
-const tokenEndpoint = 'GET /api/account-tokens';
-const upstreamKey = { ref: 'one', name: '研发', limit: 10, usage: 4, remaining: 6, local: 'enabled', label: 'sk-or-v1-dev...001' };
+const keyEndpoint = 'POST /api/trpc/accountTokens.openRouter';
+const tokenEndpoint = 'GET /api/trpc/accountTokens.list';
+const upstreamKey = { expired: false, expiresAt: null, disabled: false, currentManagement: false, reset: null, ref: 'one', name: '研发', limit: 10, usage: 4, remaining: 6, local: 'enabled', label: 'sk-or-v1-dev...001' };
 
 it('上游 Key 抽屉能从地址恢复，关闭后保留当前连接', async () => {
   server.on({
@@ -449,11 +451,11 @@ async function openUpstreamKeys() {
 it('上游操作完成而本地未同步时，按回执限制操作，直到刷新成功', async () => {
   const panel = await openUpstreamKeys();
   const message = '上游操作已完成，本地状态未同步，请刷新列表核对';
-  server.on({ [keyEndpoint]: reply(409, { success: false, message, refreshRequired: true }) });
+  server.on({ [keyEndpoint]: keyError(409, message, 'refresh_required') });
   fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
   expect((await panel.findByRole('alert')).textContent).toBe(message);
   expect(panel.getByRole<HTMLButtonElement>('button', { name: '修改限额' }).disabled).toBe(true);
-  server.on({ [keyEndpoint]: reply(502, { message: '读取失败' }) });
+  server.on({ [keyEndpoint]: keyError(502, '读取失败', 'unavailable') });
   fireEvent.click(panel.getByRole('button', { name: '刷新列表' }));
   await panel.findByText('读取失败');
   expect(panel.queryByRole('button', { name: '停用上游' })).toBeNull();
@@ -470,7 +472,7 @@ it.each(['响应丢失', '明确失败', '成功但本地无变化'])('上游写
   const success = outcome === '成功但本地无变化';
   server.on({
     [keyEndpoint]: success ? { item: { ...upstreamKey, disabled: true }, localChanged: false }
-      : outcome === '响应丢失' ? reply(502) : reply(409, { success: false, message: '连接已变更' }),
+      : outcome === '响应丢失' ? reply(502) : keyError(409, '连接已变更'),
   });
   fireEvent.click(panel.getByRole('button', { name: '停用上游' }));
   if (success) await panel.findByText('上游 Key 已更新');
@@ -505,7 +507,7 @@ it('V2g 在上游写入期间关闭抽屉仍会完成请求并刷新父页面', 
 it.each(['写入回执丢失', '列表读取失败'])('%s后关闭再打开也要恢复父页面，之后普通打开不重复刷新', async (outcome) => {
   const panel = await openUpstreamKeys();
   const writing = outcome === '写入回执丢失';
-  server.on({ [keyEndpoint]: writing ? reply(502) : reply(502, { message: '读取失败' }) });
+  server.on({ [keyEndpoint]: writing ? reply(502) : keyError(502, '读取失败', 'unavailable') });
   fireEvent.click(panel.getByRole('button', { name: writing ? '停用上游' : '刷新列表' }));
   await panel.findByText(writing ? '结果未确认，请刷新列表核对' : '读取失败');
   const beforeReopen = writing ? 2 : 1;

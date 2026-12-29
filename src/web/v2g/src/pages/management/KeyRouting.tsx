@@ -27,7 +27,7 @@ export type KeyRoutingValue = Pick<
 type CredentialRef = KeyRoutingValue["excludedCredentialRefs"][number];
 
 const refKey = (ref: CredentialRef) =>
-  `${ref.kind}:${ref.siteId}:${ref.accountId}:${ref.tokenId ?? ""}`;
+  `${ref.kind}:${ref.siteId}:${ref.accountId}:${"tokenId" in ref ? ref.tokenId : ""}`;
 
 interface Option<T> {
   key: string;
@@ -91,7 +91,7 @@ function NamedPicker<T>({
 
 const idKey = String;
 const missingId = (id: number) => `#${id}`;
-const missingRef = (ref: CredentialRef) => `#${ref.tokenId ?? ref.accountId}`;
+const missingRef = (ref: CredentialRef) => `#${"tokenId" in ref ? ref.tokenId : ref.accountId}`;
 
 /** 限定密钥能用的路由、站点和凭据。放在折叠分组里，展开后才读取可选项。 */
 export function KeyRouting({

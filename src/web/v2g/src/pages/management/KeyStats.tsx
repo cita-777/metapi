@@ -6,6 +6,7 @@ import { LampBoard } from "@/components/shared/Lamps";
 import { GuardedLink, useEditorLeave } from "@/components/shared/ManagementUi";
 import { RowFailure } from "@/components/shared/RowFailure";
 import { SpecFigures } from "@/components/shared/Specs";
+import { useI18n } from "@/i18n";
 import { formatCompactNumber, formatInteger, formatUsd } from "../../../../domain/displayFormat";
 import { logsPath } from "../proxy-logs/useLogFilters";
 import { trendSlots, trendTotals, type TrendRange, type TrendSlot } from "./keyTrend";
@@ -30,11 +31,12 @@ const DARK: TrendSlot[] = Array.from({ length: 24 }, (_, index) => ({
   success: 0,
   failed: 0,
   tokens: 0,
-  cost: 0,
+  cost: 0, unknownCost: 0, unknownTokens: 0,
 }));
 
 /** 一把密钥用了多少。灯柱是每个时段的请求数，颜色是有没有失败；指到哪一根，所有读数都换成那一段。 */
 export function KeyStats({ id }: { id: number }) {
+  const { t } = useI18n();
   const navigate = useNavigate();
   const leave = useEditorLeave();
   const [range, setRange] = useState<TrendRange>("24h");
@@ -42,9 +44,8 @@ export function KeyStats({ id }: { id: number }) {
   const resource = useDomainResource(
     ["usage", "downstreamKeys"],
     (signal) =>
-      api.getDownstreamApiKeyTrend(
-        id,
-        { range, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+      api.downstreamKeys.trend(
+        { id, range, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
         { signal },
       ),
     { resourceKey: `${id}:${range}` },
@@ -56,6 +57,8 @@ export function KeyStats({ id }: { id: number }) {
   const slots = useMemo(() => trendSlots(buckets ?? [], kept.range), [buckets, kept.range]);
   const totals = useMemo(() => trendTotals(buckets ?? []), [buckets]);
   const shown = active ?? totals;
+  const unknownLabel = t("未知");
+  const unknownNote = (count: number) => count ? t(`另有 ${count} 次请求未知`) : undefined;
   return (
     <section aria-label="用量" className="grid gap-6">
       <div className="cb-ocean cb-ink p-5" data-guessing={(resource.loading && !resource.data) || undefined}>
@@ -73,7 +76,7 @@ export function KeyStats({ id }: { id: number }) {
         </div>
         <p className="cb-kept mt-3 flex items-baseline gap-3">
           <span className="text-[2.125rem] leading-none font-semibold tracking-[-0.035em]">
-            {buckets ? formatInteger(shown.requests) : "–"}
+            {resource.data?.usageUnavailable ? unknownLabel : buckets ? formatInteger(shown.requests) : "–"}
           </span>
           {shown.failed > 0 && (
             <span className="cb-muted text-xs">
@@ -123,8 +126,8 @@ export function KeyStats({ id }: { id: number }) {
             fit
             items={[
               { label: "成功率", value: `${Math.floor((shown.success / shown.requests) * 1000) / 10}%` },
-              { label: "Token", value: formatCompactNumber(shown.tokens), title: formatInteger(shown.tokens) },
-              { label: "费用", value: formatUsd(shown.cost), title: formatUsd(shown.cost, { exact: true }) },
+              { label: "Token", value: shown.unknownTokens === shown.requests ? unknownLabel : formatCompactNumber(shown.tokens), note: unknownNote(shown.unknownTokens), title: shown.unknownTokens === shown.requests ? undefined : formatInteger(shown.tokens) },
+              { label: "费用", value: shown.unknownCost === shown.requests ? unknownLabel : formatUsd(shown.cost), note: unknownNote(shown.unknownCost), title: shown.unknownCost === shown.requests ? undefined : formatUsd(shown.cost, { exact: true }) },
             ]}
           />
         )

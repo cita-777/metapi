@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyRpc } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -20,9 +21,9 @@ describe('account token coverage refresh failure handling', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const accountTokenRoutesModule = await import('./accountTokens.js');
+    const accountTokenRoutesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(accountTokenRoutesModule.accountTokensRoutes);
+    app = await createRouteApp(accountTokenRoutesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -69,26 +70,18 @@ describe('account token coverage refresh failure handling', () => {
     });
     rebuildTokenRoutesFromAvailabilityMock.mockRejectedValue(new Error('rebuild failed'));
 
-    const response = await app.inject({
-      method: 'POST',
-      url: '/api/account-tokens',
-      payload: {
+    const response = await keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1,
         accountId: account.id,
         name: 'manual-token',
         token: 'sk-manual-token',
-      },
-    });
+      });
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      success: true,
-      coverageRefresh: {
-        rebuild: {
-          success: false,
-          error: 'rebuild failed',
-        },
-      },
+      committed: true,
+      coverage: { rebuild: 'failed' },
     });
+    expect(response.body).not.toContain('rebuild failed');
 
     const tokens = await db.select()
       .from(schema.accountTokens)

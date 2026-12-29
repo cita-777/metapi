@@ -75,7 +75,7 @@ function serve(routes: Record<string, unknown> = {}) {
     'GET /api/accounts': { accounts: [account({ balance: 12 })] },
     'GET /api/sites': [site()],
     'GET /api/trpc/dashboard.resources': summary(),
-    'GET /api/downstream-keys': { success: true, items: [downstreamKey()] },
+    'GET /api/trpc/downstreamKeys.list': [downstreamKey()],
     'GET /api/trpc/dashboard.history': { siteAvailability: [], modelAnalysis: { callRanking: [] } },
     'GET /api/trpc/dashboard.sites': { distribution: [], trend: [] },
     ...routes,
@@ -101,7 +101,7 @@ describe('快速开始', () => {
       ...fresh,
       'GET /api/accounts': { accounts: [] },
       'GET /api/sites': [],
-      'GET /api/downstream-keys': { success: true, items: [] },
+      'GET /api/trpc/downstreamKeys.list': [],
     });
     renderPage(<DashboardPage />);
     const guide = await card('快速开始');
@@ -119,7 +119,7 @@ describe('快速开始', () => {
   ])('%s时，只给出下一步的按钮', async (_name, items, label, to) => {
     serve({
       ...fresh,
-      'GET /api/downstream-keys': { success: true, items },
+      'GET /api/trpc/downstreamKeys.list': items,
     });
     renderPage(<DashboardPage />);
     const guide = await card('快速开始');
@@ -148,7 +148,7 @@ describe('快速开始', () => {
     serve();
     renderPage(<DashboardPage />);
     await card('核心指标');
-    await waitFor(() => expect(server.requests('GET /api/downstream-keys')).toHaveLength(1));
+    await waitFor(() => expect(server.requests('GET /api/trpc/downstreamKeys.list')).toHaveLength(1));
     expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
   });
 
@@ -156,7 +156,7 @@ describe('快速开始', () => {
     serve({
       ...fresh,
       'GET /api/accounts': { accounts: [account({ status: 'disabled' })] },
-      'GET /api/downstream-keys': { success: true, items: [downstreamKey({ usedRequests: 1 })] },
+      'GET /api/trpc/downstreamKeys.list': [downstreamKey({ usedRequests: 1 })],
     });
     renderPage(<DashboardPage />);
     await card('没有可用的连接');
@@ -312,7 +312,7 @@ describe('概况', () => {
     serve({
       'GET /api/trpc/dashboard.routing': () => insights([]),
       'GET /api/trpc/dashboard.resources': summary(false),
-      'GET /api/downstream-keys': { success: true, items: [] },
+      'GET /api/trpc/downstreamKeys.list': [],
     });
     act(() => invalidateDomains(['usage']));
     await waitFor(() => expect(screen.queryByText(/^健康评分 \d+/)).toBeNull());
@@ -424,12 +424,13 @@ describe('概况', () => {
       'GET /api/accounts': {
         accounts: [account({ displayName: '主力', ...both }), account({ id: 2, displayName: '备用', ...both })],
       },
-      'POST /api/checkin/trigger': reply(202, { success: true, queued: true, jobId: 'sign' }),
+      'POST /api/trpc/checkin.trigger': { reused: false, taskId: 'sign' },
       'GET /api/trpc/tasks.watch': taskReply('sign', {
         result: {
+          summary: { total: 2, success: 1, skipped: 0, failed: 1 },
           results: [
-            { accountId: 1, result: { success: true, status: 'success' } },
-            { accountId: 2, result: { success: false, status: 'failed', message: '站点没有响应' } },
+            { accountId: 1, status: 'success', message: '签到成功' },
+            { accountId: 2, status: 'failed', message: '站点没有响应' },
           ],
         },
       }),
@@ -440,7 +441,7 @@ describe('概况', () => {
     expect(alert.textContent).toContain('签到已完成，失败 1 个');
     expect(alert.textContent).toContain('备用');
     expect(alert.textContent).toContain('站点没有响应');
-    expect(server.requests('POST /api/checkin/trigger')[0]!.body).toEqual({ accountIds: [1, 2] });
+    expect(server.requests('POST /api/trpc/checkin.trigger')[0]!.body).toEqual({ accountIds: [1, 2] });
   });
 
   it('读取失败时说明原因，可以重试', async () => {

@@ -69,7 +69,7 @@ npm run repo:drift-check
 ## 生效方式
 
 - 列表和卡片上的开关立即生效，单条操作不弹成功提示。批量启停显示结果，失败项保持选中并逐条说明原因。
-- 批量删除下游密钥、重置用量或修改分组和标签时，`runPicked` 每批最多提交 500 把，收到回执后再发下一批。只有本批 `successIds` 中且未列入 `failedItems` 的密钥才会取消选中。请求中断时停止发送，未提交的密钥保持选中。
+- 批量删除下游密钥、重置用量或修改分组和标签时，`runPicked` 每批最多提交 500 把，收到回执后再发下一批。逐项核对回执的编号，只有本批返回 `updated` 或 `unchanged` 的密钥才会取消选中。请求中断时停止发送，未提交的密钥保持选中。
 - 编辑面板里的改动，包括其中的开关和通道档位，点保存才生效。
 - 系统设置的各个分区共用一份草稿，改动后底部出现保存条。新增设置项写进 `pages/operations/settingsCatalog.ts`，不在页面里单独保存。
 
@@ -92,11 +92,11 @@ setupPageTests();
 
 it('列表里的开关立即生效', async () => {
   server.on({
-    'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 3, name: '命令行' })] },
-    'PUT /api/downstream-keys/:id': { success: true },
+    'GET /api/trpc/downstreamKeys.list': [downstreamKey({ id: 3, name: '命令行' })],
+    'POST /api/trpc/downstreamKeys.edit': downstreamKey({ id: 3 }),
   });
   renderPage(<KeysPage />);
-  // 操作界面后，断言可见内容和 server.requests('PUT /api/downstream-keys/:id')[0].body
+  // 操作界面后，断言可见内容和 server.requests('POST /api/trpc/downstreamKeys.edit')[0].body
 });
 ```
 

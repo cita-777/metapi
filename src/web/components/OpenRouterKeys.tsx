@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ComponentType, type InputHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type InputHTMLAttributes, type ReactNode } from 'react';
 import type { OpenRouterKey, OpenRouterKeyAction, OpenRouterKeyScope } from '../../shared/managementResources.js';
+import { getAuthSession, subscribeAuthSession } from '../authSession.js';
 import { api, ApiError } from '../api.js';
 import { formatDateTimeLocal, formatUsd } from '../domain/displayFormat.js';
 import { formatMessage, tr, useOptionalI18n } from '../i18n.js';
@@ -55,10 +56,12 @@ export function useOpenRouterKeySync(reload: () => void) {
 
 export function OpenRouterKeys({ connections, preferred, renderChoice, ...props }: Props) {
   // 记录打开列表时的身份。外层刷新或换绑不替换正在操作的连接代次。
+  const session = useSyncExternalStore(subscribeAuthSession, getAuthSession, getAuthSession);
+  const [generation] = useState(session.generation);
   const [choices] = useState(connections);
   const [target, setTarget] = useState(() => choices.find((row) => row.accountId === preferred) ?? choices[0]);
   const [saving, setSaving] = useState(false);
-  if (!target) return null;
+  if (!target || generation !== session.generation) return null;
   const { label, ...scope } = target;
   return (
     <div className="upstream-keys">
@@ -92,7 +95,7 @@ function KeyList({ scope, saving, setSaving, Action, Input, localSync }: Control
     const interrupted = () => localSync.readInterrupted(identity);
     signal.addEventListener('abort', interrupted, { once: true });
     try {
-      const result = await api.manageOpenRouterKeys({ ...scope, action: 'list' }, { signal });
+      const result = await api.accountTokens.openRouter({ ...scope, action: 'list' }, { signal });
       if (!('items' in result)) throw new Error('OpenRouter 返回的数据格式无效');
       if (!signal.aborted) {
         localSync.afterRead(identity, result.localChanged);
@@ -125,7 +128,7 @@ function KeyList({ scope, saving, setSaving, Action, Input, localSync }: Control
     setNotice('');
     let failed = false;
     try {
-      const result = await api.manageOpenRouterKeys({ ...scope, ...action });
+      const result = await api.accountTokens.openRouter({ ...scope, ...action });
       if (!activeWrite.current || !('item' in result)) return;
       const { item } = result;
       setChanged(keys.flatMap((key) => key.ref !== action.ref ? [key] : item ? [item] : []));
@@ -135,10 +138,12 @@ function KeyList({ scope, saving, setSaving, Action, Input, localSync }: Control
     } catch (cause) {
       failed = true;
       if (!activeWrite.current) return;
-      const message = cause instanceof Error ? cause.message : '结果未确认，请刷新列表核对';
-      const refreshRequired = !(cause instanceof ApiError) || (isRecord(cause.payload) && cause.payload.refreshRequired === true);
+      const reason = cause instanceof ApiError && isRecord(cause.payload) ? cause.payload.reason : undefined;
+      const uncertain = !(cause instanceof ApiError) || reason === 'unconfirmed';
+      const message = uncertain ? '结果未确认，请刷新列表核对' : cause.message;
+      const refreshRequired = uncertain || reason === 'refresh_required';
       setError({ message, refreshRequired });
-      if (refreshRequired) setEdit(null);
+      if (refreshRequired || action.action === 'use') setEdit(null);
     } finally {
       if (activeWrite.current) {
         activeWrite.current = false;

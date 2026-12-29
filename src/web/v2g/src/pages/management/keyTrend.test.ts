@@ -11,6 +11,7 @@ const bucket = (time: number, totalRequests: number, failedRequests = 0) => ({
   successRequests: totalRequests - failedRequests,
   failedRequests,
   successRate: null,
+  unknownTokensRequests: 0, unknownCostRequests: 0,
   totalTokens: totalRequests * 10,
   totalCost: totalRequests * 0.5,
 });

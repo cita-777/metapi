@@ -1,3 +1,5 @@
+import type { KeyBatchResult } from '../../../../../shared/keyAdminContracts';
+import { keyFailures, withBatchStop } from './keyActions';
 import { readAccounts, readSiteAccounts } from '../../../../api';
 import { useIsPresent } from 'motion/react';
 import { useCallback, useLayoutEffect, useId, useRef, useState } from 'react';
@@ -217,13 +219,14 @@ export function useResourceAction({ floating = false } = {}) {
       if (!mounted.current) return undefined;
       return taskResult ? { ...result, taskResult } : result;
     } catch (failure) {
-      if (isCommittedFailure(failure)) invalidateDomains(domains, session);
+      if (isCommittedFailure(failure) || (failure instanceof ApiError && isRecord(failure.payload)
+        && failure.payload.reason === 'unconfirmed')) invalidateDomains(domains, session);
       if (controller.signal.aborted || !isCurrentAuthSession(session)) return undefined;
       if (isAbortError(failure)) {
         if (floating && working) toast.close(slot);
         return undefined;
       }
-      if (floating && tasks.unverified) return undefined;
+      if (floating && tasks.requestVerification(failure)) return undefined;
       // 批量操作全部失败时，只有总数没法定位问题，把每一项的原因一起列出来。
       const details = failure instanceof ApiError && isRecord(failure.payload) ? failure.payload : {};
       if (floating) toast.failed(failure instanceof Error ? failure : '操作失败', commandFailures(details), { id: slot });
@@ -249,23 +252,26 @@ export async function runPicked<T extends { id: number }>(
     nameOf,
     request,
     atOnce,
+    keyBatch,
     domains,
     message,
     drop,
   }: {
     nameOf: (row: T) => string;
-    request: (ids: number[], options: ApiRequestOptions) => Promise<unknown>;
     /** 接口限额更小时可以调低。 */
     atOnce?: number;
     domains: DomainId[];
     message: string;
     /** 从选择里去掉做成了的。 */
     drop: (ids: readonly string[]) => void;
-  },
+  } & (
+    | { keyBatch: true; request: (ids: number[], options: ApiRequestOptions) => Promise<KeyBatchResult> }
+    | { keyBatch?: false; request: (ids: number[], options: ApiRequestOptions) => Promise<unknown> }
+  ),
 ): Promise<T[] | undefined> {
   const session = getAuthSession();
   const size = Math.min(toPositiveInteger(atOnce) ?? BATCH_LIMIT, BATCH_LIMIT);
-  const result = await run(
+  const submit = (stop?: AbortSignal) => run(
     (options) =>
       inTurn(async () => {
         const done = new Set<number>();
@@ -279,11 +285,17 @@ export async function runPicked<T extends { id: number }>(
         };
         checkCancelled();
         for (let from = 0; from < picked.length; from += size) {
+          if (stop?.aborted) {
+            for (const row of picked.slice(from)) failedItems.push({ name: nameOf(row), message: '已取消，尚未提交' });
+            break;
+          }
           const part = picked.slice(from, from + size);
           const ids = part.map(({ id }) => id);
           let reasons: Map<number, string>;
           try {
-            reasons = failureReasons(commandResult(await request(ids, options)), ids);
+            reasons = keyBatch
+              ? new Map(keyFailures(await request(ids, options)).map(item => [item.id, item.message]))
+              : failureReasons(commandResult(await request(ids, options)), ids);
           } catch (error) {
             if (from === 0) throw error;
             checkCancelled(error);
@@ -305,24 +317,21 @@ export async function runPicked<T extends { id: number }>(
     domains,
     message,
   );
+  const result = keyBatch ? await withBatchStop(picked.length, size, submit) : await submit();
   if (!result || !isCurrentAuthSession(session)) return undefined;
   drop([...result.done].map(String));
   return picked.filter(({ id }) => !result.done.has(id));
 }
 
 export function useTokens(accountId?: number) {
-  return useDomainResource(['tokens', 'accounts'], (signal) => api.getManagementAccountTokens(accountId, { signal }), { resourceKey: accountId ?? 'all' });
+  return useDomainResource(['tokens', 'accounts'], (signal) => api.accountTokens.list(accountId, { signal }), { resourceKey: accountId ?? 'all' });
 }
 
 /** 完整的密钥不放在列表里，用到时才读。 */
 export async function readKeyValue(id: number, options?: ApiRequestOptions): Promise<string> {
-  return (await api.getDownstreamKeyValue(id, options)).key;
+  return api.downstreamKeys.readSecret(id, options);
 }
 
 export function useDownstreamKeys() {
-  return useDomainResource(['downstreamKeys'], async (signal) => {
-    const result = await api.getManagementDownstreamKeys({ signal });
-    commandResult(result);
-    return result.items;
-  });
+  return useDomainResource(['downstreamKeys'], (signal) => api.downstreamKeys.list({ signal }));
 }

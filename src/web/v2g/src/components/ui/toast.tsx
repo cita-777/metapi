@@ -25,7 +25,7 @@ export interface FailedThing {
 }
 
 interface ToastData {
-  error: string | Error;
+  error?: string | Error;
   failures?: readonly FailedThing[];
 }
 
@@ -43,12 +43,15 @@ function show(options: {
   type: "success" | "error" | "info" | "loading";
   timeout: number;
   priority?: "low" | "high";
-  description?: ReactNode;
   data?: ToastData;
   actionProps?: { children: ReactNode; onClick: () => void };
 }): string {
   // 换掉上一条时，它的按钮和明细不能留下来。
-  const id = manager.add({ description: undefined, data: undefined, actionProps: undefined, priority: "low", ...options });
+  const failures = options.data?.failures;
+  const id = manager.add({
+    description: failures?.length ? <Failures items={failures} /> : undefined,
+    data: undefined, actionProps: undefined, priority: "low", ...options,
+  });
   if (options.type === "error" && options.timeout === 0) kept.add(id);
   else kept.delete(id);
   return id;
@@ -59,8 +62,11 @@ export const toast = {
   error: (error: string | Error): string =>
     show({ title: error instanceof Error ? error.message : error, type: "error", timeout: 5000, data: { error } }),
   info: (title: string, { id }: Same = {}): string => show({ id, title, type: "info", timeout: 3200 }),
-  verify: (title: string, refresh: () => void, id?: string) =>
-    show({ id, title, type: "info", timeout: 0, actionProps: { children: "刷新核实", onClick: refresh } }),
+  verify: (title: string, refresh: () => void, id?: string, failures?: readonly FailedThing[]) =>
+    show({
+      id, title, type: "info", timeout: 0, actionProps: { children: "刷新核实", onClick: refresh },
+      data: { failures },
+    }),
   /** 正在做的事，做完再用同一个 id 换成结果。能中途停下的传入 stop，带“停止”按钮。 */
   working: (title: string, { id, stop }: Same & { stop?: () => void } = {}): string =>
     show({
@@ -75,7 +81,6 @@ export const toast = {
     show({
       id,
       title: <ErrorText error={error} status={statusOf(error)} />,
-      description: failures?.length ? <Failures items={failures} /> : undefined,
       type: "error",
       timeout: 0,
       priority: "high",
@@ -116,6 +121,8 @@ function ToastViewport() {
       <BaseToast.Viewport aria-label="通知" className="fixed inset-x-4 top-20 z-300 mx-auto outline-none sm:top-4 sm:w-90">
         {toasts.map((item) => {
           const { error, failures } = item.data ?? {};
+          // 有逐项明细时，核实按钮另起一行，给连接名和原因留出宽度。
+          const layout = failures?.length && item.actionProps ? "grid grid-cols-[auto_1fr_auto]" : "flex";
           const reason = error === undefined
             ? undefined
             : formatErrorDisplay(error, { language, translate: t, status: statusOf(error) });
@@ -127,7 +134,7 @@ function ToastViewport() {
               style={{ "--gap": "0.625rem" } as CSSProperties}
               className="cb-tip absolute inset-x-0 top-0 z-[calc(1000-var(--toast-index,0))] w-full origin-top select-none rounded-2xl transition-[transform,opacity] duration-300 data-[swiping]:transition-none data-[ending-style]:opacity-0 data-[limited]:opacity-0"
             >
-              <BaseToast.Content className="flex items-start gap-3 px-4 py-3">
+              <BaseToast.Content className={`${layout} items-start gap-3 px-4 py-3`}>
                 <span
                   aria-hidden="true"
                   data-state={error === undefined ? "on" : "error"}
@@ -150,7 +157,7 @@ function ToastViewport() {
                     <ErrorDetail detail={reason.detail} onExpand={() => manager.update(item.id, { timeout: 0 })} />
                   )}
                 </div>
-                <BaseToast.Action className="-my-1 shrink-0 cursor-pointer rounded-full bg-[color-mix(in_srgb,currentColor_14%,transparent)] px-3 py-1 text-xs leading-5 font-semibold outline-none hover:bg-[color-mix(in_srgb,currentColor_24%,transparent)] focus-visible:ring-2 focus-visible:ring-current" />
+                <BaseToast.Action className="col-start-2 row-start-2 -my-1 shrink-0 cursor-pointer justify-self-start rounded-full bg-[color-mix(in_srgb,currentColor_14%,transparent)] px-3 py-1 text-xs leading-5 font-semibold outline-none hover:bg-[color-mix(in_srgb,currentColor_24%,transparent)] focus-visible:ring-2 focus-visible:ring-current" />
                 {item.type !== "loading" && (
                   <BaseToast.Close
                     aria-label="关闭"
