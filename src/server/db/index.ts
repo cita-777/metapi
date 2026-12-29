@@ -6,7 +6,7 @@ import { decodeSqliteIntegers } from './usageInteger.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { isNonNullObject } from '../shared/values.js';
 import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
 import { drizzle as drizzleSqliteProxy } from 'drizzle-orm/sqlite-proxy';
@@ -537,6 +537,12 @@ export type ReadDb = Pick<BaseSQLiteDatabase<'async', unknown, typeof schema>, '
 type AppDb = Pick<Queries, 'select' | 'selectDistinct' | 'insert' | 'update' | 'delete' | 'run' | 'all' | 'get'> & {
   transaction<R>(fn: (tx: AppDb) => Promise<R> | R, options?: TransactionOptions): Promise<R>;
 };
+
+// 仅供外部数据库的恢复和迁移事务执行原生 SQL。
+export function externalSqlExecutor(tx: AppDb) {
+  const client = tx as typeof tx & { execute(statement: SQL): Promise<Record<string, unknown>[]> };
+  return (statement: string) => client.execute(sql.raw(statement));
+}
 
 function wrapDbClient(rawDb: object, customTransaction?: AppDb['transaction']): AppDb {
   return new Proxy(rawDb as Record<string, unknown>, {
