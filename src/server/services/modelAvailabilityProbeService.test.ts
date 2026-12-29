@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
 import { createServer, type ServerResponse } from 'node:http';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,7 +46,6 @@ describe('modelAvailabilityProbeService', () => {
   let schema: DbModule['schema'];
   let probeModule: ProbeModule;
   let tasks: typeof import('./backgroundTaskService.js');
-  let app: Awaited<ReturnType<typeof createRouteApp>>;
   let executeModelAvailabilityProbe: ProbeModule['executeModelAvailabilityProbe'];
   let resetProbeExecutionState: ProbeModule['__resetModelAvailabilityProbeExecutionStateForTests'];
 
@@ -54,7 +53,6 @@ describe('modelAvailabilityProbeService', () => {
     ({ db, schema } = await migrateTestDb());
     probeModule = await import('./modelAvailabilityProbeService.js');
     tasks = await import('./backgroundTaskService.js');
-    app = await createRouteApp((await import('../routes/api/stats.js')).statsRoutes);
 
     executeModelAvailabilityProbe = probeModule.executeModelAvailabilityProbe;
     resetProbeExecutionState = probeModule.__resetModelAvailabilityProbeExecutionStateForTests;
@@ -170,12 +168,12 @@ describe('modelAvailabilityProbeService', () => {
       const first = probeModule.queueModelAvailabilityProbeTask({ accountId });
       const duplicate = probeModule.queueModelAvailabilityProbeTask({ accountId });
       expect(first.reused).toBe(false);
-      expect(duplicate).toMatchObject({ reused: true, task: { id: first.task.id } });
-      const unsubscribe = tasks.subscribeToBackgroundTaskLogs(first.task.id, vi.fn());
+      expect(duplicate).toMatchObject({ reused: true, taskId: first.taskId });
+      const unsubscribe = tasks.subscribeToBackgroundTaskLogs(first.taskId, vi.fn());
       await second.promise;
       unsubscribe();
       release.resolve();
-      const task = await tasks.waitForBackgroundTaskCompletion(first.task.id);
+      const task = await tasks.waitForBackgroundTaskCompletion(first.taskId);
       expect(task).toMatchObject({
         status: 'succeeded',
         message: expect.stringContaining('存在部分失败'),
@@ -202,7 +200,8 @@ describe('modelAvailabilityProbeService', () => {
   });
 
   function manualProbe(accountId: number) {
-    return app.inject({ method: 'POST', url: '/api/models/probe', payload: { accountId, wait: true } });
+    const { taskId } = probeModule.queueModelAvailabilityProbeTask({ accountId });
+    return tasks.waitForBackgroundTaskCompletion(taskId);
   }
 
   // 观察同一次执行的拒绝和对外状态，不为读取错误回执重跑探测。
@@ -214,29 +213,29 @@ describe('modelAvailabilityProbeService', () => {
       return execution;
     }));
     return async () => {
-      await expect(execution).rejects.toBeInstanceOf(probeModule.ModelAvailabilityProbeBatchError);
       const error = await execution?.catch((reason) => reason);
+      if (!(error instanceof probeModule.ModelAvailabilityProbeBatchError)) throw new Error('未收到模型探测失败回执');
       expect(Object.getOwnPropertyDescriptor(error, 'taskResult')?.value).toBe(error.result);
       return error;
     };
   }
 
-  it('等待探测写入成功但重建失败时保留 500 和已提交回执，只提示单独重建', async () => {
+  it('探测写入成功但重建失败时保留已提交回执，只提示单独重建', async () => {
     const accountId = await seedAccount();
     const failure = observeProbeFailure();
     rebuildRoutesOnlyMock.mockRejectedValueOnce(new Error('private-database-detail'));
-    const response = await manualProbe(accountId);
-    expect(response.statusCode).toBe(500);
-    expect(response.json()).toMatchObject({
-      status: 'failed', success: false, message: expect.stringMatching(/已确认写入 1 项.*路由重建失败.*单独重建/),
-    });
+    const finished = await manualProbe(accountId);
     const error = await failure();
+    expect(finished).toMatchObject({
+      status: 'failed', message: expect.stringMatching(/已确认写入 1 项.*路由重建失败.*单独重建/),
+      result: error.taskResult,
+    });
     expect(error.taskResult).toMatchObject({
       outcome: 'completed', rebuild: 'failed',
       summary: { updatedRows: 1, rebuiltRoutes: false },
       results: [{ accountId, items: [{ status: 'supported' }] }],
     });
-    expect(JSON.stringify([error, response.json()])).not.toContain('private-');
+    expect(JSON.stringify([error, finished])).not.toContain('private-');
     expect((await db.select().from(schema.modelAvailability).get()).available).toBe(true);
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
     expect(rebuildRoutesOnlyMock).toHaveBeenCalledTimes(1);
@@ -270,20 +269,20 @@ describe('modelAvailabilityProbeService', () => {
     const accountId = await seedAccount(['gpt-1', 'gpt-2']);
     const other = await seedAccount(['gpt-3'], 'other');
     const first = holdFirstRequest();
-    const { task } = probeModule.queueModelAvailabilityProbeTask({ accountId });
+    const { taskId } = probeModule.queueModelAvailabilityProbeTask({ accountId });
     const signal = await first.started;
     try {
       const settings = await saveRuntimeSettings({ modelAvailabilityProbeEnabled: false }, '');
       expect(settings).toMatchObject({ success: true, modelAvailabilityProbeEnabled: false });
-      const response = await manualProbe(other);
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toMatchObject({ outcome: 'completed', summary: { updatedRows: 1 } });
+      expect(await manualProbe(other)).toMatchObject({
+        status: 'succeeded', result: { outcome: 'completed', summary: { updatedRows: 1 } },
+      });
       expect(signal.aborted).toBe(false);
     } finally {
       first.finish();
-      await tasks.waitForBackgroundTaskCompletion(task.id);
+      await tasks.waitForBackgroundTaskCompletion(taskId);
     }
-    expect(tasks.getBackgroundTask(task.id)).toMatchObject({
+    expect(tasks.getBackgroundTask(taskId)).toMatchObject({
       status: 'succeeded', result: { outcome: 'completed', summary: { updatedRows: 2 } },
     });
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(3);
@@ -300,9 +299,7 @@ describe('modelAvailabilityProbeService', () => {
     try {
       expect(signal.aborted).toBe(true);
       await expect(executeModelAvailabilityProbe({ accountId: other })).rejects.toMatchObject({ statusCode: 503 });
-      const response = await manualProbe(other);
-      expect(response.statusCode).toBe(503);
-      expect(response.json().message).toContain('模型探测服务正在关闭');
+      expect(() => manualProbe(other)).toThrow('模型探测服务正在关闭');
       expect(stopped).not.toHaveBeenCalled();
     } finally {
       first.finish();
@@ -311,6 +308,10 @@ describe('modelAvailabilityProbeService', () => {
     expect(await pending).toMatchObject({ outcome: 'cancelled', summary: { updatedRows: 0 } });
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
     expect((await db.select().from(schema.modelAvailability).get()).available).toBe(false);
+    expect(() => manualProbe(other)).toThrow('模型探测服务正在关闭');
+    withConfig({ modelAvailabilityProbeEnabled: true });
+    expect(probeModule.startModelAvailabilityProbeScheduler().enabled).toBe(false);
+    resetProbeExecutionState();
     expect((await executeModelAvailabilityProbe({ accountId })).summary.updatedRows).toBe(1);
   });
 
@@ -318,12 +319,12 @@ describe('modelAvailabilityProbeService', () => {
     const accountId = await seedAccount(['gpt-1', 'gpt-2']);
     withConfig({ modelAvailabilityProbeConcurrency: 1 });
     const first = holdFirstRequest();
-    const { task } = probeModule.queueModelAvailabilityProbeTask({ accountId });
+    const { taskId } = probeModule.queueModelAvailabilityProbeTask({ accountId });
     await first.started;
     const stopping = probeModule.shutdownModelAvailabilityProbeService();
     first.finish();
     await stopping;
-    expect(await tasks.waitForBackgroundTaskCompletion(task.id)).toMatchObject({
+    expect(await tasks.waitForBackgroundTaskCompletion(taskId)).toMatchObject({
       status: 'failed', error: expect.stringContaining('已取消'),
     });
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
@@ -540,7 +541,7 @@ describe('modelAvailabilityProbeService', () => {
     expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
   });
 
-  it.each([1, 2])('第 %i 次写入失败时错误携带回执，任务失败并通知一次，等待接口返回 500', async (failAt) => {
+  it.each([1, 2])('第 %i 次写入失败时错误携带回执，任务失败并通知一次', async (failAt) => {
     const accountId = await seedAccount(['gpt-1', 'gpt-2', 'gpt-3']);
     withConfig({ modelAvailabilityProbeConcurrency: 1 });
     const model = failAt === 1 ? sql`'gpt-1'` : sql`'gpt-2'`;
@@ -548,13 +549,7 @@ describe('modelAvailabilityProbeService', () => {
       WHEN NEW.model_name = ${model} BEGIN SELECT RAISE(ABORT, 'private-database-detail'); END`);
     try {
       const failure = observeProbeFailure();
-      const response = await manualProbe(accountId);
-      const receipt = response.json();
-      expect(response.statusCode).toBe(500);
-      expect(receipt).toMatchObject({
-        success: false, status: 'failed', message: expect.stringMatching(/请核实.*路由/),
-      });
-      const finished = tasks.getBackgroundTask(receipt.jobId);
+      const finished = await manualProbe(accountId);
       expect(finished).toMatchObject({ status: 'failed', message: expect.stringMatching(/失败.*请核实.*路由/) });
       expect(sendNotificationMock).toHaveBeenCalledTimes(1);
       expect(sendNotificationMock).toHaveBeenCalledWith(expect.stringContaining('失败'), finished?.message, 'error');
@@ -571,7 +566,8 @@ describe('modelAvailabilityProbeService', () => {
           results: [{ accountId, status: 'failed', items: statuses.map((status) => ({ status })) }],
         },
       });
-      expect(JSON.stringify([error, finished, receipt, events, sendNotificationMock.mock.calls])).not.toContain('private-');
+      expect(finished?.result).toEqual(error.taskResult);
+      expect(JSON.stringify([error, finished, events, sendNotificationMock.mock.calls])).not.toContain('private-');
       expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(failAt);
       expect(rebuildRoutesOnlyMock).toHaveBeenCalledTimes(failAt - 1);
       const rows = await db.select().from(schema.modelAvailability).orderBy(schema.modelAvailability.id).all();
@@ -909,35 +905,19 @@ describe('modelAvailabilityProbeService', () => {
       checkedAt: '2026-03-20T00:00:00.000Z',
     }).run();
 
-    let releaseFirstProbe: (() => void) | null = null;
-    const firstProbeStarted = new Promise<void>((resolve) => {
-      dispatchRuntimeRequestMock.mockImplementationOnce(async () => {
-        resolve();
-        await new Promise<void>((release) => {
-          releaseFirstProbe = release;
-        });
-        return new Response(JSON.stringify({
-          id: 'resp_probe',
-          choices: [{ message: { role: 'assistant', content: 'OK' } }],
-        }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      });
-    });
-
+    const first = holdFirstRequest();
     const firstProbe = executeModelAvailabilityProbe({
       accountId: account.id,
       rebuildRoutes: false,
     });
-    await firstProbeStarted;
+    await first.started;
 
     const overlappingProbe = await executeModelAvailabilityProbe({
       accountId: account.id,
       rebuildRoutes: false,
     });
 
-    releaseFirstProbe?.();
+    first.finish();
     await firstProbe;
 
     expect(overlappingProbe.summary).toMatchObject({

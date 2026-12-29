@@ -722,11 +722,9 @@ export const serverTranslations: Record<string, string> = {
   '模型广场刷新失败：{0}': 'Failed to refresh model catalog: {0}',
   '无效接入范围': 'Invalid scope',
   '无效日志查询': 'Invalid log query',
-  '模型可用性探测任务不存在或已过期': 'Model availability probe task not found or expired',
-  '模型可用性探测失败': 'Model availability probe failed',
-  '模型可用性探测结果为空': 'Model availability probe returned no results',
-  '模型可用性探测任务进行中，请稍后查看任务列表': 'Model availability probe is already running. Check tasks later',
-  '已开始模型可用性探测，请稍后查看任务列表': 'Started model availability probe. Check tasks later',
+  '连接 #{0} 的模型探测进度 {1}/{2}': 'Model probe progress for connection #{0}: {1}/{2}',
+  '没有可探测的已启用连接': 'No active connection is available to probe',
+  '模型探测结果未确认，请核实已保存的结果': 'Model probe outcome unknown. Check the saved results',
 
   // 路由与通道管理（routes/api/tokens.ts）
   '路由选中概率刷新失败：{0}': 'Failed to refresh route selection probabilities: {0}',
