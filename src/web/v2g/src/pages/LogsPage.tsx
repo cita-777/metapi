@@ -150,7 +150,7 @@ export default function LogsPage() {
           <>
             <RefreshInterval seconds={refreshSeconds} onChange={setRefreshSeconds} options={[2, 5, 10, 30]} />
             <DebugRecords />
-            {!!resource.data?.total && (
+            {(exporting || !!resource.data?.total) && (
               <Button
                 size="icon-sm"
                 variant="ghost"
