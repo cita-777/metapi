@@ -10,7 +10,7 @@ import { adminSessionSignal } from '../services/adminCredentialService.js';
 import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/server/adapters/fastify';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { getRequestClientIp, isIpAllowed } from '../middleware/clientIp.js';
+import { getRequestClientIp, isIpAllowed } from '../middleware/auth.js';
 import { triggerAdminCheckin } from '../services/checkinAdminService.js';
 import { subscribeToBackgroundTask } from '../services/backgroundTaskService.js';
 import { readSiteModels } from '../services/adminSiteService.js';
