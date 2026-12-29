@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { mysqlDuplicateUpdate } from '../db/dialectQueries.js';
 import { extractRuntimeHealth } from './accountHealthService.js';
 import { getLocalDayRangeUtc, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
@@ -79,7 +80,7 @@ async function claimDailyReminder(day: string): Promise<boolean> {
   const { settings } = schema;
   const initial = db.insert(settings).values({ key: reminderSettingKey, value: null });
   if (runtimeDbDialect === 'mysql') {
-    await initial.onDuplicateKeyUpdate({ set: { key: sql`${settings.key}` } }).run();
+    await mysqlDuplicateUpdate(initial, { key: sql`${settings.key}` });
   } else {
     await initial.onConflictDoNothing({ target: settings.key }).run();
   }

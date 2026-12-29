@@ -485,8 +485,7 @@ export async function prepareSiteProbe(siteId: number, options?: SiteProbeOption
     modelsToProbe = [found ?? availableModels[0]];
   }
 
-  return { run };
-  async function run(signal?: AbortSignal, onProgress?: (event: ProbeSiteModelsProgress) => void): Promise<ProbeSiteModelsResult> {
+  const run = async (signal?: AbortSignal, onProgress?: (event: ProbeSiteModelsProgress) => void): Promise<ProbeSiteModelsResult> => {
     onProgress?.({ type: 'start', scope, modelsCount: modelsToProbe.length, modelsToProbe });
 
     // Probe models concurrently, limited by modelAvailabilityProbeConcurrency
@@ -494,7 +493,7 @@ export async function prepareSiteProbe(siteId: number, options?: SiteProbeOption
     const detailsMap = new Map<string, { modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null; reason?: string }>();
 
     let cursor = 0;
-    async function worker() {
+    const worker = async () => {
       while (cursor < modelsToProbe.length) {
         if (signal?.aborted) break;
         const modelName = modelsToProbe[cursor++];
@@ -521,7 +520,7 @@ export async function prepareSiteProbe(siteId: number, options?: SiteProbeOption
         detailsMap.set(modelName, detail);
         onProgress?.({ type: 'model', ...detail, ...(latencyExceeded && { latencyExceeded: true }) });
       }
-    }
+    };
     await Promise.all(Array.from({ length: Math.min(concurrency, modelsToProbe.length) }, worker));
 
     // 按原顺序汇总已完成的探测，中止时尚未开始的模型没有结果。
@@ -555,7 +554,8 @@ export async function prepareSiteProbe(siteId: number, options?: SiteProbeOption
     }
 
     return { success: true, scope, probed: details.length, unsupported: unsupportedModels.length, details };
-  }
+  };
+  return { run };
 }
 
 type PostRefreshProbePlan = {

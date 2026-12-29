@@ -21,26 +21,11 @@
     ]
   },
   "escapeHatches": {
-    "scripts/dev/db-smoke.ts": {
-      "any": 2
-    },
     "scripts/runtime/runtime-state.test.ts": {
       "@ts-expect-error": 1
     },
     "src/server/db/index.proxy-wrap.test.ts": {
       "any": 6
-    },
-    "src/server/db/index.ts": {
-      "any": 14
-    },
-    "src/server/db/insertHelpers.ts": {
-      "any": 2
-    },
-    "src/server/db/runtimeSchemaBootstrap.ts": {
-      "any": 2
-    },
-    "src/server/db/upsertSetting.ts": {
-      "any": 1
     },
     "src/server/proxy-core/executors/types.ts": {
       "any": 3
@@ -117,9 +102,6 @@
     "src/server/routes/proxy/videos.ts": {
       "any": 3
     },
-    "src/server/services/adminSnapshotStore.ts": {
-      "any": 2
-    },
     "src/server/services/backgroundTaskService.ts": {
       "any": 1
     },
@@ -132,17 +114,11 @@
     "src/server/services/balanceService.ts": {
       "any": 2
     },
-    "src/server/services/checkinScheduler.ts": {
-      "any": 2
-    },
     "src/server/services/dashboardResourceSummary.test.ts": {
       "any": 5
     },
     "src/server/services/databaseMigrationService.test.ts": {
       "any": 10
-    },
-    "src/server/services/downstreamApiKeyTrendService.ts": {
-      "any": 1
     },
     "src/server/services/modelPricingService.ts": {
       "any": 20
@@ -192,14 +168,8 @@
     "src/server/services/runtimeModelProbe.test.ts": {
       "any": 2
     },
-    "src/server/services/siteAnnouncementStore.ts": {
-      "any": 2
-    },
     "src/server/services/siteProxy.ts": {
       "any": 2
-    },
-    "src/server/services/storedTimestampRepairService.ts": {
-      "any": 1
     },
     "src/server/services/tokenRouter.downstream-policy.test.ts": {
       "any": 3
@@ -209,9 +179,6 @@
     },
     "src/server/services/upstreamModelDescriptionService.ts": {
       "any": 3
-    },
-    "src/server/services/usageAggregationService.ts": {
-      "any": 2
     },
     "src/server/test-fixtures/protocol/non-cache-field-matrix.test.ts": {
       "any": 1
@@ -248,9 +215,6 @@
     },
     "src/server/transformers/openai/responses/responseBridge.test.ts": {
       "any": 5
-    },
-    "src/server/transformers/openai/responses/responseBridge.ts": {
-      "any": 8
     },
     "src/server/transformers/shared/chatFormatsCore.test.ts": {
       "any": 3

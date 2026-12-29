@@ -32,15 +32,13 @@ export const { tokenRouter, insertProxyLog, resolveUsage } = mocks;
 export async function seedSelectedChannel(model: string, endpointUrls: string[]) {
   const { db, schema } = await openTestDb();
   const { insertAndGetById } = await import('../db/insertHelpers.js');
-  const site = await insertAndGetById<typeof schema.sites.$inferSelect>({
+  const site = await insertAndGetById({
     table: schema.sites,
-    idColumn: schema.sites.id,
     values: { name: 'test-site', url: 'https://console.example.com', platform: 'new-api', status: 'active' },
     insertErrorMessage: '无法创建测试站点',
   });
-  const account = await insertAndGetById<typeof schema.accounts.$inferSelect>({
+  const account = await insertAndGetById({
     table: schema.accounts,
-    idColumn: schema.accounts.id,
     values: {
       siteId: site.id, username: 'test-user', accessToken: '', apiToken: 'sk-test', status: 'active',
       checkinEnabled: false, extraConfig: JSON.stringify({ credentialMode: 'apikey' }),

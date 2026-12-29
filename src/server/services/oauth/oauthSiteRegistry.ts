@@ -43,9 +43,8 @@ export async function ensureOauthProviderSite(definition: OAuthProviderDefinitio
   if (existing) return existing;
 
   try {
-    return await insertAndGetById<typeof schema.sites.$inferSelect>({
+    return await insertAndGetById({
       table: schema.sites,
-      idColumn: schema.sites.id,
       values: {
         name: definition.site.name,
         url: definition.site.url,

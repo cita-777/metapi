@@ -59,13 +59,13 @@ export async function detectSiteCheckin(
     return pending.promise;
   }
   const queued = siteQueue.get(siteId);
-  const task: DetectionTask = { allowExpired, force: !!options.force, refreshSession: options.refreshSession, promise: run() };
+  const task: DetectionTask = { allowExpired, force: !!options.force, refreshSession: options.refreshSession, promise: run(site) };
   siteQueue.set(siteId, task.promise);
   inFlight.set(key, task);
   return task.promise;
 
   /** Wait for preceding site work before reading the current configuration and credentials. */
-  async function run(): Promise<DetectionResult> {
+  async function run(site: typeof schema.sites.$inferSelect): Promise<DetectionResult> {
     try {
       await queued?.catch(() => {});
       const current = await db.select().from(schema.sites).where(eq(schema.sites.id, siteId)).get();

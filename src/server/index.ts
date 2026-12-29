@@ -77,8 +77,8 @@ import {
   type RuntimeDbDialect,
 } from './db/index.js';
 
-function toSettingsMap(rows: Array<{ key: string; value: string }>) {
-  return new Map(rows.map((row) => [row.key, row.value]));
+function toSettingsMap(rows: (typeof schema.settings.$inferSelect)[]) {
+  return new Map(rows.map((row) => [row.key, row.value ?? '']));
 }
 
 function normalizeSavedDbType(value: unknown): RuntimeDbDialect | null {

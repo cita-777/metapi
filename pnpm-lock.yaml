@@ -27,7 +27,7 @@ importers:
         version: 10.1.12
       '@trpc/server':
         specifier: ^11.37.2
-        version: 11.37.2(fastify@5.12.10)(typescript@6.0.3)
+        version: 11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3)
       better-sqlite3:
         specifier: ^12.11.1
         version: 12.11.1
@@ -121,7 +121,7 @@ importers:
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@trpc/client':
         specifier: ^11.37.2
-        version: 11.37.2(@trpc/server@11.37.2(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)
+        version: 11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
@@ -152,6 +152,9 @@ importers:
       '@types/react-test-renderer':
         specifier: ^19.3.1
         version: 19.3.1
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       '@visx/curve':
         specifier: ^4.0.0
         version: 4.0.0
@@ -2476,6 +2479,9 @@ packages:
 
   '@types/web-bluetooth@0.0.21':
     resolution: {integrity: sha512-oIQLCGWtcFZy2JW77j9k8nHzAOpqMHLQejDA48XXMWH6tjCQHz5RCFz1bzsmROyL6PUm+LLnUiI4BCn221inxA==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@ungap/structured-clone@1.4.1':
     resolution: {integrity: sha512-Xbfi8Fb8nlnv2fxnjYiTB2lBaeXxMK6v7n+mQsSAZ6F1I8GA8Bv5j01/rjIPswXU2tRL34ZdWBqMYDpGxPpNcA==}
@@ -6872,15 +6878,16 @@ snapshots:
       '@types/react': 19.3.4
       '@types/react-dom': 19.3.0(@types/react@19.3.4)
 
-  '@trpc/client@11.37.2(@trpc/server@11.37.2(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)':
+  '@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)':
     dependencies:
-      '@trpc/server': 11.37.2(fastify@5.12.10)(typescript@6.0.3)
+      '@trpc/server': 11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3)
       typescript: 6.0.3
 
-  '@trpc/server@11.37.2(fastify@5.12.10)(typescript@6.0.3)':
+  '@trpc/server@11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3)':
     dependencies:
       typescript: 6.0.3
     optionalDependencies:
+      '@types/ws': 8.18.2
       fastify: 5.12.10
 
   '@tybys/wasm-util@0.10.5':
@@ -7173,6 +7180,10 @@ snapshots:
   '@types/unist@3.0.3': {}
 
   '@types/web-bluetooth@0.0.21': {}
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.12
 
   '@ungap/structured-clone@1.4.1': {}
 

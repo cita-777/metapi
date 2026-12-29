@@ -950,7 +950,6 @@ export function consumeAnthropicSseEvent(
   eventBlock: { event: string; data: string },
   streamContext: MessagesStreamContext,
   downstreamContext: ClaudeDownstreamContext,
-  fallbackModel: string,
 ): AnthropicConsumedSseEvent {
   const context = ensureContext(downstreamContext);
   let parsedPayload: unknown = null;

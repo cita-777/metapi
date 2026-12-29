@@ -190,14 +190,14 @@ function readStatusCounts(row: Record<keyof UsageLogStatusCounts, unknown>, incl
   };
 }
 
-function selectAggregate(client: typeof db, scope: LogScope, fields: Record<string, SQL>) {
+function selectAggregate<F extends Record<string, SQL>>(client: typeof db, scope: LogScope, fields: F) {
   // 只有搜索用户名才需要按日志里的身份代次关联历史账号。
   const logs = client.select(fields).from(schema.proxyLogs);
   return scope.snapshot.search ? logs.leftJoin(schema.accounts, historicalAccountJoin()) : logs;
 }
 
 async function aggregateLogs(client: typeof db, scope: LogScope): Promise<UsageLogSummary> {
-  const row = await selectAggregate(client, scope, {
+  const [row] = await selectAggregate(client, scope, {
     ...statusFields,
     totalCount: sql`count(*)`,
     totalTokens: sql`sum(${schema.proxyLogs.totalTokens})`,
@@ -207,7 +207,7 @@ async function aggregateLogs(client: typeof db, scope: LogScope): Promise<UsageL
     averageLatencyMs: sql`avg(${schema.proxyLogs.latencyMs})`,
     latencySamples: sql`count(${schema.proxyLogs.latencyMs})`,
     unknownAccessCount: sql`count(case when ${schema.proxyLogs.accessTypeSnapshot} is null then 1 end)`,
-  }).where(scope.where).get();
+  }).where(scope.where).all();
   const totalCount = usageInteger(row.totalCount);
   const tokenSamples = usageInteger(row.tokenSamples);
   const costSamples = usageInteger(row.costSamples);
@@ -251,7 +251,7 @@ async function readPage(filter: UsageLogFilter, limit: number, offset: number) {
       .orderBy(desc(schema.proxyLogs.createdAt), desc(schema.proxyLogs.id)).limit(limit).offset(offset).all();
     const summary = await aggregateLogs(tx, scope);
     const statusCounts = scope.remaining
-      ? readStatusCounts(await selectAggregate(tx, scope, statusFields).where(scope.remaining).get(), summary)
+      ? readStatusCounts((await selectAggregate(tx, scope, statusFields).where(scope.remaining).all())[0], summary)
       : readStatusCounts(summary);
     return { snapshot: scope.snapshot, rows, summary, statusCounts };
   }, { isolationLevel: 'repeatable read' });
@@ -337,11 +337,11 @@ async function openExport(filter: UsageLogFilter, limit: number, nowMs: number, 
     throw new InsightLogExportError('导出时间范围最多为 31 天，请缩小日期范围');
   }
   const scope = await freezeScope(db, filter, nowMs, signal);
-  const { snapshot, where } = scope;
+  const { snapshot } = scope;
   signal?.throwIfAborted();
-  const totals = await selectAggregate(db, scope, {
-    count: sql`count(*)`, first: sql`min(${schema.proxyLogs.createdAt})`,
-  }).where(where).get();
+  const [totals] = await selectAggregate(db, scope, {
+    count: sql`count(*)`, first: sql<string | null>`min(${schema.proxyLogs.createdAt})`,
+  }).where(scope.where).all();
   signal?.throwIfAborted();
   const count = usageInteger(totals.count);
   const { maxId, to, timezone } = snapshot;
@@ -352,7 +352,7 @@ async function openExport(filter: UsageLogFilter, limit: number, nowMs: number, 
   }
   if (count > limit) throw new InsightLogExportError(`筛选结果超过 ${limit} 条，请缩小日期范围后导出`);
   const metadata = usageLogExportMetadataSchema.parse({ maxId, from, to, timezone, count, limit, currency: 'USD' });
-  return { ...metadata, csv: streamCsv(where, count, timezone, signal) };
+  return { ...metadata, csv: streamCsv(scope.where, count, timezone, signal) };
 }
 
 export async function prepareUsageLogExport(input: UsageLogExport, signal?: AbortSignal) {

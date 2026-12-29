@@ -61,19 +61,13 @@ export async function queryCheckinLogs(query: CheckinLogsQuery) {
       for (const row of candidates) {
         if (!canRetryCheckin(row, checkinLogIdentity(row.identitySnapshot), row.account, row.site)) continue;
         if (retryTargets.length === BATCH_ID_LIMIT) return { retryTargets, retryLimitReached: true };
-        retryTargets.push({ logId: row.id, accountId: row.accountId, identityRevision: row.account.identityRevision });
+        retryTargets.push({ logId: row.id, accountId: row.account.id, identityRevision: row.account.identityRevision });
       }
       if (batch.length < batchSize) break;
     }
     return { retryTargets, retryLimitReached: false };
   }
-  type PageRow = {
-    log: typeof checkinLogs.$inferSelect;
-    account: Parameters<typeof canRetryCheckin>[2];
-    site: Parameters<typeof canRetryCheckin>[3];
-  };
-  type Totals = Record<'total' | 'success' | 'failed' | 'skipped', number>;
-  const [records, totals, retries]: [PageRow[], Totals, Awaited<ReturnType<typeof readRetries>>] = await Promise.all([
+  const [records, [totals], retries] = await Promise.all([
     db.select({ log: checkinLogs, ...eligibility }).from(checkinLogs)
       .leftJoin(accounts, eq(checkinLogs.accountId, accounts.id)).leftJoin(sites, eq(accounts.siteId, sites.id))
       .where(condition).orderBy(desc(checkinLogs.createdAt), desc(checkinLogs.id)).limit(query.limit).offset(query.offset).all(),
@@ -82,7 +76,7 @@ export async function queryCheckinLogs(query: CheckinLogsQuery) {
       success: sql<number>`coalesce(sum(case when ${checkinLogs.status} = 'success' then 1 else 0 end), 0)`,
       failed: sql<number>`coalesce(sum(case when ${checkinLogs.status} = 'failed' then 1 else 0 end), 0)`,
       skipped: sql<number>`coalesce(sum(case when ${checkinLogs.status} = 'skipped' then 1 else 0 end), 0)`,
-    }).from(checkinLogs).where(condition).get(),
+    }).from(checkinLogs).where(condition).all(),
     readRetries(),
   ]);
   const items = records.map(({ log: row, account, site }) => {

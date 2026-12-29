@@ -14,7 +14,7 @@ describe('anthropic messages stream bridge', () => {
     anthropicMessagesStream.serializeEvent({ contentDelta: 'before' }, stream, downstream);
     const { parsedPayload } = consumeAnthropicSseEvent({
       event: 'message_start', data: JSON.stringify({ message: { id: 'msg_mixed', model: 'demo' } }),
-    }, stream, downstream, 'test');
+    }, stream, downstream);
     const event = anthropicMessagesStream.normalizeEvent(parsedPayload, stream, 'test');
     expect(event.role).toBe('assistant');
     expect(stream).toMatchObject({ id: 'msg_mixed', model: 'demo' });
@@ -32,7 +32,6 @@ describe('anthropic messages stream bridge', () => {
       },
       streamContext,
       downstreamContext,
-      'claude-test',
     );
 
     expect(result.handled).toBe(true);
@@ -99,7 +98,6 @@ describe('anthropic messages stream bridge', () => {
       },
       streamContext,
       downstreamContext,
-      'claude-test',
     );
     const thinkingResult = consumeAnthropicSseEvent(
       {
@@ -115,7 +113,6 @@ describe('anthropic messages stream bridge', () => {
       },
       streamContext,
       downstreamContext,
-      'claude-test',
     );
 
     expect(textResult.lines.join('')).toContain('  padded text  ');
@@ -140,7 +137,6 @@ describe('anthropic messages stream bridge', () => {
       },
       streamContext,
       downstreamContext,
-      'claude-test',
     );
 
     expect(result.lines.join('')).toContain('partial_json":"{ \\"city\\": \\"Paris\\" }"');

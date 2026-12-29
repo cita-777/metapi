@@ -5,9 +5,10 @@ import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord, maskSecret } from '../shared/values.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import cron from 'node-cron';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { externalSqlExecutor } from '../db/dialectQueries.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
@@ -1915,7 +1916,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         schema.sites, schema.siteApiEndpoints, schema.accounts, schema.accountTokens, schema.tokenRoutes,
         schema.routeGroupSources, schema.oauthRouteUnits, schema.oauthRouteUnitMembers,
         schema.routeChannels, schema.proxyLogs, schema.checkinLogs,
-      ], (statement) => tx.execute(sql.raw(statement)));
+      ], externalSqlExecutor(tx));
     }
     return convertSitePlatformAliases(tx, section.sites);
   });

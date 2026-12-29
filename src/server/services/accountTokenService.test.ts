@@ -15,21 +15,15 @@ describe('maskToken', () => {
     expect(masked.includes('***')).toBe(true);
   });
 
-  it('adds sk- prefix for new-api display when upstream key misses prefix', () => {
-    const masked = maskToken('5Uh6KjAgVOqQxNv97MAS7abkBf7Fg5GphgBXUpAOuvq2IvL4', 'new-api');
+  it('adds sk- when the upstream key has no prefix', () => {
+    const masked = maskToken('example-key');
     expect(masked.startsWith('sk-')).toBe(true);
   });
 });
 
 describe('normalizeTokenForDisplay', () => {
-  it('adds sk- for any platform when token misses prefix', () => {
-    expect(normalizeTokenForDisplay('abc123', 'new-api')).toBe('sk-abc123');
-    expect(normalizeTokenForDisplay('xyz789', 'sub2api')).toBe('sk-xyz789');
-    expect(normalizeTokenForDisplay('pqr456', 'anyrouter')).toBe('sk-pqr456');
-    expect(normalizeTokenForDisplay('uvw000', 'openai')).toBe('sk-uvw000');
-  });
-
-  it('keeps existing sk- token unchanged', () => {
-    expect(normalizeTokenForDisplay('sk-abc123', 'openai')).toBe('sk-abc123');
+  it('normalizes a missing prefix without duplicating an existing one', () => {
+    expect(normalizeTokenForDisplay(' abc123 ')).toBe('sk-abc123');
+    expect(normalizeTokenForDisplay('sk-abc123')).toBe('sk-abc123');
   });
 });

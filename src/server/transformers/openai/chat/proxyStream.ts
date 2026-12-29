@@ -339,12 +339,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
 
     let parsedPayload: unknown = null;
     if (messages) {
-      const consumed = anthropicMessagesTransformer.consumeSseEventBlock(
-        eventBlock,
-        streamContext,
-        claudeContext,
-        input.modelName,
-      );
+      const consumed = anthropicMessagesTransformer.consumeSseEventBlock(eventBlock, streamContext, claudeContext);
       parsedPayload = consumed.parsedPayload;
       if (parsedPayload && typeof parsedPayload === 'object') {
         input.onParsedPayload?.(parsedPayload);

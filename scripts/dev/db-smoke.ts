@@ -1,6 +1,5 @@
-import { sql } from 'drizzle-orm';
-
-type DbType = 'sqlite' | 'mysql' | 'postgres';
+import { sql, type SQL } from 'drizzle-orm';
+import type { ReadDb } from '../../src/server/db/index.js';
 
 type CliOptions = {
   dbType?: string;
@@ -23,49 +22,9 @@ function parseArgs(argv: string[]): CliOptions {
   return options;
 }
 
-function normalizeDbType(input: string | undefined): DbType {
-  const normalized = (input || '').trim().toLowerCase();
-  if (normalized === 'mysql') return 'mysql';
-  if (normalized === 'postgres' || normalized === 'postgresql') return 'postgres';
-  return 'sqlite';
-}
-
-function normalizeFirstScalar(value: unknown): number | string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value === 'number' || typeof value === 'string') return value;
-
-  if (Array.isArray(value)) {
-    if (value.length === 0) return null;
-    return normalizeFirstScalar(value[0]);
-  }
-
-  if (typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    if (Array.isArray(record.rows)) {
-      return normalizeFirstScalar(record.rows);
-    }
-
-    const scalar = Object.values(record)[0];
-    return normalizeFirstScalar(scalar);
-  }
-
-  return null;
-}
-
-async function selectScalar(db: any, query: ReturnType<typeof sql>): Promise<number | string | null> {
-  if (typeof db?.get === 'function') {
-    return normalizeFirstScalar(await db.get(query));
-  }
-  if (typeof db?.all === 'function') {
-    return normalizeFirstScalar(await db.all(query));
-  }
-  if (typeof db?.values === 'function') {
-    return normalizeFirstScalar(await db.values(query));
-  }
-  if (typeof db?.execute === 'function') {
-    return normalizeFirstScalar(await db.execute(query));
-  }
-  throw new Error('database client does not expose a scalar query method');
+async function selectScalar<T>(db: ReadDb, value: SQL<T>) {
+  const row = await db.select({ value }).from(sql`(select 1) as probe`).get();
+  return row?.value;
 }
 
 async function main() {
@@ -73,39 +32,26 @@ async function main() {
   if (options.dbType) process.env.DB_TYPE = options.dbType;
   if (options.dbUrl !== undefined) process.env.DB_URL = options.dbUrl;
 
-  const { config } = await import('../../src/server/config.js');
   const { db, runtimeDbDialect, closeDbConnections } = await import('../../src/server/db/index.js');
 
   try {
-    const dbType = normalizeDbType(config.dbType || options.dbType);
-    const dbUrl = (config.dbUrl || '').trim();
-
-    if ((dbType === 'mysql' || dbType === 'postgres') && !dbUrl) {
-      throw new Error(`DB_URL is required for DB_TYPE=${dbType}`);
-    }
-
-    console.log(`[db-smoke] start dbType=${dbType} runtime=${runtimeDbDialect}`);
-    if (dbUrl) {
-      console.log(`[db-smoke] dbUrl=${dbUrl}`);
-    } else {
-      console.log('[db-smoke] dbUrl=(empty, using default sqlite path)');
-    }
-
-    const pingScalar = await selectScalar(db, sql`select 1 as ok`);
+    console.log(`[db-smoke] start dbType=${runtimeDbDialect}`);
+    const ping = (client: ReadDb) => selectScalar(client, sql<number>`1`);
+    const pingScalar = await ping(db);
     if (Number(pingScalar) !== 1) {
       throw new Error(`unexpected ping result: ${JSON.stringify(pingScalar)}`);
     }
     console.log('[db-smoke] ping ok');
 
-    const txScalar = await db.transaction(async (tx: any) => selectScalar(tx, sql`select 1 as ok`));
+    const txScalar = await db.transaction(ping);
     if (Number(txScalar) !== 1) {
       throw new Error(`unexpected transaction ping result: ${JSON.stringify(txScalar)}`);
     }
     console.log('[db-smoke] transaction ok');
 
-    const version = dbType === 'sqlite'
-      ? await selectScalar(db, sql`select sqlite_version() as v`)
-      : await selectScalar(db, sql`select version() as v`);
+    const version = await selectScalar(db, runtimeDbDialect === 'sqlite'
+      ? sql<string>`sqlite_version()`
+      : sql<string>`version()`);
     if (typeof version !== 'string' || version.trim().length === 0) {
       throw new Error(`failed to read server version: ${JSON.stringify(version)}`);
     }

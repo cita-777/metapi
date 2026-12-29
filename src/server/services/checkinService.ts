@@ -668,6 +668,7 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
     if (outcome.updateLegacyAccount) {
       // 重登和健康写入都可能更新配置，合并时使用事务中的最新值。
       const latest = await tx.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      if (!latest) throw new AccountUpdateConflictError('账号不存在');
       if (!getPlatformUserIdFromExtraConfig(latest.extraConfig)) {
         const platformUserId = guessPlatformUserIdFromUsername(account.username);
         if (platformUserId) updates.extraConfig = mergeAccountExtraConfig(latest.extraConfig, { platformUserId });

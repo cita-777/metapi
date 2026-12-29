@@ -1,5 +1,6 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { type db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate, mysqlDuplicateUpdate } from '../db/dialectQueries.js';
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 
 type ModelTable = typeof schema.siteDisabledModels | typeof schema.modelAvailability;
@@ -18,8 +19,8 @@ async function lockExactMysqlModelIds(
   database: typeof db, table: ModelTable, owner: SQL, models: string[] | StoredModel[],
 ) {
   // MySQL 的唯一索引按排序规则只比较前 191 个字符。用锁定读看到最新行，再按完整名称逐一核对。
-  const rows: StoredModel[] = await database.select({ id: table.id, modelName: table.modelName })
-    .from(table).where(and(owner, inArray(table.modelName, models.map(modelNameOf)))).for('update').all().catch(modelWriteFailed);
+  const rows = await forUpdate(database.select({ id: table.id, modelName: table.modelName })
+    .from(table).where(and(owner, inArray(table.modelName, models.map(modelNameOf))))).all().catch(modelWriteFailed);
   const ids = new Map(rows.map((row) => [row.modelName, row.id]));
   return models.map((model) => {
     const id = ids.get(modelNameOf(model));
@@ -36,7 +37,7 @@ async function insertMissingModels<T extends ModelTable>(
   const insert = database.insert(table).values(rows);
   if (runtimeDbDialect === 'mysql') {
     // INSERT IGNORE 会吞掉外键错误。用已有模型名自赋值，避免同批重复时更新自增主键触发冲突。
-    await insert.onDuplicateKeyUpdate({ set: { modelName: sql`${table.modelName}` } }).run().catch(modelWriteFailed);
+    await mysqlDuplicateUpdate(insert, { modelName: sql`${table.modelName}` }).catch(modelWriteFailed);
     await lockExactMysqlModelIds(database, table, owner, rows.map((row) => row.modelName));
   } else {
     await insert.onConflictDoNothing().run();

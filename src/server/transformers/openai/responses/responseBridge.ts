@@ -57,13 +57,16 @@ export type ResponsesFinalSerializationMode = 'response' | 'compact';
 
 type ResponsesOutputItem = Record<string, unknown>;
 
+function firstChoiceMessage([choice]: unknown[]): Record<string, unknown> {
+  return isNonNullObject(choice) && isNonNullObject(choice.message) ? choice.message : {};
+}
+
 function extractToolCallsFromUpstream(payload: unknown): ResponsesToolCall[] {
   if (!isNonNullObject(payload)) return [];
 
   if (Array.isArray(payload.choices)) {
-    const choice = payload.choices[0];
-    const message = isNonNullObject((choice as any)?.message) ? (choice as any).message : {};
-    const toolCalls = Array.isArray((message as any).tool_calls) ? (message as any).tool_calls : [];
+    const message = firstChoiceMessage(payload.choices);
+    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     return toolCalls
       .map((item: unknown, index: number) => {
         if (!isNonNullObject(item)) return null;
@@ -100,9 +103,8 @@ function extractAnnotationsFromUpstream(payload: unknown): unknown[] {
   if (!isNonNullObject(payload)) return [];
 
   if (Array.isArray(payload.choices)) {
-    const choice = payload.choices[0];
-    const message = isNonNullObject((choice as any)?.message) ? (choice as any).message : {};
-    const annotations = Array.isArray((message as any).annotations) ? (message as any).annotations : [];
+    const message = firstChoiceMessage(payload.choices);
+    const annotations = Array.isArray(message.annotations) ? message.annotations : [];
     return annotations.map((item) => cloneJsonValue(item));
   }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { backgroundErrorSummary, createBackgroundErrorReporter } from '../shared/errors.js';
-import { and, asc, eq, gt, gte, inArray, isNull, lte, or, sql, type Column } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import {
   INSIGHT_PROJECTOR_KEY, projectInsightDaysUnderUsageLease, resetInsightProjectionFromDay,
   type InsightLog, type ProjectionWrite,
@@ -8,6 +9,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate, mysqlDuplicateUpdate } from '../db/dialectQueries.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { fallbackTokenCost } from './modelPricingService.js';
 import { parseProxySourceSnapshot } from './proxySourceSnapshot.js';
@@ -53,44 +55,8 @@ type ProxyLogProjectionRow = {
   siteId: number | null;
 };
 
-type SiteDayUsageDeltaRow = {
-  localDay: string;
-  siteId: number;
-  totalCalls: number;
-  successCalls: number;
-  failedCalls: number;
-  totalTokens: number;
-  totalSummarySpend: number;
-  totalSiteSpend: number;
-  totalLatencyMs: number;
-  latencyCount: number;
-};
-
-type SiteHourUsageDeltaRow = {
-  bucketStartUtc: string;
-  siteId: number;
-  totalCalls: number;
-  successCalls: number;
-  failedCalls: number;
-  totalTokens: number;
-  totalSummarySpend: number;
-  totalSiteSpend: number;
-  totalLatencyMs: number;
-  latencyCount: number;
-};
-
-type ModelDayUsageDeltaRow = {
-  localDay: string;
-  siteId: number;
-  model: string;
-  totalCalls: number;
-  successCalls: number;
-  failedCalls: number;
-  totalTokens: number;
-  totalSpend: number;
-  totalLatencyMs: number;
-  latencyCount: number;
-};
+export type UsageTable = typeof schema.siteDayUsage | typeof schema.siteHourUsage | typeof schema.modelDayUsage;
+type UsageDelta<T extends UsageTable> = Omit<T['$inferSelect'], 'id' | 'createdAt' | 'updatedAt'>;
 
 export type ProjectionPassResult = {
   processedLogs: number;
@@ -177,22 +143,13 @@ async function ensureProjectionCheckpointExists({ database, dialect }: Projectio
     updatedAt: nowIso,
   };
 
+  const { analyticsProjectionCheckpoints: table } = schema;
+  const insert = database.insert(table).values(values);
   if (dialect === 'mysql') {
-    await (database.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
-      .onDuplicateKeyUpdate({
-        set: {
-          projectorKey: sql`${schema.analyticsProjectionCheckpoints.projectorKey}`,
-        },
-      })
-      .run();
-    return;
+    await mysqlDuplicateUpdate(insert, { projectorKey: sql`${table.projectorKey}` });
+  } else {
+    await insert.onConflictDoNothing({ target: table.projectorKey }).run();
   }
-
-  await (database.insert(schema.analyticsProjectionCheckpoints).values(values) as any)
-    .onConflictDoNothing({
-      target: schema.analyticsProjectionCheckpoints.projectorKey,
-    })
-    .run();
 }
 
 async function tryAcquireProjectionLease(
@@ -251,8 +208,9 @@ async function runUnderProjectionLease<T>(lease: ProjectionLease, operation: (tx
     if (!result.changes) {
       // MySQL 同值更新可能返回零行，用锁定读取区分同毫秒续期和已被接管。
       if (lease.dialect !== 'mysql') throw new ProjectionLeaseConflictError();
-      const row = await tx.select({ leaseToken: table.leaseToken }).from(table)
-        .where(eq(table.projectorKey, USAGE_PROJECTOR_KEY)).for('update').get();
+      const query = tx.select({ leaseToken: table.leaseToken }).from(table)
+        .where(eq(table.projectorKey, USAGE_PROJECTOR_KEY));
+      const row = await forUpdate(query, lease.dialect).get();
       if (row?.leaseToken !== lease.token) throw new ProjectionLeaseConflictError();
     }
     return operation(tx);
@@ -326,11 +284,16 @@ export async function fetchProjectionBatch(afterId: number, limit: number, datab
 
 export function createUsageBuckets() {
   return {
-    siteDayMap: new Map<string, SiteDayUsageDeltaRow>(),
-    siteHourMap: new Map<string, SiteHourUsageDeltaRow>(),
-    modelDayMap: new Map<string, ModelDayUsageDeltaRow>(),
+    siteDayMap: new Map<string, UsageDelta<typeof schema.siteDayUsage>>(),
+    siteHourMap: new Map<string, UsageDelta<typeof schema.siteHourUsage>>(),
+    modelDayMap: new Map<string, UsageDelta<typeof schema.modelDayUsage>>(),
   };
 }
+
+const emptyUsage = {
+  totalCalls: 0, successCalls: 0, failedCalls: 0, totalTokens: 0, totalLatencyMs: 0, latencyCount: 0,
+};
+const emptySiteUsage = { ...emptyUsage, totalSummarySpend: 0, totalSiteSpend: 0 };
 
 export function accumulateUsageRows(buckets: ReturnType<typeof createUsageBuckets>, rows: ProxyLogProjectionRow[]) {
   const { siteDayMap, siteHourMap, modelDayMap } = buckets;
@@ -355,74 +318,29 @@ export function accumulateUsageRows(buckets: ReturnType<typeof createUsageBucket
     const model = resolveModelName(row);
 
     const siteDayKey = `${localDay}:${siteId}`;
-    const siteDay = siteDayMap.get(siteDayKey) || {
-      localDay,
-      siteId,
-      totalCalls: 0,
-      successCalls: 0,
-      failedCalls: 0,
-      totalTokens: 0,
-      totalSummarySpend: 0,
-      totalSiteSpend: 0,
-      totalLatencyMs: 0,
-      latencyCount: 0,
-    };
-    siteDay.totalCalls += 1;
-    siteDay.successCalls += isSuccess ? 1 : 0;
-    siteDay.failedCalls += isSuccess ? 0 : 1;
-    siteDay.totalTokens += totalTokens;
-    siteDay.totalSummarySpend += spend;
-    siteDay.totalSiteSpend += siteSpend;
-    siteDay.totalLatencyMs += latencyMs;
-    siteDay.latencyCount += latencyCount;
-    siteDayMap.set(siteDayKey, siteDay);
-
     const siteHourKey = `${bucketStartUtc}:${siteId}`;
-    const siteHour = siteHourMap.get(siteHourKey) || {
-      bucketStartUtc,
-      siteId,
-      totalCalls: 0,
-      successCalls: 0,
-      failedCalls: 0,
-      totalTokens: 0,
-      totalSummarySpend: 0,
-      totalSiteSpend: 0,
-      totalLatencyMs: 0,
-      latencyCount: 0,
-    };
-    siteHour.totalCalls += 1;
-    siteHour.successCalls += isSuccess ? 1 : 0;
-    siteHour.failedCalls += isSuccess ? 0 : 1;
-    siteHour.totalTokens += totalTokens;
-    siteHour.totalSummarySpend += spend;
-    siteHour.totalSiteSpend += siteSpend;
-    siteHour.totalLatencyMs += latencyMs;
-    siteHour.latencyCount += latencyCount;
-    siteHourMap.set(siteHourKey, siteHour);
-
     const modelDayKey = `${localDay}:${siteId}:${model}`;
-    const modelDay = modelDayMap.get(modelDayKey) || {
-      localDay,
-      siteId,
-      model,
-      totalCalls: 0,
-      successCalls: 0,
-      failedCalls: 0,
-      totalTokens: 0,
-      totalSpend: 0,
-      totalLatencyMs: 0,
-      latencyCount: 0,
-    };
-    modelDay.totalCalls += 1;
-    modelDay.successCalls += isSuccess ? 1 : 0;
-    modelDay.failedCalls += isSuccess ? 0 : 1;
-    modelDay.totalTokens += totalTokens;
+    const siteDay = siteDayMap.get(siteDayKey) ?? { localDay, siteId, ...emptySiteUsage };
+    const siteHour = siteHourMap.get(siteHourKey) ?? { bucketStartUtc, siteId, ...emptySiteUsage };
+    const modelDay = modelDayMap.get(modelDayKey) ?? { localDay, siteId, model, ...emptyUsage, totalSpend: 0 };
+
+    for (const bucket of [siteDay, siteHour, modelDay]) {
+      bucket.totalCalls++;
+      if (isSuccess) bucket.successCalls++;
+      else bucket.failedCalls++;
+      bucket.totalTokens += totalTokens;
+      bucket.totalLatencyMs += latencyMs;
+      bucket.latencyCount += latencyCount;
+    }
+    for (const site of [siteDay, siteHour]) {
+      site.totalSummarySpend += spend;
+      site.totalSiteSpend += siteSpend;
+    }
     modelDay.totalSpend += spend;
-    modelDay.totalLatencyMs += latencyMs;
-    modelDay.latencyCount += latencyCount;
+    siteDayMap.set(siteDayKey, siteDay);
+    siteHourMap.set(siteHourKey, siteHour);
     modelDayMap.set(modelDayKey, modelDay);
   }
-
 }
 
 const commonUsageMetrics = [
@@ -431,14 +349,12 @@ const commonUsageMetrics = [
 export const siteUsageMetrics = [...commonUsageMetrics, 'totalSummarySpend', 'totalSiteSpend'] as const;
 export const modelUsageMetrics = [...commonUsageMetrics, 'totalSpend'] as const;
 
-type UsageTable = typeof schema.siteDayUsage | typeof schema.siteHourUsage | typeof schema.modelDayUsage;
-
 async function upsertUsageRows<Key extends string, Metric extends string>(
   tx: typeof db,
   updatedAt: string,
   input: {
-    table: UsageTable & Record<Key | Metric, Column>;
-    rows: Array<Record<Key, string | number> & Record<Metric, number>>;
+    table: UsageTable & Record<Key | Metric, SQLiteColumn>;
+    rows: Array<UsageTable['$inferInsert'] & Record<Metric, number>>;
     conflictKeys: Key[];
     metrics: readonly Metric[];
   },
@@ -446,7 +362,7 @@ async function upsertUsageRows<Key extends string, Metric extends string>(
   const { table, rows, conflictKeys, metrics } = input;
   const target = conflictKeys.map((key) => table[key]);
   for (const row of rows) {
-    const insert = tx.insert(table).values({ ...row, updatedAt });
+    const insert = tx.insert<UsageTable>(table).values({ ...row, updatedAt });
     const set = {
       ...Object.fromEntries(metrics.map((field) => {
         const column = table[field];
@@ -459,7 +375,7 @@ async function upsertUsageRows<Key extends string, Metric extends string>(
       updatedAt,
     };
     if (runtimeDbDialect === 'mysql') {
-      await insert.onDuplicateKeyUpdate({ set }).run();
+      await mysqlDuplicateUpdate(insert, set);
     } else {
       await insert.onConflictDoUpdate({ target, set }).run();
     }

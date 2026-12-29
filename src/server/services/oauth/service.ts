@@ -171,7 +171,6 @@ function mapImportedOauthProvider(platform: string): OAuthProviderId | null {
 }
 
 function resolveImportedOauthIdentity(
-  provider: OAuthProviderId,
   credentials: Record<string, unknown>,
 ): {
   accessToken: string;
@@ -284,7 +283,7 @@ function resolveImportedNativeOauthIdentity(
     throwOauthImportValidationError('OAuth 凭据缺少 access_token');
   }
 
-  const derived = resolveImportedOauthIdentity(provider, payload as Record<string, unknown>);
+  const derived = resolveImportedOauthIdentity(payload as Record<string, unknown>);
   const explicitEmail = asNonEmptyString(payload.email);
   const explicitAccountId = asNonEmptyString(payload.account_id);
   const explicitAccountKey = asNonEmptyString(payload.account_key);
@@ -931,10 +930,9 @@ async function upsertOauthAccount(input: OauthActivation) {
       throw new ResourceIdentityError(409, '此 OAuth 身份已有连接，请使用重新授权');
     }
     assertSessionCurrent(session);
-    const saved = await insertAndGetById<typeof schema.accounts.$inferSelect>({
+    const saved = await insertAndGetById({
       txDb,
       table: schema.accounts,
-      idColumn: schema.accounts.id,
       values: {
         siteId: site.id,
         username,

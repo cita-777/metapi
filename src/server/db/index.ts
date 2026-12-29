@@ -8,6 +8,8 @@ import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
 import { sql } from 'drizzle-orm';
+import { isNonNullObject } from '../shared/values.js';
+import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
 import { drizzle as drizzleSqliteProxy } from 'drizzle-orm/sqlite-proxy';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { drizzle as drizzlePgProxy } from 'drizzle-orm/pg-proxy';
@@ -1076,7 +1078,8 @@ async function sqliteProxyQuery(sqlite: Database.Database, sqlText: string, para
   if (method === 'get') {
     const row = statement.get(...params) as unknown[] | undefined;
     if (row) decodeSqliteIntegers(row);
-    return { rows: row as any };
+    // sqlite-proxy 的 get 在空结果时用 undefined 表示未命中，传 [] 会被当作存在的行。
+    return { rows: row as unknown[] };
   }
 
   const rows = statement.all(...params) as unknown[][];
@@ -1090,16 +1093,10 @@ async function mysqlProxyQuery(executor: MysqlQueryable, sqlText: string, params
     sql: sqlText,
     rowsAsArray: method === 'all' || method === 'values',
   };
-  const [rows] = await executor.query(queryOptions as mysql.QueryOptions, params as any[]);
+  const [rows] = await executor.query(queryOptions, params);
 
-  if (method === 'all' || method === 'values') {
-    return { rows: Array.isArray(rows) ? rows : [] };
-  }
-
-  if (Array.isArray(rows)) {
-    return { rows };
-  }
-  return { rows: [rows] };
+  if (Array.isArray(rows)) return { rows };
+  return { rows: queryOptions.rowsAsArray ? [] : [rows] };
 }
 
 type PgQueryable = pg.Pool | pg.PoolClient;
@@ -1108,16 +1105,15 @@ function parseInsertTableName(sqlText: string): string | null {
   return match?.[1]?.toLowerCase() || null;
 }
 
-async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unknown[], method: SqlMethod) {
+async function pgProxyQuery(executor: PgQueryable, sqlText: string, values: unknown[], method: SqlMethod) {
   const trimmedLower = sqlText.trim().toLowerCase();
-  const values = params as any[];
 
   if (method === 'all' || method === 'values') {
     const result = await executor.query({
       text: sqlText,
       values,
       rowMode: 'array',
-    } as pg.QueryConfig);
+    });
     return { rows: result.rows };
   }
 
@@ -1128,7 +1124,7 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
       const result = await executor.query({
         text: `${sqlText} returning id`,
         values,
-      } as pg.QueryConfig);
+      });
       const insertedId = Number(result.rows[0]?.id ?? 0);
       return {
         rows: [{
@@ -1142,7 +1138,7 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
   const result = await executor.query({
     text: sqlText,
     values,
-  } as pg.QueryConfig);
+  });
 
   if (trimmedLower.startsWith('select')) {
     return { rows: result.rows };
@@ -1153,59 +1149,29 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
 
 function normalizeAllResult(result: unknown): unknown[] {
   if (!Array.isArray(result)) return [];
-  if (result.length === 0) return [];
-  const first = result[0] as Record<string, unknown> | undefined;
+  const first: unknown = result[0];
   if (first && typeof first === 'object') {
     if ('affectedRows' in first || 'insertId' in first) return [];
-    if ('changes' in first && result.length === 1) return [];
-    if ('rowCount' in first && result.length === 1) return [];
+    if (result.length === 1 && ('changes' in first || 'rowCount' in first)) return [];
   }
   return result;
 }
 
-function normalizeRunResult(result: unknown): { changes: number; lastInsertRowid: number } {
-  if (!result) return { changes: 0, lastInsertRowid: 0 };
+type RunResult = { changes: number; lastInsertRowid: number };
 
-  if (typeof result === 'object' && !Array.isArray(result)) {
-    const row = result as Record<string, unknown>;
+function normalizeRunResult(result: unknown): RunResult {
+  const row: unknown = Array.isArray(result) ? result[0] : result;
+  if (isNonNullObject(row)) {
     if ('changes' in row || 'lastInsertRowid' in row) {
-      return {
-        changes: Number(row.changes || 0),
-        lastInsertRowid: Number(row.lastInsertRowid || 0),
-      };
+      return { changes: Number(row.changes || 0), lastInsertRowid: Number(row.lastInsertRowid || 0) };
     }
     if ('affectedRows' in row || 'insertId' in row) {
-      return {
-        changes: Number(row.affectedRows || 0),
-        lastInsertRowid: Number(row.insertId || 0),
-      };
+      return { changes: Number(row.affectedRows || 0), lastInsertRowid: Number(row.insertId || 0) };
+    }
+    if (Array.isArray(result) && 'rowCount' in row) {
+      return { changes: Number(row.rowCount || 0), lastInsertRowid: 0 };
     }
   }
-
-  if (Array.isArray(result) && result.length > 0) {
-    const first = result[0] as Record<string, unknown>;
-    if (first && typeof first === 'object') {
-      if ('changes' in first || 'lastInsertRowid' in first) {
-        return {
-          changes: Number(first.changes || 0),
-          lastInsertRowid: Number(first.lastInsertRowid || 0),
-        };
-      }
-      if ('affectedRows' in first || 'insertId' in first) {
-        return {
-          changes: Number(first.affectedRows || 0),
-          lastInsertRowid: Number(first.insertId || 0),
-        };
-      }
-      if ('rowCount' in first) {
-        return {
-          changes: Number(first.rowCount || 0),
-          lastInsertRowid: 0,
-        };
-      }
-    }
-  }
-
   return { changes: 0, lastInsertRowid: 0 };
 }
 
@@ -1221,7 +1187,7 @@ function shouldWrapObject(value: unknown): value is object {
 
 function wrapQueryLike<T>(value: T): T {
   if (!shouldWrapObject(value)) return value;
-  const target = value as unknown as object;
+  const target = value;
   const cached = wrappedObjects.get(target);
   if (cached) return cached as T;
 
@@ -1231,22 +1197,18 @@ function wrapQueryLike<T>(value: T): T {
         return innerTarget.then.bind(innerTarget);
       }
 
-      if (prop === 'all' && typeof innerTarget.all !== 'function' && typeof innerTarget.execute === 'function') {
-        return async (...args: unknown[]) => normalizeAllResult(await (innerTarget.execute as (...a: unknown[]) => Promise<unknown>)(...args));
-      }
-
-      if (prop === 'get' && typeof innerTarget.get !== 'function' && typeof innerTarget.execute === 'function') {
-        return async (...args: unknown[]) => {
-          const rows = normalizeAllResult(await (innerTarget.execute as (...a: unknown[]) => Promise<unknown>)(...args));
-          return rows[0] ?? undefined;
-        };
-      }
-
-      if (prop === 'run' && typeof innerTarget.run !== 'function' && typeof innerTarget.execute === 'function') {
-        return async (...args: unknown[]) => normalizeRunResult(await (innerTarget.execute as (...a: unknown[]) => Promise<unknown>)(...args));
-      }
-
       const original = Reflect.get(innerTarget, prop, receiver);
+      if ((prop === 'all' || prop === 'get' || prop === 'run') && typeof original !== 'function') {
+        const execute = innerTarget.execute;
+        if (typeof execute === 'function') {
+          return async (...args: unknown[]) => {
+            const result: unknown = await execute.apply(innerTarget, args);
+            if (prop === 'run') return normalizeRunResult(result);
+            const rows = normalizeAllResult(result);
+            return prop === 'get' ? rows[0] ?? undefined : rows;
+          };
+        }
+      }
       if (typeof original !== 'function') {
         return original;
       }
@@ -1258,15 +1220,20 @@ function wrapQueryLike<T>(value: T): T {
   });
 
   wrappedObjects.set(target, proxy);
-  return proxy as unknown as T;
+  return proxy as T;
 }
 
 type TransactionOptions = { isolationLevel?: 'repeatable read' };
 
-function wrapDbClient<T extends object>(
-  rawDb: T,
-  customTransaction?: <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => Promise<R>,
-) {
+// 三种驱动在这里统一成异步的 SQLite 查询接口，写入回执由 normalizeRunResult 适配。
+type Queries = BaseSQLiteDatabase<'async', RunResult, typeof schema>;
+export type ReadDb = Pick<BaseSQLiteDatabase<'async', unknown, typeof schema>, 'select'>;
+// 原生 run、all、get 仅用于 SQLite。跨库 SQL 使用查询构造器。
+type AppDb = Pick<Queries, 'select' | 'selectDistinct' | 'insert' | 'update' | 'delete' | 'run' | 'all' | 'get'> & {
+  transaction<R>(fn: (tx: AppDb) => Promise<R> | R, options?: TransactionOptions): Promise<R>;
+};
+
+function wrapDbClient(rawDb: object, customTransaction?: AppDb['transaction']): AppDb {
   return new Proxy(rawDb as Record<string, unknown>, {
     get(target, prop, receiver) {
       if (prop === 'transaction') {
@@ -1274,7 +1241,7 @@ function wrapDbClient<T extends object>(
 
         const originalTransaction = target.transaction;
         if (typeof originalTransaction !== 'function') return undefined;
-        return async <R>(fn: (tx: any) => Promise<R> | R) => {
+        return async <R>(fn: (tx: AppDb) => Promise<R> | R) => {
           return await (originalTransaction as (handler: (tx: unknown) => Promise<R> | R) => Promise<R>).call(target, async (tx: unknown) => {
             return await fn(wrapDbClient(tx as object));
           });
@@ -1290,7 +1257,7 @@ function wrapDbClient<T extends object>(
         return wrapQueryLike(original.apply(target, args));
       };
     },
-  }) as T;
+  }) as AppDb;
 }
 
 function initSqliteDb() {
@@ -1326,23 +1293,21 @@ function initSqliteDb() {
   const rawDb = drizzleSqliteProxy(
     (sqlText, params, method) => {
       // 已排队的语句和事务始终属于创建这个客户端的连接，不能跟随运行库切换。
-      const execute = () => sqliteProxyQuery(sqlite, sqlText, params, method as SqlMethod);
+      const execute = () => sqliteProxyQuery(sqlite, sqlText, params, method);
       return transactionContext.getStore()?.active ? execute() : enqueue(execute);
     },
     { schema },
-  ) as any;
-  return wrapDbClient(rawDb, <R>(operation: (tx: any) => Promise<R> | R): Promise<R> => {
+  );
+  return wrapDbClient(rawDb, operation => {
     return enqueue(() => {
       const context = { active: true };
       return transactionContext.run(context, async () => {
-        try { return await rawDb.transaction((tx: object) => operation(wrapDbClient(tx))) as R; }
+        try { return await rawDb.transaction(async tx => operation(wrapDbClient(tx))); }
         finally { context.active = false; }
       });
     });
   });
 }
-
-type AppDb = ReturnType<typeof initSqliteDb>;
 
 function initMysqlDb(): AppDb {
   if (!config.dbUrl) {
@@ -1351,11 +1316,11 @@ function initMysqlDb(): AppDb {
   mysqlPool = mysql.createPool(buildMysqlPoolOptions());
 
   const rawDb = drizzleMysqlProxy(
-    (sqlText, params, method) => mysqlProxyQuery(mysqlPool!, sqlText, params, method as SqlMethod),
+    (sqlText, params, method) => mysqlProxyQuery(mysqlPool!, sqlText, params, method),
     { schema },
-  ) as any;
+  );
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
+  return wrapDbClient(rawDb, async (fn, options) => {
     const connection = await mysqlPool!.getConnection();
     try {
       if (options?.isolationLevel === 'repeatable read') {
@@ -1363,11 +1328,10 @@ function initMysqlDb(): AppDb {
       }
       await connection.beginTransaction();
       const txRaw = drizzleMysqlProxy(
-        (sqlText, params, method) => mysqlProxyQuery(connection, sqlText, params, method as SqlMethod),
+        (sqlText, params, method) => mysqlProxyQuery(connection, sqlText, params, method),
         { schema },
-      ) as any;
-      const txWrapped = wrapDbClient(txRaw);
-      const result = await fn(txWrapped);
+      );
+      const result = await fn(wrapDbClient(txRaw));
       await connection.commit();
       return result;
     } catch (error) {
@@ -1376,7 +1340,7 @@ function initMysqlDb(): AppDb {
     } finally {
       connection.release();
     }
-  }) as AppDb;
+  });
 }
 
 function initPostgresDb(): AppDb {
@@ -1388,20 +1352,19 @@ function initPostgresDb(): AppDb {
   pgPool = new pg.Pool(poolOptions);
 
   const rawDb = drizzlePgProxy(
-    (sqlText, params, method) => pgProxyQuery(pgPool!, sqlText, params, method as SqlMethod),
+    (sqlText, params, method) => pgProxyQuery(pgPool!, sqlText, params, method),
     { schema },
-  ) as any;
+  );
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
+  return wrapDbClient(rawDb, async (fn, options) => {
     const client = await pgPool!.connect();
     try {
       await client.query(options?.isolationLevel === 'repeatable read' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
       const txRaw = drizzlePgProxy(
-        (sqlText, params, method) => pgProxyQuery(client, sqlText, params, method as SqlMethod),
+        (sqlText, params, method) => pgProxyQuery(client, sqlText, params, method),
         { schema },
-      ) as any;
-      const txWrapped = wrapDbClient(txRaw);
-      const result = await fn(txWrapped);
+      );
+      const result = await fn(wrapDbClient(txRaw));
       await client.query('COMMIT');
       return result;
     } catch (error) {
@@ -1410,7 +1373,7 @@ function initPostgresDb(): AppDb {
     } finally {
       client.release();
     }
-  }) as AppDb;
+  });
 }
 
 function initDb(): AppDb {
@@ -1426,7 +1389,7 @@ function cancelReadSnapshots() {
   snapshotLifetime.abort(new Error('数据库已切换'));
 }
 
-export const db: any = new Proxy({}, {
+export const db = new Proxy({} as AppDb, {
   get(_target, prop) {
     return Reflect.get(activeDb, prop);
   },
@@ -1439,7 +1402,7 @@ export function readSnapshotSignal(requestSignal?: AbortSignal) {
 }
 
 /** 回调只读，所有统计都在回调内创建。内存库遇到并发写入时会丢弃本次结果并重读一次。 */
-export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): Promise<T> {
+export async function withReadSnapshot<T>(read: (tx: ReadDb) => Promise<T>): Promise<T> {
   if (runtimeDbDialect !== 'sqlite') {
     return db.transaction(read, { isolationLevel: 'repeatable read' });
   }
@@ -1450,9 +1413,9 @@ export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): 
     // 并发写入使首轮结果失效时，为保证一致性，重读会独占共享队列，其他查询需等到重读结束。
     const client = activeDb;
     const version = sql`select total_changes(), schema_version from pragma_schema_version`;
-    const [changes, schemaVersion] = await client.get(version);
+    const [changes, schemaVersion] = await client.get<[number, number]>(version);
     const result = await read(client);
-    const [currentChanges, currentVersion] = await client.get(version);
+    const [currentChanges, currentVersion] = await client.get<[number, number]>(version);
     if (changes === currentChanges && schemaVersion === currentVersion) return result;
     return client.transaction(read);
   }

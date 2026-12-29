@@ -310,7 +310,7 @@ async function readWindowedTrendBuckets(
     .orderBy(bucketTs)
     .all();
 
-  return rows.map((row: any) => {
+  return rows.map((row) => {
     const tsSeconds = Number(row.bucketTs || 0);
     const totalRequests = Number(row.totalRequests || 0);
     const successRequests = Number(row.successRequests || 0);

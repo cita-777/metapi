@@ -51,10 +51,9 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
     if (targetAccount) {
       summary.deduped += 1;
     } else {
-      targetAccount = await withUnchangedSite(site, (txDb) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+      targetAccount = await withUnchangedSite(site, (txDb) => insertAndGetById({
         txDb,
         table: schema.accounts,
-        idColumn: schema.accounts.id,
         values: {
           siteId: site.id,
           username: null,
