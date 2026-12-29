@@ -130,7 +130,8 @@ export function UpdateCenterPanel() {
   );
   const uncertain = !observing && !verified && !(rolledBack && matches) && !failed && (
     request?.id === null || current?.status === 'unknown' || (!!request && (healthy || rolledBack))
-    || (current?.status === 'prepared' && inactive)
+    // 打开面板时接手的任务没有本地回执，其他任务的健康记录无法确认它的结果。
+    || (current?.status === 'prepared' && (inactive || (ready && !matches)))
   );
   // 读取被取消或操作报错遮住了读取错误时，ResourceFeedback 不会提供重试按钮。
   const retryStatus = resource.cancelled || (resource.error && action.error);
