@@ -1,4 +1,3 @@
-import { TaskUnverifiedError } from '../../../../domain/taskSubscription.js';
 import { useEffect, useId, useRef, useState } from 'react';
 import { api, ApiError, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
@@ -38,6 +37,16 @@ function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('服务器操作结果无效');
   return value as Record<string, unknown>;
 }
+
+/** 当前批次的异常和此前已核实的逐项结果一起展示。 */
+export class InterruptedBatch extends Error {
+  readonly details: FailedThing[];
+  constructor(cause: unknown, progress: string, failedItems: { name: string; message: string }[]) {
+    super(cause instanceof Error ? cause.message : '操作失败', { cause });
+    this.details = [{ error: progress }, ...commandFailures({ failedItems })];
+  }
+}
+
 /**
  * 成功用浮动提示，失败原因留在 `error` 由页面显示；`notice` 只在等待后台任务时有值。
  * 列表页传 floating：进度、结果和原因都用同一条浮动提示，列表不会被推下去，离开页面也会做完。
@@ -108,19 +117,17 @@ export function useOperationsAction({ floating = false } = {}) {
       else succeed(message);
       // 已经离开页面，结果说明过就够了，不再接着做页面上的事。
       return mounted.current ? response : undefined;
-    } catch (failure) {
+    } catch (error) {
       if (!current()) return undefined;
+      const batch = error instanceof InterruptedBatch ? error : undefined;
+      const failure = batch ? batch.cause : error;
       if (isAbortError(failure)) {
         if (floating && working) toast.close(slot);
         return undefined;
       }
-      if (!tasks.watching && failure instanceof TaskUnverifiedError) {
-        toast.verify(failure.message, () => invalidateDomains(domains, session), floating ? slot : undefined);
-        return undefined;
-      }
+      if (tasks.requestVerification(failure, batch?.details) && (floating || !tasks.watching)) return undefined;
       if (!tasks.watching) invalidateDomains(domains, session);
-      if (floating && tasks.unverified) return undefined;
-      fail(failure instanceof Error ? failure : '操作失败');
+      fail(failure instanceof Error ? failure : '操作失败', batch?.details);
       if (mounted.current && failure instanceof ApiError && failure.payload) return failure.payload;
       return undefined;
     } finally {

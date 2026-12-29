@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen } from '@testing-library/react';
-import { chooseOption, renderPage, setupPageTests } from '@/testing/page';
+import { chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { keyError } from '@/testing/keyRpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from "../../../../api";
+import { persistAuthSession } from "../../../../authSession";
 import { TokenEditor } from "./TokenEditor";
 import type { ManagementAccount, ManagementToken } from "./resourceQueries";
 
@@ -84,7 +86,7 @@ async function save() {
 }
 
 async function target(id: string) {
-  const section = screen.getByRole("button", { name: "更换令牌或所属连接" });
+  const section = screen.getByRole("button", { name: /^更换(令牌或)?所属连接$/ });
   if (section.getAttribute("aria-expanded") === "false") fireEvent.click(section);
   await chooseOption("所属连接", new RegExp("Connection " + id));
 }
@@ -97,6 +99,59 @@ beforeEach(() => {
 });
 
 describe("token editor committed revisions", () => {
+  it.each([true, false])('令牌验证失败后只改名称，重提仍包含所填令牌（新建 %s）', async (create) => {
+    const write = create ? 'POST /api/trpc/accountTokens.save' : 'POST /api/trpc/accountTokens.edit';
+    state.accounts[0]!.site.platform = 'openrouter';
+    const close = vi.fn();
+    server.on({ [write]: keyError(422, '令牌归属或可用性验证失败', 'verification_failed') });
+    renderPage(<TokenEditor value={create ? undefined : token} connId="1" onClose={close} />);
+    press(create ? '填写已有令牌' : '更换令牌或所属连接');
+    field(create ? '完整令牌' : '新的令牌', 'replacement-fixture');
+    await save();
+    expect(screen.getByRole('alert').textContent).toContain('验证失败');
+    expect(server.writes()).toEqual([write]);
+    const committed = { committed: true, id: 9, accountId: 1, revision: 5 };
+    server.on({ [write]: create
+      ? { ...committed, coverage: { refresh: [{ accountId: 1, status: 'success' }], rebuild: 'success' } }
+      : committed });
+    field('令牌名称', 'Edited');
+    await save();
+    expect(server.writes()).toEqual([write, write]);
+    const body = server.requests(write)[1]!.body as { token?: string };
+    expect(body.token === 'replacement-fixture').toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('迁移成功后设置保存结果未确认，只允许核对，不重复迁移或刷新模型', async () => {
+    server.on({
+      'POST /api/trpc/accountTokens.reassign': { committed: true, disabledChannels: 0, coverage: 'pending', id: 9, revision: 8 },
+      'POST /api/trpc/accountTokens.edit': reply(502),
+    });
+    renderPage(<TokenEditor value={token} onClose={vi.fn()} />);
+    await target('2');
+    field('新的令牌', 'target-two');
+    await save();
+    expect(screen.getByRole('alert').textContent).toContain('未能确认操作结果');
+    expect(screen.queryByRole('button', { name: /保存更改|继续编辑|刷新模型/ })).toBeNull();
+    expect(screen.queryByLabelText('新的令牌')).toBeNull();
+    expect(server.writes()).toEqual(['POST /api/trpc/accountTokens.reassign', 'POST /api/trpc/accountTokens.edit']);
+  });
+
+  it('明确拒绝后切换管理身份，立即清空替换令牌并关闭编辑器', async () => {
+    const close = vi.fn();
+    server.on({ 'POST /api/trpc/accountTokens.edit': keyError(422, '令牌验证失败', 'verification_failed') });
+    renderPage(<TokenEditor value={token} onClose={close} />);
+    press('更换令牌或所属连接');
+    field('新的令牌', 'replacement-fixture');
+    await save();
+    const input = screen.getByLabelText<HTMLInputElement>('新的令牌');
+    expect(Boolean(input.value)).toBe(true);
+    act(() => { persistAuthSession(undefined, 'test-other'); });
+    expect(input.value).toBe('');
+    expect(close).toHaveBeenCalledOnce();
+    expect(server.writes()).toEqual(['POST /api/trpc/accountTokens.edit']);
+  });
+
   it("uses the displayed revision on ordinary edits and never makes a disabled token the default", async () => {
     const update = vi.spyOn(api.accountTokens, "edit").mockResolvedValue({
       committed: true, id: token.id, accountId: token.accountId, revision: token.revision + 1,
@@ -162,7 +217,7 @@ describe("token editor committed revisions", () => {
     );
   });
 
-  it("retries metadata after migration without repeating ownership verification", async () => {
+  it.each([false, true])('迁移后只重提被拒绝的设置，保留启用选择（补全令牌 %s）', async (incomplete) => {
     const reassign = vi
       .spyOn(api.accountTokens, "reassign")
       .mockResolvedValue({ committed: true, disabledChannels: 0, coverage: "pending", id: 9, revision: 5 });
@@ -171,15 +226,17 @@ describe("token editor committed revisions", () => {
       .mockRejectedValueOnce(new Error("metadata failed"))
       .mockResolvedValue({ committed: true, id: 9, revision: 6, accountId: 2 });
     const close = vi.fn();
-    renderPage(<TokenEditor value={token} onClose={close} />);
+    const value = incomplete ? { ...token, enabled: false, valueStatus: 'masked_pending' as const } : token;
+    renderPage(<TokenEditor value={value} onClose={close} />);
     await target("2");
-    field("新的令牌", "target-two");
+    field(incomplete ? "完整令牌" : "新的令牌", "target-two");
     await save();
     expect(close).not.toHaveBeenCalled();
     await save();
     expect(reassign).toHaveBeenCalledOnce();
     expect(update).toHaveBeenCalledTimes(2);
     expect(update.mock.calls.map(([input]) => input.token)).toEqual([undefined, undefined]);
+    expect(update.mock.calls.map(([input]) => input.enabled)).toEqual(incomplete ? [true, true] : [undefined, undefined]);
     expect(api.accountTokens.refreshCoverage).toHaveBeenCalledTimes(1);
     expect(update.mock.calls.map(([data]) => data.expectedRevision)).toEqual([5, 5]);
     expect(close).toHaveBeenCalledOnce();

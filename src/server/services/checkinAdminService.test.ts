@@ -50,7 +50,14 @@ function deferCheckin() {
   const started = Promise.withResolvers<void>();
   const response = Promise.withResolvers<{ success: boolean; message: string; reward?: string }>();
   adapter.checkin.mockImplementationOnce(() => { started.resolve(); return response.promise; });
-  return { started: started.promise, reply: response.resolve };
+  return { started: started.promise, reply: response.resolve, reject: response.reject };
+}
+
+function deferNotification() {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  sendNotification.mockImplementationOnce(() => { started.resolve(); return release.promise; });
+  return { started: started.promise, release: release.resolve };
 }
 
 describe('签到执行与观察', () => {
@@ -629,6 +636,106 @@ describe('L01 签到历史', () => {
     expect(await cron).toMatchObject([{ accountId: 7, result: { status: 'success' } }]);
     expect(adapter.checkin).toHaveBeenCalledOnce();
     expect((await listCheckinLogs()).items[0]).toMatchObject({ accountId: 7, identityRevision: 1, status: 'success' });
+  });
+
+  it.each(['删除原记录', '关闭后重新开启自动签到'])('重试因%s跳过，批次尚未结束时手动签到按自己的资格领取', async change => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values({ id: 9, siteId: 4, accessToken: 'session-9' }).run();
+    await db.insert(schema.checkinLogs).values({ id: 9, accountId: 9, identitySnapshot: snapshot(9), status: 'failed' }).run();
+    const { retryTargets } = await listCheckinLogs();
+    const account = eq(schema.accounts.id, 7);
+    const submit = vi.fn(() => ({ success: true, message: 'ok', reward: '1' }));
+    const tryClaim = async (canSubmit: () => Promise<boolean>) =>
+      await canSubmit() ? submit() : { success: false, message: '提交已拦截' };
+    adapter.checkin.mockImplementationOnce(async (_url, _token, _user, canSubmit) => {
+      if (change === '删除原记录') await db.delete(schema.checkinLogs).where(eq(schema.checkinLogs.id, 5)).run();
+      else await db.update(schema.accounts).set({ checkinEnabled: false }).where(account).run();
+      return tryClaim(canSubmit);
+    });
+    const waiting = deferCheckin();
+    adapter.checkin.mockImplementation((_url, _token, _user, canSubmit) => tryClaim(canSubmit));
+    const retry = await commands.triggerAdminCheckin({ retryTargets });
+    await waiting.started; // 同站第二个账号还在执行，首个账号的跳过回执仍在共享。
+    try {
+      if (change !== '删除原记录') await db.update(schema.accounts).set({ checkinEnabled: true }).where(account).run();
+      const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+      const receipt = await terminal(manual.taskId);
+      expect(receipt.results).toMatchObject([{ accountId: 7, status: 'success' }]);
+      const batch = await commands.triggerAdminCheckin({ accountIds: [7] });
+      expect(await terminal(batch.taskId)).toEqual(receipt);
+    } finally {
+      waiting.reply({ success: true, message: 'ok' });
+      await terminal(retry.taskId);
+    }
+    expect((await terminal(retry.taskId)).results).toMatchObject([
+      { accountId: 7, status: 'skipped', message: expect.stringContaining('无法重试') }, { accountId: 9, status: 'success' },
+    ]);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, 7)).all())
+      .toMatchObject([{ title: '签到成功' }]);
+  });
+
+  it('手动签到被本地拦截，通知期间到达的重试在锁释放后重新核对原记录', async () => {
+    const { db, schema } = database;
+    const { retryTargets } = await listCheckinLogs();
+    const notification = deferNotification();
+    const submit = vi.fn();
+    adapter.checkin.mockImplementation(async (_url, _token, _user, canSubmit) => {
+      if (adapter.checkin.mock.calls.length === 1) await db.update(schema.accounts).set({ checkinEnabled: false }).run();
+      if (!await canSubmit()) return { success: false, message: '提交已拦截' };
+      submit();
+      return { success: true, message: 'ok' };
+    });
+    const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+    await notification.started;
+    await db.update(schema.accounts).set({ checkinEnabled: true }).run();
+    const retry = await commands.triggerAdminCheckin({ retryTargets }).finally(notification.release);
+    expect((await terminal(manual.taskId)).summary.failed).toBe(1);
+    expect((await terminal(retry.taskId)).summary.success).toBe(1);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(adapter.checkin).toHaveBeenCalledTimes(2);
+  });
+
+  it('重试已放行但结果未确认，通知期间加入的手动签到立即补记一次事件且不再提交', async () => {
+    const { db, schema } = database;
+    const { retryTargets } = await listCheckinLogs();
+    const notification = deferNotification();
+    const submit = vi.fn();
+    adapter.checkin.mockImplementation(async (_url, _token, _user, canSubmit) => {
+      if (await canSubmit()) submit();
+      return { success: false, claimState: 'unconfirmed', message: 'HTTP 503' };
+    });
+    const retry = await commands.triggerAdminCheckin({ retryTargets });
+    await notification.started;
+    const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+    const events = () => db.select().from(schema.events).where(eq(schema.events.relatedId, 7)).all();
+    try {
+      await vi.waitFor(async () => expect(await events()).toMatchObject([{ title: '签到失败' }]));
+    } finally {
+      notification.release();
+    }
+    const result = await terminal(retry.taskId);
+    expect(result.results).toEqual([{ accountId: 7, status: 'failed', message: '未确认签到成功' }]);
+    expect(await terminal(manual.taskId)).toEqual(result);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(adapter.checkin).toHaveBeenCalledOnce();
+    expect(await events()).toHaveLength(1);
+  });
+
+  it('重试期间加入手动签到，适配器抛错不能当作未提交', async () => {
+    const { retryTargets } = await listCheckinLogs();
+    const pending = deferCheckin();
+    const retry = await commands.triggerAdminCheckin({ retryTargets });
+    await pending.started;
+    const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+    sendNotification.mockResolvedValueOnce({ failed: 0 });
+    pending.reject(new Error('adapter-fault'));
+    expect((await terminal(retry.taskId)).results).toEqual([
+      { accountId: 7, status: 'failed', message: '未确认签到成功' },
+    ]);
+    expect(await tasks.waitForBackgroundTaskCompletion(manual.taskId))
+      .toMatchObject({ status: 'failed', error: '未确认签到成功' });
+    expect(adapter.checkin).toHaveBeenCalledOnce();
   });
 
   it.each(['脱离', '删除记录', '删除连接', '停用自动签到', '成功记录', '错误账号', '错误站点', '空快照', '旧代次'])(

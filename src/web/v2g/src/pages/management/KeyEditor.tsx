@@ -1,4 +1,4 @@
-import { resetUsage as resetKeyUsage, useCredentialSession } from "./keyActions";
+import { isUnconfirmedKeyWrite, resetUsage as resetKeyUsage, useCredentialSession } from "./keyActions";
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { Input } from "@/components/ui/controls";
 import { Textarea } from "@/components/ui/primitives";
@@ -159,9 +159,12 @@ export function KeyEditor({
       ? formatDateTimeInputValue(new Date(value.expiresAt))
       : "",
   );
+  // 自动生成的初值也只留在当前编辑器里，交给 Editor 比较的快照只含改动标记。
+  const [initialKey, setInitialKey] = useState(() => value ? "" : generateDownstreamSkKey("sk-"));
+  const [key, setKey] = useState(initialKey);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [draft, setDraft] = useState({
     name: value?.name ?? defaultName ?? "",
-    key: value ? "" : generateDownstreamSkKey("sk-"),
     description: value?.description ?? "",
     groupName: value?.groupName ?? "",
     tags: value?.tags ?? [],
@@ -179,9 +182,15 @@ export function KeyEditor({
   const reset = useResourceAction({ floating: true });
   const current = useCredentialSession(onClose);
   useLayoutEffect(() => {
-    if (!current) setDraft(previous => previous.key ? { ...previous, key: "" } : previous);
-  }, [current]);
-  const newKey = draft.key.trim();
+    if (!current || unconfirmed) {
+      setKey("");
+      setInitialKey("");
+    }
+  }, [current, unconfirmed]);
+  const title = value ? "编辑下游密钥" : "创建下游密钥";
+  if (unconfirmed) return <Editor title={title} onClose={onClose} error={action.error} />;
+  const newKey = key.trim();
+  const keyChanged = key !== initialKey;
   const patch = (change: Partial<typeof draft>) =>
     setDraft((previous) => ({ ...previous, ...change }));
   const expiry = toIso(draft.expiresAt);
@@ -213,7 +222,7 @@ export function KeyEditor({
   );
   return (
     <Editor
-      title={value ? "编辑下游密钥" : "创建下游密钥"}
+      title={title}
       name={
         value && {
           label: "密钥名称",
@@ -255,7 +264,7 @@ export function KeyEditor({
       saveLabel={value ? undefined : "创建密钥"}
       savingLabel={value ? undefined : "正在创建…"}
       error={action.error}
-      draft={current ? { ...draft, key: Boolean(draft.key) } : undefined}
+      draft={current ? { ...draft, keyChanged } : undefined}
       onSave={() => {
         if (!current) return;
         void action
@@ -275,16 +284,21 @@ export function KeyEditor({
                 maxRequests:
                   draft.maxRequests === "" ? null : Number(draft.maxRequests),
               };
-              return value
-                ? api.downstreamKeys.edit(value.id, payload, options)
-                : api.downstreamKeys.create({ ...payload, key: newKey }, options);
+              try {
+                return value
+                  ? await api.downstreamKeys.edit(value.id, payload, options)
+                  : await api.downstreamKeys.create({ ...payload, key: newKey }, options);
+              } catch (error) {
+                if (!options.signal?.aborted && isUnconfirmedKeyWrite(error)) setUnconfirmed(true);
+                throw error;
+              }
             },
             ["downstreamKeys", "routes"],
             // 有新密钥时由对话框显示结果，不再重复提示。
             newKey ? "" : "密钥已保存",
           )
           .then((result) => {
-            if (!result) { patch({ key: "" }); return; }
+            if (!result) return;
             onClose();
             if (newKey)
               onKeySaved({
@@ -429,16 +443,17 @@ export function KeyEditor({
       </FormSection>
       <FormSection
         title={value ? "替换密钥" : "自定义密钥"}
-        plain={value ? undefined : "已自动生成"}
-        summary={[value && newKey && "保存后生效"]}
+        plain={value || keyChanged ? undefined : "已自动生成"}
+        summary={[keyChanged && newKey && "保存后生效"]}
       >
         <Field
           label={value ? "新的密钥" : "密钥"}
           hint={value ? "替换后旧密钥立即失效" : "需以 sk- 开头"}
           action={
-            (value || !newKey) && (
-              <FieldAction onClick={() => patch({ key: generateDownstreamSkKey("sk-") })}>生成新密钥</FieldAction>
-            )
+            // 去掉 action 会改变 Field 的结构，清空或输入首字符时会丢失焦点。
+            <FieldAction hidden={!value && !!newKey} onClick={() => setKey(generateDownstreamSkKey("sk-"))}>
+              生成新密钥
+            </FieldAction>
           }
         >
           <Input
@@ -448,8 +463,8 @@ export function KeyEditor({
             spellCheck={false}
             className="font-mono"
             placeholder={value ? "留空则不修改" : undefined}
-            value={current ? draft.key : ""}
-            onChange={(event) => patch({ key: event.target.value })}
+            value={current ? key : ""}
+            onChange={(event) => setKey(event.target.value)}
           />
         </Field>
       </FormSection>

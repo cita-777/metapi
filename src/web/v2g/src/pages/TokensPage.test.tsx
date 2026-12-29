@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { keyReceipt } from '@/testing/keyRpc';
 import { subscribedId, taskReply, taskStream } from '../../../test-utils/taskEvents';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { chooseFromMenu, copied, renderPage, server, setupPageTests } from '@/testing/page';
+import { invalidateDomains } from '@/app/domainResources';
+import { inTurn } from '@/components/shared/inTurn';
+import { chooseFromMenu, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { pause } from '@/testing/pause';
 import { account, token } from '@/testing/records';
 import type { ManagementToken } from './management/resourceQueries';
 import './management/TokenEditor';
@@ -14,7 +17,7 @@ setupPageTests();
 const owner = (id: number, displayName: string) => account({ id, displayName, credentialMode: 'session' });
 
 /** 会记住启停和删除的服务端。refused 里的令牌改不了，写着原因。 */
-function serve(initial: ManagementToken[], refused: Record<number, string> = {}) {
+function serve(initial: ManagementToken[], refused: Record<number, string> = {}, writing?: Promise<void>) {
   let stored = initial;
   server.on({
     'GET /api/trpc/accountTokens.list': ({ query }: { query: URLSearchParams }) => {
@@ -25,7 +28,8 @@ function serve(initial: ManagementToken[], refused: Record<number, string> = {})
       generatedAt: '2026-01-01T00:00:00.000Z',
       accounts: [owner(1, '主账号'), owner(2, '备用账号')],
     },
-    'POST /api/trpc/accountTokens.batch': ({ body }: { body: { targets: { id: number }[]; action: string } }) => {
+    'POST /api/trpc/accountTokens.batch': async ({ body }: { body: { targets: { id: number }[]; action: string } }) => {
+      if (writing) await writing;
       const { targets, action } = body;
       const ids = targets.map(target => target.id);
       for (const target of targets) {
@@ -107,6 +111,124 @@ describe('账号令牌', () => {
     expect(isOn('工作 5')).toBe(true);
     press(/^全部/);
     await waitFor(async () => expect(await rows()).toHaveLength(6));
+  });
+
+  it.each([false, true])('停用后读到新版本才允许再次启用（批量启用 %s）', async (bulk) => {
+    const row = token({ id: 3, name: '工作', revision: 4 });
+    const next = { ...row, enabled: false, revision: 17, tokenGroup: '已核对' };
+    const other = token({ id: 4, name: '个人' });
+    serve([row, other]);
+    renderPage(<TokensPage />);
+    await rows();
+    const writing = pause();
+    const reading = pause();
+    const write = 'POST /api/trpc/accountTokens.batch';
+    const read = 'GET /api/trpc/accountTokens.list';
+    const enable = () => bulk ? batch('启用') : fireEvent.click(power('工作'));
+    server.on({
+      [write]: async () => { await writing.done; return keyReceipt([row.id]); },
+      [read]: async () => { await reading.done; return [next, other]; },
+    });
+    try {
+      fireEvent.click(power('工作'));
+      await waitFor(() => expect(server.writes()).toEqual([write]));
+      if (bulk) pick('工作');
+      enable();
+      writing.finish();
+      await waitFor(() => expect(server.requests(read)).toHaveLength(2));
+      expect(server.requests(write).map(item => item.body)).toEqual([
+        { action: 'disable', targets: [{ id: 3, accountId: 1, expectedIdentityRevision: 1, expectedRevision: 4 }] },
+      ]);
+      enable();
+      expect(isOn('工作')).toBe(false);
+    } finally {
+      writing.finish();
+      reading.finish();
+    }
+    await screen.findByTitle('分组 已核对');
+    expect(server.writes()).toEqual([write]);
+    serve([next, other]);
+    enable();
+    await screen.findByTitle('分组 重新读到');
+    expect(server.requests(write)[1]?.body).toEqual({
+      action: 'enable', targets: [{ id: 3, accountId: 1, expectedIdentityRevision: 1, expectedRevision: 17 }],
+    });
+    expect(isOn('工作')).toBe(true);
+  });
+
+  it('批量启用结果未确认且回读失败，重试只核对列表，不提交反向操作', async () => {
+    const row = token({ id: 3, name: '工作', enabled: false });
+    const other = token({ id: 4, name: '个人' });
+    serve([row, other]);
+    renderPage(<TokensPage />);
+    await rows();
+    const writing = pause();
+    server.on({
+      'POST /api/trpc/accountTokens.batch': async () => {
+        await writing.done;
+        return { outcomes: [{ id: 3, status: 'unconfirmed', code: 'unconfirmed', message: '结果未确认' }] };
+      },
+      'GET /api/trpc/accountTokens.list': reply(502),
+    });
+    try {
+      pick('工作');
+      batch('启用');
+      await waitFor(() => expect(batches()).toHaveLength(1));
+      batch('停用');
+    } finally {
+      writing.finish();
+    }
+    await screen.findByRole('button', { name: '重试' });
+    expect(toolbar().textContent).toContain('已选 1');
+    fireEvent.click(power('工作'));
+    serve([{ ...row, enabled: true, revision: 8, tokenGroup: '已核对' }, other]);
+    press('重试');
+    await screen.findByTitle('分组 已核对');
+    expect(isOn('工作')).toBe(true);
+    expect(batches()).toEqual([{ ids: [3], action: 'enable' }]);
+  });
+
+  it('排队时别人修改了令牌，不借用新版本覆盖这次修改', async () => {
+    const row = token({ id: 3, name: '工作', revision: 4 });
+    serve([row]);
+    renderPage(<TokensPage />);
+    await rows();
+    const before = pause();
+    void inTurn(() => before.done);
+    try {
+      fireEvent.click(power('工作'));
+      server.on({
+        'GET /api/trpc/accountTokens.list': [{ ...row, name: '他人修改', revision: 17 }],
+        'POST /api/trpc/accountTokens.batch': keyReceipt([], [{ id: 3, message: '令牌已被修改' }]),
+      });
+      act(() => invalidateDomains(['tokens']));
+      await screen.findByText('他人修改');
+    } finally {
+      before.finish();
+    }
+    expect(await alertText()).toContain('令牌已被修改');
+    expect(server.requests('POST /api/trpc/accountTokens.batch').map(item => item.body)).toEqual([
+      { action: 'disable', targets: [{ id: 3, accountId: 1, expectedIdentityRevision: 1, expectedRevision: 4 }] },
+    ]);
+  });
+
+  it('批量停用复用同向在途请求，只补交其他令牌，失败项保持选中', async () => {
+    const writing = pause();
+    serve(many.slice(0, 2), { 1: '令牌已被修改' }, writing.done);
+    renderPage(<TokensPage />);
+    await rows();
+    try {
+      fireEvent.click(power('工作 1'));
+      await waitFor(() => expect(batches()).toHaveLength(1));
+      pick('工作 1', '工作 2');
+      batch('停用');
+    } finally {
+      writing.finish();
+    }
+    expect(await alertText()).toContain('工作 1令牌已被修改');
+    await screen.findByText('已停用 1 个令牌');
+    expect(batches()).toEqual([{ ids: [1], action: 'disable' }, { ids: [2], action: 'disable' }]);
+    expect(toolbar().textContent).toContain('已选 1');
   });
 
   it('同一个连接有多个令牌时，可以在菜单里换默认令牌', async () => {

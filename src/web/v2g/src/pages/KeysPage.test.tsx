@@ -191,6 +191,65 @@ describe('下游密钥', () => {
     expect(server.requests('POST /api/trpc/downstreamKeys.create')[0]!.body).toMatchObject({ name: '默认密钥' });
   });
 
+  it('只替换自动生成的密钥也要确认离开，改回原值后直接关闭', async () => {
+    serve([]);
+    renderPage(<KeysPage />, { path: '/downstream-keys?create=1' });
+    const editor = within(await screen.findByRole('dialog', { name: '创建下游密钥' }));
+    fireEvent.click(editor.getByRole('button', { name: '自定义密钥' }));
+    const input = editor.getByLabelText<HTMLInputElement>(/需以 sk- 开头/);
+    const original = input.value;
+    expect(Boolean(original)).toBe(true);
+    input.focus();
+    fireEvent.change(input, { target: { value: '' } });
+    expect(document.activeElement === input).toBe(true);
+    fireEvent.change(input, { target: { value: 'sk-custom-fixture' } });
+    expect(document.activeElement === input).toBe(true);
+    fireEvent.click(editor.getByRole('button', { name: '关闭创建下游密钥' }));
+    await confirmWith('继续编辑');
+    fireEvent.change(input, { target: { value: original } });
+    fireEvent.click(editor.getByRole('button', { name: '关闭创建下游密钥' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(server.writes()).toEqual([]);
+  });
+
+  it.each([true, false])('密钥被明确拒绝后只改额度，重提仍包含所填密钥（新建 %s）', async (create) => {
+    const write = create ? 'POST /api/trpc/downstreamKeys.create' : 'POST /api/trpc/downstreamKeys.edit';
+    const key = downstreamKey({ id: 3 });
+    serve(create ? [] : [key]);
+    server.on({
+      'GET /api/trpc/downstreamKeys.trend': { id: 3, range: '24h', timeZone: 'UTC', bucketSeconds: 3600, usageUnavailable: false, buckets: [] },
+      [write]: keyError(400, '路由不存在', 'invalid_policy'),
+    });
+    renderPage(<KeysPage />, { path: create ? '/downstream-keys?create=1' : '/downstream-keys?edit=3' });
+    const editor = within(await screen.findByRole('dialog', { name: /下游密钥/ }));
+    fireEvent.click(editor.getByRole('button', { name: create ? '自定义密钥' : '替换密钥' }));
+    const input = editor.getByLabelText(create ? /需以 sk- 开头/ : /^新的密钥/);
+    fireEvent.change(input, { target: { value: 'sk-replacement-fixture' } });
+    const submit = () => fireEvent.click(editor.getByRole('button', { name: create ? '创建密钥' : '保存更改' }));
+    submit();
+    expect((await editor.findByRole('alert')).textContent).toContain('路由不存在');
+    expect(server.writes()).toEqual([write]);
+    server.on({ [write]: key });
+    fireEvent.change(editor.getByRole('spinbutton', { name: /^额度上限/ }), { target: { value: '20' } });
+    submit();
+    await waitFor(() => expect(server.requests(write)).toHaveLength(2));
+    const body = server.requests(write)[1]!.body as { key?: string; patch?: { key?: string } };
+    expect((create ? body.key : body.patch?.key) === 'sk-replacement-fixture').toBe(true);
+    await screen.findByRole('dialog', { name: create ? /密钥已创建/ : /密钥已替换/ });
+  });
+
+  it('密钥创建结果未确认时只刷新列表核对，不再提供提交入口', async () => {
+    serve([]);
+    server.on({ 'POST /api/trpc/downstreamKeys.create': reply(502) });
+    renderPage(<KeysPage />, { path: '/downstream-keys?create=1' });
+    const editor = within(await screen.findByRole('dialog', { name: '创建下游密钥' }));
+    fireEvent.click(editor.getByRole('button', { name: '创建密钥' }));
+    expect((await editor.findByRole('alert')).textContent).toContain('未能确认操作结果');
+    expect(editor.queryByRole('button', { name: '创建密钥' })).toBeNull();
+    expect(server.requests('GET /api/trpc/downstreamKeys.list')).toHaveLength(2);
+    expect(server.writes()).toEqual(['POST /api/trpc/downstreamKeys.create']);
+  });
+
   it('只改额度时，其他限制原样保存，不用先读取路由和站点', async () => {
     const limits = {
       expiresAt: '2099-01-02T03:04:56.000Z',

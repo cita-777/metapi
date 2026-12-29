@@ -1,6 +1,6 @@
 import type { CheckinLogsQuery, CheckinRetryTarget } from '../../shared/checkinAdminContracts.js';
 import { BATCH_ID_LIMIT } from '../../shared/batchWrite.js';
-import { and, desc, eq, gt, gte, lt, sql, isNotNull, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, lt, sql, isNotNull, type SQL } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { canRetryCheckin, checkinLogIdentity } from './checkinLogService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
@@ -34,28 +34,38 @@ export async function queryCheckinLogs(query: CheckinLogsQuery) {
   }
   const windowCondition = and(...filters);
   const condition = query.status === 'all' ? windowCondition : and(windowCondition, eq(checkinLogs.status, query.status));
-  const ranked = db.select({ id: checkinLogs.id, accountId: checkinLogs.accountId, identitySnapshot: checkinLogs.identitySnapshot, status: checkinLogs.status,
-    rowIndex: sql<number>`row_number() over (partition by ${checkinLogs.accountId} order by ${checkinLogs.createdAt} desc, ${checkinLogs.id} desc)`.as('row_index'),
-  }).from(schema.checkinLogs).where(and(windowCondition, isNotNull(checkinLogs.accountId))).as('latest_checkin');
-  // 先取范围内每个账号的最后一条，再按可重试的连接计数。旧代次、停用等不能占用 500 个名额。
+
   async function readRetries() {
     const retryTargets: CheckinRetryTarget[] = [];
+    const batchSize = BATCH_ID_LIMIT + 1;
     let after = 0;
     while (true) {
+      // 先按账号分批，避免每次翻页都给剩余历史重新排名。整批无匹配记录也要推进游标。
+      const batch: { id: number }[] = await db.select({ id: accounts.id }).from(accounts).where(and(
+        gt(accounts.id, after), eq(accounts.checkinEnabled, true), eq(accounts.status, 'active'),
+        query.accountId ? eq(accounts.id, query.accountId) : undefined,
+        query.siteId ? eq(accounts.siteId, query.siteId) : undefined,
+      )).orderBy(accounts.id).limit(batchSize).all();
+      if (!batch.length) break;
+      after = batch[batch.length - 1].id;
+
+      // 只看筛选范围内的最后一条，再判断是否失败。状态筛选不能让旧失败盖过后来的成功。
+      const ranked = db.select({
+        id: checkinLogs.id, accountId: checkinLogs.accountId, identitySnapshot: checkinLogs.identitySnapshot, status: checkinLogs.status,
+        rowIndex: sql<number>`row_number() over (partition by ${checkinLogs.accountId} order by ${checkinLogs.createdAt} desc, ${checkinLogs.id} desc)`.as('row_index'),
+      }).from(checkinLogs).where(and(windowCondition, inArray(checkinLogs.accountId, batch.map(row => row.id)))).as('latest_checkin');
       const candidates = await db.select({
         id: ranked.id, accountId: ranked.accountId, identitySnapshot: ranked.identitySnapshot, status: ranked.status, ...eligibility,
       }).from(ranked).innerJoin(accounts, eq(ranked.accountId, accounts.id)).innerJoin(sites, eq(accounts.siteId, sites.id))
-        .where(and(eq(ranked.rowIndex, 1), eq(ranked.status, 'failed'), gt(ranked.accountId, after),
-          eq(accounts.checkinEnabled, true), eq(accounts.status, 'active')))
-        .orderBy(ranked.accountId).limit(BATCH_ID_LIMIT + 1).all();
+        .where(and(eq(ranked.rowIndex, 1), eq(ranked.status, 'failed'))).orderBy(ranked.accountId).all();
       for (const row of candidates) {
-        after = row.accountId;
         if (!canRetryCheckin(row, checkinLogIdentity(row.identitySnapshot), row.account, row.site)) continue;
         if (retryTargets.length === BATCH_ID_LIMIT) return { retryTargets, retryLimitReached: true };
         retryTargets.push({ logId: row.id, accountId: row.accountId, identityRevision: row.account.identityRevision });
       }
-      if (candidates.length <= BATCH_ID_LIMIT) return { retryTargets, retryLimitReached: false };
+      if (batch.length < batchSize) break;
     }
+    return { retryTargets, retryLimitReached: false };
   }
   type PageRow = {
     log: typeof checkinLogs.$inferSelect;

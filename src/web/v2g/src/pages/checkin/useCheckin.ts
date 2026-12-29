@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { BATCH_ID_LIMIT, batchIdSchema } from '../../../../../shared/batchWrite.js';
 import { checkinTaskResultSchema, type CheckinRetryTarget } from '../../../../../shared/checkinAdminContracts.js';
 import type { ApiRequestOptions } from '../../../../api';
+import { isAbortError } from '../../../../components/useAsyncResource';
 import type { WaitForTask } from '../../../../domain/commandResult';
 import { TaskUnverifiedError } from '../../../../domain/taskSubscription';
 import type { ManagementAccount } from '../management/resourceQueries';
-import { api, useOperationsAction } from '../operations/useOperations';
+import { api, InterruptedBatch, useOperationsAction } from '../operations/useOperations';
 import { checksIn } from './checkinPresentation';
 
 type CheckinSelection = readonly number[] | { retryTargets: CheckinRetryTarget[] };
@@ -33,6 +34,8 @@ export async function runCheckin(
     return results;
   };
   const results: Awaited<ReturnType<typeof submit>> = [];
+  const list = (status: 'failed' | 'skipped') => results.filter(row => row.status === status)
+    .map(({ accountId, message }) => ({ name: nameOf(accountId), message: message || (status === 'skipped' ? '已跳过' : '签到失败') }));
   if (retry) {
     // L01 已限制为一批。即使只剩一个失败项，也要提交原记录，沿用批次资格。
     results.push(...await submit(selection, selected));
@@ -40,11 +43,16 @@ export async function runCheckin(
     for (let offset = 0; offset < selected.length; offset += BATCH_ID_LIMIT) {
       const batch = selected.slice(offset, offset + BATCH_ID_LIMIT);
       const scope = ids?.length === 1 ? { accountId: batch[0]! } : { accountIds: batch };
-      results.push(...await submit(scope, batch));
+      try {
+        results.push(...await submit(scope, batch));
+      } catch (error) {
+        if (!results.length || isAbortError(error)) throw error;
+        throw new InterruptedBatch(error, `签到已中断，已确认 ${results.length}/${selected.length} 个连接的结果`, [
+          ...list('failed'), ...list('skipped'),
+        ]);
+      }
     }
   } else results.push(...await submit({}));
-  const list = (status: 'failed' | 'skipped') => results.filter(row => row.status === status)
-    .map(({ accountId, message }) => ({ name: nameOf(accountId), message: message || (status === 'skipped' ? '已跳过' : '签到失败') }));
   const failed = list('failed');
   const skipped = list('skipped');
   if (skipped.length === results.length) return { message: '没有签到', failedItems: skipped };

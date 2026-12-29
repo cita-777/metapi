@@ -2,6 +2,7 @@ import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { useIsPresent } from 'motion/react';
 import { getAuthSession, subscribeAuthSession } from '../../../../authSession';
 import { ApiError, api, type ApiRequestOptions } from '../../../../api';
+import { isRecord } from '../../../../valueHelpers';
 import type { KeyBatchResult } from '../../../../../shared/keyAdminContracts';
 import { toast } from '@/components/ui/toast';
 
@@ -14,6 +15,10 @@ export function useCredentialSession(clear: () => void) {
     if (generation !== session.generation) clear();
   }, [generation, session.generation, clear]);
   return current;
+}
+
+export function isUnconfirmedKeyWrite(error: unknown): error is ApiError {
+  return error instanceof ApiError && isRecord(error.payload) && error.payload.reason === 'unconfirmed';
 }
 
 export function keyFailures({ outcomes }: KeyBatchResult) {

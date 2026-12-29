@@ -531,7 +531,9 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   const claim = options?.claim ?? {};
   // 排队期间原记录可能已经失效，不能直接拿同账号正在执行或已完成的回执。
   if (options?.retryTarget && claim.task && !(await readRetrySources([options.retryTarget])).length) return staleRetry();
-  if (!claim.task || claim.targetKey !== options?.expectedTarget) {
+  // 重试还依赖指定的历史记录。即使配置相同，它的本地拦截也不能替其他请求判定资格。
+  const retryLogId = options?.retryTarget?.logId;
+  if (!claim.task || claim.targetKey !== options?.expectedTarget || claim.retryLogId !== retryLogId) {
     const run = () => checkinWithSubmissionState(accountId, options);
     // 同一身份按到达顺序核对。只有确认前一次未提交，才按本次自己的设置重新执行。
     claim.task = claim.task?.then(async previous => {
@@ -540,6 +542,7 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
       return run();
     }) ?? run();
     claim.targetKey = options?.expectedTarget;
+    claim.retryLogId = retryLogId;
   }
   const completed = await claim.task;
   // 手动请求即使在账号锁释放后加入批次，也只补记一次原身份的事件。
@@ -862,7 +865,7 @@ export async function readCheckinTargets(scope: { accountId?: number; accountIds
 }
 
 type CheckinTarget = Awaited<ReturnType<typeof readCheckinTargets>>[number];
-type CheckinBatchClaim = { targetKey?: string | null; task?: CheckinTask };
+type CheckinBatchClaim = { targetKey?: string | null; retryLogId?: number; task?: CheckinTask };
 type CheckinBatchMember = CheckinTarget & { claim: CheckinBatchClaim };
 type ActiveClaim = CheckinBatchClaim & { users: number };
 const activeClaims = new Map<string, ActiveClaim>();

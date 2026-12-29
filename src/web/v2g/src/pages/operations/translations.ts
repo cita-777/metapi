@@ -388,6 +388,7 @@ export const operationsTranslations: Record<string, string> = {
   '福利': 'bonus',
   '限时额度': 'expiring quota',
   '签到已完成': 'Check-in completed',
+  '签到已中断，已确认 {0}/{1} 个连接的结果': 'Check-in stopped. Results confirmed for {0} of {1} connections.',
   '修改签到时间': 'Change check-in time',
   '重试失败项（{0}）': 'Retry failed ({0})',
   '签到中…': 'Checking in…',

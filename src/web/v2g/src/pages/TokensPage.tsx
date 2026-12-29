@@ -81,6 +81,7 @@ const tokenSwitch = {
     return keyFailures(result);
   },
   atOnce: BATCH_LIMIT,
+  keepSelectedVersion: true,
   stopOnError: true,
   domains: TOKEN_DOMAINS,
 };
@@ -209,7 +210,7 @@ export default function TokensPage() {
           {
             label: "设为默认",
             icon: <Check />,
-            disabled: action.busy,
+            disabled: action.busy || power.awaitingRead(token),
             onSelect: () => {
               void action.run(
                 (options) => inTurn(() => api.accountTokens.setDefault(tokenTarget(token), options)),
@@ -230,6 +231,7 @@ export default function TokensPage() {
           {
             label: token.enabled ? "停用" : "启用",
             icon: <Power />,
+            disabled: power.awaitingRead(token),
             onSelect: () => void power.set(token, !token.enabled),
           },
         ]
@@ -238,7 +240,7 @@ export default function TokensPage() {
     {
       label: "删除",
       icon: <Trash2 />,
-      disabled: action.busy,
+      disabled: action.busy || power.awaitingRead(token),
       confirm: {
         title: (
           <>
@@ -383,20 +385,24 @@ export default function TokensPage() {
         }
         batch={(ids, drop) => {
           const picked = all.filter((token) => ids.includes(String(token.id)));
+          // 启停回执只有逐项结果，下一次写入需要列表返回的 revision。
+          const waiting = picked.filter(power.awaitingRead);
+          // 同向的在途请求仍可并入批量，共用一份回执。
+          const canSet = (enabled: boolean) => waiting.every(token => power.saving(token) && token.enabled === enabled);
           const setEnabled = (enabled: boolean) =>
             void withBatchStop(picked.length, tokenSwitch.atOnce, stop => flipPicked(power, picked, enabled, (count) => `${count} 个令牌`, drop, stop));
           return (
             <>
-              <Button size="xs" variant="ghost" onClick={() => setEnabled(true)}>
+              <Button size="xs" variant="ghost" disabled={!canSet(true)} onClick={() => setEnabled(true)}>
                 启用
               </Button>
-              <Button size="xs" variant="ghost" onClick={() => setEnabled(false)}>
+              <Button size="xs" variant="ghost" disabled={!canSet(false)} onClick={() => setEnabled(false)}>
                 停用
               </Button>
               <ConfirmButton
                 size="xs"
                 variant="ghost"
-                disabled={action.busy}
+                disabled={action.busy || waiting.length > 0}
                 title={`删除所选的 ${ids.length} 个令牌？`}
                 description={picked.some(pendingCreation)
                   ? "待补全的创建记录仅删除本地记录和限制，下次同步可能自动启用对应令牌。其他令牌可能同时从站点删除。"
@@ -460,14 +466,14 @@ export default function TokensPage() {
                     size="sm"
                     className="max-md:hidden"
                     aria-label={`启用令牌 ${token.name}`}
-                    disabled={token.identityStatus === "quarantined"}
+                    disabled={token.identityStatus === "quarantined" || power.awaitingRead(token)}
                     {...power.propsOf(token)}
                   />
                 )}
               </span>
             ),
             menu: menuOf(token),
-            failure: power.failure(token),
+            failure: power.awaitingRead(token) ? undefined : power.failure(token),
             dim: token.enabled !== true && !problem,
             onOpen: () => open(token),
           };

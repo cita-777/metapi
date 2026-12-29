@@ -899,6 +899,25 @@ describe('连接的更多操作', () => {
     expect(server.requests('POST /api/trpc/checkin.trigger')[0]?.body).toEqual({ accountId: 21 });
   });
 
+  it('单连接签到收到其他账号的结果时，只刷新核实，不重发签到', async () => {
+    server.on({
+      'POST /api/trpc/checkin.trigger': { taskId: 'sign', reused: false },
+      'GET /api/trpc/tasks.watch': taskReply('sign', { type: 'checkin', result: {
+        summary: { total: 1, success: 1, skipped: 0, failed: 0 },
+        results: [{ accountId: 11, status: 'success', message: '签到成功' }],
+      } }),
+    });
+    open();
+    await wall();
+    await chooseFromMenu('远山账号', '签到');
+    const verify = await screen.findByRole('button', { name: '刷新核实' });
+    const before = server.requests('GET /api/accounts').length;
+    fireEvent.click(verify);
+    await waitFor(() => expect(server.requests('GET /api/accounts').length).toBeGreaterThan(before));
+    expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(1);
+    expect(server.writes()).toEqual(['POST /api/trpc/checkin.trigger']);
+  });
+
   it.each([
     ['刷新余额', 'POST /api/trpc/accounts.refreshBalance', reply(502, { message: '站点没有响应' }), '站点没有响应'],
     ['检测状态', 'POST /api/trpc/accounts.refreshHealth', reply(500, { message: '检测超时' }), '检测超时'],

@@ -226,7 +226,7 @@ export function useResourceAction({ floating = false } = {}) {
         if (floating && working) toast.close(slot);
         return undefined;
       }
-      if (floating && tasks.unverified) return undefined;
+      if (floating && tasks.requestVerification(failure)) return undefined;
       // 批量操作全部失败时，只有总数没法定位问题，把每一项的原因一起列出来。
       const details = failure instanceof ApiError && isRecord(failure.payload) ? failure.payload : {};
       if (floating) toast.failed(failure instanceof Error ? failure : '操作失败', commandFailures(details), { id: slot });

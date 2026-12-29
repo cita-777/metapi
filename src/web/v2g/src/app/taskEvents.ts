@@ -3,7 +3,7 @@ import { api } from '../../../api';
 import { isCurrentAuthSession, type AuthSession } from '../../../authSession';
 import { balanceRefreshWarning, commandResult, type WaitForTask } from '../../../domain/commandResult';
 import { TaskUnverifiedError } from '../../../domain/taskSubscription';
-import { toast } from '@/components/ui/toast';
+import { toast, type FailedThing } from '@/components/ui/toast';
 import { invalidateDomains, type DomainId } from './domainResources';
 
 // 复用中的任务可能同时从不同页面观察。只记已经刷新的版本和领域，不缓存任务正文。
@@ -37,17 +37,22 @@ export function useTaskScope(present = true) {
     const signal = AbortSignal.any([page.current.signal, operation]);
     const versions: string[] = [];
     let watching = false;
-    let unknown = false;
+    let verification: { message: string; details?: readonly FailedThing[] } | undefined;
+    // 提交、订阅和订阅后的回执核对都可能发现结果不明。只在 finish 里提示一次。
+    const requestVerification = (error: unknown, details?: readonly FailedThing[]) => {
+      if (error instanceof TaskUnverifiedError) verification = { message: error.message, details };
+      return !!verification;
+    };
     const wait: WaitForTask = async taskId => {
       watching = true;
-      if (typeof taskId !== 'string') {
-        unknown = true;
-        throw new TaskUnverifiedError();
-      }
-      const task = await api.watchTask(taskId, { signal }).catch((error: unknown) => {
-        if (error instanceof TaskUnverifiedError) unknown = true;
+      let task;
+      try {
+        if (typeof taskId !== 'string') throw new TaskUnverifiedError();
+        task = await api.watchTask(taskId, { signal });
+      } catch (error) {
+        requestVerification(error);
         throw error;
-      });
+      }
       if (signal.aborted || !isCurrentAuthSession(session)) throw new DOMException('请求已取消', 'AbortError');
       versions.push(task.id + ':' + task.revision);
       if (task.status === 'failed') throw new Error(task.error || '后台任务失败');
@@ -58,12 +63,15 @@ export function useTaskScope(present = true) {
     };
     return {
       wait,
+      requestVerification,
       get watching() { return watching; },
-      get unverified() { return unknown; },
       finish() {
-        if (signal.aborted || !isCurrentAuthSession(session)) return;
+        if (signal.aborted || !isCurrentAuthSession(session)) {
+          if (verification && slot) toast.close(slot);
+          return;
+        }
         refreshCompletedTasks(session, versions, domains);
-        if (unknown) toast.verify(new TaskUnverifiedError().message, () => invalidateDomains(domains, session), slot);
+        if (verification) toast.verify(verification.message, () => invalidateDomains(domains, session), slot, verification.details);
       },
     };
   };

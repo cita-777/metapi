@@ -19,6 +19,7 @@ interface Mark<T> {
   was?: T;
   /** 拨到的值，保存以后读到新数据为止都显示它。 */
   to?: boolean;
+  /** true 为正在保存，false 为已有结果。只跟着其他开关变化的行没有这个标记。 */
   saving?: boolean;
   /** 保存完成时手里的那份数据，换了新的一份就以新的为准。 */
   until?: unknown;
@@ -42,6 +43,8 @@ export interface SwitchOptions<T extends { id: Id }> {
   onFlip?: (rows: readonly T[]) => void;
   /** 返回没保存上的几条；全都没保存上时抛出原因。 */
   save: (rows: T[], on: boolean, options: ApiRequestOptions) => Promise<readonly FailedItem[] | void>;
+  /** 写入需要用户拨动时的版本。排队期间不能借用后来读到的版本提交。 */
+  keepSelectedVersion?: boolean;
   /** 服务器一次最多收几条。超过时分几次保存。 */
   atOnce?: number;
   /** 整批请求抛错后停止提交，收到逐条失败的回执仍可继续。 */
@@ -182,10 +185,12 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
             break;
           }
           const source = readOf(current.options);
-          const part = newest(pending, current.options.rows).filter((row) => {
+          const { keepSelectedVersion } = current.options;
+          const candidates = keepSelectedVersion ? pending : newest(pending, current.options.rows);
+          const part = candidates.filter((row) => {
             const saved = current.saved.get(row.id);
             if (!saved) return true;
-            if (saved.source === source) return saved.on !== on;
+            if (saved.source === source || keepSelectedVersion) return saved.on !== on;
             // 排队时服务端的值可能变了，不能用屏幕上刚拨到的值判断。
             const latest = current.options.isOn(row);
             current.saved.set(row.id, { source, on: latest });
@@ -229,15 +234,13 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
           current.latest.delete(row.id);
           current.saved.delete(row.id);
           // 没保存上就回到服务器上的值：停用成功以后再启用、没有成功，应该显示停用。
-          next.set(
-            row.id,
-            errorOf(row) === undefined ? { ...mark, saving: false } : { was: mark?.was, to: results.get(row.id)?.back },
-          );
+          const to = errorOf(row) === undefined ? mark?.to : results.get(row.id)?.back;
+          next.set(row.id, { was: mark?.was, to, saving: false });
         }
         // 都保存完再重新读取，读到之前继续显示拨到的值，不会闪回去。
         if (current.open > 0) return;
         for (const [id, mark] of next)
-          if (mark.to !== undefined && mark.until === undefined)
+          if (mark.saving === false && mark.until === undefined)
             next.set(id, { ...mark, until: readOf(current.options) });
       });
       if (current.open === 0 && current.options.shouldRefresh?.() !== false)
@@ -387,6 +390,11 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     }),
     /** 拨动还没有保存完。 */
     saving,
+    /** 写入回执不带新版本的页面，等保存结束后读到新数据再允许拨动。 */
+    awaitingRead: (row: T) => {
+      const mark = marks.get(row.id);
+      return mark?.saving !== undefined && (mark.until === undefined || mark.until === readOf(options));
+    },
     set,
     setAll,
     currentResult,

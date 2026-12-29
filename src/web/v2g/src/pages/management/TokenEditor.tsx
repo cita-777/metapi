@@ -1,12 +1,11 @@
 import { modelKeyRebuildWarning } from "../../../../../shared/siteConnectionModes";
 import type { TokenOwner } from "../../../../../shared/keyAdminContracts";
-import { useCredentialSession } from "./keyActions";
+import { isUnconfirmedKeyWrite, useCredentialSession } from "./keyActions";
 import { useModelKeyCreation, usesManagementKey } from "../../../../domain/modelKey";
 import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../../../../api";
 import { createUuid } from "../../../../browser";
-import { isRecord } from "../../../../valueHelpers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
 import { CopyButton } from "@/components/shared/CopyButton";
@@ -135,8 +134,8 @@ export function TokenEditor({
   const [coverageOwner, setCoverageOwner] = useState<TokenOwner>();
   const current = useCredentialSession(onClose);
   useLayoutEffect(() => {
-    if (!current) setDraft(previous => previous.token ? { ...previous, token: "" } : previous);
-  }, [current]);
+    if (!current || receipt) setDraft(previous => previous.token ? { ...previous, token: "" } : previous);
+  }, [current, receipt]);
   const operationKey = useRef(createUuid());
   const patch = (change: Partial<typeof draft>) => {
     setDraft((previous) => ({ ...previous, ...change }));
@@ -164,7 +163,7 @@ export function TokenEditor({
     value.identityStatus !== "quarantined" &&
     value.source !== "creation_pending" &&
     value.source !== "created_disabled" &&
-    draft.token.trim() !== "";
+    (draft.token.trim() !== "" || (coverageOwner !== undefined && coverageOwner.accountId === target?.id));
   const canBeDefault = value?.enabled !== false || enables;
   if (receipt) {
     return (
@@ -301,6 +300,8 @@ export function TokenEditor({
                     setCommittedRevision(committed.revision);
                     expectedRevision = committed.revision;
                     setCoverageOwner(owner);
+                    // 迁移已经写入凭据。后续设置被拒绝时，只重提未完成的部分。
+                    setDraft(previous => previous.token === draft.token ? { ...previous, token: "" } : previous);
                   }
                   const edited = await api.accountTokens.edit({
                     ...settings, id: savedTokenId, expectedRevision,
@@ -355,14 +356,13 @@ export function TokenEditor({
                 if (warning) setReceipt(warning);
                 return { ...result, message: warning ? "" : undefined };
               } catch (error) {
-                if (error instanceof ApiError && isRecord(error.payload) && error.payload.reason === "unconfirmed") {
+                if (!options.signal?.aborted && isUnconfirmedKeyWrite(error)) {
                   const message = managed && createsUpstream ? "可能已创建，请先到 OpenRouter 核对，勿重复提交" : error.message;
+                  setCoverageOwner(undefined);
                   setReceipt(message);
                   throw new ApiError(error.status, message, error.payload);
                 }
                 throw error;
-              } finally {
-                if (draft.token) setDraft(previous => ({ ...previous, token: "" }));
               }
             },
             ["tokens", "accounts", "models", "routes"],

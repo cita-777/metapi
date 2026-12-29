@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { subscribeDomains } from '@/app/domainResources';
+import { toast } from '@/components/ui/toast';
 import { settings } from '@/demo/fixtures/settings';
 import { listCheckins } from '@/demo/activity';
 import { renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
-import { taskFrame, taskReply, taskStream } from '../../../test-utils/taskEvents';
+import { deferred } from '../../../test-utils/deferred';
+import { subscribedId, taskFrame, taskReply, taskStream } from '../../../test-utils/taskEvents';
 import { persistAuthSession } from '../../../authSession';
 import type { CheckinItem } from '../../../domain/operationsContracts';
 import CheckinPage from './CheckinPage';
 import { punchCard } from './checkin/checkinPresentation';
-import { runCheckin } from './checkin/useCheckin';
+import { runCheckin, useCheckin } from './checkin/useCheckin';
+import { useCheckinLogs, useOperationsAction } from './operations/useOperations';
 
 setupPageTests();
 
@@ -18,17 +22,19 @@ const LIST = 'GET /api/checkin/logs';
 const TRIGGER = 'POST /api/trpc/checkin.trigger';
 const WATCH = 'GET /api/trpc/tasks.watch';
 
-function success(accountId: number) {
+function receipt(ids: number[], exceptions: Record<number, { status: 'failed' | 'skipped'; message: string }> = {}) {
+  const results = ids.map(accountId => ({ accountId, ...(exceptions[accountId] ?? { status: 'success', message: '签到成功' }) }));
+  const count = (status: string) => results.filter(row => row.status === status).length;
   return {
-    summary: { success: 1, failed: 0, skipped: 0, total: 1 },
-    results: [{ accountId, status: 'success', message: '签到成功' }],
+    summary: { success: count('success'), failed: count('failed'), skipped: count('skipped'), total: results.length },
+    results,
   };
 }
 
 function serveSingle(accountId: number) {
   server.on({
     [TRIGGER]: { taskId: 'sign', reused: false },
-    [WATCH]: taskReply('sign', { type: 'checkin', result: success(accountId) }),
+    [WATCH]: taskReply('sign', { type: 'checkin', result: receipt([accountId]) }),
   });
 }
 
@@ -174,10 +180,9 @@ describe('签到记录', () => {
     ]);
     server.on({
       [TRIGGER]: { taskId: 'mixed', reused: false },
-      [WATCH]: taskReply('mixed', { type: 'checkin', result: {
-        summary: { total: 2, success: 1, failed: 0, skipped: 1 },
-        results: [success(1).results[0], { accountId: 2, status: 'skipped', message: '这条记录已无法重试，请刷新核实' }],
-      } }),
+      [WATCH]: taskReply('mixed', { type: 'checkin', result: receipt([1, 2], {
+        2: { status: 'skipped', message: '这条记录已无法重试，请刷新核实' },
+      }) }),
     });
     renderPage(<CheckinPage />, { path: '/checkin?size=25&page=2' });
     expect(await screen.findByText('以前的失败')).toBeTruthy();
@@ -196,10 +201,9 @@ describe('签到记录', () => {
     const controller = new AbortController();
     server.on({ [TRIGGER]: { taskId: 'chunk', reused: false } });
     const wait = vi.fn(async () => {
-      if (server.requests(TRIGGER).length === 2) return success(501);
+      if (server.requests(TRIGGER).length === 2) return receipt([501]);
       if (mode === 'cancel') controller.abort();
-      const results = ids.slice(0, mode === 'missing' ? 499 : 500).map(id => success(id).results[0]!);
-      return { results, summary: { total: results.length, success: results.length, failed: 0, skipped: 0 } };
+      return receipt(ids.slice(0, mode === 'missing' ? 499 : 500));
     });
     const run = runCheckin([...ids, 1], { signal: controller.signal }, vi.fn(), wait, String);
     if (mode === 'complete') await expect(run).resolves.toMatchObject({ message: '签到已完成' });
@@ -213,7 +217,7 @@ describe('签到记录', () => {
 
   it('全部签到断流只重连原任务，重复终态不重发领取', async () => {
     serve([]);
-    const frame = taskFrame('sign', { type: 'checkin', result: success(1) });
+    const frame = taskFrame('sign', { type: 'checkin', result: receipt([1]) });
     const attempts: unknown[] = [];
     server.on({
       [TRIGGER]: { taskId: 'sign', reused: true },
@@ -237,21 +241,116 @@ describe('签到记录', () => {
     expect(server.writes()).toEqual([TRIGGER]);
   });
 
-  it.each(['receipt', 'missing'])('无法确认任务时刷新核实只读历史（%s）', async failure => {
-    serve([]);
+  it.each(['receipt', 'missing', 'short', 'duplicate', 'wrong'])('无法确认任务时刷新核实只回读相关数据（%s）', async failure => {
+    const verifyNotice = vi.spyOn(toast, 'verify');
+    const failed = vi.spyOn(toast, 'failed');
+    const ids = failure === 'short' ? [1] : failure === 'duplicate' ? [1, 1] : [1, 3];
+    serve([record({ status: 'failed' }), record({ id: 2, status: 'failed' })]);
     server.on({
       [TRIGGER]: failure === 'receipt' ? reply(500, { message: '站点没有响应' }) : { taskId: 'lost', reused: false },
-      [WATCH]: taskStream('data: {"type":"not_found","taskId":"lost"}\n\n'),
+      [WATCH]: failure === 'missing' ? taskStream('data: {"type":"not_found","taskId":"lost"}\n\n')
+        : taskReply('lost', { type: 'checkin', result: receipt(ids) }),
     });
     renderPage(<CheckinPage />);
-    fireEvent.click(await screen.findByRole('button', { name: '全部签到' }));
+    fireEvent.click(await screen.findByRole('button', { name: '重试失败项（2）' }));
     const verify = await screen.findByRole('button', { name: '刷新核实' });
-    const before = server.requests(LIST).length;
+    expect(verifyNotice).toHaveBeenCalledOnce();
+    expect(failed).not.toHaveBeenCalled();
+    const reads = () => [LIST, 'GET /api/accounts', 'GET /api/sites'].map(route => server.requests(route).length);
+    const before = reads();
     fireEvent.click(verify);
-    await waitFor(() => expect(server.requests(LIST).length).toBeGreaterThan(before));
+    await waitFor(() => expect(reads().every((count, i) => count > before[i])).toBe(true));
+    expect(server.requests('GET /api/settings/runtime')).toHaveLength(1);
     expect(server.writes()).toEqual([TRIGGER]);
     expect(server.requests(WATCH)).toHaveLength(failure === 'receipt' ? 0 : 1);
     expect(screen.queryByText('签到已完成')).toBeNull();
+  });
+
+  it.each([
+    ['trigger', 'zh'], ['watch', 'zh'], ['short', 'en'], ['failed', 'zh'], ['refused', 'zh'], ['allSucceeded', 'zh'],
+  ])('第二批中断保留首批失败和跳过的连接，不提交第三批（%s，%s）', async (failure, language) => {
+    localStorage.setItem('app_language', language);
+    const english = language === 'en';
+    const ids = Array.from({ length: 1001 }, (_, i) => i + 1);
+    // 和仪表盘一样按连接编号发起签到，保留记录查询以核对刷新范围。
+    function Batch() {
+      const { checkin, busy } = useCheckin([member(1), member(2)]);
+      useCheckinLogs({});
+      return <button disabled={busy} onClick={() => checkin(ids)}>立即签到</button>;
+    }
+    const first = taskReply('first', { type: 'checkin', result: receipt(ids.slice(0, 500), failure === 'allSucceeded' ? {} : {
+      1: { status: 'failed', message: '签到失败' },
+      2: { status: 'skipped', message: '连接已停用' },
+    }) });
+    const second = failure === 'watch' ? taskStream('data: {"type":"not_found","taskId":"second"}\n\n')
+      : failure === 'failed' ? taskReply('second', { type: 'checkin', status: 'failed', error: '后台任务失败' })
+      : taskReply('second', { type: 'checkin', result: receipt(ids.slice(500, 999), {
+        501: { status: 'failed', message: '未核实的行' },
+      }) });
+    const next = failure === 'trigger' ? reply(500) : failure === 'refused' ? reply(409, { message: '连接已变更' })
+      : { taskId: 'second', reused: false };
+    serve([]);
+    server.on({
+      [TRIGGER]: () => server.requests(TRIGGER).length === 1 ? { taskId: 'first', reused: false } : next,
+      [WATCH]: () => server.requests(WATCH).length === 1 ? first : second,
+    });
+    renderPage(<Batch />);
+    fireEvent.click(await screen.findByRole('button', { name: english ? 'Check in now' : '立即签到' }));
+    const reason = failure === 'failed' ? '后台任务失败' : failure === 'refused' ? '连接已变更' : null;
+    const notice = within(reason
+      ? await screen.findByRole('alert')
+      : await screen.findByRole('dialog', { name: english ? /Task result unknown/ : /暂时无法确认任务结果/ }));
+    expect(notice.getByText(english ? /Results confirmed for 500 of 1001 connections/ : /已确认 500\/1001 个连接的结果/)).toBeTruthy();
+    if (failure !== 'allSucceeded') {
+      const rows = notice.getAllByRole('listitem').map(row => row.textContent);
+      expect(rows).toContainEqual(expect.stringMatching(english ? /账号 1.*Check-in failed/ : /账号 1.*签到失败/));
+      expect(rows).toContainEqual(expect.stringMatching(english ? /账号 2.*Connection disabled/ : /账号 2.*连接已停用/));
+    }
+    expect(screen.queryByText('未核实的行')).toBeNull();
+    expect(screen.queryByText(/签到已完成|Check-in completed/)).toBeNull();
+    if (reason) {
+      expect(notice.getByText(reason)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '刷新核实' })).toBeNull();
+    } else {
+      const verify = await notice.findByRole('button', { name: english ? 'Refresh to check' : '刷新核实' });
+      const before = server.requests(LIST).length;
+      fireEvent.click(verify);
+      await waitFor(() => expect(server.requests(LIST).length).toBeGreaterThan(before));
+    }
+    expect(server.requests(TRIGGER).map(request => request.body)).toEqual([
+      { accountIds: ids.slice(0, 500) }, { accountIds: ids.slice(500, 1000) },
+    ]);
+    expect(server.requests(WATCH).map(subscribedId)).toEqual(next instanceof Response ? ['first'] : ['first', 'second']);
+    expect(server.writes()).toEqual([TRIGGER, TRIGGER]);
+  });
+
+  it.each(['trigger', 'watch', 'session'])('离开页面或换会话后忽略迟到的签到回执（%s）', async mode => {
+    const pending = deferred<Response>();
+    server.on({ [TRIGGER]: mode === 'trigger' ? () => pending.promise : { taskId: 'late', reused: false }, [WATCH]: () => pending.promise });
+    const close = vi.spyOn(toast, 'close');
+    const verify = vi.spyOn(toast, 'verify');
+    const failed = vi.spyOn(toast, 'failed');
+    const successNotice = vi.spyOn(toast, 'success');
+    const refresh = vi.fn();
+    onTestFinished(subscribeDomains(['checkin'], refresh));
+    const { result, unmount } = renderHook(() => useOperationsAction({ floating: true }));
+    let running!: Promise<unknown>;
+    await act(async () => {
+      running = result.current.run((options, say, wait) => runCheckin([1], options, say, wait, String), ['checkin']);
+    });
+    expect(server.requests(WATCH)).toHaveLength(mode === 'trigger' ? 0 : 1);
+    if (mode !== 'session') unmount();
+    else persistAuthSession(undefined, 'another-session');
+    await act(async () => {
+      pending.resolve(mode === 'trigger' ? reply(500) : taskReply('late', { type: 'checkin', result: receipt([2]) }));
+      await running;
+    });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(successNotice).not.toHaveBeenCalled();
+    if (mode !== 'session') expect(close).toHaveBeenCalledOnce();
+    expect(server.writes()).toEqual([TRIGGER]);
   });
 
   it('全部跳过时说明没有签到，不把任务结束显示为领取成功', async () => {
