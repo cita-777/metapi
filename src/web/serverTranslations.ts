@@ -544,6 +544,8 @@ export const serverTranslations: Record<string, string> = {
   '模型探测已取消': 'Model probe cancelled',
   '无法核实模型探测条件': 'Could not verify whether the model is eligible for probing',
   '模型探测条件已变更': 'The conditions for probing this model have changed',
+  '保存模型状态失败': 'Could not save model status',
+  '模型名称不匹配，无法保存模型状态': 'Could not save model status because the model names do not match',
   'OAuth 模型发现失败': 'OAuth model discovery failed',
   'Codex 模型发现超时（{0}s）': 'Codex model discovery timed out ({0}s)',
   'Codex 模型发现失败': 'Codex model discovery failed',

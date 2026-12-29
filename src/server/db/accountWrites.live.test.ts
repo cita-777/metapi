@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { RemoteCallback } from 'drizzle-orm/mysql-proxy';
@@ -26,14 +26,19 @@ vi.mock(import('drizzle-orm/pg-proxy'), async (original) => {
 });
 
 for (const [dialect, url] of [
+  ['sqlite', undefined],
   ['mysql', process.env.DB_PARITY_MYSQL_URL],
   ['postgres', process.env.DB_PARITY_POSTGRES_URL],
 ] as const) {
-  describe.skipIf(!url)(dialect + ' 账号写入与快照', () => {
+  const skip = dialect === 'sqlite' ? process.env.DB_PARITY_SQLITE === 'false' : !url;
+  describe.skipIf(skip)(dialect + ' 账号写入与快照', () => {
     let database: Awaited<ReturnType<typeof migrateTestDb>>;
+    let app: Awaited<ReturnType<typeof createRouteApp>>;
     beforeAll(async () => {
       database = await migrateTestDb();
-      await database.switchRuntimeDatabase(dialect, url!);
+      if (dialect !== 'sqlite') await database.switchRuntimeDatabase(dialect, url!);
+      const { sitesRoutes } = await import('../routes/api/sites.js');
+      app = await createRouteApp(sitesRoutes);
     });
     beforeEach(async () => {
       const { db, schema: s } = database;
@@ -44,7 +49,321 @@ for (const [dialect, url] of [
       ]).run();
       await db.insert(s.accounts).values({ id: 1, siteId: 1, accessToken: 'example-management' }).run();
     });
-    afterEach(() => { beforeQuery = afterQuery = undefined; });
+    afterEach(() => {
+      beforeQuery = afterQuery = undefined;
+      vi.restoreAllMocks();
+    });
+
+    it('站点探测首次禁用和再次禁用都能完成，重复写入保留原记录', async () => {
+      const { db, schema: s } = database;
+      const probe = await import('../services/runtimeModelProbe.js');
+      vi.spyOn(probe, 'probeRuntimeModel').mockResolvedValue({ status: 'unsupported', latencyMs: 7, reason: 'unknown model' });
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      await db.insert(s.modelAvailability).values({ accountId: 1, modelName: 'redirect-test', available: true }).run();
+      async function probeAndDisable() {
+        rebuilt.mockClear();
+        const response = await app.inject('/api/sites/1/probe-stream?scope=single&siteScope=ordinary');
+        expect(response.body.match(/^event: .+$/gm)).toEqual(['event: start', 'event: model', 'event: action', 'event: complete']);
+        expect(await db.select().from(s.modelAvailability).get()).toMatchObject({ available: false });
+        // 探测提交后异步重建路由，等它读完本次的库再刷新模型。
+        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+      }
+
+      await probeAndDisable();
+      const original = await db.select().from(s.siteDisabledModels).get();
+      expect(original).toMatchObject({ siteId: 1, modelName: 'redirect-test' });
+      await db.update(s.modelAvailability).set({ available: true }).run();
+      await probeAndDisable();
+      expect(await db.select().from(s.siteDisabledModels).all()).toEqual([original]);
+    });
+
+    it('禁用名单写入违反外键时抛错，同一事务的模型可用状态也回滚', async () => {
+      const { db, schema: s } = database;
+      const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');
+      await db.insert(s.modelAvailability).values({ accountId: 1, modelName: 'probe', available: true, checkedAt: null }).run();
+      const missingSiteId = 3;
+      await expect(db.transaction((tx: typeof db) =>
+        disableProbedModels(tx, 1, missingSiteId, ['probe'], new Date().toISOString()))).rejects.toThrow();
+      expect(await db.select().from(s.modelAvailability).get()).toMatchObject({ available: true, checkedAt: null });
+      expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
+    });
+
+    async function prepareRefreshProbe(platform: 'openai' | 'codex', models: string[], enabled = true) {
+      const { db, schema: s } = database;
+      await db.update(s.sites).set({
+        platform, url: 'http://127.0.0.1', postRefreshProbeEnabled: enabled, postRefreshProbeScope: 'all',
+      }).where(eq(s.sites.id, 1)).run();
+      if (platform === 'codex') {
+        await db.update(s.accounts).set({ oauthProvider: platform, oauthAccountKey: 'fixture' }).run();
+        vi.spyOn(await import('../services/platformDiscoveryRegistry.js'), 'discoverCodexModelsFromCloud').mockResolvedValue(models);
+      } else {
+        await db.update(s.accounts).set({ apiToken: 'fixture', accessToken: '' }).run();
+        const { getAdapter } = await import('../services/platforms/index.js');
+        vi.spyOn(getAdapter(platform)!, 'getModels').mockResolvedValue(models);
+      }
+      return vi.spyOn(await import('../services/runtimeModelProbe.js'), 'probeRuntimeModel');
+    }
+
+    it.each(['openai', 'codex'] as const)('%s 刷新后按上游拼写探测，按本轮选中的手动模型名禁用', async (platform) => {
+      const { db, schema: s } = database;
+      const { refreshModelsForAccount, runCodexPostRefreshProbe } = await import('../services/modelService.js');
+      const probe = await prepareRefreshProbe(platform, ['other', 'vendor/model']);
+      probe.mockImplementation(async ({ modelName }) => ({
+        status: modelName === 'other' ? 'supported' : 'unsupported', latencyMs: 7, reason: 'fixture',
+      }));
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      const manual = { accountId: 1, modelName: 'Vendor/Model', available: false, isManual: true, latencyMs: 33 };
+      await db.insert(s.modelAvailability).values(manual).run();
+      const original = await db.select().from(s.modelAvailability).get();
+      const account = () => db.select().from(s.accounts).get();
+      const deferred = platform === 'codex';
+      const beforeRefresh = await account();
+      const result = await refreshModelsForAccount(1, { skipPostRefreshProbe: deferred });
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') return;
+      let postProbe = result.postProbeResult;
+      if (deferred) {
+        expect(probe).not.toHaveBeenCalled();
+        const site = await db.select().from(s.sites).where(eq(s.sites.id, 1)).get();
+        // 导入保存时尚无发现列表，旧设置也不能改变本轮的范围、顺序和延迟判定。
+        postProbe = await runCodexPostRefreshProbe(beforeRefresh, {
+          ...site, postRefreshProbeScope: 'single', postRefreshProbeLatencyThresholdMs: 5,
+        }, result.catalogGeneration);
+      }
+      expect(probe.mock.calls.map(([input]) => input.modelName)).toEqual(['other', 'vendor/model']);
+      expect(postProbe).toMatchObject({ scope: 'all', probed: 2, unsupported: 1 });
+      await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all()).toMatchObject([
+        { ...manual, id: original.id }, { modelName: 'other', available: true, isManual: false },
+      ]);
+      expect(await db.select().from(s.siteDisabledModels).all()).toMatchObject([{ siteId: 1, modelName: 'Vendor/Model' }]);
+      expect(JSON.parse((await account()).extraConfig).runtimeHealth).toMatchObject({
+        state: 'unhealthy', source: 'post-refresh-probe', reason: expect.stringContaining('Vendor/Model'),
+      });
+    });
+
+    it.each([
+      { change: '全部改为单个', wasEnabled: true, settings: { postRefreshProbeScope: 'single' }, target: 'first' },
+      {
+        change: '开启探测并指定第二个模型和延迟阈值', wasEnabled: false,
+        settings: {
+          postRefreshProbeEnabled: true, postRefreshProbeScope: 'single',
+          postRefreshProbeModel: 'SECOND', postRefreshProbeLatencyThresholdMs: 5,
+        },
+        target: 'second',
+      },
+      { change: '关闭探测', wasEnabled: true, settings: { postRefreshProbeEnabled: false }, target: undefined },
+    ])('Codex 导入期间$change，激活后只执行本轮目录的探测计划一次', async ({ wasEnabled, settings, target }) => {
+      const { db, schema: s } = database;
+      const { refreshModelsForAccount, runCodexPostRefreshProbe } = await import('../services/modelService.js');
+      const probe = await prepareRefreshProbe('codex', ['first', 'second'], wasEnabled);
+      probe.mockImplementation(async ({ modelName }) => ({
+        status: modelName === 'first' ? 'unsupported' : 'supported', latencyMs: 7, reason: 'fixture',
+      }));
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      const site = eq(s.sites.id, 1);
+      const persistedSite = await db.select().from(s.sites).where(site).get();
+      await db.update(s.sites).set(settings).where(site).run();
+      const result = await refreshModelsForAccount(1, { skipPostRefreshProbe: true });
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') return;
+      const account = await db.select().from(s.accounts).get();
+      const run = () => runCodexPostRefreshProbe(account, persistedSite, result.catalogGeneration);
+      const postProbe = await run();
+      expect(await run()).toBeUndefined();
+      expect(probe.mock.calls.map(([input]) => input.modelName)).toEqual(target ? [target] : []);
+      expect(await db.select().from(s.siteDisabledModels).all()).toMatchObject(target ? [{ siteId: 1, modelName: target }] : []);
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.modelName).all()).toMatchObject([
+        { modelName: 'first', available: target !== 'first' }, { modelName: 'second', available: target !== 'second' },
+      ]);
+      if (target) {
+        expect(postProbe).toMatchObject({
+          scope: 'single', probed: 1, unsupported: 1, details: [{ modelName: target, status: 'unsupported' }],
+        });
+        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+      } else {
+        expect(postProbe).toBeUndefined();
+      }
+    });
+
+    it.each(['改名', '删除后同名重建'])('刷新后探测期间手动模型被%s，丢弃整批旧结果', async (change) => {
+      const { db, schema: s } = database;
+      const { refreshModelsForAccount } = await import('../services/modelService.js');
+      const probe = await prepareRefreshProbe('openai', ['other', 'vendor/model']);
+      const manual = { accountId: 1, modelName: 'Vendor/Model', available: true, isManual: true, checkedAt: null };
+      await db.insert(s.modelAvailability).values(manual).run();
+      probe.mockImplementation(async ({ modelName }) => {
+        if (modelName === 'vendor/model') {
+          const target = eq(s.modelAvailability.isManual, true);
+          if (change === '改名') {
+            await db.update(s.modelAvailability).set({ modelName, checkedAt: null }).where(target).run();
+          } else {
+            await db.delete(s.modelAvailability).where(target).run();
+            await db.insert(s.modelAvailability).values(manual).run();
+          }
+        }
+        return { status: 'unsupported', latencyMs: 7, reason: 'fixture' };
+      });
+      expect(await refreshModelsForAccount(1)).toMatchObject({ status: 'success', postProbeResult: undefined });
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(await db.select().from(s.modelAvailability).where(eq(s.modelAvailability.isManual, true)).get())
+        .toMatchObject({ ...manual, modelName: change === '改名' ? 'vendor/model' : manual.modelName });
+      expect(await db.select().from(s.modelAvailability).where(eq(s.modelAvailability.isManual, false)).get())
+        .toMatchObject({ modelName: 'other', available: true });
+      expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
+      const saved = await db.select().from(s.accounts).get();
+      expect(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({ state: 'healthy', source: 'model-discovery' });
+    });
+
+    it('一批恢复记录内遇到重复模型时保留首次写入的值，后续模型继续写入', async () => {
+      const { db, schema: s } = database;
+      const { restoreAutomaticModelAvailability } = await import('../services/modelAvailabilityWrites.js');
+      const first = {
+        id: 1, accountId: 1, modelName: 'first', available: true, isManual: false, latencyMs: 7, checkedAt: null,
+      };
+      await db.transaction((tx: typeof db) => restoreAutomaticModelAvailability(tx, 1, [
+        first, { ...first, id: 2, available: false }, { ...first, id: 3, modelName: 'last' },
+      ]));
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.modelName).all()).toMatchObject([
+        { modelName: 'first', available: true }, { modelName: 'last', available: true },
+      ]);
+    });
+
+    const prefix = 'x'.repeat(191);
+    const differentNames = [
+      ['前 191 个字符相同', prefix + 'a', prefix + 'b'],
+      ['仅大小写不同', 'Vendor/Model', 'vendor/model'],
+    ] as const;
+    it.each(differentNames)('站点探测遇到%s的已禁用模型，要么准确禁用整批，要么报错回滚', async (_, existing, requested) => {
+      const { db, schema: s } = database;
+      const probe = await import('../services/runtimeModelProbe.js');
+      vi.spyOn(probe, 'probeRuntimeModel').mockResolvedValue({ status: 'unsupported', latencyMs: 7, reason: 'unknown model' });
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      await db.insert(s.modelAvailability).values(['other', requested].map((modelName) => ({
+        accountId: 1, modelName, available: true, checkedAt: null,
+      }))).run();
+      await db.insert(s.siteDisabledModels).values([{ siteId: 1, modelName: existing }, { siteId: 2, modelName: requested }]).run();
+      const models = () => db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all();
+      const disabled = () => db.select().from(s.siteDisabledModels).orderBy(s.siteDisabledModels.id).all();
+      const before = { models: await models(), disabled: await disabled() };
+
+      const response = await app.inject('/api/sites/1/probe-stream?scope=all&siteScope=ordinary');
+      const events = response.body.match(/^event: .+$/gm);
+      if (dialect === 'mysql') {
+        expect(events).toEqual(['event: start', 'event: model', 'event: model', 'event: error']);
+        const error = response.body.split('event: error')[1];
+        expect(error).toContain('模型名称不匹配');
+        expect(error).not.toContain(requested);
+        expect({ models: await models(), disabled: await disabled() }).toEqual(before);
+      } else {
+        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+        expect(events?.slice(-3)).toEqual(['event: action', 'event: action', 'event: complete']);
+        expect(await models()).toMatchObject([{ available: false }, { available: false }]);
+        expect(await disabled()).toEqual(expect.arrayContaining([
+          ...before.disabled,
+          expect.objectContaining({ siteId: 1, modelName: 'other' }), expect.objectContaining({ siteId: 1, modelName: requested }),
+        ]));
+      }
+    });
+
+    if (dialect === 'mysql') {
+      it('事务读过旧快照后，保留另一连接刚禁用的同名模型并继续禁用其余模型', async () => {
+        const { db, schema: s } = database;
+        const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');
+        const names = ['first', 'other'];
+        const original = { siteId: 1, modelName: 'first', createdAt: '2026-01-01 00:00:00' };
+        await db.insert(s.modelAvailability).values(names.map((modelName) => ({ accountId: 1, modelName, available: true }))).run();
+        await db.transaction(async (tx: typeof db) => {
+          expect(await tx.select().from(s.siteDisabledModels).all()).toEqual([]);
+          await db.insert(s.siteDisabledModels).values(original).run();
+          await disableProbedModels(tx, 1, 1, names, new Date().toISOString());
+        });
+        expect(await db.select().from(s.siteDisabledModels).orderBy(s.siteDisabledModels.id).all()).toMatchObject([
+          original, { siteId: 1, modelName: 'other' },
+        ]);
+        expect(await db.select().from(s.modelAvailability).all()).toMatchObject([{ available: false }, { available: false }]);
+      });
+
+      it.each(differentNames)('探测后模型被替换，不能按旧快照误改%s的手动模型', async (_, replacement, requested) => {
+        const { db, schema: s } = database;
+        const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');
+        await db.insert(s.modelAvailability).values({ accountId: 1, modelName: requested, available: true, checkedAt: null }).run();
+        await expect(db.transaction(async (tx: typeof db) => {
+          const { modelName } = await tx.select().from(s.modelAvailability).get();
+          await db.update(s.modelAvailability).set({ modelName: replacement, isManual: true }).run();
+          await disableProbedModels(tx, 1, 1, [modelName], new Date().toISOString());
+        })).rejects.toThrow('模型名称不匹配');
+        expect(await db.select().from(s.modelAvailability).get()).toMatchObject({
+          modelName: replacement, isManual: true, available: true, checkedAt: null,
+        });
+        expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
+      });
+
+      it.each([
+        ['与手动模型前 191 个字符相同', prefix + 'a', prefix + 'b', true],
+        ['与手动模型仅大小写不同', 'Vendor/Model', 'vendor/model', true],
+        ['同批模型前 191 个字符相同', prefix + 'a', prefix + 'b', false],
+        ['同批模型仅大小写不同', 'Vendor/Model', 'vendor/model', false],
+      ] as const)('恢复时%s，回滚整批插入和之前的删除', async (_, existing, requested, manual) => {
+        const { db, schema: s } = database;
+        const { restoreAutomaticModelAvailability } = await import('../services/modelAvailabilityWrites.js');
+        await db.insert(s.accounts).values({ id: 2, siteId: 2, accessToken: 'other-account' }).run();
+        await db.insert(s.modelAvailability).values([
+          { accountId: 1, modelName: 'current', available: true },
+          { accountId: 2, modelName: requested, available: true },
+        ]).run();
+        if (manual) await db.insert(s.modelAvailability).values({
+          accountId: 1, modelName: existing, isManual: true, available: false, checkedAt: null,
+        }).run();
+        const models = () => db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all();
+        const before = await models();
+        const names = manual ? ['other', requested] : [existing, 'other', requested];
+        const previous = names.map((modelName, id) => ({
+          id, accountId: 1, modelName, available: true, isManual: false, latencyMs: 7, checkedAt: null,
+        }));
+        await expect(db.transaction((tx: typeof db) => restoreAutomaticModelAvailability(tx, 1, previous)))
+          .rejects.toThrow('模型名称不匹配');
+        expect(await models()).toEqual(before);
+      });
+    }
+
+    it.each(['模型刷新', 'OAuth 重绑'])('%s失败后保留期间新增的同名手动模型，批量恢复其他模型', async (operation) => {
+      const { db, schema: s } = database;
+      const { getOAuthProviderDefinition } = await import('../services/oauth/providers.js');
+      const provider = getOAuthProviderDefinition('claude')!;
+      await db.update(s.sites).set(provider.site).where(eq(s.sites.id, 1)).run();
+      await db.update(s.accounts).set({ oauthProvider: 'claude', oauthAccountKey: 'fixture-account' }).run();
+      await db.insert(s.modelAvailability).values([
+        { accountId: 1, modelName: 'conflict', available: true, latencyMs: 10 },
+        { accountId: 1, modelName: 'other', available: true, latencyMs: 20 },
+      ]).run();
+      const manual = { accountId: 1, modelName: 'conflict', isManual: true, available: false, latencyMs: 30, checkedAt: null };
+      const discovery = await import('../services/platformDiscoveryRegistry.js');
+      vi.spyOn(discovery, 'discoverClaudeModelsFromCloud').mockImplementation(async () => {
+        await db.insert(s.modelAvailability).values(manual).run();
+        return [];
+      });
+
+      if (operation === 'OAuth 重绑') {
+        vi.spyOn(provider, 'buildAuthorizationUrl').mockResolvedValue('http://127.0.0.1/authorize');
+        vi.spyOn(provider, 'exchangeAuthorizationCode').mockResolvedValue({ accountId: 'fixture-account', accessToken: 'replacement' });
+        const oauth = await import('../services/oauth/service.js');
+        const { state } = await oauth.startOauthProviderFlow({ provider: 'claude', rebindAccountId: 1 });
+        await expect(oauth.handleOauthCallback({ provider: 'claude', state, code: 'fixture' })).rejects.toThrow('OAuth 授权失败');
+        expect(await db.select().from(s.accounts).get()).toMatchObject({
+          identityRevision: 3, status: 'active', accessToken: 'example-management',
+        });
+      } else {
+        const { refreshModelsForAccount } = await import('../services/modelService.js');
+        expect(await refreshModelsForAccount(1, { allowInactive: true })).toMatchObject({ status: 'failed' });
+      }
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.modelName).all()).toMatchObject([
+        manual, { accountId: 1, modelName: 'other', isManual: false, available: true, latencyMs: 20 },
+      ]);
+    });
+
+    // 以下用例需要两条独立连接并发读写。
+    if (dialect === 'sqlite') return;
 
     it('迁入空站点时先锁住站点，并发切换管理 Key 类型被拒绝', async () => {
       const { db, schema: s } = database;

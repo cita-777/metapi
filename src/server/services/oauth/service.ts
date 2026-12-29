@@ -19,6 +19,7 @@ import {
   resolveProxyUrlFromExtraConfig,
 } from '../accountExtraConfig.js';
 import { MODEL_DISCOVERY_TIMEOUT_MS, refreshModelsForAccount, runCodexPostRefreshProbe } from '../modelService.js';
+import { restoreAutomaticModelAvailability } from '../modelAvailabilityWrites.js';
 import * as routeRefreshWorkflow from '../routeRefreshWorkflow.js';
 import {
   createOauthSession,
@@ -493,20 +494,7 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
   }
 
   if (input.previousModelAvailability) {
-    await tx.delete(schema.modelAvailability)
-      .where(and(eq(schema.modelAvailability.accountId, id), eq(schema.modelAvailability.isManual, false)))
-      .run();
-    const previousAutomatic = input.previousModelAvailability.filter((row) => !row.isManual);
-    if (previousAutomatic.length > 0) {
-      await tx.insert(schema.modelAvailability).values(previousAutomatic.map((row) => ({
-        accountId: previousAccount.id,
-        modelName: row.modelName,
-        available: row.available,
-        isManual: row.isManual,
-        latencyMs: row.latencyMs,
-        checkedAt: row.checkedAt,
-      }))).onConflictDoNothing().run();
-    }
+    await restoreAutomaticModelAvailability(tx, id, input.previousModelAvailability);
   }
   // 以实际保留的凭据为准。换新后再次查询额度时，第二次换新从暂存代次发出。
   const fromRevision = input.keepRenewedCredentials ? identityRevision : previousAccount.identityRevision;
