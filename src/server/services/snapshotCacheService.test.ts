@@ -26,6 +26,41 @@ describe("snapshotCacheService", () => {
     expect(write.mock.calls.map(([record]) => record.payload)).toEqual([2]);
   });
 
+  it.each(["读取持久层", "加载新值"])("缓存满时共享仍在%s的请求，完成后照常淘汰", async (stage) => {
+    const hold = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const wait = () => {
+      started.resolve();
+      return hold.promise;
+    };
+    const read = vi.fn(async () => {
+      if (stage === "读取持久层") await wait();
+      return null;
+    });
+    const loader = vi.fn(async () => {
+      if (stage === "加载新值") await wait();
+      return 42;
+    });
+    const options = {
+      namespace: "stats", key: "slow", ttlMs: 60_000, loader,
+      persistence: { read, write: async () => {} },
+    };
+    const other = (key: number) => readSnapshotCache({
+      namespace: "stats", key: String(key), ttlMs: 60_000, loader: async () => key,
+    });
+
+    const first = readSnapshotCache(options);
+    await started.promise;
+    for (let i = 0; i < 64; i++) await other(i);
+    const second = readSnapshotCache(options);
+    hold.resolve();
+    expect((await Promise.all([first, second])).map((result) => result.payload)).toEqual([42, 42]);
+    expect(read).toHaveBeenCalledOnce();
+    expect(loader).toHaveBeenCalledOnce();
+    expect((await other(1)).cacheStatus).toBe("hit");
+    expect((await other(0)).cacheStatus).toBe("miss");
+  });
+
   it("旧请求失败不应让并发读取重复触发新加载", async () => {
     const first = Promise.withResolvers<number>();
     const next = Promise.withResolvers<number>();
