@@ -8,7 +8,10 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { extract as tarExtract, list as tarList } from 'tar';
-import { normalizeDatabaseCompatibility, compareReleaseVersions, isUpdateTaskId, RELEASE_NODE_MAJOR, type DatabaseCompatibility, type ReleaseChannel } from '../../../scripts/runtime/update-contract.mjs';
+import {
+  normalizeDatabaseCompatibility, compareReleaseVersions, parseReleaseVersion, isUpdateTaskId,
+  RELEASE_NODE_MAJOR, type DatabaseCompatibility, type ReleaseChannel,
+} from '../../../scripts/runtime/update-contract.mjs';
 import { updateCenterDatabaseBlockReason } from './updateCenterDatabaseCompatibility.js';
 import { ReleaseSignatureVerificationError, RELEASE_CHECKSUM_SIGNATURE_ASSET, verifyOfficialReleaseChecksums } from './updateCenterReleaseSignature.js';
 
@@ -19,7 +22,6 @@ import {
   findChecksumsAsset,
   findServerReleaseAsset,
   getCurrentUpdateCenterArchitecture,
-  parseReleaseVersion,
   type UpdateCenterReleaseAsset,
   type UpdateCenterVersionCandidate,
 } from './updateCenterVersionService.js';

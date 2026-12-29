@@ -9,7 +9,7 @@ import {
   UPDATE_CENTER_ROLLBACK_DEDUPE_KEY, UPDATE_CENTER_ROLLBACK_TASK_TYPE,
   UPDATE_CENTER_UPDATE_DEDUPE_KEY, UPDATE_CENTER_UPDATE_TASK_TYPE,
 } from './updateCenterTaskConstants.js';
-import { parseReleaseVersion } from './updateCenterVersionService.js';
+import { parseReleaseVersion } from '../../../scripts/runtime/update-contract.mjs';
 
 export function readUpdateStatus() {
   return guardAdminOperation('读取更新状态失败', getUpdateCenterStatus);

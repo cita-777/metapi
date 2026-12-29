@@ -2,9 +2,7 @@ import { asTrimmedString } from '../shared/values.js';
 import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { compareReleaseVersions, parseReleaseVersion, type ReleaseVersion, type ReleaseChannel } from '../shared/stableVersion.js';
-
-export { compareStableSemVer, parseStableSemVer, parseReleaseVersion, compareReleaseVersions, type StableSemVer } from '../shared/stableVersion.js';
+import { compareReleaseVersions, parseReleaseVersion, type ReleaseVersion, type ReleaseChannel } from '../../../scripts/runtime/update-contract.mjs';
 
 export type UpdateCenterVersionSource = 'github-release';
 

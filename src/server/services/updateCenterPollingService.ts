@@ -8,8 +8,8 @@ import { sendNotification, type NotificationChannel } from './notifyService.js';
 import { loadUpdateCenterConfig } from './updateCenterConfigService.js';
 import { refreshUpdateCenterStatusCache } from './updateCenterStatusService.js';
 import { patchUpdateCenterRuntimeState } from './updateCenterRuntimeStateService.js';
-import type { UpdateReminderCandidate } from '../shared/updateCenterReminder.js';
-import { parseReleaseVersion } from '../shared/stableVersion.js';
+import type { UpdateReminderCandidate } from '../../shared/updateCenterReminder.js';
+import { parseReleaseVersion } from '../../../scripts/runtime/update-contract.mjs';
 
 const DEFAULT_UPDATE_CENTER_INTERVAL_MS = 15 * 60 * 1000;
 
