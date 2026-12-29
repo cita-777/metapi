@@ -1,6 +1,17 @@
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type FocusEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '@/lib/utils';
 import { ErrorText } from './ErrorText';
+
+function revealAction({ currentTarget: strip, target }: FocusEvent<HTMLDivElement>) {
+  if (!strip.contains(target) || !target.matches(':focus-visible')) return;
+  const bounds = strip.getBoundingClientRect();
+  const button = target.getBoundingClientRect();
+  // 按钮只露出一角时，浏览器也可能不滚动。避开与内边距等宽的渐隐区，只横移操作条中段。
+  const fade = Number.parseFloat(getComputedStyle(strip).paddingLeft);
+  if (button.left < bounds.left + fade || button.right > bounds.right - fade) {
+    strip.scrollLeft += button.left - bounds.left + (button.width - bounds.width) / 2;
+  }
+}
 
 /** 浮在页面底部的墨色操作条，例如批量操作、保存没有保存的改动。要直接放在长内容的容器里，才能一直吸在底部。 */
 export function InkDock({
@@ -61,7 +72,10 @@ export function InkDock({
         className="cb-ocean cb-ink cb-lifted pointer-events-auto flex max-w-full items-center rounded-full! py-1.5 pr-1.5 pl-5"
       >
         <span className="shrink-0 text-control font-semibold whitespace-nowrap tabular-nums">{start}</span>
-        <div className="-my-1.5 flex min-w-0 items-center gap-1 overflow-x-auto px-2 py-1.5 max-sm:gap-0 max-sm:[&_button]:px-2 [mask-image:linear-gradient(to_right,transparent,#000_0.5rem,#000_calc(100%-0.5rem),transparent)] [scrollbar-width:none]">
+        <div
+          onFocus={revealAction}
+          className="-my-1.5 flex min-w-0 items-center gap-1 overflow-x-auto px-2 py-1.5 max-sm:gap-0 max-sm:[&_button]:px-2 [mask-image:linear-gradient(to_right,transparent,#000_0.5rem,#000_calc(100%-0.5rem),transparent)] [scrollbar-width:none]"
+        >
           {children}
         </div>
         {end}
