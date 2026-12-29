@@ -4,7 +4,8 @@ import { oauthSessionIdSchema, oauthSessionSnapshotSchema } from './oauthSession
 const id = z.int().positive();
 const count = z.int().nonnegative();
 const text = z.string().trim().min(1);
-const httpUrl = z.url({ protocol: /^https?$/ }).max(8192).refine((value) => {
+const maxUrlLength = 8192;
+const httpUrl = z.url({ protocol: /^https?$/ }).max(maxUrlLength).refine((value) => {
   try {
     const url = new URL(value);
     return !url.username && !url.password;
@@ -36,9 +37,34 @@ const siteUrl = httpUrl.refine(value => {
     return false;
   }
 });
+// 手动签到跳转到浏览器。只接受页面路径和简单导航参数，不能把授权回调或不透明片段当作路由公开。
+const navigationParam = /^(?:action|from|lang|locale|mode|page|section|tab|type|view)$/i;
+const credentialValue = /\b(?:sk-|sess-|nap_|AIza|eyJ[\w-]*\.|(?:bearer|basic)[-_/])/i;
+const credentialPath = /\/(?:auth(?:orization)?|(?:access|auth|refresh|id|session)?[-_]?token|(?:api[-_]?)?key|session|password|secret|code)\//i;
+function isCheckinRoute(path, params) {
+  const decoded = decodeURIComponent(path);
+  if (!/^\/(?!\/)[\p{L}\p{N}._~/-]*$/u.test(decoded) || credentialPath.test(decoded) || credentialValue.test(decoded)) return false;
+  for (const [key, value] of params) {
+    if (!navigationParam.test(key) || !/^[\p{L}\p{N}_-]{1,64}$/u.test(value) || credentialValue.test(value)) return false;
+  }
+  return true;
+}
+
+export const externalCheckinUrlSchema = httpUrl.refine(value => {
+  try {
+    const url = new URL(value);
+    if (url.href.length > maxUrlLength || credentialValue.test(url.hostname)) return false;
+    if (!isCheckinRoute(url.pathname, url.searchParams)) return false;
+    if (!url.hash) return true;
+    const route = /^#!?(\/[^?]*)(?:\?(.*))?$/.exec(url.hash);
+    return !!route && isCheckinRoute(route[1], new URLSearchParams(route[2]));
+  } catch {
+    return false;
+  }
+});
 const siteBase = { id, name: text, url: httpUrl, platform: text, status };
 const siteSettings = {
-  useSystemProxy: z.boolean(), externalCheckinUrl: siteUrl.nullable(), checkinPreset: z.string().min(1),
+  useSystemProxy: z.boolean(), externalCheckinUrl: externalCheckinUrlSchema.nullable(), checkinPreset: z.string().min(1),
   customHeadersOverrideRequestHeaders: z.boolean(), preserveOriginalContent: z.boolean(),
   isPinned: z.boolean(), sortOrder: count, globalWeight: z.number().positive(), maxConcurrency: count.max(100000),
   postRefreshProbeEnabled: z.boolean(), postRefreshProbeModel: z.string(),

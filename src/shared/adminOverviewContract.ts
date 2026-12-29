@@ -28,11 +28,28 @@ export const dashboardHistorySchema = z.object({
   })),
   modelAnalysis: z.object({ callRanking: z.array(z.object({ model: z.string(), calls: count, spend: z.number() })) }),
 });
+
+// z.record 会跳过名为 __proto__ 的站点。逐项校验后用无原型对象还原，缺席的站点也不会命中继承属性。
+const siteUsage = z.object({ spend: z.number(), calls: count });
+type UsageBySiteName = Record<string, z.infer<typeof siteUsage>>;
+const usageBySiteName = z.preprocess(
+  (sites: UsageBySiteName) => {
+    if (typeof sites !== 'object' || sites === null || Array.isArray(sites)) return null;
+    const prototype = Object.getPrototypeOf(sites);
+    return prototype === null || prototype === Object.prototype ? Object.entries(sites) : null;
+  },
+  z.array(z.tuple([z.string(), siteUsage])),
+).transform(entries => {
+  const sites: UsageBySiteName = Object.create(null);
+  for (const [name, usage] of entries) sites[name] = usage;
+  return sites;
+});
+
 export const siteStatsSchema = z.object({
   distribution: z.array(z.object({
     siteId: id, siteName: z.string(), platform: text, totalBalance: z.number(), totalSpend: z.number(), accountCount: count,
   })),
-  trend: z.array(z.object({ date: z.string(), sites: z.record(z.string(), z.object({ spend: z.number(), calls: count })) })),
+  trend: z.array(z.object({ date: z.string(), sites: usageBySiteName })),
 });
 
 const sample = z.object({

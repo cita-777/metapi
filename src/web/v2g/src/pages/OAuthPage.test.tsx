@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import { rebuilt } from '@/testing/routeRpc';
 import { api } from '../../../api';
+import { persistAuthSession } from '../../../authSession';
+import { invalidateDomains } from '@/app/domainResources';
+import { inTurn } from '@/components/shared/inTurn';
 import { listUsageLogs } from '@/demo/fixtures/usage';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount } from '../../../../shared/managementResources';
-import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
 import { account, accountBatch, site } from '@/testing/records';
 import OAuthPage from './OAuthPage';
+import * as cards from './management/OAuthCard';
 // 页面按需加载这个抽屉，先加载好，测试不用等。
 import './management/ConnectionEditor';
 
@@ -82,13 +86,16 @@ const batch = (name: string) =>
 const selectionCleared = () =>
   waitFor(() => expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull());
 
+// jsdom 用 setInterval 驱动动画帧，切换假时钟时不能把未执行的帧留给下一例。
+const animationFrames = ['requestAnimationFrame', 'cancelAnimationFrame'] as const;
+
 it('自动刷新只读订阅列表和账号快照，关闭后不再查询', async () => {
   open();
   await wall();
   await chooseOption('自动刷新', '每 5 秒刷新');
   const count = () => server.requests('GET /api/oauth/connections').length;
   const before = count();
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', ...animationFrames] });
   try {
     await chooseOption('自动刷新', '每 10 秒刷新');
     await act(() => vi.advanceTimersByTimeAsync(10_000));
@@ -377,6 +384,175 @@ describe('已有的订阅账号', () => {
     fireEvent.click(within(await screen.findByRole('group', { name: '提供商' })).getByRole('button', { name: /^Claude/ }));
     await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1));
     expect(screen.getByRole('button', { name: /^账号 6/ })).toBeTruthy();
+  });
+});
+
+describe('删除订阅账号', () => {
+  const endpoint = 'DELETE /api/oauth/connections/:id';
+  const sent = () => server.requests(endpoint).map(({ params }) => Number(params.id));
+  const remove = (id: number) => {
+    accounts = accounts.filter((row) => row.id !== id);
+    connections = connections.filter((row) => row.accountId !== id);
+    return new Response(null, { status: 204 });
+  };
+  const limited = (seconds: string, error = '请求过于频繁，请稍后再试') => {
+    const response = reply(429, { error });
+    if (seconds) response.headers.set('Retry-After', seconds);
+    return response;
+  };
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  async function confirmDelete(clock = false) {
+    batch('删除');
+    const dialog = within(await screen.findByRole('dialog', { name: /删除所选/ }));
+    if (clock) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', ...animationFrames] });
+    fireEvent.click(dialog.getByRole('button', { name: '删除' }));
+    if (clock) await advance(0);
+  }
+  async function start(handler: (id: number) => Response, clock = false) {
+    server.on({ [endpoint]: ({ params }: ServedRequest) => handler(Number(params.id)) });
+    open();
+    await wall();
+    pick(accounts[0]!.displayName);
+    batch('全选本页');
+    await confirmDelete(clock);
+  }
+
+  it('第 21 项限流后让出保存队列，等满指定时间，沿用原身份代次并继续后续项', async () => {
+    // 保留整页的真实选择框，省去 22 张卡片各自的菜单、开关和额度展示。
+    vi.spyOn(cards, 'OAuthCard').mockImplementation(({ slot }) => <>{slot.picker}</>);
+    accounts = Array.from({ length: 22 }, (_, i) => subscription(i + 1, `订阅 ${i + 1}`, { identityRevision: i + 2 }));
+    connections = accounts.map(({ id, identityRevision }) => connection(id, { identityRevision }));
+    const ids = accounts.map(({ id }) => id);
+    await start((id) => sent().length === 21 ? limited('60') : remove(id), true);
+    expect(sent()).toEqual(ids.slice(0, 21));
+    expect(screen.getByText(/20\/22.*60 秒后继续/)).toBeTruthy();
+    const saved = vi.fn(async () => {});
+    void inTurn(saved);
+    await advance(59_999);
+    expect(saved).toHaveBeenCalledOnce();
+    expect(sent()).toHaveLength(21);
+    await advance(1);
+    expect(sent()).toEqual([...ids.slice(0, 21), 21, 22]);
+    for (const { params, body } of server.requests(endpoint)) expect(body).toEqual({ expectedIdentityRevision: Number(params.id) + 1 });
+    expect(screen.getByText('订阅账号已删除')).toBeTruthy();
+    expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+  });
+
+  it.each(['停止', '切换会话'])('限流等待期间%s，不再提交当前和后续账号', async (operation) => {
+    accounts.push(subscription(3, '第三个'));
+    connections.push(connection(3));
+    await start((id) => id === 1 ? remove(id) : limited('5'), true);
+    expect(screen.getByRole('button', { name: '停止' })).toBeTruthy();
+    if (operation === '停止') press('停止');
+    else {
+      accounts = [subscription(4, '新会话账号')];
+      connections = [connection(4)];
+      act(() => persistAuthSession(undefined, 'next-test-session'));
+    }
+    await advance(0);
+    // 中止回执触发提示关闭，Toast 在下一帧完成退场。
+    await act(async () => { vi.advanceTimersToNextFrame(); });
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+    expect(screen.queryByText('订阅账号已删除')).toBeNull();
+    if (operation === '停止') {
+      expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
+      expect(screen.queryByText('第一个')).toBeNull();
+      expect(screen.getByRole('checkbox', { name: '选择 第二个', checked: true })).toBeTruthy();
+      expect(screen.getByRole('checkbox', { name: '选择 第三个', checked: true })).toBeTruthy();
+    } else {
+      expect(screen.getByText('新会话账号')).toBeTruthy();
+      expect(screen.queryByRole('toolbar', { name: '批量操作' })).toBeNull();
+    }
+    await advance(60_000);
+    expect(sent()).toEqual([1, 2]);
+    expect(screen.queryByText('订阅账号已删除')).toBeNull();
+  });
+
+  it('等待时刷新到新身份，仍只提交原代次；冲突后不把选择转给新身份', async () => {
+    await start(() => sent().length === 1 ? limited('5') : reply(409, { message: '连接身份已变更' }), true);
+    accounts[0] = subscription(1, '换绑后', { identityRevision: 2 });
+    connections[0] = connection(1, { identityRevision: 2 });
+    act(() => invalidateDomains(['accounts', 'oauth']));
+    await advance(0);
+    expect(screen.getByText('换绑后')).toBeTruthy();
+    await advance(5_000);
+    expect(sent()).toEqual([1, 1]);
+    expect(server.requests(endpoint).map(({ body }) => body)).toEqual([{ expectedIdentityRevision: 1 }, { expectedIdentityRevision: 1 }]);
+    expect(screen.getByRole('checkbox', { name: '选择 换绑后', checked: false })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '选择 第二个', checked: true })).toBeTruthy();
+  });
+
+  it.each([
+    ['', undefined], ['1.5', undefined], ['0', undefined], ['61', undefined], ['1', '上游请求频繁'],
+  ])('无有效写前限流回执时不重发（%s，%s）', async (seconds, error) => {
+    await start(() => limited(seconds, error), true);
+    await advance(120_000);
+    expect(sent()).toEqual([1]);
+    expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
+    expect(screen.getByRole('alert')).toBeTruthy();
+  });
+
+  it('重复限流时停止等待，保留当前和后续账号', async () => {
+    await start(() => limited('1'), true);
+    await advance(10_000);
+    expect(sent()).toEqual([1, 1, 1]);
+    expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
+    expect(screen.getByRole('alert').textContent).toContain('请求过于频繁');
+  });
+
+  const syncFailure = () => reply(500, { code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: '连接已删除，路由重建失败，请单独重建路由' });
+  it.each([
+    [1, '断线', '未能确认操作结果'],
+    [2, '断线', '未能确认操作结果'],
+    [1, '已不存在', '提供方、连接或会话不存在或已过期'],
+    [2, '重建失败', '连接已删除，路由重建失败'],
+  ] as const)('第 %i 项%s，重新核对列表，只保留未提交项', async (lost, failure, reason) => {
+    accounts.push(subscription(3, '第三个'));
+    connections.push(connection(3));
+    await start((id) => {
+      const response = remove(id);
+      if (id !== lost) return response;
+      if (failure === '已不存在') return reply(404, { code: 'OAUTH_NOT_FOUND', message: reason });
+      if (failure === '重建失败') return syncFailure();
+      throw new TypeError('lost');
+    });
+    const alert = await screen.findByRole('alert');
+    expect(screen.queryByText('订阅账号已删除')).toBeNull();
+    for (const route of ['GET /api/accounts', 'GET /api/oauth/connections', 'GET /api/sites']) {
+      expect(server.requests(route)).toHaveLength(2);
+    }
+    expect(alert.textContent).toContain(reason);
+    await waitFor(() => expect(screen.getByRole('toolbar').textContent).toContain(`已选 ${3 - lost}`));
+    expect(screen.queryByRole('button', { name: /^第一个/ })).toBeNull();
+    expect(sent()).toEqual(lost === 1 ? [1] : [1, 2]);
+    await confirmDelete();
+    await selectionCleared();
+    expect(sent()).toEqual([1, 2, 3]);
+  });
+
+  it('卡片单删已经提交但路由重建失败时，刷新列表并说明只需重建路由', async () => {
+    server.on({ [endpoint]: () => {
+      remove(1);
+      return syncFailure();
+    } });
+    open();
+    await wall();
+    await chooseFromMenu('第一个', '删除');
+    await confirmWith('删除连接');
+    expect((await screen.findByRole('alert')).textContent).toContain('连接已删除，路由重建失败');
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^第一个/ })).toBeNull());
+    expect(sent()).toEqual([1]);
+    expect(server.writes()).toHaveLength(1);
+  });
+
+  it.each([
+    [409, '授权正在处理或身份已变更，请重新读取'],
+    [500, '未能确认操作结果'],
+  ] as const)('首项返回 %i 且仍在列表时保留所有选择，不重发也不继续', async (status, reason) => {
+    await start(() => reply(status, { message: status === 409 ? reason : '服务异常' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(reason);
+    expect(sent()).toEqual([1]);
+    expect(screen.getByRole('toolbar').textContent).toContain('已选 2');
   });
 });
 

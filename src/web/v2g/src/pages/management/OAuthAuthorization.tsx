@@ -56,6 +56,8 @@ export function OAuthAuthorization({
   const [terminal, setTerminal] = useState<OAuthSessionInfo | null>(null);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
+  // 提交身份后，代次和授权方式会改变，同一会话的订阅可能从头开始。
+  const preparedSessionId = useRef<string | null>(null);
   const target = identityChange?.accountId ?? rebindAccountId;
   const prepared = !!identityChange;
   const handlers = useRef({ onAuthorized, onReset });
@@ -63,7 +65,6 @@ export function OAuthAuthorization({
   const accept = useRef<(result: OAuthSessionInfo) => void>(() => {});
   useLayoutEffect(() => {
     if (!present || !session) return;
-    let preparedDelivered = false;
     const controller = new AbortController();
     const auth = getAuthSession();
     active.current = controller;
@@ -81,9 +82,10 @@ export function OAuthAuthorization({
     const finish = (result: OAuthSessionInfo) => {
       if (signal.aborted || result.sessionId !== session.sessionId ||
           result.provider !== provider || result.status === "pending") return;
+      const preparedDelivered = preparedSessionId.current === result.sessionId;
       if (result.status === "prepared") {
         if (preparedDelivered || !prepared || !target) return;
-        preparedDelivered = true;
+        preparedSessionId.current = result.sessionId;
         handlers.current.onAuthorized({ accountId: target, sessionId: result.sessionId, prepared: true });
       } else {
         controller.abort();

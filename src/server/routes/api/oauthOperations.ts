@@ -91,7 +91,12 @@ export function bindOauthOperations(bind: typeof bindAdminOperation) {
       ...operation('deleteOAuthConnection'), params: schemas.deleteOAuthConnection.params, body: schemas.deleteOAuthConnection.body,
       responses: { 204: { description: '指定连接已删除', schema: null }, 404: errors[404], 409: errors[409], 422: errors[422] },
     }, ({ params, body }, request) => execute('deleteOAuthConnection', request, async service => {
-      await service.deleteAdminOauthConnection(params.accountId, body);
+      try {
+        await service.deleteAdminOauthConnection(params.accountId, body);
+      } catch (error) {
+        if (!(error instanceof service.OauthDeletionSyncError)) throw error;
+        return { status: 500 as const, body: { code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: error.message } };
+      }
       return { status: 204 as const };
     })),
   ];

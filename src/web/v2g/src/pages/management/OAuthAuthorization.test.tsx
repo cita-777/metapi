@@ -1,7 +1,8 @@
-import { oauthSessionNotFoundMessage } from "../../../../../shared/oauthRecovery.js";
 // @vitest-environment jsdom
+import { useState } from 'react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { oauthSessionNotFoundMessage } from '../../../../../shared/oauthRecovery.js';
 import { deferred } from '../../../../test-utils/deferred';
 import { renderPage, setupPageTests } from '@/testing/page';
 import { api, type OAuthSessionInfo } from '../../../../api';
@@ -118,4 +119,47 @@ it('待确认的授权保留订阅，重复通知只交付一次，过期后撤�
   expect(reset).toHaveBeenCalledOnce();
   expect(screen.queryByText('授权已完成，保存后更换为新的授权')).toBeNull();
   expect(screen.getByRole('alert').textContent).toMatch(/服务重启.*刷新.*核对当前账号和工作区.*身份匹配且连接仍停用/);
+});
+
+it.each([
+  ['success', '授权已完成。'],
+  ['identity_conflict', '连接身份已变更，请重新读取连接'],
+  ['authorization_failed', '授权失败'],
+] as const)('提交身份后重订阅同一会话，处理 %s 快照时不重复交付授权', async (status, message) => {
+  const first = start();
+  const next = start();
+  vi.spyOn(api, 'prepareOAuthIdentity').mockResolvedValue(first);
+  vi.mocked(api.startOAuthRebind).mockResolvedValueOnce(next);
+  const pending = deferred<OAuthSessionInfo>();
+  const watch = vi.spyOn(api, 'watchOAuthSession')
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(status === 'success' ? success(first.sessionId)
+      : { ...metadata, sessionId: first.sessionId, status: 'error', code: status })
+    .mockImplementation(async id => success(id, 5));
+  const authorized = vi.fn();
+  const reset = vi.fn();
+  function Editor() {
+    const [committed, setCommitted] = useState(false);
+    return <>
+      <OAuthAuthorization {...props}
+        identityChange={committed ? undefined : { accountId: 7, siteId: 3, expectedRevision: 1 }}
+        rebindAccountId={committed ? 7 : undefined} expectedIdentityRevision={committed ? 4 : 1}
+        onAuthorized={authorized} onReset={reset} />
+      <button onClick={() => setCommitted(true)}>保存</button>
+    </>;
+  }
+  renderPage(<Editor />);
+  press('开始 OAuth 授权');
+  await screen.findByText('等待授权完成…');
+  act(() => watch.mock.calls[0]![1]!.onPrepared!({ ...metadata, sessionId: first.sessionId, status: 'prepared' }));
+  reset.mockClear();
+  press('保存');
+  await screen.findByText(message);
+  expect(watch.mock.calls.map(([id]) => id)).toEqual([first.sessionId, first.sessionId]);
+  expect(authorized).toHaveBeenCalledExactlyOnceWith({ sessionId: first.sessionId, accountId: 7, prepared: true });
+  expect(reset).toHaveBeenCalledTimes(status === 'success' ? 0 : 1);
+
+  press('重新开始授权');
+  await waitFor(() => expect(authorized).toHaveBeenCalledTimes(2));
+  expect(authorized).toHaveBeenLastCalledWith({ accountId: 7, sessionId: next.sessionId, prepared: false, identityRevision: 5 });
 });

@@ -242,6 +242,7 @@ export function SiteEditor({
   const [saved, setSaved] = useState<{
     id: number;
     signature: string;
+    externalCheckinUrl: string | null;
   } | null>(null);
   // 新建时平台放在高级设置里自动识别，识别不出来才移到站点地址下面。
   const [undetected, setUndetected] = useState(false);
@@ -277,9 +278,12 @@ export function SiteEditor({
     const name = draft.name.trim() || defaultName;
     if (!name) throw new Error("请填写站点名称");
     const { urlAutoFilled: _, externalCheckinUrl, initializationPresetId, platform, ...fields } = draft;
+    // 未回显的旧链接也会读成 null。只在用户修改或清空时提交，避免改名时覆盖原配置。
+    const checkinUrl = externalCheckinUrl.trim() || null;
+    const previousCheckinUrl = saved ? saved.externalCheckinUrl : value?.externalCheckinUrl;
     const payload = {
       ...fields,
-      ...(showCheckinUrl ? { externalCheckinUrl: externalCheckinUrl.trim() || null } : {}),
+      ...(showCheckinUrl && checkinUrl !== previousCheckinUrl ? { externalCheckinUrl: checkinUrl } : {}),
       platform: platform || undefined,
       url,
       name: value && name === ordinarySiteName(value) ? value.name : name,
@@ -324,7 +328,7 @@ export function SiteEditor({
         return explainSiteError(error);
       }
     }
-    setSaved({ id, signature });
+    setSaved({ id, signature, externalCheckinUrl: checkinUrl });
     if (models) {
       // 新站点还没有连接，没有路由要重新生成。
       if (value) await saveSiteDisabledModels(id, models, options, "ordinary");

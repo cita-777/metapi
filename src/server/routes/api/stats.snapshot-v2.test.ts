@@ -2,7 +2,9 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
 import type { FastifyInstance } from "fastify";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { formatUtcSqlDateTime } from "../../services/localTimeService.js";
+import { siteStatsSchema } from "../../../shared/adminOverviewContract.js";
+import { formatLocalDate, formatUtcSqlDateTime } from "../../services/localTimeService.js";
+import { clearSnapshotCache } from "../../services/snapshotCacheService.js";
 
 type DbModule = typeof import("../../db/index.js");
 
@@ -144,5 +146,52 @@ describe("stats snapshot v2 routes", () => {
     expect(sites).toEqual([
       expect.objectContaining({ id: site.id, name: "stats-site" }),
     ]);
+  });
+
+  it("站点名与对象属性同名时，快照、接口和客户端仍保留每天的费用与调用", async () => {
+    const { getSiteStatsSnapshot } = await import("../../services/siteStatsSnapshotService.js");
+    const sites = [
+      ["constructor", 1], ["toString", 2], ["__proto__", 3],
+      ["普通站点", 0.1], ["普通站点", 0.2], ["sk-abcdef", 0.3], ["sk-ghijkl", 0.000001],
+    ] as const;
+    await db.insert(schema.sites).values(sites.map(([name], i) => ({
+      id: i + 1, name, url: `https://site-${i}.invalid`, platform: "new-api",
+    }))).run();
+    await db.insert(schema.accounts).values(sites.map((_, i) => ({
+      id: i + 1, siteId: i + 1, accessToken: "fixture",
+    }))).run();
+    const today = new Date();
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 12);
+    const log = { status: "success", modelRequested: "demo", createdAt: formatUtcSqlDateTime(today) };
+    await db.insert(schema.proxyLogs).values([
+      ...sites.map(([, estimatedCost], i) => ({ ...log, accountId: i + 1, estimatedCost })),
+      { ...log, accountId: 3, estimatedCost: 0.5, createdAt: formatUtcSqlDateTime(yesterday) },
+    ]).run();
+
+    const { payload } = await getSiteStatsSnapshot({ days: 7 });
+    const original = structuredClone(payload.trend);
+    const read = async () => {
+      const response = await app.inject({
+        method: "GET", url: "/api/trpc/dashboard.sites", query: { input: JSON.stringify({ days: 7 }) },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.body).not.toMatch(/sk-abcdef|sk-ghijkl/);
+      return siteStatsSchema.parse(response.json().result.data);
+    };
+    const { distribution, trend } = await read();
+    expect(distribution).toHaveLength(sites.length);
+    expect(distribution.reduce((sum, site) => sum + site.totalSpend, 0)).toBeCloseTo(7.100001, 6);
+    const expected: typeof trend = [
+      { date: formatLocalDate(yesterday), sites: { ["__proto__"]: { spend: 0.5, calls: 1 } } },
+      { date: formatLocalDate(today), sites: {
+        constructor: { spend: 1, calls: 1 }, toString: { spend: 2, calls: 1 }, ["__proto__"]: { spend: 3, calls: 1 },
+        "普通站点": { spend: 0.3, calls: 2 }, "[redacted]": { spend: 0.300001, calls: 2 },
+      } },
+    ];
+    expect(trend).toEqual(expected);
+    expect(trend[0].sites["constructor"]).toBeUndefined();
+    expect(payload.trend).toEqual(original);
+    clearSnapshotCache();
+    expect((await read()).trend).toEqual(trend);
   });
 });

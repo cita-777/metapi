@@ -1,4 +1,5 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { externalCheckinUrlSchema } from '../../shared/adminAccountSchemas.js';
 import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
@@ -24,6 +25,13 @@ export function publicSiteUrl(value: string) {
   return url.username || url.password || url.search || url.hash ? url.origin + url.pathname : value;
 }
 
+// 无法安全公开的旧链接不显示，避免截断后把用户带到另一个页面。
+export function publicCheckinUrl(value: string | null) {
+  if (!value) return null;
+  const result = externalCheckinUrlSchema.safeParse(value);
+  return result.success ? new URL(result.data).href : null;
+}
+
 export function projectManagementSite(site: SiteProjectionInput): ManagementSite {
   const provider = findOauthProviderForSite(site);
   return {
@@ -40,7 +48,7 @@ export function projectManagementSite(site: SiteProjectionInput): ManagementSite
     globalWeight: site.globalWeight ?? 1,
     maxConcurrency: site.maxConcurrency,
     useSystemProxy: site.useSystemProxy === true,
-    externalCheckinUrl: site.externalCheckinUrl ? publicSiteUrl(site.externalCheckinUrl) : null,
+    externalCheckinUrl: publicCheckinUrl(site.externalCheckinUrl),
     checkinPreset: site.checkinPreset,
     checkinDetection: site.checkinDetection,
     customHeadersOverrideRequestHeaders: site.customHeadersOverrideRequestHeaders === true,

@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { Route, Routes } from 'react-router-dom';
+import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { invalidateDomains } from '@/app/domainResources';
 import { listUsageLogs } from '@/demo/fixtures/usage';
 import { settings } from '@/demo/fixtures/settings';
-import { renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
 import type { InsightLog, InsightLogsResponse } from '../../../api';
 import { persistAuthSession } from '../../../authSession';
@@ -218,6 +218,48 @@ describe('使用日志', () => {
     await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '6', to: page(many).snapshot.to }));
     fireEvent.click(screen.getByRole('button', { name: /^失败/ }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ status: 'failed', offset: '0' }));
+    expect(lastQuery()).not.toHaveProperty('maxId');
+  });
+
+  it.each(['未完成', '失败'])('第二页请求%s时返回第一页，列表、计数和导出仍沿用原快照', async (state) => {
+    const pending = deferred<InsightLogsResponse | Response>();
+    const first = page([log({ id: 51, modelRequested: 'first-model' })], { totalCount: 51, successCount: 51 });
+    let latest = first;
+    serve(query => {
+      if (query.get('offset') === '50') return pending.promise;
+      return query.has('maxId') ? first : latest;
+    });
+    serveExport(first.total);
+    renderPage(<><Link to="/logs">日志首页</Link><LogsPage /></>, { path: '/logs' });
+    await list();
+    await chooseOption('自动刷新', '不自动刷新');
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    const snapshot = { maxId: '51', to: first.snapshot.to };
+    await waitFor(() => expect(lastQuery()).toMatchObject({ ...snapshot, offset: '50' }));
+    latest = page([log({ id: 52, modelRequested: 'new-model' })], { totalCount: 52, successCount: 52 });
+    if (state === '失败') {
+      await act(async () => pending.resolve(reply(503)));
+      await screen.findByRole('alert');
+      // 读取失败时列表和分页栏都收起，从导航回到日志首页。
+      fireEvent.click(screen.getByRole('link', { name: '日志首页' }));
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+    }
+    const download = await screen.findByRole('button', { name: '导出当前结果' });
+    expect(lastQuery()).toMatchObject({ ...snapshot, offset: '0' });
+    if (state === '未完成') {
+      await act(async () => pending.resolve(page([log({ modelRequested: 'late-model' })])));
+    }
+    expect(screen.getByRole('listitem').textContent).toContain('first-model');
+    expect(screen.getByRole('button', { name: /^成功/ }).textContent).toContain('51');
+    fireEvent.click(download);
+    expect(await screen.findByText('已导出 51 条日志')).toBeTruthy();
+    expect(server.requests('POST /api/trpc/usage.export')[0]!.body).toMatchObject({ maxId: 51, to: first.snapshot.to });
+    expect(server.requests(LIST)).toHaveLength(3);
+
+    act(() => invalidateDomains(['usage']));
+    expect(await screen.findByText('new-model')).toBeTruthy();
+    expect(lastQuery()).not.toHaveProperty('to');
     expect(lastQuery()).not.toHaveProperty('maxId');
   });
 
@@ -493,17 +535,21 @@ describe('使用日志', () => {
     expect(within(drawer).getByText('在操练场重试').closest('a')?.getAttribute('href')).toBe('/playground?model=a%2Fb&fromLog=2');
   });
 
-  it('导出使用当前的筛选条件', async () => {
-    serve(page(many));
+  function serveExport(count: number) {
     server.on({
       'POST /api/trpc/usage.export': ({ body: { to, maxId, timezone } }: { body: InsightLogsResponse['snapshot'] }) =>
         new Response('id\n1', { headers: {
-          'content-type': 'text/csv', 'x-export-count': '6', 'x-export-limit': '10000', 'x-export-maximum-id': String(maxId),
+          'content-type': 'text/csv', 'x-export-count': String(count), 'x-export-limit': '10000', 'x-export-maximum-id': String(maxId),
           'x-export-from': '2026-12-01T00:00:00Z', 'x-export-to': to, 'x-export-timezone': timezone, 'x-export-currency': 'USD',
         } }),
     });
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} }));
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  }
+
+  it('导出使用当前的筛选条件', async () => {
+    serve(page(many));
+    serveExport(many.length);
     renderPage(<LogsPage />, { path: '/logs?keyId=1' });
     await screen.findAllByRole('listitem');
     fireEvent.click(screen.getByRole('button', { name: '导出当前结果' }));

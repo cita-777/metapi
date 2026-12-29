@@ -156,8 +156,8 @@
     "targetHash": "33a227ac1d5f404b132a622779e22ed7768f0b8c745f378cb7ea51db1ef71913"
   },
   "docs/management-api.md": {
-    "sourceHash": "1b5b092a652fd7efebb86cddcaec09f9f4537a61d533e50198a9894540c37bac",
-    "targetHash": "45f57936fb8398ce117417399c0bb9bf985ffe9f0c10a9f35e2a9e86cc6decd4"
+    "sourceHash": "689d388d754dec0b3336f12c935af9f03a83e6734f0258753a1079486e090ec9",
+    "targetHash": "8b3bb2adad250f9b20778ae195da98e9e5bf5d785448a529fa57f95dae44ee79"
   },
   "docs/oauth.md": {
     "sourceHash": "d9172a85786912fc44aca380eff751897930c519dc376eb9c0612522a6716fc2",

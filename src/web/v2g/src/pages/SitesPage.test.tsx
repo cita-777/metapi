@@ -1018,12 +1018,26 @@ describe('连接的更多操作', () => {
 });
 
 describe('站点的更多操作', () => {
+  it.each([null, 'https://panel.example/#/checkin'])('只改站点名称时不回写签到地址（读到 %s）', async (externalCheckinUrl) => {
+    server.on({
+      'GET /api/checkin-presets': [],
+      'GET /api/trpc/sites.disabledModels': { siteId: 1, models: [] },
+      'PATCH /api/sites/:id': { status: 'active', id: 1 },
+    });
+    open('/sites?edit=1', { sites: [site({ id: 1, externalCheckinUrl })] });
+    const editor = within(await screen.findByRole('dialog', { name: '编辑站点' }));
+    fireEvent.change(editor.getByLabelText('站点名称'), { target: { value: '更名' } });
+    fireEvent.click(editor.getByRole('button', { name: '保存更改' }));
+    await waitFor(() => expect(server.requests('PATCH /api/sites/:id')).toHaveLength(1));
+    expect(server.requests('PATCH /api/sites/:id')[0].body).not.toHaveProperty('externalCheckinUrl');
+  });
+
   it('置顶、打开网页和签到页', async () => {
     const openWindow = vi.fn();
     vi.stubGlobal('open', openWindow);
     server.on({ 'PATCH /api/sites/:id': { status: 'active', id: 1 } });
     open('/sites', {
-      sites: [site({ id: 1, name: '晨星', externalCheckinUrl: 'https://checkin.example.test/' })],
+      sites: [site({ id: 1, name: '晨星', externalCheckinUrl: 'https://panel.example/#/checkin' })],
     });
     await wall();
     await chooseFromMenu('晨星', '置顶');
@@ -1031,7 +1045,7 @@ describe('站点的更多操作', () => {
     expect(server.requests('PATCH /api/sites/:id')[0]?.body).toEqual({ scope: 'ordinary', isPinned: true });
     await chooseFromMenu('晨星', '打开站点网页');
     await chooseFromMenu('晨星', '打开签到页');
-    expect(openWindow.mock.calls.map(([url]) => url)).toEqual(['https://site-1.example.test', 'https://checkin.example.test/']);
+    expect(openWindow.mock.calls.map(([url]) => url)).toEqual(['https://site-1.example.test', 'https://panel.example/#/checkin']);
   });
 
   const testModels = async (dock = false) => {

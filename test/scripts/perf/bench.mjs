@@ -122,13 +122,19 @@ export async function measureBase(base, options) {
   return result;
 }
 
+function baselineMeasurement(baseline, key) {
+  if (!baseline || Object.hasOwn(baseline, key)) return baseline?.[key];
+  const dashboard = /^GET \/api\/trpc\/dashboard\.summary c=([1-9]\d*)$/.exec(key);
+  return dashboard ? baseline[`GET /api/stats/dashboard c=${dashboard[1]}`] : undefined;
+}
+
 export function compareResults(current, baseline) {
   const lines = [];
   let flagged = 0;
   for (const [key, value] of Object.entries(current)) {
     let line = `${key}: p50=${value.p50.toFixed(2)}ms p95=${value.p95.toFixed(2)}ms`;
-    const base = baseline?.[key];
     if (baseline !== null) {
+      const base = baselineMeasurement(baseline, key);
       for (const metric of ['p50', 'p95']) {
         if (!Number.isFinite(base?.[metric]) || base[metric] <= 0) {
           throw new Error(`baseline is missing a positive ${metric} measurement for ${key}`);

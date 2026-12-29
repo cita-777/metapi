@@ -104,6 +104,38 @@ it('仪表盘按接入范围返回实际聚合，模型凭据不会出现在样�
   }
 });
 
+it('站点趋势按天合并脱敏后同名的消费和调用，重复读取同一快照不会多计', async () => {
+  const snapshots = await import('../services/siteStatsSnapshotService.js');
+  vi.spyOn(snapshots, 'getSiteStatsSnapshot').mockResolvedValue({
+    cacheStatus: 'hit', generatedAt: '2026-11-03T00:00:00Z',
+    payload: {
+      distribution: [], sites: [],
+      trend: [
+        { date: '2026-11-01', sites: {
+          'sk-abcdef': { spend: 0.3, calls: 2 },
+          'sk-ghijkl': { spend: 0.000001, calls: 3 },
+          '普通站点': { spend: 1.25, calls: 4 },
+        } },
+        { date: '2026-11-02', sites: { 'sk-abcdef': { spend: 0.2, calls: 1 } } },
+      ],
+    },
+  });
+  const read = () => app.inject({
+    method: 'GET', url: '/api/trpc/dashboard.sites', headers, query: { input: JSON.stringify({ days: 2 }) },
+  });
+  const response = await read();
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.body).not.toMatch(/sk-abcdef|sk-ghijkl/);
+  expect(response.json().result.data.trend).toEqual([
+    { date: '2026-11-01', sites: {
+      '[redacted]': { spend: 0.300001, calls: 5 },
+      '普通站点': { spend: 1.25, calls: 4 },
+    } },
+    { date: '2026-11-02', sites: { '[redacted]': { spend: 0.2, calls: 1 } } },
+  ]);
+  expect((await read()).json().result.data).toEqual(response.json().result.data);
+});
+
 it('拒绝旧投影、越界及无效输入，错误不回显文本', async () => {
   for (const input of [{ view: 'query' }, { summaryScope: 'filtered' }, { export: true }, { limit: 101 }, { timezone: 'bad' }]) {
     const response = await invoke('usage.page', { ...input, search: 'secret-input' });

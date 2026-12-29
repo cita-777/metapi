@@ -203,7 +203,8 @@ export async function withApiResponse<T>(
   candidateToken?: string,
 ): Promise<T> {
   const context = await openResponse(url, options, candidateToken);
-  const response = bindResponseBody(context);
+  // 浏览器可能为 204 提供空流，但 Response 构造器不接受带流的 204。直接在 run 内消费，仍受会话和超时保护。
+  const response = context.response.status === 204 ? context.response : bindResponseBody(context);
   try {
     return await context.run(() => consume(response));
   } finally {

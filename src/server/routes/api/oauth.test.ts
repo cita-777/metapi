@@ -1807,6 +1807,34 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     expect(accounts).toEqual([]);
   });
 
+  it('第 21 次删除在写入前限流，窗口结束后才删除；路由重建失败单独说明', async () => {
+    const { account } = await seedActiveCodexConnection();
+    const remove = (expectedIdentityRevision: number) => app.inject({
+      method: 'DELETE', url: `/api/oauth/connections/${account.id}`, payload: { expectedIdentityRevision },
+    });
+    const routes = await import('../../services/routeRefreshWorkflow.js');
+    const rebuild = vi.spyOn(routes, 'rebuildRoutesOnly').mockRejectedValueOnce(new Error('private details'));
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (let i = 0; i < 20; i++) expect((await remove(2)).statusCode).toBe(409);
+      const blocked = await remove(1);
+      expect(blocked.statusCode).toBe(429);
+      expect(blocked.headers['retry-after']).toBe('60');
+      expect(blocked.json()).toEqual({ error: '请求过于频繁，请稍后再试' });
+      expect(await db.select().from(schema.accounts).get()).toMatchObject({ id: account.id });
+      expect(rebuild).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(60_000);
+      const result = await remove(1);
+      expect(await db.select().from(schema.accounts).all()).toEqual([]);
+      expect(rebuild).toHaveBeenCalledOnce();
+      expect(result.statusCode).toBe(500);
+      expect(result.json()).toEqual({ code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: '连接已删除，路由重建失败，请单独重建路由' });
+    } finally {
+      vi.useRealTimers();
+      rebuild.mockRestore();
+    }
+  });
+
   it('refreshes oauth quota snapshots and marks unsupported providers explicitly', async () => {
     const codexSite = await db.insert(schema.sites).values({
       name: 'ChatGPT Codex OAuth',

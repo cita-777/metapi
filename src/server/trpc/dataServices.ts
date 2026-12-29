@@ -6,6 +6,7 @@ import { startBackgroundTask } from '../services/backgroundTaskService.js';
 import { readDashboardResourceSummary, readResourceCounts } from '../services/dashboardResourceSummary.js';
 import { getDashboardInsightsSnapshot, getDashboardSummarySnapshot } from '../services/dashboardSnapshotService.js';
 import { getSiteStatsSnapshot } from '../services/siteStatsSnapshotService.js';
+import { toRoundedMicroNumber } from '../services/statsShared.js';
 import { readRoutingInsights } from '../services/routingInsightsService.js';
 import { readModelTokenCandidates } from '../services/modelTokenCandidates.js';
 import { getKnownModelsMarketplace } from '../services/knownModelsMarketplaceService.js';
@@ -49,9 +50,18 @@ export function createAdminDataServices(
         distribution: distribution.map(site => ({
           ...site, siteName: sanitizeDisplayText(site.siteName), platform: sanitizeDisplayText(site.platform),
         })),
-        trend: trend.map(day => ({
-          date: day.date, sites: Object.fromEntries(Object.entries(day.sites).map(([name, row]) => [sanitizeDisplayText(name), row])),
-        })),
+        trend: trend.map(({ date, sites }) => {
+          const byName = new Map<string, typeof sites[string]>();
+          for (const [name, row] of Object.entries(sites)) {
+            const displayName = sanitizeDisplayText(name);
+            const previous = byName.get(displayName);
+            byName.set(displayName, previous ? {
+              spend: toRoundedMicroNumber(previous.spend + row.spend),
+              calls: previous.calls + row.calls,
+            } : row);
+          }
+          return { date, sites: Object.fromEntries(byName) };
+        }),
       };
     },
     counts: readResourceCounts,

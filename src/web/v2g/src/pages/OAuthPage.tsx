@@ -28,7 +28,7 @@ import { OAuthCard } from './management/OAuthCard';
 import { OAuthImport, OAuthRouteUnitEditor, type EditableRouteUnit } from './management/OAuthTools';
 import { ResourceFeedback } from './management/ResourceFeedback';
 import { editConnectionPath } from './management/siteSetup';
-import { runPicked, useAccounts, useSites, type ManagementAccount } from './management/resourceQueries';
+import { useAccounts, useSites, type ManagementAccount } from './management/resourceQueries';
 import { useConnectionActions } from './management/useConnectionActions';
 import { CONNECTION_DOMAINS, useConnectionSwitches } from './management/useConnectionSwitches';
 import { useEditorParams } from './management/useEditorParams';
@@ -127,7 +127,8 @@ export default function OAuthPage() {
         (provider === null || account.oauthProvider === provider) &&
         (site === null || String(account.siteId) === site),
     )
-    .map((account) => ({ id: String(account.id), account }));
+    // 回读时同一个 ID 可能已换绑。旧选择只属于当时勾选的身份。
+    .map((account) => ({ id: `${account.id}:${account.identityRevision}`, account }));
   const filtered = provider !== null || site !== null;
   const searchable = useSearchable(accounts.length, filtered);
   const facet = (
@@ -168,8 +169,11 @@ export default function OAuthPage() {
     ];
   };
 
-  const batch = (ids: string[], drop: (ids: readonly string[]) => void) => {
-    const selected = accounts.filter(({ id }) => ids.includes(String(id)));
+  const batch = (ids: string[], dropRows: (ids: readonly string[]) => void) => {
+    const picked = rows.filter(({ id }) => ids.includes(id));
+    const selected = picked.map(({ account }) => account);
+    const drop = (done: readonly string[]) =>
+      dropRows(picked.filter(({ account }) => done.includes(String(account.id))).map(({ id }) => id));
     const item = (label: string, onClick: () => void, disabled = false) => (
       <Button size="xs" variant="ghost" disabled={disabled} onClick={onClick}>
         {label}
@@ -189,21 +193,7 @@ export default function OAuthPage() {
           title={`删除所选的 ${ids.length} 个订阅账号？`}
           description="它们的路由通道会一起移除，历史日志保留。删除后不能恢复。"
           confirmLabel="删除"
-          onConfirm={() => {
-            void runPicked(action, selected, {
-              nameOf: ({ displayName }) => displayName,
-              atOnce: 1,
-              request: async ([id], options) => {
-                const account = selected.find(item => item.id === id);
-                if (!account) throw new Error('连接身份已变更');
-                await api.deleteOAuthConnection(id, account.identityRevision, options);
-                return { successIds: [id] };
-              },
-              domains: CONNECTION_DOMAINS,
-              message: '订阅账号已删除',
-              drop,
-            });
-          }}
+          onConfirm={() => void ops.removeSubscriptions(selected, drop)}
         >
           删除
         </ConfirmButton>
@@ -343,7 +333,7 @@ export default function OAuthPage() {
           ],
         }}
         batch={batch}
-        openId={editor.target?.id}
+        openId={rows.find(({ account }) => account.id === editor.target?.id)?.id}
         tile={({ account }, slot) => (
           <OAuthCard
             account={account}

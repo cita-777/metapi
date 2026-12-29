@@ -188,7 +188,8 @@ Successful creation returns `201`. Use the returned `id` to read the site or add
 
 The following optional settings apply to both creation and ordinary updates.
 
-- `apiEndpoints` applies to API traffic only. Check-ins use the primary URL with its path prefix. Set `checkinPreset` to `auto` (default), `none`, or a supported preset ID. Use `externalCheckinUrl` for a manual check-in page.
+- `apiEndpoints` applies to API traffic only. Check-ins use the primary URL with its path prefix. Set `checkinPreset` to `auto` (default), `none`, or a supported preset ID.
+- Use `externalCheckinUrl` for an HTTP(S) check-in page, including `#/` and `#!/` routes. Exclude user information and credentials. Page and route queries accept only `action`, `from`, `lang`, `locale`, `mode`, `page`, `section`, `tab`, `type`, and `view`. Values must contain 1–64 letters, digits, `-`, or `_`. Older links that fail validation appear as `null`. Omit this field when editing other settings. Sending `null` clears the stored URL.
 - Send `customHeaders` as a JSON object with string keys and values. Remove the extra string encoding in old scripts. `proxyUrl` supports HTTP(S) and SOCKS proxies. Send `null` to clear either setting. Keep credentials in the designated body fields.
 - Use `useSystemProxy` for the system proxy and `preserveOriginalContent` to [preserve original content for matching protocols](./upstream-integration.md#同协议时保留原始内容). `isPinned`, `sortOrder`, `globalWeight` and `maxConcurrency` control pinning, display order, weight and maximum concurrency.
 
@@ -333,6 +334,8 @@ Use an admin bearer token for these seven operations. The provider callback page
 | `GET /api/oauth/connections` | Filter by `siteId` or `accountId` before counting and paging. Use `limit` with `offset` or `beforeId`. Compare `accountStatus`, `site.status` and overall `status`. |
 | `POST /api/oauth/connections/{accountId}/sessions` | Send `expectedIdentityRevision` and any proxy changes. HTTP 201 starts authorization for the same identity and preserves a disabled account. Omit `proxyUrl` to keep the proxy or set it to `null` to clear it. |
 | `DELETE /api/oauth/connections/{accountId}` | Send `expectedIdentityRevision` in the JSON body after verifying the account. HTTP 204 has an empty body. |
+
+HTTP 500 with `code` set to `OAUTH_DELETED_ROUTE_REBUILD_FAILED` means the connection was deleted. Rebuild routes separately on the “Routes” page in the admin UI. After a timeout, disconnect, or other uncertain outcome, first check `GET /api/oauth/connections?accountId={accountId}`. Retry `DELETE` only if Metapi rate-limited the request before the write (HTTP 429, body `{"error":"请求过于频繁，请稍后再试"}`, and a `Retry-After` header containing an integer from 1 to 60). Wait that many seconds and reuse the original `expectedIdentityRevision`.
 
 For example, start a disabled connection and check the result after opening the returned link in your browser. Substitute the returned UUID for `SESSION_ID`.
 

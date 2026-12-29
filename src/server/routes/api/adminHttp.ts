@@ -20,7 +20,7 @@ type Result<Op extends AdminHttpOperation> = {
       ? { body: z.input<Op['responses'][Status]['schema']> }
       : { body?: never }
   );
-}[keyof Op['responses'] & number] | { status: 429; body: { error: string }; retryAfter: number } | { status: 400; body: { code: string; message: string } };
+}[keyof Op['responses'] & number] | { status: 429; body: { error: string }; retryAfter: number } | { status: 400 | 500; body: { code: string; message: string } };
 
 const wireScalar = {
   integer: z.string().regex(/^-?(?:0|[1-9]\d*)$/).transform(Number).pipe(z.int()),
