@@ -423,7 +423,7 @@ jobs:
           });
           NODE
 
-          port="$(node -e "import('get-port').then(async ({default: getPort}) => console.log(await getPort()))")"
+          port="$(node scripts/dev/loopback-endpoint.mjs)"
           version="$(node -p "require('./package.json').version")"
           UPDATE_CENTER_RUNTIME_DIR="$smoke_root/runtime" \
           UPDATE_CENTER_RUNTIME_PERSISTENT=true \
