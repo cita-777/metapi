@@ -4,11 +4,12 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { invalidateDomains } from '@/app/domainResources';
+import { toast } from '@/components/ui/toast';
 import { listUsageLogs } from '@/demo/fixtures/usage';
 import { settings } from '@/demo/fixtures/settings';
 import { chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
-import type { InsightLog, InsightLogsResponse } from '../../../api';
+import { api, type InsightLog, type InsightLogsResponse } from '../../../api';
 import { persistAuthSession } from '../../../authSession';
 import { deferred } from '../../../test-utils/deferred';
 import LogsPage from './LogsPage';
@@ -591,7 +592,7 @@ describe('使用日志', () => {
         } }),
     });
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} }));
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    return vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   }
 
   it('导出使用当前的筛选条件', async () => {
@@ -606,21 +607,57 @@ describe('使用日志', () => {
     });
   });
 
-  it('取消正在等待的导出不会重复请求或保存迟到的文件', async () => {
+  it('取消未返回的导出请求后立即恢复导出按钮，不重复请求或报错', async () => {
     serve(page(many));
     const pending = deferred<Response>();
     server.on({ 'POST /api/trpc/usage.export': () => pending.promise });
-    const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const error = vi.spyOn(toast, 'error');
     renderPage(<LogsPage />);
     await screen.findAllByRole('listitem');
     fireEvent.click(screen.getByRole('button', { name: '导出当前结果' }));
     await waitFor(() => expect(server.requests('POST /api/trpc/usage.export')).toHaveLength(1));
     fireEvent.click(screen.getByRole('button', { name: '取消导出' }));
     await screen.findByRole('button', { name: '导出当前结果' });
-    await act(async () => { pending.resolve(new Response('id\n1')); });
+    await act(async () => pending.resolve(reply(503)));
+    expect(server.requests('POST /api/trpc/usage.export')).toHaveLength(1);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it.each(['正在加载', '加载失败'])('第二页%s时仍能取消导出，迟到的有效文件不会下载或触发提示', async (state) => {
+    const first = page([log({ id: 51 })], { totalCount: 51, successCount: 51 });
+    const next = deferred<Response>();
+    serve(query => query.get('offset') === '50' ? next.promise : first);
+    const save = serveExport(first.total);
+    const error = vi.spyOn(toast, 'error');
+    // 传输层已校验完 CSV，只延迟把结果交给页面，确保取消后仍会收到有效文件。
+    const ready = deferred<void>();
+    const deliver = deferred<void>();
+    const exportLogs = api.exportInsightLogs;
+    const request = vi.spyOn(api, 'exportInsightLogs').mockImplementationOnce(async (...args) => {
+      const file = await exportLogs(...args);
+      ready.resolve();
+      await deliver.promise;
+      return file;
+    });
+    renderPage(<LogsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '导出当前结果' }));
+    await ready.promise;
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '51', to: first.snapshot.to }));
+    if (state === '加载失败') {
+      await act(async () => next.resolve(reply(503)));
+      await screen.findByRole('alert');
+    }
+    const signal = request.mock.calls[0]![1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '取消导出' }));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => deliver.resolve());
+    expect(screen.queryByRole('button', { name: /导出/ })).toBeNull();
     expect(server.requests('POST /api/trpc/usage.export')).toHaveLength(1);
     expect(save).not.toHaveBeenCalled();
-    expect(screen.queryByText('导出失败')).toBeNull();
+    expect(screen.queryByText(/已导出/)).toBeNull();
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('正在记录调试时可以打开记录并停止', async () => {
