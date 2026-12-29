@@ -91,10 +91,6 @@ vi.mock('../../db/index.js', () => ({
       sortOrder: {},
     },
   },
-  hasProxyLogBillingDetailsColumn: async () => false,
-  hasProxyLogClientColumns: async () => false,
-  hasProxyLogDownstreamApiKeyIdColumn: async () => false,
-  hasProxyLogStreamTimingColumns: async () => false,
 }));
 
 describe('downstream client context route logging', () => {

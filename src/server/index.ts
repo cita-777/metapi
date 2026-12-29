@@ -64,13 +64,7 @@ import { normalizeLogCleanupRetentionDays } from './shared/logCleanupRetentionDa
 import {
   closeDbConnections,
   db,
-  ensureProxyFileCompatibilityColumns,
-  ensureProxyLogClientColumns,
-  ensureProxyLogDownstreamApiKeyIdColumn,
-  ensureProxyLogBillingDetailsColumn,
-  ensureProxyLogStreamTimingColumns,
-  ensureRouteGroupingCompatibilityColumns,
-  ensureSiteCompatibilityColumns,
+  ensureSqliteCompatibility,
   runtimeDbDialect,
   schema,
   switchRuntimeDatabase,
@@ -162,15 +156,10 @@ await ensureRuntimeDatabaseReady({
       }
       throw new Error('无法切换到已配置的运行数据库，已停止升级', { cause: error });
     }
+  } else {
+    await ensureSqliteCompatibility();
   }
 
-  await ensureSiteCompatibilityColumns();
-  await ensureRouteGroupingCompatibilityColumns();
-  await ensureProxyFileCompatibilityColumns();
-  await ensureProxyLogStreamTimingColumns();
-  await ensureProxyLogClientColumns();
-  await ensureProxyLogDownstreamApiKeyIdColumn();
-  await ensureProxyLogBillingDetailsColumn();
   await removeRetiredUpstreams();
   await migrateSitePlatformAliases();
 }

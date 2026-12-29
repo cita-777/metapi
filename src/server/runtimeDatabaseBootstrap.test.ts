@@ -1,28 +1,24 @@
 import { prepareUpdateCenterDatabaseAttempt } from './services/updateCenterDatabaseCompatibility.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { runSqliteMigrations } from './db/migrate.js';
-import {
-  __runtimeDatabaseBootstrapTestUtils,
-  ensureRuntimeDatabaseReady,
-  runSqliteRuntimeMigrations,
-} from './runtimeDatabaseBootstrap.js';
+import { runSqliteMigrations } from './db/sqliteMigrations.js';
+import { ensureRuntimeDatabaseReady } from './runtimeDatabaseBootstrap.js';
 
 vi.mock('./services/updateCenterDatabaseCompatibility.js', () => ({ prepareUpdateCenterDatabaseAttempt: vi.fn(async () => {}) }));
 
-vi.mock('./db/migrate.js', () => ({
+vi.mock('./db/sqliteMigrations.js', () => ({
   runSqliteMigrations: vi.fn(),
 }));
 
 describe('runtimeDatabaseBootstrap', () => {
   beforeEach(() => {
-    __runtimeDatabaseBootstrapTestUtils.resetSqliteMigrationsBootstrapped();
     vi.clearAllMocks();
   });
 
-  it('runs sqlite migrations on the first runtime bootstrap call', async () => {
-    await runSqliteRuntimeMigrations();
-
+  it('每次加载 SQLite 运行库只调用一次迁移', async () => {
+    await ensureRuntimeDatabaseReady({ dialect: 'sqlite' });
     expect(runSqliteMigrations).toHaveBeenCalledTimes(1);
+    await ensureRuntimeDatabaseReady({ dialect: 'sqlite' });
+    expect(runSqliteMigrations).toHaveBeenCalledTimes(2);
   });
 
   it('runs sqlite runtime migrations when dialect is sqlite', async () => {
