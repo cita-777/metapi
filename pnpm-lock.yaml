@@ -143,6 +143,9 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       '@types/react':
         specifier: ^19.3.4
         version: 19.3.4
@@ -152,9 +155,6 @@ importers:
       '@types/react-test-renderer':
         specifier: ^19.3.1
         version: 19.3.1
-      '@types/ws':
-        specifier: ^8.18.2
-        version: 8.18.2
       '@visx/curve':
         specifier: ^4.0.0
         version: 4.0.0
