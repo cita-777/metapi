@@ -54,15 +54,16 @@ export async function videosProxyRoute(app: FastifyInstance) {
     }
 
     const method = request.method === 'DELETE' ? 'DELETE' : 'GET';
-    let upstream;
+    let result;
     try {
-      ({ upstream } = await requestMappedVideoTaskUpstream(mapping, method));
+      result = await requestMappedVideoTaskUpstream(mapping, method);
     } catch (error) {
       if (error instanceof SiteApiEndpointRequestError) {
         return sendVideoTaskEndpointFailure(reply, error);
       }
       throw error;
     }
+    const { upstream, errorText } = result;
     if (method === 'DELETE') {
       if (upstream.ok) {
         await upstream.body?.cancel().catch(() => undefined);
@@ -70,13 +71,12 @@ export async function videosProxyRoute(app: FastifyInstance) {
         return reply.code(upstream.status).send();
       }
 
-      const text = await readRuntimeResponseText(upstream, { strict: true });
       return reply.code(upstream.status).send({
-        error: { message: text || 'Upstream delete failed', type: 'upstream_error' },
+        error: { message: errorText || 'Upstream delete failed', type: 'upstream_error' },
       });
     }
 
-    const text = await readRuntimeResponseText(upstream, { strict: true });
+    const text = errorText ?? await readRuntimeResponseText(upstream, { strict: true });
     const data = asRecord(parseJsonSafe(text));
     if (!data) {
       return reply.code(upstream.status).type(upstream.headers.get('content-type') || 'application/json').send(text);

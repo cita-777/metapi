@@ -4,20 +4,20 @@ import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
 import { resolveProxyVideoTaskSite, saveProxyVideoTask, type ProxyVideoTaskRecord } from '../../services/proxyVideoTaskStore.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { withSiteProxyRequestInit } from '../../services/siteProxy.js';
-import { readRuntimeResponseText, type RuntimeResponse } from '../executors/types.js';
+import type { RuntimeResponse } from '../executors/types.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
-import type { DirectAttempt } from './sharedSurface.js';
+import { readDirectError, type DirectAttempt } from './sharedSurface.js';
 
 // 创建和删除都可能已在上游生效。没有明确回执时，地址池和通道都不能重发。
-export async function fetchVideoMutation(url: string, init: RequestInit) {
+export async function fetchVideoMutation(url: string, init: RequestInit, tokenValue: string) {
   let upstream;
   try {
-    upstream = await fetch(url, init);
+    upstream = await fetch(url, { ...init, redirect: 'error' });
   } catch (cause) {
     throw new SiteApiEndpointRequestError('network failure', { addressIndependent: true, cause });
   }
   if (upstream.status === 408 || upstream.status >= 500) {
-    const text = await readRuntimeResponseText(upstream, { strict: true }).catch(() => '');
+    const text = await readDirectError(upstream, tokenValue);
     throw new SiteApiEndpointRequestError(text || `HTTP ${upstream.status}`, {
       status: upstream.status, rawErrText: text, addressIndependent: true,
     });
@@ -60,18 +60,16 @@ export async function requestMappedVideoTaskUpstream(
         Authorization: `Bearer ${mapping.tokenValue}`,
       },
     });
-    const upstream = method === 'DELETE' ? await fetchVideoMutation(targetUrl, init) : await fetch(targetUrl, init);
-    if (!upstream.ok) {
-      const errorText = await readRuntimeResponseText(upstream.clone(), { strict: true }).catch(() => '');
-      if (shouldRetryProxyRequest(upstream.status, errorText || `HTTP ${upstream.status}`)) {
-        await upstream.body?.cancel().catch(() => undefined);
-        throw new SiteApiEndpointRequestError(errorText || `HTTP ${upstream.status}`, {
-          status: upstream.status,
-          rawErrText: errorText || null,
-        });
-      }
+    const upstream = method === 'DELETE'
+      ? await fetchVideoMutation(targetUrl, init, mapping.tokenValue)
+      : await fetch(targetUrl, init);
+    if (upstream.ok) return { upstream };
+    const errorText = await readDirectError(upstream, mapping.tokenValue);
+    const message = errorText || `HTTP ${upstream.status}`;
+    if (shouldRetryProxyRequest(upstream.status, message)) {
+      throw new SiteApiEndpointRequestError(message, { status: upstream.status, rawErrText: errorText });
     }
-    return { upstream };
+    return { upstream, errorText };
   };
 
   const site = await resolveProxyVideoTaskSite(mapping.accountId);

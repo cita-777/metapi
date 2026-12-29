@@ -24,7 +24,7 @@ import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { forwardCompletionsStream } from './completionsStream.js';
 import { fetchVideoMutation, mapVideoTask } from './videoTasks.js';
-import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog, type DirectAttempt } from './sharedSurface.js';
+import { readDirectError, recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog, type DirectAttempt } from './sharedSurface.js';
 
 type DirectRequest = {
   requestStartedAtMs: number;
@@ -60,14 +60,14 @@ function postDirect(input: DirectRequest, attempt: DirectAttempt) {
     const init = withSiteRecordProxyRequestInit(selected.site, { method: 'POST', headers, body }, proxy);
     const video = input.surface === 'videos';
     const upstream = video
-      ? await fetchVideoMutation(url, init)
+      ? await fetchVideoMutation(url, init, selected.tokenValue)
       : await fetchWithObservedFirstByte(signal => dispatchTrace.fetch(downstreamPath, url, { ...init, signal }), {
         firstByteTimeoutMs: config.proxyFirstByteTimeoutSec * 1000,
       });
     const meta = getObservedResponseMeta(upstream);
     const firstByteLatencyMs = meta?.firstByteLatencyMs ?? null;
     if (!upstream.ok) {
-      const text = await readRuntimeResponseText(upstream, { strict: true }).catch(() => '');
+      const text = await readDirectError(upstream, selected.tokenValue);
       throw new SiteApiEndpointRequestError(text || 'unknown error', {
         status: upstream.status, rawErrText: text, firstByteLatencyMs,
         attemptTimedOut: meta?.timedOutBeforeFirstByte,

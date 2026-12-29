@@ -227,6 +227,54 @@ describe('/v1/videos routes', () => {
     expect(saveProxyVideoTaskMock).toHaveBeenCalledTimes(reason === '映射保存失败' ? 1 : 0);
   });
 
+  it.each(['POST', 'DELETE'] as const)('视频 %s 不跟随会重放写入的重定向', async (method) => {
+    await using upstream = Fastify({ forceCloseConnections: true });
+    const received: string[] = [];
+    upstream.all('/*', async (request, reply) => {
+      received.push(request.url);
+      if (request.url === '/again') return { id: 'duplicate' };
+      return reply.redirect('/again', 307);
+    });
+    const url = await upstream.listen({ port: 0, host: '127.0.0.1' });
+    fetchMock.mockImplementation((await vi.importActual<typeof import('undici')>('undici')).fetch);
+    const site = { ...selectChannelMock().site, url };
+    selectChannelMock.mockReturnValue({ ...selectChannelMock(), site });
+    resolveProxyVideoTaskSiteMock.mockResolvedValue(site);
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
+      publicId: 'local', upstreamVideoId: 'upstream', siteUrl: url, tokenValue: 'demo', accountId: 33,
+    });
+    shouldRetryProxyRequestMock.mockReturnValue(true);
+
+    const response = method === 'POST'
+      ? await app.inject({ method, url: '/v1/videos', payload: { model: 'sora-2' } })
+      : await app.inject({ method, url: '/v1/videos/local' });
+
+    expect(received).toEqual([method === 'POST' ? '/v1/videos' : '/v1/videos/upstream']);
+    expect(response.statusCode).toBe(502);
+    expect(selectNextChannelMock).not.toHaveBeenCalled();
+    expect(saveProxyVideoTaskMock).not.toHaveBeenCalled();
+    expect(deleteProxyVideoTaskByPublicIdForOwnerMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['POST', 'GET', 'DELETE'] as const)('视频 %s 的错误回执不向客户端、通道或告警回显凭据', async (method) => {
+    const tokenValue = 'private-video-credential';
+    selectChannelMock.mockReturnValue({ ...selectChannelMock(), tokenValue });
+    getProxyVideoTaskByPublicIdForOwnerMock.mockResolvedValue({
+      publicId: 'local', upstreamVideoId: 'upstream', siteUrl: 'https://video.example.com', tokenValue, accountId: 33,
+    });
+    for (const status of [400, 502]) {
+      fetchMock.mockResolvedValueOnce(new Response(`video rejected: ${tokenValue}`, { status }));
+      const response = method === 'POST'
+        ? await app.inject({ method, url: '/v1/videos', payload: { model: 'sora-2' } })
+        : await app.inject({ method, url: '/v1/videos/local' });
+      expect(response.statusCode).toBe(status);
+      expect(response.body).toContain('video rejected');
+      expect(response.body).not.toContain(tokenValue);
+      expect(JSON.stringify(recordFailureMock.mock.calls)).not.toContain(tokenValue);
+      expect(JSON.stringify(reportProxyAllFailedMock.mock.calls)).not.toContain(tokenValue);
+    }
+  });
+
   it('视频创建被明确限流时仍可换通道，只保存已受理的任务', async () => {
     withConfig({ proxyMaxChannelAttempts: 2 });
     shouldRetryProxyRequestMock.mockReturnValue(true);

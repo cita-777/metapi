@@ -38,7 +38,8 @@ import { recordOauthQuotaHeadersSnapshot, recordOauthQuotaResetHint } from '../.
 import { refreshOauthAccessTokenSingleflight } from '../../services/oauth/refreshSingleflight.js';
 import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
-import { readRuntimeResponseText } from '../executors/types.js';
+import { hideCredentialEchoes } from '../../services/credentialDisplayText.js';
+import { readRuntimeResponseText, type RuntimeResponse } from '../executors/types.js';
 import { selectProxyChannelForAttempt } from '../channelSelection.js';
 
 type SelectedChannel = Awaited<ReturnType<typeof tokenRouter.selectChannel>>;
@@ -347,6 +348,13 @@ export async function trySurfaceOauthRefreshRecovery<TRequest extends BuiltEndpo
 export function handleSurfaceStreamReadError(error: unknown, headersSent: boolean) {
   if (!headersSent && requestCanRetry()) throw error;
   return { status: 'failed' as const, errorMessage: getErrorMessage(error, 'upstream stream interrupted') };
+}
+
+// 在地址池、通道、告警和下游看到错误正文之前去掉上游回显的凭据。
+export async function readDirectError(upstream: RuntimeResponse, tokenValue: string) {
+  const text = await readRuntimeResponseText(upstream, { strict: true })
+    .catch(() => `Unable to read upstream error (HTTP ${upstream.status})`);
+  return hideCredentialEchoes(tokenValue)(text);
 }
 
 export type DirectAttempt = {
