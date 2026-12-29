@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { mysqlDuplicateUpdate } from '../db/dialectQueries.js';
 import { extractRuntimeHealth } from './accountHealthService.js';
 import { getLocalDayRangeUtc, toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { sendNotification } from './notifyService.js';
@@ -79,7 +80,7 @@ async function claimDailyReminder(day: string): Promise<boolean> {
   const { settings } = schema;
   const initial = db.insert(settings).values({ key: reminderSettingKey, value: null });
   if (runtimeDbDialect === 'mysql') {
-    await initial.onDuplicateKeyUpdate({ set: { key: sql`${settings.key}` } }).run();
+    await mysqlDuplicateUpdate(initial, { key: sql`${settings.key}` });
   } else {
     await initial.onConflictDoNothing({ target: settings.key }).run();
   }
@@ -155,9 +156,9 @@ export async function sendDailyManualCheckinReminder(now = new Date()): Promise<
   const day = range.localDay;
   if (!await claimDailyReminder(day)) return;
 
-  // Keep the claim on uncertain delivery; release it only if no channel delivered.
   const delivery = await sendNotification(`人工签到提醒（${day}）`, buildReminderBody(waiting), 'info', { bypassThrottle: true });
-  if (delivery.succeeded === 0) {
+  // 没有投递或全部明确拒绝，才允许当天再次提醒。
+  if (delivery.succeeded === 0 && !delivery.unconfirmedChannels?.length) {
     await db.update(schema.settings).set({ value: null }).where(and(
       eq(schema.settings.key, reminderSettingKey), eq(schema.settings.value, JSON.stringify(day)),
     )).run();

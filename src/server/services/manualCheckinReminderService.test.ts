@@ -188,6 +188,16 @@ describe('daily Manual check-in reminder', () => {
     expect(notify).toHaveBeenCalledTimes(2);
   });
 
+  it('回执丢失时保留当天提醒记录', async () => {
+    const site = await addSite('manual');
+    await log((await addAccount(site.id, 'waiting')).id);
+    notify.mockResolvedValueOnce({ succeeded: 0, failedChannels: ['webhook'], unconfirmedChannels: ['webhook'] });
+    await sendReminder(today);
+    await database.switchRuntimeDatabase('sqlite', '');
+    await sendReminder(today);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
   it('can retry on the same day when no notification channel delivered', async () => {
     const site = await addSite('manual');
     await log((await addAccount(site.id, 'waiting')).id);
