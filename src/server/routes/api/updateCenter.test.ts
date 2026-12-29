@@ -3,8 +3,6 @@ import { RELEASE_NODE_MAJOR } from '../../../../scripts/runtime/update-contract.
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { waitForBackgroundTaskToReachTerminalState } from '../../test-fixtures/backgroundTaskTestUtils.js';
-
 const mocks = vi.hoisted(() => {
   const defaultConfig = {
     enabled: false,
@@ -36,7 +34,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('../../services/updateCenterConfigService.js', () => ({
   loadUpdateCenterConfig: (...args: unknown[]) => mocks.loadConfig(...args),
-  normalizeUpdateCenterConfig: (...args: unknown[]) => mocks.normalizeConfig(...args),
+  normalizeUpdateCenterConfig: mocks.normalizeConfig,
   saveUpdateCenterConfig: (...args: unknown[]) => mocks.saveConfig(...args),
 }));
 
@@ -136,7 +134,7 @@ function successfulRollback() {
 describe('update center routes', () => {
   let app: FastifyInstance;
   let resetBackgroundTasks: BackgroundTaskModule['__resetBackgroundTasksForTests'];
-  let getBackgroundTask: BackgroundTaskModule['getBackgroundTask'];
+  let waitForBackgroundTaskCompletion: BackgroundTaskModule['waitForBackgroundTaskCompletion'];
   let routesModule: typeof import('./updateCenter.js');
   const restartHandler = vi.fn();
 
@@ -145,7 +143,7 @@ describe('update center routes', () => {
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     routesModule = await import('./updateCenter.js');
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
-    getBackgroundTask = backgroundTaskModule.getBackgroundTask;
+    waitForBackgroundTaskCompletion = backgroundTaskModule.waitForBackgroundTaskCompletion;
     routesModule.setUpdateCenterRestartHandlerForTests(restartHandler);
     app = Fastify();
     await app.register(routesModule.updateCenterRoutes);
@@ -254,13 +252,15 @@ describe('update center routes', () => {
 
     mocks.config.enabled = true;
     const unsupported = supportedLocalStatus();
-    unsupported.capability = {
-      ...unsupported.capability,
-      supported: false,
-      mode: 'unsupported',
-      reason: 'runtime directory is not marked as a persistent volume',
-    };
-    mocks.getLocalStatus.mockResolvedValue(unsupported);
+    mocks.getLocalStatus.mockResolvedValue({
+      ...unsupported,
+      capability: {
+        ...unsupported.capability,
+        supported: false,
+        mode: 'unsupported',
+        reason: 'runtime directory is not marked as a persistent volume',
+      },
+    });
     const response = await app.inject({
       method: 'POST',
       url: '/api/update-center/deploy',
@@ -271,7 +271,7 @@ describe('update center routes', () => {
     expect(mocks.installRelease).not.toHaveBeenCalled();
   });
 
-  it('normalizes a target version, starts a background install task, and keeps SSE logs', async () => {
+  it('normalizes a target version, starts a background install task, and keeps the installation logs', async () => {
     mocks.config.enabled = true;
     mocks.installRelease.mockImplementation(async (input: { taskId?: string; targetVersion?: string; onProgress?: (value: unknown) => void }) => {
       input.onProgress?.({ downloadedBytes: 12, totalBytes: 24 });
@@ -288,10 +288,7 @@ describe('update center routes', () => {
     expect(body.task.id).toBeTruthy();
     expect(body.reused).toBe(false);
 
-    const task = await waitForBackgroundTaskToReachTerminalState(
-      (taskId) => getBackgroundTask(taskId),
-      body.task.id,
-    );
+    const task = await waitForBackgroundTaskCompletion(body.task.id);
     expect(task).toMatchObject({ status: 'succeeded' });
     expect(task?.logs).toEqual(expect.arrayContaining([
       expect.objectContaining({ message: '准备安装官方 Release 1.3.0' }),
@@ -303,24 +300,13 @@ describe('update center routes', () => {
       taskId: body.task.id,
     }));
     expect(restartHandler).toHaveBeenCalledTimes(1);
-
-    const stream = await app.inject({
-      method: 'GET',
-      url: `/api/update-center/tasks/${encodeURIComponent(body.task.id)}/stream`,
-    });
-    expect(stream.statusCode).toBe(200);
-    expect(stream.headers['content-type']).toContain('text/event-stream');
-    expect(stream.body).toContain('event: log');
-    expect(stream.body).toContain('准备安装官方 Release 1.3.0');
-    expect(stream.body).toContain('event: done');
   });
 
   it('accepts the legacy targetTag alias and reuses a running update task', async () => {
     mocks.config.enabled = true;
-    let releaseInstall: (() => void) | null = null;
-    const gate = new Promise<void>((resolve) => { releaseInstall = resolve; });
+    const gate = Promise.withResolvers<void>();
     mocks.installRelease.mockImplementation(async () => {
-      await gate;
+      await gate.promise;
       return successfulInstall();
     });
 
@@ -339,22 +325,20 @@ describe('update center routes', () => {
     const firstBody = first.json() as { task: { id: string }; reused: boolean };
     const secondBody = second.json() as { task: { id: string }; reused: boolean };
     expect(secondBody).toMatchObject({ reused: true, task: { id: firstBody.task.id } });
-    releaseInstall?.();
-    await waitForBackgroundTaskToReachTerminalState((taskId) => getBackgroundTask(taskId), firstBody.task.id);
+    gate.resolve();
+    await waitForBackgroundTaskCompletion(firstBody.task.id);
   });
 
   it('does not reuse an update task for a concurrent rollback request', async () => {
     mocks.config.enabled = true;
-    let releaseInstall: (() => void) | null = null;
-    let releaseRollback: (() => void) | null = null;
-    const installGate = new Promise<void>((resolve) => { releaseInstall = resolve; });
-    const rollbackGate = new Promise<void>((resolve) => { releaseRollback = resolve; });
+    const installGate = Promise.withResolvers<void>();
+    const rollbackGate = Promise.withResolvers<void>();
     mocks.installRelease.mockImplementation(async () => {
-      await installGate;
+      await installGate.promise;
       return successfulInstall();
     });
     mocks.rollbackRelease.mockImplementation(async () => {
-      await rollbackGate;
+      await rollbackGate.promise;
       return successfulRollback();
     });
 
@@ -376,10 +360,10 @@ describe('update center routes', () => {
     expect(rollbackBody.reused).toBe(false);
     expect(rollbackBody.task.id).not.toBe(updateBody.task.id);
 
-    releaseInstall?.();
-    releaseRollback?.();
-    await waitForBackgroundTaskToReachTerminalState((taskId) => getBackgroundTask(taskId), updateBody.task.id);
-    await waitForBackgroundTaskToReachTerminalState((taskId) => getBackgroundTask(taskId), rollbackBody.task.id);
+    installGate.resolve();
+    rollbackGate.resolve();
+    await waitForBackgroundTaskCompletion(updateBody.task.id);
+    await waitForBackgroundTaskCompletion(rollbackBody.task.id);
   });
 
   it('rejects an update while a previous restart is pending', async () => {
@@ -405,10 +389,7 @@ describe('update center routes', () => {
     });
     expect(response.statusCode).toBe(202);
     const body = response.json() as { task: { id: string } };
-    const task = await waitForBackgroundTaskToReachTerminalState(
-      (taskId) => getBackgroundTask(taskId),
-      body.task.id,
-    );
+    const task = await waitForBackgroundTaskCompletion(body.task.id);
     expect(task).toMatchObject({ status: 'succeeded' });
     expect(mocks.rollbackRelease).toHaveBeenCalledWith(expect.objectContaining({
       targetVersion: '1.1.0',
@@ -425,7 +406,7 @@ describe('update center routes', () => {
     });
     expect(updateResponse.statusCode).toBe(202);
     const updateBody = updateResponse.json() as { task: { id: string } };
-    await waitForBackgroundTaskToReachTerminalState((taskId) => getBackgroundTask(taskId), updateBody.task.id);
+    await waitForBackgroundTaskCompletion(updateBody.task.id);
     expect(mocks.installRelease).toHaveBeenCalledWith(expect.objectContaining({ taskId: updateBody.task.id }));
     expect(mocks.installRelease.mock.calls.at(-1)?.[0]).not.toHaveProperty('targetVersion');
 
@@ -437,7 +418,7 @@ describe('update center routes', () => {
     });
     expect(rollbackResponse.statusCode).toBe(202);
     const rollbackBody = rollbackResponse.json() as { task: { id: string } };
-    await waitForBackgroundTaskToReachTerminalState((taskId) => getBackgroundTask(taskId), rollbackBody.task.id);
+    await waitForBackgroundTaskCompletion(rollbackBody.task.id);
     expect(mocks.rollbackRelease.mock.calls.at(-1)?.[0]).not.toHaveProperty('targetVersion');
   });
 
@@ -478,29 +459,7 @@ describe('update center routes', () => {
     mocks.config.channel = 'development';
     const response = await app.inject({ method: 'POST', url: '/api/update-center/deploy', payload: { targetVersion: 'v1.4.1-dev.12' } });
     expect(response.statusCode).toBe(202);
-    await waitForBackgroundTaskToReachTerminalState((id) => getBackgroundTask(id), response.json().task.id);
+    await waitForBackgroundTaskCompletion(response.json().task.id);
     expect(mocks.installRelease).toHaveBeenCalledWith(expect.objectContaining({ targetVersion: '1.4.1-dev.12', channel: 'development' }));
-  });
-
-  it('returns 404 for unknown task streams', async () => {
-    const response = await app.inject({
-      method: 'GET',
-      url: '/api/update-center/tasks/missing/stream',
-    });
-    expect(response.statusCode).toBe(404);
-    expect(response.json()).toMatchObject({ success: false, message: '没有找到这个后台任务，可能已过期' });
-  });
-
-  it('does not write an SSE event after the response has closed', () => {
-    const write = vi.fn();
-    const raw = {
-      writableEnded: true,
-      destroyed: false,
-      closed: false,
-      write,
-      end: vi.fn(),
-    } as never;
-    expect(routesModule.writeSseEvent({ raw }, 'log', { message: 'late' })).toBe(false);
-    expect(write).not.toHaveBeenCalled();
   });
 });

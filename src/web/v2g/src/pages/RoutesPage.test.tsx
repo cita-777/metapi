@@ -5,6 +5,7 @@ import type { ManagedRoute, ManagedRouteChannel, RouteDraftPreview } from '../..
 import type { RouteDecisionCandidate } from '../../../../shared/tokenRouteContract';
 import type { MarketplaceModel } from '../../../../server/shared/modelsMarketplace';
 import { persistAuthSession } from '../../../authSession';
+import { taskReply } from '../../../test-utils/taskEvents';
 import { deferred } from '../../../test-utils/deferred';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, channel, route, site } from '@/testing/records';
@@ -482,7 +483,10 @@ describe('路由操作', () => {
 describe('没有路由时', () => {
   it('有连接时可以按现有连接生成', async () => {
     serve([], { models: [marketplaceModel('model-a')] });
-    server.on({ 'POST /api/routes/rebuild': { success: true } });
+    server.on({
+      'POST /api/routes/rebuild': reply(202, { success: true, queued: true, jobId: 'rebuild' }),
+      'GET /api/trpc/tasks.watch': taskReply('rebuild', { result: { refresh: [] } }),
+    });
     renderPage(<RoutesPage />);
     fireEvent.click(await screen.findByRole('button', { name: '按现有连接生成' }));
     expect(await screen.findByText('路由已重新生成')).toBeTruthy();

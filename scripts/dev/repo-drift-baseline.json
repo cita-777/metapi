@@ -1,7 +1,7 @@
 {
   "tracked_debt": {
     "escape-hatch-ratchet": 127,
-    "test-no-fixed-sleep": 11,
+    "test-no-fixed-sleep": 10,
     "web-test-no-react-test-renderer": 6,
     "web-test-no-style-assertion": 1
   },
@@ -9,7 +9,6 @@
     "test-no-fixed-sleep": [
       "scripts/runtime/runtime-state-async.test.ts",
       "src/desktop/navigationGuard.test.ts",
-      "src/server/routes/api/accounts.add-background-task.test.ts",
       "src/server/routes/api/accounts.healthRefreshRuntimeState.test.ts",
       "src/server/routes/api/checkin.lock.test.ts",
       "src/server/routes/api/oauth.test.ts",
@@ -309,7 +308,7 @@
       "any": 2
     },
     "src/web/api.ts": {
-      "any": 19
+      "any": 18
     },
     "src/web/domain/modelTesterSession.test.ts": {
       "any": 1

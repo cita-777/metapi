@@ -1,9 +1,7 @@
 import { useState } from 'react';
-import { getAuthSession } from '../../../../authSession';
 import { isRecord } from '../../../../valueHelpers';
-import { invalidateDomains } from '@/app/domainResources';
 import { commandResult, type ManagementAccount } from '../management/resourceQueries';
-import { api, awaitTask, useOperationsAction } from '../operations/useOperations';
+import { api, useOperationsAction } from '../operations/useOperations';
 import { checksIn } from './checkinPresentation';
 
 interface Outcome {
@@ -53,9 +51,8 @@ export function useCheckin(accounts: readonly ManagementAccount[] | undefined) {
     checkin: (ids?: readonly number[]) => {
       if (busy) return;
       setChecking(ids ?? accounts?.filter(checksIn).map(({ id }) => id) ?? []);
-      const session = getAuthSession();
       void run(
-        async (options, say) => {
+        async (options, say, wait) => {
           say('正在签到…');
           const [only, ...rest] = ids ?? [];
           if (only !== undefined && rest.length === 0)
@@ -63,10 +60,7 @@ export function useCheckin(accounts: readonly ManagementAccount[] | undefined) {
           const started = commandResult(
             await (ids ? api.triggerCheckinBatch([...ids], options) : api.triggerCheckinAll(options)),
           );
-          // 签完一个，记录里就多一条，页面上的灯跟着一盏一盏亮。
-          const showDone = () => invalidateDomains(['checkin'], session);
-          const { results } =
-            typeof started.jobId === 'string' ? await awaitTask(started.jobId, options, showDone) : started;
+          const { results } = await wait(started.jobId);
           const outcomes = (Array.isArray(results) ? results : [])
             .filter(isRecord)
             .map((row) => readOutcome(Number(row.accountId), row.result));

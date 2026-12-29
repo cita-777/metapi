@@ -1,3 +1,4 @@
+import { taskFrame, taskStream } from './test-utils/taskEvents.js';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { TRPCClient } from '@trpc/client';
 import type { AppRouter } from '../server/trpc/router.js';
@@ -273,46 +274,135 @@ describe('api proxy test timeout handling', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('keeps SSE bodies alive beyond the response-header deadline', async () => {
-    const { fetchMock, close } = installPendingBody();
-    const onLog = vi.fn();
-    const result = api.streamUpdateCenterTaskLogs('task-1', { onLog });
-    await vi.advanceTimersByTimeAsync(130_000);
-    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
-    close('event: log\ndata: {"message":"still running"}\n\n');
-    await result;
-    expect(onLog).toHaveBeenCalledWith({ message: 'still running' });
-  });
-
-  it('更新日志先报告历史缺口，再交付保留的日志和真实终态', async () => {
-    const body = 'event: log-gap\ndata: {"firstLogSeq":6}\n\nevent: log\ndata: {"seq":6,"message":"正在下载"}\n\n'
-      + 'event: done\ndata: {"status":"succeeded"}\n\n';
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
-    const events: unknown[] = [];
-    await api.streamUpdateCenterTaskLogs('task-1', {
-      onLogGap: gap => events.push(gap),
-      onLog: entry => events.push(entry),
-      onDone: done => events.push(done),
-    });
-    expect(events).toEqual([{ firstLogSeq: 6 }, { seq: 6, message: '正在下载' }, { status: 'succeeded' }]);
-  });
-
-  it('日志积压错误使读流失败并释放读取器，不再交付同一数据块中的完成帧', async () => {
+  it('用鉴权头订阅，按版本与日志序号分别去重，断线只带两个游标重订阅', async () => {
+    const initial = taskFrame('task-1', { revision: 4, status: 'running' }, ['第一行']);
+    const same = taskFrame('task-1', { revision: 4, status: 'running' }, ['第一行', '第二行']);
+    const older = taskFrame('task-1', { revision: 3, status: 'running' }, ['第一行']);
+    const final = taskFrame('task-1', { revision: 5, result: { saved: true } }, ['保留日志'], 6);
+    const bytes = new TextEncoder().encode((initial + initial + same + older + 'data: {').replaceAll('\n', '\r\n'));
     const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(
-          'event: error\ndata: {"code":"log_backpressure"}\n\nevent: done\ndata: {"status":"succeeded"}\n\n',
-        ));
-        controller.close();
-      },
+      start(controller) { for (const byte of bytes) controller.enqueue(Uint8Array.of(byte)); controller.close(); },
     });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
-    const onDone = vi.fn();
-    await expect(api.streamUpdateCenterTaskLogs('task-1', { onDone })).rejects.toMatchObject({
-      name: 'UpdateCenterLogOverflowError',
+    const send = vi.fn()
+      .mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'text/event-stream' } }))
+      .mockResolvedValueOnce(taskStream(final, final));
+    vi.stubGlobal('fetch', send);
+    const revisions: number[] = [];
+    const logs: unknown[] = [];
+    const pending = api.watchTask('task-1', {
+      onSnapshot: task => revisions.push(task.revision),
+      onLogs: (entries, gap) => logs.push([gap, entries.map(log => log.message)]),
     });
-    expect(onDone).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(501);
+    await expect(pending).resolves.toMatchObject({ status: 'succeeded', result: { saved: true } });
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [url, options] of send.mock.calls) {
+      expect(url).not.toContain('token-1');
+      expect(options.method).toBe('GET');
+      expect(options.headers.get('authorization')).toBe('Bearer token-1');
+      expect(options.headers.get('accept')).toBe('text/event-stream');
+    }
+    const retry = new URL(send.mock.calls[1][0], 'http://localhost');
+    expect(retry.pathname).toBe('/api/trpc/tasks.watch');
+    expect(JSON.parse(retry.searchParams.get('input')!)).toEqual({ taskId: 'task-1', sinceRevision: 4, sinceLogSeq: 2 });
+    expect(revisions).toEqual([4, 5]);
+    expect(logs).toEqual([[false, ['第一行']], [false, ['第二行']], [true, ['保留日志']]]);
     expect(body.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('心跳延长读流，收到终态立即释放读流，后续事件不再交付', async () => {
+    let writer!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ start(controller) { writer = controller; }, cancel });
+    const send = vi.fn().mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', send);
+    const onSnapshot = vi.fn();
+    const pending = api.watchTask('id', { onSnapshot });
+    for (let i = 0; i < 10; i++) {
+      writer.enqueue(new TextEncoder().encode('event: ping\ndata: \n\n'));
+      await vi.advanceTimersByTimeAsync(15_000);
+    }
+    writer.enqueue(new TextEncoder().encode(taskFrame('id') + taskFrame('id')));
+    await expect(pending).resolves.toMatchObject({ status: 'succeeded' });
+    expect(send).toHaveBeenCalledOnce();
+    expect(onSnapshot).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    'data: {"type":"not_found","taskId":"id"}\n\n',
+    'event: serialized-error\ndata: {"message":"sentinel"}\n\n',
+    'data: {"type":"snapshot","snapshot":{"status":"succeeded"}}\n\n',
+    taskFrame('another-task'),
+    'data: not-json\n\n',
+  ])('缺失、异常或身份不符的任务不补成功，也不展示原始帧 %#', async (event) => {
+    const send = vi.fn().mockResolvedValue(taskStream(event, taskFrame('id')));
+    vi.stubGlobal('fetch', send);
+    const onSnapshot = vi.fn();
+    await expect(api.watchTask('id', { onSnapshot })).rejects.toThrow('暂时无法确认任务结果');
+    expect(onSnapshot).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('终态缺少最后一段日志时先按连续游标补齐，不向页面提前报告成功', async () => {
+    const incomplete = taskFrame('id', { firstLogSeq: 1, lastLogSeq: 2 });
+    const send = vi.fn()
+      .mockResolvedValueOnce(taskStream(incomplete))
+      .mockResolvedValueOnce(taskStream(taskFrame('id', {}, ['准备', '切换'])));
+    vi.stubGlobal('fetch', send);
+    const seen: string[] = [];
+    const pending = api.watchTask('id', {
+      onSnapshot: task => seen.push(task.status),
+      onLogs: logs => seen.push(...logs.map(log => log.message)),
+    });
+    await vi.advanceTimersByTimeAsync(501);
+    await expect(pending).resolves.toMatchObject({ status: 'succeeded' });
+    expect(seen).toEqual(['准备', '切换', 'succeeded']);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('已开流后撤销授权，立即结束当前会话并停止接收后续快照', async () => {
+    const denied = 'event: serialized-error\ndata: {"data":{"httpStatus":403}}\n\n';
+    const send = vi.fn().mockResolvedValue(taskStream(denied, taskFrame('id')));
+    vi.stubGlobal('fetch', send);
+    const onSnapshot = vi.fn();
+    await expect(api.watchTask('id', { onSnapshot })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(getAuthToken()).toBeNull();
+    expect(onSnapshot).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('只有结束帧和截断帧时有限重连，不能把不完整的终态算作成功', async () => {
+    const send = vi.fn().mockImplementation(() => taskStream(taskFrame('id').trimEnd()));
+    send.mockResolvedValueOnce(taskStream('event: return\ndata: \n\n'));
+    vi.stubGlobal('fetch', send);
+    const pending = api.watchTask('id').catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(pending).resolves.toMatchObject({ message: expect.stringContaining('刷新核实') });
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('同一会话限制读流数量，退出清理排队、退避和读流', async () => {
+    const cancel = vi.fn();
+    const send = vi.fn().mockImplementation(async () => new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-type': 'text/event-stream' },
+    }));
+    send.mockResolvedValueOnce(taskStream());
+    vi.stubGlobal('fetch', send);
+    const pending = Array.from({ length: 7 }, (_, index) => api.watchTask('job-' + index).catch((error: Error) => error));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledTimes(4);
+    persistAuthSession(undefined, 'new-session');
+    await expect(Promise.all(pending)).resolves.toEqual(Array.from({ length: 7 }, () => expect.objectContaining({ name: 'AbortError' })));
+    expect(cancel).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(4);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -567,9 +657,9 @@ describe('api proxy test timeout handling', () => {
 
   it('cancels the raw response body and SSE callbacks when the session ends', async () => {
     const cancelled = vi.fn();
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ cancel: cancelled }))));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ cancel: cancelled }), { headers: { 'content-type': 'text/event-stream' } })));
     const onLog = vi.fn();
-    const pending = api.streamUpdateCenterTaskLogs('task-1', { onLog }).catch((error: Error) => error);
+    const pending = api.watchTask('task-1', { onLogs: onLog }).catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(1);
     clearAuthSession();
     await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
@@ -649,10 +739,10 @@ describe('api proxy test timeout handling', () => {
   });
 
   it('stops callbacks between SSE events when an event ends the session', async () => {
-    const body = 'event: log\ndata: {"seq":1}\n\nevent: log\ndata: {"seq":2}\n\n';
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    const body = taskStream(taskFrame('id', { revision: 2, status: 'running' }, ['first']), taskFrame('id', {}, ['last']));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(body));
     const onLog = vi.fn(() => clearAuthSession());
-    await expect(api.streamUpdateCenterTaskLogs('id', { onLog })).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(api.watchTask('id', { onLogs: onLog })).rejects.toMatchObject({ name: 'AbortError' });
     expect(onLog).toHaveBeenCalledOnce();
   });
 
@@ -672,7 +762,7 @@ describe('api proxy test timeout handling', () => {
   it.each(['stream', 'raw'] as const)('guards late auth failures from %s requests after token rotation', async (kind) => {
     let finish!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
-    const pending = (kind === 'stream' ? api.streamUpdateCenterTaskLogs('id', {}) : api.testChatStream({ model: 'test', messages: [] })).catch((error: Error) => error);
+    const pending = (kind === 'stream' ? api.watchTask('id') : api.testChatStream({ model: 'test', messages: [] })).catch((error: Error) => error);
     persistAuthSession(undefined, 'token-b');
     finish(Response.json({ error: 'invalid token' }, { status: 401 }));
     await expect(pending).resolves.toMatchObject({ name: 'AbortError' });

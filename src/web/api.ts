@@ -3,6 +3,7 @@ import type { AppRouter } from '../server/trpc/router.js';
 import { routeDefaultsSchema } from '../shared/routeDefaults.js';
 import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
 import { probeMessage, readProbeResult, siteProbeStream } from './domain/siteProbe.js';
+import { createTaskWatcher, TaskUnverifiedError } from './domain/taskSubscription.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { isRecord } from './valueHelpers.js';
@@ -144,7 +145,7 @@ async function readSse(
   response: Response,
   session: AuthSession,
   signal: AbortSignal | undefined,
-  onEvent: (event: string, data: string) => void,
+  onEvent: (event: string, data: string) => void | boolean,
   incompleteFrameMessage?: string,
 ) {
   if (!response.ok) throw await responseError(response);
@@ -157,7 +158,7 @@ async function readSse(
       throw new DOMException('请求已取消', 'AbortError');
     }
     const { event, data } = parseSseBlock(frame);
-    if (data !== null) onEvent(event, data);
+    if (data !== null) return onEvent(event, data);
   };
 
   try {
@@ -166,7 +167,7 @@ async function readSse(
       buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, "\n");
       const frames = buffer.split("\n\n");
       buffer = frames.pop() ?? "";
-      for (const frame of frames) dispatch(frame);
+      for (const frame of frames) if (dispatch(frame) === true) return;
       if (done) break;
     }
     if (buffer.trim()) {
@@ -178,40 +179,19 @@ async function readSse(
   }
 }
 
-type UpdateCenterTaskStreamHandlers = {
-  onLog?: (entry: { message?: string; seq?: number; createdAt?: string }) => void;
-  onLogGap?: (gap: { firstLogSeq: number }) => void;
-  onDone?: (payload: { status?: string }) => void;
-  signal?: AbortSignal;
-};
-
-export class UpdateCenterLogOverflowError extends Error {
-  override name = "UpdateCenterLogOverflowError";
-}
-
-async function streamSse(url: string, handlers: UpdateCenterTaskStreamHandlers) {
-  const session = getAuthSession();
-  const response = await fetchApiResponse(url, {
-    method: "GET",
-    signal: handlers.signal,
-    headers: { Accept: "text/event-stream" },
-    timeoutMs: 120_000,
+// 浏览器 EventSource 不能带管理鉴权头。沿用同一 fetch、会话和正文取消边界，按 tRPC SSE 帧读取。
+const watchTask = createTaskWatcher(async (input, session, signal, receive) => {
+  const params = input satisfies Parameters<TRPCClient<AppRouter>['tasks']['watch']['subscribe']>[0];
+  const response = await fetchApiResponse('/api/trpc/tasks.watch?input=' + encodeURIComponent(JSON.stringify(params)), {
+    method: 'GET', signal, cache: 'no-store', headers: { Accept: 'text/event-stream' },
   });
-  await readSse(response, session, handlers.signal, (event, data) => {
-    let payload: any = data.trim();
-    try {
-      payload = JSON.parse(payload);
-    } catch {
-      // 更新日志也可能直接发送文本。
-    }
-    if (event === "log") handlers.onLog?.(payload);
-    else if (event === "log-gap") handlers.onLogGap?.(payload);
-    else if (event === "done") handlers.onDone?.(payload);
-    else if (event === "error" && payload?.code === "log_backpressure") {
-      throw new UpdateCenterLogOverflowError("连接较慢，实时日志已中断");
-    }
-  });
-}
+  if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim() !== 'text/event-stream') {
+    void response.body?.cancel().catch(() => {});
+    if (response.status >= 500) throw new Error();
+    throw new TaskUnverifiedError();
+  }
+  await readSse(response, session, signal, receive, '任务事件不完整');
+});
 
 function buildQueryString(
   params?: Record<string, string | number | boolean | null | undefined>,
@@ -1767,13 +1747,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload || {}),
     }),
-  getTasks: (limit = 50, requestOptions: ApiRequestOptions = {}) =>
-    request(
-      `/api/tasks?limit=${Math.max(1, Math.min(200, Math.trunc(limit)))}`,
-      requestOptions,
-    ),
-  getTask: (id: string, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/tasks/${encodeURIComponent(id)}`, requestOptions),
+  watchTask,
 
   // Auth management
   validateAuthToken: (token: string, options: ApiRequestOptions = {}) =>
@@ -1859,14 +1833,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  streamUpdateCenterTaskLogs: (
-    taskId: string,
-    handlers: UpdateCenterTaskStreamHandlers,
-  ) =>
-    streamSse(
-      `/api/update-center/tasks/${encodeURIComponent(taskId)}/stream`,
-      handlers,
-    ),
   testSystemProxy: (
     data: SystemProxyTestRequest,
     requestOptions: ApiRequestOptions = {},

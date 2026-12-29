@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { taskReply } from '../../../../test-utils/taskEvents';
 import { z } from 'zod';
 import { invalidateDomains } from '@/app/domainResources';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -226,7 +227,7 @@ it.each([false, true])('自动建 Key 后重建失败时提示刷新模型并保
     'GET /api/sites': [gateway],
     'GET /api/accounts': { accounts: [] },
     'POST /api/accounts': { success: true, id: 2, identityRevision: 1, ...(queued ? { queued, jobId: 'init-2' } : result) },
-    'GET /api/tasks/init-2': { task: { status: 'succeeded', result } },
+    'GET /api/trpc/tasks.watch': taskReply('init-2', { result }),
   });
   renderPage(<SitesPage />, { path: '/sites?connect=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));
@@ -238,7 +239,7 @@ it.each([false, true])('自动建 Key 后重建失败时提示刷新模型并保
   expect(dialog.queryByRole('button', { name: '添加连接' })).toBeNull();
   expect(dialog.queryByRole('switch', { name: '自动创建模型 Key' })).toBeNull();
   expect(server.requests('POST /api/accounts')).toHaveLength(1);
-  expect(server.requests('GET /api/tasks/init-2')).toHaveLength(queued ? 1 : 0);
+  expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(queued ? 1 : 0);
 });
 
 it('网关返回 502 时提示先核对上游，不自动重复提交', async () => {

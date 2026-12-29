@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { subscribedId, taskReply } from '../../../../test-utils/taskEvents';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { renderPage, server, setupPageTests } from '@/testing/page';
@@ -19,8 +20,8 @@ async function submitBatch() {
       { status: 'created', id: 3, username: 'DeepSeek #2', jobId: 'init-3' },
     ] },
     'POST /api/accounts/:id/models/manual': { success: true },
-    'GET /api/tasks/init-2': () => pending.promise,
-    'GET /api/tasks/init-3': { task: { status: 'succeeded', result: { refreshedBalance: true } } },
+    'GET /api/trpc/tasks.watch': (request: { query: URLSearchParams }) => subscribedId(request) === 'init-2'
+      ? pending.promise : taskReply('init-3', { result: { refreshedBalance: true } }),
   });
   renderPage(<SitesPage />, { path: '/sites?connect=1' });
   const name = /^(添加连接|Add connection)$/;
@@ -35,16 +36,16 @@ it.each(['zh', 'en'])('新版批量添加保留余额成功的连接，合并提
   localStorage.setItem('app_language', language);
   const { pending, vendor } = await submitBatch();
   server.on({ 'GET /api/accounts': { accounts: [account({ id: 3, site: vendor, displayName: 'DeepSeek #2', balance: 12.5 })] } });
-  pending.resolve({ task: { status: 'succeeded', result: { coverageRefresh: {
+  pending.resolve(taskReply('init-2', { result: { coverageRefresh: {
     balance: { success: false, error: '连接已保存，余额刷新失败（HTTP 429），请稍后再试' },
-  } } } });
+  } } }));
   await screen.findByText(language === 'zh'
     ? /1 个连接余额刷新失败.*DeepSeek #1.*HTTP 429/
     : /Balance refresh failed for 1 connection:.*DeepSeek #1.*HTTP 429.*Try again later/);
   expect(await screen.findByTitle('$12.5')).toBeTruthy();
   expect(screen.queryByText(/批量添加完成|Batch add completed/)).toBeNull();
   expect(server.requests('POST /api/accounts')).toHaveLength(1);
-  expect(server.requests('GET /api/tasks/init-3')).toHaveLength(1);
+  expect(server.requests('GET /api/trpc/tasks.watch').map(subscribedId).sort()).toEqual(['init-2', 'init-3']);
   await waitFor(() => expect(screen.queryByRole('dialog', { name: /^(添加连接|Add connection)$/ })).toBeNull());
 });
 
@@ -54,7 +55,7 @@ it('新版批量等待时可以直接关闭，迟到结果不再提示或刷新'
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(screen.queryByRole('alertdialog')).toBeNull();
   const reads = server.requests('GET /api/accounts').length;
-  await act(async () => pending.resolve({ task: { status: 'succeeded', result: { refreshedBalance: true } } }));
+  await act(async () => pending.resolve(taskReply('init-2', { result: { refreshedBalance: true } })));
   expect(server.requests('GET /api/accounts')).toHaveLength(reads);
   expect(screen.queryByText(/批量添加完成/)).toBeNull();
 });
@@ -66,10 +67,10 @@ it('新版余额初始化失败时说明连接已保存，模型成功不提示�
     'GET /api/sites': [vendor], 'GET /api/accounts': { accounts: [] },
     'POST /api/accounts': { success: true, id: 2, identityRevision: 1, queued: true, jobId: 'init-2' },
     'POST /api/accounts/2/models/manual': { success: true },
-    'GET /api/tasks/init-2': { task: { status: 'succeeded', result: {
+    'GET /api/trpc/tasks.watch': taskReply('init-2', { result: {
       refreshedModels: true, rebuiltRoutes: true, refreshedBalance: false,
       coverageRefresh: { refresh: [{ accountId: 2, status: 'success', modelCount: 1 }], rebuild: null, balance: { success: false, error: warning } },
-    } } },
+    } }),
   });
   renderPage(<SitesPage />, { path: '/sites?connect=1' });
   const dialog = within(await screen.findByRole('dialog', { name: '添加连接' }));

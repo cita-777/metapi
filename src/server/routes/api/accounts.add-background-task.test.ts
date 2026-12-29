@@ -107,13 +107,7 @@ describe('accounts background initialization', () => {
     });
 
     try {
-      const raceResult = await Promise.race([
-        responsePromise.then(() => 'response'),
-        new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 25)),
-      ]);
-
-      expect(raceResult).toBe('response');
-
+      // 令牌读取一直挂起。能拿到回执且任务仍在运行，就证明创建没有等初始化。
       const response = await responsePromise;
       expect(response.statusCode).toBe(200);
 

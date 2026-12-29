@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { taskSnapshot } from '../../../../test-utils/taskEvents';
 import { act, fireEvent, screen } from '@testing-library/react';
 import { chooseOption, renderPage, setupPageTests } from '@/testing/page';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -330,15 +331,9 @@ describe("connection editor committed generations", () => {
       .spyOn(api, "addManagementAccount")
       .mockResolvedValue({ ...saved(1, 12), queued: true, jobId: "init-12" });
     const task = vi
-      .spyOn(api, "getTask")
-      .mockResolvedValueOnce({
-        success: true,
-        task: { status: "failed", error: "init failed" },
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        task: { status: "succeeded", result: { success: true } },
-      });
+      .spyOn(api, "watchTask")
+      .mockResolvedValueOnce(taskSnapshot("init-12", { status: "failed", error: "init failed" }))
+      .mockResolvedValueOnce(taskSnapshot("init-12", { status: "succeeded", result: { success: true } }));
     const close = vi.fn();
     renderPage(<ConnectionEditor siteId="1" onClose={close} />);
     press("高级设置");
@@ -361,11 +356,8 @@ describe("connection editor committed generations", () => {
       .mockRejectedValueOnce(new Error("models failed"))
       .mockResolvedValue({ success: true });
     const task = vi
-      .spyOn(api, "getTask")
-      .mockResolvedValue({
-        success: true,
-        task: { status: "failed", error: "initialization failed" },
-      });
+      .spyOn(api, "watchTask")
+      .mockResolvedValue(taskSnapshot("init-12", { status: "failed", error: "initialization failed" }));
     const close = vi.fn();
     renderPage(<ConnectionEditor siteId="1" onClose={close} />);
     press("高级设置");

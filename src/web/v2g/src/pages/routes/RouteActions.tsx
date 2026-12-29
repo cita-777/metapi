@@ -75,9 +75,9 @@ function SiteModelExclusions({ close }: { close: () => void }) {
 /** 重新读取所有连接的模型，再按结果生成路由。 */
 export function rebuildRoutes(action: ReturnType<typeof useOperationsAction>) {
   return action.run(
-    async (options, say) => {
+    async (options, say, wait) => {
       const started: unknown = await inTurn(() => api.rebuildRoutes(true, false, options));
-      return readModels(isRecord(started) ? started.jobId : undefined, options, say);
+      return readModels(isRecord(started) ? started.jobId : undefined, options, say, wait);
     },
     ['routes', 'models', 'accounts', 'tokens'],
     '路由已重新生成',

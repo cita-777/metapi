@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { subscribedId, taskReply, taskStream } from '../../../../test-utils/taskEvents';
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApiError, type ApiRequestOptions } from '../../../../api';
@@ -30,12 +31,33 @@ describe('保存和批量操作的结果', () => {
     items: [{ status: 'created', id: 1, jobId: 'a' }, { status: 'created', id: 2, jobId: 'b' }],
   };
 
+  it('复用同一个排队任务的两个观察者，只因终态刷新一次', async () => {
+    const pending = deferred<void>();
+    server.on({ 'GET /api/trpc/tasks.watch': async () => {
+      await pending.promise;
+      return taskReply('shared', { result: { success: true } });
+    } });
+    const { result, invalidated, end } = setup();
+    const second = setup();
+    const queued = async () => ({ success: true, queued: true, jobId: 'shared' });
+    let waiting!: Promise<unknown>;
+    await act(async () => {
+      waiting = Promise.all([result.current.run(queued, ['accounts']), second.result.current.run(queued, ['accounts'])]);
+    });
+    expect(invalidated).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve(); await waiting; });
+    expect(invalidated).toHaveBeenCalledOnce();
+    expect(second.invalidated).toHaveBeenCalledOnce();
+    end();
+    second.end();
+  });
+
   it('批量初始化全部成功只提示一次，完成后重新读取连接', async () => {
     const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
-    server.on({ 'GET /api/tasks/:id': { task: { status: 'succeeded', result: { refreshedBalance: true } } } });
+    server.on({ 'GET /api/trpc/tasks.watch': (request: { query: URLSearchParams }) => taskReply(subscribedId(request), { result: { refreshedBalance: true } }) });
     const { result, success, invalidated, end } = setup();
     await act(async () => { await result.current.run(async () => batch, ['accounts']); });
-    expect(server.requests('GET /api/tasks/:id').map(({ params }) => params.id).sort()).toEqual(['a', 'b']);
+    expect(server.requests('GET /api/trpc/tasks.watch').map(subscribedId).sort()).toEqual(['a', 'b']);
     expect(invalidated).toHaveBeenCalledTimes(2);
     expect(success).toHaveBeenCalledExactlyOnceWith(batch.message, undefined);
     expect(info).not.toHaveBeenCalled();
@@ -47,11 +69,11 @@ describe('保存和批量操作的结果', () => {
     localStorage.setItem('app_language', language);
     const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
     server.on({
-      'GET /api/tasks/:id': ({ params }: { params: { id: string } }) => params.id === 'missing'
-        ? reply(404, { message: 'example-private-body' })
-        : { task: { status: 'succeeded', result: { coverageRefresh: {
+      'GET /api/trpc/tasks.watch': (request: { query: URLSearchParams }) => subscribedId(request) === 'missing'
+        ? taskStream('data: {"type":"not_found","taskId":"missing"}\n\n')
+        : taskReply(subscribedId(request), { result: { coverageRefresh: {
           balance: { success: false, error: '连接已保存，余额刷新失败（HTTP 429），请稍后再试' },
-        } } } },
+        } } }),
     });
     const items = [
       ...[1, 2, 3, 4].map((id) => ({ status: 'created', id, username: '示例'.repeat(50) + ' #' + id, jobId: String(id) })),
@@ -62,7 +84,7 @@ describe('保存和批量操作的结果', () => {
     const { result, success, end } = setup();
     await act(async () => { await result.current.run(async () => ({ ...batch, items }), ['accounts']); });
     expect(result.current.error).toContain('Key #7: 凭据未通过验证');
-    expect(server.requests('GET /api/tasks/:id')).toHaveLength(5);
+    expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(5);
     expect(info).toHaveBeenCalledOnce();
     const warning = info.mock.calls[0]![0];
     expect(warning).toMatch(language === 'zh'
@@ -77,17 +99,17 @@ describe('保存和批量操作的结果', () => {
 
   it('批量等待时切换会话，不显示旧会话的结果也不刷新列表', async () => {
     const pending = deferred<unknown>();
-    server.on({ 'GET /api/tasks/:id': () => pending.promise });
+    server.on({ 'GET /api/trpc/tasks.watch': () => pending.promise });
     const { result, success, invalidated, end } = setup();
     const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
     let run!: Promise<unknown>;
     await act(async () => { run = result.current.run(async () => batch, ['accounts']); });
-    expect(server.requests('GET /api/tasks/:id')).toHaveLength(2);
+    expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(2);
     expect(result.current.busy).toBe(true);
     expect(result.current.notice).toContain('可以先关闭');
     await act(async () => {
       persistAuthSession(undefined, 'another-session');
-      pending.resolve({ task: { status: 'succeeded', result: { refreshedBalance: true } } });
+      pending.resolve(taskReply('a', { result: { refreshedBalance: true } }));
       expect(await run).toBeUndefined();
     });
     expect(invalidated).toHaveBeenCalledOnce();
@@ -160,7 +182,7 @@ describe('保存和批量操作的结果', () => {
       '部分操作未完成：#2: 模型读取失败',
     ],
   ])('%s时写明原因，不提示成功', async (_name, task, message) => {
-    server.on({ 'GET /api/tasks/:id': { success: true, task } });
+    server.on({ 'GET /api/trpc/tasks.watch': taskReply('task-7', task) });
     const { result, success, end } = setup();
     await act(async () => {
       await result.current.run(async () => ({ id: 7, queued: true, jobId: 'task-7' }), ['accounts']);

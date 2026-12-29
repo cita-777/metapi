@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
-import { UpdateCenterLogOverflowError, type UpdateCenterConfig, type UpdateCenterStatus } from '../../../../api';
+import { BACKGROUND_TASK_LOG_LIMIT, backgroundTaskWatchSchema } from '../../../../../shared/backgroundTaskEvents.js';
+import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
+import { refreshCompletedTasks } from '@/app/taskEvents';
+import { ApiError, type UpdateCenterConfig, type UpdateCenterStatus } from '../../../../api';
 import { SITE_DOCS_URL } from '../../../../docsLink';
 import { useI18n } from '../../../../i18n';
 import { isRecord } from '../../../../valueHelpers';
@@ -17,13 +20,23 @@ import { ConfirmAction } from './OperationsUi';
 import { SettingRow, SettingsGroup } from './SettingsRows';
 import { api, useOperationsAction } from './useOperations';
 
-const acceptedTaskSchema = z.object({ task: z.object({ id: z.string() }) });
+const acceptedTaskSchema = z.object({
+  success: z.literal(true),
+  reused: z.boolean().default(false),
+  task: z.object({ id: backgroundTaskWatchSchema.shape.taskId }),
+});
+type SwitchRequest =
+  | { id: string; target: string; reused: boolean }
+  | { id: null; error?: string };
 const WORKING_STATES = ['checking', 'downloading', 'staging', 'switching', 'restarting'];
 /** 正常重启用不了这么久，超过后提醒去看一眼服务。 */
 const SLOW_RESTART_MS = 70_000;
 
-const sameVersion = (left: string | undefined, right: string | null) =>
-  !!left && !!right && left.replace(/^v/, '') === right.replace(/^v/, '');
+const sameVersion = (left: string, right: string) =>
+  typeof left === 'string' && typeof right === 'string' && left.length > 0 && left.replace(/^v/, '') === right.replace(/^v/, '');
+
+const needsHealthCheck = (status: UpdateCenterStatus) =>
+  !status.runningTask && (status.updateState === 'healthy' || status.updateState === 'rolled_back');
 
 /** 版本号下面的一句话：有没有新版本，不能装时为什么。 */
 function versionNote(
@@ -46,13 +59,13 @@ function versionNote(
 }
 
 /** 上一次更新为什么没有成功。`reason` 只是说明当前部署不支持升级，在开关下面已经写了。 */
-function failureOf(status: UpdateCenterStatus): string {
+function failureOf(status: UpdateCenterStatus, showPrevious: boolean, rolledBack: boolean): string {
   const { lastError, lastFinishedTask: task } = status;
   if (lastError && lastError !== status.reason)
-    return status.updateState === 'rolled_back'
+    return rolledBack
       ? `新版本没有启动成功，已经换回 ${status.currentVersion}：${lastError}`
       : lastError;
-  return (task?.status === 'failed' && task.error) || '';
+  return (showPrevious && task?.status === 'failed' && task.error) || '';
 }
 
 export function UpdateCenterPanel() {
@@ -61,90 +74,122 @@ export function UpdateCenterPanel() {
   const action = useOperationsAction();
   // 开关点了就保存，等服务器的新值读回来之前先显示点过的结果。
   const [pending, setPending] = useState<Partial<UpdateCenterConfig>>({});
-  const [expectedVersion, setExpectedVersion] = useState<string | null>(null);
-  const [taskId, setTaskId] = useState<string | null>(null);
+  const [request, setRequest] = useState<SwitchRequest | null>(null);
+  const [observation, setObservation] = useState<{ id: string; status: 'observing' | 'prepared' | 'unknown' | 'failed'; error?: string } | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
-  const [streamNotice, setStreamNotice] = useState('');
-  const [watching, setWatching] = useState(false);
+  const [logGap, setLogGap] = useState(false);
   const [slow, setSlow] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const resource = useDomainResource(
     ['settings', 'tasks'],
     async (signal) => {
-      const [status, health] = await Promise.all([
-        api.getUpdateCenterStatus({ signal }),
-        // 健康检查只用来确认重启完成，读不到时不影响查看版本和设置。
-        api.getRuntimeHealth({ signal }).catch(() => null),
-      ]);
+      const status = await api.getUpdateCenterStatus({ signal });
+      const health = needsHealthCheck(status)
+        ? await api.getRuntimeHealth({ signal }).catch(() => null)
+        : null;
       return { status, health };
     },
-    { pollIntervalMs: expectedVersion || watching ? 3000 : 15_000 },
+    { pollIntervalMs: confirming && !slow ? 3000 : undefined },
   );
+  const { reload } = resource;
   const status = resource.data?.status;
   const health = resource.data?.health;
   const config = status && { ...status.config, ...pending };
-  const activeTaskId = taskId ?? status?.runningTask?.id ?? null;
-  const verified =
-    !!health?.ready &&
-    !status?.restartPending &&
-    sameVersion(health.version, expectedVersion) &&
-    sameVersion(status?.currentVersion, expectedVersion) &&
-    (status?.updateState === 'healthy' || status?.updateState === 'rolled_back');
-  // 自动换回旧版本也算结束；刚开始安装时读到的可能还是上一次的结果，不算。
-  const rolledBack =
-    status?.updateState === 'rolled_back' &&
-    !status.restartPending &&
-    !status.runningTask &&
-    !action.busy &&
-    !sameVersion(status.currentVersion, expectedVersion);
-  const switching =
-    !!expectedVersion &&
-    !verified &&
-    !rolledBack &&
-    !action.error &&
-    status?.updateState !== 'failed';
+  // 其他标签页可能已经启动下一次切换。只订阅当前运行的任务。
+  const activeTaskId = status?.runningTask?.id ?? observation?.id ?? request?.id ?? null;
+  const current = observation?.id === activeTaskId ? observation : null;
+  const observing = !!activeTaskId && (!current || current.status === 'observing');
 
-  const restarting = switching || !!status?.restartPending;
-  const inProgress =
-    !!status &&
-    (!!status.runningTask || status.restartPending || WORKING_STATES.includes(status.updateState));
+  // 刷新期间 resource 保留上次成功读取的数据，不能据此解锁刚提交的操作。
+  const settled = !!status && !observing && !status.runningTask && status.restartPending === false
+    && !resource.loading && !resource.refreshing && !resource.error && !resource.cancelled;
+  // 原任务记录可能已经过期。能否继续操作只看当前服务状态，切换成功仍须核对任务和目标版本。
+  const inactive = settled && (status.updateState === 'idle' || status.updateState === 'failed');
+  const ready = settled && health?.status === 'ok' && health.ready === true && sameVersion(health.version, status.currentVersion);
+  const healthy = ready && status.updateState === 'healthy';
+  const rolledBack = ready && status.updateState === 'rolled_back';
+  const canSwitch = inactive || healthy || rolledBack;
+  // 没有待核实的切换时，即使无法确认进程健康或部署不支持应用内升级，也能检查新版本。
+  const working = !!status && WORKING_STATES.includes(status.updateState);
+  const canCheck = canSwitch || (settled && !working && !request && !activeTaskId);
 
-  // 刷新页面或在别处开始的更新，也要跟得上进度。
-  useEffect(() => setWatching(inProgress), [inProgress]);
+  const lastFailed = settled && status.lastFinishedTask?.status === 'failed' ? status.lastFinishedTask : null;
+  const restarting = !observing && !status?.runningTask && (
+    !!status?.restartPending || status?.updateState === 'restarting'
+    || (current?.status === 'prepared' && !canSwitch && current.id !== lastFailed?.id)
+  );
+
+  // 接手新任务只改变订阅。核实结果仍以本次回执为准，丢失回执时接手的任务也不能替它确认。
+  const receipt = request?.id ? request : null;
+  const missingReceipt = request?.id === null;
+  const trackingReceipt = !!receipt && receipt.id === activeTaskId;
+  const resultTaskId = receipt?.id ?? activeTaskId;
+  const matches = !!resultTaskId && status?.runtime?.taskId === resultTaskId;
+  const fromSubscription = current?.id === resultTaskId ? current : null;
+  // 指针恢复成功后 runtime.taskId 会清空，仍能用最后完成的任务编号核对失败回执。
+  const fromHistory = lastFailed?.id === resultTaskId ? lastFailed : null;
+  const failed = fromSubscription?.status === 'failed' || !!fromHistory
+    || (settled && matches && status.updateState === 'failed');
+  const showPrevious = !action.busy && !action.error && !request && !activeTaskId;
+  const failure = fromSubscription?.error || (fromHistory && (fromHistory.error || '后台任务失败'))
+    || (settled && (showPrevious || (matches && ['failed', 'rolled_back'].includes(status.updateState)))
+      ? failureOf(status, showPrevious, rolledBack) : '');
+  const verified = healthy && !failed && matches && receipt && sameVersion(status.currentVersion, receipt.target);
+  const resultKnown = !missingReceipt && (verified || failed || (rolledBack && matches));
+  const uncertain = !observing && !resultKnown && (
+    current?.status === 'unknown' || (!!request && (!trackingReceipt || canSwitch))
+    || (current?.status === 'prepared' && (inactive || (ready && !matches)))
+  );
+  // 读取被取消或操作报错遮住了读取错误时，ResourceFeedback 不会提供重试按钮。
+  const retryStatus = resource.cancelled || (resource.error && action.error);
+  const verifyNotice = uncertain || slow
+    ? '暂时无法确认任务结果，请刷新核实，勿重复提交'
+    : retryStatus || (settled && needsHealthCheck(status) && !ready && !restarting)
+      ? '暂时无法确认当前版本是否就绪'
+      : null;
+  const switching = trackingReceipt && !slow && (observing || (current?.status === 'prepared' && restarting));
+  const submissionError = missingReceipt && !activeTaskId && !healthy && !rolledBack && !restarting ? request.error : '';
 
   useEffect(() => {
+    setConfirming(restarting);
     setSlow(false);
     if (!restarting) return;
     const timer = window.setTimeout(() => setSlow(true), SLOW_RESTART_MS);
     return () => window.clearTimeout(timer);
-  }, [restarting]);
+  }, [restarting, activeTaskId]);
 
   useEffect(() => {
-    if (!activeTaskId) return;
+    if (!activeTaskId || !observing) return;
     const controller = new AbortController();
+    const session = getAuthSession();
+    const valid = () => !controller.signal.aborted && isCurrentAuthSession(session);
+    // 其他刷新可能比终态先读到空的 runningTask，保留当前订阅直到收到结果。
+    setObservation({ id: activeTaskId, status: 'observing' });
     setLogs([]);
-    setStreamNotice('');
-    void api
-      .streamUpdateCenterTaskLogs(activeTaskId, {
-        signal: controller.signal,
-        onLogGap: () => {
-          if (!controller.signal.aborted) setStreamNotice('较早的日志已清除，仅显示最近的记录');
-        },
-        onLog: ({ message }) => {
-          if (!controller.signal.aborted && message)
-            setLogs((items) => [...items, message].slice(-200));
-        },
-        onDone: () => {
-          if (!controller.signal.aborted) void resource.reload({ silent: true, dedupe: true });
-        },
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setStreamNotice(error instanceof UpdateCenterLogOverflowError
-          ? '连接较慢，实时日志已中断，更新状态仍会刷新'
-          : '暂时读不到实时日志，仍在检查更新是否完成');
-      });
+    setLogGap(false);
+    void api.watchTask(activeTaskId, {
+      signal: controller.signal,
+      onLogs: (entries, gap) => {
+        if (!valid()) return;
+        if (gap) setLogGap(true);
+        setLogs(items => [...(gap ? [] : items), ...entries.map(entry => entry.message)].slice(-BACKGROUND_TASK_LOG_LIMIT));
+      },
+    }).then(task => {
+      if (!valid()) return;
+      setObservation(task.status === 'failed'
+        ? { id: task.id, status: 'failed', error: task.error || task.message }
+        : { id: task.id, status: 'prepared' });
+      refreshCompletedTasks(session, [task.id + ':' + task.revision], ['tasks']);
+      // 复用任务的终态可能已在别处失效，本面板仍要核实重启后的状态。
+      void reload({ silent: true, dedupe: true });
+    }, () => {
+      if (!valid()) return;
+      setObservation({ id: activeTaskId, status: 'unknown' });
+      // 重启可能早于终态送达。先按需核实一次，只有明确处于重启过程才继续有限确认。
+      void reload({ silent: true });
+    });
     return () => controller.abort();
-  }, [activeTaskId]);
+  }, [activeTaskId, observing, reload]);
 
   const check = () => action.run(api.checkUpdateCenter, ['settings'], '已经检查过新版本');
   const configure = async (change: Partial<UpdateCenterConfig>) => {
@@ -162,27 +207,40 @@ export function UpdateCenterPanel() {
       await check();
   };
   const start = async (kind: 'update' | 'rollback', target: string) => {
-    setExpectedVersion(target);
-    setTaskId(null);
-    setLogs([]);
-    setStreamNotice('');
-    const result = await action.run(
-      (options) =>
-        kind === 'update'
-          ? api.deployUpdateCenter({ targetVersion: target }, options)
-          : api.rollbackUpdateCenter({ targetVersion: target }, options),
-      ['settings', 'tasks'],
-      '已经开始，完成后服务会重启',
-    );
-    const accepted = acceptedTaskSchema.safeParse(result);
-    if (accepted.success) setTaskId(accepted.data.task.id);
+    const session = getAuthSession();
+    await action.run(async (options) => {
+      resource.cancel();
+      setRequest(null);
+      setObservation(null);
+      setLogs([]);
+      setLogGap(false);
+      let result: unknown;
+      let error: string | undefined;
+      try {
+        const submit = kind === 'update' ? api.deployUpdateCenter : api.rollbackUpdateCenter;
+        result = await submit({ targetVersion: target }, options);
+      } catch (cause) {
+        if (cause instanceof ApiError) {
+          if (cause.status >= 400 && cause.status < 500 && cause.status !== 408) throw cause;
+          error = cause.message;
+        }
+      }
+      if (options.signal?.aborted || !isCurrentAuthSession(session)) return;
+      if (isRecord(result) && result.success === false) return { success: false, message: result.message };
+      const accepted = acceptedTaskSchema.safeParse(result);
+      if (accepted.success) {
+        setRequest({ id: accepted.data.task.id, target, reused: accepted.data.reused });
+      } else {
+        // 服务可能已经开始切换。丢失或无法识别的回执只能通过状态接口核实。
+        setRequest({ id: null, error });
+        void reload({ silent: true });
+      }
+      return {};
+    }, [], '');
   };
-  const locked = action.busy || !!status?.runningTask || !!status?.restartPending;
   const latest = status?.latestRelease;
-  const working = !!status && WORKING_STATES.includes(status.updateState);
   const note = status && versionNote(status, errorText);
   const otherVersions = status?.installedVersions.filter((version) => !version.current) ?? [];
-  const failure = status ? failureOf(status) : '';
   const shownLogs =
     logs.length > 0 ? logs : (status?.runningTask?.logs?.map((entry) => entry.message) ?? []);
 
@@ -191,12 +249,12 @@ export function UpdateCenterPanel() {
       <ResourceFeedback
         loading={resource.loading}
         // 切换版本时服务会重启，这期间读取失败是正常的。
-        error={action.error || (switching ? null : resource.error)}
+        error={action.error || submissionError || (switching ? null : resource.error)}
         notice={
           verified
-            ? `已经在运行 ${expectedVersion}，请刷新页面`
+            ? `已经在运行 ${receipt.target}，请刷新页面`
             : switching
-              ? `正在切换到 ${expectedVersion}，服务会重启，页面可能短暂断开`
+              ? receipt.reused ? '任务已开始，正在等待结果…' : `正在切换到 ${receipt.target}，服务会重启，页面可能短暂断开`
               : action.notice
         }
         retry={action.error ? undefined : () => void resource.reload()}
@@ -247,7 +305,7 @@ export function UpdateCenterPanel() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={locked}
+                  disabled={action.busy || !canCheck}
                   onClick={() => void check()}
                 >
                   检查更新
@@ -258,7 +316,7 @@ export function UpdateCenterPanel() {
                     title={`${status.updateAction === 'switch' ? '切换到正式版' : '升级到'} ${latest.displayVersion}`}
                     description="安装后会重启服务，正在处理的请求会中断。建议先导出一份备份。"
                     confirmLabel="开始安装"
-                    busy={locked}
+                    busy={action.busy || !canSwitch}
                     onConfirm={() => start('update', latest.rawVersion)}
                   >
                     {status.updateAction === 'switch' ? '切换到正式版' : '升级'}
@@ -273,7 +331,13 @@ export function UpdateCenterPanel() {
             </p>
           )}
           {failure && !restarting && <ResourceFeedback error={failure} />}
-          {streamNotice && <p role="status" className="cb-muted px-1 text-xs">{streamNotice}</p>}
+          {logGap && <p role="status" className="cb-muted px-1 text-xs">较早的日志已清除，仅显示最近的记录</p>}
+          {verifyNotice && (
+            <div role="status" className="flex flex-wrap items-center gap-2 text-control">
+              {verifyNotice}
+              <Button variant="secondary" size="sm" onClick={() => void reload()}>刷新核实</Button>
+            </div>
+          )}
           {shownLogs.length > 0 && (
             <pre className="cb-well max-h-72 overflow-auto rounded-[18px] p-4 text-xs leading-relaxed break-words whitespace-pre-wrap">
               {shownLogs.join('\n')}
@@ -362,7 +426,7 @@ export function UpdateCenterPanel() {
                     title={`换回 ${version.version}`}
                     description="切换后会重启服务，正在处理的请求会中断。"
                     confirmLabel="切换并重启"
-                    busy={locked || !status.canRollback || !!version.switchBlockedReason}
+                    busy={action.busy || !canSwitch || !status.canRollback || !!version.switchBlockedReason}
                     onConfirm={() => start('rollback', version.version)}
                   >
                     换回

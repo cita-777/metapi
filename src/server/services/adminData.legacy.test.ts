@@ -20,7 +20,6 @@ beforeAll(async () => {
     (await import('../routes/api/stats.js')).statsRoutes,
     (await import('../routes/api/search.js')).searchRoutes,
     (await import('../routes/api/siteAnnouncements.js')).siteAnnouncementsRoutes,
-    (await import('../routes/api/tasks.js')).taskRoutes,
   );
 });
 
@@ -100,15 +99,14 @@ it('旧任务保留公告和事件写入结果，另行提示外部投递失败'
   const queued = await app.inject({ method: 'POST', url: '/api/site-announcements/sync', payload: { siteId: 1 } });
   const { taskId } = queued.json();
   const { waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
-  await waitForBackgroundTaskCompletion(taskId);
-  const response = await app.inject({ method: 'GET', url: '/api/tasks/' + taskId });
-  expect(response.json().task).toMatchObject({
+  const task = await waitForBackgroundTaskCompletion(taskId);
+  expect(task).toMatchObject({
     status: 'succeeded',
     result: {
       inserted: 1, events: 1, failed: 0, notificationFailures: 1,
       summary: { failed: 1 }, warning: expect.stringContaining('通知'),
     },
   });
-  expect(response.body).not.toContain('private-error');
+  expect(JSON.stringify(task)).not.toContain('private-error');
   expect(notify).toHaveBeenCalledTimes(1);
 });
