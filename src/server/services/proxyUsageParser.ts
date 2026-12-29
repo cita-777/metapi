@@ -107,13 +107,12 @@ function collectUsageCandidates(payload: unknown): Array<Record<string, unknown>
     queue.push(value);
   };
 
-  const root = asRecord(payload);
   enqueue(payload);
-  enqueue(root?.usage);
-  enqueue(root?.usageMetadata);
-  enqueue(root?.usage_metadata);
-  enqueue(root?.token_usage);
-  enqueue(root?.tokenUsage);
+  enqueue((payload as any)?.usage);
+  enqueue((payload as any)?.usageMetadata);
+  enqueue((payload as any)?.usage_metadata);
+  enqueue((payload as any)?.token_usage);
+  enqueue((payload as any)?.tokenUsage);
 
   // Guard against unexpectedly deep/large payloads.
   let inspected = 0;
