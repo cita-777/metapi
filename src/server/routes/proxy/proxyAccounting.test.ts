@@ -334,6 +334,137 @@ describe('代理接口的日志、用量与路由记账', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['/v1/completions', '/v1/embeddings', '/v1/search'])('%s 不把成功状态中的错误回执转给客户端', async (path) => {
+    withConfig({ proxyMaxChannelAttempts: 2 });
+    fetchMock.mockImplementation(() => Response.json({ error: { message: 'failure ' + selected.tokenValue } }));
+    const response = await app.inject({ method: 'POST', url: path, payload });
+    expect(response.statusCode).toBe(502);
+    expect(response.body).not.toContain(selected.tokenValue);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.charge).not.toHaveBeenCalled();
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', estimatedCost: null, totalTokens: null, errorMessage: expect.not.stringContaining(selected.tokenValue),
+    }));
+  });
+
+  it.each([
+    ['/v1/embeddings', { status: 'failed' }],
+    ['/v1/completions', { choices: [{ text: 'partial', finish_reason: 'error' }] }],
+    ['/v1/completions', { choices: [{ text: 'filtered output' }] }],
+  ] as const)('%s 失败回执 %j 有用量时照常结算一次且不重发', async (path, body) => {
+    withConfig({ proxyMaxChannelAttempts: 2, proxyErrorKeywords: ['filtered output'] });
+    fetchMock.mockImplementation(() => Response.json({ ...body, usage: successBody.usage }));
+    const response = await app.inject({ method: 'POST', url: path, payload });
+    expect(response.statusCode).toBe(502);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.failure).toHaveBeenCalledOnce();
+    expect(mocks.bill).toHaveBeenCalledOnce();
+    expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: path }), 0.75);
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', terminationReason: 'upstream_error', ...resolved, estimatedCost: 0.75,
+    }));
+  });
+
+  it.each(metered)('$path 只结算回执的用量，不采纳返回内容里同名的大数字', async ({ path }) => {
+    fetchMock.mockResolvedValue(Response.json({
+      ...successBody, data: [{ metadata: { total_tokens: 9999 } }], usage: { ...successBody.usage, extra: { total_tokens: 999 } },
+    }));
+    expect((await inject(path)).statusCode).toBe(200);
+    expect(mocks.resolveUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      usage: expect.objectContaining({ totalTokens: 6 }), upstreamUsagePresent: true,
+    }));
+    expect(mocks.charge).toHaveBeenCalledOnce();
+  });
+
+  it('旧版补全流保留单独发送的用量别名，不采纳候选中的扩展字段', async () => {
+    const frame = { choices: [{ text: 'ok', metadata: { total_tokens: 9999 } }] };
+    const sse = 'data: ' + JSON.stringify(frame) + '\n\nevent: usage\ndata: ' + JSON.stringify({ token_usage: successBody.usage }) + '\n\ndata: [DONE]\n\n';
+    fetchMock.mockResolvedValue(new Response(sse));
+    expect((await inject('/v1/completions', true)).body).toBe(sse);
+    await vi.waitFor(() => expect(mocks.resolveUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      usage: expect.objectContaining({ totalTokens: 6 }), upstreamUsagePresent: true,
+    })));
+    expect(mocks.charge).toHaveBeenCalledOnce();
+  });
+
+  it('旧版补全只隐藏错误帧回显的凭据，跨块也不能泄漏到日志或响应', async () => {
+    const token = selected.tokenValue;
+    const answer = 'data: ' + JSON.stringify({ choices: [{ text: '示例 ' + token }] }) + '\r\n\r\n';
+    const error = 'event: error\r\ndata: ' + JSON.stringify({ error: { message: 'invalid ' + token } }) + '\r\n\r\n';
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of new TextEncoder().encode(answer + error)) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    });
+    fetchMock.mockResolvedValue(new Response(body));
+    const response = await inject('/v1/completions', true);
+    expect(response.body).toBe(answer + error.replace(token, '***'));
+    await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', errorMessage: expect.not.stringContaining(token), totalTokens: null, estimatedCost: null,
+    })));
+    expect(mocks.charge).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'data: {"error":{"message":"test-\\u0074oken"}}\n\n',
+    '{"error":{"message":"test-\\u0074oken"}}',
+    'event: response.failed\n\ndata: [DONE]\n\n',
+  ])('旧版补全流隐藏转义凭据，错误回执不能记为成功 %s', async (body) => {
+    fetchMock.mockResolvedValue(new Response(body));
+    const result = await inject('/v1/completions', true);
+    expect(result.body.replaceAll('\\u0074', 't')).not.toContain(selected.tokenValue);
+    await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', terminationReason: 'upstream_error',
+    })));
+    expect(mocks.charge).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('HTTP 拒绝时脱敏 JSON 转义的凭据，保留错误码和错误说明', async () => {
+    fetchMock.mockResolvedValue(new Response('{"error":{"message":"invalid test-\\u0074oken"}}', { status: 400 }));
+    const response = await inject('/v1/embeddings');
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error.message).toContain('invalid ***');
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', errorMessage: expect.stringContaining('invalid ***'),
+    }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  const done = 'data: [DONE]\n\n';
+  const finish = (index: number) => 'data: ' + JSON.stringify({ choices: [{ index, finish_reason: 'stop' }] }) + '\n\n';
+  it.each([
+    { name: '正常读完但没有终帧', tail: '', status: 'failed' },
+    { name: '错误后有 DONE', tail: 'event: error\ndata: {}\n\n' + done, status: 'failed' },
+    { name: '两个候选只结束一个', n: 2, tail: finish(0) + done, status: 'failed' },
+    { name: '所有候选都已结束', n: 2, tail: finish(0) + finish(1), status: 'success' },
+    { name: '完整终帧之后断开', cut: true, tail: done, status: 'success' },
+    { name: '终帧没有分隔符就断开', cut: true, tail: done.trimEnd(), status: 'failed' },
+  ])('旧版补全流 $name，原样返回且只结算一次', async ({ tail, n = 1, cut, status }) => {
+    const sse = 'data: ' + JSON.stringify(successBody) + '\n\n' + tail;
+    fetchMock.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(sse)); },
+      pull(controller) {
+        if (cut) controller.error(new Error('stream interrupted'));
+        else controller.close();
+      },
+    })));
+    const response = await app.inject({ method: 'POST', url: '/v1/completions', headers, payload: { ...payload, stream: true, n } });
+    expect(response.body).toBe(sse);
+    await vi.waitFor(() => expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status, terminationReason: status === 'success' ? 'completed' : 'upstream_error', estimatedCost: 0.75,
+    })));
+    expect(mocks.success).toHaveBeenCalledTimes(status === 'success' ? 1 : 0);
+    expect(mocks.failure).toHaveBeenCalledTimes(status === 'failed' ? 1 : 0);
+    expect(mocks.bill).toHaveBeenCalledOnce();
+    expect(mocks.charge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: '/v1/completions' }), 0.75);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('流式 Completions 从 SSE 提取用量并固定成功状态码', async () => {
     const sse = 'data: ' + JSON.stringify(successBody) + '\n\ndata: [DONE]\n\n';
     fetchMock.mockResolvedValue(new Response(sse, { status: 201 }));

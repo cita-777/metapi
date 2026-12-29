@@ -104,7 +104,7 @@ type SurfaceSuccessSelectedChannel = SurfaceSelectedChannel & {
 type SurfaceResolvedUsageSummary = Awaited<ReturnType<typeof resolveSurfaceUsage>>;
 
 // 规则、原文转发和兼容重试都可能改变请求体，只读取成功派发的版本。
-export function getExpectedChatChoices({ body }: BuiltEndpointRequest): number {
+export function getExpectedChatChoices({ body }: Pick<BuiltEndpointRequest, 'body'>): number {
   const { n } = body;
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 1;
 }
@@ -442,7 +442,7 @@ export async function recordProxyAttemptFailure(input: DirectAttempt & {
   errorText: string;
   firstByteLatencyMs?: number | null;
   latencyMs?: number;
-  stream?: UsageResponseContext;
+  usage?: UsageResponseContext;
   malformedResponse?: boolean;
   unconfirmed?: boolean;
   attemptTimedOut?: boolean;
@@ -450,11 +450,11 @@ export async function recordProxyAttemptFailure(input: DirectAttempt & {
   const { surface, selected, httpStatus, errorText, modelName } = input;
   const label = input.malformedResponse ? 'record malformed upstream response' : 'record channel failure';
   await runProxyBestEffort(surface, label, () => tokenRouter.recordFailure(selected.channel.id, {
-    status: input.stream ? 502 : httpStatus, errorText, modelName,
+    status: input.isStream && input.usage ? 502 : httpStatus, errorText, modelName,
   }, selected.account.id, selected.sourceSnapshot));
-  if (input.surface === 'completions' && input.stream) {
+  if (input.usage) {
     await recordMeteredSurfaceOutcome({
-      ...input, ...input.stream,
+      ...input, ...input.usage,
       warningScope: surface, modelRequested: input.requestedModel, modelActual: modelName,
       latencyMs: input.latencyMs ?? Date.now() - input.requestStartedAtMs, failure: errorText,
       recordDownstreamCost: (cost) => recordDownstreamCostUsage(input.request, cost),

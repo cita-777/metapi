@@ -9,11 +9,14 @@ import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy } from '
 import { formWithModel } from '../../services/multipart.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
-import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
+import { parseProxyUsage, readDirectUsage } from '../../services/proxyUsageParser.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import { errorMessage } from '../../shared/errors.js';
-import { asRecord, asTrimmedString, isNonEmptyString, parseJsonSafe } from '../../shared/values.js';
+import { asRecord, asTrimmedString, isNonEmptyString, isNonNullObject, parseJsonSafe } from '../../shared/values.js';
+import { normalizeStopReason } from '../../transformers/shared/normalized.js';
+import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
+import type { UsageResponseContext } from '../proxyAccounting.js';
 import {
   buildForcedChannelUnavailableMessage, canRetryChannelSelection, getTesterForcedChannelId, selectProxyChannelForAttempt,
 } from '../channelSelection.js';
@@ -23,10 +26,11 @@ import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByt
 import { parseUpstreamImageResponse } from '../images/imageGenerationProtocol.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
+import { settleOriginalStream } from './originalResponseStream.js';
 import { forwardCompletionsStream } from './completionsStream.js';
 import { mapVideoTask } from './videoTasks.js';
-import { fetchDirectRequest, readDirectError } from './directUpstream.js';
-import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog, type DirectAttempt } from './sharedSurface.js';
+import { fetchDirectRequest, maskDirectError, readDirectError } from './directUpstream.js';
+import { getExpectedChatChoices, recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog, type DirectAttempt } from './sharedSurface.js';
 
 type DirectRequest = {
   requestStartedAtMs: number;
@@ -85,62 +89,66 @@ function postDirect(input: DirectRequest, attempt: DirectAttempt) {
 
 type DirectResponse = Awaited<ReturnType<typeof postDirect>>;
 
-async function settleStream(reply: FastifyReply, attempt: DirectAttempt, response: DirectResponse) {
+async function settleStream(reply: FastifyReply, attempt: DirectAttempt, response: DirectResponse, expectedChoices: number) {
   const { upstream, httpStatus, firstByteLatencyMs } = response;
-  const stream = {
-    ...await forwardCompletionsStream(upstream, reply),
+  const result = await forwardCompletionsStream(upstream, reply, expectedChoices, attempt.selected.tokenValue);
+  const usage = {
+    parsedUsage: result.parsedUsage, upstreamUsagePresent: result.upstreamUsagePresent,
     upstreamHeaders: upstream.headers, downstreamEnded: reply.raw.writableEnded,
   };
   const timing = { httpStatus, firstByteLatencyMs, latencyMs: Date.now() - attempt.requestStartedAtMs };
-  if (stream.failure !== undefined) {
-    await recordProxyAttemptFailure({ ...attempt, ...timing, errorText: stream.failure, stream });
-    return;
+  if (result.failure) {
+    return recordProxyAttemptFailure({ ...attempt, ...timing, errorText: result.failure, usage });
   }
-  await recordProxyAttemptSuccess({ ...attempt, ...timing, surface: 'completions', ...stream });
+  return settleOriginalStream(result, () =>
+    recordProxyAttemptSuccess({ ...attempt, ...timing, surface: 'completions', ...usage }));
 }
 
 type DirectResult =
   | { data: unknown }
-  | { httpStatus: number; errorText: string; retry: boolean; malformedResponse?: boolean };
+  | { httpStatus: number; errorText: string; usage?: UsageResponseContext; malformedResponse?: boolean };
 
 async function settleBody(input: DirectRequest, attempt: DirectAttempt, response: DirectResponse): Promise<DirectResult> {
   const { surface } = input;
   const { upstream, baseUrl, httpStatus, firstByteLatencyMs } = response;
   const text = await readRuntimeResponseText(upstream, { strict: true });
   let data: unknown;
+  let failure = null;
   if (surface === 'images') {
     const image = parseUpstreamImageResponse(text);
-    if (!image.ok) return { httpStatus: 502, errorText: image.message, retry: false, malformedResponse: true };
+    if (!image.ok) return { httpStatus: 502, errorText: image.message, malformedResponse: true };
     data = image.value;
   } else if (surface === 'videos') {
     const task = asRecord(parseJsonSafe(text));
     const id = asTrimmedString(task?.id);
     if (!task || !id) {
-      return { httpStatus: 502, errorText: 'Upstream video response did not include id', retry: false, malformedResponse: true };
+      return { httpStatus: 502, errorText: 'Upstream video response did not include id', malformedResponse: true };
     }
     data = await mapVideoTask(input.owner, task, id, attempt, baseUrl, upstream);
   } else {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      return { httpStatus: 502, errorText: 'Upstream returned malformed JSON', retry: false, malformedResponse: true };
+    data = parseJsonSafe(text);
+    if (!isNonNullObject(data)) {
+      return { httpStatus: 502, errorText: 'Upstream returned malformed JSON', malformedResponse: true };
+    }
+    failure = finalResponseFailure(data);
+    if (surface === 'completions' && Array.isArray(data.choices)
+      && data.choices.some(choice => normalizeStopReason(asRecord(choice)?.finish_reason) === 'error')) {
+      failure = { status: 502, reason: 'Upstream returned an error completion' };
     }
   }
 
   const timing = { httpStatus, firstByteLatencyMs, latencyMs: Date.now() - attempt.requestStartedAtMs };
   if (surface === 'completions' || surface === 'embeddings') {
-    const parsedUsage = parseProxyUsage(data);
-    const failure = surface === 'completions' && detectProxyFailure({ rawText: text, usage: parsedUsage });
-    if (failure) {
-      return {
-        httpStatus: failure.status, errorText: failure.reason,
-        retry: shouldRetryProxyRequest(failure.status, failure.reason),
-      };
-    }
-    await recordProxyAttemptSuccess({
-      ...attempt, ...timing, surface, parsedUsage,
-      upstreamUsagePresent: hasProxyUsagePayload(data), upstreamHeaders: upstream.headers,
-    });
+    const reported = readDirectUsage(data);
+    const usage = {
+      parsedUsage: reported ?? parseProxyUsage(null), upstreamUsagePresent: reported !== null, upstreamHeaders: upstream.headers,
+    };
+    if (surface === 'completions') failure ??= detectProxyFailure({ rawText: text, usage: reported });
+    // 内容判定失败也可能已经计费。保留已报告的用量，不再重发。
+    if (failure) return { httpStatus: failure.status, errorText: maskDirectError(failure.reason, attempt.selected.tokenValue), usage };
+    await recordProxyAttemptSuccess({ ...attempt, ...timing, surface, ...usage });
+  } else if (failure) {
+    return { httpStatus: failure.status, errorText: failure.reason };
   } else {
     await recordProxyAttemptSuccess({ ...attempt, ...timing, surface });
   }
@@ -151,7 +159,7 @@ async function recordDispatchFailure(attempt: DirectAttempt, error: unknown) {
   const { surface, selected } = attempt;
   const endpoint = error instanceof SiteApiEndpointRequestError ? error : null;
   const status = endpoint?.status || 0;
-  const detail = errorMessage(error, surface === 'search' ? 'network error' : 'network failure');
+  const detail = maskDirectError(errorMessage(error, surface === 'search' ? 'network error' : 'network failure'), selected.tokenValue);
   await recordProxyAttemptFailure({
     ...attempt, httpStatus: status, errorText: detail, firstByteLatencyMs: endpoint?.firstByteLatencyMs ?? null,
     attemptTimedOut: endpoint?.attemptTimedOut ?? false,
@@ -219,12 +227,12 @@ export async function handleDirectRequest(request: FastifyRequest, reply: Fastif
 
     let result: DirectResult;
     try {
-      if (isStream) return await settleStream(reply, attempt, response);
+      if (isStream) return await settleStream(reply, attempt, response, getExpectedChatChoices(input));
       result = await settleBody(input, attempt, response);
     } catch (error) {
       // 已收到成功响应。读取正文、保存视频映射或结算失败都不能再提交一次。
       const image = surface === 'images';
-      const detail = image ? 'Upstream transport error' : errorMessage(error, 'upstream response failed');
+      const detail = image ? 'Upstream transport error' : maskDirectError(errorMessage(error, 'upstream response failed'), selected.tokenValue);
       await recordProxyAttemptFailure({
         ...attempt, httpStatus: 0, errorText: detail, firstByteLatencyMs: response.firstByteLatencyMs, unconfirmed: true,
       });
@@ -234,9 +242,8 @@ export async function handleDirectRequest(request: FastifyRequest, reply: Fastif
     if ('data' in result) return reply.code(response.httpStatus).send(result.data);
 
     await recordProxyAttemptFailure({
-      ...attempt, ...result, firstByteLatencyMs: response.firstByteLatencyMs, unconfirmed: result.malformedResponse,
+      ...attempt, ...result, firstByteLatencyMs: response.firstByteLatencyMs, unconfirmed: true,
     });
-    if (result.retry && canRetryChannelSelection(retryCount, forcedChannelId)) continue;
     await reportProxyAllFailed({ model: requestedModel, reason: result.errorText });
     return sendFailure(reply, result.httpStatus, result.errorText);
   }
