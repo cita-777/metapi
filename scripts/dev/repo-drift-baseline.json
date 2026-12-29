@@ -1,14 +1,5 @@
 {
   "allowlistedFiles": {
-    "test-no-fixed-sleep": [
-      "scripts/runtime/runtime-state-async.test.ts",
-      "src/desktop/navigationGuard.test.ts",
-      "src/server/routes/api/accounts.healthRefreshRuntimeState.test.ts",
-      "src/server/routes/proxy/responses.codex-oauth.test.ts",
-      "src/server/routes/proxy/responses.websocket.test.ts",
-      "src/server/services/runtimeModelProbe.test.ts",
-      "src/server/services/snapshotCacheService.test.ts"
-    ]
   },
   "escapeHatches": {
     "scripts/dev/db-smoke.ts": {

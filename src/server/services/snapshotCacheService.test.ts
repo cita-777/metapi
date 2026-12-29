@@ -67,45 +67,22 @@ describe("snapshotCacheService", () => {
   });
 
   it("reuses an in-flight loader after async hydration misses", async () => {
-    let loaderCalls = 0;
-    const persistenceRead = vi.fn(async (): Promise<PersistedSnapshotRecord<number> | null> => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      return null;
-    });
-
-    const [left, right] = await Promise.all([
-      readSnapshotCache({
-        namespace: "test",
-        key: "coalesce",
-        ttlMs: 1000,
-        loader: async () => {
-          loaderCalls += 1;
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          return 42;
-        },
-        persistence: {
-          read: persistenceRead,
-          write: async () => {},
-        },
-      }),
-      readSnapshotCache({
-        namespace: "test",
-        key: "coalesce",
-        ttlMs: 1000,
-        loader: async () => {
-          loaderCalls += 1;
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          return 42;
-        },
-        persistence: {
-          read: persistenceRead,
-          write: async () => {},
-        },
-      }),
-    ]);
-
+    const hydration = Promise.withResolvers<PersistedSnapshotRecord<number> | null>();
+    const loading = Promise.withResolvers<number>();
+    const loader = vi.fn(() => loading.promise);
+    const options = {
+      namespace: "test", key: "coalesce", ttlMs: 1000, loader,
+      persistence: { read: () => hydration.promise, write: vi.fn(async () => {}) },
+    };
+    const reads = [readSnapshotCache(options), readSnapshotCache(options)];
+    expect(loader).not.toHaveBeenCalled();
+    hydration.resolve(null);
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledOnce());
+    loading.resolve(42);
+    const [left, right] = await Promise.all(reads);
     expect(left.payload).toBe(42);
     expect(right.payload).toBe(42);
-    expect(loaderCalls).toBe(1);
+    expect(loader).toHaveBeenCalledOnce();
+    expect(options.persistence.write).toHaveBeenCalledOnce();
   });
 });

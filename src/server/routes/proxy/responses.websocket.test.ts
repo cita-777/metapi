@@ -277,16 +277,6 @@ function waitForSocketMessageMatching(
   });
 }
 
-function createDeferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 function createClientSocket(baseUrl: string, headers: Record<string, string> = {}) {
   const socket = new WebSocket(`${baseUrl}/v1/responses`, {
     headers: {
@@ -1833,7 +1823,7 @@ describe('responses websocket transport', () => {
     });
     selectChannelMock.mockReturnValue(selectedChannel);
     previewSelectedChannelMock.mockResolvedValue(selectedChannel);
-    const firstResponseGate = createDeferred<Response>();
+    const firstResponseGate = Promise.withResolvers<Response>();
     fetchMock
       .mockImplementationOnce(() => firstResponseGate.promise)
       .mockResolvedValueOnce(createSseResponse([
@@ -1859,9 +1849,7 @@ describe('responses websocket transport', () => {
       ],
     }));
 
-    while (fetchMock.mock.calls.length < 1) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
     socket.send(JSON.stringify({
       type: 'response.create',
@@ -1876,8 +1864,11 @@ describe('responses websocket transport', () => {
       ],
     }));
 
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // 收到 pong 时，服务端已经读到同一条连接中排在 ping 前面的第二轮请求。
+    const pong = once(socket, 'pong');
+    socket.ping();
+    await pong;
+    expect(fetchMock).toHaveBeenCalledOnce();
 
     const secondTurnPromise = waitForSocketMessageMatching(
       socket,
@@ -1892,10 +1883,6 @@ describe('responses websocket transport', () => {
       'data: {"type":"response.completed","response":{"id":"resp_ws_1","model":"gpt-4.1","status":"completed","output":[{"id":"fc_1","type":"function_call","call_id":"call_1"},{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"call tool"}]}],"usage":{"input_tokens":3,"output_tokens":1,"total_tokens":4}}}\n\n',
       'data: [DONE]\n\n',
     ]));
-
-    while (fetchMock.mock.calls.length < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
 
     const secondTurnMessage = await secondTurnPromise;
     socket.close();

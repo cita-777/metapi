@@ -1,5 +1,6 @@
 import { getEventListeners } from 'node:events';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RuntimeDispatchInput } from '../proxy-core/executors/types.js';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const resolveUpstreamEndpointCandidatesMock = vi.fn();
 const buildUpstreamEndpointRequestMock = vi.fn();
@@ -122,25 +123,14 @@ describe('probeRuntimeModel', () => {
   });
 
   it('uses the remaining timeout budget for the runtime request phase', async () => {
-    resolveUpstreamEndpointCandidatesMock.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 15));
-      return ['chat'];
-    });
-    dispatchRuntimeRequestMock.mockImplementation(async (input: {
-      buildInit: (requestUrl: string, request: Record<string, unknown>) => Promise<RequestInit>;
-      request: Record<string, unknown>;
-      targetUrl?: string;
-    }) => {
-      const init = await input.buildInit(input.targetUrl || 'https://probe.example.com/v1/chat/completions', input.request);
-      const signal = init.signal as AbortSignal | undefined;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, 40);
-        signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
-          reject(signal.reason ?? new Error('aborted'));
-        }, { once: true });
+    const candidates = Promise.withResolvers<string[]>();
+    resolveUpstreamEndpointCandidatesMock.mockReturnValue(candidates.promise);
+    dispatchRuntimeRequestMock.mockImplementation(async (input: RuntimeDispatchInput) => {
+      const { signal } = await input.buildInit(input.targetUrl ?? input.siteUrl, input.request);
+      assert.isOk(signal);
+      return new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       });
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
     const { probeRuntimeModel } = await import('./runtimeModelProbe.js');
@@ -151,7 +141,12 @@ describe('probeRuntimeModel', () => {
       modelName: 'gpt-5.4',
       timeoutMs: 30,
     });
-    await vi.advanceTimersByTimeAsync(30);
+    await vi.advanceTimersByTimeAsync(15);
+    expect(dispatchRuntimeRequestMock).not.toHaveBeenCalled();
+    candidates.resolve(['chat']);
+    await vi.advanceTimersByTimeAsync(14);
+    expect(dispatchRuntimeRequestMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toMatchObject({ status: 'inconclusive', failure: 'timeout', latencyMs: 30 });
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
