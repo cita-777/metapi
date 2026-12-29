@@ -4,7 +4,7 @@ import { toChatToolResult } from '../canonical/toolResults.js';
 import type { ProtocolParseResult } from '../contracts.js';
 import { extractTextAndReasoning, joinNonEmpty, readChatReasoning, readChatStreamContent, readRawMessageText } from './messageText.js';
 import {
-  asTrimmedString, isNonEmptyString, isNonNullObject, isRecord, parseJsonOrValue, parseJsonSafe,
+  asRecord, asTrimmedString, isNonEmptyString, isNonNullObject, isRecord, parseJsonOrValue, parseJsonSafe,
 } from '../../shared/values.js';
 import { asFiniteNumber } from '../../shared/numbers.js';
 import { buildClaudeMessageId, ensureClaudeStartEvents, serializeSse } from './streamEvents.js';
@@ -318,7 +318,7 @@ function unwrapTerminalResponsesEnvelope(
   }
   if (!isNonNullObject(payload.response)) return null;
 
-  const responsePayload = payload.response as Record<string, unknown>;
+  const responsePayload = payload.response;
   if (isNonEmptyString(responsePayload.status)) {
     return responsePayload;
   }
@@ -339,11 +339,12 @@ function stringifyUnknownValue(value: unknown): string {
   return stringifyToolInput(value) ?? '';
 }
 
-function collectToolCallsFromOpenAiChoice(choice: any): Array<{ id: string; name: string; arguments: string }> {
-  const message = isNonNullObject(choice?.message) ? choice.message : {};
-  const rawToolCalls = Array.isArray((message as any).tool_calls)
-    ? (message as any).tool_calls
-    : (Array.isArray(choice?.tool_calls) ? choice.tool_calls : []);
+function collectToolCallsFromOpenAiChoice(choice: unknown): Array<{ id: string; name: string; arguments: string }> {
+  if (!isRecord(choice)) return [];
+  const message = asRecord(choice.message);
+  const rawToolCalls = Array.isArray(message?.tool_calls)
+    ? message.tool_calls
+    : (Array.isArray(choice.tool_calls) ? choice.tool_calls : []);
 
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = [];
   for (let index = 0; index < rawToolCalls.length; index += 1) {
@@ -1517,7 +1518,7 @@ export function normalizeUpstreamFinalResponse(
     return {
       id: isNonEmptyString(payload.id) ? payload.id : fallbackId,
       model: isNonEmptyString(payload.model) ? payload.model : fallbackModel,
-      created: ensureIntegerTimestamp((payload as any).created_at ?? payload.created, now),
+      created: ensureIntegerTimestamp(payload.created_at ?? payload.created, now),
       content: parsed.content,
       ...(refusal && { refusal, ...(!parsed.reasoning && { contentBlocks: blocks }) }),
       reasoningContent: responsesReasoning.reasoningContent || parsed.reasoning,
@@ -1665,7 +1666,7 @@ function parseUpstreamStreamEvent(
     const outputIndex = extractResponsesOutputIndex(payload, -1);
     const rawText = typeof payload.delta === 'string'
       ? payload.delta
-      : (typeof (payload as any).text === 'string' ? (payload as any).text : '');
+      : (typeof payload.text === 'string' ? payload.text : '');
     // .done 和 .completed 会重新携带标签。先在原文上补差，只把新增的字符交给解析器。
     const delta = responsesTextDelta(context, rawText, payload.item_id, outputIndex,
       type === 'response.output_text.done' ? 'done' : 'delta');
@@ -1685,11 +1686,11 @@ function parseUpstreamStreamEvent(
     return { reasoningDelta: delta || undefined };
   }
 
-  if (type === 'response.created' && isNonNullObject((payload as any).response)) {
-    const responsePayload = (payload as any).response as Record<string, unknown>;
+  if (type === 'response.created' && isNonNullObject(payload.response)) {
+    const responsePayload = payload.response;
     if (isNonEmptyString(responsePayload.id)) context.id = responsePayload.id;
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
-    context.created = ensureIntegerTimestamp((responsePayload as any).created_at ?? responsePayload.created, context.created);
+    context.created = ensureIntegerTimestamp(responsePayload.created_at ?? responsePayload.created, context.created);
     return { role: 'assistant' };
   }
 
@@ -1714,9 +1715,9 @@ function parseUpstreamStreamEvent(
     };
   }
 
-  if ((type === 'response.output_item.added' || type === 'response.output_item.done') && isNonNullObject((payload as any).item)) {
-    const outputIndex = extractResponsesOutputIndex(payload as Record<string, unknown>);
-    const item = (payload as any).item as Record<string, unknown>;
+  if ((type === 'response.output_item.added' || type === 'response.output_item.done') && isNonNullObject(payload.item)) {
+    const outputIndex = extractResponsesOutputIndex(payload);
+    const item = payload.item;
     if (item.type === 'reasoning') {
       const state = responsesItemState(context, item.id ?? payload.item_id, payload);
       return responsesReasoningItemDelta(item, state, context);
@@ -1776,8 +1777,8 @@ function parseUpstreamStreamEvent(
     };
   }
 
-  if (type === 'response.completed' && isNonNullObject((payload as any).response)) {
-    const responsePayload = (payload as any).response as Record<string, unknown>;
+  if (type === 'response.completed' && isNonNullObject(payload.response)) {
+    const responsePayload = payload.response;
     if (isNonEmptyString(responsePayload.id)) context.id = responsePayload.id;
     if (isNonEmptyString(responsePayload.model)) context.model = responsePayload.model;
     const delta = terminalResponsesTextDelta(responsePayload, context);
@@ -1925,14 +1926,15 @@ function parseUpstreamStreamEvent(
   }
 
   if (Array.isArray(payload.candidates)) {
-    const candidate = payload.candidates[0] || {};
+    const candidate = asRecord(payload.candidates[0]);
+    const content = candidate?.content;
     const parsed = extractTextAndReasoning(
-      (candidate as any).content?.parts || (candidate as any).content,
+      asRecord(content)?.parts || content,
       'mixed', context.thinkTagParser,
     );
 
-    if (isNonEmptyString((payload as any).modelVersion)) {
-      context.model = (payload as any).modelVersion;
+    if (isNonEmptyString(payload.modelVersion)) {
+      context.model = payload.modelVersion;
     } else if (!context.model) {
       context.model = fallbackModel;
     }
@@ -1940,7 +1942,7 @@ function parseUpstreamStreamEvent(
     return {
       contentDelta: parsed.content || undefined,
       reasoningDelta: parsed.reasoning || undefined,
-      finishReason: normalizeStopReason((candidate as any).finishReason || (payload as any).finishReason),
+      finishReason: normalizeStopReason(candidate?.finishReason || payload.finishReason),
     };
   }
 
