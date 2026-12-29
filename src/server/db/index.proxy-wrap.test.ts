@@ -1,6 +1,6 @@
 import { openTestDb } from '../test-fixtures/tempDb.js';
 import { sql } from 'drizzle-orm';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('./index.js');
 
@@ -10,10 +10,6 @@ describe('db proxy query wrapper', () => {
   beforeAll(async () => {
     const dbModule = await openTestDb();
     testUtils = dbModule.__dbProxyTestUtils;
-  });
-
-  beforeEach(() => {
-    testUtils.resetPostgresJsonTextParsersInstallStateForTests();
   });
 
   it('SQLite 原生查询拒绝不安全整数，保留 REAL 与文本', async () => {
@@ -135,23 +131,5 @@ describe('db proxy query wrapper', () => {
     });
   });
 
-  it('installs postgres JSON text parsers idempotently', () => {
-    const setTypeParser = vi.fn();
-    const fakeTypes = {
-      builtins: {
-        JSON: 114,
-        JSONB: 3802,
-      },
-      setTypeParser,
-    };
 
-    testUtils.installPostgresJsonTextParsers(fakeTypes as any);
-    testUtils.installPostgresJsonTextParsers(fakeTypes as any);
-
-    expect(setTypeParser).toHaveBeenCalledTimes(2);
-    expect(setTypeParser).toHaveBeenNthCalledWith(1, 114, 'text', expect.any(Function));
-    expect(setTypeParser).toHaveBeenNthCalledWith(2, 3802, 'text', expect.any(Function));
-    const parser = setTypeParser.mock.calls[0][2] as (value: string) => string;
-    expect(parser('{"ok":true}')).toBe('{"ok":true}');
-  });
 });

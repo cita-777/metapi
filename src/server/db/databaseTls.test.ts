@@ -58,6 +58,18 @@ describe('数据库 TLS 校验', () => {
     }
   });
 
+  it('PostgreSQL JSON 解析器只作用于项目连接，不污染默认驱动', () => {
+    const url = 'postgres://127.0.0.1:1/metapi';
+    const scoped = new pg.Client(buildPostgresConnectionOptions(url, false));
+    const plain = new pg.Client({ connectionString: url });
+    for (const oid of [pg.types.builtins.JSON, pg.types.builtins.JSONB]) {
+      expect(scoped.getTypeParser(oid, 'text')('{"ok":true}')).toBe('{"ok":true}');
+      expect(scoped.getTypeParser(oid, 'text')('9007199254740993')).toBe('9007199254740993');
+      expect(plain.getTypeParser(oid, 'text')('{"ok":true}')).toEqual({ ok: true });
+      expect(scoped.getTypeParser(oid, 'binary')).toBe(plain.getTypeParser(oid, 'binary'));
+    }
+  });
+
   it.each([
     'ssl=0',
     'ssl=no-verify',

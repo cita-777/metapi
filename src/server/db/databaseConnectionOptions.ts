@@ -13,11 +13,14 @@ function parseIntegerAggregate(value: unknown) {
   return typeof value === 'string' && /^-?\d+$/.test(value) ? usageInteger(value) : value;
 }
 
+const parseJsonText = (value: string) => value;
+
 const postgresTypes: pg.CustomTypesConfig = {
   getTypeParser(oid, format) {
     if (!format || format === 'text') {
       if (oid === pg.types.builtins.INT8) return usageInteger;
       if (oid === pg.types.builtins.NUMERIC) return parseIntegerAggregate;
+      if (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) return parseJsonText;
     }
     return pg.types.getTypeParser(oid, format);
   },

@@ -13,10 +13,6 @@ import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { drizzle as drizzlePgProxy } from 'drizzle-orm/pg-proxy';
 import * as schema from './schema.js';
 import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
-import {
-  installPostgresJsonTextParsers,
-  resetPostgresJsonTextParsersInstallStateForTests,
-} from './postgresJsonTextParsers.js';
 import { ensureSiteSchemaCompatibility, type SiteSchemaInspector } from './siteSchemaCompatibility.js';
 import { ensureRouteGroupingSchemaCompatibility } from './routeGroupingSchemaCompatibility.js';
 import { ensureProxyFileSchemaCompatibility } from './proxyFileSchemaCompatibility.js';
@@ -1383,7 +1379,6 @@ function initPostgresDb(): AppDb {
   if (!config.dbUrl) {
     throw new Error('DB_URL is required when DB_TYPE=postgres');
   }
-  installPostgresJsonTextParsers();
   const poolOptions = buildPostgresPoolOptions();
   pgPool = new pg.Pool(poolOptions);
 
@@ -1566,8 +1561,5 @@ export const __dbProxyTestUtils = {
   resolveSqlitePath,
   buildMysqlPoolOptions,
   buildPostgresPoolOptions,
-  installPostgresJsonTextParsers,
-  ensurePostgresJsonTextParsers: installPostgresJsonTextParsers,
-  resetPostgresJsonTextParsersInstallStateForTests,
   pg,
 };

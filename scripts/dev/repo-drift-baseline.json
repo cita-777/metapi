@@ -34,7 +34,7 @@
       "@ts-expect-error": 1
     },
     "src/server/db/index.proxy-wrap.test.ts": {
-      "any": 6
+      "any": 4
     },
     "src/server/db/index.ts": {
       "any": 14
