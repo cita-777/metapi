@@ -658,6 +658,97 @@ describe('授权会话与连接归属', () => {
     },
   );
 
+  const firstProxy = 'http://localhost:9001';
+  const secondProxy = 'http://localhost:9002';
+  const importData = { type: 'codex', account_id: 'user-a', access_token: 'first', refresh_token: 'imported' };
+
+  async function pauseFirstImport() {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    mocks.refresh.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { status: 'success' };
+    });
+    const first = oauth.importOauthConnectionsFromNativeJson({ data: importData, proxyUrl: firstProxy });
+    await started.promise;
+    return async () => {
+      release.resolve();
+      await expect(first).rejects.toMatchObject({ statusCode: 409 });
+    };
+  }
+
+  it.each([
+    {
+      step: '确认第一次的暂存地址后只改开关',
+      before: { proxyUrl: firstProxy }, next: {}, after: { useSystemProxy: true },
+      expected: { proxyUrl: firstProxy, useSystemProxy: true },
+    },
+    {
+      step: '第二次暂存不同地址后只确认开关',
+      before: { proxyUrl: firstProxy }, next: { proxyUrl: secondProxy, useSystemProxy: true }, after: { useSystemProxy: true },
+      expected: { proxyUrl: firstProxy, useSystemProxy: true },
+    },
+    {
+      step: '清空地址后又暂存另一地址',
+      before: { proxyUrl: null }, next: { proxyUrl: secondProxy, useSystemProxy: true }, after: null,
+      expected: { proxyUrl: null, useSystemProxy: false },
+    },
+    {
+      step: '两次确认各自的暂存地址，只有第一次保存开关',
+      before: { proxyUrl: firstProxy, useSystemProxy: true }, next: { proxyUrl: secondProxy, useSystemProxy: false }, after: { proxyUrl: secondProxy },
+      expected: { proxyUrl: secondProxy, useSystemProxy: true },
+    },
+    {
+      step: '两次暂存都未手动保存',
+      before: null, next: { proxyUrl: secondProxy, useSystemProxy: true }, after: null,
+      expected: { proxyUrl: 'http://localhost:9000', useSystemProxy: false },
+    },
+  ])('替代导入失败时逐项恢复代理设置（$step）', async ({ before, next, after, expected }) => {
+    const { db, schema } = database;
+    const { account } = await fixture();
+    const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const finishFirst = await pauseFirstImport();
+    let restored;
+    try {
+      if (before) await oauth.updateOauthConnectionProxySettings({ accountId: account.id, ...before });
+      mocks.refresh.mockImplementationOnce(async () => {
+        if (after) await oauth.updateOauthConnectionProxySettings({ accountId: account.id, ...after });
+        return { status: 'failed', errorMessage: 'fixture catalog failed' };
+      });
+      await expect(oauth.importOauthConnectionsFromNativeJson({
+        data: { ...importData, access_token: 'second' }, ...next,
+      })).rejects.toThrow('fixture catalog failed');
+      restored = await read();
+    } finally {
+      await finishFirst();
+    }
+    expect(await read()).toEqual(restored);
+    expect(restored).toMatchObject({ status: 'active', identityRevision: 4, accessToken: account.accessToken });
+    expect(JSON.parse(restored.extraConfig)).toMatchObject({ ...expected, oauth: { refreshToken: 'original-refresh' } });
+  });
+
+  it('替代导入失败时保留新连接换新的凭据和此前确认的代理地址', async () => {
+    const { db, schema } = database;
+    const finishFirst = await pauseFirstImport();
+    try {
+      const account = await db.select().from(schema.accounts).get();
+      await oauth.updateOauthConnectionProxySettings({ accountId: account.id, proxyUrl: firstProxy });
+      renewOnQuotaRead();
+      mocks.rebuild.mockImplementationOnce(async () => {
+        await oauth.syncOauthConnectionQuota(account.id, account.identityRevision);
+        throw new Error('fixture rebuild failed');
+      });
+      await expect(oauth.importOauthConnectionsFromNativeJson({ data: importData, proxyUrl: secondProxy }))
+        .rejects.toThrow(disabledConnectionHint);
+    } finally {
+      await finishFirst();
+    }
+    const saved = await db.select().from(schema.accounts).get();
+    expect(saved).toMatchObject({ status: 'disabled', identityRevision: 1, accessToken: 'renewed' });
+    expect(JSON.parse(saved.extraConfig)).toMatchObject({ proxyUrl: firstProxy, oauth: { refreshToken: 'rotated' } });
+  });
+
   it('Codex 导入重建失败时保留激活前的代理更新和激活后的停用', async () => {
     const { db, schema } = database;
     const { account } = await fixture();

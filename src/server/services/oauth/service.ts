@@ -428,10 +428,25 @@ function withRenewedCredentials(previous: OauthAccount, accessToken: string, ren
   };
 }
 
+// 激活或换新时读回的行可能已包含手动修改。每轮都与自己刚写入的暂存值比较，
+// 接替时记下前一轮的选择，回滚时再逐项合入最后一轮的修改。
+function collectSavedOauthSettings(attempt: OauthUpsertAttempt, latest: OauthAccount) {
+  const staged = parseRecordOrEmpty(attempt.stagedConfig);
+  const { displayName, note, proxyUrl, useSystemProxy, proxyUrlWriteId, useSystemProxyWriteId } = parseRecordOrEmpty(latest.extraConfig);
+  return {
+    ...attempt.savedSettings,
+    ...(displayName !== staged.displayName && { displayName }),
+    ...(note !== staged.note && { note }),
+    ...((proxyUrl !== staged.proxyUrl || proxyUrlWriteId !== staged.proxyUrlWriteId) && { proxyUrl, proxyUrlWriteId }),
+    ...((useSystemProxy !== staged.useSystemProxy || useSystemProxyWriteId !== staged.useSystemProxyWriteId)
+      && { useSystemProxy, useSystemProxyWriteId }),
+  };
+}
+
 async function revertPersistedOauthAccount(tx: typeof db, input: {
   account: OauthAccount;
   latest: OauthAccount;
-  stagedConfig: OauthAccount['extraConfig'];
+  settingsPatch: Record<string, unknown>;
   keepDisabled: boolean;
   keepRenewedCredentials: boolean;
   previousAccount: OauthAccount | null;
@@ -440,10 +455,15 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
 }): Promise<{ revision: number; restored?: RestoredOauthRevision }> {
   const { id, identityRevision } = input.account;
   const match = matchOauthCredentials(input.account);
+  const { settingsPatch } = input;
+  const settingsChanged = Object.keys(settingsPatch).length > 0;
   if (!input.previousAccount) {
     // 刷新令牌可能只能用一次。换新后保留新凭据，但不让未完成的连接参与派发。
     const result = input.keepRenewedCredentials
-      ? await tx.update(schema.accounts).set({ status: 'disabled' }).where(match).run()
+      ? await tx.update(schema.accounts).set({
+        status: 'disabled',
+        ...(settingsChanged && { extraConfig: mergeAccountExtraConfig(input.latest.extraConfig, settingsPatch) }),
+      }).where(match).run()
       : await tx.delete(schema.accounts).where(match).run();
     if (result.changes !== 1) throw new ResourceIdentityError(409, 'OAuth 连接身份已变更');
     return { revision: identityRevision };
@@ -452,17 +472,6 @@ async function revertPersistedOauthAccount(tx: typeof db, input: {
   const previousAccount = input.keepRenewedCredentials
     ? withRenewedCredentials(input.previousAccount, input.account.accessToken, getOauthInfoFromAccount(input.account))
     : input.previousAccount;
-  // 用户可以在同一身份代次编辑连接。与最初暂存值比较，激活或换新时读回的行可能已包含新设置。
-  const staged = parseRecordOrEmpty(input.stagedConfig);
-  const { displayName, note, proxyUrl, useSystemProxy, proxyUrlWriteId, useSystemProxyWriteId } = parseRecordOrEmpty(input.latest.extraConfig);
-  const settingsPatch = {
-    ...(displayName !== staged.displayName && { displayName }),
-    ...(note !== staged.note && { note }),
-    ...((proxyUrl !== staged.proxyUrl || proxyUrlWriteId !== staged.proxyUrlWriteId) && { proxyUrl, proxyUrlWriteId }),
-    ...((useSystemProxy !== staged.useSystemProxy || useSystemProxyWriteId !== staged.useSystemProxyWriteId)
-      && { useSystemProxy, useSystemProxyWriteId }),
-  };
-  const settingsChanged = Object.keys(settingsPatch).length > 0;
   const restoredRevision = previousAccount.identityRevision === identityRevision ? identityRevision : identityRevision + 1;
   const restored = await tx.update(schema.accounts).set({
     identityRevision: restoredRevision,
@@ -547,6 +556,8 @@ function codexActivationTimeout(imported: boolean, created: boolean) {
 // 同凭据的导入共用换新结果，但只有最后一次保存的导入可以提交目录、启用或回滚。
 type OauthUpsertAttempt = {
   staged: boolean;
+  stagedConfig: OauthAccount['extraConfig'];
+  savedSettings: Record<string, unknown>;
   rollback: {
     account: OauthAccount | null;
     models?: Array<typeof schema.modelAvailability.$inferSelect>;
@@ -640,7 +651,11 @@ async function activatePersistedOauthAccount(input: OauthActivation) {
     ? staged.credentials : { account: persisted.account, renewed: false };
   const activating = activateImport || Boolean(input.activateExistingAfterRefresh && previousAccount);
   // 按停用状态保存的 Codex 连接不需要自动激活，但重建路由和校验会话期间仍可能回滚。
-  const attempt = { staged: activating || (codex && persisted.account.status === 'disabled'), rollback, credentials };
+  const attempt = {
+    staged: activating || (codex && persisted.account.status === 'disabled'),
+    stagedConfig, rollback, credentials,
+    savedSettings: staged && persisted.previousAccount ? collectSavedOauthSettings(staged, persisted.previousAccount) : {},
+  };
   latestOauthUpsertByAccountId.set(id, attempt);
   const isCurrent = () => latestOauthUpsertByAccountId.get(id) === attempt;
   const assertCurrent = () => {
@@ -711,7 +726,7 @@ async function activatePersistedOauthAccount(input: OauthActivation) {
     const { revision, restored } = await writeCurrent((tx, latest) => revertPersistedOauthAccount(tx, {
       account: credentials.account,
       latest,
-      stagedConfig,
+      settingsPatch: collectSavedOauthSettings(attempt, latest),
       // 暂存行本身也可能是 disabled。另一个进程在激活后停用时，只能从锁内最新状态辨别。
       keepDisabled: rollback.keepDisabled || (latest.status === 'disabled' && persisted.account?.status !== 'disabled'),
       keepRenewedCredentials: credentials.renewed,
