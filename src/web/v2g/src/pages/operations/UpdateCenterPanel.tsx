@@ -95,12 +95,10 @@ export function UpdateCenterPanel() {
   const status = resource.data?.status;
   const health = resource.data?.health;
   const config = status && { ...status.config, ...pending };
-  // 其他标签页可能已经启动下一次切换。只跟踪当前运行任务，不能把它的结果记给旧回执。
+  // 其他标签页可能已经启动下一次切换。只订阅当前运行的任务。
   const activeTaskId = status?.runningTask?.id ?? observation?.id ?? request?.id ?? null;
   const current = observation?.id === activeTaskId ? observation : null;
   const observing = !!activeTaskId && (!current || current.status === 'observing');
-  const receipt = request?.id && request.id === activeTaskId ? request : null;
-  const matches = !!activeTaskId && status?.runtime?.taskId === activeTaskId;
 
   // 刷新期间 resource 保留上次成功读取的数据，不能据此解锁刚提交的操作。
   const settled = !!status && !observing && !status.runningTask && status.restartPending === false
@@ -115,22 +113,31 @@ export function UpdateCenterPanel() {
   const working = !!status && WORKING_STATES.includes(status.updateState);
   const canCheck = canSwitch || (settled && !working && !request && !activeTaskId);
 
+  const lastFailed = settled && status.lastFinishedTask?.status === 'failed' ? status.lastFinishedTask : null;
+  const restarting = !observing && !status?.runningTask && (
+    !!status?.restartPending || status?.updateState === 'restarting'
+    || (current?.status === 'prepared' && !canSwitch && current.id !== lastFailed?.id)
+  );
+
+  // 接手新任务只改变订阅。核实结果仍以本次回执为准，丢失回执时接手的任务也不能替它确认。
+  const receipt = request?.id ? request : null;
+  const missingReceipt = request?.id === null;
+  const trackingReceipt = !!receipt && receipt.id === activeTaskId;
+  const resultTaskId = receipt?.id ?? activeTaskId;
+  const matches = !!resultTaskId && status?.runtime?.taskId === resultTaskId;
+  const fromSubscription = current?.id === resultTaskId ? current : null;
   // 指针恢复成功后 runtime.taskId 会清空，仍能用最后完成的任务编号核对失败回执。
-  const finished = settled && status.lastFinishedTask?.id === activeTaskId ? status.lastFinishedTask : null;
-  const failed = current?.status === 'failed' || finished?.status === 'failed'
+  const fromHistory = lastFailed?.id === resultTaskId ? lastFailed : null;
+  const failed = fromSubscription?.status === 'failed' || !!fromHistory
     || (settled && matches && status.updateState === 'failed');
   const showPrevious = !action.busy && !action.error && !request && !activeTaskId;
-  const failure = current?.error || (finished?.status === 'failed' && (finished.error || '后台任务失败'))
+  const failure = fromSubscription?.error || (fromHistory && (fromHistory.error || '后台任务失败'))
     || (settled && (showPrevious || (matches && ['failed', 'rolled_back'].includes(status.updateState)))
       ? failureOf(status, showPrevious, rolledBack) : '');
   const verified = healthy && !failed && matches && receipt && sameVersion(status.currentVersion, receipt.target);
-  const restarting = !observing && !status?.runningTask && (
-    !!status?.restartPending || status?.updateState === 'restarting'
-    || (current?.status === 'prepared' && !canSwitch && !failed)
-  );
-  const uncertain = !observing && !verified && !(rolledBack && matches) && !failed && (
-    request?.id === null || current?.status === 'unknown' || (!!request && (healthy || rolledBack))
-    // 打开面板时接手的任务没有本地回执，其他任务的健康记录无法确认它的结果。
+  const resultKnown = !missingReceipt && (verified || failed || (rolledBack && matches));
+  const uncertain = !observing && !resultKnown && (
+    current?.status === 'unknown' || (!!request && (!trackingReceipt || canSwitch))
     || (current?.status === 'prepared' && (inactive || (ready && !matches)))
   );
   // 读取被取消或操作报错遮住了读取错误时，ResourceFeedback 不会提供重试按钮。
@@ -140,8 +147,8 @@ export function UpdateCenterPanel() {
     : retryStatus || (settled && needsHealthCheck(status) && !ready && !restarting)
       ? '暂时无法确认当前版本是否就绪'
       : null;
-  const switching = receipt && !slow && (observing || (current?.status === 'prepared' && restarting));
-  const submissionError = request?.id === null && !activeTaskId && !healthy && !rolledBack && !restarting ? request.error : '';
+  const switching = trackingReceipt && !slow && (observing || (current?.status === 'prepared' && restarting));
+  const submissionError = missingReceipt && !activeTaskId && !healthy && !rolledBack && !restarting ? request.error : '';
 
   useEffect(() => {
     setConfirming(restarting);

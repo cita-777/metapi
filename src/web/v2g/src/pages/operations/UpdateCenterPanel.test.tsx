@@ -260,6 +260,8 @@ describe('安装和换回', () => {
     } }) });
     await act(async () => finish.resolve(taskStream(taskFrame('found', { status: 'failed', error: '校验失败' }))));
     expect((await screen.findByRole('alert')).textContent).toBe('校验失败');
+    expect(verify()).toBeTruthy();
+    expectLocked(false);
     expect(server.writes()).toEqual([path]);
     expect(server.requests(path)[0]?.body).toEqual({ targetVersion: target });
     expect(server.requests(statusPath)).toHaveLength(3);
@@ -464,7 +466,7 @@ describe('安装和换回', () => {
     expect(server.writes()).toEqual([path]);
   });
 
-  it.each(['healthy', 'idle', 'failed'] as const)('另一标签页的新任务准备完成，核实为 %s 后不再锁定旧请求', async updateState => {
+  async function followNewTask() {
     serve({ installedVersions: [previous] });
     const second = deferred<Response>();
     server.on({
@@ -478,6 +480,11 @@ describe('安装和换回', () => {
     await install();
     await waitFor(() => expect(server.requests(watchPath).map(subscribedId)).toEqual(['old', 'new']));
     expectLocked(true);
+    return second;
+  }
+
+  it.each(['healthy', 'idle', 'rolled_back', 'failed'] as const)('另一标签页的新任务准备完成，核实为 %s 后不再锁定旧请求', async updateState => {
+    const second = await followNewTask();
     status = { ...status, runningTask: null, updateState: 'healthy', restartPending: true };
     // 状态先于终态到达，不能回订旧任务或丢掉新任务的最后一批日志。
     await act(async () => invalidateDomains(['settings']));
@@ -485,11 +492,45 @@ describe('安装和换回', () => {
     expect(screen.getByText('新任务已准备好')).toBeTruthy();
     expect(server.requests(watchPath).map(subscribedId)).toEqual(['old', 'new']);
     expectLocked(true);
-    status = { ...status, updateState, restartPending: false, runtime: { taskId: updateState === 'healthy' ? 'new' : null } };
+    status = {
+      ...status, updateState, restartPending: false, runtime: { taskId: 'new' },
+      currentVersion: updateState === 'healthy' ? '2.1.0' : '2.0.0',
+      lastError: updateState === 'failed' || updateState === 'rolled_back' ? '新任务启动失败' : null,
+    };
+    health.version = status.currentVersion;
     await act(async () => invalidateDomains(['settings']));
     expectLocked(false);
     expect(screen.queryByText(/已经在运行|正在切换到/)).toBeNull();
+    expect(screen.getByText(/暂时无法确认任务结果/)).toBeTruthy();
     expect(verify()).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    status = { ...status, runtime: { taskId: 'old' }, updateState: 'healthy', currentVersion: '2.1.0', lastError: null };
+    health.version = '2.1.0';
+    await act(async () => { fireEvent.click(verify()!); });
+    expect(screen.getByText('已经在运行 2.1.0，请刷新页面')).toBeTruthy();
+    expect(verify()).toBeNull();
+    expect(server.requests(watchPath).map(subscribedId)).toEqual(['old', 'new']);
+    expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
+  });
+
+  it.each(['订阅', '上次完成记录'])('从%s得知新任务失败，仍可只读核实旧请求的失败原因', async source => {
+    const second = await followNewTask();
+    const failed = { id: 'new', status: 'failed', error: '新任务校验失败' };
+    status = {
+      ...status, runningTask: null, updateState: 'failed', runtime: { taskId: null },
+      lastFinishedTask: source === '上次完成记录' ? failed : null,
+    };
+    await act(async () => second.resolve(taskStream(taskFrame('new', source === '订阅' ? failed : {}))));
+    expectLocked(false);
+    expect(verify()).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    status.lastFinishedTask = { id: 'old', status: 'failed', error: '旧任务切换失败' };
+    await act(async () => { fireEvent.click(verify()!); });
+    expect(screen.getByRole('alert').textContent).toBe('旧任务切换失败');
+    expect(verify()).toBeNull();
+    expect(server.requests(watchPath).map(subscribedId)).toEqual(['old', 'new']);
     expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
   });
 
@@ -686,6 +727,7 @@ describe('安装和换回', () => {
       '新版本没有启动成功，已经换回 2.0.0：健康检查超时',
     );
     expect(screen.queryByText(/正在切换到/)).toBeNull();
+    expect(verify()).toBeNull();
   });
 
   it('上次换回过旧版本，再次安装时仍然提示正在切换', async () => {
