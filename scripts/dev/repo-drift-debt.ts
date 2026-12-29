@@ -14,8 +14,6 @@ export type DriftMatch = {
 export type DriftFinding = DriftMatch & { severity: 'violation' | 'tracked_debt' };
 
 const baselineSchema = z.strictObject({
-  // 汇总只用于评审，豁免必须在对应规则的文件列表里。
-  tracked_debt: z.record(z.string(), z.int().nonnegative()).optional(),
   allowlistedFiles: z.record(z.string(), z.array(z.string())).default({}),
   escapeHatches: z.record(z.string(), z.partialRecord(z.enum(escapeKinds), z.int().positive())).default({}),
 });
@@ -86,12 +84,7 @@ export function classifyDrift(
   }
   if (writeBaseline && original !== undefined) {
     const entries = [...observed].sort(([a], [b]) => a.localeCompare(b, 'en'));
-    const ratchetFiles = Object.keys(tightened).length;
     const next = JSON.stringify({
-      tracked_debt: {
-        ...(ratchetFiles ? { [ratchet]: ratchetFiles } : {}),
-        ...Object.fromEntries(entries.map(([id, files]) => [id, files.size])),
-      },
       allowlistedFiles: Object.fromEntries(entries.map(([id, files]) => [id, [...files].sort()])),
       escapeHatches: tightened,
     }, null, 2) + '\n';

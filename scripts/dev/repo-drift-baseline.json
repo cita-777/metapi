@@ -1,10 +1,4 @@
 {
-  "tracked_debt": {
-    "escape-hatch-ratchet": 113,
-    "test-no-fixed-sleep": 8,
-    "web-test-no-react-test-renderer": 4,
-    "web-test-no-style-assertion": 1
-  },
   "allowlistedFiles": {
     "test-no-fixed-sleep": [
       "scripts/runtime/runtime-state-async.test.ts",
