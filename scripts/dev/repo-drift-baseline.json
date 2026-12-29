@@ -27,17 +27,8 @@
     "src/server/db/index.proxy-wrap.test.ts": {
       "any": 6
     },
-    "src/server/proxy-core/executors/types.ts": {
-      "any": 3
-    },
     "src/server/proxy-core/orchestration/endpointFlow.test.ts": {
       "any": 2
-    },
-    "src/server/proxy-core/surfaces/chatSurface.ts": {
-      "any": 2
-    },
-    "src/server/proxy-core/surfaces/openAiResponsesSurface.ts": {
-      "any": 1
     },
     "src/server/routes/api/accountTokens.batch.test.ts": {
       "any": 1

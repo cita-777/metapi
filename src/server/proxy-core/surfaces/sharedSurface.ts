@@ -3,6 +3,7 @@ import { Headers } from 'undici';
 import { isHopByHopHeader, withoutConnectionHeaders } from '../../shared/headers.js';
 import type { ProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
+import { asRecord } from '../../shared/values.js';
 import { errorMessage as getErrorMessage } from '../../shared/errors.js';
 import { getCurrentRequestLifecycle, requestCanRetry, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import type { FastifyRequest } from 'fastify';
@@ -215,7 +216,6 @@ export async function runWithSurfaceSiteConcurrency<T>(
 }
 
 export class SurfaceEndpointError extends SiteApiEndpointRequestError {
-  readonly siteApiEndpointUpstreamFailure = true;
   readonly aggregateFailure: EndpointFlowFailure['aggregateFailure'];
 
   constructor(result: EndpointFlowFailure) {
@@ -229,34 +229,18 @@ export class SurfaceEndpointError extends SiteApiEndpointRequestError {
   }
 }
 
-export function getSurfaceRequestFailure(error: unknown): {
-  status: number;
-  message: string;
-  isSiteConcurrencyBusy: boolean;
-  attemptTimedOut: boolean;
-} {
-  const endpointError = error as {
-    name?: unknown;
-    status?: unknown;
-    rawErrText?: unknown;
-    siteConcurrencyTimeout?: unknown;
-    attemptTimedOut?: unknown;
-  } | null;
-  const isEndpointError = (
-    error instanceof SiteApiEndpointRequestError
-    || (typeof error === 'object' && error !== null && endpointError?.name === 'SiteApiEndpointRequestError')
-  );
-  const status = isEndpointError && typeof endpointError?.status === 'number'
-    ? endpointError.status
-    : 502;
-  const message = typeof endpointError?.rawErrText === 'string' && endpointError.rawErrText.trim()
-    ? endpointError.rawErrText
-    : (error instanceof Error ? error.message : 'Upstream request failed');
+export function getSurfaceRequestFailure(error: unknown) {
+  const details = asRecord(error);
+  const endpoint = error instanceof SiteApiEndpointRequestError || details?.name === 'SiteApiEndpointRequestError';
+  const status = typeof details?.status === 'number' ? details.status : null;
+  const rawErrText = typeof details?.rawErrText === 'string' ? details.rawErrText : null;
   return {
-    status,
-    message,
-    isSiteConcurrencyBusy: endpointError?.siteConcurrencyTimeout === true,
-    attemptTimedOut: isEndpointError && endpointError?.attemptTimedOut === true,
+    status: endpoint && status !== null ? status : 502,
+    message: rawErrText?.trim() ? rawErrText : (error instanceof Error ? error.message : 'Upstream request failed'),
+    isSiteConcurrencyBusy: details?.siteConcurrencyTimeout === true,
+    attemptTimedOut: endpoint && details?.attemptTimedOut === true,
+    // 对话入口还接收带 HTTP 状态的上游错误。保留状态缺失与明确返回 502 的区别。
+    upstream: endpoint || (status !== null && status >= 500) ? { status, rawErrText } : null,
   };
 }
 
