@@ -1416,7 +1416,7 @@ export async function deleteOauthConnection(accountId: number, expectedIdentityR
   try {
     await routeRefreshWorkflow.rebuildRoutesOnly({ deletedOwnerSourceIds: new Set(sourceIds) });
   } catch {
-    throw new OauthDeletionSyncError('连接已删除，路由重建失败，请单独重建路由');
+    throw new OauthDeletionSyncError('连接已删除，路由重建失败。请在「路由调度」核对合并路由，仅移除或替换确认不再需要的来源，再点「刷新模型并重新生成」');
   }
   return { success: true };
 }

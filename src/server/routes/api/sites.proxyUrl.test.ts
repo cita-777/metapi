@@ -94,6 +94,8 @@ describe('sites proxy settings', () => {
     'https://user:private@relay.example.test/#/checkin',
     'https://relay.example.test/#/checkin?access_token=private',
     'https://relay.example.test/checkin/sk-private',
+    'https://relay.example.test/daily_sk-private',
+    'https://relay.example.test/#!/checkin?tab=daily%5Fnap_private',
     'invalid-private',
   ])('历史地址含凭据或格式异常时仍能读取列表和详情，不公开或改写原链接（%#）', async (externalCheckinUrl) => {
     const url = 'https://user:private@relay.example.test/panel?key=private';
@@ -340,6 +342,7 @@ describe('sites proxy settings', () => {
       { externalCheckinUrl: 'https://site.example.test/?token=private#/checkin' },
       { externalCheckinUrl: 'https://site.example.test/#/checkin?code=private' },
       { externalCheckinUrl: 'https://site.example.test/checkin/sk-private' },
+      { externalCheckinUrl: 'https://site.example.test/#/daily%5Fsk-private' },
       { apiKey: 'private' },
     ]) {
       const response = await app.inject({ method: 'POST', url: '/api/sites', payload: { ...payload, ...fields } });

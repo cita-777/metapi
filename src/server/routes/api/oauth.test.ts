@@ -1828,11 +1828,43 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       expect(await db.select().from(schema.accounts).all()).toEqual([]);
       expect(rebuild).toHaveBeenCalledOnce();
       expect(result.statusCode).toBe(500);
-      expect(result.json()).toEqual({ code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: '连接已删除，路由重建失败，请单独重建路由' });
+      expect(result.json()).toEqual({
+        code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED',
+        message: '连接已删除，路由重建失败。请在「路由调度」核对合并路由，仅移除或替换确认不再需要的来源，再点「刷新模型并重新生成」',
+      });
     } finally {
       vi.useRealTimers();
       rebuild.mockRestore();
     }
+  });
+
+  it('删除最后一个连接时若清理来源失败，管理端重新生成后仍需核对合并路由', async () => {
+    const { account } = await seedActiveCodexConnection();
+    await rebuildRoutesOnly();
+    const source = await db.select().from(schema.tokenRoutes).get();
+    const group = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'merged', displayName: 'merged', routeMode: 'explicit_group',
+    }).returning().get();
+    await db.insert(schema.routeGroupSources).values({ groupRouteId: group.id, sourceRouteId: source.id }).run();
+
+    await db.run(sql`CREATE TEMP TRIGGER stop_source_cleanup BEFORE DELETE ON token_routes
+      BEGIN SELECT RAISE(ABORT, 'source cleanup failed'); END`);
+    const result = await app.inject({
+      method: 'DELETE', url: `/api/oauth/connections/${account.id}`, payload: { expectedIdentityRevision: 1 },
+    }).finally(() => db.run(sql`DROP TRIGGER stop_source_cleanup`));
+    expect(result.statusCode).toBe(500);
+    expect(await db.select().from(schema.accounts).all()).toEqual([]);
+
+    const { waitForBackgroundTaskCompletion } = await import('../../services/backgroundTaskService.js');
+    const refresh = await app.inject({ method: 'POST', url: '/api/trpc/routes.refreshAndRebuild', payload: {} });
+    expect(await waitForBackgroundTaskCompletion(refresh.json().result.data.taskId)).toMatchObject({ status: 'succeeded' });
+    const list = await app.inject('/api/trpc/routes.list');
+    expect(list.json().result.data).toContainEqual(expect.objectContaining({
+      id: group.id, sourceRouteIds: [source.id], channels: [],
+    }));
+    expect(result.json()).toMatchObject({
+      code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: expect.stringContaining('核对合并路由'),
+    });
   });
 
   it('refreshes oauth quota snapshots and marks unsupported providers explicitly', async () => {

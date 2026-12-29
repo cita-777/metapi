@@ -694,7 +694,7 @@ export const managementTranslations: Record<string, string> = {
   '订阅账号已删除': 'Subscription accounts deleted',
   '正在删除订阅账号…': 'Deleting subscription accounts…',
   '已删除 {0}/{1} 个订阅账号，触发限流，{2} 秒后继续': 'Deleted {0} of {1} subscription {1|account|accounts}. Rate limit reached. Resuming in {2} {2|second|seconds}',
-  '连接已删除，路由重建失败，请单独重建路由': 'Connection deleted. Route rebuild failed. Rebuild routes separately',
+  '连接已删除，路由重建失败。请在「路由调度」核对合并路由，仅移除或替换确认不再需要的来源，再点「刷新模型并重新生成」': 'Connection deleted. Route rebuild failed. In Routes, check merged routes and remove or replace only sources you no longer need. Then select “Refresh models and regenerate”',
   '导入凭据': 'Import credentials',
   '提供商': 'Provider',
   '还没有订阅账号': 'No subscription accounts yet',

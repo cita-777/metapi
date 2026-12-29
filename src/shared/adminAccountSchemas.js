@@ -39,7 +39,7 @@ const siteUrl = httpUrl.refine(value => {
 });
 // 手动签到跳转到浏览器。只接受页面路径和简单导航参数，不能把授权回调或不透明片段当作路由公开。
 const navigationParam = /^(?:action|from|lang|locale|mode|page|section|tab|type|view)$/i;
-const credentialValue = /\b(?:sk-|sess-|nap_|AIza|eyJ[\w-]*\.|(?:bearer|basic)[-_/])/i;
+const credentialValue = /(?:\b|_)(?:sk-|sess-|nap_|AIza|eyJ[\w-]*\.|(?:bearer|basic)[-_/])/i;
 const credentialPath = /\/(?:auth(?:orization)?|(?:access|auth|refresh|id|session)?[-_]?token|(?:api[-_]?)?key|session|password|secret|code)\//i;
 function isCheckinRoute(path, params) {
   const decoded = decodeURIComponent(path);
