@@ -120,6 +120,7 @@ export function KeyStats({ id }: { id: number }) {
       ) : (
         shown.requests > 0 && (
           <SpecFigures
+            fit
             items={[
               { label: "成功率", value: `${Math.floor((shown.success / shown.requests) * 1000) / 10}%` },
               { label: "Token", value: formatCompactNumber(shown.tokens), title: formatInteger(shown.tokens) },

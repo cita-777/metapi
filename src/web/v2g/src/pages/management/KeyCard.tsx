@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useI18n } from '@/i18n';
 import { Layers } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { numberFontSize } from '@/components/shared/BigNumber';
 import { CopyButton } from '@/components/shared/CopyButton';
 import { LampMeter } from '@/components/shared/Lamps';
 import { PickSlot } from '@/components/shared/Ledger';
@@ -17,6 +18,9 @@ import type { ManagementDownstreamKey } from './resourceQueries';
 
 /** 相邻的卡片用不同底色，像一叠钥匙卡，不用接近告警的珊瑚红。停用的密钥是一张白卡。 */
 const TONES = ['cb-sky', 'cb-lemon', 'cb-mint'] as const;
+
+/** 重置和删除前要能核对全名，也要给确认按钮留出空间。 */
+export const CONFIRM_KEY_NAME = 'inline-block max-h-[30dvh] max-w-full overflow-y-auto align-bottom wrap-anywhere';
 
 /** 中间的星号换成四个圆点，两头的字符更好认。 */
 export const maskedKey = ({ keyMasked }: Pick<ManagementDownstreamKey, 'keyMasked'>) => keyMasked.replace(/\*+/g, ' •••• ');
@@ -100,12 +104,15 @@ export function KeyCard({
         </div>
       </div>
       <div className="mt-auto pt-8" />
-      <p data-dim={dim} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="truncate text-[1.625rem] leading-none font-semibold tracking-[-0.03em]">
-          <Money value={value.usedCost} />
+      <p data-dim={dim} className="@container flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span
+          className="max-w-full leading-none font-semibold tracking-[-0.03em]"
+          style={{ fontSize: numberFontSize(formatUsd(value.usedCost), 1.625) }}
+        >
+          <Money value={value.usedCost} className="whitespace-normal wrap-anywhere" />
         </span>
         {value.maxCost !== null && (
-          <span className="cb-muted shrink-0 text-sm tabular-nums">/ {formatUsd(value.maxCost)}</span>
+          <span className="cb-muted text-sm wrap-anywhere tabular-nums">/ {formatUsd(value.maxCost)}</span>
         )}
         {problem && <span className="ml-auto shrink-0 text-xs font-semibold text-[var(--cb-down)]">{problem}</span>}
       </p>

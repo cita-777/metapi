@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useRef, useState } from 'react';
 import { fireEvent, screen } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { renderPage, setupPageTests } from '@/testing/page';
 import { InkDock } from './InkDock';
 
@@ -22,6 +22,25 @@ function Page() {
     </>
   );
 }
+
+it.each([
+  ['在右边只露出一角', 20],
+  ['在左边只露出一角', 140],
+  ['右边缘落在渐隐区', 64],
+])('按钮%s时，键盘聚焦会把它完整滚入操作条', (_case, offset) => {
+  renderPage(<Page />);
+  const action = screen.getByRole('button', { name: '停用' });
+  const strip = action.parentElement!;
+  // jsdom 没有布局。中段宽 100，按钮占内容的 100 到 160，两侧各有 8 像素渐隐。
+  strip.style.padding = '0 8px';
+  strip.scrollLeft = offset;
+  vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 44));
+  vi.spyOn(action, 'getBoundingClientRect').mockReturnValue(new DOMRect(100 - offset, 0, 60, 32));
+
+  action.focus();
+  expect(strip.scrollLeft).toBeGreaterThanOrEqual(160 - (100 - 8));
+  expect(strip.scrollLeft).toBeLessThanOrEqual(100 - 8);
+});
 
 it.each([
   ['在操作条里时回到打开它的按钮', '停用', '批量选择'],

@@ -57,17 +57,17 @@ export function KeyUsage({
   const { present, remove } = useShell("dialog");
   return (
     <Dialog open={present} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <Leave then={remove} />
         <DialogHeader>
           <DialogTitle>
             {title}
-            <span translate="no" className="ml-2 font-normal text-muted-foreground">
+            <span translate="no" className="ml-2 font-normal wrap-anywhere text-muted-foreground">
               {name}
             </span>
           </DialogTitle>
         </DialogHeader>
-        <DialogBody className="my-0 space-y-5">
+        <DialogBody className="my-0 max-h-none space-y-5 overflow-visible">
           <CopyRow
             label="API Key"
             value={key ?? (saved ? maskedKey(saved) : "")}
