@@ -7,7 +7,7 @@ import AboutPage from './AboutPage';
 
 setupPageTests();
 
-const STATUS = 'GET /api/update-center/status';
+const STATUS = 'GET /api/trpc/updates.status';
 const status = (change: Partial<UpdateCenterStatus> = {}): UpdateCenterStatus => ({
   supported: true,
   mode: 'native',

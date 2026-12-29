@@ -341,7 +341,9 @@ it('WebDAV 写失败不会重发，远端错误正文不进入同步状态', asy
     enabled: true, fileUrl: 'http://127.0.0.1/backup', username: 'admin', password: 'private-password', exportType: 'preferences',
   });
   expect(saved.config.hasPassword).toBe(true);
-  await expect(backup.exportAdminWebdav({})).rejects.toMatchObject({ statusCode: 500 });
+  await expect(backup.exportAdminWebdav({
+    fileUrl: saved.config.fileUrl, username: saved.config.username, exportType: saved.config.exportType,
+  })).rejects.toMatchObject({ statusCode: 500 });
   expect(put).toHaveBeenCalledTimes(1);
   expect(put.mock.calls[0][1]).toMatchObject({ method: 'PUT', redirect: 'error' });
   const state = await backup.readAdminWebdav();
@@ -353,21 +355,23 @@ it('WebDAV 写失败不会重发，远端错误正文不进入同步状态', asy
 it('WebDAV 上传已成功时，本地状态写入失败不会造成第二次 PUT', async () => {
   const put = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 201 }));
   await expect(backup.saveAdminWebdav({ enabled: true, fileUrl: 'invalid' })).rejects.toMatchObject({ statusCode: 400 });
-  await backup.saveAdminWebdav({ enabled: true, fileUrl: 'http://127.0.0.1/backup', password: 'private' });
+  const target = { fileUrl: 'http://127.0.0.1/backup', username: '', exportType: 'preferences' };
+  await backup.saveAdminWebdav({ ...target, enabled: true, password: 'private' });
   expect((await backup.saveAdminWebdav({ password: '' })).config.hasPassword).toBe(true);
   await failSetting('backup_webdav_state_v1', async () => {
-    await expect(backup.exportAdminWebdav({ type: 'preferences' })).resolves.toMatchObject({ exportType: 'preferences', stateSaved: false });
+    await expect(backup.exportAdminWebdav(target)).resolves.toMatchObject({ exportType: 'preferences', stateSaved: false });
   });
   expect(put).toHaveBeenCalledTimes(1);
 });
 
 it('WebDAV 导入只读一次，时间戳写入失败仍回传已提交段，隔离密码和原始配置', async () => {
-  await backup.saveAdminWebdav({ enabled: true, fileUrl: 'http://127.0.0.1/backup', password: 'private' });
+  const target = { fileUrl: 'http://127.0.0.1/backup', username: '', exportType: 'all' };
+  await backup.saveAdminWebdav({ ...target, enabled: true, password: 'private' });
   const get = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
     timestamp: 123, type: 'preferences', preferences: { settings: [{ key: 'smtp_pass', value: 'private' }] },
   }));
   await failSetting('backup_webdav_state_v1', async () => {
-    const result = await backup.importAdminWebdav({});
+    const result = await backup.importAdminWebdav(target);
     expect(result).toMatchObject({ committedSections: ['preferences'], warningCount: 1 });
     expect(JSON.stringify(result)).not.toMatch(/private|appliedSettings/);
   });

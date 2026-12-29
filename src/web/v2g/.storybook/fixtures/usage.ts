@@ -21,7 +21,7 @@ export function usage(scenario: Scenario) {
     '/api/accounts': () => ({ generatedAt, accounts: [], sites: [] }),
     '/api/sites': () => [],
     '/api/trpc/downstreamKeys.list': () => ({ result: { data: [] } }),
-    '/api/settings/runtime': () => settings,
+    '/api/trpc/settings.read': () => ({ result: { data: settings } }),
     '/api/trpc/usage.traces': () => ({ result: { data: { items: [] } } }),
   }, path, scenario, '使用日志读取失败');
 }

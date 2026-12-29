@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { rpc } from '@/testing/routeRpc';
 import { useState } from 'react';
+import { taskStream } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { chooseOption, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
@@ -39,10 +40,10 @@ function model(name: string, value: Partial<MarketplaceModel> = {}): Marketplace
   };
 }
 
+const frame = (payload: unknown) => 'data: ' + JSON.stringify({ type: 'event', payload }) + '\n\n';
 const sse = (...events: unknown[]) =>
-  new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
-    headers: { 'content-type': 'text/event-stream' },
-  });
+  taskStream(...events.map(frame), 'data: {"type":"end","status":"succeeded"}\n\n');
+const outcome = (result: unknown) => ({ status: 'succeeded', result });
 const answer = (content: string) => sse({ choices: [{ delta: { content } }] });
 
 function serve(routes: Record<string, unknown> = {}) {
@@ -50,7 +51,7 @@ function serve(routes: Record<string, unknown> = {}) {
     'GET /api/trpc/catalog.models': { models: [model('chat-model'), model('text-embedding-3')], meta: {} },
     'GET /api/trpc/routes.list': rpc([]),
     'GET /api/trpc/downstreamKeys.list': [],
-    'POST /api/test/proxy/stream': () => answer('收到'),
+    'POST /api/trpc/playground.stream': () => answer('收到'),
     ...routes,
   });
 }
@@ -68,7 +69,7 @@ interface SentBody {
   multipartFiles?: { field: string; name: string }[];
   jsonBody: { messages: { role: string; content: unknown }[] } & Record<string, unknown>;
 }
-const sent = (path = 'POST /api/test/proxy/stream') =>
+const sent = (path = 'POST /api/trpc/playground.stream') =>
   server.requests(path).map((request) => request.body as SentBody);
 
 const input = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: '输入消息' });
@@ -134,10 +135,10 @@ describe('对话', () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const push = (content: string) =>
       stream.enqueue(
-        new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`),
+        new TextEncoder().encode(frame({ choices: [{ delta: { content } }] })),
       );
     serve({
-      'POST /api/test/proxy/stream': () =>
+      'POST /api/trpc/playground.stream': () =>
         new Response(new ReadableStream<Uint8Array>({ start: (controller) => void (stream = controller) }), {
           headers: { 'content-type': 'text/event-stream' },
         }),
@@ -159,7 +160,7 @@ describe('对话', () => {
   it('失败的原因写在回复里；重试不动输入框，失败的回复不带进请求', async () => {
     let failed = true;
     serve({
-      'POST /api/test/proxy/stream': () =>
+      'POST /api/trpc/playground.stream': () =>
         failed ? sse({ error: { message: 'No available channels for this model' } }) : answer('好了'),
     });
     renderPage(<PlaygroundPage />);
@@ -176,7 +177,7 @@ describe('对话', () => {
 
   it('思考过程默认收起，不带进下一次请求', async () => {
     serve({
-      'POST /api/test/proxy/stream': () =>
+      'POST /api/trpc/playground.stream': () =>
         sse(
           { choices: [{ delta: { reasoning_content: '先想一想' } }] },
           { choices: [{ delta: { content: '答案' } }] },
@@ -202,7 +203,7 @@ describe('对话', () => {
 
   it('修改前面的提问后重新发送，后面的对话跟着重来', async () => {
     let count = 0;
-    serve({ 'POST /api/test/proxy/stream': () => answer(`回复 ${(count += 1)}`) });
+    serve({ 'POST /api/trpc/playground.stream': () => answer(`回复 ${(count += 1)}`) });
     renderPage(<PlaygroundPage />);
     await ready();
     ask('问题一');
@@ -257,7 +258,7 @@ describe('对话', () => {
 
   it('复制回复，并写出这次的用量', async () => {
     serve({
-      'POST /api/test/proxy/stream': () =>
+      'POST /api/trpc/playground.stream': () =>
         sse(
           { choices: [{ delta: { content: '收到' } }] },
           { usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } },
@@ -284,7 +285,7 @@ describe('对话', () => {
         }
       },
     );
-    serve({ 'POST /api/test/proxy': { id: 'file-1' } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ id: 'file-1' }) });
     renderPage(<PlaygroundPage />);
     await ready();
     fireEvent.change(input(), { target: { value: '看图' } });
@@ -305,7 +306,7 @@ describe('对话', () => {
     let count = 0;
     serve({
       'GET /api/trpc/downstreamKeys.list': [downstreamKey({ id: 3, name: '命令行' })],
-      'POST /api/test/proxy': () => ({ id: `file-${(count += 1)}` }),
+      'POST /api/trpc/playground.run': () => outcome({ id: `file-${(count += 1)}` }),
     });
     renderPage(<PlaygroundPage />);
     await ready();
@@ -319,7 +320,7 @@ describe('对话', () => {
     ask('二');
     await waitFor(() => expect(sent()).toHaveLength(2));
     await idle();
-    expect(sent('POST /api/test/proxy')).toHaveLength(1);
+    expect(sent('POST /api/trpc/playground.run')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '参数' }));
     fireEvent.click(
       within(screen.getByRole('complementary', { name: '参数' })).getByRole('button', { name: '高级设置' }),
@@ -328,7 +329,7 @@ describe('对话', () => {
     ask('三');
     await waitFor(() => expect(sent()).toHaveLength(3));
     await idle();
-    expect(sent('POST /api/test/proxy').map((upload) => upload.downstreamKeyId)).toEqual([undefined, 3]);
+    expect(sent('POST /api/trpc/playground.run').map((upload) => upload.downstreamKeyId)).toEqual([undefined, 3]);
     const messages = JSON.stringify(sent()[2]!.jsonBody.messages);
     expect(messages).toContain('file-2');
     expect(messages).not.toContain('file-1');
@@ -427,7 +428,7 @@ describe('对话', () => {
   });
 
   it('附件先上传再随消息发送，移除的不上传', async () => {
-    serve({ 'POST /api/test/proxy': { id: 'file-2' } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ id: 'file-2' }) });
     renderPage(<PlaygroundPage />);
     await ready();
     const picker = screen.getByLabelText('添加附件', { selector: 'input' });
@@ -437,7 +438,7 @@ describe('对话', () => {
     fireEvent.click(sendButton());
     expect(await screen.findByText('收到')).toBeTruthy();
     expect(screen.getByText('二.png')).toBeTruthy();
-    const uploads = sent('POST /api/test/proxy');
+    const uploads = sent('POST /api/trpc/playground.run');
     expect(uploads.map((upload) => [upload.path, upload.multipartFiles?.map((file) => file.name)])).toEqual([
       ['/v1/files', ['二.png']],
     ]);
@@ -569,7 +570,7 @@ describe('接口', () => {
   });
 
   it('正文不是有效的 JSON 时不能发送，可以恢复模板', async () => {
-    serve({ 'POST /api/test/proxy': { id: 'resp-1' } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ id: 'resp-1' }) });
     await openBench();
     fireEvent.change(body(), { target: { value: '{"model":' } });
     expect(screen.getByText('不是有效的 JSON 对象')).toBeTruthy();
@@ -577,13 +578,13 @@ describe('接口', () => {
     fireEvent.click(screen.getByRole('button', { name: '恢复模板' }));
     fireEvent.click(submit());
     expect(await result().findByText(/resp-1/)).toBeTruthy();
-    const [request] = sent('POST /api/test/proxy');
+    const [request] = sent('POST /api/trpc/playground.run');
     expect(request).toMatchObject({ method: 'POST', path: '/v1/responses', requestKind: 'json' });
     expect(JSON.parse(request!.rawJsonText!)).toEqual({ model: 'chat-model', input: '你好' });
   });
 
   it('GET 请求不带正文，之前选过格式也一样', async () => {
-    serve({ 'POST /api/test/proxy': { ok: true } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ ok: true }) });
     await openBench();
     fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
     fireEvent.click(await screen.findByRole('button', { name: 'JSON' }));
@@ -594,8 +595,8 @@ describe('接口', () => {
       target: { value: '/v1/models' },
     });
     fireEvent.click(submit());
-    await waitFor(() => expect(sent('POST /api/test/proxy')).toHaveLength(1));
-    expect(sent('POST /api/test/proxy')[0]).toMatchObject({
+    await waitFor(() => expect(sent('POST /api/trpc/playground.run')).toHaveLength(1));
+    expect(sent('POST /api/trpc/playground.run')[0]).toMatchObject({
       method: 'GET',
       path: '/v1/models',
       requestKind: 'empty',
@@ -604,14 +605,14 @@ describe('接口', () => {
   });
 
   it('失败时写出上游的原因', async () => {
-    serve({ 'POST /api/test/proxy': reply(502, { message: 'Upstream returned HTTP 429: too many requests' }) });
+    serve({ 'POST /api/trpc/playground.run': reply(502, { message: 'Upstream returned HTTP 429: too many requests' }) });
     await openBench();
     fireEvent.click(submit());
     expect((await result().findByRole('alert')).textContent).toBe('上游返回 HTTP 429：请求过于频繁，触发限流，请稍后重试');
   });
 
   it('上传文件以表单发送，成功后可以接着下载', async () => {
-    serve({ 'POST /api/test/proxy': { id: 'file-9' } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ id: 'file-9' }) });
     await openBench();
     fireEvent.click(screen.getByRole('tab', { name: '上传文件' }));
     expect(submit().disabled).toBe(true);
@@ -622,7 +623,7 @@ describe('接口', () => {
     fireEvent.click(submit());
     fireEvent.click(await screen.findByRole('button', { name: '下载这个文件' }));
     expect(screen.getByRole<HTMLInputElement>('textbox', { name: '文件 ID' }).value).toBe('file-9');
-    expect(sent('POST /api/test/proxy')[0]).toMatchObject({
+    expect(sent('POST /api/trpc/playground.run')[0]).toMatchObject({
       path: '/v1/files',
       requestKind: 'multipart',
       multipartFields: { purpose: 'assistants' },
@@ -631,7 +632,7 @@ describe('接口', () => {
   });
 
   it('视频可以查询，也可以删除', async () => {
-    serve({ 'POST /api/test/proxy': { status: 'done' } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ status: 'done' }) });
     await openBench();
     fireEvent.click(screen.getByRole('tab', { name: '视频查询' }));
     fireEvent.change(screen.getByRole('textbox', { name: '视频 ID' }), { target: { value: 'v/1' } });
@@ -640,8 +641,8 @@ describe('接口', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect(submit('删除').disabled).toBe(false));
     fireEvent.click(submit('删除'));
-    await waitFor(() => expect(sent('POST /api/test/proxy')).toHaveLength(2));
-    expect(sent('POST /api/test/proxy').map(({ method, path }) => `${method} ${path}`)).toEqual([
+    await waitFor(() => expect(sent('POST /api/trpc/playground.run')).toHaveLength(2));
+    expect(sent('POST /api/trpc/playground.run').map(({ method, path }) => `${method} ${path}`)).toEqual([
       'GET /v1/videos/v%2F1',
       'DELETE /v1/videos/v%2F1',
     ]);
@@ -649,7 +650,7 @@ describe('接口', () => {
   });
 
   it('流式输出只对打开它的那类请求生效', async () => {
-    serve({ 'POST /api/test/proxy': { data: [{ url: 'https://img.example.test/a.png' }] } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ data: [{ url: 'https://img.example.test/a.png' }] }) });
     await openBench();
     fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
     const streaming = () => screen.getAllByRole('switch', { name: '流式输出' }).at(-1)!;
@@ -666,11 +667,11 @@ describe('接口', () => {
     await waitFor(() => expect(submit().disabled).toBe(false));
     fireEvent.click(submit());
     expect(await result().findByRole('img', { name: '生成结果 1' })).toBeTruthy();
-    expect(sent('POST /api/test/proxy')[0]!.stream).toBe(false);
+    expect(sent('POST /api/trpc/playground.run')[0]!.stream).toBe(false);
   });
 
   it('搜索选过模型后可以退回自动选择，正文其他内容不变', async () => {
-    serve({ 'POST /api/test/proxy': { ok: true } });
+    serve({ 'POST /api/trpc/playground.run': outcome({ ok: true }) });
     await openBench();
     fireEvent.click(screen.getByRole('tab', { name: '搜索' }));
     fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
@@ -681,10 +682,14 @@ describe('接口', () => {
   });
 
   it('后台任务失败时写出原因，而不是一段 JSON', async () => {
-    serve({ 'GET /api/test/proxy/jobs/:id': { jobId: 'job-1', status: 'failed', error: { message: '上游超时' } } });
+    const jobId = '61f13578-8b3b-47f7-9bbb-f3ad89bda29b';
+    const at = '2026-01-01T00:00:00.000Z';
+    serve({ 'GET /api/trpc/playground.read': {
+      snapshot: { jobId, status: 'failed', revision: 2, createdAt: at, updatedAt: at, expiresAt: at, message: '上游超时' },
+    } });
     await openBench();
     fireEvent.click(screen.getByRole('tab', { name: '后台任务' }));
-    fireEvent.change(screen.getByRole('textbox', { name: '任务 ID' }), { target: { value: 'job-1' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '任务 ID' }), { target: { value: jobId } });
     fireEvent.click(submit('查询'));
     expect((await result().findByRole('alert')).textContent).toBe('上游超时');
   });

@@ -7,7 +7,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { RuntimeSettingsView } from '../../../../domain/operationsContracts';
-import type { RuntimeSettingsPayload } from '../../../../api';
+import type { api, RuntimeSettingsPayload } from '../../../../api';
 import type { SettingsField } from '../operations/settingsForm';
 
 type ChannelSwitch =
@@ -19,7 +19,7 @@ type ChannelSwitch =
 
 export interface NotificationChannel {
   /** 服务器测试接口用的名称。 */
-  id: string;
+  id: NonNullable<Parameters<typeof api.settings.testNotification>[0]>;
   title: string;
   icon: LucideIcon;
   enabled: ChannelSwitch;

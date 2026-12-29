@@ -62,7 +62,11 @@ beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem('app_language', 'zh');
   persistAuthSession(localStorage, 'test-token');
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ masked: 'test****' })));
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const data = url.includes('settings.workspace') ? { workspaceName: 'Metapi' } : { masked: 'test****' };
+    return Response.json({ result: { data } });
+  }));
   window.history.replaceState(null, '', '/about');
   host = document.createElement('div');
   document.body.appendChild(host);

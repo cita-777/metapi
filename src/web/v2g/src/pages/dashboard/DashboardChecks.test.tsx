@@ -115,7 +115,7 @@ it.each(['all', 'oauth', 'account'] as const)('%s 总机和小时柱保留渠道
   server.on({
     [logs]: empty,
     'GET /api/trpc/usage.clients': [],
-    'GET /api/settings/runtime': settings,
+    'GET /api/trpc/settings.read': settings,
     'GET /api/trpc/usage.traces': empty,
   });
   fireEvent.click(within(chart).getAllByRole('button').at(-1)!);

@@ -17,7 +17,7 @@ const LDOH_URL = 'https://ldoh.105117.xyz/';
 const LDOH_LOGIN_URL = `${LDOH_URL}api/oauth/initiate?returnTo=%2F`;
 
 export default function MonitorsPage() {
-  const config = useDomainResource(['monitors'], (signal) => api.getMonitorConfig({ signal }));
+  const config = useDomainResource(['monitors'], (signal) => api.monitor.settings({ signal }));
   const [revision, setRevision] = useState(0);
   const [updating, setUpdating] = useState(false);
   const [cookie, setCookie] = useState('');
@@ -36,15 +36,15 @@ export default function MonitorsPage() {
     setSaving(true);
     setSaveError('');
     try {
-      const result = await api.updateMonitorConfig({ ldohCookie: value }, { signal: controller.signal });
-      if (!result.success) throw new Error(result.message);
+      const result = await api.monitor.save({ ldohCookie: value }, { signal: controller.signal });
+      if (result.ldohCookieConfigured !== !!value) throw new Error('保存 Cookie 失败');
       setCookie('');
       invalidateDomains(['monitors'], session);
       await config.reload({ silent: true, dedupe: true });
       if (controller.signal.aborted || session.signal.aborted) return;
       setRevision((previous) => previous + 1);
       setUpdating(false);
-      toast.success(result.message);
+      toast.success(value ? 'LDOH Cookie 已保存' : 'LDOH Cookie 已清空');
     } catch (error) {
       if (controller.signal.aborted || session.signal.aborted || isAbortError(error)) return;
       const failure = error instanceof Error ? error : '保存 Cookie 失败';

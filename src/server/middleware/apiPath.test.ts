@@ -6,7 +6,7 @@ import { createAdminAuthHook, isApiPath, isOriginFormTarget, isProxyApiPath, nor
 import { responseCompressionHook } from './responseCompression.js';
 
 const TEST_TOKEN = 'unit-test-admin-token';
-const ADMIN_ROUTES = ['/api/sites', '/api/settings/runtime', '/api/accounts/1'];
+const ADMIN_ROUTES = ['/api/sites', '/api/trpc/settings.read', '/api/accounts/1'];
 
 // Percent-encoding variants of a route, used to check that auth is decided on the
 // normalized path rather than on the raw request target.
@@ -33,7 +33,7 @@ describe('admin API auth guard', () => {
       }
     }, isPublicApiRoute));
     await app.register(registerDesktopRoutes);
-    for (const route of ['/api/sites', '/api/settings/runtime', '/api/accounts/:id']) {
+    for (const route of ['/api/sites', '/api/trpc/settings.read', '/api/accounts/:id']) {
       app.get(route, async () => {
         handlerHits += 1;
         return { ok: true };

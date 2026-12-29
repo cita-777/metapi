@@ -1,6 +1,6 @@
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { errorMessage } from '../shared/errors.js';
-import { fetch } from 'undici';
+import { fetch, type RequestInit } from 'undici';
 import { config } from '../config.js';
 import { withExplicitProxyRequestInit } from './siteProxy.js';
 import nodemailer, { type Transporter } from 'nodemailer';
@@ -163,6 +163,11 @@ export function resolveServerChanUrl(rawKey: string): string {
   return `https://sctapi.ftqq.com/${encodedKey}.send`;
 }
 
+// 包括使用 GET 的 Bark 在内，每次请求都可能已投递。重定向要报告原状态，不能再次发送。
+function notificationRequestOptions(): RequestInit {
+  return { signal: AbortSignal.timeout(15_000), redirect: 'manual' };
+}
+
 export async function sendNotification(
   title: string,
   message: string,
@@ -230,7 +235,7 @@ export async function sendNotification(
             });
           }
           const response = await fetch(config.webhookUrl, {
-            signal: AbortSignal.timeout(15_000),
+            ...notificationRequestOptions(),
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body,
@@ -271,7 +276,7 @@ export async function sendNotification(
     tasks.push({
       channel: 'bark',
       run: async () => {
-        const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(15_000) });
+        const response = await fetch(url, { method: 'GET', ...notificationRequestOptions() });
         if (!response.ok) {
           throw new Error(`Bark 响应状态 ${response.status}`);
         }
@@ -291,7 +296,7 @@ export async function sendNotification(
         run: async () => {
           const url = resolveServerChanUrl(serverChanKey);
           const response = await fetch(url, {
-            signal: AbortSignal.timeout(15_000),
+            ...notificationRequestOptions(),
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: form.toString(),
@@ -333,7 +338,7 @@ export async function sendNotification(
           config.telegramUseSystemProxy ? config.systemProxyUrl : null,
           {
             method: 'POST',
-            signal: AbortSignal.timeout(15_000),
+            ...notificationRequestOptions(),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               chat_id: config.telegramChatId,

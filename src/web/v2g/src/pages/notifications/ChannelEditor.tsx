@@ -37,7 +37,7 @@ export function ChannelEditor({
     setFailure('');
     if (!(await save())) return;
     const result = notificationResultSchema.safeParse(
-      await action.run((options) => api.testNotification(channel.id, options), [], ''),
+      await action.run((options) => api.settings.testNotification(channel.id, options), [], ''),
     );
     if (!result.success) return;
     if (result.data.success) toast.success('已发送，请查收');
@@ -46,7 +46,7 @@ export function ChannelEditor({
   };
   const remove = async () => {
     const result = await removal.run(
-      (options) => api.updateOperationsSettings(channel.forget, options),
+      (options) => api.settings.save(channel.forget, options),
       ['settings'],
       `已移除 ${channel.title}`,
     );

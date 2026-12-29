@@ -1,9 +1,9 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 
-type DbModule = typeof import('../../db/index.js');
+type DbModule = typeof import('../db/index.js');
 
 describe('monitor routes', () => {
   let app: FastifyInstance;
@@ -12,9 +12,9 @@ describe('monitor routes', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./monitor.js');
+    const { registerAdminRpc } = await import('./index.js');
 
-    app = await createRouteApp(routesModule.monitorRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -23,24 +23,23 @@ describe('monitor routes', () => {
 
   it('rejects malformed monitor config payloads at the route boundary', async () => {
     const response = await app.inject({
-      method: 'PUT',
-      url: '/api/monitor/config',
+      method: 'POST',
+      url: '/api/trpc/monitor.save',
       payload: {
         ldohCookie: 123,
       },
     });
 
     expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({
-      success: false,
-      message: 'LDOH Cookie 格式无效，应为字符串或空值',
+    expect(response.json().error.data).toMatchObject({
+      code: 'BAD_REQUEST',
     });
   });
 
   it('accepts null monitor cookie payloads and clears the stored cookie', async () => {
     const saveResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/monitor/config',
+      method: 'POST',
+      url: '/api/trpc/monitor.save',
       payload: {
         ldohCookie: 'ld_auth_session=abcdefghijklmnopqrstuvwxyz',
       },
@@ -48,16 +47,15 @@ describe('monitor routes', () => {
     expect(saveResponse.statusCode).toBe(200);
 
     const clearResponse = await app.inject({
-      method: 'PUT',
-      url: '/api/monitor/config',
+      method: 'POST',
+      url: '/api/trpc/monitor.save',
       payload: {
         ldohCookie: null,
       },
     });
 
     expect(clearResponse.statusCode).toBe(200);
-    expect(clearResponse.json()).toMatchObject({
-      success: true,
+    expect(clearResponse.json().result.data).toMatchObject({
       ldohCookieConfigured: false,
     });
 
@@ -70,21 +68,27 @@ describe('monitor routes', () => {
   it('returns masked configuration and the expiry of the HttpOnly monitor session', async () => {
     const secret = 'abcdefghijklmnopqrstuvwxyz';
     await app.inject({
-      method: 'PUT',
-      url: '/api/monitor/config',
+      method: 'POST',
+      url: '/api/trpc/monitor.save',
       payload: { ldohCookie: secret },
     });
-    const config = await app.inject({ method: 'GET', url: '/api/monitor/config' });
-    expect(config.json()).toEqual({ ldohCookieConfigured: true, ldohCookieMasked: 'abcdef****wxyz' });
+    const config = await app.inject({ method: 'GET', url: '/api/trpc/monitor.settings' });
+    expect(config.json().result.data).toEqual({ ldohCookieConfigured: true, ldohCookieMasked: 'abcdef****wxyz' });
     expect(config.body).not.toContain(secret);
 
     const startedAt = Date.now();
-    const session = await app.inject({ method: 'POST', url: '/api/monitor/session' });
+    const session = await app.inject({ method: 'POST', url: '/api/trpc/monitor.session', payload: {} });
     expect(session.headers['set-cookie']).toContain('HttpOnly; SameSite=Lax; Max-Age=7200');
-    expect(session.json()).toMatchObject({ success: true });
-    const expiresAt = Date.parse(session.json<{ expiresAt: string }>().expiresAt);
+    expect(session.statusCode).toBe(200);
+    const expiresAt = Date.parse(session.json().result.data.expiresAt);
     expect(expiresAt).toBeGreaterThanOrEqual(startedAt + 7200_000);
     expect(expiresAt).toBeLessThanOrEqual(Date.now() + 7200_000);
+    for (let i = 1; i < 10; ++i) {
+      expect((await app.inject({ method: 'POST', url: '/api/trpc/monitor.session', payload: {} })).statusCode).toBe(200);
+    }
+    const limited = await app.inject({ method: 'POST', url: '/api/trpc/monitor.session', payload: {} });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers['set-cookie']).toBeUndefined();
   });
 
 });

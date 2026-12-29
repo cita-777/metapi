@@ -16,7 +16,7 @@ describe('Vite 同源后端代理', () => {
     const matches = (path: string) => Object.entries(proxies)
       .filter(([key]) => key.startsWith('^') ? new RegExp(key).test(path) : path.startsWith(key));
 
-    for (const path of ['/healthz', '/api/settings/runtime', '/monitor-proxy/ldoh/', '/v1/files/file-1/content']) {
+    for (const path of ['/healthz', '/api/trpc/settings.read', '/monitor-proxy/ldoh/', '/v1/files/file-1/content']) {
       const entries = matches(path);
       expect(entries, path).toHaveLength(1);
       expect(entries[0][1]).toMatchObject({ target: 'http://localhost:4555', changeOrigin: true });

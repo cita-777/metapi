@@ -158,7 +158,8 @@ async function openResponse(
     if (fetchOptions.body && !headers.has('Content-Type'))
       headers.set('Content-Type', 'application/json');
     const response = await run(
-      () => fetch(url, { ...fetchOptions, headers, signal }).then(
+      // 307/308 会让浏览器重发正文。管理请求可能含凭据，也可能已经启动了上游操作。
+      () => fetch(url, { ...fetchOptions, headers, signal, redirect: 'error' }).then(
         (result) => {
           receivedResponse = result;
           if (signal.aborted) void result.body?.cancel().catch(() => {});
@@ -183,7 +184,11 @@ async function openResponse(
         if (candidateToken === undefined) clearAuthSessionIfCurrent(session);
         throw cause;
       }
-      if (candidateToken === undefined) clearAuthSessionIfCurrent(session);
+      // 管理鉴权拒绝会结束会话。已鉴权过程对特定操作的拒绝不影响其他操作。
+      const body = error.payload;
+      const refused = response.status === 403 && isObject(body) && isObject(body.error)
+        && isObject(body.error.data) && body.error.data.code === 'FORBIDDEN';
+      if (candidateToken === undefined && !refused) clearAuthSessionIfCurrent(session);
       throw error;
     }
     return context;

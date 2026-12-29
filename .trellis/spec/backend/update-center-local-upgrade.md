@@ -8,7 +8,7 @@
 
 | 部分 | 职责 |
 | --- | --- |
-| [路由](../../../src/server/routes/api/updateCenter.ts) | 解析请求、检查前置条件、委派，不碰文件和网络。管理端授权由统一的中间件负责 |
+| [更新命令](../../../src/server/services/updateCenterCommandService.ts) | 管理端统一鉴权后再检查切换条件。任务成功仅表示准备完成，必须用运行时状态和独立健康探针核实切换结果 |
 | [updateCenterLocalUpdateService.ts](../../../src/server/services/updateCenterLocalUpdateService.ts) | 下载、校验、解包、切换指针 |
 | [updateCenterRuntimeStateService.ts](../../../src/server/services/updateCenterRuntimeStateService.ts) | 跨重启的状态 |
 | [docker-runner.mjs](../../../scripts/runtime/docker-runner.mjs) | 容器的 PID 1：先迁移，再启动，再确认健康，失败时在条件允许时切回 |

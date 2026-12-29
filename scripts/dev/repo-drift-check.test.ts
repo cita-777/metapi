@@ -333,7 +333,7 @@ describe('repo drift check', () => {
     ['site-configuration-service', 'src/server/routes/api/sites.ts', 'analyzePrimarySiteUrl(url);'],
     ['proxy-route-protocol-import', 'src/server/routes/proxy/chat.ts', "import('../../transformers/shared/chatFormatsCore.js');"],
     ['account-login-route-import', 'src/server/services/accountLoginWorkflow.ts', "export { login } from '../routes/api/accounts.js';"],
-    ['update-center-route-io', 'src/server/routes/api/updateCenter.ts', "import { readFile } from 'node:fs/promises';"],
+    ['update-center-route-io', 'src/server/services/updateCenterCommandService.ts', "import { readFile } from 'node:fs/promises';"],
     ['runtime-lock-nonblocking', 'scripts/runtime/runtime-state-async.mjs', 'Atomics.wait(buffer, 0, 0);'],
   ] satisfies [string, string, string, number?][])('reports %s in %s for %s', (ruleId, file, source, line = 2) => {
     write(file, '\n' + source);

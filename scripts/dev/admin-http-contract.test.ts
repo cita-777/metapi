@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import Fastify, { type FastifyRequest } from 'fastify';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
@@ -41,6 +42,20 @@ describe('管理脚本 HTTP 契约', () => {
     ];
     expect(publishedOperations.map(({ operation }) => operation.operationId).sort()).toEqual(allowed.sort());
     await expect(runContractCheck()).resolves.toBe(21);
+  });
+
+  it('中英文迁移表的调用方法、操作名和成功状态码都与公开契约一致', () => {
+    const expected = publishedOperations.map(({ operation }) => [
+      operation.method + ' ' + operation.path,
+      operation.operationId,
+      Object.keys(operation.responses).find(code => code.startsWith('2')),
+    ]).sort();
+    for (const file of ['docs/management-api.md', 'docs/en/management-api.md']) {
+      const guide = readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
+      const rows = [...guide.matchAll(/^\|[^|\n]+\|\s*`([A-Z]+ \/api\/[^`\n]+)`\s*\|\s*`(\w+)`\s*\|\s*(2\d\d)\b/gm)]
+        .map(([, path, id, status]) => [path, id, status]).sort();
+      expect(rows, file).toEqual(expected);
+    }
   });
 
   it('从同一声明派生路径、查询参数、请求体、管理鉴权、响应和客户端类型', () => {

@@ -1,16 +1,11 @@
 import { createHash } from 'node:crypto';
-import {
-  checkinScheduleSchema, checkinTaskResultSchema, checkinTriggerSchema,
-} from '../../shared/checkinAdminContracts.js';
+import { checkinTaskResultSchema, checkinTriggerSchema } from '../../shared/checkinAdminContracts.js';
 import { config } from '../config.js';
 import { startBackgroundTask, summarizeCheckinResults } from './backgroundTaskService.js';
 import {
   checkinAccount, readCheckinTargets, runCheckinBatch, withCheckinClaims,
 } from './checkinService.js';
 import { classifyFailureReason } from './failureReasonService.js';
-import { getResolvedTimeZone } from './localTimeService.js';
-import { RuntimeSettingsValidationError } from './runtimeSettingRegistry.js';
-import { saveRuntimeSettings } from './runtimeSettingsService.js';
 
 /** 唯一的命令入口。重连只使用 taskId 观察原任务，永远不通过此函数恢复。 */
 export async function triggerAdminCheckin(input: unknown) {
@@ -65,24 +60,4 @@ export async function triggerAdminCheckin(input: unknown) {
     }
   });
   return { taskId: task.id, reused };
-}
-
-export async function saveAdminCheckinSchedule(input: unknown, currentAdminIp: string) {
-  const parsed = checkinScheduleSchema.safeParse(input);
-  if (!parsed.success) throw new RuntimeSettingsValidationError('签到排程参数无效');
-  const schedule = parsed.data;
-  try {
-    // 沿用运行时注册表的 Cron 校验、串行持久化和调度器。只修改所选模式的设置。
-    const saved = await saveRuntimeSettings({
-      checkinScheduleMode: schedule.mode,
-      ...(schedule.mode === 'cron' ? { checkinCron: schedule.cron } : { checkinIntervalHours: schedule.intervalHours }),
-    }, currentAdminIp);
-    const pending = saved.application.pendingFields.some((field) => saved.persistedFields.includes(field));
-    return {
-      committed: true, application: pending ? 'pending' : 'applied', serverTimeZone: getResolvedTimeZone(), ...schedule,
-    } as const;
-  } catch (error) {
-    if (error instanceof RuntimeSettingsValidationError) throw new RuntimeSettingsValidationError('签到排程参数无效');
-    throw Object.assign(new Error('签到排程保存结果未确认'), { code: 'unconfirmed', statusCode: 500 });
-  }
 }

@@ -421,6 +421,7 @@ describe('notifyService', () => {
     expect(fetchMock).toHaveBeenCalledWith(
       'https://12345.max.ft07.com/scx-12345-AbCdEfGhIjKlMnOpQrStUvWx.send',
       expect.objectContaining({
+        redirect: 'manual',
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       }),

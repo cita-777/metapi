@@ -37,7 +37,7 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
  * Normalize only the public v2 shape.  Unknown legacy deployment fields are
  * intentionally ignored so they cannot accidentally re-enable removed deployment behavior.
  */
-export function normalizeUpdateCenterConfig(input: unknown): UpdateCenterConfig {
+function normalizeUpdateCenterConfig(input: unknown): UpdateCenterConfig {
   const defaults = getDefaultUpdateCenterConfig();
   const record = asRecordOrEmpty(input);
   return {

@@ -1,9 +1,7 @@
 import { useState } from 'react';
 import { ErrorText } from '@/components/shared/ErrorText';
 import { Button } from '@/components/ui/button';
-import { toast } from '@/components/ui/toast';
 import { formatDurationMs } from '../../../../domain/displayFormat';
-import { isRecord } from '../../../../valueHelpers';
 import type { SettingsField, SettingsForm } from './settingsForm';
 import { FieldRow } from './SettingsRows';
 import { api, useOperationsAction } from './useOperations';
@@ -15,16 +13,13 @@ export function SystemProxyRow({ field, form }: { field: SettingsField; form: Se
   const [tested, setTested] = useState('');
   const test = async () => {
     setTested(url);
-    const result = await action.run(
-      (options) => api.testSystemProxy({ proxyUrl: url }, options),
+    await action.run(
+      async (options) => {
+        const result = await api.settings.testProxy({ proxyUrl: url }, options);
+        if (!result.ok) throw new Error(`代理已连接，测试地址返回 HTTP ${result.statusCode}`);
+        return { message: `代理可以使用，用时 ${formatDurationMs(result.latencyMs)}` };
+      },
       [],
-      '',
-    );
-    if (!isRecord(result) || result.success !== true) return;
-    toast.success(
-      typeof result.latencyMs === 'number'
-        ? `代理可以使用，用时 ${formatDurationMs(result.latencyMs)}`
-        : '代理可以使用',
     );
   };
   return (

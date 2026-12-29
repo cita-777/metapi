@@ -17,6 +17,7 @@ vi.mock('../../services/platforms/index.js', () => ({
 vi.mock('../../services/backgroundTaskService.js', async original => ({
   ...await original<typeof import('../../services/backgroundTaskService.js')>(),
   startBackgroundTask: () => ({ task: { id: 'fixture-initialization' } }),
+  subscribeToBackgroundTask: vi.fn(),
 }));
 vi.mock('../../services/accountMutationWorkflow.js', () => ({
   convergeAccountMutation: (...args: unknown[]) => convergence(...args),
@@ -37,7 +38,6 @@ beforeAll(async () => {
     await server.register((await import('./adminHttp.js')).adminHttpRoutes);
 
     await server.register((await import('../../trpc/index.js')).registerAdminRpc);
-    await server.register((await import('./settings.js')).settingsRoutes);
   });
 });
 beforeEach(async () => {
@@ -178,9 +178,9 @@ describe('management resource projections', () => {
     });
     expect(edited.json().result.data).toEqual({ committed: true, id: token.id, accountId: account.id, revision: token.revision + 1 });
     const settings = await app.inject({
-      method: 'PUT', url: '/api/settings/runtime?view=management', headers, payload: { defaultRoutePreset: 'stable' },
+      method: 'POST', url: '/api/trpc/settings.save', headers, payload: { defaultRoutePreset: 'stable' },
     });
-    expect(settings.json()).toMatchObject({ success: true, defaultRoutePreset: 'stable' });
+    expect(settings.json().result.data).toMatchObject({ success: true, persistedFields: ['defaultRoutePreset'] });
     const route = await app.inject({ method: 'POST', url: '/api/trpc/routes.create', headers, payload: { modelPattern: 'linked-*' } });
     const routeId = route.json().result.data.result.items[0].id;
     const channel = await app.inject({
@@ -199,7 +199,7 @@ describe('management resource projections', () => {
 
   });
 
-  it.each(['/api/sites', '/api/accounts', '/api/trpc/accountTokens.list', '/api/trpc/routes.list', '/api/settings/runtime', '/api/trpc/downstreamKeys.list'])('authenticates both representations of %s', async (url) => {
+  it.each(['/api/sites', '/api/accounts', '/api/trpc/accountTokens.list', '/api/trpc/routes.list', '/api/trpc/settings.read', '/api/trpc/downstreamKeys.list'])('authenticates both representations of %s', async (url) => {
     for (const suffix of ['', '?view=management']) {
       expect((await app.inject({ url: url + suffix })).statusCode).toBe(401);
       expect((await app.inject({ url: url + suffix, headers: { authorization: 'Bearer invalid' } })).statusCode).toBe(403);

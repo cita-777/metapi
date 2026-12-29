@@ -12,11 +12,10 @@ import { CronField, cronLabel } from '../operations/CronField';
 import { ConfirmAction } from '../operations/OperationsUi';
 import {
   api,
-  operationsDomains,
   useOperationsAction,
   type useBackup,
 } from '../operations/useOperations';
-import { BACKUP_SCOPES, isBackupScope, overwriteWarning } from './backupPreview';
+import { BACKUP_SCOPES, isBackupScope, type RestoreBackup } from './backupPreview';
 
 type Webdav = NonNullable<ReturnType<typeof useBackup>['data']>;
 type WebdavPatch = Partial<Webdav['config']> & { password?: string; clearPassword?: boolean };
@@ -24,8 +23,8 @@ type WebdavPatch = Partial<Webdav['config']> & { password?: string; clearPasswor
 function saveWebdav(config: Webdav['config'], patch: WebdavPatch) {
   const { enabled, fileUrl, username, exportType, autoSyncEnabled, autoSyncCron, password, clearPassword } =
     { ...config, ...patch };
-  return (options: Parameters<typeof api.saveBackupWebdavConfig>[1]) =>
-    api.saveBackupWebdavConfig(
+  return (options: Parameters<typeof api.backup.saveWebdav>[1]) =>
+    api.backup.saveWebdav(
       {
         enabled,
         fileUrl,
@@ -43,14 +42,17 @@ function saveWebdav(config: Webdav['config'], patch: WebdavPatch) {
 
 export function WebdavCard({
   webdav: { config, state },
-  onResult,
+  restore,
+  restoring,
 }: {
   webdav: Webdav;
-  onResult: (response: unknown) => boolean;
+  restore: RestoreBackup;
+  restoring: boolean;
 }) {
   const action = useOperationsAction();
   const [editing, setEditing] = useState(false);
   const editor = <Drawers>{editing && <WebdavEditor config={config} onClose={() => setEditing(false)} />}</Drawers>;
+  const target = { fileUrl: config.fileUrl, username: config.username, exportType: config.exportType };
   // 上传和恢复都会更新这个时间，所以不写成“上传”。
   const synced = state.lastSyncAt && (
     <>
@@ -62,6 +64,7 @@ export function WebdavCard({
       <>
         <button
           type="button"
+          disabled={restoring}
           onClick={() => setEditing(true)}
           className="cb-socket flex w-full cursor-pointer items-center gap-4 rounded-[22px]! px-7 py-6 text-left text-(--cb-muted) outline-none focus-visible:ring-3 focus-visible:ring-ring/40 max-sm:px-5"
         >
@@ -103,7 +106,9 @@ export function WebdavCard({
           </span>
           {/* 出错时更要知道网盘里那一份是什么时候的。 */}
           {(action.error || state.lastError) && state.lastSyncAt && <span>{synced}</span>}
-          {config.autoSyncEnabled && <span>{`自动上传：${cronLabel(config.autoSyncCron)}`}</span>}
+          {state.schedulePending ? (
+            <span role="alert">定时上传设置已保存，尚未生效。请重启服务后核对。</span>
+          ) : config.autoSyncEnabled && <span>{`自动上传：${cronLabel(config.autoSyncCron)}`}</span>}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -112,10 +117,14 @@ export function WebdavCard({
             <Button
               size="sm"
               variant="secondary"
-              disabled={action.busy}
+              disabled={action.busy || restoring}
               onClick={() =>
                 void action.run(
-                  (options) => api.exportBackupToWebdav(config.exportType, options),
+                  async (options) => {
+                    const result = await api.backup.exportWebdav(target, options);
+                    if (!result.stateSaved) throw new Error('已上传到 WebDAV，但本地同步时间未保存');
+                    return result;
+                  },
                   ['settings'],
                   '已上传到 WebDAV',
                 )
@@ -124,27 +133,33 @@ export function WebdavCard({
               立即上传
             </Button>
             <ConfirmAction
+              key={JSON.stringify(target)}
               title="从 WebDAV 恢复"
               destructive
               confirmLabel="恢复并覆盖"
-              busy={action.busy}
-              description={`从 ${config.fileUrl} 下载备份并导入。${overwriteWarning(config.exportType)}`}
+              busy={action.busy || restoring}
+              description={
+                <>
+                  <span translate="no" dir="ltr" className="cb-muted mb-3 block text-xs select-text">{target.fileUrl}</span>
+                  恢复范围由网盘文件决定。若含连接数据，将替换全部站点、连接、令牌、路由和密钥。若含设置，将覆盖同名设置。无法撤销。
+                </>
+              }
               onConfirm={async () => {
-                onResult(await action.run(api.importBackupFromWebdav, operationsDomains, ''));
+                await restore({ webdav: target });
               }}
             >
               恢复
             </ConfirmAction>
           </>
         )}
-        <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+        <Button size="sm" variant="ghost" disabled={action.busy || restoring} onClick={() => setEditing(true)}>
           设置
         </Button>
         <Switch
           aria-label="启用 WebDAV 备份"
           className="ml-2"
           checked={config.enabled}
-          disabled={action.busy}
+          disabled={action.busy || restoring}
           onCheckedChange={(enabled) => {
             if (enabled && !config.fileUrl) setEditing(true);
             else

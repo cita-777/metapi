@@ -1,41 +1,18 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { db, schema } from '../../db/index.js';
-import { upsertSetting } from '../../db/upsertSetting.js';
 import { config } from '../../config.js';
 import { eq } from 'drizzle-orm';
 import { createRateLimitGuard } from '../../middleware/requestRateLimit.js';
-import { parseMonitorConfigPayload } from '../../contracts/supportRoutePayloads.js';
 
 const MONITOR_AUTH_COOKIE = 'meta_monitor_auth';
-const MONITOR_SESSION_TTL_SECONDS = 7200;
 const LDOH_BASE_URL = 'https://ldoh.105117.xyz';
 const LDOH_COOKIE_SETTING_KEY = 'monitor_ldoh_cookie';
-
-const limitMonitorConfigRead = createRateLimitGuard({
-  bucket: 'monitor-config-read',
-  max: 30,
-  windowMs: 60_000,
-});
-
-const limitMonitorConfigWrite = createRateLimitGuard({
-  bucket: 'monitor-config-write',
-  max: 10,
-  windowMs: 60_000,
-});
-
-const limitMonitorSession = createRateLimitGuard({
-  bucket: 'monitor-session',
-  max: 10,
-  windowMs: 60_000,
-});
 
 const limitMonitorProxy = createRateLimitGuard({
   bucket: 'monitor-proxy',
   max: 60,
   windowMs: 60_000,
 });
-
-
 
 async function getSettingString(key: string): Promise<string> {
   const row = await db.select().from(schema.settings).where(eq(schema.settings.key, key)).get();
@@ -62,25 +39,6 @@ function parseCookies(raw: string | undefined): Record<string, string> {
     result[key] = value;
   }
   return result;
-}
-
-function maskCookieValue(cookieText: string): string {
-  const value = cookieText.trim();
-  if (!value) return '';
-  const idx = value.indexOf('=');
-  const raw = idx >= 0 ? value.slice(idx + 1) : value;
-  if (raw.length <= 10) return `${raw.slice(0, 2)}****`;
-  return `${raw.slice(0, 6)}****${raw.slice(-4)}`;
-}
-
-function normalizeLdohCookie(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.includes('ld_auth_session=')) {
-    const firstPair = trimmed.split(';')[0].trim();
-    if (firstPair.startsWith('ld_auth_session=')) return firstPair;
-  }
-  return `ld_auth_session=${trimmed}`;
 }
 
 function rewriteProxyText(text: string): string {
@@ -130,56 +88,6 @@ function resolveLdohProxyPath(request: FastifyRequest): string {
 }
 
 export async function monitorRoutes(app: FastifyInstance) {
-  app.get('/api/monitor/config', { preHandler: [limitMonitorConfigRead] }, async () => {
-    const ldohCookie = await getSettingString(LDOH_COOKIE_SETTING_KEY);
-    return {
-      ldohCookieConfigured: !!ldohCookie,
-      ldohCookieMasked: ldohCookie ? maskCookieValue(ldohCookie) : '',
-    };
-  });
-
-  app.put<{ Body: unknown }>(
-    '/api/monitor/config',
-    { preHandler: [limitMonitorConfigWrite] },
-    async (request, reply) => {
-    const parsedBody = parseMonitorConfigPayload(request.body);
-    if (!parsedBody.success) {
-      return reply.code(400).send({ success: false, message: parsedBody.error });
-    }
-
-    const raw = String(parsedBody.data.ldohCookie || '').trim();
-    if (!raw) {
-      await upsertSetting(LDOH_COOKIE_SETTING_KEY, '');
-      return { success: true, message: 'LDOH Cookie 已清空', ldohCookieConfigured: false };
-    }
-
-    const normalized = normalizeLdohCookie(raw);
-    if (!normalized.startsWith('ld_auth_session=') || normalized.length < 24) {
-      return reply.code(400).send({ success: false, message: 'Cookie 格式无效，请填写 ld_auth_session 或其值' });
-    }
-
-    await upsertSetting(LDOH_COOKIE_SETTING_KEY, normalized);
-    return {
-      success: true,
-      message: 'LDOH Cookie 已保存',
-      ldohCookieConfigured: true,
-      ldohCookieMasked: maskCookieValue(normalized),
-    };
-    },
-  );
-
-  app.post('/api/monitor/session', { preHandler: [limitMonitorSession] }, async (_, reply) => {
-    // HttpOnly cookie for iframe proxy auth within current origin.
-    reply.header(
-      'Set-Cookie',
-      `${MONITOR_AUTH_COOKIE}=${config.authToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${MONITOR_SESSION_TTL_SECONDS}`,
-    );
-    return {
-      success: true,
-      expiresAt: new Date(Date.now() + MONITOR_SESSION_TTL_SECONDS * 1000).toISOString(),
-    };
-  });
-
   const handleLdohProxy = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!ensureMonitorAuth(request, reply)) return;
 

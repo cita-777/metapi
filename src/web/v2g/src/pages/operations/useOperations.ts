@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { api, ApiError, type ApiRequestOptions } from '../../../../api';
+import { api, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { isAbortError } from '../../../../components/useAsyncResource';
 import { toast, type FailedThing } from '@/components/ui/toast';
@@ -11,7 +11,7 @@ import type { EventQuery, AnnouncementQuery, RecordKind } from '../../../../../s
 
 export { api };
 export const operationsDomains: DomainId[] = ['settings', 'sites', 'accounts', 'tokens', 'routes', 'models', 'downstreamKeys', 'oauth', 'checkin', 'events', 'announcements', 'usage'];
-export function useRuntimeSettings() { return useDomainResource(['settings'], (signal) => api.getOperationsSettings({ signal })); }
+export function useRuntimeSettings() { return useDomainResource(['settings'], (signal) => api.settings.read({ signal })); }
 export function useCheckinLogs(query: Parameters<typeof api.listCheckinLogs>[0]) { return useDomainResource(['checkin'], (signal) => api.listCheckinLogs({ ...query, includeDetached: true }, { signal }), { resourceKey: JSON.stringify(query) }); }
 export function useEvents(query: EventQuery) { return useDomainResource(['events'], (signal) => api.getEventsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
 export function useAnnouncements(query: AnnouncementQuery) { return useDomainResource(['announcements'], (signal) => api.getAnnouncementsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
@@ -31,7 +31,7 @@ export async function markRead(kind: RecordKind, id: number) {
     if (isCurrentAuthSession(session)) invalidateDomains([kind], session);
   }
 }
-export function useBackup() { return useDomainResource(['settings'], (signal) => api.getOperationsWebdav({ signal })); }
+export function useBackup() { return useDomainResource(['settings'], (signal) => api.backup.webdav({ signal })); }
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('服务器操作结果无效');
@@ -70,7 +70,11 @@ export function useOperationsAction({ floating = false } = {}) {
    * `label` 是成功后的提示，优先于服务器返回的说明；传空字符串则不提示。`say` 用来说明做到哪一步。
    * 有几项没做成时返回 `failedItems`，这时的 `message` 是失败提示的标题。
    */
-  const run = async (operation: (options: ApiRequestOptions, say: (progress: string) => void, wait: WaitForTask) => Promise<unknown>, domains: DomainId[] = ['settings'], label?: string): Promise<unknown> => {
+  const run = async <T>(
+    operation: (options: ApiRequestOptions, say: (progress: string) => void, wait: WaitForTask) => Promise<T>,
+    domains: DomainId[] = ['settings'],
+    label?: string,
+  ): Promise<T | undefined> => {
     if (controller.current) return undefined;
     const pending = new AbortController();
     controller.current = pending;
@@ -128,7 +132,7 @@ export function useOperationsAction({ floating = false } = {}) {
       if (tasks.requestVerification(failure, batch?.details) && (floating || !tasks.watching)) return undefined;
       if (!tasks.watching) invalidateDomains(domains, session);
       fail(failure instanceof Error ? failure : '操作失败', batch?.details);
-      if (mounted.current && failure instanceof ApiError && failure.payload) return failure.payload;
+      // 错误正文不是经过契约校验的操作回执，即使字段同名也不能交给成功分支。
       return undefined;
     } finally {
       tasks.finish();

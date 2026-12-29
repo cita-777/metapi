@@ -70,7 +70,7 @@ const ALLOWED_UNTRANSLATED_MESSAGES: Readonly<Record<string, string>> = {
     '用于 includes 判断熔断原因是否为模型级熔断，不直接展示该子串',
 
   // 仅发送到外部通知渠道的标题或正文（不返回接口响应，也不写入程序日志事件）
-  'src/server/routes/api/settings.ts::这是一条来自 Metapi 的已保存通知渠道连通性测试。':
+  'src/server/services/adminSettingsService.ts::这是一条来自 Metapi 的已保存通知渠道连通性测试。':
     '仅作为发往外部通知渠道的测试消息正文，不显示在管理端界面',
   'src/server/services/balanceNotificationService.ts::{0} @ {1}：余额 ${2}，低于阈值 ${3}':
     '仅发往外部通知渠道的低余额告警正文（程序日志事件使用另一条已翻译文案）',

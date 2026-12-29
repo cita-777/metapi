@@ -139,7 +139,7 @@ function createFrameReader(array: boolean, consume: (text: string, interruptedTa
 export function createOriginalStreamObserver(
   protocol: ConversationProtocol,
   array = false,
-  onPayload?: (payload: unknown) => void,
+  onPayload?: (payload: unknown, failed?: boolean) => void,
   expectedChoices = 1,
 ) {
   let parsedUsage = parseProxyUsage(null);
@@ -218,7 +218,11 @@ export function createOriginalStreamObserver(
       return;
     }
     // SSE 可能只在事件名里标明失败，续接判断也需要这个信息。
-    onPayload?.(protocol === 'responses' && !payload.type && event.event ? { ...payload, type: event.event } : payload);
+    const value = protocol === 'responses' && !payload.type && event.event ? { ...payload, type: event.event } : payload;
+    if (protocol !== 'chat') {
+      if (failed) onPayload?.(value, true);
+      else onPayload?.(value);
+    }
     if (protocol === 'messages') {
       if (messages.nativeBlocks && messages.nativeBlocks.size > 1024) {
         for (const block of messages.nativeBlocks.values()) block.observedInput?.release();
@@ -265,6 +269,9 @@ export function createOriginalStreamObserver(
           pendingChatText ||= !!(parser.leading || parser.pending);
         }
       }
+      // Chat 还可能只在某个候选的 finish_reason 里报告失败。判断完全部候选再通知测试台。
+      if (failure) onPayload?.(payload, true);
+      else onPayload?.(payload);
       ready ||= output;
     }
   };
@@ -273,8 +280,15 @@ export function createOriginalStreamObserver(
     if (disabled) return;
     if (protocol === 'gemini') {
       const state = interruptedTail ? { usage: geminiState.usage } : geminiState;
-      if (array) gemini.serializeUpstreamJsonPayload(state, JSON.parse(text), true);
-      else gemini.consumeUpstreamSseBuffer(state, text, undefined, true);
+      if (array) {
+        const payload = gemini.serializeUpstreamJsonPayload(state, JSON.parse(text), true);
+        if (!interruptedTail && !geminiState.completion.error) onPayload?.(payload);
+      } else {
+        const { events } = gemini.consumeUpstreamSseBuffer(state, text, undefined, true);
+        if (onPayload && !interruptedTail && !geminiState.completion.error) {
+          for (const event of events) onPayload(event);
+        }
+      }
       ({ parsedUsage, upstreamUsagePresent } = captureGeminiUsage(geminiState.usage));
       if (geminiState.completion.candidates.size > 1024) {
         geminiState.completion.candidates.clear();
@@ -296,6 +310,8 @@ export function createOriginalStreamObserver(
 
   return {
     get ready() { return ready || !!gap || !!failure; },
+    // 原样转发不依赖观察结果。只消费解析事件的调用方还必须确认没有跳帧。
+    get hasGap() { return gap !== undefined; },
     push(bytes: Uint8Array) {
       if (disabled) return;
       try {

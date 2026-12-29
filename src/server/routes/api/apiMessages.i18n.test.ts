@@ -135,7 +135,7 @@ function collectApiResponseMessages(): CollectedMessage[] {
   // 管理端迁到 tRPC 后，HTTP 响应体里的文案改由领域服务生成。
   const services = resolve(apiRoot, '../../services');
   const diagnostics = walkApiRouteFiles(services).filter((path) =>
-    /new (?:ResourceIdentityError|OpenRouterKeyRefreshError|KeyAdminError)\(/.test(readFileSync(path, 'utf8')));
+    /new (?:AdminOperationError|ResourceIdentityError|OpenRouterKeyRefreshError|KeyAdminError)\(/.test(readFileSync(path, 'utf8')));
   const routes = [...walkApiRouteFiles(apiRoot), ...walkApiRouteFiles(resolve(apiRoot, '../../trpc'))];
   for (const fullPath of [...routes, ...diagnostics]) {
     const relFile = relative(repositoryRoot, fullPath).replaceAll('\\', '/');
@@ -180,7 +180,7 @@ function collectApiResponseMessages(): CollectedMessage[] {
         if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.arguments) {
           const name = node.expression.text;
           if (name === 'AdminDiagnostic') record(extractStringsFromExpression(node.arguments[0], bindings), 'error');
-          if (['ResourceIdentityError', 'OpenRouterKeyRefreshError'].includes(name)) {
+          if (['AdminOperationError', 'ResourceIdentityError', 'OpenRouterKeyRefreshError'].includes(name)) {
             record(extractStringsFromExpression(node.arguments[1], bindings), 'error');
           }
         } else if (relFile === 'src/server/services/keyAdminAccess.ts' && ts.isArrayLiteralExpression(node)

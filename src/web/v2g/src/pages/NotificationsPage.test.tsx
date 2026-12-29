@@ -8,8 +8,8 @@ import NotificationsPage from './NotificationsPage';
 
 setupPageTests();
 
-const RUNTIME = 'PUT /api/settings/runtime';
-const TEST = 'POST /api/settings/notify/test';
+const RUNTIME = 'POST /api/trpc/settings.save';
+const TEST = 'POST /api/trpc/settings.testNotification';
 let stored: RuntimeSettingsView;
 
 function serve(change: Partial<RuntimeSettingsView> = {}) {
@@ -21,7 +21,7 @@ function serve(change: Partial<RuntimeSettingsView> = {}) {
     ...change,
   };
   server.on({
-    'GET /api/settings/runtime': () => stored,
+    'GET /api/trpc/settings.read': () => stored,
     [RUNTIME]: ({ body }: { body: Partial<RuntimeSettingsView> & { clearSecrets?: string[]; telegramBotToken?: string } }) => {
       const { clearSecrets = [], telegramBotToken, ...plain } = body;
       stored = {
@@ -30,7 +30,12 @@ function serve(change: Partial<RuntimeSettingsView> = {}) {
         ...(telegramBotToken ? { telegramBotTokenMasked: '1234****wxyz' } : {}),
         ...Object.fromEntries(clearSecrets.map((key) => [`${key}Masked`, ''])),
       };
-      return { success: true };
+      const fields = Object.keys(body).filter(key => key !== 'clearSecrets');
+      fields.push(...clearSecrets);
+      return {
+        success: true, message: '设置已保存', persistedFields: fields,
+        application: { state: 'applied', appliedFields: fields, pendingFields: [], restartRequired: false },
+      };
     },
   });
 }
@@ -97,6 +102,29 @@ describe('通知渠道', () => {
     expect(saved()).toEqual([]);
   });
 
+  it('渠道保存后仍有调度待生效时，说明原因，不发送测试也不重复保存', async () => {
+    serve({ ...telegram, pendingFields: ['checkinCron'], restartRequired: true });
+    server.on({
+      [RUNTIME]: () => {
+        stored = { ...stored, telegramChatId: '-1004567' };
+        return {
+          success: false, message: '设置已保存，部分设置待生效', persistedFields: ['telegramChatId'],
+          application: { state: 'pending', appliedFields: ['telegramChatId'], pendingFields: ['checkinCron'], restartRequired: true },
+        };
+      },
+    });
+    renderPage(<NotificationsPage />);
+    const editor = await openChannel('Telegram');
+    type('Chat ID', '-1004567');
+    fireEvent.click(editor.getByRole('button', { name: '发送测试' }));
+    await waitFor(() => expect(editor.getByRole('button', { name: '发送测试' }).hasAttribute('disabled')).toBe(false));
+    expect(editor.getByText('设置已保存，部分设置待生效')).toBeTruthy();
+    expect(server.writes()).toEqual([RUNTIME]);
+    fireEvent.click(editor.getByRole('button', { name: '保存' }));
+    await closed('Telegram');
+    expect(saved()).toEqual([{ telegramChatId: '-1004567' }]);
+  });
+
   it('发送测试先保存，只测当前渠道', async () => {
     server.on({
       [TEST]: {
@@ -114,7 +142,7 @@ describe('通知渠道', () => {
     type('Chat ID', '-1001234');
     fireEvent.click(editor.getByRole('button', { name: '发送测试' }));
     expect(await screen.findByText('已发送，请查收')).toBeTruthy();
-    expect(server.writes()).toEqual(['PUT /api/settings/runtime', 'POST /api/settings/notify/test']);
+    expect(server.writes()).toEqual(['POST /api/trpc/settings.save', 'POST /api/trpc/settings.testNotification']);
     expect(saved()[0]).toEqual({
       telegramBotToken: '123456:ABC',
       telegramChatId: '-1001234',

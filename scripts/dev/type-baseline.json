@@ -3,7 +3,6 @@
     "src/server/proxy-core/runtime/codexWebsocketRuntime.ts": 2,
     "src/server/proxy-core/runtime/types.ts": 1,
     "src/server/proxy-core/surfaces/responsesWebsocketSurface.ts": 2,
-    "src/server/routes/api/settings.ts": 1,
     "src/server/routes/proxy/responsesWebsocket.ts": 4,
     "src/server/services/accountIdentityService.ts": 3,
     "src/server/services/accountIdentityTransaction.ts": 1,

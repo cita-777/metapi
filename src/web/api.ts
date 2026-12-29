@@ -1,6 +1,6 @@
 import { createKeyAdminApi } from './keyAdminApi.js';
 export { tokenTarget, type DownstreamApiKeyTrendBucket, type DownstreamApiKeyTrendResponse } from './keyAdminApi.js';
-import { checkinLogOperation, checkinScheduleResultSchema, type checkinScheduleSchema, type checkinTriggerSchema } from '../shared/checkinAdminContracts.js';
+import { checkinLogOperation, type checkinTriggerSchema } from '../shared/checkinAdminContracts.js';
 import { taskReceiptSchema } from '../shared/adminOverviewContract.js';
 import { oauthSessionNotFoundMessage } from '../shared/oauthRecovery.js';
 import { oauthCommands, oauthOperations } from '../shared/oauthOperations.js';
@@ -9,6 +9,18 @@ import {
   accountOperations, accountIdSchema, accountModelsSchema, identityResultSchema, coverageResultSchema,
   editResultSchema, loginResultSchema, healthResultSchema, balanceResultSchema, balanceConversionsSchema,
 } from '../shared/accountOperations.js';
+import { z } from 'zod';
+import {
+  playgroundLookupSchema, playgroundSnapshotSchema, type playgroundCancellationSchema, type playgroundRequestSchema,
+} from '../shared/playgroundJobs.js';
+import {
+  playgroundCreatedSchema, playgroundDetailSchema, playgroundFrameSchema, playgroundOutcomeSchema,
+} from '../shared/playgroundResults.js';
+import type {
+  backupExportSchema, backupWebdavSchema, databaseMigrationSchema, databaseTargetSchema, webdavTransferSchema,
+  notificationTestSchema, proxyTestSettingsSchema, runtimeSettingsPatchSchema,
+} from '../shared/adminOperations.js';
+import * as results from '../shared/operationResults.js';
 import { createTRPCClient, httpLink, isTRPCClientError, type TRPCClient } from '@trpc/client';
 import type { AppRouter } from '../server/trpc/router.js';
 import { resolveOfficialBalanceProvider } from '../shared/officialBalance.js';
@@ -17,17 +29,14 @@ import { usageLogExportMetadataSchema, type UsageLogPage } from '../shared/admin
 import { createAdminDataApi } from './adminDataApi.js';
 export type { ProxyLogBillingDetails, ProxyDebugTraceDetail, ProxyDebugTraceListItem } from './adminDataApi.js';
 import { probeMessage, readProbeResult, siteProbeStream } from './domain/siteProbe.js';
-import { reconnectDelay, createTaskWatcher, TaskUnverifiedError } from './domain/taskSubscription.js';
+import { reconnectDelay, createPlaygroundWatcher, createTaskWatcher, TaskUnverifiedError } from './domain/taskSubscription.js';
 import { parseSseBlock } from './domain/sse.js';
 import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { isRecord } from './valueHelpers.js';
 import {
-  type SiteProbeDetail,
-  runtimeSettingsSchema, webdavSchema, parseContract,
+  type SiteProbeDetail, parseContract,
 } from './domain/operationsContracts';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
-import type { ProtocolRoutingMode } from '../shared/tokenRouteContract';
-import type { z } from 'zod';
 import { batchOutcomeSchema, parseBatchResult, runIdBatches, type BatchOutcome, type BatchResult } from '../shared/batchWrite.js';
 import * as routing from '../shared/routingManagement.js';
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
@@ -37,64 +46,14 @@ import type { AdminHttpOperations } from '../shared/generated/adminHttp.js';
 import { adminAccountSchemas } from '../shared/adminAccountSchemas.js';
 import { siteModelsSchema, siteOperations } from '../shared/siteOperations.js';
 import { clearAuthSessionIfCurrent, getAuthSession, isCurrentAuthSession, persistAuthSession, type AuthSession } from './authSession.js';
-import { ApiError, fetchApiResponse, responseError, withApiResponse, type ApiRequestOptions, type RequestOptions } from './apiTransport.js';
+import { ApiError, fetchApiResponse, responseError, withApiResponse, type ApiRequestOptions } from './apiTransport.js';
 export { ApiError } from './apiTransport.js';
 export type { ApiRequestOptions } from './apiTransport.js';
 
-type BufferLike = {
-  from(data: ArrayBuffer): { toString(encoding: "base64"): string };
-};
-
-const nodeBuffer = (globalThis as typeof globalThis & { Buffer?: BufferLike })
-  .Buffer;
-
-function parseContentDispositionFilename(
-  headerValue: string | null,
-): string | null {
-  if (!headerValue) return null;
-  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(headerValue);
-  if (utf8Match?.[1]) {
-    try {
-      return decodeURIComponent(utf8Match[1]);
-    } catch {
-      return utf8Match[1];
-    }
-  }
-  const quotedMatch = /filename="([^"]+)"/i.exec(headerValue);
-  if (quotedMatch?.[1]) return quotedMatch[1];
-  const bareMatch = /filename=([^;]+)/i.exec(headerValue);
-  return bareMatch?.[1]?.trim() || null;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  if (nodeBuffer) {
-    return nodeBuffer.from(buffer).toString("base64");
-  }
-
-  let binary = "";
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  for (let index = 0; index < bytes.length; index += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunkSize));
-  }
-  return btoa(binary);
-}
-
-async function request<T = any>(
-  url: string,
-  options: RequestOptions = {},
-): Promise<T> {
-  return withApiResponse(url, options, async (res) => {
-    if (!res.ok) {
-      throw await responseError(res);
-    }
-    return res.json() as Promise<T>;
-  });
-}
-
 async function requestRpc<T>(
-  options: ApiRequestOptions & Pick<RequestInit, 'redirect'>,
+  options: ApiRequestOptions,
   call: (client: TRPCClient<AppRouter>) => Promise<T>,
+  candidateToken?: string,
 ): Promise<T> {
   // httpLink 会先异步准备请求头，必须在这个间隙之前确定会话代次。
   const session = getAuthSession();
@@ -116,7 +75,7 @@ async function requestRpc<T>(
             throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
           }
           return { ok: true, json: async () => data };
-        });
+        }, candidateToken);
       },
     })],
   });
@@ -129,7 +88,7 @@ async function requestRpc<T>(
     // 认证拒绝会由 transport 主动结束原会话，仍须向调用方保留状态码。
     if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) throw cause;
     assertCurrent();
-    if (cause instanceof Error && !(cause instanceof SyntaxError)) throw cause;
+    if (cause instanceof DOMException || (cause instanceof Error && !(cause instanceof SyntaxError))) throw cause;
     throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
   }
 }
@@ -172,6 +131,7 @@ async function readSse(
   signal: AbortSignal | undefined,
   onEvent: (event: string, data: string) => void | boolean,
   incompleteFrameMessage?: string,
+  hasTerminalFrame?: () => boolean,
 ) {
   if (!response.ok) throw await responseError(response);
   if (!response.body) throw new Error("响应未返回流式内容");
@@ -188,7 +148,16 @@ async function readSse(
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        // 只有读取断开能沿用已确认的终态。仍要检查尾部是否残留半帧，取消和解析错误照常上报。
+        if (!hasTerminalFrame?.() || signal?.aborted || !isCurrentAuthSession(session)) throw error;
+        buffer += decoder.decode();
+        break;
+      }
+      const { done, value } = chunk;
       buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, "\n");
       const frames = buffer.split("\n\n");
       buffer = frames.pop() ?? "";
@@ -200,14 +169,19 @@ async function readSse(
       dispatch(buffer);
     }
   } finally {
-    try { await reader.cancel(); } finally { reader.releaseLock(); }
+    // 已出错的流会在 cancel 时再次抛出同一异常，不能让它覆盖业务结果。
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 
 // 浏览器 EventSource 不能带管理鉴权头。沿用同一 fetch、会话和正文取消边界，按 tRPC SSE 帧读取。
-const watchTask = createTaskWatcher(async (input, session, signal, receive) => {
-  const params = input satisfies Parameters<TRPCClient<AppRouter>['tasks']['watch']['subscribe']>[0];
-  const response = await fetchApiResponse('/api/trpc/tasks.watch?input=' + encodeURIComponent(JSON.stringify(params)), {
+async function readSubscription(
+  path: 'tasks.watch' | 'playground.watch',
+  params: object, session: AuthSession, signal: AbortSignal,
+  receive: (event: string, data: string) => boolean,
+) {
+  const response = await fetchApiResponse('/api/trpc/' + path + '?input=' + encodeURIComponent(JSON.stringify(params)), {
     method: 'GET', signal, cache: 'no-store', headers: { Accept: 'text/event-stream' },
   });
   if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim() !== 'text/event-stream') {
@@ -216,7 +190,16 @@ const watchTask = createTaskWatcher(async (input, session, signal, receive) => {
     throw new TaskUnverifiedError();
   }
   await readSse(response, session, signal, receive, '任务事件不完整');
-});
+}
+
+const watchTask = createTaskWatcher((input, session, signal, receive) => readSubscription(
+  'tasks.watch', input satisfies Parameters<TRPCClient<AppRouter>['tasks']['watch']['subscribe']>[0],
+  session, signal, receive,
+));
+const watchPlayground = createPlaygroundWatcher((input, session, signal, receive) => readSubscription(
+  'playground.watch', input satisfies Parameters<TRPCClient<AppRouter>['playground']['watch']['subscribe']>[0],
+  session, signal, receive,
+));
 
 // 正常连接只接收事件。断流后只核实当前会话，绝不重新发起授权、回填或确认。
 async function watchOAuthSession(sessionId: string, options: ApiRequestOptions & {
@@ -259,7 +242,7 @@ async function watchOAuthSession(sessionId: string, options: ApiRequestOptions &
     heartbeat();
     try {
       const response = await fetchApiResponse('/api/trpc/oauth.watch?input=' + encodeURIComponent(JSON.stringify(input)), {
-        method: 'GET', signal: streamSignal, cache: 'no-store', redirect: 'error', headers: { Accept: 'text/event-stream' },
+        method: 'GET', signal: streamSignal, cache: 'no-store', headers: { Accept: 'text/event-stream' },
       });
       if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
         await response.body?.cancel();
@@ -293,7 +276,7 @@ async function watchOAuthSession(sessionId: string, options: ApiRequestOptions &
     await reconnectDelay(delays[attempt], signal);
     check();
     try {
-      const current = await adminRequest('getOAuthSession', { params: { sessionId } }, { signal });
+      const current = await api.getOAuthSession(sessionId, { signal });
       check();
       const terminal = receive(current);
       if (terminal) return terminal;
@@ -318,44 +301,9 @@ function buildQueryString(
   return serialized ? `?${serialized}` : "";
 }
 
-type TestChatRequestPayload = {
-  model: string;
-  messages: Array<{ role: string; content: string }>;
-  targetFormat?: "openai" | "claude" | "responses" | "gemini";
-  stream?: boolean;
-  forcedChannelId?: number | null;
-  temperature?: number;
-  top_p?: number;
-  max_tokens?: number;
-  frequency_penalty?: number;
-  presence_penalty?: number;
-  seed?: number;
-};
-
-export type ProxyTestMethod = "POST" | "GET" | "DELETE";
-export type ProxyTestRequestKind = "json" | "multipart" | "empty";
-
-export type ProxyTestMultipartFile = {
-  field: string;
-  name: string;
-  mimeType: string;
-  dataUrl: string;
-};
-
-export type ProxyTestRequestEnvelope = {
-  method: ProxyTestMethod;
-  path: string;
-  requestKind: ProxyTestRequestKind;
-  stream?: boolean;
-  jobMode?: boolean;
-  rawMode?: boolean;
-  forcedChannelId?: number | null;
-  downstreamKeyId?: number;
-  jsonBody?: unknown;
-  rawJsonText?: string;
-  multipartFields?: Record<string, string>;
-  multipartFiles?: ProxyTestMultipartFile[];
-};
+type PlaygroundInput = z.input<typeof playgroundRequestSchema>;
+export type ProxyTestRequestEnvelope = PlaygroundInput & Required<Pick<PlaygroundInput, 'method' | 'requestKind'>>;
+export type ProxyTestMultipartFile = NonNullable<PlaygroundInput['multipartFiles']>[number];
 
 const DEFAULT_PROXY_TEST_TIMEOUT_MS = 30_000;
 const LONG_RUNNING_PROXY_TEST_TIMEOUT_MS = 150_000;
@@ -371,186 +319,56 @@ function resolveProxyTestTimeoutMs(data: ProxyTestRequestEnvelope) {
   return DEFAULT_PROXY_TEST_TIMEOUT_MS;
 }
 
-function proxyTestRequest(data: ProxyTestRequestEnvelope, options: ApiRequestOptions = {}) {
-  return request("/api/test/proxy", {
-    ...options,
-    method: "POST",
-    body: JSON.stringify(data),
-    timeoutMs: options.timeoutMs ?? resolveProxyTestTimeoutMs(data),
-  });
+const playgroundFileSchema = z.object({
+  filename: z.string().nullable(), mimeType: z.string().min(1),
+  data: z.string().regex(/^data:[^,;]+;base64,[A-Za-z0-9+/]*={0,2}$/),
+});
+
+function runPlayground(data: ProxyTestRequestEnvelope, options: ApiRequestOptions = {}) {
+  return operation(playgroundOutcomeSchema, {
+    ...options, timeoutMs: options.timeoutMs ?? resolveProxyTestTimeoutMs(data),
+  }, client => client.playground.run.mutate(data));
 }
 
-function proxyTestStreamRequest(
-  data: ProxyTestRequestEnvelope,
-  signal?: AbortSignal,
-  timeoutMs = resolveProxyTestTimeoutMs(data),
-) {
-  return fetchApiResponse("/api/test/proxy/stream", {
-    method: "POST",
-    signal,
-    body: JSON.stringify(data),
-    timeoutMs,
-  });
-}
-
-async function consumeProxyTestEvents(
+async function streamPlayground(
   data: ProxyTestRequestEnvelope,
   options: { signal: AbortSignal; onEvent: (payload: unknown) => void },
 ) {
   const session = getAuthSession();
-  const response = await proxyTestStreamRequest(data, options.signal, 0);
-  await readSse(response, session, options.signal, (_event, text) => {
-    if (text && text.trim() !== '[DONE]') options.onEvent(JSON.parse(text));
+  // 这次 POST 会启动请求。禁止使用自动重连的 EventSource，也不能把提示词或附件放到地址里。
+  const input = { ...data, stream: true } satisfies Parameters<TRPCClient<AppRouter>['playground']['stream']['subscribe']>[0];
+  const response = await fetchApiResponse('/api/trpc/playground.stream', {
+    method: 'POST', signal: options.signal, timeoutMs: 0, cache: 'no-store',
+    headers: { Accept: 'text/event-stream' }, body: JSON.stringify(input),
   });
+  const interrupted = '流式响应已中断';
+  if (response.ok && response.headers.get('content-type')?.split(';')[0].trim() !== 'text/event-stream') {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(interrupted);
+  }
+  let ended = false;
+  await readSse(response, session, options.signal, (event, text) => {
+    if (event === 'connected' || event === 'ping') return;
+    if (event === 'return') return true;
+    if (event !== 'message' || ended) throw new Error(interrupted);
+    let value: unknown;
+    try { value = JSON.parse(text); } catch { throw new Error(interrupted); }
+    const frame = parseContract(playgroundFrameSchema, value, interrupted);
+    if (frame.type === 'event') options.onEvent(frame.payload);
+    else {
+      if (frame.status === 'incomplete') throw new Error('上游返回的内容不完整');
+      ended = true;
+    }
+  }, interrupted, () => ended);
+  if (!ended) throw new Error(interrupted);
 }
 
-export type ProxyTestJobResponse = {
-  jobId: string;
-  status: "pending" | "succeeded" | "failed" | "cancelled";
-  result?: unknown;
-  error?: unknown;
-  createdAt?: string;
-  updatedAt?: string;
-  expiresAt?: string;
-};
-
-export type SystemProxyTestRequest = {
-  proxyUrl?: string;
-};
-
-export type RuntimeRoutingWeightsPayload = {
-  baseWeightFactor?: number;
-  valueScoreFactor?: number;
-  costWeight?: number;
-  balanceWeight?: number;
-  usageWeight?: number;
-};
-
-export type RuntimeSettingsPayload = {
-  workspaceName?: string;
-  checkinEnabled?: boolean;
-  defaultRoutePreset?: 'balanced' | 'stable' | 'cost';
-  proxyRequestTimeoutSec?: number;
-  proxyMaxChannelAttempts?: number;
-  proxyGlobalConcurrencyLimit?: number;
-  notifyEnabled?: boolean;
-  notifyErrors?: boolean;
-  notifyBalance?: boolean;
-  notifyBalanceThresholdUsd?: number;
-  clearSecrets?: string[];
-  proxyToken?: string;
-  systemProxyUrl?: string;
-  payloadRules?: Record<string, unknown> | null;
-  modelAvailabilityProbeEnabled?: boolean;
-  codexUpstreamWebsocketEnabled?: boolean;
-  responsesCompactFallbackToResponsesEnabled?: boolean;
-  protocolRoutingMode?: ProtocolRoutingMode;
-  disableCrossProtocolFallback?: boolean;
-  proxySessionChannelConcurrencyLimit?: number;
-  proxySessionChannelQueueWaitMs?: number;
-  proxyDebugTraceEnabled?: boolean;
-  proxyDebugCaptureHeaders?: boolean;
-  proxyDebugCaptureBodies?: boolean;
-  proxyDebugCaptureStreamChunks?: boolean;
-  proxyDebugTargetSessionId?: string;
-  proxyDebugTargetClientKind?: string;
-  proxyDebugTargetModel?: string;
-  proxyDebugRetentionHours?: number;
-  proxyDebugMaxBodyBytes?: number;
-  checkinCron?: string;
-  checkinScheduleMode?: "cron" | "interval";
-  checkinIntervalHours?: number;
-  balanceRefreshCron?: string;
-  balanceCnyPerUsd?: number;
-  logCleanupCron?: string;
-  logCleanupUsageLogsEnabled?: boolean;
-  logCleanupProgramLogsEnabled?: boolean;
-  logCleanupRetentionDays?: number;
-  webhookUrl?: string;
-  barkUrl?: string;
-  webhookEnabled?: boolean;
-  barkEnabled?: boolean;
-  serverChanEnabled?: boolean;
-  serverChanKey?: string;
-  telegramEnabled?: boolean;
-  telegramApiBaseUrl?: string;
-  telegramBotToken?: string;
-  telegramChatId?: string;
-  telegramUseSystemProxy?: boolean;
-  telegramMessageThreadId?: string;
-  smtpEnabled?: boolean;
-  smtpHost?: string;
-  smtpPort?: number;
-  smtpSecure?: boolean;
-  smtpUser?: string;
-  smtpPass?: string;
-  smtpFrom?: string;
-  smtpTo?: string;
-  notifyCooldownSec?: number;
-  adminIpAllowlist?: string[] | string;
-  routingFallbackUnitCost?: number;
-  proxyFirstByteTimeoutSec?: number;
-  tokenRouterFailureCooldownMaxSec?: number;
-  routingWeights?: RuntimeRoutingWeightsPayload;
-  proxyErrorKeywords?: string[] | string;
-  proxyEmptyContentFailEnabled?: boolean;
-  globalBlockedBrands?: string[];
-  globalAllowedModels?: string[];
-};
-
-export type UpdateCenterConfig = {
-  enabled: boolean;
-  channel: 'stable' | 'development';
-  autoCheck: boolean;
-};
-
-export type UpdateCenterReleaseAsset = {
-  name: string;
-  downloadUrl: string;
-  size: number | null;
-  contentType: string | null;
-};
-
-export type UpdateCenterRelease = {
-  channel?: 'stable' | 'development';
-  prerelease?: boolean;
-  source: 'github-release';
-  rawVersion: string;
-  normalizedVersion: string;
-  tagName: string;
-  displayVersion: string;
-  url: string | null;
-  publishedAt: string | null;
-  assets: UpdateCenterReleaseAsset[];
-};
-
-export type UpdateCenterInstalledVersion = {
-  switchBlockedReason?: string | null;
-  version: string;
-  current: boolean;
-  previous: boolean;
-};
-
-export type UpdateCenterStatus = {
-  currentChannel?: 'stable' | 'development' | null;
-  updateAction?: 'upgrade' | 'switch' | null;
-  updateBlockedReason?: string | null;
-  supported: boolean;
-  mode: string;
-  reason: string | null;
-  currentVersion: string;
-  latestRelease: UpdateCenterRelease | null;
-  installedVersions: UpdateCenterInstalledVersion[];
-  updateState: 'idle' | 'checking' | 'downloading' | 'staging' | 'switching' | 'restarting' | 'healthy' | 'failed' | 'rolled_back' | 'unsupported';
-  restartPending: boolean;
-  canUpdate: boolean;
-  canRollback: boolean;
-  lastError: string | null;
-  config: UpdateCenterConfig;
-  runningTask?: { id: string; status: string; logs?: Array<{ message: string }> } | null;
-  lastFinishedTask?: { id: string; status: string; finishedAt?: string | null; error?: string | null } | null;
-  runtime?: Record<string, unknown> | null;
-};
+export type RuntimeSettingsPayload = z.input<typeof runtimeSettingsPatchSchema>;
+export type UpdateCenterConfig = z.output<typeof results.updatePreferencesSchema>;
+const healthSchema = z.object({ status: z.string(), ready: z.boolean(), version: z.string() });
+export type UpdateCenterStatus = z.output<typeof results.updateStatusSchema>;
+type BackupType = z.input<typeof backupExportSchema>['type'];
+type DatabaseTarget = z.input<typeof databaseTargetSchema>;
 
 export type OAuthProvidersResponse = AdminResponse<'listOAuthProviders'>;
 export type OAuthRouteUnitStrategy = 'round_robin' | 'stick_until_unavailable';
@@ -578,7 +396,7 @@ async function adminRequest<K extends AdminOperation>(
     (current, [key, value]) => current.replace('{' + key + '}', encodeURIComponent(String(value))), path,
   ) : path) + ('query' in input ? buildQueryString(input.query) : '');
   return withApiResponse(url, {
-    ...options, method, cache: 'no-store', redirect: 'error',
+    ...options, method, cache: 'no-store',
     ...('body' in input && { body: JSON.stringify(input.body) }),
   }, async response => {
     if (!response.ok) throw await responseError(response);
@@ -619,13 +437,16 @@ async function siteModels(id: number, options: ApiRequestOptions, call: (client:
   return models;
 }
 
-export type AuthInfo = { masked: string };
+export type AuthInfo = z.output<typeof results.credentialSchema>;
 
-function parseAuthInfo(value: unknown): AuthInfo {
-  if (typeof value !== 'object' || value === null || !('masked' in value) || typeof value.masked !== 'string') {
-    throw new Error('服务器返回了无效的认证信息');
-  }
-  return { masked: value.masked };
+async function operation<T>(
+  schema: z.ZodType<T>,
+  options: ApiRequestOptions,
+  call: (client: TRPCClient<AppRouter>) => Promise<T>,
+  candidateToken?: string,
+): Promise<T> {
+  const value = await requestRpc(options, call, candidateToken);
+  return parseContract(schema, value, ZOD_RESPONSE_ERROR_MESSAGE);
 }
 
 export async function readAccounts(refresh = false, options: ApiRequestOptions = {}): Promise<ManagementAccountsResponse> {
@@ -706,7 +527,7 @@ export const api = {
     const operation = siteOperations.streamSiteProbe;
     try {
       const response = await fetchApiResponse(operation.path.replace('{id}', String(id)), {
-        method: operation.method, body: JSON.stringify(body), redirect: 'error',
+        method: operation.method, body: JSON.stringify(body),
         headers: { Accept: 'text/event-stream' }, signal, timeoutMs: 0, cache: 'no-store',
       });
       if (response.ok && response.headers.get('content-type')?.split(';')[0].trim() !== 'text/event-stream') {
@@ -797,7 +618,7 @@ export const api = {
   checkin: {
     trigger: async (scope: z.input<typeof checkinTriggerSchema>, options: ApiRequestOptions = {}) => {
       try {
-        const receipt = await requestRpc({ ...options, redirect: 'error' }, client => client.checkin.trigger.mutate(scope));
+        const receipt = await requestRpc(options, client => client.checkin.trigger.mutate(scope));
         return taskReceiptSchema.parse(receipt);
       } catch (error) {
         if (error instanceof ApiError && error.status < 500 && error.status !== 408) throw error;
@@ -805,9 +626,6 @@ export const api = {
         throw new TaskUnverifiedError();
       }
     },
-    saveSchedule: async (schedule: z.input<typeof checkinScheduleSchema>, options: ApiRequestOptions = {}) =>
-      parseContract(checkinScheduleResultSchema, await requestRpc({ ...options, redirect: 'error' },
-        client => client.checkin.saveSchedule.mutate(schedule)), ZOD_RESPONSE_ERROR_MESSAGE),
   },
 
   routes: {
@@ -851,13 +669,6 @@ export const api = {
       parseBatchResult(ids, await routeRpc(routing.retrySyncSchema, options, rpc => rpc.retrySync.mutate({ ids }), invalidReceipt)),
   },
 
-  getSiteSnapshot: async (days = 7, options?: { refresh?: boolean }, requestOptions: ApiRequestOptions = {}) => {
-    const [statistics, sites] = await Promise.all([
-      dataApi.getSiteTrend(days, requestOptions, options?.refresh),
-      api.listSites(requestOptions),
-    ]);
-    return { generatedAt: new Date().toISOString(), ...statistics, sites };
-  },
   // OAuth
   listOAuthProviders: (options: ApiRequestOptions = {}) => adminRequest('listOAuthProviders', { query: {} }, options),
   startOAuthSession: (provider: string, body: AdminHttpOperations['startOAuthSession']['input']['body'], options: ApiRequestOptions = {}) =>
@@ -885,7 +696,7 @@ export const api = {
     const { path, method } = oauthOperations.deleteOAuthConnection;
     const body: AdminHttpOperations['deleteOAuthConnection']['input']['body'] = { expectedIdentityRevision };
     return withApiResponse(path.replace('{accountId}', String(accountId)), {
-      ...options, method, redirect: 'error', body: JSON.stringify(body),
+      ...options, method, body: JSON.stringify(body),
     }, async response => {
       if (!response.ok) {
         const error = await responseError(response);
@@ -919,338 +730,132 @@ export const api = {
   deleteOAuthRouteUnit: async (routeUnitId: number, options: ApiRequestOptions = {}) =>
     parseContract(oauthCommands.deleteUnit.output, await requestRpc(options, client => client.oauth.deleteUnit.mutate({ routeUnitId })), ZOD_RESPONSE_ERROR_MESSAGE),
 
-  getWorkspaceInfo: (options: ApiRequestOptions = {}) => request<{ workspaceName: string }>('/api/settings/workspace', options),
-  getOperationsSettings: async (options: ApiRequestOptions = {}) => parseContract(runtimeSettingsSchema, await request<unknown>('/api/settings/runtime', options), ZOD_RESPONSE_ERROR_MESSAGE),
-  updateOperationsSettings: (data: RuntimeSettingsPayload, options: ApiRequestOptions = {}) =>
-    request('/api/settings/runtime?view=management', {
-      ...options,
-      method: 'PUT',
-      timeoutMs: options.timeoutMs ?? 0,
-      body: JSON.stringify(data),
-    }),
-  applyRuntimeSettings: (options: ApiRequestOptions = {}) => request<unknown>('/api/settings/runtime/apply', { ...options, method: 'POST' }),
-  getOperationsWebdav: async (options: ApiRequestOptions = {}) => parseContract(webdavSchema, await request<unknown>('/api/settings/backup/webdav', options), ZOD_RESPONSE_ERROR_MESSAGE),
-
   watchTask,
 
-  // Auth management
-  validateAuthToken: (token: string, options: ApiRequestOptions = {}) =>
-    withApiResponse(
-      "/api/settings/auth/info",
-      options,
-      async (response) => {
-        if (!response.ok) throw await responseError(response);
-        return parseAuthInfo(await response.json());
-      },
-      token.trim(),
-    ),
-  getAuthInfo: async (options: ApiRequestOptions = {}) =>
-    parseAuthInfo(await request<unknown>("/api/settings/auth/info", options)),
-  changeAuthToken: async (
-    oldToken: string,
-    newToken: string,
-    options: ApiRequestOptions = {},
-  ) => {
-    const session = getAuthSession();
-    const result = await request<{ success: boolean; message?: string }>(
-      "/api/settings/auth/change",
-      {
-        ...options,
-        method: "POST",
-        body: JSON.stringify({ oldToken, newToken }),
-      },
-    );
-    if (result.success === true && isCurrentAuthSession(session))
-      persistAuthSession(undefined, newToken);
-    return result;
+  // 登录时只校验候选令牌。服务端确认轮换后才能结束旧会话。
+  credentials: {
+    validate: (token: string, options: ApiRequestOptions = {}) =>
+      operation(results.credentialSchema, options, client => client.credentials.info.query(), token.trim()),
+    info: (options: ApiRequestOptions = {}) =>
+      operation(results.credentialSchema, options, client => client.credentials.info.query()),
+    rotate: async (oldToken: string, newToken: string, options: ApiRequestOptions = {}) => {
+      const session = getAuthSession();
+      const receipt = await operation(results.rotatedSchema, options, client =>
+        client.credentials.rotate.mutate({ oldToken, newToken }));
+      if (isCurrentAuthSession(session)) persistAuthSession(undefined, newToken);
+      return receipt;
+    },
   },
-  getRuntimeSettings: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/runtime", requestOptions),
-  getBrandList: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/brand-list", requestOptions),
-  updateRuntimeSettings: (
-    data: RuntimeSettingsPayload,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/settings/runtime", {
-      ...requestOptions,
-      method: "PUT",
-      // 保存模型过滤条件会等待服务端的模型刷新和路由重建。
-      timeoutMs: requestOptions.timeoutMs ?? (
-        data.globalBlockedBrands !== undefined || data.globalAllowedModels !== undefined ? 0 : undefined
-      ),
-      body: JSON.stringify(data),
-    }),
-  getRuntimeHealth: (options: ApiRequestOptions = {}) => request<{ status: string; ready: boolean; version: string }>('/healthz', options),
-  getUpdateCenterStatus: (requestOptions: ApiRequestOptions = {}) =>
-    request<UpdateCenterStatus>("/api/update-center/status", requestOptions),
-  saveUpdateCenterConfig: (
-    data: Partial<UpdateCenterConfig>,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/update-center/config", {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  checkUpdateCenter: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/update-center/check", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({}),
-    }),
-  deployUpdateCenter: (
-    data: { targetVersion?: string; targetTag?: string },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/update-center/deploy", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  rollbackUpdateCenter: (
-    data: { targetVersion?: string; targetRevision?: string },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/update-center/rollback", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  testSystemProxy: (
-    data: SystemProxyTestRequest,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/settings/system-proxy/test", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-      timeoutMs: requestOptions.timeoutMs ?? 20_000,
-    }),
-  getRuntimeDatabaseConfig: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/database/runtime", requestOptions),
-  updateRuntimeDatabaseConfig: (
-    data: {
-      dialect: "sqlite" | "mysql" | "postgres";
-      connectionString: string;
-      ssl?: boolean;
+  settings: {
+    workspace: (options: ApiRequestOptions = {}) =>
+      operation(results.workspaceSchema, options, client => client.settings.workspace.query()),
+    read: (options: ApiRequestOptions = {}) =>
+      operation(results.runtimeSettingsSchema, options, client => client.settings.read.query()),
+    save: (data: RuntimeSettingsPayload, options: ApiRequestOptions = {}) =>
+      operation(results.settingsSavedSchema, { ...options, timeoutMs: options.timeoutMs ?? 0 },
+        client => client.settings.save.mutate(data)),
+    applyPending: (options: ApiRequestOptions = {}) =>
+      operation(results.settingsAppliedSchema, options, client => client.settings.applyPending.mutate({})),
+    testProxy: (data: z.input<typeof proxyTestSettingsSchema>, options: ApiRequestOptions = {}) =>
+      operation(results.proxyProbeSchema, { ...options, timeoutMs: options.timeoutMs ?? 20_000 },
+        client => client.settings.testProxy.mutate(data)),
+    testNotification: (channel: z.input<typeof notificationTestSchema>['channel'], options: ApiRequestOptions = {}) =>
+      operation(results.notificationResultSchema, options, client => client.settings.testNotification.mutate({ channel })),
+    maintain: async (action: 'clear-cache' | 'clear-usage' | 'factory-reset', options: ApiRequestOptions = {}) => {
+      const receipt = await operation(results.maintenanceResultSchema, options,
+        client => client.settings.maintain.mutate({ action, confirmed: true }));
+      if (receipt.action !== action) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+      return receipt;
     },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/settings/database/runtime", {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  testExternalDatabaseConnection: (
-    data: {
-      dialect: "sqlite" | "mysql" | "postgres";
-      connectionString: string;
-      ssl?: boolean;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/settings/database/test-connection", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  migrateExternalDatabase: (
-    data: {
-      dialect: "sqlite" | "mysql" | "postgres";
-      connectionString: string;
-      overwrite?: boolean;
-      ssl?: boolean;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/settings/database/migrate", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-      timeoutMs: requestOptions.timeoutMs ?? 120_000,
-    }),
-  exportBackup: (
-    type: "all" | "accounts" | "preferences" = "all",
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/settings/backup/export?type=${encodeURIComponent(type)}`,
-      requestOptions,
-    ),
-  importBackup: (data: unknown, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/backup/import", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({ data }),
-    }),
-  getBackupWebdavConfig: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/backup/webdav", requestOptions),
-  saveBackupWebdavConfig: (
-    data: {
-      enabled: boolean;
-      fileUrl: string;
-      username: string;
-      password?: string;
-      clearPassword?: boolean;
-      exportType: "all" | "accounts" | "preferences";
-      autoSyncEnabled: boolean;
-      autoSyncCron: string;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/settings/backup/webdav", {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  exportBackupToWebdav: (
-    type?: "all" | "accounts" | "preferences",
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/settings/backup/webdav/export", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(type ? { type } : {}),
-      timeoutMs: requestOptions.timeoutMs ?? 60_000,
-    }),
-  importBackupFromWebdav: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/backup/webdav/import", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({}),
-      timeoutMs: requestOptions.timeoutMs ?? 60_000,
-    }),
-  clearRuntimeCache: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/maintenance/clear-cache", {
-      ...requestOptions,
-      method: "POST",
-    }),
-  clearUsageData: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/maintenance/clear-usage", {
-      ...requestOptions,
-      method: "POST",
-    }),
-  factoryReset: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/maintenance/factory-reset", {
-      ...requestOptions,
-      method: "POST",
-    }),
-  /** 传入渠道时只测这一个，否则测试全部已启用的渠道。 */
-  testNotification: (channel?: string, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/settings/notify/test", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(channel ? { channel } : {}),
-    }),
-
-  // Monitor embed
-  getMonitorConfig: (requestOptions: ApiRequestOptions = {}) =>
-    request<{ ldohCookieConfigured: boolean; ldohCookieMasked: string }>("/api/monitor/config", requestOptions),
-  updateMonitorConfig: (
-    data: { ldohCookie?: string | null },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<{ success: boolean; message: string; ldohCookieConfigured: boolean; ldohCookieMasked?: string }>("/api/monitor/config", {
-      ...requestOptions,
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
-  initMonitorSession: (requestOptions: ApiRequestOptions = {}) =>
-    request<{ success: boolean; expiresAt: string }>("/api/monitor/session", { ...requestOptions, method: "POST" }),
-
-  // Simple chat test from admin panel
-  startTestChatJob: (
-    data: TestChatRequestPayload,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/test/chat/jobs", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  getTestChatJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/test/chat/jobs/${encodeURIComponent(jobId)}`, requestOptions),
-  deleteTestChatJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/test/chat/jobs/${encodeURIComponent(jobId)}`, {
-      ...requestOptions,
-      method: "DELETE",
-    }),
-  startProxyTestJob: (
-    data: ProxyTestRequestEnvelope,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<ProxyTestJobResponse>("/api/test/proxy/jobs", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-      timeoutMs: requestOptions.timeoutMs ?? resolveProxyTestTimeoutMs(data),
-    }),
-  getProxyTestJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
-    request<ProxyTestJobResponse>(
-      `/api/test/proxy/jobs/${encodeURIComponent(jobId)}`,
-      requestOptions,
-    ),
-  deleteProxyTestJob: (jobId: string, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/test/proxy/jobs/${encodeURIComponent(jobId)}`, {
-      ...requestOptions,
-      method: "DELETE",
-    }),
-  getProxyFileContentDataUrl: async (
-    fileId: string,
-    options: Pick<RequestOptions, "signal" | "timeoutMs"> = {},
-  ) => {
-    return withApiResponse(
-      `/v1/files/${encodeURIComponent(fileId)}/content`,
-      { method: "GET", ...options },
-      async (response) => {
-        if (!response.ok) throw await responseError(response);
-        const mimeType =
-          (response.headers.get("content-type") || "application/octet-stream")
-            .split(";")[0]
-            .trim() || "application/octet-stream";
-        const filename = parseContentDispositionFilename(
-          response.headers.get("content-disposition"),
-        );
-        const base64 = arrayBufferToBase64(await response.arrayBuffer());
-        return {
-          filename,
-          mimeType,
-          data: `data:${mimeType};base64,${base64}`,
-        };
-      },
-    );
   },
-  getProxyTestFileContentDataUrl: (
-    fileId: string,
-    identity: Pick<ProxyTestRequestEnvelope, 'downstreamKeyId' | 'forcedChannelId'> = {},
-    requestOptions: ApiRequestOptions = {},
-  ) => request<{ filename: string | null; mimeType: string; data: string }>('/api/test/proxy', {
-    ...requestOptions, method: 'POST', body: JSON.stringify({ method: 'GET', path: `/v1/files/${encodeURIComponent(fileId)}/content`, requestKind: 'empty', ...identity }),
-  }),
-  testProxy: proxyTestRequest,
-  proxyTest: proxyTestRequest,
-  testChat: (
-    data: TestChatRequestPayload,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/test/chat", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
-  testProxyStream: proxyTestStreamRequest,
-  consumeProxyTestEvents,
-  proxyTestStream: proxyTestStreamRequest,
-  testChatStream: async (
-    data: TestChatRequestPayload,
-    signal?: AbortSignal,
-  ) => {
-    return fetchApiResponse("/api/test/chat/stream", {
-      method: "POST",
-      timeoutMs: 0,
-      signal,
-      body: JSON.stringify(data),
-    });
+  database: {
+    state: (options: ApiRequestOptions = {}) =>
+      operation(results.databaseStateSchema, options, client => client.database.state.query()),
+    save: (data: DatabaseTarget, options: ApiRequestOptions = {}) =>
+      operation(results.databaseStateSchema, options, client => client.database.save.mutate(data)),
+    test: (data: DatabaseTarget, options: ApiRequestOptions = {}) =>
+      operation(results.databaseTargetViewSchema, options, client => client.database.test.mutate(data)),
+    migrate: (data: z.input<typeof databaseMigrationSchema>, options: ApiRequestOptions = {}) =>
+      operation(results.migrationResultSchema, { ...options, timeoutMs: options.timeoutMs ?? 120_000 },
+        client => client.database.migrate.mutate(data)),
+  },
+  updates: {
+    health: (options: ApiRequestOptions = {}) =>
+      withApiResponse('/healthz', { ...options, cache: 'no-store' }, async response => {
+        if (!response.ok) throw await responseError(response);
+        return parseContract(healthSchema, await response.json(), ZOD_RESPONSE_ERROR_MESSAGE);
+      }),
+    status: (options: ApiRequestOptions = {}) =>
+      operation(results.updateStatusSchema, options, client => client.updates.status.query()),
+    configure: (data: Partial<UpdateCenterConfig>, options: ApiRequestOptions = {}) =>
+      operation(results.updatePreferencesSchema, options, client => client.updates.configure.mutate(data)),
+    check: (options: ApiRequestOptions = {}) =>
+      operation(results.updateStatusSchema, options, client => client.updates.check.mutate({})),
+    submit: (action: 'deploy' | 'rollback', targetVersion: string, options: ApiRequestOptions = {}) =>
+      operation(results.acceptedTaskSchema, options, client => client.updates.submit.mutate({ action, targetVersion })),
+  },
+  backup: {
+    export: (type: BackupType = 'all', options: ApiRequestOptions = {}) =>
+      operation(results.backupFileSchema, options, client => client.backup.export.mutate({ type })),
+    import: (data: Record<string, unknown>, options: ApiRequestOptions = {}) =>
+      operation(results.importResultSchema, options, client => client.backup.import.mutate({ data })),
+    webdav: (options: ApiRequestOptions = {}) =>
+      operation(results.webdavSchema, options, client => client.backup.webdav.query()),
+    saveWebdav: (data: z.input<typeof backupWebdavSchema>, options: ApiRequestOptions = {}) =>
+      operation(results.webdavSchema, options, client => client.backup.saveWebdav.mutate(data)),
+    exportWebdav: (target: z.input<typeof webdavTransferSchema>, options: ApiRequestOptions = {}) =>
+      operation(results.webdavExportResultSchema, { ...options, timeoutMs: options.timeoutMs ?? 60_000 },
+        client => client.backup.exportWebdav.mutate(target)),
+    importWebdav: (target: z.input<typeof webdavTransferSchema>, options: ApiRequestOptions = {}) =>
+      operation(results.importResultSchema, { ...options, timeoutMs: options.timeoutMs ?? 60_000 },
+        client => client.backup.importWebdav.mutate(target)),
+  },
+  monitor: {
+    settings: (options: ApiRequestOptions = {}) =>
+      operation(results.monitorConfigSchema, options, client => client.monitor.settings.query()),
+    save: (data: { ldohCookie: string | null }, options: ApiRequestOptions = {}) =>
+      operation(results.monitorConfigSchema, options, client => client.monitor.save.mutate(data)),
+    session: (options: ApiRequestOptions = {}) =>
+      operation(results.monitorSessionSchema, options, client => client.monitor.session.mutate({})),
+  },
+
+  playground: {
+    run: runPlayground,
+    stream: streamPlayground,
+    watch: watchPlayground,
+    start: async (data: ProxyTestRequestEnvelope, options: ApiRequestOptions = {}) => {
+      try {
+        return await operation(playgroundCreatedSchema, {
+          ...options, timeoutMs: options.timeoutMs ?? resolveProxyTestTimeoutMs(data),
+        }, client => client.playground.start.mutate(data));
+      } catch (error) {
+        if (options.signal?.aborted || (error instanceof ApiError
+          && error.status >= 400 && error.status < 500 && error.status !== 408)) throw error;
+        // 作业可能已在上游执行，但页面没有拿到可核实的编号和所有权凭证。
+        throw new Error('测试任务可能已提交，请先核对调用日志，勿重复发送');
+      }
+    },
+    read: async (jobId: string, options: ApiRequestOptions = {}) => {
+      const input = parseContract(playgroundLookupSchema, { jobId }, '测试任务编号无效');
+      const detail = await operation(playgroundDetailSchema, options, client => client.playground.read.query(input));
+      if (detail.snapshot.jobId !== jobId) throw new TaskUnverifiedError();
+      return detail;
+    },
+    cancel: async (input: z.input<typeof playgroundCancellationSchema>, options: ApiRequestOptions = {}) => {
+      const result = await operation(playgroundSnapshotSchema, options, client => client.playground.cancel.mutate(input));
+      if (result.jobId !== input.jobId || result.status === 'pending') throw new TaskUnverifiedError();
+      return result;
+    },
+    file: async (
+      fileId: string,
+      identity: Pick<ProxyTestRequestEnvelope, 'downstreamKeyId' | 'forcedChannelId'> = {},
+      options: ApiRequestOptions = {},
+    ) => {
+      const response = await runPlayground({
+        method: 'GET', path: '/v1/files/' + encodeURIComponent(fileId) + '/content', requestKind: 'empty', ...identity,
+      }, options);
+      if (response.status !== 'succeeded') throw new Error('下载失败');
+      return parseContract(playgroundFileSchema, response.result, '下载失败');
+    },
   },
 };

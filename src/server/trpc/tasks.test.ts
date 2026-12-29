@@ -29,7 +29,7 @@ async function server() {
   app.addHook('onSend', responseCompressionHook);
   app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
   await app.register(registerAdminRpc);
-  await app.register((await import('../routes/api/updateCenter.js')).updateCenterRoutes);
+  await app.register((await import('../routes/health.js')).healthRoute);
   app.setNotFoundHandler(spaFallback);
   return app;
 }
@@ -88,6 +88,8 @@ it('读端暂停时合并进度，恢复后窗口截断和最后一个终态均�
     accounts: (await import('./accountServices.js')).accountServices,
     get checkin(): never { throw new Error('unexpected check-in'); },
     get oauth(): never { throw new Error('unexpected OAuth call'); },
+    get operations(): never { throw new Error('任务观察不执行运维操作'); },
+    get playground(): never { throw new Error('任务观察不访问测试台'); },
     requestId: 'test', clientIp: '127.0.0.1',
     routes: (await import('./routeHandlers.js')).routeHandlers,
     get data(): never { throw new Error('订阅测试不应读取管理数据'); },

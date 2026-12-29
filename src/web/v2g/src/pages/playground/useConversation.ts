@@ -338,7 +338,7 @@ export function useConversation(initial: readonly Message[] = []) {
             throw new Error(`当前协议不支持附件：${file.filename ?? file.mimeType}`);
           const owner = options.downstreamKeyId ?? null;
           if (!file.data || (file.fileId && file.uploadedWith === owner)) continue;
-          const uploaded: { id: string } = await api.proxyTest(
+          const uploaded = await api.playground.run(
             {
               ...buildFileUploadRequestEnvelope({
                 name: file.filename ?? 'upload.bin',
@@ -349,23 +349,23 @@ export function useConversation(initial: readonly Message[] = []) {
             },
             { signal: request.controller.signal },
           );
-          file.fileId = uploaded.id;
+          const id = record(uploaded.result).id;
+          if (uploaded.status !== 'succeeded' || typeof id !== 'string' || !id) throw new Error('上传失败');
+          file.fileId = id;
           file.uploadedWith = owner;
         }
       }
       const envelope = buildConversationEnvelope(options, submitted);
       if (options.stream)
-        await api.consumeProxyTestEvents(envelope, {
+        await api.playground.stream(envelope, {
           signal: request.controller.signal,
           onEvent: append,
         });
-      if (!options.stream)
-        append(
-          await api.proxyTest(envelope, {
-            signal: request.controller.signal,
-            timeoutMs: 0,
-          }),
-        );
+      if (!options.stream) {
+        const response = await api.playground.run(envelope, { signal: request.controller.signal, timeoutMs: 0 });
+        append(response.result);
+        if (response.status === 'incomplete') throw new Error('上游返回的内容不完整');
+      }
       if (valid())
         history.current = history.current.map((message) =>
           message.id === assistant.id ? { ...message, status: 'complete' } : message,

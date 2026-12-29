@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { z } from 'zod';
-import { BACKGROUND_TASK_LOG_LIMIT, backgroundTaskWatchSchema } from '../../../../../shared/backgroundTaskEvents.js';
+import { updatePreferencesSchema } from '../../../../../shared/operationResults';
+import { BACKGROUND_TASK_LOG_LIMIT } from '../../../../../shared/backgroundTaskEvents.js';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { refreshCompletedTasks } from '@/app/taskEvents';
 import { ApiError, type UpdateCenterConfig, type UpdateCenterStatus } from '../../../../api';
 import { SITE_DOCS_URL } from '../../../../docsLink';
 import { useI18n } from '../../../../i18n';
-import { isRecord } from '../../../../valueHelpers';
 import { useDomainResource } from '@/app/domainResources';
 import { EnumLabel } from '@/components/shared/EnumLabel';
 import { ErrorText, useErrorText } from '@/components/shared/ErrorText';
@@ -20,11 +19,6 @@ import { ConfirmAction } from './OperationsUi';
 import { SettingRow, SettingsGroup } from './SettingsRows';
 import { api, useOperationsAction } from './useOperations';
 
-const acceptedTaskSchema = z.object({
-  success: z.literal(true),
-  reused: z.boolean().default(false),
-  task: z.object({ id: backgroundTaskWatchSchema.shape.taskId }),
-});
 type SwitchRequest =
   | { id: string; target: string; reused: boolean }
   | { id: null; error?: string };
@@ -83,9 +77,9 @@ export function UpdateCenterPanel() {
   const resource = useDomainResource(
     ['settings', 'tasks'],
     async (signal) => {
-      const status = await api.getUpdateCenterStatus({ signal });
+      const status = await api.updates.status({ signal });
       const health = needsHealthCheck(status)
-        ? await api.getRuntimeHealth({ signal }).catch(() => null)
+        ? await api.updates.health({ signal }).catch(() => null)
         : null;
       return { status, health };
     },
@@ -191,19 +185,19 @@ export function UpdateCenterPanel() {
     return () => controller.abort();
   }, [activeTaskId, observing, reload]);
 
-  const check = () => action.run(api.checkUpdateCenter, ['settings'], '已经检查过新版本');
+  const check = () => action.run(api.updates.check, ['settings'], '已经检查过新版本');
   const configure = async (change: Partial<UpdateCenterConfig>) => {
     if (!config) return;
     setPending(change);
     const result = await action.run(
-      (options) => api.saveUpdateCenterConfig({ ...config, ...change }, options),
+      (options) => api.updates.configure({ ...config, ...change }, options),
       ['settings'],
       '设置已保存',
     );
     await resource.reload({ silent: true, dedupe: true });
     setPending({});
     // 刚打开或换了渠道，接下来一定是想看有没有新版本。
-    if (isRecord(result) && result.success === true && (change.enabled || change.channel))
+    if (updatePreferencesSchema.safeParse(result).success && (change.enabled || change.channel))
       await check();
   };
   const start = async (kind: 'update' | 'rollback', target: string) => {
@@ -214,11 +208,10 @@ export function UpdateCenterPanel() {
       setObservation(null);
       setLogs([]);
       setLogGap(false);
-      let result: unknown;
+      let result: Awaited<ReturnType<typeof api.updates.submit>> | undefined;
       let error: string | undefined;
       try {
-        const submit = kind === 'update' ? api.deployUpdateCenter : api.rollbackUpdateCenter;
-        result = await submit({ targetVersion: target }, options);
+        result = await api.updates.submit(kind === 'update' ? 'deploy' : 'rollback', target, options);
       } catch (cause) {
         if (cause instanceof ApiError) {
           if (cause.status >= 400 && cause.status < 500 && cause.status !== 408) throw cause;
@@ -226,10 +219,8 @@ export function UpdateCenterPanel() {
         }
       }
       if (options.signal?.aborted || !isCurrentAuthSession(session)) return;
-      if (isRecord(result) && result.success === false) return { success: false, message: result.message };
-      const accepted = acceptedTaskSchema.safeParse(result);
-      if (accepted.success) {
-        setRequest({ id: accepted.data.task.id, target, reused: accepted.data.reused });
+      if (result) {
+        setRequest({ id: result.taskId, target, reused: result.reused });
       } else {
         // 服务可能已经开始切换。丢失或无法识别的回执只能通过状态接口核实。
         setRequest({ id: null, error });

@@ -1,4 +1,4 @@
-import { backupExportSchema, backupImportSchema, backupWebdavSchema, emptyCommandSchema } from '../../shared/adminOperations.js';
+import { backupExportSchema, backupImportSchema, backupWebdavSchema, webdavTransferSchema } from '../../shared/adminOperations.js';
 import { AdminOperationError, guardAdminOperation, parseAdminInput } from './adminOperationGuard.js';
 import {
   BackupImportError, BackupWebdavConfigError, exportBackup, exportBackupToWebdav, getBackupWebdavConfig, importBackup,
@@ -13,10 +13,12 @@ export async function exportAdminBackup(input: unknown): ReturnType<typeof expor
 }
 
 function receipt(result: BackupImportResult) {
+  // 第三方导入的逐条说明含有文件里的标识，只返回需要用户处理的类别。
+  const codes = result.warnings?.map(warning => typeof warning === 'string' ? 'reviewSkippedEntries' as const : warning.code);
   return {
     outcome: result.outcome, allImported: result.allImported, committedSections: result.committedSections,
     sectionResults: result.sectionResults, application: result.application, summary: result.summary, routeRefresh: result.routeRefresh,
-    warningCount: result.warnings?.length ?? 0, message: result.message,
+    warningCount: codes?.length ?? 0, warningCodes: [...new Set(codes)], message: result.message,
   };
 }
 
@@ -55,14 +57,14 @@ export async function saveAdminWebdav(input: unknown) {
 }
 
 export async function exportAdminWebdav(input: unknown) {
-  const { type } = parseAdminInput(backupExportSchema, input);
+  const target = parseAdminInput(webdavTransferSchema, input);
   return guardAdminOperation('WebDAV 导出失败', async () => {
-    const { exportType, syncedAt, stateSaved } = await exportBackupToWebdav(type);
+    const { exportType, syncedAt, stateSaved } = await exportBackupToWebdav(target);
     return { exportType, syncedAt, stateSaved };
   });
 }
 
 export async function importAdminWebdav(input: unknown) {
-  parseAdminInput(emptyCommandSchema, input);
-  return importSections(importBackupFromWebdav);
+  const target = parseAdminInput(webdavTransferSchema, input);
+  return importSections(() => importBackupFromWebdav(target));
 }

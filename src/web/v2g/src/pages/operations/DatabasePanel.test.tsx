@@ -6,26 +6,25 @@ import { DatabasePanel } from './DatabasePanel';
 
 setupPageTests();
 
-const TEST = 'POST /api/settings/database/test-connection';
-const MIGRATE = 'POST /api/settings/database/migrate';
-const SAVE = 'PUT /api/settings/database/runtime';
+const TEST = 'POST /api/trpc/database.test';
+const MIGRATE = 'POST /api/trpc/database.migrate';
+const SAVE = 'POST /api/trpc/database.save';
 const sqlite = { dialect: 'sqlite', connection: '(default sqlite path)', ssl: false };
 
 function serve(change: object = {}) {
   server.on({
-    'GET /api/settings/database/runtime': {
-      success: true,
+    'GET /api/trpc/database.state': {
       active: sqlite,
       saved: null,
       restartRequired: false,
       ...change,
     },
-    [TEST]: { success: true },
+    [TEST]: { dialect: 'postgres', connection: 'db.test', ssl: false },
     [MIGRATE]: {
-      success: true,
+      dialect: 'postgres', connection: 'db.test', overwrite: false, version: 'v2', timestamp: 123,
       rows: { sites: 3, accounts: 12, accountTokens: 5, tokenRoutes: 2, routeChannels: 9, settings: 40 },
     },
-    [SAVE]: { success: true, message: '已保存' },
+    [SAVE]: { active: sqlite, saved: sqlite, restartRequired: false },
   });
 }
 

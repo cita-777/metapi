@@ -33,12 +33,6 @@ export const checkinLogOperation: {
   method: 'GET'; path: '/api/checkin/logs'; query: typeof listCheckinLogsQuerySchema; response: typeof listCheckinLogsPageSchema;
 };
 export const checkinTriggerSchema: Contract<{ accountId: number } | { accountIds?: number[] } | { retryTargets: CheckinRetryTarget[] }>;
-export const checkinScheduleSchema: Contract<
-  { mode: 'cron'; cron: string } | { mode: 'interval'; intervalHours: number }
->;
-export const checkinScheduleResultSchema: Contract<z.output<typeof checkinScheduleSchema> & {
-  committed: true; application: 'applied' | 'pending'; serverTimeZone: string;
-}>;
 export const checkinTaskResultSchema: Contract<{
   results: Array<{ accountId: number; status: CheckinStatus; message: string }>;
   summary: Counts & { total: number };

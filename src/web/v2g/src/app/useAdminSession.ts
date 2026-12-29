@@ -81,7 +81,7 @@ export function useAdminSession() {
     queueMicrotask(() => {
       if (!active) return;
       void api
-        .getAuthInfo({ signal: controller.signal })
+        .credentials.info({ signal: controller.signal })
         .then((info) => {
           if (!active || !isCurrentAuthSession(session)) return;
           approvedGeneration.current = session.generation;
@@ -133,7 +133,7 @@ export function useAdminSession() {
       loginController.current = controller;
       setSubmitting(true);
       try {
-        const info = await api.validateAuthToken(token, {
+        const info = await api.credentials.validate(token, {
           signal: controller.signal,
         });
         if (

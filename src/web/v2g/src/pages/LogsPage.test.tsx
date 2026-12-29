@@ -78,7 +78,7 @@ function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => Insig
     'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [account({ id: 1, displayName: '主账号' }), account({ id: 2, displayName: '备用' })] },
     'GET /api/sites': [site({ id: 1, name: '甲站' }), site({ id: 2, name: '旧站', accountCount: 0 })],
     'GET /api/trpc/downstreamKeys.list': [downstreamKey({ id: 1, name: '命令行' })],
-    'GET /api/settings/runtime': settings,
+    'GET /api/trpc/settings.read': settings,
     'GET /api/trpc/usage.traces': { items: [], total: 0 },
   });
 }
@@ -663,12 +663,15 @@ describe('使用日志', () => {
   it('正在记录调试时可以打开记录并停止', async () => {
     serve(page(many));
     server.on({
-      'GET /api/settings/runtime': { ...settings, proxyDebugTraceEnabled: true },
+      'GET /api/trpc/settings.read': { ...settings, proxyDebugTraceEnabled: true },
       'GET /api/trpc/usage.traces': {
         items: [{ id: 4, createdAt: '2026-01-02T03:04:05.000Z', downstreamPath: '/v1/responses', clientKind: 'codex', requestedModel: 'gpt-debug', finalStatus: 'failed' }],
         total: 1,
       },
-      'PUT /api/settings/runtime': { success: true },
+      'POST /api/trpc/settings.save': {
+        success: true, message: '设置已保存', persistedFields: ['proxyDebugTraceEnabled'],
+        application: { state: 'applied', appliedFields: ['proxyDebugTraceEnabled'], pendingFields: [], restartRequired: false },
+      },
     });
     renderPage(<LogsPage />);
     fireEvent.click(await screen.findByRole('button', { name: '调试记录' }));
@@ -676,7 +679,7 @@ describe('使用日志', () => {
     expect(await within(drawer).findByText('gpt-debug')).toBeTruthy();
     fireEvent.click(within(drawer).getByRole('button', { name: '停止记录' }));
     expect(await screen.findByText('已停止记录')).toBeTruthy();
-    expect(server.requests('PUT /api/settings/runtime')[0]!.body).toEqual({ proxyDebugTraceEnabled: false });
+    expect(server.requests('POST /api/trpc/settings.save')[0]!.body).toEqual({ proxyDebugTraceEnabled: false });
   });
 });
 

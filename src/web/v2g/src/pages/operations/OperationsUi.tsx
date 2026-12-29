@@ -21,7 +21,7 @@ export function ConfirmAction({
   variant = 'secondary',
 }: {
   title: string;
-  description: string;
+  description: ReactNode;
   onConfirm: () => void | Promise<void>;
   /** 按钮文字，不传时用标题。 */
   children?: ReactNode;
@@ -43,7 +43,7 @@ export function ConfirmAction({
             <DialogTitle>{title}</DialogTitle>
           </DialogHeader>
           <DialogBody>
-            <p className="text-sm leading-relaxed">{description}</p>
+            <p className="text-sm leading-relaxed wrap-anywhere">{description}</p>
           </DialogBody>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setOpen(false)}>

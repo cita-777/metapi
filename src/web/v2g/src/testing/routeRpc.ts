@@ -1,6 +1,6 @@
 import { makeBatchResult, type BatchOutcome } from '../../../../shared/batchWrite';
 
-export const rpc = <T>(data: T) => ({ result: { data } });
+export const rpc = <T>(data: T) => Response.json({ result: { data } });
 
 export const rebuilt = rpc({
   models: 0, createdRoutes: 0, createdChannels: 0, removedChannels: 0, removedRoutes: 0,

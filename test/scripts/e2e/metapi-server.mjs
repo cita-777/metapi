@@ -11,7 +11,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 export const HOST = '127.0.0.1';
 export const SERVER_ENTRY = 'dist/server/index.js';
-const LOOPBACK_PRELOAD = './test/scripts/e2e/loopback-only.mjs';
+const LOOPBACK_PRELOADS = [
+  '--import', './test/scripts/e2e/loopback-only.mjs',
+  '--import', './test/scripts/e2e/assert-admin-routes.mjs',
+];
 
 async function ephemeralPort({ host }) {
   const socket = createServer();
@@ -105,7 +108,7 @@ export async function startMetapiServer({
   resources.defer(() => rm(dataDir, { recursive: true, force: true }));
   const { port, base } = await selectEndpoint();
   const tokens = { AUTH_TOKEN: randomUUID(), PROXY_TOKEN: randomUUID() };
-  const args = [...(loopbackOnly ? ['--import', LOOPBACK_PRELOAD] : []), SERVER_ENTRY];
+  const args = [...(loopbackOnly ? LOOPBACK_PRELOADS : []), SERVER_ENTRY];
   // 不继承调用方的环境变量：服务端只拿到本次运行的随机令牌和一次性数据目录。
   const server = spawn(process.execPath, args, {
     stdio: ['ignore', 'ignore', quiet ? 'ignore' : 'inherit'],

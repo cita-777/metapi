@@ -122,19 +122,25 @@ describe('2.x 管理前端', () => {
     }
   });
 
-  it('正式构建拒绝共享模块间接引入演示数据', async () => {
+  it.each([
+    ['production', 'src/web/v2g/src/demo/data.js', /Demo module in production build/],
+    ['production', 'src/server/services/example.js', /Server module in web build/],
+    ['demo', 'src/server/services/example.js', /Server module in web build/],
+    ['demo', 'src/web/pages/legacy.js', /Legacy page in web build/],
+  ])('%s 拒绝共享模块间接引入 %s', async (mode, file, error) => {
     const dir = versionFixture('2.0.0');
-    const source = resolve(dir, 'src/web/v2g/src');
-    mkdirSync(resolve(source, 'demo'), { recursive: true });
-    writeFileSync(resolve(source, 'demo/data.js'), 'export const page = "demo";');
-    writeFileSync(resolve(source, 'shared.js'), "export { page } from './demo/data.js';");
-    const entry = resolve(source, 'entry.js');
-    writeFileSync(entry, "import { page } from './shared.js'; console.log(page);");
+    const target = resolve(dir, file);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, 'export const page = "private";');
+    writeFileSync(resolve(dir, 'src/shared/bridge.js'), "export { page } from '../../" + file + "';");
+    const entry = resolve(dir, 'entry.js');
+    writeFileSync(entry, "import('./src/shared/bridge.js').then(({ page }) => console.log(page));");
     await expect(build({
       configFile: resolve(dir, 'vite.config.ts'),
+      mode,
       logLevel: 'silent',
       build: { write: false, rollupOptions: { input: entry } },
-    })).rejects.toThrow(/Demo module in production build/);
+    })).rejects.toThrow(error);
   });
 
   it.each(['README.md', 'README_CN.md'])('%s 的技术栈与管理端一致', (name) => {

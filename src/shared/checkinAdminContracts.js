@@ -77,13 +77,6 @@ export const checkinTriggerSchema = z.union([
   z.strictObject({ accountIds: z.array(id).min(1).max(BATCH_ID_LIMIT).optional() }),
   z.strictObject({ retryTargets: retryTargets.min(1) }),
 ]);
-export const checkinScheduleSchema = z.discriminatedUnion('mode', [
-  z.strictObject({ mode: z.literal('cron'), cron: z.string().trim().min(1) }),
-  z.strictObject({ mode: z.literal('interval'), intervalHours: id.max(24) }),
-]);
-export const checkinScheduleResultSchema = z.discriminatedUnion('mode', checkinScheduleSchema.options.map(option =>
-  option.extend({ committed: z.literal(true), application: z.enum(['applied', 'pending']), serverTimeZone: z.string().min(1) }),
-));
 export const checkinTaskResultSchema = z.strictObject({
   results: z.array(z.strictObject({ accountId: id, status, message: z.string() })),
   summary: z.strictObject({ total: count, success: count, skipped: count, failed: count }),

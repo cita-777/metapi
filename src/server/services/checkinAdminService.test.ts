@@ -597,24 +597,29 @@ describe('签到执行与观察', () => {
 
   it('排程校验在落库前完成，使用服务端时区，不修改签到选择，持久化和生效分开回执', async () => {
     const { db, schema } = database;
+    const { saveAdminSettings } = await import('./adminSettingsService.js');
     const ip = '127.0.0.1';
     for (const input of [
-      {}, { mode: 'other' }, { mode: 'cron', cron: 'no cron' }, { mode: 'cron', cron: '0 8 * * *', timeZone: 'UTC' },
-      ...[0, 1.5, 25, '2'].map((intervalHours) => ({ mode: 'interval', intervalHours })),
+      {}, { checkinScheduleMode: 'other' }, { checkinScheduleMode: 'cron', checkinCron: 'no cron' },
+      { checkinScheduleMode: 'cron', checkinCron: '0 8 * * *', timeZone: 'UTC' },
+      ...[0, 1.5, 25, '2'].map((checkinIntervalHours) => ({ checkinScheduleMode: 'interval', checkinIntervalHours })),
     ]) {
-      await expect(commands.saveAdminCheckinSchedule(input, ip)).rejects.toMatchObject({ statusCode: 400 });
+      await expect(saveAdminSettings(input, ip)).rejects.toMatchObject({ statusCode: 400 });
     }
     expect(await db.select().from(schema.settings).all()).toEqual([]);
     expect(updateSchedule).not.toHaveBeenCalled();
-    const cron = { mode: 'cron', cron: '0 9 * * *' };
-    const saved = await commands.saveAdminCheckinSchedule(cron, ip);
-    expect(saved).toEqual({ ...cron, serverTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, committed: true, application: 'applied' });
+    const cron = { checkinScheduleMode: 'cron', checkinCron: '0 9 * * *' };
+    const saved = await saveAdminSettings(cron, ip);
+    expect(saved).toMatchObject({
+      ...cron, serverTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, application: { state: 'applied' },
+    });
     updateSchedule.mockImplementationOnce(() => { throw new Error('schedule error'); });
-    const interval = { mode: 'interval', intervalHours: 23 };
-    expect(await commands.saveAdminCheckinSchedule(interval, ip)).toMatchObject({ ...interval, committed: true, application: 'pending' });
+    const interval = { checkinScheduleMode: 'interval', checkinIntervalHours: 23 };
+    const pending = await saveAdminSettings(interval, ip);
+    expect(pending).toMatchObject({ ...interval, application: { state: 'pending' } });
     const rows = await db.select().from(schema.settings).all();
     expect(Object.fromEntries(rows.map((row: { key: string; value: string }) => [row.key, JSON.parse(row.value)]))).toEqual({
-      checkin_cron: cron.cron, checkin_schedule_mode: 'interval', checkin_interval_hours: 23,
+      checkin_cron: cron.checkinCron, checkin_schedule_mode: 'interval', checkin_interval_hours: 23,
     });
     expect(adapter.checkin).not.toHaveBeenCalled();
   });

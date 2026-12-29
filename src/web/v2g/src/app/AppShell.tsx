@@ -220,7 +220,7 @@ function ShellFrame({ children, onSearch, tools }: {
   onSearch: () => void;
   tools: ReactNode;
 }) {
-  const workspace = useDomainResource(['settings'], (signal) => api.getWorkspaceInfo({ signal }));
+  const workspace = useDomainResource(['settings'], (signal) => api.settings.workspace({ signal }));
   const name = workspace.data?.workspaceName ?? 'Metapi';
   return (
     <>

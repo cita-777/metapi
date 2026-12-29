@@ -81,7 +81,7 @@ beforeAll(async () => {
   app.post('/redirected', async () => { redirected(); return payload; });
   await app.register(async (api) => {
     api.addHook('onRequest', auth.authMiddleware);
-    await api.register((await import('../routes/api/test.js')).testRoutes);
+    await api.register((await import('../trpc/index.js')).registerAdminRpc);
   });
   await app.register(async (proxy) => {
     proxy.addHook('onRequest', auth.proxyAuthMiddleware);
@@ -154,7 +154,7 @@ it.each([false, true])('propagates a real playground stop through loopback, pres
     .where(eq(schema.downstreamApiKeys.id, keyId))
     .run();
   const controller = new AbortController();
-  const response = await fetch(`${address}/api/test/proxy/stream`, {
+  const response = await fetch(`${address}/api/trpc/playground.stream`, {
     method: 'POST',
     headers: { authorization: 'Bearer admin-gemini', 'content-type': 'application/json' },
     signal: controller.signal,
@@ -170,7 +170,14 @@ it.each([false, true])('propagates a real playground stop through loopback, pres
   expect(response.status).toBe(200);
   const reader = response.body?.getReader();
   if (!reader) throw new Error('missing stream');
-  expect(new TextDecoder().decode((await reader.read()).value)).toContain('verified answer');
+  const decoder = new TextDecoder();
+  let received = '';
+  while (!received.includes('verified answer')) {
+    const part = await reader.read();
+    if (part.done) break;
+    received += decoder.decode(part.value, { stream: true });
+  }
+  expect(received).toContain('verified answer');
   controller.abort();
   await reader.cancel().catch(() => undefined);
   reader.releaseLock();
@@ -202,7 +209,7 @@ it.each([false, true])('propagates a real playground stop through loopback, pres
   });
   const next = await app.inject({
     method: 'POST',
-    url: '/api/test/proxy',
+    url: '/api/trpc/playground.run',
     headers: { authorization: 'Bearer admin-gemini' },
     payload: {
       method: 'POST',
@@ -226,7 +233,7 @@ it.each([false, true])(
     const path = `/v1beta/models/gemini-test:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
     const response = await app.inject({
       method: 'POST',
-      url: stream ? '/api/test/proxy/stream' : '/api/test/proxy',
+      url: stream ? '/api/trpc/playground.stream' : '/api/trpc/playground.run',
       headers: { authorization: 'Bearer admin-gemini' },
       payload: {
         method: 'POST',

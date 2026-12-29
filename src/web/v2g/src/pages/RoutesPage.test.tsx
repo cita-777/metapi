@@ -53,8 +53,8 @@ function serve(
   { models = [], candidates = {} }: { models?: MarketplaceModel[]; candidates?: Record<number, Candidate> } = {},
 ) {
   server.on({
-    'GET /api/trpc/routes.list': rpc(routes),
-    'GET /api/trpc/routes.defaults': { result: { data: { preset: 'balanced' } } },
+    'GET /api/trpc/routes.list': routes,
+    'GET /api/trpc/routes.defaults': { preset: 'balanced' },
     'GET /api/accounts': { accounts: [] },
     'GET /api/trpc/catalog.models': marketplace(models),
     'GET /api/trpc/catalog.candidates': { models: {}, modelsWithoutToken: {}, modelsMissingTokenGroups: {}, endpointTypesByModel: {} },
@@ -203,7 +203,7 @@ describe('路由列表', () => {
     renderPage(<RoutesPage />);
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('数据库暂时不可用');
-    server.on({ 'GET /api/trpc/routes.list': rpc(routes) });
+    server.on({ 'GET /api/trpc/routes.list': routes });
     fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
     await list(5);
   });
@@ -700,7 +700,7 @@ describe('新建路由', () => {
     ['cost', '成本优先'], ['stable', '稳定优先'], ['balanced', '权重随机'],
   ])('按服务端返回的 %s 预选调度方式', async (preset, name) => {
     serve([]);
-    server.on({ 'GET /api/trpc/routes.defaults': { result: { data: { preset } } } });
+    server.on({ 'GET /api/trpc/routes.defaults': { preset } });
     const editor = await createEditor('/routes?create=1&model=model-a');
     expect(editor.getByRole('tab', { name, selected: true })).toBeTruthy();
   });
@@ -734,7 +734,7 @@ describe('新建路由', () => {
     renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
     const alert = await screen.findByRole('alert');
     expect(screen.queryByRole('button', { name: '创建路由' })).toBeNull();
-    server.on({ 'GET /api/trpc/routes.defaults': { result: { data: { preset: 'stable' } } } });
+    server.on({ 'GET /api/trpc/routes.defaults': { preset: 'stable' } });
     fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
     const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
     expect(editor.getByRole('tab', { name: '稳定优先', selected: true })).toBeTruthy();
@@ -953,7 +953,7 @@ describe('新建路由', () => {
     expect(await screen.findByText('路由已创建，列表刷新失败，请刷新后再调整通道')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '新建路由' })).toBeNull());
     expect(address()).toBe('/routes');
-    server.on({ 'GET /api/trpc/routes.list': rpc(routes) });
+    server.on({ 'GET /api/trpc/routes.list': routes });
     press('重试');
     await list(1);
     expect(rowNames()).toEqual(['model-a']);

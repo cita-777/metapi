@@ -63,34 +63,123 @@ describe('api proxy test timeout handling', () => {
   });
 
   it('decodes proxy stream frames across split UTF-8 and CRLF boundaries and releases the reader', async () => {
-    const bytes = new TextEncoder().encode('data: {"choices":[{"delta":{"content":"你好"}}]}\r\n\r\ndata: {"usage":{"total_tokens":2}}\r\n\r\ndata: [DONE]\r\n\r\n');
+    const bytes = new TextEncoder().encode([
+      'data: {"type":"event","payload":{"choices":[{"delta":{"content":"你好"}}]}}',
+      'data: {"type":"event","payload":{"usage":{"total_tokens":2}}}',
+      'data: {"type":"end","status":"succeeded"}', '',
+    ].join('\r\n\r\n'));
     const body = new ReadableStream<Uint8Array>({ start(controller) { for (const byte of bytes) controller.enqueue(Uint8Array.of(byte)); controller.close(); } });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } })));
     const received: unknown[] = [];
-    await api.consumeProxyTestEvents({ method: 'POST', path: '/v1/chat/completions', requestKind: 'json', stream: true }, { signal: new AbortController().signal, onEvent: (event) => received.push(event) });
+    await api.playground.stream({ method: 'POST', path: '/v1/chat/completions', requestKind: 'json', stream: true }, { signal: new AbortController().signal, onEvent: (event) => received.push(event) });
     expect(received).toEqual([{ choices: [{ delta: { content: '你好' } }] }, { usage: { total_tokens: 2 } }]);
     expect(body.locked).toBe(false);
   });
 
-  it('preserves the legacy stream header deadline while V2 event streams can wait for cancellation', async () => {
+  it('测试台前台流等待取消，不重发写入', async () => {
     installPendingFetch();
     const envelope: ProxyTestRequestEnvelope = { method: 'POST', path: '/v1/chat/completions', requestKind: 'json' };
     const controller = new AbortController();
-    const legacy = api.proxyTestStream(envelope).catch((error: Error) => error);
-    const v2 = api.consumeProxyTestEvents(envelope, { signal: controller.signal, onEvent: vi.fn() })
+    const v2 = api.playground.stream(envelope, { signal: controller.signal, onEvent: vi.fn() })
       .catch((error: Error) => error);
 
     await vi.advanceTimersByTimeAsync(30_000);
-    await expect(legacy).resolves.toMatchObject({ name: 'TimeoutError' });
+    expect(fetch).toHaveBeenCalledTimes(1);
     controller.abort();
     await expect(v2).resolves.toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['已确认完成', 'data: {"type":"end","status":"succeeded"}\n\n', true],
+    ['没有终帧', '', false],
+    ['终帧未定界', 'data: {"type":"end","status":"succeeded"}', false],
+    ['还有未读完的错误帧', 'data: {"type":"end","status":"succeeded"}\n\nevent: serialized-error\n', false],
+  ])('前台流%s后读连接断开，不重复发送并按已收齐的事件判断', async (_, tail, complete) => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller; } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/event-stream' } })));
+    const onEvent = vi.fn();
+    const pending = api.playground.stream(
+      { method: 'POST', path: '/v1/responses', requestKind: 'json' },
+      { signal: new AbortController().signal, onEvent },
+    );
+    const outcome = complete ? expect(pending).resolves.toBeUndefined() : expect(pending).rejects.toThrow();
+    source.enqueue(new TextEncoder().encode('data: {"type":"event","payload":{"delta":"雪"}}\n\n' + tail));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ delta: '雪' });
+    source.error(new TypeError('connection closed'));
+    await outcome;
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it.each([
+    ['缺少终帧', 'event: return\ndata: \n\n'],
+    ['未完成', 'data: {"type":"end","status":"incomplete"}\n\n'],
+    ['尾帧未定界', 'data: {"type":"end","status":"succeeded"}'],
+    ['收到终帧后又报错', 'data: {"type":"end","status":"succeeded"}\n\nevent: serialized-error\ndata: {"message":"private"}\n\n'],
+  ])('前台流%s时保留已收到的内容并报告中断，不重新发送', async (_, tail) => {
+    const onEvent = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(taskStream('data: {"type":"event","payload":{"delta":"雪"}}\n\n', tail));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.playground.stream(
+      { method: 'POST', path: '/v1/responses', requestKind: 'json', jsonBody: { input: 'private-input' } },
+      { signal: new AbortController().signal, onEvent },
+    )).rejects.toThrow(/流式响应已中断|上游返回的内容不完整/);
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ delta: '雪' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/playground.stream');
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', body: expect.stringContaining('private-input') });
+  });
+
+  it.each([
+    ['断线', () => Promise.reject(new TypeError('network'))],
+    ['服务错误', () => Response.json({ error: { message: 'server' } }, { status: 502 })],
+    ['缺失所有权凭证', () => Response.json({ result: { data: { snapshot: {} } } })],
+  ])('创建临时作业%s时明确告知结果未确认，不能补发', async (_, response) => {
+    const send = vi.fn(async () => response());
+    vi.stubGlobal('fetch', send);
+    await expect(api.playground.start({ path: '/v1/images/generations', method: 'POST', requestKind: 'json', jobMode: true }))
+      .rejects.toThrow('测试任务可能已提交，请先核对调用日志，勿重复发送');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('创建临时作业前的明确拒绝保留具体提示', async () => {
+    const send = vi.fn().mockResolvedValue(Response.json({
+      error: { message: '请求参数无效', data: { code: 'BAD_REQUEST', httpStatus: 400 } },
+    }, { status: 400 }));
+    vi.stubGlobal('fetch', send);
+    await expect(api.playground.start({ path: '/unknown', method: 'POST', requestKind: 'json', jobMode: true })).rejects.toMatchObject({
+      status: 400, message: '请求参数无效',
+    });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('临时作业断线只重订阅，旧版本不覆盖终态，活跃时不查详情', async () => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const jobId = '621f4552-f125-4d4e-8757-4f89153022a7';
+    const snapshot = { jobId, status: 'pending' as const, revision: 1, createdAt: at, updatedAt: at, expiresAt: at };
+    const terminal = { ...snapshot, status: 'succeeded', revision: 2 };
+    const frame = (data: unknown) => 'data: ' + JSON.stringify(data) + '\n\n';
+    const fetchMock = vi.fn().mockResolvedValueOnce(taskStream(frame(snapshot)))
+      .mockResolvedValueOnce(taskStream(frame(snapshot), frame(terminal), frame(snapshot)));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = api.playground.watch(snapshot, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(pending).resolves.toEqual(terminal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [path, init] of fetchMock.mock.calls) {
+      expect(path).toBe('/api/trpc/playground.watch?input=' + encodeURIComponent(JSON.stringify({ jobId, afterRevision: 1 })));
+      expect(init.method).toBe('GET');
+    }
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('reports the server error when a playground stream returns an HTTP error before any event', async () => {
     const onEvent = vi.fn();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ message: '模型不可用' }, { status: 503 })));
-    await expect(api.consumeProxyTestEvents(
+    await expect(api.playground.stream(
       { method: 'POST', path: '/v1/chat/completions', requestKind: 'json' },
       { signal: new AbortController().signal, onEvent },
     )).rejects.toMatchObject({ status: 503, message: '模型不可用' });
@@ -111,7 +200,7 @@ describe('api proxy test timeout handling', () => {
     };
 
     let settled = false;
-    const promise = api.proxyTest(payload);
+    const promise = api.playground.run(payload);
     const handled = promise
       .then(() => ({ ok: true as const }))
       .catch((error: Error) => ({ ok: false as const, error }))
@@ -144,7 +233,7 @@ describe('api proxy test timeout handling', () => {
       },
     };
 
-    const promise = api.proxyTest(payload).catch((error: Error) => error);
+    const promise = api.playground.run(payload).catch((error: Error) => error);
 
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(promise).resolves.toMatchObject({ message: '请求超时（30s）' });
@@ -262,20 +351,6 @@ describe('api proxy test timeout handling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('requests the legacy settings contract by default and uses explicit management views for V2', async () => {
-    const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));
-    vi.stubGlobal('fetch', fetchMock);
-    const settings = { workspaceName: 'Office' };
-
-    await api.updateRuntimeSettings(settings);
-    await api.updateOperationsSettings(settings);
-
-    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body])).toEqual([
-      ['/api/settings/runtime', 'PUT', JSON.stringify(settings)],
-      ['/api/settings/runtime?view=management', 'PUT', JSON.stringify(settings)],
-    ]);
-  });
-
   it('keeps caller cancellation connected while reading a JSON body', async () => {
     installPendingBody();
     const controller = new AbortController();
@@ -321,15 +396,16 @@ describe('api proxy test timeout handling', () => {
 
   it('waits for the server-owned model policy rebuild and reports a saved but pending change', async () => {
     const { fetchMock, close } = installPendingBody();
-    const saved = api.updateRuntimeSettings({ globalAllowedModels: ['model-a'] });
+    const saved = api.settings.save({ globalAllowedModels: ['model-a'] });
     await vi.advanceTimersByTimeAsync(31_000);
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
-    close(JSON.stringify({
+    close(JSON.stringify({ result: { data: {
       success: false,
       persistedFields: ['globalAllowedModels'],
-      application: { state: 'pending', pendingFields: ['globalAllowedModels'] },
+      application: { state: 'pending', pendingFields: ['globalAllowedModels'], appliedFields: [], restartRequired: true },
       message: '设置已保存，部分运行应用失败；请重试应用或重启服务',
-    }));
+    } } }));
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/settings.save');
     await expect(saved).resolves.toMatchObject({ success: false, persistedFields: ['globalAllowedModels'] });
   });
 
@@ -682,9 +758,8 @@ describe('api proxy test timeout handling', () => {
   it('times out replay hydration file-content fetches after 30 seconds', async () => {
     installPendingFetch();
 
-    const getProxyFileContentDataUrl = (api as Record<string, any>).getProxyFileContentDataUrl;
     let settled = false;
-    const handled = getProxyFileContentDataUrl?.('file-metapi-123')
+    const handled = api.playground.file('file-metapi-123')
       .then(() => ({ ok: true as const }))
       .catch((error: Error) => ({ ok: false as const, error }))
       .finally(() => {
@@ -702,38 +777,19 @@ describe('api proxy test timeout handling', () => {
     expect(result.error.message).toBe('请求超时（30s）');
   });
 
-  it('loads proxy file content as a data URL for replay hydration', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(
-      new Blob([Buffer.from('PDF')], { type: 'application/pdf' }),
-      {
-        status: 200,
-        headers: {
-          'content-type': 'application/pdf',
-          'content-disposition': 'inline; filename="brief.pdf"',
-        },
-      },
-    ));
+  it('测试台通过已登录的管理接口读取文件，使用选中的下游身份', async () => {
+    const file = { filename: 'brief.pdf', mimeType: 'application/pdf', data: 'data:application/pdf;base64,UERG' };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ result: { data: { status: 'succeeded', result: file } } }));
     vi.stubGlobal('fetch', fetchMock);
-
-    const getProxyFileContentDataUrl = (api as Record<string, any>).getProxyFileContentDataUrl;
-    const result = await getProxyFileContentDataUrl?.('file-metapi-123');
-
+    await expect(api.playground.file('file-metapi-123', { downstreamKeyId: 7 })).resolves.toEqual(file);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('/v1/files/file-metapi-123/content');
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
-    expect(init?.method).toBe('GET');
-    expect(init?.headers).toBeInstanceOf(Headers);
-    expect((init?.headers as Headers).get('Authorization')).toBe('Bearer token-1');
-    expect(result).toEqual({
-      filename: 'brief.pdf',
-      mimeType: 'application/pdf',
-      data: 'data:application/pdf;base64,UERG',
+    const [path, init] = fetchMock.mock.calls[0];
+    expect(path).toBe('/api/trpc/playground.run');
+    expect(init.method).toBe('POST');
+    expect(init.headers.get('Authorization')).toBe('Bearer token-1');
+    expect(JSON.parse(init.body)).toEqual({
+      method: 'GET', path: '/v1/files/file-metapi-123/content', requestKind: 'empty', downstreamKeyId: 7,
     });
-  });
-
-  it('reuses the same proxy test implementations for legacy aliases', () => {
-    expect(api.proxyTest).toBe(api.testProxy);
-    expect(api.proxyTestStream).toBe(api.testProxyStream);
   });
 
   it('签到历史只用 L01，显式包含解除关联的记录并拒绝旧投影和不一致的汇总', async () => {
@@ -762,14 +818,17 @@ describe('api proxy test timeout handling', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('/api/checkin/logs');
   });
 
-  it('独立排程用内部过程，保留已保存待应用与服务端时区', async () => {
-    const input = { mode: 'interval' as const, intervalHours: 6 };
-    const data = { ...input, serverTimeZone: 'Asia/Shanghai', committed: true, application: 'pending' };
+  it('签到时间随系统设置保存一次，区分保存和生效', async () => {
+    const input = { checkinScheduleMode: 'interval' as const, checkinIntervalHours: 6 };
+    const data = {
+      success: false, persistedFields: Object.keys(input), message: '已保存，待应用',
+      application: { state: 'pending', pendingFields: Object.keys(input), appliedFields: [], restartRequired: true },
+    };
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ result: { data } }));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await api.checkin.saveSchedule(input)).toEqual(data);
+    expect(await api.settings.save(input)).toEqual(data);
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/checkin.saveSchedule');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/settings.save');
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'POST', body: JSON.stringify(input), redirect: 'error' });
   });
 
@@ -808,7 +867,8 @@ describe('api proxy test timeout handling', () => {
   it.each([401, 403])('ignores an old identity late %s without clearing the new login', async (status) => {
     let finish!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
-    const result = api.getAuthInfo().catch((error: Error) => error);
+    const result = api.credentials.info().catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(0);
     persistAuthSession(localStorage, 'token-b');
     finish(Response.json({ error: 'invalid token' }, { status }));
     await expect(result).resolves.toMatchObject({ name: 'AbortError' });
@@ -816,28 +876,28 @@ describe('api proxy test timeout handling', () => {
   });
 
   it('validates a login token without persisting it or changing an existing session', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ masked: 'abcd****efgh' }));
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ result: { data: { masked: 'abcd****efgh' } } }));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(api.validateAuthToken('candidate')).resolves.toEqual({ masked: 'abcd****efgh' });
+    await expect(api.credentials.validate('candidate')).resolves.toEqual({ masked: 'abcd****efgh' });
     expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe('Bearer candidate');
     expect(getAuthToken()).toBe('token-1');
   });
 
   it('preserves an IP rejection from login and never stores the rejected token', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: 'IP not allowed' }, { status: 403 })));
-    await expect(api.validateAuthToken('rejected')).rejects.toMatchObject({ status: 403, message: 'IP not allowed' });
+    await expect(api.credentials.validate('rejected')).rejects.toMatchObject({ status: 403, message: 'IP not allowed' });
     expect(getAuthToken()).toBe('token-1');
   });
 
   it('clears the current identity for an authenticated IP rejection', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: 'IP not allowed' }, { status: 403 })));
-    await expect(api.getAuthInfo()).rejects.toMatchObject({ status: 403, message: 'IP not allowed' });
+    await expect(api.credentials.info()).rejects.toMatchObject({ status: 403, message: 'IP not allowed' });
     expect(getAuthToken()).toBeNull();
   });
 
   it('cancels a pending transport on logout even if fetch ignores its signal', async () => {
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
-    const result = api.getAuthInfo().catch((error: Error) => error);
+    const result = api.credentials.info().catch((error: Error) => error);
     clearAuthSession();
     await expect(result).resolves.toMatchObject({ name: 'AbortError' });
     expect(vi.getTimerCount()).toBe(0);
@@ -869,22 +929,43 @@ describe('api proxy test timeout handling', () => {
 
   it('keeps file body timeout active after response headers arrive', async () => {
     installPendingBody();
-    const result = api.getProxyFileContentDataUrl('file-id').catch((error: Error) => error);
+    const result = api.playground.file('file-id').catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(result).resolves.toMatchObject({ name: 'TimeoutError' });
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('业务拒绝与身份过期分开，错误或无效回执不轮换身份', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { message: '当前令牌不对', data: { code: 'FORBIDDEN', reason: 'OLD_TOKEN_MISMATCH' } } }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ result: { data: { success: true } } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.credentials.rotate('test-wrong', 'new-token')).rejects.toMatchObject({ status: 403 });
+    expect(getAuthToken()).toBe('token-1');
+    await expect(api.credentials.rotate('token-1', 'new-token')).rejects.toThrow();
+    expect(getAuthToken()).toBe('token-1');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('switches identity only after an authoritative admin token change succeeds', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ success: true, message: 'Token 已更新' })));
-    await api.changeAuthToken('token-1', 'new-token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ result: { data: { success: true, session: 'refresh' } } })));
+    await api.credentials.rotate('token-1', 'new-token');
     expect(getAuthToken()).toBe('new-token');
   });
 
-  it('preserves structured partial-commit errors for backup consumers', async () => {
-    const payload = { success: false, message: 'preferences failed', imported: { accounts: 3 }, failedStage: 'preferences' };
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(payload, { status: 500 })));
-    await expect(api.importBackup({})).rejects.toMatchObject({ name: 'ApiError', status: 500, payload });
+  it('备份部分提交由分段回执确认，非成功响应始终按请求失败处理', async () => {
+    const partial = {
+      outcome: 'partial', message: '设置段未导入', allImported: false, committedSections: ['accounts'],
+      sectionResults: { accounts: 'committed', preferences: 'failed' },
+      application: { state: 'applied', pendingFields: [], appliedFields: [], restartRequired: false }, warningCount: 0,
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ result: { data: partial } }))
+      .mockResolvedValueOnce(Response.json(partial, { status: 500 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.backup.import({})).resolves.toEqual(partial);
+    await expect(api.backup.import({})).rejects.toMatchObject({ name: 'ApiError', status: 500 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('cancels JSON body readers even when the mocked transport ignores abort', async () => {
@@ -915,13 +996,20 @@ describe('api proxy test timeout handling', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('settles raw response cancellation when the upstream cancel promise never resolves', async () => {
+  const streamChat = (signal = new AbortController().signal) => api.playground.stream(
+    { method: 'POST', path: '/v1/chat/completions', requestKind: 'json' }, { signal, onEvent: vi.fn() },
+  );
+
+  it('即使底层取消不返回也能结束前台流', async () => {
     const cancel = vi.fn(() => new Promise<void>(() => {}));
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))));
-    const response = await api.testChatStream({ model: 'test', messages: [] });
-    const reader = response.body!.getReader();
-    await reader.cancel();
-    reader.releaseLock();
+    const controller = new AbortController();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const done = streamChat(controller.signal).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(done).resolves.toMatchObject({ name: 'AbortError' });
     expect(cancel).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -937,9 +1025,10 @@ describe('api proxy test timeout handling', () => {
   it('expires a waiting raw stream without relying on a mounted application', async () => {
     persistAuthSession(undefined, 'short-session', 1000);
     const cancel = vi.fn();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }))));
-    const response = await api.testChatStream({ model: 'test', messages: [] });
-    const content = response.text().catch((error: Error) => error);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const content = streamChat().catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(1000);
     await expect(content).resolves.toMatchObject({ name: 'AbortError' });
     expect(cancel).toHaveBeenCalledOnce();
@@ -950,7 +1039,7 @@ describe('api proxy test timeout handling', () => {
   it.each(['stream', 'raw'] as const)('guards late auth failures from %s requests after token rotation', async (kind) => {
     let finish!: (response: Response) => void;
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
-    const pending = (kind === 'stream' ? api.watchTask('id') : api.testChatStream({ model: 'test', messages: [] })).catch((error: Error) => error);
+    const pending = (kind === 'stream' ? api.watchTask('id') : streamChat()).catch((error: Error) => error);
     persistAuthSession(undefined, 'token-b');
     finish(Response.json({ error: 'invalid token' }, { status: 401 }));
     await expect(pending).resolves.toMatchObject({ name: 'AbortError' });
@@ -1016,12 +1105,12 @@ describe('api proxy test timeout handling', () => {
         .mockResolvedValueOnce(Response.json({ error: 'IP not allowed', clientIp: '203.0.113.5' }, { status: 403 }))
         .mockResolvedValueOnce(Response.json({ error: 'Invalid token' }, { status: 401 })),
     );
-    const ipFailure = await api.validateAuthToken('bad-token').catch((error: unknown) => error);
+    const ipFailure = await api.credentials.validate('bad-token').catch((error: unknown) => error);
     expect(ipFailure).toBeInstanceOf(ApiError);
     expect(
       resolveLoginErrorMessage((ipFailure as ApiError).status, (ipFailure as ApiError).message),
     ).toBe('当前 IP 不在管理白名单中');
-    const tokenFailure = await api.validateAuthToken('bad-token').catch((error: unknown) => error);
+    const tokenFailure = await api.credentials.validate('bad-token').catch((error: unknown) => error);
     expect(tokenFailure).toBeInstanceOf(ApiError);
     expect(
       resolveLoginErrorMessage((tokenFailure as ApiError).status, (tokenFailure as ApiError).message),

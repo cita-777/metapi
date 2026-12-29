@@ -7,17 +7,16 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/primitives';
 import { formatDateTimeLocal, formatInteger } from '../../../../domain/displayFormat';
 import { ConfirmAction } from '../operations/OperationsUi';
-import { api, operationsDomains, useOperationsAction } from '../operations/useOperations';
 import {
   MAX_BACKUP_BYTES,
   overwriteWarning,
   previewBackup,
   type BackupPreview,
+  type RestoreBackup,
 } from './backupPreview';
 
 /** 选好文件先核对里面有什么，再确认导入。结果由页面显示。 */
-export function ImportPanel({ onResult }: { onResult: (response: unknown) => boolean }) {
-  const action = useOperationsAction();
+export function ImportPanel({ restore, restoring }: { restore: RestoreBackup; restoring: boolean }) {
   const [name, setName] = useState('');
   const [pasted, setPasted] = useState<string | null>(null);
   const [preview, setPreview] = useState<BackupPreview | null>(null);
@@ -64,11 +63,8 @@ export function ImportPanel({ onResult }: { onResult: (response: unknown) => boo
   const submit = async () => {
     if (!preview) return;
     const current = revision.current;
-    const imported = onResult(
-      await action.run((options) => api.importBackup(preview.root, options), operationsDomains, ''),
-    );
-    // 只有全部导入才收起这份内容；失败时留着，可以重试。
-    if (!imported || current !== revision.current) return;
+    const discard = await restore({ data: preview.root });
+    if (!discard || current !== revision.current) return;
     reset();
     setPasted(null);
   };
@@ -93,7 +89,7 @@ export function ImportPanel({ onResult }: { onResult: (response: unknown) => boo
               variant="ghost"
               aria-label="换一份备份"
               title="换一份备份"
-              disabled={action.busy}
+              disabled={restoring}
               onClick={reset}
             >
               <X />
@@ -118,11 +114,11 @@ export function ImportPanel({ onResult }: { onResult: (response: unknown) => boo
               title="导入并覆盖现有内容？"
               confirmLabel="导入并覆盖"
               destructive
-              busy={action.busy}
+              busy={restoring}
               description={overwriteWarning(settingsOnly ? 'preferences' : 'all')}
               onConfirm={submit}
             >
-              {action.busy ? '正在导入…' : '导入'}
+              {restoring ? '正在导入…' : '导入'}
             </ConfirmAction>
           </div>
         </div>
@@ -169,14 +165,14 @@ export function ImportPanel({ onResult }: { onResult: (response: unknown) => boo
           </Button>
         </>
       )}
-      {(error || action.error) && (
+      {error && (
         <p role="alert" className="text-xs leading-relaxed font-medium break-words text-[var(--cb-down)]">
-          {name && error && (
+          {name && (
             <span translate="no" className="mr-1">
               {name}：
             </span>
           )}
-          <ErrorText error={error || action.error} expandable />
+          <ErrorText error={error} expandable />
         </p>
       )}
     </section>
