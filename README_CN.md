@@ -444,7 +444,7 @@ Docker Compose、桌面安装包、反向代理、升级与数据库选项等详
 | 项目                                                 | 说明                                                      |
 | ---------------------------------------------------- | --------------------------------------------------------- |
 | [All API Hub](https://github.com/qixing-jk/all-api-hub) | 浏览器扩展版 — 一站式管理中转站账号，Metapi 最初灵感来源 |
-| [LLM Metadata](https://github.com/nicepkg/llm-metadata) | LLM 模型元数据库，用于模型描述参考                        |
+| [LLM Metadata](https://github.com/nicepkg/llm-metadata) | 早期版本曾参考该项目提供的模型说明                        |
 | [New API](https://github.com/QuantumNous/new-api)       | 平台适配器参考实现                                        |
 
 ---
