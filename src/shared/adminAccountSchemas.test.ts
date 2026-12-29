@@ -91,6 +91,7 @@ describe('管理端站点、账号、订阅授权契约', () => {
     for (const link of [
       'https://panel.example/#/checkin', 'https://panel.example/?tab=checkin',
       'http://panel.example/#/user?tab=checkin', 'https://panel.example/#!/checkin?mode=basic',
+      'https://panel.example/user_center?tab=daily_checkin#/my_task-list?view=check_in',
     ]) {
       expect(createSite.body.safeParse({ name: 'new', url, externalCheckinUrl: link }).success).toBe(true);
       expect(patchSite.body.safeParse({ scope: 'ordinary', externalCheckinUrl: link }).success).toBe(true);
@@ -104,19 +105,23 @@ describe('管理端站点、账号、订阅授权契约', () => {
     }
   });
 
-  it('手动签到链接不接受凭据、授权回调和不透明片段，读写契约保持一致', () => {
-    for (const externalCheckinUrl of [
-      'https://user:pass@panel.example/#/checkin', 'https://panel.example/#private',
-      'https://panel.example/#access_token=private', 'https://panel.example/?api_key=private#/checkin',
-      'https://panel.example/#/checkin?%74oken=private', 'https://panel.example/#/checkin?tab=ok&code=private',
-      'https://panel.example/#/checkin?tab=Bearer%20private', 'https://panel.example/#/checkin/%73k-private',
-      'https://panel.example/checkin/sk-private', 'https://panel.example/#/checkin?tab=eyJabc.def.ghi',
-      'https://panel.example/#/checkin/access_token/private', 'https://sk-private.example/#/checkin',
-    ]) {
-      expect(adminAccountSchemas.createSite.body.safeParse({ name: 'new', url, externalCheckinUrl }).success).toBe(false);
-      expect(adminAccountSchemas.patchSite.body.safeParse({ scope: 'ordinary', externalCheckinUrl }).success).toBe(false);
-      expect(adminAccountSchemas.getSite.response.safeParse({ ...site, externalCheckinUrl }).success).toBe(false);
-    }
+  it.each([
+    'https://user:pass@panel.example/#/checkin', 'https://panel.example/#private',
+    'https://panel.example/#access_token=private', 'https://panel.example/?api_key=private#/checkin',
+    'https://panel.example/#/checkin?%74oken=private', 'https://panel.example/#/checkin?tab=ok&code=private',
+    'https://panel.example/#/checkin?tab=Bearer%20private', 'https://panel.example/#/checkin/%73k-private',
+    'https://panel.example/checkin/sk-private', 'https://panel.example/#/checkin?tab=eyJabc.def.ghi',
+    'https://panel.example/#/checkin/access_token/private', 'https://sk-private.example/#/checkin',
+    ...['sk-example', 'nap_example', 'sess-example', 'AIzaExample'].flatMap(value => [
+      `https://panel.example/daily_${value}`, `https://panel.example/checkin?tab=daily_${value}`,
+      `https://panel.example/#/daily%5F${value}`, `https://panel.example/#/checkin?tab=daily%5F${value}`,
+      `https://panel.example/#!/daily%5F${value}`, `https://panel.example/#!/checkin?tab=daily%5F${value}`,
+    ]),
+  ])('手动签到链接不接受凭据、授权回调和不透明片段，读写契约保持一致（%#）', (externalCheckinUrl) => {
+    expect(adminAccountSchemas.createSite.body.safeParse({ name: 'new', url, externalCheckinUrl }).success).toBe(false);
+    expect(adminAccountSchemas.patchSite.body.safeParse({ scope: 'ordinary', externalCheckinUrl }).success).toBe(false);
+    expect(adminAccountSchemas.getSite.response.safeParse({ ...site, externalCheckinUrl }).success).toBe(false);
+    expect(adminAccountSchemas.listSites.response.safeParse([{ ...site, externalCheckinUrl }]).success).toBe(false);
   });
 
   it('写入前提必须是正整数，身份、授权材料和平台凭据只出现于约定位置', () => {

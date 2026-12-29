@@ -189,7 +189,11 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 创建和普通修改共用以下可选设置。
 
 - `apiEndpoints` 只用于 API 请求。签到使用主地址及其路径前缀。`checkinPreset` 可设为 `auto`（默认）、`none` 或平台支持的预设 ID。
-- 手动签到地址 `externalCheckinUrl` 支持 HTTP(S) 页面和 `#/`、`#!/` 路由，不能含用户信息或凭据。页面和路由的查询参数仅限 `action`、`from`、`lang`、`locale`、`mode`、`page`、`section`、`tab`、`type`、`view`，值为 1–64 个字母、数字、`-` 或 `_`。不合规的旧链接读为 `null`。修改其他设置时请省略此字段，传 `null` 会清空原值。
+- 手动签到地址 `externalCheckinUrl` 只接受 HTTP(S) 页面，不能含用户信息或凭据。主机名、路径和参数值都会检查是否含有凭据特征。不合规的旧链接读为 `null`。修改其他设置时请省略此字段，传 `null` 会清空原值。
+  - 片段可省略。非空片段只支持以 `#/` 或 `#!/` 开头的路由，如 `#/user?tab=checkin`。页面和片段的路径经百分号解码后都必须以单个 `/` 开头，只能含 Unicode 字母、数字和 `.`、`_`、`~`、`-`、`/`。
+  - 两个 `/` 之间的完整路径段不能是 `auth`、`authorization`、`token`、`key`、`session`、`password`、`secret` 或 `code`，不区分大小写。因此即使没有查询参数或凭据，`/auth/checkin` 也会被拒绝。
+  - 同样受限的还有 `token` 前加 `access`、`auth`、`refresh`、`id` 或 `session`，以及 `key` 前加 `api` 的写法。前缀可与后面的词连写或用 `-`、`_` 分隔。`-token` 和 `_token` 也受限。
+  - 页面和片段路由的查询参数名只允许 `action`、`from`、`lang`、`locale`、`mode`、`page`、`section`、`tab`、`type`、`view`，不区分大小写。解码后的值为 1–64 个 Unicode 字母、数字、`-` 或 `_`。
 - `customHeaders` 使用键和值均为字符串的 JSON 对象。旧脚本需去掉外层字符串编码。`proxyUrl` 支持 HTTP(S) 或 SOCKS 代理。传 `null` 可清空对应配置。凭据只放在请求体的专用字段内。
 - `useSystemProxy` 控制系统代理，`preserveOriginalContent` 控制[同协议时保留原始内容](./upstream-integration.md#同协议时保留原始内容)。`isPinned`、`sortOrder`、`globalWeight` 和 `maxConcurrency` 分别设置置顶、显示顺序、权重与最大并发。
 
@@ -335,7 +339,13 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/7/session" -H "Authorization: Be
 | `POST /api/oauth/connections/{accountId}/sessions` | 提交 `expectedIdentityRevision` 和可选代理设置。HTTP 201 对同一身份重新授权，原停用账号保持停用。省略 `proxyUrl` 沿用代理，传 `null` 清除。 |
 | `DELETE /api/oauth/connections/{accountId}` | 核对连接后在 JSON 请求体提交 `expectedIdentityRevision`。成功返回 HTTP 204，无响应体。 |
 
-删除返回 HTTP 500 且 `code` 为 `OAUTH_DELETED_ROUTE_REBUILD_FAILED` 时，连接已删除，请在管理端「路由调度」页单独重建路由。超时、断线或结果不明时，先用 `GET /api/oauth/connections?accountId={accountId}` 核对连接，不要直接重发 `DELETE`。只有确认 Metapi 在写入前限流（HTTP 429、正文为 `{"error":"请求过于频繁，请稍后再试"}`、`Retry-After` 为 1–60 的整数）时，才可等待指定秒数后沿用原 `expectedIdentityRevision` 重试。
+HTTP 500 且 `code` 为 `OAUTH_DELETED_ROUTE_REBUILD_FAILED` 表示连接已删除，但路由重建失败。不要重发 `DELETE`。
+
+1. 如果删掉的是某个来源模型的最后一个连接，合并路由可能还引用该来源。普通重建会保留这些引用。在「路由调度」逐一打开相关合并路由，核对「合并哪些路由」。
+2. 只取消勾选确认不再需要的来源并保存。「0 条通道」也可能只是暂时不可用。若要移除唯一来源，先勾选替代路由，不能留空保存。没有合适的替代时先保留。只有确认不再需要整个合并路由时才删除它。
+3. 在页首「更多操作」中点「刷新模型并重新生成」，完成后核对来源和通道。列表为空且仍有可用连接时，点「按现有连接生成」。
+
+超时、断线或结果不明时，先用 `GET /api/oauth/connections?accountId={accountId}` 核对连接，不要直接重发 `DELETE`。只有确认 Metapi 在写入前限流（HTTP 429、正文为 `{"error":"请求过于频繁，请稍后再试"}`、`Retry-After` 为 1–60 的整数）时，才可等待指定秒数后沿用原 `expectedIdentityRevision` 重试。
 
 例如，先按停用状态创建连接。在浏览器打开返回的授权链接，完成授权后用返回的 UUID 作为 `SESSION_ID` 查询。
 
