@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { keyReceipt } from '@/testing/keyRpc';
+import { keyError, keyReceipt } from '@/testing/keyRpc';
 import { subscribedId, taskReply, taskStream } from '../../../test-utils/taskEvents';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -89,8 +89,9 @@ describe('账号令牌', () => {
     expect(isOn('工作')).toBe(false);
     expect(await alertText()).toContain('没有停用：令牌已被修改');
     expect(isOn('工作')).toBe(true);
+    const retry = await screen.findByRole('button', { name: '重试' });
     serve([token({ id: 3, name: '工作' })]);
-    press('重试');
+    fireEvent.click(retry);
     expect(isOn('工作')).toBe(false);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(await screen.findByTitle('分组 重新读到')).toBeTruthy();
@@ -99,6 +100,46 @@ describe('账号令牌', () => {
       { ids: [3], action: 'disable' },
       { ids: [3], action: 'disable' },
     ]);
+  });
+
+  it.each([false, true])('单条停用和回读都失败时保留行内原因，只能重试读取（核对后仍启用 %s）', async (enabled) => {
+    const row = token({ id: 3, name: '工作', revision: 4 });
+    const other = token({ id: 4, name: '个人' });
+    const read = 'GET /api/trpc/accountTokens.list';
+    const write = 'POST /api/trpc/accountTokens.batch';
+    const disable = (expectedRevision: number) => ({
+      action: 'disable', targets: [{ id: 3, accountId: 1, expectedIdentityRevision: 1, expectedRevision }],
+    });
+    serve([row, other], { 3: '令牌已被修改' });
+    renderPage(<TokensPage />);
+    await rows();
+    server.on({ [read]: keyError(502, '令牌列表读取失败', 'unavailable') });
+    fireEvent.click(power('工作'));
+    await screen.findByText('令牌列表读取失败');
+    expect(server.requests(read)).toHaveLength(2);
+    const line = within((await rows())[0]!);
+    expect(line.getByRole('alert').textContent).toBe('没有停用：令牌已被修改');
+    expect(line.queryByRole('button', { name: '重试' })).toBeNull();
+    fireEvent.click(power('工作'));
+    pick('工作');
+    batch('停用');
+    expect(isOn('工作')).toBe(true);
+
+    serve([{ ...row, enabled, revision: 17, name: '工作已更新' }, other]);
+    press('重试');
+    await screen.findByText('工作已更新');
+    expect(server.requests(read)).toHaveLength(3);
+    expect(server.writes()).toEqual([write]);
+    expect(server.requests(write)[0]?.body).toEqual(disable(4));
+    expect(isOn('工作已更新')).toBe(enabled);
+    if (enabled) {
+      expect(line.getByRole('alert').textContent).toContain('没有停用：令牌已被修改');
+      fireEvent.click(line.getByRole('button', { name: '重试' }));
+      await screen.findByTitle('分组 重新读到');
+      expect(server.requests(write).map(item => item.body)).toEqual([disable(4), disable(17)]);
+    }
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(isOn('工作已更新')).toBe(false);
   });
 
   it('在“已停用”里刚启用的留在原处，换了筛选才归位', async () => {

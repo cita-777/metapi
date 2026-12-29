@@ -429,6 +429,7 @@ export default function TokensPage() {
         }}
         line={({ token }) => {
           const problem = tokenProblem(token);
+          const failure = power.failure(token);
           const group = token.tokenGroup && token.tokenGroup !== "default" ? token.tokenGroup : "";
           return {
             name: token.name,
@@ -473,7 +474,8 @@ export default function TokensPage() {
               </span>
             ),
             menu: menuOf(token),
-            failure: power.awaitingRead(token) ? undefined : power.failure(token),
+            // 读到最新版本前只说明原因，回读失败时由页首重试读取列表。
+            failure: failure && power.awaitingRead(token) ? { ...failure, retry: undefined } : failure,
             dim: token.enabled !== true && !problem,
             onOpen: () => open(token),
           };

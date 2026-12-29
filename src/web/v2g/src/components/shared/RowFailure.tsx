@@ -7,7 +7,7 @@ export interface Failure {
   /** 例如“没有停用”。 */
   what: string;
   error: string | Error;
-  retry: () => void;
+  retry?: () => void;
 }
 
 /**
@@ -55,13 +55,15 @@ export function RowFailure({ failure, className }: { failure: Failure; className
       ) : (
         <span className="min-w-0">{words}</span>
       )}
-      <button
-        type="button"
-        onClick={retry}
-        className="relative shrink-0 cursor-pointer rounded-sm font-semibold underline underline-offset-4 outline-none after:absolute after:-inset-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        重试
-      </button>
+      {retry && (
+        <button
+          type="button"
+          onClick={retry}
+          className="relative shrink-0 cursor-pointer rounded-sm font-semibold underline underline-offset-4 outline-none after:absolute after:-inset-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          重试
+        </button>
+      )}
     </p>
   );
 }

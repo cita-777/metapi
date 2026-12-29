@@ -280,13 +280,14 @@ async function readClaimContext(
     .where(and(eq(schema.accounts.id, account.id), eq(schema.sites.id, site.id))).get();
   const latest: CheckinSiteRecord | undefined = authorized?.sites;
   const credential: CheckinAccountRecord | undefined = authorized?.accounts;
+  // 未请求许可与明确拦截不同。适配器可能多次询问，一旦放行过，后续拦截就不能再证明未提交。
+  attempt.claimPermitted ??= false;
   if (!latest || latest.status === 'disabled' || !matchesSiteSnapshot(latest, site)
     || !credential || credential.identityRevision !== account.identityRevision
     || credential.status === 'disabled' || !hasCheckinSession(credential)) return null;
   const current = { site: latest, account: credential };
   if (!matchesClaimSettings(current, site, accessToken, accountProxyUrl)
     || (!credential.checkinEnabled && (attempt.trigger === 'batch' || account.checkinEnabled))) {
-    // 适配器可能多次请求提交许可。一旦放行过，就不能再把后续拦截当成未提交的证据。
     if (!attempt.claimPermitted) attempt.blockedBy = current;
     return null;
   }
@@ -531,19 +532,13 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   const claim = options?.claim ?? {};
   // 排队期间原记录可能已经失效，不能直接拿同账号正在执行或已完成的回执。
   if (options?.retryTarget && claim.task && !(await readRetrySources([options.retryTarget])).length) return staleRetry();
-  // 重试还依赖指定的历史记录。即使配置相同，它的本地拦截也不能替其他请求判定资格。
-  const retryLogId = options?.retryTarget?.logId;
-  if (!claim.task || claim.targetKey !== options?.expectedTarget || claim.retryLogId !== retryLogId) {
-    const run = () => checkinWithSubmissionState(accountId, options);
-    // 同一身份按到达顺序核对。只有确认前一次未提交，才按本次自己的设置重新执行。
-    claim.task = claim.task?.then(async previous => {
-      if (!previous.notSubmitted) return previous;
-      await previous.notifications;
-      return run();
-    }) ?? run();
-    claim.targetKey = options?.expectedTarget;
-    claim.retryLogId = retryLogId;
-  }
+  // 设置可能已改回原值。同一身份的后续请求依次核对，只有确认前一次未提交才重新执行。
+  const run = () => checkinWithSubmissionState(accountId, options);
+  claim.task = claim.task?.then(async previous => {
+    if (!previous.notSubmitted) return previous;
+    await previous.notifications;
+    return run();
+  }) ?? run();
   const completed = await claim.task;
   // 手动请求即使在账号锁释放后加入批次，也只补记一次原身份的事件。
   if (!options?.skipEvent && completed.deferredEvent) {
@@ -752,9 +747,14 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
     };
   }
 
+  // 未请求许可时只认本地跳过和领取前的预设状态，不能从适配器文案或重试记录失效推断未提交。
+  const notSubmitted = attempt.claimPermitted === undefined
+    ? outcome.kind === 'disabled' || outcome.kind === 'preset_disabled'
+      || outcome.kind === 'preset_pending' || outcome.kind === 'not_eligible'
+    : !attempt.claimPermitted;
   // 上游可能只读状态就返回“今日已签到”，这条路径不会经过提交许可。已放行的领取保留原身份的真实回执。
   if (attempt.retryTarget && !attempt.claimPermitted && !(await readRetrySources([attempt.retryTarget])).length) {
-    return { notSubmitted: true, receipt: staleRetry() };
+    return { notSubmitted, receipt: staleRetry() };
   }
   const { result, status } = outcome;
   // 先从原始奖励字段取数，明确的零也要保留。脱敏只影响展示，不能让汇总改读消息里的天数。
@@ -839,9 +839,7 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
       ...(outcome.kind === 'disabled' ? { reason: 'site_disabled' } : {}),
     },
     blockedBy: attempt.blockedBy,
-    // 只认本地拦截和预设在领取前返回的状态。不能从适配器的失败或跳过文案推断未提交。
-    notSubmitted: !attempt.claimPermitted && (!!attempt.blockedBy || outcome.kind === 'disabled'
-      || outcome.kind === 'preset_disabled' || outcome.kind === 'preset_pending' || outcome.kind === 'not_eligible'),
+    notSubmitted,
     notifications: notify(),
     deferredEvent: options?.skipEvent ? event : undefined,
   };
@@ -865,7 +863,7 @@ export async function readCheckinTargets(scope: { accountId?: number; accountIds
 }
 
 type CheckinTarget = Awaited<ReturnType<typeof readCheckinTargets>>[number];
-type CheckinBatchClaim = { targetKey?: string | null; retryLogId?: number; task?: CheckinTask };
+type CheckinBatchClaim = { task?: CheckinTask };
 type CheckinBatchMember = CheckinTarget & { claim: CheckinBatchClaim };
 type ActiveClaim = CheckinBatchClaim & { users: number };
 const activeClaims = new Map<string, ActiveClaim>();

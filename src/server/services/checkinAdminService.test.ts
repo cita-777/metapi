@@ -375,6 +375,42 @@ describe('签到执行与观察', () => {
     expect(submitted).toHaveBeenCalledOnce();
   });
 
+  it.each(['首次即拦截', '放行后再拦截', '未请求许可'] as const)('站点恢复原设置后，手动和批量请求只在确认未提交时重新核对（%s）', async state => {
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({
+      accessToken: 'nap_' + 'B'.repeat(43), extraConfig: JSON.stringify({ platformUserId: 42 }),
+    }).run();
+    const notification = deferNotification();
+    const submit = vi.fn(() => ({ success: true, message: 'ok', reward: '1' }));
+    const failure = { success: false, message: '签到期间连接或站点设置已变更，未提交签到' };
+    adapter.checkin.mockImplementationOnce(async (_url, _token, _user, canSubmit) => {
+      if (state === '放行后再拦截' && await canSubmit()) submit();
+      await db.update(schema.sites).set({ status: 'disabled' }).run();
+      return state !== '未请求许可' && await canSubmit() ? submit() : failure;
+    }).mockImplementation(async (_url, _token, _user, canSubmit) => await canSubmit() ? submit() : failure);
+
+    const original = await commands.triggerAdminCheckin({});
+    await notification.started;
+    expect(submit).toHaveBeenCalledTimes(state === '放行后再拦截' ? 1 : 0);
+    await db.update(schema.sites).set({ status: 'active' }).run();
+    const [manual, selected] = await Promise.all([
+      commands.triggerAdminCheckin({ accountId: 7 }),
+      commands.triggerAdminCheckin({ accountIds: [7] }),
+    ]).finally(notification.release);
+
+    const shouldRecheck = state === '首次即拦截';
+    expect((await terminal(original.taskId)).summary.failed).toBe(1);
+    const receipt = await terminal(manual.taskId);
+    expect(await terminal(selected.taskId)).toEqual(receipt);
+    expect(receipt.results).toMatchObject([{ accountId: 7, status: shouldRecheck ? 'success' : 'failed' }]);
+    expect(submit).toHaveBeenCalledTimes(state === '未请求许可' ? 0 : 1);
+    expect(adapter.checkin).toHaveBeenCalledTimes(shouldRecheck ? 2 : 1);
+    expect(sendNotification).toHaveBeenCalledOnce();
+    expect((await listCheckinLogs()).summary).toEqual({ success: shouldRecheck ? 1 : 0, failed: 1, skipped: 0 });
+    expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, 7)).all())
+      .toMatchObject([{ title: shouldRecheck ? '签到成功' : '签到失败' }]);
+  });
+
   it('同站排队时修改设置，旧批次跳过尚未开始的成员，新批次按自己的设置执行', async () => {
     const { db, schema } = database;
     await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'session-8' }).run();
@@ -735,6 +771,23 @@ describe('L01 签到历史', () => {
     ]);
     expect(await tasks.waitForBackgroundTaskCompletion(manual.taskId))
       .toMatchObject({ status: 'failed', error: '未确认签到成功' });
+    expect(adapter.checkin).toHaveBeenCalledOnce();
+  });
+
+  it('重试记录在适配器返回普通失败前失效，不能据此认定未提交', async () => {
+    const { db, schema } = database;
+    const { retryTargets } = await listCheckinLogs();
+    const pending = deferCheckin();
+    adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
+    const retry = await commands.triggerAdminCheckin({ retryTargets });
+    await pending.started;
+    const manual = await commands.triggerAdminCheckin({ accountId: 7 });
+    await db.delete(schema.checkinLogs).where(eq(schema.checkinLogs.id, 5)).run();
+    pending.reply({ success: false, message: 'upstream busy' });
+    expect((await terminal(retry.taskId)).results).toMatchObject([
+      { accountId: 7, status: 'skipped', message: expect.stringContaining('无法重试') },
+    ]);
+    expect((await terminal(manual.taskId)).summary.success).toBe(0);
     expect(adapter.checkin).toHaveBeenCalledOnce();
   });
 
