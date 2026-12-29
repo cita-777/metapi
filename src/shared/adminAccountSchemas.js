@@ -42,6 +42,7 @@ const navigationParam = /^(?:action|from|lang|locale|mode|page|section|tab|type|
 const credentialPrefix = /(?:\b|_)(?:sk-|sess-|nap_|AIza|eyJ[\w-]*\.)/i;
 const credentialPath = /\/(?:auth(?:orization)?|(?:access|auth|refresh|id|session)?[-_]?token|(?:api[-_]?)?key|session|password|secret|code)\//i;
 const credentialName = /^(?:private|secret|token|credential|password|key|auth(?:orization)?|session)$/i;
+const checkinPageName = /^(?:daily[-_])?(?:check|sign)[-_]?in$/i;
 function hasBasicCredential(value) {
   // 按 basic 标记分段，避免多次解码同一段路径。分隔符本身也可能出现在 Base64 中。
   for (const part of value.split(/(?:\b|_)basic(?=[-_/])/i).slice(1)) {
@@ -57,8 +58,9 @@ function hasBasicCredential(value) {
 }
 function hasCredentialValue(value) {
   if (credentialPrefix.test(value) || hasBasicCredential(value)) return true;
-  // Bearer 没有固定编码，只放行简短的导航单词，排除明确的凭据名称。
+  // Bearer 没有固定编码。带分隔符时只放行完整的签到页名称，不能只匹配前缀。
   for (const [, word] of value.matchAll(/(?:\b|_)bearer[-_/]([\w.~-]+)/gi)) {
+    if (checkinPageName.test(word)) continue;
     if (!/^[A-Z]?[a-z]{1,15}$/.test(word) || credentialName.test(word)) return true;
   }
   return false;

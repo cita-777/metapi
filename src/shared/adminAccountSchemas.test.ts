@@ -95,6 +95,8 @@ describe('管理端站点、账号、订阅授权契约', () => {
     'https://panel.example/basic/Overview?tab=basic-Options',
     'https://basic-plan.example/checkin', 'https://panel.example/bearer/checkin',
     'https://bearer-guide.example/#!/bearer/help?tab=bearer-plan', 'http://Bearer/2026',
+    'https://panel.example/bearer/check-in', 'https://panel.example/#/bearer/check%5Fin',
+    'https://panel.example/?tab=bearer-daily_checkin', 'https://panel.example/#!/bearer/sign-in',
   ])('手动签到页允许普通导航，主地址、检测和 API 地址仍不允许查询或片段（%#）', (link) => {
     const { createSite, patchSite, getSite, listSites, detectSite } = adminAccountSchemas;
     expect(createSite.body.safeParse({ name: 'new', url, externalCheckinUrl: link }).success).toBe(true);
@@ -123,6 +125,7 @@ describe('管理端站点、账号、订阅授权契约', () => {
     'https://panel.example/basic-dH4%2FOmZha2U', 'https://panel.example/?tab=basic-dH4_OmZha2U',
     'https://panel.example/Basic-plan/basic_dGVzdDp0ZXN0', 'https://panel.example/#/bearer/private',
     'https://panel.example/?tab=bearer-abc123', 'https://bearer-0123456789abcdef.example/checkin',
+    'https://panel.example/#/bearer/check-in-token', 'https://panel.example/?tab=bearer-daily_secret',
     'https://panel.example/#!/bearer-abc.def.ghi', 'https://panel.example/bearer-opaque~value',
     'https://bearer-aBcDeFg.example/checkin', 'https://panel.example/?tab=basic_basic-dTpw',
     ...['sk-example', 'nap_example', 'sess-example', 'AIzaExample', 'Basic%2DdXNlcjpwYXNz', 'Bearer%5Fsecret'].flatMap(value => [
