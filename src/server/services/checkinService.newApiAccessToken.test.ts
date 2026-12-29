@@ -35,11 +35,11 @@ beforeEach(async () => {
   await db.delete(schema.sites).run();
 });
 
-async function fixture(platformUserId: unknown = 123) {
+async function fixture(platformUserId: unknown = 123, token = accessToken) {
   const { db, schema } = database;
   const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url }).returning().get();
   const account = await db.insert(schema.accounts).values({
-    siteId: site.id, username: 'test_123', accessToken, balance: 1, lastBalanceRefresh: new Date().toISOString(),
+    siteId: site.id, username: 'test_123', accessToken: token, balance: 1, lastBalanceRefresh: new Date().toISOString(),
     extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId }),
   }).returning().get();
   return {
@@ -200,6 +200,62 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await account.logs()).toMatchObject([{ status: 'failed', message: expect.stringContaining('设置已变更') }]);
   });
 
+  it.each(['开关', '请求头'])('自动签到被%s变更拦下后，后来的手动调用重新核对绑定身份并领取一次', async (change) => {
+    const account = await fixture();
+    const { db, schema } = database;
+    ok(profile);
+    const status = deferNextFetch();
+    const batch = checkinAccount(account.id, { scheduleMode: 'cron', skipEvent: true });
+    await status.started;
+    if (change === '开关') {
+      await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    } else {
+      await db.update(schema.sites).set({ customHeaders: '{"x-test-checkin":"new"}' }).run();
+    }
+    readyToClaim();
+    ok({ reward: 2 });
+    ok(profile);
+    const manual = checkinAccount(account.id, { trigger: 'manual', scheduleMode: 'cron' });
+    status.respond(Response.json({ success: true, data: ready }));
+    expect(await batch).toMatchObject({ status: 'failed', message: expect.stringContaining('设置已变更') });
+    expect(await manual).toMatchObject({ status: 'success', reward: '2' });
+    expect(submitted()).toHaveLength(1);
+    expect(await account.logs()).toMatchObject([{ status: 'failed' }, { status: 'success', reward: '2' }]);
+  });
+
+  it.each([false, true])('旧会话读取状态期间关闭自动签到，只有后来加入的手动调用可以提交（重登 %s）', async (renew) => {
+    const { db, schema } = database;
+    const account = await fixture(123, 'session=legacy');
+    if (renew) {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: false, message: 'access token expired' }, { status: 401 }));
+      relogin.mockImplementationOnce(async () => {
+        const accessToken = 'session=renewed';
+        await db.update(schema.accounts).set({ accessToken }).where(eq(schema.accounts.id, account.id)).run();
+        return { accessToken, platformUserId: 123 };
+      });
+    }
+    const status = deferNextFetch();
+    const batch = checkinAccount(account.id, { trigger: 'batch', skipEvent: true });
+    await status.started;
+    await db.update(schema.accounts).set({ checkinEnabled: false }).where(eq(schema.accounts.id, account.id)).run();
+    const manual = checkinAccount(account.id, { trigger: 'manual', scheduleMode: 'cron' });
+    const joined = checkinAccount(account.id);
+    ok(ready);
+    ok({ reward: 2 });
+    ok(profile);
+    status.respond(Response.json({ success: true, data: ready }));
+
+    const [automatic, first, second] = await Promise.all([batch, manual, joined]);
+    expect(automatic).toMatchObject({ status: 'failed', message: expect.stringContaining('未提交签到') });
+    expect(first).toMatchObject({ status: 'success', reward: '2' });
+    expect(second).toEqual(first);
+    expect(relogin).toHaveBeenCalledTimes(renew ? 1 : 0);
+    expect(submitted()).toHaveLength(1);
+    expect(submitted()[0][1].headers.Cookie).toBe(renew ? 'session=renewed' : 'session=legacy');
+    expect(await account.logs()).toMatchObject([{ status: 'failed' }, { status: 'success', reward: '2' }]);
+    expect((await account.current()).checkinEnabled).toBe(false);
+  });
+
   it('冲突行使用通用签到状态，读取期间修改站点设置则不提交', async () => {
     const account = await fixture();
     const { db, schema } = database;
@@ -236,6 +292,30 @@ describe('New API 站点级令牌的签到与余额', () => {
     expect(await checkinAccount(account.id)).toMatchObject({ status: 'success', reward: '0' });
     expect(submitted()).toHaveLength(1);
     expect(await account.logs()).toHaveLength(2);
+  });
+
+  it('批量签到先提交时，加入的手动调用共用一次领取和一条脱敏账号事件', async () => {
+    const account = await fixture();
+    const { db, schema } = database;
+    readyToClaim();
+    const claim = deferNextFetch();
+    ok(profile);
+    const batch = checkinAccount(account.id, { trigger: 'batch', scheduleMode: 'cron', skipEvent: true });
+    await claim.started;
+    const first = checkinAccount(account.id, { trigger: 'manual' });
+    const second = checkinAccount(account.id);
+    claim.respond(Response.json({ success: true, message: accessToken, data: { reward: 1.25 } }));
+    for (const result of await Promise.all([batch, first, second])) {
+      expect(result).toMatchObject({ status: 'success', reward: '1.25' });
+    }
+    expect(submitted()).toHaveLength(1);
+    const logs = await account.logs();
+    expect(logs).toMatchObject([{ status: 'success', reward: '1.25' }]);
+    const events = await db.select().from(schema.events).where(eq(schema.events.type, 'checkin')).all();
+    expect(events).toMatchObject([{
+      relatedType: 'account', relatedId: account.id, title: '签到成功', createdAt: logs[0].createdAt,
+    }]);
+    expect(JSON.stringify(events)).not.toContain(accessToken);
   });
 
   it.each(['同一连接', '同用户另一连接'])('提交期间变更站点地址，%s在新地址独立签到', async (mode) => {

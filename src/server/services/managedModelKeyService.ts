@@ -10,11 +10,20 @@ import { isSiteDisabled } from '../shared/siteStatus.js';
 import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdentityTransaction.js';
 import { repairDefaultTokenForDatabase } from './accountTokenService.js';
 import { verifyTypedKey } from './accountTokenVerification.js';
+import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type CreateApiTokenResult, type PlatformAdapter } from './platforms/base.js';
 
 type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
 export type ModelKeyCreationOptions = { creationId: string; limitUsd?: number };
+
+/** 仅在上游已返回完整 Key、本地提交未确认时构造。保留清理线索，不传递驱动错误或 Key。 */
+export class ManagedModelKeySaveError extends Error {
+  constructor(readonly keyName: string) {
+    super(`OpenRouter 已创建模型 Key「${keyName}」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key`);
+  }
+}
+
 type CreateInput = ModelKeyCreationOptions & {
   site: Site;
   adapter: PlatformAdapter;
@@ -207,7 +216,8 @@ export async function createManagedModelKey(input: CreateInput) {
         return { account: owner, token };
       });
     } catch {
-      throw new Error(`OpenRouter 已创建模型 Key「${name}」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key`);
+      const hide = hideCredentialEchoes(managementKey, account?.apiToken, created.key);
+      throw new ManagedModelKeySaveError(hide(name));
     }
   }
 }

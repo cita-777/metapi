@@ -84,7 +84,7 @@ describe('manual credential generation and ownership', () => {
       });
       // 让出执行机会：没有排队时，后台导入会在这里先写入。
       for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-      await tokens.syncTokensFromUpstream(account.id, fresh, undefined, { name: 'Fresh', modelAllowlist: '["chosen"]', keepDisabled: true });
+      await tokens.syncTokensFromUpstream(account.id, fresh, undefined, { name: 'Fresh', modelAllowlist: '["chosen"]', evidence: { returnedKey: fresh[0].key }, enabled: false });
     });
     await background;
     const rows = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.token, 'sk-fresh-full-key')).all();
@@ -162,7 +162,7 @@ describe('manual credential generation and ownership', () => {
     mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 8, userInfo: { username: 'bob' } });
     const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'bob-session' });
     expect(result.account).toMatchObject({ username: 'bob', apiToken: null, identityRevision: 2 });
-    expect(JSON.parse(result.account.extraConfig)).toEqual({ credentialMode: 'session', platformUserId: 8, displayName: '', note: 'keep' });
+    expect(JSON.parse(result.account.extraConfig ?? 'null')).toEqual({ credentialMode: 'session', platformUserId: 8, displayName: '', note: 'keep' });
     expect(await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).toMatchObject({ enabled: false, isDefault: false, identityStatus: 'quarantined' });
     expect(await database.db.select().from(database.schema.routeChannels).where(eq(database.schema.routeChannels.id, channel.id)).get()).toMatchObject({ enabled: false, tokenId: token.id });
   });

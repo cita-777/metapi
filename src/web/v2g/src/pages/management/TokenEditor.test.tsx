@@ -235,4 +235,36 @@ describe("token editor committed revisions", () => {
     expect(screen.queryByRole("button", { name: "创建令牌" })).toBeNull();
     expect(screen.queryByLabelText("令牌名称")).toBeNull();
   });
+
+  it('keeps a successful list sync without a proven token ID out of the save and retry flows', async () => {
+    const message = '上游已创建令牌并同步列表，但无法确认对应的本地令牌。请核对列表，勿重复创建。';
+    const add = vi.spyOn(api, 'addManagementAccountToken').mockResolvedValue({
+      success: true, committed: true, createdViaUpstream: true, accountId: 1, synced: true, local: 'unconfirmed', message,
+    });
+    const close = vi.fn();
+    renderPage(<TokenEditor connId="1" onClose={close} />);
+    field('令牌名称', 'New Token');
+    await save();
+    expect(add).toHaveBeenCalledOnce();
+    expect(add.mock.calls[0][0]).toMatchObject({ expectedIdentityRevision: 11 });
+    expect(add.mock.calls[0][0].isDefault).toBeUndefined();
+    expect(add.mock.calls[0][0].modelAllowlist).toBeUndefined();
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getAllByText(message).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: '创建令牌' })).toBeNull();
+    expect(screen.queryByText(/未返回已提交代次/)).toBeNull();
+  });
+
+  it('keeps the requested scope and leaves an unconfirmed creation disabled after manual completion', async () => {
+    const update = vi.spyOn(api, 'updateManagementAccountToken').mockResolvedValue({
+      success: true, id: token.id, accountId: token.accountId, revision: 5,
+    });
+    renderPage(<TokenEditor value={{
+      ...token, enabled: false, valueStatus: 'masked_pending', source: 'creation_pending',
+    }} onClose={vi.fn()} />);
+    field('完整令牌', 'sk-complete-fixture');
+    await save();
+    expect(update.mock.calls[0][1]).toMatchObject({ token: 'sk-complete-fixture', isDefault: false, modelAllowlist: ['model-one'] });
+    expect(update.mock.calls[0][1]).not.toHaveProperty('enabled');
+  });
 });

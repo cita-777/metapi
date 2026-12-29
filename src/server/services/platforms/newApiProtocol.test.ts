@@ -191,6 +191,22 @@ describe('New API 面板协议', () => {
     });
   });
 
+  it.each(['断线', '异常状态', '非 JSON'])('创建令牌后遇到%s，不换用 Cookie 重发', async (failure) => {
+    if (failure === '断线') fetchMock.mockRejectedValueOnce(new Error('private detail'));
+    else fetchMock.mockResolvedValueOnce(failure === '异常状态'
+      ? Response.json({ success: true }, { status: 503 }) : new Response('<html>unknown</html>'));
+    fetchMock.mockResolvedValueOnce(Response.json({ success: true }));
+    await expect(new NewApiAdapter().createApiToken(baseUrl, 'session', 17)).rejects.toMatchObject({ outcome: 'unknown' });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('明确拒绝鉴权后可切换凭据，保留创建回执中的完整 Key 供内部核对', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ success: false }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ success: true, data: { key: 'sk-created' } }));
+    await expect(new NewApiAdapter().createApiToken(baseUrl, 'session', 17)).resolves.toEqual({ key: 'sk-created' });
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers.Cookie)).toEqual([undefined, 'session=session']);
+  });
+
   it('New API 收到有效空令牌列表时直接返回', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ data: { items: [] } }));
     await expect(new NewApiAdapter().getApiTokens(baseUrl, 'session', 17)).resolves.toEqual([]);

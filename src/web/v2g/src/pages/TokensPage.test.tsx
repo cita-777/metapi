@@ -223,6 +223,17 @@ describe('账号令牌', () => {
     expect(await alertText()).toBe('部分操作未完成备用账号登录已过期');
   });
 
+  it.each([true, false])('同步后说明暂缓导入的数量和补全办法（全部连接 %s）', async (all) => {
+    serve(many);
+    const result = { accountId: 1, status: 'synced', created: 0, updated: 1, deferred: 2 };
+    if (all) serveSync([result], result);
+    else server.on({ 'POST /api/account-tokens/sync/:id': { success: true, ...result } });
+    renderPage(<TokensPage />, { path: all ? '/tokens' : '/tokens?accountId=1' });
+    await rows();
+    press('同步上游令牌');
+    expect(await screen.findByText('令牌同步已完成，更新 1 个，暂缓导入 2 个，请先核对并补全令牌')).toBeTruthy();
+  });
+
   it('只同步一个连接却被跳过时，说明原因，不说已完成', async () => {
     serve(many);
     server.on({

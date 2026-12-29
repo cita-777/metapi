@@ -895,7 +895,28 @@ describe('Sub2ApiAdapter', () => {
     });
 
     const created = await adapter.createApiToken(baseUrl, 'jwt-token', undefined, { name: 'metapi-e2e' });
-    expect(created).toBe(true);
+    expect(created).toEqual({ key: 'sk-created' });
+  });
+
+  it.each(['断线', '异常状态', '缺少路径'])('创建令牌遇到%s，只有明确缺少路径才改用兼容端点', async (failure) => {
+    const paths: string[] = [];
+    await startServer((req, res) => {
+      paths.push(req.url!);
+      if (req.url === '/api/v1/keys') {
+        if (failure === '断线') res.destroy();
+        else res.writeHead(failure === '缺少路径' ? 404 : 503).end();
+        return;
+      }
+      res.end(JSON.stringify({ code: 0, data: { key: 'sk-***' } }));
+    });
+    const result = adapter.createApiToken(baseUrl, 'jwt-token');
+    if (failure === '缺少路径') {
+      await expect(result).resolves.toBe(true);
+      expect(paths).toEqual(['/api/v1/keys', '/api/v1/api-keys']);
+    } else {
+      await expect(result).rejects.toMatchObject({ outcome: 'unknown' });
+      expect(paths).toEqual(['/api/v1/keys']);
+    }
   });
 
   it('deletes api key by key value via /api/v1/keys/:id', async () => {

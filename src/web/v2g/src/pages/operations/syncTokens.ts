@@ -5,12 +5,14 @@ import { api, commandResult, type Say } from '../management/resourceQueries';
 import { awaitTask } from './useOperations';
 
 /** 新增和更新了几个，有没有跳过的连接。 */
-function doneText({ created, updated }: Record<string, unknown>, skipped = 0): string {
+function doneText({ created, updated, deferred }: Record<string, unknown>, skipped = 0): string {
   const parts = [
     { count: created, text: (count: number) => `新增 ${count} 个` },
     { count: updated, text: (count: number) => `更新 ${count} 个` },
     { count: skipped, text: (count: number) => `跳过 ${count} 个连接` },
+    { count: deferred, text: (count: number) => `暂缓导入 ${count} 个` },
   ].flatMap(({ count, text }) => (typeof count === 'number' && count > 0 ? [text(count)] : []));
+  if (typeof deferred === 'number' && deferred > 0) parts.push('请先核对并补全令牌');
   return ['令牌同步已完成', ...parts].join('，');
 }
 

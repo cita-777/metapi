@@ -312,6 +312,20 @@ export const serverTranslations: Record<string, string> = {
   '通道列表格式无效，应为通道数组': 'Invalid channel list. Expected an array of channels',
   '路由请求参数无效': 'Invalid route request parameters',
 
+  // 令牌、密钥与签到管理
+  '当前身份无权读取密钥': 'You do not have permission to reveal this key',
+  '连接身份或令牌已变更，请重新读取': 'The connection identity or token changed. Refresh and try again.',
+  '请先补全令牌': 'Enter the complete token first',
+  '令牌归属或可用性验证失败': 'Could not verify token ownership or availability',
+  '追加后每个密钥最多保留 20 个标签': 'Adding these tags would exceed the limit of 20 tags per key',
+  '读取失败，请稍后再试': 'Could not load the data. Try again later.',
+  '未能确认操作结果，请先核对，勿重复提交': 'The outcome is unknown. Check the current state before submitting again.',
+  '新增 {0}，更新 {1}': 'Added {0}, updated {1}',
+  '账号签到': 'Account check-in',
+  '签到排程参数无效': 'Invalid check-in schedule',
+  '签到排程保存结果未确认': 'Could not confirm whether the check-in schedule was saved',
+  '签到日志读取失败': 'Could not load check-in logs',
+
   // 账号令牌接口（routes/api/accountTokens.ts）
   'API Key 连接不支持账号令牌': 'Account tokens are not supported for API Key connections',
   '已从旧版 API 令牌恢复本地默认令牌': 'Restored default local token from legacy API token',
@@ -337,6 +351,10 @@ export const serverTranslations: Record<string, string> = {
   'expiredTime 参数无效': 'Invalid expiredTime parameter',
   'modelLimitsEnabled 参数无效': 'Invalid modelLimitsEnabled parameter',
   '站点创建令牌失败': 'Failed to create token on site',
+  '创建前连接或站点已变更，未提交创建请求': 'The connection or site changed before creation. No request was sent.',
+  '未确认上游创建结果，请先同步核对，勿重复创建': 'The site did not confirm token creation. Sync and check the list before trying again.',
+  '上游已创建，但令牌尚不可用，未能启用或设为默认。请同步核对，勿重复创建。': 'The site created the token, but it cannot be enabled or set as default yet. Sync and check the list instead of creating it again.',
+  '读取令牌清单超时': 'Reading the token list timed out',
   '{0}；上游已创建，请先同步核对，勿重复创建': '{0}; token was created upstream, sync first before retrying',
   '同步站点令牌失败': 'Failed to sync site tokens',
   '站点未返回可用令牌': 'Site returned no usable tokens',
@@ -402,6 +420,7 @@ export const serverTranslations: Record<string, string> = {
 
   // 签到、事件与通知（routes/api/checkin.ts, events.ts, checkinScheduler.ts, failureReasonService.ts, notifyService.ts）
   '全部账号签到任务失败：{0}': 'Check-in all task failed: {0}',
+  '无法读取签到账号': 'Could not load accounts for check-in',
   '签到账号范围无效，最多 500 项': 'Invalid check-in account scope (max 500 items)',
   '签到任务执行中，请稍后查看签到日志': 'Check-in task is already running. Check check-in logs later',
   '已开始全部签到，请稍后查看签到日志': 'Started check-in for all accounts. Check check-in logs later',
