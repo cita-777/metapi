@@ -1,6 +1,6 @@
 import { createBackgroundErrorReporter } from '../shared/errors.js';
 
-export type SnapshotCacheStatus =
+type SnapshotCacheStatus =
   | "disabled"
   | "miss"
   | "hit"
@@ -51,6 +51,8 @@ type ReadSnapshotOptions<T> = {
 const SNAPSHOT_CACHE_MAX_ENTRIES = 64;
 const failureReporters = new Map<string, ReturnType<typeof createBackgroundErrorReporter>>();
 const snapshotCache = new Map<string, SnapshotCacheEntry<unknown>>();
+// 缓存清空时已交给数据库的写入仍在执行。同一键的新写入要等它结束。
+const pendingWrites = new Map<string, Promise<void>>();
 
 function reportSnapshotFailure(namespace: string, error: unknown) {
   let report = failureReporters.get(namespace);
@@ -93,10 +95,9 @@ async function hydrate<T>(
   }
 }
 
-async function refresh<T>(
-  key: string,
+async function loadSnapshot<T>(
   entry: SnapshotCacheEntry<T>,
-  { loader, ttlMs, staleMs, namespace, persistence }: ReadSnapshotOptions<T>,
+  { loader, ttlMs, staleMs }: ReadSnapshotOptions<T>,
 ): Promise<CachedSnapshot<T>> {
   const payload = await loader();
   const now = Date.now();
@@ -108,20 +109,32 @@ async function refresh<T>(
     staleUntil: Math.max(expiresAt, now + (staleMs ?? ttlMs * 6)),
   };
 
-  // 清空或淘汰后，同名键已经属于另一批读取。旧结果只交给原调用方。
-  if (snapshotCache.get(key) !== entry) return snapshot;
   entry.snapshot = snapshot;
-  if (persistence) {
-    try {
-      await persistence.write({
-        payload, generatedAt: snapshot.generatedAt,
-        expiresAt: new Date(expiresAt).toISOString(),
-        staleUntil: new Date(snapshot.staleUntil).toISOString(),
-      });
-    } catch (error) {
-      reportSnapshotFailure(namespace, error);
-    }
-  }
+  return snapshot;
+}
+
+async function refresh<T>(key: string, entry: SnapshotCacheEntry<T>, options: ReadSnapshotOptions<T>) {
+  // 强制刷新只复用尚未完成的查询。旧快照等待写入时就可以开始下一次查询。
+  const snapshot = await loadSnapshot(entry, options).finally(() => {
+    delete entry.refresh;
+  });
+  const { persistence, namespace } = options;
+  if (!persistence) return snapshot;
+
+  const previous = pendingWrites.get(key) ?? Promise.resolve();
+  const write = previous.then(() => {
+    // 排队期间可能已清空、淘汰或刷新，旧结果只交给原调用方。
+    if (snapshotCache.get(key)?.snapshot !== snapshot) return;
+    return persistence.write({
+      payload: snapshot.payload,
+      generatedAt: snapshot.generatedAt,
+      expiresAt: new Date(snapshot.expiresAt).toISOString(),
+      staleUntil: new Date(snapshot.staleUntil).toISOString(),
+    });
+  }).catch((error) => reportSnapshotFailure(namespace, error));
+  pendingWrites.set(key, write);
+  await write;
+  if (pendingWrites.get(key) === write) pendingWrites.delete(key);
   return snapshot;
 }
 
@@ -145,9 +158,7 @@ export async function readSnapshotCache<T>(options: ReadSnapshotOptions<T>): Pro
   if (!forceRefresh && cached && cached.expiresAt > now) return envelope(cached, "hit");
   const stale = !forceRefresh && cached && cached.staleUntil > now;
   if (!entry.refresh) {
-    entry.refresh = refresh(key, entry, options).finally(() => {
-      delete entry.refresh;
-    });
+    entry.refresh = refresh(key, entry, options);
     if (stale) void entry.refresh.catch((error) => reportSnapshotFailure(namespace, error));
   }
   if (stale) return envelope(cached, "stale");

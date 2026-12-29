@@ -82,6 +82,38 @@ describe("snapshotCacheService", () => {
     expect(options.loader).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])("旧写入未完成时强制刷新仍加载新值，并按顺序落库（清空缓存 %s）", async (clear) => {
+    const writing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const persisted: number[] = [];
+    const loader = vi.fn<() => Promise<number>>().mockResolvedValueOnce(1).mockResolvedValue(2);
+    const options = {
+      namespace: "accounts-snapshot", key: "accounts", ttlMs: 60_000, loader,
+      persistence: {
+        read: async () => null,
+        write: async ({ payload }: PersistedSnapshotRecord<number>) => {
+          if (payload === 1) {
+            writing.resolve();
+            await finish.promise;
+          }
+          persisted.push(payload);
+        },
+      },
+    };
+    const first = readSnapshotCache(options);
+    await writing.promise;
+    if (clear) clearSnapshotCache(options.namespace);
+    const force = () => readSnapshotCache({ ...options, forceRefresh: true });
+    const requests = [first, force(), force()];
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const visible = await readSnapshotCache(options);
+    finish.resolve();
+    expect((await Promise.all(requests)).map((item) => item.payload)).toEqual([1, 2, 2]);
+    expect(visible).toMatchObject({ cacheStatus: "hit", payload: 2 });
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(persisted).toEqual([1, 2]);
+  });
+
   it("后台刷新按 namespace 独立限频，日志不包含 key、参数或原始错误", async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
