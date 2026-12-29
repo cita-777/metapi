@@ -7,6 +7,7 @@ import { decodeSqliteIntegers } from './usageInteger.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
+import { sql } from 'drizzle-orm';
 import { drizzle as drizzleSqliteProxy } from 'drizzle-orm/sqlite-proxy';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { drizzle as drizzlePgProxy } from 'drizzle-orm/pg-proxy';
@@ -1060,8 +1061,7 @@ function resetSchemaCapabilityCache() {
   proxyLogStreamTimingColumnsAvailable = null;
 }
 
-async function sqliteProxyQuery(sqlText: string, params: unknown[], method: SqlMethod) {
-  const sqlite = requireSqliteConnection();
+async function sqliteProxyQuery(sqlite: Database.Database, sqlText: string, params: unknown[], method: SqlMethod) {
   const statement = sqlite.prepare(sqlText);
   if (method === 'run' || method === 'execute') {
     const result = statement.run(...params);
@@ -1325,7 +1325,8 @@ function initSqliteDb() {
   const enqueue = createSqliteQueryQueue();
   const rawDb = drizzleSqliteProxy(
     (sqlText, params, method) => {
-      const execute = () => sqliteProxyQuery(sqlText, params, method as SqlMethod);
+      // 已排队的语句和事务始终属于创建这个客户端的连接，不能跟随运行库切换。
+      const execute = () => sqliteProxyQuery(sqlite, sqlText, params, method as SqlMethod);
       return transactionContext.getStore()?.active ? execute() : enqueue(execute);
     },
     { schema },
@@ -1419,6 +1420,11 @@ function initDb(): AppDb {
 }
 
 let activeDb: AppDb = initDb();
+let snapshotLifetime = new AbortController();
+
+function cancelReadSnapshots() {
+  snapshotLifetime.abort(new Error('数据库已切换'));
+}
 
 export const db: any = new Proxy({}, {
   get(_target, prop) {
@@ -1427,7 +1433,47 @@ export const db: any = new Proxy({}, {
 });
 export { schema };
 
+/** 在搜索排队前绑定运行库，切换时同时取消等待者和正在分页的读取。 */
+export function readSnapshotSignal(requestSignal?: AbortSignal) {
+  return requestSignal ? AbortSignal.any([requestSignal, snapshotLifetime.signal]) : snapshotLifetime.signal;
+}
+
+/** 回调只读，所有统计都在回调内创建。内存库遇到并发写入时会丢弃本次结果并重读一次。 */
+export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): Promise<T> {
+  if (runtimeDbDialect !== 'sqlite') {
+    return db.transaction(read, { isolationLevel: 'repeatable read' });
+  }
+  const active = requireSqliteConnection();
+  if (active.memory) {
+    // :memory: 只有这条连接能写。每批单独排队，前后核对同一连接的累计变更和结构版本。
+    // 有变化才用队列内的完整事务重读，持续写入也不会反复重试。
+    // 并发写入使首轮结果失效时，为保证一致性，重读会独占共享队列，其他查询需等到重读结束。
+    const client = activeDb;
+    const version = sql`select total_changes(), schema_version from pragma_schema_version`;
+    const [changes, schemaVersion] = await client.get(version);
+    const result = await read(client);
+    const [currentChanges, currentVersion] = await client.get(version);
+    if (changes === currentChanges && schemaVersion === currentVersion) return result;
+    return client.transaction(read);
+  }
+  const reader = new Database(active.name, { readonly: true });
+  try {
+    reader.exec('BEGIN');
+    const tx = drizzleSqliteProxy((sqlText, params, method) => {
+      if (sqliteConnection !== active) throw new Error('数据库已切换');
+      return sqliteProxyQuery(reader, sqlText, params, method);
+    }, { schema });
+    const result = await read(tx);
+    if (sqliteConnection !== active) throw new Error('数据库已切换');
+    return result;
+  } finally {
+    // close 结束只读事务，异常和取消时也立即释放 WAL 快照。
+    reader.close();
+  }
+}
+
 export async function closeDbConnections(): Promise<void> {
+  cancelReadSnapshots();
   resetSchemaCapabilityCache();
   if (mysqlPool) {
     await mysqlPool.end();
@@ -1459,6 +1505,8 @@ export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextD
     config.dbSsl = nextDbSsl;
   }
 
+  // 切库时可能保留原连接以便回退。旧搜索仍须取消，初始化中的客户端也不能接收搜索。
+  cancelReadSnapshots();
   try {
     activeDb = initDb();
     await ensureRuntimeDatabaseReady({
@@ -1474,6 +1522,9 @@ export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextD
     config.dbSsl = previousDbSsl;
     activeDb = initDb();
     throw error;
+  } finally {
+    // 目标库就绪或原库恢复后才接受新搜索，即使恢复时复用了原连接。
+    if (sqliteConnection || mysqlPool || pgPool) snapshotLifetime = new AbortController();
   }
 }
 

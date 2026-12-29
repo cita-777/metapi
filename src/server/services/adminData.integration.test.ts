@@ -9,6 +9,7 @@ let messages: typeof import('./messageRecordService.js');
 let search: typeof import('./globalSearchService.js');
 const reads = vi.fn();
 const afterBegin = vi.fn();
+const beforeModelScan = vi.fn();
 const beforeCommit = vi.fn();
 const afterCommit = vi.fn();
 // 不替代真实驱动。记录查询的发起次数，验证慢消费者和中止都不会触发预取。
@@ -17,6 +18,10 @@ vi.mock('../db/index.js', async importOriginal => {
   return {
     ...actual,
     get runtimeDbDialect() { return actual.runtimeDbDialect; },
+    withReadSnapshot: (read: (tx: typeof actual.db) => Promise<unknown>) => actual.withReadSnapshot(async tx => {
+      await beforeModelScan();
+      return read(tx);
+    }),
     db: new Proxy(actual.db, {
       get(target, key) {
         if (key === 'transaction') {
@@ -68,6 +73,16 @@ async function collect(csv: AsyncIterable<string>) {
   return parts;
 }
 
+function holdNextModelScan() {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  beforeModelScan.mockImplementationOnce(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  return { started: entered.promise, resume: release.resolve };
+}
+
 for (const [dialect, url] of [
   ['sqlite', ''], ['mysql', process.env.DB_PARITY_MYSQL_URL], ['postgres', process.env.DB_PARITY_POSTGRES_URL],
 ] as const) {
@@ -79,6 +94,7 @@ for (const [dialect, url] of [
     beforeEach(async () => {
       vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-03-10T00:00:00Z'));
       afterBegin.mockReset();
+      beforeModelScan.mockReset();
       beforeCommit.mockReset();
       afterCommit.mockReset();
       getAnnouncements.mockReset();
@@ -410,6 +426,188 @@ for (const [dialect, url] of [
       expect(await logs.getInsightLogDetail(result.proxyLogs[0].id)).toMatchObject({ modelRequested: 'Target model' });
       await db.update(s.sites).set({ status: 'disabled' }).where(eq(s.sites.id, 1)).run();
       expect((await search.queryGlobalSearch({ query: 'target' })).models).toEqual([]);
+    });
+
+    it('模型搜索跨页合并同名令牌和直连来源，只按可用账号和令牌数排序、截取', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.sites).values({ id: 2, name: 'Other', url: 'https://other.invalid', platform: 'new-api' }).run();
+      await db.insert(s.accounts).values([
+        { id: 2, siteId: 1, accessToken: '', apiToken: 'private-direct' },
+        { id: 3, siteId: 2, accessToken: 'private-oauth', oauthProvider: 'codex' },
+        { id: 4, siteId: 2, accessToken: '', apiToken: 'private-disabled', status: 'disabled' },
+      ]).run();
+      const tokens = Array.from({ length: 260 }, (_, i) => ({ id: i + 1, accountId: 1, name: 'main', token: 'fixture-' + i }));
+      const other = { accountId: 2, name: 'other', token: 'fixture' };
+      await db.insert(s.accountTokens).values([
+        ...tokens, { ...other, id: 301 }, { ...other, id: 302, enabled: false },
+        { ...other, id: 303, accountIdentityRevision: 2 }, { ...other, id: 304, identityStatus: 'quarantined' },
+        { ...other, id: 305, valueStatus: 'masked_pending' },
+        { ...other, id: 306, modelAllowlist: JSON.stringify(['sk-other']) },
+      ]).run();
+      await db.insert(s.tokenModelAvailability).values([
+        ...tokens.map(({ id }) => ({ tokenId: id, modelName: 'sk-many-tokens', available: true })),
+        ...[1, 301, 302, 303, 304, 305, 306].map(tokenId => ({ tokenId, modelName: 'sk-shared', available: true })),
+        { tokenId: 2, modelName: 'sk-shared', available: false },
+        { tokenId: 3, modelName: 'sk-Shared', available: true },
+      ]).run();
+      await db.insert(s.modelAvailability).values([
+        // 让同一账号的 sk-shared 直连和令牌分散在不同批次。
+        ...Array.from({ length: 246 }, (_, i) => ({ accountId: 2, modelName: 'sk-' + String(i).padStart(24, '0'), available: true })),
+        ...[1, 2, 3, 4].map(accountId => ({ accountId, modelName: 'sk-shared', available: true })),
+        { accountId: 1, modelName: 'sk-session', available: true },
+        { accountId: 3, modelName: 'sk-direct', available: true },
+      ]).run();
+      const shared = { name: 'sk-shared', accountCount: 3, tokenCount: 2, siteCount: 2 };
+      expect((await search.queryGlobalSearch({ query: 'sk-', limit: 6 })).models).toEqual([shared]);
+      expect((await search.queryGlobalSearch({ query: 'sk-', limit: 60 })).models).toEqual([
+        shared,
+        { name: 'sk-many-tokens', accountCount: 1, tokenCount: tokens.length, siteCount: 1 },
+        { name: 'sk-Shared', accountCount: 1, tokenCount: 1, siteCount: 1 },
+        { name: 'sk-direct', accountCount: 1, tokenCount: 0, siteCount: 1 },
+      ]);
+    });
+
+    it('同名模型跨页去重大量账号和站点，账号数和令牌数相同时按名称取前几项', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.sites).values([2, 3, 4].map(id => ({
+        id, name: 'Site ' + id, url: 'https://site-' + id + '.invalid', platform: 'new-api',
+      }))).run();
+      const accounts = Array.from({ length: 257 }, (_, i) => ({
+        id: i + 2, siteId: i % 4 + 1, accessToken: '', apiToken: 'fixture',
+      }));
+      await db.insert(s.accounts).values(accounts).run();
+      await db.insert(s.accountTokens).values([2, 3, 6, 258].map(id => ({
+        id, accountId: id, name: 'main', token: 'fixture-' + id,
+      }))).run();
+      const tokens = (modelName: string, ...ids: number[]) => ids.map(tokenId => ({ tokenId, modelName, available: true }));
+      await db.insert(s.tokenModelAvailability).values([
+        ...tokens('bulk-b', 2, 3), ...tokens('bulk-shared', 2, 258), ...tokens('bulk-a', 2, 6),
+      ]).run();
+      // 首尾两个直连账号也有令牌，最后一条在下一页。
+      await db.insert(s.modelAvailability).values(accounts.map(({ id }) => ({
+        accountId: id, modelName: 'bulk-shared', available: true,
+      }))).run();
+
+      expect((await search.queryGlobalSearch({ query: 'bulk-', limit: 12 })).models).toEqual([
+        { name: 'bulk-shared', accountCount: accounts.length, tokenCount: 2, siteCount: 4 },
+        { name: 'bulk-a', accountCount: 2, tokenCount: 2, siteCount: 1 },
+      ]);
+    });
+
+    it('搜索等待有上限且可取消，正在取消的搜索退出快照后才放行下一条', async () => {
+      const { db, schema: s } = database;
+      const scan = holdNextModelScan();
+      const active = new AbortController();
+      const waiting = new AbortController();
+      const input = { query: 'target' };
+      const first = search.queryGlobalSearch(input, active.signal);
+      await scan.started;
+      reads.mockClear();
+      const queued = Promise.allSettled(Array.from({ length: 16 }, () => search.queryGlobalSearch(input, waiting.signal)));
+      try {
+        await expect(search.queryGlobalSearch(input)).rejects.toMatchObject({ code: 'READ_FAILED' });
+        waiting.abort();
+        for (const result of await queued) expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+        active.abort();
+        const next = search.queryGlobalSearch(input);
+        expect(reads).not.toHaveBeenCalled();
+        expect(await db.select({ id: s.sites.id }).from(s.sites).get()).toEqual({ id: 1 });
+        expect(beforeModelScan).toHaveBeenCalledTimes(1);
+        scan.resume();
+        await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(next).resolves.toMatchObject({ sites: [{ id: 1 }] });
+      } finally {
+        waiting.abort();
+        scan.resume();
+      }
+      beforeModelScan.mockRejectedValueOnce(new Error('private-error'));
+      await expect(search.queryGlobalSearch(input)).rejects.toMatchObject({
+        code: 'READ_FAILED', message: expect.not.stringContaining('private-error'),
+      });
+      await expect(search.queryGlobalSearch(input)).resolves.toMatchObject({ sites: [{ id: 1 }] });
+    });
+
+    if (dialect === 'sqlite') it('切换运行库时，扫描中和排队中的搜索都不能跟到新连接', async () => {
+      const scan = holdNextModelScan();
+      const query = () => search.queryGlobalSearch({ query: 'target' });
+      const pending = Promise.allSettled([query(), query()]);
+      await scan.started;
+      try {
+        await database.switchRuntimeDatabase('sqlite', '');
+      } finally {
+        scan.resume();
+      }
+      for (const result of await pending) expect(result).toMatchObject({ status: 'rejected', reason: { code: 'READ_FAILED' } });
+      await expect(query()).resolves.toMatchObject({ sites: [{ id: 1 }] });
+    });
+
+    if (dialect === 'sqlite') it('目标库就绪前不接收搜索，初始化失败后原库可重新搜索', async () => {
+      const runtime = await import('../runtimeDatabaseBootstrap.js');
+      const query = () => search.queryGlobalSearch({ query: 'target' });
+      vi.spyOn(runtime, 'ensureRuntimeDatabaseReady').mockImplementationOnce(async () => {
+        await expect(query()).rejects.toMatchObject({ code: 'READ_FAILED' });
+        throw new Error('initialization failed');
+      });
+      await expect(database.switchRuntimeDatabase('sqlite', '')).rejects.toThrow('initialization failed');
+      await expect(query()).resolves.toMatchObject({ sites: [{ id: 1 }] });
+    });
+
+    it('SQLite 分批扫描时可执行其他查询，快照仍一致，取消不返回前几批的计数', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'main', token: 'fixture' }).run();
+      const entries = Array.from({ length: 520 }, (_, i) => ({ tokenId: 1, modelName: 'demo-' + i, available: true }));
+      await db.insert(s.tokenModelAvailability).values(entries).run();
+      const controller = new AbortController();
+      const pending = search.queryGlobalSearch({ query: 'demo-' }, controller.signal);
+      if (dialect === 'sqlite') await new Promise<void>(resolve => setImmediate(resolve));
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      if (dialect !== 'sqlite') return;
+      const result = search.queryGlobalSearch({ query: 'demo-' });
+      let settled = false;
+      void result.then(() => { settled = true; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await db.update(s.sites).set({ status: 'disabled' }).where(eq(s.sites.id, 1)).run();
+      expect(settled).toBe(false);
+      expect((await result).models.map(model => model.name)).toEqual(['demo-0', 'demo-1', 'demo-10', 'demo-100']);
+      expect((await search.queryGlobalSearch({ query: 'demo-' })).models).toEqual([]);
+    });
+
+    if (dialect === 'sqlite') it('内存库零命中时也让出队列，跨批写入后不混用两版来源', async () => {
+      const { db, schema: s } = database;
+      // 迁移连接和运行连接各有自己的 :memory:，只在运行连接上建搜索涉及的空表。
+      const tables = await db.all(sql`select sql from sqlite_schema where type = 'table' and name in
+        ('sites', 'accounts', 'account_tokens', 'checkin_logs', 'proxy_logs', 'model_availability', 'token_model_availability')`);
+      await database.switchRuntimeDatabase('sqlite', ':memory:');
+      try {
+        for (const [statement] of tables) await db.run(sql.raw(statement));
+        await db.insert(s.sites).values({ id: 1, name: 'Test', url: 'https://site.invalid', platform: 'new-api' }).run();
+        await db.insert(s.accounts).values([
+          { id: 1, siteId: 1, accessToken: 'fixture' },
+          { id: 2, siteId: 1, accessToken: '', apiToken: 'fixture' },
+        ]).run();
+        await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'main', token: 'fixture' }).run();
+        await db.insert(s.tokenModelAvailability).values(Array.from({ length: 520 }, (_, i) =>
+          ({ tokenId: 1, modelName: 'demo-' + i, available: true }))).run();
+        await db.insert(s.modelAvailability).values({ accountId: 2, modelName: 'demo-0', available: true }).run();
+
+        let finished = false;
+        const missing = search.queryGlobalSearch({ query: 'missing' }).then(result => {
+          finished = true;
+          return result.models;
+        });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(await db.get(sql`select 1`)).toEqual([1]);
+        expect(finished).toBe(false);
+        expect(await missing).toEqual([]);
+
+        const result = search.queryGlobalSearch({ query: 'demo-0' });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await db.update(s.accountTokens).set({ enabled: false }).run();
+        expect((await result).models).toEqual([{ name: 'demo-0', accountCount: 1, tokenCount: 0, siteCount: 1 }]);
+      } finally {
+        await database.switchRuntimeDatabase('sqlite', '');
+      }
     });
 
     it('提交前失败时回滚清空、批量已读和公告关联事件，不发送通知', async () => {

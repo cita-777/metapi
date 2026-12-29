@@ -70,24 +70,29 @@ it('超出主键范围的日志和公告按缺失处理', async () => {
   expect(page.json()).toMatchObject({ items: [], total: 0 });
 });
 
-it('模型快捷入口保留 sk- 开头的合法名称，疑似真实密钥不占搜索名额', async () => {
+it.each(['令牌', '直连'])('%s模型快捷入口跳过连续多页疑似密钥，保留 sk- 开头的合法名称', async source => {
   const { db, schema: s } = database;
-  await db.insert(s.accounts).values({ id: 1, siteId: 1, accessToken: 'fixture' }).run();
-  await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'primary', token: 'fixture' }).run();
-  const credential = 'sk-0123456789abcdefghijklmnopqrstuvwxyz';
   const names = [
-    credential, 'sk-model-v1', 'session_token=sk-private', 'sk-proj-0123456789abcdef012345', 'sk-vision-model-instruct-v2',
+    ...Array.from({ length: 512 }, (_, i) => 'sk-' + String(i).padStart(24, '0')),
+    'sk-model-v1', 'session_token=sk-private', 'sk-proj-0123456789abcdef012345', 'sk-vision-model-instruct-v2',
     'sk-or-v1-' + 'a123'.repeat(8), 'sk-prefix-eyJheader.payload.signature',
   ];
-  await db.insert(s.tokenModelAvailability).values(names.map(
-    modelName => ({ tokenId: 1, modelName, available: true }),
-  )).run();
+  if (source === '令牌') {
+    await db.insert(s.accounts).values({ id: 1, siteId: 1, accessToken: 'fixture' }).run();
+    await db.insert(s.accountTokens).values({ id: 1, accountId: 1, name: 'primary', token: 'fixture' }).run();
+    await db.insert(s.tokenModelAvailability).values(names.map(modelName => ({ tokenId: 1, modelName, available: true }))).run();
+  } else {
+    await db.insert(s.accounts).values({ id: 1, siteId: 1, accessToken: '', apiToken: 'fixture' }).run();
+    await db.insert(s.modelAvailability).values(names.map(modelName => ({ accountId: 1, modelName, available: true }))).run();
+  }
   const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'sk-', limit: 6 } });
   expect(response.statusCode).toBe(200);
-  expect(response.json().models).toEqual([{ name: 'sk-model-v1', accountCount: 1, tokenCount: 1, siteCount: 1 }]);
+  const counts = { accountCount: 1, tokenCount: source === '令牌' ? 1 : 0, siteCount: 1 };
+  expect(response.json().models).toEqual([{ name: 'sk-model-v1', ...counts }]);
   const { queryGlobalSearch } = await import('./globalSearchService.js');
   const { models } = await queryGlobalSearch({ query: 'sk-' });
-  expect(models.map(model => model.name)).toEqual(['sk-model-v1', 'sk-vision-model-instruct-v2']);
+  expect(models).toEqual([{ name: 'sk-model-v1', ...counts }, { name: 'sk-vision-model-instruct-v2', ...counts }]);
+  expect((await queryGlobalSearch({ query: 'sk-000', limit: 6 })).models).toEqual([]);
 });
 
 it('旧任务保留公告和事件写入结果，另行提示外部投递失败', async () => {
