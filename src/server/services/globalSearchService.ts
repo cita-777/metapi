@@ -275,11 +275,30 @@ async function modelOwners(tx: typeof db, source: Source, ids: number[]): Promis
   return new Map(rows.map(row => [row.id, row]));
 }
 
+// 账号和站点分别去重。只有一两个来源时直接保存编号，更多来源用 Set 避免反复线性查找。
+type SourceIds = number | [number, number] | Set<number>;
+
+function addSourceId(ids: SourceIds, id: number): SourceIds {
+  if (typeof ids === 'number') return ids === id ? ids : [ids, id];
+  if (ids instanceof Set) return ids.add(id);
+  if (ids.includes(id)) return ids;
+  return new Set<number>().add(ids[0]).add(ids[1]).add(id);
+}
+
+function sourceCount(ids: SourceIds) {
+  if (typeof ids === 'number') return 1;
+  return ids instanceof Set ? ids.size : ids.length;
+}
+
+function compareModels(a: ModelMatch, b: ModelMatch) {
+  return b.accountCount - a.accountCount || b.tokenCount - a.tokenCount || a.name.localeCompare(b.name);
+}
+
 async function searchModels(query: string, limit: number, signal: AbortSignal): Promise<ModelMatch[]> {
   signal.throwIfAborted();
   const groups = await withReadSnapshot(async tx => {
     // 每次快照独立按原名分组。只保留去重所需的编号，不累积原始行、凭据或令牌策略。
-    const groups = new Map<string, { accounts: Set<number>; sites: Set<number>; tokens: number }>();
+    const groups = new Map<string, { accounts: SourceIds; sites: SourceIds; tokens: number }>();
     for (const source of ['token', 'direct'] as const) {
       let cursor: number | undefined;
       for (;;) {
@@ -296,11 +315,12 @@ async function searchModels(query: string, limit: number, signal: AbortSignal): 
             if (!owner || !isAccountTokenModelAllowed(owner.modelAllowlist, name)) continue;
             let group = groups.get(name);
             if (!group) {
-              group = { accounts: new Set(), sites: new Set(), tokens: 0 };
+              group = { accounts: owner.accountId, sites: owner.siteId, tokens: 0 };
               groups.set(name, group);
+            } else {
+              group.accounts = addSourceId(group.accounts, owner.accountId);
+              group.sites = addSourceId(group.sites, owner.siteId);
             }
-            group.accounts.add(owner.accountId);
-            group.sites.add(owner.siteId);
             // 数据库对 (token_id, model_name) 有唯一约束。
             if (source === 'token') group.tokens++;
           }
@@ -315,8 +335,12 @@ async function searchModels(query: string, limit: number, signal: AbortSignal): 
   signal.throwIfAborted();
   const best: ModelMatch[] = [];
   for (const [name, group] of groups) {
-    best.push({ name, accountCount: group.accounts.size, tokenCount: group.tokens, siteCount: group.sites.size });
-    best.sort((a, b) => b.accountCount - a.accountCount || b.tokenCount - a.tokenCount || a.name.localeCompare(b.name));
+    const match = {
+      name, accountCount: sourceCount(group.accounts), tokenCount: group.tokens, siteCount: sourceCount(group.sites),
+    };
+    if (best.length === limit && compareModels(match, best[limit - 1]) >= 0) continue;
+    best.push(match);
+    best.sort(compareModels);
     if (best.length > limit) best.pop();
   }
   return best;

@@ -467,6 +467,33 @@ for (const [dialect, url] of [
       ]);
     });
 
+    it('同名模型跨页去重大量账号和站点，账号数和令牌数相同时按名称取前几项', async () => {
+      const { db, schema: s } = database;
+      await db.insert(s.sites).values([2, 3, 4].map(id => ({
+        id, name: 'Site ' + id, url: 'https://site-' + id + '.invalid', platform: 'new-api',
+      }))).run();
+      const accounts = Array.from({ length: 257 }, (_, i) => ({
+        id: i + 2, siteId: i % 4 + 1, accessToken: '', apiToken: 'fixture',
+      }));
+      await db.insert(s.accounts).values(accounts).run();
+      await db.insert(s.accountTokens).values([2, 3, 6, 258].map(id => ({
+        id, accountId: id, name: 'main', token: 'fixture-' + id,
+      }))).run();
+      const tokens = (modelName: string, ...ids: number[]) => ids.map(tokenId => ({ tokenId, modelName, available: true }));
+      await db.insert(s.tokenModelAvailability).values([
+        ...tokens('bulk-b', 2, 3), ...tokens('bulk-shared', 2, 258), ...tokens('bulk-a', 2, 6),
+      ]).run();
+      // 首尾两个直连账号也有令牌，最后一条在下一页。
+      await db.insert(s.modelAvailability).values(accounts.map(({ id }) => ({
+        accountId: id, modelName: 'bulk-shared', available: true,
+      }))).run();
+
+      expect((await search.queryGlobalSearch({ query: 'bulk-', limit: 12 })).models).toEqual([
+        { name: 'bulk-shared', accountCount: accounts.length, tokenCount: 2, siteCount: 4 },
+        { name: 'bulk-a', accountCount: 2, tokenCount: 2, siteCount: 1 },
+      ]);
+    });
+
     it('搜索等待有上限且可取消，正在取消的搜索退出快照后才放行下一条', async () => {
       const { db, schema: s } = database;
       const scan = holdNextModelScan();

@@ -1447,6 +1447,7 @@ export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): 
   if (active.memory) {
     // :memory: 只有这条连接能写。每批单独排队，前后核对同一连接的累计变更和结构版本。
     // 有变化才用队列内的完整事务重读，持续写入也不会反复重试。
+    // 并发写入使首轮结果失效时，为保证一致性，重读会独占共享队列，其他查询需等到重读结束。
     const client = activeDb;
     const version = sql`select total_changes(), schema_version from pragma_schema_version`;
     const [changes, schemaVersion] = await client.get(version);
