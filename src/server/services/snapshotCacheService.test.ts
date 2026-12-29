@@ -8,6 +8,80 @@ import {
 describe("snapshotCacheService", () => {
   beforeEach(() => clearSnapshotCache());
 
+  it.each([["仪表盘", "dashboard-summary"], ["全部", undefined]])("清空%s缓存后晚到的旧结果不能覆盖新快照", async (_, scope) => {
+    const pending = Promise.withResolvers<number>();
+    const write = vi.fn(async (_record: PersistedSnapshotRecord<number>) => {});
+    const options = {
+      namespace: "dashboard-summary", key: "totals", ttlMs: 60_000,
+      persistence: { read: async () => null, write },
+      loader: vi.fn<() => Promise<number>>().mockReturnValueOnce(pending.promise).mockResolvedValue(2),
+    };
+    const old = readSnapshotCache({ ...options, forceRefresh: true });
+    clearSnapshotCache(scope);
+    const fresh = await readSnapshotCache({ ...options, forceRefresh: true });
+    pending.resolve(1);
+    expect((await old).payload).toBe(1);
+    expect(fresh.payload).toBe(2);
+    expect(await readSnapshotCache(options)).toMatchObject({ cacheStatus: "hit", payload: 2 });
+    expect(write.mock.calls.map(([record]) => record.payload)).toEqual([2]);
+  });
+
+  it("旧请求失败不应让并发读取重复触发新加载", async () => {
+    const first = Promise.withResolvers<number>();
+    const next = Promise.withResolvers<number>();
+    const loader = vi.fn<() => Promise<number>>().mockReturnValueOnce(first.promise).mockReturnValue(next.promise);
+    const options = { namespace: "site-stats", key: "stats", ttlMs: 60_000, loader };
+    const failed = expect(readSnapshotCache(options)).rejects.toThrow("old");
+    clearSnapshotCache(options.namespace);
+    const fresh = readSnapshotCache(options);
+    first.reject(new Error("old"));
+    await failed;
+    const joined = readSnapshotCache(options);
+    next.resolve(2);
+    expect((await Promise.all([fresh, joined])).map((entry) => entry.payload)).toEqual([2, 2]);
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it("并发读取共享持久化查询，并在读取完成时判断是否过期", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const disk = Promise.withResolvers<PersistedSnapshotRecord<number>>();
+      const read = vi.fn(() => disk.promise);
+      const options = {
+        namespace: "dashboard-insights", key: "period", ttlMs: 10,
+        loader: vi.fn(async () => 2), persistence: { read, write: vi.fn(async () => {}) },
+      };
+      const results = [readSnapshotCache(options), readSnapshotCache(options)];
+      vi.setSystemTime(30);
+      disk.resolve({
+        payload: 1, generatedAt: new Date(0).toISOString(),
+        expiresAt: new Date(10).toISOString(), staleUntil: new Date(20).toISOString(),
+      });
+      expect((await Promise.all(results)).map((entry) => entry.payload)).toEqual([2, 2]);
+      expect(read).toHaveBeenCalledOnce();
+      expect(options.loader).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("强制刷新不等待旧的持久化读取，迟到的记录不会替换新值", async () => {
+    const disk = Promise.withResolvers<PersistedSnapshotRecord<number>>();
+    const options = {
+      namespace: "accounts-snapshot", key: "accounts", ttlMs: 60_000,
+      loader: vi.fn(async () => 2),
+      persistence: { read: () => disk.promise, write: vi.fn(async () => {}) },
+    };
+    const reading = readSnapshotCache(options);
+    const refreshed = await readSnapshotCache({ ...options, forceRefresh: true });
+    expect(refreshed).toMatchObject({ cacheStatus: "refresh", payload: 2 });
+    const future = new Date(Date.now() + 60_000).toISOString();
+    disk.resolve({ payload: 1, generatedAt: new Date().toISOString(), expiresAt: future, staleUntil: future });
+    expect(await reading).toMatchObject({ cacheStatus: "hit", payload: 2 });
+    expect(options.loader).toHaveBeenCalledOnce();
+  });
+
   it("后台刷新按 namespace 独立限频，日志不包含 key、参数或原始错误", async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -25,12 +25,17 @@ export type SnapshotPersistenceAdapter<T> = {
   write: (record: PersistedSnapshotRecord<T>) => Promise<void>;
 };
 
+type CachedSnapshot<T> = {
+  payload: T;
+  generatedAt: string;
+  expiresAt: number;
+  staleUntil: number;
+};
+
 type SnapshotCacheEntry<T> = {
-  payload?: T;
-  generatedAtMs: number;
-  expiresAtMs: number;
-  staleUntilMs: number;
-  inFlight?: Promise<SnapshotEnvelope<T>>;
+  snapshot?: CachedSnapshot<T>;
+  hydration?: Promise<void>;
+  refresh?: Promise<CachedSnapshot<T>>;
 };
 
 type ReadSnapshotOptions<T> = {
@@ -56,189 +61,97 @@ function reportSnapshotFailure(namespace: string, error: unknown) {
   report(error);
 }
 
-function getSnapshotCacheEntry<T>(cacheKey: string) {
-  const cached = snapshotCache.get(cacheKey) as SnapshotCacheEntry<T> | undefined;
-  if (!cached) return undefined;
-  snapshotCache.delete(cacheKey);
-  snapshotCache.set(cacheKey, cached as SnapshotCacheEntry<unknown>);
-  return cached;
+function entryFor<T>(key: string): SnapshotCacheEntry<T> {
+  const entry = snapshotCache.get(key) as SnapshotCacheEntry<T> | undefined;
+  const current = entry ?? {};
+  if (entry) snapshotCache.delete(key);
+  snapshotCache.set(key, current);
+  if (snapshotCache.size > SNAPSHOT_CACHE_MAX_ENTRIES) {
+    const oldest = snapshotCache.keys().next();
+    if (!oldest.done) snapshotCache.delete(oldest.value);
+  }
+  return current;
 }
 
-function setSnapshotCacheEntry<T>(
-  cacheKey: string,
+async function hydrate<T>(
   entry: SnapshotCacheEntry<T>,
+  namespace: string,
+  persistence: SnapshotPersistenceAdapter<T>,
 ) {
-  snapshotCache.delete(cacheKey);
-  snapshotCache.set(cacheKey, entry as SnapshotCacheEntry<unknown>);
-
-  while (snapshotCache.size > SNAPSHOT_CACHE_MAX_ENTRIES) {
-    const oldestKey = snapshotCache.keys().next().value;
-    if (!oldestKey) break;
-    snapshotCache.delete(oldestKey);
+  try {
+    const record = await persistence.read();
+    // 强制刷新不等磁盘读取，旧记录不可覆盖已经开始的刷新。
+    if (!record || entry.snapshot || entry.refresh) return;
+    entry.snapshot = {
+      payload: record.payload,
+      generatedAt: record.generatedAt,
+      expiresAt: Date.parse(record.expiresAt),
+      staleUntil: Date.parse(record.staleUntil),
+    };
+  } catch (error) {
+    reportSnapshotFailure(namespace, error);
   }
 }
 
-function buildCacheKey(namespace: string, key: string) {
-  return `${namespace}:${key}`;
-}
-
-async function loadAndStoreSnapshot<T>(
-  cacheKey: string,
-  { namespace, loader, ttlMs, persistence }: ReadSnapshotOptions<T>,
-  staleMs: number,
-) {
+async function refresh<T>(
+  key: string,
+  entry: SnapshotCacheEntry<T>,
+  { loader, ttlMs, staleMs, namespace, persistence }: ReadSnapshotOptions<T>,
+): Promise<CachedSnapshot<T>> {
   const payload = await loader();
-  const nowMs = Date.now();
-  const persistedRecord: PersistedSnapshotRecord<T> = {
+  const now = Date.now();
+  const expiresAt = now + Math.max(1, ttlMs);
+  const snapshot = {
     payload,
-    generatedAt: new Date(nowMs).toISOString(),
-    expiresAt: new Date(nowMs + Math.max(1, ttlMs)).toISOString(),
-    staleUntil: new Date(
-      nowMs + Math.max(Math.max(1, ttlMs), staleMs),
-    ).toISOString(),
+    generatedAt: new Date(now).toISOString(),
+    expiresAt,
+    staleUntil: Math.max(expiresAt, now + (staleMs ?? ttlMs * 6)),
   };
-  const envelope: SnapshotEnvelope<T> = {
-    payload,
-    generatedAt: persistedRecord.generatedAt,
-    cacheStatus: "miss",
-  };
-  setSnapshotCacheEntry(cacheKey, {
-    payload,
-    generatedAtMs: nowMs,
-    expiresAtMs: nowMs + Math.max(1, ttlMs),
-    staleUntilMs: nowMs + Math.max(Math.max(1, ttlMs), staleMs),
-  });
+
+  // 清空或淘汰后，同名键已经属于另一批读取。旧结果只交给原调用方。
+  if (snapshotCache.get(key) !== entry) return snapshot;
+  entry.snapshot = snapshot;
   if (persistence) {
     try {
-      await persistence.write(persistedRecord);
+      await persistence.write({
+        payload, generatedAt: snapshot.generatedAt,
+        expiresAt: new Date(expiresAt).toISOString(),
+        staleUntil: new Date(snapshot.staleUntil).toISOString(),
+      });
     } catch (error) {
       reportSnapshotFailure(namespace, error);
     }
   }
-  return envelope;
+  return snapshot;
 }
 
-function parseSnapshotTimestamp(raw: string): number {
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
+function envelope<T>({ payload, generatedAt }: CachedSnapshot<T>, cacheStatus: SnapshotCacheStatus): SnapshotEnvelope<T> {
+  return { payload, generatedAt, cacheStatus };
 }
 
-function buildCacheEntryFromPersistedSnapshot<T>(
-  record: PersistedSnapshotRecord<T>,
-): SnapshotCacheEntry<T> {
-  return {
-    payload: record.payload,
-    generatedAtMs: parseSnapshotTimestamp(record.generatedAt),
-    expiresAtMs: parseSnapshotTimestamp(record.expiresAt),
-    staleUntilMs: parseSnapshotTimestamp(record.staleUntil),
-  };
-}
-
-export async function readSnapshotCache<T>(
-  options: ReadSnapshotOptions<T>,
-): Promise<SnapshotEnvelope<T>> {
-  const staleMs = Math.max(options.ttlMs, options.staleMs ?? options.ttlMs * 6);
-  const cacheKey = buildCacheKey(options.namespace, options.key);
-  const nowMs = Date.now();
-  let cached = getSnapshotCacheEntry<T>(cacheKey);
-
-  if (!cached && !options.forceRefresh && options.persistence) {
-    try {
-      const persisted = await options.persistence.read();
-      const shared = getSnapshotCacheEntry<T>(cacheKey);
-      if (shared) {
-        cached = shared;
-      } else if (persisted) {
-        cached = buildCacheEntryFromPersistedSnapshot(persisted);
-        setSnapshotCacheEntry(cacheKey, cached);
-      }
-    } catch (error) {
-      reportSnapshotFailure(options.namespace, error);
-    }
+export async function readSnapshotCache<T>(options: ReadSnapshotOptions<T>): Promise<SnapshotEnvelope<T>> {
+  const { namespace, forceRefresh, persistence } = options;
+  const key = `${namespace}:${options.key}`;
+  const entry = entryFor<T>(key);
+  if (!forceRefresh && !entry.snapshot && !entry.refresh && persistence) {
+    entry.hydration ??= hydrate(entry, namespace, persistence).finally(() => {
+      delete entry.hydration;
+    });
+    await entry.hydration;
   }
 
-  cached = getSnapshotCacheEntry<T>(cacheKey) ?? cached;
-
-  if (
-    !options.forceRefresh &&
-    cached?.payload !== undefined &&
-    cached.expiresAtMs > nowMs
-  ) {
-    return {
-      payload: cached.payload,
-      generatedAt: new Date(cached.generatedAtMs).toISOString(),
-      cacheStatus: "hit",
-    };
+  const cached = entry.snapshot;
+  const now = Date.now();
+  if (!forceRefresh && cached && cached.expiresAt > now) return envelope(cached, "hit");
+  const stale = !forceRefresh && cached && cached.staleUntil > now;
+  if (!entry.refresh) {
+    entry.refresh = refresh(key, entry, options).finally(() => {
+      delete entry.refresh;
+    });
+    if (stale) void entry.refresh.catch((error) => reportSnapshotFailure(namespace, error));
   }
-
-  if (
-    !options.forceRefresh &&
-    cached?.payload !== undefined &&
-    cached.staleUntilMs > nowMs
-  ) {
-    if (!cached.inFlight) {
-      cached.inFlight = loadAndStoreSnapshot(cacheKey, options, staleMs).finally(() => {
-        const next = snapshotCache.get(cacheKey) as SnapshotCacheEntry<T> | undefined;
-        if (next) delete next.inFlight;
-      });
-      void cached.inFlight.catch((error) => reportSnapshotFailure(options.namespace, error));
-      setSnapshotCacheEntry(cacheKey, cached);
-    }
-
-    return {
-      payload: cached.payload,
-      generatedAt: new Date(cached.generatedAtMs).toISOString(),
-      cacheStatus: "stale",
-    };
-  }
-
-  const shared = getSnapshotCacheEntry<T>(cacheKey);
-  if (shared?.inFlight) {
-    const result = await shared.inFlight;
-    return {
-      ...result,
-      cacheStatus:
-        options.forceRefresh || shared.payload !== undefined
-          ? "refresh"
-          : result.cacheStatus,
-    };
-  }
-
-  if (cached?.inFlight) {
-    const result = await cached.inFlight;
-    return {
-      ...result,
-      cacheStatus:
-        options.forceRefresh || cached.payload !== undefined
-          ? "refresh"
-          : result.cacheStatus,
-    };
-  }
-
-  const inFlight = loadAndStoreSnapshot(cacheKey, options, staleMs).finally(() => {
-    const next = snapshotCache.get(cacheKey) as
-      | SnapshotCacheEntry<T>
-      | undefined;
-    if (next) delete next.inFlight;
-  });
-
-  setSnapshotCacheEntry(cacheKey, {
-    payload: cached ? cached.payload : undefined,
-    generatedAtMs: cached?.generatedAtMs ?? 0,
-    expiresAtMs: cached?.expiresAtMs ?? 0,
-    staleUntilMs: cached?.staleUntilMs ?? 0,
-    inFlight,
-  });
-
-  const result = await inFlight;
-  return {
-    ...result,
-    cacheStatus: options.forceRefresh
-      ? "refresh"
-      : cached?.payload !== undefined
-        ? "refresh"
-        : "miss",
-  };
+  if (stale) return envelope(cached, "stale");
+  return envelope(await entry.refresh, forceRefresh || cached ? "refresh" : "miss");
 }
 
 export function clearSnapshotCache(namespace?: string) {
