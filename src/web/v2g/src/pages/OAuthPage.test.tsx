@@ -499,12 +499,12 @@ describe('删除订阅账号', () => {
     expect(screen.getByRole('alert').textContent).toContain('请求过于频繁');
   });
 
-  const syncFailure = () => reply(500, { code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: '连接已删除，路由重建失败，请单独重建路由' });
+  const syncFailure = () => reply(500, { code: 'OAUTH_DELETED_ROUTE_REBUILD_FAILED', message: '路由重建失败' });
   it.each([
     [1, '断线', '未能确认操作结果'],
     [2, '断线', '未能确认操作结果'],
     [1, '已不存在', '提供方、连接或会话不存在或已过期'],
-    [2, '重建失败', '连接已删除，路由重建失败'],
+    [2, '重建失败', '请在「路由调度」核对合并路由'],
   ] as const)('第 %i 项%s，重新核对列表，只保留未提交项', async (lost, failure, reason) => {
     accounts.push(subscription(3, '第三个'));
     connections.push(connection(3));
@@ -529,16 +529,20 @@ describe('删除订阅账号', () => {
     expect(sent()).toEqual([1, 2, 3]);
   });
 
-  it('卡片单删已经提交但路由重建失败时，刷新列表并说明只需重建路由', async () => {
+  it.each([
+    ['zh', '更多操作 第一个', '删除', '删除连接', /连接已删除，路由重建失败.*核对合并路由.*确认不再需要的来源.*刷新模型并重新生成/],
+    ['en', 'More actions for 第一个', 'Delete', 'Delete connection', /Connection deleted.*Route rebuild failed.*check merged routes.*sources you no longer need.*Refresh models and regenerate/],
+  ] as const)('卡片单删已提交但重建失败时，刷新列表并提示核对来源后再重建（%s）', async (language, menu, item, confirm, hint) => {
+    localStorage.setItem('app_language', language);
     server.on({ [endpoint]: () => {
       remove(1);
       return syncFailure();
     } });
     open();
-    await wall();
-    await chooseFromMenu('第一个', '删除');
-    await confirmWith('删除连接');
-    expect((await screen.findByRole('alert')).textContent).toContain('连接已删除，路由重建失败');
+    fireEvent.click(await screen.findByRole('button', { name: menu }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: item }));
+    await confirmWith(confirm);
+    expect((await screen.findByRole('alert')).textContent).toMatch(hint);
     await waitFor(() => expect(screen.queryByRole('button', { name: /^第一个/ })).toBeNull());
     expect(sent()).toEqual([1]);
     expect(server.writes()).toHaveLength(1);
