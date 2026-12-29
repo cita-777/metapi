@@ -89,7 +89,7 @@ async function lockChannelOwners(tx: RouteTx, accountIds: number[], requestedTok
 export async function createRouteChannels(routeId: number, candidates: readonly ChannelCreate[]) {
   batchIdSchema.parse(routeId);
   const { ids, requests } = distinctBatchItems(candidates);
-  const channels: Partial<Record<number, Pick<ChannelRow, 'id' | 'tokenId'>>> = {};
+  const channels: Record<string, Pick<ChannelRow, 'id' | 'tokenId'>> = {};
   const saved = await commitRouteWrites(ids, async (tx) => {
     const route = (await lockRoutes(tx, [routeId])).get(routeId);
     if (!route || route.routeMode === 'explicit_group') {

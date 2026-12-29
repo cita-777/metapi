@@ -41,6 +41,7 @@ for (const [dialect, url] of [
     let channels: typeof import('./routeChannelWriteService.js');
     let router: typeof import('./tokenRouter.js');
     let sync: typeof import('./patternRouteChannelSyncService.js');
+    let app: Awaited<ReturnType<typeof createRouteApp>>;
 
     beforeAll(async () => {
       const database = await migrateTestDb();
@@ -50,6 +51,7 @@ for (const [dialect, url] of [
       channels = await import('./routeChannelWriteService.js');
       router = await import('./tokenRouter.js');
       sync = await import('./patternRouteChannelSyncService.js');
+      app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
     });
 
     beforeEach(async () => {
@@ -205,9 +207,12 @@ for (const [dialect, url] of [
         for (const model of ['model-a', 'wildcard', 'group']) selected.push(await engine.selectChannel(model));
         throw new Error('sensitive driver message');
       });
-      const { result, retryRouteIds } = kind === 'route'
-        ? await routes.setRoutesEnabled([10], false)
-        : await channels.updateRouteChannel(101, { enabled: false });
+      const response = await app.inject(kind === 'route'
+        ? { method: 'POST', url: '/api/trpc/routes.setEnabled', payload: { ids: [10], enabled: false } }
+        : { method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id: 101, enabled: false }] } });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain('sensitive driver message');
+      const { result, retryRouteIds } = response.json().result.data;
       expect(selected).toEqual([null, null, null]);
       expect(result.items).toEqual([{
         id: kind === 'route' ? 10 : 101, write: 'updated', sync: 'failed', syncReason: 'channelSyncFailed',
@@ -216,7 +221,9 @@ for (const [dialect, url] of [
       expect(kind === 'route' ? await readRoute(10) : await readChannel(101)).toMatchObject({ enabled: false });
       for (const id of [10, 20, 30]) expect(await readRoute(id)).toMatchObject(cleared);
       expect(primaryWrites).toBe(1);
-      const retry: BatchResult = await routes.retryRouteChannelSync(retryRouteIds);
+      const recovery = await app.inject({ method: 'POST', url: '/api/trpc/routes.retrySync', payload: { ids: retryRouteIds } });
+      expect(recovery.statusCode).toBe(200);
+      const retry: BatchResult = recovery.json().result.data;
       expect(retry.items).toEqual([{ id: 20, write: 'unchanged', sync: 'succeeded' }]);
       expect(retry.summary.updated).toBe(0);
       expect(primaryWrites).toBe(1);
@@ -528,12 +535,8 @@ for (const [dialect, url] of [
     });
 
     describe('automatic exact channels and management readback', () => {
-      let app: Awaited<ReturnType<typeof createRouteApp>>;
       let routeId: number;
       let originalId: number;
-      beforeAll(async () => {
-        app = await createRouteApp((await import('../routes/api/tokens.js')).tokensRoutes);
-      });
       beforeEach(async () => {
         await seedOwner();
         await seedToken(21, 'model-a');
@@ -545,16 +548,16 @@ for (const [dialect, url] of [
         originalId = original.id;
       });
       const readback = async () => {
-        const response = await app.inject({ method: 'GET', url: '/api/routes/' + routeId + '/channels?view=management' });
+        const response = await app.inject({ method: 'GET', url: '/api/trpc/routes.channels?input=' + routeId });
         expect(response.statusCode).toBe(200);
-        return response.json<{ id: number; tokenId: number; sourceModel: string }[]>();
+        return response.json<{ result: { data: { id: number; tokenId: number; sourceModel: string }[] } }>().result.data;
       };
 
-      it.each(['legacy', 'domain'])('excludes the old automatic channel on %s exact rename', async (entry) => {
+      it.each(['rpc', 'domain'])('excludes the old automatic channel on %s exact rename', async (entry) => {
         const engine = new router.TokenRouter();
         expect((await engine.selectChannel('model-a'))?.channel.tokenId).toBe(21);
-        if (entry === 'legacy') {
-          const response = await app.inject({ method: 'PUT', url: '/api/routes/' + routeId, payload: { modelPattern: 'model-b' } });
+        if (entry === 'rpc') {
+          const response = await app.inject({ method: 'POST', url: '/api/trpc/routes.update', payload: { id: routeId, modelPattern: 'model-b' } });
           expect(response.statusCode).toBe(200);
         } else {
           expect((await routes.updateRoute(routeId, { modelPattern: 'model-b' })).result.items[0].write).toBe('updated');
@@ -597,12 +600,15 @@ for (const [dialect, url] of [
         const id = wildcard.result.items[0].id;
         const [copy] = await routeChannels(id);
         await routes.setRoutesEnabled([id], false);
-        const url = kind === 'channel' ? '/api/channels/' + originalId : '/api/routes/' + routeId;
-        const response = await app.inject({ method: 'PUT', url, payload: { enabled: false } });
+        const response = await app.inject(kind === 'channel'
+          ? { method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id: originalId, enabled: false }] } }
+          : { method: 'POST', url: '/api/trpc/routes.update', payload: { id: routeId, enabled: false } });
         expect(response.statusCode).toBe(200);
         expect(await readRoute(routeId)).toMatchObject({ enabled: kind === 'channel' });
         expect(await readChannel(originalId)).toMatchObject({ enabled: kind !== 'channel' });
-        expect(await routeChannels(id)).toMatchObject([{ id: copy.id, enabled: true }]);
+        expect(await routeChannels(id)).toEqual([]);
+        // 新入口已经原子撤下副本，再模拟升级前旧入口遗留的副本。
+        await db.insert(s.routeChannels).values(copy).run();
         vi.spyOn(sync, 'rebuildAutomaticRouteChannelsByModelPattern').mockRejectedValueOnce(new Error('sync failure'));
         const saved = kind === 'single'
           ? await routes.updateRoute(id, { enabled: true })

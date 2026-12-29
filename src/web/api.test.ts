@@ -212,26 +212,18 @@ describe('api proxy test timeout handling', () => {
     ]);
   });
 
-  it('requests the legacy route, token and settings contracts by default and uses explicit management views for V2', async () => {
+  it('requests the legacy token and settings contracts by default and uses explicit management views for V2', async () => {
     const fetchMock = vi.fn((_url: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));
     vi.stubGlobal('fetch', fetchMock);
     const token = { accountId: 3, name: 'primary', token: 'test-token' };
     const settings = { workspaceName: 'Office' };
 
-    await api.getRoutes();
-    await api.getManagementRoutes();
-    await api.getRouteChannels(7);
-    await api.getManagementRouteChannels(7);
     await api.addAccountToken(token);
     await api.addManagementAccountToken(token);
     await api.updateRuntimeSettings(settings);
     await api.updateOperationsSettings(settings);
 
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body])).toEqual([
-      ['/api/routes', 'GET', undefined],
-      ['/api/routes?view=management', 'GET', undefined],
-      ['/api/routes/7/channels', 'GET', undefined],
-      ['/api/routes/7/channels?view=management', 'GET', undefined],
       ['/api/account-tokens', 'POST', JSON.stringify(token)],
       ['/api/account-tokens?view=management', 'POST', JSON.stringify(token)],
       ['/api/settings/runtime', 'PUT', JSON.stringify(settings)],
@@ -596,19 +588,20 @@ describe('api proxy test timeout handling', () => {
     await api.getAccounts({ includeOauth: true }, options);
     await api.getDashboardSnapshot(undefined, options);
     await api.probeSiteNow(7, { scope: 'all' }, options);
-    await api.rebuildRoutes(false, true, options);
+    fetchMock.mockResolvedValueOnce(Response.json({ result: { data: { taskId: 'rebuild', reused: false } } }));
+    await api.routes.refreshAndRebuild(options);
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/accounts?includeOauth=true',
       '/api/stats/dashboard?view=summary',
       '/api/sites/7/probe-now',
-      '/api/routes/rebuild',
+      '/api/trpc/routes.refreshAndRebuild',
     ]);
     expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual([
       undefined,
       undefined,
       JSON.stringify({ scope: 'all' }),
-      JSON.stringify({ refreshModels: false, wait: true }),
+      JSON.stringify({}),
     ]);
     for (const [, init] of fetchMock.mock.calls) {
       expect(init?.signal).toBeInstanceOf(AbortSignal);

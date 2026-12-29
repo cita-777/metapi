@@ -101,7 +101,7 @@ export function KeyRouting({
   value: KeyRoutingValue;
   onChange: (change: Partial<KeyRoutingValue>) => void;
 }) {
-  const routes = useDomainResource(["routes"], (signal) => api.getRoutesSummary({ signal }));
+  const routes = useDomainResource(["routes"], (signal) => api.routes.choices({ signal }));
   const sites = useSites();
   const accounts = useAccounts();
   const tokens = useTokens();

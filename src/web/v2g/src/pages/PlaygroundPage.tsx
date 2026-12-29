@@ -109,7 +109,7 @@ export default function PlaygroundPage() {
   const resources = useDomainResource(['models', 'routes', 'downstreamKeys'], async (signal) => {
     const [models, routes, keys] = await Promise.all([
       api.getModelsMarketplace({ scope: 'known' }, { signal }),
-      api.getManagementRoutes({ signal }),
+      api.routes.list({ signal }),
       api.getManagementDownstreamKeys({ signal }),
     ]);
     return {

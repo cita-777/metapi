@@ -37,6 +37,15 @@ describe('filterRecentlyFailedCandidates', () => {
     }, nowMs)).toBe(false);
   });
 
+  it('uses the same capped window even for very large historical failure counts', () => {
+    const now = Date.now();
+    for (const age of [1_000, 31 * 24 * 60 * 60 * 1_000]) {
+      const lastFailAt = new Date(now - age).toISOString();
+      expect(isChannelRecentlyFailed({ failCount: Number.MAX_SAFE_INTEGER, lastFailAt }, now))
+        .toBe(isChannelRecentlyFailed({ failCount: 100, lastFailAt }, now));
+    }
+  });
+
   it('prefers healthy channels when at least one healthy channel exists', () => {
     const nowMs = Date.now();
     const candidates: Candidate[] = [

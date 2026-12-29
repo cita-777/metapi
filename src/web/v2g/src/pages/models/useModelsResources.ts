@@ -137,7 +137,7 @@ export function useModelsResources({ view, inspected }: { view: string; inspecte
           { scope: 'known', includePricing: true },
           { signal, timeoutMs: 45_000 },
         ),
-        api.getRoutesSummary({ signal }),
+        api.routes.summary({ signal }),
         readConnections({ signal }),
       ]);
       return { marketplace, routes, connections };

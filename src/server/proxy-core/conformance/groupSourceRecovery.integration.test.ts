@@ -23,7 +23,7 @@ beforeAll(async () => {
     (await import('../../routes/api/sites.js')).sitesRoutes,
     (await import('../../routes/api/accounts.js')).accountsRoutes,
     (await import('../../routes/api/oauth.js')).oauthRoutes,
-    (await import('../../routes/api/tokens.js')).tokensRoutes,
+    (await import('../../trpc/index.js')).registerAdminRpc,
     (await import('../../routes/proxy/router.js')).proxyRoutes,
   );
   base = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -47,10 +47,19 @@ async function request(path: string, body?: object, status = 200, method = body 
   return response.json();
 }
 
-const rebuild = () => request('/api/routes/rebuild', { refreshModels: true, wait: true });
-const rebuildOnly = async () => (await request('/api/routes/rebuild', { refreshModels: false })).rebuild;
+async function routesRpc(name: string, payload?: object) {
+  const response = await request('/api/trpc/routes.' + name, payload);
+  return response.result.data;
+}
+async function rebuild() {
+  const { waitForBackgroundTaskCompletion } = await import('../../services/backgroundTaskService.js');
+  const { taskId } = await routesRpc('refreshAndRebuild', {});
+  expect((await waitForBackgroundTaskCompletion(taskId))?.status).toBe('succeeded');
+}
+const rebuildOnly = () => routesRpc('rebuild', {});
 const embed = (model: string, status: number) => request('/v1/embeddings', { model, input: 'ping' }, status);
 function deleteResource(resource: string, id: number) {
+  if (resource === 'routes') return routesRpc('remove', { id });
   return resource.endsWith('/batch')
     ? request(`/api/${resource}`, { ids: [id], action: 'delete' })
     : request(`/api/${resource}/${id}`, undefined, 200, 'DELETE');
@@ -66,10 +75,10 @@ async function setupSource(manual = false) {
   } else {
     await rebuild();
   }
-  const [source] = await request('/api/routes/lite');
+  const [source] = await routesRpc('choices');
   if (!manual) {
-    await request(`/api/routes/${source.id}`, { displayName: 'source-alias' }, 200, 'PUT');
-    await request('/api/routes', { routeMode: 'explicit_group', displayName: 'group', sourceRouteIds: [source.id] });
+    await routesRpc('update', { id: source.id, displayName: 'source-alias' });
+    await routesRpc('create', { routeMode: 'explicit_group', displayName: 'group', sourceRouteIds: [source.id] });
   }
   return { account, site, source };
 }
@@ -126,7 +135,7 @@ it.each([true, false])('重建期间改为手动的通道保留权重（有其�
   }
   await db.update(schema.accounts).set({ status: 'expired' }).where(eq(schema.accounts.id, account.id)).run();
   const result = await rebuildWithConcurrentChange(async () => {
-    await request(`/api/channels/${channel.id}`, { weight: 37 }, 200, 'PUT');
+    await routesRpc('updateChannels', { updates: [{ id: channel.id, weight: 37 }] });
   });
   expect(result).toMatchObject({ removedChannels: 0, removedRoutes: 0 });
   expect(await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channel.id)).get())
@@ -146,13 +155,13 @@ it.each(['group', 'Qwen/Qwen3-Embedding-8B'])('%s 在 401 后停止派发，更�
   await request(`/api/accounts/${account.id}`, { apiToken: 'replacement-key' }, 200, 'PUT');
   expect((await embed(name, 200)).model).toBe(source.modelPattern);
   expect(requests).toEqual([source.modelPattern, source.modelPattern]);
-  expect(await request('/api/routes/lite')).toContainEqual(expect.objectContaining({ id: source.id, modelPattern: source.modelPattern }));
+  expect(await routesRpc('choices')).toContainEqual(expect.objectContaining({ id: source.id, modelPattern: source.modelPattern }));
 });
 
 it.each(['routes', 'accounts', 'sites', 'accounts/batch', 'sites/batch'])('主动删除 %s 只清理对应的群组来源', async (resource) => {
   const { account, site, source } = await setupSource();
-  const other = await request('/api/routes', { modelPattern: 'other' });
-  await request('/api/routes', { routeMode: 'explicit_group', displayName: 'other-group', sourceRouteIds: [other.id] });
+  const other = await routesRpc('create', { modelPattern: 'other' });
+  await routesRpc('create', { routeMode: 'explicit_group', displayName: 'other-group', sourceRouteIds: [other.result.items[0].id] });
   const id = resource === 'routes' ? source.id : resource.startsWith('accounts') ? account.id : site.id;
   if (resource.endsWith('/batch')) {
     expired = true;
@@ -160,11 +169,11 @@ it.each(['routes', 'accounts', 'sites', 'accounts/batch', 'sites/batch'])('主�
     await rebuild();
   }
   await deleteResource(resource, id);
-  const routes = await request('/api/routes/lite');
+  const routes = await routesRpc('summary');
   expect(routes).toHaveLength(3);
   expect(routes).toEqual(expect.arrayContaining([
     expect.objectContaining({ displayName: 'group', sourceRouteIds: [] }),
-    expect.objectContaining({ displayName: 'other-group', sourceRouteIds: [other.id] }),
+    expect.objectContaining({ displayName: 'other-group', sourceRouteIds: [other.result.items[0].id] }),
   ]));
 });
 
@@ -184,15 +193,15 @@ it.each(['accounts', 'accounts/batch', 'sites', 'sites/batch', 'oauth/connection
     siteId: otherSite.id, status: 'expired', accessToken: '', apiToken: 'mock-other',
   }).returning().get();
   await db.insert(schema.modelAvailability).values({ accountId: other.id, modelName: source.modelPattern, available: true }).run();
-  const routeIds = (await request('/api/routes/lite')).map((route: { id: number }) => route.id);
+  const routeIds = (await routesRpc('choices')).map((route: { id: number }) => route.id);
   expect(routeIds).toHaveLength(2);
-  await request('/api/routes/decision/route-wide/batch', { routeIds, persistSnapshots: true });
-  for (const route of await request('/api/routes/summary')) {
+  await routesRpc('decisions', { routeIds, persistSnapshots: true });
+  for (const route of await routesRpc('summary')) {
     expect(route.decisionSnapshot?.selectedAccountId).toBe(account.id);
   }
 
   await deleteResource(resource, resource.startsWith('sites') ? site.id : account.id);
-  const summary = await request('/api/routes/summary');
+  const summary = await routesRpc('summary');
   expect(summary).toHaveLength(2);
   for (const route of summary) {
     expect(route).toMatchObject({ channelCount: 0, decisionSnapshot: null, decisionRefreshedAt: null });

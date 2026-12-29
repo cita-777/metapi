@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rebuilt } from '@/testing/routeRpc';
 import { subscribedId, taskReply, taskStream } from '../../../../test-utils/taskEvents';
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -509,9 +510,9 @@ describe('编辑站点', () => {
       'GET /api/sites/:id/available-models': { siteId: 3, models: ['model-old'] },
       'PUT /api/sites/:id': { success: true, id: 3 },
       'PUT /api/sites/:id/disabled-models': { siteId: 3, models: [] },
-      'POST /api/routes/rebuild': () => {
+      'POST /api/trpc/routes.rebuild': () => {
         rebuilds += 1;
-        return rebuilds === 1 ? reply(500, { message: '数据库忙' }) : { success: true };
+        return rebuilds === 1 ? reply(500, { message: '数据库忙' }) : rebuilt;
       },
     });
     const closed = vi.fn();

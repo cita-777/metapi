@@ -30,7 +30,7 @@ import { flipPicked } from '@/components/shared/useSwitches';
 import type { ApiRequestOptions } from '../../../api';
 import { formatCompactNumber, formatInteger } from '../../../domain/displayFormat';
 import { ResourceFeedback } from './management/ResourceFeedback';
-import { api, commandResult, useResourceAction } from './management/resourceQueries';
+import { api, useResourceAction } from './management/resourceQueries';
 import { SplitBar } from './routes/SplitBar';
 import { RoutePanel, type RouteSummary } from './routes/RoutePanel';
 import {
@@ -52,7 +52,8 @@ import {
   type Standing,
   type Strategy,
 } from './routes/routePresentation';
-import { useRoutesResources } from './routes/useRoutesResources';
+import { BATCH_ID_LIMIT } from '../../../../shared/batchWrite.js';
+import { confirmRouteWrite, useRoutesResources } from './routes/useRoutesResources';
 import { RouteAvatar } from './routes/RouteAvatar';
 import { useRouteHints } from './routes/useRouteHints';
 import { endpointLabel } from './models/modelAccess';
@@ -145,6 +146,8 @@ export function RoutesPage() {
   const { resource, routes, accounts, connById, readConnById, modelById, routeSwitches, defaults } = resources;
   const { missingTokens, endpointsByModel } = useRouteHints(Boolean(resource.data));
   const action = useResourceAction({ floating: true });
+  const [batchStop, setBatchStop] = useState<AbortController>();
+  useEffect(() => () => batchStop?.abort(), [batchStop]);
   const maintenance = useOperationsAction({ floating: true });
 
   // 草稿只在打开新建或换了预填的模型时生成一次，编辑到一半重新读取数据也不会丢。
@@ -279,7 +282,7 @@ export function RoutesPage() {
   /** 服务器只能一条一条做的操作。没做成的写明是哪一条、为什么，并继续选着。 */
   const each = async (
     picked: readonly RouteItem[],
-    job: (id: number, options: ApiRequestOptions) => Promise<unknown>,
+    job: (row: RouteItem, options: ApiRequestOptions) => Promise<unknown>,
     message: string,
     drop?: (ids: readonly string[]) => void,
   ) => {
@@ -288,31 +291,34 @@ export function RoutesPage() {
         inTurn(async () => {
           const kept = new Set<string>();
           const failedItems: { name: string; message: string }[] = [];
-          for (const [index, { id, name, modelId }] of picked.entries()) {
+          for (const [index, row] of picked.entries()) {
             if (picked.length > 5) say(`正在处理 ${index + 1} / ${picked.length} 条路由`);
             try {
-              commandResult(await job(Number(id), options));
+              await job(row, options);
             } catch (error) {
-              if (picked.length === 1 || options.signal?.aborted) throw error;
-              kept.add(id);
-              failedItems.push({ name: name || modelId, message: error instanceof Error ? error.message : '操作失败' });
+              if (options.signal?.aborted) throw error;
+              kept.add(row.id);
+              failedItems.push({ name: row.name || row.modelId, message: error instanceof Error ? error.message : '操作失败' });
             }
           }
           return { success: true, kept, failedItems };
         }),
       ['routes', 'models'],
       message,
+      { single: picked.length === 1 },
     );
     if (result) drop?.(picked.filter(({ id }) => !result.kept.has(id)).map(({ id }) => id));
   };
   const clearCooldown = (picked: readonly RouteItem[], drop?: (ids: readonly string[]) => void) =>
-    void each(picked, api.clearRouteCooldown, '冷却已清除', drop);
+    void each(picked, (row, options) => api.routes.clearCooldown(Number(row.id), options), '冷却已清除', drop);
   const remove = (picked: readonly RouteItem[], drop?: (ids: readonly string[]) => void) =>
-    void each(picked, api.deleteRoute, '路由已删除', drop);
+    void each(picked, async ({ id, updatedAt: expectedUpdatedAt }, options) => {
+      confirmRouteWrite(await api.routes.remove({ id: Number(id), expectedUpdatedAt }, options), resources.sync.remember);
+    }, '路由已删除', drop);
   /** 复制后接着打开新的一条，多半是要改它。 */
   const copy = async ({ id }: RouteItem) => {
     const copied = await action.run(
-      (options) => inTurn(() => api.copyRoute(Number(id), options)),
+      (options) => inTurn(() => api.routes.copy(Number(id), options)),
       ['routes', 'models'],
       '路由已复制',
     );
@@ -371,8 +377,18 @@ export function RoutesPage() {
   ];
   const batch = (ids: string[], drop: (ids: readonly string[]) => void) => {
     const picked = routes.filter(({ id }) => ids.includes(id));
-    const setEnabled = (on: boolean) =>
-      void flipPicked(routeSwitches, picked, on, (count) => `${count} 条路由`, drop);
+    const setEnabled = async (on: boolean) => {
+      const stop = picked.length > BATCH_ID_LIMIT ? new AbortController() : undefined;
+      if (stop) setBatchStop(stop);
+      try {
+        await flipPicked(routeSwitches, picked, on, count => `${count} 条路由`, drop, stop?.signal);
+      } finally {
+        if (stop) setBatchStop(undefined);
+      }
+    };
+    if (batchStop) return (
+      <Button size="xs" variant="ghost" onClick={() => batchStop.abort()}>取消后续批次</Button>
+    );
     return (
       <>
         <Button size="xs" variant="ghost" onClick={() => setEnabled(true)}>
@@ -394,7 +410,9 @@ export function RoutesPage() {
                 onSelect={() =>
                   void each(
                     picked,
-                    (id, options) => api.updateRoute(id, { routingStrategy: key }, options),
+                    async ({ id, updatedAt: expectedUpdatedAt }, options) => {
+                      confirmRouteWrite(await api.routes.update({ id: Number(id), routingStrategy: key, expectedUpdatedAt }, options), resources.sync.remember);
+                    },
                     `调度方式已改为${STRATEGIES[key].label}`,
                     drop,
                   )
@@ -453,6 +471,20 @@ export function RoutesPage() {
           )
         }
       />
+      {resources.sync.pending.length > 0 && (
+        <div role="alert" className="cb-pane flex flex-wrap items-center gap-2 p-3 text-sm">
+          <span className="max-h-32 min-w-0 flex-1 overflow-y-auto break-words">
+            <span>{resources.sync.error || '已保存更改，以下路由的通道尚未同步'}</span>
+            <span translate="no" className="ml-1">
+              {resources.sync.pending.map(id => {
+                const route = routes.find(item => item.id === String(id));
+                return route ? `#${id} ${route.name || route.modelId}` : `#${id}`;
+              }).join('、')}
+            </span>
+          </span>
+          <Button size="sm" disabled={resources.sync.busy} onClick={() => void resources.sync.retry()}>重试同步</Button>
+        </div>
+      )}
       <ResourceFeedback error={resource.error} retry={() => void resource.reload()} />
       {!modelFilter && <RoutePanel rows={panelRows} onOpen={openEditor} />}
       <Ledger

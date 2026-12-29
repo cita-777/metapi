@@ -10,7 +10,7 @@ import type {
   RoutingPreset,
   RoutingStrategy,
   RoutingWeights,
-} from '../shared/routingManagement.js';
+} from '../../shared/routingManagement.js';
 
 const routingConfigSchema = z
   .object({

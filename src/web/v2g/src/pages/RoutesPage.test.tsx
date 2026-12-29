@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rpc, receipt, updated, saved as routeSaved, savedChannels, rebuilt } from '@/testing/routeRpc';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagedRoute, ManagedRouteChannel, RouteDraftPreview } from '../../../../shared/routingManagement';
@@ -9,7 +10,7 @@ import { taskReply } from '../../../test-utils/taskEvents';
 import { deferred } from '../../../test-utils/deferred';
 import { chooseFromMenu, chooseOption, confirmWith, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, channel, route, site } from '@/testing/records';
-import { routeDecision } from '@/demo/routing';
+import { routeDecision } from '@/demo/fixtures/routeDecisions';
 import { marketplace, marketplaceAccount, marketplaceModel } from './models/marketplaceModel.fixture';
 import './routes/RouteInspector';
 import RoutesPage from './RoutesPage';
@@ -41,9 +42,9 @@ function previewOf({ route: draft, model, iterations }: RouteDraftPreview, route
         });
   const decision = decisionOf({ modelPattern: model, routingStrategy: draft.routingStrategy ?? 'weighted', channels }, candidates);
   const counts = Object.fromEntries(
-    decision.candidates.map(({ channelId, probability }) => [channelIds[channelId] ?? channelId, (probability / 100) * iterations]),
+    decision.candidates.map(({ channelId, probability }) => [channelIds[channelId] ?? channelId, Math.round((probability / 100) * iterations)]),
   );
-  return { success: true, snapshotAt: '2026-01-01T00:00:00Z', iterations, counts, decision, channelIds };
+  return rpc({ snapshotAt: '2026-01-01T00:00:00Z', iterations, counts, decision, channelIds });
 }
 
 /** 准备页面打开时读取的接口。candidates 按通道编号写服务端的判断。 */
@@ -52,18 +53,17 @@ function serve(
   { models = [], candidates = {} }: { models?: MarketplaceModel[]; candidates?: Record<number, Candidate> } = {},
 ) {
   server.on({
-    'GET /api/routes': routes,
+    'GET /api/trpc/routes.list': rpc(routes),
     'GET /api/trpc/routes.defaults': { result: { data: { preset: 'balanced' } } },
     'GET /api/accounts': { accounts: [] },
     'GET /api/models/marketplace': marketplace(models),
     'GET /api/models/token-candidates': { models: {}, modelsWithoutToken: {}, modelsMissingTokenGroups: {}, endpointTypesByModel: {} },
-    'POST /api/routes/decision/route-wide/batch': {
-      success: true,
+    'POST /api/trpc/routes.decisions': rpc({
       decisions: Object.fromEntries(routes.map((item) => [item.id, decisionOf(item, candidates)])),
-    },
-    'POST /api/routes/preview': ({ body }: { body: RouteDraftPreview }) => previewOf(body, routes, candidates),
-    'GET /api/routes/:id/channels': ({ params }: { params: { id: string } }) =>
-      routes.find((item) => item.id === Number(params.id))?.channels ?? [],
+    }),
+    'POST /api/trpc/routes.preview': ({ body }: { body: RouteDraftPreview }) => previewOf(body, routes, candidates),
+    'GET /api/trpc/routes.channels': ({ query }: { query: URLSearchParams }) =>
+      rpc(routes.find(item => item.id === Number(query.get('input')))?.channels ?? []),
   });
 }
 
@@ -71,7 +71,7 @@ const channels = (routeId: number, ...values: Partial<ManagedRouteChannel>[]) =>
   values.map((value) => channel({ routeId, ...value }));
 
 /** 修改类的请求。计算占比也用 POST，不算在内。 */
-const changes = () => server.writes().filter((item) => !/\/decision\/route-wide\/|\/routes\/preview$/.test(item));
+const changes = () => server.writes().filter((item) => !/routes\.(decisions|preview|matchModels)$/.test(item));
 
 const rowNames = () =>
   screen
@@ -199,11 +199,11 @@ describe('路由列表', () => {
 
   it('读取失败时说明原因，可以重试', async () => {
     serve(routes);
-    server.on({ 'GET /api/routes': reply(500, { message: '数据库暂时不可用' }) });
+    server.on({ 'GET /api/trpc/routes.list': reply(500, { message: '数据库暂时不可用' }) });
     renderPage(<RoutesPage />);
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('数据库暂时不可用');
-    server.on({ 'GET /api/routes': routes });
+    server.on({ 'GET /api/trpc/routes.list': rpc(routes) });
     fireEvent.click(within(alert).getByRole('button', { name: '重试' }));
     await list(5);
   });
@@ -214,18 +214,18 @@ describe('路由操作', () => {
 
   it('一拨就显示结果；没有停用时弹回来，原因写在这一行，可以重试', async () => {
     serve([one]);
-    server.on({ 'PUT /api/routes/:id': reply(500, { message: '数据库正忙' }) });
+    server.on({ 'POST /api/trpc/routes.setEnabled': reply(500, { message: '数据库正忙' }) });
     renderPage(<RoutesPage />);
     await list(1);
     fireEvent.click(power('model-a'));
     expect(isOn('model-a')).toBe(false);
     expect((await screen.findByRole('alert')).textContent).toContain('没有停用：数据库正忙');
     expect(isOn('model-a')).toBe(true);
-    server.on({ 'PUT /api/routes/:id': {} });
+    server.on({ 'POST /api/trpc/routes.setEnabled': rpc(receipt([updated(7)])) });
     press('重试');
     expect(isOn('model-a')).toBe(false);
     await waitFor(() =>
-      expect(server.requests('PUT /api/routes/:id').map(({ body }) => body)).toEqual([{ enabled: false }, { enabled: false }]),
+      expect(server.requests('POST /api/trpc/routes.setEnabled').map(({ body }) => body)).toEqual([{ ids: [7], enabled: false }, { ids: [7], enabled: false }]),
     );
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -235,7 +235,7 @@ describe('路由操作', () => {
       route({ id, modelPattern: `model-${id}`, enabled: id !== 8, channels: channels(id, { id }) }),
     );
     serve(routes);
-    server.on({ 'PUT /api/routes/:id': () => (routes[5] = { ...routes[5]!, enabled: true }) });
+    server.on({ 'POST /api/trpc/routes.setEnabled': () => { routes[5] = { ...routes[5]!, enabled: true }; return rpc(receipt([updated(8)])); } });
     renderPage(<RoutesPage />, { path: '/routes?view=disabled' });
     await list(1);
     const segment = (name: RegExp) =>
@@ -243,7 +243,7 @@ describe('路由操作', () => {
     const disabled = segment(/已停用/);
     fireEvent.click(power('model-8'));
     expect(isOn('model-8')).toBe(true);
-    await waitFor(() => expect(server.requests('GET /api/routes').length).toBeGreaterThan(1));
+    await waitFor(() => expect(server.requests('GET /api/trpc/routes.list').length).toBeGreaterThan(1));
     expect(rowNames()).toEqual(['model-8']);
     expect(disabled.textContent).toContain('0');
     fireEvent.click(segment(/全部/));
@@ -256,10 +256,10 @@ describe('路由操作', () => {
     const routes = [one, route({ id: 8, modelPattern: 'model-b' }), route({ id: 9, modelPattern: 'model-c', enabled: false })];
     serve(routes);
     server.on({
-      'POST /api/routes/batch': ({ body }: { body: { ids: number[]; action: string } }) => {
+      'POST /api/trpc/routes.setEnabled': ({ body }: { body: { ids: number[]; enabled: boolean } }) => {
         for (const [index, item] of routes.entries())
-          if (body.ids.includes(item.id)) routes[index] = { ...item, enabled: body.action === 'enable' };
-        return { success: true, updatedCount: body.ids.length };
+          if (body.ids.includes(item.id)) routes[index] = { ...item, enabled: body.enabled };
+        return rpc(receipt(body.ids.map(updated)));
       },
     });
     renderPage(<RoutesPage />);
@@ -271,26 +271,60 @@ describe('路由操作', () => {
     expect(shown()).toEqual([false, false, false]);
     expect(await screen.findByText('已停用 3 条路由')).toBeTruthy();
     expect(['model-a', 'model-b', 'model-c'].map(isPicked)).toEqual([false, false, false]);
-    expect(server.requests('POST /api/routes/batch').map(({ body }) => body)).toEqual([
-      { ids: [7, 8], action: 'disable' },
+    expect(server.requests('POST /api/trpc/routes.setEnabled').map(({ body }) => body)).toEqual([
+      { ids: [7, 8], enabled: false },
     ]);
   });
 
-  const invalidCount = '服务器未返回有效的路由更新数量，请核对状态后重试';
+  it('混合回执只保留写入失败的选择，重试同步只处理派生路由，成功后撤下提示', async () => {
+    const routes = [one, route({ id: 8, modelPattern: 'model-b' }), route({ id: 9, modelPattern: 'model-*' })];
+    serve(routes);
+    const retry = 'POST /api/trpc/routes.retrySync';
+    const syncFailed = { id: 7, write: 'updated', sync: 'failed', syncReason: 'channelSyncFailed' } as const;
+    server.on({
+      'POST /api/trpc/routes.setEnabled': () => {
+        routes[0] = { ...one, enabled: false };
+        return rpc(receipt([syncFailed, { id: 8, write: 'failed', reason: 'routeNotFound', sync: 'notRequired' }], [9]));
+      },
+      [retry]: rpc(receipt([{ id: 9, write: 'unchanged', sync: 'failed', syncReason: 'channelSyncFailed' }]).result),
+    });
+    renderPage(<RoutesPage />);
+    await list(3);
+    press('批量选择');
+    pick('model-a', 'model-b');
+    press('停用');
+    const button = await screen.findByRole('button', { name: '重试同步' });
+    expect(button.closest('[role=alert]')?.textContent).toContain('model-*');
+    await waitFor(() => expect(['model-a', 'model-b'].map(isPicked)).toEqual([false, true]));
+    expect(['model-a', 'model-b'].map(isOn)).toEqual([false, true]);
+    fireEvent.click(button);
+    expect(await screen.findByText('部分通道仍未同步，请重试')).toBeTruthy();
+    server.on({ [retry]: rpc(receipt([{ id: 9, write: 'unchanged', sync: 'succeeded' }]).result) });
+    press('重试同步');
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重试同步' })).toBeNull());
+    expect(screen.queryByText('部分通道仍未同步，请重试')).toBeNull();
+    expect(server.requests(retry).map(request => request.body)).toEqual([{ ids: [9] }, { ids: [9] }]);
+    expect(changes()).toEqual(['POST /api/trpc/routes.setEnabled', retry, retry]);
+    expect(isPicked('model-b')).toBe(true);
+  });
+
+  const valid = receipt([updated(7), updated(8)]);
   it.each([
-    [{ updatedCount: 1 }, '服务器仅更新了 2 条路由中的 1 条'],
-    [{}, invalidCount],
-    [{ updatedCount: '2' }, invalidCount],
-    [{ updatedCount: 1.5 }, invalidCount],
-    [{ updatedCount: -1 }, invalidCount],
-    [{ updatedCount: 3 }, invalidCount],
-  ] as const)('批量停用回执为 %j 时保留选择，回读后只重试未停用的路由', async (receipt, reason) => {
+    receipt([updated(7)]),
+    receipt([updated(7), updated(8), updated(9)]),
+    receipt([updated(8), updated(7)]),
+    { ...valid, result: { ...valid.result, items: [updated(7), updated(7)] } },
+    { ...valid, result: { ...valid.result, items: [updated(7), { ...updated(8), reason: 'routeNotFound' }] } },
+    { ...valid, retryRouteIds: [42] },
+    { updatedCount: 2 },
+  ])('批量停用回执为 %j 时保留选择，回读后只重试未停用的路由', async invalid => {
+    const reason = '无法确认写入结果，请重新读取并核对';
     const routes = [one, route({ id: 8, modelPattern: 'model-b' })];
     serve(routes);
     server.on({
-      'POST /api/routes/batch': () => {
+      'POST /api/trpc/routes.setEnabled': () => {
         routes[0] = { ...one, enabled: false };
-        return { success: true, ...receipt };
+        return rpc(invalid);
       },
     });
     renderPage(<RoutesPage />);
@@ -302,9 +336,9 @@ describe('路由操作', () => {
     expect(screen.queryByText('已停用 2 条路由')).toBeNull();
     await waitFor(() => expect(['model-a', 'model-b'].map(isOn)).toEqual([false, true]));
     expect(['model-a', 'model-b'].map(isPicked)).toEqual([true, true]);
-    server.on({ 'PUT /api/routes/:id': () => (routes[1] = { ...routes[1]!, enabled: false }) });
+    server.on({ 'POST /api/trpc/routes.setEnabled': () => { routes[1] = { ...routes[1]!, enabled: false }; return rpc(receipt([updated(8)])); } });
     press('停用');
-    await waitFor(() => expect(changes()).toEqual(['POST /api/routes/batch', 'PUT /api/routes/8']));
+    await waitFor(() => expect(changes()).toEqual(['POST /api/trpc/routes.setEnabled', 'POST /api/trpc/routes.setEnabled']));
     await waitFor(() => expect(['model-a', 'model-b'].map(isPicked)).toEqual([false, false]));
   });
 
@@ -318,20 +352,20 @@ describe('路由操作', () => {
 
   it('手机上没有开关，在菜单里停用', async () => {
     serve([one]);
-    server.on({ 'PUT /api/routes/:id': {} });
+    server.on({ 'POST /api/trpc/routes.setEnabled': rpc(receipt([updated(7)])) });
     renderPage(<RoutesPage />, { width: 390 });
     await screen.findByRole('button', { name: '更多操作 model-a' });
     await chooseFromMenu('model-a', '停用');
-    await waitFor(() => expect(server.requests('PUT /api/routes/:id')[0]?.body).toEqual({ enabled: false }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/routes.setEnabled')[0]?.body).toEqual({ ids: [7], enabled: false }));
   });
 
   it('复制后接着打开新的一条', async () => {
     const routes = [one];
     serve(routes);
     server.on({
-      'POST /api/routes/:id/copy': () => {
+      'POST /api/trpc/routes.copy': () => {
         routes.push(route({ id: 8, modelPattern: 'model-a', displayName: 'model-a 副本', channels: channels(8, { id: 2 }) }));
-        return { success: true, id: 8 };
+        return rpc({ id: 8 });
       },
     });
     const { address } = renderPage(<RoutesPage />, { path: '/routes' });
@@ -341,12 +375,12 @@ describe('路由操作', () => {
     const editor = within(await screen.findByRole('dialog', { name: 'model-a 副本' }));
     expect(editor.getByText('model-a 副本')).toBeTruthy();
     expect(address()).toBe('/routes?edit=8');
-    expect(changes()).toEqual(['POST /api/routes/7/copy']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.copy']);
   });
 
   it('删除前要确认；服务器拒绝时说明原因', async () => {
     serve([one]);
-    server.on({ 'DELETE /api/routes/:id': reply(409, { message: '路由正在使用' }) });
+    server.on({ 'POST /api/trpc/routes.remove': reply(409, { message: '路由正在使用' }) });
     renderPage(<RoutesPage />);
     await list(1);
     await chooseFromMenu('model-a', '删除');
@@ -375,7 +409,7 @@ describe('路由操作', () => {
     serve([one, route({ id: 8, modelPattern: 'model-b', channels: channels(8, { id: 2 }) })], {
       candidates: { 1: { recentlyFailed: true } },
     });
-    server.on({ 'POST /api/routes/:id/cooldown/clear': { success: true } });
+    server.on({ 'POST /api/trpc/routes.clearCooldown': rpc({ clearedChannels: 1 }) });
     renderPage(<RoutesPage />);
     await list(2);
     fireEvent.click(screen.getByRole('button', { name: '更多操作 model-b' }));
@@ -385,7 +419,7 @@ describe('路由操作', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     await chooseFromMenu('model-a', '清除冷却');
     expect(await screen.findByText('冷却已清除')).toBeTruthy();
-    expect(changes()).toEqual(['POST /api/routes/7/cooldown/clear']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.clearCooldown']);
   });
 
   it('查看模型跳到模型详情', async () => {
@@ -398,7 +432,7 @@ describe('路由操作', () => {
 
   it('批量修改调度方式，做完后取消选择', async () => {
     serve([one, route({ id: 8, modelPattern: 'model-b' }), route({ id: 9, modelPattern: 'model-c' })]);
-    server.on({ 'PUT /api/routes/:id': {} });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved });
     renderPage(<RoutesPage />);
     await list(3);
     press('批量选择');
@@ -406,8 +440,8 @@ describe('路由操作', () => {
     press('调度方式');
     fireEvent.click(await screen.findByRole('menuitem', { name: '稳定优先' }));
     expect(await screen.findByText('调度方式已改为稳定优先')).toBeTruthy();
-    expect(changes()).toEqual(['PUT /api/routes/7', 'PUT /api/routes/8']);
-    expect(server.requests('PUT /api/routes/:id')[0]!.body).toEqual({ routingStrategy: 'stable_first' });
+    expect(changes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.update']);
+    expect(server.requests('POST /api/trpc/routes.update')[0]!.body).toEqual({ id: 7, routingStrategy: 'stable_first', expectedUpdatedAt: one.updatedAt });
     expect(['model-a', 'model-b'].map(isPicked)).toEqual([false, false]);
   });
 
@@ -415,10 +449,11 @@ describe('路由操作', () => {
     const routes = [one, route({ id: 8, modelPattern: 'model-b' }), route({ id: 9, modelPattern: 'model-c' })];
     serve(routes);
     server.on({
-      'DELETE /api/routes/:id': ({ params }: { params: { id: string } }) => {
-        if (params.id === '8') return reply(status, { success: false, message: '路由正在使用' });
-        routes.splice(routes.findIndex(({ id }) => id === Number(params.id)), 1);
-        return {};
+      'POST /api/trpc/routes.remove': ({ body }: { body: { id: number } }) => {
+        if (body.id === 8) return status === 409 ? reply(status, { message: '路由正在使用' })
+          : rpc(receipt([{ id: 8, write: 'failed', sync: 'notRequired', reason: 'routeChanged' }]));
+        routes.splice(routes.findIndex(({ id }) => id === body.id), 1);
+        return rpc(receipt([updated(body.id)]));
       },
     });
     renderPage(<RoutesPage />);
@@ -429,11 +464,11 @@ describe('路由操作', () => {
     fireEvent.click(await screen.findByRole('button', { name: '删除路由' }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('model-b');
-    expect(alert.textContent).toContain('路由正在使用');
+    expect(alert.textContent).toContain(status === 409 ? '路由正在使用' : '路由已变更');
     await list(2);
     expect(rowNames()).toEqual(['model-b', 'model-c']);
     expect(['model-b', 'model-c'].map(isPicked)).toEqual([true, false]);
-    expect(changes()).toEqual(['DELETE /api/routes/7', 'DELETE /api/routes/8']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.remove', 'POST /api/trpc/routes.remove']);
   });
 
   it('缺少令牌的连接列在菜单里，可以直接去添加', async () => {
@@ -463,7 +498,7 @@ describe('路由操作', () => {
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-old'] },
       'GET /api/sites/:id/available-models': { siteId: 1, models: ['model-a', 'model-old'] },
       'PUT /api/sites/:id/disabled-models': { siteId: 1, models: [] },
-      'POST /api/routes/rebuild': { success: true },
+      'POST /api/trpc/routes.rebuild': rebuilt,
     });
     renderPage(<RoutesPage />);
     await list(1);
@@ -476,7 +511,7 @@ describe('路由操作', () => {
     save();
     expect(await screen.findByText('禁用的模型已保存')).toBeTruthy();
     expect(server.requests('PUT /api/sites/:id/disabled-models')[0]!.body).toEqual({ models: [] });
-    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild']);
+    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild']);
   });
 });
 
@@ -484,13 +519,13 @@ describe('没有路由时', () => {
   it('有连接时可以按现有连接生成', async () => {
     serve([], { models: [marketplaceModel('model-a')] });
     server.on({
-      'POST /api/routes/rebuild': reply(202, { success: true, queued: true, jobId: 'rebuild' }),
+      'POST /api/trpc/routes.refreshAndRebuild': rpc({ taskId: 'rebuild', reused: false }),
       'GET /api/trpc/tasks.watch': taskReply('rebuild', { result: { refresh: [] } }),
     });
     renderPage(<RoutesPage />);
     fireEvent.click(await screen.findByRole('button', { name: '按现有连接生成' }));
     expect(await screen.findByText('路由已重新生成')).toBeTruthy();
-    expect(server.requests('POST /api/routes/rebuild')[0]!.body).toEqual({ refreshModels: true });
+    expect(server.requests('POST /api/trpc/routes.refreshAndRebuild')[0]!.body).toEqual({});
   });
 
   it('还没有连接时先去添加', async () => {
@@ -518,9 +553,9 @@ describe('没有路由时', () => {
 describe('新建路由', () => {
   const acceptCreation = (routes: ManagedRoute[], saved: Partial<ManagedRoute>) => {
     server.on({
-      'POST /api/routes': ({ body }: { body: { enabled: boolean } }) => {
+      'POST /api/trpc/routes.create': ({ body }: { body: { enabled: boolean } }) => {
         routes.push(route({ id: 20, channels: [], ...saved, enabled: body.enabled }));
-        return { id: 20 };
+        return rpc(receipt([updated(20)]));
       },
     });
   };
@@ -545,8 +580,8 @@ describe('新建路由', () => {
     serve([route({ id: 7, modelPattern: 'model-a', channels: channels(7, { id: 1 }, { id: 2 }) })]);
     server.on({
       'GET /api/trpc/routes.defaults': reply(500, { error: { message: '服务器内部错误（HTTP 500），请稍后重试' } }),
-      'PUT /api/routes/:id': {},
-      'PUT /api/channels/:id': {},
+      'POST /api/trpc/routes.update': routeSaved,
+      'POST /api/trpc/routes.updateChannels': savedChannels,
     });
     renderPage(<RoutesPage />, { path: '/routes' });
     await list(1);
@@ -560,7 +595,7 @@ describe('新建路由', () => {
     fireEvent.change(await editor.findByRole('spinbutton', { name: 'user-1 权重' }), { target: { value: '30' } });
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(changes()).toEqual(['PUT /api/routes/7', 'PUT /api/channels/1']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels']);
     expect(server.requests('GET /api/trpc/routes.defaults')).toHaveLength(1);
   });
 
@@ -575,7 +610,7 @@ describe('新建路由', () => {
     const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
     expect(editor.getByRole('tab', { name: '稳定优先', selected: true })).toBeTruthy();
     expect(server.requests('GET /api/trpc/routes.defaults')).toHaveLength(2);
-    expect(server.requests('GET /api/routes')).toHaveLength(1);
+    expect(server.requests('GET /api/trpc/routes.list')).toHaveLength(1);
     expect(server.requests('GET /api/accounts')).toHaveLength(1);
     expect(changes()).toEqual([]);
   });
@@ -584,24 +619,24 @@ describe('新建路由', () => {
     const routes: ManagedRoute[] = [];
     serve(routes, { models: [marketplaceModel('model-a')] });
     acceptCreation(routes, { modelPattern: 'model-a', channels: channels(20, { id: 8 }, { id: 9 }) });
-    server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/:id': {} });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved, 'POST /api/trpc/routes.updateChannels': savedChannels });
     const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
     const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
     expect(editor.getByText('保存后可调整自动匹配的通道')).toBeTruthy();
     expect(editor.getByRole('switch', { name: /^创建后立即启用/, checked: true })).toBeTruthy();
     expect(editor.queryByRole('group', { name: '通道' })).toBeNull();
-    expect(server.requests('POST /api/routes/preview')).toEqual([]);
+    expect(server.requests('POST /api/trpc/routes.preview')).toEqual([]);
     create();
     const saved = within(await screen.findByRole('dialog', { name: 'model-a' }));
     expect(await screen.findByText('路由已创建')).toBeTruthy();
     expect(address()).toBe('/routes?edit=20');
-    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ modelPattern: 'model-a', routeMode: 'pattern', enabled: true });
-    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ modelPattern: 'model-a', routeMode: 'pattern', enabled: true });
+    expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
     fireEvent.change(saved.getByRole('spinbutton', { name: 'user-9 权重' }), { target: { value: '30' } });
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(changes()).toEqual(['POST /api/routes', 'PUT /api/routes/20', 'PUT /api/channels/9']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create', 'POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels']);
   });
 
   it('英文窄屏下可先停用再创建，调整自动匹配的通道也不会启用路由', async () => {
@@ -609,7 +644,7 @@ describe('新建路由', () => {
     const routes: ManagedRoute[] = [];
     serve(routes, { models: [marketplaceModel('model-a')] });
     acceptCreation(routes, { modelPattern: 'model-a', channels: channels(20, { id: 8 }, { id: 9 }) });
-    server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/:id': {} });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved, 'POST /api/trpc/routes.updateChannels': savedChannels });
     renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a', width: 375 });
     const editor = within(await screen.findByRole('dialog', { name: 'New route' }));
     fireEvent.click(editor.getByRole('switch', { name: /^Enable on creation/, checked: true }));
@@ -617,15 +652,15 @@ describe('新建路由', () => {
     fireEvent.click(editor.getByRole('button', { name: 'Create route' }));
     const saved = within(await screen.findByRole('dialog', { name: 'model-a' }));
     expect(saved.queryByRole('switch', { name: /^Enable on creation/ })).toBeNull();
-    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ modelPattern: 'model-a', enabled: false });
-    expect(server.requests('POST /api/routes')[0]!.body).not.toHaveProperty('channels');
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ modelPattern: 'model-a', enabled: false });
+    expect(server.requests('POST /api/trpc/routes.create')[0]!.body).not.toHaveProperty('channels');
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
     fireEvent.click(saved.getByRole('switch', { name: 'Enable channel user-9', checked: true }));
     fireEvent.click(await saved.findByRole('button', { name: 'Save changes' }));
     await screen.findByText('Route saved');
-    expect(server.requests('PUT /api/routes/:id')[0]!.body).toMatchObject({ enabled: false });
-    expect(server.requests('PUT /api/channels/:id')[0]!.body).toMatchObject({ enabled: false });
-    expect(changes()).toEqual(['POST /api/routes', 'PUT /api/routes/20', 'PUT /api/channels/9']);
+    expect(server.requests('POST /api/trpc/routes.update')[0]!.body).toMatchObject({ enabled: false });
+    expect(server.requests('POST /api/trpc/routes.updateChannels')[0]!.body).toMatchObject({ updates: [{ id: 9, enabled: false }] });
+    expect(changes()).toEqual(['POST /api/trpc/routes.create', 'POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels']);
     expect(await screen.findByRole('switch', { name: 'Enable route model-a', checked: false })).toBeTruthy();
   });
 
@@ -665,11 +700,11 @@ describe('新建路由', () => {
     await chooseOption('选择目标模型', /model-b/);
     expect(editor.queryByRole('combobox', { name: '添加通道' })).toBeNull();
     expect(editor.queryByRole('switch', { name: /^启用通道/ })).toBeNull();
-    expect(server.requests('POST /api/routes/preview')).toEqual([]);
+    expect(server.requests('POST /api/trpc/routes.preview')).toEqual([]);
     create();
     await screen.findByRole('dialog', { name: 'model-b' });
-    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ modelPattern: 'model-b', enabled: true });
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ modelPattern: 'model-b', enabled: true });
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 
   it('离开确认里保存后仍打开之前选好的路由', async () => {
@@ -683,7 +718,7 @@ describe('新建路由', () => {
     await confirmWith('保存');
     await screen.findByRole('dialog', { name: '已有路由' });
     expect(address()).toBe('/routes?edit=7');
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 
   it('关闭新建面板时选择保存，确认按钮失焦仍回到列表', async () => {
@@ -700,7 +735,7 @@ describe('新建路由', () => {
     expect(await screen.findByText('路由已创建')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /新建路由|model-a/ })).toBeNull());
     expect(address()).toBe('/routes');
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 
   it('等待保存时更换登录身份，不用新会话提交原草稿', async () => {
@@ -723,9 +758,9 @@ describe('新建路由', () => {
     const reading = deferred<ManagedRoute[]>();
     serve(routes);
     server.on({
-      'POST /api/routes': () => {
-        server.on({ 'GET /api/routes': () => reading.promise });
-        return { id: 20 };
+      'POST /api/trpc/routes.create': () => {
+        server.on({ 'GET /api/trpc/routes.list': async () => rpc(await reading.promise) });
+        return rpc(receipt([updated(20)]));
       },
     });
     const path = '/routes?create=1&model=model-a';
@@ -734,7 +769,7 @@ describe('新建路由', () => {
     mode(editor, '稳定优先');
     fireEvent.click(editor.getByRole('link', { name: '打开已有的路由' }));
     await confirmWith('保存');
-    await vi.waitFor(() => expect(server.requests('GET /api/routes')).toHaveLength(2));
+    await vi.waitFor(() => expect(server.requests('GET /api/trpc/routes.list')).toHaveLength(2));
     serve(routes);
     await act(async () => {
       persistAuthSession(undefined, 'another-session');
@@ -743,20 +778,20 @@ describe('新建路由', () => {
     await screen.findByRole('dialog', { name: '新建路由' });
     expect(address()).toBe(path);
     expect(screen.queryByText(/路由已创建/)).toBeNull();
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 
   it.each([
-    [{ success: false, message: '创建路由失败' }, '创建路由失败'],
-    [{ success: false, id: 20, message: '服务器拒绝创建' }, '服务器拒绝创建'],
-    [{ error: '路由名称重复', id: 20 }, '路由名称重复'],
-    [{ success: true }, '服务器未返回已保存的资源 ID'],
-    [{ id: 0 }, '服务器未返回已保存的资源 ID'],
-    [{ id: '20' }, '服务器未返回已保存的资源 ID'],
-    [{ id: Number.MAX_SAFE_INTEGER + 1 }, '服务器未返回已保存的资源 ID'],
+    [reply(422, { message: '创建路由失败' }), '创建路由失败'],
+    [reply(409, { message: '服务器拒绝创建' }), '服务器拒绝创建'],
+    [rpc({ id: 20 }), '服务器未返回已保存的资源 ID'],
+    ...[0, '20', Number.MAX_SAFE_INTEGER + 1].map(id => [
+      rpc({ ...receipt([updated(20)]), result: { ...receipt([updated(20)]).result, items: [{ ...updated(20), id }] } }),
+      '服务器未返回已保存的资源 ID',
+    ] as const),
   ] as const)('创建回执 %j 无效时留在新建面板并保留草稿', async (response, reason) => {
     serve([], { models: [marketplaceModel('model-a')] });
-    server.on({ 'POST /api/routes': response });
+    server.on({ 'POST /api/trpc/routes.create': response });
     const path = '/routes?create=1&model=model-a';
     const { address } = renderPage(<RoutesPage />, { path });
     const editor = within(await screen.findByRole('dialog', { name: '新建路由' }));
@@ -767,20 +802,20 @@ describe('新建路由', () => {
     expect(address()).toBe(path);
     expect(editor.getByRole('tab', { name: '稳定优先', selected: true })).toBeTruthy();
     expect(editor.getByRole('switch', { name: /^创建后立即启用/, checked: false })).toBeTruthy();
-    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ enabled: false });
+    expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ enabled: false });
     expect(editor.getByRole('button', { name: '创建路由' })).toHaveProperty('disabled', false);
     expect(screen.queryByText('路由已创建')).toBeNull();
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 
   it('创建成功后刷新失败会退出新建，重试刷新不会再次提交', async () => {
     const routes: ManagedRoute[] = [];
     serve(routes);
     server.on({
-      'POST /api/routes': ({ body }: { body: { enabled: boolean } }) => {
+      'POST /api/trpc/routes.create': ({ body }: { body: { enabled: boolean } }) => {
         routes.push(route({ id: 20, modelPattern: 'model-a', enabled: body.enabled }));
-        server.on({ 'GET /api/routes': reply(500, { message: '数据库正忙' }) });
-        return { id: 20 };
+        server.on({ 'GET /api/trpc/routes.list': reply(500, { message: '数据库正忙' }) });
+        return rpc(receipt([updated(20)]));
       },
     });
     const { address } = renderPage(<RoutesPage />, { path: '/routes?create=1&model=model-a' });
@@ -789,13 +824,13 @@ describe('新建路由', () => {
     expect(await screen.findByText('路由已创建，列表刷新失败，请刷新后再调整通道')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '新建路由' })).toBeNull());
     expect(address()).toBe('/routes');
-    server.on({ 'GET /api/routes': routes });
+    server.on({ 'GET /api/trpc/routes.list': rpc(routes) });
     press('重试');
     await list(1);
     expect(rowNames()).toEqual(['model-a']);
     expect(isOn('model-a')).toBe(false);
-    expect(server.requests('POST /api/routes')[0]!.body).toMatchObject({ enabled: false });
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(server.requests('POST /api/trpc/routes.create')[0]!.body).toMatchObject({ enabled: false });
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 
   it('没有选模型时不提交，并说明缺什么', async () => {
@@ -817,8 +852,8 @@ describe('新建路由', () => {
     serve(routes);
     acceptCreation(routes, { modelPattern: 're:^model-' });
     server.on({
-      'GET /api/routes/match-models': ({ query }: { query: URLSearchParams }) =>
-        query.get('pattern') === 're:^(' ? { matches: [], error: '无效的正则' } : { matches: ['model-a'] },
+      'POST /api/trpc/routes.matchModels': ({ body }: { body: string }) =>
+        rpc(body === 're:^(' ? { matches: [], error: '无效的正则' } : { matches: ['model-a'] }),
     });
     const editor = await createEditor();
     mode(editor, '正则');
@@ -838,7 +873,7 @@ describe('新建路由', () => {
     await editor.findByText(/匹配到 1 个模型/);
     expect(pattern.getAttribute('aria-invalid')).toBeNull();
     create();
-    await waitFor(() => expect(changes()).toEqual(['POST /api/routes']));
+    await waitFor(() => expect(changes()).toEqual(['POST /api/trpc/routes.create']));
   });
 
   it('合并路由缺少名称或来源时，焦点移到缺的那一项', async () => {
@@ -868,8 +903,8 @@ describe('新建路由', () => {
       channels: channels(20, { id: 8, sourceModel: 'model-a' }, { id: 9, sourceModel: 'model-b' }),
     });
     server.on({
-      'GET /api/routes/match-models': ({ query }: { query: URLSearchParams }) => ({
-        matches: query.get('pattern') === pattern ? ['model-a', 'model-b'] : [],
+      'POST /api/trpc/routes.matchModels': ({ body }: { body: string }) => rpc({
+        matches: body === pattern ? ['model-a', 'model-b'] : [],
       }),
     });
     const editor = await createEditor();
@@ -882,10 +917,10 @@ describe('新建路由', () => {
     expect(saved.getByRole('switch', { name: '启用通道 user-8 model-a' })).toBeTruthy();
     expect(saved.getByRole('switch', { name: '启用通道 user-9 model-b' })).toBeTruthy();
     expect(await screen.findByText('路由已创建')).toBeTruthy();
-    expect(server.requests('POST /api/routes')[0]?.body).toMatchObject({ modelPattern: pattern, enabled: true });
-    expect(server.requests('POST /api/routes')[0]?.body).not.toHaveProperty('channels');
-    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(server.requests('POST /api/trpc/routes.create')[0]?.body).toMatchObject({ modelPattern: pattern, enabled: true });
+    expect(server.requests('POST /api/trpc/routes.create')[0]?.body).not.toHaveProperty('channels');
+    expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 
   it('合并路由：勾选来源，用自己的名称对外', async () => {
@@ -902,9 +937,9 @@ describe('新建路由', () => {
     create();
     const saved = within(await screen.findByRole('dialog', { name: 'fast' }));
     expect(saved.queryByRole('combobox', { name: '添加通道' })).toBeNull();
-    expect(server.requests('POST /api/routes')[0]?.body).toMatchObject({ routeMode: 'explicit_group', displayName: 'fast', sourceRouteIds: [2], enabled: true });
-    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
-    expect(changes()).toEqual(['POST /api/routes']);
+    expect(server.requests('POST /api/trpc/routes.create')[0]?.body).toMatchObject({ routeMode: 'explicit_group', displayName: 'fast', sourceRouteIds: [2], enabled: true });
+    expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/trpc/routes.create']);
   });
 });
 
@@ -914,7 +949,7 @@ describe('编辑路由', () => {
 
   it.each(['weighted', 'stable_first'] as const)('%s 按优先级分档显示，方向键和菜单都能换档并保存', async (routingStrategy) => {
     serve([three({ routingStrategy })]);
-    server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/batch': { success: true } });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved, 'POST /api/trpc/routes.updateChannels': savedChannels });
     await openEditor('/routes?edit=7');
     expect(shownTiers()).toEqual([['user-1', 'user-2'], ['user-3']]);
     const item = (name: string) => screen.getByRole('listitem', { name: new RegExp(`^${name}，`) });
@@ -927,9 +962,9 @@ describe('编辑路由', () => {
     expect(shownTiers()).toEqual([['user-1'], ['user-3'], ['user-2']]);
     save();
     await waitFor(() =>
-      expect(server.requests('PUT /api/channels/batch')[0]?.body).toEqual({ updates: [{ id: 2, priority: 2, sortOrder: 0 }] }),
+      expect(server.requests('POST /api/trpc/routes.updateChannels')[0]?.body).toMatchObject({ updates: [{ id: 2, priority: 2, sortOrder: 0 }] }),
     );
-    expect(changes()).toEqual(['PUT /api/routes/7', 'PUT /api/channels/batch']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels']);
   });
 
   it('换档后焦点和展开的详情都留着，并播报新位置', async () => {
@@ -966,12 +1001,12 @@ describe('编辑路由', () => {
 
   it('同一档里换了顺序时，按新的顺序保存', async () => {
     serve([three()]);
-    server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/batch': { success: true } });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved, 'POST /api/trpc/routes.updateChannels': savedChannels });
     await openEditor('/routes?edit=7');
     fireEvent.keyDown(screen.getByRole('listitem', { name: /^user-1，/ }), { key: 'ArrowDown' });
     save();
     await waitFor(() =>
-      expect(server.requests('PUT /api/channels/batch')[0]?.body).toEqual({ updates: [{ id: 1, priority: 0, sortOrder: 1 }] }),
+      expect(server.requests('POST /api/trpc/routes.updateChannels')[0]?.body).toMatchObject({ updates: [{ id: 1, priority: 0, sortOrder: 1 }] }),
     );
   });
 
@@ -979,11 +1014,11 @@ describe('编辑路由', () => {
     const routes = [three()];
     serve(routes);
     server.on({
-      'PUT /api/routes/:id': () => {
+      'POST /api/trpc/routes.update': () => {
         routes[0]!.channels.push(channel({ id: 4, routeId: 7 }));
-        return {};
+        return rpc(receipt([updated(7)]));
       },
-      'PUT /api/channels/:id': {},
+      'POST /api/trpc/routes.updateChannels': savedChannels,
     });
     await openEditor('/routes?edit=7');
     const weight = screen.getByRole('spinbutton', { name: 'user-2 权重' });
@@ -992,41 +1027,41 @@ describe('编辑路由', () => {
     expect(fireEvent.keyDown(weight, { key: 'Enter' })).toBe(false);
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(changes()).toEqual(['PUT /api/routes/7', 'PUT /api/channels/2']);
-    expect(server.requests('PUT /api/channels/:id')[0]!.body).toEqual({ weight: 30 });
+    expect(changes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels']);
+    expect(server.requests('POST /api/trpc/routes.updateChannels')[0]!.body).toMatchObject({ updates: [{ id: 2, weight: 30 }] });
   });
 
   it('只改路由本身时不动通道', async () => {
     serve([three()]);
-    server.on({ 'PUT /api/routes/:id': {} });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved });
     await openEditor('/routes?edit=7');
     fireEvent.click(screen.getByRole('tab', { name: '成本优先' }));
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(changes()).toEqual(['PUT /api/routes/7']);
-    expect(server.requests('PUT /api/routes/:id')[0]!.body).toMatchObject({ routingPreset: 'cost' });
-    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update']);
+    expect(server.requests('POST /api/trpc/routes.update')[0]!.body).toMatchObject({ routingPreset: 'cost' });
+    expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
   });
 
   it('路由更新返回失败时保留通道草稿，不继续同步通道', async () => {
     serve([three()]);
-    server.on({ 'PUT /api/routes/:id': { success: false, id: 7, message: '路由已变更' } });
+    server.on({ 'POST /api/trpc/routes.update': rpc(receipt([{ id: 7, write: 'failed', reason: 'routeChanged', sync: 'notRequired' }])) });
     const { editor } = await openEditor('/routes?edit=7');
     fireEvent.change(editor.getByRole('spinbutton', { name: 'user-2 权重' }), { target: { value: '30' } });
     save();
     expect((await editor.findByRole('alert')).textContent).toContain('路由已变更');
     expect(editor.getByRole('spinbutton', { name: 'user-2 权重' })).toHaveProperty('value', '30');
-    expect(changes()).toEqual(['PUT /api/routes/7']);
-    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update']);
+    expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
   });
 
   it('通道改回原样后再改路由策略，保留服务端新加入的通道', async () => {
     const routes = [three()];
     serve(routes);
     server.on({
-      'PUT /api/routes/:id': () => {
+      'POST /api/trpc/routes.update': () => {
         routes[0] = three({ channels: [...three().channels, channel({ id: 4, routeId: 7 })] });
-        return {};
+        return rpc(receipt([updated(7)]));
       },
     });
     await openEditor('/routes?edit=7');
@@ -1036,38 +1071,47 @@ describe('编辑路由', () => {
     fireEvent.click(screen.getByRole('tab', { name: '稳定优先' }));
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(server.requests('GET /api/routes/:id/channels')).toEqual([]);
-    expect(changes()).toEqual(['PUT /api/routes/7']);
+    expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update']);
   });
 
-  it('移除和添加通道', async () => {
+  it('移除和添加通道后，按草稿中新旧通道的混合顺序保存', async () => {
     const routes = [three()];
     serve(routes, {
       models: [marketplaceModel('model-a', { routeIds: [7], accounts: [marketplaceAccount({ id: 8 }), marketplaceAccount({ id: 9 })] })],
     });
     server.on({
-      'PUT /api/routes/:id': {},
-      'POST /api/routes/:id/channels': ({ body }: { body: Partial<ManagedRouteChannel> }) => {
-        const saved = channel({ ...body, routeId: 7, id: 40 + routes[0]!.channels.length, manualOverride: true });
-        routes[0]!.channels.push(saved);
-        return saved;
+      'POST /api/trpc/routes.update': routeSaved,
+      'POST /api/trpc/routes.createChannels': ({ body }: { body: { channels: ManagedRouteChannel[] } }) => {
+        const created = body.channels.map(row => {
+          const item = channel({ ...row, routeId: 7, id: 40 + routes[0]!.channels.length, manualOverride: true });
+          routes[0]!.channels.push(item);
+          return [row.id, { id: item.id, tokenId: item.tokenId }];
+        });
+        return rpc({ ...receipt(body.channels.map(row => updated(row.id))), channels: Object.fromEntries(created) });
       },
-      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
-        routes[0]!.channels = routes[0]!.channels.filter((item) => item.id !== Number(params.id));
-        return {};
+      'POST /api/trpc/routes.updateChannels': savedChannels,
+      'POST /api/trpc/routes.removeChannel': ({ body }: { body: { id: number } }) => {
+        routes[0]!.channels = routes[0]!.channels.filter((item) => item.id !== body.id);
+        return rpc(receipt([updated(body.id)]));
       },
     });
     await openEditor('/routes?edit=7');
     await chooseFromMenu('user-3', '移除通道');
     fireEvent.click(screen.getByRole('button', { name: '添加全部 2 个可用的连接' }));
     expect(shownTiers()).toEqual([['user-1', 'user-2', 'user-8', 'user-9']]);
+    fireEvent.keyDown(screen.getByRole('listitem', { name: /^user-8，/ }), { key: 'ArrowUp' });
+    expect(shownTiers()).toEqual([['user-1', 'user-8', 'user-2', 'user-9']]);
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(server.requests('POST /api/routes/:id/channels').map((item) => item.body)).toEqual([
+    expect(server.requests('POST /api/trpc/routes.createChannels').flatMap(item => (item.body as { channels: unknown[] }).channels)).toEqual([
       expect.objectContaining({ accountId: 8, sourceModel: 'model-a' }),
       expect.objectContaining({ accountId: 9, sourceModel: 'model-a' }),
     ]);
-    expect(changes()).toContain('DELETE /api/channels/3');
+    expect(changes()).toContain('POST /api/trpc/routes.removeChannel');
+    expect(server.requests('POST /api/trpc/routes.updateChannels')[0]?.body).toMatchObject({
+      updates: [{ id: 43, sortOrder: 1 }, { id: 2, sortOrder: 2 }, { id: 44, sortOrder: 3 }],
+    });
   });
 
   it('权重随机：同一档有多条通道时才能填权重', async () => {
@@ -1130,21 +1174,21 @@ describe('编辑路由', () => {
       { models: [marketplaceModel('model-a', { routeIds: [7], accounts: [marketplaceAccount({ tokens })] })] },
     );
     server.on({
-      'PUT /api/routes/:id': {},
-      'PUT /api/channels/:id': ({ body }: { body: { tokenId: number } }) => {
+      'POST /api/trpc/routes.update': routeSaved,
+      'POST /api/trpc/routes.updateChannels': ({ body: { updates: [body] } }: { body: { updates: [{ tokenId: number }] } }) => {
         first.tokenId = body.tokenId;
-        first.token = { ...tokens.find(({ id }) => id === body.tokenId)!, accountId: 1 };
+        first.token = { ...first.token!, id: body.tokenId, name: `令牌 ${body.tokenId}`, isDefault: false };
         first.manualOverride = true;
-        return first;
+        return rpc(receipt([updated(first.id)]));
       },
     });
     await openEditor('/routes?edit=7');
     openChannel('user-1');
     await chooseOption('使用的令牌', /令牌 2/);
     save();
-    await waitFor(() => expect(server.requests('PUT /api/channels/:id')[0]?.body).toEqual({ tokenId: 2 }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/routes.updateChannels')[0]?.body).toMatchObject({ updates: [{ id: 1, tokenId: 2 }] }));
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(changes()).toEqual(['PUT /api/routes/7', 'PUT /api/channels/1']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels']);
   });
 
   it('换令牌并改规则后旧通道再次出现，保留草稿并在再次保存时按新编号移除', async () => {
@@ -1152,25 +1196,25 @@ describe('编辑路由', () => {
     const item = three({
       modelPattern: 'model-?',
       channels: tokens.map((token, index) => channel({
-        routeId: 7, id: index + 1, accountId: 1, sourceModel: 'model-a', tokenId: token.id, token: { ...token, accountId: 1 },
+        routeId: 7, id: index + 1, accountId: 1, sourceModel: 'model-a', tokenId: token.id, token: { id: token.id, isDefault: token.isDefault, name: token.name, enabled: token.enabled, accountId: 1 },
       })),
     });
     serve([item], { models: [marketplaceModel('model-a', { routeIds: [7], accounts: [marketplaceAccount({ tokens })] })] });
     server.on({
-      'GET /api/routes/match-models': { matches: ['model-a'] },
-      'PUT /api/routes/:id': ({ body }: { body: { modelPattern: string } }) => {
+      'POST /api/trpc/routes.matchModels': rpc({ matches: ['model-a'] }),
+      'POST /api/trpc/routes.update': ({ body }: { body: { modelPattern: string } }) => {
         if (body.modelPattern !== item.modelPattern) {
           item.modelPattern = body.modelPattern;
           item.channels = item.channels.map((entry) => ({ ...entry, id: entry.id + 10 }));
         }
-        return item;
+        return rpc(receipt([updated(item.id)]));
       },
-      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
-        const deleted = item.channels.find((entry) => entry.id === Number(params.id));
+      'POST /api/trpc/routes.removeChannel': ({ body }: { body: { id: number } }) => {
+        const deleted = item.channels.find((entry) => entry.id === body.id);
         item.channels = item.channels.filter((entry) => entry !== deleted);
         // 首次删除成功后，另一次自动匹配又加入了旧令牌。
         if (deleted?.id === 11) item.channels.push({ ...deleted, id: 21 });
-        return { success: true };
+        return rpc(receipt([updated(body.id)]));
       },
     });
     const { editor, address } = await openEditor('/routes?edit=7');
@@ -1185,11 +1229,11 @@ describe('编辑路由', () => {
     expect(editor.getByRole('textbox', { name: '通配符' })).toHaveProperty('value', 'model-*');
     expect(editor.getAllByRole('switch', { name: /^启用通道/ })).toHaveLength(1);
     expect(editor.getByRole('switch', { name: '启用通道 user-1 令牌 8 model-a' })).toBeTruthy();
-    expect(changes()).toEqual(['PUT /api/routes/7', 'DELETE /api/channels/11']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel']);
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(item.channels.map(({ tokenId }) => tokenId)).toEqual([8]);
-    expect(changes()).toEqual(['PUT /api/routes/7', 'DELETE /api/channels/11', 'PUT /api/routes/7', 'DELETE /api/channels/21']);
+    expect(changes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel', 'POST /api/trpc/routes.removeChannel']);
   });
 
   async function disableModelOnSite() {
@@ -1204,14 +1248,14 @@ describe('编辑路由', () => {
     server.on({
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-old'] },
       'PUT /api/sites/:id/disabled-models': {},
-      'POST /api/routes/rebuild': { success: true },
+      'POST /api/trpc/routes.rebuild': rebuilt,
     });
     const { editor } = await openEditor('/routes?edit=7');
-    server.on({ 'GET /api/routes': () => reading.promise });
+    server.on({ 'GET /api/trpc/routes.list': async () => rpc(await reading.promise) });
     await disableModelOnSite();
     expect(await screen.findByText('模型已在这个站点禁用')).toBeTruthy();
     expect(server.requests('PUT /api/sites/:id/disabled-models')[0]!.body).toEqual({ models: ['model-old', 'model-a'] });
-    expect(server.requests('POST /api/routes/rebuild')[0]!.body).toEqual({ refreshModels: false, wait: true });
+    expect(server.requests('POST /api/trpc/routes.rebuild')[0]!.body).toEqual({});
     const weight = () => editor.getByRole('spinbutton', { name: 'user-2 权重' });
     fireEvent.change(weight(), { target: { value: '30' } });
     await act(async () => {
@@ -1223,7 +1267,7 @@ describe('编辑路由', () => {
       expect(shownTiers()).toEqual([['user-2', 'user-3', 'user-4']]);
       expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
     });
-    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild']);
+    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild']);
   });
 
   it.each([
@@ -1231,33 +1275,33 @@ describe('编辑路由', () => {
     ['移除重建时保留的手动通道', true],
   ] as const)('在站点禁用模型尚未完成时保存，保留其他站点的新权重，%s', async (_, manualOverride) => {
     const item = three({ channels: channels(7, { id: 1, manualOverride }, { id: 2 }, { id: 3 }) });
-    const rebuild = deferred<{ success: boolean }>();
+    const rebuild = deferred<typeof rebuilt>();
     serve([item]);
     server.on({
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
       'PUT /api/sites/:id/disabled-models': {},
-      'POST /api/routes/rebuild': () => rebuild.promise,
-      'PUT /api/routes/:id': {},
-      'PUT /api/channels/:id': {},
-      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
-        item.channels = item.channels.filter((entry) => entry.id !== Number(params.id));
-        return {};
+      'POST /api/trpc/routes.rebuild': () => rebuild.promise,
+      'POST /api/trpc/routes.update': routeSaved,
+      'POST /api/trpc/routes.updateChannels': savedChannels,
+      'POST /api/trpc/routes.removeChannel': ({ body }: { body: { id: number } }) => {
+        item.channels = item.channels.filter((entry) => entry.id !== body.id);
+        return rpc(receipt([updated(body.id)]));
       },
     });
     await openEditor('/routes?edit=7');
     fireEvent.change(screen.getByRole('spinbutton', { name: 'user-2 权重' }), { target: { value: '30' } });
     await disableModelOnSite();
-    await vi.waitFor(() => expect(server.requests('POST /api/routes/rebuild')).toHaveLength(1));
+    await vi.waitFor(() => expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(1));
     save();
-    expect(server.requests('PUT /api/routes/:id')).toHaveLength(0);
+    expect(server.requests('POST /api/trpc/routes.update')).toHaveLength(0);
     if (!manualOverride) item.channels = item.channels.slice(1);
-    rebuild.resolve({ success: true });
+    rebuild.resolve(rebuilt);
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(changes()).toEqual([
-      'PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild', 'PUT /api/routes/7', 'PUT /api/channels/2',
-      ...(manualOverride ? ['DELETE /api/channels/1'] : []),
+      'PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild', 'POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels',
+      ...(manualOverride ? ['POST /api/trpc/routes.removeChannel'] : []),
     ]);
-    expect(server.requests('PUT /api/channels/:id')[0]!.body).toEqual({ weight: 30 });
+    expect(server.requests('POST /api/trpc/routes.updateChannels')[0]!.body).toMatchObject({ updates: [{ id: 2, weight: 30 }] });
     expect(item.channels.map(({ id }) => id)).toEqual([2, 3]);
   });
 
@@ -1273,12 +1317,12 @@ describe('编辑路由', () => {
     server.on({
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
       'PUT /api/sites/:id/disabled-models': {},
-      'POST /api/routes/rebuild': () => {
+      'POST /api/trpc/routes.rebuild': () => {
         item.channels = item.channels.filter(({ id }) => id !== 4);
-        return { success: true };
+        return rebuilt;
       },
-      'PUT /api/routes/:id': {},
-      'DELETE /api/channels/:id': reply(409, { message: '通道仍在使用' }),
+      'POST /api/trpc/routes.update': routeSaved,
+      'POST /api/trpc/routes.removeChannel': reply(409, { message: '通道仍在使用' }),
     });
     const { editor } = await openEditor('/routes?edit=7');
     openChannel('user-1');
@@ -1287,29 +1331,29 @@ describe('编辑路由', () => {
     fireEvent.click(await screen.findByRole('button', { name: '禁用模型' }));
     expect(await screen.findByText('模型已在这个站点禁用')).toBeTruthy();
     expect(shownTiers()).toEqual([['user-2', 'user-3 model-b']]);
-    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild']);
+    expect(changes()).toEqual(['PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild']);
     save();
     expect((await editor.findByRole('alert')).textContent).toMatch(/通道仍在使用.*保留草稿/);
     expect(screen.queryByText('路由已保存')).toBeNull();
     expect(shownTiers()).toEqual([['user-2', 'user-3 model-b']]);
     server.on({
-      'DELETE /api/channels/:id': ({ params }: { params: { id: string } }) => {
-        item.channels = item.channels.filter((entry) => entry.id !== Number(params.id));
-        return {};
+      'POST /api/trpc/routes.removeChannel': ({ body }: { body: { id: number } }) => {
+        item.channels = item.channels.filter((entry) => entry.id !== body.id);
+        return rpc(receipt([updated(body.id)]));
       },
     });
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
     expect(changes()).toEqual([
-      'PUT /api/sites/1/disabled-models', 'POST /api/routes/rebuild',
-      'PUT /api/routes/7', 'DELETE /api/channels/1', 'PUT /api/routes/7', 'DELETE /api/channels/1',
+      'PUT /api/sites/1/disabled-models', 'POST /api/trpc/routes.rebuild',
+      'POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel', 'POST /api/trpc/routes.removeChannel',
     ]);
     expect(item.channels.map(({ id }) => id)).toEqual([2, 3]);
   });
 
   it('可以换图标', async () => {
     serve([three()]);
-    server.on({ 'PUT /api/routes/:id': {} });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved });
     await openEditor('/routes?edit=7');
     fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
     const icon = await screen.findByRole('combobox', { name: '图标' });
@@ -1318,7 +1362,7 @@ describe('编辑路由', () => {
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1));
     fireEvent.keyDown(icon, { key: 'Enter' });
     save();
-    await waitFor(() => expect(server.requests('PUT /api/routes/:id')[0]?.body).toMatchObject({ displayIcon: '__route_icon_none__' }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/routes.update')[0]?.body).toMatchObject({ displayIcon: '__route_icon_none__' }));
   });
 
   it('合并路由的通道只能看，要改去来源路由', async () => {
@@ -1333,16 +1377,16 @@ describe('编辑路由', () => {
 
   it('保存失败时保留填写的内容，再次保存不会重复新建', async () => {
     serve([three()]);
-    server.on({ 'PUT /api/routes/:id': {}, 'PUT /api/channels/:id': reply(400, { message: '该令牌不支持当前模型' }) });
+    server.on({ 'POST /api/trpc/routes.update': routeSaved, 'POST /api/trpc/routes.updateChannels': reply(400, { message: '该令牌不支持当前模型' }) });
     await openEditor('/routes?edit=7');
     fireEvent.change(screen.getByRole('spinbutton', { name: 'user-1 权重' }), { target: { value: '50' } });
     save();
     expect((await screen.findByRole('alert')).textContent).toContain('该令牌不支持当前模型');
     expect(screen.getByRole('spinbutton', { name: 'user-1 权重' })).toHaveProperty('value', '50');
-    server.on({ 'PUT /api/channels/:id': {} });
+    server.on({ 'POST /api/trpc/routes.updateChannels': savedChannels });
     save();
     expect(await screen.findByText('路由已保存')).toBeTruthy();
-    expect(server.requests('POST /api/routes')).toHaveLength(0);
+    expect(server.requests('POST /api/trpc/routes.create')).toHaveLength(0);
   });
 
   it.each([
@@ -1353,7 +1397,7 @@ describe('编辑路由', () => {
     const routes = [three({ channels: [{ ...first!, account: { ...first!.account, status: 'disabled' } }, ...others] })];
     serve(routes);
     server.on({
-      'GET /api/routes/match-models': { matches: ['model-a'] },
+      'POST /api/trpc/routes.matchModels': rpc({ matches: ['model-a'] }),
       'PUT /api/accounts/:id': () => {
         routes[0] = three({ modelPattern: 'model-b' });
         return { success: true };
@@ -1406,7 +1450,7 @@ describe('编辑路由', () => {
 describe('占比', () => {
   const two = (value: Partial<ManagedRoute> = {}) =>
     route({ id: 7, modelPattern: 'model-a', channels: channels(7, { id: 1 }, { id: 2, weight: 30 }), ...value });
-  const previews = () => server.requests('POST /api/routes/preview').map(({ body }) => body as RouteDraftPreview);
+  const previews = () => server.requests('POST /api/trpc/routes.preview').map(({ body }) => body as RouteDraftPreview);
   const shares = () => screen.getAllByRole<HTMLInputElement>('spinbutton', { name: / 占比$/ }).map((input) => input.value);
   const weigh = (name: string, value: string) =>
     fireEvent.change(screen.getByRole('spinbutton', { name: `${name} 权重` }), { target: { value } });
@@ -1436,7 +1480,7 @@ describe('占比', () => {
     const messages = deferred<void>();
     serve(routes);
     server.on({
-      'POST /api/routes/preview': async ({ body }: { body: RouteDraftPreview }) => {
+      'POST /api/trpc/routes.preview': async ({ body }: { body: RouteDraftPreview }) => {
         if (body.protocol === 'messages') await messages.promise;
         return previewOf(body, routes, body.protocol === 'chat' ? {
           1: { reason, protocolDisposition: 'deferred', probability: 0 },
@@ -1502,7 +1546,7 @@ describe('占比', () => {
 
   it('没有算出来时说明原因，不影响编辑，可以重试', async () => {
     serve([two()]);
-    server.on({ 'POST /api/routes/preview': reply(400, { message: '模型映射不是有效的 JSON' }) });
+    server.on({ 'POST /api/trpc/routes.preview': reply(400, { message: '模型映射不是有效的 JSON' }) });
     await openEditor('/routes?edit=7');
     const note = await screen.findByText(/^没有算出占比/);
     expect(note.textContent).toContain('模型映射不是有效的 JSON');
@@ -1521,7 +1565,7 @@ describe('占比', () => {
 
   it('匹配规则先按第一个模型算，可以换一个', async () => {
     serve([two({ modelPattern: 'model-*' })]);
-    server.on({ 'GET /api/routes/match-models': { matches: ['model-a', 'model-b'] } });
+    server.on({ 'POST /api/trpc/routes.matchModels': rpc({ matches: ['model-a', 'model-b'] }) });
     await openEditor('/routes?edit=7');
     await waitFor(() => expect(previews().map(({ model }) => model)).toEqual(['model-a']));
     const model = screen.getByRole('combobox', { name: '按哪个模型计算占比' });
@@ -1542,7 +1586,7 @@ describe('占比', () => {
         order.push('保存连接');
         return { success: true };
       },
-      'POST /api/routes/preview': ({ body }: { body: RouteDraftPreview }) => {
+      'POST /api/trpc/routes.preview': ({ body }: { body: RouteDraftPreview }) => {
         order.push('计算占比');
         return previewOf(body, routes);
       },

@@ -36,7 +36,7 @@ import {
   type RouteMode,
 } from './routePresentation';
 import { useRoutePreview } from './useRoutePreview';
-import { persistRouteDraft, type RoutesResources } from './useRoutesResources';
+import { persistRouteDraft, sameChannelIdentity, type RoutesResources } from './useRoutesResources';
 import { api, type RouteDraftPreview } from '../../../../api';
 import { previewProtocolOptions } from '../../../../domain/protocolRouting';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
@@ -110,6 +110,7 @@ export function RouteInspector({
 }) {
   const { t } = useI18n();
   const { resource, routes, accounts, connById, connectionSwitches } = resources;
+  const saved = useRef<{ payload?: string }>({});
   const operation = useRef<AbortController | null>(null);
   const exclusion = useResourceAction({ floating: true });
   const [saving, setSaving] = useState(false);
@@ -122,7 +123,8 @@ export function RouteInspector({
   const changed = signature !== signatureOf(opened.route);
   if (initial !== opened.route && !saving) {
     // 只禁用了站点模型时，回读确认相关通道都已移除才跟随刷新。其他编辑仍留在草稿里。
-    const confirmed = excluded.size > 0 && !initial.channels.some(({ id }) => excluded.has(id))
+    const confirmed = excluded.size > 0 && !initial.channels.some(channel =>
+      excluded.has(channel.id) || opened.route.channels.some(old => excluded.has(old.id) && sameChannelIdentity(channel, old)))
       && signature === signatureOf(withoutChannels(opened.route, excluded));
     if (!changed || confirmed) {
       setOpened({ route: initial, connById });
@@ -187,7 +189,7 @@ export function RouteInspector({
   const patterned = !grouped && (typed.mode === 'glob' || typed.mode === 'regex');
   const matching = useDomainResource(
     ['models'],
-    (signal) => api.matchRouteModels(draft.modelId, { signal }),
+    (signal) => api.routes.matchModels(draft.modelId, { signal }),
     { resourceKey: draft.modelId, enabled: patterned },
   );
   const matched = patterned ? matching.data : null;
@@ -362,7 +364,7 @@ export function RouteInspector({
       await settled();
       if (!current() || !valid(latest.current)) return;
       const { draft: latestDraft, original } = latest.current;
-      const id = await persistRouteDraft(latestDraft, signal, create ? null : original);
+      const id = await persistRouteDraft(latestDraft, signal, create ? null : original, resources.sync.remember, saved.current);
       created = create;
       if (!current()) return;
       invalidateDomains(['routes', 'models'], session);

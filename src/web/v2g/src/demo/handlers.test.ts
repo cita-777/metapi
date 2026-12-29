@@ -123,29 +123,34 @@ describe('demo handlers', () => {
 
   it('matches route models and previews decisions with the server pattern rules', async () => {
     await expect(api.routes.defaults()).resolves.toEqual({ preset: settings.defaultRoutePreset });
-    const routes = await api.getManagementRoutes();
+    const routes = await api.routes.list();
     expect(routes).toHaveLength(9);
-    await expect(api.getRoutesSummary()).resolves.toHaveLength(9);
-    await expect(api.getRouteChannels(routes[0].id)).resolves.toEqual(routes[0].channels);
-    await expect(api.getRouteChannels(999)).rejects.toMatchObject({ status: 404 });
+    await expect(api.routes.summary()).resolves.toHaveLength(9);
+    await expect(api.routes.choices()).resolves.toHaveLength(9);
+    for (const accepted of [await api.routes.refreshAndRebuild(), await api.routes.refreshDecisions()]) {
+      await expect(api.watchTask(accepted.taskId)).resolves.toMatchObject({ status: 'succeeded' });
+    }
+    await expect(api.routes.channels(routes[0].id)).resolves.toEqual(routes[0].channels);
+    await expect(api.routes.channels(999)).rejects.toMatchObject({ status: 404 });
 
-    await expect(api.matchRouteModels('nebula-chat-*')).resolves.toMatchObject({ matches: expect.arrayContaining(['nebula-chat-1', 'nebula-chat-6']) });
-    await expect(api.matchRouteModels('re:^nebula-chat-[12]$')).resolves.toEqual({ matches: ['nebula-chat-1', 'nebula-chat-2'] });
-    await expect(api.matchRouteModels('re:(')).resolves.toEqual({ matches: [], error: '无效或不支持的正则表达式' });
+    await expect(api.routes.matchModels('nebula-chat-*')).resolves.toMatchObject({ matches: expect.arrayContaining(['nebula-chat-1', 'nebula-chat-6']) });
+    await expect(api.routes.matchModels('re:^nebula-chat-[12]$')).resolves.toEqual({ matches: ['nebula-chat-1', 'nebula-chat-2'] });
+    await expect(api.routes.matchModels('re:(')).resolves.toEqual({ matches: [], error: '无效或不支持的正则表达式' });
 
-    const { decisions } = await api.getRouteWideDecisionsBatch([1, 2, 999]);
-    expect(Object.keys(decisions).sort()).toEqual(['1', '2']);
+    const { decisions } = await api.routes.decisions({ routeIds: [1, 2, 999] });
+    expect(Object.keys(decisions).sort()).toEqual(['1', '2', '999']);
+    expect(decisions['999'].matched).toBe(false);
     const top = decisions['1'].candidates.filter(candidate => candidate.probability > 0);
     expect(top.reduce((sum, candidate) => sum + candidate.probability, 0)).toBeCloseTo(100, 0);
   });
 
   it('按编辑到一半的路由计算占比，不改动数据', async () => {
     const before = structuredClone(dataset.routes);
-    const [route] = await api.getManagementRoutes();
+    const [route] = await api.routes.list();
     const [first, second, third] = route.channels.map(({ id, accountId, tokenId, sourceModel, priority, weight, enabled }) =>
       ({ id, accountId, tokenId, sourceModel, priority: priority ?? 0, weight: weight ?? 10, enabled: enabled === true }));
     const sharesOf = async (channels: (Omit<typeof first, 'id'> & { id: number | string })[], routingStrategy: RoutingStrategy = 'weighted') => {
-      const { decision, channelIds, counts } = await api.previewRoute({
+      const { decision, channelIds, counts } = await api.routes.preview({
         model: route.modelPattern,
         iterations: 100,
         route: { id: route.id, modelPattern: route.modelPattern, routingStrategy, enabled: true, channels },
@@ -296,7 +301,7 @@ describe('demo handlers', () => {
     expect(providers.map(provider => provider.provider)).toEqual(expect.arrayContaining(oauth.items.map(item => item.provider)));
     expect((await api.getInsightLogs({ accessType: 'oauth', limit: 100 })).items.every(row => [3, 6, 9].includes(row.accountId!))).toBe(true);
 
-    const routes = await api.getManagementRoutes();
+    const routes = await api.routes.list();
     for (const channel of routes.flatMap(route => route.channels)) {
       const account = accounts.find(item => item.id === channel.accountId)!;
       expect(channel.site.platform).toBe(account.site.platform);
@@ -399,8 +404,8 @@ describe('demo handlers', () => {
 
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {
     await expect(api.updateManagementSite(1, { name: 'x' })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
-    await expect(api.getRoutesLite()).rejects.toMatchObject({ status: 501, message: DEMO_MISSING_MESSAGE });
-    await expect(api.exportInsightLogs({})).rejects.toMatchObject({ status: 501 });
+    await expect(api.routes.setEnabled({ ids: [1], enabled: false })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
+    await expect(api.exportInsightLogs({})).rejects.toMatchObject({ status: 501, message: DEMO_MISSING_MESSAGE });
     expect(getAuthToken()).toBe(DEMO_TOKEN);
   });
 

@@ -3,7 +3,7 @@ import { batchIdSchema, batchIdsSchema } from '../../shared/batchWrite.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
 import { schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
-import type { RouteWritePayload, RoutingStrategy } from '../shared/routingManagement.js';
+import type { RouteWritePayload, RoutingStrategy } from '../../shared/routingManagement.js';
 import {
   isExactSourceRoute, isPatternGroupRoute, populateRouteChannelsInTransaction, pruneIneligiblePatternChannelsInTransaction,
   removeAutomaticChannelsInTransaction,

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rpc } from '@/testing/routeRpc';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { Route, Routes } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -15,7 +16,7 @@ setupPageTests();
 
 const logs = 'GET /api/stats/proxy-logs';
 const keys = 'GET /api/downstream-keys';
-const routes = 'GET /api/routes';
+const routes = 'GET /api/trpc/routes.list';
 const empty = { items: [], total: 0 };
 const failed = (message: string) => reply(503, { message });
 const card = async (name: string) => within(await screen.findByRole('region', { name }));
@@ -277,21 +278,20 @@ it('有无通道记录时必须读到完整路由，读取失败不能误报没�
   expect(list.queryByText('没有路由')).toBeNull();
   expect(screen.queryByText('运行平稳')).toBeNull();
 
-  server.on({ [routes]: [route({ modelPattern: 'chat' })] });
+  server.on({ [routes]: rpc([route({ modelPattern: 'chat' })]) });
   fireEvent.click(list.getByRole('button', { name: '重试' }));
   expect(await screen.findByText('运行平稳')).toBeTruthy();
   expect(server.requests(routes)).toHaveLength(2);
-  expect(server.requests(routes)[0]?.query.get('view')).toBe('management');
   expect(server.requests(logs)).toHaveLength(2);
 });
 
 it.each(['账号', '站点'])('路由和通道都启用但所属%s已停用时，仍保留模型告警', async (disabled) => {
   const connection = account({ status: disabled === '账号' ? 'disabled' : 'active' });
-  const source = channel({ site: site({ status: disabled === '站点' ? 'disabled' : 'active' }) });
+  const source = channel({ site: { ...channel().site, status: disabled === '站点' ? 'disabled' : 'active' } });
   server.on({
     'GET /api/accounts': { accounts: [connection] },
     [logs]: noChannelLogs,
-    [routes]: [route({ modelPattern: 'chat', channels: [source] })],
+    [routes]: rpc([route({ modelPattern: 'chat', channels: [source] })]),
   });
   renderPage(<DashboardPage />);
   const list = await card('需要处理');

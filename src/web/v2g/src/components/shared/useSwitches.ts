@@ -66,6 +66,7 @@ export interface Flipped<T> {
 }
 
 interface Pending<T> {
+  stop?: AbortSignal;
   on: boolean;
   /** 同向的单项操作并入批量后，失败只在批量结果里提示一次。 */
   batch: boolean;
@@ -175,6 +176,11 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
           // 等上一批时，后面的行可能已经被拨回，或重新读到了一份新数据。
           const pending = due.slice(from, from + atOnce).filter(isMine);
           if (pending.length === 0) continue;
+          if (mine.stop?.aborted) {
+            for (const { id } of due.slice(from).filter(isMine))
+              results.set(id, { back: current.saved.get(id)?.on, error: '已取消，尚未提交' });
+            break;
+          }
           const source = readOf(current.options);
           const part = newest(pending, current.options.rows).filter((row) => {
             const saved = current.saved.get(row.id);
@@ -250,8 +256,8 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
     [change],
   );
 
-  const flip = useCallback((targets: readonly T[], on: boolean) => {
-    const mine: Pending<T> = { on, batch: false };
+  const flip = useCallback((targets: readonly T[], on: boolean, stop?: AbortSignal) => {
+    const mine: Pending<T> = { on, batch: false, stop };
     mine.receipt = save(targets, mine);
     return mine;
   }, [save]);
@@ -285,7 +291,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
 
   /** 一次拨几行，只保存和目标状态不同的记录。 */
   const setAll = useCallback(
-    async (targets: readonly T[], on: boolean): Promise<Flipped<T>> => {
+    async (targets: readonly T[], on: boolean, stop?: AbortSignal): Promise<Flipped<T>> => {
       const { current } = live;
       const session = getAuthSession();
       const stuck = targets.flatMap((row) => {
@@ -308,7 +314,7 @@ export function useSwitches<T extends { id: Id }>(options: SwitchOptions<T>) {
           || current.options.isOn(present(row, current.marks, current.options)) !== on;
       });
       // 同向的在途操作只等回执。这组即使没有新增写入，也要和另一组的结果一起结算。
-      if (wrong.length > 0) pending.add(flip(wrong, on));
+      if (wrong.length > 0) pending.add(flip(wrong, on, stop));
       for (const item of pending) item.batch = true;
       const receipts = await Promise.all([...pending].map((item) => item.receipt));
       if (!isCurrentAuthSession(session) || receipts.includes(undefined)) return { aborted: true, done: [], failed: [] };
@@ -427,9 +433,10 @@ export async function flipPicked<T extends { id: Id }>(
   /** 几条什么，例如“3 把密钥”。 */
   thing: (count: number) => string,
   drop?: (ids: readonly string[]) => void,
+  stop?: AbortSignal,
 ) {
   const tellFlipped = beginBatchNotice(on);
-  const { aborted, done, failed } = await setAll(picked, on);
+  const { aborted, done, failed } = await setAll(picked, on, stop);
   const count = done.length;
   // 做完之前又拨了回去，以后一次的结果为准。
   if (aborted || count + failed.length === 0) return;

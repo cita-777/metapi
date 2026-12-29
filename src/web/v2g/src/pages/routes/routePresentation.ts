@@ -9,6 +9,7 @@ export { STATUS_META } from '@/types';
 export { brandKeyOf, buildBrandFacets } from '@/lib/modelPresentation';
 export type Strategy = 'weighted' | 'round_robin' | 'stable_first';
 export type RouteChannel = {
+  identityRevision?: number;
   id: string;
   connId: string;
   accountId: number;
@@ -57,6 +58,7 @@ export type ChannelRecord = {
   pool: { name: string; members: string[] } | null;
 };
 export type RouteItem = {
+  updatedAt?: string | null;
   id: string;
   modelId: string;
   name?: string;

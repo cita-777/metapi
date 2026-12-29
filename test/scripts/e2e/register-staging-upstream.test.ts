@@ -1,3 +1,4 @@
+import { taskStream, taskFrame } from '../../../src/web/test-utils/taskEvents.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseArgs, registerSiteAccount, registerStagingUpstream, siteBody } from './register-staging-upstream.mjs';
@@ -29,15 +30,37 @@ describe('staging upstream registration helper', () => {
         expect(init.headers.authorization).toBe(`Bearer ${token}`);
         if (url.endsWith('/api/sites')) return { status: 200, text: async () => JSON.stringify({ id: 7 }) };
         if (url.endsWith('/api/accounts')) return { status: 200, text: async () => JSON.stringify({ id: 8 }) };
-        return { status: 200, text: async () => JSON.stringify({ success: true }) };
+        if (url.endsWith('/routes.refreshAndRebuild')) return Response.json({ result: { data: { taskId: 'rebuild', reused: true } } });
+        return taskStream(taskFrame('rebuild', { status: 'running' }), taskFrame('rebuild'));
       },
     });
     expect(created).toMatchObject({ siteId: 7, accountId: 8, platform: 'new-api', upstream: 'http://127.0.0.1:9' });
     expect(calls[0]).toContain('/api/sites');
     expect(calls[0]).toContain('"platform":"new-api"');
     expect(calls[1]).toContain('"siteId":7');
-    expect(calls[2]).toContain('/api/routes/rebuild');
+    expect(calls[2]).toContain('/api/trpc/routes.refreshAndRebuild {}');
+    expect(decodeURIComponent(calls[3]!)).toContain('/api/trpc/tasks.watch?input={"taskId":"rebuild"}');
+    expect(calls).toHaveLength(4);
     expect(JSON.stringify(created)).not.toContain(token);
+  });
+
+  it.each([
+    taskFrame('rebuild', { status: 'running' }), taskFrame('another'), taskFrame('rebuild').trim(),
+    taskFrame('rebuild', { status: 'failed', error: 'sentinel' }),
+  ])('任务未确认时停止，不能重新发起重建或泄露任务内容', async frame => {
+    let writes = 0;
+    await expect(registerStagingUpstream({
+      base: 'http://127.0.0.1:4100', upstream: 'http://127.0.0.1:9', token: 'test',
+      fetchImpl: async (url: string) => {
+        if (url.endsWith('/routes.refreshAndRebuild')) {
+          writes++;
+          return Response.json({ result: { data: { taskId: 'rebuild', reused: false } } });
+        }
+        if (url.includes('tasks.watch')) return taskStream(frame);
+        return Response.json({ id: 1 });
+      },
+    })).rejects.toThrow(/^Could not confirm route refresh$/);
+    expect(writes).toBe(1);
   });
 
   it('显式模型跳过模型发现，管理端错误不会带出凭据和响应正文', async () => {

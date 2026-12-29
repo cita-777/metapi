@@ -15,7 +15,7 @@ import {
 } from './credentials';
 import { managementAccount, managementSite } from './fixtures/resources';
 import { routeFixture } from './fixtures/routes';
-import { routeDecision } from './routing';
+import { routeDecision } from './fixtures/routeDecisions';
 import { demoTraces } from './system';
 import { ageSeconds, arrivals, DEMO_LOG_COUNT, demoLog, ENTITY_COUNT, probeLatency, scenarioOf } from './traffic';
 import { dashboardHistory, demoKeys } from './usageStats';

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rebuilt } from '@/testing/routeRpc';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { confirmWith, renderPage, server, setupPageTests } from '@/testing/page';
@@ -35,7 +36,7 @@ function serveModels() {
       disabled = new Set(body.models);
       return { siteId: 1, models: body.models };
     },
-    'POST /api/routes/rebuild': { success: true },
+    'POST /api/trpc/routes.rebuild': rebuilt,
   });
 }
 

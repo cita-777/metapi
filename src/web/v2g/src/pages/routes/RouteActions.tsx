@@ -8,7 +8,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/overlays';
-import { isRecord } from '../../../../valueHelpers';
 import { Drawers } from '@/components/shared/Drawers';
 import { inTurn } from '@/components/shared/inTurn';
 import { Choice, Editor, Field } from '@/components/shared/ManagementUi';
@@ -76,8 +75,8 @@ function SiteModelExclusions({ close }: { close: () => void }) {
 export function rebuildRoutes(action: ReturnType<typeof useOperationsAction>) {
   return action.run(
     async (options, say, wait) => {
-      const started: unknown = await inTurn(() => api.rebuildRoutes(true, false, options));
-      return readModels(isRecord(started) ? started.jobId : undefined, options, say, wait);
+      const { taskId } = await inTurn(() => api.routes.refreshAndRebuild(options));
+      return readModels(taskId, options, say, wait);
     },
     ['routes', 'models', 'accounts', 'tokens'],
     '路由已重新生成',
@@ -119,7 +118,7 @@ export function RouteActions({
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() =>
-              void action.run(api.refreshRouteDecisionSnapshots, ['routes'], '选中概率已更新')
+              void action.run(api.routes.refreshDecisions, ['routes'], '选中概率已更新')
             }
           >
             <Percent />

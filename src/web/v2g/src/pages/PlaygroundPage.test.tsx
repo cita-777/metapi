@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rpc } from '@/testing/routeRpc';
 import { useState } from 'react';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -47,7 +48,7 @@ const answer = (content: string) => sse({ choices: [{ delta: { content } }] });
 function serve(routes: Record<string, unknown> = {}) {
   server.on({
     'GET /api/models/marketplace': { models: [model('chat-model'), model('text-embedding-3')], meta: {} },
-    'GET /api/routes': [],
+    'GET /api/trpc/routes.list': rpc([]),
     'GET /api/downstream-keys': { success: true, items: [] },
     'POST /api/test/proxy/stream': () => answer('收到'),
     ...routes,
@@ -373,7 +374,7 @@ describe('对话', () => {
 
   it('返回后数据还没读到就发送，仍然走指定的通道；读到后已经没有的不再使用', async () => {
     const routes = [route({ id: 5, modelPattern: 'chat-*', channels: [channel({ id: 7 })] })];
-    serve({ 'GET /api/routes': routes });
+    serve({ 'GET /api/trpc/routes.list': rpc(routes) });
     renderPage(<Pages />);
     await ready();
     fireEvent.click(screen.getByRole('button', { name: '参数' }));
@@ -383,7 +384,7 @@ describe('对话', () => {
     await chooseOption('指定通道', /user-7/);
     switchPage();
     let load = (_routes: unknown[]) => {};
-    server.on({ 'GET /api/routes': () => new Promise((resolve) => (load = resolve)) });
+    server.on({ 'GET /api/trpc/routes.list': async () => rpc(await new Promise((resolve) => (load = resolve))) });
     switchPage();
     ask('一');
     await screen.findByText('收到');
@@ -514,7 +515,7 @@ describe('参数', () => {
 
   it('密钥和通道只能选一个，停用的密钥不列出来', async () => {
     serve({
-      'GET /api/routes': [route({ id: 5, modelPattern: 'chat-*', channels: [channel({ id: 7 })] })],
+      'GET /api/trpc/routes.list': rpc([route({ id: 5, modelPattern: 'chat-*', channels: [channel({ id: 7 })] })]),
       'GET /api/downstream-keys': {
         success: true,
         items: [

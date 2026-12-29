@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 
-describe('POST /api/routes/:id/cooldown/clear', () => {
+describe('routes.clearCooldown', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -45,9 +45,9 @@ describe('POST /api/routes/:id/cooldown/clear', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./tokens.js');
+    const routesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(routesModule.tokensRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -83,12 +83,11 @@ describe('POST /api/routes/:id/cooldown/clear', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/routes/${route.id}/cooldown/clear`,
+      url: '/api/trpc/routes.clearCooldown', payload: JSON.stringify(route.id), headers: { 'content-type': 'application/json' },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
+    expect(response.json().result.data).toMatchObject({
       clearedChannels: 1,
     });
 
@@ -141,12 +140,11 @@ describe('POST /api/routes/:id/cooldown/clear', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/routes/${groupRoute.id}/cooldown/clear`,
+      url: '/api/trpc/routes.clearCooldown', payload: JSON.stringify(groupRoute.id), headers: { 'content-type': 'application/json' },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
+    expect(response.json().result.data).toMatchObject({
       clearedChannels: 1,
     });
 
@@ -233,12 +231,11 @@ describe('POST /api/routes/:id/cooldown/clear', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: `/api/routes/${groupRoute.id}/cooldown/clear`,
+      url: '/api/trpc/routes.clearCooldown', payload: JSON.stringify(groupRoute.id), headers: { 'content-type': 'application/json' },
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
-      success: true,
+    expect(response.json().result.data).toMatchObject({
       clearedChannels: 1,
     });
 

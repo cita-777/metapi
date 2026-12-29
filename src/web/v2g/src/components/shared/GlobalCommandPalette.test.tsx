@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rpc } from '@/testing/routeRpc';
 import { useState } from 'react';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
@@ -61,7 +62,7 @@ it.each([
   ['新建路由', '/routes?create=1'],
   ['使用日志', '/logs'],
 ])('输入“%s”按 Enter 直接打开', async (text, path) => {
-  server.on({ 'POST /api/search': NOTHING, 'GET /api/routes/lite': [] });
+  server.on({ 'POST /api/search': NOTHING, 'GET /api/trpc/routes.choices': rpc([]) });
   const page = open();
   const input = type(text);
   await waitFor(() => expect(options()[0]).toBe(text));
@@ -80,7 +81,7 @@ it.each([
   ['晨星-chat使用日志', '/logs?detail=99'],
   ['晨星签到成功晨星账号签到记录', '/checkin'],
 ])('搜到的记录“%s”打开 %s', async (text, path) => {
-  server.on({ 'POST /api/search': FOUND, 'GET /api/routes/lite': ROUTES });
+  server.on({ 'POST /api/search': FOUND, 'GET /api/trpc/routes.choices': rpc(ROUTES) });
   const page = open();
   type('晨星');
   await waitFor(() => expect(options()).toHaveLength(8));
@@ -92,7 +93,7 @@ it.each([
 });
 
 it('连续输入只搜索最后的内容；没有结果时说明', async () => {
-  server.on({ 'POST /api/search': NOTHING, 'GET /api/routes/lite': ROUTES });
+  server.on({ 'POST /api/search': NOTHING, 'GET /api/trpc/routes.choices': rpc(ROUTES) });
   open();
   type('没');
   type('没有');
@@ -104,7 +105,7 @@ it('连续输入只搜索最后的内容；没有结果时说明', async () => {
 });
 
 it('搜索接口出错时，页面和操作照常可用', async () => {
-  server.on({ 'POST /api/search': reply(500, { message: '数据库忙' }), 'GET /api/routes/lite': reply(500) });
+  server.on({ 'POST /api/search': reply(500, { message: '数据库忙' }), 'GET /api/trpc/routes.choices': reply(500) });
   const refresh = vi.fn();
   open(refresh);
   const input = type('刷新数据');
@@ -120,7 +121,7 @@ it.each([
 ])('签到记录为 %s 时，说明“%s”显示为“%s”', async (status, message, shown) => {
   server.on({
     'POST /api/search': { ...NOTHING, checkinLogs: [{ id: 1, status, message, account: { username: 'alice' } }] },
-    'GET /api/routes/lite': [],
+    'GET /api/trpc/routes.choices': rpc([]),
   });
   open();
   type('check');

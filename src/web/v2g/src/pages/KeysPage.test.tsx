@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
+import { rpc } from '@/testing/routeRpc';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { chooseFromMenu, confirmWith, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { pause } from '@/testing/pause';
-import { account, downstreamKey, route, site, token } from '@/testing/records';
+import { account, downstreamKey, site, token } from '@/testing/records';
 import { KeySummary } from './management/KeySummary';
 import { keySwitch } from './management/keyState';
 import type { ManagementDownstreamKey } from './management/resourceQueries';
@@ -14,6 +15,8 @@ import './management/KeyUsage';
 import KeysPage from './KeysPage';
 
 setupPageTests();
+
+const route = ({ id, modelPattern = 'model', displayName = null }: { id: number; modelPattern?: string; displayName?: string | null }) => ({ id, modelPattern, displayName });
 
 const cards = async () => within(await screen.findByRole('list', { name: '密钥' })).getAllByRole('listitem');
 const power = (name: string) => screen.getByRole('switch', { name: `启用密钥 ${name}` });
@@ -184,7 +187,7 @@ describe('下游密钥', () => {
     server.on({
       'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 3, name: '命令行', maxCost: 5, ...limits })] },
       'GET /api/models/marketplace': { models: [] },
-      'GET /api/routes/summary': [],
+      'GET /api/trpc/routes.choices': rpc([]),
       'GET /api/sites': [],
       'GET /api/accounts': { accounts: [] },
       'GET /api/account-tokens': [],
@@ -206,7 +209,7 @@ describe('下游密钥', () => {
   it('可用路由、排除站点和凭据按名称选择，提交时换成编号', async () => {
     server.on({
       'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 3, name: '命令行' })] },
-      'GET /api/routes/summary': [route({ id: 7, displayName: '聊天' }), route({ id: 8, displayName: '绘图' })],
+      'GET /api/trpc/routes.choices': rpc([route({ id: 7, displayName: '聊天' }), route({ id: 8, displayName: '绘图' })]),
       'GET /api/sites': [site({ id: 1, name: '甲站' }), site({ id: 2, name: '乙站' })],
       'GET /api/accounts': { accounts: [account({ id: 4, siteId: 2, displayName: '备用', site: site({ id: 2, name: '乙站' }) })] },
       'GET /api/account-tokens': [token({ id: 5, accountId: 6, name: '低价' })],
@@ -394,9 +397,9 @@ describe('下游密钥', () => {
     serveSummary(['任务 91923', '甲', '乙', '丙', '丁', '戊'].map((name, index) =>
       downstreamKey({ id: index + 1, name, allowedRouteIds: index === 1 || index === 2 ? [91923] : [] })));
     server.on({
-      'GET /api/routes/summary': async () => {
+      'GET /api/trpc/routes.choices': async () => {
         await loading.done;
-        return [route({ id: 91923, displayName: 'Payroll' })];
+        return rpc([route({ id: 91923, displayName: 'Payroll' })]);
       },
     });
     renderPage(<KeysPage />);
@@ -405,7 +408,7 @@ describe('下游密钥', () => {
     press('批量选择');
     search('91923');
     try {
-      await waitFor(() => expect(server.requests('GET /api/routes/summary')).toHaveLength(1));
+      await waitFor(() => expect(server.requests('GET /api/trpc/routes.choices')).toHaveLength(1));
       expect(await names()).toEqual(['任务 91923']);
       await summaryCost(1);
       fireEvent.click(screen.getByRole('checkbox', { name: '选择 任务 91923' }));
@@ -433,9 +436,9 @@ describe('下游密钥', () => {
       downstreamKey({ id: 2, name: '乙', allowedRouteIds: [7] }),
       downstreamKey({ id: 3, name: '丙', allowedRouteIds: [8] }),
     ]);
-    server.on({ 'GET /api/routes/summary': [
+    server.on({ 'GET /api/trpc/routes.choices': rpc([
       route({ id: 7, displayName: 'Payroll' }), route({ id: 8, modelPattern: 'chat-*' }),
-    ] });
+    ]) });
     renderPage(<KeysPage />);
     await cards();
     expect(screen.getByRole('searchbox', { name: '搜索密钥' })).toBeTruthy();
@@ -475,7 +478,7 @@ describe('下游密钥', () => {
     serveSummary(Array.from({ length: 6 }, (_, index) => downstreamKey({
       id: index + 1, name: index === 4 ? '字面 /[/' : '业务 ' + (index + 1), allowedRouteIds: index === 2 ? [7] : [],
     })));
-    server.on({ 'GET /api/routes/summary': [route({ id: 7, displayName: 'Payroll' })] });
+    server.on({ 'GET /api/trpc/routes.choices': rpc([route({ id: 7, displayName: 'Payroll' })]) });
     renderPage(<KeysPage />);
     await cards();
     press('用量汇总');

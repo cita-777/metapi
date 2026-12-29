@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rebuilt } from '@/testing/routeRpc';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount } from '../../../../shared/managementResources';
@@ -481,7 +482,7 @@ it('英文界面批量启用时显示正在验证的账号和英文原因，只�
     'POST /api/accounts/batch': {
       success: true, successIds: [2], failedItems: [{ id: 1, message: 'OAuth 授权或导入尚未完成，请稍后刷新连接列表再操作' }],
     },
-    'POST /api/routes/rebuild': { success: true },
+    'POST /api/trpc/routes.rebuild': rebuilt,
   });
   open();
   await screen.findByText('First');

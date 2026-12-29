@@ -17,7 +17,7 @@ beforeAll(async () => {
   service = await import('./dashboardResourceSummary.js');
   routing = await import('./tokenRouter.js');
   app = Fastify();
-  await app.register((await import('../routes/api/tokens.js')).tokensRoutes);
+  await app.register((await import('../trpc/index.js')).registerAdminRpc);
   await app.register((await import('../routes/api/stats.js')).statsRoutes);
 });
 beforeEach(async () => {
@@ -75,8 +75,8 @@ it('keeps route availability and model/site counts equivalent across all/account
     { groupRouteId: routes[4]!.id, sourceRouteId: routes[1]!.id },
     { groupRouteId: routes[4]!.id, sourceRouteId: routes[2]!.id },
   ]).run();
-  const allRoutes = (await app.inject({ method: 'GET', url: '/api/routes' })).json();
-  const decisions = (await app.inject({ method: 'POST', url: '/api/routes/decision/route-wide/batch', payload: { routeIds: routes.map((route) => route.id) } })).json().decisions;
+  const allRoutes = (await app.inject({ method: 'GET', url: '/api/trpc/routes.list' })).json().result.data;
+  const decisions = (await app.inject({ method: 'POST', url: '/api/trpc/routes.decisions', payload: { routeIds: routes.map((route) => route.id) } })).json().result.data.decisions;
   const { getOauthInfoFromAccount } = await import('./oauth/oauthAccount.js');
   expect(getOauthInfoFromAccount(accounts[1]!)).toBeTruthy();
   for (const scope of ['all', 'account', 'oauth'] as const) {

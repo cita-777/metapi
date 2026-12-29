@@ -120,7 +120,7 @@ export default function KeysPage() {
   const activeTags = [...tagNames([...selected, ...inlineTags]).keys()];
   // “任一标签”下输入的标签能补充勾选项，不能提前排除只匹配输入标签的密钥。
   const filterTags = inlineTags.length > 0 && tagMatch === "any" ? [] : [...checkedTags.keys()];
-  const routes = useDomainResource(["routes"], (signal) => api.getRoutesSummary({ signal }), {
+  const routes = useDomainResource(["routes"], (signal) => api.routes.choices({ signal }), {
     enabled: !!matchesText && all.some((key) => key.allowedRouteIds.length > 0),
   });
   const routeNames = useMemo(() => new Map(

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { rpc, receipt, updated, saved, savedChannels } from '@/testing/routeRpc';
 import { expect, it } from 'vitest';
-import { server, setupPageTests, type ServedRequest } from '@/testing/page';
+import { server, setupPageTests, reply } from '@/testing/page';
 import { channel, route } from '@/testing/records';
 import type { ManagedRouteChannel } from '../../../../api';
 import { persistRouteDraft, projectRoutesResources } from './useRoutesResources';
@@ -20,15 +21,15 @@ const save = () => persistRouteDraft(draft, new AbortController().signal, origin
 
 function serve(...channels: ManagedRouteChannel[]) {
   server.on({
-    'PUT /api/routes/1': {},
-    'GET /api/routes/1/channels': () => channels,
-    'PUT /api/channels/:id': ({ params, body }: { params: { id: string }; body: Partial<ManagedRouteChannel> }) => {
-      channels = channels.map((item) => String(item.id) === params.id ? { ...item, ...body, manualOverride: true } : item);
-      return channels.find((item) => String(item.id) === params.id);
+    'POST /api/trpc/routes.update': saved,
+    'GET /api/trpc/routes.channels': () => rpc(channels),
+    'POST /api/trpc/routes.updateChannels': ({ body: { updates: [body] } }: { body: { updates: [Partial<ManagedRouteChannel> & { id: number }] } }) => {
+      channels = channels.map((item) => item.id === body.id ? { ...item, tokenId: body.tokenId ?? null, manualOverride: true } : item);
+      return rpc(receipt([updated(body.id)]));
     },
-    'DELETE /api/channels/:id': ({ params }: ServedRequest) => {
-      channels = channels.filter(({ id }) => String(id) !== params.id);
-      return { success: true };
+    'POST /api/trpc/routes.removeChannel': ({ body }: { body: { id: number } }) => {
+      channels = channels.filter(({ id }) => id !== body.id);
+      return rpc(receipt([updated(body.id)]));
     },
   });
   return () => channels;
@@ -48,23 +49,23 @@ it('移除令牌 8 再把 7 改成 8，重新匹配后只移除原来的 7，保
   const read = serve({ ...kept, id: 11 }, target, ...others);
   await expect(switchToken()).resolves.toBe(1);
   expect(read()).toEqual([target, ...others]);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'DELETE /api/channels/11']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel']);
 });
 
 it('编号未变时就地换令牌，删除被移除的另一条通道', async () => {
   const read = serve(kept, second);
   await expect(switchToken()).resolves.toBe(1);
   expect(read()).toEqual([{ ...kept, tokenId: 8, manualOverride: true }]);
-  expect(server.requests('PUT /api/channels/:id')[0]?.body).toEqual({ tokenId: 8 });
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'PUT /api/channels/1', 'DELETE /api/channels/2']);
+  expect(server.requests('POST /api/trpc/routes.updateChannels')[0]?.body).toMatchObject({ updates: [{ id: 1, tokenId: 8 }] });
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel', 'POST /api/trpc/routes.updateChannels']);
 });
 
 it('原编号已换好令牌但移除另一条失败，重试只删除原来要移除的编号', async () => {
-  let read = serve(kept, second);
+  let read = serve({ ...kept, tokenId: 8 }, second);
   server.on({
-    'DELETE /api/channels/:id': () => {
+    'POST /api/trpc/routes.removeChannel': () => {
       read = serve(...read());
-      return { success: false, message: '暂时无法移除' };
+      return reply(409, { message: '暂时无法移除' });
     },
   });
   await expect(switchToken()).rejects.toThrow(/已保存部分配置.*暂时无法移除.*保留草稿/);
@@ -72,14 +73,14 @@ it('原编号已换好令牌但移除另一条失败，重试只删除原来要�
   await expect(switchToken()).resolves.toBe(1);
   expect(read().map(({ id, tokenId }) => [id, tokenId])).toEqual([[1, 8]]);
   expect(server.writes()).toEqual([
-    'PUT /api/routes/1', 'PUT /api/channels/1', 'DELETE /api/channels/2', 'PUT /api/routes/1', 'DELETE /api/channels/2',
+    'POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel', 'POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel',
   ]);
 });
 
 it('原编号未变但服务器新增了同一目标令牌，不能把两条都改成该令牌或擅自删除新通道', async () => {
   serve(kept, { ...second, id: 12 });
   await expect(persistRouteDraft(switched, new AbortController().signal, opened(kept))).rejects.toThrow(/已保存部分配置.*核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update']);
 });
 
 it.each([
@@ -93,26 +94,26 @@ it.each([
 ] as const)('换令牌后%s时不猜测归属，不改动通道', async (_, current) => {
   serve(...current, { ...second, id: 12 });
   await expect(switchToken()).rejects.toThrow(/已保存部分配置.*核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update']);
 });
 
 it('换令牌后回读时目标通道也消失，不能只凭旧通道已移除就提示成功', async () => {
   serve({ ...kept, id: 11 }, { ...second, id: 12 });
   server.on({
-    'DELETE /api/channels/:id': () => {
+    'POST /api/trpc/routes.removeChannel': () => {
       serve();
-      return { success: true };
+      return rpc(receipt([updated(11)]));
     },
   });
   await expect(switchToken()).rejects.toThrow(/已保存部分配置.*核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'DELETE /api/channels/11']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel']);
 });
 
 it('换令牌后回读仍是旧令牌，即使编号一致也不能报成功', async () => {
   serve(kept);
-  server.on({ 'PUT /api/channels/:id': { success: true } });
+  server.on({ 'POST /api/trpc/routes.updateChannels': savedChannels });
   await expect(persistRouteDraft(switched, new AbortController().signal, opened(kept))).rejects.toThrow(/已保存部分配置.*核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'PUT /api/channels/1']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.updateChannels']);
 });
 
 /** 新增通道的回执指定令牌 8，之后的回读可能已经发生变化。 */
@@ -121,10 +122,10 @@ function addWithToken(tokenId: number | null, changes: Partial<ManagedRouteChann
   const added = { ...draft.channels[0]!, id: 'draft-new', tokenId };
   const read = serve();
   server.on({
-    'POST /api/routes/1/channels': ({ body }: { body: Partial<ManagedRouteChannel> }) => {
-      const created = channel({ ...body, id: 30, tokenId: 8, manualOverride: true });
+    'POST /api/trpc/routes.createChannels': ({ body: { channels: [body] } }: { body: { channels: [Partial<ManagedRouteChannel>] } }) => {
+      const created = channel({ id: 30, accountId: body.accountId, sourceModel: body.sourceModel, tokenId: 8, manualOverride: true });
       read().push({ ...created, ...changes });
-      return created;
+      return rpc({ ...receipt([updated(1)]), channels: { 1: { id: created.id, tokenId: created.tokenId } } });
     },
   });
   return persistRouteDraft({ ...empty, channels: [added] }, new AbortController().signal, empty);
@@ -132,8 +133,8 @@ function addWithToken(tokenId: number | null, changes: Partial<ManagedRouteChann
 
 it('新增时没指定令牌，按创建回执确认服务端选用的默认令牌', async () => {
   await expect(addWithToken(null)).resolves.toBe(1);
-  expect(server.requests('POST /api/routes/1/channels')[0]?.body).toMatchObject({ tokenId: null });
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'POST /api/routes/1/channels']);
+  expect(server.requests('POST /api/trpc/routes.createChannels')[0]?.body).toMatchObject({ channels: [{ tokenId: null }] });
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.createChannels']);
 });
 
 it.each([
@@ -142,7 +143,7 @@ it.each([
   ['服务器替换了显式指定的令牌', 7, {}],
 ] as const)('新增通道时%s，提示核对并保留草稿', async (_, tokenId, changes) => {
   await expect(addWithToken(tokenId, changes)).rejects.toThrow(/已保存部分配置.*核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'POST /api/routes/1/channels']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.createChannels']);
 });
 
 it('重新匹配后只移除换了编号的目标，保留草稿里的通道和其他来源、令牌、账号或路由池', async () => {
@@ -155,14 +156,14 @@ it('重新匹配后只移除换了编号的目标，保留草稿里的通道和�
     { ...removed, id: 16 },
   );
   await expect(save()).resolves.toBe(1);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'DELETE /api/channels/16']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel']);
 });
 
 it('按原编号正常移除，重试时不重复删除已经消失的通道', async () => {
   serve(kept, removed, { ...removed, id: 3, tokenId: 9 });
   await expect(save()).resolves.toBe(1);
   await expect(save()).resolves.toBe(1);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'DELETE /api/channels/2', 'PUT /api/routes/1']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel', 'POST /api/trpc/routes.update']);
 });
 
 it('在草稿里移除后又添加同一来源，保留服务端已经重新匹配的通道', async () => {
@@ -170,14 +171,14 @@ it('在草稿里移除后又添加同一来源，保留服务端已经重新匹�
   const restored = { ...original.channels[1]!, id: 'draft-2', connId: 'candidate:2' };
   const next = { ...draft, channels: [...draft.channels, restored] };
   await expect(persistRouteDraft(next, new AbortController().signal, original)).resolves.toBe(1);
-  expect(server.writes()).toEqual(['PUT /api/routes/1']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update']);
 });
 
 it('只改路由属性时不读取或写入通道', async () => {
-  server.on({ 'PUT /api/routes/1': {} });
+  server.on({ 'POST /api/trpc/routes.update': saved });
   const renamed = { ...original, name: 'new-name', channels: original.channels.map((item) => ({ ...item })) };
   await expect(persistRouteDraft(renamed, new AbortController().signal, original)).resolves.toBe(1);
-  expect(server.writes()).toEqual(['PUT /api/routes/1']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update']);
 });
 
 it.each([
@@ -187,31 +188,31 @@ it.each([
 ] as const)('%s 时保留草稿，提示核对，不猜测删除目标', async (_, current) => {
   serve(kept, ...current);
   await expect(save()).rejects.toThrow(/已保存部分配置.*核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update']);
 });
 
 it.each([2, 22])('删除后回读仍有同一通道（编号 %i）时保留草稿，再次保存才重试', async (id) => {
   serve(kept, removed);
   server.on({
-    'DELETE /api/channels/:id': () => {
+    'POST /api/trpc/routes.removeChannel': () => {
       serve(kept, { ...removed, id });
-      return { success: true };
+      return rpc(receipt([updated(2)]));
     },
   });
   await expect(save()).rejects.toThrow(/已保存部分配置.*核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'DELETE /api/channels/2']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel']);
   await expect(save()).resolves.toBe(1);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'DELETE /api/channels/2', 'PUT /api/routes/1', `DELETE /api/channels/${id}`]);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel', 'POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel']);
 });
 
 it('回读时保留的编号指向了要移除的来源，停止并提示核对', async () => {
   serve(kept, removed);
   server.on({
-    'DELETE /api/channels/:id': () => {
+    'POST /api/trpc/routes.removeChannel': () => {
       serve({ ...removed, id: 1 });
-      return { success: true };
+      return rpc(receipt([updated(2)]));
     },
   });
   await expect(save()).rejects.toThrow(/核对.*保留草稿/);
-  expect(server.writes()).toEqual(['PUT /api/routes/1', 'DELETE /api/channels/2']);
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update', 'POST /api/trpc/routes.removeChannel']);
 });

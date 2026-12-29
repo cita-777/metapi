@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { rebuilt } from '@/testing/routeRpc';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagementAccount, ManagementSite } from '../../../../shared/managementResources';
@@ -66,7 +67,7 @@ const switching = {
     stored.accounts = stored.accounts.map((item) => (item.id === id ? { ...item, ...body } : item));
     return { success: true, id, identityRevision: 1 };
   },
-  'POST /api/routes/rebuild': { success: true },
+  'POST /api/trpc/routes.rebuild': rebuilt,
 };
 
 function open(path = '/sites', { sites = SITES, accounts = ACCOUNTS, width, dock }: { dock?: boolean; sites?: ManagementSite[]; accounts?: ManagementAccount[]; width?: number } = {}) {
@@ -631,7 +632,7 @@ describe('批量操作', () => {
     batch('启用');
     await screen.findByText('已启用 2 个站点和 1 个连接');
     await waitFor(() => expect(server.writes()).toEqual([
-      'POST /api/sites/batch', 'PUT /api/accounts/12', 'POST /api/routes/rebuild',
+      'POST /api/sites/batch', 'PUT /api/accounts/12', 'POST /api/trpc/routes.rebuild',
     ]));
     expect(server.requests('POST /api/sites/batch')[0]?.body).toEqual({ ids: [4], action: 'enable' });
     expect(server.requests('PUT /api/accounts/:id')[0]?.body).toEqual({ status: 'active' });
@@ -760,7 +761,7 @@ describe('启用和停用', () => {
         if (saved.length === 1) await new Promise<void>((resolve) => (finish = resolve));
         return { success: true, successIds: body.ids, failedItems: [] };
       },
-      'POST /api/routes/rebuild': { success: true },
+      'POST /api/trpc/routes.rebuild': rebuilt,
     });
     open();
     await wall();
@@ -924,7 +925,7 @@ describe('连接的更多操作', () => {
       },
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-b', 'model-z'] },
       'PUT /api/sites/:id/disabled-models': { siteId: 1, models: [] },
-      'POST /api/routes/rebuild': { success: true },
+      'POST /api/trpc/routes.rebuild': rebuilt,
     });
     open();
     await wall();
@@ -941,11 +942,11 @@ describe('连接的更多操作', () => {
     // 每次改动只重新生成一次路由，不重新读取模型。
     expect(server.writes()).toEqual([
       'PUT /api/sites/1/disabled-models',
-      'POST /api/routes/rebuild',
+      'POST /api/trpc/routes.rebuild',
       'PUT /api/sites/1/disabled-models',
-      'POST /api/routes/rebuild',
+      'POST /api/trpc/routes.rebuild',
     ]);
-    expect(server.requests('POST /api/routes/rebuild')[0]?.body).toMatchObject({ refreshModels: false });
+    expect(server.requests('POST /api/trpc/routes.rebuild')[0]?.body).toEqual({});
   });
 
   it('禁用的模型已保存但路由没有重新生成时写明原因', async () => {
@@ -960,7 +961,7 @@ describe('连接的更多操作', () => {
         disabled = true;
         return { siteId: 1, models: ['model-a'] };
       },
-      'POST /api/routes/rebuild': () => reply(500, { message: '数据库忙' }),
+      'POST /api/trpc/routes.rebuild': () => reply(500, { message: '数据库忙' }),
     });
     open();
     await wall();
@@ -1129,7 +1130,7 @@ describe('站点的更多操作', () => {
       },
       'GET /api/sites/:id/disabled-models': { siteId: 1, models: ['model-b'] },
       'PUT /api/sites/:id/disabled-models': { siteId: 1, models: [] },
-      'POST /api/routes/rebuild': { success: true },
+      'POST /api/trpc/routes.rebuild': rebuilt,
     });
     const panel = await testModels();
     fireEvent.click(panel.getByRole('button', { name: '全部 3 个' }));
@@ -1147,11 +1148,11 @@ describe('站点的更多操作', () => {
     // 跳过的模型没有被禁用，不能说它没有响应。
     expect(results.getByText('不是对话模型，没有测试')).toBeTruthy();
     // 测试加入的禁用模型由服务端重新生成路由，这里不再重复。
-    expect(server.requests('POST /api/routes/rebuild')).toHaveLength(0);
+    expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(0);
     fireEvent.click(results.getByRole('button', { name: '恢复 model-b' }));
     expect(await results.findByText('已恢复')).toBeTruthy();
     expect(server.requests('PUT /api/sites/:id/disabled-models')[0]?.body).toEqual({ models: [] });
-    expect(server.requests('POST /api/routes/rebuild')).toHaveLength(1);
+    expect(server.requests('POST /api/trpc/routes.rebuild')).toHaveLength(1);
   });
 
   it('只测一个模型；服务器没法测试时写明原因', async () => {

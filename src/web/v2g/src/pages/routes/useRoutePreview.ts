@@ -191,7 +191,7 @@ export function useRoutePreview({
         await settled();
         if (controller.signal.aborted) return;
         const results = await Promise.allSettled(
-          plans.map((plan) => api.previewRoute(requestOf(plan, model, connById, protocol), { signal: controller.signal })),
+          plans.map((plan) => api.routes.preview(requestOf(plan, model, connById, protocol), { signal: controller.signal })),
         );
         if (controller.signal.aborted) return;
         const [main, ...standby] = results;

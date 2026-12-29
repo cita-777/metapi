@@ -14,7 +14,8 @@ vi.mock('../../services/platforms/index.js', () => ({
     getApiTokens: async () => [],
   }),
 }));
-vi.mock('../../services/backgroundTaskService.js', () => ({
+vi.mock('../../services/backgroundTaskService.js', async original => ({
+  ...await original<typeof import('../../services/backgroundTaskService.js')>(),
   startBackgroundTask: () => ({ task: { id: 'fixture-initialization' } }),
 }));
 vi.mock('../../services/accountMutationWorkflow.js', () => ({
@@ -37,7 +38,7 @@ beforeAll(async () => {
     await server.register((await import('./accounts.js')).accountsRoutes);
     await server.register((await import('./downstreamApiKeys.js')).downstreamApiKeysRoutes);
     await server.register((await import('./accountTokens.js')).accountTokensRoutes);
-    await server.register((await import('./tokens.js')).tokensRoutes);
+    await server.register((await import('../../trpc/index.js')).registerAdminRpc);
     await server.register((await import('./settings.js')).settingsRoutes);
   });
 });
@@ -163,7 +164,7 @@ describe('management resource projections', () => {
     expect(management.body).not.toContain('session-fixture');
   });
 
-  it('uses the management route preset and token policy in a legacy route linked to the same account', async () => {
+  it('uses the management route preset and token policy in a route linked to the same account', async () => {
     const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'Shared', platform: 'new-api', url: 'https://links.example.test',
@@ -181,24 +182,23 @@ describe('management resource projections', () => {
       method: 'PUT', url: '/api/settings/runtime?view=management', headers, payload: { defaultRoutePreset: 'stable' },
     });
     expect(settings.json()).toMatchObject({ success: true, defaultRoutePreset: 'stable' });
-    const route = await app.inject({ method: 'POST', url: '/api/routes', headers, payload: { modelPattern: 'linked-*' } });
-    expect(route.json()).toMatchObject({ routingStrategy: 'stable_first' });
-    const routeId = route.json().id;
+    const route = await app.inject({ method: 'POST', url: '/api/trpc/routes.create', headers, payload: { modelPattern: 'linked-*' } });
+    const routeId = route.json().result.data.result.items[0].id;
     const channel = await app.inject({
-      method: 'POST', url: `/api/routes/${routeId}/channels`, headers,
-      payload: { accountId: account.id, tokenId: token.id, sourceModel: 'linked-model' },
+      method: 'POST', url: '/api/trpc/routes.createChannels', headers,
+      payload: { routeId, channels: [{ id: 1, accountId: account.id, tokenId: token.id, sourceModel: 'linked-model' }] },
     });
     expect(channel.statusCode, channel.body).toBe(200);
-    const management = await app.inject({ url: '/api/routes?view=management', headers });
-    expect(management.json()).toMatchObject([{ id: routeId, channels: [{
-      id: channel.json().id, account: { id: account.id }, site: { id: site.id }, token: { id: token.id },
+    const management = await app.inject({ url: '/api/trpc/routes.list', headers });
+    expect(management.json().result.data).toMatchObject([{ id: routeId, routingStrategy: 'stable_first', channels: [{
+      id: channel.json().result.data.channels[1].id, account: { id: account.id }, site: { id: site.id }, token: { id: token.id },
     }] }]);
     expect(management.body).not.toContain('site-session');
     const legacy = await app.inject({ url: `/api/account-tokens?accountId=${account.id}`, headers });
     expect(legacy.json()).toMatchObject([{ id: token.id, modelAllowlist: ['linked-model'] }]);
   });
 
-  it.each(['/api/sites', '/api/accounts', '/api/account-tokens', '/api/routes', '/api/settings/runtime', '/api/downstream-keys'])('authenticates both representations of %s', async (url) => {
+  it.each(['/api/sites', '/api/accounts', '/api/account-tokens', '/api/trpc/routes.list', '/api/settings/runtime', '/api/downstream-keys'])('authenticates both representations of %s', async (url) => {
     for (const suffix of ['', '?view=management']) {
       expect((await app.inject({ url: url + suffix })).statusCode).toBe(401);
       expect((await app.inject({ url: url + suffix, headers: { authorization: 'Bearer invalid' } })).statusCode).toBe(403);

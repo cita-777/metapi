@@ -47,7 +47,7 @@ export function routeFixture(
   const record: ManagedRoute = {
     id, modelPattern: model, displayName: item.route, displayIcon: null, routeMode: 'pattern',
     sourceRouteIds: [], modelMapping: null, routingStrategy: 'weighted', enabled: true,
-    decisionSnapshot: null, decisionRefreshedAt: null, channels,
+    decisionSnapshot: null, decisionRefreshedAt: null, updatedAt: generatedAt, channels,
   };
   const catalogModel: MarketplaceModel = {
     name: model, routeIds: [id], accountCount: channels.length, tokenCount: 0, avgLatency: 150,
