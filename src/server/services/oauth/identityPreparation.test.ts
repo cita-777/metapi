@@ -84,7 +84,7 @@ describe('OAuth identity preparation', () => {
       code: 'ordinary-code',
     });
     expect(result).toMatchObject({ identityRevision: 1 });
-    expect(oauth.getOauthSessionStatus(start.state)).toMatchObject({
+    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({
       status: 'success',
       identityRevision: 1,
     });
@@ -96,7 +96,7 @@ describe('OAuth identity preparation', () => {
       .set({ identityRevision: 2 })
       .where(eq(database.schema.accounts.id, result.accountId))
       .run();
-    expect(oauth.getOauthSessionStatus(start.state)).toMatchObject({ identityRevision: 1 });
+    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({ identityRevision: 1 });
   });
 
   it('提交已准备的授权时再次核对目标站点', async () => {
@@ -215,9 +215,9 @@ describe('OAuth identity preparation', () => {
       state: start.state,
       code: 'one-time-code',
     });
-    expect(oauth.getOauthSessionStatus(start.state)).toMatchObject({ status: 'prepared' });
-    expect(oauth.getOauthSessionStatus(start.state)).not.toHaveProperty('identityRevision');
-    expect(JSON.stringify(oauth.getOauthSessionStatus(start.state))).not.toContain('secret');
+    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({ status: 'prepared' });
+    expect(await oauth.getOauthSessionStatus(start.state)).not.toHaveProperty('identityRevision');
+    expect(JSON.stringify(await oauth.getOauthSessionStatus(start.state))).not.toContain('secret');
     expect(await database.db.select().from(database.schema.accounts).all()).toHaveLength(1);
     expect(
       (
@@ -248,7 +248,7 @@ describe('OAuth identity preparation', () => {
       accessToken: 'oauth-access-secret',
     });
     expect(sessions.getOauthSession(start.state)?.preparedExchange).toBeUndefined();
-    expect(oauth.getOauthSessionStatus(start.state)).toMatchObject({
+    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({
       status: 'success',
       identityRevision: 2,
     });
@@ -262,7 +262,7 @@ describe('OAuth identity preparation', () => {
       resourceId: account.id,
       revision: 2,
     });
-    expect(oauth.getOauthSessionStatus(start.state)).toMatchObject({
+    expect(await oauth.getOauthSessionStatus(start.state)).toMatchObject({
       status: 'success',
       identityRevision: 2,
     });

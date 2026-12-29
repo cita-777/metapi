@@ -90,14 +90,6 @@ export async function loginAndPersistAccount(input: AccountLoginPayload & { expe
     };
   }
 
-  // The id reported by the site itself is authoritative; guessing from the
-  // username only works when it ends with the id (e.g. `linuxdo_80305`)
-  // and silently fails for addresses like `alice@example.com`.
-  const guessedPlatformUserId = resolvePlatformUserIdFromLogin(
-    loginResult.platformUserId,
-    username,
-  );
-
   // Accounts created before password login existed may store the numeric
   // site user id as their username, so fall back to a platformUserId match
   // before creating a duplicate row for the same site user.
@@ -125,11 +117,13 @@ export async function loginAndPersistAccount(input: AccountLoginPayload & { expe
   }
 
   const boundUserId = readBoundPlatformUserId(existing?.extraConfig);
-  if (hasOauthProvider(existing) || boundUserId === null || (boundUserId !== undefined && loginResult.platformUserId !== undefined
-    && boundUserId !== loginResult.platformUserId)) {
+  // 旧绑定和用户名末尾的数字都不能证明新会话属于原用户。读令牌前必须由站点确认。
+  if (hasOauthProvider(existing) || boundUserId === null
+    || (boundUserId !== undefined && boundUserId !== loginResult.platformUserId)) {
     throw new AccountLoginError(409, '登录身份与重绑目标不一致');
   }
-  const platformUserId = boundUserId ?? guessedPlatformUserId;
+  // 未绑定的旧平台仍可用用户名提示查询，但不把推断值保存成已验证的绑定。
+  const platformUserId = resolvePlatformUserIdFromLogin(loginResult.platformUserId, username);
   // Auto-fetch API token(s)
   let tokenSyncFailed = false;
   let apiToken: string | null = null;
@@ -172,8 +166,8 @@ export async function loginAndPersistAccount(input: AccountLoginPayload & { expe
     },
   };
   if (parsedProxy.present) extraConfigPatch.proxyUrl = parsedProxy.proxyUrl ?? undefined;
-  if (platformUserId) {
-    extraConfigPatch.platformUserId = platformUserId;
+  if (loginResult.platformUserId) {
+    extraConfigPatch.platformUserId = loginResult.platformUserId;
   }
   // Session logins that hand out a refresh token let the managed refresh
   // scheduler renew the access token instead of expiring the account.
@@ -206,7 +200,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload & { expe
         expectedAccount: existing,
         expectedSite: site,
         expectedIdentityRevision: existing.identityRevision,
-        verifiedPlatformUserId: platformUserId,
+        verifiedPlatformUserId: loginResult.platformUserId,
         refreshModels: false,
         updates: {
           accessToken,

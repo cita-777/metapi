@@ -46,10 +46,10 @@ beforeEach(async () => {
 });
 const createBody = () => ({ siteId, accessToken: 'access-secret', credentialMode: 'session' as const, platformUserId: 42 });
 const replaceBody = { accessToken: 'replacement-secret', status: 'active' as const, expectedIdentityRevision: 1 };
-async function fixture(status = 'active') {
+async function fixture(status = 'active', username = 'fixture', platformUserId = 42) {
   const { db, schema } = database;
   return db.insert(schema.accounts).values({
-    siteId, accessToken: 'original', status, username: 'fixture', extraConfig: '{"platformUserId":42}',
+    siteId, accessToken: 'original', status, username, extraConfig: JSON.stringify({ platformUserId }),
   }).returning().get();
 }
 describe('管理端会话保存与初始化', () => {
@@ -89,6 +89,43 @@ describe('管理端会话保存与初始化', () => {
     }
     expect(mocks.login).toHaveBeenCalledTimes(2);
     expect(await database.db.select().from(database.schema.accounts).all()).toEqual([account]);
+  });
+
+  it.each(['fixture_843', 'fixture_842', 'fixture'])('登录未返回用户 ID 时，%s 不能凭旧绑定或用户名覆盖连接', async (username) => {
+    const { loginAndPersistAccount } = await import('./accountLoginWorkflow.js');
+    const account = await fixture('active', username, 842);
+    const input = { siteId, username, password: 'fixture-password' };
+    mocks.login.mockResolvedValue({ success: true, accessToken: 'another', refreshToken: 'another-refresh' });
+    for (const request of [{ ...input, accountId: account.id, expectedIdentityRevision: 1 }, input]) {
+      await expect(loginAndPersistAccount(request)).rejects.toMatchObject({ statusCode: 409 });
+    }
+    expect(mocks.getApiToken).not.toHaveBeenCalled();
+    expect(mocks.getApiTokens).not.toHaveBeenCalled();
+    expect(await database.db.select().from(database.schema.accounts).all()).toEqual([account]);
+  });
+
+  it('登录明确返回原用户 ID 时，按该 ID 读取令牌并轮换凭据，忽略用户名末尾的数字', async () => {
+    const { loginAndPersistAccount } = await import('./accountLoginWorkflow.js');
+    const account = await fixture('active', 'fixture_843', 842);
+    mocks.login.mockResolvedValue({ success: true, accessToken: 'renewed', platformUserId: 842 });
+    await expect(loginAndPersistAccount({
+      siteId, accountId: account.id, username: 'fixture_843', password: 'fixture-password', expectedIdentityRevision: 1,
+    })).resolves.toMatchObject({ success: true, account: { id: account.id, accessToken: 'renewed', identityRevision: 2 } });
+    expect(mocks.getApiToken).toHaveBeenCalledWith(expect.any(String), 'renewed', 842);
+    expect(mocks.getApiTokens).toHaveBeenCalledWith(expect.any(String), 'renewed', 842);
+  });
+
+  it('旧平台登录没有用户 ID 时，用户名提示只用于读取，不会导致下次同名登录被当成已绑定用户', async () => {
+    const { loginAndPersistAccount } = await import('./accountLoginWorkflow.js');
+    const input = { siteId, username: 'fixture_843', password: 'fixture-password' };
+    mocks.login.mockResolvedValueOnce({ success: true, accessToken: 'first' })
+      .mockResolvedValueOnce({ success: true, accessToken: 'second' });
+    await expect(loginAndPersistAccount(input)).resolves.toMatchObject({ success: true, reusedAccount: false });
+    await expect(loginAndPersistAccount(input)).resolves.toMatchObject({ success: true, reusedAccount: true });
+    expect(mocks.getApiTokens).toHaveBeenLastCalledWith(expect.any(String), 'second', 843);
+    const rows = await database.db.select().from(database.schema.accounts).all();
+    expect(rows).toMatchObject([{ accessToken: 'second' }]);
+    expect(JSON.parse(rows[0]!.extraConfig!)).not.toHaveProperty('platformUserId');
   });
 
   it('过期代次在请求上游前拒绝，验证期间再次变化也不能写回', async () => {
@@ -144,6 +181,7 @@ describe('管理端会话保存与初始化', () => {
       expect(report).toMatchObject({
         accountId: saved.accountId, refreshedBalance: true, initialization: { status: 'failed', failedSteps: ['tokens'] },
       });
+      expect(mocks.queue.mock.calls[0][0].warningMessage({ result: report })).toContain('默认令牌未保存');
       expect(JSON.stringify([saved, report])).not.toContain('secret');
       expect(mocks.models).not.toHaveBeenCalled();
       expect(mocks.rebuild).not.toHaveBeenCalled();
@@ -151,6 +189,93 @@ describe('管理端会话保存与初始化', () => {
     } finally {
       save.mockRestore();
     }
+  });
+
+  it.each(['sk-fixture***tail', 'sk-fixture•••tail'])('上游清单为空且跳过模型发现时，不将打码的默认令牌 %s 报告为保存成功', async (apiToken) => {
+    const { db, schema } = database;
+    mocks.balance.mockResolvedValueOnce({ balance: 1 });
+    const saved = await accounts.createAccount({ ...createBody(), apiToken, skipModelFetch: true });
+    const report = await mocks.queue.mock.calls[0][1]();
+    expect(report).toMatchObject({
+      accountId: saved.accountId, refreshedBalance: true, initialization: { status: 'failed', failedSteps: ['tokens'] },
+    });
+    expect(mocks.models).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.accounts).all()).toMatchObject([{ id: saved.accountId, apiToken: null }]);
+    expect(await db.select().from(schema.accountTokens).all()).toEqual([]);
+  });
+
+  it.each(['同步取得', '已有可用', '已停用', '其他代次', '空白值'] as const)('默认令牌打码时，只认当前身份可用的完整令牌（%s）', async (kind) => {
+    const { db, schema } = database;
+    mocks.balance.mockResolvedValueOnce({ balance: 1 });
+    const saved = await accounts.createAccount({ ...createBody(), apiToken: 'sk-fixture***tail', skipModelFetch: true });
+    if (kind === '同步取得') {
+      mocks.getApiTokens.mockResolvedValueOnce([{ name: 'default', key: 'full-secret', enabled: true }]);
+    } else {
+      await db.insert(schema.accountTokens).values({
+        accountId: saved.accountId, name: 'saved', token: kind === '空白值' ? ' ' : 'full-secret', enabled: kind !== '已停用',
+        accountIdentityRevision: kind === '其他代次' ? 2 : 1,
+      }).run();
+    }
+    const [options, initialize] = mocks.queue.mock.calls[0];
+    const result = await initialize();
+    const usable = kind === '同步取得' || kind === '已有可用';
+    expect(result.initialization).toEqual(usable ? { status: 'completed' } : { status: 'failed', failedSteps: ['tokens'] });
+    expect(options.warningMessage({ result })).toEqual(usable ? '' : expect.stringContaining('默认令牌未保存'));
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled: kind !== '已停用' }]);
+  });
+
+  it.each(['只有占位', '已有可用', '手动停用', '模型发现补全'] as const)('首次验证没有默认 Key，后台清单只返回掩码（%s）', async (kind) => {
+    const { db, schema } = database;
+    mocks.balance.mockResolvedValueOnce({ balance: 1 });
+    const saved = await accounts.createAccount({ ...createBody(), skipModelFetch: kind !== '模型发现补全' });
+    const accountId = saved.accountId;
+    const key = 'sk-fixture-secret-tail';
+    mocks.getApiTokens.mockResolvedValueOnce([{ name: 'default', key: 'sk-fix***tail', enabled: true }]);
+    if (kind === '已有可用' || kind === '手动停用') {
+      await db.insert(schema.accountTokens).values({ accountId, name: 'default', token: key, enabled: kind === '已有可用' }).run();
+    } else if (kind === '模型发现补全') {
+      mocks.models.mockImplementationOnce(async () => {
+        await (await import('./accountTokenService.js')).syncTokensFromUpstream(accountId, [{ name: 'default', key }], 1);
+        return { status: 'success', refreshed: true };
+      });
+    }
+    const [options, initialize] = mocks.queue.mock.calls[0];
+    const result = await initialize();
+    const warning = kind === '只有占位';
+    expect(result.initialization).toEqual(warning ? { status: 'failed', failedSteps: ['tokens'] } : { status: 'completed' });
+    expect(options.warningMessage({ result })).toEqual(warning ? expect.stringContaining('默认令牌未保存') : '');
+    expect(JSON.stringify(result)).not.toContain('secret');
+    const enabled = kind === '已有可用' || kind === '模型发现补全';
+    expect(await db.select().from(schema.accounts).get()).toMatchObject({ id: accountId, apiToken: enabled ? key : null });
+    expect(await db.select().from(schema.accountTokens).all()).toMatchObject([{ enabled, isDefault: enabled }]);
+  });
+
+  it('停用换绑时，站点只返回掩码也会报告令牌失败，不把占位写成账号默认 Key', async () => {
+    const { db, schema } = database;
+    const account = await fixture('disabled');
+    mocks.verify.mockResolvedValueOnce({ ...verified, apiToken: 'sk-fixture***tail' });
+    const saved = await accounts.replaceAccountSession(account.id, { ...replaceBody, status: 'disabled' });
+    expect(saved).toMatchObject({
+      accountId: account.id, status: 'disabled', initialization: { status: 'failed', failedSteps: ['tokens'] },
+    });
+    expect(await db.select().from(schema.accounts).get()).toMatchObject({ accessToken: replaceBody.accessToken, apiToken: null });
+    expect(await db.select().from(schema.accountTokens).all()).toEqual([]);
+  });
+
+  it('初始化保留用户已停用的完整令牌，不另建默认项或误报保存失败', async () => {
+    const { db, schema } = database;
+    mocks.balance.mockResolvedValueOnce({ balance: 1 });
+    const apiToken = 'fixture-key';
+    const saved = await accounts.createAccount({ ...createBody(), apiToken, skipModelFetch: true });
+    const disabled = await db.insert(schema.accountTokens).values({
+      accountId: saved.accountId, name: 'user-disabled', token: apiToken, enabled: false,
+    }).returning().get();
+    const [options, initialize] = mocks.queue.mock.calls[0];
+    const result = await initialize();
+    expect(result).toMatchObject({ initialization: { status: 'completed' } });
+    expect(options.warningMessage({ result })).toBe('');
+    expect(await db.select().from(schema.accountTokens).all()).toEqual([disabled]);
   });
 
   it('调度失败只报告初始化失败，不把已保存的账号误报为创建失败', async () => {

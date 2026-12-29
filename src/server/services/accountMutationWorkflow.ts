@@ -1,8 +1,10 @@
 import { errorMessage } from '../shared/errors.js';
+import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { balanceSkipMessages, initialBalanceWarning } from './failureReasonService.js';
 import { refreshBalance } from './balanceService.js';
 import {
   ensureDefaultTokenForAccount,
+  getPreferredAccountToken,
   syncTokensFromUpstream,
   withAccountTokenSyncLock,
   type NewAccountTokenOptions,
@@ -79,9 +81,11 @@ export async function convergeAccountMutation(input: {
     }
   };
 
+  const maskedDefault = isMaskedTokenValue(preferredApiToken);
   let defaultTokenSaveCompleted = false;
   const ensurePreferredToken = async () => {
-    if (!preferredApiToken?.trim()) return;
+    // 打码占位不能保存为默认令牌，也不能把它的空结果当成有意保留停用选择。
+    if (!preferredApiToken?.trim() || maskedDefault) return;
     await runStep('ensureDefaultTokenForAccount', async () => {
       const id = await ensureDefaultTokenForAccount(input.accountId, preferredApiToken, defaultTokenOptions);
       // 保留用户停用选择时允许返回 null，之后的同步也可能另选默认令牌。
@@ -151,9 +155,21 @@ export async function convergeAccountMutation(input: {
     }
   }
 
+  // 首次验证可能没读到 Key，直到后台同步才拿到占位。已匹配到手动停用的完整令牌不属于待补全。
+  // 模型发现或用户可能已补全，按最终可用令牌判断。完整令牌的写入错误仍单独报告。
+  const needsCompleteToken = maskedDefault
+    || (input.initializing && !preferredApiToken?.trim() && (result.tokenSync?.maskedPending ?? 0) > 0);
+  if (needsCompleteToken) {
+    const fallback = await runStep('getPreferredAccountToken', () => getPreferredAccountToken(input.accountId));
+    result.defaultTokenId = fallback?.token.trim()
+      && (expectedIdentityRevision === undefined || fallback.accountIdentityRevision === expectedIdentityRevision)
+      ? fallback.id : null;
+  }
   return {
     ...result,
-    defaultTokenSaveFailed: Boolean(preferredApiToken?.trim()) && !defaultTokenSaveCompleted,
+    defaultTokenSaveFailed: needsCompleteToken
+      ? result.defaultTokenId === null
+      : Boolean(preferredApiToken?.trim()) && !defaultTokenSaveCompleted,
     ...(balanceWarning && { balanceWarning }),
   };
 }

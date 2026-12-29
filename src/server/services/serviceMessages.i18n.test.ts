@@ -32,7 +32,7 @@ const ALLOWED_UNTRANSLATED_MESSAGES: Readonly<Record<string, string>> = {
   // 独立 OAuth 授权回调页（按 Accept-Language 自带中英双语，不经过 V2g 管理端翻译）
   'src/server/services/oauth/callbackPage.ts::OAuth 授权成功，可以关闭此窗口':
     '独立 OAuth 授权回调页自带中英双语，不经过 V2g 管理端翻译',
-  'src/server/services/oauth/callbackPage.ts::OAuth 授权失败，请返回 Metapi 并查看服务端日志':
+  'src/server/services/oauth/callbackPage.ts::OAuth 授权失败，请返回 Metapi 的「OAuth 管理」查看结果并核对已有连接':
     '独立 OAuth 授权回调页自带中英双语，不经过 V2g 管理端翻译',
 
   // 内置默认站点专有名称（初始化写入数据库站点名，界面按用户站点名以 translate="no" 展示）

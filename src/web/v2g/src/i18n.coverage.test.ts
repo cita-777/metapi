@@ -75,6 +75,16 @@ describe('英文词条覆盖', () => {
     expect(translateText('初始化连接 #42 部分完成', 'en')).toMatch(/connection #42.*partially completed/i);
   });
 
+  it('未完成的授权和令牌初始化在英文提示中保留恢复步骤', () => {
+    const hint = '请先刷新「OAuth 管理」的连接列表，核对当前账号和工作区。若身份匹配且连接仍停用，可按需在编辑页启用并保存。未读到模型时，在「模型」中点「重新读取」。已有连接无需重复添加';
+    expect(translateText(`OAuth 会话已失效。OAuth 授权未完成，连接 #42 已保留换新后的凭据并停用。${hint}`, 'en'))
+      .toMatch(/expired.*connection #42.*disabled.*verify.*account and workspace.*still disabled.*enable.*reload.*models/i);
+    expect(translateText(`OAuth 会话不存在或已过期，服务重启后也无法继续原会话。${hint}`, 'en'))
+      .toMatch(/restarting.*verify.*account and workspace.*still disabled.*add the connection again/i);
+    expect(translateText('连接已保存，但默认令牌未保存，无需重新添加连接。若上游始终只返回打码的 Key，单靠刷新无法补全。请在「账号令牌」中找到原连接，点「补全令牌」。没有对应记录时点「创建令牌」，选择原连接和「填写已有令牌」。填入完整 Key，按需设为默认并保存，再重新读取模型\n连接已保存，余额刷新失败（未知错误）', 'en'))
+      .toMatch(/masked key.*refreshing cannot.*enter full token.*enter an existing token.*reload models.*\n.*balance refresh failed/i);
+  });
+
   const copy = collectCopy(resolve(sourceRoot, 'main.tsx'));
   const entries = Object.entries({ ...messages, ...sharedMessages });
   const known = new Set(entries.map(([source]) => normalize(source)));

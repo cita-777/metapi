@@ -2349,7 +2349,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
     const success = status === 200;
     catalog.resolve(Response.json({ models: [{ id: 'new' }] }, { status }));
     const completed = await importing;
-    const message = '该 OAuth 连接正在导入验证，请稍后再启用';
+    const message = 'OAuth 授权或导入尚未完成，请稍后刷新连接列表再操作';
     if (mode === '批量') {
       expect(result.json()).toMatchObject({
         successIds: enable ? [] : [account.id], failedItems: enable ? [{ id: account.id, message }] : [],

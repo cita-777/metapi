@@ -1,8 +1,8 @@
 import { escapeHtml } from '../../shared/html.js';
 
 const COPY = {
-  zh: { ok: 'OAuth 授权成功，可以关闭此窗口', failed: 'OAuth 授权失败，请返回 Metapi 并查看服务端日志' },
-  en: { ok: 'OAuth authorization succeeded. You can close this window.', failed: 'OAuth authorization failed. Return to Metapi and check the server logs.' },
+  zh: { ok: 'OAuth 授权成功，可以关闭此窗口', failed: 'OAuth 授权失败，请返回 Metapi 的「OAuth 管理」查看结果并核对已有连接' },
+  en: { ok: 'OAuth authorization succeeded. You can close this window.', failed: 'OAuth authorization failed. Return to OAuth accounts in Metapi to check the result and review existing connections.' },
 };
 
 /** 按权重选语言，权重相同时排在前面的优先。没有给出语言时用中文，给出的都不支持时用英文。 */

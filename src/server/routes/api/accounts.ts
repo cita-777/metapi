@@ -17,6 +17,7 @@ import {
   getSub2ApiAuthFromExtraConfig,
   hasOauthProvider,
   mergeAccountExtraConfig,
+  mergeSavedOauthProxySettings,
   normalizeCredentialMode as normalizeCredentialModeInput,
   type AccountCredentialMode,
   resolveProxyUrlFromExtraConfig,
@@ -86,7 +87,7 @@ type AccountWithSiteRow = {
 function coordinateOauthImportStatus(accountId: number, status: string) {
   if (!isOauthAccountImportStaged(accountId)) return;
   if (status !== 'disabled') {
-    throw new AccountUpdateConflictError('该 OAuth 连接正在导入验证，请稍后再启用');
+    throw new AccountUpdateConflictError('OAuth 授权或导入尚未完成，请稍后刷新连接列表再操作');
   }
   keepStagedOauthAccountDisabled(accountId);
 }
@@ -873,7 +874,8 @@ export async function accountsRoutes(app: FastifyInstance) {
         if (present && !valid) {
           return reply.code(400).send({ message: "代理地址格式无效" });
         }
-        updates.extraConfig = mergeAccountExtraConfig(baseExtraConfig, {
+        const saveProxy = hasOauthProvider(account) ? mergeSavedOauthProxySettings : mergeAccountExtraConfig;
+        updates.extraConfig = saveProxy(baseExtraConfig, {
           proxyUrl: normalizedProxy ?? undefined,
         });
       }

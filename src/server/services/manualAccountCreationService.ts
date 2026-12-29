@@ -7,6 +7,7 @@ import {
   withModelKeyCreationLock, type ModelKeyCreationOptions,
 } from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
+import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { ACCOUNT_VERIFY_TIMEOUT_MS, buildAccountVerifyTimeoutMessage, prepareAccountTokenVerification, verifyTypedKey } from './accountTokenVerification.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { and, eq } from 'drizzle-orm';
@@ -144,7 +145,11 @@ async function initializeAccountInBackground({
     tokenSyncFailed: tokenSyncFailed || convergence.defaultTokenSaveFailed
       || (fetchedUpstreamTokens.length > 0 && !convergence.tokenSync),
   });
-  return { ...summary, initialization, ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning) };
+  return {
+    ...summary, initialization,
+    ...(convergence.defaultTokenSaveFailed && { defaultTokenSaveFailed: true }),
+    ...projectCoverageRefresh(convergence.modelRefreshResult, rebuild, convergence.balanceWarning),
+  };
 }
 
 function buildQueuedAccountInitializationMessage(
@@ -283,6 +288,8 @@ async function createManualAccountWithProxy({
   const extraConfig = mergeAccountExtraConfig(undefined, { ...extraConfigPatch, displayName: body.displayName, note: body.note });
 
   const sortOrder = body.sortOrder ?? await getNextAccountSortOrder();
+  // 初始化仍需知道默认令牌保存失败。账号字段只放可用值，否则后续模型发现不会再尝试读取完整 Key。
+  const maskedDefault = !managed && tokenType === 'session' && isMaskedTokenValue(apiToken);
   const insertAccount = (txDb: typeof db) => insertAndGetById<typeof schema.accounts.$inferSelect>({
     txDb,
     table: schema.accounts,
@@ -292,7 +299,7 @@ async function createManualAccountWithProxy({
       status: body.status ?? 'active',
       username: username || undefined,
       accessToken,
-      apiToken: apiToken || undefined,
+      apiToken: maskedDefault ? undefined : apiToken || undefined,
       checkinEnabled: !managed && tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
       extraConfig,
       isPinned: body.isPinned ?? false,
@@ -327,7 +334,10 @@ async function createManualAccountWithProxy({
           successMessage: () => `${taskTitle}已完成`,
           warningMessage: ({ result }) => {
             const receipt = result as Awaited<ReturnType<typeof initializeAccountInBackground>>;
-            return receipt.coverageRefresh?.balance?.error ?? '';
+            return [
+              receipt.defaultTokenSaveFailed && '连接已保存，但默认令牌未保存，无需重新添加连接。若上游始终只返回打码的 Key，单靠刷新无法补全。请在「账号令牌」中找到原连接，点「补全令牌」。没有对应记录时点「创建令牌」，选择原连接和「填写已有令牌」。填入完整 Key，按需设为默认并保存，再重新读取模型',
+              receipt.coverageRefresh?.balance?.error,
+            ].filter(Boolean).join('\n');
           },
           failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || '未知错误'}`,
         },
@@ -363,7 +373,7 @@ async function createManualAccountWithProxy({
     initialization,
     tokenType,
     modelCount: verifiedModels.length,
-    apiTokenFound: !!apiToken,
+    apiTokenFound: !!apiToken && !maskedDefault,
     usernameDetected: !!(!body.username && username),
     queued: initialization.status === 'queued',
     jobId: initialization.status === 'queued' ? initialization.taskId : undefined,
