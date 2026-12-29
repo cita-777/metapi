@@ -84,9 +84,6 @@
     "src/server/services/modelService.discovery.test.ts": {
       "any": 2
     },
-    "src/server/services/notifyService.test.ts": {
-      "any": 32
-    },
     "src/server/services/oauth/oauthAccount.test.ts": {
       "any": 2
     },
