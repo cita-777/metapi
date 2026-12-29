@@ -8,8 +8,9 @@ import {
 
 const adapter = vi.hoisted(() => ({ checkin: vi.fn(), supportsCheckin: true }));
 const updateSchedule = vi.hoisted(() => vi.fn());
+const sendNotification = vi.hoisted(() => vi.fn());
 vi.mock('./platforms/index.js', () => ({ getAdapter: () => adapter }));
-vi.mock('./notifyService.js', () => ({ sendNotification: vi.fn() }));
+vi.mock('./notifyService.js', () => ({ sendNotification }));
 vi.mock('./balanceService.js', () => ({ refreshBalance: vi.fn() }));
 vi.mock('./checkinScheduler.js', () => ({
   updateCheckinSchedule: updateSchedule, updateBalanceRefreshCron: vi.fn(), updateLogCleanupSettings: vi.fn(),
@@ -28,6 +29,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   const { db, schema } = database;
   adapter.checkin.mockReset();
+  sendNotification.mockClear();
   updateSchedule.mockReset();
   await db.delete(schema.events).run();
   await db.delete(schema.settings).run();
@@ -154,6 +156,52 @@ describe('签到执行与观察', () => {
     expect(adapter.checkin).toHaveBeenCalledTimes(3);
     expect((await listCheckinLogs()).summary).toEqual({ success: 1, skipped: 1, failed: 1 });
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, 10)).get()).toMatchObject({ checkinEnabled: false });
+  });
+
+  it.each(['管理端', 'HTTP', 'cron', 'interval'] as const)('%s 批次中间的账号抛错，保留前一条回执并继续同站签到', async (entry) => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values([
+      { id: 8, siteId: 4, accessToken: 'session-8' }, { id: 9, siteId: 4, accessToken: 'session-9' },
+    ]).run();
+    adapter.checkin.mockResolvedValueOnce({ success: true, message: 'ok', reward: '1' })
+      .mockRejectedValueOnce(new Error('adapter-fault session-8'))
+      .mockResolvedValueOnce({ success: true, message: 'ok', reward: '2' });
+
+    const summary = { total: 3, success: 2, skipped: 0, failed: 1 };
+    const results = [
+      { accountId: 7, result: { status: 'success', reward: '1' } },
+      { accountId: 8, result: { status: 'failed', success: false, message: '未确认签到成功' } },
+      { accountId: 9, result: { status: 'success', reward: '2' } },
+    ];
+    if (entry === '管理端') {
+      const batch = await commands.triggerAdminCheckin({});
+      expect(await terminal(batch.taskId)).toMatchObject({
+        summary, results: results.map(({ accountId, result }) => ({ accountId, status: result.status })),
+      });
+    } else if (entry === 'HTTP') {
+      const app = await createRouteApp((await import('../routes/api/checkin.js')).checkinRoutes);
+      const response = await app.inject({ method: 'POST', url: '/api/checkin/trigger' });
+      expect(response.statusCode).toBe(202);
+      const task = await tasks.waitForBackgroundTaskCompletion(response.json().jobId);
+      expect(task).toMatchObject({ status: 'succeeded', error: null, result: { total: 3, summary, results } });
+      expect(task?.message).toContain('未确认签到成功');
+    } else {
+      const { checkinAll } = await import('./checkinService.js');
+      const rows = await checkinAll(entry === 'cron'
+        ? { scheduleMode: 'cron' }
+        : { scheduleMode: 'interval', accountIds: [7, 8, 9] });
+      expect(rows).toMatchObject(results);
+      expect(rows[1].result).toEqual(results[1].result);
+    }
+    expect(adapter.checkin.mock.calls.map(([, session]) => session)).toEqual(['session-fixture', 'session-8', 'session-9']);
+    const logs = await listCheckinLogs();
+    expect(logs.items).toMatchObject([{ accountId: 9, balanceReward: 2 }, { accountId: 7, balanceReward: 1 }]);
+    const events = await db.select().from(schema.events).all();
+    expect(events.filter(({ type }) => type === 'checkin')).toMatchObject([
+      { title: '签到汇总', level: 'warning', message: '签到批次完成：总计 3，成功 2，跳过 0，失败 1' },
+    ]);
+    expect(JSON.stringify([tasks.listBackgroundTasks(), events, logs, sendNotification.mock.calls]))
+      .not.toMatch(/adapter-fault|session-fixture|session-8|session-9/);
   });
 
   it('单账号任务登记后、执行前换绑，旧任务跳过，新请求只执行一次', async () => {
@@ -358,7 +406,7 @@ describe('签到执行与观察', () => {
     adapter.checkin.mockImplementation(async (_url, session) => {
       if (session === 'session-9') {
         failed.resolve();
-        throw new Error('session-9');
+        throw new Error('adapter-fault session-9');
       }
       if (session === 'session-fixture') {
         await failed.promise;
@@ -372,13 +420,24 @@ describe('签到执行与观察', () => {
     await started.promise;
     await db.update(schema.sites).set({ customHeaders: '{"x-test":"changed"}' }).run();
     const second = await commands.triggerAdminCheckin({}).finally(() => release.resolve());
-    const results = await Promise.all([first, second].map(({ taskId }) => tasks.waitForBackgroundTaskCompletion(taskId)));
-    expect(results.map((result) => result?.status)).toEqual(['failed', 'failed']);
-    expect(JSON.stringify(results)).not.toContain('session-9');
-    expect(adapter.checkin).toHaveBeenCalledTimes(3);
+    expect(second.reused).toBe(false);
+    for (const batch of [first, second]) {
+      const receipt = await terminal(batch.taskId);
+      expect(receipt.summary).toEqual({ total: 3, success: 1, skipped: 0, failed: 2 });
+      expect([...receipt.results].sort((a, b) => a.accountId - b.accountId)).toMatchObject([
+        { accountId: 7, status: 'failed' }, { accountId: 8, status: 'success' }, { accountId: 9, status: 'failed' },
+      ]);
+    }
+    expect(adapter.checkin.mock.calls.map(([, session]) => session).sort()).toEqual(['session-8', 'session-9', 'session-fixture']);
+    const events = await db.select().from(schema.events).all();
+    const summary = { title: '签到汇总', level: 'warning', message: '签到批次完成：总计 3，成功 1，跳过 0，失败 2' };
+    expect(events.filter(({ type }) => type === 'checkin')).toMatchObject([summary, summary]);
+    expect(JSON.stringify([tasks.listBackgroundTasks(), events, await listCheckinLogs(), sendNotification.mock.calls]))
+      .not.toMatch(/adapter-fault|session-fixture|session-8|session-9/);
     adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
     const later = await commands.triggerAdminCheckin({});
     expect((await terminal(later.taskId)).summary.success).toBe(3);
+    expect(adapter.checkin).toHaveBeenCalledTimes(6);
   });
 
   it('回执里回显的会话和默认密钥不进入任务、日志、事件和健康状态', async () => {

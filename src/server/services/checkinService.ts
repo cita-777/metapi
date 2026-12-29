@@ -828,7 +828,7 @@ export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMod
     else grouped.set(siteId, [row]);
   }
 
-  const promises = Array.from(grouped.values()).map(async (siteRows) => {
+  await Promise.all(Array.from(grouped.values(), async (siteRows) => {
     for (const row of siteRows) {
       const claim = row.claim ?? {};
       if (!claim.task || claim.targetKey !== row.key) {
@@ -839,17 +839,15 @@ export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMod
         claim.task = claim.task?.then((previous) => previous.notSubmitted ? run() : previous) ?? run();
         claim.targetKey = row.key;
       }
-      results.push({ accountId: row.accountId, username: row.username, site: row.siteName, result: (await claim.task).receipt });
+      // 抛错不能证明未提交。只转换本批次的回执，保留共享任务的拒绝状态，避免设置变更后重复领取。
+      const result = await claim.task.then(
+        ({ receipt }) => receipt,
+        (): CheckinReceipt => ({ success: false, status: 'failed', message: '未确认签到成功' }),
+      );
+      results.push({ accountId: row.accountId, username: row.username, site: row.siteName, result });
     }
-  });
+  }));
 
-  try {
-    await Promise.all(promises);
-  } catch (error) {
-    // 一个站点抛错不会取消其他站点的队列。管理批次须等队列结束再释放共享回执。
-    if (members.some((member) => member.claim)) await Promise.allSettled(promises);
-    throw error;
-  }
   if (results.length > 0) {
     const success = results.filter(({ result }) => 'status' in result && result.status === 'success').length;
     const skipped = results.filter(({ result }) => 'status' in result && result.status === 'skipped').length;
