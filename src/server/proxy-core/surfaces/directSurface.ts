@@ -25,7 +25,7 @@ import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
 import { forwardCompletionsStream } from './completionsStream.js';
 import { mapVideoTask } from './videoTasks.js';
-import { fetchMediaMutation, readDirectError } from './directUpstream.js';
+import { fetchDirectRequest, readDirectError } from './directUpstream.js';
 import { recordProxyAttemptFailure, recordProxyAttemptSuccess, writeNoChannelProxyLog, type DirectAttempt } from './sharedSurface.js';
 
 type DirectRequest = {
@@ -65,10 +65,9 @@ function postDirect(input: DirectRequest, attempt: DirectAttempt) {
   return runWithSiteApiEndpointPool(selected.site, async ({ baseUrl }) => {
     const url = buildUpstreamUrl(baseUrl, downstreamPath);
     const init = withSiteRecordProxyRequestInit(selected.site, { method: 'POST', headers, body }, proxy);
-    const video = input.surface === 'videos';
-    const upstream = video || input.surface === 'images'
-      ? await fetchMediaMutation(url, init, selected.tokenValue, video ? undefined : observedFetch)
-      : await observedFetch(url, init);
+    const upstream = await fetchDirectRequest(
+      input.surface, url, init, selected.tokenValue, input.surface === 'videos' ? undefined : observedFetch,
+    );
     const meta = getObservedResponseMeta(upstream);
     const firstByteLatencyMs = meta?.firstByteLatencyMs ?? null;
     if (!upstream.ok) {
@@ -78,11 +77,9 @@ function postDirect(input: DirectRequest, attempt: DirectAttempt) {
         attemptTimedOut: meta?.timedOutBeforeFirstByte,
       });
     }
-    // 媒体写入收到成功状态后，在地址池之外读取正文，避免读取中断再次提交。
-    const text = input.surface === 'search' || input.surface === 'embeddings'
-      ? await readRuntimeResponseText(upstream, { strict: true }) : undefined;
+    // 已确认成功状态。正文只在地址池外读取，断流后不能再请求一次。
     const httpStatus = input.surface === 'completions' ? 200 : upstream.status;
-    return { upstream, firstByteLatencyMs, baseUrl, text, httpStatus };
+    return { upstream, firstByteLatencyMs, baseUrl, httpStatus };
   });
 }
 
@@ -109,7 +106,7 @@ type DirectResult =
 async function settleBody(input: DirectRequest, attempt: DirectAttempt, response: DirectResponse): Promise<DirectResult> {
   const { surface } = input;
   const { upstream, baseUrl, httpStatus, firstByteLatencyMs } = response;
-  const text = response.text ?? await readRuntimeResponseText(upstream, { strict: true });
+  const text = await readRuntimeResponseText(upstream, { strict: true });
   let data: unknown;
   if (surface === 'images') {
     const image = parseUpstreamImageResponse(text);
@@ -126,10 +123,7 @@ async function settleBody(input: DirectRequest, attempt: DirectAttempt, response
     try {
       data = JSON.parse(text);
     } catch {
-      if (surface !== 'completions') {
-        return { httpStatus: 502, errorText: 'Upstream returned malformed JSON', retry: false, malformedResponse: true };
-      }
-      data = text;
+      return { httpStatus: 502, errorText: 'Upstream returned malformed JSON', retry: false, malformedResponse: true };
     }
   }
 
@@ -161,7 +155,7 @@ async function recordDispatchFailure(attempt: DirectAttempt, error: unknown) {
   await recordProxyAttemptFailure({
     ...attempt, httpStatus: status, errorText: detail, firstByteLatencyMs: endpoint?.firstByteLatencyMs ?? null,
     attemptTimedOut: endpoint?.attemptTimedOut ?? false,
-    unconfirmed: surface === 'images' && endpoint?.addressIndependent,
+    unconfirmed: endpoint?.addressIndependent,
   });
   if (status && isTokenExpiredError({ status, message: detail })) {
     await reportTokenExpired({
@@ -232,7 +226,7 @@ export async function handleDirectRequest(request: FastifyRequest, reply: Fastif
       const image = surface === 'images';
       const detail = image ? 'Upstream transport error' : errorMessage(error, 'upstream response failed');
       await recordProxyAttemptFailure({
-        ...attempt, httpStatus: 0, errorText: detail, firstByteLatencyMs: response.firstByteLatencyMs, unconfirmed: image,
+        ...attempt, httpStatus: 0, errorText: detail, firstByteLatencyMs: response.firstByteLatencyMs, unconfirmed: true,
       });
       if (reply.raw.headersSent) return;
       return sendFailure(reply, 502, image ? detail : 'Failed to process upstream response');
@@ -240,7 +234,7 @@ export async function handleDirectRequest(request: FastifyRequest, reply: Fastif
     if ('data' in result) return reply.code(response.httpStatus).send(result.data);
 
     await recordProxyAttemptFailure({
-      ...attempt, ...result, firstByteLatencyMs: response.firstByteLatencyMs, unconfirmed: surface === 'images',
+      ...attempt, ...result, firstByteLatencyMs: response.firstByteLatencyMs, unconfirmed: result.malformedResponse,
     });
     if (result.retry && canRetryChannelSelection(retryCount, forcedChannelId)) continue;
     await reportProxyAllFailed({ model: requestedModel, reason: result.errorText });

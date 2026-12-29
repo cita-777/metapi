@@ -3,15 +3,18 @@ import { hideCredentialEchoes } from '../../services/credentialDisplayText.js';
 import { SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { readRuntimeResponseText, type RuntimeResponse } from '../executors/types.js';
 import { getObservedResponseMeta } from '../firstByteTimeout.js';
+import type { DirectAttempt } from './sharedSurface.js';
 
+// 在地址池、通道、告警和下游看到错误正文之前去掉上游回显的凭据。
 export async function readDirectError(upstream: RuntimeResponse, tokenValue: string) {
   const text = await readRuntimeResponseText(upstream, { strict: true })
     .catch(() => `Unable to read upstream error (HTTP ${upstream.status})`);
   return hideCredentialEchoes(tokenValue)(text);
 }
 
-// 图片和视频写入可能已经生效。禁止跟随重定向，回执不明时也不能换地址或通道重发。
-export async function fetchMediaMutation(
+// 请求可能已经计费。禁止跟随重定向，未拿到回执也不能换地址或通道重发。
+export async function fetchDirectRequest(
+  surface: DirectAttempt['surface'],
   url: string,
   init: RequestInit,
   tokenValue: string,
@@ -21,11 +24,13 @@ export async function fetchMediaMutation(
   try {
     upstream = await dispatch(url, { ...init, redirect: 'error' });
   } catch (cause) {
-    throw new SiteApiEndpointRequestError('network failure', { addressIndependent: true, cause });
+    throw new SiteApiEndpointRequestError(surface === 'search' ? 'network error' : 'network failure', { addressIndependent: true, cause });
   }
-  if (upstream.status === 408 || upstream.status >= 500) {
+  // 普通查询沿用 HTTP 错误回退策略。媒体任务即使返回 5xx，也可能已经创建或删除。
+  const media = surface === 'images' || surface === 'videos';
+  const meta = getObservedResponseMeta(upstream);
+  if (meta?.timedOutBeforeFirstByte || (media && (upstream.status === 408 || upstream.status >= 500))) {
     const text = await readDirectError(upstream, tokenValue);
-    const meta = getObservedResponseMeta(upstream);
     throw new SiteApiEndpointRequestError(text || `HTTP ${upstream.status}`, {
       status: upstream.status, rawErrText: text, addressIndependent: true,
       firstByteLatencyMs: meta?.firstByteLatencyMs, attemptTimedOut: meta?.timedOutBeforeFirstByte,

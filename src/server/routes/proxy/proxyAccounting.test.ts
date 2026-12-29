@@ -1,6 +1,6 @@
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { deferNextFetch, fetchMock } from '../../test-fixtures/undiciMock.js';
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { completionsProxyRoute } from './completions.js';
@@ -202,7 +202,8 @@ describe('代理接口的日志、用量与路由记账', () => {
     if (scope !== 'videos') {
       expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         status: 'failed', httpStatus: 0, firstByteLatencyMs: null,
-        errorMessage: expect.stringContaining('[downstream:' + path + '] ' + (scope === 'images' ? '[usage:unknown] ' : '') + detail),
+        errorMessage: expect.stringContaining('[downstream:' + path + '] [usage:unknown] ' + detail),
+        totalTokens: null, estimatedCost: null,
       }));
     }
   });
@@ -239,15 +240,40 @@ describe('代理接口的日志、用量与路由记账', () => {
     }
   });
 
-  it.each(['/v1/embeddings', '/v1/search'])('%s 不把非 JSON 正文记成空结果成功', async (path) => {
-    fetchMock.mockResolvedValue(new Response('<html>unavailable</html>'));
+  it.each(['/v1/embeddings', '/v1/search', '/v1/completions'])('%s 不把非 JSON 正文记成成功或回显凭据', async (path) => {
+    fetchMock.mockResolvedValue(new Response('<html>unavailable ' + selected.tokenValue + '</html>'));
     const response = await inject(path);
     expect(response.statusCode).toBe(502);
     expect(response.json().error.type).toBe('upstream_error');
     expect(response.body).not.toContain('<html>');
+    expect(response.body).not.toContain(selected.tokenValue);
     expect(mocks.success).not.toHaveBeenCalled();
-    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'failed', httpStatus: 502 }));
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: 'failed', httpStatus: 502, estimatedCost: null, totalTokens: null,
+      errorMessage: expect.not.stringContaining(selected.tokenValue),
+    }));
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('嵌入收到成功状态后等待首字节超时，取消读取而不重发', async () => {
+    withConfig({ proxyFirstByteTimeoutSec: 1, proxyMaxChannelAttempts: 2 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { started, respond } = deferNextFetch();
+      const cancel = vi.fn();
+      const pending = app.inject({ method: 'POST', url: '/v1/embeddings', payload }).then(response => response);
+      await started;
+      respond(new Response(new ReadableStream({ cancel })));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await pending).statusCode).toBe(408);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        status: 'failed', terminationReason: 'timeout', firstByteLatencyMs: null, totalTokens: null, estimatedCost: null,
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(metered)('$path 在选路前拒绝缺失、空白或非字符串模型', async ({ path }) => {

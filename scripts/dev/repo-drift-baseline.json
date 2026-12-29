@@ -42,9 +42,6 @@
     "src/server/routes/api/downstreamApiKeys.test.ts": {
       "any": 4
     },
-    "src/server/routes/proxy/search.test.ts": {
-      "any": 3
-    },
     "src/server/services/backupService.test.ts": {
       "any": 5
     },

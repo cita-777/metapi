@@ -54,6 +54,10 @@ export METAPI_API_KEY
 
 兼容别名 `POST /chat/completions`、`POST /responses` 和 `POST /responses/compact` 分别对应上述同名 `/v1` 接口。
 
+### 旧版补全、向量嵌入和搜索
+
+使用 `/v1/completions`、`/v1/embeddings` 和 `/v1/search` 时，站点 API 地址请填写最终地址。遇到跳转、连接中断或本地等待首字节超时，网关不会自动重发。上游明确返回 HTTP 错误时，仍按选路策略处理。非流式请求收到 HTTP 成功状态但正文中断或无法解析为 JSON 时，网关返回 502。此时上游可能已经计费，请先核对用量。
+
 ### Gemini 模型列表
 
 `GET /v1beta/models` 和 `GET /gemini/:geminiApiVersion/models` 优先从当前密钥可用的 Gemini 原生站点获取列表。即使其他平台的路由排在前面，也会保留原生站点提供的 `supportedGenerationMethods`、`inputTokenLimit` 等模型字段。列表按密钥权限和可用路由过滤，只配置新模型也能列出模型。

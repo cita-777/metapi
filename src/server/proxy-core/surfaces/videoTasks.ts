@@ -6,7 +6,7 @@ import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../s
 import { withSiteProxyRequestInit } from '../../services/siteProxy.js';
 import type { RuntimeResponse } from '../executors/types.js';
 import { buildUpstreamUrl } from '../orchestration/upstreamRequest.js';
-import { fetchMediaMutation, readDirectError } from './directUpstream.js';
+import { fetchDirectRequest, readDirectError } from './directUpstream.js';
 import type { DirectAttempt } from './sharedSurface.js';
 
 export async function mapVideoTask(
@@ -45,7 +45,7 @@ export async function requestMappedVideoTaskUpstream(
       },
     });
     const upstream = method === 'DELETE'
-      ? await fetchMediaMutation(targetUrl, init, mapping.tokenValue)
+      ? await fetchDirectRequest('videos', targetUrl, init, mapping.tokenValue)
       : await fetch(targetUrl, init);
     if (upstream.ok) return { upstream };
     const errorText = await readDirectError(upstream, mapping.tokenValue);

@@ -349,7 +349,6 @@ export function handleSurfaceStreamReadError(error: unknown, headersSent: boolea
   return { status: 'failed' as const, errorMessage: getErrorMessage(error, 'upstream stream interrupted') };
 }
 
-// 在地址池、通道、告警和下游看到错误正文之前去掉上游回显的凭据。
 export type DirectAttempt = {
   selected: NonNullable<SelectedChannel>;
   requestedModel: string;
