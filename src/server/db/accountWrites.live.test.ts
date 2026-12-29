@@ -88,6 +88,85 @@ for (const [dialect, url] of [
       expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
     });
 
+    async function prepareRefreshProbe(platform: 'openai' | 'codex', models: string[]) {
+      const { db, schema: s } = database;
+      await db.update(s.sites).set({
+        platform, url: 'http://127.0.0.1', postRefreshProbeEnabled: true, postRefreshProbeScope: 'all',
+      }).where(eq(s.sites.id, 1)).run();
+      if (platform === 'codex') {
+        await db.update(s.accounts).set({ oauthProvider: platform, oauthAccountKey: 'fixture' }).run();
+        vi.spyOn(await import('../services/platformDiscoveryRegistry.js'), 'discoverCodexModelsFromCloud').mockResolvedValue(models);
+      } else {
+        await db.update(s.accounts).set({ apiToken: 'fixture', accessToken: '' }).run();
+        const { getAdapter } = await import('../services/platforms/index.js');
+        vi.spyOn(getAdapter(platform)!, 'getModels').mockResolvedValue(models);
+      }
+      return vi.spyOn(await import('../services/runtimeModelProbe.js'), 'probeRuntimeModel');
+    }
+
+    it.each(['openai', 'codex'] as const)('%s 刷新后按上游拼写探测，按本轮选中的手动模型名禁用', async (platform) => {
+      const { db, schema: s } = database;
+      const { refreshModelsForAccount, runCodexPostRefreshProbe } = await import('../services/modelService.js');
+      const probe = await prepareRefreshProbe(platform, ['other', 'vendor/model']);
+      probe.mockImplementation(async ({ modelName }) => ({
+        status: modelName === 'other' ? 'supported' : 'unsupported', latencyMs: 7, reason: 'fixture',
+      }));
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      const manual = { accountId: 1, modelName: 'Vendor/Model', available: false, isManual: true, latencyMs: 33 };
+      await db.insert(s.modelAvailability).values(manual).run();
+      const original = await db.select().from(s.modelAvailability).get();
+      const account = () => db.select().from(s.accounts).get();
+      const deferred = platform === 'codex';
+      const result = await refreshModelsForAccount(1, { skipPostRefreshProbe: deferred });
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') return;
+      let postProbe = result.postProbeResult;
+      if (deferred) {
+        expect(probe).not.toHaveBeenCalled();
+        const site = await db.select().from(s.sites).where(eq(s.sites.id, 1)).get();
+        postProbe = await runCodexPostRefreshProbe(await account(), site, result.catalogGeneration);
+      }
+      expect(probe.mock.calls.map(([input]) => input.modelName)).toEqual(['other', 'vendor/model']);
+      expect(postProbe).toMatchObject({ probed: 2, unsupported: 1 });
+      await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all()).toMatchObject([
+        { ...manual, id: original.id }, { modelName: 'other', available: true, isManual: false },
+      ]);
+      expect(await db.select().from(s.siteDisabledModels).all()).toMatchObject([{ siteId: 1, modelName: 'Vendor/Model' }]);
+      expect(JSON.parse((await account()).extraConfig).runtimeHealth).toMatchObject({
+        state: 'unhealthy', source: 'post-refresh-probe', reason: expect.stringContaining('Vendor/Model'),
+      });
+    });
+
+    it.each(['改名', '删除后同名重建'])('刷新后探测期间手动模型被%s，丢弃整批旧结果', async (change) => {
+      const { db, schema: s } = database;
+      const { refreshModelsForAccount } = await import('../services/modelService.js');
+      const probe = await prepareRefreshProbe('openai', ['other', 'vendor/model']);
+      const manual = { accountId: 1, modelName: 'Vendor/Model', available: true, isManual: true, checkedAt: null };
+      await db.insert(s.modelAvailability).values(manual).run();
+      probe.mockImplementation(async ({ modelName }) => {
+        if (modelName === 'vendor/model') {
+          const target = eq(s.modelAvailability.isManual, true);
+          if (change === '改名') {
+            await db.update(s.modelAvailability).set({ modelName, checkedAt: null }).where(target).run();
+          } else {
+            await db.delete(s.modelAvailability).where(target).run();
+            await db.insert(s.modelAvailability).values(manual).run();
+          }
+        }
+        return { status: 'unsupported', latencyMs: 7, reason: 'fixture' };
+      });
+      expect(await refreshModelsForAccount(1)).toMatchObject({ status: 'success', postProbeResult: undefined });
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(await db.select().from(s.modelAvailability).where(eq(s.modelAvailability.isManual, true)).get())
+        .toMatchObject({ ...manual, modelName: change === '改名' ? 'vendor/model' : manual.modelName });
+      expect(await db.select().from(s.modelAvailability).where(eq(s.modelAvailability.isManual, false)).get())
+        .toMatchObject({ modelName: 'other', available: true });
+      expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
+      const saved = await db.select().from(s.accounts).get();
+      expect(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({ state: 'healthy', source: 'model-discovery' });
+    });
+
     it('一批恢复记录内遇到重复模型时保留首次写入的值，后续模型继续写入', async () => {
       const { db, schema: s } = database;
       const { restoreAutomaticModelAvailability } = await import('../services/modelAvailabilityWrites.js');
