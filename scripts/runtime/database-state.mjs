@@ -16,8 +16,12 @@ export function normalizeSqliteTarget(value) {
   const raw = value.trim();
   if (raw.startsWith('file://')) {
     try {
+      const address = new URL(raw);
+      if (address.hostname && address.hostname !== 'localhost') {
+        throw new Error('SQLite 文件地址必须指向本机');
+      }
       // 兼容已保存的编码路径，包括编码后的分隔符。不要把含凭据的 URL 带入异常。
-      return decodeURIComponent(new URL(raw).pathname);
+      return decodeURIComponent(address.pathname);
     } catch {
       throw new Error('SQLite 文件地址无效');
     }

@@ -958,6 +958,28 @@ describe('docker runner', () => {
     expect(stableDatabaseEnv({ ...env, DB_TYPE: 'postgres' }, '/app').DB_URL).toBe(env.DB_URL);
     expect(stableDatabaseEnv({ DB_TYPE: 'sqlite', DB_URL: 'file:///tmp/test%20db' }, '/app').DB_URL).toBe('file:///tmp/test%20db');
   });
+  it('SQLite file URLs must stay on the local host', () => {
+    expect(() => stableDatabaseEnv({ DB_TYPE: 'sqlite', DB_URL: 'file://remote.example/tmp/hub.db' }, '/app')).toThrow('SQLite 文件地址无效');
+    expect(stableDatabaseEnv({ DB_TYPE: 'sqlite', DB_URL: 'file://localhost/tmp/hub.db' }, '/app').DB_URL).toBe('file://localhost/tmp/hub.db');
+  });
+  it('leaves pending update metadata untouched when the SQLite target is invalid', async () => {
+    const root = await tempRoot();
+    const bootstrap = join(root, 'bootstrap');
+    const runtime = join(root, 'runtime');
+    await mkdir(bootstrap, { recursive: true });
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.4.0')));
+    await writeFile(join(bootstrap, 'server.js'), '');
+    await writeFile(join(bootstrap, 'migrate.js'), '');
+    const pending = JSON.stringify({ schemaVersion: 1, taskId: 'keep-me', targetVersion: '1.4.0', rollbackBudget: 1 });
+    await mkdir(runtime, { recursive: true });
+    await writeFile(join(runtime, 'pending.json'), pending);
+    vi.stubEnv('METAPI_BOOTSTRAP_DIR', bootstrap);
+    vi.stubEnv('UPDATE_CENTER_RUNTIME_DIR', runtime);
+    vi.stubEnv('DB_TYPE', 'sqlite');
+    vi.stubEnv('DB_URL', 'file://remote.example/tmp/hub.db');
+    await expect(run()).rejects.toThrow('SQLite 文件地址无效');
+    await expect(readFile(join(runtime, 'pending.json'), 'utf8')).resolves.toBe(pending);
+  });
 
   it.each(['./data/hub.db', 'sqlite://./data/hub.db'])('resolves SQLite %s against a stable cwd', (DB_URL) => {
     const env = stableDatabaseEnv({ DB_TYPE: 'sqlite', DB_URL, DATA_DIR: './data' }, '/app');
