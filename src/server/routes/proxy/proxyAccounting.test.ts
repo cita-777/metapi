@@ -240,10 +240,15 @@ describe('代理接口的日志、用量与路由记账', () => {
   it.each(metered)('$path 未知用量保留零与来源，计费异常走失败路径', async ({ path }) => {
     mocks.resolveUsage.mockResolvedValue({ ...zero, usageSource: 'unknown' });
     fetchMock.mockImplementation(() => Response.json({ choices: [{ text: 'ok' }] }));
-    await inject(path);
-    expect(mocks.resolveUsage).toHaveBeenCalledWith(expect.objectContaining({ upstreamUsagePresent: false }));
-    expect(mocks.log).toHaveBeenCalledWith(expect.objectContaining({
-      ...zero, errorMessage: expect.stringContaining('[downstream:' + path + '] [usage:unknown]'),
+    expect((await inject(path)).statusCode).toBe(200);
+    expect(mocks.resolveUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ upstreamUsagePresent: false }));
+    // 计价输入保留归一化的零和来源，日志不能把这个零当成上游报告的样本。
+    expect(mocks.bill).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      resolvedUsage: { ...zero, usageSource: 'unknown' },
+    }));
+    expect(mocks.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null,
+      errorMessage: expect.stringContaining('[downstream:' + path + '] [usage:unknown]'),
     }));
     mocks.bill.mockRejectedValue(new Error('billing unavailable'));
     expect((await inject(path)).statusCode).toBe(502);

@@ -9,7 +9,7 @@ import { composeProxyLogMessage } from '../services/proxyLogMessage.js';
 import { insertProxyLog } from '../services/proxyLogStore.js';
 import { estimateProxyCost } from '../services/modelPricingService.js';
 import { resolveProxyLogBilling } from '../services/proxyBilling.js';
-import { resolveProxyUsageWithSelfLogFallback } from '../services/proxyUsageFallbackService.js';
+import { resolveProxyUsageWithSelfLogFallback, type ProxyUsageFallbackResult } from '../services/proxyUsageFallbackService.js';
 import type { parseProxyUsage } from '../services/proxyUsageParser.js';
 import type { DownstreamClientContext } from './downstreamClientContext.js';
 
@@ -212,6 +212,13 @@ export function resolveSurfaceUsage(
   });
 }
 
+// 计价使用归一化后的数字。只有上游或面板报告过用量，零才是有效的统计样本。
+export function proxyLogUsage({ usageSource, promptTokens, completionTokens, totalTokens }: ProxyUsageFallbackResult) {
+  return usageSource === 'unknown'
+    ? { usageSource, promptTokens: null, completionTokens: null, totalTokens: null }
+    : { usageSource, promptTokens, completionTokens, totalTokens };
+}
+
 export type AttemptBillingInput =
   | (UsageInput & { surface: 'completions' | 'embeddings' })
   | (Pick<UsageInput, 'selected' | 'modelName'> & { surface: 'images' | 'search' | 'videos' });
@@ -229,10 +236,7 @@ export async function resolveAttemptBilling(input: AttemptBillingInput) {
       resolvedUsage: usage,
     });
     return {
-      promptTokens: usage.promptTokens,
-      completionTokens: usage.completionTokens,
-      totalTokens: usage.totalTokens,
-      usageSource: usage.usageSource,
+      ...proxyLogUsage(usage),
       estimatedCost,
       billingDetails: billingDetails ?? null,
     };
