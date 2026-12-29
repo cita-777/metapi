@@ -308,6 +308,76 @@ describe('路由操作', () => {
     expect(isPicked('model-b')).toBe(true);
   });
 
+  it.each(['succeeded', 'patternRouteNotFound'] as const)('重试返回 %s 时只清掉本轮确认的目标，保留同一路由的新失败', async (outcome) => {
+    const retry = 'POST /api/trpc/routes.retrySync';
+    const first = deferred<void>();
+    const failed = (id: number) => ({ id, write: 'updated', sync: 'failed', syncReason: 'channelSyncFailed' } as const);
+    const done = (id: number) => ({ id, write: 'unchanged', sync: 'succeeded' } as const);
+    const routes = [one, route({ id: 8, modelPattern: 'model-b', channels: channels(8, { id: 2 }) })];
+    serve(routes);
+    server.on({
+      'POST /api/trpc/routes.setEnabled': () => {
+        routes[0] = { ...one, enabled: false };
+        return rpc(receipt([failed(7)], [20, 21]));
+      },
+      [retry]: async () => {
+        await first.promise;
+        return rpc(receipt([
+          outcome === 'succeeded' ? done(20) : { id: 20, write: 'failed', sync: 'notRequired', reason: outcome },
+          done(21),
+        ]).result);
+      },
+      'POST /api/trpc/routes.update': routeSaved,
+      'POST /api/trpc/routes.updateChannels': rpc(receipt([failed(2)], [20])),
+    });
+    renderPage(<RoutesPage />, { path: '/routes' });
+    await list(2);
+    fireEvent.click(power('model-a'));
+    fireEvent.click(await screen.findByRole('button', { name: '重试同步' }));
+    try {
+      await waitFor(() => expect(server.requests(retry)[0]?.body).toEqual({ ids: [20, 21] }));
+      await chooseFromMenu('model-b', '编辑');
+      fireEvent.click(await screen.findByRole('switch', { name: '启用通道 user-2' }));
+      save();
+      await screen.findByText('路由已保存');
+    } finally {
+      await act(async () => first.resolve());
+    }
+    const button = screen.getByRole('button', { name: '重试同步' });
+    expect(button.closest('[role=alert]')?.textContent).toContain('#20');
+    expect(button.closest('[role=alert]')?.textContent).not.toContain('#21');
+    expect(screen.queryByText('部分路由已移除或不再需要同步')).toBeNull();
+    server.on({ [retry]: rpc(receipt([done(20)]).result) });
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重试同步' })).toBeNull());
+    expect(server.requests(retry).map(({ body }) => body)).toEqual([{ ids: [20, 21] }, { ids: [20] }]);
+  });
+
+  it('重试期间切换会话，旧会话的失败和迟到提示不带到新会话', async () => {
+    const retry = 'POST /api/trpc/routes.retrySync';
+    const pending = deferred<void>();
+    serve([one]);
+    server.on({
+      'POST /api/trpc/routes.setEnabled': rpc(receipt([{ id: 7, write: 'updated', sync: 'failed', syncReason: 'channelSyncFailed' }], [20])),
+      [retry]: async () => {
+        await pending.promise;
+        return rpc(receipt([{ id: 20, write: 'failed', sync: 'notRequired', reason: 'patternRouteNotFound' }]).result);
+      },
+    });
+    renderPage(<RoutesPage />);
+    await list(1);
+    fireEvent.click(power('model-a'));
+    fireEvent.click(await screen.findByRole('button', { name: '重试同步' }));
+    await waitFor(() => expect(server.requests(retry)).toHaveLength(1));
+    await act(async () => {
+      persistAuthSession(undefined, 'another-session');
+      pending.resolve();
+    });
+    await list(1);
+    expect(screen.queryByRole('button', { name: '重试同步' })).toBeNull();
+    expect(screen.queryByText('部分路由已移除或不再需要同步')).toBeNull();
+  });
+
   const valid = receipt([updated(7), updated(8)]);
   it.each([
     receipt([updated(7)]),
@@ -946,6 +1016,7 @@ describe('新建路由', () => {
 describe('编辑路由', () => {
   const three = (value: Partial<ManagedRoute> = {}) =>
     route({ id: 7, modelPattern: 'model-a', channels: channels(7, { id: 1 }, { id: 2 }, { id: 3, priority: 1 }), ...value });
+  const routeChanged = rpc({ ...receipt([{ id: 7, write: 'failed', reason: 'routeChanged', sync: 'notRequired' }]), updatedAt: null });
 
   it.each(['weighted', 'stable_first'] as const)('%s 按优先级分档显示，方向键和菜单都能换档并保存', async (routingStrategy) => {
     serve([three({ routingStrategy })]);
@@ -1016,7 +1087,7 @@ describe('编辑路由', () => {
     server.on({
       'POST /api/trpc/routes.update': () => {
         routes[0]!.channels.push(channel({ id: 4, routeId: 7 }));
-        return rpc(receipt([updated(7)]));
+        return routeSaved({ body: { id: 7 } });
       },
       'POST /api/trpc/routes.updateChannels': savedChannels,
     });
@@ -1045,7 +1116,7 @@ describe('编辑路由', () => {
 
   it('路由更新返回失败时保留通道草稿，不继续同步通道', async () => {
     serve([three()]);
-    server.on({ 'POST /api/trpc/routes.update': rpc(receipt([{ id: 7, write: 'failed', reason: 'routeChanged', sync: 'notRequired' }])) });
+    server.on({ 'POST /api/trpc/routes.update': routeChanged });
     const { editor } = await openEditor('/routes?edit=7');
     fireEvent.change(editor.getByRole('spinbutton', { name: 'user-2 权重' }), { target: { value: '30' } });
     save();
@@ -1055,13 +1126,100 @@ describe('编辑路由', () => {
     expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
   });
 
+  const updateRoute = 'POST /api/trpc/routes.update';
+  const updateChannels = 'POST /api/trpc/routes.updateChannels';
+  const confirmed = '2026-01-02T00:00:00.000Z';
+  const newer = '2026-01-03T00:00:00.000Z';
+
+  async function failChannelsAfterRename(concurrent: boolean) {
+    const item = three({ channels: channels(7, { id: 1 }, { id: 2 }, { id: 3 }) });
+    serve([item]);
+    server.on({
+      [updateRoute]: ({ body }: { body: { displayName: string; expectedUpdatedAt: string } }) => {
+        if (body.expectedUpdatedAt !== item.updatedAt) return routeChanged;
+        item.updatedAt = item.displayName ? '2026-01-04T00:00:00.000Z' : confirmed;
+        item.displayName = body.displayName;
+        return rpc({ ...receipt([updated(7)]), updatedAt: item.updatedAt });
+      },
+      [updateChannels]: () => {
+        if (concurrent) {
+          item.displayName = 'B';
+          item.updatedAt = newer;
+        }
+        return reply(409, { message: '通道写入失败' });
+      },
+    });
+    const { editor } = await openEditor('/routes?edit=7');
+    press('高级设置');
+    const name = await editor.findByRole('textbox', { name: '对外模型名' });
+    const weight = () => editor.getByRole('spinbutton', { name: 'user-2 权重' });
+    fireEvent.change(name, { target: { value: 'A' } });
+    fireEvent.change(weight(), { target: { value: '30' } });
+    save();
+    expect((await editor.findByRole('alert')).textContent).toContain('已保存部分配置');
+    await editor.findByText(concurrent ? 'B' : 'A');
+    server.on({ [updateChannels]: savedChannels });
+    return { item, editor, name, weight };
+  }
+
+  it('部分保存后再改名称，沿用已确认的版本并继续保存待提交的权重', async () => {
+    const { name, item } = await failChannelsAfterRename(false);
+    fireEvent.change(name, { target: { value: 'C' } });
+    save();
+    await screen.findByText('路由已保存');
+    expect(item.displayName).toBe('C');
+    expect(server.requests(updateRoute)[1]?.body).toMatchObject({ displayName: 'C', expectedUpdatedAt: confirmed });
+    expect(server.requests(updateChannels)[1]?.body).toMatchObject({ updates: [{ id: 2, weight: 30 }] });
+    expect(changes()).toEqual([updateRoute, updateChannels, updateRoute, updateChannels]);
+  });
+
+  it('部分保存后他人已改名，继续编辑或改回先前的名称都不能覆盖对方的修改', async () => {
+    const { editor, name, weight, item } = await failChannelsAfterRename(true);
+    for (const value of ['C', 'A']) {
+      fireEvent.change(name, { target: { value } });
+      save();
+      expect((await editor.findByRole('alert')).textContent).toContain('路由已变更');
+      expect(server.requests(updateRoute).at(-1)?.body).toMatchObject({ displayName: value, expectedUpdatedAt: confirmed });
+      expect(weight()).toHaveProperty('value', '30');
+      expect(item.displayName).toBe('B');
+    }
+    expect(changes()).toEqual([updateRoute, updateChannels, updateRoute, updateRoute]);
+  });
+
+  it.each([false, true])('恢复草稿并采纳新基线后，改回先前的名称仍提交（排除站点模型 %s）', async (exclude) => {
+    const { item, name, weight } = await failChannelsAfterRename(true);
+    if (exclude) {
+      server.on({
+        'GET /api/sites/:id/disabled-models': { siteId: 1, models: [] },
+        'PUT /api/sites/:id/disabled-models': {},
+        'POST /api/trpc/routes.rebuild': () => {
+          item.channels = item.channels.slice(1);
+          return rebuilt;
+        },
+      });
+      await disableModelOnSite();
+      await screen.findByText('模型已在这个站点禁用');
+    }
+    fireEvent.change(name, { target: { value: '' } });
+    fireEvent.change(weight(), { target: { value: '10' } });
+    await waitFor(() => expect(name).toHaveProperty('value', 'B'));
+    fireEvent.change(name, { target: { value: 'A' } });
+    save();
+    await screen.findByText('路由已保存');
+    expect(item.displayName).toBe('A');
+    expect(server.requests(updateRoute).map(({ body }) => body)).toMatchObject([
+      { displayName: 'A', expectedUpdatedAt: three().updatedAt },
+      { displayName: 'A', expectedUpdatedAt: newer },
+    ]);
+  });
+
   it('通道改回原样后再改路由策略，保留服务端新加入的通道', async () => {
     const routes = [three()];
     serve(routes);
     server.on({
       'POST /api/trpc/routes.update': () => {
         routes[0] = three({ channels: [...three().channels, channel({ id: 4, routeId: 7 })] });
-        return rpc(receipt([updated(7)]));
+        return routeSaved({ body: { id: 7 } });
       },
     });
     await openEditor('/routes?edit=7');
@@ -1207,7 +1365,7 @@ describe('编辑路由', () => {
           item.modelPattern = body.modelPattern;
           item.channels = item.channels.map((entry) => ({ ...entry, id: entry.id + 10 }));
         }
-        return rpc(receipt([updated(item.id)]));
+        return routeSaved({ body: { id: item.id } });
       },
       'POST /api/trpc/routes.removeChannel': ({ body }: { body: { id: number } }) => {
         const deleted = item.channels.find((entry) => entry.id === body.id);

@@ -86,9 +86,10 @@ describe('V2 routing persistence and preview', () => {
     }).returning().get();
     const saved = await app.inject({
       method: 'POST', url: '/api/trpc/routes.update',
-      payload: { id: route.id, displayName: 'Renamed', routingStrategy: 'weighted', routingPreset: 'cost' },
+      payload: { id: route.id, displayName: 'Renamed', routingStrategy: 'weighted', routingPreset: 'cost', expectedUpdatedAt: route.updatedAt },
     });
     expect(saved.statusCode).toBe(200);
+    expect(saved.json().result.data.result.items).toMatchObject([{ id: route.id, write: 'updated' }]);
     for (const url of ['/api/trpc/routes.list', '/api/trpc/routes.summary']) {
       const read = await app.inject({ url });
       expect(read.json().result.data).toMatchObject([{ id: route.id, displayName: 'Renamed', routingConfig }]);
@@ -209,6 +210,7 @@ describe('V2 routing persistence and preview', () => {
 
     const full = await app.inject({ url: '/api/trpc/routes.list' });
     const list = full.json().result.data[0];
+    expect(renamed.json().result.data.updatedAt).toBe(list.updatedAt);
     const read = await app.inject({ url: '/api/trpc/routes.channels?input=' + route.id });
     expect(read.json().result.data).toEqual(list.channels);
     expect(list.channels.map((channel: { id: number }) => channel.id)).toEqual(channels.map(channel => channel.id));
@@ -242,6 +244,7 @@ describe('V2 routing persistence and preview', () => {
     const id = created.json().result.data.channels[1].id;
     const updated = await app.inject({ method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id: id, sortOrder: 4 }] } });
     expect(updated.statusCode, updated.body).toBe(200);
+    expect(updated.json().result.data.result.items).toMatchObject([{ id, write: 'updated' }]);
     expect((await app.inject({ url: path })).json().result.data).toMatchObject([{ id, enabled: false, priority: 2, sortOrder: 4 }]);
     const batch = await app.inject({ method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id, priority: 1 }] } });
     expect(batch.json().result.data.result.items).toMatchObject([{ id, write: 'updated' }]);
@@ -392,28 +395,34 @@ describe('V2 routing persistence and preview', () => {
       .set({ accountId: foreign.id })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    const update = (enabled: boolean) =>
-      app.inject({ method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id: channels[0].id, enabled }] } });
-    expect((await update(false)).statusCode).toBe(200);
-    expect((await update(true)).json().result.data.result.items[0].write).toBe('failed');
+    const id = channels[0].id;
+    const update = async (enabled: boolean) => {
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/routes.updateChannels', payload: { updates: [{ id, enabled }] } });
+      expect(response.statusCode).toBe(200);
+      const items = response.json().result.data.result.items;
+      expect(items).toMatchObject([{ id }]);
+      return items[0];
+    };
+    expect(['updated', 'unchanged']).toContain((await update(false)).write);
+    expect(await update(true)).toMatchObject({ write: 'failed', reason: 'invalidChannelToken' });
     await db
       .update(schema.accountTokens)
       .set({ accountId: account.id, identityStatus: 'quarantined' })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    expect((await update(true)).json().result.data.result.items[0].write).toBe('failed');
+    expect(await update(true)).toMatchObject({ write: 'failed', reason: 'invalidChannelToken' });
     await db
       .update(schema.accountTokens)
       .set({ identityStatus: 'active', accountIdentityRevision: 2 })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    expect((await update(true)).json().result.data.result.items[0].write).toBe('failed');
+    expect(await update(true)).toMatchObject({ write: 'failed', reason: 'invalidChannelToken' });
     await db
       .update(schema.accountTokens)
       .set({ accountIdentityRevision: account.identityRevision })
       .where(eq(schema.accountTokens.id, token.id))
       .run();
-    expect((await update(true)).json().result.data.result.items[0].write).toBe('updated');
+    expect(await update(true)).toMatchObject({ write: 'updated' });
     expect(
       await db
         .select()

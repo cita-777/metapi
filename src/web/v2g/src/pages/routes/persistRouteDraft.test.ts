@@ -39,6 +39,14 @@ const second = { ...removed, tokenId: 8 };
 const switched = { ...draft, channels: [{ ...draft.channels[0]!, tokenId: 8 }] };
 const switchToken = () => persistRouteDraft(switched, new AbortController().signal, opened(kept, second));
 
+it('更新回执缺少已保存版本时停止，不重发或继续写通道', async () => {
+  serve(kept, removed);
+  server.on({ 'POST /api/trpc/routes.update': rpc(receipt([updated(1)])) });
+  await expect(save()).rejects.toThrow('无法确认写入结果');
+  expect(server.writes()).toEqual(['POST /api/trpc/routes.update']);
+  expect(server.requests('GET /api/trpc/routes.channels')).toEqual([]);
+});
+
 it('移除令牌 8 再把 7 改成 8，重新匹配后只移除原来的 7，保留其他来源和路由池', async () => {
   const target = { ...second, id: 12 };
   const others = [

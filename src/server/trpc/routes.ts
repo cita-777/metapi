@@ -48,7 +48,7 @@ const operations = {
   clearCooldown: [batchIdSchema, contract.cooldownSchema],
   copy: [batchIdSchema, contract.copiedRouteSchema],
   create: [contract.createRouteSchema, contract.createdRouteSchema],
-  update: [contract.updateRouteSchema, contract.routeReceiptSchema],
+  update: [contract.updateRouteSchema, contract.updatedRouteSchema],
   remove: [contract.routeVersionSchema, contract.routeReceiptSchema],
   setEnabled: [contract.setRoutesEnabledSchema, contract.routeReceiptSchema],
   createChannels: [contract.createChannelsSchema, contract.createdChannelsSchema],

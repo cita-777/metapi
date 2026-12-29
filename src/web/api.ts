@@ -1253,7 +1253,7 @@ export const api = {
     create: (input: MutationInput<'create'>, options: ApiRequestOptions = {}) =>
       routeRpc(routing.createdRouteSchema, options, rpc => rpc.create.mutate(input), '服务器未返回已保存的资源 ID'),
     update: (input: MutationInput<'update'>, options: ApiRequestOptions = {}) =>
-      routeWrite([input.id], routing.routeReceiptSchema, options, rpc => rpc.update.mutate(input)),
+      routeWrite([input.id], routing.updatedRouteSchema, options, rpc => rpc.update.mutate(input)),
     remove: (input: MutationInput<'remove'>, options: ApiRequestOptions = {}) =>
       routeWrite([input.id], routing.routeReceiptSchema, options, rpc => rpc.remove.mutate(input)),
     setEnabled: (input: MutationInput<'setEnabled'>, options: ApiRequestOptions = {}) =>

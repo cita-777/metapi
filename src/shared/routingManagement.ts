@@ -107,6 +107,9 @@ function validSync({ result, retryRouteIds }: z.infer<typeof receipt>) {
 export const routeReceiptSchema = receipt.refine(validSync);
 export const createdRouteSchema = routeReceiptSchema.refine(({ result }) =>
   result.summary.total === 1 && result.summary.updated === 1);
+export const updatedRouteSchema = receipt.extend({ updatedAt: text }).refine(validSync)
+  .refine(({ result: { summary }, updatedAt }) =>
+    summary.total === 1 && (!summary.updated || !!updatedAt) && (!summary.failed || updatedAt === null));
 export const createdChannelsSchema = receipt.extend({
   channels: z.record(z.string(), z.strictObject({ id, tokenId: id.nullable() })),
 }).refine(validSync).refine(({ result, channels }) =>

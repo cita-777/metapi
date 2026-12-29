@@ -36,7 +36,7 @@ import {
   type RouteMode,
 } from './routePresentation';
 import { useRoutePreview } from './useRoutePreview';
-import { persistRouteDraft, sameChannelIdentity, type RoutesResources } from './useRoutesResources';
+import { persistRouteDraft, sameChannelIdentity, type RouteSaveProgress, type RoutesResources } from './useRoutesResources';
 import { api, type RouteDraftPreview } from '../../../../api';
 import { previewProtocolOptions } from '../../../../domain/protocolRouting';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
@@ -110,12 +110,14 @@ export function RouteInspector({
 }) {
   const { t } = useI18n();
   const { resource, routes, accounts, connById, connectionSwitches } = resources;
-  const saved = useRef<{ payload?: string }>({});
+  const saved = useRef<RouteSaveProgress>({});
   const operation = useRef<AbortController | null>(null);
   const exclusion = useResourceAction({ floating: true });
   const [saving, setSaving] = useState(false);
   useEffect(() => () => operation.current?.abort(), []);
   const [opened, setOpened] = useState({ route: initial, connById });
+  // 只有采纳新基线才清掉主写回执。保留草稿时的后台刷新不能推进保存版本。
+  useLayoutEffect(() => { saved.current = {}; }, [opened]);
   const [draft, setDraft] = useState(initial);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   const [typed, setTyped] = useState(() => typedOf(initial));

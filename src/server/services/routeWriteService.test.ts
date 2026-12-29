@@ -822,7 +822,35 @@ for (const [dialect, url] of [
         routes.updateRoute(10, { displayName: 'late' }, expected),
       ]);
       expect(saves.map((save) => save.result.items[0].write)).toEqual(['updated', 'failed']);
-      expect(await readRoute(10)).toMatchObject({ displayName: 'first' });
+      const stored = await readRoute(10);
+      expect(stored.displayName).toBe('first');
+      expect(stored.updatedAt).not.toBe(expected);
+      expect(saves[0].updatedAt).toBe(stored.updatedAt);
+      expect(saves[1]).toMatchObject({
+        updatedAt: null, result: { items: [{ id: 10, write: 'failed', reason: 'routeChanged' }] },
+      });
+      const same = await routes.updateRoute(10, { displayName: 'first' }, saves[0].updatedAt);
+      expect(same).toMatchObject({
+        updatedAt: stored.updatedAt, result: { items: [{ id: 10, write: 'unchanged' }] },
+      });
+    });
+
+    it('returns its own version when another edit commits during channel sync', async () => {
+      await seed();
+      const original = (await readRoute(10)).updatedAt;
+      let committed: string | null = null;
+      vi.spyOn(sync, 'rebuildAutomaticRouteChannelsByModelPattern').mockImplementationOnce(async () => {
+        committed = (await readRoute(10)).updatedAt;
+        await routes.updateRoute(10, { displayName: 'other' }, committed);
+        throw new Error('sync failure');
+      });
+      const saved = await routes.updateRoute(10, { enabled: false }, original);
+      expect(saved.result.items[0]).toMatchObject({ id: 10, write: 'updated', sync: 'failed' });
+      expect(saved.updatedAt).toBe(committed);
+      expect(saved.updatedAt).not.toBe(original);
+      const retry = await routes.updateRoute(10, { displayName: 'retry' }, saved.updatedAt);
+      expect(retry.result.items[0]).toMatchObject({ write: 'failed', reason: 'routeChanged' });
+      expect(await readRoute(10)).toMatchObject({ displayName: 'other', enabled: false });
     });
 
     it('owns group references, source strategy and validation in the same write', async () => {

@@ -1,6 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BATCH_ID_LIMIT, runIdBatches, type BatchResult } from '../../../../../shared/batchWrite.js';
-import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
+import { getAuthSession, isCurrentAuthSession, subscribeAuthSession } from '../../../../authSession';
 import { inTurn } from '@/components/shared/inTurn';
 import { toast } from '@/components/ui/toast';
 import {
@@ -276,12 +276,14 @@ export function confirmRouteWrite(receipt: Receipt, onSyncFailure: OnSyncFailure
   return receipt.result.items[0]!.id;
 }
 
+export type RouteSaveProgress = { payload?: string; updatedAt?: string | null };
+
 export async function persistRouteDraft(
   draft: RouteItem,
   signal: AbortSignal,
   original: RouteItem | null,
   onSyncFailure: OnSyncFailure = () => {},
-  saved?: { payload?: string },
+  saved?: RouteSaveProgress,
 ): Promise<number> {
   const payload = routePayload(draft);
   const confirm = (receipt: Receipt) => confirmRouteWrite(receipt, onSyncFailure);
@@ -291,8 +293,16 @@ export async function persistRouteDraft(
   const id = Number(original.id);
   const signature = JSON.stringify(payload);
   if (saved?.payload !== signature) {
-    confirm(await api.routes.update({ id, ...payload, expectedUpdatedAt: original.updatedAt }, { signal }));
-    if (saved) saved.payload = signature;
+    const { updatedAt: expectedUpdatedAt = original.updatedAt } = saved ?? {};
+    if (expectedUpdatedAt === undefined) throw new Error(failureReason('routeChanged'));
+    // 新写入若冲突或结果不明，改回旧内容也要重新校验最后确认的版本。
+    if (saved) delete saved.payload;
+    const receipt = await api.routes.update({ id, ...payload, expectedUpdatedAt }, { signal });
+    confirm(receipt);
+    if (saved) {
+      saved.updatedAt = receipt.updatedAt;
+      saved.payload = signature;
+    }
   }
   if (draft.routeMode === 'explicit_group' || JSON.stringify(draft.channels) === JSON.stringify(original.channels)) return id;
   try {
@@ -388,13 +398,22 @@ function useRouteSync() {
   const [pending, setPending] = useState<number[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const running = useRef(false);
+  const running = useRef<Set<number> | null>(null);
+  useEffect(() => subscribeAuthSession(() => {
+    running.current = null;
+    setPending([]);
+    setError('');
+    setBusy(false);
+  }), []);
   const remember = useCallback((ids: number[]) => {
+    // 同一目标再次失败后，上一轮回执不再能确认它的状态。
+    for (const id of ids) running.current?.delete(id);
     setPending(previous => [...new Set([...previous, ...ids])]);
   }, []);
   const retry = async () => {
     if (running.current || !pending.length) return;
-    running.current = true;
+    const outstanding = new Set(pending);
+    running.current = outstanding;
     setError('');
     setBusy(true);
     const session = getAuthSession();
@@ -402,19 +421,22 @@ function useRouteSync() {
       await inTurn(async () => {
         for await (const result of runIdBatches(pending, ids => api.routes.retrySync(ids, { signal: session.signal }), session.signal)) {
           if (!isCurrentAuthSession(session)) return;
-          // 目标在两次同步之间可能已删除，或已不再是需要同步的通配符路由。
-          const done = new Set(result.items.filter(item => item.sync === 'succeeded' || item.reason === 'patternRouteNotFound').map(item => item.id));
-          if (result.items.some(item => item.reason === 'patternRouteNotFound')) toast.info('部分路由已移除或不再需要同步');
-          if (done.size < result.items.length) setError('部分通道仍未同步，请重试');
+          const items = result.items.filter(item => outstanding.has(item.id));
+          for (const item of items) outstanding.delete(item.id);
+          const done = new Set(items.filter(item => item.sync === 'succeeded' || item.reason === 'patternRouteNotFound').map(item => item.id));
+          if (items.some(item => item.reason === 'patternRouteNotFound')) toast.info('部分路由已移除或不再需要同步');
+          if (done.size < items.length) setError('部分通道仍未同步，请重试');
           setPending(previous => previous.filter(id => !done.has(id)));
         }
       });
     } catch {
-      if (isCurrentAuthSession(session)) setError('无法确认通道同步结果，请重新读取并核对');
+      if (outstanding.size && isCurrentAuthSession(session)) setError('无法确认通道同步结果，请重新读取并核对');
     } finally {
-      running.current = false;
-      setBusy(false);
-      if (isCurrentAuthSession(session)) invalidateDomains(['routes', 'models'], session);
+      if (isCurrentAuthSession(session)) {
+        running.current = null;
+        setBusy(false);
+        invalidateDomains(['routes', 'models'], session);
+      }
     }
   };
   return { pending, busy, error, remember, retry };
