@@ -48,13 +48,22 @@ export default function LogsPage() {
   };
   const key = JSON.stringify([session.generation, filter]);
   const { limit, offset } = feed;
-  const previous = useRef<{ key: string; offset: number; snapshot: InsightLogsResponse['snapshot'] }>(undefined);
+  const lastRequest = useRef<{
+    key: string;
+    limit: number;
+    offset: number;
+    snapshot?: InsightLogsResponse['snapshot'];
+  }>(undefined);
   const resource = useDomainResource(['usage'], async (signal) => {
-    // 翻页保持相同的截止时间和最大记录号。重新筛选、手动刷新和定时刷新读取新快照。
-    const last = previous.current;
-    const scope = last?.key === key && last.offset !== offset ? last.snapshot : filter;
+    // 发出请求就记下目标页，中断或失败后返回也算翻页。快照只在成功后更新。
+    const last = lastRequest.current;
+    const sameScope = last?.key === key;
+    const paging = sameScope && (last.offset !== offset || last.limit !== limit);
+    const request = { key, limit, offset, snapshot: sameScope ? last.snapshot : undefined };
+    lastRequest.current = request;
+    const scope = paging && request.snapshot ? request.snapshot : filter;
     const page = await api.getInsightLogs({ ...scope, limit, offset }, { signal });
-    if (!signal.aborted && isCurrentAuthSession(session)) previous.current = { key, offset, snapshot: page.snapshot };
+    if (!signal.aborted && isCurrentAuthSession(session)) request.snapshot = page.snapshot;
     return page;
   }, {
     resourceKey: JSON.stringify([key, limit, offset]),

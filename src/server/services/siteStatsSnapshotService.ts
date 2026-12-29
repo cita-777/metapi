@@ -91,7 +91,7 @@ async function loadSiteStatsSnapshotPayload(
   const dayMap: Record<
     string,
     Record<string, { spend: number; calls: number }>
-  > = {};
+  > = Object.create(null);
   const activeSiteById = new Map<number, (typeof schema.sites.$inferSelect)>(
     sites.map((site) => [site.id, site]),
   );
@@ -101,12 +101,10 @@ async function loadSiteStatsSnapshotPayload(
     const siteName = site.name || "unknown";
     const date = row.localDay;
 
-    if (!dayMap[date]) dayMap[date] = {};
-    if (!dayMap[date][siteName])
-      dayMap[date][siteName] = { spend: 0, calls: 0 };
-
-    dayMap[date][siteName].spend += Number(row.totalSiteSpend || 0);
-    dayMap[date][siteName].calls += Number(row.totalCalls || 0);
+    dayMap[date] ??= Object.create(null);
+    const stats = (dayMap[date][siteName] ??= { spend: 0, calls: 0 });
+    stats.spend += Number(row.totalSiteSpend || 0);
+    stats.calls += Number(row.totalCalls || 0);
   }
 
   const trend = Object.entries(dayMap)
