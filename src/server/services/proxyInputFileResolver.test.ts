@@ -1,5 +1,10 @@
 import '../test-fixtures/isolatedDb.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ProxyInputFileResolutionError,
+  resolveOpenAiBodyInputFiles,
+  resolveResponsesBodyInputFiles,
+} from './proxyInputFileResolver.js';
 
 const getProxyFileByPublicIdForOwnerMock = vi.fn();
 
@@ -16,8 +21,18 @@ describe('proxyInputFileResolver', () => {
     getProxyFileByPublicIdForOwnerMock.mockReset();
   });
 
+  it('Chat 和 Responses 的对象内容都保留外部文件 ID，不查询本地库', async () => {
+    const owner = { ownerType: 'managed_key', ownerId: '7' } as const;
+    const file_id = 'file_external_123';
+    const chat = { messages: [{ role: 'user', content: { type: 'file', file: { file_id } } }] };
+    const responses = { input: { role: 'user', content: { type: 'input_file', file_id } } };
+
+    await expect(resolveOpenAiBodyInputFiles(chat, owner)).resolves.toEqual(chat);
+    await expect(resolveResponsesBodyInputFiles(responses, owner)).resolves.toEqual(responses);
+    expect(getProxyFileByPublicIdForOwnerMock).not.toHaveBeenCalled();
+  });
+
   it('preserves non-local file ids without resolving them from the local store', async () => {
-    const { resolveResponsesBodyInputFiles } = await import('./proxyInputFileResolver.js');
     const body = {
       model: 'gpt-5',
       input: [
@@ -41,6 +56,15 @@ describe('proxyInputFileResolver', () => {
     expect(getProxyFileByPublicIdForOwnerMock).not.toHaveBeenCalled();
   });
 
+  it('单个本地文件仍按所有者读取，不能绕过缺失文件检查', async () => {
+    const owner = { ownerType: 'managed_key', ownerId: '8' } as const;
+    const file_id = 'file-metapi-missing';
+    getProxyFileByPublicIdForOwnerMock.mockResolvedValue(null);
+    const body = { messages: [{ role: 'user', content: { type: 'file', file: { file_id } } }] };
+    await expect(resolveOpenAiBodyInputFiles(body, owner)).rejects.toMatchObject({ statusCode: 404 });
+    expect(getProxyFileByPublicIdForOwnerMock).toHaveBeenCalledExactlyOnceWith(file_id, owner);
+  });
+
   it('resolves object-form responses input payloads with local file ids into inline-only uploads', async () => {
     getProxyFileByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'file-metapi-123',
@@ -49,7 +73,6 @@ describe('proxyInputFileResolver', () => {
       contentBase64: Buffer.from('%PDF-local').toString('base64'),
     });
 
-    const { resolveResponsesBodyInputFiles } = await import('./proxyInputFileResolver.js');
     await expect(resolveResponsesBodyInputFiles(
       {
         model: 'gpt-5',
@@ -81,7 +104,7 @@ describe('proxyInputFileResolver', () => {
     });
   });
 
-  it('exports generic inline local file resolution for route-level callers', async () => {
+  it('resolves local documents in Chat messages for their owner', async () => {
     getProxyFileByPublicIdForOwnerMock.mockResolvedValue({
       publicId: 'file-metapi-abc',
       filename: 'notes.md',
@@ -89,8 +112,7 @@ describe('proxyInputFileResolver', () => {
       contentBase64: Buffer.from('# hello').toString('base64'),
     });
 
-    const { inlineLocalInputFileReferences } = await import('./proxyInputFileResolver.js');
-    await expect(inlineLocalInputFileReferences(
+    await expect(resolveOpenAiBodyInputFiles(
       {
         model: 'gpt-5',
         messages: [
@@ -129,8 +151,7 @@ describe('proxyInputFileResolver', () => {
   });
 
   it('falls back from application/octet-stream to filename-based mime inference', async () => {
-    const { inlineLocalInputFileReferences } = await import('./proxyInputFileResolver.js');
-    await expect(inlineLocalInputFileReferences(
+    await expect(resolveOpenAiBodyInputFiles(
       {
         model: 'gpt-5',
         messages: [
@@ -178,8 +199,7 @@ describe('proxyInputFileResolver', () => {
       contentBase64: Buffer.from('%PDF-demo').toString('base64'),
     });
 
-    const { inlineLocalInputFileReferences } = await import('./proxyInputFileResolver.js');
-    const result = await inlineLocalInputFileReferences(
+    const result = await resolveResponsesBodyInputFiles(
       {
         model: 'gpt-5',
         input: [
@@ -219,18 +239,18 @@ describe('proxyInputFileResolver', () => {
   it('throws 404 when a local file id cannot be resolved for the owner', async () => {
     getProxyFileByPublicIdForOwnerMock.mockResolvedValue(null);
 
-    const { inlineLocalInputFileReferences, ProxyInputFileResolutionError } = await import('./proxyInputFileResolver.js');
-    await expect(inlineLocalInputFileReferences(
+    const result = resolveResponsesBodyInputFiles(
       {
         input: [{ type: 'message', role: 'user', content: [{ type: 'input_file', file_id: 'file-metapi-missing' }] }],
       },
       { ownerType: 'managed_key', ownerId: '9' },
-    )).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
+    );
+    await expect(result).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
+    await expect(result).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('rejects unsupported inline file mime types with a clear 400 error', async () => {
-    const { inlineLocalInputFileReferences, ProxyInputFileResolutionError } = await import('./proxyInputFileResolver.js');
-    await expect(inlineLocalInputFileReferences(
+    const result = resolveResponsesBodyInputFiles(
       {
         input: [
           {
@@ -247,18 +267,24 @@ describe('proxyInputFileResolver', () => {
         ],
       },
       { ownerType: 'global_proxy_token', ownerId: 'global' },
-    )).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
+    );
+    await expect(result).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
+    await expect(result).rejects.toMatchObject({ statusCode: 400 });
   });
 });
 
 it('解析同一张图片时分别生成 Chat 对象和 Responses 字符串', async () => {
-  const { inlineLocalInputFileReferences } = await import('./proxyInputFileResolver.js');
   const file = { filename: 'pic.png', mime_type: 'image/png', file_data: 'AA==' };
   const url = 'data:image/png;base64,AA==';
-  await expect(inlineLocalInputFileReferences(
-    [{ type: 'file', file }, { type: 'input_file', ...file }],
-    { ownerType: 'managed_key', ownerId: '7' },
-  )).resolves.toEqual([
-    { type: 'image_url', image_url: { url } }, { type: 'input_image', image_url: url },
-  ]);
+  const owner = { ownerType: 'managed_key', ownerId: '7' } as const;
+  await expect(resolveOpenAiBodyInputFiles({
+    messages: [{ content: [{ type: 'file', file }] }],
+  }, owner)).resolves.toEqual({
+    messages: [{ content: [{ type: 'image_url', image_url: { url } }] }],
+  });
+  await expect(resolveResponsesBodyInputFiles({
+    input: [{ type: 'input_file', ...file }],
+  }, owner)).resolves.toEqual({
+    input: [{ type: 'input_image', image_url: url }],
+  });
 });
