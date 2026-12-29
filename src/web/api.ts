@@ -1033,9 +1033,25 @@ export const api = {
     return withApiResponse(path.replace('{accountId}', String(accountId)), {
       ...options, method, redirect: 'error', body: JSON.stringify(body),
     }, async response => {
-      if (!response.ok) throw await responseError(response);
+      if (!response.ok) {
+        const error = await responseError(response);
+        const detail = error.payload;
+        // 只有 OAuth 写前限流器的完整回执能证明没有执行删除，代理返回的普通 429 不算。
+        if (error.status === 429 && isRecord(detail) && Object.keys(detail).length === 1 &&
+          detail.error === '请求过于频繁，请稍后再试') {
+          const delay = response.headers.get('Retry-After');
+          if (delay && /^[1-9]\d*$/.test(delay) && Number(delay) <= 60) {
+            return { status: 'rateLimited', seconds: Number(delay) } as const;
+          }
+        }
+        if (error.status === 500 && isRecord(detail) && detail.code === 'OAUTH_DELETED_ROUTE_REBUILD_FAILED'
+          && typeof detail.message === 'string') {
+          return { status: 'syncFailed' } as const;
+        }
+        throw error;
+      }
       if (response.status !== 204 || await response.text()) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
-      return { success: true as const };
+      return { status: 'deleted' } as const;
     });
   },
   importOAuthConnections: async (input: OAuthInput<'import'>, options: ApiRequestOptions = {}) =>

@@ -13,8 +13,9 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import type { ApiRequestOptions } from '../../../../api';
+import { ApiError, type ApiRequestOptions } from '../../../../api';
 import { formatInteger } from '../../../../domain/displayFormat';
+import { reconnectDelay } from '../../../../domain/taskSubscription';
 import { inTurn } from '@/components/shared/inTurn';
 import { Waiting } from '@/components/shared/Lamps';
 import type { RowAction } from '@/components/shared/RowMenu';
@@ -32,6 +33,50 @@ import {
 } from './resourceQueries';
 import { CONNECTION_DOMAINS, type ConnectionSwitches } from './useConnectionSwitches';
 
+/** 删除逐条核对原身份。只有这条收到明确的写前限流时才等待，等待期间让出全局保存队列。 */
+async function deleteSubscriptions(accounts: readonly ManagementAccount[], options: ApiRequestOptions, say: Say) {
+  const stop = new AbortController();
+  const waiting = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
+  const failedItems: { name: string; message: string }[] = [];
+  const done: string[] = [];
+  // 满页 100 个订阅账号通常需要等 4 次。给已占用的共享窗口留余量，持续限流时停下。
+  let waits = 0;
+  if (accounts.length > 1) say('正在删除订阅账号…');
+  for (const [index, { id, identityRevision, displayName: name }] of accounts.entries()) {
+    try {
+      const send = () => inTurn(() => {
+        waiting.throwIfAborted();
+        return api.deleteOAuthConnection(id, identityRevision, options);
+      });
+      let result = await send();
+      for (let retry = 0; result.status === 'rateLimited' && retry < 2 && waits < 6; retry++) {
+        waits++;
+        say(`已删除 ${index}/${accounts.length} 个订阅账号，触发限流，${result.seconds} 秒后继续`, () => stop.abort());
+        waiting.throwIfAborted();
+        await reconnectDelay(result.seconds * 1000, waiting);
+        say('正在删除订阅账号…');
+        result = await send();
+      }
+      if (result.status === 'rateLimited') {
+        failedItems.push({ name, message: '请求过于频繁，请稍后再试' });
+      } else {
+        done.push(String(id));
+        if (result.status === 'syncFailed') failedItems.push({ name, message: '连接已删除，路由重建失败，请单独重建路由' });
+      }
+    } catch (error) {
+      if (waiting.aborted) break;
+      const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+      failedItems.push({ name, message: rejected ? error.message : '未能确认操作结果，请先核对，勿重复提交' });
+    }
+    if (failedItems.length) {
+      for (const row of accounts.slice(index + 1)) failedItems.push({ name: row.displayName, message: '前一批操作中断，尚未提交' });
+      break;
+    }
+  }
+  // 首项也可能已经提交。交给 useResourceAction 统一刷新，列表会移除回读后已不存在的选择。
+  return { done, failedItems, ...(stop.signal.aborted && { message: '' }) };
+}
+
 /** 连接能做的操作，站点页和 OAuth 页共用。OAuth 页查询额度，不检测状态。 */
 export function useConnectionActions({
   power,
@@ -48,6 +93,16 @@ export function useConnectionActions({
   const action = useResourceAction({ floating: true });
   // 检测和刷新要等很久，不挡住签到、置顶这些操作。
   const slow = useResourceAction({ floating: true });
+
+  const removeSubscriptions = async (accounts: readonly ManagementAccount[], drop?: (ids: readonly string[]) => void) => {
+    const result = await action.run(
+      (options, say) => deleteSubscriptions(accounts, options, say),
+      CONNECTION_DOMAINS,
+      drop ? '订阅账号已删除' : '连接已删除',
+      { single: accounts.length === 1 },
+    );
+    if (result) drop?.(result.done);
+  };
 
   /** 逐个请求站点：连接多时不会超时，能看到进行到第几个，也能随时停下。 */
   const eachOf = async (
@@ -212,13 +267,12 @@ export function useConnectionActions({
         confirmLabel: '删除连接',
       },
       onSelect: () => {
+        if (account.oauthProvider) {
+          void removeSubscriptions([account]);
+          return;
+        }
         void action.run(
-          (options) =>
-            inTurn(async () =>
-              account.oauthProvider
-                ? api.deleteOAuthConnection(account.id, account.identityRevision, options)
-                : api.batchUpdateAccounts({ ids: [account.id], action: 'delete' }, options),
-            ),
+          (options) => inTurn(() => api.batchUpdateAccounts({ ids: [account.id], action: 'delete' }, options)),
           CONNECTION_DOMAINS,
           '连接已删除',
         );
@@ -277,6 +331,7 @@ export function useConnectionActions({
     /** 正在检测或刷新。 */
     checking: slow.busy,
     check,
+    removeSubscriptions,
     refreshBalances,
     menuOf,
     modelsOf,

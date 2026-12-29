@@ -288,12 +288,15 @@ export function ConnectionEditor({
         (value && detectedPreset?.skipModelValidationOnKeyChange)));
   const manualModels = editedModels ?? preset?.recommendedModels ?? [];
   const keys = apiKeyMode ? parseBatchApiKeys(draft.accessToken) : [];
+  const accessToken = apiKeyMode ? keys[0] ?? "" : draft.accessToken.trim();
   const batch = !value && !saved && keys.length > 1;
   // 普通连接的编号不包含同址的订阅账号。
   const linked = selectedSite ? selectedSite.accountCount - (selectedSite.oauthAccountCount ?? 0) : 0;
-  const defaultName = !value && !saved && (apiKeyMode || managed) && selectedSite
-    ? ordinarySiteName(selectedSite) + (linked > 0 && !batch ? ` #${linked + 1}` : "")
+  const defaultBaseName = !value && !saved && (apiKeyMode || managed) && selectedSite
+    ? ordinarySiteName(selectedSite)
     : "";
+  // 批量按本次输入顺序从 #1 开始，单条接着已有连接编号。
+  const defaultName = batch ? defaultBaseName : buildBatchApiKeyConnectionName(defaultBaseName, linked, linked + 1);
   // 单独的代理优先于系统代理，改用系统代理时要一起清掉。
   const useSystemProxy =
     oauthMode &&
@@ -328,7 +331,7 @@ export function ConnectionEditor({
     draft.provider,
   ]);
   const credentialSignature = JSON.stringify([
-    draft.accessToken,
+    apiKeyMode ? accessToken : draft.accessToken,
     draft.platformUserId,
     draft.refreshToken,
     draft.tokenExpiresAt,
@@ -495,11 +498,11 @@ export function ConnectionEditor({
       throw new Error("请填写用户名和密码");
     if (!managed && apiKeyMode && keys.some(isNewApiAccessToken))
       throw new Error("这是站点级访问令牌，不是 API Key");
-    const accessToken = draft.accessToken.trim();
     if (draft.mode !== "password" && !accessToken) {
       if (identityChanged)
         throw new Error("更换站点或连接方式后，请填写新的凭据");
-      if (!currentAccountId)
+      // 编辑时留空沿用原凭据。只输入分隔符时要提示补填 Key。
+      if (!currentAccountId || draft.accessToken.trim())
         throw new Error(
           apiKeyMode ? "请填写 API Key" : managed ? "请填写管理 Key" : "请填写访问令牌或 Cookie",
         );
@@ -682,8 +685,7 @@ export function ConnectionEditor({
       );
     }
 
-    const create = (key: string, index?: number) => {
-      const label = index === undefined ? undefined : buildBatchApiKeyConnectionName(submittedName, index, keys.length);
+    const create = (key: string, label?: string) => {
       return api.createAccount({
         ...credential,
         ...metadata,
@@ -702,8 +704,9 @@ export function ConnectionEditor({
       const items: Record<string, unknown>[] = [];
       for (const [index, key] of keys.entries()) {
         try {
-          const saved = await create(key, index);
-          items.push({ index, status: 'created', id: saved.accountId, username: buildBatchApiKeyConnectionName(submittedName, index, keys.length), initialization: saved.initialization });
+          const username = buildBatchApiKeyConnectionName(submittedName, index, keys.length);
+          const saved = await create(key, username);
+          items.push({ index, status: 'created', id: saved.accountId, username, initialization: saved.initialization });
         } catch (error) {
           if (options.signal?.aborted) throw error;
           const confirmed = error instanceof ApiError && error.status !== 408;

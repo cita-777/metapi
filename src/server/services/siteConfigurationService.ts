@@ -3,7 +3,6 @@ import { isRetiredPlatform, normalizePlatformAlias } from '../../shared/platform
 import { findCanonicalSite, removeLegacyPayloadRegistration } from './sitePlatformAliases.js';
 import { forgetLegacyPayloadSite } from './payloadRules.js';
 import { lockSiteForWrite, sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
-import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -81,7 +80,7 @@ function normalizeSiteFields(body: SiteUpdatePayload): SiteResult<{
   if (!headers.valid) return siteError('invalid', '自定义请求头格式无效');
   if (headers.present) fields.customHeaders = headers.customHeaders;
   if (body.externalCheckinUrl !== undefined) {
-    fields.externalCheckinUrl = body.externalCheckinUrl ? stripTrailingSlashes(new URL(body.externalCheckinUrl).toString()) : null;
+    fields.externalCheckinUrl = body.externalCheckinUrl ? new URL(body.externalCheckinUrl).href : null;
   }
 
   let apiEndpoints: ApiEndpointInput[] | undefined;

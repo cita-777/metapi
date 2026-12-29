@@ -55,6 +55,7 @@ export function commandFailures(result: Record<string, unknown>, options?: { exc
     for (const row of result.syncFailures) if (isRecord(row)) failed.push({ error: String(row.message ?? '资源已保存，路由重建失败') });
   }
   const coverage = coverageRows(result);
+  const failedCoverage = coverage.filter(row => row.status === 'failed');
   const init = result.initialization;
   if (isRecord(init) && init.status === 'failed' && Array.isArray(init.failedSteps)) {
     const messages: Record<string, string> = {
@@ -62,14 +63,13 @@ export function commandFailures(result: Record<string, unknown>, options?: { exc
       models: '模型覆盖刷新失败，可稍后重新发现模型', routes: '资源已保存，路由重建失败', quota: '额度刷新失败',
     };
     for (const step of init.failedSteps) {
-      if (step === 'models' && coverage.length || step === 'balance' && (options?.excludeBalance || balanceRefreshWarning(result))
+      if (step === 'models' && failedCoverage.length || step === 'balance' && (options?.excludeBalance || balanceRefreshWarning(result))
         || step === 'routes' && isRecord(result.coverageRefresh) && result.coverageRefresh.rebuild) continue;
       failed.push({ error: messages[String(step)] ?? '连接已保存，初始化失败' });
     }
   }
-  for (const row of coverage) {
-    if (row.status !== 'failed') continue;
-    const reason = typeof row.errorMessage === 'string' && row.errorMessage ? row.errorMessage : '模型覆盖刷新失败，可稍后重新发现模型';
+  for (const row of failedCoverage) {
+    const reason = asTrimmedString(row.errorMessage) || '模型覆盖刷新失败，可稍后重新发现模型';
     failed.push(coverage.length > 1 ? { name: `#${String(row.accountId)}`, error: reason } : { error: reason });
   }
   const rebuild = isRecord(result.coverageRefresh) ? result.coverageRefresh.rebuild : null;
@@ -111,7 +111,9 @@ export function waitForCommandTasks(
     const jobId = isRecord(item.initialization) && item.initialization.status === 'queued' ? item.initialization.taskId : item.jobId;
     if (typeof jobId !== 'string' && item.queued !== true) return [];
     const name = asTrimmedString(item.username) || `#${item.id}`;
-    return [{ jobId, name: name.length > 28 ? `${name.slice(0, 20)}…${name.slice(-6)}` : name }];
+    if (name.length <= 28) return [{ jobId, name }];
+    const characters = Array.from(new Intl.Segmenter().segment(name), part => part.segment);
+    return [{ jobId, name: characters.length > 28 ? `${characters.slice(0, 20).join('')}…${characters.slice(-6).join('')}` : name }];
   });
   if (!jobs.length) return null;
   return mapWithConcurrency(jobs, 4, async ({ jobId, name }) => {

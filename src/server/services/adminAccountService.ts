@@ -369,11 +369,12 @@ export async function batchAccounts({ ids, action }: z.output<typeof accountBatc
       items.push({ id, write: 'failed', reason, sync: 'notRequired' });
     }
   }
-  if (action !== 'refreshBalance' && items.some(item => item.write === 'updated')) {
-    invalidateSiteCaches();
+  // 上次启停可能已写入但重建失败，重试时状态未变的连接也要同步路由。
+  const syncItems = action === 'refreshBalance' ? [] : items.filter(item => item.write !== 'failed');
+  if (syncItems.length > 0) {
+    if (syncItems.some(item => item.write === 'updated')) invalidateSiteCaches();
     const rebuilt = await rebuildRoutesBestEffort({ deletedOwnerSourceIds });
-    for (const item of items) {
-      if (item.write !== 'updated') continue;
+    for (const item of syncItems) {
       item.sync = rebuilt ? 'succeeded' : 'failed';
       if (!rebuilt) item.syncReason = '资源已保存，路由重建失败';
     }

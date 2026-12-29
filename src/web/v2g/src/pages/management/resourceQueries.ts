@@ -233,6 +233,7 @@ export function useResourceAction({ floating = false } = {}) {
       tasks.finish();
       pending.current = null;
       // 会话切换后丢弃结果，但仍需结束当前操作的等待状态。
+      if (floating && working && signal.aborted) toast.close(slot);
       if (!controller.signal.aborted) { setBusy(false); setNotice(''); }
     }
   };

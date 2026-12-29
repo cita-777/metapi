@@ -2,7 +2,9 @@
 import { listUsageLogs } from '@/demo/fixtures/usage';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { adminAccountSchemas } from '../../../../../shared/adminAccountSchemas.js';
 import type { ManagementAccount } from '../../../../../shared/managementResources';
+import { taskReply } from '../../../../test-utils/taskEvents';
 import { chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, site } from '@/testing/records';
 import { ConnectionEditor } from './ConnectionEditor';
@@ -12,6 +14,7 @@ setupPageTests();
 const session = (value: Partial<ManagementAccount> = {}) =>
   account({ id: 7, identityRevision: 3, displayName: '示例账号', username: 'demo', credentialMode: 'session', ...value });
 const saved = { id: 7, identityRevision: 3 };
+const created = { accountId: 7, identityRevision: 1, status: 'active', initialization: { status: 'completed' } };
 
 async function open(value?: ManagementAccount) {
   server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' })], 'POST /api/trpc/usage.page': listUsageLogs([], {}) });
@@ -26,6 +29,109 @@ const fill = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
+it.each([
+  [{ status: 'skipped' }, '模型覆盖刷新失败，可稍后重新发现模型'],
+  [{ status: 'failed', errorMessage: '模型读取超时' }, '模型读取超时'],
+  [{ status: 'failed' }, '模型覆盖刷新失败，可稍后重新发现模型'],
+] as const)('初始化报告模型失败时保留一次提示（%o）', async (row, warning) => {
+  server.on({
+    'POST /api/trpc/accounts.login': {
+      success: true, accountId: 7, identityRevision: 4, reusedAccount: true, tokenCount: 0,
+      initialization: { status: 'failed', failedSteps: ['models'] },
+      coverageRefresh: { refresh: [{ accountId: 7, ...row }], rebuild: null },
+    },
+  });
+  const closed = await open(session());
+  press('账号密码');
+  fill('密码', 'fixture, password;');
+  press('保存更改');
+  expect((await screen.findByRole('alert')).textContent).toBe(`部分操作未完成：${warning}`);
+  expect(closed).not.toHaveBeenCalled();
+  expect(server.requests('POST /api/trpc/accounts.login')[0]?.body).toMatchObject({ password: 'fixture, password;' });
+});
+
+it.each([
+  ['恰好 120', '名'.repeat(117), '名'.repeat(117)],
+  ['超过 120', '名'.repeat(118), '名'.repeat(117)],
+  ['表情恰好放下', '名'.repeat(116) + '🚀尾', '名'.repeat(116) + '🚀'],
+  ['截点在组合表情中间', '名'.repeat(116) + '👩‍💻', '名'.repeat(116)],
+])('批量添加保留序号，保存和重新打开时名称一致（%s）', async (_, base, prefix) => {
+  server.on({ 'POST /api/accounts': ({ body }: { body: { accessToken: string } }) =>
+    ({ ...created, accountId: body.accessToken === 'example-a' ? 7 : 8 }) });
+  const closed = vi.fn();
+  const view = renderPage(<ConnectionEditor availableSites={[site()]} onClose={closed} />);
+  fill(/^API Key/, 'example-a\nexample-b');
+  press('高级设置');
+  fill('连接名称', base);
+  press('添加连接');
+  await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  const requests = server.requests('POST /api/accounts').map(({ body }) => adminAccountSchemas.createAccount.body.parse(body));
+  expect(requests).toMatchObject([1, 2].map(n => ({ username: `${prefix} #${n}`, displayName: `${prefix} #${n}` })));
+  view.unmount();
+  await open(account({ id: 8, username: requests[1].username, displayName: requests[1].displayName }));
+  expect(screen.getByLabelText<HTMLInputElement>('连接名称').value).toBe(prefix + ' #2');
+});
+
+it('默认名称保留两位序号，批量初始化提示保留完整的表情和序号', async () => {
+  const base = '名'.repeat(19) + '🚀' + '甲'.repeat(94) + '🔥12尾';
+  server.on({
+    'POST /api/accounts': ({ body }: { body: { accessToken: string } }) => body.accessToken === 'example-b'
+      ? { ...created, accountId: 8, initialization: { status: 'queued', taskId: 'init-8', reused: false } } : created,
+    'GET /api/trpc/tasks.watch': taskReply('init-8', { result: {
+      initialization: { status: 'failed', failedSteps: ['models'] },
+      coverageRefresh: { refresh: [{ accountId: 8, status: 'skipped' }], rebuild: null },
+    } }),
+  });
+  renderPage(<ConnectionEditor availableSites={[site({ name: base, accountCount: 9 })]} onClose={vi.fn()} />);
+  fill(/^API Key/, 'example-a');
+  press('高级设置');
+  expect(screen.getByLabelText<HTMLInputElement>('连接名称').placeholder).toBe('名'.repeat(19) + '🚀' + '甲'.repeat(94) + '🔥1 #10');
+  fill(/^API Key/, 'example-a\nexample-b');
+  press('添加连接');
+  expect((await screen.findByText(/初始化需要检查/)).textContent).toContain('🚀…🔥12 #2');
+});
+
+it.each<[string, string, boolean]>([
+  ['尾部分隔符', 'example-key，', false],
+  ['重复行并跳过模型验证', 'example-key\nexample-key', true],
+])('新建只提交解析后的一把 Key（%s）', async (_, input, skip) => {
+  server.on({ 'POST /api/accounts': created });
+  const closed = await open();
+  fill(/^API Key/, input);
+  if (skip) {
+    press('高级设置');
+    fireEvent.click(screen.getByRole('switch', { name: /^跳过模型列表验证/ }));
+  }
+  press('添加连接');
+  await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  expect(server.requests('POST /api/accounts')).toMatchObject([
+    { body: { accessToken: 'example-key', displayName: '晨星 #2', ...(skip && { skipModelFetch: true }) } },
+  ]);
+});
+
+it.each([['new-api', '站点级访问令牌'], ['openrouter', '管理 Key']])('%s 的%s 保留内部空格和分隔符', async (platform, label) => {
+  server.on({ 'POST /api/accounts': created });
+  const closed = vi.fn();
+  renderPage(<ConnectionEditor availableSites={[site({ platform })]} onClose={closed} />);
+  press(label);
+  fill(label, '  example=fixture; value=one,two  ');
+  press('添加连接');
+  await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  expect(server.requests('POST /api/accounts')).toMatchObject([
+    { body: { credentialMode: 'session', accessToken: 'example=fixture; value=one,two' } },
+  ]);
+});
+
+it.each([false, true])('只填分隔符时不验证也不写入（编辑 %s）', async editing => {
+  server.on({ 'POST /api/accounts': created, 'POST /api/trpc/accounts.edit': saved });
+  await open(editing ? account({ id: 7 }) : undefined);
+  fill(/^API Key/, '， ,\n;；');
+  if (!editing) press('高级设置');
+  fireEvent.click(screen.getByRole('switch', { name: /^跳过模型列表验证/ }));
+  press(editing ? '保存更改' : '添加连接');
+  expect((await screen.findByRole('alert')).textContent).toBe('请填写 API Key');
+  expect(server.writes()).toEqual([]);
+});
 
 it('新建直接提示缺少 ID 时保留凭据，填好 ID 即可重试', async () => {
   server.on({
@@ -150,6 +256,29 @@ describe('更新账号连接的凭据', () => {
     expect(screen.queryByLabelText(/^平台用户 ID/)).toBeNull();
   });
 
+  it('改用 API Key 时拒绝多把不同的 Key，重复行只换绑一次', async () => {
+    server.on({
+      'POST /api/trpc/accounts.changeIdentity': {
+        committed: true, resourceId: 7, revision: 4, quarantinedTokens: 0, disabledChannels: 0, detachedOAuthUnits: 0, coverage: 'pending',
+      },
+      'POST /api/trpc/accounts.edit': { id: 7, identityRevision: 4 },
+      'POST /api/trpc/accounts.refreshCoverage': { success: true, result: { status: 'success', accountId: 7 } },
+    });
+    const closed = await open(session());
+    press('API Key');
+    fill(/^API Key/, 'example-a,example-b');
+    press('保存更改');
+    expect((await screen.findByRole('alert')).textContent).toContain('一个连接只能保存一个 API Key');
+    expect(server.writes()).toEqual([]);
+    fill(/^API Key/, 'example-a;\nexample-a');
+    press('保存更改');
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(server.requests('POST /api/trpc/accounts.changeIdentity')).toMatchObject([
+      { body: { credentialMode: 'apikey', accessToken: 'example-a' } },
+    ]);
+    expect(server.requests('POST /api/trpc/accounts.edit')[0]?.body).not.toHaveProperty('apiToken');
+  });
+
   it('把访问令牌填进 API Key 时可以直接改用站点级访问令牌，不用重新粘贴', async () => {
     const accessToken = `nap_${'0'.repeat(43)}`;
     server.on({ 'POST /api/trpc/accounts.changeIdentity': { committed: true, resourceId: 7, revision: 4, quarantinedTokens: 0, disabledChannels: 0, detachedOAuthUnits: 0, coverage: 'pending' }, 'POST /api/trpc/accounts.refreshCoverage': { success: true, result: { status: 'success', accountId: 7 } }, 'POST /api/trpc/accounts.edit': saved });
@@ -218,12 +347,13 @@ describe('更新账号连接的凭据', () => {
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key', hasProxy: true }));
     press('代理');
     change();
-    fill(/^API Key/, 'sk-new');
+    fill(/^API Key/, 'sk-new;\nsk-new');
     press('保存更改');
     await waitFor(() => expect(closed).toHaveBeenCalledOnce());
     expect(server.requests('POST /api/account-verifications')[0]?.body).toEqual({
       siteId: 1, accountId: 7, credentialMode: 'apikey', accessToken: 'sk-new', ...proxy,
     });
+    expect(server.requests('POST /api/trpc/accounts.edit')[0]?.body).toMatchObject({ apiToken: 'sk-new' });
   });
 
   it('站点没有模型列表接口时，更换 Key 可以跳过验证直接保存', async () => {
@@ -233,7 +363,7 @@ describe('更新账号连接的凭据', () => {
     });
     const closed = await open(account({ id: 7, identityRevision: 3, displayName: '示例 Key' }));
     expect(screen.queryByRole('switch', { name: /^跳过模型列表验证/ })).toBeNull();
-    fill(/^API Key/, 'sk-new');
+    fill(/^API Key/, 'sk-new,');
     press('保存更改');
     expect((await screen.findByRole('alert')).textContent).toContain('访问令牌无效或已过期');
     fireEvent.click(screen.getByRole('switch', { name: /^跳过模型列表验证/ }));

@@ -13,6 +13,7 @@ type Status = 'active' | 'disabled';
 type AccountStatus = Status | 'expired';
 type CredentialMode = 'session' | 'apikey' | 'auto';
 type SiteBase = { id: number; name: string; url: string; platform: string; status: Status };
+export declare const externalCheckinUrlSchema: Schema<string>;
 type ProbeScope = 'single' | 'all';
 type SiteSettings = {
   useSystemProxy: boolean; externalCheckinUrl: string | null; checkinPreset: string;
