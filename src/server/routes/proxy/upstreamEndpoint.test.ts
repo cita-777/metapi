@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { config } from '../../config.js';
+import { buildConfig } from '../../config.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
 
 const modelEndpoints = new Map<string, string[]>();
 
@@ -10,11 +11,11 @@ vi.mock('../../services/modelPricingService.js', () => ({
 
 import {
   buildMinimalJsonHeadersForCompatibility,
-  buildUpstreamEndpointRequest,
   isUnsupportedMediaTypeError,
   isEndpointDowngradeError,
-  resolveUpstreamEndpointCandidates,
-} from './upstreamEndpoint.js';
+} from '../../transformers/shared/endpointCompatibility.js';
+import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
+import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
 import {
   recordUpstreamEndpointFailure,
   recordUpstreamEndpointSuccess,
@@ -38,6 +39,7 @@ const baseContext = {
     id: 2,
     accessToken: 'token-demo',
     apiToken: null,
+    extraConfig: null,
   },
 };
 
@@ -45,17 +47,6 @@ describe('resolveUpstreamEndpointCandidates', () => {
   beforeEach(() => {
     modelEndpoints.clear();
     resetUpstreamEndpointRuntimeState();
-    (config as any).codexHeaderDefaults = {
-      userAgent: '',
-      betaFeatures: '',
-    };
-    (config as any).payloadRules = {
-      default: [],
-      defaultRaw: [],
-      override: [],
-      overrideRaw: [],
-      filter: [],
-    };
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -663,9 +654,7 @@ describe('resolveUpstreamEndpointCandidates', () => {
       'claude-opus-4-6',
       'responses',
       undefined,
-      {
-        wantsNativeResponsesReasoning: true,
-      } as any,
+      { wantsNativeResponsesReasoning: true },
     );
 
     expect(order).toEqual(['responses', 'messages', 'chat']);
@@ -701,6 +690,23 @@ describe('resolveUpstreamEndpointCandidates', () => {
 });
 
 describe('buildUpstreamEndpointRequest', () => {
+  const codexRequest = {
+    endpoint: 'responses',
+    modelName: 'gpt-5.4',
+    stream: false,
+    tokenValue: 'oauth-access-token',
+    sitePlatform: 'codex',
+    siteUrl: 'https://chatgpt.com/backend-api/codex',
+    downstreamFormat: 'openai',
+    openaiBody: {},
+    providerHeaders: { Originator: 'codex_cli_rs' },
+  } satisfies Parameters<typeof buildUpstreamEndpointRequest>[0];
+
+  const { codexHeaderDefaults, payloadRules } = buildConfig({});
+  beforeEach(() => {
+    withConfig({ codexHeaderDefaults, payloadRules });
+  });
+
   it('builds minimal JSON compatibility headers for messages endpoint', () => {
     const headers = buildMinimalJsonHeadersForCompatibility({
       endpoint: 'messages',
@@ -726,18 +732,13 @@ describe('buildUpstreamEndpointRequest', () => {
 
   it('preserves codex compatibility headers while stripping browser and ip passthrough headers', () => {
     const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
+      ...codexRequest,
       modelName: 'gpt-5.2-codex',
-      stream: false,
-      tokenValue: 'oauth-access-token',
       oauthProvider: 'codex',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
       openaiBody: {
         model: 'gpt-5.2-codex',
         input: 'hello codex',
       },
-      downstreamFormat: 'openai',
       downstreamHeaders: {
         'user-agent': 'OpenClaw/1.0',
         version: '0.202.0',
@@ -748,10 +749,7 @@ describe('buildUpstreamEndpointRequest', () => {
         'x-forwarded-for': '203.0.113.1',
         'x-real-ip': '203.0.113.2',
       },
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(request.headers.Version).toBe('0.202.0');
     expect(request.headers.Session_id).toBe('session-from-client');
@@ -765,12 +763,8 @@ describe('buildUpstreamEndpointRequest', () => {
 
   it('builds codex responses requests against backend-api path and preserves oauth provider headers', () => {
     const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
+      ...codexRequest,
       modelName: 'gpt-5.2-codex',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
       openaiBody: {
         model: 'gpt-5.2-codex',
         messages: [{ role: 'user', content: 'hello codex' }],
@@ -779,13 +773,12 @@ describe('buildUpstreamEndpointRequest', () => {
         user: 'drop-me',
         service_tier: 'auto',
       },
-      downstreamFormat: 'openai',
       providerHeaders: {
         Originator: 'codex_cli_rs',
         'Chatgpt-Account-Id': 'chatgpt-account-123',
       },
       codexSessionCacheKey: 'gpt-5.2-codex:proxy:test-key',
-    } as any);
+    });
 
     expect(request.path).toBe('/responses');
     expect(request.headers.Authorization).toBe('Bearer oauth-access-token');
@@ -814,40 +807,22 @@ describe('buildUpstreamEndpointRequest', () => {
 
   it('reuses a stable codex session id when the same downstream continuity key is provided', () => {
     const firstRequest = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
+      ...codexRequest,
       openaiBody: {
         model: 'gpt-5.4',
         messages: [{ role: 'user', content: 'hello codex' }],
       },
-      downstreamFormat: 'openai',
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
       codexSessionCacheKey: 'gpt-5.4:user-123',
-    } as any);
+    });
 
     const secondRequest = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
+      ...codexRequest,
       openaiBody: {
         model: 'gpt-5.4',
         messages: [{ role: 'user', content: 'hello again codex' }],
       },
-      downstreamFormat: 'openai',
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
       codexSessionCacheKey: 'gpt-5.4:user-123',
-    } as any);
+    });
 
     expect(firstRequest.headers.Session_id).toBe(secondRequest.headers.Session_id);
     expect(firstRequest.headers.Conversation_id).toBe(secondRequest.headers.Conversation_id);
@@ -856,22 +831,13 @@ describe('buildUpstreamEndpointRequest', () => {
 
   it('does not synthesize prompt_cache_key or conversation_id for native codex responses requests without one', () => {
     const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
-      openaiBody: {},
+      ...codexRequest,
       downstreamFormat: 'responses',
       responsesOriginalBody: {
         model: 'gpt-5.4',
         input: 'hello codex',
       },
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(request.headers.Session_id).toMatch(/^[0-9a-f-]{36}$/i);
     expect(request.headers.Conversation_id).toBeUndefined();
@@ -880,23 +846,14 @@ describe('buildUpstreamEndpointRequest', () => {
 
   it('preserves explicit prompt_cache_key for native codex responses requests without mapping it into codex session headers', () => {
     const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
-      openaiBody: {},
+      ...codexRequest,
       downstreamFormat: 'responses',
       responsesOriginalBody: {
         model: 'gpt-5.4',
         prompt_cache_key: 'codex-cache-123',
         input: 'hello codex',
       },
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(request.headers.Session_id).toMatch(/^[0-9a-f-]{36}$/i);
     expect(request.headers.Conversation_id).toBeUndefined();
@@ -905,13 +862,7 @@ describe('buildUpstreamEndpointRequest', () => {
 
   it('preserves native codex responses continuity while stripping unsupported token limit fields', () => {
     const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
-      stream: false,
-      tokenValue: 'oauth-access-token',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
-      openaiBody: {},
+      ...codexRequest,
       downstreamFormat: 'responses',
       responsesOriginalBody: {
         model: 'gpt-5.4',
@@ -927,11 +878,8 @@ describe('buildUpstreamEndpointRequest', () => {
         max_tokens: 128,
         max_output_tokens: 512,
       },
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
       codexSessionCacheKey: 'gpt-5.4:user-456',
-    } as any);
+    });
 
     expect(request.headers.Session_id).toMatch(/^[0-9a-f-]{36}$/i);
     expect(request.headers.Conversation_id).toBe(request.headers.Session_id);
@@ -950,109 +898,70 @@ describe('buildUpstreamEndpointRequest', () => {
   });
 
   it('applies configured codex header defaults with CLIProxyAPI-compatible precedence', () => {
-    (config as any).codexHeaderDefaults = {
-      userAgent: 'codex-config-ua/1.0',
-      betaFeatures: 'multi_agent',
-    };
+    withConfig({ codexHeaderDefaults: { userAgent: 'codex-config-ua/1.0', betaFeatures: 'multi_agent' } });
 
     const websocketRequest = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
+      ...codexRequest,
       stream: true,
-      tokenValue: 'oauth-access-token',
       oauthProvider: 'codex',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
       openaiBody: {
         model: 'gpt-5.4',
         messages: [{ role: 'user', content: 'hello codex' }],
       },
-      downstreamFormat: 'openai',
       downstreamHeaders: {
         'x-metapi-responses-websocket-transport': '1',
       },
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(websocketRequest.headers['User-Agent']).toBe('codex-config-ua/1.0');
     expect(websocketRequest.headers['x-codex-beta-features']).toBe('multi_agent');
 
     const clientHeaderRequest = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
+      ...codexRequest,
       stream: true,
-      tokenValue: 'oauth-access-token',
       oauthProvider: 'codex',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
       openaiBody: {
         model: 'gpt-5.4',
         messages: [{ role: 'user', content: 'hello again codex' }],
       },
-      downstreamFormat: 'openai',
       downstreamHeaders: {
         'x-metapi-responses-websocket-transport': '1',
         'user-agent': 'client-ua/2.0',
         'x-codex-beta-features': 'client-beta',
       },
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(clientHeaderRequest.headers['User-Agent']).toBe('codex-config-ua/1.0');
     expect(clientHeaderRequest.headers['x-codex-beta-features']).toBe('client-beta');
 
     const httpRequest = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
-      stream: false,
-      tokenValue: 'oauth-access-token',
+      ...codexRequest,
       oauthProvider: 'codex',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
       openaiBody: {
         model: 'gpt-5.4',
         messages: [{ role: 'user', content: 'plain http codex' }],
       },
-      downstreamFormat: 'openai',
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(httpRequest.headers['x-codex-beta-features']).toBeUndefined();
   });
 
   it('uses internal websocket transport hints without forwarding internal metapi headers upstream', () => {
-    (config as any).codexHeaderDefaults = {
-      userAgent: 'codex-config-ua/1.0',
-      betaFeatures: 'multi_agent',
-    };
+    withConfig({ codexHeaderDefaults: { userAgent: 'codex-config-ua/1.0', betaFeatures: 'multi_agent' } });
 
     const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
+      ...codexRequest,
       stream: true,
-      tokenValue: 'oauth-access-token',
       oauthProvider: 'codex',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
       openaiBody: {
         model: 'gpt-5.4',
         messages: [{ role: 'user', content: 'hello codex' }],
       },
-      downstreamFormat: 'openai',
       downstreamHeaders: {
         'x-metapi-responses-websocket-transport': '1',
         'x-metapi-tester-forced-channel-id': '77',
       },
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(request.headers['x-codex-beta-features']).toBe('multi_agent');
     expect(request.headers['x-metapi-responses-websocket-transport']).toBeUndefined();
@@ -1060,7 +969,7 @@ describe('buildUpstreamEndpointRequest', () => {
   });
 
   it('applies configured payload rules before preparing codex responses requests while forcing store false', () => {
-    (config as any).payloadRules = {
+    withConfig({ payloadRules: {
       default: [
         {
           models: [{ name: 'gpt-*', protocol: 'codex' }],
@@ -1089,27 +998,18 @@ describe('buildUpstreamEndpointRequest', () => {
           params: ['safety_identifier'],
         },
       ],
-    };
+    } });
 
     const request = buildUpstreamEndpointRequest({
-      endpoint: 'responses',
-      modelName: 'gpt-5.4',
-      stream: false,
-      tokenValue: 'oauth-access-token',
+      ...codexRequest,
       oauthProvider: 'codex',
-      sitePlatform: 'codex',
-      siteUrl: 'https://chatgpt.com/backend-api/codex',
       openaiBody: {
         model: 'gpt-5.4',
         messages: [{ role: 'user', content: 'hello codex' }],
         verbosity: 'high',
         safety_identifier: 'drop-me',
       },
-      downstreamFormat: 'openai',
-      providerHeaders: {
-        Originator: 'codex_cli_rs',
-      },
-    } as any);
+    });
 
     expect(request.body.reasoning).toEqual({ effort: 'high' });
     expect(request.body.text).toEqual({ verbosity: 'low' });

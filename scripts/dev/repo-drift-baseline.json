@@ -72,9 +72,6 @@
     "src/server/routes/proxy/search.test.ts": {
       "any": 3
     },
-    "src/server/routes/proxy/upstreamEndpoint.test.ts": {
-      "any": 18
-    },
     "src/server/services/backupService.test.ts": {
       "any": 5
     },
