@@ -230,6 +230,49 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['单账号', '指定批次', '全部'])('管理端%s签到等候通知时换绑，新请求独立领取并返回新任务', async (kind) => {
+    const { triggerAdminCheckin } = await import('./checkinAdminService.js');
+    const { getBackgroundTask, waitForBackgroundTaskCompletion } = await import('./backgroundTaskService.js');
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', url: baseUrl, platform: 'sub2api', checkinPreset: presetId,
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'old-user', accessToken: 'old-session',
+    }).returning().get();
+    const scope = kind === '单账号' ? { accountId: account.id } : kind === '指定批次' ? { accountIds: [account.id] } : {};
+    const notifying = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    freshBalance = 10;
+    notify.mockImplementationOnce(() => { notifying.resolve(); return release.promise; });
+    const old = await triggerAdminCheckin(scope);
+    await notifying.promise;
+    try {
+      expect(await triggerAdminCheckin(scope)).toEqual({ ...old, reused: true });
+      await db.update(schema.accounts).set({
+        username: 'new-user', identityRevision: 2, accessToken: 'new-session', lastCheckinAt: null,
+      }).where(eq(schema.accounts.id, account.id)).run();
+      freshBalance = 15.75;
+      const current = await triggerAdminCheckin(scope);
+      expect(current.reused).toBe(false);
+      expect(current.taskId).not.toBe(old.taskId);
+      expect(await waitForBackgroundTaskCompletion(current.taskId)).toMatchObject({
+        status: 'succeeded', result: { summary: { success: 1 } },
+      });
+      expect(getBackgroundTask(old.taskId)?.status).toBe('running');
+    } finally {
+      release.resolve();
+      await waitForBackgroundTaskCompletion(old.taskId);
+    }
+    expect(requests.filter(({ method }) => method === 'POST').map(({ auth }) => auth))
+      .toEqual(['Bearer old-session', 'Bearer new-session']);
+    const logs = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id))
+      .orderBy(schema.checkinLogs.id).all();
+    expect(logs.map((log) => JSON.parse(log.identitySnapshot!))).toMatchObject([
+      { accountName: 'old-user', accountIdentityRevision: 1 }, { accountName: 'new-user', accountIdentityRevision: 2 },
+    ]);
+  });
+
   it.each(['健康状态', '签到时间'])('%s写入失败时回滚账号，保留一次领取的回执和事件', async (step) => {
     const { db, schema } = database;
     await db.run(step === '健康状态'

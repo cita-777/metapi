@@ -39,26 +39,26 @@ beforeEach(async () => {
 afterEach(() => { tasks.__resetBackgroundTasksForTests(); });
 
 async function terminal(id: string) {
-  await vi.waitFor(() => expect(tasks.getBackgroundTask(id)?.finishedAt).toBeTruthy());
-  const task = tasks.getBackgroundTask(id);
+  const task = await tasks.waitForBackgroundTaskCompletion(id);
   expect(task?.status).toBe('succeeded');
   return checkinTaskResultSchema.parse(task?.result);
 }
 
 function deferCheckin() {
-  let reply!: (value: { success: boolean; message: string; reward: string }) => void;
-  adapter.checkin.mockReturnValue(new Promise((resolve) => { reply = resolve; }));
-  return reply;
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<{ success: boolean; message: string; reward?: string }>();
+  adapter.checkin.mockImplementationOnce(() => { started.resolve(); return response.promise; });
+  return { started: started.promise, reply: response.resolve };
 }
 
 describe('签到执行与观察', () => {
   it('全量和单账号复用各自任务，重叠的实际领取只有一次，反复查看任务和历史不重发', async () => {
-    const reply = deferCheckin();
-    const all = commands.triggerAdminCheckin({});
-    expect(commands.triggerAdminCheckin({})).toEqual({ ...all, reused: true });
-    await vi.waitFor(() => expect(adapter.checkin).toHaveBeenCalledOnce());
-    const single = commands.triggerAdminCheckin({ accountId: 7 });
-    expect(commands.triggerAdminCheckin({ accountId: 7 })).toEqual({ ...single, reused: true });
+    const { started, reply } = deferCheckin();
+    const all = await commands.triggerAdminCheckin({});
+    expect(await commands.triggerAdminCheckin({})).toEqual({ ...all, reused: true });
+    await started;
+    const single = await commands.triggerAdminCheckin({ accountId: 7 });
+    expect(await commands.triggerAdminCheckin({ accountId: 7 })).toEqual({ ...single, reused: true });
     expect((await listCheckinLogs()).total).toBe(0);
     expect(tasks.getBackgroundTask(single.taskId)?.status).toBe('running');
     reply({ success: true, message: 'ok', reward: '1.75' });
@@ -83,17 +83,17 @@ describe('签到执行与观察', () => {
   it.each([{}, { accountIds: [7] }])('新旧批次 %j 只共享账号领取，保持不同任务与返回契约', async (scope) => {
     const { checkinRoutes } = await import('../routes/api/checkin.js');
     const app = await createRouteApp(checkinRoutes);
-    const reply = deferCheckin();
-    const admin = commands.triggerAdminCheckin(scope);
-    await vi.waitFor(() => expect(adapter.checkin).toHaveBeenCalledOnce());
+    const { started, reply } = deferCheckin();
+    const admin = await commands.triggerAdminCheckin(scope);
+    await started;
     const legacy = await app.inject({ method: 'POST', url: '/api/checkin/trigger', payload: scope });
     const { jobId, reused } = legacy.json();
     reply({ success: true, message: 'ok', reward: '2.5' });
     const result = await terminal(admin.taskId);
-    await vi.waitFor(() => expect(tasks.getBackgroundTask(jobId)?.finishedAt).toBeTruthy());
+    const legacyTask = await tasks.waitForBackgroundTaskCompletion(jobId);
     expect(reused).toBe(false);
     expect(jobId).not.toBe(admin.taskId);
-    expect(tasks.getBackgroundTask(jobId)?.result).toMatchObject({
+    expect(legacyTask?.result).toMatchObject({
       total: 1, results: [{ accountId: 7, result: { status: 'success', reward: '2.5' } }],
     });
     expect(result.results).toMatchObject([{ accountId: 7, status: 'success' }]);
@@ -144,16 +144,87 @@ describe('签到执行与观察', () => {
     adapter.checkin.mockResolvedValueOnce({ success: true, message: 'ok' })
       .mockResolvedValueOnce({ success: false, message: '站点未开启签到' })
       .mockResolvedValueOnce({ success: false, message: 'upstream busy' });
-    const batch = commands.triggerAdminCheckin({ accountIds: [9, 8, 7, 11, 10, 7] });
-    expect(commands.triggerAdminCheckin({ accountIds: [7, 8, 9, 10, 11] })).toEqual({ ...batch, reused: true });
+    const batch = await commands.triggerAdminCheckin({ accountIds: [9, 8, 7, 11, 10, 7] });
+    expect(await commands.triggerAdminCheckin({ accountIds: [7, 8, 9, 10, 11] })).toEqual({ ...batch, reused: true });
     const receipt = await terminal(batch.taskId);
     expect(receipt.summary).toEqual({ total: 3, success: 1, skipped: 1, failed: 1 });
     expect(receipt.results.map(({ status }) => status)).toEqual(['success', 'skipped', 'failed']);
-    const disabled = await terminal(commands.triggerAdminCheckin({ accountId: 11 }).taskId);
-    expect(disabled.results).toMatchObject([{ accountId: 11, status: 'skipped' }]);
+    const disabled = await commands.triggerAdminCheckin({ accountId: 11 });
+    expect((await terminal(disabled.taskId)).results).toMatchObject([{ accountId: 11, status: 'skipped' }]);
     expect(adapter.checkin).toHaveBeenCalledTimes(3);
     expect((await listCheckinLogs()).summary).toEqual({ success: 1, skipped: 1, failed: 1 });
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, 10)).get()).toMatchObject({ checkinEnabled: false });
+  });
+
+  it('单账号任务登记后、执行前换绑，旧任务跳过，新请求只执行一次', async () => {
+    const { db, schema } = database;
+    const start = tasks.startBackgroundTask;
+    const release = Promise.withResolvers<void>();
+    const delayed = vi.spyOn(tasks, 'startBackgroundTask').mockImplementationOnce((options, run) =>
+      start(options, async () => { await release.promise; return run(); }));
+    adapter.checkin.mockResolvedValue({ success: true, message: 'ok' });
+    const old = await commands.triggerAdminCheckin({ accountId: 7 });
+    try {
+      await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'replacement' }).run();
+      const current = await commands.triggerAdminCheckin({ accountId: 7 });
+      expect(current.taskId).not.toBe(old.taskId);
+      expect((await terminal(current.taskId)).summary.success).toBe(1);
+    } finally {
+      delayed.mockRestore();
+      release.resolve();
+    }
+    expect((await terminal(old.taskId)).summary.skipped).toBe(1);
+    expect(adapter.checkin).toHaveBeenCalledOnce();
+    expect((await listCheckinLogs()).items).toMatchObject([{ identityRevision: 2 }]);
+  });
+
+  it('同站批次排队时换绑，旧批次不能再替新身份领取', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values({ id: 8, siteId: 4, accessToken: 'old-session' }).run();
+    const { started, reply } = deferCheckin();
+    adapter.checkin.mockResolvedValue({ success: true, message: 'second' });
+    const batch = await commands.triggerAdminCheckin({ accountIds: [7, 8] });
+    await started;
+    try {
+      await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'new-session' })
+        .where(eq(schema.accounts.id, 8)).run();
+      const current = await commands.triggerAdminCheckin({ accountId: 8 });
+      expect((await terminal(current.taskId)).summary.success).toBe(1);
+    } finally {
+      reply({ success: true, message: 'ok' });
+    }
+    const result = await terminal(batch.taskId);
+    expect(adapter.checkin).toHaveBeenCalledTimes(2);
+    expect(result.results).toMatchObject([{ accountId: 7, status: 'success' }, { accountId: 8, status: 'skipped' }]);
+    expect((await listCheckinLogs({ accountId: 8 })).items).toMatchObject([{ identityRevision: 2 }]);
+  });
+
+  it('换绑后重开批次，保留其他成员未确认的回执，迟到的手动事件不关联新身份', async () => {
+    const { db, schema } = database;
+    await db.insert(schema.accounts).values({ id: 8, siteId: 4, username: 'old-user', accessToken: 'session-8' }).run();
+    adapter.checkin.mockResolvedValueOnce({ success: false, claimState: 'unconfirmed', message: '未确认签到成功' });
+    const { started, reply } = deferCheckin();
+    adapter.checkin.mockResolvedValue({ success: true, message: 'new' });
+    const batch = await commands.triggerAdminCheckin({ accountIds: [7, 8] });
+    await started;
+    const manual = await commands.triggerAdminCheckin({ accountId: 8 });
+    try {
+      await db.update(schema.accounts).set({ identityRevision: 2, username: 'new-user' })
+        .where(eq(schema.accounts.id, 8)).run();
+      const current = await commands.triggerAdminCheckin({ accountIds: [8, 7] });
+      expect(current.reused).toBe(false);
+      const result = await terminal(current.taskId);
+      expect(adapter.checkin).toHaveBeenCalledTimes(3);
+      expect(result.results).toMatchObject([{ accountId: 7, status: 'failed' }, { accountId: 8, status: 'success' }]);
+    } finally {
+      reply({ success: true, message: 'ok' });
+      await Promise.all([terminal(batch.taskId), terminal(manual.taskId)]);
+    }
+    const events = await db.select().from(schema.events).where(eq(schema.events.title, '签到成功')).all();
+    expect(events).toMatchObject([{ relatedId: null, message: 'old-user @ Current: ok' }]);
+    expect((await listCheckinLogs({ accountId: 8 })).items).toMatchObject([
+      { identityRevision: 1, accountName: 'old-user', canRetry: false }, { identityRevision: 2, accountName: 'new-user' },
+    ]);
   });
 
   it('回执里回显的会话和默认密钥不进入任务、日志、事件和健康状态', async () => {
@@ -161,7 +232,7 @@ describe('签到执行与观察', () => {
     const key = 'sk-echo-fixture';
     await db.update(schema.accounts).set({ apiToken: key }).run();
     adapter.checkin.mockResolvedValueOnce({ success: false, message: 'failure session-fixture ' + key });
-    const started = commands.triggerAdminCheckin({ accountId: 7 });
+    const started = await commands.triggerAdminCheckin({ accountId: 7 });
     expect((await terminal(started.taskId)).summary.failed).toBe(1);
     const output = JSON.stringify([
       tasks.getBackgroundTask(started.taskId), await listCheckinLogs(), await db.select().from(schema.events).all(),
@@ -173,13 +244,14 @@ describe('签到执行与观察', () => {
 
   it('非法范围不会创建任务，适配器抛错不会泄漏凭据或自动重试', async () => {
     for (const input of [{ accountId: 0 }, { accountIds: [] }, { accountIds: Array(501).fill(1) }, { accountId: 7, accountIds: [7] }]) {
-      expect(() => commands.triggerAdminCheckin(input)).toThrow();
+      await expect(commands.triggerAdminCheckin(input)).rejects.toMatchObject({ code: 'invalid_input' });
     }
     expect(tasks.listBackgroundTasks()).toHaveLength(0);
     adapter.checkin.mockRejectedValueOnce(new Error('session-fixture'));
-    const receipt = commands.triggerAdminCheckin({ accountId: 7 });
-    await vi.waitFor(() => expect(tasks.getBackgroundTask(receipt.taskId)?.status).toBe('failed'));
-    expect(JSON.stringify(tasks.getBackgroundTask(receipt.taskId))).not.toContain('session-fixture');
+    const receipt = await commands.triggerAdminCheckin({ accountId: 7 });
+    const failed = await tasks.waitForBackgroundTaskCompletion(receipt.taskId);
+    expect(failed?.status).toBe('failed');
+    expect(JSON.stringify(failed)).not.toContain('session-fixture');
     expect((await listCheckinLogs()).total).toBe(0);
     expect(adapter.checkin).toHaveBeenCalledOnce();
   });

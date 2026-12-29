@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto';
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { tryAutoRelogin } from './accountAutoRelogin.js';
@@ -13,7 +14,7 @@ import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from '.
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
 import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
 import {
   isAlreadyCheckedInMessage,
@@ -166,6 +167,7 @@ type CheckinOptions = {
   skipEvent?: boolean;
   scheduleMode?: 'cron' | 'interval';
   trigger?: 'manual' | 'batch';
+  expectedTarget?: string | null;
 };
 function checkinTrigger(options?: CheckinOptions) {
   // 旧调用只传 scheduleMode 表示定时任务，单连接路由显式声明手动触发。
@@ -205,14 +207,28 @@ type BoundCheckin = {
   shared?: PendingClaim;
 };
 
+function claimSettings(site: CheckinSiteRecord, accessToken: string, accountProxyUrl: string | null) {
+  return [site.checkinPreset, site.proxyUrl, site.useSystemProxy, site.customHeaders,
+    site.customHeadersOverrideRequestHeaders, accessToken, accountProxyUrl];
+}
+
 function matchesClaimSettings(
   current: ClaimContext, site: CheckinSiteRecord, accessToken: string, accountProxyUrl: string | null,
 ) {
-  return current.site.checkinPreset === site.checkinPreset && current.site.proxyUrl === site.proxyUrl
-    && current.site.useSystemProxy === site.useSystemProxy && current.site.customHeaders === site.customHeaders
-    && current.site.customHeadersOverrideRequestHeaders === site.customHeadersOverrideRequestHeaders
-    && current.account.accessToken === accessToken
-    && resolveProxyUrlFromExtraConfig(current.account.extraConfig) === accountProxyUrl;
+  const expected = claimSettings(site, accessToken, accountProxyUrl);
+  return claimSettings(current.site, current.account.accessToken, resolveProxyUrlFromExtraConfig(current.account.extraConfig))
+    .every((value, index) => value === expected[index]);
+}
+
+// 任务可被查询。会话、代理和请求头只参与进程内比较，不能出现在去重键里。
+const checkinTargetSecret = randomBytes(32);
+function checkinTargetKey(account: CheckinAccountRecord, site: CheckinSiteRecord) {
+  return createHmac('sha256', checkinTargetSecret).update(JSON.stringify([
+    account.id, account.identityRevision, account.status === 'disabled', account.checkinEnabled,
+    site.id, site.platform, site.url, site.status,
+    usesNewApiAccessToken(site.platform, account.accessToken) && readBoundPlatformUserId(account.extraConfig),
+    ...claimSettings(site, account.accessToken, resolveProxyUrlFromExtraConfig(account.extraConfig)),
+  ])).digest('hex');
 }
 
 /** 状态读取可能跨越一次换绑或设置变更，提交前统一复核当前连接和站点。 */
@@ -485,7 +501,9 @@ export async function checkinAccount(accountId: number, options?: CheckinOptions
   if (rows.length === 0) return { success: false, message: '没有找到这个连接，请刷新页面' };
 
   const { accounts: account, sites: site } = rows[0];
-  if (account.status === 'disabled' || (options?.trigger === 'batch' && account.checkinEnabled === false)) {
+  // 批次内同站连接串行执行，轮到这条连接时可能已经换绑。旧任务不能改用新身份签到。
+  if (account.status === 'disabled' || (options?.trigger === 'batch' && (account.status !== 'active' || !account.checkinEnabled))
+    || (options?.expectedTarget !== undefined && options.expectedTarget !== checkinTargetKey(account, site))) {
     return { success: true, status: 'skipped' as const, skipped: true, message: '签到已跳过' };
   }
   const first = checkinOnce(account, site, options);
@@ -763,45 +781,48 @@ async function runAccountCheckin(account: CheckinAccountRecord, site: CheckinSit
   };
 }
 
-export async function checkinAll(options?: { accountIds?: number[]; scheduleMode?: 'cron' | 'interval' }) {
-  const rows = await db
+export async function readCheckinTargets(scope: { accountId?: number; accountIds?: number[] }) {
+  const rows: Array<{ accounts: CheckinAccountRecord; sites: CheckinSiteRecord }> = await db
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(
-      and(
-        eq(schema.accounts.checkinEnabled, true),
-        eq(schema.accounts.status, 'active'),
-      ),
-    )
+    .where(scope.accountId !== undefined ? eq(schema.accounts.id, scope.accountId) : and(
+      eq(schema.accounts.checkinEnabled, true),
+      eq(schema.accounts.status, 'active'),
+      scope.accountIds && inArray(schema.accounts.id, scope.accountIds),
+    ))
+    .orderBy(schema.accounts.id)
     .all();
+  return rows.map(({ accounts: account, sites: site }) => ({
+    accountId: account.id, siteId: site.id, key: checkinTargetKey(account, site), ...checkinDisplayNames(account, site),
+  }));
+}
 
-  const scopedAccountIds = options?.accountIds ? new Set(options.accountIds) : null;
+export async function checkinAll(options?: { accountIds?: number[]; scheduleMode?: 'cron' | 'interval' }) {
+  return runCheckinBatch(await readCheckinTargets({ accountIds: options?.accountIds }), options?.scheduleMode);
+}
+
+export type CheckinBatchMember = Awaited<ReturnType<typeof readCheckinTargets>>[number] & {
+  task?: ReturnType<typeof checkinAccount>;
+};
+
+export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMode?: CheckinOptions['scheduleMode']) {
   const results: Array<{ accountId: number; username: string | null; site: string; result: Awaited<ReturnType<typeof checkinAccount>> }> = [];
 
-  const grouped = new Map<number, typeof rows>();
-  for (const row of rows) {
-    if (scopedAccountIds && !scopedAccountIds.has(row.accounts.id)) continue;
-    const siteId = row.sites.id;
+  const grouped = new Map<number, typeof members>();
+  for (const row of members) {
+    const siteId = row.siteId;
     const group = grouped.get(siteId);
     if (group) group.push(row);
     else grouped.set(siteId, [row]);
   }
 
-  const promises = Array.from(grouped.entries()).map(async ([_, siteRows]) => {
+  const promises = Array.from(grouped.values()).map(async (siteRows) => {
     for (const row of siteRows) {
-      const r = await checkinAccount(row.accounts.id, {
-        trigger: 'batch',
-        skipEvent: true,
-        scheduleMode: options?.scheduleMode,
+      row.task ??= checkinAccount(row.accountId, {
+        trigger: 'batch', skipEvent: true, scheduleMode, expectedTarget: row.key,
       });
-      const { username, siteName } = checkinDisplayNames(row.accounts, row.sites);
-      results.push({
-        accountId: row.accounts.id,
-        username,
-        site: siteName,
-        result: r,
-      });
+      results.push({ accountId: row.accountId, username: row.username, site: row.siteName, result: await row.task });
     }
   });
 

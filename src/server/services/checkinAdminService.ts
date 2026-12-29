@@ -1,16 +1,38 @@
+import { createHash } from 'node:crypto';
 import {
   checkinScheduleSchema, checkinTaskResultSchema, checkinTriggerSchema,
 } from '../../shared/checkinAdminContracts.js';
 import { config } from '../config.js';
 import { startBackgroundTask, summarizeCheckinResults } from './backgroundTaskService.js';
-import { checkinAccount, checkinAll } from './checkinService.js';
+import { checkinAccount, readCheckinTargets, runCheckinBatch, type CheckinBatchMember } from './checkinService.js';
 import { classifyFailureReason } from './failureReasonService.js';
 import { getResolvedTimeZone } from './localTimeService.js';
 import { RuntimeSettingsValidationError } from './runtimeSettingRegistry.js';
 import { saveRuntimeSettings } from './runtimeSettingsService.js';
 
+const activeBatchMembers = new Map<string, CheckinBatchMember & { memberKey: string; batches: number }>();
+
+async function runAdminBatch(scopeKey: string, targets: CheckinBatchMember[]) {
+  // 同一范围内有成员换绑时，其他成员即便已完成也要共享原回执，尤其不能重发未确认的领取。
+  // 排队前就登记所有成员，避免等待同站前一个账号时，另一批次先结束并释放了回执。
+  const members = targets.map((target) => {
+    const memberKey = `${scopeKey}:${target.key}`;
+    const member = activeBatchMembers.get(memberKey) ?? { ...target, memberKey, batches: 0 };
+    member.batches++;
+    activeBatchMembers.set(memberKey, member);
+    return member;
+  });
+  try {
+    return await runCheckinBatch(members, config.checkinScheduleMode);
+  } finally {
+    for (const member of members) {
+      if (--member.batches === 0) activeBatchMembers.delete(member.memberKey);
+    }
+  }
+}
+
 /** 唯一的命令入口。重连只使用 taskId 观察原任务，永远不通过此函数恢复。 */
-export function triggerAdminCheckin(input: unknown) {
+export async function triggerAdminCheckin(input: unknown) {
   const parsed = checkinTriggerSchema.safeParse(input);
   if (!parsed.success) {
     throw Object.assign(new Error('签到账号范围无效，最多 500 项'), { code: 'invalid_input', statusCode: 400 });
@@ -19,20 +41,27 @@ export function triggerAdminCheckin(input: unknown) {
   const single = 'accountId' in scope ? scope.accountId : undefined;
   const accountIds = 'accountIds' in scope && scope.accountIds
     ? [...new Set(scope.accountIds)].sort((a, b) => a - b) : undefined;
+  const targets = await readCheckinTargets({ accountId: single, accountIds }).catch(() => {
+    throw new Error('无法读取签到账号');
+  });
+  // 先固定本次操作的身份和设置，再决定是否复用任务。只观察 taskId 不会重新取数。
+  const scopeKey = single ? `single:${single}` : accountIds ? `batch:${accountIds.join(',')}` : 'all';
+  const fingerprint = createHash('sha256').update(targets.map(({ key }) => key).join(',')).digest('hex');
   const { task, reused } = startBackgroundTask({
     type: 'checkin', title: single ? '账号签到' : '全部账号签到',
     // 旧路由的任务回执形状不同。跨入口只在 checkinAccount 内共享领取。
-    dedupeKey: single ? `admin-checkin:single:${single}` : accountIds ? `admin-checkin:batch:${accountIds.join(',')}` : 'admin-checkin:all',
+    dedupeKey: `admin-checkin:${scopeKey}:${fingerprint}`,
     successMessage: ({ result }) => {
       const { summary } = checkinTaskResultSchema.parse(result);
       return `签到批次完成：总计 ${summary.total}，成功 ${summary.success}，跳过 ${summary.skipped}，失败 ${summary.failed}`;
     },
   }, async () => {
     try {
-      const scheduleMode = config.checkinScheduleMode;
       const rows = single
-        ? [{ accountId: single, result: await checkinAccount(single, { trigger: 'manual', scheduleMode }) }]
-        : await checkinAll({ accountIds, scheduleMode });
+        ? [{ accountId: single, result: await checkinAccount(single, {
+          trigger: 'manual', scheduleMode: config.checkinScheduleMode, expectedTarget: targets[0]?.key ?? null,
+        }) }]
+        : await runAdminBatch(scopeKey, targets);
       const results = rows.map(({ accountId, result }) => {
         const status = 'status' in result ? result.status : 'failed';
         // 任务会保留到过期。只保留结果分类和可展示的原因，详情由日志查询提供。
