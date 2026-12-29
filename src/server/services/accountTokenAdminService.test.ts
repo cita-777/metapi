@@ -76,6 +76,51 @@ describe('账号令牌的身份和默认选择', () => {
     expect(upstream.refresh).toHaveBeenCalledWith(11, { expectedIdentityRevision: 3 });
   });
 
+  it('重复选择和同步保留默认凭据与停用策略，只有改名的令牌需要写入', async () => {
+    const { db, schema } = database;
+    await service.setAdminDefaultToken(target);
+    await db.update(schema.accountTokens).set({ modelAllowlist: '["limited"]' }).where(eq(schema.accountTokens.id, 18)).run();
+    const tokens = [
+      { key: other, name: 'first' },
+      { key: secret, name: 'chosen' },
+      { key: 'sk-off-fixture', name: 'off', enabled: true },
+    ];
+    upstream.getApiTokens.mockResolvedValue(tokens);
+    await service.syncAdminAccountTokens(owner);
+    await db.run(sql`create trigger reject_same_token before update on account_tokens
+      when old.name = new.name begin select raise(abort, 'unexpected token write'); end`);
+    await db.run(sql`create trigger reject_same_key before update of api_token on accounts
+      begin select raise(abort, 'unexpected credential write'); end`);
+    try {
+      await service.setAdminDefaultToken(target);
+      const receipt = { status: 'synced', created: 0, updated: 3, defaultTokenId: 17 };
+      expect(await service.syncAdminAccountTokens(owner)).toMatchObject(receipt);
+      upstream.getApiTokens.mockResolvedValueOnce([{ key: other, name: 'renamed' }, ...tokens.slice(1)]);
+      expect(await service.syncAdminAccountTokens(owner)).toMatchObject(receipt);
+      expect(await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all()).toMatchObject([
+        { name: 'renamed', isDefault: false },
+        { id: 17, tokenGroup: 'paid', isDefault: true },
+        { id: 18, enabled: false, modelAllowlist: '["limited"]' },
+      ]);
+      expect((await readOwner()).apiToken).toBe(secret);
+    } finally {
+      await db.run(sql`drop trigger reject_same_token`);
+      await db.run(sql`drop trigger reject_same_key`);
+    }
+  });
+
+  it('令牌未变时也要纠正大小写不同的账号凭据、重复及空值默认标记', async () => {
+    const { db, schema } = database;
+    await db.update(schema.accounts).set({ apiToken: other.toUpperCase() }).where(eq(schema.accounts.id, 11)).run();
+    await db.update(schema.accountTokens).set({ isDefault: null }).where(eq(schema.accountTokens.id, 17)).run();
+    await db.update(schema.accountTokens).set({ isDefault: true }).where(eq(schema.accountTokens.id, 18)).run();
+    upstream.getApiTokens.mockResolvedValueOnce([{ key: other, name: 'first' }]);
+    expect(await service.syncAdminAccountTokens(owner)).toMatchObject({ status: 'synced', defaultTokenId: 16 });
+    const rows = await db.select().from(schema.accountTokens).orderBy(schema.accountTokens.id).all();
+    expect(rows).toMatchObject([{ isDefault: true }, { isDefault: false }, { isDefault: false }]);
+    expect((await readOwner()).apiToken).toBe(other);
+  });
+
   it('改名后上游只返回掩码且省略分组，仍按原记录暂停与恢复，不夺回默认项', async () => {
     await service.setAdminDefaultToken(target);
     const name = 'renamed';

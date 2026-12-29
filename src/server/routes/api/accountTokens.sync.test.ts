@@ -28,6 +28,7 @@ vi.mock('../../services/platforms/index.js', () => ({
 }));
 
 type DbModule = typeof import('../../db/index.js');
+type AccountToken = DbModule['schema']['accountTokens']['$inferSelect'];
 
 describe('account tokens sync routes with site status', () => {
   let app: FastifyInstance;
@@ -36,6 +37,10 @@ describe('account tokens sync routes with site status', () => {
   let maskToken: AccountTokenServiceModule['maskToken'];
   let ensureDefaultTokenForAccount: AccountTokenServiceModule['ensureDefaultTokenForAccount'];
   let seedId = 0;
+
+  function accountTokens(accountId: number): Promise<AccountToken[]> {
+    return db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, accountId)).all();
+  }
 
   const nextSeed = () => {
     seedId += 1;
@@ -329,10 +334,7 @@ describe('account tokens sync routes with site status', () => {
       reason: 'no_upstream_tokens',
     });
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
     expect(tokenRows.length).toBe(0);
   });
 
@@ -355,10 +357,7 @@ describe('account tokens sync routes with site status', () => {
       updated: 0,
     });
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
     expect(tokenRows).toHaveLength(1);
     expect(tokenRows[0]).toMatchObject({
       name: 'masked-only',
@@ -366,8 +365,16 @@ describe('account tokens sync routes with site status', () => {
       source: 'sync',
       enabled: false,
       isDefault: false,
+      valueStatus: 'masked_pending',
     });
-    expect((tokenRows[0] as any).valueStatus).toBe('masked_pending');
+
+    const saved = { ...tokenRows[0], updatedAt: '2020-01-01T00:00:00.000Z' };
+    await db.update(schema.accountTokens).set({ updatedAt: saved.updatedAt }).where(eq(schema.accountTokens.id, saved.id)).run();
+    const repeated = await keyRpc(app, 'accountTokens.sync', { accountId: account.id, expectedIdentityRevision: 1 });
+    expect(repeated.json().result).toMatchObject({
+      status: 'synced', maskedPending: 1, pendingTokenIds: [saved.id], total: 1, created: 0, updated: 1,
+    });
+    expect(await accountTokens(account.id)).toEqual([saved]);
 
     const owner = await db.select()
       .from(schema.accounts)
@@ -396,7 +403,7 @@ describe('account tokens sync routes with site status', () => {
       enabled: true,
       isDefault: true,
       tokenGroup: 'default',
-      valueStatus: 'ready' as any,
+      valueStatus: 'ready',
     }).run();
 
     getApiTokensMock.mockResolvedValue([
@@ -415,10 +422,7 @@ describe('account tokens sync routes with site status', () => {
       total: 1,
     });
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
     expect(tokenRows).toHaveLength(1);
     expect(tokenRows[0]).toMatchObject({
       name: 'masked-only',
@@ -427,8 +431,8 @@ describe('account tokens sync routes with site status', () => {
       enabled: true,
       isDefault: true,
       tokenGroup: 'default',
+      valueStatus: 'ready',
     });
-    expect((tokenRows[0] as any).valueStatus).toBe('ready');
   });
 
   it('removes matching masked_pending placeholders after reusing a ready token', async () => {
@@ -444,7 +448,7 @@ describe('account tokens sync routes with site status', () => {
       enabled: true,
       isDefault: true,
       tokenGroup: 'default',
-      valueStatus: 'ready' as any,
+      valueStatus: 'ready',
     }).run();
     await db.insert(schema.accountTokens).values({
       accountId: account.id,
@@ -454,7 +458,7 @@ describe('account tokens sync routes with site status', () => {
       enabled: false,
       isDefault: false,
       tokenGroup: 'default',
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).run();
 
     getApiTokensMock.mockResolvedValue([
@@ -473,10 +477,7 @@ describe('account tokens sync routes with site status', () => {
       total: 1,
     });
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
     expect(tokenRows).toHaveLength(1);
     expect(tokenRows[0]).toMatchObject({
       name: 'masked-only',
@@ -485,8 +486,8 @@ describe('account tokens sync routes with site status', () => {
       enabled: true,
       isDefault: true,
       tokenGroup: 'default',
+      valueStatus: 'ready',
     });
-    expect((tokenRows[0] as any).valueStatus).toBe('ready');
   });
 
   it('does not reuse a different ready token when another logical token shares the same masked value', async () => {
@@ -505,7 +506,7 @@ describe('account tokens sync routes with site status', () => {
       enabled: true,
       isDefault: true,
       tokenGroup: 'default',
-      valueStatus: 'ready' as any,
+      valueStatus: 'ready',
     }).run();
     await db.insert(schema.accountTokens).values({
       accountId: account.id,
@@ -515,7 +516,7 @@ describe('account tokens sync routes with site status', () => {
       enabled: false,
       isDefault: false,
       tokenGroup: 'default',
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).run();
 
     getApiTokensMock.mockResolvedValue([
@@ -534,10 +535,7 @@ describe('account tokens sync routes with site status', () => {
       total: 2,
     });
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
     expect(tokenRows).toHaveLength(2);
     expect(tokenRows.find((row) => row.token === firstFullToken)).toMatchObject({
       name: 'first-token',
@@ -554,8 +552,8 @@ describe('account tokens sync routes with site status', () => {
       enabled: false,
       isDefault: false,
       tokenGroup: 'default',
+      valueStatus: 'masked_pending',
     });
-    expect((maskedRow as any)?.valueStatus).toBe('masked_pending');
   });
 
   it('keeps fully ambiguous short masks as masked_pending instead of reusing a ready token', async () => {
@@ -569,7 +567,7 @@ describe('account tokens sync routes with site status', () => {
       enabled: true,
       isDefault: true,
       tokenGroup: 'default',
-      valueStatus: 'ready' as any,
+      valueStatus: 'ready',
     }).run();
 
     getApiTokensMock.mockResolvedValue([
@@ -588,10 +586,7 @@ describe('account tokens sync routes with site status', () => {
       total: 2,
     });
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
     expect(tokenRows).toHaveLength(2);
     expect(tokenRows.find((row) => row.token === fullToken)).toBeDefined();
     const maskedRow = tokenRows.find((row) => row.token === 'sk-***');
@@ -601,8 +596,8 @@ describe('account tokens sync routes with site status', () => {
       enabled: false,
       isDefault: false,
       tokenGroup: 'default',
+      valueStatus: 'masked_pending',
     });
-    expect((maskedRow as any)?.valueStatus).toBe('masked_pending');
   });
 
   it('rejects sync and token management for apikey connections', async () => {
@@ -717,7 +712,7 @@ describe('account tokens sync routes with site status', () => {
     }
     const create = await keyRpc(app, 'accountTokens.save', { expectedIdentityRevision: 1, accountId: account.id, token: 'third', enabled: false, isDefault: true });
     expect(create.statusCode).toBe(400);
-    const tokens = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
+    const tokens = await accountTokens(account.id);
     expect(tokens).toHaveLength(2);
     expect(tokens.filter((token) => token.isDefault).map((token) => token.id)).toEqual([existing.id]);
   });
@@ -802,7 +797,7 @@ describe('account tokens sync routes with site status', () => {
     getApiTokensMock.mockResolvedValueOnce([{ ...item, key: key.slice(3) }]);
     const sync = await keyRpc(app, 'accountTokens.sync', { accountId: account.id, expectedIdentityRevision: 1 });
     expect(sync.statusCode).toBe(200);
-    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all()).toMatchObject([
+    expect(await accountTokens(account.id)).toMatchObject([
       { id, enabled: false, isDefault: false, modelAllowlist: '["picked"]' },
     ]);
     expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).apiToken).toBeNull();
@@ -874,7 +869,7 @@ describe('account tokens sync routes with site status', () => {
     expect(response.json().id).toBeNull();
     expect(response.json()).not.toHaveProperty('token');
     expect(response.body).not.toContain(found.key);
-    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all())
+    expect(await accountTokens(account.id))
       .toMatchObject([{ token: found.key, enabled: true, modelAllowlist: null }]);
     expect(createApiTokenMock).toHaveBeenCalledOnce();
   });
@@ -944,7 +939,7 @@ describe('account tokens sync routes with site status', () => {
     expect(masked.json()).toMatchObject({ committed: true, local: 'unconfirmed', id: null });
 
     expect(masked.body).not.toContain('sk-mask');
-    const tokens = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all();
+    const tokens = await accountTokens(account.id);
     expect(tokens).toMatchObject(['Shared', 'Masked'].map((name) => ({
       name, enabled: false, isDefault: false, valueStatus: 'masked_pending', modelAllowlist: '["chosen"]',
     })));
@@ -1014,7 +1009,7 @@ describe('account tokens sync routes with site status', () => {
     ]);
     const created = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId: account.id, name: 'Wanted', ...options });
     expect(created.statusCode, created.body).toBe(200);
-    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all()).toMatchObject([
+    expect(await accountTokens(account.id)).toMatchObject([
       { name: 'Other', enabled: true, modelAllowlist: null },
       { name: 'Off', enabled: false, modelAllowlist: null },
       { id: created.json().id, name: 'Wanted', enabled: options.enabled ?? true, modelAllowlist: options.modelAllowlist ? '["chosen"]' : null },
@@ -1204,7 +1199,7 @@ describe('account tokens sync routes with site status', () => {
     }).returning().get();
     const { ensureDefaultTokenForAccount } = await import('../../services/accountTokenService.js');
     expect(await ensureDefaultTokenForAccount(account.id, 'sk-same-other-tail', { source: 'sync' })).toBeNull();
-    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all()).toEqual([pending]);
+    expect(await accountTokens(account.id)).toEqual([pending]);
   });
 
   it('在站点新建令牌后，别的同步要等带着停用选择的那次写完', async () => {
@@ -1222,7 +1217,7 @@ describe('account tokens sync routes with site status', () => {
     const created = await keyRpc(app, 'accountTokens.createUpstream', { expectedIdentityRevision: 1, accountId: account.id, name: 'Fresh', enabled: false, modelAllowlist: ['chosen'] });
     expect(created.statusCode, created.body).toBe(200);
     await other;
-    expect(await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.accountId, account.id)).all())
+    expect(await accountTokens(account.id))
       .toMatchObject([{ id: created.json().id, enabled: false, modelAllowlist: '["chosen"]' }]);
   });
 
@@ -1249,10 +1244,7 @@ describe('account tokens sync routes with site status', () => {
     expect(createApiTokenMock.mock.calls[0][0]).toBe(site.url);
     expect(createApiTokenMock.mock.calls[0][1]).toBe(account.accessToken);
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
 
     expect(tokenRows.length).toBe(1);
     expect(tokenRows[0].name).toBe('created-from-upstream');
@@ -1411,7 +1403,7 @@ describe('account tokens sync routes with site status', () => {
       source: 'sync',
       enabled: true,
       isDefault: false,
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).returning().get();
 
     const response = await keyRpc(app, 'accountTokens.readSecret', await tokenTarget(token.id));
@@ -1431,7 +1423,7 @@ describe('account tokens sync routes with site status', () => {
       enabled: false,
       isDefault: false,
       tokenGroup: 'default',
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).run();
 
     getApiTokensMock.mockResolvedValue([
@@ -1449,17 +1441,14 @@ describe('account tokens sync routes with site status', () => {
       updated: 1,
     });
 
-    const tokenRows = await db.select()
-      .from(schema.accountTokens)
-      .where(eq(schema.accountTokens.accountId, account.id))
-      .all();
+    const tokenRows = await accountTokens(account.id);
     expect(tokenRows).toHaveLength(1);
     expect(tokenRows[0]).toMatchObject({
       name: 'masked-only',
       token: 'sk-real-token-1234',
       enabled: true,
+      valueStatus: 'ready',
     });
-    expect((tokenRows[0] as any).valueStatus).toBe('ready');
   });
 
   it('does not allow setting a masked_pending placeholder as default', async () => {
@@ -1471,7 +1460,7 @@ describe('account tokens sync routes with site status', () => {
       source: 'sync',
       enabled: false,
       isDefault: false,
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).returning().get();
 
     const response = await keyRpc(app, 'accountTokens.setDefault', await tokenTarget(token.id));
@@ -1490,7 +1479,7 @@ describe('account tokens sync routes with site status', () => {
       source: 'sync',
       enabled: false,
       isDefault: false,
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).returning().get();
 
     const response = await editToken(app, token.id, {
@@ -1507,15 +1496,15 @@ describe('account tokens sync routes with site status', () => {
         valueStatus: 'ready',
     }));
 
-    const latest = await db.select()
+    const latest: AccountToken | undefined = await db.select()
       .from(schema.accountTokens)
       .where(eq(schema.accountTokens.id, token.id))
       .get();
     expect(latest).toMatchObject({
       token: 'sk-real-token-updated',
       enabled: true,
+      valueStatus: 'ready',
     });
-    expect((latest as any)?.valueStatus).toBe('ready');
   });
 
   it('returns the refreshed default state after promoting an existing token to default', async () => {
@@ -1592,7 +1581,7 @@ describe('account tokens sync routes with site status', () => {
       source: 'sync',
       enabled: false,
       isDefault: false,
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).returning().get();
 
     const response = await tokenBatch(app, [token.id], 'delete');

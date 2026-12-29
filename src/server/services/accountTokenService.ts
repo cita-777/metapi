@@ -1,6 +1,6 @@
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, isNull, ne, or } from 'drizzle-orm';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
 import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -270,11 +270,52 @@ function sameTokenGroup(
   return normalizeTokenGroup(leftGroup, leftName) === normalizeTokenGroup(rightGroup, rightName);
 }
 
-async function updateAccountApiToken(accountId: number, tokenValue: string | null, database = db) {
+function hasChanges<T>(row: T, values: Partial<T>) {
+  for (const field in values) {
+    if (row[field] !== values[field]) return true;
+  }
+  return false;
+}
+
+async function updateTokenIfChanged(
+  database: typeof db, row: AccountTokenRow, now: string,
+  values: Partial<Pick<AccountTokenRow, 'name' | 'token' | 'tokenGroup' | 'valueStatus' | 'source' | 'enabled' | 'isDefault'>>,
+) {
+  if (!hasChanges(row, values)) return;
+  const changes = { ...values, updatedAt: now };
+  await database.update(schema.accountTokens).set(changes).where(eq(schema.accountTokens.id, row.id)).run();
+  Object.assign(row, changes);
+}
+
+async function updateAccountApiToken(database: typeof db, accountId: number, tokenValue: string | null, current?: string | null) {
+  // 凭据区分大小写，不能依赖外部库的默认排序规则。
+  if (current === undefined) {
+    const owner = await database.select({ apiToken: schema.accounts.apiToken })
+      .from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+    current = owner?.apiToken;
+  }
+  const apiToken = tokenValue || null;
+  if (apiToken === current) return;
   await database.update(schema.accounts)
-    .set({ apiToken: tokenValue || null, updatedAt: new Date().toISOString() })
+    .set({ apiToken, updatedAt: new Date().toISOString() })
     .where(eq(schema.accounts.id, accountId))
     .run();
+}
+
+async function updateDefaultFlags(database: typeof db, accountId: number, selected: AccountTokenRow | null) {
+  const now = new Date().toISOString();
+  // 旧身份、隔离项和空标记也要清理，不能只检查本次同步的可用令牌。
+  await database.update(schema.accountTokens)
+    .set({ isDefault: false, updatedAt: now })
+    .where(and(
+      eq(schema.accountTokens.accountId, accountId),
+      selected ? ne(schema.accountTokens.id, selected.id) : undefined,
+      or(eq(schema.accountTokens.isDefault, true), isNull(schema.accountTokens.isDefault)),
+    )).run();
+  if (selected && !selected.isDefault) {
+    await database.update(schema.accountTokens).set({ isDefault: true, updatedAt: now })
+      .where(eq(schema.accountTokens.id, selected.id)).run();
+  }
 }
 
 export async function getPreferredAccountToken(accountId: number) {
@@ -315,7 +356,7 @@ async function ensureDefaultTokenForAccountInTransaction(
   if (options?.source === 'legacy' && !options.chosenByUser) {
     const selected = currentTokens.find((token) => token.isDefault && isUsableAccountToken(token));
     if (selected) {
-      await updateAccountApiToken(accountId, selected.token, database);
+      await updateAccountApiToken(database, accountId, selected.token);
       return selected.id;
     }
   }
@@ -328,6 +369,7 @@ async function ensureDefaultTokenForAccountInTransaction(
   if (!options?.chosenByUser && (keepDisabled || (!target && mayAlreadyHaveToken(currentTokens, normalizedToken)))) {
     return (await repairDefaultTokenForDatabase(accountId, database))?.id ?? null;
   }
+  const enabled = options?.enabled ?? (target ? target.enabled : true);
   if (!target) {
     const inserted = await database.insert(schema.accountTokens)
       .values({
@@ -338,8 +380,8 @@ async function ensureDefaultTokenForAccountInTransaction(
         tokenGroup,
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         source: externalAccountTokenSource(options?.source) || 'manual',
-        enabled: options?.enabled ?? true,
-        isDefault: true,
+        enabled,
+        isDefault: enabled === true,
         createdAt: now,
         updatedAt: now,
       })
@@ -350,33 +392,24 @@ async function ensureDefaultTokenForAccountInTransaction(
       : null;
     if (!target) return null;
   } else {
-    await database.update(schema.accountTokens)
-      .set({
-        // 默认名称只用于新令牌；已有令牌的名称和分组由同步或显式编辑维护。
-        tokenGroup: options?.tokenGroup === undefined ? target.tokenGroup : tokenGroup,
-        valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
-        source: target.source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE && options?.enabled === undefined
-          ? target.source
-          : externalAccountTokenSource(options?.source || target.source) || 'manual',
-        enabled: options?.enabled ?? target.enabled,
-        isDefault: true,
-        updatedAt: now,
-      })
-      .where(eq(schema.accountTokens.id, target.id))
-      .run();
+    await updateTokenIfChanged(database, target, now, {
+      // 默认名称只用于新令牌；已有令牌的名称和分组由同步或显式编辑维护。
+      tokenGroup: options?.tokenGroup === undefined ? target.tokenGroup : tokenGroup,
+      valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
+      source: target.source === ACCOUNT_TOKEN_SOURCE_UPSTREAM_UNAVAILABLE && options?.enabled === undefined
+        ? target.source
+        : externalAccountTokenSource(options?.source || target.source) || 'manual',
+      enabled,
+      isDefault: enabled === true,
+    });
   }
 
-  if (!(options?.enabled ?? target.enabled)) {
+  if (!enabled) {
     const preferred = await repairDefaultTokenForDatabase(accountId, database);
     return preferred?.id ?? null;
   }
 
-  await database.update(schema.accountTokens)
-    .set({ isDefault: false, updatedAt: now })
-    .where(and(eq(schema.accountTokens.accountId, accountId), ne(schema.accountTokens.id, target.id)))
-    .run();
-
-  await updateAccountApiToken(accountId, normalizedToken, database);
+  await setDefaultInTransaction(database, target);
   return target.id;
 }
 
@@ -391,11 +424,9 @@ export async function savePastedModelKey(
 }
 
 /** 调用方持有连接身份锁，且已复核令牌归属、代次和可用性。 */
-export async function setDefaultInTransaction(database: typeof db, token: AccountTokenRow) {
-  const now = new Date().toISOString();
-  await database.update(schema.accountTokens).set({ isDefault: false, updatedAt: now }).where(eq(schema.accountTokens.accountId, token.accountId)).run();
-  await database.update(schema.accountTokens).set({ isDefault: true, enabled: true, updatedAt: now }).where(eq(schema.accountTokens.id, token.id)).run();
-  await updateAccountApiToken(token.accountId, token.token, database);
+export async function setDefaultInTransaction(database: typeof db, token: AccountTokenRow, currentKey?: string | null) {
+  await updateDefaultFlags(database, token.accountId, token);
+  await updateAccountApiToken(database, token.accountId, token.token, currentKey);
 }
 
 type TokenOwner = Pick<typeof schema.accounts.$inferSelect, 'id' | 'identityRevision'>;
@@ -483,7 +514,7 @@ export async function setDefaultToken(tokenId: number): Promise<boolean> {
   return withTokenOwnerTransaction(target.accountId, target.accountIdentityRevision, async (database, owner) => {
     const current = await database.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, tokenId)).get();
     if (!current || !isUsableAccountToken(current) || !isAccountTokenCurrentIdentity(current, owner)) return false;
-    await setDefaultInTransaction(database, current);
+    await setDefaultInTransaction(database, current, owner.apiToken);
     return true;
   });
 }
@@ -497,27 +528,12 @@ export async function repairDefaultTokenForDatabase(accountId: number, database:
   const owner = await database.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
   if (!owner) return null;
   const enabled = tokens.filter((token) => isUsableAccountToken(token) && isAccountTokenCurrentIdentity(token, owner));
-  if (enabled.length === 0) {
-    await database.update(schema.accountTokens).set({ isDefault: false }).where(eq(schema.accountTokens.accountId, accountId)).run();
-    await updateAccountApiToken(accountId, null, database);
-    return null;
+  const selected = enabled.find((token) => token.isDefault) ?? enabled[0] ?? null;
+  if (tokens.some((token: AccountTokenRow) => token.isDefault !== (token.id === selected?.id))) {
+    await updateDefaultFlags(database, accountId, selected);
   }
-
-  const currentDefault = enabled.find((t) => t.isDefault) || enabled[0];
-  const now = new Date().toISOString();
-
-  await database.update(schema.accountTokens)
-    .set({ isDefault: false, updatedAt: now })
-    .where(eq(schema.accountTokens.accountId, accountId))
-    .run();
-
-  await database.update(schema.accountTokens)
-    .set({ isDefault: true, enabled: true, updatedAt: now })
-    .where(eq(schema.accountTokens.id, currentDefault.id))
-    .run();
-
-  await updateAccountApiToken(accountId, currentDefault.token, database);
-  return currentDefault;
+  await updateAccountApiToken(database, accountId, selected?.token ?? null, owner.apiToken);
+  return selected;
 }
 
 export function hasPanelTokenRestrictions(requested?: NewAccountTokenOptions) {
@@ -561,16 +577,34 @@ function identifyCreatedTokens(
   };
 }
 
-/** 站点复核和令牌导入共用调用方持有的连接身份锁。 */
-export async function syncTokensFromUpstreamInTransaction(accountId: number, upstreamTokens: UpstreamApiToken[], database: typeof db, owner: typeof schema.accounts.$inferSelect, newTokenOptions?: NewAccountTokenOptions) {
-  const now = new Date().toISOString();
+// 连接身份锁内读取。刷新模型只核对令牌归属和版本，不应改写令牌的更新时间。
+export async function lockActiveAccountTokens(
+  database: typeof db, owner: TokenOwner, token?: Pick<AccountTokenRow, 'id' | 'revision'>,
+) {
   const query = database.select()
     .from(schema.accountTokens)
-    .where(and(eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.accountIdentityRevision, owner.identityRevision), eq(schema.accountTokens.identityStatus, 'active')))
+    .where(and(
+      eq(schema.accountTokens.accountId, owner.id),
+      eq(schema.accountTokens.accountIdentityRevision, owner.identityRevision),
+      eq(schema.accountTokens.identityStatus, 'active'),
+      token && eq(schema.accountTokens.id, token.id),
+      token && eq(schema.accountTokens.revision, token.revision),
+    ))
     .orderBy(schema.accountTokens.id);
   // 同步要依据最终的本地开关决定是否恢复。外部库锁定同一批令牌，防止覆盖并发的手动停用。
   const existing: AccountTokenRow[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
 
+  return existing;
+}
+
+/** 站点复核和令牌导入共用调用方持有的连接身份锁。 */
+export async function syncTokensFromUpstreamInTransaction(
+  database: typeof db, owner: typeof schema.accounts.$inferSelect,
+  upstreamTokens: UpstreamApiToken[], newTokenOptions?: NewAccountTokenOptions,
+) {
+  const accountId = owner.id;
+  const now = new Date().toISOString();
+  const existing = await lockActiveAccountTokens(database, owner);
   const insertedRows: AccountTokenRow[] = [];
   let createdToken: AccountTokenRow | undefined;
   const receiptOnly = newTokenOptions && !upstreamTokens.length;
@@ -585,6 +619,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
   const matchPendingToken = createPendingTokenMatcher(existing, upstreamTokens);
   const { complete, masked } = partitionUpstreamTokens(upstreamTokens);
   const exactKeys = new Set(complete.map(({ tokenValue }) => normalizeTokenForDisplay(tokenValue)));
+  // 管理端的 updated 统计匹配的已有令牌，内容相同也要计入。
   let updated = 0;
   let deferred = 0;
   let maskedPending = 0;
@@ -638,16 +673,13 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       && matchesMaskedUpstream(readyMaskedMatch, other.upstream, normalizeTokenName(other.upstream.name, index)))) continue;
     const ready = byToken ?? readyMaskedMatch;
     if (ready) {
-      const updates = {
+      await updateTokenIfChanged(database, ready, now, {
         // 名称和分组可以只返回其一。不能用推断的分组覆盖已有选择，也不能把缺失名称改成默认名。
         ...(upstream.name?.trim() ? { name: tokenName } : {}),
         ...(explicitGroup || (!ready.tokenGroup && upstream.name?.trim()) ? { tokenGroup } : {}),
         valueStatus: ACCOUNT_TOKEN_VALUE_STATUS_READY,
         ...syncedReadyTokenState(ready, upstream),
-        updatedAt: now,
-      };
-      await database.update(schema.accountTokens).set(updates).where(eq(schema.accountTokens.id, ready.id)).run();
-      Object.assign(ready, updates);
+      });
 
       if (placeholder) {
         await database.delete(schema.accountTokens).where(eq(schema.accountTokens.id, placeholder.id)).run();
@@ -685,27 +717,15 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
       const createdDisabled = matchingPlaceholder.source === ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED || !enabled;
       const nextEnabled = isReady && enabled && !createdDisabled;
       const nextSource = !isReady && createdDisabled ? ACCOUNT_TOKEN_SOURCE_CREATED_DISABLED : 'sync';
-      await database.update(schema.accountTokens)
-        .set({
-          name: tokenName,
-          token: tokenValue,
-          tokenGroup,
-          valueStatus: nextValueStatus,
-          source: nextSource,
-          enabled: nextEnabled,
-          isDefault: false,
-          updatedAt: now,
-        })
-        .where(eq(schema.accountTokens.id, matchingPlaceholder.id))
-        .run();
-      matchingPlaceholder.name = tokenName;
-      matchingPlaceholder.token = tokenValue;
-      matchingPlaceholder.tokenGroup = tokenGroup;
-      matchingPlaceholder.valueStatus = nextValueStatus;
-      matchingPlaceholder.source = nextSource;
-      matchingPlaceholder.enabled = nextEnabled;
-      matchingPlaceholder.isDefault = false;
-      matchingPlaceholder.updatedAt = now;
+      await updateTokenIfChanged(database, matchingPlaceholder, now, {
+        name: tokenName,
+        token: tokenValue,
+        tokenGroup,
+        valueStatus: nextValueStatus,
+        source: nextSource,
+        enabled: nextEnabled,
+        isDefault: false,
+      });
       updated++;
       if (nextValueStatus === ACCOUNT_TOKEN_VALUE_STATUS_MASKED_PENDING) {
         maskedPending++;
@@ -761,7 +781,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     // 没有上游清单时，不修复或改写现有默认令牌和账号凭据。
     repaired = existing.find((row) => row.isDefault) ?? null;
   } else if (createdToken?.enabled && newTokenOptions?.isDefault) {
-    await setDefaultInTransaction(database, createdToken);
+    await setDefaultInTransaction(database, createdToken, owner.apiToken);
     repaired = createdToken;
   } else {
     repaired = await repairDefaultTokenForDatabase(accountId, database);
@@ -836,5 +856,5 @@ export function repairDefaultToken(accountId: number) {
 }
 
 export function syncTokensFromUpstream(accountId: number, upstreamTokens: UpstreamApiToken[], expectedIdentityRevision?: number, newTokenOptions?: NewAccountTokenOptions) {
-  return withTokenOwnerTransaction(accountId, expectedIdentityRevision, (database, owner) => syncTokensFromUpstreamInTransaction(accountId, upstreamTokens, database, owner, newTokenOptions));
+  return withTokenOwnerTransaction(accountId, expectedIdentityRevision, (database, owner) => syncTokensFromUpstreamInTransaction(database, owner, upstreamTokens, newTokenOptions));
 }
