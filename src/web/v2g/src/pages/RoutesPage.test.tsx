@@ -515,8 +515,66 @@ describe('路由操作', () => {
     expect(['model-a', 'model-b'].map(isPicked)).toEqual([false, false]);
   });
 
+  it.each([false, true])('批量调整调度方式先改独享来源，再改合并路由（来源被他人修改 %s）', async (conflict) => {
+    type StrategyUpdate = { id: number; routingStrategy: ManagedRoute['routingStrategy']; expectedUpdatedAt: string | null };
+    const a = route({ id: 7, modelPattern: 'model-a' });
+    const b = route({ id: 9, modelPattern: 'model-b' });
+    const group = (id: number, source: ManagedRoute) => route({
+      id, modelPattern: `group-${id}`, displayName: `group-${id}`, routeMode: 'explicit_group', sourceRouteIds: [source.id],
+    });
+    const routes = [group(12, b), b, group(10, a), a];
+    const version = a.updatedAt;
+    const changed = '2026-01-02T00:00:00.000Z';
+    const update = 'POST /api/trpc/routes.update';
+    serve(routes);
+    server.on({
+      [update]: ({ body }: { body: StrategyUpdate }) => {
+        const target = routes.find(row => row.id === body.id)!;
+        if (body.expectedUpdatedAt !== target.updatedAt) {
+          return rpc({ ...receipt([{ id: target.id, write: 'failed', reason: 'routeChanged', sync: 'notRequired' }]), updatedAt: null });
+        }
+        // 合并路由会把仍用默认策略的独享来源一起改掉，同时推进它的版本。
+        for (const source of routes.filter(row => target.sourceRouteIds.includes(row.id))) {
+          if (source.routingStrategy === 'weighted') {
+            source.routingStrategy = body.routingStrategy;
+            source.updatedAt = changed;
+          }
+        }
+        target.routingStrategy = body.routingStrategy;
+        target.updatedAt = changed;
+        return routeSaved({ body });
+      },
+    });
+    renderPage(<RoutesPage />);
+    await list(4);
+    press('批量选择');
+    const names = routes.map(row => row.modelPattern);
+    pick(...names);
+    if (conflict) {
+      a.routingStrategy = 'round_robin';
+      a.updatedAt = changed;
+    }
+    press('调度方式');
+    fireEvent.click(await screen.findByRole('menuitem', { name: '稳定优先' }));
+    await waitFor(() => expect(server.requests(update)).toHaveLength(4));
+    expect(server.requests(update).map(request => request.body)).toEqual(
+      [9, 7, 12, 10].map(id => ({ id, routingStrategy: 'stable_first', expectedUpdatedAt: version })),
+    );
+    if (conflict) {
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('model-a');
+      expect(alert.textContent).toContain('路由已变更');
+    } else {
+      await screen.findByText('调度方式已改为稳定优先');
+    }
+    await waitFor(() => expect(names.map(isPicked)).toEqual([false, false, false, conflict]));
+    expect(a.routingStrategy).toBe(conflict ? 'round_robin' : 'stable_first');
+  });
+
   it.each([200, 409])('批量删除遇到 HTTP %i 失败回执，写明原因并继续选中未删除的路由', async (status) => {
-    const routes = [one, route({ id: 8, modelPattern: 'model-b' }), route({ id: 9, modelPattern: 'model-c' })];
+    const source = route({ id: 8, modelPattern: 'model-b' });
+    const group = route({ ...one, displayName: 'model-a', routeMode: 'explicit_group', sourceRouteIds: [8], channels: source.channels });
+    const routes = [group, source, route({ id: 9, modelPattern: 'model-c' })];
     serve(routes);
     server.on({
       'POST /api/trpc/routes.remove': ({ body }: { body: { id: number } }) => {
@@ -539,6 +597,7 @@ describe('路由操作', () => {
     expect(rowNames()).toEqual(['model-b', 'model-c']);
     expect(['model-b', 'model-c'].map(isPicked)).toEqual([true, false]);
     expect(changes()).toEqual(['POST /api/trpc/routes.remove', 'POST /api/trpc/routes.remove']);
+    expect(server.requests('POST /api/trpc/routes.remove').map(request => request.body)).toMatchObject([{ id: 7 }, { id: 8 }]);
   });
 
   it('缺少令牌的连接列在菜单里，可以直接去添加', async () => {
@@ -1244,17 +1303,24 @@ describe('编辑路由', () => {
     expect(changes()).toEqual([updateRoute, updateChannels, updateRoute, updateChannels]);
   });
 
-  it.each(['A', 'C'])('改名为 A 已提交但回执超时，再保存 %s 前核对原提交，不重复写 A', async (next) => {
+  it.each([
+    { committed: true, next: 'A' }, { committed: true, next: 'C' },
+    { committed: false, next: 'A' }, { committed: false, next: 'C' },
+  ])('改名为 A 超时，再保存 $next 前核对原提交（已落库 $committed）', async ({ committed, next }) => {
     const item = three();
+    const original = item.updatedAt;
     serve([item]);
     server.on({
       [updateRoute]: ({ body }: { body: { displayName: string; expectedUpdatedAt: string } }) => {
         if (body.expectedUpdatedAt !== item.updatedAt) return routeChanged;
-        item.displayName = body.displayName;
-        if (item.displayName === 'A') {
-          item.updatedAt = confirmed;
+        if (server.requests(updateRoute).length === 1) {
+          if (committed) {
+            item.displayName = body.displayName;
+            item.updatedAt = confirmed;
+          }
           throw Object.assign(new Error('请求超时'), { name: 'TimeoutError' });
         }
+        item.displayName = body.displayName;
         item.updatedAt = newer;
         return rpc({ ...receipt([updated(item.id)]), updatedAt: newer });
       },
@@ -1267,16 +1333,76 @@ describe('编辑路由', () => {
     fireEvent.change(editor.getByRole('spinbutton', { name: 'user-2 权重' }), { target: { value: '30' } });
     save();
     expect((await editor.findByRole('alert')).textContent).toContain('请求超时');
-    await editor.findByText('A');
+    if (committed) await editor.findByText('A');
+    expect(name).toHaveProperty('value', 'A');
     expect(changes()).toEqual([updateRoute]);
     if (next !== 'A') fireEvent.change(name, { target: { value: next } });
     save();
     await waitFor(() => expect(changes().at(-1)).toBe(updateChannels));
-    expect(changes()).toEqual(next === 'A' ? [updateRoute, updateChannels] : [updateRoute, updateRoute, updateChannels]);
-    if (next === 'C') expect(server.requests(updateRoute)[1]?.body).toMatchObject({ displayName: next, expectedUpdatedAt: confirmed });
+    const skip = committed && next === 'A';
+    expect(changes()).toEqual(skip ? [updateRoute, updateChannels] : [updateRoute, updateRoute, updateChannels]);
+    if (!skip) expect(server.requests(updateRoute)[1]?.body).toMatchObject({ displayName: next, expectedUpdatedAt: committed ? confirmed : original });
     expect(server.requests(updateChannels)[0]?.body).toMatchObject({ updates: [{ id: 2, weight: 30 }] });
     expect(item.displayName).toBe(next);
+    await screen.findByText(committed ? '路由配置已核对，未收到上次的通道同步结果，请检查通道' : '路由已保存');
+  });
+
+  it('部分保存后下一次改名未落库，核对到已保存的名称和版本才能提交最新草稿', async () => {
+    const { editor, item, name, weight } = await failChannelsAfterRename(false, true);
+    server.on({ [updateRoute]: reply(504, { message: '请求超时' }) });
+    fireEvent.change(name, { target: { value: 'C' } });
+    save();
+    expect((await editor.findByRole('alert')).textContent).toContain('请求超时');
+    expect(name).toHaveProperty('value', 'C');
+    expect(weight()).toHaveProperty('value', '30');
+    expect(changes()).toEqual([updateRoute, updateChannels, updateRoute]);
+    fireEvent.change(name, { target: { value: 'D' } });
+    server.on({
+      [updateRoute]: ({ body }: { body: { displayName: string; expectedUpdatedAt: string } }) => {
+        if (body.expectedUpdatedAt !== item.updatedAt) return routeChanged;
+        item.displayName = body.displayName;
+        item.updatedAt = newer;
+        return rpc({ ...receipt([updated(item.id)]), updatedAt: newer });
+      },
+    });
+    save();
+    await screen.findByText('路由已保存');
+    expect(item.displayName).toBe('D');
+    expect(server.requests(updateRoute).map(request => request.body)).toMatchObject([
+      { displayName: 'A', expectedUpdatedAt: three().updatedAt },
+      { displayName: 'C', expectedUpdatedAt: confirmed },
+      { displayName: 'D', expectedUpdatedAt: confirmed },
+    ]);
+    expect(changes()).toEqual([updateRoute, updateChannels, updateRoute, updateRoute, updateChannels]);
+    const retry = await screen.findByRole('button', { name: '重试同步' });
+    expect(retry.closest('[role=alert]')?.textContent).toContain('#20');
+  });
+
+  it('合并路由只换来源顺序，独享来源策略已修正但回执超时，核对新版本后不重复提交', async () => {
+    const source = three();
+    const group = route({
+      id: 8, modelPattern: 'fast', displayName: 'fast', routeMode: 'explicit_group',
+      sourceRouteIds: [7, 9], routingStrategy: 'stable_first', channels: source.channels,
+    });
+    serve([group, source, route({ id: 9, modelPattern: 'model-b', routingStrategy: 'stable_first' })]);
+    server.on({
+      [updateRoute]: () => {
+        source.routingStrategy = 'stable_first';
+        source.updatedAt = confirmed;
+        group.updatedAt = confirmed;
+        return reply(504, { message: '请求超时' });
+      },
+    });
+    const { editor } = await openEditor('/routes?edit=8');
+    const first = editor.getByRole('checkbox', { name: /model-a/ });
+    fireEvent.click(first);
+    fireEvent.click(first);
+    save();
+    expect((await editor.findByRole('alert')).textContent).toContain('请求超时');
+    expect(server.requests(updateRoute)[0]?.body).toMatchObject({ sourceRouteIds: [9, 7], expectedUpdatedAt: three().updatedAt });
+    save();
     await screen.findByText('路由配置已核对，未收到上次的通道同步结果，请检查通道');
+    expect(changes()).toEqual([updateRoute]);
   });
 
   it('部分保存后再改名称，沿用已确认的版本并继续保存待提交的权重', async () => {

@@ -280,9 +280,8 @@ export function confirmRouteWrite(receipt: Receipt, onSyncFailure: OnSyncFailure
 }
 
 export type RouteSaveProgress = {
-  payload?: string;
-  updatedAt?: string | null;
-  unconfirmed?: string;
+  confirmed?: { signature: string; updatedAt: string | null };
+  failure?: 'rejected' | { submitted: string };
   syncUnconfirmed?: boolean;
 };
 
@@ -303,8 +302,14 @@ function routeSignature(route: RouteWritePayload | ManagedRoute) {
   });
 }
 
+function versionAdvanced(expected: string | null, current: string | null) {
+  const before = parseServerUtcDateTime(expected);
+  const after = parseServerUtcDateTime(current);
+  return !!after && (expected === null || (!!before && after > before));
+}
+
 async function verifyRouteUpdate(
-  id: number, signal: AbortSignal, signature: string, expected: string | null, changed: boolean,
+  id: number, signal: AbortSignal, expected: string | null, baseline: string, submitted?: string,
 ) {
   // 列表的后台刷新可能早于本次保存，不能拿它当作重试时的版本。
   const routes = await api.routes.list({ signal }).catch(() => {
@@ -315,15 +320,15 @@ async function verifyRouteUpdate(
   const matches = routes.filter(route => route.id === id);
   const [route] = matches;
   if (!route) throw new Error(failureReason('routeNotFound'));
-  // 已确认或原本就相同的配置必须仍是该版本。丢失回执且确有改动时，版本必须已经推进。
-  let validVersion = route.updatedAt === expected;
-  if (changed) {
-    const before = parseServerUtcDateTime(expected);
-    const after = parseServerUtcDateTime(route.updatedAt);
-    validVersion = !!after && (expected === null || (!!before && after > before));
-  }
-  if (matches.length !== 1 || !validVersion || routeSignature(route) !== signature) throw new Error(failureReason('routeChanged'));
-  return route;
+  const signature = routeSignature(route);
+  const unchanged = route.updatedAt === expected && signature === baseline;
+  // 组策略未变时，setGroupSources 仍可能把独享来源从默认的 weighted 改为组策略。
+  const mayUpdateSources = route.routeMode === 'explicit_group'
+    && route.routingStrategy !== 'weighted' && route.sourceRouteIds.length > 0;
+  const applied = signature === submitted && (signature !== baseline || mayUpdateSources)
+    && versionAdvanced(expected, route.updatedAt);
+  if (matches.length !== 1 || (!unchanged && !applied)) throw new Error(failureReason('routeChanged'));
+  return { route, signature, applied };
 }
 
 export async function persistRouteDraft(
@@ -340,33 +345,32 @@ export async function persistRouteDraft(
 
   const id = Number(original.id);
   const signature = routeSignature(payload);
-  let { updatedAt: expectedUpdatedAt = original.updatedAt } = saved;
+  const { confirmed, failure } = saved;
+  let expectedUpdatedAt = confirmed ? confirmed.updatedAt : original.updatedAt;
   if (expectedUpdatedAt === undefined) throw new Error(failureReason('routeChanged'));
   let verified: ManagedRoute | undefined;
-  if (saved.unconfirmed || saved.payload === signature) {
-    // 丢回执后用户可能已继续编辑，先核对上次真正发出的内容，再决定是否需要新的主写。
-    const submitted = saved.unconfirmed ?? signature;
-    const changed = !!saved.unconfirmed && submitted !== (saved.payload ?? routeSignature(routePayload(original)));
-    verified = await verifyRouteUpdate(id, signal, submitted, expectedUpdatedAt, changed);
-    expectedUpdatedAt = verified.updatedAt;
-    saved.updatedAt = expectedUpdatedAt;
-    saved.payload = submitted;
-    if (changed) saved.syncUnconfirmed = true;
-    delete saved.unconfirmed;
+  if (failure !== 'rejected' && (failure || confirmed?.signature === signature)) {
+    // 写入前就中断时，仍以最后确认的配置为准。只有用户再次保存才会提交当前草稿。
+    const baseline = confirmed?.signature ?? routeSignature(routePayload(original));
+    const checked = await verifyRouteUpdate(id, signal, expectedUpdatedAt, baseline, failure?.submitted);
+    expectedUpdatedAt = checked.route.updatedAt;
+    saved.confirmed = { signature: checked.signature, updatedAt: expectedUpdatedAt };
+    if (checked.applied) saved.syncUnconfirmed = true;
+    delete saved.failure;
+    // 改过配置可能重新匹配通道，只在无需主写时复用这次读取。
+    if (checked.signature === signature) verified = checked.route;
   }
-  if (saved.payload !== signature) {
-    // 改过配置可能重新匹配通道，写前读到的通道不能复用。
-    verified = undefined;
+  if (!verified) {
     const receipt = await api.routes.update({ id, ...payload, expectedUpdatedAt }, { signal }).catch(error => {
       const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
-      if (!rejected) saved.unconfirmed = signature;
+      saved.failure = rejected ? 'rejected' : { submitted: signature };
       throw error;
     });
-    // 明确拒绝的写入不能通过下一次回读转成成功。
-    delete saved.payload;
+    // 明确拒绝不能通过回读转成成功，也不能抹掉之前部分保存的基线。
+    if (receipt.result.summary.failed) saved.failure = 'rejected';
     confirm(receipt);
-    saved.updatedAt = receipt.updatedAt;
-    saved.payload = signature;
+    saved.confirmed = { signature, updatedAt: receipt.updatedAt };
+    delete saved.failure;
   }
   if (draft.routeMode === 'explicit_group' || JSON.stringify(draft.channels) === JSON.stringify(original.channels)) return id;
   try {

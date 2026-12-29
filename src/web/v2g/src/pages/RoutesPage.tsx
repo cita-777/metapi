@@ -412,7 +412,8 @@ export function RoutesPage() {
                 key={key}
                 onSelect={() =>
                   void each(
-                    picked,
+                    // 合并路由会联动修改独享来源的策略和版本，先按各自的原版本保存来源。
+                    [...picked].sort((a, b) => Number(a.routeMode === 'explicit_group') - Number(b.routeMode === 'explicit_group')),
                     async ({ id, updatedAt: expectedUpdatedAt }, options) => {
                       confirmRouteWrite(await api.routes.update({ id: Number(id), routingStrategy: key, expectedUpdatedAt }, options), resources.sync.remember);
                     },

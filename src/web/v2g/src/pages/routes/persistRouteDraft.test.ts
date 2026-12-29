@@ -77,10 +77,21 @@ it('只改通道时丢失主写回执，路由配置和原版本均相同才能�
   expect(server.writes()).toEqual([update, 'POST /api/trpc/routes.removeChannel']);
 });
 
+it('仍用默认策略的合并路由只换来源顺序，不能把他人推进的版本当作策略联动', async () => {
+  const before = { ...original, routeMode: 'explicit_group' as const, modelId: 'group', name: 'group', sourceRouteIds: [3, 4] };
+  const retry = await loseReceipt(before, { ...before, sourceRouteIds: [4, 3] });
+  const row = route({ routeMode: 'explicit_group', modelPattern: 'group', displayName: 'group', sourceRouteIds: [3, 4], updatedAt: version });
+  server.on({ [list]: rpc([row]) });
+  await expect(retry()).rejects.toThrow('路由已变更');
+  expect(server.writes()).toEqual([update]);
+});
+
 it.each([
   ['其他路由', [{ ...written, id: 2 }]],
   ['重复编号', [written, written]],
   ['版本没有推进', [{ ...written, updatedAt: original.updatedAt }]],
+  ['原配置但版本已推进', [{ ...written, modelPattern: original.modelId }]],
+  ['原版本但配置已被停用', [{ ...written, modelPattern: original.modelId, updatedAt: original.updatedAt, enabled: false }]],
   ['更早的版本', [{ ...written, updatedAt: '2025-01-01 00:00:00' }]],
   ['没有版本', [{ ...written, updatedAt: null }]],
   ['模式不同', [{ ...written, routeMode: 'explicit_group' }]],
@@ -118,6 +129,30 @@ it.each([
     { expectedUpdatedAt: original.updatedAt }, { expectedUpdatedAt: original.updatedAt },
   ]);
   expect(server.writes()).toEqual([update, update]);
+});
+
+it('明确拒绝后又遇到超时，仍按上次部分保存的版本和配置核对', async () => {
+  const progress = {};
+  const attempt = (name: string) => persistRouteDraft({ ...draft, name }, new AbortController().signal, original, undefined, progress);
+  serve(kept, removed);
+  const remove = 'POST /api/trpc/routes.removeChannel';
+  server.on({ [remove]: reply(409, { message: '暂时无法移除' }) });
+  await expect(attempt('A')).rejects.toThrow('已保存部分配置');
+  server.on({ [update]: rpc({ ...receipt([{ id: 1, write: 'failed', reason: 'missingModelPattern', sync: 'notRequired' }]), updatedAt: null }) });
+  await expect(attempt('B')).rejects.toThrow('请填写模型匹配规则');
+  server.on({ [update]: reply(504, { message: '请求超时' }) });
+  await expect(attempt('C')).rejects.toThrow('请求超时');
+  server.on({ [list]: rpc([{ ...written, modelPattern: original.modelId }]) });
+  await expect(attempt('D')).rejects.toThrow('路由已变更');
+  expect(server.writes()).toEqual([update, remove, update, update]);
+  serve(kept, removed);
+  server.on({
+    [list]: rpc([{ ...written, displayName: 'A' }]),
+    [update]: rpc({ ...receipt([updated(1)]), updatedAt: '2026-01-03T00:00:00.000Z' }),
+  });
+  await expect(attempt('D')).resolves.toBe(1);
+  expect(server.requests(update).at(-1)?.body).toMatchObject({ displayName: 'D', expectedUpdatedAt: version });
+  expect(server.writes()).toEqual([update, remove, update, update, update, remove]);
 });
 
 it('移除令牌 8 再把 7 改成 8，重新匹配后只移除原来的 7，保留其他来源和路由池', async () => {
