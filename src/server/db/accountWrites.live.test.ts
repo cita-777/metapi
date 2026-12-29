@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { RemoteCallback } from 'drizzle-orm/mysql-proxy';
@@ -26,14 +26,19 @@ vi.mock(import('drizzle-orm/pg-proxy'), async (original) => {
 });
 
 for (const [dialect, url] of [
+  ['sqlite', undefined],
   ['mysql', process.env.DB_PARITY_MYSQL_URL],
   ['postgres', process.env.DB_PARITY_POSTGRES_URL],
 ] as const) {
-  describe.skipIf(!url)(dialect + ' 账号写入与快照', () => {
+  const skip = dialect === 'sqlite' ? process.env.DB_PARITY_SQLITE === 'false' : !url;
+  describe.skipIf(skip)(dialect + ' 账号写入与快照', () => {
     let database: Awaited<ReturnType<typeof migrateTestDb>>;
+    let app: Awaited<ReturnType<typeof createRouteApp>>;
     beforeAll(async () => {
       database = await migrateTestDb();
-      await database.switchRuntimeDatabase(dialect, url!);
+      if (dialect !== 'sqlite') await database.switchRuntimeDatabase(dialect, url!);
+      const { sitesRoutes } = await import('../routes/api/sites.js');
+      app = await createRouteApp(sitesRoutes);
     });
     beforeEach(async () => {
       const { db, schema: s } = database;
@@ -44,7 +49,96 @@ for (const [dialect, url] of [
       ]).run();
       await db.insert(s.accounts).values({ id: 1, siteId: 1, accessToken: 'example-management' }).run();
     });
-    afterEach(() => { beforeQuery = afterQuery = undefined; });
+    afterEach(() => {
+      beforeQuery = afterQuery = undefined;
+      vi.restoreAllMocks();
+    });
+
+    it('站点探测首次禁用和再次禁用都能完成，重复写入保留原记录', async () => {
+      const { db, schema: s } = database;
+      const probe = await import('../services/runtimeModelProbe.js');
+      vi.spyOn(probe, 'probeRuntimeModel').mockResolvedValue({ status: 'unsupported', latencyMs: 7, reason: 'unknown model' });
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      await db.insert(s.modelAvailability).values({ accountId: 1, modelName: 'redirect-test', available: true }).run();
+      async function probeAndDisable() {
+        rebuilt.mockClear();
+        const response = await app.inject('/api/sites/1/probe-stream?scope=single&siteScope=ordinary');
+        expect(response.body.match(/^event: .+$/gm)).toEqual(['event: start', 'event: model', 'event: action', 'event: complete']);
+        expect(await db.select().from(s.modelAvailability).get()).toMatchObject({ available: false });
+        // 探测提交后异步重建路由，等它读完本次的库再刷新模型。
+        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+      }
+
+      await probeAndDisable();
+      const original = await db.select().from(s.siteDisabledModels).get();
+      expect(original).toMatchObject({ siteId: 1, modelName: 'redirect-test' });
+      await db.update(s.modelAvailability).set({ available: true }).run();
+      await probeAndDisable();
+      expect(await db.select().from(s.siteDisabledModels).all()).toEqual([original]);
+    });
+
+    it('禁用名单写入违反外键时抛错，同一事务的模型可用状态也回滚', async () => {
+      const { db, schema: s } = database;
+      const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');
+      await db.insert(s.modelAvailability).values({ accountId: 1, modelName: 'probe', available: true, checkedAt: null }).run();
+      const missingSiteId = 3;
+      await expect(db.transaction((tx: typeof db) =>
+        disableProbedModels(tx, 1, missingSiteId, ['probe'], new Date().toISOString()))).rejects.toThrow();
+      expect(await db.select().from(s.modelAvailability).get()).toMatchObject({ available: true, checkedAt: null });
+      expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
+    });
+
+    it('一批恢复记录内遇到重复模型时保留首次写入的值，后续模型继续写入', async () => {
+      const { db, schema: s } = database;
+      const { restoreAutomaticModelAvailability } = await import('../services/modelAvailabilityWrites.js');
+      const first = {
+        id: 1, accountId: 1, modelName: 'first', available: true, isManual: false, latencyMs: 7, checkedAt: null,
+      };
+      await db.transaction((tx: typeof db) => restoreAutomaticModelAvailability(tx, 1, [
+        first, { ...first, id: 2, available: false }, { ...first, id: 3, modelName: 'last' },
+      ]));
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.modelName).all()).toMatchObject([
+        { modelName: 'first', available: true }, { modelName: 'last', available: true },
+      ]);
+    });
+
+    it.each(['模型刷新', 'OAuth 重绑'])('%s失败后保留期间新增的同名手动模型，批量恢复其他模型', async (operation) => {
+      const { db, schema: s } = database;
+      const { getOAuthProviderDefinition } = await import('../services/oauth/providers.js');
+      const provider = getOAuthProviderDefinition('claude')!;
+      await db.update(s.sites).set(provider.site).where(eq(s.sites.id, 1)).run();
+      await db.update(s.accounts).set({ oauthProvider: 'claude', oauthAccountKey: 'fixture-account' }).run();
+      await db.insert(s.modelAvailability).values([
+        { accountId: 1, modelName: 'conflict', available: true, latencyMs: 10 },
+        { accountId: 1, modelName: 'other', available: true, latencyMs: 20 },
+      ]).run();
+      const manual = { accountId: 1, modelName: 'conflict', isManual: true, available: false, latencyMs: 30, checkedAt: null };
+      const discovery = await import('../services/platformDiscoveryRegistry.js');
+      vi.spyOn(discovery, 'discoverClaudeModelsFromCloud').mockImplementation(async () => {
+        await db.insert(s.modelAvailability).values(manual).run();
+        return [];
+      });
+
+      if (operation === 'OAuth 重绑') {
+        vi.spyOn(provider, 'buildAuthorizationUrl').mockResolvedValue('http://127.0.0.1/authorize');
+        vi.spyOn(provider, 'exchangeAuthorizationCode').mockResolvedValue({ accountId: 'fixture-account', accessToken: 'replacement' });
+        const oauth = await import('../services/oauth/service.js');
+        const { state } = await oauth.startOauthProviderFlow({ provider: 'claude', rebindAccountId: 1 });
+        await expect(oauth.handleOauthCallback({ provider: 'claude', state, code: 'fixture' })).rejects.toThrow('OAuth 授权失败');
+        expect(await db.select().from(s.accounts).get()).toMatchObject({
+          identityRevision: 3, status: 'active', accessToken: 'example-management',
+        });
+      } else {
+        const { refreshModelsForAccount } = await import('../services/modelService.js');
+        expect(await refreshModelsForAccount(1, { allowInactive: true })).toMatchObject({ status: 'failed' });
+      }
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.modelName).all()).toMatchObject([
+        manual, { accountId: 1, modelName: 'other', isManual: false, available: true, latencyMs: 20 },
+      ]);
+    });
+
+    // 以下用例需要两条独立连接并发读写。
+    if (dialect === 'sqlite') return;
 
     it('迁入空站点时先锁住站点，并发切换管理 Key 类型被拒绝', async () => {
       const { db, schema: s } = database;

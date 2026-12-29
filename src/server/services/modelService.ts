@@ -60,6 +60,7 @@ import {
   discoverCodexModelsFromCloud,
 } from './platformDiscoveryRegistry.js';
 import { probeRuntimeModel, type RuntimeModelProbeStatus } from './runtimeModelProbe.js';
+import { disableProbedModels, restoreAutomaticModelAvailability } from './modelAvailabilityWrites.js';
 
 const API_TOKEN_DISCOVERY_TIMEOUT_MS = 8_000;
 export const MODEL_DISCOVERY_TIMEOUT_MS = 12_000;
@@ -426,17 +427,6 @@ export type ProbeSiteModelsProgress =
   | { type: 'model'; modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null; latencyExceeded?: true; reason?: string }
   | { type: 'action'; modelName: string; action: 'disabled' };
 
-async function disableProbedModels(
-  database: typeof db, accountId: number, siteId: number, modelNames: string[], checkedAt: string,
-) {
-  for (const modelName of modelNames) {
-    await database.update(schema.modelAvailability).set({ available: false, checkedAt })
-      .where(and(eq(schema.modelAvailability.accountId, accountId), eq(schema.modelAvailability.modelName, modelName)))
-      .run();
-    await database.insert(schema.siteDisabledModels).values({ siteId, modelName }).onConflictDoNothing().run();
-  }
-}
-
 export async function probeSiteModels(
   siteId: number,
   options?: { scope?: 'single' | 'all'; modelName?: string; accountId?: number; concurrency?: number; latencyThresholdMs?: number; signal?: AbortSignal; ordinaryOnly?: boolean },
@@ -774,12 +764,7 @@ async function refreshAccountModelAvailability(
   const restorePreviousAvailability = async () => {
     if (!restoreAvailabilityOnFailure || !previous) return;
     await withAvailabilityWrite(async (database) => {
-      await database.delete(schema.modelAvailability).where(automaticModels).run();
-      if (previous.accountRows.length) {
-        // 刷新期间新配置的手动模型优先。
-        await database.insert(schema.modelAvailability).values(previous.accountRows.map(({ id: _id, ...row }) => row))
-          .onConflictDoNothing().run();
-      }
+      await restoreAutomaticModelAvailability(database, accountId, previous.accountRows);
       for (const token of previous.tokenSnapshots) {
         if (!await lockTokenRevision(database, token)) continue;
         await database.delete(schema.tokenModelAvailability).where(eq(schema.tokenModelAvailability.tokenId, token.id)).run();
