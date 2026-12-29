@@ -23,6 +23,8 @@ describe('stats proxy logs routes', () => {
     await db.delete(schema.sites).run();
   });
 
+  // usage.page 不包含快照截止时刻，避免 SQLite 默认时间与整秒查询重合。
+  const createdAt = '2026-01-01 00:00:00';
   const page = (payload: object) => app.inject({ method: 'POST', url: '/api/trpc/usage.page', payload });
   const detail = (id: number) => app.inject({
     method: 'GET', url: '/api/trpc/usage.detail', query: { input: JSON.stringify({ id }) },
@@ -31,7 +33,7 @@ describe('stats proxy logs routes', () => {
   it('分离协议证据与原始报错，搜索不匹配隐藏的派发元信息', async () => {
     const errorMessage = '[downstream:/v1/responses] [upstream:/v1/messages] [usage:upstream]';
     const row = await db.insert(schema.proxyLogs).values({
-      modelRequested: 'observed-model', status: 'success',
+      createdAt, modelRequested: 'observed-model', status: 'success',
       errorMessage: `[wire:1|responses|http|completed|/v1/messages,http,|/v1/messages,sse,body] ${errorMessage}`,
     }).returning().get();
     for (const response of [await page({}), await detail(row.id)]) {
@@ -53,16 +55,16 @@ describe('stats proxy logs routes', () => {
 
   it('无通道的失败也计入汇总，未知用量与真实零费用分开，历史凭据不出现在详情或筛选选项中', async () => {
     const [missing, zero] = await db.insert(schema.proxyLogs).values([
-      { modelRequested: 'missing', status: 'failed', httpStatus: 503, errorMessage: '[usage:unknown] Bearer fixture-secret',
+      { createdAt, modelRequested: 'missing', status: 'failed', httpStatus: 503, errorMessage: '[usage:unknown] Bearer fixture-secret',
         clientFamily: 'codex', totalTokens: null, promptTokens: null, completionTokens: null, estimatedCost: null },
-      { modelRequested: 'free', status: 'success', totalTokens: 0, estimatedCost: 0, clientFamily: 'Bearer fixture-secret' },
+      { createdAt, modelRequested: 'free', status: 'success', totalTokens: 0, estimatedCost: 0, clientFamily: 'Bearer fixture-secret' },
     ]).returning().all();
     const response = await page({});
     expect(response.json().result.data.summary).toMatchObject({
       totalCount: 2, failedCount: 1, successCount: 1, knownCostUsd: 0, knownTokens: 0,
       estimatedCost: null, totalTokens: null, unknownCostCount: 1, unknownTokenCount: 1,
     });
-    await db.insert(schema.proxyLogs).values({ modelRequested: 'other', status: 'success', clientFamily: 'generic' }).run();
+    await db.insert(schema.proxyLogs).values({ createdAt, modelRequested: 'other', status: 'success', clientFamily: 'generic' }).run();
     const clients = await app.inject({ method: 'GET', url: '/api/trpc/usage.clients' });
     expect(clients.json().result.data).toEqual([{ key: 'codex', label: 'Codex' }]);
     const record = await detail(missing.id);
@@ -76,7 +78,7 @@ describe('stats proxy logs routes', () => {
 
   it('列表不含计费明细，详情只交付已知的美元项目', async () => {
     const row = await db.insert(schema.proxyLogs).values({
-      status: 'success', estimatedCost: 0.25,
+      createdAt, status: 'success', estimatedCost: 0.25,
       billingDetails: JSON.stringify({ usage: { totalTokens: 20 }, breakdown: { totalCost: 0.25 }, key: 'fixture-secret' }),
     }).returning().get();
     expect((await page({})).json().result.data.items[0]).not.toHaveProperty('billingDetails');
