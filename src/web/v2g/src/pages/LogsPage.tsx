@@ -48,27 +48,34 @@ export default function LogsPage() {
   };
   const key = JSON.stringify([session.generation, filter]);
   const { limit, offset } = feed;
+  const resourceKey = JSON.stringify([key, limit, offset]);
   const lastRequest = useRef<{
     key: string;
-    limit: number;
-    offset: number;
+    resourceKey: string;
+    query: InsightLogQuery;
     snapshot?: InsightLogsResponse['snapshot'];
+    retry?: boolean;
   }>(undefined);
   const resource = useDomainResource(['usage'], async (signal) => {
-    // 发出请求就记下目标页，中断或失败后返回也算翻页。快照只在成功后更新。
+    // 翻页沿用最近成功的快照。同页只有点重试才复用上次请求的范围，刷新重新取数。
     const last = lastRequest.current;
-    const sameScope = last?.key === key;
-    const paging = sameScope && (last.offset !== offset || last.limit !== limit);
-    const request = { key, limit, offset, snapshot: sameScope ? last.snapshot : undefined };
+    const snapshot = last?.key === key ? last.snapshot : undefined;
+    let query = filter;
+    if (last?.resourceKey !== resourceKey) query = snapshot ?? filter;
+    else if (last.retry) query = last.query;
+    const request = { key, resourceKey, query, snapshot };
     lastRequest.current = request;
-    const scope = paging && request.snapshot ? request.snapshot : filter;
-    const page = await api.getInsightLogs({ ...scope, limit, offset }, { signal });
+    const page = await api.getInsightLogs({ ...query, limit, offset }, { signal });
     if (!signal.aborted && isCurrentAuthSession(session)) request.snapshot = page.snapshot;
     return page;
   }, {
-    resourceKey: JSON.stringify([key, limit, offset]),
+    resourceKey,
     pollIntervalMs: refreshSeconds * 1000,
   });
+  const retry = () => {
+    if (lastRequest.current) lastRequest.current.retry = true;
+    void resource.reload();
+  };
   useEffect(() => () => exportController.current?.abort(), [key]);
   const directory = useDomainResource(['accounts', 'sites'], async (signal) => {
     const [accounts, sites] = await Promise.all([
@@ -157,7 +164,7 @@ export default function LogsPage() {
           </>
         }
       />
-      <ResourceFeedback error={resource.error} retry={() => void resource.reload()} />
+      <ResourceFeedback error={resource.error} retry={retry} />
       {resource.data && (
         <LogPanel logs={settled.logs} summary={resource.data.summary} onOpen={openDetail} />
       )}

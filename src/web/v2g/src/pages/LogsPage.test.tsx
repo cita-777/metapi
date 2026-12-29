@@ -263,6 +263,53 @@ describe('使用日志', () => {
     expect(lastQuery()).not.toHaveProperty('maxId');
   });
 
+  it.each(['重试', '主动刷新', '自动刷新'])('翻页失败后%s也失败，再点重试沿用对应的查询范围，列表和导出一致', async (action) => {
+    vi.useFakeTimers();
+    // 期间多了一条日志，重新取数会把原第一页末尾的记录挤到第二页。
+    const records = Array.from({ length: 52 }, (_, i) => log({ id: 152 - i, modelRequested: `model-${152 - i}` }));
+    const now = Date.parse('2026-12-30T00:00:00Z');
+    const first = listUsageLogs(records.slice(1), { limit: 50 }, now);
+    const expected = action === '重试' ? first : listUsageLogs(records, { limit: 50 }, now + 1000);
+    let failures = 2;
+    serve(async query => {
+      const offset = Number(query.get('offset'));
+      if (!offset && !query.has('maxId')) return first;
+      if (offset && failures-- > 0) return reply(503);
+      return listUsageLogs(records, {
+        limit: 50, offset, maxId: Number(query.get('maxId')) || undefined, to: query.get('to') ?? undefined,
+      }, now + 1000);
+    });
+    serveExport(expected.total);
+    await act(async () => { renderPage(<LogsPage />); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '下一页' })); });
+    expect(lastQuery()).toMatchObject({ offset: '50', maxId: '151', to: first.snapshot.to });
+    const retry = () => fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '重试' }));
+    await act(async () => {
+      if (action === '重试') retry();
+      else if (action === '主动刷新') invalidateDomains(['usage']);
+      else await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await act(async () => { retry(); });
+    const requests = server.requests(LIST);
+    expect(requests).toHaveLength(4);
+    for (const { body } of requests.slice(2)) {
+      expect(body).toMatchObject({ limit: 50, offset: 50 });
+      if (action === '重试') expect(body).toEqual(requests[1]!.body);
+      else {
+        expect(body).not.toHaveProperty('maxId');
+        expect(body).not.toHaveProperty('to');
+      }
+    }
+    expect(screen.getAllByRole('listitem')[0]!.textContent).toContain(action === '重试' ? 'model-101' : 'model-102');
+    expect(screen.getByRole('button', { name: /^成功/ }).textContent).toContain(String(expected.total));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出当前结果' })); });
+    const { maxId, to } = expected.snapshot;
+    expect(server.requests('POST /api/trpc/usage.export')[0]!.body).toMatchObject({ maxId, to });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '上一页' })); });
+    expect(lastQuery()).toMatchObject({ offset: '0', maxId: String(maxId), to });
+    expect(server.requests(LIST)).toHaveLength(5);
+  });
+
   it('分段写着数量，没有的结果不显示', async () => {
     serve(page(many, { totalCount: 9, successCount: 6, failedCount: 3 }));
     renderPage(<LogsPage />);
