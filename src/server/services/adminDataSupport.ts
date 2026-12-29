@@ -7,6 +7,13 @@ export class AdminDataError extends Error {
   }
 }
 
+// 沿用服务的读取失败契约，传输层可以单独区分临时过载和数据库异常。
+export class SearchQueueFullError extends AdminDataError {
+  constructor() {
+    super('READ_FAILED', '搜索繁忙，请稍后重试');
+  }
+}
+
 // Drizzle 的异常可能包含 SQL 和参数。事务抛出后才能在这里替换异常，不能把提交状态未知说成已成功。
 export async function withAdminDataErrors<T>(operation: () => Promise<T>, write = false): Promise<T> {
   try {
@@ -23,22 +30,6 @@ export async function withAdminDataErrors<T>(operation: () => Promise<T>, write 
 // 存储时间只精确到秒。半开区间的两个边界都向上取整，避免纳入起点前或漏掉终点前的同秒记录。
 export function utcSecondBoundary(instant: string) {
   return formatUtcSqlDateTime(new Date(Math.ceil(Date.parse(instant) / 1000) * 1000));
-}
-
-export function wallClockFormatter(timezone: string, { includeOffset = false } = {}) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-    timeZoneName: includeOffset ? 'longOffset' : undefined,
-  });
-  return (value: Date) => {
-    const parts = Object.fromEntries(formatter.formatToParts(value).map(({ type, value }) => [type, value]));
-    const date = [parts.year, parts.month, parts.day].join('-');
-    const time = [parts.hour, parts.minute, parts.second].join(':');
-    // 回拨日同一时分秒可能有两个偏移，必须逐行取日志发生时的偏移。
-    const offset = parts.timeZoneName?.replace('GMT', '') || '+00:00';
-    return includeOffset ? date + 'T' + time + offset : date + ' ' + time;
-  };
 }
 
 const userInfo = /(https?:\/\/)[^/\s@]+@/gi;

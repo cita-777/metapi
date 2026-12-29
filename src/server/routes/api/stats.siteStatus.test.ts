@@ -14,9 +14,9 @@ describe('stats dashboard filters disabled sites', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./stats.js');
+    const routesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -65,11 +65,11 @@ describe('stats dashboard filters disabled sites', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       totalBalance: number;
       activeAccounts: number;
       totalAccounts: number;
@@ -122,11 +122,11 @@ describe('stats dashboard filters disabled sites', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       todayCheckin: {
         success: number;
         failed: number;
@@ -211,11 +211,11 @@ describe('stats dashboard filters disabled sites', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       performance?: {
         windowSeconds: number;
         requestsPerMinute: number;
@@ -288,24 +288,21 @@ describe('stats dashboard filters disabled sites', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard',
+      url: '/api/trpc/dashboard.history',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       siteAvailability?: Array<{
         siteId: number;
         siteName: string;
         totalRequests: number;
-        successCount: number;
-        failedCount: number;
         availabilityPercent: number | null;
         averageLatencyMs: number | null;
         buckets: Array<{
           startUtc?: string;
           totalRequests: number;
           successCount: number;
-          failedCount: number;
         }>;
       }>;
     };
@@ -316,8 +313,6 @@ describe('stats dashboard filters disabled sites', () => {
       siteId: activeSite.id,
       siteName: 'availability-site',
       totalRequests: 2,
-      successCount: 1,
-      failedCount: 1,
       availabilityPercent: 50,
       averageLatencyMs: 200,
     });
@@ -329,7 +324,7 @@ describe('stats dashboard filters disabled sites', () => {
       body.siteAvailability?.[0]?.buckets.reduce((sum, bucket) => sum + bucket.successCount, 0),
     ).toBe(1);
     expect(
-      body.siteAvailability?.[0]?.buckets.reduce((sum, bucket) => sum + bucket.failedCount, 0),
+      body.siteAvailability?.[0]?.buckets.reduce((sum, bucket) => sum + bucket.totalRequests - bucket.successCount, 0),
     ).toBe(1);
     expect(typeof body.siteAvailability?.[0]?.buckets[0]?.startUtc).toBe('string');
   });
@@ -401,11 +396,11 @@ describe('stats dashboard filters disabled sites', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/stats/dashboard?refresh=1',
+      url: '/api/trpc/dashboard.summary',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       proxy24h: { success: number; failed: number; total: number; totalTokens: number };
       performance: { requestsPerMinute: number; tokensPerMinute: number };
     };

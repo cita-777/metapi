@@ -1,3 +1,4 @@
+import { wallClockFormatter } from '../../shared/usageCsv.js';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import {
   announcementPageSchema, announcementQuerySchema, announcementSchema, announcementSyncInputSchema,
@@ -11,7 +12,7 @@ import { NOTICE_TITLE } from '../../shared/generatedAnnouncementTitle.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { usageInteger } from '../db/usageInteger.js';
-import { sanitizeDisplayText, utcSecondBoundary, wallClockFormatter, withAdminDataErrors } from './adminDataSupport.js';
+import { sanitizeDisplayText, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
 import { formatUtcSqlDateTime, getResolvedTimeZone } from './localTimeService.js';
 import { syncSiteAnnouncements } from './siteAnnouncementService.js';
 import { getSiteAnnouncementListSelectFields, type SiteAnnouncementListRow } from './siteAnnouncementStore.js';
@@ -116,7 +117,7 @@ function projectAnnouncement(row: SiteAnnouncementListRow, timezone = getResolve
   });
 }
 
-export function readAnnouncementPage(input: AnnouncementQuery) {
+function readAnnouncementPage(input: AnnouncementQuery) {
   const { limit = 30, offset = 0, ...query } = announcementQuerySchema.parse(input);
   const table = tables.announcements;
   const condition = and(
@@ -198,7 +199,12 @@ export function clearRecords(kind: RecordKind) {
 export async function syncAnnouncements(input: AnnouncementSyncInput) {
   const scope = announcementSyncInputSchema.parse(input);
   return withAdminDataErrors(async () => {
-    const { summary: _legacyTaskSummary, ...result } = await syncSiteAnnouncements(scope);
+    const result = await syncSiteAnnouncements(scope);
+    if (!result.scannedSites) {
+      result.warning = '没有可同步公告的站点';
+    } else if (result.failed || result.unsupported) {
+      result.warning = `公告同步结束，失败 ${result.failed} 个站点，不支持 ${result.unsupported} 个站点，外部通知失败 ${result.notificationFailures} 次`;
+    }
     return announcementSyncResultSchema.parse({ ...result, unread: await readUnreadCounts() });
   }, true);
 }

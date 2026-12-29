@@ -62,11 +62,5 @@ export function routeFixture(
 }
 
 export function marketplace(models: MarketplaceModel[]): ModelsMarketplaceResponse {
-  return {
-    models,
-    meta: {
-      refreshRequested: false, refreshQueued: false, refreshReused: false,
-      refreshRunning: false, refreshJobId: null, includePricing: false,
-    },
-  };
+  return { models };
 }

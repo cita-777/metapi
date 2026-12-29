@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type InsightLog } from '../../../api';
@@ -131,35 +132,14 @@ describe('界面错误提示中文化与英文回退', () => {
   it('使用日志详情中文化错误提示，同时在原始记录里保留原始错误信息', async () => {
     const item = failedLog();
     server.on({
-      'GET /api/stats/proxy-logs': ({ query }: { query: URLSearchParams }) =>
-        query.get('view') === 'meta'
-          ? { clientOptions: [], sites: [] }
-          : {
-              items: [item],
-              total: 1,
-              generatedAt: '2026-01-02T03:04:05.000Z',
-              export: { limit: 50, returned: 1, complete: true },
-              summary: {
-                totalCount: 1,
-                successCount: 0,
-                failedCount: 1,
-                retriedCount: 0,
-                clientAbortCount: 0,
-                totalTokens: 120,
-                tokenSamples: 1,
-                estimatedCost: 0.5,
-                costSamples: 1,
-                averageLatencyMs: 1200,
-                latencySamples: 1,
-                unknownAccessCount: 0,
-              },
-            },
+      'GET /api/trpc/usage.clients': [],
+      'POST /api/trpc/usage.page': listUsageLogs([item], {}),
       'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [] },
       'GET /api/sites': [],
       'GET /api/downstream-keys': { success: true, items: [] },
       'GET /api/settings/runtime': settings,
-      'GET /api/stats/proxy-debug/traces': { items: [], total: 0 },
-      'GET /api/stats/proxy-logs/:id': item,
+      'GET /api/trpc/usage.traces': { items: [], total: 0 },
+      'GET /api/trpc/usage.detail': { ...item, billingDetails: null },
     });
     renderPage(<LogsPage />, { path: '/logs?detail=42' });
     const drawer = await screen.findByRole('dialog', { name: 'gpt-test' });

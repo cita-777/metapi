@@ -44,8 +44,8 @@ export function LogPanel({
   );
   if (logs.length < MIN_LOGS) return null;
   const facts = [
-    summary.costSamples > 0 && { label: formatCompactUsd(summary.estimatedCost), title: `消费 ${formatUsd(summary.estimatedCost, { exact: true })}` },
-    summary.tokenSamples > 0 && { label: `${formatCompactNumber(summary.totalTokens)} Token`, title: `${formatInteger(summary.totalTokens)} Token` },
+    summary.costSamples > 0 && { label: (summary.unknownCostCount ? '≥ ' : '') + formatCompactUsd(summary.knownCostUsd), title: `消费 ${formatUsd(summary.knownCostUsd, { exact: true })}` },
+    summary.tokenSamples > 0 && { label: `${summary.unknownTokenCount ? '≥ ' : ''}${formatCompactNumber(summary.knownTokens)} Token`, title: `${formatInteger(summary.knownTokens)} Token` },
     summary.latencySamples > 0 && { label: `平均 ${formatDurationMs(summary.averageLatencyMs)}`, title: '平均耗时' },
   ].filter((fact) => fact !== false);
   return (
@@ -70,18 +70,22 @@ export function LogPanel({
             : '—'
       }
       note={
-        active ? (
-          <LampStatus state={active.state}>
-            {failureOf(active.log)?.short ?? '成功'}
-            <span className="ml-3 tabular-nums">{formatTimeLocal(active.log.createdAt)}</span>
-          </LampStatus>
-        ) : (
-          <span className="flex gap-3.5 tabular-nums">
+        <span className="grid grid-cols-1">
+          {/* 换行后仍让总览占位，悬停时灯柱不会移出指针。 */}
+          <span aria-hidden={!!active} className="col-start-1 row-start-1 flex flex-wrap gap-x-3.5 gap-y-1 tabular-nums aria-hidden:invisible">
             {facts.map((fact) => (
               <span key={fact.label} title={fact.title}>{fact.label}</span>
             ))}
           </span>
-        )
+          {active && (
+            <span className="col-start-1 row-start-1">
+              <LampStatus state={active.state}>
+                {failureOf(active.log)?.short ?? '成功'}
+                <span className="ml-3 tabular-nums">{formatTimeLocal(active.log.createdAt)}</span>
+              </LampStatus>
+            </span>
+          )}
+        </span>
       }
     >
       <LampBoard

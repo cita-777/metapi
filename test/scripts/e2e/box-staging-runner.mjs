@@ -92,7 +92,7 @@ function checkResponse(response, expectSpec, billingClientId) {
       return 'chat response did not contain the expected token usage';
     }
     if (expectSpec.billingLog) {
-      const logs = Array.isArray(body?.items) ? body.items : [];
+      const logs = Array.isArray(body?.result?.data?.items) ? body.result.data.items : [];
       const entries = logs.filter((item) => item?.clientAppId === billingClientId);
       if (entries.length !== 1) return 'expected exactly one proxy log for this request';
       const entry = entries[0];
@@ -110,7 +110,7 @@ function checkResponse(response, expectSpec, billingClientId) {
       }
     }
     if (expectSpec.latestProxyLog) {
-      const logs = Array.isArray(body?.items) ? body.items : [];
+      const logs = Array.isArray(body?.result?.data?.items) ? body.result.data.items : [];
       const entries = logs.filter((item) => item?.clientAppId === billingClientId);
       if (entries.length === 0) return 'expected at least one proxy log for this request';
       const latest = entries.reduce((best, item) => ((item?.id ?? 0) > (best?.id ?? 0) ? item : best), entries[0]);
@@ -155,7 +155,7 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
         }
         const url = assertLoopbackUrl(`${base}${step.path}`, 'e2e case must use a loopback URL');
         if (billingClientId && (step.expect?.billingLog || step.expect?.latestProxyLog)) {
-          url.searchParams.set('client', `app:${billingClientId}`);
+          body = JSON.stringify({ ...step.body, clientAppId: billingClientId });
         }
         const deadline = Date.now() + billingWaitMs;
         let failure;
@@ -164,8 +164,8 @@ export async function executeCases(cases, { base, env = process.env, fetchImpl =
           const text = typeof response.text === 'function' ? await response.text() : String(response.body ?? '');
           failure = checkResponse({ status: response.status, contentType: response.headers?.get('content-type'), text }, step.expect, billingClientId);
           let rowsMissing = false;
-          if ((step.expect?.billingLog || step.expect?.latestProxyLog) && response.status === 200 && (step.method || 'GET') === 'GET') {
-            try { const payload = JSON.parse(text); rowsMissing = Array.isArray(payload.items) && !payload.items.some((row) => row.clientAppId === billingClientId); } catch { /* 格式错误直接失败。 */ }
+          if ((step.expect?.billingLog || step.expect?.latestProxyLog) && response.status === 200 && step.path === '/api/trpc/usage.page') {
+            try { const payload = JSON.parse(text)?.result?.data; rowsMissing = Array.isArray(payload?.items) && !payload.items.some((row) => row.clientAppId === billingClientId); } catch { /* 格式错误直接失败。 */ }
           }
           if (!rowsMissing || Date.now() >= deadline) break;
           await new Promise((resolve) => setTimeout(resolve, Math.min(billingPollMs, Math.max(0, deadline - Date.now()))));

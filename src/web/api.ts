@@ -9,7 +9,9 @@ import { createTRPCClient, httpLink, isTRPCClientError, type TRPCClient } from '
 import type { AppRouter } from '../server/trpc/router.js';
 import { resolveOfficialBalanceProvider } from '../shared/officialBalance.js';
 import { routeDefaultsSchema } from '../shared/routeDefaults.js';
-import type { ProxyProtocolLog } from '../shared/proxyLogMeta.js';
+import { usageLogExportMetadataSchema, type UsageLogPage } from '../shared/adminDataContract.js';
+import { createAdminDataApi } from './adminDataApi.js';
+export type { ProxyLogBillingDetails, ProxyDebugTraceDetail, ProxyDebugTraceListItem } from './adminDataApi.js';
 import { probeMessage, readProbeResult, siteProbeStream } from './domain/siteProbe.js';
 import { reconnectDelay, createTaskWatcher, TaskUnverifiedError } from './domain/taskSubscription.js';
 import { parseSseBlock } from './domain/sse.js';
@@ -17,17 +19,14 @@ import { ZOD_RESPONSE_ERROR_MESSAGE } from './domain/errorMessage.js';
 import { isRecord } from './valueHelpers.js';
 import {
   type SiteProbeDetail, keySummarySchema,
-  runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema,
-  announcementItemSchema, webdavSchema, parseContract, type RecordQuery,
+  runtimeSettingsSchema, checkinQuerySchema, webdavSchema, parseContract, type RecordQuery,
 } from './domain/operationsContracts';
-import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 export type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
 import type { ProtocolRoutingMode } from '../shared/tokenRouteContract';
 import type { z } from 'zod';
 import { batchOutcomeSchema, parseBatchResult, runIdBatches, type BatchOutcome, type BatchResult } from '../shared/batchWrite.js';
 import * as routing from '../shared/routingManagement.js';
 export type { RouteSummary, RoutingStrategy, RoutingPreset, RoutingWeights, RouteRoutingConfig, ManagedRoute, ManagedRouteChannel, RouteWritePayload, RouteDraftPreview } from '../shared/routingManagement';
-import type { ModelsMarketplaceResponse } from '../shared/modelsMarketplace';
 export type { ModelsMarketplaceResponse, MarketplaceModel, MarketplaceAccount, ModelPricingSource } from '../shared/modelsMarketplace';
 import type { OpenRouterKeyAction, OpenRouterKeyResult, OpenRouterKeyScope, ManagementAccountsResponse, ManagementToken, ManagementDownstreamKey } from '../shared/managementResources.js';
 import type { AdminHttpOperations } from '../shared/generated/adminHttp.js';
@@ -542,19 +541,6 @@ export type UpdateCenterInstalledVersion = {
   previous: boolean;
 };
 
-export type DashboardSummary = {
-  generatedAt: string;
-  totalBalance: number;
-  totalUsed: number;
-  todaySpend: number;
-  todayReward: number;
-  activeAccounts: number;
-  totalAccounts: number;
-  todayCheckin: { success: number; failed: number; total: number };
-  proxy24h: { success: number; failed: number; total: number; totalTokens: number };
-  performance: { windowSeconds: number; requestsPerMinute: number; tokensPerMinute: number };
-};
-
 export type UpdateCenterStatus = {
   currentChannel?: 'stable' | 'development' | null;
   updateAction?: 'upgrade' | 'switch' | null;
@@ -574,185 +560,6 @@ export type UpdateCenterStatus = {
   runningTask?: { id: string; status: string; logs?: Array<{ message: string }> } | null;
   lastFinishedTask?: { id: string; status: string; finishedAt?: string | null; error?: string | null } | null;
   runtime?: Record<string, unknown> | null;
-};
-
-export type ProxyLogStatusFilter = "all" | "success" | "failed";
-export type ProxyLogClientConfidence = "exact" | "heuristic" | "unknown" | null;
-export type ProxyLogUsageSource = "upstream" | "self-log" | "unknown" | null;
-
-export type ProxyLogBillingDetails = {
-  quotaType: number;
-  usage: {
-    promptTokens: number;
-    completionTokens: number;
-    totalTokens: number;
-    cacheReadTokens: number;
-    cacheCreationTokens: number;
-    billablePromptTokens: number;
-    promptTokensIncludeCache: boolean | null;
-  };
-  pricing: {
-    modelRatio: number;
-    completionRatio: number;
-    cacheRatio: number;
-    cacheCreationRatio: number;
-    groupRatio: number;
-    minPromptTokens?: number;
-    directPrices?: {
-      outputPerMillion: number;
-      cacheReadPerMillion?: number;
-      cacheCreationPerMillion?: number;
-    };
-  };
-  breakdown: {
-    inputPerMillion: number;
-    outputPerMillion: number;
-    cacheReadPerMillion: number;
-    cacheCreationPerMillion: number;
-    inputCost: number;
-    outputCost: number;
-    cacheReadCost: number;
-    cacheCreationCost: number;
-    totalCost: number;
-  };
-} | null;
-
-export type ProxyLogListItem = {
-  protocol?: ProxyProtocolLog;
-  id: number;
-  createdAt: string;
-  modelRequested: string;
-  modelActual: string;
-  status: string;
-  latencyMs: number;
-  isStream?: boolean | null;
-  firstByteLatencyMs?: number | null;
-  totalTokens: number | null;
-  retryCount: number;
-  accountId?: number | null;
-  siteId?: number | null;
-  username?: string | null;
-  siteName?: string | null;
-  siteUrl?: string | null;
-  errorMessage?: string | null;
-  downstreamKeyId?: number | null;
-  downstreamKeyName?: string | null;
-  downstreamKeyGroupName?: string | null;
-  downstreamKeyTags?: string[];
-  clientFamily?: string | null;
-  clientAppId?: string | null;
-  clientAppName?: string | null;
-  clientConfidence?: ProxyLogClientConfidence;
-  usageSource?: ProxyLogUsageSource;
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  estimatedCost?: number | null;
-};
-
-export type ProxyLogDetail = ProxyLogListItem & {
-  routeId?: number | null;
-  channelId?: number | null;
-  httpStatus?: number | null;
-  billingDetails?: ProxyLogBillingDetails;
-};
-
-export type ProxyLogsSummary = {
-  totalCount: number;
-  successCount: number;
-  failedCount: number;
-  totalCost: number;
-  totalTokensAll: number;
-};
-
-export type ProxyLogsQuery = {
-  limit?: number;
-  offset?: number;
-  status?: ProxyLogStatusFilter;
-  search?: string;
-  client?: string;
-  siteId?: number;
-  from?: string;
-  to?: string;
-};
-
-export type ProxyLogClientOption = {
-  value: string;
-  label: string;
-};
-
-export type ProxyLogsResponse = {
-  items: ProxyLogListItem[];
-  total: number;
-  page: number;
-  pageSize: number;
-  clientOptions: ProxyLogClientOption[];
-  summary: ProxyLogsSummary;
-};
-
-export type ProxyDebugTraceListItem = {
-  id: number;
-  createdAt: string;
-  downstreamPath: string;
-  clientKind?: string | null;
-  sessionId?: string | null;
-  requestedModel?: string | null;
-  selectedChannelId?: number | null;
-  finalStatus?: string | null;
-  finalHttpStatus?: number | null;
-  finalUpstreamPath?: string | null;
-};
-
-export type ProxyDebugTraceDetail = {
-  trace: {
-    id: number;
-    createdAt?: string | null;
-    updatedAt?: string | null;
-    downstreamPath?: string | null;
-    clientKind?: string | null;
-    sessionId?: string | null;
-    traceHint?: string | null;
-    requestedModel?: string | null;
-    stickySessionKey?: string | null;
-    stickyHitChannelId?: number | null;
-    selectedChannelId?: number | null;
-    selectedRouteId?: number | null;
-    selectedAccountId?: number | null;
-    selectedSiteId?: number | null;
-    selectedSitePlatform?: string | null;
-    endpointCandidatesJson?: string | null;
-    endpointRuntimeStateJson?: string | null;
-    decisionSummaryJson?: string | null;
-    requestHeadersJson?: string | null;
-    requestBodyJson?: string | null;
-    finalStatus?: string | null;
-    finalHttpStatus?: number | null;
-    finalUpstreamPath?: string | null;
-    finalResponseHeadersJson?: string | null;
-    finalResponseBodyJson?: string | null;
-  };
-  attempts: Array<{
-    id: number;
-    attemptIndex: number;
-    endpoint: string;
-    requestPath: string;
-    targetUrl: string;
-    runtimeExecutor?: string | null;
-    requestHeadersJson?: string | null;
-    requestBodyJson?: string | null;
-    responseStatus?: number | null;
-    responseHeadersJson?: string | null;
-    responseBodyJson?: string | null;
-    rawErrorText?: string | null;
-    recoverApplied?: boolean | null;
-    downgradeDecision?: boolean | null;
-    downgradeReason?: string | null;
-    memoryWriteJson?: string | null;
-    createdAt?: string | null;
-  }>;
-};
-
-export type ProxyDebugTracesResponse = {
-  items: ProxyDebugTraceListItem[];
 };
 
 export type OAuthProvidersResponse = AdminResponse<'listOAuthProviders'>;
@@ -887,7 +694,32 @@ export async function readSiteAccounts(refresh: boolean, options: ApiRequestOpti
   return page;
 }
 
+// 导出与普通 tRPC 请求共用鉴权和取消。传输层直接交付文件，响应头必须与当前页快照相符。
+function exportInsightLogs(page: Pick<UsageLogPage, 'snapshot' | 'total'>, options: ApiRequestOptions = {}) {
+  const input: Parameters<TRPCClient<AppRouter>['usage']['export']['mutate']>[0] = page.snapshot;
+  return withApiResponse('/api/trpc/usage.export', {
+    ...options, method: 'POST', body: JSON.stringify(input),
+  }, async response => {
+    if (!response.ok) throw await responseError(response);
+    const header = (name: string) => response.headers.get('x-export-' + name);
+    const numeric = (name: string) => Number(header(name) || Number.NaN);
+    const metadata = parseContract(usageLogExportMetadataSchema, {
+      count: numeric('count'), limit: numeric('limit'), maxId: numeric('maximum-id'),
+      from: header('from'), to: header('to'), timezone: header('timezone'), currency: header('currency'),
+    }, ZOD_RESPONSE_ERROR_MESSAGE);
+    if (!response.headers.get('content-type')?.startsWith('text/csv') ||
+      metadata.maxId !== input.maxId || metadata.count !== page.total ||
+      metadata.timezone !== input.timezone || metadata.to !== input.to ||
+      (input.from && metadata.from !== input.from)) throw new Error(ZOD_RESPONSE_ERROR_MESSAGE);
+    return { ...metadata, blob: await response.blob() };
+  });
+}
+
+const dataApi = createAdminDataApi(requestRpc);
+
 export const api = {
+  ...dataApi,
+  exportInsightLogs,
   // Sites
   listSites: (options: ApiRequestOptions = {}) => adminRequest('listSites', { query: {} }, options),
   getSite: (id: number, options: ApiRequestOptions = {}) => adminRequest('getSite', { params: { id } }, options),
@@ -1165,175 +997,13 @@ export const api = {
       parseBatchResult(ids, await routeRpc(routing.retrySyncSchema, options, rpc => rpc.retrySync.mutate({ ids }), invalidReceipt)),
   },
 
-  // Stats
-  getDashboard: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/stats/dashboard", requestOptions),
-  getDashboardSnapshot: (
-    options?: { refresh?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<DashboardSummary>(
-      `/api/stats/dashboard${buildQueryString({
-        view: "summary",
-        ...(options?.refresh ? { refresh: 1 } : {}),
-      })}`,
-      requestOptions,
-    ),
-  getDashboardInsights: (
-    options?: { refresh?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/stats/dashboard${buildQueryString({
-        view: "insights",
-        ...(options?.refresh ? { refresh: 1 } : {}),
-      })}`,
-      requestOptions,
-    ),
-  getDashboardResourceSummary: (scope: 'all' | 'account' | 'oauth', requestOptions: ApiRequestOptions = {}) => request<import('../shared/routingInsights').DashboardResourceSummary>(`/api/stats/dashboard-resources?scope=${scope}`, requestOptions),
-  getResourceCounts: (requestOptions: ApiRequestOptions = {}) => request<import('../shared/routingInsights').ResourceCounts>('/api/stats/resource-counts', requestOptions),
-  getRoutingInsights: (scope: 'all' | 'account' | 'oauth', requestOptions: ApiRequestOptions = {}) => request<DashboardInsightResponse>(`/api/stats/routing-insights?scope=${scope}`, requestOptions),
-  getInsightLogs: (query: InsightLogQuery, requestOptions: ApiRequestOptions = {}) => {
-    const params = new URLSearchParams({ summaryScope: 'filtered' });
-    for (const [key, value] of Object.entries(query)) { if (value !== undefined) params.set(key, typeof value === 'boolean' ? value ? '1' : '0' : String(value)); }
-    return request<InsightLogsResponse>(`/api/stats/proxy-logs?${params}`, requestOptions);
-  },
-  getInsightLogDetail: (id: number, requestOptions: ApiRequestOptions = {}) => request<InsightLog>(`/api/stats/proxy-logs/${id}?view=insights`, requestOptions),
-  exportInsightLogs: (query: InsightLogQuery, requestOptions: ApiRequestOptions = {}) => {
-    const params = buildQueryString(query);
-    return withApiResponse(`/api/stats/proxy-logs/export${params}`, requestOptions, async (response) => {
-      if (!response.ok) throw await responseError(response);
-      return { blob: await response.blob(), count: Number(response.headers.get('x-export-count')), from: response.headers.get('x-export-from'), to: response.headers.get('x-export-to'), timezone: response.headers.get('x-export-timezone') };
-    });
-  },
-  getProxyLogs: (
-    params?: ProxyLogsQuery,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/stats/proxy-logs${buildQueryString(params)}`,
-      requestOptions,
-    ) as Promise<ProxyLogsResponse>,
-  getProxyLogsQuery: (
-    params?: ProxyLogsQuery,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/stats/proxy-logs${buildQueryString({
-        ...params,
-        view: "query",
-      })}`,
-      requestOptions,
-    ) as Promise<{
-      items: ProxyLogsResponse["items"];
-      total: number;
-      page: number;
-      pageSize: number;
-    }>,
-  getProxyLogsMeta: (
-    params?: Omit<ProxyLogsQuery, "limit" | "offset"> & {
-      refresh?: number | boolean;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) => {
-    const refresh =
-      params?.refresh === true
-        ? 1
-        : typeof params?.refresh === "number"
-          ? params.refresh
-          : undefined;
-    const queryParams = {
-      ...params,
-      view: "meta",
-      ...(refresh !== undefined ? { refresh } : {}),
-    } as Record<string, string | number | boolean | null | undefined>;
-    if (refresh === undefined) delete queryParams.refresh;
-    return request(
-      `/api/stats/proxy-logs${buildQueryString(queryParams)}`,
-      requestOptions,
-    ) as Promise<{
-      clientOptions: ProxyLogsResponse["clientOptions"];
-      summary: ProxyLogsResponse["summary"];
-      sites: Array<{ id: number; name: string; status?: string | null }>;
-    }>;
-  },
-  getProxyLogDetail: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(
-      `/api/stats/proxy-logs/${id}`,
-      requestOptions,
-    ) as Promise<ProxyLogDetail>,
-  getProxyDebugTraces: (
-    params?: { limit?: number },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/stats/proxy-debug/traces${buildQueryString(params)}`,
-      requestOptions,
-    ) as Promise<ProxyDebugTracesResponse>,
-  getProxyDebugTraceDetail: (
-    id: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/stats/proxy-debug/traces/${id}`,
-      requestOptions,
-    ) as Promise<ProxyDebugTraceDetail>,
-  checkModels: (accountId: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/models/check/${accountId}`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  getSiteDistribution: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/stats/site-distribution", requestOptions),
-  getSiteTrend: (days = 7, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/stats/site-trend?days=${days}`, requestOptions),
-  getSiteSnapshot: async (
-    days = 7,
-    options?: { refresh?: boolean },
-    requestOptions: ApiRequestOptions = {},
-  ) => {
-    const query = buildQueryString({
-      days,
-      ...(options?.refresh ? { refresh: 1 } : {}),
-    });
-    const [distribution, trend, sites] = await Promise.all([
-      request<{ distribution: any[] }>(
-        `/api/stats/site-distribution${query}`,
-        requestOptions,
-      ),
-      request<{ trend: any[] }>(
-        `/api/stats/site-trend${query}`,
-        requestOptions,
-      ),
-      adminRequest('listSites', { query: {} }, requestOptions),
+  getSiteSnapshot: async (days = 7, options?: { refresh?: boolean }, requestOptions: ApiRequestOptions = {}) => {
+    const [statistics, sites] = await Promise.all([
+      dataApi.getSiteTrend(days, requestOptions, options?.refresh),
+      api.listSites(requestOptions),
     ]);
-    return {
-      generatedAt: new Date().toISOString(),
-      distribution: Array.isArray(distribution?.distribution)
-        ? distribution.distribution
-        : [],
-      trend: Array.isArray(trend?.trend) ? trend.trend : [],
-      sites,
-    };
+    return { generatedAt: new Date().toISOString(), ...statistics, sites };
   },
-  getModelBySite: (
-    siteId?: number,
-    days = 7,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/stats/model-by-site?${siteId ? `siteId=${siteId}&` : ""}days=${days}`,
-      requestOptions,
-    ),
-
-  // Search
-  search: (query: string, requestOptions: ApiRequestOptions = {}) =>
-    request("/api/search", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify({ query, limit: 20 }),
-    }),
-
   // OAuth
   listOAuthProviders: (options: ApiRequestOptions = {}) => adminRequest('listOAuthProviders', { query: {} }, options),
   startOAuthSession: (provider: string, body: AdminHttpOperations['startOAuthSession']['input']['body'], options: ApiRequestOptions = {}) =>
@@ -1401,11 +1071,6 @@ export const api = {
       options,
     ), ZOD_RESPONSE_ERROR_MESSAGE),
   triggerCheckinBatch: (accountIds: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/checkin/trigger', { ...options, method: 'POST', body: JSON.stringify({ accountIds }) }),
-  getEventsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(eventsQuerySchema, await request<unknown>(`/api/events${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
-  getAnnouncementDetail: async (id: number, options: ApiRequestOptions = {}) => parseContract(announcementItemSchema, await request<unknown>(`/api/site-announcements/${id}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
-  getAnnouncementsQuery: async (query: RecordQuery, options: ApiRequestOptions = {}) => parseContract(announcementsQuerySchema, await request<unknown>(`/api/site-announcements${buildQueryString({ ...query, view: 'query' })}`, options), ZOD_RESPONSE_ERROR_MESSAGE),
-  markEventsRead: (ids: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/events/read-batch', { ...options, method: 'POST', body: JSON.stringify({ ids }) }),
-  markAnnouncementsRead: (ids: number[], options: ApiRequestOptions = {}) => request<unknown>('/api/site-announcements/read-batch', { ...options, method: 'POST', body: JSON.stringify({ ids }) }),
   getWorkspaceInfo: (options: ApiRequestOptions = {}) => request<{ workspaceName: string }>('/api/settings/workspace', options),
   getOperationsSettings: async (options: ApiRequestOptions = {}) => parseContract(runtimeSettingsSchema, await request<unknown>('/api/settings/runtime', options), ZOD_RESPONSE_ERROR_MESSAGE),
   updateOperationsSettings: (data: RuntimeSettingsPayload, options: ApiRequestOptions = {}) =>
@@ -1418,49 +1083,6 @@ export const api = {
   applyRuntimeSettings: (options: ApiRequestOptions = {}) => request<unknown>('/api/settings/runtime/apply', { ...options, method: 'POST' }),
   getOperationsWebdav: async (options: ApiRequestOptions = {}) => parseContract(webdavSchema, await request<unknown>('/api/settings/backup/webdav', options), ZOD_RESPONSE_ERROR_MESSAGE),
 
-  // Events
-  getEvents: (params?: string, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/events${params ? "?" + params : ""}`, requestOptions),
-  getEventCount: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/events/count", requestOptions),
-  markEventRead: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/events/${id}/read`, { ...requestOptions, method: "POST" }),
-  markAllEventsRead: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/events/read-all", { ...requestOptions, method: "POST" }),
-  clearEvents: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/events", { ...requestOptions, method: "DELETE" }),
-  getSiteAnnouncements: (
-    params?: string,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(
-      `/api/site-announcements${params ? "?" + params : ""}`,
-      requestOptions,
-    ),
-  markSiteAnnouncementRead: (
-    id: number,
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request(`/api/site-announcements/${id}/read`, {
-      ...requestOptions,
-      method: "POST",
-    }),
-  markAllSiteAnnouncementsRead: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/site-announcements/read-all", {
-      ...requestOptions,
-      method: "POST",
-    }),
-  clearSiteAnnouncements: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/site-announcements", { ...requestOptions, method: "DELETE" }),
-  syncSiteAnnouncements: (
-    payload?: { siteId?: number },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/site-announcements/sync", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(payload || {}),
-    }),
   watchTask,
 
   // Auth management
@@ -1774,29 +1396,6 @@ export const api = {
     }),
   initMonitorSession: (requestOptions: ApiRequestOptions = {}) =>
     request<{ success: boolean; expiresAt: string }>("/api/monitor/session", { ...requestOptions, method: "POST" }),
-
-  // Models marketplace
-  getModelsMarketplace: (
-    options?: {
-      refresh?: boolean;
-      includePricing?: boolean;
-      scope?: 'connected' | 'known';
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) => {
-    const params = new URLSearchParams();
-    if (options?.refresh) params.set("refresh", "1");
-    if (options?.includePricing) params.set("includePricing", "1");
-    if (options?.scope) params.set("scope", options.scope);
-    const query = params.toString();
-    return request<ModelsMarketplaceResponse>(`/api/models/marketplace${query ? `?${query}` : ""}`, {
-      ...requestOptions,
-      timeoutMs:
-        requestOptions.timeoutMs ?? (options?.refresh ? 45_000 : 15_000),
-    });
-  },
-  getModelTokenCandidates: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/models/token-candidates", requestOptions),
 
   // Simple chat test from admin panel
   startTestChatJob: (

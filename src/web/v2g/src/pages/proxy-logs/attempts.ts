@@ -1,5 +1,5 @@
 import { useDomainResource } from '@/app/domainResources';
-import { api, type InsightLog } from '../../../../api';
+import { api, type InsightLog, type InsightLogsResponse } from '../../../../api';
 import { parseServerUtcDateTime } from '../../../../domain/displayFormat';
 import { parseProxyLogMetadata } from '../../../../../shared/proxyLogMeta.js';
 
@@ -98,8 +98,9 @@ export function candidateWindow(trip: readonly InsightLog[]) {
 async function nearby(log: InsightLog, from: number, to: number, signal: AbortSignal): Promise<InsightLog[] | null> {
   const found: InsightLog[] = [];
   let expected: number | undefined;
+  let snapshot: InsightLogsResponse['snapshot'] | undefined;
   for (let offset = 0; offset < LIMIT; offset += PAGE) {
-    const { items, total } = await api.getInsightLogs(
+    const page: InsightLogsResponse = await api.getInsightLogs(
       {
         limit: PAGE,
         offset,
@@ -108,9 +109,12 @@ async function nearby(log: InsightLog, from: number, to: number, signal: AbortSi
         clientFamily: log.clientFamily ?? undefined,
         from: new Date(from).toISOString(),
         to: new Date(to).toISOString(),
+        ...snapshot,
       },
       { signal },
     );
+    const { items, total } = page;
+    snapshot ??= page.snapshot;
     expected ??= total;
     if (total > LIMIT || total !== expected) return null;
     found.push(...items);

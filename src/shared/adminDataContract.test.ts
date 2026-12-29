@@ -3,8 +3,20 @@ import {
   announcementQuerySchema, eventQuerySchema, globalSearchQuerySchema, recordIdsSchema,
   usageLogExportSchema, usageLogQuerySchema, usageLogSummarySchema,
 } from './adminDataContract.js';
+import { siteStatsSchema } from './adminOverviewContract.js';
 
 describe('管理端数据查询契约', () => {
+  it('站点趋势只接受按名称索引的统计，特殊名称也要校验金额和次数', () => {
+    const accepts = (sites: unknown) => siteStatsSchema.safeParse({
+      distribution: [], trend: [{ date: '2026-11-01', sites }],
+    }).success;
+    const row = { spend: 0.25, calls: 1 };
+    for (const invalid of [null, [], [['站点', row]], '站点', new Map()]) expect(accepts(invalid)).toBe(false);
+    for (const change of [{ spend: '1' }, { spend: Infinity }, { calls: -1 }, { calls: 0.5 }, { calls: '1' }]) {
+      expect(accepts({ ['__proto__']: { ...row, ...change } })).toBe(false);
+    }
+  });
+
   it('接受带时差的绝对时间和 IANA 时区，按实际时刻比较上下界', () => {
     const range = { from: '2026-11-01T01:30:00-07:00', to: '2026-11-01T01:30:00-08:00' };
     for (const timezone of ['America/Los_Angeles', 'Asia/Shanghai', '+05:45', '-03:30', 'UTC']) {

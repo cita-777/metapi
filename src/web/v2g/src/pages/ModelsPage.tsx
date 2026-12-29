@@ -160,8 +160,8 @@ export function ModelsPage() {
   const refreshCatalog = () =>
     maintenance.run(
       async (options, say, wait) => {
-        const { meta } = await api.getModelsMarketplace({ refresh: true, scope: 'known' }, options);
-        return readModels(meta.refreshJobId, options, say, wait);
+        const { taskId } = await api.refreshModels(options);
+        return readModels(taskId, options, say, wait);
       },
       ['models', 'routes', 'accounts', 'tokens'],
       '模型已更新',

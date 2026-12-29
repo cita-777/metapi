@@ -1,6 +1,6 @@
-import { readAccounts } from '../../../../api';
+import { getAuthSession } from '../../../../authSession';
 import { useEffect, useMemo, useReducer, useState } from 'react';
-import { api } from '../../../../api';
+import { api, readAccounts } from '../../../../api';
 import { useDomainResource } from '@/app/domainResources';
 import type { ManagementAccount } from '../management/resourceQueries';
 import { useConnectionSwitches } from '../management/useConnectionSwitches';
@@ -13,6 +13,7 @@ const NO_ACCOUNTS: ManagementAccount[] = [];
 
 /** `view` 是正在看的渠道和列表，换了以后刚拨过的连接才重新归位。 */
 export function useDashboardResources(scope: DashboardChannelScope, view: string) {
+  const { generation } = getAuthSession();
   const resource = useDomainResource(
     ['usage', 'accounts', 'sites', 'models', 'routes', 'tokens', 'oauth'],
     async (signal) => {
@@ -27,14 +28,14 @@ export function useDashboardResources(scope: DashboardChannelScope, view: string
         api.listSites({ signal }),
         api.getDashboardResourceSummary(scope, { signal }),
       ]);
-      return { scope, insights, accounts: accounts.accounts, sites, summary, loadedAt };
+      return { generation, scope, insights, accounts: accounts.accounts, sites, summary, loadedAt };
     },
     { resourceKey: scope, pollIntervalMs: POLL_INTERVAL_MS },
   );
   // 换渠道时先留着上一个渠道的内容，读到新的再换，页面不会整个消失；没有读到就不留。
   const [held, setHeld] = useState(resource.data);
   if (resource.data ? resource.data !== held : resource.error && held) setHeld(resource.data);
-  const read = resource.data ?? (resource.error ? null : held);
+  const read = resource.data ?? (!resource.error && held?.generation === generation ? held : null);
   // 重新读取时 error 会先清空，所以记住刷新失败时留下的是哪份数据，换成新数据才算恢复。
   const [failedData, setFailedData] = useState<typeof read>(null);
   if (resource.error && resource.data !== failedData) setFailedData(resource.data);

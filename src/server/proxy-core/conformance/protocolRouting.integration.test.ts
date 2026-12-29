@@ -20,9 +20,8 @@ const bodies: string[] = [];
 const upstreamTesterHeaders: string[] = [];
 beforeAll(async () => {
   const { settingsRoutes } = await import('../../routes/api/settings.js');
-  const { statsRoutes } = await import('../../routes/api/stats.js');
   const { registerAdminRpc } = await import('../../trpc/index.js');
-  const admin = await createRouteApp(settingsRoutes, statsRoutes, registerAdminRpc);
+  const admin = await createRouteApp(settingsRoutes, registerAdminRpc);
   adminUrl = await admin.listen({ host: '127.0.0.1', port: 0 });
   upstream = await startMockUpstream({
     onJsonBody(text: string, headers: IncomingHttpHeaders) {
@@ -155,9 +154,9 @@ it('复用路由缓存时解释和模拟跟随策略，通用快照与协议能�
   const channels = await db.select().from(schema.routeChannels).all();
   await db.insert(schema.modelAvailability).values({ accountId: channels[0].accountId, modelName: model, available: true }).run();
   const readCounts = async () => {
-    const response = await fetch(adminUrl + '/api/models/marketplace?scope=known');
+    const response = await fetch(adminUrl + '/api/trpc/catalog.models?input=%7B%7D');
     expect(response.status).toBe(200);
-    const { models } = await response.json();
+    const { models } = (await response.json()).result.data;
     return models.find((row: { name: string }) => row.name === model).protocolCounts;
   };
   const draft = {

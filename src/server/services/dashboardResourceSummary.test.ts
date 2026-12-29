@@ -18,7 +18,6 @@ beforeAll(async () => {
   routing = await import('./tokenRouter.js');
   app = Fastify();
   await app.register((await import('../trpc/index.js')).registerAdminRpc);
-  await app.register((await import('../routes/api/stats.js')).statsRoutes);
 });
 beforeEach(async () => {
   for (const table of [schema.proxyLogs, schema.siteDayUsage, schema.insightDayUsage, schema.downstreamApiKeys, schema.routeGroupSources, schema.routeChannels, schema.tokenRoutes, schema.tokenModelAvailability, schema.modelAvailability, schema.accountTokens, schema.accounts, schema.sites]) await db.delete(table).run();
@@ -46,10 +45,11 @@ it('counts exactly the connected marketplace without shipping catalogs or scanni
     { tokenId: tokens[1]!.id, modelName: 'missing-token', available: true },
   ]).run();
   await db.insert(schema.tokenRoutes).values({ modelPattern: 'disabled-route', enabled: false }).run();
-  const response = await app.inject({ method: 'GET', url: '/api/stats/resource-counts' });
-  const marketplace = await app.inject({ method: 'GET', url: '/api/models/marketplace' });
-  expect(response.json()).toEqual({ sites: 1, models: 3, routes: 1 });
-  expect(response.json().models).toBe(marketplace.json().models.length);
+  const response = await app.inject({ method: 'GET', url: '/api/trpc/dashboard.counts' });
+  const marketplace = await app.inject({ method: 'GET', url: '/api/trpc/catalog.models?input=%7B%7D' });
+  expect(response.json().result.data).toEqual({ sites: 1, models: 3, routes: 1 });
+  // 目录也展示已停用、令牌缺失和不可用的模型。轻量计数仍只包括已连接模型。
+  expect(marketplace.json().result.data.models).toHaveLength(6);
   expect(response.body.length).toBeLessThan(100);
 });
 
@@ -89,7 +89,7 @@ it('keeps route availability and model/site counts equivalent across all/account
     expect(summary.totalModels).toBe(scope === 'all' ? 2 : 1);
     expect(summary.siteModelCounts[String(site.id)]).toBe(scope === 'all' ? 2 : 1);
   }
-  expect((await app.inject({ method: 'GET', url: '/api/stats/dashboard-resources?scope=invalid' })).statusCode).toBe(400);
+  expect((await app.inject({ method: 'GET', url: '/api/trpc/dashboard.resources?input=%7B%22scope%22%3A%22invalid%22%7D' })).statusCode).toBe(400);
 });
 
 it('日志、站点历史统计、每日用量或密钥用量任一有记录，就算调用过', async () => {

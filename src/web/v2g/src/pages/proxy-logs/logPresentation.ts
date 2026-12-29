@@ -1,6 +1,5 @@
 import type { LampState } from '@/components/shared/Lamps';
-import type { InsightLog, ProxyLogBillingDetails } from '../../../../api';
-import { isRecord } from '../../../../valueHelpers';
+import type { InsightLog } from '../../../../api';
 
 /** 灯色：红=失败，琥珀=这条通道失败、已换其他通道，暗=客户端自己断开。 */
 export function logLamp(log: InsightLog): LampState {
@@ -48,9 +47,7 @@ export function latencyLevel(ms: number | null): number {
 export const deletedKeyLabel = (id: number) => `已删除的密钥 #${id}`;
 
 /** 计费明细。早期的日志没有。 */
-export function billingOf(log: InsightLog): ProxyLogBillingDetails {
-  const value = log.billingDetails;
-  return isRecord(value) && isRecord(value.usage) && isRecord(value.pricing) && isRecord(value.breakdown)
-    ? (value as unknown as ProxyLogBillingDetails)
-    : null;
+export function billingOf(log: InsightLog) {
+  const { usage, pricing, breakdown } = log.billingDetails ?? {};
+  return usage && pricing && breakdown ? { usage, pricing, breakdown } : null;
 }

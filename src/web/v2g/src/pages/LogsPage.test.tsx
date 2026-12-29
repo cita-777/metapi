@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { parseProxyLogMetadata } from '../../../../shared/proxyLogMeta.js';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { Route, Routes } from 'react-router-dom';
+import { Link, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { invalidateDomains } from '@/app/domainResources';
+import { toast } from '@/components/ui/toast';
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { settings } from '@/demo/fixtures/settings';
-import { renderPage, reply, server, setupPageTests } from '@/testing/page';
+import { chooseOption, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { account, downstreamKey, site } from '@/testing/records';
-import type { InsightLog, InsightLogsResponse } from '../../../api';
+import { api, type InsightLog, type InsightLogsResponse } from '../../../api';
 import { persistAuthSession } from '../../../authSession';
 import { deferred } from '../../../test-utils/deferred';
 import LogsPage from './LogsPage';
@@ -16,7 +18,7 @@ import { Streak } from './proxy-logs/Streak';
 
 setupPageTests();
 
-const LIST = 'GET /api/stats/proxy-logs';
+const LIST = 'POST /api/trpc/usage.page';
 
 function log(value: Partial<InsightLog> = {}): InsightLog {
   return {
@@ -52,46 +54,38 @@ function log(value: Partial<InsightLog> = {}): InsightLog {
 }
 
 function page(items: InsightLog[], summary: Partial<InsightLogsResponse['summary']> = {}): InsightLogsResponse {
-  return {
-    items,
-    total: summary.totalCount ?? items.length,
-    generatedAt: '2026-01-02T03:04:05.000Z',
-    export: { limit: 50, returned: items.length, complete: true },
-    summary: {
-      totalCount: items.length,
-      successCount: items.length,
-      failedCount: 0,
-      retriedCount: 0,
-      clientAbortCount: 0,
-      totalTokens: 0,
-      tokenSamples: 0,
-      estimatedCost: 0,
-      costSamples: 0,
-      averageLatencyMs: null,
-      latencySamples: 0,
-      unknownAccessCount: 0,
-      ...summary,
-    },
-  };
+  const result = listUsageLogs(items, { limit: 100 }, Date.parse('2026-12-30T00:00:00Z'));
+  const total = summary.totalCount ?? items.length;
+  const unknownTokenCount = total - result.summary.tokenSamples;
+  const unknownCostCount = total - result.summary.costSamples;
+  const { successCount, failedCount, retriedCount, clientAbortCount } = { ...result.statusCounts, ...summary };
+  return { ...result, items, total, statusCounts: { successCount, failedCount, retriedCount, clientAbortCount }, summary: {
+    ...result.summary, unknownTokenCount, unknownCostCount,
+    totalTokens: unknownTokenCount ? null : result.summary.knownTokens,
+    estimatedCost: unknownCostCount ? null : result.summary.knownCostUsd, ...summary,
+  } };
 }
 
 function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => InsightLogsResponse | Promise<InsightLogsResponse | Response>)) {
   server.on({
-    [LIST]: ({ query }: { query: URLSearchParams }) =>
-      query.get('view') === 'meta'
-        ? { clientOptions: [{ value: 'app:editor', label: '应用 · 编辑器' }, { value: 'family:codex', label: '协议 · Codex' }, { value: 'family:claude_code', label: '协议 · Claude Code' }], sites: [] }
-        : typeof respond === 'function' ? respond(query) : respond,
+    [LIST]: async ({ query, body }: { query: URLSearchParams; body: { limit: number; offset: number } }) => {
+      const result = typeof respond === 'function' ? await respond(query) : respond;
+      if (result instanceof Response) return result;
+      const { limit, offset, ...filter } = body;
+      return { ...result, limit, offset, snapshot: { ...result.snapshot, ...filter } };
+    },
+    'GET /api/trpc/usage.clients': [{ key: 'codex', label: 'Codex' }, { key: 'claude_code', label: 'Claude Code' }],
     'GET /api/accounts': { generatedAt: '2026-01-01T00:00:00Z', accounts: [account({ id: 1, displayName: '主账号' }), account({ id: 2, displayName: '备用' })] },
     'GET /api/sites': [site({ id: 1, name: '甲站' }), site({ id: 2, name: '旧站', accountCount: 0 })],
     'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 1, name: '命令行' })] },
     'GET /api/settings/runtime': settings,
-    'GET /api/stats/proxy-debug/traces': { items: [], total: 0 },
+    'GET /api/trpc/usage.traces': { items: [], total: 0 },
   });
 }
 
 /** 最近一次读取日志列表的条件，不含读取筛选项的请求。 */
 const lastQuery = () =>
-  Object.fromEntries(server.requests(LIST).filter((request) => request.query.get('view') !== 'meta').at(-1)!.query);
+  Object.fromEntries(server.requests(LIST).at(-1)!.query);
 const list = () => screen.findByRole('list');
 const filterGroup = (name: string) => screen.findByRole('group', { name });
 
@@ -222,9 +216,99 @@ describe('使用日志', () => {
     renderPage(<LogsPage />);
     await list();
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
-    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '6', to: page(many).snapshot.to }));
     fireEvent.click(screen.getByRole('button', { name: /^失败/ }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ status: 'failed', offset: '0' }));
+    expect(lastQuery()).not.toHaveProperty('maxId');
+  });
+
+  it.each(['未完成', '失败'])('第二页请求%s时返回第一页，列表、计数和导出仍沿用原快照', async (state) => {
+    const pending = deferred<InsightLogsResponse | Response>();
+    const first = page([log({ id: 51, modelRequested: 'first-model' })], { totalCount: 51, successCount: 51 });
+    let latest = first;
+    serve(query => {
+      if (query.get('offset') === '50') return pending.promise;
+      return query.has('maxId') ? first : latest;
+    });
+    serveExport(first.total);
+    renderPage(<><Link to="/logs">日志首页</Link><LogsPage /></>, { path: '/logs' });
+    await list();
+    await chooseOption('自动刷新', '不自动刷新');
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    const snapshot = { maxId: '51', to: first.snapshot.to };
+    await waitFor(() => expect(lastQuery()).toMatchObject({ ...snapshot, offset: '50' }));
+    latest = page([log({ id: 52, modelRequested: 'new-model' })], { totalCount: 52, successCount: 52 });
+    if (state === '失败') {
+      await act(async () => pending.resolve(reply(503)));
+      await screen.findByRole('alert');
+      // 读取失败时列表和分页栏都收起，从导航回到日志首页。
+      fireEvent.click(screen.getByRole('link', { name: '日志首页' }));
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+    }
+    const download = await screen.findByRole('button', { name: '导出当前结果' });
+    expect(lastQuery()).toMatchObject({ ...snapshot, offset: '0' });
+    if (state === '未完成') {
+      await act(async () => pending.resolve(page([log({ modelRequested: 'late-model' })])));
+    }
+    expect(screen.getByRole('listitem').textContent).toContain('first-model');
+    expect(screen.getByRole('button', { name: /^成功/ }).textContent).toContain('51');
+    fireEvent.click(download);
+    expect(await screen.findByText('已导出 51 条日志')).toBeTruthy();
+    expect(server.requests('POST /api/trpc/usage.export')[0]!.body).toMatchObject({ maxId: 51, to: first.snapshot.to });
+    expect(server.requests(LIST)).toHaveLength(3);
+
+    act(() => invalidateDomains(['usage']));
+    expect(await screen.findByText('new-model')).toBeTruthy();
+    expect(lastQuery()).not.toHaveProperty('to');
+    expect(lastQuery()).not.toHaveProperty('maxId');
+  });
+
+  it.each(['重试', '主动刷新', '自动刷新'])('翻页失败后%s也失败，再点重试沿用对应的查询范围，列表和导出一致', async (action) => {
+    vi.useFakeTimers();
+    // 期间多了一条日志，重新取数会把原第一页末尾的记录挤到第二页。
+    const records = Array.from({ length: 52 }, (_, i) => log({ id: 152 - i, modelRequested: `model-${152 - i}` }));
+    const now = Date.parse('2026-12-30T00:00:00Z');
+    const first = listUsageLogs(records.slice(1), { limit: 50 }, now);
+    const expected = action === '重试' ? first : listUsageLogs(records, { limit: 50 }, now + 1000);
+    let failures = 2;
+    serve(async query => {
+      const offset = Number(query.get('offset'));
+      if (!offset && !query.has('maxId')) return first;
+      if (offset && failures-- > 0) return reply(503);
+      return listUsageLogs(records, {
+        limit: 50, offset, maxId: Number(query.get('maxId')) || undefined, to: query.get('to') ?? undefined,
+      }, now + 1000);
+    });
+    serveExport(expected.total);
+    await act(async () => { renderPage(<LogsPage />); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '下一页' })); });
+    expect(lastQuery()).toMatchObject({ offset: '50', maxId: '151', to: first.snapshot.to });
+    const retry = () => fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '重试' }));
+    await act(async () => {
+      if (action === '重试') retry();
+      else if (action === '主动刷新') invalidateDomains(['usage']);
+      else await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await act(async () => { retry(); });
+    const requests = server.requests(LIST);
+    expect(requests).toHaveLength(4);
+    for (const { body } of requests.slice(2)) {
+      expect(body).toMatchObject({ limit: 50, offset: 50 });
+      if (action === '重试') expect(body).toEqual(requests[1]!.body);
+      else {
+        expect(body).not.toHaveProperty('maxId');
+        expect(body).not.toHaveProperty('to');
+      }
+    }
+    expect(screen.getAllByRole('listitem')[0]!.textContent).toContain(action === '重试' ? 'model-101' : 'model-102');
+    expect(screen.getByRole('button', { name: /^成功/ }).textContent).toContain(String(expected.total));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出当前结果' })); });
+    const { maxId, to } = expected.snapshot;
+    expect(server.requests('POST /api/trpc/usage.export')[0]!.body).toMatchObject({ maxId, to });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '上一页' })); });
+    expect(lastQuery()).toMatchObject({ offset: '0', maxId: String(maxId), to });
+    expect(server.requests(LIST)).toHaveLength(5);
   });
 
   it('分段写着数量，没有的结果不显示', async () => {
@@ -234,6 +318,32 @@ describe('使用日志', () => {
     expect(screen.getByRole('button', { name: /失败/ }).textContent).toContain('3');
     expect(screen.queryByRole('button', { name: /换过通道/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /客户端断开/ })).toBeNull();
+  });
+
+  it('每次切换只读一页，迟到的结果不能替换新列表或状态计数', async () => {
+    const pending = deferred<InsightLogsResponse>();
+    const failure = log({ id: 7, status: 'failed', terminationReason: 'client_abort', modelRequested: 'stopped-model' });
+    const initial = [...many, failure];
+    const current = [...initial, log({ id: 8 }), log({ id: 9, status: 'failed' })];
+    serve(query => {
+      if (query.get('status') === 'failed') return pending.promise;
+      if (query.has('terminationReason')) return listUsageLogs(current, { terminationReason: 'client_abort' });
+      return page(initial);
+    });
+    renderPage(<LogsPage />);
+    await list();
+    fireEvent.click(screen.getByRole('button', { name: /^失败/ }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ status: 'failed' }));
+    fireEvent.click(screen.getByRole('button', { name: /^客户端断开/ }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(1));
+    expect(lastQuery()).toMatchObject({ terminationReason: 'client_abort' });
+    await act(async () => { pending.resolve(listUsageLogs([log({ status: 'failed' })], { status: 'failed' })); });
+    expect(screen.getByRole('listitem').textContent).toContain('stopped-model');
+    expect(screen.getByRole('button', { name: /^成功/ }).textContent).toContain('7');
+    expect(screen.getByRole('button', { name: /^失败/ }).textContent).toContain('2');
+    expect(screen.getByRole('button', { name: /^客户端断开/ }).textContent).toContain('1');
+    expect(server.requests(LIST)).toHaveLength(3);
+    expect(server.requests('POST /api/trpc/usage.summary')).toHaveLength(0);
   });
 
   it('列表行副标题显示密钥名，操练场调用不显示密钥名', async () => {
@@ -252,7 +362,7 @@ describe('使用日志', () => {
   it('打开详情时只给正在看的日志行加上选中标记，关闭后移除', async () => {
     const entry = log({ id: 2, modelRequested: 'model-selected' });
     serve(page([log(), entry]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...entry } });
     renderPage(<LogsPage />);
     const [first, second] = await screen.findAllByRole('listitem');
     const button = within(second!).getByRole('button');
@@ -278,7 +388,7 @@ describe('使用日志', () => {
       if (query.get('offset') === '100') return page([other], { totalCount: 101 });
       return checked.promise;
     });
-    server.on({ 'GET /api/stats/proxy-logs/:id': first });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...first } });
     renderPage(<LogsPage />);
     const [, failure] = await screen.findAllByRole('listitem');
     fireEvent.click(within(failure!).getByRole('button'));
@@ -323,7 +433,7 @@ describe('使用日志', () => {
     log({ errorMessage: '[session:one]' }),
   ])('没有会话的失败或单次成功不查询附近记录（$status）', async (entry) => {
     serve(page([entry]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...entry } });
     renderPage(<LogsPage />, { path: '/logs?detail=1' });
     await screen.findByRole('dialog', { name: 'gpt-test' });
     expect(server.requests(LIST).some(({ query }) => query.has('from'))).toBe(false);
@@ -334,7 +444,7 @@ describe('使用日志', () => {
     const other = { ...first, id: 3, channelId: 3, siteId: 2 };
     const next = log({ id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]' });
     serve((query) => page(query.has('siteId') ? [next, first] : [next, first, other]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': next });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...next } });
     renderPage(<LogsPage />, { path: '/logs?siteId=1' });
     const [success, failure] = await screen.findAllByRole('listitem');
     expect(failure!.textContent).not.toContain('已换');
@@ -351,7 +461,7 @@ describe('使用日志', () => {
     const first = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, errorMessage: '[session:one]' });
     const next = log({ id: 2, channelId: 2, accountId: 2, retryCount: 1, errorMessage: '[session:one]' });
     serve((query) => page(query.has('accountId') ? [next] : [next, first]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': next });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...next } });
     renderPage(<LogsPage />, { path: '/logs?accountId=2&detail=2' });
     const drawer = within(await screen.findByRole('dialog'));
     expect(await drawer.findByRole('button', { name: /主账号.*上游出错/ })).toBeTruthy();
@@ -373,7 +483,7 @@ describe('使用日志', () => {
       httpStatus: status === 'success' ? 200 : 503,
     });
     serve(page([last, next, first]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': first });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...first } });
     renderPage(<LogsPage />, { path: '/logs?detail=1' });
     const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
     expect(await drawer.findByText(expected)).toBeTruthy();
@@ -382,7 +492,7 @@ describe('使用日志', () => {
   it('没有计费明细的失败尝试仍能在详情看到记录的费用', async () => {
     const entry = log({ status: 'failed', terminationReason: 'upstream_error', httpStatus: 503, estimatedCost: 0.05 });
     serve(page([entry]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...entry } });
     renderPage(<LogsPage />, { path: '/logs?detail=1' });
     const drawer = within(await screen.findByRole('dialog', { name: 'gpt-test' }));
     expect(drawer.getByText('上游出错')).toBeTruthy();
@@ -399,7 +509,7 @@ describe('使用日志', () => {
     serve(page([entry, log({ id: 2 }), log({
       id: 3, protocol: parseProxyLogMetadata('[wire:1|chat|http||/v1/chat/completions,http,]').protocol,
     })]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...entry } });
     renderPage(<LogsPage />, { path: '/logs', width: 375 });
     expect(await screen.findAllByText('已转换')).toHaveLength(1);
     expect(screen.getByTitle(model).textContent).toBe(model);
@@ -419,7 +529,7 @@ describe('使用日志', () => {
   it('只发送一次且没有转换时用客户端协议名作摘要', async () => {
     const entry = log({ protocol: parseProxyLogMetadata('[wire:1|chat|http||/v1/chat/completions,http,]').protocol });
     serve(page([entry]));
-    server.on({ 'GET /api/stats/proxy-logs/:id': entry });
+    server.on({ 'GET /api/trpc/usage.detail': { billingDetails: null, ...entry } });
     renderPage(<LogsPage />, { path: '/logs?detail=' + entry.id });
     const drawer = within(await screen.findByRole('dialog'));
     expect(await drawer.findByText('Chat Completions')).toBeTruthy();
@@ -432,7 +542,7 @@ describe('使用日志', () => {
   it('从链接打开一条失败记录：先说原因，再列调用信息和计费明细；关闭后地址复原', async () => {
     serve(page(many));
     server.on({
-      'GET /api/stats/proxy-logs/:id': log({
+      'GET /api/trpc/usage.detail': log({
         id: 9,
         status: 'failed',
         httpStatus: 429,
@@ -463,7 +573,7 @@ describe('使用日志', () => {
 
   it('成功的记录也能检查路由和在操练场重试', async () => {
     serve(page(many));
-    server.on({ 'GET /api/stats/proxy-logs/:id': log({ id: 2, modelRequested: 'a/b' }) });
+    server.on({ 'GET /api/trpc/usage.detail': log({ id: 2, modelRequested: 'a/b', billingDetails: null }) });
     renderPage(<LogsPage />, { path: '/logs?detail=2' });
     const drawer = await screen.findByRole('dialog', { name: 'a/b' });
     const trip = within(within(drawer).getByRole('list', { name: '这次请求经过的路' }));
@@ -473,25 +583,88 @@ describe('使用日志', () => {
     expect(within(drawer).getByText('在操练场重试').closest('a')?.getAttribute('href')).toBe('/playground?model=a%2Fb&fromLog=2');
   });
 
-  it('导出使用当前的筛选条件', async () => {
-    serve(page(many));
+  function serveExport(count: number) {
     server.on({
-      'GET /api/stats/proxy-logs/export': new Response('id\n1', { headers: { 'content-type': 'text/csv', 'x-export-count': '6' } }),
+      'POST /api/trpc/usage.export': ({ body: { to, maxId, timezone } }: { body: InsightLogsResponse['snapshot'] }) =>
+        new Response('id\n1', { headers: {
+          'content-type': 'text/csv', 'x-export-count': String(count), 'x-export-limit': '10000', 'x-export-maximum-id': String(maxId),
+          'x-export-from': '2026-12-01T00:00:00Z', 'x-export-to': to, 'x-export-timezone': timezone, 'x-export-currency': 'USD',
+        } }),
     });
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} }));
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    return vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  }
+
+  it('导出使用当前的筛选条件', async () => {
+    serve(page(many));
+    serveExport(many.length);
     renderPage(<LogsPage />, { path: '/logs?keyId=1' });
     await screen.findAllByRole('listitem');
     fireEvent.click(screen.getByRole('button', { name: '导出当前结果' }));
     expect(await screen.findByText('已导出 6 条日志')).toBeTruthy();
-    expect(server.requests('GET /api/stats/proxy-logs/export')[0]!.query.get('downstreamApiKeyId')).toBe('1');
+    expect(server.requests('POST /api/trpc/usage.export')[0]!.body).toEqual({
+      ...page(many).snapshot, status: 'all', search: '', downstreamApiKeyId: 1, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+  });
+
+  it('取消未返回的导出请求后立即恢复导出按钮，不重复请求或报错', async () => {
+    serve(page(many));
+    const pending = deferred<Response>();
+    server.on({ 'POST /api/trpc/usage.export': () => pending.promise });
+    const error = vi.spyOn(toast, 'error');
+    renderPage(<LogsPage />);
+    await screen.findAllByRole('listitem');
+    fireEvent.click(screen.getByRole('button', { name: '导出当前结果' }));
+    await waitFor(() => expect(server.requests('POST /api/trpc/usage.export')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: '取消导出' }));
+    await screen.findByRole('button', { name: '导出当前结果' });
+    await act(async () => pending.resolve(reply(503)));
+    expect(server.requests('POST /api/trpc/usage.export')).toHaveLength(1);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it.each(['正在加载', '加载失败'])('第二页%s时仍能取消导出，迟到的有效文件不会下载或触发提示', async (state) => {
+    const first = page([log({ id: 51 })], { totalCount: 51, successCount: 51 });
+    const next = deferred<Response>();
+    serve(query => query.get('offset') === '50' ? next.promise : first);
+    const save = serveExport(first.total);
+    const error = vi.spyOn(toast, 'error');
+    // 传输层已校验完 CSV，只延迟把结果交给页面，确保取消后仍会收到有效文件。
+    const ready = deferred<void>();
+    const deliver = deferred<void>();
+    const exportLogs = api.exportInsightLogs;
+    const request = vi.spyOn(api, 'exportInsightLogs').mockImplementationOnce(async (...args) => {
+      const file = await exportLogs(...args);
+      ready.resolve();
+      await deliver.promise;
+      return file;
+    });
+    renderPage(<LogsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '导出当前结果' }));
+    await ready.promise;
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '51', to: first.snapshot.to }));
+    if (state === '加载失败') {
+      await act(async () => next.resolve(reply(503)));
+      await screen.findByRole('alert');
+    }
+    const signal = request.mock.calls[0]![1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '取消导出' }));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => deliver.resolve());
+    expect(screen.queryByRole('button', { name: /导出/ })).toBeNull();
+    expect(server.requests('POST /api/trpc/usage.export')).toHaveLength(1);
+    expect(save).not.toHaveBeenCalled();
+    expect(screen.queryByText(/已导出/)).toBeNull();
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('正在记录调试时可以打开记录并停止', async () => {
     serve(page(many));
     server.on({
       'GET /api/settings/runtime': { ...settings, proxyDebugTraceEnabled: true },
-      'GET /api/stats/proxy-debug/traces': {
+      'GET /api/trpc/usage.traces': {
         items: [{ id: 4, createdAt: '2026-01-02T03:04:05.000Z', downstreamPath: '/v1/responses', clientKind: 'codex', requestedModel: 'gpt-debug', finalStatus: 'failed' }],
         total: 1,
       },

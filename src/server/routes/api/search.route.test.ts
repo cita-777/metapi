@@ -18,9 +18,9 @@ describe('search routes', () => {
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
     searchService = await import('../../services/globalSearchService.js');
-    const routesModule = await import('./search.js');
+    const routesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(routesModule.searchRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -44,7 +44,7 @@ describe('search routes', () => {
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture' }).returning().get();
     const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'primary', token: 'fixture' }).returning().get();
     for (const query of [platform.trim().toLowerCase(), canonical]) {
-      const result = await searchService.searchManagementRecords({ query });
+      const result = await searchService.queryGlobalSearch({ query });
       const expectedSites = query === canonical ? [site.id, other.id] : [site.id];
       expect(result.sites.map((item) => item.id).sort((a, b) => a - b)).toEqual(expectedSites);
       expect(result.accounts.map((item) => item.id)).toEqual([account.id]);
@@ -79,7 +79,7 @@ describe('search routes', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/search',
+      url: '/api/trpc/search',
       payload: {
         query: 'searchable',
         limit: 20,
@@ -87,7 +87,7 @@ describe('search routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       accounts: [
         expect.objectContaining({
           id: account.id,
@@ -119,8 +119,8 @@ describe('search routes', () => {
       { ...base, username: 'structured', oauthProvider: 'codex' },
       { ...base, username: 'legacy', extraConfig: JSON.stringify({ oauth: { provider: 'codex' } }) },
     ]).run();
-    const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'Mixed' } });
-    expect(response.json().accounts).toEqual(expect.arrayContaining([
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query: 'Mixed' } });
+    expect(response.json().result.data.accounts).toEqual(expect.arrayContaining([
       expect.objectContaining({ username: 'regular', isOauth: false }),
       expect.objectContaining({ username: 'structured', isOauth: true }),
       expect.objectContaining({ username: 'legacy', isOauth: true }),
@@ -145,7 +145,7 @@ describe('search routes', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/search',
+      url: '/api/trpc/search',
       payload: {
         query: 'API Key',
         limit: 20,
@@ -153,7 +153,7 @@ describe('search routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       accounts: [
         expect.objectContaining({
           id: account.id,
@@ -172,7 +172,7 @@ describe('search routes', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/search',
+      url: '/api/trpc/search',
       payload: {
         query: 'codex',
         limit: 20,
@@ -180,7 +180,7 @@ describe('search routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       sites: [
         expect.objectContaining({
           id: site.id,
@@ -224,7 +224,7 @@ describe('search routes', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/search',
+      url: '/api/trpc/search',
       payload: {
         query: 'gpt-5.2',
         limit: 20,
@@ -232,7 +232,7 @@ describe('search routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.json().result.data).toMatchObject({
       models: [
         expect.objectContaining({
           name: 'gpt-5.2-codex',
@@ -295,11 +295,11 @@ describe('search routes', () => {
       tokenId: token.id, modelName: 'narrow-model', available: true,
     }).run();
 
-    const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'narrow' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query: 'narrow' } });
 
     expect(response.statusCode).toBe(200);
     // 精确比较整个响应：以后多返回任何一个字段都会在这里失败。
-    expect(response.json()).toEqual({
+    expect(response.json().result.data).toEqual({
       sites: [{ id: site.id, name: 'narrow site', url: 'https://narrow.example.test' }],
       accounts: [{
         id: account.id, username: 'narrow user', displayName: 'narrow connection', status: 'active',
@@ -323,9 +323,9 @@ describe('search routes', () => {
     });
     expect(response.body).not.toContain('secret');
 
-    const secretQuery = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'secret' } });
+    const secretQuery = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query: 'secret' } });
     expect(secretQuery.statusCode).toBe(200);
-    expect(secretQuery.json()).toEqual({
+    expect(secretQuery.json().result.data).toEqual({
       accounts: [], accountTokens: [], sites: [], checkinLogs: [], proxyLogs: [], models: [],
     });
   });
@@ -345,9 +345,9 @@ describe('search routes', () => {
       { siteId: site.id, username: 'bare', accessToken: 'fixture' },
     ]).run();
     const search = async (query: string) => {
-      const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query } });
+      const response = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query } });
       expect(response.statusCode).toBe(200);
-      return response.json().accounts;
+      return response.json().result.data.accounts;
     };
 
     for (const query of ['主力 "team"', '100%', '100%_']) {
@@ -365,9 +365,9 @@ describe('search routes', () => {
       name: 'École Relay', url: 'https://ecole.example.test', platform: 'new-api',
     }).run();
 
-    const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'École' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query: 'École' } });
 
-    expect(response.json().sites).toEqual([expect.objectContaining({ name: 'École Relay' })]);
+    expect(response.json().result.data.sites).toEqual([expect.objectContaining({ name: 'École Relay' })]);
   });
 
   it('自定义名称命中的连接排在仅按站点命中的连接之前且保持上限', async () => {
@@ -382,9 +382,9 @@ describe('search routes', () => {
       ...base, username: 'last', extraConfig: mergeAccountExtraConfig(null, { displayName: 'relay main' }),
     }).returning().get();
 
-    const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'relay' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query: 'relay' } });
 
-    const { accounts } = response.json();
+    const { accounts } = response.json().result.data;
     expect(accounts).toHaveLength(4);
     expect(accounts[0]).toMatchObject({ id: named.id });
   });
@@ -403,10 +403,10 @@ describe('search routes', () => {
       extraConfig: mergeAccountExtraConfig(null, { credentialMode: 'session' }),
     }).run();
 
-    const response = await app.inject({ method: 'POST', url: '/api/search', payload: { query: 'API Key' } });
+    const response = await app.inject({ method: 'POST', url: '/api/trpc/search', payload: { query: 'API Key' } });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json().accounts).toEqual([
+    expect(response.json().result.data.accounts).toEqual([
       expect.objectContaining({ id: bareApiKey.id, username: 'bare-apikey', segment: 'apikey' }),
     ]);
   });

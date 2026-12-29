@@ -73,6 +73,33 @@ describe('latency bench', () => {
     expect(() => compareResults(outcome.current, {})).toThrow(/baseline is missing/);
   });
 
+  it('compares dashboard summaries with saved dashboard measurements at the same concurrency', () => {
+    const current = {
+      'GET /api/trpc/dashboard.summary c=1': { p50: 10, p95: 20 },
+      'GET /api/trpc/dashboard.summary c=10': { p50: 30, p95: 40 },
+    };
+    const baseline = {
+      'GET /api/stats/dashboard c=1': { p50: 5, p95: 20 },
+      'GET /api/stats/dashboard c=10': { p50: 30, p95: 40 },
+    };
+    const comparison = compareResults(current, baseline);
+    expect(comparison.flagged).toBe(1);
+    expect(comparison.lines[0]).toContain('GET /api/trpc/dashboard.summary c=1:');
+    expect(comparison.lines[0]).toContain('regression p50');
+    expect(compareResults(current, { ...baseline, ...current }).flagged).toBe(0);
+  });
+
+  it('rejects unrelated or invalid baselines without falling back from an invalid exact key', () => {
+    const key = 'GET /api/trpc/dashboard.summary c=1';
+    const oldKey = 'GET /api/stats/dashboard c=1';
+    const metrics = { p50: 10, p95: 20 };
+    const current = { [key]: metrics };
+    expect(() => compareResults(current, { 'GET /api/stats/dashboard c=10': metrics })).toThrow(/missing a positive p50/);
+    expect(() => compareResults({ 'GET /api/sites c=1': metrics }, { [oldKey]: metrics })).toThrow(/missing a positive p50/);
+    expect(() => compareResults(current, { [oldKey]: { ...metrics, p95: 0 } })).toThrow(/missing a positive p95/);
+    expect(() => compareResults(current, { [key]: null, [oldKey]: metrics })).toThrow(/missing a positive p50/);
+  });
+
   it('does not print AUTH_TOKEN', async () => {
     const server = await listen();
     const token = 'bench-token-should-not-appear';

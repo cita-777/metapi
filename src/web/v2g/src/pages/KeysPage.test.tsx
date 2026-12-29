@@ -186,7 +186,7 @@ describe('下游密钥', () => {
     };
     server.on({
       'GET /api/downstream-keys': { success: true, items: [downstreamKey({ id: 3, name: '命令行', maxCost: 5, ...limits })] },
-      'GET /api/models/marketplace': { models: [] },
+      'GET /api/trpc/catalog.models': { models: [] },
       'GET /api/trpc/routes.choices': rpc([]),
       'GET /api/sites': [],
       'GET /api/accounts': { accounts: [] },

@@ -1,6 +1,8 @@
 import { oauthServices } from './oauthServices.js';
 import { accountServices } from './accountServices.js';
 import { TRPCError } from '@trpc/server';
+import { createAdminDataServices } from './dataServices.js';
+import { registerUsageDownload } from './usageDownload.js';
 import { fastifyTRPCPlugin, type CreateFastifyContextOptions } from '@trpc/server/adapters/fastify';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
@@ -30,6 +32,7 @@ export const siteServices: AdminContext['sites'] = {
 };
 
 export async function registerAdminRpc(app: FastifyInstance) {
+  const download = registerUsageDownload(app);
   const shutdown = new AbortController();
   // onClose 要等活动响应结束。仅销毁本实例的长连接，由 tRPC 的请求信号退订。
   // 进程内的任务注册表还服务于其他实例和已经提交操作的等待者。
@@ -44,7 +47,7 @@ export async function registerAdminRpc(app: FastifyInstance) {
     const canObserveTasks = () => !shutdown.signal.aborted && !res.raw.destroyed
       && extractBearerToken(req.headers.authorization) === config.authToken
       && isIpAllowed(getRequestClientIp(req), config.adminIpAllowlist);
-    if (info.type === 'subscription' && canObserveTasks()) {
+    if ((info.type === 'subscription' || info.calls.some(call => call.path === 'usage.export')) && canObserveTasks()) {
       const close = () => res.raw.destroy();
       // 首次鉴权和限频由管理端 hook 负责。空闲期间只复核内存里的授权，绝不读任务。
       const timer = setInterval(() => { if (!canObserveTasks()) close(); }, 15_000).unref();
@@ -54,8 +57,9 @@ export async function registerAdminRpc(app: FastifyInstance) {
         shutdown.signal.removeEventListener('abort', close);
       });
     }
+    const data = createAdminDataServices(req, res, clientIp, download(res, canObserveTasks));
     return {
-      requestId: req.id, clientIp, retryAfter, routes: routeHandlers, sites: siteServices,
+      requestId: req.id, clientIp, retryAfter, routes: routeHandlers, sites: siteServices, data,
       accounts: accountServices, oauth: oauthServices(req, clientIp, res),
       readRouteDefaults, canObserveTasks, subscribeToBackgroundTask: (...args) => subscribeToBackgroundTask(...args),
     };

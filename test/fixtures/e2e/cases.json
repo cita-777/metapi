@@ -89,8 +89,9 @@
           "expect": { "status": 200, "chatUsage": { "prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4 } }
         },
         {
-          "method": "GET",
-          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "method": "POST",
+          "path": "/api/trpc/usage.page",
+          "body": { "limit": 2 },
           "auth": "admin",
           "expect": {
             "status": 200,
@@ -135,8 +136,9 @@
           "expect": { "status": 200, "bodyIncludes": "\"type\":\"response.completed\"" }
         },
         {
-          "method": "GET",
-          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "method": "POST",
+          "path": "/api/trpc/usage.page",
+          "body": { "limit": 2 },
           "auth": "admin",
           "expect": {
             "status": 200,
@@ -190,8 +192,9 @@
           "expect": { "status": 200, "bodyIncludes": "\"type\":\"message_stop\"" }
         },
         {
-          "method": "GET",
-          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "method": "POST",
+          "path": "/api/trpc/usage.page",
+          "body": { "limit": 2 },
           "auth": "admin",
           "expect": {
             "status": 200,
@@ -222,8 +225,9 @@
           "expect": { "status": 200, "bodyIncludes": "ok mock-chat" }
         },
         {
-          "method": "GET",
-          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "method": "POST",
+          "path": "/api/trpc/usage.page",
+          "body": { "limit": 2 },
           "auth": "admin",
           "expect": {
             "status": 200,
@@ -254,8 +258,9 @@
           "expect": { "status": 200, "bodyIncludes": "\"finishReason\":\"STOP\"" }
         },
         {
-          "method": "GET",
-          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "method": "POST",
+          "path": "/api/trpc/usage.page",
+          "body": { "limit": 2 },
           "auth": "admin",
           "expect": {
             "status": 200,
@@ -292,8 +297,9 @@
           }
         },
         {
-          "method": "GET",
-          "path": "/api/stats/proxy-logs?view=query&limit=5",
+          "method": "POST",
+          "path": "/api/trpc/usage.page",
+          "body": { "limit": 5 },
           "auth": "admin",
           "expect": {
             "status": 200,
@@ -327,8 +333,9 @@
           }
         },
         {
-          "method": "GET",
-          "path": "/api/stats/proxy-logs?view=query&limit=2",
+          "method": "POST",
+          "path": "/api/trpc/usage.page",
+          "body": { "limit": 2 },
           "auth": "admin",
           "expect": {
             "status": 200,

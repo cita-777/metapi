@@ -419,6 +419,7 @@ export const operationsTranslations: Record<string, string> = {
   '下载': 'Download',
   '输入 {0}，输出 {1} Token': 'Input {0}, output {1} tokens',
   '已导出 {0} 条日志': '{0} {0|log|logs} exported',
+  '取消导出': 'Cancel export',
   '导出当前结果，最多 31 天、10,000 条': 'Export matching results, up to 31 days and 10,000 logs',
   '客户端': 'Client',
   '接入方式': 'Access type',

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { adminAccountSchemas } from '../../../../../shared/adminAccountSchemas.js';
@@ -16,7 +17,7 @@ const saved = { id: 7, identityRevision: 3 };
 const created = { accountId: 7, identityRevision: 1, status: 'active', initialization: { status: 'completed' } };
 
 async function open(value?: ManagementAccount) {
-  server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' })], 'GET /api/stats/proxy-logs': { items: [] } });
+  server.on({ 'GET /api/sites': [site({ id: 1, name: '晨星' })], 'POST /api/trpc/usage.page': listUsageLogs([], {}) });
   const closed = vi.fn();
   renderPage(<ConnectionEditor value={value} onClose={closed} />);
   if (value && screen.getByRole('button', { name: '站点和凭据' }).getAttribute('aria-expanded') === 'false') press('站点和凭据');
@@ -319,7 +320,7 @@ describe('更新账号连接的凭据', () => {
       'POST /api/trpc/accounts.edit': saved,
     });
     const closed = vi.fn();
-    server.on({ 'GET /api/stats/proxy-logs': { items: [] } });
+    server.on({ 'POST /api/trpc/usage.page': listUsageLogs([], {}) });
     renderPage(
       <ConnectionEditor
         value={account({ id: 7, identityRevision: 3, displayName: '自定名称', site: vendor })}

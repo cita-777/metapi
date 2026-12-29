@@ -40,8 +40,8 @@ afterEach(() => {
 
 describe('demo handlers', () => {
   it('模型目录刷新用同一任务订阅，缺失记录不推断成功', async () => {
-    const { meta } = await api.getModelsMarketplace({ refresh: true });
-    await expect(api.watchTask(meta.refreshJobId!)).resolves.toMatchObject({ status: 'succeeded', result: { refresh: [] } });
+    const { taskId } = await api.refreshModels();
+    await expect(api.watchTask(taskId)).resolves.toMatchObject({ status: 'succeeded', result: { refresh: [] } });
     await expect(api.watchTask('missing')).rejects.toThrow('暂时无法确认任务结果');
   });
 
@@ -84,7 +84,7 @@ describe('demo handlers', () => {
 
     const marketplace = await api.getModelsMarketplace({ includePricing: true, scope: 'known' });
     expect(marketplace.models).toHaveLength(9);
-    expect(marketplace.meta).toMatchObject({ includePricing: true, scope: 'known' });
+    expect((await api.search(marketplace.models[0].name)).models[0].name).toBe(marketplace.models[0].name);
     for (const model of marketplace.models) {
       expect(model.protocolCounts).toMatchObject({ chat: {}, messages: {}, responses: {}, gemini: {} });
       for (const counts of Object.values(model.protocolCounts!)) {
@@ -96,6 +96,11 @@ describe('demo handlers', () => {
   it('pages through 10,000 generated usage logs with filters and details', async () => {
     const first = await api.getInsightLogs({ limit: 50, offset: 0 });
     expect(first.total).toBe(DEMO_LOG_COUNT);
+    const from = new Date(Date.parse(first.snapshot.to) - 3600000).toISOString();
+    const subset = await api.getInsightLogs({ ...first.snapshot, from, timezone: 'America/Los_Angeles' });
+    const file = await api.exportInsightLogs(subset);
+    expect(file).toMatchObject({ count: subset.total, currency: 'USD', timezone: subset.snapshot.timezone });
+    expect(await file.blob.text()).toContain('estimatedCost');
     expect(first.items).toHaveLength(50);
     expect(first.items[0].id).toBe(DEMO_LOG_COUNT);
 
@@ -111,6 +116,10 @@ describe('demo handlers', () => {
     expect(failed.total).toBeGreaterThan(0);
     expect(failed.items.every(row => row.status === 'failed')).toBe(true);
     expect(failed.summary.failedCount).toBe(failed.total);
+    expect(failed.summary.successCount).toBe(0);
+    expect(failed.statusCounts).toEqual(first.statusCounts);
+    expect(failed.statusCounts.successCount).toBeGreaterThan(0);
+    expect(await api.summarizeUsageLogs(failed.snapshot)).toEqual({ snapshot: failed.snapshot, summary: failed.summary });
 
     const detail = await api.getInsightLogDetail(first.items[3].id);
     expect(detail).toEqual({ ...first.items[3], billingDetails: demoBilling(first.items[3]) });
@@ -205,12 +214,16 @@ describe('demo handlers', () => {
 
     const { trend } = await api.getSiteTrend(7);
     expect(trend).toHaveLength(7);
-    expect(trend.at(-1).date).toBe('2026-12-15');
+    expect(trend.at(-1)?.date).toBe('2026-12-15');
     const calls = trend.flatMap((day: { sites: Record<string, { calls: number }> }) => Object.values(day.sites))
       .reduce((sum: number, site: { calls: number }) => sum + site.calls, 0);
     expect(calls).toBe(modelAnalysis.callRanking.reduce((sum: number, model: { calls: number }) => sum + model.calls, 0));
     expect((await api.getSiteTrend(90)).trend).toHaveLength(90);
-    await expect(api.getDashboard()).rejects.toMatchObject({ status: 501 });
+    await expect(api.getDashboardSummary()).resolves.toMatchObject({ totalAccounts: dataset.accounts.length });
+    const snapshot = await api.getSiteSnapshot(7);
+    expect(snapshot.distribution).toHaveLength(dataset.sites.length);
+    expect(snapshot.trend).toEqual(trend);
+    expect(snapshot.sites).toEqual(dataset.sites);
   });
 
   it('签到记录支持筛选、分页和重试名单', async () => {
@@ -236,9 +249,9 @@ describe('demo handlers', () => {
 
   it('公告和程序日志支持筛选，数量与未读数一致', async () => {
     const all = await api.getAnnouncementsQuery({ limit: 100 });
-    const states = await Promise.all(['active', 'expired', 'dismissed'].map(status => api.getAnnouncementsQuery({ status })));
+    const states = await Promise.all((['active', 'expired', 'dismissed'] as const).map(status => api.getAnnouncementsQuery({ status })));
     expect(states.map(page => page.total)).toEqual([6, 1, 1]);
-    await expect(api.getAnnouncementsQuery({ read: 'false' })).resolves.toMatchObject({ total: all.globalUnread });
+    await expect(api.getAnnouncementsQuery({ read: false })).resolves.toMatchObject({ total: all.globalUnread });
     await expect(api.getAnnouncementsQuery({ siteId: 1, q: '维护' })).resolves.toMatchObject({ total: 1 });
     await expect(api.getAnnouncementDetail(all.items[0].id)).resolves.toEqual(all.items[0]);
     await expect(api.getAnnouncementDetail(999)).rejects.toMatchObject({ status: 404 });
@@ -248,8 +261,8 @@ describe('demo handlers', () => {
     expect(events.total).toBe(dataset.events().length);
     const times = events.items.map(event => event.createdAt!);
     expect(times).toEqual([...times].sort().reverse());
-    await expect(api.getEventCount()).resolves.toEqual({ count: events.globalUnread });
-    await expect(api.getEventsQuery({ read: 'false' })).resolves.toMatchObject({ total: events.globalUnread });
+    await expect(api.getUnreadCounts()).resolves.toEqual({ events: events.globalUnread, announcements: all.globalUnread });
+    await expect(api.getEventsQuery({ read: false })).resolves.toMatchObject({ total: events.globalUnread });
     await expect(api.getEventsQuery({ type: 'site_notice' })).resolves.toMatchObject({ total: all.total });
     const errors = await api.getEventsQuery({ type: 'proxy', level: 'error', q: 'nebula-chat-' });
     expect(errors.total).toBeGreaterThan(0);
@@ -263,7 +276,7 @@ describe('demo handlers', () => {
       const logs = await api.getInsightLogs({ downstreamApiKeyId: key.id, limit: 1 });
       expect(key.usedRequests).toBe(logs.total);
       expect(key.lastUsedAt).toBe(logs.items[0]?.createdAt ?? null);
-      expect(key.usedCost).toBeCloseTo(logs.summary.estimatedCost, 2);
+      expect(key.usedCost).toBeCloseTo(logs.summary.estimatedCost!, 2);
       const trend = await api.getDownstreamApiKeyTrend(key.id, { range: 'all', timeZone: 'America/New_York' });
       expect(trend.timeZone).toBe('America/New_York');
       expect(trend.buckets.reduce((sum, bucket) => sum + bucket.totalRequests, 0)).toBe(logs.total);
@@ -284,9 +297,9 @@ describe('demo handlers', () => {
     await expect(api.getDownstreamKeyValue(1)).resolves.toMatchObject({ key: expect.stringContaining('placeholder') });
     await expect(api.getDownstreamApiKeyTrend(999)).rejects.toMatchObject({ status: 404 });
 
-    const { clientOptions } = await api.getProxyLogsMeta();
-    for (const { value } of clientOptions) {
-      expect((await api.getInsightLogs({ clientFamily: value.replace('family:', ''), limit: 1 })).total).toBeGreaterThan(0);
+    const clientOptions = await api.getUsageLogClients();
+    for (const { key } of clientOptions) {
+      expect((await api.getInsightLogs({ clientFamily: key, limit: 1 })).total).toBeGreaterThan(0);
     }
   });
 
@@ -416,7 +429,10 @@ describe('demo handlers', () => {
   it('rejects writes and unknown endpoints without dropping the demo session', async () => {
     await expect(api.patchSite(1, { scope: 'ordinary', name: 'x' })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
     await expect(api.routes.setEnabled({ ids: [1], enabled: false })).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
-    await expect(api.exportInsightLogs({})).rejects.toMatchObject({ status: 501, message: DEMO_MISSING_MESSAGE });
+    await expect(api.markRecordsRead('events', [1])).rejects.toMatchObject({ status: 405, message: DEMO_READ_ONLY_MESSAGE });
+    const retired = await fetch('/api/stats/proxy-logs/export');
+    expect(retired.status).toBe(501);
+    expect(await retired.json()).toEqual({ message: DEMO_MISSING_MESSAGE });
     expect(getAuthToken()).toBe(DEMO_TOKEN);
   });
 

@@ -41,7 +41,7 @@ function serve(change: Partial<RuntimeSettingsView> = {}) {
   server.on({
     'GET /api/settings/runtime': () => stored,
     'GET /api/settings/auth/info': { masked: 'test****oken' },
-    'GET /api/models/marketplace': { models: [] },
+    'GET /api/trpc/catalog.models': { models: [] },
     [RUNTIME]: ({ body }: { body: Partial<RuntimeSettingsView> }) => {
       stored = { ...stored, ...body };
       return { success: true };

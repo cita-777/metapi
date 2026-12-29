@@ -1,3 +1,4 @@
+import { containsModelCredential, sanitizeDisplayText } from './adminDataSupport.js';
 import { aggregateRoutingInsights } from '../../shared/routingInsightAggregation.js';
 import { and, asc, eq, gte, lt, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -115,7 +116,11 @@ export async function readRoutingInsightSamples(
   const vendors = new Map<string, string>();
   const samples = raw.slice(0, INSIGHT_RAW_ROW_BUDGET).map((log) => {
     const { accessTypeSnapshot, sourceSnapshot, accountId, ...metrics } = log;
-    const model = log.modelActual || log.modelRequested || '';
+    for (const key of ['modelActual', 'modelRequested'] as const) {
+      if (metrics[key] && containsModelCredential(metrics[key])) metrics[key] = null;
+    }
+    metrics.status = sanitizeDisplayText(metrics.status);
+    const model = metrics.modelActual || metrics.modelRequested || '';
     let vendor = vendors.get(model);
     if (vendor === undefined) {
       vendor = getMatchingBrandNames(model)[0] ?? 'unknown';

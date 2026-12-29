@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { accountBatch } from '@/testing/records';
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { taskReply } from '../../../test-utils/taskEvents';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -69,14 +70,14 @@ const summary = (hasCalls = true) =>
 
 function serve(routes: Record<string, unknown> = {}) {
   server.on({
-    'GET /api/stats/proxy-logs': { items: [], total: 0 },
-    'GET /api/stats/routing-insights': () => insights(),
+    'POST /api/trpc/usage.page': listUsageLogs([], {}),
+    'GET /api/trpc/dashboard.routing': () => insights(),
     'GET /api/accounts': { accounts: [account({ balance: 12 })] },
     'GET /api/sites': [site()],
-    'GET /api/stats/dashboard-resources': summary(),
+    'GET /api/trpc/dashboard.resources': summary(),
     'GET /api/downstream-keys': { success: true, items: [downstreamKey()] },
-    'GET /api/stats/dashboard': { siteAvailability: [], modelAnalysis: { callRanking: [] } },
-    'GET /api/stats/site-trend': { trend: [] },
+    'GET /api/trpc/dashboard.history': { siteAvailability: [], modelAnalysis: { callRanking: [] } },
+    'GET /api/trpc/dashboard.sites': { distribution: [], trend: [] },
     ...routes,
   });
 }
@@ -91,8 +92,8 @@ const mood = () => pi().querySelector('[data-pi-state]')?.getAttribute('data-pi-
 
 describe('快速开始', () => {
   const fresh = {
-    'GET /api/stats/routing-insights': () => insights([]),
-    'GET /api/stats/dashboard-resources': summary(false),
+    'GET /api/trpc/dashboard.routing': () => insights([]),
+    'GET /api/trpc/dashboard.resources': summary(false),
   };
 
   it('还没有连接时给出三种接入方式', async () => {
@@ -165,7 +166,7 @@ describe('快速开始', () => {
 
 describe('概况', () => {
   it('以前用过、最近没有调用时，图表照常显示', async () => {
-    serve({ 'GET /api/stats/routing-insights': () => insights([]) });
+    serve({ 'GET /api/trpc/dashboard.routing': () => insights([]) });
     renderPage(<DashboardPage />);
     await card('核心指标');
     expect((await card('24h 趋势')).getByText('近 24 小时没有调用')).toBeTruthy();
@@ -174,14 +175,14 @@ describe('概况', () => {
   });
 
   it('概况比调用统计先读完时，第一次调用后照常显示图表', async () => {
-    serve({ 'GET /api/stats/dashboard-resources': summary(false) });
+    serve({ 'GET /api/trpc/dashboard.resources': summary(false) });
     renderPage(<DashboardPage />);
     await card('核心指标');
     expect(screen.queryByRole('region', { name: '快速开始' })).toBeNull();
   });
 
   it('有调用但没有费用记录时，趋势不会说成没有调用', async () => {
-    serve({ 'GET /api/stats/routing-insights': () => insights([sample({ estimatedCost: null })]) });
+    serve({ 'GET /api/trpc/dashboard.routing': () => insights([sample({ estimatedCost: null })]) });
     renderPage(<DashboardPage />);
     const trend = await card('24h 趋势');
     expect(trend.getByText('近 24 小时的调用没有费用记录')).toBeTruthy();
@@ -190,7 +191,7 @@ describe('概况', () => {
   });
 
   it('近期没有调用时，健康评分不说路由畅通', async () => {
-    serve({ 'GET /api/stats/routing-insights': () => insights([]) });
+    serve({ 'GET /api/trpc/dashboard.routing': () => insights([]) });
     renderPage(<DashboardPage />);
     const health = await healthLine();
     expect(mood()).toBe('unknown');
@@ -206,7 +207,7 @@ describe('概况', () => {
     expect(mood()).toBe('success');
     expect(health.getByText('运行平稳')).toBeTruthy();
 
-    server.on({ 'GET /api/stats/dashboard-resources': reply(500, { message: '概况暂时不可用' }) });
+    server.on({ 'GET /api/trpc/dashboard.resources': reply(500, { message: '概况暂时不可用' }) });
     act(() => invalidateDomains(['usage']));
     expect((await screen.findByRole('alert')).textContent).toContain('概况暂时不可用');
     expect(mood()).toBe('unknown');
@@ -218,12 +219,12 @@ describe('概况', () => {
     // 重试还没有结果时，仍然不知道现在是否正常。
     let finish = () => {};
     server.on({
-      'GET /api/stats/dashboard-resources': () =>
+      'GET /api/trpc/dashboard.resources': () =>
         new Promise((resolve) => { finish = () => resolve(summary()); }),
     });
-    const before = server.requests('GET /api/stats/dashboard-resources').length;
+    const before = server.requests('GET /api/trpc/dashboard.resources').length;
     act(() => invalidateDomains(['usage']));
-    await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(before + 1));
+    await waitFor(() => expect(server.requests('GET /api/trpc/dashboard.resources')).toHaveLength(before + 1));
     expect(health.queryByText(/畅通/)).toBeNull();
     expect(health.getByText('上次的评分，还没有更新')).toBeTruthy();
     fireEvent.click(pi());
@@ -247,13 +248,13 @@ describe('概况', () => {
 
     let finish = () => {};
     server.on({
-      'GET /api/stats/dashboard-resources': () =>
+      'GET /api/trpc/dashboard.resources': () =>
         new Promise((resolve) => { finish = () => resolve(summary()); }),
     });
     const refresh = async (event: () => void) => {
-      const before = server.requests('GET /api/stats/dashboard-resources').length;
+      const before = server.requests('GET /api/trpc/dashboard.resources').length;
       act(event);
-      await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(before + 1));
+      await waitFor(() => expect(server.requests('GET /api/trpc/dashboard.resources')).toHaveLength(before + 1));
     };
 
     // 数据还新时，正常刷新不改变状态。
@@ -282,11 +283,11 @@ describe('概况', () => {
       serve();
       renderPage(<DashboardPage />);
       const health = await healthLine();
-      server.on({ 'GET /api/stats/dashboard-resources': () => new Promise(() => {}) });
+      server.on({ 'GET /api/trpc/dashboard.resources': () => new Promise(() => {}) });
 
       // 每分钟的刷新刚发出时，数据还不算过期。
       await act(() => vi.advanceTimersByTimeAsync(62_000));
-      expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(2);
+      expect(server.requests('GET /api/trpc/dashboard.resources')).toHaveLength(2);
       expect(mood()).toBe('success');
 
       await act(() => vi.advanceTimersByTimeAsync(10_000));
@@ -305,12 +306,12 @@ describe('概况', () => {
     renderPage(<DashboardPage />);
     const tabs = async () => within(await screen.findByRole('tablist', { name: '接入渠道筛选' }));
     fireEvent.click((await tabs()).getByRole('tab', { name: 'OAuth' }));
-    await waitFor(() => expect(server.requests('GET /api/stats/dashboard-resources')).toHaveLength(2));
+    await waitFor(() => expect(server.requests('GET /api/trpc/dashboard.resources')).toHaveLength(2));
     await healthLine();
 
     serve({
-      'GET /api/stats/routing-insights': () => insights([]),
-      'GET /api/stats/dashboard-resources': summary(false),
+      'GET /api/trpc/dashboard.routing': () => insights([]),
+      'GET /api/trpc/dashboard.resources': summary(false),
       'GET /api/downstream-keys': { success: true, items: [] },
     });
     act(() => invalidateDomains(['usage']));
@@ -322,7 +323,7 @@ describe('概况', () => {
   it('只读到一部分时段时，趋势不会说成没有调用', async () => {
     const base = insights([]);
     serve({
-      'GET /api/stats/routing-insights': {
+      'GET /api/trpc/dashboard.routing': {
         ...base,
         coverage: { ...base.coverage, from: ago(120), complete: false },
       },
@@ -349,7 +350,7 @@ describe('概况', () => {
   });
 
   it('趋势旁边写出最近一分钟的速率', async () => {
-    serve({ 'GET /api/stats/routing-insights': () => insights([sample({ createdAt: ago(0.5), totalTokens: 1500 })]) });
+    serve({ 'GET /api/trpc/dashboard.routing': () => insights([sample({ createdAt: ago(0.5), totalTokens: 1500 })]) });
     renderPage(<DashboardPage />);
     const trend = await card('24h 趋势');
     expect(trend.getByText('RPM 1')).toBeTruthy();
@@ -372,7 +373,7 @@ describe('概况', () => {
   it('统计不完整时标出来', async () => {
     const base = insights();
     serve({
-      'GET /api/stats/routing-insights': {
+      'GET /api/trpc/dashboard.routing': {
         ...base,
         coverage: { ...base.coverage, complete: false, missingUsageCount: 2, reason: [] },
       },
@@ -390,10 +391,10 @@ describe('概况', () => {
     fireEvent.click(tabs[2]!);
     await waitFor(() =>
       expect(
-        server.requests('GET /api/stats/routing-insights').map((request) => request.query.get('scope')),
+        server.requests('GET /api/trpc/dashboard.routing').map((request) => request.query.get('scope')),
       ).toEqual(['all', 'oauth']),
     );
-    expect(server.requests('GET /api/stats/dashboard-resources').at(-1)!.query.get('scope')).toBe('oauth');
+    expect(server.requests('GET /api/trpc/dashboard.resources').at(-1)!.query.get('scope')).toBe('oauth');
     await card('核心指标');
   });
 
@@ -405,11 +406,11 @@ describe('概况', () => {
     await card('核心指标');
     let finish = () => {};
     server.on({
-      'GET /api/stats/routing-insights': () =>
+      'GET /api/trpc/dashboard.routing': () =>
         new Promise((resolve) => { finish = () => resolve(insights([], { scope: 'oauth' })); }),
     });
     fireEvent.click(screen.getByRole('tab', { name: 'OAuth' }));
-    await waitFor(() => expect(server.requests('GET /api/stats/routing-insights')).toHaveLength(2));
+    await waitFor(() => expect(server.requests('GET /api/trpc/dashboard.routing')).toHaveLength(2));
     expect(screen.getByRole('tab', { name: 'OAuth' }).getAttribute('aria-selected')).toBe('true');
     expect(within(screen.getByRole('region', { name: '核心指标' })).getByText('2/2')).toBeTruthy();
     expect(page.address()).toBe('/?scope=oauth');
@@ -443,7 +444,7 @@ describe('概况', () => {
   });
 
   it('读取失败时说明原因，可以重试', async () => {
-    serve({ 'GET /api/stats/routing-insights': reply(500, { message: '统计暂时不可用' }) });
+    serve({ 'GET /api/trpc/dashboard.routing': reply(500, { message: '统计暂时不可用' }) });
     renderPage(<DashboardPage />);
     expect((await screen.findByRole('alert')).textContent).toContain('统计暂时不可用');
     serve();
@@ -615,7 +616,7 @@ describe('更多图表', () => {
     serve();
     const first = renderPage(<DashboardPage />);
     await card('核心指标');
-    expect(server.requests('GET /api/stats/dashboard')).toEqual([]);
+    expect(server.requests('GET /api/trpc/dashboard.history')).toEqual([]);
     expect(screen.queryByRole('region', { name: '流量去向' })).toBeNull();
     await open();
     await card('流量去向');
@@ -628,7 +629,7 @@ describe('更多图表', () => {
 
   it('站点可用性只列用过的站点，点开是这个站点', async () => {
     serve({
-      'GET /api/stats/dashboard': {
+      'GET /api/trpc/dashboard.history': {
         siteAvailability: [availability(1, 90), availability(2, null)],
         modelAnalysis: { callRanking: [] },
       },
@@ -641,12 +642,12 @@ describe('更多图表', () => {
     expect(row.textContent).toContain('800 ms');
     expect(decodeURIComponent(row.getAttribute('href')!)).toBe('/sites?q=站点 1');
     expect(sites.queryByText('站点 2')).toBeNull();
-    expect(server.requests('GET /api/stats/dashboard')[0]!.query.get('view')).toBe('insights');
+    expect(server.requests('GET /api/trpc/dashboard.history')).toHaveLength(1);
   });
 
   it('站点多时先列一部分，可以全部展开', async () => {
     serve({
-      'GET /api/stats/dashboard': {
+      'GET /api/trpc/dashboard.history': {
         siteAvailability: Array.from({ length: 9 }, (_, index) => availability(index + 1, 100)),
         modelAnalysis: { callRanking: [] },
       },
@@ -662,7 +663,7 @@ describe('更多图表', () => {
 
   it('站点趋势可以换成更长的时间', async () => {
     serve({
-      'GET /api/stats/site-trend': { trend: [{ date: '2026-12-01', sites: { '站点 1': { spend: 3, calls: 9 } } }] },
+      'GET /api/trpc/dashboard.sites': { distribution: [], trend: [{ date: '2026-12-01', sites: { '站点 1': { spend: 3, calls: 9 } } }] },
     });
     renderPage(<DashboardPage />);
     await open();
@@ -670,7 +671,7 @@ describe('更多图表', () => {
     expect(await trend.findByText('合计 $3.00')).toBeTruthy();
     fireEvent.click(trend.getByRole('button', { name: '30 天' }));
     await waitFor(() =>
-      expect(server.requests('GET /api/stats/site-trend').map((request) => request.query.get('days'))).toEqual([
+      expect(server.requests('GET /api/trpc/dashboard.sites').map((request) => request.query.get('days'))).toEqual([
         '7',
         '30',
       ]),
@@ -681,7 +682,7 @@ describe('更多图表', () => {
   });
 
   it('一项读取失败不影响其他图表，可以单独重试', async () => {
-    serve({ 'GET /api/stats/site-trend': reply(500, { message: '趋势暂时不可用' }) });
+    serve({ 'GET /api/trpc/dashboard.sites': reply(500, { message: '趋势暂时不可用' }) });
     renderPage(<DashboardPage />);
     await open();
     const trend = await card('站点趋势');

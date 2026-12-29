@@ -20,13 +20,12 @@ describe('site announcements routes', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./siteAnnouncements.js');
-    const eventsModule = await import('./events.js');
+    const { registerAdminRpc } = await import('../../trpc/index.js');
     const backgroundTaskModule = await import('../../services/backgroundTaskService.js');
     getBackgroundTask = backgroundTaskModule.getBackgroundTask;
     resetBackgroundTasks = backgroundTaskModule.__resetBackgroundTasksForTests;
 
-    app = await createRouteApp(routesModule.siteAnnouncementsRoutes, eventsModule.eventsRoutes);
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -80,73 +79,15 @@ describe('site announcements routes', () => {
     ]).run();
 
     const response = await app.inject({
-      method: 'GET',
-      url: `/api/site-announcements?siteId=${site.id}&read=false`,
+      method: 'POST', url: '/api/trpc/messages.announcements', payload: { siteId: site.id, read: false },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as Array<{ siteId: number; sourceKey: string }>;
+    const body = response.json().result.data.items as Array<{ siteId: number; sourceKey: string }>;
     expect(body).toEqual([
       expect.objectContaining({
         siteId: site.id,
         sourceKey: 'announcement:11',
-      }),
-    ]);
-  });
-
-  it('normalizes postgres Date values for managed timestamps before filtering unread rows', async () => {
-    const routesModule = await import('./siteAnnouncements.js');
-
-    const rows = routesModule.buildSiteAnnouncementsResponseRows([
-      {
-        id: 1,
-        siteId: 7,
-        platform: 'sub2api',
-        sourceKey: 'announcement:read',
-        title: 'Read row',
-        content: 'Already read',
-        level: 'info',
-        sourceUrl: null,
-        startsAt: null,
-        endsAt: null,
-        upstreamCreatedAt: '2026-03-10T04:30:08.200Z',
-        upstreamUpdatedAt: '2026-03-10T04:30:08.200Z',
-        firstSeenAt: new Date('2026-03-19T22:41:26.000Z') as never,
-        lastSeenAt: new Date('2026-03-19T22:41:26.000Z') as never,
-        readAt: new Date('2026-03-19T22:45:00.000Z') as never,
-        dismissedAt: null,
-        rawPayload: null,
-      },
-      {
-        id: 2,
-        siteId: 8,
-        platform: 'new-api',
-        sourceKey: 'announcement:unread',
-        title: 'Unread row',
-        content: 'Still unread',
-        level: 'info',
-        sourceUrl: null,
-        startsAt: null,
-        endsAt: null,
-        upstreamCreatedAt: null,
-        upstreamUpdatedAt: null,
-        firstSeenAt: new Date('2026-03-19T22:55:27.000Z') as never,
-        lastSeenAt: new Date('2026-03-19T22:55:27.000Z') as never,
-        readAt: null,
-        dismissedAt: null,
-        rawPayload: null,
-      },
-    ] as Array<typeof schema.siteAnnouncements.$inferSelect>, {
-      read: 'false',
-      timeZone: 'Asia/Shanghai',
-    });
-
-    expect(rows).toEqual([
-      expect.objectContaining({
-        id: 2,
-        firstSeenAt: '2026-03-20 06:55:27',
-        lastSeenAt: '2026-03-20 06:55:27',
-        readAt: null,
       }),
     ]);
   });
@@ -180,7 +121,7 @@ describe('site announcements routes', () => {
 
     const singleRead = await app.inject({
       method: 'POST',
-      url: `/api/site-announcements/${first.id}/read`,
+      url: '/api/trpc/messages.read', payload: { kind: 'announcements', ids: [first.id] },
     });
     expect(singleRead.statusCode).toBe(200);
 
@@ -189,7 +130,7 @@ describe('site announcements routes', () => {
 
     const bulkRead = await app.inject({
       method: 'POST',
-      url: '/api/site-announcements/read-all',
+      url: '/api/trpc/messages.readAll', payload: { kind: 'announcements' },
     });
     expect(bulkRead.statusCode).toBe(200);
 
@@ -224,8 +165,7 @@ describe('site announcements routes', () => {
     }).run();
 
     const response = await app.inject({
-      method: 'DELETE',
-      url: '/api/site-announcements',
+      method: 'POST', url: '/api/trpc/messages.clear', payload: { kind: 'announcements' },
     });
 
     expect(response.statusCode).toBe(200);
@@ -244,13 +184,15 @@ describe('site announcements routes', () => {
 
     const response = await app.inject({
       method: 'POST',
-      url: '/api/site-announcements/sync',
+      url: '/api/trpc/messages.sync',
       payload: { siteId: site.id },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as { taskId: string; queued: boolean };
-    expect(body.queued).toBe(true);
+    const body = response.json().result.data as { taskId: string; reused: boolean };
+    expect(body.reused).toBe(false);
+    const duplicate = await app.inject({ method: 'POST', url: '/api/trpc/messages.sync', payload: { siteId: site.id } });
+    expect(duplicate.json().result.data).toEqual({ ...body, reused: true });
     expect(typeof body.taskId).toBe('string');
     expect(getBackgroundTask?.(body.taskId)).toBeTruthy();
   });
@@ -267,12 +209,11 @@ describe('site announcements routes', () => {
     }).run();
 
     const response = await app.inject({
-      method: 'GET',
-      url: '/api/events?type=site_notice',
+      method: 'POST', url: '/api/trpc/messages.events', payload: { type: 'site_notice' },
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as Array<{ type: string }>;
+    const body = response.json().result.data.items as Array<{ type: string }>;
     expect(body).toEqual([expect.objectContaining({ type: 'site_notice' })]);
   });
 });

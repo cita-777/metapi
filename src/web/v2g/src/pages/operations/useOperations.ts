@@ -1,3 +1,4 @@
+import { TaskUnverifiedError } from '../../../../domain/taskSubscription.js';
 import { useEffect, useId, useRef, useState } from 'react';
 import { api, ApiError, type ApiRequestOptions } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
@@ -7,23 +8,30 @@ import { useDomainResource, invalidateDomains, type DomainId } from '@/app/domai
 import { useTaskScope } from '@/app/taskEvents';
 import type { WaitForTask } from '../../../../domain/commandResult';
 import { commandFailures } from '../management/resourceQueries';
+import type { EventQuery, AnnouncementQuery, RecordKind } from '../../../../../shared/adminDataContract.js';
 import type { RecordQuery } from '../../../../domain/operationsContracts';
 
 export { api };
 export const operationsDomains: DomainId[] = ['settings', 'sites', 'accounts', 'tokens', 'routes', 'models', 'downstreamKeys', 'oauth', 'checkin', 'events', 'announcements', 'usage'];
 export function useRuntimeSettings() { return useDomainResource(['settings'], (signal) => api.getOperationsSettings({ signal })); }
 export function useCheckinLogs(query: RecordQuery) { return useDomainResource(['checkin'], (signal) => api.getCheckinQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
-export function useEvents(query: RecordQuery) { return useDomainResource(['events'], (signal) => api.getEventsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
-export function useAnnouncements(query: RecordQuery) { return useDomainResource(['announcements'], (signal) => api.getAnnouncementsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
+export function useEvents(query: EventQuery) { return useDomainResource(['events'], (signal) => api.getEventsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
+export function useAnnouncements(query: AnnouncementQuery) { return useDomainResource(['announcements'], (signal) => api.getAnnouncementsQuery(query, { signal }), { resourceKey: JSON.stringify(query) }); }
 
-/** 点开就算读过。离开页面也会继续完成；失败时保持未读，不打断阅读。 */
-export async function markRead(kind: 'events' | 'announcements', id: number) {
+const pendingReads = new Set<string>();
+/** 同一会话下，连续点开同一条只提交一次。即使回执丢失，也重新读取实际状态。 */
+export async function markRead(kind: RecordKind, id: number) {
   const session = getAuthSession();
-  const options = { signal: session.signal };
+  const key = [session.generation, kind, id].join('/');
+  if (pendingReads.has(key)) return;
+  pendingReads.add(key);
   try {
-    await (kind === 'events' ? api.markEventsRead([id], options) : api.markAnnouncementsRead([id], options));
+    await api.markRecordsRead(kind, [id], { signal: session.signal });
+  } catch { /* 不打断阅读。 */ }
+  finally {
+    pendingReads.delete(key);
     if (isCurrentAuthSession(session)) invalidateDomains([kind], session);
-  } catch { /* 仍显示为未读，下次点开时再标。 */ }
+  }
 }
 export function useBackup() { return useDomainResource(['settings'], (signal) => api.getOperationsWebdav({ signal })); }
 
@@ -107,6 +115,10 @@ export function useOperationsAction({ floating = false } = {}) {
         if (floating && working) toast.close(slot);
         return undefined;
       }
+      if (!tasks.watching && failure instanceof TaskUnverifiedError) {
+        toast.verify(failure.message, () => invalidateDomains(domains, session), floating ? slot : undefined);
+        return undefined;
+      }
       if (!tasks.watching) invalidateDomains(domains, session);
       if (floating && tasks.unverified) return undefined;
       fail(failure instanceof Error ? failure : '操作失败');
@@ -115,7 +127,7 @@ export function useOperationsAction({ floating = false } = {}) {
     } finally {
       tasks.finish();
       if (controller.current === pending) controller.current = null;
-      if (current()) { setBusy(false); setNotice(''); }
+      if (mounted.current) { setBusy(false); setNotice(''); }
     }
   };
   return { run, busy, error, notice };

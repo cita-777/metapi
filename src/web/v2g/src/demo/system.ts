@@ -63,7 +63,7 @@ const CLIENT_LABELS: Readonly<Record<string, string>> = { codex: 'Codex', claude
 const CLIENT_FAMILIES = ['codex', 'claude_code', null];
 export const clientFamilyOf = (round: number) => CLIENT_FAMILIES[round % CLIENT_FAMILIES.length];
 export const clientOptions = Object.entries(CLIENT_LABELS)
-  .map(([family, label]) => ({ value: `family:${family}`, label: `协议 · ${label}` }));
+  .map(([family, label]) => ({ key: family, label }));
 
 const PATH = '/v1/chat/completions';
 const json = (value: unknown) => JSON.stringify(value);
@@ -85,8 +85,8 @@ export function demoTraces(logs: readonly InsightLog[], sites: readonly Manageme
     const site = sites.find((item) => item.id === row.siteId)!;
     return {
       trace: {
-        id: recent.length - index, createdAt: row.createdAt, updatedAt: row.createdAt, downstreamPath: PATH,
-        clientKind: row.clientFamily, sessionId: `demo-session-${row.id}`, requestedModel: row.modelRequested,
+        id: recent.length - index, createdAt: row.createdAt ?? '', updatedAt: row.createdAt, downstreamPath: PATH,
+        clientKind: row.clientFamily, requestedModel: row.modelRequested,
         selectedChannelId: row.channelId, selectedRouteId: row.routeId, selectedAccountId: row.accountId,
         selectedSiteId: row.siteId, selectedSitePlatform: row.platform,
         requestHeadersJson: headers, requestBodyJson: body,
@@ -106,7 +106,7 @@ export function listTraces(traces: readonly ProxyDebugTraceDetail[], params: URL
   return {
     items: traces.slice(0, limit).map(({ trace }) => ({
       id: trace.id, createdAt: trace.createdAt ?? '', downstreamPath: trace.downstreamPath ?? '', clientKind: trace.clientKind,
-      sessionId: trace.sessionId, requestedModel: trace.requestedModel, selectedChannelId: trace.selectedChannelId,
+      requestedModel: trace.requestedModel, selectedChannelId: trace.selectedChannelId,
       finalStatus: trace.finalStatus, finalHttpStatus: trace.finalHttpStatus, finalUpstreamPath: trace.finalUpstreamPath,
     })),
   };

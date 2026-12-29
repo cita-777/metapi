@@ -57,7 +57,12 @@ async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise
     return reply(501, { message: `测试没有准备接口 ${method} ${path}` });
   }
   const body = typeof init.body === 'string' ? JSON.parse(init.body) : (init.body ?? undefined);
-  const request = { method, path, query, params: found.params, body };
+  const dataRpc = /^\/api\/trpc\/(?:dashboard\.|catalog\.|messages\.|usage\.|search$)/.test(path);
+  // 测试按字段查看输入。实际 POST 正文原样留给需要检查请求形状的用例。
+  const fields = dataRpc ? (method === 'GET' ? JSON.parse(query.get('input') ?? '{}') : body) : undefined;
+  const params = found.params;
+  if (fields?.id !== undefined) params.id = String(fields.id);
+  const request = { method, path, query: fields ? new URLSearchParams(fields) : query, params, body };
   received.push({ route: found.route, request });
   const prepared = replies.get(found.route);
   const result: unknown = typeof prepared === 'function' ? await prepared(request) : prepared;
@@ -71,7 +76,7 @@ async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise
     return reply(200, { generatedAt: 'now', sites: [], ...result, accounts });
   }
   if (method === 'POST' && (path === '/api/accounts' || /^\/api\/oauth\/(?:providers|connections)\/[^/]+\/sessions$/.test(path))) return reply(201, result);
-  return reply(200, /^\/api\/trpc\/(sites|accounts|oauth)\./.test(path) ? { result: { data: result } } : result);
+  return reply(200, dataRpc || /^\/api\/trpc\/(sites|accounts|oauth)\./.test(path) ? { result: { data: result } } : result);
 }
 
 /** 指定状态码的 JSON 响应，例如 `reply(409, { message: '连接已被修改' })`。 */
@@ -80,6 +85,11 @@ export function reply(status: number, body: unknown = {}): Response {
     status,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+export function readReceipt({ body }: ServedRequest) {
+  const { ids } = body as { ids: number[] };
+  return { items: ids.map(id => ({ id, status: 'marked' })), affected: ids.length, globalUnread: 0 };
 }
 
 /** 测试用的服务端。界面请求了没有准备的接口时，测试会在结束时失败并列出这些接口。 */
@@ -95,7 +105,7 @@ export const server = {
   /** 收到过的写请求，写成“方法 实际路径”，用来确认一次操作没有多发请求。 */
   writes(): string[] {
     return received
-      .filter(({ request }) => request.method !== 'GET')
+      .filter(({ request }) => request.method !== 'GET' && !['/api/trpc/search', '/api/trpc/messages.events', '/api/trpc/messages.announcements', '/api/trpc/usage.page', '/api/trpc/usage.summary', '/api/trpc/usage.export'].includes(request.path))
       .map(({ request }) => `${request.method} ${request.path}`);
   },
 };

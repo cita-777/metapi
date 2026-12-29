@@ -34,7 +34,8 @@ const summary = (id: number, value: Partial<RouteSummary> = {}): RouteSummary =>
 
 function serve(models: MarketplaceModel[], routes: RouteSummary[] = []) {
   server.on({
-    'GET /api/models/marketplace': marketplace(models),
+    'GET /api/trpc/catalog.models': marketplace(models),
+    'POST /api/trpc/catalog.refresh': {},
     'GET /api/trpc/routes.summary': rpc(routes),
     'GET /api/accounts': { accounts: [] },
   });
@@ -47,7 +48,7 @@ function remember(accounts: MarketplaceAccount[], modelsOf: (accounts: Marketpla
     saved.accounts = saved.accounts.map((item) => (ids.includes(item.id) ? { ...item, status } : item));
   };
   server.on({
-    'GET /api/models/marketplace': () => marketplace(modelsOf(saved.accounts)),
+    'GET /api/trpc/catalog.models': () => marketplace(modelsOf(saved.accounts)),
     'GET /api/trpc/routes.summary': rpc([]),
     'GET /api/accounts': { accounts: [] },
     'POST /api/trpc/accounts.batch': ({ body }: ServedRequest) => {
@@ -175,8 +176,8 @@ describe('模型广场', () => {
     renderPage(<ModelsPage />);
     await shown(4);
     server.on({
-      'GET /api/models/marketplace': ({ query }: { query: URLSearchParams }) =>
-        marketplace([...models, marketplaceModel('new-e')], query.get('refresh') === '1' ? 'job-1' : null),
+      'GET /api/trpc/catalog.models': marketplace([...models, marketplaceModel('new-e')]),
+      'POST /api/trpc/catalog.refresh': { taskId: 'job-1', reused: false },
       'GET /api/trpc/tasks.watch': taskReply('job-1', { result: {} }),
     });
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
@@ -194,11 +195,11 @@ describe('模型广场', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '重新读取所有连接的模型' }));
     const verify = await screen.findByRole('button', { name: '刷新核实' });
     expect(screen.queryByText('模型已更新')).toBeNull();
-    const reads = () => server.requests('GET /api/models/marketplace');
+    const reads = () => server.requests('GET /api/trpc/catalog.models');
     const before = reads().length;
     fireEvent.click(verify);
     await waitFor(() => expect(reads().length).toBeGreaterThan(before));
-    expect(reads().filter(request => request.query.get('refresh') === '1')).toHaveLength(1);
+    expect(server.requests('POST /api/trpc/catalog.refresh')).toHaveLength(1);
     expect(server.requests('GET /api/trpc/tasks.watch')).toHaveLength(0);
   });
 
@@ -207,7 +208,7 @@ describe('模型广场', () => {
     renderPage(<ModelsPage />);
     await shown(4);
     server.on({
-      'GET /api/models/marketplace': marketplace(models, 'job-1'),
+      'POST /api/trpc/catalog.refresh': { taskId: 'job-1', reused: false },
       'GET /api/trpc/tasks.watch': taskReply('job-1', {
         result: {
           refresh: [
@@ -230,7 +231,7 @@ describe('模型广场', () => {
 
   it('读取失败时说明原因', async () => {
     serve(models);
-    server.on({ 'GET /api/models/marketplace': reply(500, { message: '目录暂时不可用' }) });
+    server.on({ 'GET /api/trpc/catalog.models': reply(500, { message: '目录暂时不可用' }) });
     renderPage(<ModelsPage />);
     expect((await screen.findByRole('alert')).textContent).toContain('目录暂时不可用');
   });
@@ -300,7 +301,7 @@ describe('模型详情', () => {
   const isOn = (panel: ReturnType<typeof within>, name: string) =>
     power(panel, name).getAttribute('aria-checked') === 'true';
   const reread = (times = 2) =>
-    waitFor(() => expect(server.requests('GET /api/models/marketplace').length).toBeGreaterThanOrEqual(times));
+    waitFor(() => expect(server.requests('GET /api/trpc/catalog.models').length).toBeGreaterThanOrEqual(times));
 
   it('一拨开关就停用，保存后还是停用的', async () => {
     remember([marketplaceAccount({ id: 5 }), marketplaceAccount({ id: 6 })], only);

@@ -47,7 +47,7 @@ const answer = (content: string) => sse({ choices: [{ delta: { content } }] });
 
 function serve(routes: Record<string, unknown> = {}) {
   server.on({
-    'GET /api/models/marketplace': { models: [model('chat-model'), model('text-embedding-3')], meta: {} },
+    'GET /api/trpc/catalog.models': { models: [model('chat-model'), model('text-embedding-3')], meta: {} },
     'GET /api/trpc/routes.list': rpc([]),
     'GET /api/downstream-keys': { success: true, items: [] },
     'POST /api/test/proxy/stream': () => answer('收到'),
@@ -457,7 +457,7 @@ describe('入口', () => {
 
   it('手机上模型选择只显示斜杠后的名称，发送仍用完整模型名', async () => {
     serve({
-      'GET /api/models/marketplace': { models: [model('openai/gpt-6-astra')], meta: {} },
+      'GET /api/trpc/catalog.models': { models: [model('openai/gpt-6-astra')], meta: {} },
     });
     renderPage(<PlaygroundPage />, { width: 390 });
     await ready();
@@ -479,14 +479,14 @@ describe('入口', () => {
   });
 
   it('一个模型都没有时给出添加连接的入口', async () => {
-    serve({ 'GET /api/models/marketplace': { models: [], meta: {} } });
+    serve({ 'GET /api/trpc/catalog.models': { models: [], meta: {} } });
     renderPage(<PlaygroundPage />);
     expect(await screen.findByText('还没有可以调用的模型')).toBeTruthy();
     expect(screen.getByText('添加连接').closest('a')?.getAttribute('href')).toContain('/sites');
   });
 
   it('读不到模型时说明原因，可以重试', async () => {
-    serve({ 'GET /api/models/marketplace': reply(500, { message: '服务暂时不可用' }) });
+    serve({ 'GET /api/trpc/catalog.models': reply(500, { message: '服务暂时不可用' }) });
     renderPage(<PlaygroundPage />);
     expect((await screen.findByRole('alert')).textContent).toContain('服务暂时不可用');
     serve();

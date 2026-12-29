@@ -13,16 +13,16 @@ vi.mock('../../services/modelPricingService.js', async () => {
 
 type DbModule = typeof import('../../db/index.js');
 
-describe('/api/models/token-candidates', () => {
+describe('/api/trpc/catalog.candidates', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./stats.js');
+    const routesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -37,6 +37,21 @@ describe('/api/models/token-candidates', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
+  });
+
+  it('候选不包含旧身份、策略禁止的令牌或可疑密钥', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'fixture', url: 'https://site.invalid', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture', identityRevision: 2 }).returning().get();
+    const tokens = await db.insert(schema.accountTokens).values([1, 2].map(revision => ({
+      accountId: account.id, name: 'Bearer private-name', token: 'private-value-' + revision,
+      accountIdentityRevision: revision, modelAllowlist: JSON.stringify(['Camel', 'sk-' + 'x'.repeat(24)]),
+    }))).returning().all();
+    await db.insert(schema.tokenModelAvailability).values(tokens.flatMap(token =>
+      ['Camel', 'camel', 'sk-' + 'x'.repeat(24)].map(modelName => ({ tokenId: token.id, modelName, available: true })))).run();
+    const response = await app.inject({ method: 'GET', url: '/api/trpc/catalog.candidates' });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().result.data.models).toEqual({ Camel: [expect.objectContaining({ tokenId: tokens[1].id })] });
+    expect(response.body).not.toContain('private-');
   });
 
   it('returns modelsWithoutToken for models available in account but not covered by enabled tokens', async () => {
@@ -83,11 +98,11 @@ describe('/api/models/token-candidates', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       models: Record<string, Array<{ tokenId: number }>>;
       modelsWithoutToken: Record<string, Array<{ accountId: number; username: string | null; siteId: number; siteName: string }>>;
     };
@@ -129,11 +144,11 @@ describe('/api/models/token-candidates', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       modelsWithoutToken: Record<string, Array<{ accountId: number }>>;
       modelsMissingTokenGroups: Record<string, Array<{ accountId: number }>>;
     };
@@ -175,11 +190,11 @@ describe('/api/models/token-candidates', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       modelsWithoutToken: Record<string, Array<{ accountId: number }>>;
       modelsMissingTokenGroups: Record<string, Array<{ accountId: number }>>;
     };
@@ -242,11 +257,11 @@ describe('/api/models/token-candidates', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       modelsWithoutToken: Record<string, unknown>;
       modelsMissingTokenGroups: Record<string, Array<{
         accountId: number;
@@ -324,11 +339,11 @@ describe('/api/models/token-candidates', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       modelsMissingTokenGroups: Record<string, Array<{
         accountId: number;
         missingGroups: string[];
@@ -405,11 +420,11 @@ describe('/api/models/token-candidates', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       modelsMissingTokenGroups: Record<string, Array<{
         accountId: number;
         missingGroups: string[];
@@ -490,11 +505,11 @@ describe('/api/models/token-candidates', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/token-candidates',
+      url: '/api/trpc/catalog.candidates',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       modelsMissingTokenGroups: Record<string, Array<{ accountId: number }>>;
     };
 

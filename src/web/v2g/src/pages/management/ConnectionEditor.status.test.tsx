@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { listUsageLogs } from '@/demo/fixtures/usage';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { renderPage, server, setupPageTests } from '@/testing/page';
@@ -12,7 +13,7 @@ const expired = { ...managementAccount('Normal', 0, 0), status: 'expired' };
 const saved = { success: true as const, id: expired.id, identityRevision: 2 };
 
 beforeEach(() => {
-  server.on({ 'GET /api/stats/proxy-logs': { items: [] }, 'GET /api/oauth/connections': { items: [], total: 0, limit: 50, offset: 0 } });
+  server.on({ 'POST /api/trpc/usage.page': listUsageLogs([], {}), 'GET /api/oauth/connections': { items: [], total: 0, limit: 50, offset: 0 } });
   vi.spyOn(api, 'listSites').mockResolvedValue([site]);
   vi.spyOn(api, 'listOAuthProviders').mockResolvedValue({
     defaults: { systemProxyConfigured: false }, providers: [{ provider: 'codex', label: 'Codex', platform: 'codex', enabled: true, loginType: 'oauth', requiresProjectId: false, supportsDirectAccountRouting: true, supportsCloudValidation: true, supportsNativeProxy: true }],

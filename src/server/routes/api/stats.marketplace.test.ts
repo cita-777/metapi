@@ -5,7 +5,7 @@ import { and, eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 
-describe('/api/models/marketplace', () => {
+describe('/api/trpc/catalog.models?input=%7B%7D', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
@@ -13,9 +13,9 @@ describe('/api/models/marketplace', () => {
   beforeAll(async () => {
     vi.resetModules();
     ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('./stats.js');
+    const routesModule = await import('../../trpc/index.js');
 
-    app = await createRouteApp(routesModule.statsRoutes);
+    app = await createRouteApp(routesModule.registerAdminRpc);
   });
 
   beforeEach(async () => {
@@ -68,11 +68,11 @@ describe('/api/models/marketplace', () => {
 
     const response = await app.inject({
       method: 'GET',
-      url: '/api/models/marketplace',
+      url: '/api/trpc/catalog.models?input=%7B%7D',
     });
 
     expect(response.statusCode).toBe(200);
-    const body = response.json() as {
+    const body = response.json().result.data as {
       models: Array<{
         name: string;
         accountCount: number;
@@ -119,9 +119,9 @@ describe('/api/models/marketplace', () => {
     } as const;
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     const counts = async () => {
-      const response = await fetch(address + '/api/models/marketplace?scope=known');
+      const response = await fetch(address + '/api/trpc/catalog.models?input=%7B%7D');
       expect(response.status).toBe(200);
-      const body = await response.json() as { models: { protocolCounts: { responses: unknown } }[] };
+      const body = (await response.json()).result.data as { models: { protocolCounts: { responses: unknown } }[] };
       return body.models[0].protocolCounts.responses;
     };
     try {
@@ -143,13 +143,13 @@ describe('/api/models/marketplace', () => {
     const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'disabled', accessToken: '', apiToken: 'secret', status: 'disabled', extraConfig: JSON.stringify({ credentialMode: 'apikey' }) }).returning().get();
     await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-known', available: true, isManual: true }).run();
     const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'gpt-*', enabled: true }).returning().get();
-    const response = await app.inject({ method: 'GET', url: '/api/models/marketplace?scope=known' });
+    const response = await app.inject({ method: 'GET', url: '/api/trpc/catalog.models?input=%7B%7D' });
     expect(response.statusCode).toBe(200);
-    const model = response.json().models[0];
+    const model = response.json().result.data.models[0];
     expect(model).toMatchObject({ name: 'gpt-known', availability: 'disabled', sources: ['manual'], routeIds: [route.id], contextLength: null, pricingSources: [] });
     expect(model.protocolCounts.responses).toEqual({ supported: 0, unknown: 0, unsupported: 0 });
     expect(model.accounts[0]).toMatchObject({ id: account.id, status: 'disabled', siteId: site.id, credentialMode: 'apikey' });
-    expect(JSON.stringify(response.json())).not.toContain('secret');
+    expect(JSON.stringify(response.json().result.data)).not.toContain('secret');
   });
 
   it('shows denied tokens as unavailable and never bypasses an exact model policy via account discovery', async () => {
@@ -158,7 +158,7 @@ describe('/api/models/marketplace', () => {
     const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'restricted', token: 'sk-private', modelAllowlist: JSON.stringify(['gpt-permitted']) }).returning().get();
     await db.insert(schema.tokenModelAvailability).values({ tokenId: token.id, modelName: 'gpt-denied', available: true }).run();
     await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'gpt-denied', available: true }).run();
-    const response = await app.inject({ method: 'GET', url: '/api/models/marketplace?scope=known' });
-    expect(response.json().models[0]).toMatchObject({ availability: 'unavailable', accounts: [{ available: false, tokens: [{ id: token.id, available: false }] }] });
+    const response = await app.inject({ method: 'GET', url: '/api/trpc/catalog.models?input=%7B%7D' });
+    expect(response.json().result.data.models[0]).toMatchObject({ availability: 'unavailable', accounts: [{ available: false, tokens: [{ id: token.id, available: false }] }] });
   });
 });

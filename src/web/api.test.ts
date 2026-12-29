@@ -150,15 +150,28 @@ describe('api proxy test timeout handling', () => {
     await expect(promise).resolves.toMatchObject({ message: '请求超时（30s）' });
   });
 
+  it('批量已读去重分批，回执与本批 ID 不符时不重发也不继续写入', async () => {
+    const sent: number[][] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      const { ids }: { ids: number[] } = JSON.parse(init.body);
+      sent.push(ids);
+      const items = (sent.length === 1 ? ids : sent[0]!).map(id => ({ id, status: 'marked' }));
+      return Response.json({ result: { data: { items, affected: items.length, globalUnread: 1 } } });
+    }));
+    const ids = Array.from({ length: 1001 }, (_, index) => index + 1);
+    await expect(api.markRecordsRead('events', [1, ...ids])).rejects.toThrow();
+    expect(sent).toEqual([ids.slice(0, 500), ids.slice(500, 1000)]);
+  });
+
   it.each([200, 500])('bounds the entire %s dashboard response body and allows the next request', async (status) => {
     const { fetchMock } = installPendingBody(status);
-    const result = api.getDashboardSnapshot().catch((error: Error) => error);
+    const result = api.getResourceCounts().catch((error: Error) => error);
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(result).resolves.toMatchObject({ message: '请求超时（30s）' });
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
-    fetchMock.mockResolvedValueOnce(Response.json({ generatedAt: 'fresh' }));
-    await expect(api.getDashboardSnapshot()).resolves.toMatchObject({ generatedAt: 'fresh' });
+    fetchMock.mockResolvedValueOnce(Response.json({ result: { data: { sites: 1, models: 2, routes: 3 } } }));
+    await expect(api.getResourceCounts()).resolves.toMatchObject({ sites: 1 });
   });
 
   it('preserves explicit OAuth exclusion on fresh and cached account reads', async () => {
@@ -294,10 +307,10 @@ describe('api proxy test timeout handling', () => {
 
   it('clears the deadline after a successful body read', async () => {
     const { fetchMock, close } = installPendingBody();
-    const result = api.getDashboardSnapshot();
+    const result = api.getResourceCounts();
     await vi.advanceTimersByTimeAsync(1);
-    close('{"generatedAt":"fresh"}');
-    await expect(result).resolves.toMatchObject({ generatedAt: 'fresh' });
+    close('{"result":{"data":{"sites":1,"models":2,"routes":3}}}');
+    await expect(result).resolves.toMatchObject({ sites: 1 });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
@@ -720,14 +733,15 @@ describe('api proxy test timeout handling', () => {
 
     fetchMock.mockResolvedValueOnce(Response.json({ generatedAt: 'now', accounts: [], sites: [] }));
     await api.listAccounts({ includeOauth: true }, options);
-    await api.getDashboardSnapshot(undefined, options);
+    fetchMock.mockResolvedValueOnce(Response.json({ result: { data: { sites: 1, models: 2, routes: 3 } } }));
+    await api.getResourceCounts(options);
     await api.probeSite(7, allModels, options);
     fetchMock.mockResolvedValueOnce(Response.json({ result: { data: { taskId: 'rebuild', reused: false } } }));
     await api.routes.refreshAndRebuild(options);
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       '/api/accounts?includeOauth=true',
-      '/api/stats/dashboard?view=summary',
+      '/api/trpc/dashboard.counts',
       '/api/sites/7/probes',
       '/api/trpc/routes.refreshAndRebuild',
     ]);

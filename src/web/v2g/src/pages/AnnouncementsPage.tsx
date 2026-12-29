@@ -1,3 +1,7 @@
+import { getAuthSession } from '../../../authSession';
+import { announcementSyncResultSchema } from '../../../../shared/adminDataContract.js';
+import { parseContract } from '../../../domain/operationsContracts';
+import { ZOD_RESPONSE_ERROR_MESSAGE } from '../../../domain/errorMessage';
 import { useEffect, useRef } from 'react';
 import { CheckCheck, ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
 import { useDomainResource } from '@/app/domainResources';
@@ -119,7 +123,7 @@ export default function AnnouncementsPage() {
   const resource = useAnnouncements({
     q: feed.q,
     siteId: site ? Number(site) : undefined,
-    read: view === 'all' ? 'all' : String(view === 'read'),
+    read: view === 'all' ? undefined : view === 'read',
     status: status ?? 'all',
     offset: feed.offset,
     limit: feed.limit,
@@ -134,14 +138,15 @@ export default function AnnouncementsPage() {
     { resourceKey: openedId ?? 'none', enabled: openedId !== null && data !== null && !listed },
   );
   const opened = listed ?? (detail.data?.id === openedId ? detail.data : undefined);
-  const marked = useRef<number | null>(null);
+  const current = getAuthSession().generation + '/' + openedId;
+  const marked = useRef<string | null>(null);
   useEffect(() => {
     // 标记会刷新列表，未读筛选下还可能改用详情接口。同一次打开只发送一次。
-    if (marked.current !== openedId) marked.current = null;
-    if (!opened || opened.readAt || marked.current === opened.id) return;
-    marked.current = opened.id;
+    if (marked.current !== current) marked.current = null;
+    if (!opened || opened.readAt || marked.current === current) return;
+    marked.current = current;
     void markRead('announcements', opened.id);
-  }, [opened, openedId]);
+  }, [opened, current]);
   const siteName = (id: number) => sites.data?.find((value) => value.id === id)?.name ?? `#${id}`;
   const narrow = (name: keyof typeof FILTERS) => (value: string | null) => {
     filters.setter(name)(value);
@@ -149,9 +154,18 @@ export default function AnnouncementsPage() {
   };
   const sync = () =>
     void action.run(
-      (options) => api.syncSiteAnnouncements(site ? { siteId: Number(site) } : undefined, options),
+      async (options, say, wait) => {
+        const { taskId } = await api.syncSiteAnnouncements(site ? { siteId: Number(site) } : {}, options);
+        say('任务已开始，正在等待结果…');
+        const result = parseContract(announcementSyncResultSchema, await wait(taskId), ZOD_RESPONSE_ERROR_MESSAGE);
+        // 任务订阅已经提示了部分完成的原因，不能再显示整次同步成功。
+        if (result.warning) return { message: '' };
+        if (result.failed || result.notificationFailures || result.unsupported || !result.scannedSites) {
+          return { success: false, message: '部分操作未完成，请查看结果' };
+        }
+        return { message: '公告已同步' };
+      },
       ['announcements', 'events'],
-      '公告已同步',
     );
   const unread = data?.globalUnread ?? 0;
   const unreadIds = (data?.items ?? []).filter((item) => !item.readAt).map((item) => item.id);
@@ -171,7 +185,7 @@ export default function AnnouncementsPage() {
                   variant="secondary"
                   disabled={action.busy}
                   onClick={() =>
-                    void action.run(api.markAllSiteAnnouncementsRead, ['announcements'], '全部公告已标为已读')
+                    void action.run((options) => api.markAllRecordsRead('announcements', options), ['announcements'], '全部公告已标为已读')
                   }
                 >
                   <CheckCheck />
@@ -193,7 +207,7 @@ export default function AnnouncementsPage() {
                           disabled: action.busy,
                           onSelect: () =>
                             void action.run(
-                              (options) => api.markAnnouncementsRead(unreadIds, options),
+                              (options) => api.markRecordsRead('announcements', unreadIds, options),
                               ['announcements'],
                               '当前页已标为已读',
                             ),
@@ -206,7 +220,7 @@ export default function AnnouncementsPage() {
                     disabled: action.busy,
                     onSelect: () => {
                       close();
-                      void action.run(api.clearSiteAnnouncements, ['announcements'], '公告已清空');
+                      void action.run((options) => api.clearRecords('announcements', options), ['announcements'], '公告已清空');
                     },
                     confirm: {
                       title: '清空公告？',

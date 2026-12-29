@@ -70,17 +70,4 @@ export type MarketplaceModel = {
   routeIds?: number[];
 };
 
-export type ModelsMarketplaceResponse = {
-  models: MarketplaceModel[];
-  meta: {
-    refreshRequested: boolean;
-    refreshQueued: boolean;
-    refreshReused: boolean;
-    refreshRunning: boolean;
-    refreshJobId: string | null;
-    includePricing: boolean;
-    cacheHit?: boolean;
-    scope?: 'connected' | 'known';
-    generatedAt?: string;
-  };
-};
+export type ModelsMarketplaceResponse = { models: MarketplaceModel[] };
