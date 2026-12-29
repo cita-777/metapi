@@ -88,10 +88,10 @@ for (const [dialect, url] of [
       expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
     });
 
-    async function prepareRefreshProbe(platform: 'openai' | 'codex', models: string[]) {
+    async function prepareRefreshProbe(platform: 'openai' | 'codex', models: string[], enabled = true) {
       const { db, schema: s } = database;
       await db.update(s.sites).set({
-        platform, url: 'http://127.0.0.1', postRefreshProbeEnabled: true, postRefreshProbeScope: 'all',
+        platform, url: 'http://127.0.0.1', postRefreshProbeEnabled: enabled, postRefreshProbeScope: 'all',
       }).where(eq(s.sites.id, 1)).run();
       if (platform === 'codex') {
         await db.update(s.accounts).set({ oauthProvider: platform, oauthAccountKey: 'fixture' }).run();
@@ -117,6 +117,7 @@ for (const [dialect, url] of [
       const original = await db.select().from(s.modelAvailability).get();
       const account = () => db.select().from(s.accounts).get();
       const deferred = platform === 'codex';
+      const beforeRefresh = await account();
       const result = await refreshModelsForAccount(1, { skipPostRefreshProbe: deferred });
       expect(result.status).toBe('success');
       if (result.status !== 'success') return;
@@ -124,10 +125,13 @@ for (const [dialect, url] of [
       if (deferred) {
         expect(probe).not.toHaveBeenCalled();
         const site = await db.select().from(s.sites).where(eq(s.sites.id, 1)).get();
-        postProbe = await runCodexPostRefreshProbe(await account(), site, result.catalogGeneration);
+        // 导入保存时尚无发现列表，旧设置也不能改变本轮的范围、顺序和延迟判定。
+        postProbe = await runCodexPostRefreshProbe(beforeRefresh, {
+          ...site, postRefreshProbeScope: 'single', postRefreshProbeLatencyThresholdMs: 5,
+        }, result.catalogGeneration);
       }
       expect(probe.mock.calls.map(([input]) => input.modelName)).toEqual(['other', 'vendor/model']);
-      expect(postProbe).toMatchObject({ probed: 2, unsupported: 1 });
+      expect(postProbe).toMatchObject({ scope: 'all', probed: 2, unsupported: 1 });
       await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
       expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all()).toMatchObject([
         { ...manual, id: original.id }, { modelName: 'other', available: true, isManual: false },
@@ -136,6 +140,50 @@ for (const [dialect, url] of [
       expect(JSON.parse((await account()).extraConfig).runtimeHealth).toMatchObject({
         state: 'unhealthy', source: 'post-refresh-probe', reason: expect.stringContaining('Vendor/Model'),
       });
+    });
+
+    it.each([
+      { change: '全部改为单个', wasEnabled: true, settings: { postRefreshProbeScope: 'single' }, target: 'first' },
+      {
+        change: '开启探测并指定第二个模型和延迟阈值', wasEnabled: false,
+        settings: {
+          postRefreshProbeEnabled: true, postRefreshProbeScope: 'single',
+          postRefreshProbeModel: 'SECOND', postRefreshProbeLatencyThresholdMs: 5,
+        },
+        target: 'second',
+      },
+      { change: '关闭探测', wasEnabled: true, settings: { postRefreshProbeEnabled: false }, target: undefined },
+    ])('Codex 导入期间$change，激活后只执行本轮目录的探测计划一次', async ({ wasEnabled, settings, target }) => {
+      const { db, schema: s } = database;
+      const { refreshModelsForAccount, runCodexPostRefreshProbe } = await import('../services/modelService.js');
+      const probe = await prepareRefreshProbe('codex', ['first', 'second'], wasEnabled);
+      probe.mockImplementation(async ({ modelName }) => ({
+        status: modelName === 'first' ? 'unsupported' : 'supported', latencyMs: 7, reason: 'fixture',
+      }));
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      const site = eq(s.sites.id, 1);
+      const persistedSite = await db.select().from(s.sites).where(site).get();
+      await db.update(s.sites).set(settings).where(site).run();
+      const result = await refreshModelsForAccount(1, { skipPostRefreshProbe: true });
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') return;
+      const account = await db.select().from(s.accounts).get();
+      const run = () => runCodexPostRefreshProbe(account, persistedSite, result.catalogGeneration);
+      const postProbe = await run();
+      expect(await run()).toBeUndefined();
+      expect(probe.mock.calls.map(([input]) => input.modelName)).toEqual(target ? [target] : []);
+      expect(await db.select().from(s.siteDisabledModels).all()).toMatchObject(target ? [{ siteId: 1, modelName: target }] : []);
+      expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.modelName).all()).toMatchObject([
+        { modelName: 'first', available: target !== 'first' }, { modelName: 'second', available: target !== 'second' },
+      ]);
+      if (target) {
+        expect(postProbe).toMatchObject({
+          scope: 'single', probed: 1, unsupported: 1, details: [{ modelName: target, status: 'unsupported' }],
+        });
+        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+      } else {
+        expect(postProbe).toBeUndefined();
+      }
     });
 
     it.each(['改名', '删除后同名重建'])('刷新后探测期间手动模型被%s，丢弃整批旧结果', async (change) => {

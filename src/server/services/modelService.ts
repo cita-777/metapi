@@ -545,8 +545,14 @@ export async function probeSiteModels(
   return { success: true, scope, probed: details.length, unsupported: unsupportedModels.length, details };
 }
 
+type PostRefreshProbePlan = {
+  scope: 'single' | 'all';
+  threshold: number;
+  targets: Array<{ modelName: string; row: StoredModel }>;
+};
+
 // 导入激活后的探测在刷新队列外运行。同凭据重导时身份代次不变，目录仍会更新。
-type ModelCatalog = { generation: number; probeRows?: Map<string, StoredModel> };
+type ModelCatalog = { generation: number; probe?: PostRefreshProbePlan };
 const catalogByAccountId = new Map<number, ModelCatalog>();
 
 function singlePostRefreshModel(models: readonly string[], configured: string | null) {
@@ -557,31 +563,21 @@ function singlePostRefreshModel(models: readonly string[], configured: string | 
 async function runPostRefreshProbeIfEnabled(params: {
   account: typeof schema.accounts.$inferSelect;
   site: typeof schema.sites.$inferSelect;
-  discoveredModels: string[];
   expectedCatalogGeneration: number;
 }): Promise<ModelRefreshSuccessResult['postProbeResult']> {
-  if (!params.site.postRefreshProbeEnabled) return undefined;
-  if (params.discoveredModels.length === 0) return undefined;
   const { id, identityRevision } = params.account;
   const catalog = catalogByAccountId.get(id);
-  if (catalog?.generation !== params.expectedCatalogGeneration || !catalog.probeRows) return undefined;
+  if (catalog?.generation !== params.expectedCatalogGeneration || !catalog.probe) return undefined;
   // 每轮只探测一次，开始后由本次调用持有快照，账号不再长期保留整份目录。
-  const probeRows = catalog.probeRows;
-  catalog.probeRows = undefined;
+  const { scope, threshold, targets } = catalog.probe;
+  catalog.probe = undefined;
   const isCurrent = () => catalogByAccountId.get(id) === catalog;
 
-  const scope = params.site.postRefreshProbeScope === 'all' ? 'all' : 'single';
-  const modelsToProbe = scope === 'all' ? params.discoveredModels
-    : [singlePostRefreshModel(params.discoveredModels, params.site.postRefreshProbeModel)];
-
-  // runPostRefreshProbeIfEnabled: apply latency threshold from site config
-  const threshold = params.site.postRefreshProbeLatencyThresholdMs ?? 0;
   // 向上游发送发现时的拼写，写回只认本轮目录实际选中的行。
   const details: Array<{ modelName: string; status: RuntimeModelProbeStatus; latencyMs: number | null }> = [];
   const unsupportedRows: StoredModel[] = [];
-  for (const modelName of modelsToProbe) {
-    const row = probeRows.get(modelName);
-    if (!isCurrent() || !row) return undefined;
+  for (const { modelName, row } of targets) {
+    if (!isCurrent()) return undefined;
     try {
       const result = await probeRuntimeModel({
         site: params.site,
@@ -644,9 +640,8 @@ export function runCodexPostRefreshProbe(
   account: ModelDiscoveryAccountRow,
   site: typeof schema.sites.$inferSelect,
   expectedCatalogGeneration: number,
-  discoveredModels = getOauthInfoFromAccount(account)?.lastDiscoveredModels ?? [],
 ) {
-  return runPostRefreshProbeIfEnabled({ account, site, discoveredModels, expectedCatalogGeneration }).catch(() => {
+  return runPostRefreshProbeIfEnabled({ account, site, expectedCatalogGeneration }).catch(() => {
     // 目录已提交，后续探测的写入故障不能把目录刷新报成失败。
     console.warn(`[post-refresh-probe] 账号 ${account.id} 的探测结果保存失败`);
     return undefined;
@@ -800,31 +795,40 @@ async function refreshAccountModelAvailability(
     const manualRows: StoredModel[] = await database.select(fields).from(schema.modelAvailability)
       .where(and(eq(schema.modelAvailability.accountId, accountId), eq(schema.modelAvailability.isManual, true))).all();
     const manualByName = new Map(manualRows.map((row) => [row.modelName.toLowerCase(), row]));
-    const probeRows = site.postRefreshProbeEnabled ? new Map<string, StoredModel>() : undefined;
-    const single = probeRows && site.postRefreshProbeScope !== 'all'
-      ? singlePostRefreshModel(models, site.postRefreshProbeModel) : undefined;
     const newRows: Array<typeof schema.modelAvailability.$inferInsert> = [];
     for (const modelName of models) {
       const manual = manualByName.get(modelName.toLowerCase());
       if (manual) {
         await database.update(schema.modelAvailability).set({ available: true, checkedAt })
           .where(eq(schema.modelAvailability.id, manual.id)).run();
-        if (!single || modelName === single) probeRows?.set(modelName, manual);
       } else {
         newRows.push({ accountId, modelName, available: true, latencyMs: latencyFor(modelName), checkedAt });
       }
     }
-    if (newRows.length > 0) {
-      await database.insert(schema.modelAvailability).values(newRows).run();
-      if (probeRows && (!single || !probeRows.has(single))) {
-        const inserted: StoredModel[] = await database.select(fields).from(schema.modelAvailability)
-          .where(and(automaticModels, single ? eq(schema.modelAvailability.modelName, single) : undefined)).all();
-        for (const row of inserted) {
-          if (!probeRows.has(row.modelName)) probeRows.set(row.modelName, row);
-        }
+    if (newRows.length > 0) await database.insert(schema.modelAvailability).values(newRows).run();
+
+    // 导入时保存的站点设置可能早于本次刷新。按发现顺序把探测目标和实际写入的行一起固定下来。
+    const catalog: ModelCatalog = { generation: catalogGeneration };
+    if (site.postRefreshProbeEnabled && models.length > 0) {
+      const scope = site.postRefreshProbeScope === 'all' ? 'all' : 'single';
+      const single = scope === 'single' ? singlePostRefreshModel(models, site.postRefreshProbeModel) : undefined;
+      const selected = single === undefined ? models : [single];
+      const inserted: StoredModel[] = newRows.length > 0 && (single === undefined || !manualByName.has(single.toLowerCase()))
+        ? await database.select(fields).from(schema.modelAvailability)
+          .where(and(automaticModels, single === undefined ? undefined : eq(schema.modelAvailability.modelName, single))).all()
+        : [];
+      const automaticByName = new Map(inserted.map((row) => [row.modelName, row]));
+      const targets: PostRefreshProbePlan['targets'] = [];
+      for (const modelName of selected) {
+        const row = manualByName.get(modelName.toLowerCase()) ?? automaticByName.get(modelName);
+        if (!row) break;
+        targets.push({ modelName, row });
+      }
+      if (targets.length === selected.length) {
+        catalog.probe = { scope, threshold: site.postRefreshProbeLatencyThresholdMs ?? 0, targets };
       }
     }
-    catalogByAccountId.set(accountId, { generation: catalogGeneration, probeRows });
+    catalogByAccountId.set(accountId, catalog);
   };
   const saveDiscoveredModels = (
     models: readonly string[], checkedAt: string, latencyFor: (modelName: string) => number | null,
@@ -929,7 +933,7 @@ async function refreshAccountModelAvailability(
       });
     }
     const codexPostProbeResult = options?.skipPostRefreshProbe
-      ? undefined : await runCodexPostRefreshProbe(discoveryAccount, site, catalogGeneration, codexModels);
+      ? undefined : await runCodexPostRefreshProbe(discoveryAccount, site, catalogGeneration);
     return buildSuccessfulRefreshResult({
       accountId,
       catalogGeneration,
@@ -977,7 +981,6 @@ async function refreshAccountModelAvailability(
       const claudePostProbeResult = await runPostRefreshProbeIfEnabled({
         account: discoveryAccount,
         site,
-        discoveredModels: claudeModels,
         expectedCatalogGeneration: catalogGeneration,
       });
       return buildSuccessfulRefreshResult({
@@ -1057,7 +1060,6 @@ async function refreshAccountModelAvailability(
       const antigravityPostProbeResult = await runPostRefreshProbeIfEnabled({
         account: discoveryAccount,
         site,
-        discoveredModels: antigravityModels,
         expectedCatalogGeneration: catalogGeneration,
       });
       return buildSuccessfulRefreshResult({
@@ -1351,7 +1353,6 @@ async function refreshAccountModelAvailability(
   const standardPostProbeResult = await runPostRefreshProbeIfEnabled({
     account,
     site,
-    discoveredModels,
     expectedCatalogGeneration: catalogGeneration,
   });
   return buildSuccessfulRefreshResult({
