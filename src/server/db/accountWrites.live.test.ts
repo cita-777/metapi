@@ -102,6 +102,104 @@ for (const [dialect, url] of [
       ]);
     });
 
+    const prefix = 'x'.repeat(191);
+    const differentNames = [
+      ['前 191 个字符相同', prefix + 'a', prefix + 'b'],
+      ['仅大小写不同', 'Vendor/Model', 'vendor/model'],
+    ] as const;
+    it.each(differentNames)('站点探测遇到%s的已禁用模型，要么准确禁用整批，要么报错回滚', async (_, existing, requested) => {
+      const { db, schema: s } = database;
+      const probe = await import('../services/runtimeModelProbe.js');
+      vi.spyOn(probe, 'probeRuntimeModel').mockResolvedValue({ status: 'unsupported', latencyMs: 7, reason: 'unknown model' });
+      const rebuilt = vi.spyOn(await import('../services/tokenRouter.js'), 'invalidateTokenRouterCache');
+      await db.insert(s.modelAvailability).values(['other', requested].map((modelName) => ({
+        accountId: 1, modelName, available: true, checkedAt: null,
+      }))).run();
+      await db.insert(s.siteDisabledModels).values([{ siteId: 1, modelName: existing }, { siteId: 2, modelName: requested }]).run();
+      const models = () => db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all();
+      const disabled = () => db.select().from(s.siteDisabledModels).orderBy(s.siteDisabledModels.id).all();
+      const before = { models: await models(), disabled: await disabled() };
+
+      const response = await app.inject('/api/sites/1/probe-stream?scope=all&siteScope=ordinary');
+      const events = response.body.match(/^event: .+$/gm);
+      if (dialect === 'mysql') {
+        expect(events).toEqual(['event: start', 'event: model', 'event: model', 'event: error']);
+        const error = response.body.split('event: error')[1];
+        expect(error).toContain('模型名称不匹配');
+        expect(error).not.toContain(requested);
+        expect({ models: await models(), disabled: await disabled() }).toEqual(before);
+      } else {
+        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+        expect(events?.slice(-3)).toEqual(['event: action', 'event: action', 'event: complete']);
+        expect(await models()).toMatchObject([{ available: false }, { available: false }]);
+        expect(await disabled()).toEqual(expect.arrayContaining([
+          ...before.disabled,
+          expect.objectContaining({ siteId: 1, modelName: 'other' }), expect.objectContaining({ siteId: 1, modelName: requested }),
+        ]));
+      }
+    });
+
+    if (dialect === 'mysql') {
+      it('事务读过旧快照后，保留另一连接刚禁用的同名模型并继续禁用其余模型', async () => {
+        const { db, schema: s } = database;
+        const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');
+        const names = ['first', 'other'];
+        const original = { siteId: 1, modelName: 'first', createdAt: '2026-01-01 00:00:00' };
+        await db.insert(s.modelAvailability).values(names.map((modelName) => ({ accountId: 1, modelName, available: true }))).run();
+        await db.transaction(async (tx: typeof db) => {
+          expect(await tx.select().from(s.siteDisabledModels).all()).toEqual([]);
+          await db.insert(s.siteDisabledModels).values(original).run();
+          await disableProbedModels(tx, 1, 1, names, new Date().toISOString());
+        });
+        expect(await db.select().from(s.siteDisabledModels).orderBy(s.siteDisabledModels.id).all()).toMatchObject([
+          original, { siteId: 1, modelName: 'other' },
+        ]);
+        expect(await db.select().from(s.modelAvailability).all()).toMatchObject([{ available: false }, { available: false }]);
+      });
+
+      it.each(differentNames)('探测后模型被替换，不能按旧快照误改%s的手动模型', async (_, replacement, requested) => {
+        const { db, schema: s } = database;
+        const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');
+        await db.insert(s.modelAvailability).values({ accountId: 1, modelName: requested, available: true, checkedAt: null }).run();
+        await expect(db.transaction(async (tx: typeof db) => {
+          const { modelName } = await tx.select().from(s.modelAvailability).get();
+          await db.update(s.modelAvailability).set({ modelName: replacement, isManual: true }).run();
+          await disableProbedModels(tx, 1, 1, [modelName], new Date().toISOString());
+        })).rejects.toThrow('模型名称不匹配');
+        expect(await db.select().from(s.modelAvailability).get()).toMatchObject({
+          modelName: replacement, isManual: true, available: true, checkedAt: null,
+        });
+        expect(await db.select().from(s.siteDisabledModels).all()).toEqual([]);
+      });
+
+      it.each([
+        ['与手动模型前 191 个字符相同', prefix + 'a', prefix + 'b', true],
+        ['与手动模型仅大小写不同', 'Vendor/Model', 'vendor/model', true],
+        ['同批模型前 191 个字符相同', prefix + 'a', prefix + 'b', false],
+        ['同批模型仅大小写不同', 'Vendor/Model', 'vendor/model', false],
+      ] as const)('恢复时%s，回滚整批插入和之前的删除', async (_, existing, requested, manual) => {
+        const { db, schema: s } = database;
+        const { restoreAutomaticModelAvailability } = await import('../services/modelAvailabilityWrites.js');
+        await db.insert(s.accounts).values({ id: 2, siteId: 2, accessToken: 'other-account' }).run();
+        await db.insert(s.modelAvailability).values([
+          { accountId: 1, modelName: 'current', available: true },
+          { accountId: 2, modelName: requested, available: true },
+        ]).run();
+        if (manual) await db.insert(s.modelAvailability).values({
+          accountId: 1, modelName: existing, isManual: true, available: false, checkedAt: null,
+        }).run();
+        const models = () => db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all();
+        const before = await models();
+        const names = manual ? ['other', requested] : [existing, 'other', requested];
+        const previous = names.map((modelName, id) => ({
+          id, accountId: 1, modelName, available: true, isManual: false, latencyMs: 7, checkedAt: null,
+        }));
+        await expect(db.transaction((tx: typeof db) => restoreAutomaticModelAvailability(tx, 1, previous)))
+          .rejects.toThrow('模型名称不匹配');
+        expect(await models()).toEqual(before);
+      });
+    }
+
     it.each(['模型刷新', 'OAuth 重绑'])('%s失败后保留期间新增的同名手动模型，批量恢复其他模型', async (operation) => {
       const { db, schema: s } = database;
       const { getOAuthProviderDefinition } = await import('../services/oauth/providers.js');
