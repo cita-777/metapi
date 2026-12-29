@@ -106,22 +106,26 @@ export function UpdateCenterPanel() {
   const finished = settled && status.lastFinishedTask?.id === activeTaskId ? status.lastFinishedTask : null;
   const failed = current?.status === 'failed' || finished?.status === 'failed'
     || (settled && matches && status.updateState === 'failed');
-  const showPrevious = !request && !activeTaskId;
+  const showPrevious = !action.busy && !action.error && !request && !activeTaskId;
   const failure = current?.error || (finished?.status === 'failed' && (finished.error || '后台任务失败'))
     || (settled && (showPrevious || (matches && ['failed', 'rolled_back'].includes(status.updateState)))
       ? failureOf(status, showPrevious) : '');
 
-  // 健康进程允许下一次操作。只有本次任务和目标版本都吻合，才能显示切换成功。
+  // 原任务记录可能已经过期。能否继续操作只看当前服务状态，切换成功仍须核对任务和目标版本。
+  const inactive = settled && (status.updateState === 'idle' || status.updateState === 'failed');
   const ready = settled && health?.status === 'ok' && health.ready === true && sameVersion(health.version, status.currentVersion);
   const healthy = ready && status.updateState === 'healthy';
   const rolledBack = ready && status.updateState === 'rolled_back';
+  const canOperate = inactive || healthy || rolledBack;
+  const locked = action.busy || !canOperate;
   const verified = healthy && !failed && matches && receipt && sameVersion(status.currentVersion, receipt.target);
   const restarting = !observing && !status?.runningTask && (
     !!status?.restartPending || status?.updateState === 'restarting'
-    || (current?.status === 'prepared' && !healthy && !rolledBack && !failed)
+    || (current?.status === 'prepared' && !canOperate && !failed)
   );
   const uncertain = !observing && !verified && !(rolledBack && matches) && !failed && (
     request?.id === null || current?.status === 'unknown' || (!!request && (healthy || rolledBack))
+    || (current?.status === 'prepared' && inactive)
   );
   const switching = receipt && !slow && (observing || (current?.status === 'prepared' && restarting));
   const submissionError = request?.id === null && !activeTaskId && !healthy && !rolledBack && !restarting ? request.error : '';
@@ -214,11 +218,6 @@ export function UpdateCenterPanel() {
       return {};
     }, [], '');
   };
-  // 回执丢失后也没查到任务，只恢复操作，保留结果未知的提醒。
-  const noTaskFound = request?.id === null && !activeTaskId && settled
-    && (status.updateState === 'idle' || status.updateState === 'failed');
-  const locked = action.busy || observing || restarting || !!status?.runningTask
-    || (uncertain && !healthy && !rolledBack && !noTaskFound);
   const latest = status?.latestRelease;
   const working = !!status && WORKING_STATES.includes(status.updateState);
   const note = status && versionNote(status, errorText);

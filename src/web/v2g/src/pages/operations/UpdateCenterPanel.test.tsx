@@ -158,7 +158,7 @@ describe('安装和换回', () => {
   const watchPath = 'GET /api/trpc/tasks.watch';
   const verify = () => screen.queryByRole('button', { name: '刷新核实' });
   const expectLocked = (locked: boolean) => {
-    for (const name of ['升级', '换回']) expect(screen.getByRole('button', { name })).toHaveProperty('disabled', locked);
+    for (const name of ['检查更新', '升级', '换回']) expect(screen.getByRole('button', { name })).toHaveProperty('disabled', locked);
   };
 
   it.each(operations)('$path 受理后响应丢失，只读核实一次并跟踪运行任务', async ({ path, start, target }) => {
@@ -268,33 +268,90 @@ describe('安装和换回', () => {
     expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
   });
 
-  it.each(operations)('$path 断线重试耗尽，指针复原后只认同一任务的失败', async ({ path, start }) => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    serve({ installedVersions: [previous] });
-    server.on({
-      [path]: () => {
-        status = {
-          ...status, updateState: 'failed', runtime: { taskId: null }, lastError: '无关检查错误',
-          lastFinishedTask: { id: 'other', status: 'failed', error: '其他任务错误' },
-        };
-        return { success: true, task: { id: 'current' } };
-      },
-      [watchPath]: () => taskStream(taskFrame('current', { status: 'running' }, ['准备切换'])),
+  describe.each(operations)('$path 拿到任务编号后断线，重连耗尽', ({ path, start, target }) => {
+    beforeEach(async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      serve({ installedVersions: [previous] });
+      const reading = deferred<Response>();
+      server.on({
+        [path]: () => {
+          server.on({ [statusPath]: () => reading.promise });
+          return { success: true, task: { id: 'current' } };
+        },
+        [watchPath]: () => taskStream(taskFrame('current', { status: 'running' }, ['准备切换'])),
+      });
+      renderPage(<UpdateCenterPanel />);
+      await start();
+      await screen.findByText('准备切换');
+      expectLocked(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(server.requests(watchPath)).toHaveLength(4);
+      expect(verify()).toBeTruthy();
+      expectLocked(true);
+      await act(async () => reading.resolve(reply(503)));
+      expect(screen.getByRole('alert')).toBeTruthy();
+      expectLocked(true);
+      status = { ...status, runtime: { taskId: null }, lastError: '无关检查错误' };
+      server.on({ [statusPath]: () => status });
     });
-    renderPage(<UpdateCenterPanel />);
-    await start();
-    await screen.findByText('准备切换');
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(server.requests(watchPath)).toHaveLength(4);
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(verify()).toBeTruthy();
-    status.lastFinishedTask = { id: 'current', status: 'failed', error: '切换失败，已恢复原版本' };
-    await act(async () => { fireEvent.click(verify()!); });
-    expect(screen.queryByRole('alert')?.textContent).toBe('切换失败，已恢复原版本');
-    expect(verify()).toBeNull();
-    expectLocked(false);
-    expect(server.requests(statusPath)).toHaveLength(3);
-    expect(server.writes()).toEqual([path]);
+
+    it('读取取消、任务仍在运行、切换或待重启时不能继续操作', async () => {
+      server.on({ [statusPath]: () => { throw new DOMException('请求中止', 'AbortError'); } });
+      await act(async () => { fireEvent.click(verify()!); });
+      expectLocked(true);
+      for (const change of [
+        { runningTask: { id: 'current', status: 'running' } }, { restartPending: true },
+        { updateState: 'staging' }, { updateState: 'switching' }, { updateState: 'restarting' },
+      ]) {
+        server.on({ [statusPath]: { ...status, ...change } });
+        await act(async () => { fireEvent.click(verify()!); });
+        expectLocked(true);
+      }
+      expect(server.writes()).toEqual([path]);
+    });
+
+    it.each(['failed', 'idle'] as const)('任务记录已过期，核实为 %s 后可以主动再次提交', async updateState => {
+      const fresh = deferred<UpdateCenterStatus>();
+      server.on({ [statusPath]: () => fresh.promise });
+      fireEvent.click(verify()!);
+      expectLocked(true);
+      await act(async () => fresh.resolve({ ...status, updateState, lastFinishedTask: null }));
+      expectLocked(false);
+      expect(screen.getByText(/暂时无法确认任务结果，请刷新核实，勿重复提交/)).toBeTruthy();
+      expect(screen.queryByText(/已经在运行|无关检查错误/)).toBeNull();
+      expect(server.writes()).toEqual([path]);
+
+      const next = deferred<Response>();
+      server.on({
+        [path]: () => next.promise,
+        [watchPath]: taskStream(taskFrame('next', {}, ['新任务日志'])),
+        [statusPath]: { ...status, updateState: 'healthy', runtime: { taskId: 'next' }, currentVersion: target },
+      });
+      health.version = target;
+      await start();
+      expect(screen.queryByText(/准备切换|暂时无法确认任务结果|无关检查错误/)).toBeNull();
+      await act(async () => next.resolve(reply(202, { success: true, task: { id: 'next' } })));
+      expect(await screen.findByText(`已经在运行 ${target}，请刷新页面`)).toBeTruthy();
+      expect(screen.getByText('新任务日志')).toBeTruthy();
+      expect(screen.queryByText(/准备切换|暂时无法确认任务结果/)).toBeNull();
+      expect(server.writes()).toEqual([path, path]);
+    });
+
+    it('指针复原后只认同一任务的失败', async () => {
+      status.updateState = 'failed';
+      status.lastFinishedTask = { id: 'other', status: 'failed', error: '其他任务错误' };
+      await act(async () => { fireEvent.click(verify()!); });
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(verify()).toBeTruthy();
+      expectLocked(false);
+      status.lastFinishedTask = { id: 'current', status: 'failed', error: '切换失败，已恢复原版本' };
+      await act(async () => { fireEvent.click(verify()!); });
+      expect(screen.queryByRole('alert')?.textContent).toBe('切换失败，已恢复原版本');
+      expect(verify()).toBeNull();
+      expectLocked(false);
+      expect(server.requests(statusPath)).toHaveLength(4);
+      expect(server.writes()).toEqual([path]);
+    });
   });
 
   it.each(operations)('$path 复用了不同目标的任务，等实际进程健康后解除锁定，不误报成功', async ({ path, start }) => {
@@ -328,7 +385,7 @@ describe('安装和换回', () => {
     expect(server.writes()).toEqual([path]);
   });
 
-  it('另一标签页启动了新任务，观察新的运行记录，健康后不再锁定旧请求', async () => {
+  it.each(['healthy', 'idle', 'failed'] as const)('另一标签页的新任务准备完成，核实为 %s 后不再锁定旧请求', async updateState => {
     serve({ installedVersions: [previous] });
     const second = deferred<Response>();
     server.on({
@@ -349,10 +406,11 @@ describe('安装和换回', () => {
     expect(screen.getByText('新任务已准备好')).toBeTruthy();
     expect(server.requests(watchPath).map(subscribedId)).toEqual(['old', 'new']);
     expectLocked(true);
-    status.restartPending = false;
+    status = { ...status, updateState, restartPending: false, runtime: { taskId: updateState === 'healthy' ? 'new' : null } };
     await act(async () => invalidateDomains(['settings']));
     expectLocked(false);
     expect(screen.queryByText(/已经在运行|正在切换到/)).toBeNull();
+    expect(verify()).toBeTruthy();
     expect(server.writes()).toEqual(['POST /api/update-center/deploy']);
   });
 
@@ -493,10 +551,12 @@ describe('安装和换回', () => {
   });
 
   it('服务器不接受时说明原因，不会一直等重启', async () => {
+    serve({ lastError: '无关检查错误' });
     server.on({ 'POST /api/update-center/deploy': reply(409, { message: '已有更新正在进行' }) });
     renderPage(<UpdateCenterPanel />);
     await install();
-    expect((await screen.findByRole('alert')).textContent).toContain('已有更新正在进行');
+    expect(await screen.findByText(/已有更新正在进行/)).toBeTruthy();
+    expect(screen.queryByText('无关检查错误')).toBeNull();
     expect(screen.queryByText(/正在切换到/)).toBeNull();
     expect(verify()).toBeNull();
     expect(server.requests(statusPath)).toHaveLength(1);
