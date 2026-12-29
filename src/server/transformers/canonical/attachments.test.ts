@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import {
   canonicalAttachmentFromInputFileBlock,
@@ -29,6 +29,18 @@ describe('canonical attachment helpers', () => {
       filename: 'brief.pdf',
       mimeType: 'application/pdf',
       hadDataUrl: true,
+    });
+  });
+
+  it('带字符集的数据地址往返转换保留原字节和实际类型', () => {
+    const file_data = 'data:text/plain;charset=utf-8;base64,QUJD';
+    const file = canonicalAttachmentFromInputFileBlock({
+      type: 'input_file', file_data, mime_type: 'image/jpeg',
+    });
+    assert.isNotNull(file);
+    expect(file).toMatchObject({ fileData: file_data, mimeType: 'text/plain' });
+    expect(canonicalAttachmentToNormalizedInputFile(file)).toMatchObject({
+      fileData: file_data, mimeType: 'text/plain', hadDataUrl: true,
     });
   });
 

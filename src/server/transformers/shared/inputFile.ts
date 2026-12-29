@@ -1,25 +1,12 @@
-import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
-function splitBase64DataUrl(value: string): { mimeType: string; data: string } | null {
-  const match = /^data:([^;,]+);base64,(.+)$/i.exec(value.trim());
+import { asTrimmedString, isRecord } from '../../shared/values.js';
+
+export function splitBase64DataUrl(value: string): { mimeType: string; data: string } | null {
+  const match = /^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/i.exec(value.trim());
   if (!match) return null;
   return {
     mimeType: match[1].trim().toLowerCase(),
     data: match[2].trim(),
   };
-}
-
-function normalizeFileSourceSelection(
-  fileData: string,
-  fileUrl: string,
-  fileId: string,
-): { fileData: string; fileUrl: string; fileId: string } {
-  if (fileData) {
-    return { fileData, fileUrl: '', fileId: '' };
-  }
-  if (fileUrl) {
-    return { fileData: '', fileUrl, fileId: '' };
-  }
-  return { fileData: '', fileUrl: '', fileId };
 }
 
 export function ensureBase64DataUrl(fileData: string, mimeType?: string | null): string {
@@ -63,76 +50,32 @@ export function inferInputFileMimeType(input: Pick<NormalizedInputFile, 'filenam
 
 export function normalizeInputFileBlock(item: Record<string, unknown>): NormalizedInputFile | null {
   const type = asTrimmedString(item.type).toLowerCase();
+  if (type !== 'file' && type !== 'input_file') return null;
 
-  if (type === 'input_file') {
-    const selectedSource = normalizeFileSourceSelection(
-      asTrimmedString(item.file_data),
-      asTrimmedString(item.file_url),
-      asTrimmedString(item.file_id),
-    );
-    const fileId = selectedSource.fileId;
-    const fileData = selectedSource.fileData;
-    const fileUrl = selectedSource.fileUrl;
-    const filename = asTrimmedString(item.filename);
-    let mimeType = asTrimmedString(item.mime_type ?? item.mimeType) || null;
-    if (!fileId && !fileData && !fileUrl) return null;
-    const parsedDataUrl = fileData ? splitBase64DataUrl(fileData) : null;
-    if (parsedDataUrl) {
-      mimeType = mimeType || parsedDataUrl.mimeType;
-    }
-    return {
-      sourceType: 'input_file',
-      fileId: fileId || undefined,
-      fileData: fileData || undefined,
-      fileUrl: fileUrl || undefined,
-      filename: filename || undefined,
-      mimeType,
-      hadDataUrl: /^data:[^;,]+;base64,/i.test(fileData),
-    };
-  }
+  const source = type === 'file' && isRecord(item.file) ? item.file : item;
+  const fileData = asTrimmedString(source.file_data ?? item.file_data);
+  const fileUrl = !fileData && asTrimmedString(source.file_url ?? item.file_url);
+  const fileId = !fileData && !fileUrl && asTrimmedString(source.file_id ?? item.file_id);
+  if (!fileData && !fileUrl && !fileId) return null;
 
-  if (type === 'file') {
-    const file = isNonNullObject(item.file) ? item.file : item;
-    const selectedSource = normalizeFileSourceSelection(
-      asTrimmedString(file.file_data ?? item.file_data),
-      asTrimmedString(file.file_url ?? item.file_url),
-      asTrimmedString(file.file_id ?? item.file_id),
-    );
-    const fileId = selectedSource.fileId;
-    const fileData = selectedSource.fileData;
-    const fileUrl = selectedSource.fileUrl;
-    const filename = asTrimmedString(file.filename ?? item.filename);
-    let mimeType = asTrimmedString(file.mime_type ?? file.mimeType ?? item.mime_type ?? item.mimeType) || null;
-    if (!fileId && !fileData && !fileUrl) return null;
-    const parsedDataUrl = fileData ? splitBase64DataUrl(fileData) : null;
-    if (parsedDataUrl) {
-      mimeType = mimeType || parsedDataUrl.mimeType;
-    }
-    return {
-      sourceType: 'file',
-      fileId: fileId || undefined,
-      fileData: fileData || undefined,
-      fileUrl: fileUrl || undefined,
-      filename: filename || undefined,
-      mimeType,
-      hadDataUrl: /^data:[^;,]+;base64,/i.test(fileData),
-    };
-  }
-
-  return null;
+  const dataUrl = fileData ? splitBase64DataUrl(fileData) : null;
+  const mimeType = asTrimmedString(source.mime_type ?? source.mimeType ?? item.mime_type ?? item.mimeType);
+  return {
+    sourceType: type,
+    fileId: fileId || undefined,
+    fileData: fileData || undefined,
+    fileUrl: fileUrl || undefined,
+    filename: asTrimmedString(source.filename ?? item.filename) || undefined,
+    mimeType: dataUrl?.mimeType || mimeType || null,
+    hadDataUrl: dataUrl !== null,
+  };
 }
 
 export function toResponsesInputFileBlock(file: NormalizedInputFile): Record<string, unknown> {
-  const parsedDataUrl = file.fileData ? splitBase64DataUrl(file.fileData) : null;
   const block: Record<string, unknown> = { type: 'input_file' };
-  if (file.fileData) {
-    block.file_data = ensureBase64DataUrl(
-      file.fileData,
-      parsedDataUrl?.mimeType || inferInputFileMimeType(file),
-    );
-  }
-  if (file.fileUrl && !block.file_data) block.file_url = file.fileUrl;
-  if (file.fileId && !block.file_data && !block.file_url) block.file_id = file.fileId;
+  if (file.fileData) block.file_data = ensureBase64DataUrl(file.fileData, inferInputFileMimeType(file));
+  else if (file.fileUrl) block.file_url = file.fileUrl;
+  else if (file.fileId) block.file_id = file.fileId;
   if (file.filename) block.filename = file.filename;
   return block;
 }

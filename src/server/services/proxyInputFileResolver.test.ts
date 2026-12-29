@@ -1,5 +1,6 @@
 import '../test-fixtures/isolatedDb.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sanitizeResponsesBodyForProxy } from '../transformers/openai/responses/conversion.js';
 import {
   ProxyInputFileResolutionError,
   resolveOpenAiBodyInputFiles,
@@ -271,20 +272,87 @@ describe('proxyInputFileResolver', () => {
     await expect(result).rejects.toBeInstanceOf(ProxyInputFileResolutionError);
     await expect(result).rejects.toMatchObject({ statusCode: 400 });
   });
-});
 
-it('解析同一张图片时分别生成 Chat 对象和 Responses 字符串', async () => {
-  const file = { filename: 'pic.png', mime_type: 'image/png', file_data: 'AA==' };
-  const url = 'data:image/png;base64,AA==';
-  const owner = { ownerType: 'managed_key', ownerId: '7' } as const;
-  await expect(resolveOpenAiBodyInputFiles({
-    messages: [{ content: [{ type: 'file', file }] }],
-  }, owner)).resolves.toEqual({
-    messages: [{ content: [{ type: 'image_url', image_url: { url } }] }],
+  it.each(['AA==', 'data:image/png;base64,AA=='])('同一张图片转为 Chat 对象和 Responses 字符串时只保留一个前缀（%#）', async (file_data) => {
+    const file = { filename: 'pic.png', mime_type: 'image/png', file_data };
+    const url = 'data:image/png;base64,AA==';
+    const owner = { ownerType: 'managed_key', ownerId: '7' } as const;
+    await expect(resolveOpenAiBodyInputFiles({
+      messages: [{ content: [{ type: 'file', file }] }],
+    }, owner)).resolves.toEqual({
+      messages: [{ content: [{ type: 'image_url', image_url: { url } }] }],
+    });
+    await expect(resolveResponsesBodyInputFiles({
+      input: [{ type: 'input_file', ...file }],
+    }, owner)).resolves.toEqual({
+      input: [{ type: 'input_image', image_url: url }],
+    });
+    const input = { role: 'user', content: { type: 'input_file', ...file }, id: 'msg' };
+    const body = { model: 'demo', input, stream: false };
+    const result = await resolveResponsesBodyInputFiles(body, owner);
+    expect(JSON.stringify(result)).toBe(JSON.stringify({
+      model: 'demo',
+      input: { role: 'user', content: [{ type: 'input_image', image_url: url }], id: 'msg' },
+      stream: false,
+    }));
+    expect(body.input.content).toEqual({ type: 'input_file', ...file });
   });
-  await expect(resolveResponsesBodyInputFiles({
-    input: [{ type: 'input_file', ...file }],
-  }, owner)).resolves.toEqual({
-    input: [{ type: 'input_image', image_url: url }],
+
+  it('内联内容取代过期的本地 ID，不向上游发两种来源', async () => {
+    const owner = { ownerType: 'managed_key', ownerId: '7' } as const;
+    const file = { file_id: 'file-metapi-old', filename: 'notes.txt', file_data: 'data:text/plain;base64,YQ==' };
+    await expect(resolveOpenAiBodyInputFiles({
+      messages: [{ content: { type: 'file', file } }],
+    }, owner)).resolves.toEqual({
+      messages: [{ content: [{ type: 'file', file: { filename: 'notes.txt', file_data: 'YQ==', mime_type: 'text/plain' } }] }],
+    });
+    await expect(resolveResponsesBodyInputFiles({
+      input: [{ type: 'input_file', ...file }],
+    }, owner)).resolves.toEqual({
+      input: [{ type: 'input_file', filename: 'notes.txt', file_data: file.file_data }],
+    });
+    expect(getProxyFileByPublicIdForOwnerMock).not.toHaveBeenCalled();
+  });
+
+  it('已有文件地址时只发送地址，保留单一来源的自定义字段', async () => {
+    const owner = { ownerType: 'managed_key', ownerId: '7' } as const;
+    const file_url = 'http://127.0.0.1/files/example.pdf';
+    const file = { file_id: 'file-metapi-old', file_url };
+    const single = { type: 'input_file', file_url, detail: 'original' };
+    await expect(resolveOpenAiBodyInputFiles({
+      messages: [{ content: [{ type: 'file', file }] }],
+    }, owner)).resolves.toEqual({
+      messages: [{ content: [{ type: 'file', file: { file_url } }] }],
+    });
+    await expect(resolveResponsesBodyInputFiles({
+      input: [{ type: 'input_file', ...file }, single],
+    }, owner)).resolves.toEqual({
+      input: [{ type: 'input_file', file_url }, single],
+    });
+    expect(getProxyFileByPublicIdForOwnerMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['brief.pdf', 'photo.avif'])('不能用文件名 %s 或附加类型覆盖数据地址中的不支持类型', async (filename) => {
+    const owner = { ownerType: 'managed_key', ownerId: '7' } as const;
+    const file = { filename, mime_type: 'image/png', file_data: 'data:application/zip;base64,YQ==' };
+    const body = sanitizeResponsesBodyForProxy({
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_file', ...file }] }],
+    }, 'demo', false);
+    const expected = { statusCode: 400, message: 'unsupported file mime type: application/zip' };
+    await expect(resolveResponsesBodyInputFiles(body, owner)).rejects.toMatchObject(expected);
+    await expect(resolveOpenAiBodyInputFiles({
+      messages: [{ content: [{ type: 'file', file }] }],
+    }, owner)).rejects.toMatchObject(expected);
+  });
+
+  it('Responses 规范化后仍能识别没有文件名的音频，只转发 Base64 载荷', async () => {
+    const body = sanitizeResponsesBodyForProxy({
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_file', file_data: 'YQ==', mime_type: 'audio/mp4' }] }],
+    }, 'demo', false);
+    await expect(resolveResponsesBodyInputFiles(body, {
+      ownerType: 'managed_key', ownerId: '7',
+    })).resolves.toMatchObject({
+      input: [{ content: [{ type: 'input_audio', input_audio: { format: 'm4a', data: 'YQ==' } }] }],
+    });
   });
 });
