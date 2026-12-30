@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { selectEndpoint, stopChild } from './metapi-server.mjs';
+import { loopbackEndpoint } from '../../../scripts/dev/loopback-endpoint.mjs';
+import { stopChild } from './metapi-server.mjs';
 import { parseOptions } from './run-proxy-e2e.mjs';
 
 describe('proxy E2E orchestration', () => {
@@ -16,9 +17,9 @@ describe('proxy E2E orchestration', () => {
   });
 
   it('only requests a random loopback port and uses it in the base URL', async () => {
-    const findPort = vi.fn().mockResolvedValue(49152);
-    await expect(selectEndpoint(findPort)).resolves.toEqual({ port: 49152, base: 'http://127.0.0.1:49152' });
-    expect(findPort).toHaveBeenCalledWith({ host: '127.0.0.1' });
+    const { port, base } = await loopbackEndpoint();
+    expect(port).toBeGreaterThan(0);
+    expect(base).toBe(`http://127.0.0.1:${port}`);
   });
 
   it('never signals a child that already exited', async () => {

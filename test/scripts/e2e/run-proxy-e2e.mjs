@@ -3,7 +3,8 @@ import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { MOCK_FALLBACK_503_MODEL, MOCK_MODEL, startMockUpstream } from '../../fixtures/upstream/mock-upstream.mjs';
-import { assertBuilt, HOST, startMetapiServer, stopChild, withE2eRun } from './metapi-server.mjs';
+import { LOOPBACK_HOST } from '../../../scripts/dev/loopback-endpoint.mjs';
+import { assertBuilt, startMetapiServer, stopChild, withE2eRun } from './metapi-server.mjs';
 import { registerStagingUpstream } from './register-staging-upstream.mjs';
 
 const TAGS = 'smoke,auth,proxy,stream,billing';
@@ -24,7 +25,7 @@ async function run({ report, cases }) {
   await assertBuilt(['dist/server/index.js', 'dist/web/index.html'], 'npm run build:server and npm run build:web');
   return withE2eRun(async ({ controller, signal, resources }) => {
     const { base, tokens } = await startMetapiServer({ resources, controller, dataDirPrefix: 'metapi-proxy-e2e-' });
-    const mock = await startMockUpstream({ host: HOST, models: [MOCK_MODEL, MOCK_FALLBACK_503_MODEL] });
+    const mock = await startMockUpstream({ host: LOOPBACK_HOST, models: [MOCK_MODEL, MOCK_FALLBACK_503_MODEL] });
     resources.defer(mock.close);
     await registerStagingUpstream({
       base, upstream: mock.url, token: tokens.AUTH_TOKEN,

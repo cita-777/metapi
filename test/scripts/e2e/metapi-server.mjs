@@ -6,30 +6,14 @@ import { once } from 'node:events';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
+import { LOOPBACK_HOST, loopbackEndpoint } from '../../../scripts/dev/loopback-endpoint.mjs';
 
-export const HOST = '127.0.0.1';
 export const SERVER_ENTRY = 'dist/server/index.js';
 const LOOPBACK_PRELOADS = [
   '--import', './test/scripts/e2e/loopback-only.mjs',
   '--import', './test/scripts/e2e/assert-admin-routes.mjs',
 ];
-
-async function ephemeralPort({ host }) {
-  const socket = createServer();
-  socket.listen(0, host);
-  await once(socket, 'listening');
-  const { port } = socket.address();
-  socket.close();
-  await once(socket, 'close');
-  return port;
-}
-
-export async function selectEndpoint(findPort = ephemeralPort) {
-  const port = await findPort({ host: HOST });
-  return { port, base: `http://${HOST}:${port}` };
-}
 
 export async function stopChild(child) {
   if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
@@ -106,14 +90,14 @@ export async function startMetapiServer({
   const { signal } = controller;
   const dataDir = await mkdtemp(join(tmpdir(), dataDirPrefix));
   resources.defer(() => rm(dataDir, { recursive: true, force: true }));
-  const { port, base } = await selectEndpoint();
+  const { port, base } = await loopbackEndpoint();
   const tokens = { AUTH_TOKEN: randomUUID(), PROXY_TOKEN: randomUUID() };
   const args = [...(loopbackOnly ? LOOPBACK_PRELOADS : []), SERVER_ENTRY];
   // 不继承调用方的环境变量：服务端只拿到本次运行的随机令牌和一次性数据目录。
   const server = spawn(process.execPath, args, {
     stdio: ['ignore', 'ignore', quiet ? 'ignore' : 'inherit'],
     env: {
-      ...tokens, HOST, PORT: String(port), DB_TYPE: 'sqlite', DATA_DIR: dataDir,
+      ...tokens, HOST: LOOPBACK_HOST, PORT: String(port), DB_TYPE: 'sqlite', DATA_DIR: dataDir,
       DOTENV_CONFIG_PATH: join(dataDir, '.env'), UPDATE_CENTER_RUNTIME_DIR: join(dataDir, 'runtime'),
     },
   });
