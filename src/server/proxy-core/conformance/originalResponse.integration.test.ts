@@ -103,6 +103,9 @@ function writeHeaders(res: ServerResponse, sse: boolean) {
 
 it.each(downstreamFormats)('%s 混合行尾和多行 data 逐字节透传，旁路仍能确认结束和用量', async (format) => {
   const f = await fixture(format);
+  using reader = vi.spyOn(await import('../executors/types.js'), 'getRuntimeResponseReader');
+  using clone = vi.spyOn((await import('undici')).Response.prototype, 'clone');
+  using tee = vi.spyOn(ReadableStream.prototype, 'tee');
   let index = 0;
   const body = Buffer.from((prelude + streams[format] + '\r\n\r\n')
     .replace(/\r\n/g, () => ['\r', '\r', '\r\n', '\n'][index++ % 4]));
@@ -113,6 +116,11 @@ it.each(downstreamFormats)('%s 混合行尾和多行 data 逐字节透传，旁�
   };
   const response = await harness.send(format, model, f.key.key, true);
   expect(Buffer.from(await response.arrayBuffer())).toEqual(body);
+  expect(reader).toHaveBeenCalledOnce();
+  // Undici 发起请求时也可能拆分请求体，只检查本次上游响应及其正文。
+  const [[upstream]] = reader.mock.calls;
+  expect(clone.mock.contexts).not.toContain(upstream);
+  expect(tee.mock.contexts).not.toContain(upstream.body);
   await harness.expectBilledOnce(f, { channelId: f.channelIds[0], usage, stream: true });
 });
 
