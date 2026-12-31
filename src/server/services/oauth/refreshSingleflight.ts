@@ -1,4 +1,4 @@
-import { refreshOauthAccessToken, type OauthRefreshOptions } from './service.js';
+import { refreshOauthAccessToken, type OauthRefreshOptions } from './credentials.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { withAccountIdentityTransaction } from '../accountIdentityTransaction.js';

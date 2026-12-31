@@ -16,7 +16,7 @@ import {
 import { loginAndPersistAccount } from './accountLoginWorkflow.js';
 import { AccountUpdateConflictError, applyAccountUpdateWorkflow } from './accountUpdateWorkflow.js';
 import { withAccountIdentityTransaction } from './accountIdentityTransaction.js';
-import { isOauthAccountImportStaged, keepStagedOauthAccountDisabled } from './oauth/service.js';
+import { isOauthAccountImportStaged, keepStagedOauthAccountDisabled } from './oauth/credentials.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
 import { buildRuntimeHealthForAccount, recordHealthRefreshFailure, setAccountRuntimeHealth, type RuntimeHealthState } from './accountHealthService.js';
 import { parseSiteProxyUrlInput } from './siteProxy.js';

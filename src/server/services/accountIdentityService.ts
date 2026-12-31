@@ -10,13 +10,12 @@ import { getAccountDisplayMetadata, getCredentialModeFromExtraConfig, getPlatfor
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { isMaskedTokenValue, normalizeTokenForDisplay, repairDefaultTokenForDatabase, savePastedModelKey } from './accountTokenService.js';
+import { ResourceIdentityError } from './accountIdentityTransaction.js';
 import { invalidateSiteCaches } from './siteConfigurationService.js';
 import { requireUnchangedSite } from './siteWriteScope.js';
 import { buildAccountModelContextLengthScope, clearModelContextLengthCache } from './modelContextLengthCache.js';
 
-export class ResourceIdentityError extends Error {
-  constructor(readonly statusCode: number, message: string) { super(message); }
-}
+export { ResourceIdentityError };
 
 function rejectIdentityRead(error: unknown, message: string): never {
   if (error instanceof ResourceIdentityError) throw error;

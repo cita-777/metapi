@@ -15,12 +15,14 @@ vi.mock('../siteConfigurationService.js', () => ({ invalidateSiteCaches: vi.fn()
 vi.mock('./requestProxy.js', () => ({ resolveOauthProviderProxyUrl: async () => null, resolveOauthAccountProxyUrl: async () => null }));
 let database: typeof import('../../db/index.js');
 let oauth: typeof import('./service.js');
+let credentials: typeof import('./credentials.js');
 let sessions: typeof import('./sessionStore.js');
 let provider: import('./providers.js').OAuthProviderDefinition;
 
 beforeAll(async () => {
   database = await migrateTestDb();
   oauth = await import('./service.js');
+  credentials = await import('./credentials.js');
   sessions = await import('./sessionStore.js');
   provider = (await import('./providers.js')).getOAuthProviderDefinition('codex')!;
   vi.spyOn(provider, 'exchangeAuthorizationCode').mockImplementation(mocks.exchange);
@@ -144,8 +146,8 @@ describe('授权会话与连接归属', () => {
     const { account } = await fixture();
     const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1, proxyUrl: null });
     mocks.refresh.mockImplementationOnce(() => {
-      expect(oauth.isOauthAccountImportStaged(account.id)).toBe(true);
-      oauth.keepStagedOauthAccountDisabled(account.id);
+      expect(credentials.isOauthAccountImportStaged(account.id)).toBe(true);
+      credentials.keepStagedOauthAccountDisabled(account.id);
       return { status: 'success' };
     });
     await expect(oauth.submitOauthCallback(callback(start).manual)).resolves.toMatchObject({ status: 'success' });
@@ -173,7 +175,7 @@ describe('授权会话与连接归属', () => {
     await rebuilding.promise;
     const read = () => db.select().from(schema.accounts).get();
     const { id, identityRevision } = await read();
-    const staged = oauth.isOauthAccountImportStaged(id);
+    const staged = credentials.isOauthAccountImportStaged(id);
     let response;
     let during;
     try {
@@ -205,7 +207,7 @@ describe('授权会话与连接归属', () => {
     } else {
       expect(saved).toBeUndefined();
     }
-    expect(oauth.isOauthAccountImportStaged(id)).toBe(false);
+    expect(credentials.isOauthAccountImportStaged(id)).toBe(false);
   });
 
   it.each(['批量停用', '其他进程停用', '更新代理', '清除代理', '无外部更新'] as const)(
@@ -221,7 +223,7 @@ describe('授权会话与连接归属', () => {
       mocks.rebuild.mockImplementationOnce(() => { rebuilding.resolve(); return release.promise; });
       const pending = oauth.submitOauthCallback(callback(start).manual);
       await rebuilding.promise;
-      const staged = oauth.isOauthAccountImportStaged(account.id);
+      const staged = credentials.isOauthAccountImportStaged(account.id);
       const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
       const active = await read();
       let batch;
@@ -255,7 +257,7 @@ describe('授权会话与连接归属', () => {
         expect(saved.extraConfig).toBe(account.extraConfig);
       }
       expect(staged).toBe(true);
-      expect(oauth.isOauthAccountImportStaged(account.id)).toBe(false);
+      expect(credentials.isOauthAccountImportStaged(account.id)).toBe(false);
     },
   );
 
@@ -264,7 +266,7 @@ describe('授权会话与连接归属', () => {
     const issued = Promise.withResolvers<void>();
     const exchange = Promise.withResolvers<OAuthProviderExchangeResult>();
     mocks.renew.mockImplementationOnce(() => { issued.resolve(); return exchange.promise; });
-    const refreshing = oauth.refreshOauthAccessToken(account.id, account.identityRevision);
+    const refreshing = credentials.refreshOauthAccessToken(account.id, account.identityRevision);
     await issued.promise;
     vi.useFakeTimers({ toFake: ['Date'] });
     const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: account.identityRevision });
@@ -657,7 +659,7 @@ describe('授权会话与连接归属', () => {
       expect(restored).toMatchObject({ status: 'active', identityRevision: 3, accessToken: 'renewed' });
       if (change === '又换了凭据') {
         mocks.renew.mockResolvedValueOnce({ accountId: 'user-a', accessToken: 'newer', refreshToken: 'newer-refresh' });
-        await oauth.refreshOauthAccessToken(account.id, 3);
+        await credentials.refreshOauthAccessToken(account.id, 3);
       } else if (change === '只换了刷新令牌') {
         const config = JSON.parse(restored.extraConfig);
         config.oauth.refreshToken = 'newer-refresh';

@@ -662,7 +662,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
   });
 
   it('uses the stored account proxy when refreshing a codex oauth access token', async () => {
-    const oauthService = await import('../../services/oauth/service.js');
+    const { refreshOauthAccessToken } = await import('../../services/oauth/credentials.js');
     const refreshJwt = buildJwt({
       email: 'codex-refreshed@example.com',
       'https://api.openai.com/auth': {
@@ -708,7 +708,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       text: async () => JSON.stringify({ ok: true }),
     });
 
-    const refreshed = await oauthService.refreshOauthAccessToken(existing.id);
+    const refreshed = await refreshOauthAccessToken(existing.id);
 
     expect(refreshed.accessToken).toBe('oauth-access-token-new');
     expect(fetchMock).toHaveBeenCalledTimes(1);

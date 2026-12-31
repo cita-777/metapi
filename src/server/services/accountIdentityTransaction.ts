@@ -1,6 +1,10 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 
+export class ResourceIdentityError extends Error {
+  constructor(readonly statusCode: number, message: string) { super(message); }
+}
+
 export class AccountUpdateConflictError extends Error {
   readonly statusCode = 409;
 }
