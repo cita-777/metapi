@@ -75,7 +75,7 @@ export function isProxyApiPath(path: string): boolean {
  * router actually matched (authoritative) and the normalized request path
  * (covers unmatched requests), so either signal is enough to require auth.
  */
-function requiresAdminAuth(
+export function requiresAdminAuth(
   matchedRouteUrl: string | undefined,
   rawUrl: string | undefined,
   isPublicRoute: (path: string) => boolean,
