@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsbuildinfo/server-test.tsbuildinfo",
+    "noUnusedParameters": true,
+    "types": ["node", "vite/client"],
+    "rootDir": ".",
+    "allowJs": true
+  },
+  "include": ["src/server/**/*.test.ts", "src/server/test-fixtures/**/*.ts", "src/web/**/*.d.ts"]
+}

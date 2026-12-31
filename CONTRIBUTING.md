@@ -107,7 +107,8 @@ Use `fnm use` or `nvm use` to match CI. The supported Node.js range is in `packa
 ```bash
 npm run test:changed     # Since the merge base with origin/main / 按与 origin/main 的合并基点选测
 npm run test:related -- src/web/v2g/src/lib/utils.ts  # By source file / 按源文件选测
-npm run typecheck:web    # Example: web source changes / 示例：Web 源码改动
+npm run typecheck:web          # Web source / Web 源码
+npm run typecheck:server:test  # Optional check for server tests and fixtures / 按需检查服务端测试与夹具
 npm run test:watch       # Run tests in watch mode / 监听模式运行测试
 npm run smoke:db         # Database smoke test (SQLite) / 数据库冒烟测试（SQLite）
 npm run smoke:db:mysql   # MySQL smoke test / MySQL 冒烟测试
@@ -153,7 +154,7 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 4. **Run checks** / **运行检查**
    - In a new worktree, run `npm run setup:worktree` and resolve any Node.js version mismatch first. / 新工作树先运行 `npm run setup:worktree`，按提示解决 Node.js 版本不匹配。
-   - Run `npm run test:changed` or `npm run test:related -- <file>` plus the relevant type check. / 运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，并按改动范围运行 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server` 或 `npm run typecheck:desktop`。
+   - Run `npm run test:changed` or `npm run test:related -- <file>` plus the relevant type check. / 运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，并按改动范围运行 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server`、`npm run typecheck:server:test` 或 `npm run typecheck:desktop`。
    - Schema changes: use isolated databases for `npm run smoke:db` and the `test:schema:parity`, `test:schema:upgrade` and `test:schema:runtime` scripts. / schema 更改：使用隔离测试库补跑数据库冒烟、结构一致性、升级和运行时初始化检查。
    - Architecture / repo drift changes: `npm run repo:drift-check` / 架构与仓库漂移检查：`npm run repo:drift-check`
    - Leave the full suite and builds to CI. / 全量测试和构建交给 CI。
