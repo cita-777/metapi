@@ -2,7 +2,7 @@
 
 `All required checks pass`（`required`）在 CI 的其他 job 结束后始终运行。
 所有结果均为 `success` 或 `skipped` 才通过。失败、取消、未知状态和空输入都会使门禁失败。
-因此按条件跳过的文档构建或镜像发布不会阻塞 PR，`Repo Drift Check`、`QA Guards` 和 `E2E Proxy` 的失败都会阻塞。
+按条件跳过的文档构建或镜像发布不会阻塞 PR。`QA Guards`（包含仓库边界检查）和 `E2E Proxy` 任一失败都会阻塞 PR。
 新增 job 时同步更新 `.github/workflows/ci.yml` 的 `required.needs`；`scripts/dev/harness.workflow.test.ts` 会检查遗漏。
 
 ## CI 路由
@@ -25,7 +25,7 @@
 - 只要推送包含上述范围外的改动，CI 就会运行，所有 lane 均按 `true` 处理。手动触发（`workflow_dispatch`）也会全量运行检查。只有 push 会发布 Docker 镜像。
 - PR 使用 `pull-requests: read` 读取文件列表。[固定版本的 paths-filter](https://github.com/dorny/paths-filter/blob/ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d/src/main.ts#L225-L244) 同时匹配重命名前后的路径。超过 [API 的 3,000 个文件上限](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files) 时跳过过滤，全量检查。
 - 未执行过滤步骤或缺少某条输出时，该 lane 默认为 `true`。下游只在对应输出明确为 `false` 时按路径跳过；检测失败会使聚合门禁失败。
-- `test-core`、`typecheck`、`repo-drift`、`qa-guards`、`build-web`、`build-server`、`schema-sqlite` 和 `audit` 不依赖路径判定。例：只改 `src/server/db/**` 时，除这些常规检查外还会运行两个外部数据库检查和 `e2e-proxy`。
+- `test-core`、`typecheck`、`qa-guards`、`build-web`、`build-server`、`schema-sqlite` 和 `audit` 不依赖路径判定。例：只改 `src/server/db/**` 时，除这些常规检查外还会运行两个外部数据库检查和 `e2e-proxy`。
 
 ## 合并后切换规则集
 

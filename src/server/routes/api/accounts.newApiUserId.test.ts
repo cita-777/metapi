@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../../test-fixtures/undiciMock.js';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -111,7 +111,8 @@ describe('New API 旧凭据的平台用户 ID', () => {
     expect(verified.json()).toMatchObject({ verified: true, credentialMode: 'session', platformUserId: 5678 });
     const created = await app.inject({ method: 'POST', url: '/api/accounts', payload });
     expect(created.statusCode).toBe(201);
-    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig)).toMatchObject({ platformUserId: 5678 });
+    const account = await getRequiredRow(database.db.select().from(database.schema.accounts));
+    expect(parseStoredJson(account.extraConfig)).toMatchObject({ platformUserId: 5678 });
   });
 
   it('旧访问令牌补填正确 ID 后新建成功，仅使用已确认的 ID 读取令牌', async () => {
@@ -126,7 +127,8 @@ describe('New API 旧凭据的平台用户 ID', () => {
     fetchMock.mockClear();
     const saved = await create(42);
     expect(saved.statusCode).toBe(201);
-    expect(JSON.parse((await database.db.select().from(database.schema.accounts).get()).extraConfig).platformUserId).toBe(42);
+    const account = await getRequiredRow(database.db.select().from(database.schema.accounts));
+    expect(parseStoredJson(account.extraConfig)).toMatchObject({ platformUserId: 42 });
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v1/models', '/api/user/self', '/api/token/']);
   });
 

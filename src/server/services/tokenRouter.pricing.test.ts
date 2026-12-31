@@ -170,6 +170,7 @@ it('只有连接代理可达时按通道目录计费，计费明细不含代理�
   requireProxy = true;
   const billed = await resolveAttemptBilling({
     surface: 'embeddings', selected: { ...input, tokenValue: keys.second }, modelName,
+    upstreamUsagePresent: true, upstreamHeaders: null,
     requestStartedAtMs: Date.now(), latencyMs: 1, parsedUsage: {
       promptTokens: 1_000_000, completionTokens: 1_000_000, totalTokens: 2_000_000,
       cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: false,

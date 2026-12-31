@@ -13,7 +13,6 @@ npm run typecheck:web
 npm run typecheck:web:test
 npm test -- src/web/v2g scripts/dev/v2-web-build.test.ts
 npm run build:web
-npm run repo:drift-check
 ```
 
 使用 pnpm 时以 `pnpm install --frozen-lockfile` 完成根安装。不要在本目录创建独立 `package.json`、锁文件或 `node_modules`。

@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { config } from '../../config.js';
@@ -31,7 +31,7 @@ const deep = { is_available: true, balance_infos: [
   { currency: 'USD', total_balance: '1.25', granted_balance: '0', topped_up_balance: '1.25' },
   { currency: 'CNY', total_balance: '14', granted_balance: '0', topped_up_balance: '14' },
 ] };
-const account = () => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, 1)).get();
+const account = () => getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, 1)));
 const post = (url: string, payload = {}) => app.inject({ method: 'POST', url, payload });
 
 beforeAll(async () => {
@@ -73,8 +73,9 @@ it('定时刷新已有连接，折算后落库、汇总、提醒，两个视图�
     expect(headers.has('cookie')).toBe(false);
     expect(options.redirect).toBe('error');
   }
-  expect(await account()).toMatchObject({ balance: 0.5, balanceUsed: null, quota: null, lastBalanceRefresh: expect.any(String) });
-  expect(JSON.parse((await account()).extraConfig)).toMatchObject({ note: '保留备注' });
+  const saved = await account();
+  expect(saved).toMatchObject({ balance: 0.5, balanceUsed: null, quota: null, lastBalanceRefresh: expect.any(String) });
+  expect(parseStoredJson(saved.extraConfig)).toMatchObject({ note: '保留备注' });
   expect((await dashboard.getDashboardSummarySnapshot({ forceRefresh: true })).payload.totalBalance).toBe(3.75);
   expect((await app.inject({ url: '/api/sites' })).json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: 1, totalBalanceUsd: 0.5 }), expect.objectContaining({ id: 2, totalBalanceUsd: 3.25 }),
@@ -255,10 +256,10 @@ it.each([
     const { task, event } = await completedInitialization(jobId);
     expect(task.message).toContain(`连接已保存，余额刷新失败（HTTP ${status}）`);
     expect(event).toMatchObject({ level: 'warning', message: task.message });
-    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, id)).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, id)));
     expect(saved).toMatchObject({ status: accountStatus, accessToken: session });
-    expect(JSON.parse(saved.extraConfig).runtimeHealth).toMatchObject({
-      state: 'unhealthy', source: healthSource, reason: expect.stringContaining(`HTTP ${status}`),
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({
+      runtimeHealth: { state: 'unhealthy', source: healthSource, reason: expect.stringContaining(`HTTP ${status}`) },
     });
     const events = await db.select().from(schema.events).all();
     const expired = events.filter((row) => row.type === 'token');
@@ -307,7 +308,7 @@ it('跳过模型发现的新连接也自动刷新余额，成功时保持原来�
   expect(task.result).not.toHaveProperty('coverageRefresh');
   expect(event).toMatchObject({ level: 'info', title: title + ' 已完成', message: title + '已完成' });
   expect(mocks.fetch).toHaveBeenCalledOnce();
-  expect((await database.db.select().from(database.schema.accounts).get()).balance).toBe(0.5);
+  expect(await database.db.select().from(database.schema.accounts).get()).toMatchObject({ balance: 0.5 });
 });
 
 it.each([
@@ -536,12 +537,13 @@ it('从双币种改为只返回美元时移除上次的折算明细', async () =
   await db.update(schema.sites).set({ url: 'https://api.deepseek.com/anthropic' }).where(eq(schema.sites.id, 1)).run();
   await db.insert(schema.accounts).values({ ...source, id: 1 }).run();
   await balanceService.refreshBalance(1);
-  expect(JSON.parse((await account()).extraConfig).balanceConversion).toEqual({ cny: 14, usd: 1.25, cnyPerUsd: 7 });
+  const first = await account();
+  expect(parseStoredJson(first.extraConfig)).toHaveProperty('balanceConversion', { cny: 14, usd: 1.25, cnyPerUsd: 7 });
   mocks.fetch.mockResolvedValueOnce(Response.json({ ...deep, balance_infos: [deep.balance_infos[0]] }));
   await balanceService.refreshBalance(1);
   const saved = await account();
   expect(saved.balance).toBe(1.25);
-  expect(JSON.parse(saved.extraConfig)).toEqual(JSON.parse(extraConfig));
+  expect(parseStoredJson(saved.extraConfig)).toEqual(JSON.parse(extraConfig));
 });
 
 it('刷新失败不覆盖余额、时间、转发状态或凭据，健康检查也不使用余额权限', async () => {

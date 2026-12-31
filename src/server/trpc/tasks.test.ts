@@ -86,6 +86,8 @@ it('读端暂停时合并进度，恢复后窗口截断和最后一个终态均�
   const caller = appRouter.createCaller({
     sites: (await import('./index.js')).siteServices,
     accounts: (await import('./accountServices.js')).accountServices,
+    get accountTokens(): never { throw new Error('任务观察不访问账号令牌'); },
+    get downstreamKeys(): never { throw new Error('任务观察不访问下游密钥'); },
     get checkin(): never { throw new Error('unexpected check-in'); },
     get oauth(): never { throw new Error('unexpected OAuth call'); },
     get operations(): never { throw new Error('任务观察不执行运维操作'); },

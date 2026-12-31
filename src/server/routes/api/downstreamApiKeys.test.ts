@@ -1,4 +1,5 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { keyTrendResult } from '../../../shared/keyAdminContracts.js';
 import { keyRpc } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,11 +28,9 @@ describe('downstream api keys routes', () => {
   });
 
   it('builds postgres trend buckets by casting text timestamps before date_trunc', async () => {
-    const trendServiceModule = await import('../../services/downstreamApiKeyTrendService.js') as Record<string, any>;
+    const { buildBucketTsExpressionForDialect } = await import('../../services/downstreamApiKeyTrendService.js');
 
-    expect(typeof trendServiceModule.buildBucketTsExpressionForDialect).toBe('function');
-
-    const expression = trendServiceModule.buildBucketTsExpressionForDialect('postgres', schema.proxyLogs.createdAt, 3600);
+    const expression = buildBucketTsExpressionForDialect('postgres', schema.proxyLogs.createdAt, 3600);
     const rendered = new PgDialect().sqlToQuery(expression).sql;
 
     expect(rendered).toContain('date_trunc');
@@ -675,15 +674,9 @@ describe('downstream api keys routes', () => {
     const trendRes = await keyRpc(app, 'downstreamKeys.trend', { id: inserted.id, range: 'all' });
 
     expect(trendRes.statusCode).toBe(200);
-    const trendBody = trendRes.json();
-    expect(trendBody.usageUnavailable).toBe(false);
-    expect(trendBody.range).toBe('all');
-    expect(trendBody.id).toBe(inserted.id);
-    expect(Array.isArray(trendBody.buckets)).toBe(true);
-    expect(trendBody.buckets.length).toBeGreaterThanOrEqual(3);
-    expect(trendBody.buckets.some((bucket: any) => bucket.totalTokens === 1500)).toBe(true);
-    expect(trendBody.buckets.some((bucket: any) => bucket.totalTokens === 600)).toBe(true);
-    expect(trendBody.buckets.some((bucket: any) => bucket.totalTokens === 900)).toBe(true);
+    const trendBody = keyTrendResult.parse(trendRes.json());
+    expect(trendBody).toMatchObject({ usageUnavailable: false, range: 'all', id: inserted.id });
+    expect(trendBody.buckets.map(bucket => bucket.totalTokens)).toEqual(expect.arrayContaining([1500, 600, 900]));
   });
 
   it('groups all-range trend buckets by local day boundaries', async () => {

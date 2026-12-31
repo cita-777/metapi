@@ -1,15 +1,18 @@
-import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { createServer, type ServerResponse } from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, assert, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { CheckinPresetDefinition } from './checkinPresets/catalogue.js';
 
 const notify = vi.hoisted(() => vi.fn());
 vi.mock('./notifyService.js', () => ({ sendNotification: notify }));
 // A controlled catalogue fixture exercises overlap without shipping a fake preset.
-vi.mock('./checkinPresets/catalogue.js', async (original) => {
-  const actual = await original<typeof import('./checkinPresets/catalogue.js')>();
-  return { ...actual, checkinPresets: [...actual.checkinPresets] };
+const presets = vi.hoisted((): CheckinPresetDefinition[] => []);
+vi.mock(import('./checkinPresets/catalogue.js'), async (original) => {
+  const actual = await original();
+  presets.push(...actual.checkinPresets);
+  return { ...actual, checkinPresets: presets };
 });
 
 const paths = ['/api/v1/check-in/status', '/api/checkin/status', '/api/v1/redeem/checkin/status',
@@ -24,7 +27,6 @@ function json(res: ServerResponse, body: unknown, status = 200) {
 describe('check-in detection through real SQLite, HTTP and management routes', { timeout: 20_000 }, () => {
   let database: typeof import('../db/index.js');
   let checkinAccount: typeof import('./checkinService.js').checkinAccount;
-  let catalogue: typeof import('./checkinPresets/catalogue.js');
   let app: FastifyInstance;
   let baseUrl: string;
   let reply: (res: ServerResponse, path: string, method: string, auth?: string) => void;
@@ -36,7 +38,6 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   beforeAll(async () => {
     database = await migrateTestDb();
     ({ checkinAccount } = await import('./checkinService.js'));
-    catalogue = await import('./checkinPresets/catalogue.js');
     app = await createRouteApp((await import('../routes/api/adminHttp.js')).adminHttpRoutes);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -49,9 +50,6 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     reply = (res) => json(res, { menu: [{ url: '/lottery' }], private: 'do-not-store' });
   });
   afterEach(async () => {
-    const entries = catalogue.checkinPresets as { id: string }[];
-    const fixture = entries.findIndex(({ id }) => id === 'fixture-overlap');
-    if (fixture !== -1) entries.splice(fixture, 1);
     await database.db.delete(database.schema.sites).run();
   });
   afterAll(async () => {
@@ -66,7 +64,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   }
   async function stored(id: number) {
     const { db, schema } = database;
-    const site = await db.select().from(schema.sites).where(eq(schema.sites.id, id)).get();
+    const site = await getRequiredRow(db.select().from(schema.sites).where(eq(schema.sites.id, id)));
     return site.checkinDetection ? JSON.parse(site.checkinDetection) : null;
   }
   function detect(id: number) { return app.inject({ method: 'POST', url: `/api/sites/${id}/checkin-detections` }); }
@@ -114,8 +112,8 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(await stored(site.id)).toEqual({
       state, detectedAt: expect.any(String), accountId: account.id,
     });
-    const row = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get();
-    expect(JSON.parse(row.extraConfig).runtimeHealth.reason).toContain('签到检测');
+    const row = await getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)));
+    expect(parseStoredJson(row.extraConfig)).toMatchObject({ runtimeHealth: { reason: expect.stringContaining('签到检测') } });
     expect(JSON.stringify({ result, detection: await stored(site.id), notifications: notify.mock.calls })).not.toMatch(/do-not-store|fixture-session/);
     expect(notify.mock.calls.filter((call) => call[2] === 'warning')).toHaveLength(state === 'temporary_failure' ? 0 : 1);
   });
@@ -127,7 +125,10 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(await stored(site.id)).toMatchObject({ state: 'unknown' });
   });
   it('deduplicates a shared path and records every matching candidate without claiming', async () => {
-    (catalogue.checkinPresets as unknown[]).push({ ...catalogue.checkinPresets[2], id: 'fixture-overlap' });
+    const pro = presets.find(preset => preset.id === proId);
+    assert.isDefined(pro);
+    presets.push({ ...pro, id: 'fixture-overlap' });
+    onTestFinished(() => { presets.pop(); });
     reply = (res, path) => path.endsWith(paths[2]) ? json(res, proStatus) : res.writeHead(404).end();
     const { site, account } = await seed();
     expect((await checkinAccount(account.id)).status).toBe('skipped');
@@ -203,7 +204,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     const response = await detect(site.id);
     expect(response.statusCode).toBe(200);
     expectProbes();
-    const selected = await db.select().from(schema.accounts).where(eq(schema.accounts.id, response.json().accountId)).get();
+    const selected = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, response.json().accountId)));
     expect(selected.accessToken).toBe('fixture-session');
   });
   it('never probes with API keys and allows retry after a transient result', async () => {
@@ -472,11 +473,11 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
     expect(requests).toHaveLength(requestCount);
     expect(requests.filter(({ path }) => path.endsWith('/redeem/checkin'))).toHaveLength(confirmed || stage === '提交被拒' ? 1 : 0);
     expect(await current()).toEqual(before);
-    const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
+    const log = await getRequiredRow(db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)));
     expect(log).toMatchObject(confirmed
       ? { status: 'success', reward: '2', presetId: proId, rewardKind: 'balance', verificationState: 'unverified' }
       : { status: 'failed', reward: null });
-    expect(JSON.parse(log.identitySnapshot)).toMatchObject({ siteId: site.id, accountIdentityRevision: account.identityRevision });
+    expect(parseStoredJson(log.identitySnapshot)).toMatchObject({ siteId: site.id, accountIdentityRevision: account.identityRevision });
     expect(notify).not.toHaveBeenCalled();
   });
 

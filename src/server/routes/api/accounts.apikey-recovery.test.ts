@@ -171,7 +171,8 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     expect(response.statusCode).toBe(200);
     expect(response.json().result.data).toMatchObject({ id: account.id });
     expect(response.body).not.toContain('sk-new');
-    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).status).toBe('expired');
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ status: 'expired' });
     expect(getModelsMock).not.toHaveBeenCalled();
   });
 

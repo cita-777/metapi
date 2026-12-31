@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -110,9 +110,9 @@ describe('management resource projections', () => {
     expect(update.statusCode).toBe(200);
     expect(update.json().result.data).toEqual({ id: account.id, identityRevision: 1 });
     expect(update.body).not.toContain('secret');
-    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     expect(saved.username).toBe('upstream');
-    expect(JSON.parse(saved.extraConfig)).toMatchObject({ displayName: 'New display', note: 'New note', oauth: { refreshToken: 'refresh-secret' } });
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({ displayName: 'New display', note: 'New note', oauth: { refreshToken: 'refresh-secret' } });
   });
 
   it('keeps private site settings redacted across edits and preserves account projections', async () => {
@@ -212,16 +212,16 @@ describe('management resource projections', () => {
     expect(response.statusCode).toBe(201);
     expect(response.json()).toMatchObject({ identityRevision: 1, initialization: { status: 'queued', taskId: 'fixture-initialization' } });
     expect(response.body).not.toContain('session-secret');
-    const saved = await database.db.select().from(database.schema.accounts).get();
+    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts));
     expect(saved.status).toBe('disabled');
-    expect(JSON.parse(saved.extraConfig)).toMatchObject({ displayName: 'Disabled connection', note: 'Wait for enable' });
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({ displayName: 'Disabled connection', note: 'Wait for enable' });
   });
 
   it('returns the committed revision for password creation without exposing the credential', async () => {
     const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
     const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password', isPinned: true, sortOrder: 8, unitCost: 0.5 } });
     expect(response.statusCode).toBe(200);
-    const saved = await database.db.select().from(database.schema.accounts).get();
+    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts));
     expect(response.json().result.data).toMatchObject({ success: true, accountId: saved.id, identityRevision: saved.identityRevision });
     expect(response.body).not.toContain('password-login-secret');
     expect(response.json().result.data).not.toHaveProperty('coverageRefresh');

@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb, parseStoredJson } from '../test-fixtures/tempDb.js';
 import { createServer, type ServerResponse } from 'node:http';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -111,20 +111,25 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  /** Return the public result and the recorded log/account effects for one run. */
-  async function runCheckin(checkinPreset = presetId, extraConfig?: string) {
+  async function createAccount(checkinPreset = presetId, extraConfig?: string) {
     const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture site', url: baseUrl, platform: 'sub2api', checkinPreset,
       customHeaders: JSON.stringify({ 'x-test-checkin': 'configured' }),
     }).returning().get();
-    const account = await db.insert(schema.accounts).values({
+    return db.insert(schema.accounts).values({
       siteId: site.id, accessToken: 'fixture-session', balance: 10, extraConfig,
     }).returning().get();
+  }
+
+  /** Return the public result and the recorded log/account effects for one run. */
+  async function runCheckin(checkinPreset?: string, extraConfig?: string) {
+    const { db, schema } = database;
+    const account = await createAccount(checkinPreset, extraConfig);
     const result = await checkinAccount(account.id);
     if (!('status' in result)) throw new Error('预设签到缺少状态回执');
-    const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
-    const updated = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const log = await getRequiredRow(db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)));
+    const updated = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     return { account, result, log, updated };
   }
 
@@ -317,7 +322,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
         status: 'success', reward: '5.75', presetId, rewardKind: 'balance',
         verificationState: step === '健康状态' ? 'verified' : 'unverified',
       });
-      expect(JSON.parse(log.identitySnapshot!)).toMatchObject({ accountId: account.id, accountIdentityRevision: account.identityRevision });
+      expect(parseStoredJson(log.identitySnapshot)).toMatchObject({ accountId: account.id, accountIdentityRevision: account.identityRevision });
       expect(await db.select().from(schema.events).where(eq(schema.events.relatedId, account.id)).all()).toMatchObject([
         { type: 'checkin', title: '签到成功', level: 'info', message: expect.stringContaining(log.message!) },
       ]);
@@ -331,9 +336,10 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
 
   it('签到记录本身写入失败时仍抛出错误，不重复领取', async () => {
     const { db } = database;
+    const account = await createAccount();
     await db.run(sql`CREATE TRIGGER reject_log BEFORE INSERT ON checkin_logs BEGIN SELECT RAISE(ABORT, 'log failure'); END`);
     try {
-      await expect(runCheckin()).rejects.toThrow();
+      await expect(checkinAccount(account.id)).rejects.toMatchObject({ cause: { message: 'log failure' } });
       expect(requests.filter(({ path }) => path === claimPath)).toHaveLength(1);
     } finally {
       await db.run(sql`DROP TRIGGER reject_log`);
@@ -371,11 +377,11 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
         .where(eq(schema.accounts.id, account.id)).run().then(() => json(response, { reward_amount: 5.75, balance_after: 15.75, already_checked_in: false }));
     };
     await checkinAccount(account.id);
-    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const current = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     expect(current).toMatchObject({ siteId: newSite.id, identityRevision: 2, balance: 77, lastCheckinAt: null, accessToken: 'new-session' });
-    expect(JSON.parse(current.extraConfig!)).toEqual({ credentialMode: 'session', note: 'new identity' });
-    const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
-    expect(JSON.parse(log.identitySnapshot!)).toMatchObject({ siteId: oldSite.id, siteName: 'old identity', accountIdentityRevision: 1, accountName: 'old-user' });
+    expect(parseStoredJson(current.extraConfig)).toEqual({ credentialMode: 'session', note: 'new identity' });
+    const log = await getRequiredRow(db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)));
+    expect(parseStoredJson(log.identitySnapshot)).toMatchObject({ siteId: oldSite.id, siteName: 'old identity', accountIdentityRevision: 1, accountName: 'old-user' });
     const event = await db.select().from(schema.events).orderBy(sql`${schema.events.id} desc`).get();
     expect(event).toMatchObject({ relatedId: null, message: expect.stringContaining('old-user @ old identity') });
   });

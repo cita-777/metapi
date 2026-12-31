@@ -8,6 +8,12 @@ import {
   getOauthInfoFromExtraConfig,
 } from './oauthAccount.js';
 
+const quota = {
+  status: 'supported',
+  source: 'official',
+  windows: { fiveHour: { supported: true }, sevenDay: { supported: false } },
+} as const;
+
 describe('oauth account identity helpers', () => {
   it('prefers structured oauth provider/accountKey/projectId columns while preserving a legacy accountId', () => {
     const oauth = getOauthInfoFromAccount({
@@ -159,7 +165,7 @@ describe('oauth account identity helpers', () => {
         },
       }),
     }, {
-      quota: { status: 'supported' } as any,
+      quota,
     });
 
     expect(oauth).toEqual(expect.objectContaining({
@@ -169,7 +175,7 @@ describe('oauth account identity helpers', () => {
       projectId: 'structured-project',
       refreshToken: 'refresh-token',
       modelDiscoveryStatus: 'healthy',
-      quota: { status: 'supported' },
+      quota,
     }));
   });
 
@@ -189,14 +195,14 @@ describe('oauth account identity helpers', () => {
         },
       }),
     }, {
-      quota: { status: 'supported' } as any,
+      quota,
     });
 
     expect(oauth).toEqual({
       ...(accountId === 'json-account' ? { accountId } : {}),
       refreshToken: 'refresh-token',
       modelDiscoveryStatus: 'healthy',
-      quota: { status: 'supported' },
+      quota,
     });
   });
 

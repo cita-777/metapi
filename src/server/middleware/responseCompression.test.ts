@@ -288,9 +288,10 @@ describe('root response compression', () => {
     let passedSynchronously = false;
     proxyApp.addHook('onSend', function (request, reply, payload, done) {
       let returned = false;
-      responseCompressionHook.call(this, request, reply, payload, (error, result) => {
+      responseCompressionHook.call(this, request, reply, payload, (error?: Error | null, result?: unknown) => {
         passedSynchronously = !returned && result === source;
-        done(error, result);
+        if (error) done(error);
+        else done(null, result);
       });
       returned = true;
     });

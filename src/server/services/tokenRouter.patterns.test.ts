@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { eq } from 'drizzle-orm';
@@ -336,7 +336,7 @@ describe('TokenRouter patterns and model mapping', () => {
     const { rebuildTokenRoutesFromAvailability: rebuild } = await import('./modelService.js');
     const model = 'gpt-4o';
     const { route, channel } = await createRouteWithSingleChannel(model, undefined, { sourceModel: model });
-    const account = await db.select().from(schema.accounts).get();
+    const account = await getRequiredRow(db.select().from(schema.accounts));
     const automaticAccount = await createAccount(account.siteId, 'auto');
     await db.update(schema.accounts).set({ accessToken: '' }).run();
     await db.insert(schema.modelAvailability).values([account, automaticAccount].map(({ id }) => ({

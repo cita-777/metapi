@@ -8,7 +8,8 @@ import {
 
 class TestStandardApiProviderAdapter extends StandardApiProviderAdapterBase {
   readonly platformName = 'test-standard';
-  fetchJsonImpl = async () => ({ data: [] as Array<{ id: string }> });
+  fetchJsonImpl: (...args: Parameters<StandardApiProviderAdapterBase['fetchJson']>) => Promise<unknown>
+    = async () => ({ data: [] });
 
   async detect(_url: string): Promise<boolean> {
     return false;
@@ -18,8 +19,8 @@ class TestStandardApiProviderAdapter extends StandardApiProviderAdapterBase {
     return [];
   }
 
-  protected override async fetchJson<T>(url: string, options?: Parameters<StandardApiProviderAdapterBase['fetchJson']>[1]): Promise<T> {
-    return this.fetchJsonImpl(url, options) as Promise<T>;
+  protected override fetchJson<T>(...args: Parameters<StandardApiProviderAdapterBase['fetchJson']>): Promise<T> {
+    return this.fetchJsonImpl(...args) as Promise<T>;
   }
 
   async fetchModelsForTest(options: Parameters<StandardApiProviderAdapterBase['fetchModelsFromStandardEndpoint']>[0]) {

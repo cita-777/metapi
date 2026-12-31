@@ -142,28 +142,14 @@ interface PreferencesBackupSection {
   settings: Array<{ key: string; value: unknown }>;
 }
 
-interface BackupFullV2 {
+type BackupV2 = {
   version: string;
   timestamp: number;
-  accounts: AccountsBackupSection;
-  preferences: PreferencesBackupSection;
-}
-
-interface BackupAccountsPartialV2 {
-  version: string;
-  timestamp: number;
-  type: 'accounts';
-  accounts: AccountsBackupSection;
-}
-
-interface BackupPreferencesPartialV2 {
-  version: string;
-  timestamp: number;
-  type: 'preferences';
-  preferences: PreferencesBackupSection;
-}
-
-type BackupV2 = BackupFullV2 | BackupAccountsPartialV2 | BackupPreferencesPartialV2;
+} & (
+  | { accounts: AccountsBackupSection; preferences: PreferencesBackupSection }
+  | { type: 'accounts'; accounts: AccountsBackupSection }
+  | { type: 'preferences'; preferences: PreferencesBackupSection }
+);
 
 type RawBackupData = Record<string, unknown>;
 

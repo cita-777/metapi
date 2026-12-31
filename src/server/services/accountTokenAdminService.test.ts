@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { maskedAccountTokenSchema } from '../../shared/keyAdminContracts.js';
@@ -51,7 +51,7 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-const readOwner = () => database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, owner.accountId)).get();
+const readOwner = () => getRequiredRow(database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, owner.accountId)));
 
 function beforeCreation(tokens: ApiTokenInfo[] = []) {
   upstream.getApiTokens.mockResolvedValueOnce(tokens);

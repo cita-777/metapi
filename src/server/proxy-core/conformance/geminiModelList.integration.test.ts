@@ -1,4 +1,5 @@
 import { useProxyConformance } from '../../test-fixtures/proxyConformance.js';
+import { getRequiredRow } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 import Database from 'better-sqlite3';
@@ -49,7 +50,7 @@ async function manualRoute(platform: string, sources = [flash], supportedModels:
     invalidateTokenRouterCache();
   };
   const allowRouteOnly = async () => {
-    const route = await db.select().from(schema.tokenRoutes).get();
+    const route = await getRequiredRow(db.select().from(schema.tokenRoutes));
     await db.update(schema.downstreamApiKeys).set({ allowedRouteIds: JSON.stringify([route.id]) })
       .where(eq(schema.downstreamApiKeys.id, key.id)).run();
   };
@@ -97,7 +98,7 @@ it('本地目录排除禁用通道、非具体名称、搜索伪模型和不能�
 it('批量读取通道配置时不把路由回填的名称当作显式来源，也不提前抽取权重', async () => {
   const { db, schema } = await manualRoute('new-api', ['']);
   await db.update(schema.tokenRoutes).set({ modelPattern: 'internal', displayName: 'public' }).run();
-  const account = await db.select().from(schema.accounts).get();
+  const account = await getRequiredRow(db.select().from(schema.accounts));
   const names = Array.from({ length: 32 }, (_, index) => 'family-' + index + '-model');
   const routes = names.map((_, index) => ({ id: 1000 + index, modelPattern: 'family-' + index + '-*' }));
   await db.insert(schema.tokenRoutes).values(routes).run();
@@ -169,7 +170,7 @@ const names = ['gemini-a', 'gemini-b', 'gemini-c'];
 async function pooledRoute(platform: string, routingStrategy = 'weighted') {
   const { db, schema, list } = await manualRoute(platform, [''], names);
   const { tokenRouter, invalidateTokenRouterCache } = await import('../../services/tokenRouter.js');
-  const first = await db.select().from(schema.accounts).get();
+  const first = await getRequiredRow(db.select().from(schema.accounts));
   const provider = 'gemini-cli';
   await db.update(schema.accounts).set({ apiToken: null, oauthProvider: provider }).run();
   const second = await db.insert(schema.accounts).values({
@@ -185,7 +186,7 @@ async function pooledRoute(platform: string, routingStrategy = 'weighted') {
   await db.update(schema.routeChannels).set({ oauthRouteUnitId: unit.id }).run();
   invalidateTokenRouterCache();
   const selection = async () => ({
-    channel: (await db.select().from(schema.routeChannels).get()).lastSelectedAt,
+    channel: (await getRequiredRow(db.select().from(schema.routeChannels))).lastSelectedAt,
     members: (await db.select().from(schema.oauthRouteUnitMembers).orderBy(schema.oauthRouteUnitMembers.sortOrder).all())
       .map((member) => member.lastSelectedAt),
   });
@@ -330,7 +331,7 @@ it('本地列表整页权限被撤销时返回空页及后续游标，只复核�
 
 it('通配路由不再发现当页模型时跳过该名称，保留后续游标', async () => {
   const { db, schema, list } = await manualRoute('new-api', ['']);
-  const account = await db.select().from(schema.accounts).get();
+  const account = await getRequiredRow(db.select().from(schema.accounts));
   await db.insert(schema.modelAvailability).values(names.map((modelName) => ({
     accountId: account.id, modelName, available: true,
   }))).run();
@@ -481,7 +482,6 @@ it.each([
   expect((await list(query)).status).toBe(200);
   expect(nativeList.mock.calls.map(([, site]) => site)).toEqual(['0', '1']);
   const first = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelIds[0])).get();
-  expect(first.lastFailAt).toEqual(expect.any(String));
-  expect(first.cooldownUntil).toEqual(expect.any(String));
+  expect(first).toMatchObject({ lastFailAt: expect.any(String), cooldownUntil: expect.any(String) });
   expect(refresh).not.toHaveBeenCalled();
 });

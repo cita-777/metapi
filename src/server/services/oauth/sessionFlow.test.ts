@@ -1,7 +1,7 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OAuthProviderExchangeResult } from './providers.js';
 import { adminAccountSchemas } from '../../../shared/adminAccountSchemas.js';
 import type { OAuthSessionEvent } from '../../../shared/oauthSession.js';
@@ -15,14 +15,14 @@ vi.mock('../siteConfigurationService.js', () => ({ invalidateSiteCaches: vi.fn()
 vi.mock('./requestProxy.js', () => ({ resolveOauthProviderProxyUrl: async () => null, resolveOauthAccountProxyUrl: async () => null }));
 let database: typeof import('../../db/index.js');
 let oauth: typeof import('./service.js');
-let credentials: typeof import('./credentials.js');
+let oauthCredentials: typeof import('./credentials.js');
 let sessions: typeof import('./sessionStore.js');
 let provider: import('./providers.js').OAuthProviderDefinition;
 
 beforeAll(async () => {
   database = await migrateTestDb();
   oauth = await import('./service.js');
-  credentials = await import('./credentials.js');
+  oauthCredentials = await import('./credentials.js');
   sessions = await import('./sessionStore.js');
   provider = (await import('./providers.js')).getOAuthProviderDefinition('codex')!;
   vi.spyOn(provider, 'exchangeAuthorizationCode').mockImplementation(mocks.exchange);
@@ -146,8 +146,8 @@ describe('授权会话与连接归属', () => {
     const { account } = await fixture();
     const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1, proxyUrl: null });
     mocks.refresh.mockImplementationOnce(() => {
-      expect(credentials.isOauthAccountImportStaged(account.id)).toBe(true);
-      credentials.keepStagedOauthAccountDisabled(account.id);
+      expect(oauthCredentials.isOauthAccountImportStaged(account.id)).toBe(true);
+      oauthCredentials.keepStagedOauthAccountDisabled(account.id);
       return { status: 'success' };
     });
     await expect(oauth.submitOauthCallback(callback(start).manual)).resolves.toMatchObject({ status: 'success' });
@@ -173,9 +173,9 @@ describe('授权会话与连接归属', () => {
     mocks.rebuild.mockImplementationOnce(() => { rebuilding.resolve(); return release.promise; });
     const pending = oauth.submitOauthCallback(callback(start).manual);
     await rebuilding.promise;
-    const read = () => db.select().from(schema.accounts).get();
-    const { id, identityRevision } = await read();
-    const staged = credentials.isOauthAccountImportStaged(id);
+    const readStaged = () => getRequiredRow(db.select().from(schema.accounts));
+    const { id, identityRevision } = await readStaged();
+    const staged = oauthCredentials.isOauthAccountImportStaged(id);
     let response;
     let during;
     try {
@@ -185,7 +185,7 @@ describe('授权会话与连接归属', () => {
           method: 'POST', url: '/api/trpc/accounts.edit',
           payload: { id, expectedIdentityRevision: identityRevision, status: 'active' },
         });
-      during = await read();
+      during = await readStaged();
     } finally {
       vi.setSystemTime(new Date(expiresAt));
       release.resolve();
@@ -201,13 +201,13 @@ describe('授权会话与连接归属', () => {
       expect(response.json().error).toMatchObject({ message, data: { code: 'CONFLICT' } });
     }
     expect(during.status).toBe('disabled');
-    const saved = await read();
+    const saved = await db.select().from(schema.accounts).get();
     if (target) {
       expect(saved).toMatchObject({ id, status: 'disabled', accessToken: target.account.accessToken, extraConfig: target.account.extraConfig });
     } else {
       expect(saved).toBeUndefined();
     }
-    expect(credentials.isOauthAccountImportStaged(id)).toBe(false);
+    expect(oauthCredentials.isOauthAccountImportStaged(id)).toBe(false);
   });
 
   it.each(['批量停用', '其他进程停用', '更新代理', '清除代理', '无外部更新'] as const)(
@@ -223,8 +223,8 @@ describe('授权会话与连接归属', () => {
       mocks.rebuild.mockImplementationOnce(() => { rebuilding.resolve(); return release.promise; });
       const pending = oauth.submitOauthCallback(callback(start).manual);
       await rebuilding.promise;
-      const staged = credentials.isOauthAccountImportStaged(account.id);
-      const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      const staged = oauthCredentials.isOauthAccountImportStaged(account.id);
+      const read = () => getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
       const active = await read();
       let batch;
       try {
@@ -249,15 +249,15 @@ describe('授权会话与连接归属', () => {
         status: change === '批量停用' || change === '其他进程停用' ? 'disabled' : 'active',
         accessToken: account.accessToken, identityRevision: 3,
       });
-      const config = JSON.parse(saved.extraConfig);
-      expect(config.oauth.refreshToken).toBe('original-refresh');
+      const config = parseStoredJson(saved.extraConfig);
+      expect(config).toHaveProperty('oauth.refreshToken', 'original-refresh');
       if (change === '更新代理' || change === '清除代理') {
         expect(config).toMatchObject({ proxyUrl: change === '更新代理' ? 'http://localhost:9002' : null, useSystemProxy: true });
       } else {
         expect(saved.extraConfig).toBe(account.extraConfig);
       }
       expect(staged).toBe(true);
-      expect(credentials.isOauthAccountImportStaged(account.id)).toBe(false);
+      expect(oauthCredentials.isOauthAccountImportStaged(account.id)).toBe(false);
     },
   );
 
@@ -266,7 +266,7 @@ describe('授权会话与连接归属', () => {
     const issued = Promise.withResolvers<void>();
     const exchange = Promise.withResolvers<OAuthProviderExchangeResult>();
     mocks.renew.mockImplementationOnce(() => { issued.resolve(); return exchange.promise; });
-    const refreshing = credentials.refreshOauthAccessToken(account.id, account.identityRevision);
+    const refreshing = oauthCredentials.refreshOauthAccessToken(account.id, account.identityRevision);
     await issued.promise;
     vi.useFakeTimers({ toFake: ['Date'] });
     const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: account.identityRevision });
@@ -278,9 +278,9 @@ describe('授权会话与连接归属', () => {
     });
     await expect(oauth.submitOauthCallback(callback(start).manual)).rejects.toMatchObject({ statusCode: 409 });
     const { db, schema } = database;
-    const saved = await db.select().from(schema.accounts).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts));
     expect(saved).toMatchObject({ id: account.id, status: 'disabled', accessToken: 'renewed', identityRevision: 3 });
-    expect(JSON.parse(saved.extraConfig).oauth.refreshToken).toBe('rotated');
+    expect(parseStoredJson(saved.extraConfig)).toHaveProperty('oauth.refreshToken', 'rotated');
   });
 
   it.each([
@@ -305,9 +305,9 @@ describe('授权会话与连接归属', () => {
     });
     await expect(oauth.submitOauthCallback(callback(start).manual)).rejects.toThrow('OAuth 授权失败');
     expect(status).toBe(200);
-    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     expect(saved).toMatchObject({ accessToken: 'original', identityRevision: 3 });
-    expect(JSON.parse(saved.extraConfig)).toMatchObject({ ...expected, oauth: { refreshToken: 'original-refresh' } });
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({ ...expected, oauth: { refreshToken: 'original-refresh' } });
   });
 
   it.each(['active', 'disabled'])('授权失败仍保留编辑时确认的代理、停用和名称备注（原状态 %s）', async (initialStatus) => {
@@ -327,9 +327,9 @@ describe('授权会话与连接归属', () => {
     });
     await expect(oauth.submitOauthCallback(callback(start).manual)).rejects.toThrow('OAuth 授权失败');
     expect(status).toBe(200);
-    const saved = await db.select().from(schema.accounts).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts));
     expect(saved).toMatchObject({ accessToken: 'original', status: 'disabled' });
-    expect(JSON.parse(saved.extraConfig)).toMatchObject({ proxyUrl, useSystemProxy: false, displayName: '自定义名称', note: '已核对' });
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({ proxyUrl, useSystemProxy: false, displayName: '自定义名称', note: '已核对' });
   });
 
   it.each(['新建', '重绑'] as const)('额度换新后初始化失败，手动回调和回读都指明实际保留的连接（%s）', async (kind) => {
@@ -356,7 +356,7 @@ describe('授权会话与连接归属', () => {
     const response = await app.inject({
       method: 'POST', url: `/api/oauth/sessions/${start.sessionId}/callbacks`, payload: { callbackUrl: manual.callbackUrl },
     });
-    const saved = await db.select().from(schema.accounts).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts));
     expect(saved).toMatchObject({ status: target ? 'active' : 'disabled', accessToken: 'renewed' });
     expect(response.statusCode).toBe(200);
     const poll = await app.inject({ method: 'GET', url: `/api/oauth/sessions/${start.sessionId}` });
@@ -400,7 +400,7 @@ describe('授权会话与连接归属', () => {
     const app = await createRouteApp((await import('../../routes/api/oauth.js')).oauthRoutes,
       (await import('../../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
     const start = await oauth.startOauthSession({ provider: 'codex' });
-    const { state, manual } = callback(start);
+    const { manual } = callback(start);
     renewOnQuotaRead();
     mocks.refresh.mockImplementationOnce(async (id) => {
       await oauth.syncOauthConnectionQuota(id, 1);
@@ -416,7 +416,7 @@ describe('授权会话与连接归属', () => {
     }).then((response) => response);
     await rebuilding.promise;
     try {
-      const account = await db.select().from(schema.accounts).get();
+      const account = await getRequiredRow(db.select().from(schema.accounts));
       expect(account.status).toBe('disabled');
       const change = await oauth.startOauthSession({
         provider: 'codex',
@@ -492,7 +492,7 @@ describe('授权会话与连接归属', () => {
       expect(html).toContain('OAuth 授权失败，请返回 Metapi 的「OAuth 管理」');
       expect(html).not.toMatch(/启用|保留|连接 #|secret/);
       expect(html).not.toContain(state);
-      const saved = await db.select().from(schema.accounts).get();
+      const saved = await getRequiredRow(db.select().from(schema.accounts));
       expect(saved).toMatchObject({ status: 'disabled', accessToken: 'renewed' });
       const result = await poll();
       expect(result.statusCode).toBe(200);
@@ -589,7 +589,7 @@ describe('授权会话与连接归属', () => {
     renewOnQuotaRead(accessToken);
     let quota: Awaited<ReturnType<typeof oauth.syncOauthConnectionQuota>> | undefined;
     mocks.rebuild.mockImplementationOnce(async () => {
-      const active = await db.select().from(schema.accounts).get();
+      const active = await getRequiredRow(db.select().from(schema.accounts));
       quota = await oauth.syncOauthConnectionQuota(active.id, active.identityRevision);
       vi.setSystemTime(new Date(expiresAt));
     });
@@ -638,7 +638,7 @@ describe('授权会话与连接归属', () => {
     '第二次额度换新已发出，晚于保留新凭据的回滚返回（%s）', async (change) => {
       const { db, schema } = database;
       const { account } = await fixture();
-      const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      const read = () => getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
       const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1, proxyUrl: null });
       const issued = Promise.withResolvers<void>();
       const exchange = Promise.withResolvers<OAuthProviderExchangeResult>();
@@ -659,8 +659,9 @@ describe('授权会话与连接归属', () => {
       expect(restored).toMatchObject({ status: 'active', identityRevision: 3, accessToken: 'renewed' });
       if (change === '又换了凭据') {
         mocks.renew.mockResolvedValueOnce({ accountId: 'user-a', accessToken: 'newer', refreshToken: 'newer-refresh' });
-        await credentials.refreshOauthAccessToken(account.id, 3);
+        await oauthCredentials.refreshOauthAccessToken(account.id, 3);
       } else if (change === '只换了刷新令牌') {
+        assert(typeof restored.extraConfig === 'string');
         const config = JSON.parse(restored.extraConfig);
         config.oauth.refreshToken = 'newer-refresh';
         await db.update(schema.accounts).set({ extraConfig: JSON.stringify(config) }).run();
@@ -680,7 +681,7 @@ describe('授权会话与连接归属', () => {
       }
       expect(result).toEqual({ status: 'completed' });
       expect(latest).toMatchObject({ identityRevision: 3, accessToken: 'second', status: 'active' });
-      expect(JSON.parse(latest.extraConfig)).toMatchObject({
+      expect(parseStoredJson(latest.extraConfig)).toMatchObject({
         proxyUrl: 'http://localhost:9000', oauth: { refreshToken: 'second-refresh' },
       });
     },
@@ -735,7 +736,7 @@ describe('授权会话与连接归属', () => {
   ])('替代导入失败时逐项恢复代理设置（$step）', async ({ before, next, after, expected }) => {
     const { db, schema } = database;
     const { account } = await fixture();
-    const read = () => db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const read = () => getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     const finishFirst = await pauseFirstImport();
     let restored;
     try {
@@ -757,14 +758,14 @@ describe('授权会话与连接归属', () => {
     }
     expect(await read()).toEqual(restored);
     expect(restored).toMatchObject({ status: 'active', identityRevision: 4, accessToken: account.accessToken });
-    expect(JSON.parse(restored.extraConfig)).toMatchObject({ ...expected, oauth: { refreshToken: 'original-refresh' } });
+    expect(parseStoredJson(restored.extraConfig)).toMatchObject({ ...expected, oauth: { refreshToken: 'original-refresh' } });
   });
 
   it('替代导入失败时保留新连接换新的凭据和此前确认的代理地址', async () => {
     const { db, schema } = database;
     const finishFirst = await pauseFirstImport();
     try {
-      const account = await db.select().from(schema.accounts).get();
+      const account = await getRequiredRow(db.select().from(schema.accounts));
       await oauth.updateOauthConnectionProxySettings({
         accountId: account.id, expectedIdentityRevision: account.identityRevision, proxyUrl: firstProxy,
       });
@@ -782,16 +783,16 @@ describe('授权会话与连接归属', () => {
     } finally {
       await finishFirst();
     }
-    const saved = await db.select().from(schema.accounts).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts));
     expect(saved).toMatchObject({ status: 'disabled', identityRevision: 1, accessToken: 'renewed' });
-    expect(JSON.parse(saved.extraConfig)).toMatchObject({ proxyUrl: firstProxy, oauth: { refreshToken: 'rotated' } });
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({ proxyUrl: firstProxy, oauth: { refreshToken: 'rotated' } });
   });
 
   it('Codex 导入重建失败时保留激活前的代理更新和激活后的停用', async () => {
     const { db, schema } = database;
     const { account } = await fixture();
     mocks.refresh.mockImplementationOnce(async () => {
-      const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      const current = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
       await oauth.updateOauthConnectionProxySettings({ accountId: account.id, expectedIdentityRevision: current.identityRevision, proxyUrl: 'http://localhost:9002' });
       mocks.rebuild.mockImplementationOnce(async () => {
         await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, account.id)).run();
@@ -803,9 +804,9 @@ describe('授权会话与连接归属', () => {
       proxyUrl: null,
       data: { type: 'codex', account_id: 'user-a', access_token: 'imported', refresh_token: 'imported-refresh' },
     })).rejects.toThrow('fixture rebuild failed');
-    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const saved = await getRequiredRow(db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)));
     expect(saved).toMatchObject({ status: 'disabled', accessToken: account.accessToken, identityRevision: 3 });
-    expect(JSON.parse(saved.extraConfig)).toMatchObject({
+    expect(parseStoredJson(saved.extraConfig)).toMatchObject({
       proxyUrl: 'http://localhost:9002', oauth: { refreshToken: 'original-refresh' },
     });
   });

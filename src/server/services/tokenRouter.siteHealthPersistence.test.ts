@@ -71,7 +71,9 @@ describe('站点运行健康快照持久化', () => {
   it('只在身份匹配的通道计数提交后更新健康快照，并保留账号编辑时间', async () => {
     const { db, schema } = database;
     const channel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelId)).get();
+    assert(channel);
     const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, channel.accountId)).get();
+    assert(account);
     const source: ProxySourceSnapshot = {
       version: 1, accountId: account.id, accountIdentityRevision: account.identityRevision,
       siteId, siteName: 'test', platform: 'new-api', credentialType: 'session', provider: null, tokenId: null, tokenRevision: null,
@@ -80,6 +82,7 @@ describe('站点运行健康快照持久化', () => {
     await flush();
     expect((await readSnapshot()).globalBySiteId[siteId].recentSuccessCount).toBe(1);
     const savedAccount = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    assert(savedAccount);
     expect(savedAccount.updatedAt).toBe(account.updatedAt);
 
     await router.recordSuccess(channelId, 120, 0, model, account.id, { ...source, accountId: account.id + 1 });
@@ -89,6 +92,7 @@ describe('站点运行健康快照持久化', () => {
     await flush();
     expect((await readSnapshot()).globalBySiteId[siteId].recentSuccessCount).toBe(1);
     const savedChannel = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, channelId)).get();
+    assert(savedChannel);
     expect(savedChannel.successCount).toBe(1);
   });
 

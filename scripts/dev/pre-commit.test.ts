@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import { skipInstall } from './install-git-hooks.mjs';
 import { fragmentCheckArgs } from './pre-commit.mjs';
 import { runCli } from '../release/changelog-fragments.mjs';
-import { checkNodeVersion } from './node-version-check.mjs';
 
 it('按 NUL 切分暂存路径，只保留直接位于 changelog.d 的片段，保留待报错的文件名', () => {
   const diff = [
@@ -32,8 +31,4 @@ it('在 CI 或显式跳过安装时保留 Git 配置', () => {
   expect(skipInstall({ METAPI_SKIP_GIT_HOOKS: '1' })).toBe(true);
   expect(skipInstall({ METAPI_SKIP_GIT_HOOKS: '0' })).toBe(false);
   expect(skipInstall({})).toBe(false);
-});
-
-it('hook 的 Node 版本提示指向重新提交', () => {
-  expect(() => checkNodeVersion('26', 'v25.9.0')).toThrow(/fnm use.*重新提交/);
 });

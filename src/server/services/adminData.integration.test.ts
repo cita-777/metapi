@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import { createRouteApp, getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { captureProxySourceSnapshot } from './proxySourceSnapshot.js';
@@ -18,14 +18,14 @@ vi.mock('../db/index.js', async importOriginal => {
   return {
     ...actual,
     get runtimeDbDialect() { return actual.runtimeDbDialect; },
-    withReadSnapshot: (read: (tx: typeof actual.db) => Promise<unknown>) => actual.withReadSnapshot(async tx => {
+    withReadSnapshot: (read: Parameters<typeof actual.withReadSnapshot>[0]) => actual.withReadSnapshot(async tx => {
       await beforeModelScan();
       return read(tx);
     }),
     db: new Proxy(actual.db, {
       get(target, key) {
         if (key === 'transaction') {
-          return async (operation: (tx: typeof actual.db) => Promise<unknown>, options: unknown) => {
+          return async (operation: (tx: typeof actual.db) => Promise<unknown>, options?: Parameters<typeof target.transaction>[1]) => {
             const committed = await target.transaction(async (tx: typeof actual.db) => {
               await afterBegin();
               const result = await operation(tx);
@@ -37,7 +37,7 @@ vi.mock('../db/index.js', async importOriginal => {
           };
         }
         if (key !== 'select') return Reflect.get(target, key);
-        return (...args: unknown[]) => {
+        return (...args: Parameters<typeof target.select>) => {
           reads();
           return target.select(...args);
         };
@@ -287,7 +287,7 @@ for (const [dialect, url] of [
       const page = await logs.queryUsageLogs({ ...window, offset: 9999 });
       expect(page.items.map(row => row.id)).toEqual([1]);
       // 各方言累加浮点数的末位可能不同，服务须原样保留数据库的合计。
-      const sum = await db.select({ cost: sql`sum(${s.proxyLogs.estimatedCost})` }).from(s.proxyLogs).get();
+      const sum = await getRequiredRow(db.select({ cost: sql`sum(${s.proxyLogs.estimatedCost})` }).from(s.proxyLogs));
       expect(page.summary).toMatchObject({ totalCount: 10_000, totalTokens: 10_000, estimatedCost: Number(sum.cost) });
       expect(page.summary.estimatedCost).toBeCloseTo(0.01, 14);
       await db.insert(s.proxyLogs).values({ id: 10_001, createdAt }).run();
@@ -653,7 +653,7 @@ for (const [dialect, url] of [
     if (dialect === 'sqlite') it('内存库零命中时也让出队列，跨批写入后不混用两版来源', async () => {
       const { db, schema: s } = database;
       // 迁移连接和运行连接各有自己的 :memory:，只在运行连接上建搜索涉及的空表。
-      const tables = await db.all(sql`select sql from sqlite_schema where type = 'table' and name in
+      const tables = await db.all<[string]>(sql`select sql from sqlite_schema where type = 'table' and name in
         ('sites', 'accounts', 'account_tokens', 'checkin_logs', 'proxy_logs', 'model_availability', 'token_model_availability')`);
       await database.switchRuntimeDatabase('sqlite', ':memory:');
       try {

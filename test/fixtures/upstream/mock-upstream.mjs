@@ -237,10 +237,28 @@ function createReplayHandler({ exchanges, replaySpeed, requests }) {
   return { handle, report: () => player.report() };
 }
 
+/**
+ * @typedef {{ path: string, model: string | null, stream: boolean, status: number, aborted: boolean }} MockRequest
+ * @param {object} [options]
+ * @param {string} [options.host]
+ * @param {number} [options.port]
+ * @param {number} [options.delayMs]
+ * @param {string[]} [options.models]
+ * @param {Record<string, unknown>} [options.openRouterPricing]
+ * @param {import('./cassette.mjs').ReplayExchange[]} [options.replay]
+ * @param {number} [options.replaySpeed]
+ * @param {(text: string, headers: import('node:http').IncomingHttpHeaders) => void} [options.onJsonBody]
+ * @returns {Promise<{
+ *   host: string, port: number, url: string, requests: MockRequest[],
+ *   replayReport: () => ReturnType<ReturnType<typeof createReplay>['report']> | undefined,
+ *   close: () => Promise<void>
+ * }>}
+ */
 export function startMockUpstream({
   host = '127.0.0.1', port = 0, delayMs = 100, models, openRouterPricing, replay, replaySpeed = 0, onJsonBody,
 } = {}) {
   if (!LOOPBACK_HOSTS.has(host)) throw new Error('mock upstream only binds to loopback');
+  /** @type {MockRequest[]} */
   const requests = [];
   const replayer = replay ? createReplayHandler({ exchanges: replay, replaySpeed, requests }) : undefined;
   // 回放时默认只报录制里出现过的模型，计费查询才能按真实模型名命中价格。

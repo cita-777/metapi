@@ -1,6 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRuntimeSchemaClient } from '../db/runtimeSchemaBootstrap.js';
 import { serializeHistoricalSite } from './proxySourceSnapshot.js';
 
@@ -226,6 +226,7 @@ for (const [dialect, connectionString] of [
       beforeCommit.mockImplementation(async (tx: typeof db) => {
         const row = await tx.select().from(s.analyticsProjectionCheckpoints)
           .where(eq(s.analyticsProjectionCheckpoints.projectorKey, usage)).get();
+        assert(typeof row?.leaseExpiresAt === 'string');
         expect(Date.parse(row.leaseExpiresAt)).toBeGreaterThan(Date.now());
       });
       expect(await projector.runUsageAggregationProjectionPass()).toMatchObject({ processedLogs: 1, watermarkId: 1 });

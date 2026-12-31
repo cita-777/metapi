@@ -2,7 +2,7 @@ import { isolateTestTmpdir } from '../test-fixtures/tempDir.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import type { SchemaContract } from './schemaContract.js';
 import { introspectLiveSchema, materializeFreshSchema } from './schemaIntrospection.js';
 import mysql from 'mysql2/promise';
@@ -90,6 +90,7 @@ describe('live schema parity', { timeout: 120_000 }, () => {
         expect(Number(collationMatches[0].matches_count)).toBe(1);
         const condition = and(exactTextMatch(sql`access_token`, before.accessToken, 'mysql'), exactTextMatch(sql`extra_config`, before.extraConfig, 'mysql'));
         const query = new MySqlDialect().sqlToQuery(sql`UPDATE credential_cas_probe SET access_token = 'replacement' WHERE ${condition}`);
+        assert(query.params.every(value => typeof value === 'string'));
         const [result] = await connection.execute<mysql.ResultSetHeader>(query.sql, query.params);
         expect(result.affectedRows).toBe(changed === before ? 1 : 0);
       }

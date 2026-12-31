@@ -1,4 +1,4 @@
-import { migrateTestDb } from './tempDb.js';
+import { migrateTestDb, parseStoredJson } from './tempDb.js';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, vi } from 'vitest';
@@ -186,7 +186,7 @@ export function useProxyConformance() {
       const log = attempts[0];
       expect(parseProxyLogMessageMeta(log.errorMessage ?? '').usageSource).toBe('upstream');
       expect(log.estimatedCost).toBeCloseTo(cost, 10);
-      expect(JSON.parse(log.billingDetails)).toMatchObject({
+      expect(parseStoredJson(log.billingDetails)).toMatchObject({
         usage, breakdown: { totalCost: log.estimatedCost },
       });
       const saved = await db.select().from(schema.downstreamApiKeys).where(eq(schema.downstreamApiKeys.id, key.id)).get();

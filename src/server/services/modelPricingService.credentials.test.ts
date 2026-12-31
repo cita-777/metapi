@@ -1,4 +1,4 @@
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { getRequiredRow, migrateTestDb } from '../test-fixtures/tempDb.js';
 import { createServer } from 'node:http';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -48,7 +48,7 @@ it.each(['手动改 Key', '自动重登'])('%s 后新行立即按新价结算，
     vi.spyOn(adapter, 'login').mockResolvedValue({ success: true, accessToken: 'second' });
     await (await import('./accountAutoRelogin.js')).tryAutoRelogin(account, site);
   }
-  const current = await db.select().from(accounts).where(eq(accounts.id, account.id)).get();
+  const current = await getRequiredRow(db.select().from(accounts).where(eq(accounts.id, account.id)));
   expect(current.identityRevision).toBe(account.identityRevision + Number(manual));
   const next = { ...input, account: current };
   expect(pricing.getCachedModelRoutingReferenceCost(next)).toBeNull();

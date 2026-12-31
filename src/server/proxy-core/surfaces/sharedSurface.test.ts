@@ -1,5 +1,8 @@
 import '../../test-fixtures/isolatedDb.js';
+import { Response } from 'undici';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ProxyRuntimeRequest } from '../executors/types.js';
+import { parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 
 const selectChannelMock = vi.fn();
@@ -11,8 +14,8 @@ const composeProxyLogMessageMock = vi.fn();
 const formatUtcSqlDateTimeMock = vi.fn();
 const insertProxyLogMock = vi.fn();
 const resolveChannelProxyUrlMock = vi.fn();
-const withSiteRecordProxyRequestInitMock = vi.fn();
-const dispatchRuntimeRequestMock = vi.fn();
+const withSiteRecordProxyRequestInitMock = vi.fn<typeof import('../../services/siteProxy.js').withSiteRecordProxyRequestInit>();
+const dispatchRuntimeRequestMock = vi.fn<typeof import('../executors/runtimeExecutor.js').dispatchRuntimeRequest>();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
 const isTokenExpiredErrorMock = vi.fn();
@@ -20,9 +23,9 @@ const shouldRetryProxyRequestMock = vi.fn();
 const recordOauthQuotaHeadersSnapshotMock = vi.fn();
 const recordOauthQuotaResetHintMock = vi.fn();
 const recordSuccessMock = vi.fn();
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn();
+const resolveProxyUsageWithSelfLogFallbackMock = vi.fn<typeof import('../../services/proxyUsageFallbackService.js').resolveProxyUsageWithSelfLogFallback>();
 const resolveProxyLogBillingMock = vi.fn();
-const refreshOauthAccessTokenSingleflightMock = vi.fn();
+const refreshOauthAccessTokenSingleflightMock = vi.fn<typeof import('../../services/oauth/refreshSingleflight.js').refreshOauthAccessTokenSingleflight>();
 const getStickyChannelIdMock = vi.fn();
 const bindStickyChannelMock = vi.fn();
 const clearStickyChannelMock = vi.fn();
@@ -71,11 +74,11 @@ vi.mock('../../services/proxyLogStore.js', () => ({
 
 vi.mock('../../services/siteProxy.js', () => ({
   resolveChannelProxyUrl: (...args: unknown[]) => resolveChannelProxyUrlMock(...args),
-  withSiteRecordProxyRequestInit: (...args: unknown[]) => withSiteRecordProxyRequestInitMock(...args),
+  withSiteRecordProxyRequestInit: withSiteRecordProxyRequestInitMock,
 }));
 
 vi.mock('../executors/runtimeExecutor.js', () => ({
-  dispatchRuntimeRequest: (...args: unknown[]) => dispatchRuntimeRequestMock(...args),
+  dispatchRuntimeRequest: dispatchRuntimeRequestMock,
 }));
 
 vi.mock('../../services/alertService.js', () => ({
@@ -99,7 +102,7 @@ vi.mock('../../services/oauth/quota.js', () => ({
 }));
 
 vi.mock('../../services/proxyUsageFallbackService.js', () => ({
-  resolveProxyUsageWithSelfLogFallback: (...args: unknown[]) => resolveProxyUsageWithSelfLogFallbackMock(...args),
+  resolveProxyUsageWithSelfLogFallback: resolveProxyUsageWithSelfLogFallbackMock,
 }));
 
 vi.mock('../../services/proxyBilling.js', () => ({
@@ -107,7 +110,7 @@ vi.mock('../../services/proxyBilling.js', () => ({
 }));
 
 vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
-  refreshOauthAccessTokenSingleflight: (...args: unknown[]) => refreshOauthAccessTokenSingleflightMock(...args),
+  refreshOauthAccessTokenSingleflight: refreshOauthAccessTokenSingleflightMock,
 }));
 
 describe('selectSurfaceChannelForAttempt', () => {
@@ -374,7 +377,7 @@ describe('selectSurfaceChannelForAttempt', () => {
         clientKind: 'codex',
         clientAppId: 'app-id',
         clientAppName: 'App',
-        clientConfidence: 'high',
+        clientConfidence: 'exact',
         sessionId: 'sess-1',
         traceHint: 'trace-1',
       },
@@ -414,7 +417,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       clientFamily: 'codex',
       clientAppId: 'app-id',
       clientAppName: 'App',
-      clientConfidence: 'high',
+      clientConfidence: 'exact',
       errorMessage: 'normalized error',
       retryCount: 1,
       createdAt: '2026-03-21 22:00:00',
@@ -423,7 +426,7 @@ describe('selectSurfaceChannelForAttempt', () => {
 
   it('builds runtime dispatch requests with site proxy initialization', async () => {
     const site = { url: 'https://upstream.example.com' };
-    const request = {
+    const request: ProxyRuntimeRequest = {
       endpoint: 'responses',
       path: '/v1/responses',
       headers: { authorization: 'Bearer test' },
@@ -431,11 +434,14 @@ describe('selectSurfaceChannelForAttempt', () => {
       runtime: { executor: 'default' },
     };
     resolveChannelProxyUrlMock.mockReturnValue('http://proxy.example.com');
-    withSiteRecordProxyRequestInitMock.mockImplementation(async (_site, init, proxyUrl) => ({
-      ...init,
-      proxyUrl,
-    }));
-    dispatchRuntimeRequestMock.mockResolvedValue('ok');
+    const initialized = {
+      method: 'POST',
+      headers: { authorization: 'Bearer test', 'x-site': 'test' },
+      body: JSON.stringify({ model: 'gpt-5.2', input: 'hello' }),
+    };
+    withSiteRecordProxyRequestInitMock.mockReturnValue(initialized);
+    const upstream = new Response('ok');
+    dispatchRuntimeRequestMock.mockResolvedValue(upstream);
 
     const { createSurfaceDispatchRequest } = await import('./sharedSurface.js');
     const dispatchRequest = createSurfaceDispatchRequest({
@@ -444,32 +450,23 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
     const result = await dispatchRequest(request, 'https://target.example.com/v1/responses');
 
-    expect(result).toBe('ok');
+    expect(result).toBe(upstream);
     expect(resolveChannelProxyUrlMock).toHaveBeenCalledWith(
       site,
       '{"proxyUrl":"http://proxy.example.com"}',
     );
     expect(dispatchRuntimeRequestMock).toHaveBeenCalledTimes(1);
-    const dispatchArg = dispatchRuntimeRequestMock.mock.calls[0]?.[0];
+    const [[dispatchArg]] = dispatchRuntimeRequestMock.mock.calls;
     expect(dispatchArg.siteUrl).toBe('https://upstream.example.com');
     expect(dispatchArg.targetUrl).toBe('https://target.example.com/v1/responses');
     expect(dispatchArg.request).toBe(request);
-    return dispatchArg.buildInit('https://target.example.com/v1/responses', {
+    const init = await dispatchArg.buildInit('https://target.example.com/v1/responses', request);
+    expect(withSiteRecordProxyRequestInitMock).toHaveBeenCalledExactlyOnceWith(site, {
+      method: 'POST',
       headers: { authorization: 'Bearer test' },
-      body: { model: 'gpt-5.2', input: 'hello' },
-    }).then((init: Record<string, unknown>) => {
-      expect(withSiteRecordProxyRequestInitMock).toHaveBeenCalledWith(site, {
-        method: 'POST',
-        headers: { authorization: 'Bearer test' },
-        body: JSON.stringify({ model: 'gpt-5.2', input: 'hello' }),
-      }, 'http://proxy.example.com');
-      expect(init).toEqual({
-        method: 'POST',
-        headers: { authorization: 'Bearer test' },
-        body: JSON.stringify({ model: 'gpt-5.2', input: 'hello' }),
-        proxyUrl: 'http://proxy.example.com',
-      });
-    });
+      body: JSON.stringify({ model: 'gpt-5.2', input: 'hello' }),
+    }, 'http://proxy.example.com');
+    expect(init).toEqual(initialized);
   });
 
   it('retries retryable upstream HTTP failures through the shared failure toolkit', async () => {
@@ -683,7 +680,7 @@ describe('selectSurfaceChannelForAttempt', () => {
     const result = await toolkit.handleDetectedFailure({
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'oauth-user' },
+        account: { id: 33, username: 'oauth-user', extraConfig: null },
         site: { id: 44, url: 'https://proxy.example', platform: 'codex', name: 'Codex OAuth' },
         tokenValue: 'test-token',
         actualModel: 'upstream-model',
@@ -696,8 +693,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       },
       latencyMs: 700,
       retryCount: 2,
-      parsedUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0,
-        cacheCreationTokens: 0, promptTokensIncludeCache: null },
+      parsedUsage: parseProxyUsage(null),
       upstreamUsagePresent: false,
       upstreamHeaders: null,
       requestStartedAtMs: 1000,
@@ -795,7 +791,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'oauth-user' },
+        account: { id: 33, username: 'oauth-user', extraConfig: null },
         site: { id: 44, url: 'https://proxy.example', platform: 'codex', name: 'Codex OAuth' },
         tokenValue: 'test-token',
         actualModel: 'upstream-model',
@@ -805,8 +801,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       errorMessage: 'stream exploded',
       latencyMs: 450,
       requestStartedAtMs: 1000, firstByteLatencyMs: 10, upstreamPath: '/v1/responses',
-      parsedUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cacheReadTokens: 0,
-        cacheCreationTokens: 0, promptTokensIncludeCache: null },
+      parsedUsage: parseProxyUsage(null),
       upstreamUsagePresent: false,
       recordDownstreamCost: vi.fn(),
       retryCount: 1,
@@ -819,11 +814,7 @@ describe('selectSurfaceChannelForAttempt', () => {
   });
 
   it('refreshes oauth tokens through the shared recover helper and retries the rebuilt request', async () => {
-    const refreshedResponse = {
-      ok: true,
-      status: 200,
-      text: vi.fn(),
-    };
+    const refreshedResponse = new Response('ok');
     const selected = {
       account: {
         id: 33,
@@ -839,14 +830,13 @@ describe('selectSurfaceChannelForAttempt', () => {
         headers: { authorization: 'Bearer old-access-token' },
         body: { model: 'gpt-5.2' },
       },
-      response: {
-        ok: false,
-        status: 401,
-        text: vi.fn(),
-      },
+      response: new Response('expired token', { status: 401 }),
       rawErrText: 'expired token',
     };
     refreshOauthAccessTokenSingleflightMock.mockResolvedValue({
+      accountId: selected.account.id,
+      identityRevision: 1,
+      accountKey: undefined,
       accessToken: 'new-access-token',
       extraConfig: '{"oauth":{"refreshToken":"refresh-next"}}',
     });
@@ -866,11 +856,13 @@ describe('selectSurfaceChannelForAttempt', () => {
       dispatchRequest,
     });
 
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledExactlyOnceWith(33, undefined);
+    expect(ctx.response.bodyUsed).toBe(true);
     expect(selected.tokenValue).toBe('new-access-token');
     expect(selected.account.accessToken).toBe('new-access-token');
     expect(selected.account.extraConfig).toBe('{"oauth":{"refreshToken":"refresh-next"}}');
-    expect(dispatchRequest).toHaveBeenCalledWith(expect.objectContaining({
+    expect(dispatchRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      retryReason: 'oauth_refresh',
       headers: { authorization: 'Bearer new-access-token' },
     }), 'https://upstream.example.com/v1/responses');
     expect(result).toEqual({
@@ -890,7 +882,9 @@ describe('selectSurfaceChannelForAttempt', () => {
     const selected = { account: { id: 33, identityRevision: 7 }, tokenValue: 'old-token' };
     const request = { endpoint: 'responses' as const, path: '/v1/responses', headers: {}, body: {} };
     const dispatchRequest = vi.fn();
-    refreshOauthAccessTokenSingleflightMock.mockResolvedValue({ accessToken: 'replacement', identityRevision: 8 });
+    refreshOauthAccessTokenSingleflightMock.mockResolvedValue({
+      accountId: selected.account.id, accessToken: 'replacement', identityRevision: 8, accountKey: undefined, extraConfig: '{}',
+    });
     const { trySurfaceOauthRefreshRecovery } = await import('./sharedSurface.js');
     expect(await trySurfaceOauthRefreshRecovery({
       ctx: { request, response: new Response('expired', { status: 401 }), rawErrText: 'expired' },
@@ -910,11 +904,7 @@ describe('selectSurfaceChannelForAttempt', () => {
         headers: { authorization: 'Bearer old-access-token' },
         body: { model: 'gpt-5.2' },
       },
-      response: {
-        ok: false,
-        status: 401,
-        text: vi.fn(),
-      },
+      response: new Response('expired token', { status: 401 }),
       rawErrText: 'expired token',
     };
     const selected = {
@@ -926,6 +916,9 @@ describe('selectSurfaceChannelForAttempt', () => {
       tokenValue: 'old-access-token',
     };
     refreshOauthAccessTokenSingleflightMock.mockResolvedValue({
+      accountId: selected.account.id,
+      identityRevision: 1,
+      accountKey: undefined,
       accessToken: 'new-access-token',
       extraConfig: '{"oauth":{"refreshToken":"refresh-next"}}',
     });
@@ -951,8 +944,8 @@ describe('selectSurfaceChannelForAttempt', () => {
   });
 
   it('渠道成功统计写入失败时记录告警，成功日志照常写入', async () => {
-    resolveProxyUsageWithSelfLogFallbackMock.mockImplementation(async (input: { parsedUsage: unknown }) => ({
-      ...(input.parsedUsage as object),
+    resolveProxyUsageWithSelfLogFallbackMock.mockImplementation(async ({ usage }) => ({
+      ...usage,
       recoveredFromSelfLog: false,
       estimatedCostFromQuota: 0,
       selfLogBillingMeta: null,
@@ -969,22 +962,24 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'user' },
-        site: { id: 44, url: 'https://upstream.example.com', name: 'Upstream' },
+        account: { id: 33, username: 'user', extraConfig: null },
+        site: { id: 44, url: 'https://upstream.example.com', platform: 'new-api', name: 'Upstream' },
         tokenValue: 'token',
         tokenName: 'default',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
       modelName: 'upstream-model',
-      parsedUsage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      parsedUsage: parseProxyUsage({ prompt_tokens: 1, completion_tokens: 1 }),
       requestStartedAtMs: 1000,
       latencyMs: 250,
       retryCount: 0,
       logSuccess,
     });
 
-    expect(logSuccess).toHaveBeenCalledTimes(1);
+    expect(logSuccess).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      promptTokens: 1, completionTokens: 1, totalTokens: 2, usageSource: 'upstream', estimatedCost: 0.1,
+    }));
     await vi.waitFor(() => {
       expect(consoleWarnMock).toHaveBeenCalledWith('[proxy/shared] failed to record channel success', failure);
     });
@@ -1006,6 +1001,9 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
     const logSuccess = vi.fn().mockResolvedValue(undefined);
     const recordDownstreamCost = vi.fn();
+    const account = { id: 33, username: 'user', extraConfig: null };
+    const site = { id: 44, url: 'https://upstream.example.com', platform: 'sub2api', name: 'Sub2API' };
+    const parsedUsage = parseProxyUsage({ prompt_tokens: 10, completion_tokens: 5 });
 
     const { recordSurfaceSuccess } = await import('./sharedSurface.js');
     const result = await recordSurfaceSuccess({
@@ -1013,19 +1011,15 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'oauth-user' },
-        site: { id: 44, url: 'https://upstream.example.com', name: 'Codex OAuth' },
+        account,
+        site,
         tokenValue: 'live-token',
         tokenName: 'default',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
       modelName: 'upstream-model',
-      parsedUsage: {
-        promptTokens: 10,
-        completionTokens: 5,
-        totalTokens: 15,
-      },
+      parsedUsage,
       requestStartedAtMs: 1000,
       latencyMs: 250,
       retryCount: 1,
@@ -1035,8 +1029,8 @@ describe('selectSurfaceChannelForAttempt', () => {
     });
 
     expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledWith({
-      site: { id: 44, url: 'https://upstream.example.com', name: 'Codex OAuth' },
-      account: { id: 33, username: 'oauth-user' },
+      site,
+      account,
       tokenValue: 'live-token',
       tokenName: 'default',
       modelName: 'upstream-model',
@@ -1044,22 +1038,14 @@ describe('selectSurfaceChannelForAttempt', () => {
       requestEndedAtMs: 1250,
       localLatencyMs: 250,
       upstreamUsagePresent: true,
-      usage: {
-        promptTokens: 10,
-        completionTokens: 5,
-        totalTokens: 15,
-      },
+      usage: parsedUsage,
     });
     expect(resolveProxyLogBillingMock).toHaveBeenCalledWith({
-      site: { id: 44, url: 'https://upstream.example.com', name: 'Codex OAuth' },
-      account: { id: 33, username: 'oauth-user' },
+      site,
+      account,
       tokenValue: 'live-token',
       modelName: 'upstream-model',
-      parsedUsage: {
-        promptTokens: 10,
-        completionTokens: 5,
-        totalTokens: 15,
-      },
+      parsedUsage,
       resolvedUsage: {
         promptTokens: 20,
         completionTokens: 8,
@@ -1075,8 +1061,8 @@ describe('selectSurfaceChannelForAttempt', () => {
     expect(logSuccess).toHaveBeenCalledWith({
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'oauth-user' },
-        site: { id: 44, url: 'https://upstream.example.com', name: 'Codex OAuth' },
+        account,
+        site,
         tokenValue: 'live-token',
         tokenName: 'default',
         actualModel: 'upstream-model',
@@ -1134,7 +1120,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'oauth-user' },
+        account: { id: 33, username: 'oauth-user', extraConfig: null },
         site: { id: 44, url: 'https://upstream.example.com', platform: 'new-api', name: 'Upstream' },
         tokenValue: 'live-token',
         tokenName: 'default',
@@ -1142,11 +1128,7 @@ describe('selectSurfaceChannelForAttempt', () => {
       },
       requestedModel: 'gpt-5.2',
       modelName: 'upstream-model',
-      parsedUsage: {
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-      },
+      parsedUsage: parseProxyUsage(null),
       requestStartedAtMs: 1000,
       latencyMs: 250,
       retryCount: 0,
@@ -1187,19 +1169,15 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstreamUsagePresent: true,
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'oauth-user' },
-        site: { id: 44, url: 'https://upstream.example.com', name: 'Codex OAuth' },
+        account: { id: 33, username: 'oauth-user', extraConfig: null },
+        site: { id: 44, url: 'https://upstream.example.com', platform: 'codex', name: 'Codex OAuth' },
         tokenValue: 'live-token',
         tokenName: 'default',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
       modelName: 'upstream-model',
-      parsedUsage: {
-        promptTokens: 10,
-        completionTokens: 5,
-        totalTokens: 15,
-      },
+      parsedUsage: parseProxyUsage({ prompt_tokens: 10, completion_tokens: 5 }),
       requestStartedAtMs: 1000,
       latencyMs: 250,
       retryCount: 0,
@@ -1230,19 +1208,15 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstreamHeaders: null,
       selected: {
         channel: { id: 11, routeId: 22 },
-        account: { id: 33, username: 'oauth-user' },
-        site: { id: 44, url: 'https://upstream.example.com', name: 'Codex OAuth' },
+        account: { id: 33, username: 'oauth-user', extraConfig: null },
+        site: { id: 44, url: 'https://upstream.example.com', platform: 'codex', name: 'Codex OAuth' },
         tokenValue: 'live-token',
         tokenName: 'default',
         actualModel: 'upstream-model',
       },
       requestedModel: 'gpt-5.2',
       modelName: 'upstream-model',
-      parsedUsage: {
-        promptTokens: 10,
-        completionTokens: 5,
-        totalTokens: 15,
-      },
+      parsedUsage: parseProxyUsage({ prompt_tokens: 10, completion_tokens: 5 }),
       requestStartedAtMs: 1000,
       latencyMs: 250,
       retryCount: 1,
@@ -1302,7 +1276,6 @@ describe('selectSurfaceChannelForAttempt', () => {
         clientAppName: 'Codex CLI',
         clientConfidence: 'exact',
         sessionId: 'sess-no-channel',
-        traceHint: null,
       },
       downstreamApiKeyId: 52,
     });

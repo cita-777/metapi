@@ -1,14 +1,16 @@
-import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import {
   downstreamFormats, downstreamPath, responseText, sseData, streamedText, useProxyConformance,
   type DownstreamFormat,
 } from '../../test-fixtures/proxyConformance.js';
+import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
+import { parseProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
+import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { once } from 'node:events';
 import type { ClientRequest } from 'node:http';
 import { eq } from 'drizzle-orm';
 import Fastify from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { startMockUpstream } from '../../../../test/fixtures/upstream/mock-upstream.mjs';
 
@@ -141,14 +143,16 @@ it('OpenRouter 转发日志按整次请求的阶梯价计费，目录和路由�
     await vi.waitFor(async () => expect(await created.logs()).toHaveLength(1));
     const [log] = await created.logs();
     expect(log).toMatchObject({ status: 'success', promptTokens: 3, completionTokens: 1, estimatedCost: 0.00002 });
-    expect(JSON.parse(log.billingDetails)).toMatchObject({
+    expect(parseStoredJson(log.billingDetails)).toMatchObject({
       pricing: { minPromptTokens: 2, modelRatio: 2, completionRatio: 2 },
       breakdown: { inputPerMillion: 4, outputPerMillion: 8, totalCost: log.estimatedCost },
     });
     const { db, schema } = await import('../../db/index.js');
-    const { accounts: account, sites: site } = await db.select().from(schema.accounts)
+    const accountId = parseProxySourceSnapshot(log.sourceSnapshot)?.accountId;
+    assert.isDefined(accountId);
+    const { accounts: account, sites: site } = await getRequiredRow(db.select().from(schema.accounts)
       .innerJoin(schema.sites, eq(schema.sites.id, schema.accounts.siteId))
-      .where(eq(schema.accounts.id, JSON.parse(log.sourceSnapshot).accountId)).get();
+      .where(eq(schema.accounts.id, accountId)));
     const input = { site, account, modelName: sourceModel };
     expect(getCachedModelRoutingReferenceCost(input)).toBe(5);
     const catalog = getCachedModelPricingCatalog(input);
@@ -763,7 +767,7 @@ describe('上游流的结束证据与下游事件', () => {
       ? { choices: [{ finish_reason: 'error' }] } : { type: 'response.failed', response: { status: 'failed' } });
     expect(log).toMatchObject({ ...expectedUsage, status: 'failed', retryCount: 0, terminationReason: 'upstream_error' });
     expect(parseProxyLogMetadata(log.errorMessage!).usageSource).toBe('upstream');
-    expect(JSON.parse(log.billingDetails!)).toMatchObject({ usage: expectedUsage, breakdown: { totalCost: log.estimatedCost } });
+    expect(parseStoredJson(log.billingDetails)).toMatchObject({ usage: expectedUsage, breakdown: { totalCost: log.estimatedCost } });
   });
 
   it.each(rows)('$downstream 收到 $source 完整终帧后断连仍成功', async ({ downstream, source }) => {

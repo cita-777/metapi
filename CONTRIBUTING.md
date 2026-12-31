@@ -98,16 +98,17 @@ npm run docs:preview     # Preview built docs / 预览构建的文档
 
 ### Testing / 测试
 
-本地安装依赖时自动启用 Git hook，也可运行 `npm run prepare`。设置 `METAPI_SKIP_GIT_HOOKS=1` 可临时禁用本次安装，已启用的 hook 仍会生效。各工作树共享 `core.hooksPath`，已有自定义路径会保留。提交时漂移检查读取整个工作树，changelog 片段只检查暂存内容。
+本地安装依赖时自动启用 Git hook，也可运行 `npm run prepare`。设置 `METAPI_SKIP_GIT_HOOKS=1` 可跳过本次安装，已启用的 hook 仍会生效。各工作树共享 `core.hooksPath`，已有自定义路径会保留。提交只校验暂存的 changelog 片段，仓库边界由 CI 检查。
 
 Run `npm run setup:worktree` first in a new worktree. It copies a missing `.env` from the main checkout, installs dependencies when needed and checks the native SQLite module. / 新工作树先运行 `npm run setup:worktree`。它从主检出补齐缺失的 `.env`，按需安装依赖，并检查 SQLite 原生模块。
 
-Setup and both scoped test commands check the Node.js major version against `.nvmrc`. On mismatch, switch with `fnm use` or `nvm use`, or run the printed `fnm exec` command, which keeps your original arguments. / 初始化和两个定向测试命令都会核对 `.nvmrc` 要求的 Node.js 主版本。不匹配时用 `fnm use`、`nvm use` 切换，或直接运行提示中的 `fnm exec` 命令（保留原有参数）。
+Use `fnm use` or `nvm use` to match CI. The supported Node.js range is in `package.json`. / 用 `fnm use` 或 `nvm use` 可切换到与 CI 一致的 Node.js 版本，支持范围见 `package.json` 的 `engines`。
 
 ```bash
 npm run test:changed     # Since the merge base with origin/main / 按与 origin/main 的合并基点选测
 npm run test:related -- src/web/v2g/src/lib/utils.ts  # By source file / 按源文件选测
-npm run typecheck:web    # Example: web source changes / 示例：Web 源码改动
+npm run typecheck:web          # Web source / Web 源码
+npm run typecheck:server:test  # Optional check for server tests and fixtures / 按需检查服务端测试与夹具
 npm run test:watch       # Run tests in watch mode / 监听模式运行测试
 npm run smoke:db         # Database smoke test (SQLite) / 数据库冒烟测试（SQLite）
 npm run smoke:db:mysql   # MySQL smoke test / MySQL 冒烟测试
@@ -153,7 +154,7 @@ npm run schema:generate  # Generate schema artifacts / 生成 schema 构件
 
 4. **Run checks** / **运行检查**
    - In a new worktree, run `npm run setup:worktree` and resolve any Node.js version mismatch first. / 新工作树先运行 `npm run setup:worktree`，按提示解决 Node.js 版本不匹配。
-   - Run `npm run test:changed` or `npm run test:related -- <file>` plus the relevant type check. / 运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，并按改动范围运行 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server` 或 `npm run typecheck:desktop`。
+   - Run `npm run test:changed` or `npm run test:related -- <file>` plus the relevant type check. / 运行 `npm run test:changed` 或 `npm run test:related -- <文件>`，并按改动范围运行 `npm run typecheck:web`、`npm run typecheck:web:test`、`npm run typecheck:server`、`npm run typecheck:server:test` 或 `npm run typecheck:desktop`。
    - Schema changes: use isolated databases for `npm run smoke:db` and the `test:schema:parity`, `test:schema:upgrade` and `test:schema:runtime` scripts. / schema 更改：使用隔离测试库补跑数据库冒烟、结构一致性、升级和运行时初始化检查。
    - Architecture / repo drift changes: `npm run repo:drift-check` / 架构与仓库漂移检查：`npm run repo:drift-check`
    - Leave the full suite and builds to CI. / 全量测试和构建交给 CI。
