@@ -1,4 +1,3 @@
-import { isDuplicateColumnError, normalizeSchemaErrorMessage } from './schemaSql.js';
 import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
 import { prepareUpdateCenterDatabaseAttempt } from '../services/updateCenterDatabaseCompatibility.js';
 import { createSqliteQueryQueue } from './sqliteQueryQueue.js';
@@ -7,16 +6,19 @@ import { decodeSqliteIntegers } from './usageInteger.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
+import { isNonNullObject } from '../shared/values.js';
+import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
 import { drizzle as drizzleSqliteProxy } from 'drizzle-orm/sqlite-proxy';
 import { drizzle as drizzleMysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { drizzle as drizzlePgProxy } from 'drizzle-orm/pg-proxy';
 import * as schema from './schema.js';
 import { buildMysqlConnectionOptions, buildPostgresConnectionOptions } from './databaseConnectionOptions.js';
-import { ensureSiteSchemaCompatibility, type SiteSchemaInspector } from './siteSchemaCompatibility.js';
-import { ensureRouteGroupingSchemaCompatibility } from './routeGroupingSchemaCompatibility.js';
-import { ensureProxyFileSchemaCompatibility } from './proxyFileSchemaCompatibility.js';
-import { executeLegacyCompat, executeLegacyCompatSync } from './legacySchemaCompat.js';
+import { ensureLegacySchemaCompatibility, executeLegacyCompatSync } from './legacySchemaCompat.js';
+import { SITE_COLUMN_COMPATIBILITY_SPECS } from './siteSchemaCompatibility.js';
+import { ROUTE_GROUPING_COLUMN_COMPATIBILITY_SPECS, ROUTE_GROUPING_TABLE_COMPATIBILITY_SPECS } from './routeGroupingSchemaCompatibility.js';
+import { PROXY_FILE_TABLE_COMPATIBILITY_SPECS, PROXY_FILE_INDEX_COMPATIBILITY_SPECS } from './proxyFileSchemaCompatibility.js';
+import { ACCOUNT_TOKEN_COLUMN_COMPATIBILITY_SPECS } from './accountTokenSchemaCompatibility.js';
 import { config } from '../config.js';
 import { ensureRuntimeDatabaseReady } from '../runtimeDatabaseBootstrap.js';
 import { mkdirSync } from 'fs';
@@ -53,10 +55,7 @@ export let runtimeDbDialect: RuntimeDbDialect = config.dbType;
 let sqliteConnection: Database.Database | null = null;
 let mysqlPool: mysql.Pool | null = null;
 let pgPool: pg.Pool | null = null;
-let proxyLogBillingDetailsColumnAvailable: boolean | null = null;
-let proxyLogDownstreamApiKeyIdColumnAvailable: boolean | null = null;
-let proxyLogClientColumnsAvailable: boolean | null = null;
-let proxyLogStreamTimingColumnsAvailable: boolean | null = null;
+let hasDownstreamKeyColumn: boolean | undefined;
 
 function buildMysqlPoolOptions(
   connectionString = config.dbUrl,
@@ -100,13 +99,6 @@ function tableColumnExists(table: string, column: string): boolean {
   return rows.some((row) => row.name === column);
 }
 
-function tableIndexExists(indexName: string): boolean {
-  const sqlite = requireSqliteConnection();
-  const row = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ? LIMIT 1")
-    .get(indexName) as { name?: string } | undefined;
-  return !!row?.name;
-}
-
 function execSqliteStatement(sqlText: string): void {
   requireSqliteConnection().exec(sqlText);
 }
@@ -139,11 +131,8 @@ function ensureTokenManagementSchema() {
     execSqliteLegacyCompat('ALTER TABLE route_channels ADD COLUMN token_id integer;');
   }
 
-  if (!tableColumnExists('account_tokens', 'token_group')) {
-    execSqliteLegacyCompat('ALTER TABLE account_tokens ADD COLUMN token_group text;');
-  }
-  if (!tableColumnExists('account_tokens', 'value_status')) {
-    execSqliteLegacyCompat("ALTER TABLE account_tokens ADD COLUMN value_status text NOT NULL DEFAULT 'ready';");
+  for (const spec of ACCOUNT_TOKEN_COLUMN_COMPATIBILITY_SPECS) {
+    if (!tableColumnExists(spec.table, spec.column)) execSqliteLegacyCompat(spec.addSql.sqlite);
   }
 
   execSqliteStatement(`
@@ -231,34 +220,11 @@ function ensureProxyVideoTaskSchema() {
 }
 
 function ensureProxyFileSchema() {
-  execSqliteLegacyCompat(`
-    CREATE TABLE IF NOT EXISTS proxy_files (
-      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-      public_id text NOT NULL,
-      owner_type text NOT NULL,
-      owner_id text NOT NULL,
-      filename text NOT NULL,
-      mime_type text NOT NULL,
-      purpose text,
-      byte_size integer NOT NULL,
-      sha256 text NOT NULL,
-      content_base64 text NOT NULL,
-      created_at text DEFAULT (datetime('now')),
-      updated_at text DEFAULT (datetime('now')),
-      deleted_at text
-    );
-  `);
-  execSqliteLegacyCompat(`
-    CREATE UNIQUE INDEX IF NOT EXISTS proxy_files_public_id_unique
-    ON proxy_files(public_id);
-  `);
-  execSqliteLegacyCompat(`
-    CREATE INDEX IF NOT EXISTS proxy_files_owner_lookup_idx
-    ON proxy_files(owner_type, owner_id, deleted_at);
-  `);
+  for (const spec of PROXY_FILE_TABLE_COMPATIBILITY_SPECS) execSqliteLegacyCompat(spec.createSql.sqlite);
+  for (const spec of PROXY_FILE_INDEX_COMPATIBILITY_SPECS) execSqliteLegacyCompat(spec.createSql.sqlite);
 }
 
-function ensureSiteStatusSchema() {
+function ensureSiteSchema() {
   if (!tableExists('sites')) {
     return;
   }
@@ -282,241 +248,21 @@ function ensureSiteStatusSchema() {
       OR trim(status) = ''
       OR lower(trim(status)) NOT IN ('active', 'disabled');
   `);
-}
 
-function ensureSiteProxySchema() {
-  if (!tableExists('sites')) {
-    return;
+  for (const spec of SITE_COLUMN_COMPATIBILITY_SPECS) {
+    if (!tableColumnExists('sites', spec.column)) execSqliteLegacyCompat(spec.addSql.sqlite);
+    if (spec.normalizeSql) execSqliteLegacyCompat(spec.normalizeSql.sqlite);
   }
-
-  if (!tableColumnExists('sites', 'proxy_url')) {
-    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN proxy_url text;`);
-  }
-}
-
-function ensureSiteUseSystemProxySchema() {
-  if (!tableExists('sites')) {
-    return;
-  }
-
-  if (!tableColumnExists('sites', 'use_system_proxy')) {
-    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN use_system_proxy integer DEFAULT 0;`);
-  }
-
-  execSqliteLegacyCompat(`
-    UPDATE sites
-    SET use_system_proxy = 0
-    WHERE use_system_proxy IS NULL;
-  `);
-}
-
-function ensureSiteCustomHeadersSchema() {
-  if (!tableExists('sites')) {
-    return;
-  }
-
-  if (!tableColumnExists('sites', 'custom_headers')) {
-    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN custom_headers text;`);
-  }
-}
-
-function ensureSiteCustomHeadersOverrideRequestHeadersSchema() {
-  if (!tableExists('sites')) {
-    return;
-  }
-
-  if (!tableColumnExists('sites', 'custom_headers_override_request_headers')) {
-    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN custom_headers_override_request_headers integer DEFAULT 0;`);
-  }
-
-  execSqliteLegacyCompat(`
-    UPDATE sites
-    SET custom_headers_override_request_headers = 0
-    WHERE custom_headers_override_request_headers IS NULL;
-  `);
-}
-
-function ensureSiteExternalCheckinUrlSchema() {
-  if (!tableExists('sites')) {
-    return;
-  }
-
-  if (!tableColumnExists('sites', 'external_checkin_url')) {
-    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN external_checkin_url text;`);
-  }
-}
-
-function ensureSiteGlobalWeightSchema() {
-  if (!tableExists('sites')) {
-    return;
-  }
-
-  if (!tableColumnExists('sites', 'global_weight')) {
-    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN global_weight real DEFAULT 1;`);
-  }
-
-  execSqliteLegacyCompat(`
-    UPDATE sites
-    SET global_weight = 1
-    WHERE global_weight IS NULL
-      OR global_weight <= 0;
-  `);
-}
-
-type RuntimeSchemaInspector = {
-  dialect: SiteSchemaInspector['dialect'];
-  tableExists(table: string): Promise<boolean>;
-  columnExists(table: string, column: string): Promise<boolean>;
-  execute(sqlText: string): Promise<void>;
-};
-
-function createSqliteSchemaInspector(): RuntimeSchemaInspector {
-  return {
-    dialect: 'sqlite',
-    tableExists: async (table) => tableExists(table),
-    columnExists: async (table, column) => tableColumnExists(table, column),
-    execute: async (sqlText) => {
-      executeLegacyCompatSync(execSqliteStatement, sqlText);
-    },
-  };
-}
-
-function createMysqlSchemaInspector(): RuntimeSchemaInspector | null {
-  if (!mysqlPool) return null;
-  return {
-      dialect: 'mysql',
-      tableExists: async (table) => {
-        const [rows] = await mysqlPool!.query(
-          'SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? LIMIT 1',
-          [table],
-        );
-        return Array.isArray(rows) && rows.length > 0;
-      },
-      columnExists: async (table, column) => {
-        const [rows] = await mysqlPool!.query(
-          'SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? LIMIT 1',
-          [table, column],
-        );
-        return Array.isArray(rows) && rows.length > 0;
-      },
-      execute: async (sqlText) => {
-        await executeLegacyCompat((statement) => mysqlPool!.query(statement).then(() => undefined), sqlText);
-      },
-    };
-}
-
-function createPostgresSchemaInspector(): RuntimeSchemaInspector | null {
-  if (!pgPool) return null;
-  return {
-    dialect: 'postgres',
-    tableExists: async (table) => {
-      const result = await pgPool!.query(
-        'SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1 LIMIT 1',
-        [table],
-      );
-      return Number(result.rowCount || 0) > 0;
-    },
-    columnExists: async (table, column) => {
-      const result = await pgPool!.query(
-        'SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2 LIMIT 1',
-        [table, column],
-      );
-      return Number(result.rowCount || 0) > 0;
-    },
-    execute: async (sqlText) => {
-      await executeLegacyCompat((statement) => pgPool!.query(statement).then(() => undefined), sqlText);
-    },
-  };
-}
-
-function createRuntimeSchemaInspector(): RuntimeSchemaInspector | null {
-  if (runtimeDbDialect === 'sqlite') {
-    return createSqliteSchemaInspector();
-  }
-  if (runtimeDbDialect === 'mysql') {
-    return createMysqlSchemaInspector();
-  }
-  return createPostgresSchemaInspector();
-}
-
-export async function ensureSiteCompatibilityColumns(): Promise<void> {
-  const inspector = createRuntimeSchemaInspector();
-  if (!inspector) return;
-  await ensureSiteSchemaCompatibility(inspector);
-}
-
-export async function ensureRouteGroupingCompatibilityColumns(): Promise<void> {
-  const inspector = createRuntimeSchemaInspector();
-  if (!inspector) return;
-  await ensureRouteGroupingSchemaCompatibility(inspector);
-}
-
-export async function ensureProxyFileCompatibilityColumns(): Promise<void> {
-  const inspector = createRuntimeSchemaInspector();
-  if (!inspector) return;
-  await ensureProxyFileSchemaCompatibility(inspector);
 }
 
 function ensureRouteGroupingSchema() {
-  if (!tableExists('token_routes') || !tableExists('route_channels')) {
-    return;
+  if (!tableExists('token_routes') || !tableExists('route_channels')) return;
+  for (const spec of ROUTE_GROUPING_COLUMN_COMPATIBILITY_SPECS) {
+    if (!tableColumnExists(spec.table, spec.column)) execSqliteLegacyCompat(spec.addSql.sqlite);
   }
-
-  if (!tableColumnExists('token_routes', 'display_name')) {
-    execSqliteLegacyCompat(`ALTER TABLE token_routes ADD COLUMN display_name text;`);
+  for (const spec of ROUTE_GROUPING_TABLE_COMPATIBILITY_SPECS) {
+    for (const statement of spec.createSql.sqlite) execSqliteLegacyCompat(statement);
   }
-
-  if (!tableColumnExists('token_routes', 'display_icon')) {
-    execSqliteLegacyCompat(`ALTER TABLE token_routes ADD COLUMN display_icon text;`);
-  }
-
-  if (!tableColumnExists('token_routes', 'route_mode')) {
-    execSqliteLegacyCompat(`ALTER TABLE token_routes ADD COLUMN route_mode text DEFAULT 'pattern';`);
-  }
-
-  if (!tableColumnExists('token_routes', 'decision_snapshot')) {
-    execSqliteLegacyCompat(`ALTER TABLE token_routes ADD COLUMN decision_snapshot text;`);
-  }
-
-  if (!tableColumnExists('token_routes', 'decision_refreshed_at')) {
-    execSqliteLegacyCompat(`ALTER TABLE token_routes ADD COLUMN decision_refreshed_at text;`);
-  }
-
-  if (!tableColumnExists('token_routes', 'routing_strategy')) {
-    execSqliteLegacyCompat(`ALTER TABLE token_routes ADD COLUMN routing_strategy text DEFAULT 'weighted';`);
-  }
-
-  if (!tableColumnExists('route_channels', 'source_model')) {
-    execSqliteLegacyCompat(`ALTER TABLE route_channels ADD COLUMN source_model text;`);
-  }
-
-  if (!tableColumnExists('route_channels', 'last_selected_at')) {
-    execSqliteLegacyCompat(`ALTER TABLE route_channels ADD COLUMN last_selected_at text;`);
-  }
-
-  if (!tableColumnExists('route_channels', 'consecutive_fail_count')) {
-    execSqliteLegacyCompat(`ALTER TABLE route_channels ADD COLUMN consecutive_fail_count integer NOT NULL DEFAULT 0;`);
-  }
-
-  if (!tableColumnExists('route_channels', 'cooldown_level')) {
-    execSqliteLegacyCompat(`ALTER TABLE route_channels ADD COLUMN cooldown_level integer NOT NULL DEFAULT 0;`);
-  }
-
-  execSqliteLegacyCompat(`
-    CREATE TABLE IF NOT EXISTS route_group_sources (
-      id integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-      group_route_id integer NOT NULL REFERENCES token_routes(id) ON DELETE cascade,
-      source_route_id integer NOT NULL REFERENCES token_routes(id) ON DELETE cascade
-    );
-  `);
-  execSqliteLegacyCompat(`
-    CREATE UNIQUE INDEX IF NOT EXISTS route_group_sources_group_source_unique
-    ON route_group_sources(group_route_id, source_route_id);
-  `);
-  execSqliteLegacyCompat(`
-    CREATE INDEX IF NOT EXISTS route_group_sources_source_route_id_idx
-    ON route_group_sources(source_route_id);
-  `);
 }
 
 function ensureDownstreamApiKeySchema() {
@@ -569,492 +315,53 @@ function ensureDownstreamApiKeySchema() {
   }
 }
 
-function ensureProxyLogBillingDetailsSchema() {
-  if (!tableExists('proxy_logs')) {
-    return;
+// SQLite 的 0005 未登记在 journal，部分旧库也可能只执行了后续迁移的一部分。
+// MySQL 和 PostgreSQL 由 runtimeSchemaBootstrap 按真实结构与生成契约的差异补齐。
+function ensureSqliteProxyLogColumns() {
+  const rows = requireSqliteConnection().prepare<[], { name: string }>('PRAGMA table_info(proxy_logs)').all();
+  const columns = new Set(rows.map(row => row.name));
+  if (!columns.size) return;
+  for (const name of ['billing_details', 'client_family', 'client_app_id', 'client_app_name', 'client_confidence']) {
+    if (!columns.has(name)) execSqliteLegacyCompat(`ALTER TABLE proxy_logs ADD COLUMN ${name} text;`);
   }
-
-  if (!tableColumnExists('proxy_logs', 'billing_details')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN billing_details text;');
+  for (const name of ['client_app_id', 'client_family']) {
+    execSqliteLegacyCompat(`CREATE INDEX IF NOT EXISTS proxy_logs_${name}_created_at_idx ON proxy_logs(${name}, created_at);`);
   }
-
-  proxyLogBillingDetailsColumnAvailable = true;
+  hasDownstreamKeyColumn = undefined;
 }
 
-function ensureProxyLogDownstreamApiKeyIdSchema() {
-  if (!tableExists('proxy_logs')) {
-    return;
-  }
-
-  if (!tableColumnExists('proxy_logs', 'downstream_api_key_id')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN downstream_api_key_id integer;');
-  }
-
-  proxyLogDownstreamApiKeyIdColumnAvailable = true;
-}
-
-function ensureProxyLogClientSchema() {
-  if (!tableExists('proxy_logs')) {
-    return;
-  }
-
-  if (!tableColumnExists('proxy_logs', 'client_family')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN client_family text;');
-  }
-  if (!tableColumnExists('proxy_logs', 'client_app_id')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN client_app_id text;');
-  }
-  if (!tableColumnExists('proxy_logs', 'client_app_name')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN client_app_name text;');
-  }
-  if (!tableColumnExists('proxy_logs', 'client_confidence')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN client_confidence text;');
-  }
-
-  if (!tableIndexExists('proxy_logs_client_app_id_created_at_idx')) {
-    execSqliteLegacyCompat(`
-      CREATE INDEX IF NOT EXISTS proxy_logs_client_app_id_created_at_idx
-      ON proxy_logs(client_app_id, created_at);
-    `);
-  }
-  if (!tableIndexExists('proxy_logs_client_family_created_at_idx')) {
-    execSqliteLegacyCompat(`
-      CREATE INDEX IF NOT EXISTS proxy_logs_client_family_created_at_idx
-      ON proxy_logs(client_family, created_at);
-    `);
-  }
-
-  proxyLogClientColumnsAvailable = true;
-}
-
-function ensureProxyLogStreamTimingSchema() {
-  if (!tableExists('proxy_logs')) {
-    return;
-  }
-
-  if (!tableColumnExists('proxy_logs', 'is_stream')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN is_stream integer;');
-  }
-  if (!tableColumnExists('proxy_logs', 'first_byte_latency_ms')) {
-    execSqliteLegacyCompat('ALTER TABLE proxy_logs ADD COLUMN first_byte_latency_ms integer;');
-  }
-
-  proxyLogStreamTimingColumnsAvailable = true;
-}
-
-function isDuplicateIndexError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
-  return lowered.includes('duplicate key name')
-    || lowered.includes('already exists')
-    || lowered.includes('relation')
-    || lowered.includes('duplicate index');
-}
-
-export async function hasProxyLogBillingDetailsColumn(): Promise<boolean> {
-  if (proxyLogBillingDetailsColumnAvailable !== null) {
-    return proxyLogBillingDetailsColumnAvailable;
-  }
-
-  if (runtimeDbDialect === 'sqlite') {
-    proxyLogBillingDetailsColumnAvailable = tableExists('proxy_logs')
-      && tableColumnExists('proxy_logs', 'billing_details');
-    return proxyLogBillingDetailsColumnAvailable;
-  }
-
-  if (runtimeDbDialect === 'mysql') {
-    if (!mysqlPool) return false;
-    const [rows] = await mysqlPool.query('SHOW COLUMNS FROM `proxy_logs` LIKE ?', ['billing_details']);
-    proxyLogBillingDetailsColumnAvailable = Array.isArray(rows) && rows.length > 0;
-    return proxyLogBillingDetailsColumnAvailable;
-  }
-
-  if (!pgPool) return false;
-  const result = await pgPool.query(
-    'SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2 LIMIT 1',
-    ['proxy_logs', 'billing_details'],
-  );
-  proxyLogBillingDetailsColumnAvailable = Number(result.rowCount || 0) > 0;
-  return proxyLogBillingDetailsColumnAvailable;
-}
-
-export async function ensureProxyLogBillingDetailsColumn(): Promise<boolean> {
-  if (runtimeDbDialect === 'sqlite') {
-    ensureProxyLogBillingDetailsSchema();
-    proxyLogBillingDetailsColumnAvailable = tableExists('proxy_logs')
-      && tableColumnExists('proxy_logs', 'billing_details');
-    return proxyLogBillingDetailsColumnAvailable;
-  }
-
-  if (await hasProxyLogBillingDetailsColumn()) {
-    return true;
-  }
-
-  try {
-    if (runtimeDbDialect === 'mysql') {
-      if (!mysqlPool) return false;
-      await executeLegacyCompat(
-        (statement) => mysqlPool!.query(statement).then(() => undefined),
-        'ALTER TABLE `proxy_logs` ADD COLUMN `billing_details` TEXT NULL',
-      );
-    } else {
-      if (!pgPool) return false;
-      await executeLegacyCompat(
-        (statement) => pgPool!.query(statement).then(() => undefined),
-        'ALTER TABLE "proxy_logs" ADD COLUMN "billing_details" TEXT',
-      );
-    }
-    proxyLogBillingDetailsColumnAvailable = true;
-    return true;
-  } catch (error) {
-    if (isDuplicateColumnError(error)) {
-      proxyLogBillingDetailsColumnAvailable = true;
-      return true;
-    }
-    proxyLogBillingDetailsColumnAvailable = false;
-    console.warn('[db] failed to ensure proxy_logs.billing_details column', error);
-    return false;
+export async function ensureSqliteCompatibility() {
+  if (runtimeDbDialect !== 'sqlite') return;
+  await ensureLegacySchemaCompatibility({
+    dialect: 'sqlite',
+    tableExists: async table => tableExists(table),
+    columnExists: async (table, column) => tableColumnExists(table, column),
+    execute: async statement => execSqliteStatement(statement),
+  });
+  if (!tableExists('proxy_logs')) return;
+  ensureSqliteProxyLogColumns();
+  // 0010 和 0019 有 journal 记录，先让正式迁移执行，避免提前补列改变旧库的迁移起点。
+  for (const name of ['downstream_api_key_id', 'is_stream', 'first_byte_latency_ms']) {
+    if (!tableColumnExists('proxy_logs', name)) execSqliteLegacyCompat(`ALTER TABLE proxy_logs ADD COLUMN ${name} integer;`);
   }
 }
 
+// 旧库缺少归属列时，密钥用量应标为不可用，不能把缺失的数据当成零。
 export async function hasProxyLogDownstreamApiKeyIdColumn(): Promise<boolean> {
-  if (proxyLogDownstreamApiKeyIdColumnAvailable !== null) {
-    return proxyLogDownstreamApiKeyIdColumnAvailable;
-  }
-
+  if (hasDownstreamKeyColumn !== undefined) return hasDownstreamKeyColumn;
   if (runtimeDbDialect === 'sqlite') {
-    proxyLogDownstreamApiKeyIdColumnAvailable = tableExists('proxy_logs')
-      && tableColumnExists('proxy_logs', 'downstream_api_key_id');
-    return proxyLogDownstreamApiKeyIdColumnAvailable;
+    hasDownstreamKeyColumn = tableColumnExists('proxy_logs', 'downstream_api_key_id');
+    return hasDownstreamKeyColumn;
   }
 
-  if (runtimeDbDialect === 'mysql') {
-    if (!mysqlPool) return false;
-    const [rows] = await mysqlPool.query('SHOW COLUMNS FROM `proxy_logs` LIKE ?', ['downstream_api_key_id']);
-    proxyLogDownstreamApiKeyIdColumnAvailable = Array.isArray(rows) && rows.length > 0;
-    return proxyLogDownstreamApiKeyIdColumnAvailable;
-  }
-
-  if (!pgPool) return false;
-  const result = await pgPool.query(
-    'SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2 LIMIT 1',
-    ['proxy_logs', 'downstream_api_key_id'],
-  );
-  proxyLogDownstreamApiKeyIdColumnAvailable = Number(result.rowCount || 0) > 0;
-  return proxyLogDownstreamApiKeyIdColumnAvailable;
-}
-
-export async function ensureProxyLogDownstreamApiKeyIdColumn(): Promise<boolean> {
-  if (runtimeDbDialect === 'sqlite') {
-    ensureProxyLogDownstreamApiKeyIdSchema();
-    proxyLogDownstreamApiKeyIdColumnAvailable = tableExists('proxy_logs')
-      && tableColumnExists('proxy_logs', 'downstream_api_key_id');
-    return proxyLogDownstreamApiKeyIdColumnAvailable;
-  }
-
-  if (await hasProxyLogDownstreamApiKeyIdColumn()) {
-    return true;
-  }
-
-  try {
-    if (runtimeDbDialect === 'mysql') {
-      if (!mysqlPool) return false;
-      await executeLegacyCompat(
-        (statement) => mysqlPool!.query(statement).then(() => undefined),
-        'ALTER TABLE `proxy_logs` ADD COLUMN `downstream_api_key_id` INT NULL',
-      );
-    } else {
-      if (!pgPool) return false;
-      await executeLegacyCompat(
-        (statement) => pgPool!.query(statement).then(() => undefined),
-        'ALTER TABLE "proxy_logs" ADD COLUMN "downstream_api_key_id" INTEGER',
-      );
-    }
-    proxyLogDownstreamApiKeyIdColumnAvailable = true;
-    return true;
-  } catch (error) {
-    if (isDuplicateColumnError(error)) {
-      proxyLogDownstreamApiKeyIdColumnAvailable = true;
-      return true;
-    }
-    proxyLogDownstreamApiKeyIdColumnAvailable = false;
-    console.warn('[db] failed to ensure proxy_logs.downstream_api_key_id column', error);
-    return false;
-  }
-}
-
-async function hasMysqlIndex(indexName: string): Promise<boolean> {
-  if (!mysqlPool) return false;
-  const [rows] = await mysqlPool.query(
-    'SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? LIMIT 1',
-    ['proxy_logs', indexName],
-  );
-  return Array.isArray(rows) && rows.length > 0;
-}
-
-async function hasPostgresIndex(indexName: string): Promise<boolean> {
-  if (!pgPool) return false;
-  const result = await pgPool.query(
-    'SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND tablename = $1 AND indexname = $2 LIMIT 1',
-    ['proxy_logs', indexName],
-  );
-  return Number(result.rowCount || 0) > 0;
-}
-
-export async function hasProxyLogClientColumns(): Promise<boolean> {
-  if (proxyLogClientColumnsAvailable !== null) {
-    return proxyLogClientColumnsAvailable;
-  }
-
-  const requiredColumns = [
-    'client_family',
-    'client_app_id',
-    'client_app_name',
-    'client_confidence',
-  ];
-
-  if (runtimeDbDialect === 'sqlite') {
-    proxyLogClientColumnsAvailable = tableExists('proxy_logs')
-      && requiredColumns.every((columnName) => tableColumnExists('proxy_logs', columnName));
-    return proxyLogClientColumnsAvailable;
-  }
-
-  if (runtimeDbDialect === 'mysql') {
-    if (!mysqlPool) return false;
-    const [rows] = await mysqlPool.query(
-      'SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name IN (?, ?, ?, ?)',
-      ['proxy_logs', ...requiredColumns],
-    ) as [Array<{ column_name?: string }>, unknown];
-    const available = new Set(
-      Array.isArray(rows)
-        ? rows.map((row) => String(row?.column_name || '').trim().toLowerCase()).filter(Boolean)
-        : [],
-    );
-    proxyLogClientColumnsAvailable = requiredColumns.every((columnName) => available.has(columnName));
-    return proxyLogClientColumnsAvailable;
-  }
-
-  if (!pgPool) return false;
-  const result = await pgPool.query(
-    'SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = ANY($2::text[])',
-    ['proxy_logs', requiredColumns],
-  );
-  const available = new Set(
-    result.rows.map((row) => String((row as { column_name?: string }).column_name || '').trim().toLowerCase()).filter(Boolean),
-  );
-  proxyLogClientColumnsAvailable = requiredColumns.every((columnName) => available.has(columnName));
-  return proxyLogClientColumnsAvailable;
-}
-
-export async function ensureProxyLogClientColumns(): Promise<boolean> {
-  const requiredColumns = [
-    { name: 'client_family', sqliteType: 'text', mysqlType: 'TEXT NULL', postgresType: 'TEXT' },
-    { name: 'client_app_id', sqliteType: 'text', mysqlType: 'TEXT NULL', postgresType: 'TEXT' },
-    { name: 'client_app_name', sqliteType: 'text', mysqlType: 'TEXT NULL', postgresType: 'TEXT' },
-    { name: 'client_confidence', sqliteType: 'text', mysqlType: 'TEXT NULL', postgresType: 'TEXT' },
-  ];
-  const requiredIndexes = [
-    {
-      name: 'proxy_logs_client_app_id_created_at_idx',
-      sqliteSql: 'CREATE INDEX IF NOT EXISTS proxy_logs_client_app_id_created_at_idx ON proxy_logs(client_app_id, created_at);',
-      mysqlSql: 'CREATE INDEX `proxy_logs_client_app_id_created_at_idx` ON `proxy_logs` (`client_app_id`(191), `created_at`(191))',
-      postgresSql: 'CREATE INDEX "proxy_logs_client_app_id_created_at_idx" ON "proxy_logs" ("client_app_id", "created_at")',
-    },
-    {
-      name: 'proxy_logs_client_family_created_at_idx',
-      sqliteSql: 'CREATE INDEX IF NOT EXISTS proxy_logs_client_family_created_at_idx ON proxy_logs(client_family, created_at);',
-      mysqlSql: 'CREATE INDEX `proxy_logs_client_family_created_at_idx` ON `proxy_logs` (`client_family`(191), `created_at`(191))',
-      postgresSql: 'CREATE INDEX "proxy_logs_client_family_created_at_idx" ON "proxy_logs" ("client_family", "created_at")',
-    },
-  ];
-
-  if (runtimeDbDialect === 'sqlite') {
-    ensureProxyLogClientSchema();
-    proxyLogClientColumnsAvailable = tableExists('proxy_logs')
-      && requiredColumns.every((column) => tableColumnExists('proxy_logs', column.name));
-    return proxyLogClientColumnsAvailable;
-  }
-
-  if (await hasProxyLogClientColumns()) {
-    for (const requiredIndex of requiredIndexes) {
-      const indexExists = runtimeDbDialect === 'mysql'
-        ? await hasMysqlIndex(requiredIndex.name)
-        : await hasPostgresIndex(requiredIndex.name);
-      if (indexExists) continue;
-      try {
-        if (runtimeDbDialect === 'mysql') {
-          if (!mysqlPool) return false;
-          await executeLegacyCompat(
-            (statement) => mysqlPool!.query(statement).then(() => undefined),
-            requiredIndex.mysqlSql,
-          );
-        } else {
-          if (!pgPool) return false;
-          await executeLegacyCompat(
-            (statement) => pgPool!.query(statement).then(() => undefined),
-            requiredIndex.postgresSql,
-          );
-        }
-      } catch (error) {
-        if (!isDuplicateIndexError(error)) {
-          console.warn(`[db] failed to ensure ${requiredIndex.name}`, error);
-        }
-      }
-    }
-    return true;
-  }
-
-  try {
-    if (runtimeDbDialect === 'mysql') {
-      if (!mysqlPool) return false;
-      for (const column of requiredColumns) {
-        const [rows] = await mysqlPool.query('SHOW COLUMNS FROM `proxy_logs` LIKE ?', [column.name]);
-        if (Array.isArray(rows) && rows.length > 0) continue;
-        await executeLegacyCompat(
-          (statement) => mysqlPool!.query(statement).then(() => undefined),
-          `ALTER TABLE \`proxy_logs\` ADD COLUMN \`${column.name}\` ${column.mysqlType}`,
-        );
-      }
-      for (const requiredIndex of requiredIndexes) {
-        if (await hasMysqlIndex(requiredIndex.name)) continue;
-        await executeLegacyCompat(
-          (statement) => mysqlPool!.query(statement).then(() => undefined),
-          requiredIndex.mysqlSql,
-        );
-      }
-    } else {
-      if (!pgPool) return false;
-      for (const column of requiredColumns) {
-        const result = await pgPool.query(
-          'SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2 LIMIT 1',
-          ['proxy_logs', column.name],
-        );
-        if (Number(result.rowCount || 0) > 0) continue;
-        await executeLegacyCompat(
-          (statement) => pgPool!.query(statement).then(() => undefined),
-          `ALTER TABLE "proxy_logs" ADD COLUMN "${column.name}" ${column.postgresType}`,
-        );
-      }
-      for (const requiredIndex of requiredIndexes) {
-        if (await hasPostgresIndex(requiredIndex.name)) continue;
-        await executeLegacyCompat(
-          (statement) => pgPool!.query(statement).then(() => undefined),
-          requiredIndex.postgresSql,
-        );
-      }
-    }
-    proxyLogClientColumnsAvailable = true;
-    return true;
-  } catch (error) {
-    if (isDuplicateColumnError(error) || isDuplicateIndexError(error)) {
-      proxyLogClientColumnsAvailable = await hasProxyLogClientColumns();
-      return proxyLogClientColumnsAvailable;
-    }
-    proxyLogClientColumnsAvailable = false;
-    console.warn('[db] failed to ensure proxy_logs client columns', error);
-    return false;
-  }
-}
-
-export async function hasProxyLogStreamTimingColumns(): Promise<boolean> {
-  if (proxyLogStreamTimingColumnsAvailable !== null) {
-    return proxyLogStreamTimingColumnsAvailable;
-  }
-
-  const requiredColumns = ['is_stream', 'first_byte_latency_ms'];
-
-  if (runtimeDbDialect === 'sqlite') {
-    proxyLogStreamTimingColumnsAvailable = tableExists('proxy_logs')
-      && requiredColumns.every((columnName) => tableColumnExists('proxy_logs', columnName));
-    return proxyLogStreamTimingColumnsAvailable;
-  }
-
-  if (runtimeDbDialect === 'mysql') {
-    if (!mysqlPool) return false;
-    const [rows] = await mysqlPool.query(
-      'SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name IN (?, ?)',
-      ['proxy_logs', ...requiredColumns],
-    ) as [Array<{ column_name?: string }>, unknown];
-    const available = new Set(
-      Array.isArray(rows)
-        ? rows.map((row) => String(row?.column_name || '').trim().toLowerCase()).filter(Boolean)
-        : [],
-    );
-    proxyLogStreamTimingColumnsAvailable = requiredColumns.every((columnName) => available.has(columnName));
-    return proxyLogStreamTimingColumnsAvailable;
-  }
-
-  if (!pgPool) return false;
-  const result = await pgPool.query(
-    'SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = ANY($2::text[])',
-    ['proxy_logs', requiredColumns],
-  );
-  const available = new Set(
-    result.rows.map((row) => String((row as { column_name?: string }).column_name || '').trim().toLowerCase()).filter(Boolean),
-  );
-  proxyLogStreamTimingColumnsAvailable = requiredColumns.every((columnName) => available.has(columnName));
-  return proxyLogStreamTimingColumnsAvailable;
-}
-
-export async function ensureProxyLogStreamTimingColumns(): Promise<boolean> {
-  const requiredColumns = [
-    { name: 'is_stream', sqliteType: 'integer', mysqlType: 'BOOLEAN NULL', postgresType: 'BOOLEAN' },
-    { name: 'first_byte_latency_ms', sqliteType: 'integer', mysqlType: 'INT NULL', postgresType: 'INTEGER' },
-  ];
-
-  if (runtimeDbDialect === 'sqlite') {
-    ensureProxyLogStreamTimingSchema();
-    proxyLogStreamTimingColumnsAvailable = tableExists('proxy_logs')
-      && requiredColumns.every((column) => tableColumnExists('proxy_logs', column.name));
-    return proxyLogStreamTimingColumnsAvailable;
-  }
-
-  if (await hasProxyLogStreamTimingColumns()) {
-    return true;
-  }
-
-  try {
-    if (runtimeDbDialect === 'mysql') {
-      if (!mysqlPool) return false;
-      for (const column of requiredColumns) {
-        const [rows] = await mysqlPool.query('SHOW COLUMNS FROM `proxy_logs` LIKE ?', [column.name]);
-        if (Array.isArray(rows) && rows.length > 0) continue;
-        await executeLegacyCompat(
-          (statement) => mysqlPool!.query(statement).then(() => undefined),
-          `ALTER TABLE \`proxy_logs\` ADD COLUMN \`${column.name}\` ${column.mysqlType}`,
-        );
-      }
-    } else {
-      if (!pgPool) return false;
-      for (const column of requiredColumns) {
-        const result = await pgPool.query(
-          'SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2 LIMIT 1',
-          ['proxy_logs', column.name],
-        );
-        if (Number(result.rowCount || 0) > 0) continue;
-        await executeLegacyCompat(
-          (statement) => pgPool!.query(statement).then(() => undefined),
-          `ALTER TABLE "proxy_logs" ADD COLUMN "${column.name}" ${column.postgresType}`,
-        );
-      }
-    }
-    proxyLogStreamTimingColumnsAvailable = true;
-    return true;
-  } catch (error) {
-    if (isDuplicateColumnError(error)) {
-      proxyLogStreamTimingColumnsAvailable = await hasProxyLogStreamTimingColumns();
-      return proxyLogStreamTimingColumnsAvailable;
-    }
-    proxyLogStreamTimingColumnsAvailable = false;
-    console.warn('[db] failed to ensure proxy_logs stream timing columns', error);
-    return false;
-  }
-}
-
-function resetSchemaCapabilityCache() {
-  proxyLogBillingDetailsColumnAvailable = null;
-  proxyLogDownstreamApiKeyIdColumnAvailable = null;
-  proxyLogClientColumnsAvailable = null;
-  proxyLogStreamTimingColumnsAvailable = null;
+  const client = activeDb;
+  const query = "SELECT 1 FROM information_schema.columns WHERE table_name = 'proxy_logs' AND column_name = 'downstream_api_key_id' AND table_schema = ";
+  const rows = runtimeDbDialect === 'mysql'
+    ? (await mysqlPool!.query<mysql.RowDataPacket[]>(query + 'DATABASE()'))[0]
+    : (await pgPool!.query(query + 'current_schema()')).rows;
+  const available = rows.length > 0;
+  if (activeDb === client) hasDownstreamKeyColumn = available;
+  return available;
 }
 
 async function sqliteProxyQuery(sqlite: Database.Database, sqlText: string, params: unknown[], method: SqlMethod) {
@@ -1072,7 +379,8 @@ async function sqliteProxyQuery(sqlite: Database.Database, sqlText: string, para
   if (method === 'get') {
     const row = statement.get(...params) as unknown[] | undefined;
     if (row) decodeSqliteIntegers(row);
-    return { rows: row as any };
+    // sqlite-proxy 的 get 在空结果时用 undefined 表示未命中，传 [] 会被当作存在的行。
+    return { rows: row as unknown[] };
   }
 
   const rows = statement.all(...params) as unknown[][];
@@ -1086,16 +394,10 @@ async function mysqlProxyQuery(executor: MysqlQueryable, sqlText: string, params
     sql: sqlText,
     rowsAsArray: method === 'all' || method === 'values',
   };
-  const [rows] = await executor.query(queryOptions as mysql.QueryOptions, params as any[]);
+  const [rows] = await executor.query(queryOptions, params);
 
-  if (method === 'all' || method === 'values') {
-    return { rows: Array.isArray(rows) ? rows : [] };
-  }
-
-  if (Array.isArray(rows)) {
-    return { rows };
-  }
-  return { rows: [rows] };
+  if (Array.isArray(rows)) return { rows };
+  return { rows: queryOptions.rowsAsArray ? [] : [rows] };
 }
 
 type PgQueryable = pg.Pool | pg.PoolClient;
@@ -1104,16 +406,15 @@ function parseInsertTableName(sqlText: string): string | null {
   return match?.[1]?.toLowerCase() || null;
 }
 
-async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unknown[], method: SqlMethod) {
+async function pgProxyQuery(executor: PgQueryable, sqlText: string, values: unknown[], method: SqlMethod) {
   const trimmedLower = sqlText.trim().toLowerCase();
-  const values = params as any[];
 
   if (method === 'all' || method === 'values') {
     const result = await executor.query({
       text: sqlText,
       values,
       rowMode: 'array',
-    } as pg.QueryConfig);
+    });
     return { rows: result.rows };
   }
 
@@ -1124,7 +425,7 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
       const result = await executor.query({
         text: `${sqlText} returning id`,
         values,
-      } as pg.QueryConfig);
+      });
       const insertedId = Number(result.rows[0]?.id ?? 0);
       return {
         rows: [{
@@ -1138,7 +439,7 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
   const result = await executor.query({
     text: sqlText,
     values,
-  } as pg.QueryConfig);
+  });
 
   if (trimmedLower.startsWith('select')) {
     return { rows: result.rows };
@@ -1149,59 +450,29 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
 
 function normalizeAllResult(result: unknown): unknown[] {
   if (!Array.isArray(result)) return [];
-  if (result.length === 0) return [];
-  const first = result[0] as Record<string, unknown> | undefined;
+  const first: unknown = result[0];
   if (first && typeof first === 'object') {
     if ('affectedRows' in first || 'insertId' in first) return [];
-    if ('changes' in first && result.length === 1) return [];
-    if ('rowCount' in first && result.length === 1) return [];
+    if (result.length === 1 && ('changes' in first || 'rowCount' in first)) return [];
   }
   return result;
 }
 
-function normalizeRunResult(result: unknown): { changes: number; lastInsertRowid: number } {
-  if (!result) return { changes: 0, lastInsertRowid: 0 };
+type RunResult = { changes: number; lastInsertRowid: number };
 
-  if (typeof result === 'object' && !Array.isArray(result)) {
-    const row = result as Record<string, unknown>;
+function normalizeRunResult(result: unknown): RunResult {
+  const row: unknown = Array.isArray(result) ? result[0] : result;
+  if (isNonNullObject(row)) {
     if ('changes' in row || 'lastInsertRowid' in row) {
-      return {
-        changes: Number(row.changes || 0),
-        lastInsertRowid: Number(row.lastInsertRowid || 0),
-      };
+      return { changes: Number(row.changes || 0), lastInsertRowid: Number(row.lastInsertRowid || 0) };
     }
     if ('affectedRows' in row || 'insertId' in row) {
-      return {
-        changes: Number(row.affectedRows || 0),
-        lastInsertRowid: Number(row.insertId || 0),
-      };
+      return { changes: Number(row.affectedRows || 0), lastInsertRowid: Number(row.insertId || 0) };
+    }
+    if (Array.isArray(result) && 'rowCount' in row) {
+      return { changes: Number(row.rowCount || 0), lastInsertRowid: 0 };
     }
   }
-
-  if (Array.isArray(result) && result.length > 0) {
-    const first = result[0] as Record<string, unknown>;
-    if (first && typeof first === 'object') {
-      if ('changes' in first || 'lastInsertRowid' in first) {
-        return {
-          changes: Number(first.changes || 0),
-          lastInsertRowid: Number(first.lastInsertRowid || 0),
-        };
-      }
-      if ('affectedRows' in first || 'insertId' in first) {
-        return {
-          changes: Number(first.affectedRows || 0),
-          lastInsertRowid: Number(first.insertId || 0),
-        };
-      }
-      if ('rowCount' in first) {
-        return {
-          changes: Number(first.rowCount || 0),
-          lastInsertRowid: 0,
-        };
-      }
-    }
-  }
-
   return { changes: 0, lastInsertRowid: 0 };
 }
 
@@ -1217,7 +488,7 @@ function shouldWrapObject(value: unknown): value is object {
 
 function wrapQueryLike<T>(value: T): T {
   if (!shouldWrapObject(value)) return value;
-  const target = value as unknown as object;
+  const target = value;
   const cached = wrappedObjects.get(target);
   if (cached) return cached as T;
 
@@ -1227,22 +498,18 @@ function wrapQueryLike<T>(value: T): T {
         return innerTarget.then.bind(innerTarget);
       }
 
-      if (prop === 'all' && typeof innerTarget.all !== 'function' && typeof innerTarget.execute === 'function') {
-        return async (...args: unknown[]) => normalizeAllResult(await (innerTarget.execute as (...a: unknown[]) => Promise<unknown>)(...args));
-      }
-
-      if (prop === 'get' && typeof innerTarget.get !== 'function' && typeof innerTarget.execute === 'function') {
-        return async (...args: unknown[]) => {
-          const rows = normalizeAllResult(await (innerTarget.execute as (...a: unknown[]) => Promise<unknown>)(...args));
-          return rows[0] ?? undefined;
-        };
-      }
-
-      if (prop === 'run' && typeof innerTarget.run !== 'function' && typeof innerTarget.execute === 'function') {
-        return async (...args: unknown[]) => normalizeRunResult(await (innerTarget.execute as (...a: unknown[]) => Promise<unknown>)(...args));
-      }
-
       const original = Reflect.get(innerTarget, prop, receiver);
+      if ((prop === 'all' || prop === 'get' || prop === 'run') && typeof original !== 'function') {
+        const execute = innerTarget.execute;
+        if (typeof execute === 'function') {
+          return async (...args: unknown[]) => {
+            const result: unknown = await execute.apply(innerTarget, args);
+            if (prop === 'run') return normalizeRunResult(result);
+            const rows = normalizeAllResult(result);
+            return prop === 'get' ? rows[0] ?? undefined : rows;
+          };
+        }
+      }
       if (typeof original !== 'function') {
         return original;
       }
@@ -1254,15 +521,26 @@ function wrapQueryLike<T>(value: T): T {
   });
 
   wrappedObjects.set(target, proxy);
-  return proxy as unknown as T;
+  return proxy as T;
 }
 
 type TransactionOptions = { isolationLevel?: 'repeatable read' };
 
-function wrapDbClient<T extends object>(
-  rawDb: T,
-  customTransaction?: <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => Promise<R>,
-) {
+// 三种驱动在这里统一成异步的 SQLite 查询接口，写入回执由 normalizeRunResult 适配。
+type Queries = BaseSQLiteDatabase<'async', RunResult, typeof schema>;
+export type ReadDb = Pick<BaseSQLiteDatabase<'async', unknown, typeof schema>, 'select'>;
+// 原生 run、all、get 仅用于 SQLite。跨库 SQL 使用查询构造器。
+type AppDb = Pick<Queries, 'select' | 'selectDistinct' | 'insert' | 'update' | 'delete' | 'run' | 'all' | 'get'> & {
+  transaction<R>(fn: (tx: AppDb) => Promise<R> | R, options?: TransactionOptions): Promise<R>;
+};
+
+// 仅供外部数据库的恢复和迁移事务执行原生 SQL。
+export function externalSqlExecutor(tx: AppDb) {
+  const client = tx as typeof tx & { execute(statement: SQL): Promise<Record<string, unknown>[]> };
+  return (statement: string) => client.execute(sql.raw(statement));
+}
+
+function wrapDbClient(rawDb: object, customTransaction?: AppDb['transaction']): AppDb {
   return new Proxy(rawDb as Record<string, unknown>, {
     get(target, prop, receiver) {
       if (prop === 'transaction') {
@@ -1270,7 +548,7 @@ function wrapDbClient<T extends object>(
 
         const originalTransaction = target.transaction;
         if (typeof originalTransaction !== 'function') return undefined;
-        return async <R>(fn: (tx: any) => Promise<R> | R) => {
+        return async <R>(fn: (tx: AppDb) => Promise<R> | R) => {
           return await (originalTransaction as (handler: (tx: unknown) => Promise<R> | R) => Promise<R>).call(target, async (tx: unknown) => {
             return await fn(wrapDbClient(tx as object));
           });
@@ -1286,7 +564,7 @@ function wrapDbClient<T extends object>(
         return wrapQueryLike(original.apply(target, args));
       };
     },
-  }) as T;
+  }) as AppDb;
 }
 
 function initSqliteDb() {
@@ -1302,17 +580,10 @@ function initSqliteDb() {
   sqlite.pragma('foreign_keys = ON');
 
   ensureTokenManagementSchema();
-  ensureSiteStatusSchema();
-  ensureSiteProxySchema();
-  ensureSiteUseSystemProxySchema();
-  ensureSiteCustomHeadersSchema();
-  ensureSiteCustomHeadersOverrideRequestHeadersSchema();
-  ensureSiteExternalCheckinUrlSchema();
-  ensureSiteGlobalWeightSchema();
+  ensureSiteSchema();
   ensureRouteGroupingSchema();
   ensureDownstreamApiKeySchema();
-  ensureProxyLogBillingDetailsSchema();
-  ensureProxyLogClientSchema();
+  ensureSqliteProxyLogColumns();
   ensureProxyVideoTaskSchema();
   ensureProxyFileSchema();
 
@@ -1322,23 +593,21 @@ function initSqliteDb() {
   const rawDb = drizzleSqliteProxy(
     (sqlText, params, method) => {
       // 已排队的语句和事务始终属于创建这个客户端的连接，不能跟随运行库切换。
-      const execute = () => sqliteProxyQuery(sqlite, sqlText, params, method as SqlMethod);
+      const execute = () => sqliteProxyQuery(sqlite, sqlText, params, method);
       return transactionContext.getStore()?.active ? execute() : enqueue(execute);
     },
     { schema },
-  ) as any;
-  return wrapDbClient(rawDb, <R>(operation: (tx: any) => Promise<R> | R): Promise<R> => {
+  );
+  return wrapDbClient(rawDb, operation => {
     return enqueue(() => {
       const context = { active: true };
       return transactionContext.run(context, async () => {
-        try { return await rawDb.transaction((tx: object) => operation(wrapDbClient(tx))) as R; }
+        try { return await rawDb.transaction(async tx => operation(wrapDbClient(tx))); }
         finally { context.active = false; }
       });
     });
   });
 }
-
-type AppDb = ReturnType<typeof initSqliteDb>;
 
 function initMysqlDb(): AppDb {
   if (!config.dbUrl) {
@@ -1347,11 +616,11 @@ function initMysqlDb(): AppDb {
   mysqlPool = mysql.createPool(buildMysqlPoolOptions());
 
   const rawDb = drizzleMysqlProxy(
-    (sqlText, params, method) => mysqlProxyQuery(mysqlPool!, sqlText, params, method as SqlMethod),
+    (sqlText, params, method) => mysqlProxyQuery(mysqlPool!, sqlText, params, method),
     { schema },
-  ) as any;
+  );
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
+  return wrapDbClient(rawDb, async (fn, options) => {
     const connection = await mysqlPool!.getConnection();
     try {
       if (options?.isolationLevel === 'repeatable read') {
@@ -1359,11 +628,10 @@ function initMysqlDb(): AppDb {
       }
       await connection.beginTransaction();
       const txRaw = drizzleMysqlProxy(
-        (sqlText, params, method) => mysqlProxyQuery(connection, sqlText, params, method as SqlMethod),
+        (sqlText, params, method) => mysqlProxyQuery(connection, sqlText, params, method),
         { schema },
-      ) as any;
-      const txWrapped = wrapDbClient(txRaw);
-      const result = await fn(txWrapped);
+      );
+      const result = await fn(wrapDbClient(txRaw));
       await connection.commit();
       return result;
     } catch (error) {
@@ -1372,7 +640,7 @@ function initMysqlDb(): AppDb {
     } finally {
       connection.release();
     }
-  }) as AppDb;
+  });
 }
 
 function initPostgresDb(): AppDb {
@@ -1383,20 +651,19 @@ function initPostgresDb(): AppDb {
   pgPool = new pg.Pool(poolOptions);
 
   const rawDb = drizzlePgProxy(
-    (sqlText, params, method) => pgProxyQuery(pgPool!, sqlText, params, method as SqlMethod),
+    (sqlText, params, method) => pgProxyQuery(pgPool!, sqlText, params, method),
     { schema },
-  ) as any;
+  );
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
+  return wrapDbClient(rawDb, async (fn, options) => {
     const client = await pgPool!.connect();
     try {
       await client.query(options?.isolationLevel === 'repeatable read' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
       const txRaw = drizzlePgProxy(
-        (sqlText, params, method) => pgProxyQuery(client, sqlText, params, method as SqlMethod),
+        (sqlText, params, method) => pgProxyQuery(client, sqlText, params, method),
         { schema },
-      ) as any;
-      const txWrapped = wrapDbClient(txRaw);
-      const result = await fn(txWrapped);
+      );
+      const result = await fn(wrapDbClient(txRaw));
       await client.query('COMMIT');
       return result;
     } catch (error) {
@@ -1405,7 +672,7 @@ function initPostgresDb(): AppDb {
     } finally {
       client.release();
     }
-  }) as AppDb;
+  });
 }
 
 function initDb(): AppDb {
@@ -1421,7 +688,7 @@ function cancelReadSnapshots() {
   snapshotLifetime.abort(new Error('数据库已切换'));
 }
 
-export const db: any = new Proxy({}, {
+export const db = new Proxy({} as AppDb, {
   get(_target, prop) {
     return Reflect.get(activeDb, prop);
   },
@@ -1434,7 +701,7 @@ export function readSnapshotSignal(requestSignal?: AbortSignal) {
 }
 
 /** 回调只读，所有统计都在回调内创建。内存库遇到并发写入时会丢弃本次结果并重读一次。 */
-export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): Promise<T> {
+export async function withReadSnapshot<T>(read: (tx: ReadDb) => Promise<T>): Promise<T> {
   if (runtimeDbDialect !== 'sqlite') {
     return db.transaction(read, { isolationLevel: 'repeatable read' });
   }
@@ -1445,9 +712,9 @@ export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): 
     // 并发写入使首轮结果失效时，为保证一致性，重读会独占共享队列，其他查询需等到重读结束。
     const client = activeDb;
     const version = sql`select total_changes(), schema_version from pragma_schema_version`;
-    const [changes, schemaVersion] = await client.get(version);
+    const [changes, schemaVersion] = await client.get<[number, number]>(version);
     const result = await read(client);
-    const [currentChanges, currentVersion] = await client.get(version);
+    const [currentChanges, currentVersion] = await client.get<[number, number]>(version);
     if (changes === currentChanges && schemaVersion === currentVersion) return result;
     return client.transaction(read);
   }
@@ -1469,7 +736,7 @@ export async function withReadSnapshot<T>(read: (tx: typeof db) => Promise<T>): 
 
 export async function closeDbConnections(): Promise<void> {
   cancelReadSnapshots();
-  resetSchemaCapabilityCache();
+  hasDownstreamKeyColumn = undefined;
   if (mysqlPool) {
     await mysqlPool.end();
     mysqlPool = null;
@@ -1501,7 +768,7 @@ export async function switchRuntimeDatabase(
   // 跨库重置只会从 SQLite 切出。保留原客户端及其队列，目标初始化失败时直接交还原连接。
   const source = handover && { sqlite: requireSqliteConnection(), client: activeDb };
   if (source) {
-    resetSchemaCapabilityCache();
+    hasDownstreamKeyColumn = undefined;
     sqliteConnection = null;
   } else {
     await closeDbConnections();
@@ -1523,8 +790,7 @@ export async function switchRuntimeDatabase(
       connectionString: nextDbUrl,
       ssl: config.dbSsl,
     });
-    // 新 SQLite 文件在 initDb 时还没有 proxy_logs，未登记进 journal 的 0005 要在建表后补齐。
-    if (nextDialect === 'sqlite') ensureProxyLogBillingDetailsSchema();
+    await ensureSqliteCompatibility();
     await handover?.initializeTarget();
   } catch (error) {
     try {

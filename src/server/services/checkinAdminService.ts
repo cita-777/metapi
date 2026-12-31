@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { checkinTaskResultSchema, checkinTriggerSchema } from '../../shared/checkinAdminContracts.js';
 import { config } from '../config.js';
-import { startBackgroundTask, summarizeCheckinResults } from './backgroundTaskService.js';
+import { startBackgroundTask } from './backgroundTaskService.js';
 import {
-  checkinAccount, readCheckinTargets, runCheckinBatch, withCheckinClaims,
+  checkinAccount, checkinBatchMessage, readCheckinTargets, runCheckinBatch, summarizeCheckinResults, withCheckinClaims,
 } from './checkinService.js';
 import { classifyFailureReason } from './failureReasonService.js';
 
@@ -29,7 +29,7 @@ export async function triggerAdminCheckin(input: unknown) {
     dedupeKey: `admin-checkin:${scopeKey}:${fingerprint}`,
     successMessage: ({ result }) => {
       const { summary } = checkinTaskResultSchema.parse(result);
-      return `签到批次完成：总计 ${summary.total}，成功 ${summary.success}，跳过 ${summary.skipped}，失败 ${summary.failed}`;
+      return checkinBatchMessage(summary);
     },
   }, async () => {
     try {

@@ -469,7 +469,7 @@ For installation and upgrades, see the [Deployment Guide](https://metapi.cita777
 | Project | Description |
 | --- | --- |
 | [All API Hub](https://github.com/qixing-jk/all-api-hub) | Browser extension — all-in-one relay account manager, Metapi's original inspiration |
-| [LLM Metadata](https://github.com/nicepkg/llm-metadata) | LLM model metadata library, used for model description reference |
+| [LLM Metadata](https://github.com/nicepkg/llm-metadata) | Model metadata library used as a reference in earlier versions |
 | [New API](https://github.com/QuantumNous/new-api) | Platform adapter reference implementation |
 
 ---

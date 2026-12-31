@@ -6,7 +6,7 @@ import { lookup as dnsLookup } from 'node:dns';
 import { isIP, type Socket } from 'node:net';
 import { connect as tlsConnect, type TLSSocket } from 'node:tls';
 import { SocksClient } from 'socks';
-import type { Dispatcher, RequestInit as UndiciRequestInit } from 'undici';
+import type { buildConnector, Dispatcher, RequestInit as UndiciRequestInit } from 'undici';
 import { Agent as UndiciAgent, Headers, ProxyAgent } from 'undici';
 import { mergeHeadersWithSiteCustomHeaders } from './siteCustomHeaders.js';
 import { getResponseHeader } from '../shared/headers.js';
@@ -94,16 +94,6 @@ type ParsedSocksProxyConfig = {
     userId?: string;
     password?: string;
   };
-};
-
-type UndiciConnectOptions = {
-  hostname: string;
-  host?: string;
-  protocol: string;
-  port: string;
-  servername?: string;
-  localAddress?: string | null;
-  httpSocket?: Socket;
 };
 
 export function normalizeSiteUrl(value: string): string {
@@ -252,7 +242,7 @@ async function resolveSocksDestinationHost(hostname: string): Promise<string> {
 }
 
 async function createSocksSocket(
-  connectOptions: UndiciConnectOptions,
+  connectOptions: buildConnector.Options,
   socksProxy: ParsedSocksProxyConfig,
 ): Promise<Socket | TLSSocket> {
   if (!connectOptions.hostname) {
@@ -274,7 +264,7 @@ async function createSocksSocket(
     command: 'connect',
     timeout: DEFAULT_PROXY_CONNECT_TIMEOUT_MS,
     socket_options: connectOptions.localAddress
-      ? { localAddress: connectOptions.localAddress } as any
+      ? { port: socksProxy.proxy.port, localAddress: connectOptions.localAddress }
       : undefined,
   });
   applySocketDefaults(socket);
@@ -313,7 +303,7 @@ function createSocksDispatcher(proxyUrl: URL): Dispatcher {
       void createSocksSocket(connectOptions, socksProxy)
         .then((socket) => callback(null, socket))
         .catch((error) => {
-          callback(error instanceof Error ? error : new Error(String(error)), null as any);
+          callback(error instanceof Error ? error : new Error(String(error)), null);
         });
     },
   });

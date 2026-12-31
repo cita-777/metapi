@@ -11,7 +11,8 @@ import { getCurrentRequestLifecycle, getRequestTerminationCause } from '../proxy
 import { parseRouteRoutingConfig, resolveEffectiveRoutingWeights, resolveNewRouteRouting, resolveUpdatedRouteRouting } from './routeRoutingPreset.js';
 import type { RoutePreviewPayload, RoutingPreset, RoutingWeights } from '../../shared/routingManagement.js';
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { db, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import {
   config,
@@ -1234,15 +1235,6 @@ async function loadRouteMatches(
   return matches;
 }
 
-type OutcomeLookup<T> = {
-  get(): Promise<T | undefined>;
-  for(mode: 'update'): { get(): Promise<T | undefined> };
-};
-
-function readOutcomeBinding<T>(query: OutcomeLookup<T>): Promise<T | undefined> {
-  return runtimeDbDialect === 'sqlite' ? query.get() : query.for('update').get();
-}
-
 function patchCachedChannel(channelId: number, apply: (channel: ChannelRow) => void): void {
   for (const entry of routeMatchCache.values()) {
     const target = entry.match.channels.find((item) => item.channel.id === channelId);
@@ -1554,7 +1546,7 @@ function resolveActualModelForSelectedChannel(
   return mappedModel;
 }
 
-function resolveRouteStrategy(route: RouteRow): RouteRoutingStrategy {
+function resolveRouteStrategy(route: Pick<RouteRow, 'routingStrategy'>): RouteRoutingStrategy {
   return normalizeRouteRoutingStrategy(route.routingStrategy);
 }
 
@@ -2733,29 +2725,29 @@ export class TokenRouter {
       return;
     }
     const afterCommit = await db.transaction(async (database: typeof db) => {
-      const channel = await readOutcomeBinding<ChannelRow>(database.select().from(schema.routeChannels)
-        .where(eq(schema.routeChannels.id, channelId)));
+      const channel = await forUpdate(database.select().from(schema.routeChannels)
+        .where(eq(schema.routeChannels.id, channelId))).get();
       if (!channel || (channel.tokenId !== null && channel.tokenId !== source.tokenId)) return;
       const accountId = actualAccountId ?? source.accountId ?? channel.accountId;
       if (source.accountId !== undefined && source.accountId !== accountId) return;
       if (!channel.oauthRouteUnitId && channel.accountId !== accountId) return;
 
       // 只锁定派发时的身份，不因一条代理请求改写管理面的 updatedAt / CAS 基线。
-      const account = await readOutcomeBinding(database.select({ id: schema.accounts.id }).from(schema.accounts)
+      const account = await forUpdate(database.select({ id: schema.accounts.id }).from(schema.accounts)
         .where(and(eq(schema.accounts.id, accountId), eq(schema.accounts.siteId, source.siteId),
-          eq(schema.accounts.identityRevision, source.accountIdentityRevision))));
+          eq(schema.accounts.identityRevision, source.accountIdentityRevision)))).get();
       if (!account) return;
       if (channel.oauthRouteUnitId) {
-        const member = await readOutcomeBinding(database.select({ id: schema.oauthRouteUnitMembers.id })
+        const member = await forUpdate(database.select({ id: schema.oauthRouteUnitMembers.id })
           .from(schema.oauthRouteUnitMembers).where(and(eq(schema.oauthRouteUnitMembers.unitId, channel.oauthRouteUnitId),
-            eq(schema.oauthRouteUnitMembers.accountId, accountId))));
+            eq(schema.oauthRouteUnitMembers.accountId, accountId)))).get();
         if (!member) return;
       }
       if (source.tokenId !== null) {
-        const token = await readOutcomeBinding(database.select({ id: schema.accountTokens.id }).from(schema.accountTokens)
+        const token = await forUpdate(database.select({ id: schema.accountTokens.id }).from(schema.accountTokens)
           .where(and(eq(schema.accountTokens.id, source.tokenId), eq(schema.accountTokens.revision, source.tokenRevision ?? 1),
             eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.accountIdentityRevision, source.accountIdentityRevision),
-            eq(schema.accountTokens.identityStatus, 'active'))));
+            eq(schema.accountTokens.identityStatus, 'active')))).get();
         if (!token) return;
       }
       if (getCurrentRequestLifecycle()?.signal.aborted) return;

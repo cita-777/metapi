@@ -3,7 +3,8 @@ import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
 import { and, eq, ne } from 'drizzle-orm';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
 import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { db, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import type { ApiTokenInfo } from './platforms/base.js';
 import type { PanelTokenEvidence } from './panelTokenCreation.js';
 import { getInsertedRowId, insertAndGetById } from '../db/insertHelpers.js';
@@ -68,7 +69,7 @@ function syncedReadyTokenState(local: AccountTokenRow, upstream: UpstreamApiToke
   return { enabled: true, source: 'sync' };
 }
 
-export function normalizeTokenForDisplay(token?: string | null, platform?: string | null): string {
+export function normalizeTokenForDisplay(token?: string | null): string {
   const value = token?.trim();
   if (!value) return '';
   if (!value.toLowerCase().startsWith('sk-')) {
@@ -77,8 +78,8 @@ export function normalizeTokenForDisplay(token?: string | null, platform?: strin
   return value;
 }
 
-export function maskToken(token?: string | null, platform?: string | null): string {
-  const value = normalizeTokenForDisplay(token, platform);
+export function maskToken(token?: string | null): string {
+  const value = normalizeTokenForDisplay(token);
   if (!value) return '';
   if (value.length <= 7) return 'sk-***';
   const visibleMiddle = value.slice(3, 6);
@@ -425,8 +426,8 @@ export async function insertManualAccountTokenForDatabase(owner: TokenOwner, inp
     .where(eq(schema.accountTokens.accountId, owner.id)).all();
   const masked = isMaskedTokenValue(input.token);
   const enabled = !masked && (input.enabled ?? true);
-  const created = await insertAndGetById<AccountTokenRow>({
-    txDb: tx, table: schema.accountTokens, idColumn: schema.accountTokens.id,
+  const created = await insertAndGetById({
+    txDb: tx, table: schema.accountTokens,
     values: {
       accountId: owner.id, accountIdentityRevision: owner.identityRevision,
       name: normalizeTokenName(input.name, existing.length + 1), token: input.token,
@@ -569,7 +570,7 @@ export async function syncTokensFromUpstreamInTransaction(accountId: number, ups
     .where(and(eq(schema.accountTokens.accountId, accountId), eq(schema.accountTokens.accountIdentityRevision, owner.identityRevision), eq(schema.accountTokens.identityStatus, 'active')))
     .orderBy(schema.accountTokens.id);
   // 同步要依据最终的本地开关决定是否恢复。外部库锁定同一批令牌，防止覆盖并发的手动停用。
-  const existing: AccountTokenRow[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  const existing: AccountTokenRow[] = await forUpdate(query).all();
 
   const insertedRows: AccountTokenRow[] = [];
   let createdToken: AccountTokenRow | undefined;

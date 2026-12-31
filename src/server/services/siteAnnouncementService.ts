@@ -3,6 +3,7 @@ import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { and, asc, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
@@ -127,7 +128,7 @@ export async function syncSiteAnnouncements(options?: { siteId?: number | null }
         const query = tx.select({ id: table.id }).from(table).where(and(
           eq(table.siteId, site.id), eq(table.sourceKey, announcement.sourceKey),
         ));
-        const existing = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+        const existing = await forUpdate(query).get();
         if (existing) {
           await tx.update(table).set(patch).where(eq(table.id, existing.id)).run();
           return false;

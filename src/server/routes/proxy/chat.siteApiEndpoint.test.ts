@@ -1,3 +1,4 @@
+import '../../test-fixtures/proxyAccountingMock.js';
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
@@ -13,14 +14,6 @@ const recordFailureMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const estimateProxyCostMock = vi.fn(async (_arg?: any) => 0);
-const buildProxyBillingDetailsMock = vi.fn(async (_arg?: any) => null);
-const fetchModelPricingCatalogMock = vi.fn(async (_arg?: any): Promise<any> => null);
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) => ({
-  ...usage,
-  estimatedCostFromQuota: 0,
-  recoveredFromSelfLog: false,
-}));
 const insertProxyLogMock = vi.fn();
 
 vi.mock('../../services/tokenRouter.js', () => ({
@@ -45,21 +38,10 @@ vi.mock('../../services/alertRules.js', () => ({
   isTokenExpiredError: () => false,
 }));
 
-vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: (arg: any) => estimateProxyCostMock(arg),
-  buildProxyBillingDetails: (arg: any) => buildProxyBillingDetailsMock(arg),
-  fetchModelPricingCatalog: (arg: any) => fetchModelPricingCatalogMock(arg),
-  getCachedModelEndpointTypes: () => undefined,
-}));
-
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
   shouldRetryProxyRequest: () => false,
   shouldAbortSameSiteEndpointFallback: () => false,
   RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
-}));
-
-vi.mock('../../services/proxyUsageFallbackService.js', () => ({
-  resolveProxyUsageWithSelfLogFallback: (arg: any) => resolveProxyUsageWithSelfLogFallbackMock(arg),
 }));
 
 vi.mock('../../services/proxyLogStore.js', () => ({
@@ -89,10 +71,6 @@ describe('chat proxy site api endpoint rotation', () => {
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
-    estimateProxyCostMock.mockClear();
-    buildProxyBillingDetailsMock.mockClear();
-    fetchModelPricingCatalogMock.mockReset();
-    resolveProxyUsageWithSelfLogFallbackMock.mockClear();
     insertProxyLogMock.mockReset();
     resetUpstreamEndpointRuntimeState();
 
@@ -106,7 +84,6 @@ describe('chat proxy site api endpoint rotation', () => {
     await db.delete(schema.siteApiEndpoints).run();
     await db.delete(schema.sites).run();
 
-    fetchModelPricingCatalogMock.mockResolvedValue(null);
     withConfig({
       codexHeaderDefaults: {
         userAgent: '',

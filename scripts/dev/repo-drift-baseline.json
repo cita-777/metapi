@@ -1,10 +1,4 @@
 {
-  "tracked_debt": {
-    "escape-hatch-ratchet": 113,
-    "test-no-fixed-sleep": 8,
-    "web-test-no-react-test-renderer": 4,
-    "web-test-no-style-assertion": 1
-  },
   "allowlistedFiles": {
     "test-no-fixed-sleep": [
       "scripts/runtime/runtime-state-async.test.ts",
@@ -27,38 +21,14 @@
     ]
   },
   "escapeHatches": {
-    "scripts/dev/db-smoke.ts": {
-      "any": 2
-    },
     "scripts/runtime/runtime-state.test.ts": {
       "@ts-expect-error": 1
     },
     "src/server/db/index.proxy-wrap.test.ts": {
       "any": 4
     },
-    "src/server/db/index.ts": {
-      "any": 14
-    },
-    "src/server/db/insertHelpers.ts": {
-      "any": 2
-    },
-    "src/server/db/runtimeSchemaBootstrap.ts": {
-      "any": 2
-    },
-    "src/server/db/upsertSetting.ts": {
-      "any": 1
-    },
-    "src/server/proxy-core/executors/types.ts": {
-      "any": 3
-    },
     "src/server/proxy-core/orchestration/endpointFlow.test.ts": {
       "any": 2
-    },
-    "src/server/proxy-core/surfaces/chatSurface.ts": {
-      "any": 2
-    },
-    "src/server/proxy-core/surfaces/openAiResponsesSurface.ts": {
-      "any": 1
     },
     "src/server/routes/api/accountTokens.batch.test.ts": {
       "any": 1
@@ -72,74 +42,8 @@
     "src/server/routes/api/downstreamApiKeys.test.ts": {
       "any": 4
     },
-    "src/server/routes/proxy/chat.codex-oauth.test.ts": {
-      "any": 8
-    },
-    "src/server/routes/proxy/chat.count-tokens.test.ts": {
-      "any": 6
-    },
-    "src/server/routes/proxy/chat.siteApiEndpoint.test.ts": {
-      "any": 9
-    },
-    "src/server/routes/proxy/chat.stream.test.ts": {
-      "any": 114
-    },
-    "src/server/routes/proxy/completions.ts": {
-      "any": 3
-    },
-    "src/server/routes/proxy/downstreamClientContext.routes.test.ts": {
-      "any": 13
-    },
-    "src/server/routes/proxy/embeddings.ts": {
-      "any": 3
-    },
-    "src/server/routes/proxy/images.edits.test.ts": {
-      "any": 3
-    },
-    "src/server/routes/proxy/images.ts": {
-      "any": 3
-    },
-    "src/server/routes/proxy/responses.codex-oauth.test.ts": {
-      "any": 26
-    },
-    "src/server/routes/proxy/responses.compact-upstream.test.ts": {
-      "any": 17
-    },
-    "src/server/routes/proxy/responses.websocket.test.ts": {
-      "any": 8
-    },
-    "src/server/routes/proxy/search.test.ts": {
-      "any": 3
-    },
-    "src/server/routes/proxy/search.ts": {
-      "any": 2
-    },
-    "src/server/routes/proxy/upstreamEndpoint.test.ts": {
-      "any": 18
-    },
-    "src/server/routes/proxy/videos.test.ts": {
-      "any": 1
-    },
-    "src/server/routes/proxy/videos.ts": {
-      "any": 3
-    },
-    "src/server/services/adminSnapshotStore.ts": {
-      "any": 2
-    },
-    "src/server/services/backgroundTaskService.ts": {
-      "any": 1
-    },
     "src/server/services/backupService.test.ts": {
       "any": 5
-    },
-    "src/server/services/backupService.ts": {
-      "any": 3
-    },
-    "src/server/services/balanceService.ts": {
-      "any": 2
-    },
-    "src/server/services/checkinScheduler.ts": {
-      "any": 2
     },
     "src/server/services/dashboardResourceSummary.test.ts": {
       "any": 5
@@ -147,17 +51,8 @@
     "src/server/services/databaseMigrationService.test.ts": {
       "any": 10
     },
-    "src/server/services/downstreamApiKeyTrendService.ts": {
-      "any": 1
-    },
-    "src/server/services/modelPricingService.ts": {
-      "any": 20
-    },
     "src/server/services/modelService.discovery.test.ts": {
       "any": 2
-    },
-    "src/server/services/notifyService.test.ts": {
-      "any": 32
     },
     "src/server/services/oauth/oauthAccount.test.ts": {
       "any": 2
@@ -198,26 +93,11 @@
     "src/server/services/runtimeModelProbe.test.ts": {
       "any": 2
     },
-    "src/server/services/siteAnnouncementStore.ts": {
-      "any": 2
-    },
-    "src/server/services/siteProxy.ts": {
-      "any": 2
-    },
-    "src/server/services/storedTimestampRepairService.ts": {
-      "any": 1
-    },
     "src/server/services/tokenRouter.downstream-policy.test.ts": {
       "any": 3
     },
     "src/server/services/upstreamEndpointDerivation.test.ts": {
       "any": 1
-    },
-    "src/server/services/upstreamModelDescriptionService.ts": {
-      "any": 3
-    },
-    "src/server/services/usageAggregationService.ts": {
-      "any": 2
     },
     "src/server/test-fixtures/protocol/non-cache-field-matrix.test.ts": {
       "any": 1
@@ -254,9 +134,6 @@
     },
     "src/server/transformers/openai/responses/responseBridge.test.ts": {
       "any": 5
-    },
-    "src/server/transformers/openai/responses/responseBridge.ts": {
-      "any": 8
     },
     "src/server/transformers/shared/chatFormatsCore.test.ts": {
       "any": 3

@@ -114,8 +114,8 @@ it('两个同用量的并发流按请求标识分别入账，免费请求也计�
     const created = await harness.fixture('sub2api', [{ url, sourceModel: model }]);
     const { db, schema } = await import('../../db/index.js');
     const { insertAndGetById } = await import('../../db/insertHelpers.js');
-    const paidKey = await insertAndGetById<typeof created.key>({
-      table: schema.downstreamApiKeys, idColumn: schema.downstreamApiKeys.id,
+    const paidKey = await insertAndGetById({
+      table: schema.downstreamApiKeys,
       values: { name: 'paid', key: created.key.key + '-paid', supportedModels: JSON.stringify([created.model]) },
       insertErrorMessage: '无法创建第二把下游密钥',
     });

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { decryptAccountPassword } from './accountCredentialService.js';
@@ -58,7 +58,7 @@ export async function tryAutoRelogin(
       })
       .where(and(
         owner,
-        eq(schema.accounts.status, latest.status),
+        sql`${schema.accounts.status} = ${latest.status}`,
         exactTextMatch(schema.accounts.accessToken, account.accessToken, runtimeDbDialect),
         exactTextMatch(schema.accounts.extraConfig, latest.extraConfig, runtimeDbDialect),
       ))

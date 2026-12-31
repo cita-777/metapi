@@ -34,7 +34,6 @@ describe('insert helpers', () => {
   it('inserts and reloads rows through the shared helper', async () => {
     const created = await insertHelpers.insertAndGetById({
       table: schema.sites,
-      idColumn: schema.sites.id,
       values: {
         name: 'Shared helper site',
         url: 'https://shared-helper.example.com',

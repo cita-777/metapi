@@ -9,7 +9,7 @@ overrides:
   '@electron/rebuild>node-abi': ^4.43.0
   minimatch@>=7.0.0 <11.0.8: ^11.0.22
   '@esbuild-kit/core-utils>esbuild': ^0.28.2
-  app-builder-lib>tar: 8.1.12
+  app-builder-lib>tar: 8.2.2
   mermaid>katex: ^0.18.10
   vitepress>vite: ^6.4.6
   vitepress>@docsearch/css: 3.9.0
@@ -27,7 +27,7 @@ importers:
         version: 10.1.12
       '@trpc/server':
         specifier: ^11.37.2
-        version: 11.37.2(fastify@5.12.10)(typescript@6.0.3)
+        version: 11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3)
       better-sqlite3:
         specifier: ^12.11.1
         version: 12.11.1
@@ -46,18 +46,12 @@ importers:
       fastify:
         specifier: ^5.12.10
         version: 5.12.10
-      get-port:
-        specifier: ^7.2.0
-        version: 7.2.0
       marked:
         specifier: ^18.4.4
         version: 18.4.4
       minimatch:
         specifier: ^11.0.22
         version: 11.0.22
-      minimist:
-        specifier: ^1.2.8
-        version: 1.2.8
       mysql2:
         specifier: ^3.27.0
         version: 3.27.0(@types/node@26.6.12)
@@ -80,8 +74,8 @@ importers:
         specifier: ^2.8.11
         version: 2.8.11
       tar:
-        specifier: 8.1.12
-        version: 8.1.12
+        specifier: 8.2.2
+        version: 8.2.2
       undici:
         specifier: ^6.29.2
         version: 6.29.2
@@ -121,7 +115,7 @@ importers:
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@trpc/client':
         specifier: ^11.37.2
-        version: 11.37.2(@trpc/server@11.37.2(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)
+        version: 11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
@@ -134,15 +128,15 @@ importers:
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
-      '@types/node-cron':
-        specifier: ^4.6.0
-        version: 4.6.0
       '@types/nodemailer':
         specifier: ^8.0.2
         version: 8.0.2
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       '@types/react':
         specifier: ^19.3.4
         version: 19.3.4
@@ -175,7 +169,7 @@ importers:
         version: 8.20.0
       ajv-formats:
         specifier: ^3.0.1
-        version: 3.0.1
+        version: 3.0.1(ajv@8.20.0)
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -281,6 +275,9 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@26.6.12)(@vitest/browser-playwright@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.15.0(@types/node@26.6.12)(typescript@6.0.3))(vite@6.4.6(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.16)(yaml@2.9.1))
+      vue:
+        specifier: ^3.5.48
+        version: 3.5.48(typescript@6.0.3)
       wait-on:
         specifier: ^9.5.1
         version: 9.5.1(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
@@ -2432,10 +2429,6 @@ packages:
   '@types/ms@2.1.0':
     resolution: {integrity: sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==}
 
-  '@types/node-cron@4.6.0':
-    resolution: {integrity: sha512-W+qhXKkYVo4sZhZ/cDDP/pkgQFNGyQ805+kTYOCz9BOoMiZphFr31gpWur6LY2BdgN9n0gDINbMyo3b102tj+A==}
-    deprecated: This is a stub types definition. node-cron provides its own type definitions, so you do not need this installed.
-
   '@types/node@24.19.4':
     resolution: {integrity: sha512-s04odlR3ksJrLu7QLi+pddkWLD0RmSbcP9KuWn2/ozQKAp/YgwBC/6x9kJj8yAzZnGPfxePm7zm7nysVPCRagw==}
 
@@ -2476,6 +2469,9 @@ packages:
 
   '@types/web-bluetooth@0.0.21':
     resolution: {integrity: sha512-oIQLCGWtcFZy2JW77j9k8nHzAOpqMHLQejDA48XXMWH6tjCQHz5RCFz1bzsmROyL6PUm+LLnUiI4BCn221inxA==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@ungap/structured-clone@1.4.1':
     resolution: {integrity: sha512-Xbfi8Fb8nlnv2fxnjYiTB2lBaeXxMK6v7n+mQsSAZ6F1I8GA8Bv5j01/rjIPswXU2tRL34ZdWBqMYDpGxPpNcA==}
@@ -3657,10 +3653,6 @@ packages:
   get-intrinsic@1.3.0:
     resolution: {integrity: sha512-9fSjSaos/fRIVIp+xSJlE6lfwhES7LNtKaCBIamHsjr2na1BiABJPo0mOjjz8GJDURarmCPGqaiVg5mfjb98CQ==}
     engines: {node: '>= 0.4'}
-
-  get-port@7.2.0:
-    resolution: {integrity: sha512-afP4W205ONCuMoPBqcR6PSXnzX35KTcJygfJfcp+QY+uwm3p20p1YczWXhlICIzGMCxYBQcySEcOgsJcrkyobg==}
-    engines: {node: '>=16'}
 
   get-proto@1.0.1:
     resolution: {integrity: sha512-sTSfBjoXBp89JvIKIefqw7U2CCebsc74kiY6awiGogKtoSGbgjYE/G/+l9sF3MWFPNc9IcoOC4ODfKHfxFmp0g==}
@@ -4941,8 +4933,8 @@ packages:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
-  tar@8.1.12:
-    resolution: {integrity: sha512-4XjYPYgLAbjmPxcXv/3CNUO3aNJ17yVhYGbGLlI7ZUnT9BU8Jy24Vs1+6IhLzx3DGPdTom1SNkuvvXblX4CH2w==}
+  tar@8.2.2:
+    resolution: {integrity: sha512-SD0n5qq4mQyn/g6I2TpxzUPzMiCquZOH2E6dRmJ/E9PfV6XFz9Al2lKnGjFIBEVG69k8xnkBCmw+RmD1y7M90w==}
     engines: {node: '>=22'}
 
   temp-file@3.4.0:
@@ -6024,7 +6016,7 @@ snapshots:
   '@fastify/ajv-compiler@4.0.9':
     dependencies:
       ajv: 8.20.0
-      ajv-formats: 3.0.1
+      ajv-formats: 3.0.1(ajv@8.20.0)
       fast-uri: 4.2.4
 
   '@fastify/cors@11.4.3':
@@ -6872,15 +6864,16 @@ snapshots:
       '@types/react': 19.3.4
       '@types/react-dom': 19.3.0(@types/react@19.3.4)
 
-  '@trpc/client@11.37.2(@trpc/server@11.37.2(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)':
+  '@trpc/client@11.37.2(@trpc/server@11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3))(typescript@6.0.3)':
     dependencies:
-      '@trpc/server': 11.37.2(fastify@5.12.10)(typescript@6.0.3)
+      '@trpc/server': 11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3)
       typescript: 6.0.3
 
-  '@trpc/server@11.37.2(fastify@5.12.10)(typescript@6.0.3)':
+  '@trpc/server@11.37.2(@types/ws@8.18.2)(fastify@5.12.10)(typescript@6.0.3)':
     dependencies:
       typescript: 6.0.3
     optionalDependencies:
+      '@types/ws': 8.18.2
       fastify: 5.12.10
 
   '@tybys/wasm-util@0.10.5':
@@ -7123,10 +7116,6 @@ snapshots:
 
   '@types/ms@2.1.0': {}
 
-  '@types/node-cron@4.6.0':
-    dependencies:
-      node-cron: 4.6.1
-
   '@types/node@24.19.4':
     dependencies:
       undici-types: 7.24.6
@@ -7173,6 +7162,10 @@ snapshots:
   '@types/unist@3.0.3': {}
 
   '@types/web-bluetooth@0.0.21': {}
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.12
 
   '@ungap/structured-clone@1.4.1': {}
 
@@ -7436,8 +7429,8 @@ snapshots:
 
   agent-base@7.1.4: {}
 
-  ajv-formats@3.0.1:
-    dependencies:
+  ajv-formats@3.0.1(ajv@8.20.0):
+    optionalDependencies:
       ajv: 8.20.0
 
   ajv@8.20.0:
@@ -7512,7 +7505,7 @@ snapshots:
       proper-lockfile: 4.1.2
       resedit: 1.7.2
       semver: 7.7.4
-      tar: 8.1.12
+      tar: 8.2.2
       temp-file: 3.4.0
       tiny-async-pool: 1.3.0
       unzipper: 0.12.5
@@ -8339,7 +8332,7 @@ snapshots:
     dependencies:
       '@fastify/merge-json-schemas': 0.2.2
       ajv: 8.20.0
-      ajv-formats: 3.0.1
+      ajv-formats: 3.0.1(ajv@8.20.0)
       fast-uri: 4.2.4
       json-schema-ref-resolver: 3.0.1
       rfdc: 1.4.1
@@ -8511,8 +8504,6 @@ snapshots:
       has-symbols: 1.1.0
       hasown: 2.0.4
       math-intrinsics: 1.1.0
-
-  get-port@7.2.0: {}
 
   get-proto@1.0.1:
     dependencies:
@@ -9897,7 +9888,7 @@ snapshots:
       minizlib: 3.1.0
       yallist: 5.0.0
 
-  tar@8.1.12: {}
+  tar@8.2.2: {}
 
   temp-file@3.4.0:
     dependencies:

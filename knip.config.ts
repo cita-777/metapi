@@ -1,5 +1,4 @@
 import type { KnipConfig } from 'knip';
-import { extractVueScripts } from './scripts/dev/vueScriptExtractor.js';
 
 export default {
   project: [
@@ -9,10 +8,6 @@ export default {
     '*.config.ts',
   ],
   paths: { '@/*': ['./src/web/v2g/src/*'] },
-  // Vue 由 VitePress 间接安装，Knip 不会自动启用 Vue 插件。主题组件均使用内联 script。
-  compilers: {
-    vue: extractVueScripts,
-  },
   // 与同名 .mjs 配对，TypeScript 解析导入时隐式使用这些声明文件。
   ignoreFiles: ['scripts/runtime/{database-state,runtime-state,runtime-state-async,update-contract}.d.mts'],
   // verifyMacArchitecture 调用的 macOS 系统工具，无需 npm 安装。

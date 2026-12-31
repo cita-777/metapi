@@ -7,7 +7,7 @@ import { asTrimmedString, isNonNullObject } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { hasExplicitInclude, normalizeIncludeEntries } from '../../transformers/canonical/reasoning.js';
 import { isDeepStrictEqual, TextDecoder } from 'node:util';
-import { errorMessage } from '../../shared/errors.js';
+import { handleConversationFailure, type ConversationFailure } from './conversationFailure.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../../config.js';
 import { reportProxyAllFailed } from '../../services/alertService.js';
@@ -78,10 +78,8 @@ import {
   acquireSurfaceChannelLease,
   bindSurfaceStickyChannel,
   buildSurfaceConcurrencyBusyMessage,
-  finalizeRetryAsExecutionFailure,
   finalizeRetryAsUpstreamFailure,
   getExpectedChatChoices,
-  getSurfaceRequestFailure,
   handleSurfaceStreamReadError,
   buildSurfaceStickySessionKey,
   clearSurfaceStickyChannel,
@@ -311,7 +309,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
     const excludeChannelIds: number[] = [];
     let retryCount = 0;
     // 换通道重试耗尽且无剩余可用通道时，保留最近一次真实上游失败，避免退化成通用的无通道 503。
-    let lastRetryFailure: { status: number; payload: unknown; upstreamPath?: string | null; reason?: string } | null = null;
+    let lastRetryFailure: ConversationFailure | null = null;
 
     while (retryCount <= maxRetries) {
       const stickyPreferredChannelId = retryCount === 0 && forcedChannelId === null
@@ -1347,116 +1345,25 @@ export async function handleOpenAiResponsesSurfaceRequest(
 	          selected,
 	        });
 	        return original ? sendOriginalJson(reply, upstream, original, rawText) : reply.send(downstreamData);
-	      } catch (err: any) {
-          if (err instanceof PreviousResponseNotFoundError) return rejectContinuation(err);
-          if (err instanceof SiteApiEndpointRequestError && err.cause instanceof ProxyInputFileResolutionError) {
-            return rejectInputFile(err.cause);
-          }
-	        clearSurfaceStickyChannel({
-	          stickySessionKey,
-	          selected,
-	        });
-          const endpointFailureStatus = typeof err?.status === 'number' ? err.status : null;
-          if (err?.siteConcurrencyTimeout === true) {
-            const failure = getSurfaceRequestFailure(err);
-            await failureToolkit.log({
-              selected,
-              modelRequested: requestedModel,
-              status: 'failed',
-              httpStatus: failure.status,
-              isStream,
-              latencyMs: Date.now() - startTime,
-              errorMessage: failure.message,
-              retryCount,
-            });
-            // 繁忙只说明没排上队，不盖掉之前通道返回的真实错误。
-            lastRetryFailure ??= {
-              status: failure.status,
-              payload: { error: { message: failure.message, type: 'server_error' as const } },
-              reason: failure.message,
-            };
-            if (canRetryChannelSelection(retryCount, forcedChannelId)) {
-              retryCount += 1;
-              continue;
-            }
-            await finalizeDebugFailure(
-              lastRetryFailure.status,
-              lastRetryFailure.payload,
-              lastRetryFailure.upstreamPath ?? null,
-            );
-            return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
-          }
-          const isSiteApiEndpointFailure = (
-            err instanceof SiteApiEndpointRequestError
-            || err?.name === 'SiteApiEndpointRequestError'
-            || err?.siteApiEndpointUpstreamFailure === true
-            || (endpointFailureStatus !== null && endpointFailureStatus >= 500)
-          );
-          if (isSiteApiEndpointFailure) {
-            const message = errorMessage(err, 'unknown error');
-            const failureOutcome = await failureToolkit.handleUpstreamFailure({
-              selected,
-              request,
-              requestStartedAtMs: startTime,
-              aggregateFailure: err instanceof SurfaceEndpointError ? err.aggregateFailure : undefined,
-              requestedModel,
-              modelName,
-              status: endpointFailureStatus || 502,
-              errText: message,
-              rawErrText: err?.rawErrText || message,
-              attemptTimedOut: getSurfaceRequestFailure(err).attemptTimedOut,
-              isStream,
-              latencyMs: Date.now() - startTime,
-              retryCount,
-            });
-            const terminalFailureOutcome = failureOutcome.action === 'retry'
-              ? (canRetryChannelSelection(retryCount, forcedChannelId)
-                ? null
-                : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message))
-              : failureOutcome;
-            if (!terminalFailureOutcome) {
-              lastRetryFailure = {
-                ...finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message),
-                ...(endpointFailureStatus ? {} : { reason: message }),
-              };
-              retryCount += 1;
-              continue;
-            }
-            await finalizeDebugFailure(
-              terminalFailureOutcome.status,
-              terminalFailureOutcome.payload,
-              null,
-            );
-            return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
-          }
-	        const message = errorMessage(err, 'network failure');
-	        const failureOutcome = await failureToolkit.handleExecutionError({
-	          selected,
-	          requestedModel,
-            modelName,
-            errorMessage: message,
-            isStream,
-            latencyMs: Date.now() - startTime,
-            retryCount,
-          });
-          const terminalFailureOutcome = failureOutcome.action === 'retry'
-            ? (canRetryChannelSelection(retryCount, forcedChannelId)
-              ? null
-              : finalizeRetryAsExecutionFailure(message))
-            : failureOutcome;
-          if (!terminalFailureOutcome) {
-            lastRetryFailure = { ...finalizeRetryAsExecutionFailure(message), reason: message };
-            retryCount += 1;
-            continue;
-	        }
-		        await finalizeDebugFailure(
-	            terminalFailureOutcome.status,
-	            terminalFailureOutcome.payload,
-	            null,
-	          );
-		        return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
-	      } finally {
-	        channelLease.release();
-	      }
+      } catch (error) {
+        if (error instanceof PreviousResponseNotFoundError) return rejectContinuation(error);
+        if (error instanceof SiteApiEndpointRequestError && error.cause instanceof ProxyInputFileResolutionError) {
+          return rejectInputFile(error.cause);
+        }
+        clearSurfaceStickyChannel({ stickySessionKey, selected });
+        const { retry, failure } = await handleConversationFailure({
+          error, request, selected, requestedModel, modelName, startTime, retryCount, forcedChannelId,
+          failureToolkit, isStream, previous: lastRetryFailure,
+        });
+        if (retry) {
+          lastRetryFailure = failure;
+          retryCount += 1;
+          continue;
+        }
+        await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
+        return reply.code(failure.status).send(failure.payload);
+      } finally {
+        channelLease.release();
+      }
 	    }
 }

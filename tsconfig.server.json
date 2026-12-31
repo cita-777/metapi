@@ -5,7 +5,7 @@
     "moduleResolution": "NodeNext",
     "outDir": "dist",
     "rootDir": "src",
-    "noImplicitAny": false
+    "noUnusedParameters": true
   },
   "include": ["src/server/**/*.ts"],
   "exclude": ["src/server/**/*.test.ts", "src/server/test-fixtures"]

@@ -204,8 +204,8 @@ export async function createManagedModelKey(input: CreateInput) {
         if (input.isDefault && input.enabled !== false) {
           await tx.update(schema.accountTokens).set({ isDefault: false }).where(eq(schema.accountTokens.accountId, owner.id)).run();
         }
-        const token = await insertAndGetById<typeof schema.accountTokens.$inferSelect>({
-          txDb: tx, table: schema.accountTokens, idColumn: schema.accountTokens.id,
+        const token = await insertAndGetById({
+          txDb: tx, table: schema.accountTokens,
           values: {
             accountId: owner.id, accountIdentityRevision: owner.identityRevision,
             token: created.key, name, enabled: input.enabled ?? true, isDefault: input.isDefault ?? false,

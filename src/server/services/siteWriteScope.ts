@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 import { hasOauthProvider } from './accountExtraConfig.js';
 
@@ -8,8 +9,11 @@ export const sharedOAuthSiteMessage = '站点还有订阅账号，无法从普�
 // SQLite 的顶层事务已串行。外部数据库先锁同一站点行，再检查或写入关联账号。
 export async function lockSiteForWrite(tx: typeof db, id: number) {
   const { sites } = schema;
-  const query = tx.select({ id: sites.id, platform: sites.platform, url: sites.url, status: sites.status }).from(sites).where(eq(sites.id, id));
-  return (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+  const query = tx.select({
+    id: sites.id, platform: sites.platform, url: sites.url, status: sites.status,
+    name: sites.name, useSystemProxy: sites.useSystemProxy,
+  }).from(sites).where(eq(sites.id, id));
+  return forUpdate(query).get();
 }
 
 export type SiteSnapshot = Pick<typeof schema.sites.$inferSelect, 'id' | 'platform' | 'url'>;
@@ -42,6 +46,6 @@ export async function siteHasOAuthAccounts(id: number, tx?: typeof db): Promise<
   const query = database.select({
     oauthProvider: schema.accounts.oauthProvider, extraConfig: schema.accounts.extraConfig,
   }).from(schema.accounts).where(eq(schema.accounts.siteId, id)).orderBy(schema.accounts.id);
-  const rows = await (lock ? query.for('update') : query).all();
+  const rows = await (lock ? forUpdate(query) : query).all();
   return rows.some(hasOauthProvider);
 }

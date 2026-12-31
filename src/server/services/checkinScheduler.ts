@@ -124,11 +124,8 @@ async function runIntervalCheckinPass(now = new Date()) {
 
   const dueAccountIds = selectDueIntervalCheckinAccountIds(
     rows
-      .filter((row: any) => row.accounts?.checkinEnabled === true && row.accounts?.status === 'active' && row.sites?.status !== 'disabled')
-      .map((row: any) => ({
-        id: row.accounts.id,
-        lastCheckinAt: row.accounts.lastCheckinAt,
-      })),
+      .filter(({ accounts, sites }) => accounts.checkinEnabled === true && accounts.status === 'active' && sites.status !== 'disabled')
+      .map(({ accounts }) => accounts),
     config.checkinIntervalHours,
     now,
   );

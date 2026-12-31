@@ -6,6 +6,7 @@ import { lockSiteForWrite, sharedOAuthSiteMessage, siteHasOAuthAccounts } from '
 import { exactTextMatch } from '../db/textComparison.js';
 import { and, asc, eq, exists, inArray, isNull, max, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import type { z } from 'zod';
 import type { adminAccountSchemas } from '../../shared/adminAccountSchemas.js';
@@ -243,9 +244,7 @@ export function restoreOauthProviderSite(id: number) {
 export async function setOauthProviderSiteStatus(id: number, status: SiteStatus): Promise<SiteResult<{ id: number; status: SiteStatus }>> {
   const result = await writeSite(async (tx) => {
     const sites = schema.sites;
-    const query = tx.select({ name: sites.name, platform: sites.platform, url: sites.url, status: sites.status })
-      .from(sites).where(eq(sites.id, id));
-    const site = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+    const site = await lockSiteForWrite(tx, id);
     if (!site) return siteError('not-found', '没有找到这个站点，请刷新页面');
     if (!findOauthProviderForSite(site)) return siteError('conflict', '该站点与 OAuth 提供方登记的地址或平台不匹配');
     if (site.status === status) return { success: true as const, changed: false, name: site.name };
@@ -282,14 +281,12 @@ export async function batchUpdateSiteConfigurations(ids: number[], action: SiteB
         if (!site) return { error: '站点不存在' };
         if (ordinaryOnly && await siteHasOAuthAccounts(id, tx)) return { error: sharedOAuthSiteMessage };
         if (action === 'delete') return { sourceIds: await deleteSiteRow(tx, id) };
-        const current = await tx.select({ name: schema.sites.name, useSystemProxy: schema.sites.useSystemProxy })
-          .from(schema.sites).where(eq(schema.sites.id, id)).get();
         const useSystemProxy = action === 'enableSystemProxy';
-        if (status ? site.status === status : current.useSystemProxy === useSystemProxy) return { unchanged: true };
+        if (status ? site.status === status : site.useSystemProxy === useSystemProxy) return { unchanged: true };
         await tx.update(schema.sites)
           .set({ ...(status ? { status } : { useSystemProxy }), updatedAt: new Date().toISOString() })
           .where(eq(schema.sites.id, id)).run();
-        return { name: current.name, accountsUnchanged: status && !await propagateSiteStatus(tx, id, status) };
+        return { name: site.name, accountsUnchanged: status && !await propagateSiteStatus(tx, id, status) };
       });
       if (outcome.error) {
         items.push({ id, write: 'failed', reason: outcome.error, sync: 'notRequired' });
@@ -438,7 +435,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       validateSiteUrls(platform, body.url ?? existing.url, endpoints);
       if (changesKeyRole) {
         const accounts = tx.select({ id: schema.accounts.id }).from(schema.accounts).where(eq(schema.accounts.siteId, id));
-        if (await (runtimeDbDialect === 'sqlite' ? accounts : accounts.for('update')).get()) return 'key-role';
+        if (await forUpdate(accounts).get()) return 'key-role';
       }
       // 表单回传规范平台时，仅在同址冲突仍然存在的情况下保留旧标识。
       if (updates.platform && existing.platform !== platform && currentPlatform === platform && url === existing.url

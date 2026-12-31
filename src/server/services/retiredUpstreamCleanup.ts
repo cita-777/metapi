@@ -1,6 +1,7 @@
 import { asc, eq } from 'drizzle-orm';
 import { isRetiredPlatform } from '../../shared/platformIdentity.js';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { db, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
 import { isRecord, parseRecordOrEmpty } from '../shared/values.js';
 import { normalizeSupportedModelsInput, normalizeAllowedRouteIdsInput } from './downstreamApiKeyService.js';
@@ -54,7 +55,7 @@ async function collectRoutes(tx: Tx, ids: RetirementIds) {
     routeId: channels.routeId, unitId: channels.oauthRouteUnitId,
   }).from(channels).all()) {
     channelAccounts.set(row.id, row.accountId);
-    if (ids.accounts.has(row.accountId) || ids.tokens.has(row.tokenId) || ids.units.has(row.unitId)) {
+    if (ids.accounts.has(row.accountId) || (row.tokenId !== null && ids.tokens.has(row.tokenId)) || (row.unitId !== null && ids.units.has(row.unitId))) {
       ids.channels.add(row.id);
       ids.affectedRoutes.add(row.routeId);
     } else {
@@ -107,7 +108,7 @@ async function pruneDownstreamPolicies(tx: Tx, ids: RetirementIds) {
     siteWeightMultipliers: keys.siteWeightMultipliers, excludedSiteIds: keys.excludedSiteIds,
     excludedCredentialRefs: keys.excludedCredentialRefs,
   }).from(keys).orderBy(asc(keys.id));
-  const rows = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  const rows = await forUpdate(query).all();
   for (const row of rows) {
     const patch: Partial<typeof keys.$inferInsert> = {};
     const allowed = normalizeAllowedRouteIdsInput(parseSettingValue(row.allowedRouteIds));

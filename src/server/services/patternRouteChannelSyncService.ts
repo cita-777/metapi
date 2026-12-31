@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { db, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import {
   isEligibleRouteToken, loadRouteChannelFilter, loadRouteModelFilter, loadRouteTokenAvailability,
 } from './routeCandidateEligibility.js';
@@ -174,7 +175,7 @@ async function savePersistedModelExclusions(
   await upsertSetting(
     MODEL_EXCLUSIONS_SETTING_KEY,
     [...exclusions].sort(),
-    database as typeof db,
+    database,
   );
 }
 
@@ -399,7 +400,7 @@ async function reconcileAutomaticChannels(
   const pending = await collectPatternCandidates(routeId, modelPattern, options, tx);
   const { routeChannels } = schema;
   const query = tx.select().from(routeChannels).where(eq(routeChannels.routeId, routeId)).orderBy(routeChannels.id);
-  const rows = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  const rows = await forUpdate(query).all();
   const existing: { key: string; channel: typeof routeChannels.$inferSelect }[] =
     rows.map((channel) => ({ key: buildChannelPairKey(channel, modelPattern), channel }));
 
@@ -474,7 +475,7 @@ export async function pruneIneligiblePatternChannelsInTransaction(tx: DbExecutor
   const query = tx.select(fields).from(routeChannels)
     .where(and(inArray(routeId, targets.map((target) => target.id)), automaticChannelCondition())).orderBy(id);
   type Copy = Pick<typeof routeChannels.$inferSelect, keyof typeof fields>;
-  const channels: Copy[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  const channels: Copy[] = await forUpdate(query).all();
   if (!channels.length) return;
   const byRoute = new Map<number, Copy[]>();
   for (const channel of channels) {
@@ -513,7 +514,7 @@ async function rebuildAutomaticRouteChannelsByModelPatternInternal(
     let pattern = modelPattern;
     if (pattern === undefined) {
       const query = tx.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, routeId));
-      const current: RouteModeModelPattern | undefined = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+      const current: RouteModeModelPattern | undefined = await forUpdate(query).get();
       if (!current || !isPatternGroupRoute(current)) return false;
       pattern = current.modelPattern;
     }

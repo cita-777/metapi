@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import type { AnySQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { db } from './index.js';
 
 type InsertRunResult = {
@@ -19,20 +20,21 @@ export function requireInsertedRowId(result: InsertRunResult, errorMessage: stri
   return insertedId;
 }
 
-export async function insertAndGetById<T>(input: {
+export type TableWithId = SQLiteTable & { id: AnySQLiteColumn<{ data: number; notNull: true }> };
+
+export async function insertAndGetById<T extends TableWithId>(input: {
   txDb?: typeof db;
-  table: any;
-  idColumn: any;
-  values: Record<string, unknown>;
+  table: T;
+  values: T['$inferInsert'];
   insertErrorMessage: string;
   loadErrorMessage?: string;
-}): Promise<T> {
+}): Promise<T['$inferSelect']> {
   const txDb = input.txDb ?? db;
   const inserted = await txDb.insert(input.table).values(input.values).run();
   const insertedId = requireInsertedRowId(inserted, input.insertErrorMessage);
-  const created = await txDb.select().from(input.table).where(eq(input.idColumn, insertedId)).get();
+  const created = await txDb.select().from(input.table).where(eq(input.table.id, insertedId)).get();
   if (!created) {
     throw new Error(input.loadErrorMessage ?? input.insertErrorMessage);
   }
-  return created as T;
+  return created;
 }

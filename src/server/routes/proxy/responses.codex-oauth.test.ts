@@ -1,6 +1,7 @@
+import { logValues, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { parseProxyLogMetadata } from '../../../shared/proxyLogMeta.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,23 +17,9 @@ const recordFailureMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) => ({
-  ...usage,
-  estimatedCostFromQuota: 0,
-  recoveredFromSelfLog: false,
-}));
 const refreshOauthAccessTokenSingleflightMock = vi.fn();
 const recordOauthQuotaHeadersSnapshotMock = vi.fn<(input: unknown) => Promise<void>>(async (_input) => undefined);
 const recordOauthQuotaResetHintMock = vi.fn<(input: unknown) => Promise<void>>(async (_input) => undefined);
-const insertedProxyLogs: Record<string, unknown>[] = [];
-const dbInsertMock = vi.fn((_arg?: any) => ({
-  values: (values: Record<string, unknown>) => {
-    insertedProxyLogs.push(values);
-    return {
-      run: () => undefined,
-    };
-  },
-}));
 
 const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful coding assistant.';
 
@@ -59,21 +46,10 @@ vi.mock('../../services/alertRules.js', () => ({
   isTokenExpiredError: ({ status }: { status?: number }) => status === 401,
 }));
 
-vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: async () => 0,
-  buildProxyBillingDetails: async () => null,
-  fetchModelPricingCatalog: async () => null,
-  getCachedModelEndpointTypes: () => undefined,
-}));
-
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
   shouldRetryProxyRequest: () => false,
   shouldAbortSameSiteEndpointFallback: () => false,
   RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
-}));
-
-vi.mock('../../services/proxyUsageFallbackService.js', () => ({
-  resolveProxyUsageWithSelfLogFallback: (arg: any) => resolveProxyUsageWithSelfLogFallbackMock(arg),
 }));
 
 vi.mock('../../services/oauth/refreshSingleflight.js', () => ({
@@ -87,7 +63,7 @@ vi.mock('../../services/oauth/quota.js', () => ({
 
 vi.mock('../../db/index.js', () => ({
   db: {
-    insert: (arg: any) => dbInsertMock(arg),
+    insert: () => ({ values: logValues }),
     select: () => ({
       from: () => ({
         where: () => ({
@@ -105,10 +81,6 @@ vi.mock('../../db/index.js', () => ({
       }),
     }),
   },
-  hasProxyLogBillingDetailsColumn: async () => false,
-  hasProxyLogClientColumns: async () => false,
-  hasProxyLogDownstreamApiKeyIdColumn: async () => false,
-  hasProxyLogStreamTimingColumns: async () => false,
   schema: {
     proxyLogs: {},
     siteApiEndpoints: {
@@ -190,12 +162,9 @@ describe('responses proxy codex oauth refresh', () => {
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
-    resolveProxyUsageWithSelfLogFallbackMock.mockClear();
     refreshOauthAccessTokenSingleflightMock.mockReset();
     recordOauthQuotaHeadersSnapshotMock.mockClear();
     recordOauthQuotaResetHintMock.mockClear();
-    dbInsertMock.mockClear();
-    insertedProxyLogs.length = 0;
 
     const extraConfig = JSON.stringify({
       credentialMode: 'session',
@@ -236,7 +205,7 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   const readProtocol = (index = -1) =>
-    parseProxyLogMetadata(String(insertedProxyLogs.at(index)?.errorMessage ?? '')).protocol;
+    parseProxyLogMetadata(String(logValues.mock.calls.at(index)?.[0].errorMessage ?? '')).protocol;
 
   it('keeps seven model sends in three endpoint results and accounts for usage once', async () => {
     selectChannelMock.mockReturnValue({
@@ -269,14 +238,14 @@ describe('responses proxy codex oauth refresh', () => {
       },
     });
     expect(res.statusCode).toBe(200);
-    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+    expect(fetchMock.mock.calls.map((_, index) => new URL(postedJson(index).url).pathname)).toEqual([
       ...Array(5).fill('/v1/responses'), '/v1/chat/completions', '/v1/messages',
     ]);
-    expect(insertedProxyLogs.map((log) => log.httpStatus)).toEqual([400, 404, 200]);
+    expect(logValues.mock.calls.map(([log]) => log.httpStatus)).toEqual([400, 404, 200]);
     expect(recordSuccessMock).toHaveBeenCalledTimes(1);
     expect(recordFailureMock).not.toHaveBeenCalled();
-    expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledTimes(1);
-    expect(insertedProxyLogs.at(-1)).toMatchObject({ totalTokens: 18, estimatedCost: 0 });
+    expect(resolveUsage).toHaveBeenCalledTimes(1);
+    expect(logValues.mock.calls.at(-1)?.[0]).toMatchObject({ totalTokens: 18, estimatedCost: 0 });
     expect(readProtocol(0)).toMatchObject({
       downstreamProtocol: 'responses', upstreamProtocol: 'responses', converted: false, dispatchCount: 5,
       retryReasons: expect.arrayContaining(['body']),
@@ -322,20 +291,20 @@ describe('responses proxy codex oauth refresh', () => {
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
+    const { url: firstUrl, headers: firstHeaders } = postedJson();
+    const { url: secondUrl, headers: secondHeaders } = postedJson(1);
     expect(firstUrl).toBe('https://chatgpt.com/backend-api/codex/responses');
     expect(secondUrl).toBe('https://chatgpt.com/backend-api/codex/responses');
-    expect(firstOptions.headers.Authorization).toBe('Bearer expired-access-token');
-    expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');
-    expect(secondOptions.headers.Originator || secondOptions.headers.originator).toBe('codex_cli_rs');
-    expect(secondOptions.headers['Chatgpt-Account-Id'] || secondOptions.headers['chatgpt-account-id']).toBe('chatgpt-account-123');
-    expect(secondOptions.headers.Version || secondOptions.headers.version).toBe('0.174.0');
-    expect(String(secondOptions.headers.Session_id || secondOptions.headers.session_id || '')).toMatch(/^[0-9a-f-]{36}$/i);
-    expect(secondOptions.headers.Conversation_id || secondOptions.headers.conversation_id).toBeUndefined();
-    expect(secondOptions.headers['User-Agent'] || secondOptions.headers['user-agent']).toBe('CodexClient/1.0');
-    expect(secondOptions.headers.Accept || secondOptions.headers.accept).toBe('text/event-stream');
-    expect(secondOptions.headers.Connection || secondOptions.headers.connection).toBe('Keep-Alive');
+    expect(firstHeaders.Authorization).toBe('Bearer expired-access-token');
+    expect(secondHeaders.Authorization).toBe('Bearer fresh-access-token');
+    expect(secondHeaders.Originator || secondHeaders.originator).toBe('codex_cli_rs');
+    expect(secondHeaders['Chatgpt-Account-Id'] || secondHeaders['chatgpt-account-id']).toBe('chatgpt-account-123');
+    expect(secondHeaders.Version || secondHeaders.version).toBe('0.174.0');
+    expect(String(secondHeaders.Session_id || secondHeaders.session_id || '')).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(secondHeaders.Conversation_id || secondHeaders.conversation_id).toBeUndefined();
+    expect(secondHeaders['User-Agent'] || secondHeaders['user-agent']).toBe('CodexClient/1.0');
+    expect(secondHeaders.Accept || secondHeaders.accept).toBe('text/event-stream');
+    expect(secondHeaders.Connection || secondHeaders.connection).toBe('Keep-Alive');
     expect(readProtocol()).toMatchObject({ dispatchCount: 2, retryReasons: ['oauth_refresh'] });
     expect(response.json()?.output_text).toContain('ok after codex token refresh');
   });
@@ -375,8 +344,8 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.statusCode).toBe(200);
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');
+    const { headers: secondHeaders } = postedJson(1);
+    expect(secondHeaders.Authorization).toBe('Bearer fresh-access-token');
     expect(response.json()?.output_text).toContain('ok after codex forbidden refresh');
   });
 
@@ -394,7 +363,7 @@ describe('responses proxy codex oauth refresh', () => {
       payload: { model: 'gpt-5.2-codex', input: 'hello' },
     });
     expect(response.statusCode).toBe(200);
-    const headers = new Headers(fetchMock.mock.calls[0][1]?.headers);
+    const headers = new Headers(postedJson().headers);
     expect(headers.get('originator')).toBe('codex_cli_rs');
     expect(headers.get('session_id')).toMatch(/^[0-9a-f-]{36}$/i);
     expect(headers.has('conversation_id')).toBe(false);
@@ -428,8 +397,8 @@ describe('responses proxy codex oauth refresh', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    expect(options.headers.Originator || options.headers.originator).toBe('codex_chatgpt_desktop');
+    const { headers } = postedJson();
+    expect(headers.Originator || headers.originator).toBe('codex_chatgpt_desktop');
   });
 
   it('canonicalizes official codex originator aliases before proxying upstream', async () => {
@@ -459,8 +428,8 @@ describe('responses proxy codex oauth refresh', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    expect(options.headers.Originator || options.headers.originator).toBe('codex_chatgpt_desktop');
+    const { headers } = postedJson();
+    expect(headers.Originator || headers.originator).toBe('codex_chatgpt_desktop');
   });
 
   it('does not refresh codex oauth token on non-auth 403 responses', async () => {
@@ -544,12 +513,12 @@ describe('responses proxy codex oauth refresh', () => {
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(33, undefined);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
+    const { url: firstUrl, headers: firstHeaders } = postedJson();
+    const { url: secondUrl, headers: secondHeaders } = postedJson(1);
     expect(firstUrl).toBe('https://gateway.example.com/v1/responses');
     expect(secondUrl).toBe('https://gateway.example.com/v1/responses');
-    expect(firstOptions.headers.Authorization).toBe('Bearer expired-access-token');
-    expect(secondOptions.headers.Authorization).toBe('Bearer fresh-access-token');
+    expect(firstHeaders.Authorization).toBe('Bearer expired-access-token');
+    expect(secondHeaders.Authorization).toBe('Bearer fresh-access-token');
     expect(response.json()?.output_text).toBe('ok after refresh');
   });
 
@@ -578,8 +547,7 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.instructions).toBe(CODEX_DEFAULT_INSTRUCTIONS);
     expect(forwardedBody.prompt_cache_key).toBeUndefined();
     expect(forwardedBody.stream).toBe(true);
@@ -627,8 +595,7 @@ describe('responses proxy codex oauth refresh', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.instructions).toBe('be precise\n\nkeep edits narrow');
     expect(forwardedBody.input).toEqual([
       {
@@ -665,10 +632,9 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
-    expect(String(options.headers.Session_id || options.headers.session_id || '')).toMatch(/^[0-9a-f-]{36}$/i);
-    expect(options.headers.Conversation_id || options.headers.conversation_id).toBeUndefined();
+    const { body: forwardedBody, headers } = postedJson();
+    expect(String(headers.Session_id || headers.session_id || '')).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(headers.Conversation_id || headers.conversation_id).toBeUndefined();
     expect(forwardedBody.prompt_cache_key).toBe('codex-cache-123');
   });
 
@@ -735,10 +701,9 @@ describe('responses proxy codex oauth refresh', () => {
     expect(secondResponse.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const secondBody = JSON.parse(secondOptions.body);
+    const secondBody = postedJson(1).body;
     expect(secondBody.previous_response_id).toBe('resp_codex_prev_1');
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).store).toBe(false);
+    expect(postedJson().body.store).toBe(false);
     expect(secondBody.store).toBe(false);
     expect(secondBody.input).toEqual([
       {
@@ -853,8 +818,7 @@ describe('responses proxy codex oauth refresh', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.service_tier).toBeUndefined();
   });
 
@@ -942,11 +906,10 @@ describe('responses proxy codex oauth refresh', () => {
     expect(secondResponse.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    const [, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const secondBody = JSON.parse(secondOptions.body);
-    expect(firstOptions.headers.Session_id || firstOptions.headers.session_id).toBe('conversation-http-prev-1');
-    expect(secondOptions.headers.Session_id || secondOptions.headers.session_id).toBe('conversation-http-prev-1');
+    const { headers: firstHeaders } = postedJson();
+    const { body: secondBody, headers: secondHeaders } = postedJson(1);
+    expect(firstHeaders.Session_id || firstHeaders.session_id).toBe('conversation-http-prev-1');
+    expect(secondHeaders.Session_id || secondHeaders.session_id).toBe('conversation-http-prev-1');
     expect(secondBody.previous_response_id).toBe('resp_codex_prev_conv_1');
   });
 
@@ -1063,11 +1026,10 @@ describe('responses proxy codex oauth refresh', () => {
     expect(selectChannelMock).toHaveBeenCalledTimes(2);
     expect(selectPreferredChannelMock).toHaveBeenCalledTimes(2);
 
-    const [, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const secondBody = JSON.parse(secondOptions.body);
-    expect(firstOptions.headers['Chatgpt-Account-Id'] || firstOptions.headers['chatgpt-account-id']).toBe('chatgpt-account-123');
-    expect(secondOptions.headers['Chatgpt-Account-Id'] || secondOptions.headers['chatgpt-account-id']).toBe('chatgpt-account-456');
+    const { headers: firstHeaders } = postedJson();
+    const { body: secondBody, headers: secondHeaders } = postedJson(1);
+    expect(firstHeaders['Chatgpt-Account-Id'] || firstHeaders['chatgpt-account-id']).toBe('chatgpt-account-123');
+    expect(secondHeaders['Chatgpt-Account-Id'] || secondHeaders['chatgpt-account-id']).toBe('chatgpt-account-456');
     expect(secondBody.previous_response_id).toBe('resp_codex_prev_drift_1');
     expect(secondBody.input).toEqual([
       {
@@ -1162,14 +1124,14 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    expect(options.headers.Version || options.headers.version).toBe('0.202.0');
-    expect(options.headers.Session_id || options.headers.session_id).toBe('session-from-client');
-    expect(options.headers['User-Agent'] || options.headers['user-agent']).toBe('OpenClaw/1.0');
-    expect(options.headers['openai-beta']).toBeUndefined();
-    expect(options.headers['x-openai-client-user-agent']).toBeUndefined();
-    expect(options.headers.origin).toBeUndefined();
-    expect(options.headers.referer).toBeUndefined();
+    const { headers } = postedJson();
+    expect(headers.Version || headers.version).toBe('0.202.0');
+    expect(headers.Session_id || headers.session_id).toBe('session-from-client');
+    expect(headers['User-Agent'] || headers['user-agent']).toBe('OpenClaw/1.0');
+    expect(headers['openai-beta']).toBeUndefined();
+    expect(headers['x-openai-client-user-agent']).toBeUndefined();
+    expect(headers.origin).toBeUndefined();
+    expect(headers.referer).toBeUndefined();
   });
 
   it('serializes concurrent codex HTTP responses requests that share the same session id', async () => {
@@ -1244,10 +1206,10 @@ describe('responses proxy codex oauth refresh', () => {
       output_text: 'second request finished',
     });
 
-    const [, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    expect(firstOptions.headers.Session_id || firstOptions.headers.session_id).toBe('session-http-serial-1');
-    expect(secondOptions.headers.Session_id || secondOptions.headers.session_id).toBe('session-http-serial-1');
+    const { headers: firstHeaders } = postedJson();
+    const { headers: secondHeaders } = postedJson(1);
+    expect(firstHeaders.Session_id || firstHeaders.session_id).toBe('session-http-serial-1');
+    expect(secondHeaders.Session_id || secondHeaders.session_id).toBe('session-http-serial-1');
   });
 
   it('does not gate codex responses requests without a downstream session id behind the session lease queue', async () => {
@@ -1374,8 +1336,7 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const [, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.stream).toBe(true);
     expect(forwardedBody.instructions).toBe(CODEX_DEFAULT_INSTRUCTIONS);
     expect(forwardedBody.store).toBe(false);
@@ -1517,10 +1478,8 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.statusCode).toBe(400);
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
 
-    const [, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const firstBody = JSON.parse(firstOptions.body);
-    const secondBody = JSON.parse(secondOptions.body);
+    const firstBody = postedJson().body;
+    const secondBody = postedJson(1).body;
 
     expect(firstBody.instructions).toBe(CODEX_DEFAULT_INSTRUCTIONS);
     expect(firstBody.store).toBe(false);
@@ -1556,11 +1515,11 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.body).not.toContain('response.completed');
     expect(recordSuccessMock).not.toHaveBeenCalled();
     expect(recordFailureMock).toHaveBeenCalledTimes(1);
-    expect(insertedProxyLogs.at(-1)).toMatchObject({
+    expect(logValues.mock.calls.at(-1)?.[0]).toMatchObject({
       status: 'failed',
       httpStatus: 200,
     });
-    expect(String(insertedProxyLogs.at(-1)?.errorMessage || '')).toContain('tool execution failed');
+    expect(String(logValues.mock.calls.at(-1)?.[0]?.errorMessage || '')).toContain('tool execution failed');
   });
 
   it('does not record success when a native responses stream closes before response.completed', async () => {
@@ -1589,11 +1548,11 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.body).not.toContain('event: response.completed');
     expect(recordSuccessMock).not.toHaveBeenCalled();
     expect(recordFailureMock).toHaveBeenCalledTimes(1);
-    expect(insertedProxyLogs.at(-1)).toMatchObject({
+    expect(logValues.mock.calls.at(-1)?.[0]).toMatchObject({
       status: 'failed',
       httpStatus: 200,
     });
-    expect(String(insertedProxyLogs.at(-1)?.errorMessage || '')).toContain('stream closed before response.completed');
+    expect(String(logValues.mock.calls.at(-1)?.[0]?.errorMessage || '')).toContain('stream closed before response.completed');
     expect(readProtocol()).toMatchObject({ streamEndReason: 'upstream_error', dispatchCount: 1 });
   });
 
@@ -1623,11 +1582,11 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.body).not.toContain('event: response.completed');
     expect(recordSuccessMock).not.toHaveBeenCalled();
     expect(recordFailureMock).toHaveBeenCalledTimes(1);
-    expect(insertedProxyLogs.at(-1)).toMatchObject({
+    expect(logValues.mock.calls.at(-1)?.[0]).toMatchObject({
       status: 'failed',
       httpStatus: 200,
     });
-    expect(String(insertedProxyLogs.at(-1)?.errorMessage || '')).toContain('empty content');
+    expect(String(logValues.mock.calls.at(-1)?.[0]?.errorMessage || '')).toContain('empty content');
   });
 
   it('does not record success when a native responses stream completes with prompt tokens only and no output', async () => {
@@ -1656,15 +1615,15 @@ describe('responses proxy codex oauth refresh', () => {
     expect(response.body).not.toContain('event: response.completed');
     expect(recordSuccessMock).not.toHaveBeenCalled();
     expect(recordFailureMock).toHaveBeenCalledTimes(1);
-    expect(insertedProxyLogs.at(-1)).toMatchObject({
+    expect(logValues.mock.calls.at(-1)?.[0]).toMatchObject({
       status: 'failed',
       httpStatus: 200,
     });
-    expect(String(insertedProxyLogs.at(-1)?.errorMessage || '')).toContain('empty content');
+    expect(String(logValues.mock.calls.at(-1)?.[0]?.errorMessage || '')).toContain('empty content');
   });
 
   it('does not retry or mark failure after converting a non-stream upstream payload into SSE when post-stream usage accounting fails', async () => {
-    resolveProxyUsageWithSelfLogFallbackMock.mockRejectedValueOnce(new Error('usage accounting failed'));
+    resolveUsage.mockRejectedValueOnce(new Error('usage accounting failed'));
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
       id: 'resp_nonstream_final',
       object: 'response',
@@ -1711,7 +1670,7 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('does not retry or mark failure after streaming SSE success when post-stream usage accounting fails', async () => {
-    resolveProxyUsageWithSelfLogFallbackMock.mockRejectedValueOnce(new Error('usage accounting failed'));
+    resolveUsage.mockRejectedValueOnce(new Error('usage accounting failed'));
     fetchMock.mockResolvedValue(createSseResponse([
       'event: response.created\n',
       'data: {"type":"response.created","response":{"id":"resp_codex_stream_ok","model":"gpt-5.4","created_at":1706000000,"status":"in_progress","output":[]}}\n\n',

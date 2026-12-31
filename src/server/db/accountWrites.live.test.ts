@@ -279,6 +279,19 @@ for (const [dialect, url] of [
     });
 
     if (dialect === 'mysql') {
+      it('设置首次写入与旧快照交错时按提交值更新同一行', async () => {
+        const { db, schema: { settings } } = database;
+        const { upsertSetting } = await import('./upsertSetting.js');
+        const key = randomUUID();
+        const read = (tx: typeof db) => tx.select().from(settings).where(eq(settings.key, key)).all();
+        await db.transaction(async tx => {
+          expect(await read(tx)).toEqual([]);
+          await upsertSetting(key, 'first');
+          await upsertSetting(key, 'second', tx);
+        });
+        expect(await read(db)).toEqual([{ key, value: JSON.stringify('second') }]);
+      });
+
       it('事务读过旧快照后，保留另一连接刚禁用的同名模型并继续禁用其余模型', async () => {
         const { db, schema: s } = database;
         const { disableProbedModels } = await import('../services/modelAvailabilityWrites.js');

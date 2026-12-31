@@ -187,7 +187,7 @@ export async function reassignAccountToken(tokenId: number, input: TokenReassign
         .where(and(
           eq(schema.accounts.id, owner.id),
           eq(schema.accounts.identityRevision, owner.identityRevision),
-          eq(schema.accounts.status, owner.status),
+          sql`${schema.accounts.status} = ${owner.status}`,
           exactTextMatch(schema.accounts.accessToken, owner.accessToken, runtimeDbDialect),
           exactTextMatch(schema.accounts.extraConfig, owner.extraConfig, runtimeDbDialect),
         )).run();

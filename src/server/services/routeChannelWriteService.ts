@@ -1,6 +1,7 @@
 import { and, eq, inArray, or } from 'drizzle-orm';
 import { batchIdSchema, distinctBatchItems } from '../../shared/batchWrite.js';
-import { runtimeDbDialect, schema } from '../db/index.js';
+import { schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
 import { isUsableAccountToken } from './accountTokenService.js';
@@ -27,7 +28,7 @@ async function lockChannels(tx: RouteTx, ids: number[], byRoute = false) {
   const { routeChannels } = schema;
   const query = tx.select().from(routeChannels)
     .where(inArray(byRoute ? routeChannels.routeId : routeChannels.id, ids.filter(fitsRouteLookup))).orderBy(routeChannels.id);
-  const channels: ChannelRow[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  const channels: ChannelRow[] = await forUpdate(query).all();
   return new Map(channels.map((row) => [row.id, row]));
 }
 
@@ -36,14 +37,14 @@ async function lockChannelOwners(tx: RouteTx, accountIds: number[], requestedTok
   const ids = [...new Set(accountIds.filter(fitsRouteLookup))];
   const query = tx.select({ id: accounts.id, identityRevision: accounts.identityRevision })
     .from(accounts).where(inArray(accounts.id, ids)).orderBy(accounts.id);
-  const rows: { id: number; identityRevision: number }[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  const rows: { id: number; identityRevision: number }[] = await forUpdate(query).all();
   const owners = new Map(rows.map((row) => [row.id, row]));
   const tokenIds = requestedTokenIds.filter((id): id is number => id != null && fitsRouteLookup(id));
   const tokenQuery = tx.select().from(accountTokens).where(and(
     inArray(accountTokens.accountId, ids),
     or(eq(accountTokens.isDefault, true), inArray(accountTokens.id, tokenIds)),
   )).orderBy(accountTokens.id);
-  const tokens: (typeof accountTokens.$inferSelect)[] = await (runtimeDbDialect === 'sqlite' ? tokenQuery : tokenQuery.for('update')).all();
+  const tokens: (typeof accountTokens.$inferSelect)[] = await forUpdate(tokenQuery).all();
   const usable = new Map<number, number>();
   const defaults = new Map<number, number>();
   for (const token of tokens) {

@@ -4,6 +4,7 @@ import { getProxyAuthContext } from '../../middleware/auth.js';
 import { hasProxyUsagePayload, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import {
+  SurfaceEndpointError,
   runWithSurfaceSiteConcurrency,
   createSurfaceDispatchRequest,
   createSurfaceFailureToolkit,
@@ -21,7 +22,6 @@ import {
 import { executeEndpointFlow } from '../orchestration/endpointFlow.js';
 import { runProxyBestEffort } from '../proxyAccounting.js';
 import { readRuntimeResponseText } from '../executors/types.js';
-import { SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from '../../services/downstreamPolicyTypes.js';
 import { recordManagedKeyCostUsage } from '../../services/downstreamApiKeyService.js';
 import { reportProxyAllFailed } from '../../services/alertService.js';
@@ -115,13 +115,7 @@ export async function handleRerankSurfaceRequest(
           }),
         });
         if (result.ok) return result;
-        const failure = new SiteApiEndpointRequestError(result.errText || 'unknown error', {
-          status: result.status || 502,
-          rawErrText: result.rawErrText || result.errText || 'unknown error',
-          attemptTimedOut: result.attemptTimedOut,
-        }) as SiteApiEndpointRequestError & { siteApiEndpointUpstreamFailure?: boolean };
-        failure.siteApiEndpointUpstreamFailure = true;
-        throw failure;
+        throw new SurfaceEndpointError(result);
       });
 
       const text = await readRuntimeResponseText(endpointResult.upstream);
@@ -183,7 +177,7 @@ export async function handleRerankSurfaceRequest(
         modelName: upstreamModel,
         status: failure.status,
         errText: failure.message,
-        rawErrText: (error as { rawErrText?: string | null })?.rawErrText || failure.message,
+        rawErrText: failure.upstream?.rawErrText || failure.message,
         attemptTimedOut: failure.attemptTimedOut,
         latencyMs: Date.now() - startTime,
         retryCount,

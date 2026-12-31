@@ -191,7 +191,7 @@ export function createOriginalStreamObserver(
       if (protocol === 'chat' && !interruptedTail) chatDone = true;
       return;
     }
-    const native = protocol === 'messages' && !interruptedTail ? consumeAnthropicSseEvent(event, messages, downstream, '') : null;
+    const native = protocol === 'messages' && !interruptedTail ? consumeAnthropicSseEvent(event, messages, downstream) : null;
     const payload = native ? native.parsedPayload : parseJsonSafe<unknown>(event.data);
     const terminal = classifyResponsesStreamEvent(event, payload);
     const failed = terminal.isFailureEvent || (isRecord(payload) && !!payload.error);

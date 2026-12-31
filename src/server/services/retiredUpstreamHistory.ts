@@ -1,4 +1,6 @@
-import { and, asc, eq, gt, inArray, max, min, ne, or, sql, type Column } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, max, min, ne, or, sql, type GetColumnData } from 'drizzle-orm';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
+import type { TableWithId } from '../db/insertHelpers.js';
 import { isRetiredPlatform } from '../../shared/platformIdentity.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
@@ -10,11 +12,12 @@ import { normalizeSiteApiEndpointBaseUrl } from './siteApiEndpointService.js';
 import { purgeRetiredProxyLogs } from './retiredUpstreamUsage.js';
 
 type Tx = typeof db;
+type HistoryRow<C extends Record<string, SQLiteColumn>> = { id: number } & { [K in keyof C]: GetColumnData<C[K]> };
 const BATCH = 500;
 
 export async function deleteRetiredRows(
   tx: Tx,
-  table: { id: Column },
+  table: TableWithId,
   ids: Set<number>,
 ): Promise<void> {
   const keys = [...ids];
@@ -24,18 +27,18 @@ export async function deleteRetiredRows(
 }
 
 // 一次性升级也必须能处理大日志库。按主键游标扫描归属列，不加载日志正文、调试内容或凭据。
-async function purgeHistory<T extends { id: number }>(
+async function purgeHistory<C extends Record<string, SQLiteColumn>>(
   tx: Tx,
-  table: { id: Column },
-  columns: Record<keyof T, Column>,
-  classify: (row: T) => boolean | { retired: boolean; detach: boolean },
+  table: TableWithId,
+  columns: C,
+  classify: (row: HistoryRow<C>) => boolean | { retired: boolean; detach: boolean },
   detach?: (ids: number[]) => Promise<void>,
 ): Promise<number> {
   let after = 0;
   let removed = 0;
   for (;;) {
-    const rows: T[] = await tx.select(columns).from(table)
-      .where(gt(table.id, after)).orderBy(asc(table.id)).limit(BATCH).all();
+    const rows = await tx.select<Record<string, SQLiteColumn>>({ id: table.id, ...columns }).from(table)
+      .where(gt(table.id, after)).orderBy(asc(table.id)).limit(BATCH).all() as HistoryRow<C>[];
     const matches = new Set<number>();
     const detached: number[] = [];
     for (const row of rows) {
@@ -97,7 +100,9 @@ async function purgeRetiredVideos(tx: Tx, { ids, changes, channelAccounts }: His
           exactTextMatch(videos.tokenValue, accountTokens.token, runtimeDbDialect)))
         .where(and(inArray(videos.id, candidates.map((row) => row.id)), ne(videos.tokenValue, '')))
         .groupBy(videos.id).all();
-      for (const { id, first, last } of matched) byTask.set(id, new Set([first, last]));
+      for (const { id, first, last } of matched) {
+        if (first !== null && last !== null) byTask.set(id, new Set([first, last]));
+      }
       const discard = new Set<number>();
       const detach: number[] = [];
       const uncertain: number[] = [];
@@ -136,9 +141,9 @@ export async function purgeRetiredHistory(tx: Tx, owners: HistoryOwners): Promis
   const { ids, changes } = owners;
   const { checkinLogs, proxyDebugTraces, insightDayUsage, events } = schema;
   let removed = await purgeRetiredProxyLogs(tx, owners);
-  removed += await purgeHistory<Pick<typeof checkinLogs.$inferSelect, 'id' | 'identitySnapshot' | 'accountId' | 'createdAt'>>(
+  removed += await purgeHistory(
     tx, checkinLogs, {
-      id: checkinLogs.id, identitySnapshot: checkinLogs.identitySnapshot,
+      identitySnapshot: checkinLogs.identitySnapshot,
       accountId: checkinLogs.accountId, createdAt: checkinLogs.createdAt,
     },
     (row) => resolveHistoryOwner(owners, { ...row, snapshot: row.identitySnapshot }),
@@ -146,10 +151,9 @@ export async function purgeRetiredHistory(tx: Tx, owners: HistoryOwners): Promis
       await tx.update(checkinLogs).set({ accountId: null }).where(inArray(checkinLogs.id, detached)).run();
     },
   );
-  removed += await purgeHistory<Pick<typeof proxyDebugTraces.$inferSelect,
-    'id' | 'createdAt' | 'selectedSiteId' | 'selectedSitePlatform' | 'selectedChannelId' | 'selectedAccountId' | 'stickyHitChannelId'>>(
+  removed += await purgeHistory(
     tx, proxyDebugTraces, {
-      id: proxyDebugTraces.id, createdAt: proxyDebugTraces.createdAt, selectedSiteId: proxyDebugTraces.selectedSiteId,
+      createdAt: proxyDebugTraces.createdAt, selectedSiteId: proxyDebugTraces.selectedSiteId,
       selectedSitePlatform: proxyDebugTraces.selectedSitePlatform,
       selectedAccountId: proxyDebugTraces.selectedAccountId, selectedChannelId: proxyDebugTraces.selectedChannelId,
       stickyHitChannelId: proxyDebugTraces.stickyHitChannelId,
@@ -164,9 +168,9 @@ export async function purgeRetiredHistory(tx: Tx, owners: HistoryOwners): Promis
     },
   );
   removed += await purgeRetiredVideos(tx, owners);
-  removed += await purgeHistory<Pick<typeof insightDayUsage.$inferSelect, 'id' | 'platformSnapshot' | 'siteIdSnapshot'>>(
+  removed += await purgeHistory(
     tx, insightDayUsage, {
-      id: insightDayUsage.id, platformSnapshot: insightDayUsage.platformSnapshot, siteIdSnapshot: insightDayUsage.siteIdSnapshot,
+      platformSnapshot: insightDayUsage.platformSnapshot, siteIdSnapshot: insightDayUsage.siteIdSnapshot,
     },
     (row) => row.platformSnapshot && row.platformSnapshot !== 'unknown'
       ? isRetiredPlatform(row.platformSnapshot) : ids.sites.has(row.siteIdSnapshot),
@@ -177,8 +181,8 @@ export async function purgeRetiredHistory(tx: Tx, owners: HistoryOwners): Promis
     ['channel', ids.channels], ['site_announcement', ids.announcements],
   ]);
   if (changes.size || [...eventOwners.values()].some((group) => group.size > 0)) {
-    removed += await purgeHistory<Pick<typeof events.$inferSelect, 'id' | 'createdAt' | 'relatedType' | 'relatedId'>>(
-      tx, events, { id: events.id, createdAt: events.createdAt, relatedType: events.relatedType, relatedId: events.relatedId },
+    removed += await purgeHistory(
+      tx, events, { createdAt: events.createdAt, relatedType: events.relatedType, relatedId: events.relatedId },
       (row) => {
         if (row.relatedType === 'account') return resolveHistoryOwner(owners, { accountId: row.relatedId, createdAt: row.createdAt });
         if (row.relatedType === 'channel') return resolveHistoryOwner(owners, { channelId: row.relatedId, createdAt: row.createdAt });

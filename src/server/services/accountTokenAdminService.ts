@@ -59,7 +59,7 @@ export function listAdminAccountTokens(input: unknown = {}) {
       const { token, ...metadata } = account_tokens;
       const hide = hideCredentialEchoes(token, accounts.accessToken, accounts.apiToken);
       return maskedAccountTokenSchema.parse({
-        ...metadata, tokenMasked: maskToken(token, sites.platform) || '***',
+        ...metadata, tokenMasked: maskToken(token) || '***',
         name: hide(metadata.name), tokenGroup: metadata.tokenGroup && hide(metadata.tokenGroup),
         source: metadata.source && hide(metadata.source),
         modelAllowlist: readAccountTokenModelAllowlist(metadata.modelAllowlist)?.map(hide) ?? null,
@@ -106,7 +106,7 @@ export async function readAccountTokenSecret(input: unknown, access: SecretReadA
     const { accounts, account_tokens: token, sites } = await readToken(target.id);
     checkTarget(token, accounts, target);
     if (usesManagementKey(sites.platform)) throw new KeyAdminError('unsupported');
-    return normalizeTokenForDisplay(token.token, sites.platform);
+    return normalizeTokenForDisplay(token.token);
   });
 }
 

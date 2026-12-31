@@ -103,32 +103,32 @@ export function useProxyConformance() {
     const { insertAndGetById } = await import('../db/insertHelpers.js');
     // 走跨方言的插入辅助函数，与服务端代码遵守同一条 drift 规则。
     type Table = 'downstreamApiKeys' | 'tokenRoutes' | 'sites' | 'accounts' | 'routeChannels';
-    const insert = <T extends { id: number }>(table: Table, values: Record<string, unknown>) => (
-      insertAndGetById<T>({
-        table: schema[table], idColumn: schema[table].id, values, insertErrorMessage: `无法创建测试数据：${table}`,
+    const insert = <T extends Table>(table: T, values: (typeof schema)[T]['$inferInsert']) => (
+      insertAndGetById({
+        table: schema[table], values, insertErrorMessage: `无法创建测试数据：${table}`,
       })
     );
     await db.delete(schema.tokenRoutes).run();
     await db.delete(schema.sites).run();
     const fixtureId = 'matrix-' + ++serial;
     const model = requestedModel ?? fixtureId;
-    const key = await insert<{ id: number; key: string }>('downstreamApiKeys', {
+    const key = await insert('downstreamApiKeys', {
       key: 'fixture-' + fixtureId, name: model, supportedModels: JSON.stringify([model]),
     });
-    const route = await insert<{ id: number }>('tokenRoutes', { modelPattern: model, displayName: model });
+    const route = await insert('tokenRoutes', { modelPattern: model, displayName: model });
     const channelIds: number[] = [];
     for (const [priority, channel] of channels.entries()) {
       const { url, sourceModel, managementOnly, platform: sitePlatform = platform, preserveOriginalContent } = channel;
-      const site = await insert<{ id: number }>('sites', {
+      const site = await insert('sites', {
         name: model + '-' + priority, url, platform: sitePlatform, preserveOriginalContent,
       });
-      const account = await insert<{ id: number }>('accounts', {
+      const account = await insert('accounts', {
         siteId: site.id,
         accessToken: managementOnly ? 'fake-management' : sitePlatform === 'openrouter' ? '' : 'fake',
         apiToken: managementOnly ? null : 'fake',
         extraConfig: JSON.stringify({ credentialMode: managementOnly ? 'session' : 'apikey' }),
       });
-      channelIds.push((await insert<{ id: number }>('routeChannels', {
+      channelIds.push((await insert('routeChannels', {
         accountId: account.id, routeId: route.id, sourceModel, priority,
       })).id);
     }

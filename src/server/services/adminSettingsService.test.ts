@@ -246,7 +246,7 @@ it.each(['switch', 'migration', 'seed'])('恢复出厂在 %s 失败时保留同�
   const fail = () => { throw new Error('fixture failure'); };
   const switchRuntimeDatabase = vi.fn(database.switchRuntimeDatabase);
   if (phase === 'switch') switchRuntimeDatabase.mockImplementationOnce(fail);
-  if (phase === 'migration') vi.spyOn(await import('../db/migrate.js'), 'runSqliteMigrations').mockImplementationOnce(fail);
+  if (phase === 'migration') vi.spyOn(await import('../db/sqliteMigrations.js'), 'runSqliteMigrations').mockImplementationOnce(fail);
   const ensureDefaultSitesSeeded = vi.fn(async () => fail());
   await expect(performFactoryReset({ switchRuntimeDatabase, ensureDefaultSitesSeeded })).rejects.toThrow('fixture failure');
   expect(switchRuntimeDatabase).toHaveBeenCalledTimes(1);

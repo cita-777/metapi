@@ -668,6 +668,7 @@ async function commitCheckinResult(account: CheckinAccountRecord, site: CheckinS
     if (outcome.updateLegacyAccount) {
       // 重登和健康写入都可能更新配置，合并时使用事务中的最新值。
       const latest = await tx.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      if (!latest) throw new AccountUpdateConflictError('账号不存在');
       if (!getPlatformUserIdFromExtraConfig(latest.extraConfig)) {
         const platformUserId = guessPlatformUserIdFromUsername(account.username);
         if (platformUserId) updates.extraConfig = mergeAccountExtraConfig(latest.extraConfig, { platformUserId });
@@ -892,6 +893,16 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
   return withCheckinClaims(targets, members => runCheckinBatch(members, options?.scheduleMode));
 }
 
+export function summarizeCheckinResults(rows: readonly { result: CheckinReceipt }[]) {
+  const summary = { total: rows.length, success: 0, skipped: 0, failed: 0 };
+  for (const { result } of rows) summary[result.status]++;
+  return summary;
+}
+
+export function checkinBatchMessage(summary: ReturnType<typeof summarizeCheckinResults>) {
+  return `签到批次完成：总计 ${summary.total}，成功 ${summary.success}，跳过 ${summary.skipped}，失败 ${summary.failed}`;
+}
+
 export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMode?: CheckinOptions['scheduleMode'], retryTargets?: CheckinRetryTarget[]) {
   const results: Array<{ accountId: number; username: string | null; site: string; result: Awaited<ReturnType<typeof checkinAccount>> }> = [];
   if (retryTargets) {
@@ -920,18 +931,16 @@ export async function runCheckinBatch(members: CheckinBatchMember[], scheduleMod
   }));
 
   if (results.length > 0) {
-    const success = results.filter(({ result }) => 'status' in result && result.status === 'success').length;
-    const skipped = results.filter(({ result }) => 'status' in result && result.status === 'skipped').length;
-    const failed = results.length - success - skipped;
+    const summary = summarizeCheckinResults(results);
     try {
-    await db.insert(schema.events).values({
-      type: 'checkin',
-      title: '签到汇总',
-      message: `签到批次完成：总计 ${results.length}，成功 ${success}，跳过 ${skipped}，失败 ${failed}`,
-      level: failed > 0 ? 'warning' : 'info',
-      relatedType: 'account',
-      createdAt: formatUtcSqlDateTime(new Date()),
-    }).run();
+      await db.insert(schema.events).values({
+        type: 'checkin',
+        title: '签到汇总',
+        message: checkinBatchMessage(summary),
+        level: summary.failed > 0 ? 'warning' : 'info',
+        relatedType: 'account',
+        createdAt: formatUtcSqlDateTime(new Date()),
+      }).run();
     } catch { console.warn('[checkin] summary event persistence failed'); }
   }
   return results;
