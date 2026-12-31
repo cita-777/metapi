@@ -4,7 +4,6 @@ import {
   buildConversationAcceptList,
   classifyConversationFileMimeType,
   detectConversationFileKind,
-  inferConversationFileMimeType,
   isSupportedConversationFileMimeType,
   resolveConversationFileMimeType,
 } from './conversationFileTypes.js';
@@ -35,12 +34,20 @@ describe('conversationFileTypes', () => {
   });
 
   it('falls back from generic mime types to filename-based inference consistently', () => {
-    expect(inferConversationFileMimeType('photo.avif')).toBe('image/avif');
+    expect(resolveConversationFileMimeType(undefined, 'photo.avif')).toBe('image/avif');
     expect(resolveConversationFileMimeType('application/octet-stream', 'paper.pdf')).toBe('application/pdf');
     expect(detectConversationFileKind({
       filename: 'paper.pdf',
       mimeType: 'application/octet-stream',
     })).toBe('document');
+  });
+
+  it('仅在类型缺失或通用时根据扩展名识别，选路的文档回退不扩大上传许可', () => {
+    expect(detectConversationFileKind({ filename: 'notes.MARKDOWN ', mimeType: 'binary/octet-stream' })).toBe('document');
+    expect(detectConversationFileKind({ filename: 'pdf' })).toBe('unknown');
+    expect(detectConversationFileKind({ filename: 'notes.pdf', mimeType: 'application/zip' })).toBe('unknown');
+    expect(isSupportedConversationFileMimeType('application/zip')).toBe(false);
+    expect(classifyConversationFileMimeType('application/zip')).toBe('document');
   });
 
   it('strips MIME parameters before matching support and kind rules', () => {

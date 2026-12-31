@@ -1,4 +1,4 @@
-import { asRecordOrEmpty, isRecord, parseJsonSafe } from '../../shared/values.js';
+import { asRecord, asRecordOrEmpty, asTrimmedString, isRecord, parseJsonSafe } from '../../shared/values.js';
 import { isNonNegativeNumber, parseFiniteNumber } from '../../shared/numbers.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
@@ -109,12 +109,11 @@ function checkinReadError(error: unknown): CheckinResult {
   return { success: false, message: timedOut ? CHECKIN_READ_TIMEOUT : '查询签到状态时网络异常，未提交签到' };
 }
 
-type AccessTokenProfile = {
-  success?: boolean;
-  code?: string;
-  message?: string;
-  data?: { id?: number; status?: number; quota?: number };
-};
+type UserProfile = { success: true; data: Record<string, unknown> };
+
+function isUserProfile(payload: unknown): payload is UserProfile {
+  return isRecord(payload) && payload.success === true && isRecord(payload.data);
+}
 
 const ACCESS_TOKEN_FAILURES: Record<string, string> = {
   ACCESS_TOKEN_EXPIRED: '访问令牌已过期，请在站点重新创建',
@@ -400,50 +399,40 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return jwtId ? [...new Set([jwtId, ...ids])] : ids;
   }
 
-  private parseGroupKeys(payload: any): string[] {
-    if (payload && typeof payload === 'object' && payload?.success === false) {
-      return [];
-    }
-
-    const source = payload?.data ?? payload;
-    if (Array.isArray(source)) {
-      return source
-        .map((item) => String(item || '').trim())
-        .filter(Boolean);
-    }
-
-    if (source && typeof source === 'object') {
-      return readNewApiGroupMapKeys(source);
-    }
-
-    return [];
+  private parseGroupKeys(payload: unknown): string[] {
+    const root = asRecord(payload);
+    if (root?.success === false) return [];
+    const source = root?.data ?? payload;
+    if (Array.isArray(source)) return source.map((item) => String(item || '').trim()).filter(Boolean);
+    return isRecord(source) ? readNewApiGroupMapKeys(source) : [];
   }
 
-  private parseUserInfo(data: any): UserInfo {
+  private parseUserInfo(data: Record<string, unknown>): UserInfo {
+    const displayName = typeof data.display_name === 'string' ? data.display_name : undefined;
     return {
-      username: data?.username || data?.display_name || '',
-      displayName: data?.display_name,
-      email: data?.email,
-      role: data?.role,
+      username: typeof data.username === 'string' && data.username ? data.username : displayName || '',
+      displayName,
+      email: typeof data.email === 'string' ? data.email : undefined,
+      role: typeof data.role === 'number' ? data.role : undefined,
     };
   }
 
-  private extractLoginAccessToken(payload: any): string | null {
-    const candidates: unknown[] = [
-      payload?.data,
-      payload?.token,
-      payload?.accessToken,
-      payload?.access_token,
-      payload?.data?.token,
-      payload?.data?.accessToken,
-      payload?.data?.access_token,
-    ];
-    for (const candidate of candidates) {
-      if (typeof candidate !== 'string') continue;
-      const token = candidate.trim();
-      if (token) return token;
+  // 登录回执里的 ID 比根据用户名推断的 ID 可靠，字符串只接受完整的十进制数字。
+  private extractLoginUserId(payload: unknown): number | undefined {
+    if (!isRecord(payload)) return undefined;
+    const data = asRecord(payload.data);
+    for (const candidate of [data?.id, asRecord(data?.user)?.id, asRecord(payload.user)?.id, payload.id]) {
+      const id = typeof candidate === 'string' && /^\d+$/.test(candidate.trim()) ? Number(candidate) : candidate;
+      if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return id;
     }
-    return null;
+    return undefined;
+  }
+
+  private extractLoginAccessToken(payload: unknown): string | null {
+    if (!isRecord(payload)) return null;
+    const data = asRecord(payload.data);
+    return [payload.data, payload.token, payload.accessToken, payload.access_token,
+      data?.token, data?.accessToken, data?.access_token].map(asTrimmedString).find(Boolean) ?? null;
   }
 
   private extractHtmlErrorSummary(payloadRaw: string): string | null {
@@ -470,16 +459,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
     if (err instanceof Error && isAliyunEsaBrowserChallenge(err.message)) {
       return NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE;
     }
-    const raw = typeof (err as { message?: unknown })?.message === 'string'
-      ? (err as { message: string }).message.trim()
-      : '';
+    const raw = asTrimmedString(asRecord(err)?.message);
     if (!raw) return null;
 
     const httpMatch = raw.match(/^(HTTP\s+\d+):\s*([\s\S]+)$/);
     if (!httpMatch) return raw;
 
     const [, prefix, payloadRaw] = httpMatch;
-    const payload = parseJsonSafe<any>(payloadRaw);
+    const payload = parseJsonSafe(payloadRaw);
     const bodyMessage = this.extractResponseMessage(payload);
     if (bodyMessage) return `${prefix}: ${bodyMessage}`;
     const htmlSummary = this.extractHtmlErrorSummary(payloadRaw);
@@ -574,14 +561,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
     platformUserId?: number,
     onFailureMessage?: (message: string) => void,
     signal?: AbortSignal,
-  ): Promise<any | null> {
+  ): Promise<UserProfile | null> {
     for (const cookie of this.buildCookieCandidates(token)) {
       signal?.throwIfAborted();
       try {
         const headers: Record<string, string> = { Cookie: cookie };
         this.appendUserIdCompatibilityHeaders(headers, platformUserId);
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers, signal });
-        if (res?.success === true && isRecord(res.data)) return res;
+        const res = await this.fetchJsonRaw(`${baseUrl}/api/user/self`, { headers, signal });
+        if (isUserProfile(res)) return res;
         const message = newApiResponseMessage(res);
         if (message) onFailureMessage?.(message);
       } catch {}
@@ -598,8 +585,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
         try {
           const headers: Record<string, string> = { Cookie: cookie };
           this.appendUserIdCompatibilityHeaders(headers, id);
-          const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, { headers, signal });
-          if (res?.success === true && isRecord(res.data)) return this.extractLoginUserId(res) ?? id;
+          const res = await this.fetchJsonRaw(`${baseUrl}/api/user/self`, { headers, signal });
+          if (isUserProfile(res)) return this.extractLoginUserId(res) ?? id;
         } catch {}
       }
     }
@@ -703,53 +690,48 @@ export class NewApiAdapter extends BasePlatformAdapter {
     const jwtId = this.tryDecodeUserId(accessToken);
     if (jwtId) {
       try {
-        const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
+        const res = await this.fetchJsonRaw(`${baseUrl}/api/user/self`, {
           headers: this.authHeaders(accessToken, jwtId),
         });
-        if (res?.success === true && isRecord(res.data)) return this.extractLoginUserId(res) ?? jwtId;
+        if (isUserProfile(res)) return this.extractLoginUserId(res) ?? jwtId;
       } catch {}
     }
 
     try {
-      const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
+      const res = await this.fetchJsonRaw(`${baseUrl}/api/user/self`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      if (res?.success && res?.data?.id) return res.data.id;
+      if (isUserProfile(res)) {
+        const id = this.extractLoginUserId(res);
+        if (id) return id;
+      }
     } catch {}
 
-    const cookieRes = await this.fetchUserSelfByCookie(baseUrl, accessToken);
-    if (cookieRes?.success && cookieRes?.data?.id) return cookieRes.data.id;
+    const profile = await this.fetchUserSelfByCookie(baseUrl, accessToken);
+    return this.extractLoginUserId(profile) ?? this.probeUserIdByCookie(baseUrl, accessToken);
+  }
 
-    const cookieId = await this.probeUserIdByCookie(baseUrl, accessToken);
-    if (cookieId) return cookieId;
-
-    return null;
+  private async readCookieUser(
+    baseUrl: string, token: string, userId?: number, onFailure?: (message: string) => void,
+  ) {
+    const profile = await this.fetchUserSelfByCookie(baseUrl, token, userId, onFailure);
+    if (profile) return profile.data;
+    const alternate = await this.probeAlternateUserIdByCookie(baseUrl, token, userId);
+    if (!alternate) return null;
+    return (await this.fetchUserSelfByCookie(baseUrl, token, alternate, onFailure))?.data ?? null;
   }
 
   override async getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null> {
     try {
-      const directRes = await this.fetchJsonRaw<any>(`${baseUrl}/api/user/self`, {
+      const directRes = await this.fetchJsonRaw(`${baseUrl}/api/user/self`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      if (directRes?.success && directRes?.data) {
-        return this.parseUserInfo(directRes.data);
-      }
-    } catch {}
-
-    const cookieRes = await this.fetchUserSelfByCookie(baseUrl, accessToken, platformUserId);
-    if (cookieRes?.success && cookieRes?.data) {
-      return this.parseUserInfo(cookieRes.data);
+      if (isUserProfile(directRes)) return this.parseUserInfo(directRes.data);
+    } catch {
+      // 部分站点只接受 Cookie。
     }
-
-    const fallbackUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, platformUserId);
-    if (fallbackUserId) {
-      const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, accessToken, fallbackUserId);
-      if (cookieRetry?.success && cookieRetry?.data) {
-        return this.parseUserInfo(cookieRetry.data);
-      }
-    }
-
-    return null;
+    const user = await this.readCookieUser(baseUrl, accessToken, platformUserId);
+    return user ? this.parseUserInfo(user) : null;
   }
 
   override async login(
@@ -809,11 +791,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
         success: false,
         message: this.extractResponseMessage(res) || '登录未返回可用凭据，请改用站点级访问令牌',
       };
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof NewApiShieldBlockedError) return { success: false, message: 'shield challenge blocked login' };
       return {
         success: false,
-        message: this.formatRequestErrorMessage(err) || err?.message || '登录请求失败',
+        message: this.formatRequestErrorMessage(err) || '登录请求失败',
       };
     }
   }
@@ -821,7 +803,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
   private async buildVerifiedSession(
     baseUrl: string,
     token: string,
-    payload: any,
+    payload: UserProfile,
     userId: number | null,
     options?: TokenVerificationOptions,
   ): Promise<TokenVerifyResult> {
@@ -847,7 +829,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
   // 验证新凭据须接受新身份。只有使用已保存的绑定时才与本地 ID 比较。
   private async readAccessTokenProfile(baseUrl: string, token: string, expectedId?: number, signal?: AbortSignal) {
-    const { data: profile, status, cookieHeader } = await fetchJsonWithShieldCookieRetry<AccessTokenProfile>(
+    const { data: profile, status, cookieHeader } = await fetchJsonWithShieldCookieRetry<unknown>(
       stripTrailingSlashes(baseUrl) + '/api/user/self', {
         method: 'GET', redirect: 'error', headers: this.authHeaders(token),
         signal: signal ?? AbortSignal.timeout(NEW_API_ACCESS_TOKEN_TIMEOUT_MS),
@@ -861,16 +843,17 @@ export class NewApiAdapter extends BasePlatformAdapter {
       throw new Error('账号资料读取失败，请检查站点连接');
     });
     signal?.throwIfAborted();
-    const failure = newApiAccessTokenFailure(profile?.code);
+    const failure = newApiAccessTokenFailure(asRecord(profile)?.code);
     if (failure) throw new Error(failure);
-    if (status < 200 || status >= 300 || profile?.success !== true) {
+    if (status < 200 || status >= 300 || !isRecord(profile) || profile.success !== true) {
       if (isTokenExpiredError({ status, message: newApiResponseMessage(profile), inferStatusFromMessage: false })) {
         throw new Error(INVALID_ACCESS_TOKEN);
       }
       throw new Error('站点未返回有效的账号资料');
     }
+    if (!isUserProfile(profile)) throw new Error(NEW_API_INVALID_PROFILE);
     const user = profile.data;
-    if (!user?.id || !Number.isSafeInteger(user.id) || user.id <= 0
+    if (typeof user.id !== 'number' || !Number.isSafeInteger(user.id) || user.id <= 0
       || (user.status !== undefined && user.status !== 1)
       || (expectedId !== undefined && user.id !== expectedId)) throw new Error(NEW_API_INVALID_PROFILE);
     return { profile, user, userId: user.id, cookieHeader };
@@ -911,7 +894,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         headers: this.authHeaders(token, id), signal,
       }).catch(() => null);
       if (!isRecord(res)) break;
-      if (res.success === true && isRecord(res.data)) {
+      if (isUserProfile(res)) {
         return this.buildVerifiedSession(baseUrl, token, res, id ?? null, options);
       }
       retiredReason = newApiAccessTokenFailure(res.code);
@@ -1118,35 +1101,17 @@ export class NewApiAdapter extends BasePlatformAdapter {
     };
 
     try {
-      const res = await this.fetchPanelJson<any>(accessToken, `${baseUrl}/api/user/self`, {
+      const res = await this.fetchPanelJson(accessToken, `${baseUrl}/api/user/self`, {
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
       });
-      if (res?.success && res?.data) {
-        return this.readBalance(baseUrl, res.data);
-      }
+      if (isUserProfile(res)) return this.readBalance(baseUrl, res.data);
       rememberFailure(newApiResponseMessage(res));
     } catch (err) {
       rememberFailure(this.formatRequestErrorMessage(err));
     }
 
-    const cookieRes = await this.fetchUserSelfByCookie(
-      baseUrl,
-      accessToken,
-      resolvedUserId || undefined,
-      rememberFailure,
-    );
-    if (cookieRes?.success && cookieRes?.data) {
-      return this.readBalance(baseUrl, cookieRes.data);
-    }
-
-    const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, resolvedUserId);
-    if (cookieUserId) {
-      const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, accessToken, cookieUserId, rememberFailure);
-      if (cookieRetry?.success && cookieRetry?.data) {
-        return this.readBalance(baseUrl, cookieRetry.data);
-      }
-    }
-
+    const user = await this.readCookieUser(baseUrl, accessToken, resolvedUserId || undefined, rememberFailure);
+    if (user) return this.readBalance(baseUrl, user);
     throw new Error(failureMessage || '获取余额失败');
   }
 
@@ -1243,11 +1208,11 @@ export class NewApiAdapter extends BasePlatformAdapter {
   async getUserGroups(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string[]> {
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
     let terminalError: string | null = null;
-    const fetchGroups = async (fetchPayload: (url: string) => Promise<any>): Promise<string[]> => {
+    const fetchGroups = async (fetchPayload: (url: string) => Promise<unknown>): Promise<string[]> => {
       for (const endpoint of ['/api/user/self/groups', '/api/user_group_map']) {
         try {
           const payload = await fetchPayload(baseUrl + endpoint);
-          if (payload?.success === false) terminalError ??= resolveGroupFetchErrorMessage(payload);
+          if (isRecord(payload) && payload.success === false) terminalError ??= resolveGroupFetchErrorMessage(payload);
           const groups = this.parseGroupKeys(payload);
           if (groups.length > 0) return Array.from(new Set(groups));
         } catch {

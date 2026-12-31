@@ -1,5 +1,6 @@
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { errorMessage } from '../shared/errors.js';
+import { asRecord } from '../shared/values.js';
 import { fetch, type RequestInit } from 'undici';
 import { config } from '../config.js';
 import { withExplicitProxyRequestInit } from './siteProxy.js';
@@ -30,6 +31,8 @@ export type NotificationDispatchResult = {
   succeeded: number;
   failed: number;
   failedChannels: NotificationChannel[];
+  /** 已尝试但没有明确拒绝的失败渠道，不能据此自动重发。 */
+  unconfirmedChannels?: NotificationChannel[];
 };
 
 let cachedSmtpFingerprint = '';
@@ -140,23 +143,39 @@ function buildFeishuText(
 const SERVERCHAN_MAX_KEY_PATTERN = /^scx-([1-9][0-9]{0,19})-(.+)$/;
 const SERVERCHAN_SC3_KEY_PATTERN = /^sctp(\d+)t(.+)$/;
 
+// 只带可公开的状态和数字业务码，渠道返回的原文可能包含凭据。
+class NotificationReceiptError extends Error {
+  constructor(readonly outcome: 'rejected' | 'unconfirmed', message: string) {
+    super(message);
+  }
+}
+
+function checkHttpReceipt(response: { ok: boolean; status: number }, code?: number) {
+  if (response.ok) return;
+  const rejected = response.status >= 400 && response.status < 500 && response.status !== 408;
+  const message = code === undefined
+    ? `通知渠道响应 HTTP ${response.status}`
+    : `通知渠道响应 HTTP ${response.status}（业务码 ${code}）`;
+  throw new NotificationReceiptError(rejected ? 'rejected' : 'unconfirmed', message);
+}
+
 export function resolveServerChanUrl(rawKey: string): string {
   const sendKey = String(rawKey || '').trim();
   if (!sendKey) {
-    throw new Error('Server酱 SendKey 不能为空');
+    throw new NotificationReceiptError('rejected', 'Server酱 SendKey 不能为空');
   }
   const encodedKey = encodeURIComponent(sendKey);
   if (sendKey.startsWith('scx-')) {
     const match = SERVERCHAN_MAX_KEY_PATTERN.exec(sendKey);
     if (!match) {
-      throw new Error('Server酱 Max SendKey 格式无效，应为 scx-<uid>-<secret>');
+      throw new NotificationReceiptError('rejected', 'Server酱 Max SendKey 格式无效，应为 scx-<uid>-<secret>');
     }
     return `https://${match[1]}.max.ft07.com/${encodedKey}.send`;
   }
   if (sendKey.startsWith('sctp')) {
     const match = SERVERCHAN_SC3_KEY_PATTERN.exec(sendKey);
     if (!match) {
-      throw new Error('Server酱³ SendKey 格式无效，应为 sctp<uid>t<secret>');
+      throw new NotificationReceiptError('rejected', 'Server酱³ SendKey 格式无效，应为 sctp<uid>t<secret>');
     }
     return `https://${match[1]}.push.ft07.com/send/${encodedKey}.send`;
   }
@@ -192,7 +211,7 @@ export async function sendNotification(
         succeeded: 0,
         failed: 0,
         failedChannels: [],
-      channels: [],
+        channels: [],
       };
     }
     if (decision.mergedCount > 0) {
@@ -240,29 +259,15 @@ export async function sendNotification(
             headers: { 'Content-Type': 'application/json' },
             body,
           });
-          if (!response.ok) {
-            throw new Error(`Webhook 响应状态 ${response.status}`);
-          }
-          if (isWeComWebhook) {
-            let payload: { errcode?: number; errmsg?: string } | null = null;
-            try {
-              payload = await response.json() as { errcode?: number; errmsg?: string };
-            } catch {
-              throw new Error('企业微信 Webhook 返回了无效 JSON');
-            }
-            if (typeof payload?.errcode === 'number' && payload.errcode !== 0) {
-              throw new Error(`企业微信 Webhook 返回错误 ${payload.errcode}: ${payload.errmsg || '未知错误'}`);
-            }
-          }
-          if (isFeishuWebhook) {
-            let payload: { code?: number; msg?: string } | null = null;
-            try {
-              payload = await response.json() as { code?: number; msg?: string };
-            } catch {
-              throw new Error('飞书 Webhook 返回了无效 JSON');
-            }
-            if (typeof payload?.code === 'number' && payload.code !== 0) {
-              throw new Error(`飞书 Webhook 返回错误 ${payload.code}: ${payload.msg || '未知错误'}`);
+          checkHttpReceipt(response);
+          if (isWeComWebhook || isFeishuWebhook) {
+            const payload = asRecord(await response.json());
+            const code = isWeComWebhook ? payload?.errcode : payload?.code;
+            if (typeof code !== 'number') throw new NotificationReceiptError('unconfirmed', 'Webhook 回执缺少业务码');
+            if (code !== 0) {
+              throw new NotificationReceiptError('rejected',
+                isWeComWebhook ? `企业微信 返回错误 ${code}` : `飞书 返回错误 ${code}`,
+              );
             }
           }
         },
@@ -277,9 +282,7 @@ export async function sendNotification(
       channel: 'bark',
       run: async () => {
         const response = await fetch(url, { method: 'GET', ...notificationRequestOptions() });
-        if (!response.ok) {
-          throw new Error(`Bark 响应状态 ${response.status}`);
-        }
+        checkHttpReceipt(response);
       },
     });
   }
@@ -301,26 +304,11 @@ export async function sendNotification(
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: form.toString(),
           });
-          let payload: { code?: unknown } | null = null;
-          try {
-            payload = await response.json() as { code?: unknown };
-          } catch {
-            payload = null;
-          }
-          const businessCode = typeof payload?.code === 'number' ? payload.code : null;
-          if (!response.ok) {
-            throw new Error(
-              businessCode === null
-                ? `Server酱响应状态 ${response.status}`
-                : `Server酱响应状态 ${response.status}，业务码 ${businessCode}`,
-            );
-          }
-          if (businessCode === null) {
-            throw new Error('Server酱返回了无效响应');
-          }
-          if (businessCode !== 0) {
-            throw new Error(`Server酱推送失败，业务码 ${businessCode}`);
-          }
+          const payload = asRecord(await response.json().catch(() => null));
+          const code = typeof payload?.code === 'number' ? payload.code : undefined;
+          checkHttpReceipt(response, code);
+          if (code === undefined) throw new NotificationReceiptError('unconfirmed', 'Server酱返回了无效响应');
+          if (code !== 0) throw new NotificationReceiptError('rejected', `Server酱推送失败，业务码 ${code}`);
         },
       },
     );
@@ -351,16 +339,10 @@ export async function sendNotification(
           },
         );
         const response = await fetch(telegramApiUrl, telegramRequestInit);
-        if (!response.ok) {
-          throw new Error(`Telegram 响应状态 ${response.status}`);
-        }
-        let payload: { ok?: boolean; description?: string } | null = null;
-        try {
-          payload = await response.json() as { ok?: boolean; description?: string };
-        } catch {}
-        if (payload?.ok === false) {
-          throw new Error(payload.description || 'Telegram 返回失败');
-        }
+        checkHttpReceipt(response);
+        const payload = asRecord(await response.json());
+        if (payload?.ok === false) throw new NotificationReceiptError('rejected', 'Telegram 返回失败');
+        if (payload?.ok !== true) throw new NotificationReceiptError('unconfirmed', 'Telegram 回执缺少确认');
       },
     });
   }
@@ -411,6 +393,7 @@ export async function sendNotification(
       return {
         channel: task.channel,
         ok: false as const,
+        unconfirmed: !(error instanceof NotificationReceiptError) || error.outcome === 'unconfirmed',
         error: `${task.channel}: ${sanitizeNotificationError(error)}`,
       };
     }
@@ -418,6 +401,7 @@ export async function sendNotification(
 
   const succeeded = results.filter((item) => item.ok).length;
   const failedResults = [...results.filter((item) => !item.ok), ...unavailable.map((channel) => ({ channel, error: '通知渠道未配置或已停用' }))];
+  const unconfirmedChannels = results.flatMap((item) => !item.ok && item.unconfirmed ? [item.channel] : []);
   const failedChannels = failedResults.map((item) => item.channel);
 
   if (throwOnFailure && succeeded === 0 && failedResults.length > 0) {
@@ -430,19 +414,14 @@ export async function sendNotification(
     succeeded,
     failed: failedResults.length,
     failedChannels,
+    ...(unconfirmedChannels.length ? { unconfirmedChannels } : {}),
     channels: [...results.map((item) => ({ channel: item.channel, attempted: true, succeeded: item.ok, error: item.ok ? null : item.error })), ...unavailable.map((channel) => ({ channel, attempted: false, succeeded: false, error: '通知渠道未配置或已停用' }))],
   };
 }
 
 function sanitizeNotificationError(error: unknown): string {
+  if (error instanceof NotificationReceiptError) return error.message;
   const message = errorMessage(error, '通知投递失败');
-  const providerCode = message.match(/(企业微信|飞书) Webhook 返回错误 (\d+)/);
-  if (providerCode) return `${providerCode[1]} 返回错误 ${providerCode[2]}`;
-  const httpStatus = message.match(/响应状态 (\d{3})/);
-  const businessCode = message.match(/业务码 (\d+)/);
-  if (httpStatus && businessCode) return `通知渠道响应 HTTP ${httpStatus[1]}（业务码 ${businessCode[1]}）`;
-  if (httpStatus) return `通知渠道响应 HTTP ${httpStatus[1]}`;
-  if (businessCode) return `通知渠道返回业务码 ${businessCode[1]}`;
   if (/timeout|timed out|ETIMEDOUT/i.test(message)) return '通知渠道连接超时';
   if (/ECONNREFUSED/.test(message)) return '通知渠道拒绝连接';
   if (/ENOTFOUND|EAI_AGAIN/.test(message)) return '通知渠道域名解析失败';

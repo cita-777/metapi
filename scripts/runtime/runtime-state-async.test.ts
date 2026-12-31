@@ -34,7 +34,6 @@ describe('asynchronous server lock and synchronous Runner interoperability', () 
       expect(finished).toBe(false);
       const observed = await readRuntimeJsonAsync(join(runtime, 'state.json'));
       expect(observed).toEqual({ count: 1 });
-      await new Promise((resolve) => setTimeout(resolve, 5));
       expect(finished).toBe(false);
       await writeFile(join(runtime, 'release'), 'go');
       expect((await exited)[0]).toBe(0);
@@ -45,18 +44,17 @@ describe('asynchronous server lock and synchronous Runner interoperability', () 
 
   it('holds the async lock until an awaited callback is complete', async () => {
     const runtime = await mkdtemp(join(tmpdir(), 'runtime-async-'));
-    let release!: () => void; let entered!: () => void;
-    const ready = new Promise<void>((resolve) => { entered = resolve; });
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
     const order: string[] = [];
     try {
-      const first = withRuntimeFileLockAsync(runtime, 'state', async () => { entered(); await gate; order.push('first'); });
-      await ready;
+      const first = withRuntimeFileLockAsync(runtime, 'state', async () => { entered.resolve(); await gate.promise; order.push('first'); });
+      await entered.promise;
       const second = withRuntimeFileLockAsync(runtime, 'state', async () => { order.push('second'); });
       await vi.waitFor(async () => expect((await readdir(join(runtime, '.locks-state'))).filter((entry) => entry.endsWith('.json'))).toHaveLength(2));
-      expect(order).toEqual([]); release(); await Promise.all([first, second]);
+      expect(order).toEqual([]); gate.resolve(); await Promise.all([first, second]);
       expect(order).toEqual(['first', 'second']);
-    } finally { release(); await rm(runtime, { recursive: true, force: true }); }
+    } finally { gate.resolve(); await rm(runtime, { recursive: true, force: true }); }
   });
 
   it('shares update ownership with the sync API and observes corrupt snapshots without modifying files', async () => {

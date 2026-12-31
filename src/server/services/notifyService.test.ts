@@ -177,10 +177,7 @@ describe('notifyService', () => {
     const config = await enableTelegram();
     config.telegramMessageThreadId = '';
 
-    fetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-    });
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
 
     const { sendNotification } = await import('./notifyService.js');
     await sendNotification('测试通知', 'message', 'warning', { bypassThrottle: true, throwOnFailure: true });
@@ -207,10 +204,7 @@ describe('notifyService', () => {
     const config = await enableTelegram();
     config.telegramMessageThreadId = '77';
 
-    fetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-    });
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
 
     const { sendNotification } = await import('./notifyService.js');
     await sendNotification('测试通知', 'message', 'warning', { bypassThrottle: true, throwOnFailure: true });
@@ -224,10 +218,7 @@ describe('notifyService', () => {
     const config = await enableTelegram();
     config.telegramApiBaseUrl = 'https://tg-proxy.example.com/custom/';
 
-    fetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-    });
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
 
     const { sendNotification } = await import('./notifyService.js');
     await sendNotification('测试通知', 'message', 'warning', { bypassThrottle: true, throwOnFailure: true });
@@ -245,7 +236,7 @@ describe('notifyService', () => {
     config.telegramUseSystemProxy = true;
     config.systemProxyUrl = 'http://127.0.0.1:7890';
 
-    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
 
     const { sendNotification } = await import('./notifyService.js');
     await sendNotification('测试通知', 'proxy-test', 'info', { bypassThrottle: true, throwOnFailure: true });
@@ -265,7 +256,7 @@ describe('notifyService', () => {
     config.telegramUseSystemProxy = false;
     config.systemProxyUrl = 'http://127.0.0.1:7890';
 
-    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    fetchMock.mockResolvedValue(Response.json({ ok: true }));
 
     const { sendNotification } = await import('./notifyService.js');
     await sendNotification('测试通知', 'no-proxy-test', 'info', { bypassThrottle: true, throwOnFailure: true });
@@ -502,6 +493,27 @@ describe('notifyService', () => {
     expect(resolveServerChanUrl('sctp12345ta/b?c#d')).toBe(
       `https://12345.push.ft07.com/send/${encodeURIComponent('sctp12345ta/b?c#d')}.send`,
     );
+  });
+
+  it.each([
+    { status: 200, body: { ok: false }, unknown: false },
+    { status: 200, body: {}, unknown: true },
+    { status: 200, body: { ok: 'true' }, unknown: true },
+    { status: 502, body: { ok: false }, unknown: true },
+  ])('Telegram 只有明确的拒绝才允许自动补发（%#）', async ({ status, body, unknown }) => {
+    const { config } = await import('../config.js');
+    config.smtpEnabled = false;
+    config.telegramEnabled = true;
+    config.telegramBotToken = 'fixture-token';
+    config.telegramChatId = '123';
+    fetchMock.mockResolvedValue(Response.json({ ...body, description: 'fixture-private' }, { status }));
+    const { sendNotification } = await import('./notifyService.js');
+    const result = await sendNotification('test', 'payload');
+    expect(result.failedChannels).toEqual(['telegram']);
+    expect(result.unconfirmedChannels ?? []).toEqual(unknown ? ['telegram'] : []);
+    expect(JSON.stringify(result)).not.toContain('fixture-private');
+    expect(JSON.stringify(result)).not.toContain('fixture-token');
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it('throws on empty ServerChan SendKey in resolveServerChanUrl', async () => {

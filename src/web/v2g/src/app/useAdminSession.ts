@@ -65,7 +65,8 @@ export function useAdminSession() {
   }, []);
 
   useEffect(() => {
-    if (!session.token) {
+    const token = session.token;
+    if (!token) {
       // 主动退出时会先清掉这个标记；还留着就是用着用着失效了，要说一声为什么回到登录页。
       if (approvedGeneration.current !== null) setError('登录已失效，请重新登录');
       approvedGeneration.current = null;
@@ -81,15 +82,17 @@ export function useAdminSession() {
     queueMicrotask(() => {
       if (!active) return;
       void api
-        .credentials.info({ signal: controller.signal })
+        // 先像手动登录一样验证。由本次检查展示拒绝原因，再清除对应的旧会话。
+        .credentials.validate(token, { signal: controller.signal })
         .then((info) => {
           if (!active || !isCurrentAuthSession(session)) return;
           approvedGeneration.current = session.generation;
           setValidated({ generation: session.generation, info });
         })
         .catch((cause: unknown) => {
-          if (active && !isAbortError(cause))
-            setError(authFailureMessage(cause));
+          if (!active || !isCurrentAuthSession(session) || isAbortError(cause)) return;
+          setError(authFailureMessage(cause));
+          if (cause instanceof ApiError && cause.rejectsSession) clearAuthSession();
         })
         .finally(() => {
           if (active) setChecking(false);

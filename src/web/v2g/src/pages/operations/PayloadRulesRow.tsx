@@ -4,7 +4,7 @@ import { Drawers } from '@/components/shared/Drawers';
 import { Choice, Editor } from '@/components/shared/ManagementUi';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/controls';
-import { Textarea } from '@/components/ui/primitives';
+import { Textarea } from '@/components/ui/textarea';
 import { payloadRuleProtocolOptions } from '../../../../domain/payloadRuleProtocolOptions';
 import {
   createCodexDefaultHighReasoningVisualPreset,

@@ -175,21 +175,15 @@ describe('accounts health refresh runtime state', () => {
       taskId: expect.any(String), reused: false,
     });
 
-    for (let i = 0; i < 10; i += 1) {
-      const events = await db.select().from(schema.events).all();
-      if (events.length > 0) {
-        expect(events[0]).toMatchObject({
-          title: '刷新全部账号运行健康状态已开始',
-          message: '刷新全部账号运行健康状态 已开始执行',
-          level: 'info',
-          type: 'status',
-        });
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-
-    throw new Error('expected a background task event to be recorded');
+    await vi.waitFor(async () => {
+      const [event] = await db.select().from(schema.events).all();
+      expect(event).toMatchObject({
+        title: '刷新全部账号运行健康状态已开始',
+        message: '刷新全部账号运行健康状态 已开始执行',
+        level: 'info',
+        type: 'status',
+      });
+    });
   });
 
   it.each(['超时', '失败'])('健康检查期间变更站点，%s后跳过且保留原健康记录', async (failure) => {

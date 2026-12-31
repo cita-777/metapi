@@ -24,6 +24,14 @@ export class ApiError extends Error {
     this.status = status;
     this.payload = payload;
   }
+
+  // tRPC 对单项操作的拒绝不影响已验证的管理会话。
+  get rejectsSession(): boolean {
+    if (this.status !== 403) return this.status === 401;
+    const body = this.payload;
+    return !(isObject(body) && isObject(body.error)
+      && isObject(body.error.data) && body.error.data.code === 'FORBIDDEN');
+  }
 }
 
 export async function responseError(response: Response): Promise<ApiError> {
@@ -176,19 +184,12 @@ async function openResponse(
     );
     const context = { response, run, cleanup, stopTimeout, signal, onAbort };
     if (response.status === 401 || response.status === 403) {
-      let error: ApiError;
-      try {
-        error = await run(() => responseError(bindResponseBody(context)));
-      } catch (cause) {
-        // 当前身份的认证拒绝即使没有可读正文，也应立即失效。
-        if (candidateToken === undefined) clearAuthSessionIfCurrent(session);
-        throw cause;
-      }
-      // 管理鉴权拒绝会结束会话。已鉴权过程对特定操作的拒绝不影响其他操作。
-      const body = error.payload;
-      const refused = response.status === 403 && isObject(body) && isObject(body.error)
-        && isObject(body.error.data) && body.error.data.code === 'FORBIDDEN';
-      if (candidateToken === undefined && !refused) clearAuthSessionIfCurrent(session);
+      const error = await run(() => responseError(bindResponseBody(context))).catch((cause: unknown) => {
+        // 正文中断不改变已经收到的认证拒绝，取消和身份切换仍由调用方处理。
+        if (externalSignal?.aborted || !isCurrentAuthSession(session)) throw cause;
+        return new ApiError(response.status, httpStatusErrorMessage(response.status));
+      });
+      if (candidateToken === undefined && error.rejectsSession) clearAuthSessionIfCurrent(session);
       throw error;
     }
     return context;

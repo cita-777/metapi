@@ -107,12 +107,14 @@ function collectUsageCandidates(payload: unknown): Array<Record<string, unknown>
     queue.push(value);
   };
 
+  // 先读顶层用量，避免正文里的同名字段抢占候选顺序。
   enqueue(payload);
-  enqueue((payload as any)?.usage);
-  enqueue((payload as any)?.usageMetadata);
-  enqueue((payload as any)?.usage_metadata);
-  enqueue((payload as any)?.token_usage);
-  enqueue((payload as any)?.tokenUsage);
+  const root = asRecord(payload);
+  if (root) {
+    for (const key of ['usage', 'usageMetadata', 'usage_metadata', 'token_usage', 'tokenUsage']) {
+      enqueue(root[key]);
+    }
+  }
 
   // Guard against unexpectedly deep/large payloads.
   let inspected = 0;

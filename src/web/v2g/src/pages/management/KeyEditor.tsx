@@ -1,7 +1,7 @@
 import { isUnconfirmedKeyWrite, resetUsage as resetKeyUsage, useCredentialSession } from "./keyActions";
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { Input } from "@/components/ui/controls";
-import { Textarea } from "@/components/ui/primitives";
+import { Textarea } from "@/components/ui/textarea";
 import {
   ConfirmButton,
   Editor,

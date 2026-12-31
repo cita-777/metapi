@@ -224,110 +224,36 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   readonly supportsCheckin: boolean = false;
 
   abstract detect(url: string, options?: { allowPortHint?: boolean }): Promise<boolean>;
-  abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string, platformUserId?: number, site?: SiteProxyConfigLike): Promise<BalanceInfo>;
   abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, site?: SiteProxyConfigLike): Promise<string[]>;
 
+  // 平台只有显式实现管理接口后才能访问。通用 API 只通过模型列表验证 Key。
+  protected loginUnsupportedMessage = '该平台不支持账号密码登录';
+  protected checkinUnsupportedMessage = '该平台不支持签到';
+
+  async login(_baseUrl: string, _username: string, _password: string): Promise<LoginResult> {
+    return { success: false, message: this.loginUnsupportedMessage };
+  }
+
+  async getUserInfo(_baseUrl: string, _accessToken: string, _platformUserId?: number): Promise<UserInfo | null> {
+    return null;
+  }
+
+  async checkin(_baseUrl: string, _accessToken: string): Promise<CheckinResult> {
+    return { success: false, message: this.checkinUnsupportedMessage };
+  }
+
   async verifyToken(baseUrl: string, token: string, _platformUserId?: number, options?: TokenVerificationOptions): Promise<TokenVerifyResult> {
-    // 1. Try as session/access token first (for management APIs)
-    const userInfo = await this.getUserInfo(baseUrl, token);
-    if (userInfo) {
-      let balance: BalanceInfo | null = null;
-      try { balance = await this.getBalance(baseUrl, token); } catch {}
-      let apiToken: string | null = null;
-      try { apiToken = await this.getApiToken(baseUrl, token); } catch {}
-      return { tokenType: 'session', userInfo, balance, apiToken };
-    }
-
-    // 2. Try as API key (for /v1/models)
-    try {
-      const models = await this.getModels(baseUrl, token, undefined, undefined, options?.site);
-      if (models.length > 0) {
-        return { tokenType: 'apikey', models };
-      }
-    } catch {}
-
-    return { tokenType: 'unknown' };
-  }
-
-  async getUserInfo(baseUrl: string, accessToken: string): Promise<UserInfo | null> {
-    try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/user/self`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (res?.success && res?.data) {
-        return {
-          username: res.data.username || res.data.display_name || '',
-          displayName: res.data.display_name,
-          email: res.data.email,
-          role: res.data.role,
-        };
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Pull the site-side user id out of the login payload.
-   *
-   * New API compatible sites return `{ success: true, data: { id, ... } }` on
-   * `/api/user/login`, so the id is already there at login time. Without it,
-   * callers fall back to `guessPlatformUserIdFromUsername()`, which only works
-   * when the username happens to end with the id.
-   */
-  protected extractLoginUserId(payload: any): number | undefined {
-    const candidates: unknown[] = [
-      payload?.data?.id,
-      payload?.data?.user?.id,
-      payload?.user?.id,
-      payload?.id,
-    ];
-    for (const candidate of candidates) {
-      if (typeof candidate === 'number') {
-        if (Number.isSafeInteger(candidate) && candidate > 0) return candidate;
-        continue;
-      }
-      // Only accept a string that is *entirely* digits. `Number.parseInt` would
-      // happily turn "80305abc" or "80305.9" into 80305 and we would then send a
-      // wrong `New-Api-User` header.
-      if (typeof candidate === 'string' && /^\d+$/.test(candidate.trim())) {
-        const value = Number(candidate.trim());
-        if (Number.isSafeInteger(value) && value > 0) return value;
-      }
-    }
-    return undefined;
-  }
-
-  async login(baseUrl: string, username: string, password: string): Promise<LoginResult> {
-    try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/user/login`, {
-        method: 'POST',
-        body: JSON.stringify({ username, password }),
-      });
-      if (res?.success && res?.data) {
-        return {
-          success: true,
-          accessToken: typeof res.data === 'string' ? res.data : res.data.token || res.data.access_token,
-          username,
-          platformUserId: this.extractLoginUserId(res),
-        };
-      }
-      return { success: false, message: res?.message || '登录失败' };
-    } catch (err: any) {
-      return { success: false, message: err.message || '登录请求失败' };
-    }
+    const models = await this.getModels(baseUrl, token, undefined, undefined, options?.site).catch(() => []);
+    return models.length ? { tokenType: 'apikey', models } : { tokenType: 'unknown' };
   }
 
   async getApiToken(_baseUrl: string, _accessToken: string, _platformUserId?: number): Promise<string | null> {
     return null;
   }
 
-  async getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]> {
-    const token = await this.getApiToken(baseUrl, accessToken, platformUserId);
-    if (!token) return [];
-    return [{ name: 'default', key: token, enabled: true, tokenGroup: 'default' }];
+  async getApiTokens(_baseUrl: string, _accessToken: string, _platformUserId?: number): Promise<ApiTokenInfo[]> {
+    return [];
   }
 
   async getSiteAnnouncements(
@@ -352,7 +278,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     _accessToken: string,
     _platformUserId?: number,
   ): Promise<string[]> {
-    return ['default'];
+    return [];
   }
 
   async deleteApiToken(

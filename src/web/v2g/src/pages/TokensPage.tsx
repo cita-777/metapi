@@ -6,7 +6,7 @@ import { formatMessage, useI18n } from '../../../i18n';
 import { lazy } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Check, Copy, Pencil, Power, RefreshCw, Trash2, Users } from "lucide-react";
-import { Badge } from "@/components/ui/primitives";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Switch } from "@/components/ui/controls";
 import { useSidebar } from "@/components/ui/sidebar";

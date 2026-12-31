@@ -24,6 +24,14 @@ type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
 type Token = typeof schema.accountTokens.$inferSelect;
 
+type Owner = {
+  account: Account;
+  site: Site;
+  supportsDirect: boolean;
+  directToken?: Token;
+  byModel: Map<string, MarketplaceAccount>;
+};
+
 /** Known means evidence in discovery, manual configuration or a real pricing catalog. */
 export async function getKnownModelsMarketplace(
   includePricing: boolean,
@@ -47,8 +55,22 @@ export async function getKnownModelsMarketplace(
     db.select().from(schema.tokenRoutes).all(),
     db.select().from(schema.routeGroupSources).all(),
   ]);
-  const accountById = new Map(accounts.map((row) => [row.accounts.id, row]));
-  const tokenById = new Map(tokens.map((token) => [token.id, token]));
+  const owners = new Map<number, Owner>();
+  for (const { accounts: account, sites: site } of accounts) {
+    owners.set(account.id, {
+      account,
+      site,
+      supportsDirect: supportsDirectAccountRoutingConnection(account),
+      byModel: new Map(),
+    });
+  }
+  const tokenById = new Map<number, Token>();
+  for (const token of tokens) {
+    tokenById.set(token.id, token);
+    const owner = owners.get(token.accountId);
+    if (owner && token.token === owner.account.apiToken) owner.directToken ??= token;
+  }
+
   const models = new Map<string, MarketplaceModel>();
   const ensureModel = (name: string): MarketplaceModel => {
     const existing = models.get(name);
@@ -75,12 +97,11 @@ export async function getKnownModelsMarketplace(
   };
   const addAccount = (
     model: MarketplaceModel,
-    account: Account,
-    site: Site,
+    { account, site, byModel }: Owner,
     available: boolean,
     latency: number | null,
   ): MarketplaceAccount => {
-    const existing = model.accounts.find((row) => row.id === account.id);
+    const existing = byModel.get(model.name);
     if (existing) {
       existing.available ||= available;
       if (latency !== null) existing.latency = Math.min(existing.latency ?? latency, latency);
@@ -103,6 +124,7 @@ export async function getKnownModelsMarketplace(
       available,
       tokens: [],
     };
+    byModel.set(model.name, row);
     model.accounts.push(row);
     const contextLength = getAllModelContextLengths(
       buildAccountModelContextLengthScope(account.id),
@@ -119,12 +141,12 @@ export async function getKnownModelsMarketplace(
   for (const row of tokenAvailability) {
     const token = tokenById.get(row.tokenId);
     if (!token) continue;
-    const owner = accountById.get(token.accountId);
+    const owner = owners.get(token.accountId);
     if (!owner) continue;
     const model = ensureModel(row.modelName);
     if (!model.sources?.includes('token-discovery')) model.sources?.push('token-discovery');
-    const available = row.available === true && tokenCanServe(token, owner.accounts, row.modelName);
-    const account = addAccount(model, owner.accounts, owner.sites, available, row.latencyMs);
+    const available = row.available === true && tokenCanServe(token, owner.account, row.modelName);
+    const account = addAccount(model, owner, available, row.latencyMs);
     account.tokens.push({
       id: token.id,
       name: token.name,
@@ -134,37 +156,17 @@ export async function getKnownModelsMarketplace(
     });
   }
   for (const row of accountAvailability) {
-    const owner = accountById.get(row.accountId);
+    const owner = owners.get(row.accountId);
     if (!owner) continue;
     const model = ensureModel(row.modelName);
     const source = row.isManual ? 'manual' : 'account-discovery';
     if (!model.sources?.includes(source)) model.sources?.push(source);
-    const defaultCredential = tokens.find(
-      (token) => token.accountId === row.accountId && token.token === owner.accounts.apiToken,
-    );
-    const directCredential =
-      supportsDirectAccountRoutingConnection(owner.accounts) &&
-      (!defaultCredential || tokenCanServe(defaultCredential, owner.accounts, row.modelName));
-    const hasCredential =
-      directCredential ||
-      tokens.some(
-        (token) =>
-          token.accountId === row.accountId &&
-          tokenCanServe(token, owner.accounts, row.modelName) &&
-          tokenAvailability.some(
-            (availability) =>
-              availability.tokenId === token.id &&
-              availability.modelName === row.modelName &&
-              availability.available,
-          ),
-      );
-    addAccount(
-      model,
-      owner.accounts,
-      owner.sites,
-      row.available === true && hasCredential,
-      row.latencyMs,
-    );
+    // 令牌可用性已按账号和模型合并。账号发现只能补充直连能力，不能覆盖令牌的结果。
+    const available =
+      row.available === true &&
+      owner.supportsDirect &&
+      (!owner.directToken || tokenCanServe(owner.directToken, owner.account, row.modelName));
+    addAccount(model, owner, available, row.latencyMs);
   }
   if (includePricing) {
     const catalogs = await Promise.all(

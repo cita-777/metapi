@@ -276,28 +276,14 @@ export function parseCodexQuotaResetHint(
   nowMs = Date.now(),
 ): { resetAt: string; message: string } | null {
   if (statusCode !== 429 || !errorBody) return null;
-  try {
-    const parsed = JSON.parse(errorBody) as Record<string, any>;
-    const error = parsed?.error;
-    if (!error || typeof error !== 'object' || error.type !== 'usage_limit_reached') {
-      return null;
-    }
-    if (typeof error.resets_at === 'number' && Number.isFinite(error.resets_at) && error.resets_at > 0) {
-      return {
-        resetAt: new Date(error.resets_at * 1000).toISOString(),
-        message: '已从上游获取 Codex 限额重置时间提示',
-      };
-    }
-    if (typeof error.resets_in_seconds === 'number' && Number.isFinite(error.resets_in_seconds) && error.resets_in_seconds > 0) {
-      return {
-        resetAt: new Date(nowMs + error.resets_in_seconds * 1000).toISOString(),
-        message: '已从上游获取 Codex 限额重置时间提示',
-      };
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  const error = asRecord(asRecord(parseJsonSafe(errorBody))?.error);
+  if (error?.type !== 'usage_limit_reached') return null;
+  const at = asFiniteNumber(error.resets_at, 0);
+  const after = asFiniteNumber(error.resets_in_seconds, 0);
+  if (at <= 0 && after <= 0) return null;
+  const reset = new Date(at > 0 ? at * 1000 : nowMs + after * 1000);
+  if (Number.isNaN(reset.getTime())) return null;
+  return { resetAt: reset.toISOString(), message: '已从上游获取 Codex 限额重置时间提示' };
 }
 
 async function persistQuotaSnapshot(

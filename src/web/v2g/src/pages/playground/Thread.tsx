@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ChevronDown, Paperclip, Pencil, RotateCcw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/controls';
-import { Textarea } from '@/components/ui/primitives';
+import { Textarea } from '@/components/ui/textarea';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import { CopyButton } from '@/components/shared/CopyButton';
 import { ErrorText } from '@/components/shared/ErrorText';

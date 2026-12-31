@@ -61,15 +61,25 @@ function readRemoteKey(raw: unknown, management: string): RemoteKey {
   };
 }
 
-/** 诊断只由状态码生成，不转发上游响应。 */
-export class OpenRouterCreationError extends ApiTokenCreationError {
-  constructor(status?: number) {
-    super(status ? 'not_created' : 'unknown', status ? requestFailureMessage(status, '/keys') : '可能已创建，请先到 OpenRouter 核对，勿重复提交');
-  }
+function isWriteRejection(status: number) {
+  return status >= 400 && status < 500 && status !== 408;
 }
 
-function uncertainCreation() {
-  return new OpenRouterCreationError();
+/** 仅本地校验失败或明确拒绝可释放登记，诊断不带上游原文。 */
+export class OpenRouterCreationError extends ApiTokenCreationError {
+  get code() {
+    return this.outcome === 'not_created' ? 'openrouter_rejected' : 'unconfirmed';
+  }
+
+  constructor(reason?: number | 'invalid_limit') {
+    if (reason === 'invalid_limit') {
+      super('not_created', '消费限额必须是正数（USD）');
+    } else if (reason !== undefined && isWriteRejection(reason)) {
+      super('not_created', requestFailureMessage(reason, '/keys'));
+    } else {
+      super('unknown', '可能已创建，请先到 OpenRouter 核对，勿重复提交');
+    }
+  }
 }
 
 function requestFailureMessage(status: number, path: string) {
@@ -157,7 +167,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
 
   // 禁止重定向和自动重试。尤其不能在 POST /keys 结果不明时重发或回显响应正文。
   private async request(baseUrl: string, path: string, token: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: object) {
-    const uncertain = () => method === 'POST' ? uncertainCreation() : OpenRouterRequestError.unconfirmedWrite();
+    const uncertain = () => method === 'POST' ? new OpenRouterCreationError() : OpenRouterRequestError.unconfirmedWrite();
     const url = stripTrailingSlashes(resolveOpenRouterApiUrl(this.platformName, baseUrl));
     const signal = AbortSignal.timeout(10_000);
     const response = await this.fetchJsonResponse(`${url}${path}`, {
@@ -171,13 +181,9 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       const { status } = response;
-      const message = requestFailureMessage(status, path);
-      if (method === 'GET') throw new OpenRouterRequestError(message, status);
-      if (status >= 400 && status < 500 && status !== 408) {
-        if (method === 'POST') throw new OpenRouterCreationError(status);
-        throw new OpenRouterRequestError(message, status);
-      }
-      throw uncertain();
+      if (method === 'POST') throw new OpenRouterCreationError(status);
+      if (method !== 'GET' && !isWriteRejection(status)) throw OpenRouterRequestError.unconfirmedWrite();
+      throw new OpenRouterRequestError(requestFailureMessage(status, path), status);
     }
     const result: unknown = await response.json().catch(() => {
       if (method === 'GET' && signal.aborted) throw new OpenRouterRequestError('OpenRouter 请求超时');
@@ -274,7 +280,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
   override async createApiToken(baseUrl: string, token: string, _userId?: number, options?: CreateApiTokenOptions) {
     const limit = options?.limitUsd;
     if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0)) {
-      throw new ApiTokenCreationError('not_created', '消费限额必须是正数（USD）');
+      throw new OpenRouterCreationError('invalid_limit');
     }
     const name = options?.name?.trim() || DEFAULT_API_TOKEN_NAME;
     const { data, key } = await this.request(baseUrl, '/keys', token, 'POST', { name, limit });
@@ -282,7 +288,7 @@ export class OpenRouterAdapter extends StandardApiProviderAdapterBase {
     const hash = isRecord(data) ? asTrimmedString(data.hash) : '';
     if (!value || value === token || isMaskedTokenValue(value)
       || (isRecord(data) && (data.is_management_key === true || value === hash || value === data.label))) {
-      throw uncertainCreation();
+      throw new OpenRouterCreationError();
     }
     return { key: value, hash: hash && !hash.includes(value) && !hash.includes(token) ? hash : undefined };
   }

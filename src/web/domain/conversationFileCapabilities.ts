@@ -1,4 +1,4 @@
-import type { PlaygroundProtocol } from './modelTesterSession.js';
+import type { PlaygroundProtocol } from './conversationRequest.js';
 import {
   buildConversationAcceptList,
   detectConversationFileKind,

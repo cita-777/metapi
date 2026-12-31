@@ -1,93 +1,68 @@
-export const CONVERSATION_DOCUMENT_ACCEPT_PARTS = ['.pdf', '.txt', '.md', '.markdown', '.json'];
-const GENERIC_MIME_TYPES = new Set([
-  'application/octet-stream',
-  'binary/octet-stream',
-]);
-const DOCUMENT_MIME_TYPES = new Set([
-  'application/json',
-  'application/pdf',
-  'text/markdown',
-  'text/plain',
-]);
-const DOCUMENT_EXTENSIONS = ['.json', '.md', '.markdown', '.pdf', '.txt'];
-const IMAGE_EXTENSIONS = ['.avif', '.bmp', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'];
-const AUDIO_EXTENSIONS = ['.aac', '.flac', '.m4a', '.mp3', '.ogg', '.wav', '.weba'];
-
-function normalizeValue(value) {
-  return (value || '').trim().toLowerCase();
-}
+const DOCUMENT_TYPES = {
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.markdown': 'text/markdown',
+  '.json': 'application/json',
+};
+const DOCUMENT_MIME_TYPES = new Set(Object.values(DOCUMENT_TYPES));
+const MIME_BY_EXTENSION = {
+  ...DOCUMENT_TYPES,
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.weba': 'audio/webm',
+};
 
 function normalizeMimeType(value) {
-  const normalized = normalizeValue(value);
-  const [essence] = normalized.split(';');
-  return (essence || '').trim();
-}
-
-export function inferConversationFileMimeType(filename) {
-  const normalized = normalizeValue(filename);
-  if (normalized.endsWith('.pdf')) return 'application/pdf';
-  if (normalized.endsWith('.txt')) return 'text/plain';
-  if (normalized.endsWith('.md') || normalized.endsWith('.markdown')) return 'text/markdown';
-  if (normalized.endsWith('.json')) return 'application/json';
-  if (normalized.endsWith('.png')) return 'image/png';
-  if (normalized.endsWith('.jpg') || normalized.endsWith('.jpeg')) return 'image/jpeg';
-  if (normalized.endsWith('.gif')) return 'image/gif';
-  if (normalized.endsWith('.webp')) return 'image/webp';
-  if (normalized.endsWith('.svg')) return 'image/svg+xml';
-  if (normalized.endsWith('.avif')) return 'image/avif';
-  if (normalized.endsWith('.bmp')) return 'image/bmp';
-  if (normalized.endsWith('.wav')) return 'audio/wav';
-  if (normalized.endsWith('.mp3')) return 'audio/mpeg';
-  if (normalized.endsWith('.m4a')) return 'audio/mp4';
-  if (normalized.endsWith('.ogg')) return 'audio/ogg';
-  if (normalized.endsWith('.aac')) return 'audio/aac';
-  if (normalized.endsWith('.flac')) return 'audio/flac';
-  if (normalized.endsWith('.weba')) return 'audio/webm';
-  return 'application/octet-stream';
+  return (value || '').split(';', 1)[0].trim().toLowerCase();
 }
 
 export function resolveConversationFileMimeType(mimeType, filename) {
-  const normalizedMimeType = normalizeMimeType(mimeType);
-  if (normalizedMimeType && !GENERIC_MIME_TYPES.has(normalizedMimeType)) {
-    return normalizedMimeType;
-  }
-  return inferConversationFileMimeType(filename);
+  const type = normalizeMimeType(mimeType);
+  if (type && type !== 'application/octet-stream' && type !== 'binary/octet-stream') return type;
+
+  const name = (filename || '').trim().toLowerCase();
+  const dot = name.lastIndexOf('.');
+  const extension = dot < 0 ? '' : name.slice(dot);
+  return MIME_BY_EXTENSION[extension] ?? 'application/octet-stream';
 }
 
-export function classifyConversationFileMimeType(mimeType) {
-  const normalized = normalizeMimeType(mimeType);
-  if (normalized.startsWith('image/')) return 'image';
-  if (normalized.startsWith('audio/')) return 'audio';
-  return 'document';
-}
-
-export function detectConversationFileKind(file) {
-  const mimeType = normalizeMimeType(file?.mimeType);
-  if (mimeType) {
-    if (mimeType.startsWith('image/')) return 'image';
-    if (mimeType.startsWith('audio/')) return 'audio';
-    if (DOCUMENT_MIME_TYPES.has(mimeType)) return 'document';
-    if (!GENERIC_MIME_TYPES.has(mimeType)) return 'unknown';
-  }
-
-  const filename = normalizeValue(file?.filename);
-  if (!filename) return 'unknown';
-  if (DOCUMENT_EXTENSIONS.some((extension) => filename.endsWith(extension))) return 'document';
-  if (IMAGE_EXTENSIONS.some((extension) => filename.endsWith(extension))) return 'image';
-  if (AUDIO_EXTENSIONS.some((extension) => filename.endsWith(extension))) return 'audio';
+function supportedKind(type) {
+  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('audio/')) return 'audio';
+  if (DOCUMENT_MIME_TYPES.has(type)) return 'document';
   return 'unknown';
 }
 
+export function classifyConversationFileMimeType(mimeType) {
+  // 选路时，图片和音频以外的文件走文档通道。上传校验仍拒绝未知类型。
+  const kind = supportedKind(normalizeMimeType(mimeType));
+  return kind === 'unknown' ? 'document' : kind;
+}
+
+export function detectConversationFileKind(file) {
+  return supportedKind(resolveConversationFileMimeType(file?.mimeType, file?.filename));
+}
+
 export function isSupportedConversationFileMimeType(mimeType) {
-  const normalized = normalizeMimeType(mimeType);
-  return DOCUMENT_MIME_TYPES.has(normalized)
-    || normalized.startsWith('image/')
-    || normalized.startsWith('audio/');
+  return supportedKind(normalizeMimeType(mimeType)) !== 'unknown';
 }
 
 export function buildConversationAcceptList(input) {
   const parts = [];
-  if (input.document) parts.push(...CONVERSATION_DOCUMENT_ACCEPT_PARTS);
+  if (input.document) parts.push(...Object.keys(DOCUMENT_TYPES));
   if (input.image) parts.push('image/*');
   if (input.audio) parts.push('audio/*');
   return parts.join(',');

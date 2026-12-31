@@ -3,12 +3,11 @@ import { api, type ProxyTestRequestEnvelope } from '../../../../api';
 import { getAuthSession, isCurrentAuthSession } from '../../../../authSession';
 import { createUuid } from '../../../../browser';
 import {
-  buildConversationRequestEnvelope,
+  buildConversationRequest,
   buildFileUploadRequestEnvelope,
-  DEFAULT_INPUTS,
-  createConversationInputFilePart,
+  type ConversationOptions,
   type ConversationUploadedFile,
-} from '../../../../domain/modelTesterSession';
+} from '../../../../domain/conversationRequest';
 import {
   resolveConversationFileCapability,
   isConversationUploadedFileSupported,
@@ -30,21 +29,7 @@ export interface Message {
 }
 /** 上传后的文件只有上传时用的那把密钥能读，换了密钥要重新上传。 */
 type Attachment = ConversationUploadedFile & { uploadedWith?: number | null };
-export type ConversationOptions = {
-  model: string;
-  system: string;
-  /** 数值不填就不随请求发送：有些模型不接受这些参数。 */
-  temperature?: number;
-  topP?: number;
-  maxTokens?: number;
-  frequencyPenalty?: number;
-  presencePenalty?: number;
-  seed?: number;
-  protocol: 'openai' | 'responses' | 'claude' | 'gemini';
-  stream: boolean;
-  downstreamKeyId?: number;
-  forcedChannelId?: number;
-};
+export type { ConversationOptions };
 export type ConversationUsage = {
   input: number | null;
   output: number | null;
@@ -68,62 +53,13 @@ export function buildConversationEnvelope(
   options: ConversationOptions,
   messages: Message[],
 ): ProxyTestRequestEnvelope {
-  const history = messages.map((message) =>
-    message.role === 'user' ? message : { ...message, text: splitThinking(message.text).text },
-  );
-  const envelope = buildConversationRequestEnvelope(
-    // 失败或停止时留下的空回复不再发出去，部分上游会因此拒绝后面的整段对话。
-    history
-      .filter((message) => message.role === 'user' || message.text)
-      .map((message) => ({
-        id: message.id,
-        role: message.role,
-        content: message.text,
-        createAt: 0,
-        parts: message.files?.map(createConversationInputFilePart),
-      })),
-    {
-      ...DEFAULT_INPUTS,
-      protocol: options.protocol,
-      targetFormat: options.protocol,
-      model: options.model,
-      systemPrompt: options.system,
-      temperature: options.temperature ?? DEFAULT_INPUTS.temperature,
-      top_p: options.topP ?? DEFAULT_INPUTS.top_p,
-      max_tokens: options.maxTokens ?? DEFAULT_INPUTS.max_tokens,
-      stream: options.stream,
-      frequency_penalty: options.frequencyPenalty ?? 0,
-      presence_penalty: options.presencePenalty ?? 0,
-      seed: options.seed ?? null,
-    },
-    {
-      temperature: options.temperature !== undefined,
-      top_p: options.topP !== undefined,
-      max_tokens: options.maxTokens !== undefined,
-      frequency_penalty: options.frequencyPenalty !== undefined,
-      presence_penalty: options.presencePenalty !== undefined,
-      seed: options.seed !== undefined,
-    },
-  );
-  return {
-    ...envelope,
-    jobMode: false,
-    ...(options.protocol === 'gemini' && options.stream
-      ? {
-          path: `/v1beta/models/${encodeURIComponent(options.model)}:streamGenerateContent?alt=sse`,
-        }
-      : {}),
-    ...(options.protocol === 'openai' && options.stream
-      ? {
-          jsonBody: {
-            ...(envelope.jsonBody as Record<string, unknown>),
-            stream_options: { include_usage: true },
-          },
-        }
-      : {}),
-    ...(options.downstreamKeyId ? { downstreamKeyId: options.downstreamKeyId } : {}),
-    ...(options.forcedChannelId ? { forcedChannelId: options.forcedChannelId } : {}),
-  };
+  // 不重发思考过程，也不把失败或停止时留下的空回复发给上游。
+  const history = messages.map(({ role, text, files }) => ({
+    role,
+    text: role === 'user' ? text : splitThinking(text).text,
+    files,
+  }));
+  return buildConversationRequest(options, history.filter(turn => turn.role === 'user' || turn.text));
 }
 
 function record(value: unknown): Record<string, unknown> {

@@ -5,7 +5,7 @@ import { ModelKeyLimit } from "./ModelKeyLimit";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
-import { Textarea } from "@/components/ui/primitives";
+import { Textarea } from "@/components/ui/textarea";
 import { BrandAvatar } from "@/components/shared/BrandAvatar";
 import {
   Choice,

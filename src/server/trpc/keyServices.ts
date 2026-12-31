@@ -18,10 +18,9 @@ async function execute<T>(operation: () => Promise<T>) {
       throw new TRPCError({ code: 'CONFLICT', cause: new AdminDiagnostic(error.message, error.code) });
     }
     if (error instanceof OpenRouterCreationError) {
-      const rejected = error.outcome === 'not_created';
       throw new TRPCError({
-        code: rejected ? 'BAD_REQUEST' : 'BAD_GATEWAY',
-        cause: new AdminDiagnostic(error.message, rejected ? 'openrouter_rejected' : 'unconfirmed'),
+        code: error.outcome === 'not_created' ? 'BAD_REQUEST' : 'BAD_GATEWAY',
+        cause: new AdminDiagnostic(error.message, error.code),
       });
     }
     if (error instanceof keys.KeyPolicyError) {

@@ -1,5 +1,6 @@
 import {
   normalizeInputFileBlock,
+  splitBase64DataUrl,
   type NormalizedInputFile,
 } from '../shared/inputFile.js';
 
@@ -43,7 +44,7 @@ export function canonicalAttachmentToNormalizedInputFile(
   attachment: CanonicalAttachment,
 ): NormalizedInputFile {
   const hadDataUrl = typeof attachment.fileData === 'string'
-    ? /^data:[^;,]+;base64,/i.test(attachment.fileData)
+    ? splitBase64DataUrl(attachment.fileData) !== null
     : undefined;
   return {
     ...(attachment.sourceType ? { sourceType: attachment.sourceType } : {}),

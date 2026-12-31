@@ -57,12 +57,6 @@ export function parseRecordOrEmpty(value?: string | Record<string, unknown> | nu
   return asRecordOrEmpty(parseJsonSafe<unknown>(value));
 }
 
-export function parseQueryFlag(raw?: string): boolean {
-  if (!raw) return false;
-  const normalized = raw.trim().toLowerCase();
-  return normalized === '1' || normalized === 'true' || normalized === 'yes';
-}
-
 // 逐属性深拷贝数组和对象，保留 undefined 字段与稀疏数组的空位；其他值原样返回。
 export function cloneJsonValue<T>(value: T): T {
   if (Array.isArray(value)) {

@@ -24,7 +24,6 @@ export type CheckinLog = {
 };
 type Counts = Record<CheckinStatus, number>;
 export type CheckinRetryTarget = { logId: number; accountId: number; identityRevision: number };
-export const checkinLogSchema: Contract<CheckinLog>;
 export const listCheckinLogsPageSchema: Contract<{
   items: CheckinLog[]; total: number; limit: number; offset: number;
   summary: Counts; retryTargets: CheckinRetryTarget[]; retryLimitReached: boolean;

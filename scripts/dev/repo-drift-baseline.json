@@ -1,24 +1,5 @@
 {
   "allowlistedFiles": {
-    "test-no-fixed-sleep": [
-      "scripts/runtime/runtime-state-async.test.ts",
-      "src/desktop/navigationGuard.test.ts",
-      "src/server/routes/api/accounts.healthRefreshRuntimeState.test.ts",
-      "src/server/routes/proxy/responses.codex-oauth.test.ts",
-      "src/server/routes/proxy/responses.websocket.test.ts",
-      "src/server/services/runtimeModelProbe.test.ts",
-      "src/server/services/snapshotCacheService.test.ts",
-      "src/web/v2g/src/components/ui/migration.test.tsx"
-    ],
-    "web-test-no-react-test-renderer": [
-      "src/web/components/useIsMobile.test.tsx",
-      "src/web/i18n.preference.test.tsx",
-      "src/web/v2g/src/app/domainResources.test.tsx",
-      "src/web/v2g/src/app/useAdminSession.test.tsx"
-    ],
-    "web-test-no-style-assertion": [
-      "src/web/v2g/src/components/ui/command-palette.test.tsx"
-    ]
   },
   "escapeHatches": {
     "scripts/runtime/runtime-state.test.ts": {
@@ -57,38 +38,8 @@
     "src/server/services/oauth/oauthAccount.test.ts": {
       "any": 2
     },
-    "src/server/services/oauth/quota.ts": {
-      "any": 1
-    },
-    "src/server/services/oauth/service.ts": {
-      "any": 2
-    },
-    "src/server/services/platforms/base.ts": {
-      "any": 4
-    },
-    "src/server/services/platforms/newApi.ts": {
-      "any": 14
-    },
-    "src/server/services/platforms/sub2api.test.ts": {
-      "any": 1
-    },
-    "src/server/services/platforms/sub2api.ts": {
-      "any": 24
-    },
-    "src/server/services/proxyFailureJudge.test.ts": {
-      "any": 1
-    },
-    "src/server/services/proxyFailureJudge.ts": {
-      "any": 19
-    },
     "src/server/services/proxyFileStore.test.ts": {
       "any": 1
-    },
-    "src/server/services/proxyUsageFallbackService.ts": {
-      "any": 4
-    },
-    "src/server/services/proxyUsageParser.ts": {
-      "any": 5
     },
     "src/server/services/runtimeModelProbe.test.ts": {
       "any": 2
@@ -137,12 +88,6 @@
     },
     "src/server/transformers/shared/chatFormatsCore.test.ts": {
       "any": 3
-    },
-    "src/server/transformers/shared/chatFormatsCore.ts": {
-      "any": 19
-    },
-    "src/web/domain/modelTesterSession.test.ts": {
-      "any": 1
     },
     "src/web/v2g/src/components/liquid-charts/liquid/bands/liquid-bands.ts": {
       "eslint-disable": 1

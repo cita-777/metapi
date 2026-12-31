@@ -4,9 +4,9 @@ import { withConfig } from '../../test-fixtures/withConfig.js';
 import { fetchMock, postedJson } from '../../test-fixtures/undiciMock.js';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { config } from '../../config.js';
-import { resetCodexHttpSessionQueue } from '../../proxy-core/runtime/codexHttpSessionQueue.js';
+import * as sessionQueue from '../../proxy-core/runtime/codexHttpSessionQueue.js';
 import { resetCodexSessionResponseStore } from '../../proxy-core/runtime/codexSessionResponseStore.js';
 
 const selectChannelMock = vi.fn();
@@ -94,26 +94,6 @@ vi.mock('../../db/index.js', () => ({
 describe('responses proxy codex oauth refresh', () => {
   let app: FastifyInstance;
 
-  const createDeferred = <T>() => {
-    let resolve!: (value: T | PromiseLike<T>) => void;
-    let reject!: (reason?: unknown) => void;
-    const promise = new Promise<T>((res, rej) => {
-      resolve = res;
-      reject = rej;
-    });
-    return { promise, resolve, reject };
-  };
-
-  const waitFor = async (predicate: () => boolean, timeoutMs = 1000) => {
-    const startedAt = Date.now();
-    while (!predicate()) {
-      if ((Date.now() - startedAt) >= timeoutMs) {
-        throw new Error('Timed out waiting for test condition');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  };
-
   const createSseResponse = (chunks: string[], status = 200) => {
     const encoder = new TextEncoder();
     return new Response(new ReadableStream<Uint8Array>({
@@ -147,7 +127,7 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   beforeEach(() => {
-    resetCodexHttpSessionQueue();
+    sessionQueue.resetCodexHttpSessionQueue();
     resetCodexSessionResponseStore();
     withConfig({
       proxyEmptyContentFailEnabled: false,
@@ -1135,7 +1115,9 @@ describe('responses proxy codex oauth refresh', () => {
   });
 
   it('serializes concurrent codex HTTP responses requests that share the same session id', async () => {
-    const firstUpstream = createDeferred<Response>();
+    const queued = vi.spyOn(sessionQueue, 'runCodexHttpSessionTask');
+    onTestFinished(() => { queued.mockRestore(); });
+    const firstUpstream = Promise.withResolvers<Response>();
     fetchMock
       .mockImplementationOnce(() => firstUpstream.promise)
       .mockResolvedValueOnce(new Response(JSON.stringify({
@@ -1162,7 +1144,7 @@ describe('responses proxy codex oauth refresh', () => {
       },
     });
 
-    await waitFor(() => fetchMock.mock.calls.length === 1);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
     const secondResponsePromise = app.inject({
       method: 'POST',
@@ -1176,8 +1158,8 @@ describe('responses proxy codex oauth refresh', () => {
       },
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 第二个请求已经进入同一队列，此时第一份上游回执仍未到达。
+    await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(2));
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     firstUpstream.resolve(new Response(JSON.stringify({
@@ -1198,9 +1180,8 @@ describe('responses proxy codex oauth refresh', () => {
       output_text: 'first request finished',
     });
 
-    await waitFor(() => fetchMock.mock.calls.length === 2);
-
     const secondResponse = await secondResponsePromise;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(secondResponse.statusCode).toBe(200);
     expect(secondResponse.json()).toMatchObject({
       output_text: 'second request finished',
@@ -1219,7 +1200,7 @@ describe('responses proxy codex oauth refresh', () => {
       proxySessionChannelQueueWaitMs: 20,
     });
 
-    const firstUpstream = createDeferred<Response>();
+    const firstUpstream = Promise.withResolvers<Response>();
     fetchMock
       .mockImplementationOnce(() => firstUpstream.promise)
       .mockResolvedValueOnce(new Response(JSON.stringify({
@@ -1243,7 +1224,7 @@ describe('responses proxy codex oauth refresh', () => {
       },
     });
 
-    await waitFor(() => fetchMock.mock.calls.length === 1);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
     const secondResponsePromise = app.inject({
       method: 'POST',
@@ -1254,7 +1235,7 @@ describe('responses proxy codex oauth refresh', () => {
       },
     });
 
-    await waitFor(() => fetchMock.mock.calls.length === 2);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 
     firstUpstream.resolve(new Response(JSON.stringify({
       id: 'resp_codex_parallel_1',
