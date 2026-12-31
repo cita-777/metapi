@@ -1,7 +1,4 @@
-import '../../test-fixtures/isolatedDb.js';
-import { createRouteApp } from '../../test-fixtures/tempDb.js';
-import { registerAdminRpc } from '../../trpc/index.js';
-import { db, schema, switchRuntimeDatabase } from '../../db/index.js';
+import { createAdminRpcApp, db, schema } from '../../test-fixtures/adminRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 
@@ -9,8 +6,7 @@ describe('stats proxy logs routes', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    await switchRuntimeDatabase('sqlite', '');
-    app = await createRouteApp(registerAdminRpc);
+    app = await createAdminRpcApp();
   });
 
   beforeEach(async () => {

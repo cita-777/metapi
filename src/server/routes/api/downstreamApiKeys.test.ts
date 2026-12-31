@@ -1,4 +1,4 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createAdminRpcApp, db, schema } from '../../test-fixtures/adminRpc.js';
 import { keyTrendResult } from '../../../shared/keyAdminContracts.js';
 import { keyRpc } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
@@ -6,18 +6,11 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
-type DbModule = typeof import('../../db/index.js');
-
 describe('downstream api keys routes', () => {
   let app: FastifyInstance;
-  let db: DbModule['db'];
-  let schema: DbModule['schema'];
 
   beforeAll(async () => {
-    ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('../../trpc/index.js');
-
-    app = await createRouteApp(routesModule.registerAdminRpc);
+    app = await createAdminRpcApp();
   });
 
   beforeEach(async () => {
