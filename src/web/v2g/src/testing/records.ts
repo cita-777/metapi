@@ -6,7 +6,7 @@ import type {
   ManagementSite,
   ManagementToken,
 } from '../../../../shared/managementResources';
-import type { ManagedRoute, ManagedRouteChannel } from '../../../../shared/routingManagement';
+import type { ManagedRoute, ManagedRouteChannel, RouteSummary } from '../../../../shared/routingManagement';
 
 /** 测试用的合成记录：默认都是正常可用的状态，每条测试只写出它关心的字段。 */
 
@@ -178,6 +178,25 @@ export function channel(value: Partial<ManagedRouteChannel> = {}): ManagedRouteC
     ...value,
   };
 }
+
+export const routeSummary = (id: number, value: Partial<RouteSummary> = {}): RouteSummary => ({
+  id,
+  modelPattern: `model-${id}`,
+  displayName: null,
+  displayIcon: null,
+  routeMode: 'pattern',
+  sourceRouteIds: [],
+  modelMapping: null,
+  routingStrategy: 'weighted',
+  enabled: true,
+  channelCount: 2,
+  requestCount: 0,
+  enabledChannelCount: 2,
+  siteNames: [],
+  decisionSnapshot: null,
+  decisionRefreshedAt: null,
+  ...value,
+});
 
 export function route(value: Partial<ManagedRoute> = {}): ManagedRoute {
   const id = value.id ?? 1;

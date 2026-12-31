@@ -1,6 +1,14 @@
+import type { AdminAccount } from '../../../../../shared/adminAccountSchemas.js';
 import { usesManagementKey } from '../../../../domain/modelKey';
 import type { LampState } from '@/components/shared/Lamps';
 import type { ManagementAccount } from './resourceQueries';
+
+export type AccountStatus = AdminAccount['status'];
+
+/** 模型目录和路由通道可能没有返回账号状态，缺失或未知时沿用停用的处理。 */
+export function normalizeAccountStatus(status: string | null | undefined): AccountStatus {
+  return status === 'active' || status === 'expired' ? status : 'disabled';
+}
 
 type Health = Pick<ManagementAccount, 'status' | 'site' | 'runtimeHealth' | 'hasModelKey'>;
 

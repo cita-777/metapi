@@ -9,8 +9,7 @@ const connection = (value: Partial<ModelConnection>): ModelConnection => ({
   siteId: '1',
   platform: 'new-api',
   type: '账号',
-  status: 'ok',
-  expired: false,
+  status: 'active',
   siteOff: false,
   latency: null,
   balance: null,
@@ -24,16 +23,16 @@ describe('模型的连接', () => {
     [{}, 'on', '可用'],
     [{ available: false }, 'warn', '暂时不可用'],
     [{ available: false, siteOff: true }, 'warn', '站点已停用'],
-    [{ status: 'off' as const, available: false }, 'off', '已停用'],
-    [{ status: 'error' as const, expired: true, available: false }, 'error', '凭据已失效'],
+    [{ status: 'disabled' as const, available: false }, 'off', '已停用'],
+    [{ status: 'expired' as const, available: false }, 'error', '凭据已失效'],
   ])('%o 显示为 %s：%s', (value, state, status) => {
     expect(accessLamp(connection(value))).toEqual({ state, status });
   });
 
   it('能用的排在前面，停用的在最后；连接名和站点名相同时只写一次', () => {
     const lamps = accessLamps([
-      connection({ id: 'off', status: 'off' }),
-      connection({ id: 'expired', status: 'error', expired: true }),
+      connection({ id: 'off', status: 'disabled' }),
+      connection({ id: 'expired', status: 'expired' }),
       connection({ id: 'warn', available: false }),
       connection({ id: 'on', name: '站点 1' }),
     ]);

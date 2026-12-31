@@ -209,7 +209,7 @@ export function ChannelRow({
             </Link>
           </Button>
         ) : (
-          connection?.status === 'off' && (
+          connection?.status === 'disabled' && (
             <Button
               size="xs"
               variant="secondary"
