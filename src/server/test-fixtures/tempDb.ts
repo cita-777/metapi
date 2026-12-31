@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
-import { afterAll, beforeAll } from 'vitest';
+import { afterAll, assert, beforeAll } from 'vitest';
 
 // 作为测试文件的第一个导入，确保静态依赖读取 config 时已经使用本套件的目录。
 const previous = { DATA_DIR: process.env.DATA_DIR, DB_TYPE: process.env.DB_TYPE, DB_URL: process.env.DB_URL };
@@ -28,6 +28,18 @@ export async function openTestDb() {
 export async function migrateTestDb() {
   await import('../db/migrate.js');
   return openTestDb();
+}
+
+// 仅用于前置数据必须存在的场景。验证删除或查询未命中时仍直接使用 get()。
+export async function getRequiredRow<T>(query: { get(): Promise<T | undefined> }): Promise<T> {
+  const row = await query.get();
+  assert.isDefined(row, '测试查询没有返回预期的行');
+  return row;
+}
+
+export function parseStoredJson(raw: string | null): unknown {
+  assert(typeof raw === 'string', '期望数据库中已保存 JSON 文本');
+  return JSON.parse(raw);
 }
 
 export async function createRouteApp(...plugins: FastifyPluginAsync[]) {

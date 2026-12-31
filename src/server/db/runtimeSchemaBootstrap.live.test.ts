@@ -1,6 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import baselineContract from './generated/fixtures/2026-03-14-baseline.schemaContract.json' with { type: 'json' };
-import currentContract from './generated/schemaContract.json' with { type: 'json' };
+import { baselineContract, currentContract } from '../test-fixtures/schemaContracts.js';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
