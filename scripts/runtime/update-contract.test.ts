@@ -7,6 +7,16 @@ describe('shared release contract', () => {
     expect(isUpdateTaskId('update-1.4.0-dev.2')).toBe(true);
   });
 
+  it('normalizes and compares stable semantic versions numerically', () => {
+    const first = parseReleaseVersion('v1.2.3');
+    const second = parseReleaseVersion('1.10.0');
+    expect(first).toMatchObject({ normalized: '1.2.3', channel: 'stable' });
+    expect(compareReleaseVersions(first, second)).toBeLessThan(0);
+    expect(parseReleaseVersion('1.2.3-beta.1')).toBeNull();
+    expect(parseReleaseVersion('1.2.3+build.1')).toBeNull();
+    expect(parseReleaseVersion('01.2.3')).toBeNull();
+  });
+
   it('retains the full development identity and compares numeric prerelease counters', () => {
     expect(parseReleaseVersion('v1.4.1-dev.12')).toMatchObject({ normalized: '1.4.1-dev.12', channel: 'development', development: 12 });
     const ordered = ['1.4.0', '1.4.1-dev.1', '1.4.1-dev.2', '1.4.1-dev.10', '1.4.1', '1.5.0-dev.1'];

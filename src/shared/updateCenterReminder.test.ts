@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  buildUpdateReminderCandidateKey,
-  compareStableVersions,
-  resolveUpdateReminderCandidate,
-} from './updateCenterReminder.js';
+import { resolveUpdateReminderCandidate } from './updateCenterReminder.js';
 
 describe('updateCenterReminder shared logic', () => {
   it('detects a newer stable release', () => {
@@ -18,15 +14,17 @@ describe('updateCenterReminder shared logic', () => {
     }));
   });
 
-  it('does not flag equal or older versions', () => {
-    expect(compareStableVersions('1.3.0', '1.3.0')).toBe(0);
+  it.each(['1.3.0', '1.2.9', '1.3.0-dev.1', 'invalid'])('不提示相同、较旧或无效的版本 %s', (version) => {
     expect(resolveUpdateReminderCandidate({
       currentVersion: '1.3.0',
-      latestRelease: { normalizedVersion: '1.2.9', tagName: 'v1.2.9' },
+      latestRelease: { normalizedVersion: version, displayVersion: version, tagName: `v${version}` },
     })).toBeNull();
   });
 
-  it('builds a stable candidate key', () => {
-    expect(buildUpdateReminderCandidateKey('github-release', { tagName: 'v2.0.0' })).toBe('github-release:v2.0.0');
+  it('开发版升级到同版本正式版时沿用发布标签作为提醒标识', () => {
+    expect(resolveUpdateReminderCandidate({
+      currentVersion: '2.0.0-dev.10',
+      latestRelease: { normalizedVersion: '2.0.0', displayVersion: '2.0.0', tagName: 'v2.0.0' },
+    })?.candidateKey).toBe('github-release:v2.0.0');
   });
 });

@@ -4,11 +4,9 @@ import { buildDesktopServerEnv } from '../../desktop/runtime.js';
 
 import {
   buildServerReleaseAssetName,
-  compareStableSemVer,
   findChecksumsAsset,
   findServerReleaseAsset,
   normalizeUpdateCenterArchitecture,
-  parseStableSemVer,
   selectLatestGitHubRelease,
   fetchLatestGitHubRelease,
   fetchGitHubRelease,
@@ -32,16 +30,6 @@ describe('updateCenterVersionService', () => {
       cwd.mockRestore();
       vi.unstubAllEnvs();
     }
-  });
-
-  it('normalizes and compares stable semantic versions numerically', () => {
-    const first = parseStableSemVer('v1.2.3');
-    const second = parseStableSemVer('1.10.0');
-    expect(first?.normalized).toBe('1.2.3');
-    expect(compareStableSemVer(first!, second!)).toBeLessThan(0);
-    expect(parseStableSemVer('1.2.3-beta.1')).toBeNull();
-    expect(parseStableSemVer('1.2.3+build.1')).toBeNull();
-    expect(parseStableSemVer('01.2.3')).toBeNull();
   });
 
   it('accepts only the supported Linux architectures', () => {

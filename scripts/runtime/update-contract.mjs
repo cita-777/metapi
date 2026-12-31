@@ -30,10 +30,6 @@ export function compareReleaseVersions(left, right) {
   return Math.sign(a.development - b.development);
 }
 
-export function releaseChannel(version) {
-  return parseReleaseVersion(version)?.channel ?? null;
-}
-
 export function normalizeDatabaseCompatibility(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || !/^[a-f0-9]{64}$/.test(value.schemaFingerprint) || !Array.isArray(value.migrations)) return null;

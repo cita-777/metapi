@@ -1,5 +1,5 @@
 import { summarizeError } from '../shared/errors.js';
-import { parseReleaseVersion, compareReleaseVersions, type ReleaseChannel } from '../shared/stableVersion.js';
+import { parseReleaseVersion, compareReleaseVersions, type ReleaseChannel } from '../../../scripts/runtime/update-contract.mjs';
 import { config as runtimeConfig } from '../config.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { listBackgroundTasks } from './backgroundTaskService.js';
@@ -29,7 +29,7 @@ import {
   UPDATE_CENTER_UPDATE_TASK_TYPE,
 } from './updateCenterTaskConstants.js';
 import { RELEASE_CHECKSUM_SIGNATURE_ASSET } from './updateCenterReleaseSignature.js';
-import { resolveUpdateReminderCandidate, type UpdateReminderCandidate } from '../shared/updateCenterReminder.js';
+import { resolveUpdateReminderCandidate, type UpdateReminderCandidate } from '../../shared/updateCenterReminder.js';
 
 type UpdateCenterTask = ReturnType<typeof listBackgroundTasks>[number];
 
