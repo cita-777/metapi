@@ -25,6 +25,16 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
   return JSON.parse(dataLine.slice(6)) as Record<string, unknown>;
 }
 
+function streamChatTools(...payloads: object[]) {
+  const context = createStreamTransformContext('test');
+  const downstream = createClaudeDownstreamContext();
+  for (const payload of payloads) {
+    const event = normalizeUpstreamStreamEvent(payload, context, 'test');
+    serializeNormalizedStreamEvent('openai', event, context, downstream);
+  }
+  return Object.values(context.toolCalls);
+}
+
 describe('chatFormatsCore inline think parsing', () => {
   it.each([
     { order: ['id', 'index'], parts: ['No ', 'way'], end: 'done' },
@@ -319,6 +329,64 @@ describe('chatFormatsCore inline think parsing', () => {
     const output = [{ type: 'custom_tool_call', id: 'B', call_id: 'call_B', input: 'B!' }];
     const end = normalizeUpstreamStreamEvent({ type: 'response.completed', response: { status: 'completed', output } }, context, 'test');
     expect(end.toolCallDeltas).toEqual([{ index: 1, argumentsDelta: '!' }]);
+  });
+
+  it.each([
+    ['A', 'shared', 'shared', 'call_B'],
+    ['shared', 'call_A', 'B', 'shared'],
+  ])('Responses 条目 %s 的调用 ID %s 与另一项跨字段重名时仍分别交付', (a, firstId, b, secondId) => {
+    const first = { type: 'function_call', id: a, call_id: firstId, arguments: { a: 1 } };
+    const second = { type: 'function_call', id: b, call_id: secondId, arguments: { b: 2 } };
+    expect(streamChatTools(
+      { type: 'response.output_item.done', output_index: 2, item: first },
+      { type: 'response.output_item.done', item: second },
+    )).toEqual([
+      { id: firstId, arguments: '{"a":1}' }, { id: secondId, arguments: '{"b":2}' },
+    ]);
+  });
+
+  it('Responses 用条目字段转发的调用 ID 不会占用后来同名的真实条目', () => {
+    const first = { type: 'custom_tool_call', id: 'A', call_id: 'shared' };
+    const second = { type: 'custom_tool_call', id: 'shared', call_id: 'call_B', input: 'b' };
+    expect(streamChatTools(
+      { type: 'response.output_item.added', output_index: 2, item: first },
+      { type: 'response.custom_tool_call_input.delta', item_id: 'shared', delta: 'a' },
+      { type: 'response.output_item.done', item: second },
+    )).toEqual([{ id: 'shared', arguments: 'a' }, { id: 'call_B', arguments: 'b' }]);
+  });
+
+  it.each([1, 2])('Responses 终帧省略首个调用时，新工具不会覆盖已交付的 %i 个调用', (count) => {
+    const context = createStreamTransformContext('test');
+    const items = ['a', 'b', 'c'].slice(0, count + 1).map((input) => ({
+      type: 'custom_tool_call', call_id: 'call_' + input, input,
+    }));
+    for (const [output_index, item] of items.slice(0, count).entries()) {
+      const event = normalizeUpstreamStreamEvent({ type: 'response.output_item.done', output_index, item }, context, 'test');
+      serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
+    }
+    const end = normalizeUpstreamStreamEvent({
+      type: 'response.completed', response: { output: items.slice(1) },
+    }, context, 'test');
+    expect(end.toolCallDeltas).toEqual([{ index: count, id: items[count].call_id, argumentsDelta: items[count].input }]);
+  });
+
+  it('Responses 新下标的匿名增量不会并入无下标的已知调用', () => {
+    const type = 'response.custom_tool_call_input.delta';
+    expect(streamChatTools(
+      { type, call_id: 'call_A', delta: 'a' },
+      { type, output_index: 1, delta: 'b' },
+      { type: 'response.output_item.done', output_index: 1, item: { type: 'custom_tool_call', call_id: 'call_B', input: 'b!' } },
+    )).toEqual([
+      { id: 'call_A', arguments: 'a' }, { id: 'call_B', arguments: 'b!' },
+    ]);
+  });
+
+  it('Responses 终帧中只有首个工具能认领之前无下标的匿名增量', () => {
+    const output = ['a', 'b', 'c'].map((input) => ({ type: 'custom_tool_call', call_id: 'call_' + input, input }));
+    expect(streamChatTools(
+      { type: 'response.custom_tool_call_input.delta', delta: 'a' },
+      { type: 'response.completed', response: { output } },
+    )).toEqual(output.map((item) => ({ id: item.call_id, arguments: item.input })));
   });
 
   it('Responses 并行工具按已知 ID 补全缺下标的帧，不占用显式下标 0', () => {

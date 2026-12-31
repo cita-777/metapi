@@ -41,6 +41,13 @@ type ResponsesTextPart = {
   fragments?: Array<{ seq: number; text: string }>;
 };
 
+type ResponsesToolBinding = {
+  index: number;
+  outputIndex?: number;
+  itemId?: string;
+  callId?: string;
+};
+
 export type StreamTransformContext = {
   id: string;
   model: string;
@@ -52,8 +59,8 @@ export type StreamTransformContext = {
   messageToolInputs?: Map<number, { index: number; initial?: string }>;
   readMessageToolArguments?: (index: number) => unknown;
   nextMessageToolIndex: number;
-  responsesToolCallIndexByOutputIndex: Record<number, number>;
-  responsesToolCallIndexById: Record<string, number>;
+  responsesToolBindings: Map<number | string, ResponsesToolBinding>;
+  onlyResponsesTool?: ResponsesToolBinding;
   // 自定义工具的完成帧可能没有新参数，仍须通知需要等待完整原文的下游。
   responsesCustomTools?: Record<number, 'open' | 'done'>;
   nextResponsesToolCallIndex: number;
@@ -202,8 +209,7 @@ export function createStreamTransformContext(modelName: string): StreamTransform
     doneSent: false,
     toolCalls: {},
     nextMessageToolIndex: 0,
-    responsesToolCallIndexByOutputIndex: {},
-    responsesToolCallIndexById: {},
+    responsesToolBindings: new Map(),
     nextResponsesToolCallIndex: 0,
     responsesText: new Map(),
     nextResponsesTextSeq: 0,
@@ -793,32 +799,51 @@ function resolveResponsesToolCallIndex(
     completed?: boolean;
   },
 ): number {
-  const byOutput = context.responsesToolCallIndexByOutputIndex;
-  const byId = context.responsesToolCallIndexById;
+  const bindings = context.responsesToolBindings;
+  const { outputIndex, completed } = input;
   const itemId = asTrimmedString(input.itemId);
   const callId = asTrimmedString(input.callId);
-  // 显式下标优先。终帧可能省略其他调用，压缩后的数组位置只能用作兜底。
-  const explicit = input.outputIndex >= 0 && !input.completed;
-  let index = explicit ? byOutput[input.outputIndex] : undefined;
-  if (callId) index ??= byId[`call:${callId}`];
-  if (itemId) index ??= byId[`item:${itemId}`];
-  // 部分兼容上游交替使用两种 ID 字段。
-  if (!explicit) {
-    if (callId) index ??= byId[`item:${callId}`];
-    if (itemId) index ??= byId[`call:${itemId}`];
-    if (input.completed) index ??= byOutput[input.outputIndex];
-  }
   const anonymous = !itemId && !callId;
-  if (input.outputIndex < 0 && anonymous) index = byOutput[0];
-  // 单个调用可以先给匿名参数再补 ID，但已知的两个不同 ID 或下标不能合并。
-  if (index === undefined && context.nextResponsesToolCallIndex === 1
-    && (input.outputIndex < 0 || !Object.keys(byOutput).length)
-    && (anonymous || !Object.keys(byId).length)) index = 0;
-  const canonicalIndex = index ?? context.nextResponsesToolCallIndex++;
-  if (input.outputIndex >= 0) byOutput[input.outputIndex] ??= canonicalIndex;
-  if (itemId) byId[`item:${itemId}`] = canonicalIndex;
-  if (callId) byId[`call:${callId}`] = canonicalIndex;
-  return canonicalIndex;
+  const itemKey = `item:${itemId}`;
+  const callKey = `call:${callId}`;
+  const positioned = bindings.get(outputIndex);
+  let tool = completed ? undefined : positioned;
+  if (!tool && !anonymous) {
+    if (callId) tool = bindings.get(callKey);
+    if (itemId) tool ??= bindings.get(itemKey);
+    // 兼容上游可能交替使用两种 ID 字段，但两个不同的调用 ID 不能互为别名。
+    if (completed || outputIndex < 0) tool ??= bindings.get(callId ? `item:${callId}` : `call:${itemId}`);
+    if (callId && tool?.callId && tool.callId !== callId) tool = undefined;
+  }
+  // 终帧可能省略其他调用。仅在同类 ID 不冲突时参考位置，不写回压缩后的下标。
+  if (completed && !(callId && positioned?.callId) && !(itemId && positioned?.itemId)) tool ??= positioned;
+  if (outputIndex < 0 && anonymous) tool ??= bindings.get(0);
+  // 只有一个调用时，未标位置的匿名参数可以等后续 ID，或用匿名增量续写已知调用。
+  const only = context.onlyResponsesTool;
+  if (!tool && only && (outputIndex < 0 || only.outputIndex === undefined)
+    && (anonymous ? outputIndex <= 0 : !only.itemId && !only.callId)) tool = only;
+  if (completed) {
+    // 终帧只有首个工具能认领无下标的匿名增量，其余工具仍按 ID 或明确下标定位。
+    context.onlyResponsesTool = undefined;
+    return tool?.index ?? context.nextResponsesToolCallIndex++;
+  }
+  if (!tool) {
+    tool = { index: context.nextResponsesToolCallIndex++ };
+    context.onlyResponsesTool = tool.index === 0 ? tool : undefined;
+  }
+  if (outputIndex >= 0 && tool.outputIndex !== outputIndex) {
+    tool.outputIndex = outputIndex;
+    bindings.set(outputIndex, tool);
+  }
+  if (itemId && tool.itemId !== itemId) {
+    tool.itemId = itemId;
+    bindings.set(itemKey, tool);
+  }
+  if (callId && tool.callId !== callId) {
+    tool.callId = callId;
+    bindings.set(callKey, tool);
+  }
+  return tool.index;
 }
 
 function buildResponsesToolCallDeltaFromItem(
