@@ -198,6 +198,14 @@ function waitForSocketClose(socket: WebSocket) {
   });
 }
 
+function terminateClientSocket(socket: WebSocket) {
+  const closed = waitForSocketClose(socket);
+  // ws 主动取消未完成的握手时会先触发一次 error，再触发 close。
+  if (socket.readyState === WebSocket.CONNECTING) socket.once('error', () => {});
+  socket.terminate();
+  return closed;
+}
+
 function waitForSocketUpgrade(socket: WebSocket) {
   return new Promise<{ headers: IncomingHttpHeaders }>((resolve, reject) => {
     socket.once('upgrade', (response) => resolve({ headers: response.headers }));
@@ -389,7 +397,7 @@ describe('responses websocket transport', () => {
   });
 
   afterEach(async () => {
-    for (const socket of trackedClientSockets) socket.terminate();
+    await Promise.all(Array.from(trackedClientSockets, terminateClientSocket));
     // 客户端关闭时，服务端可能仍在给回退的 HTTP 请求记账。
     await Promise.allSettled(handleConnection.mock.results.map(({ value }) => value));
     handleConnection.mockClear();
@@ -414,8 +422,7 @@ describe('responses websocket transport', () => {
     const blocked = createClientSocket(baseUrl, headers);
     const [, rejection] = await once(blocked, 'unexpected-response');
     rejection.resume();
-    blocked.on('error', () => {});
-    blocked.terminate();
+    await terminateClientSocket(blocked);
     return rejection;
   }
 
