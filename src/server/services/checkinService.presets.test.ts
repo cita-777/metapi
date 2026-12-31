@@ -111,16 +111,21 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  /** Return the public result and the recorded log/account effects for one run. */
-  async function runCheckin(checkinPreset = presetId, extraConfig?: string) {
+  async function createAccount(checkinPreset = presetId, extraConfig?: string) {
     const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture site', url: baseUrl, platform: 'sub2api', checkinPreset,
       customHeaders: JSON.stringify({ 'x-test-checkin': 'configured' }),
     }).returning().get();
-    const account = await db.insert(schema.accounts).values({
+    return db.insert(schema.accounts).values({
       siteId: site.id, accessToken: 'fixture-session', balance: 10, extraConfig,
     }).returning().get();
+  }
+
+  /** Return the public result and the recorded log/account effects for one run. */
+  async function runCheckin(checkinPreset?: string, extraConfig?: string) {
+    const { db, schema } = database;
+    const account = await createAccount(checkinPreset, extraConfig);
     const result = await checkinAccount(account.id);
     if (!('status' in result)) throw new Error('预设签到缺少状态回执');
     const log = await getRequiredRow(db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)));
@@ -331,9 +336,10 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
 
   it('签到记录本身写入失败时仍抛出错误，不重复领取', async () => {
     const { db } = database;
+    const account = await createAccount();
     await db.run(sql`CREATE TRIGGER reject_log BEFORE INSERT ON checkin_logs BEGIN SELECT RAISE(ABORT, 'log failure'); END`);
     try {
-      await expect(runCheckin()).rejects.toThrow();
+      await expect(checkinAccount(account.id)).rejects.toMatchObject({ cause: { message: 'log failure' } });
       expect(requests.filter(({ path }) => path === claimPath)).toHaveLength(1);
     } finally {
       await db.run(sql`DROP TRIGGER reject_log`);
