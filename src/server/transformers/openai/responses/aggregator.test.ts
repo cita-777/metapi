@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { isRecord } from '../../../shared/values.js';
+import { parseSseEvents, parseSsePayloads, protocolRecords } from '../../../test-fixtures/protocol/serialized.js';
 
 import { createStreamTransformContext } from '../../shared/normalized.js';
 import {
@@ -8,50 +10,12 @@ import {
   serializeConvertedResponsesEvents,
 } from './aggregator.js';
 
-function parseSsePayloads(lines: string[]): Array<Record<string, unknown>> {
-  return lines
-    .flatMap((line) => line.split('\n\n').filter((block) => block.trim().length > 0))
-    .map((block) => {
-      const dataLine = block
-        .split('\n')
-        .find((line) => line.startsWith('data: '));
-      if (!dataLine) return null;
-      try {
-        return JSON.parse(dataLine.slice('data: '.length)) as Record<string, unknown>;
-      } catch {
-        return null;
-      }
-    })
-    .filter((item): item is Record<string, unknown> => !!item);
-}
-
-function parseSseEvents(lines: string[]): Array<{ event: string | null; payload: Record<string, unknown> | '[DONE]' }> {
-  return lines
-    .flatMap((line) => line.split('\n\n').filter((block) => block.trim().length > 0))
-    .map((block) => {
-      const eventLine = block
-        .split('\n')
-        .find((line) => line.startsWith('event: '));
-      const dataLine = block
-        .split('\n')
-        .find((line) => line.startsWith('data: '));
-      if (!dataLine) return null;
-      if (dataLine === 'data: [DONE]') {
-        return {
-          event: eventLine ? eventLine.slice('event: '.length) : null,
-          payload: '[DONE]' as const,
-        };
-      }
-      try {
-        return {
-          event: eventLine ? eventLine.slice('event: '.length) : null,
-          payload: JSON.parse(dataLine.slice('data: '.length)) as Record<string, unknown>,
-        };
-      } catch {
-        return null;
-      }
-    })
-    .filter((item): item is { event: string | null; payload: Record<string, unknown> | '[DONE]' } => !!item);
+function completedResponse(payloads: Record<string, unknown>[]) {
+  const completed = payloads.filter(item => item.type === 'response.completed');
+  expect(completed).toHaveLength(1);
+  const { response } = completed[0];
+  if (!isRecord(response)) throw new Error('缺少 response.completed 的响应正文');
+  return response;
 }
 
 describe('serializeConvertedResponsesEvents', () => {
@@ -780,9 +744,8 @@ describe('serializeConvertedResponsesEvents', () => {
     });
 
     const payloads = parseSsePayloads(completedLines);
-    const completed = payloads.find((item) => item.type === 'response.completed');
-    expect(completed).toBeTruthy();
-    expect(completed?.response).toMatchObject({
+    const completed = completedResponse(payloads);
+    expect(completed).toMatchObject({
       id: 'resp_1',
       output: [
         {
@@ -847,13 +810,13 @@ describe('serializeConvertedResponsesEvents', () => {
     });
 
     const payloads = parseSsePayloads(completedLines);
-    const completed = payloads.find((item) => item.type === 'response.completed');
-    expect(completed).toBeTruthy();
-    expect(completed?.response?.output?.[0]).toMatchObject({
+    const completed = completedResponse(payloads);
+    const [reasoning] = protocolRecords(completed.output);
+    expect(reasoning).toMatchObject({
       type: 'reasoning',
       encrypted_content: 'enc-only',
     });
-    expect((completed?.response?.output?.[0] as any)?.id).toMatch(/^rs_/);
+    expect(reasoning.id).toMatch(/^rs_/);
   });
 
   it('starts a synthetic reasoning item when fallback streams only carry encrypted reasoning signatures', () => {
@@ -871,7 +834,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         reasoningSignature: 'enc-stream-only',
-      } as any,
+      },
     });
 
     const signaturePayloads = parseSsePayloads(signatureLines);
@@ -913,8 +876,8 @@ describe('serializeConvertedResponsesEvents', () => {
     });
 
     const payloads = parseSsePayloads(completedLines);
-    const completed = payloads.find((item) => item.type === 'response.completed');
-    expect(completed?.response?.output).toEqual([
+    const completed = completedResponse(payloads);
+    expect(completed.output).toEqual([
       {
         id: 'rs_0',
         type: 'reasoning',
@@ -940,7 +903,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         reasoningDelta: 'Think ',
-      } as any,
+      },
     });
 
     const events = parseSseEvents(lines);
@@ -996,7 +959,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         reasoningDelta: 'plan first',
-      } as any,
+      },
     });
 
     const contentLines = serializeConvertedResponsesEvents({
@@ -1005,7 +968,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         contentDelta: 'final answer',
-      } as any,
+      },
     });
 
     const contentEvents = parseSseEvents(contentLines);
@@ -1026,8 +989,8 @@ describe('serializeConvertedResponsesEvents', () => {
 
     const completedLines = completeResponsesStream(state, streamContext, usage);
     const payloads = parseSsePayloads(completedLines);
-    const completed = payloads.find((item) => item.type === 'response.completed');
-    expect(completed?.response?.output).toEqual([
+    const completed = completedResponse(payloads);
+    expect(completed.output).toEqual([
       {
         id: 'rs_0',
         type: 'reasoning',
@@ -1052,7 +1015,7 @@ describe('serializeConvertedResponsesEvents', () => {
         ],
       },
     ]);
-    expect(completed?.response?.output_text).toBe('final answer');
+    expect(completed.output_text).toBe('final answer');
   });
 
   it('keeps synthetic message and function call items separate when one event contains both', () => {
@@ -1076,7 +1039,7 @@ describe('serializeConvertedResponsesEvents', () => {
           name: 'Glob',
           argumentsDelta: '{}',
         }],
-      } as any,
+      },
     });
 
     const events = parseSseEvents(lines);
@@ -1103,8 +1066,8 @@ describe('serializeConvertedResponsesEvents', () => {
 
     const completedLines = completeResponsesStream(state, streamContext, usage);
     const payloads = parseSsePayloads(completedLines);
-    const completed = payloads.find((item) => item.type === 'response.completed');
-    expect(completed?.response?.output).toEqual([
+    const completed = completedResponse(payloads);
+    expect(completed.output).toEqual([
       {
         id: 'msg_0',
         type: 'message',
@@ -1457,7 +1420,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         contentDelta: 'hello world',
-      } as any,
+      },
     });
 
     const completionLines = completeResponsesStream(state, streamContext, usage);
@@ -1513,7 +1476,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         contentDelta: 'hello world',
-      } as any,
+      },
     });
 
     const completionLines = serializeConvertedResponsesEvents({
@@ -1562,7 +1525,7 @@ describe('serializeConvertedResponsesEvents', () => {
       event: {
         reasoningSignature: 'enc-signature',
         reasoningDelta: 'plan first',
-      } as any,
+      },
     });
 
     const completionLines = completeResponsesStream(state, streamContext, usage);
@@ -1639,7 +1602,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         contentDelta: 'partial answer',
-      } as any,
+      },
     });
 
     const failedLines = failResponsesStream(state, streamContext, usage, {
@@ -2060,7 +2023,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         contentDelta: 'hello world',
-      } as any,
+      },
     });
 
     const lines = serializeConvertedResponsesEvents({
@@ -2108,7 +2071,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         reasoningDelta: 'Think ',
-      } as any,
+      },
     });
 
     const lines = serializeConvertedResponsesEvents({
@@ -2226,7 +2189,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         contentDelta: 'partial answer',
-      } as any,
+      },
     });
 
     const lines = serializeConvertedResponsesEvents({
@@ -2621,7 +2584,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         reasoningDelta: 'think first',
-      } as any,
+      },
     });
 
     const messageLines = serializeConvertedResponsesEvents({
@@ -2630,7 +2593,7 @@ describe('serializeConvertedResponsesEvents', () => {
       usage,
       event: {
         contentDelta: 'visible answer',
-      } as any,
+      },
     });
 
     const messageEvents = parseSseEvents(messageLines);
@@ -2643,17 +2606,18 @@ describe('serializeConvertedResponsesEvents', () => {
 
     const completionLines = completeResponsesStream(state, streamContext, usage);
     const completionPayloads = parseSsePayloads(completionLines);
-    const completed = completionPayloads.find((item) => item.type === 'response.completed');
-    expect(completed?.response?.output).toHaveLength(2);
-    expect(completed?.response?.output?.find((item: any) => item.type === 'reasoning')).toMatchObject({
+    const completed = completedResponse(completionPayloads);
+    const output = protocolRecords(completed.output);
+    expect(output).toHaveLength(2);
+    expect(output.find((item) => item.type === 'reasoning')).toMatchObject({
       type: 'reasoning',
       summary: [{ type: 'summary_text', text: 'think first' }],
     });
-    expect(completed?.response?.output?.find((item: any) => item.type === 'message')).toMatchObject({
+    expect(output.find((item) => item.type === 'message')).toMatchObject({
       type: 'message',
       content: [{ type: 'output_text', text: 'visible answer' }],
     });
-    expect(completed?.response?.output_text).toBe('visible answer');
+    expect(completed.output_text).toBe('visible answer');
   });
 
   it('keeps synthetic message and tool call items separate when content and tool deltas arrive together', () => {
@@ -2677,18 +2641,19 @@ describe('serializeConvertedResponsesEvents', () => {
           name: 'Glob',
           argumentsDelta: '{"pattern":"README*"}',
         }],
-      } as any,
+      },
     });
 
     const completionLines = completeResponsesStream(state, streamContext, usage);
     const completionPayloads = parseSsePayloads(completionLines);
-    const completed = completionPayloads.find((item) => item.type === 'response.completed');
-    expect(completed?.response?.output).toHaveLength(2);
-    expect(completed?.response?.output?.find((item: any) => item.type === 'message')).toMatchObject({
+    const completed = completedResponse(completionPayloads);
+    const output = protocolRecords(completed.output);
+    expect(output).toHaveLength(2);
+    expect(output.find((item) => item.type === 'message')).toMatchObject({
       type: 'message',
       content: [{ type: 'output_text', text: 'hi' }],
     });
-    expect(completed?.response?.output?.find((item: any) => item.type === 'function_call')).toMatchObject({
+    expect(output.find((item) => item.type === 'function_call')).toMatchObject({
       type: 'function_call',
       call_id: 'call_1',
       name: 'Glob',

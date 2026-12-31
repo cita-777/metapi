@@ -339,7 +339,7 @@ describe('openAiRequestBridge', () => {
             { type: 'text', text: 'tool result' },
             { type: 'image_url', image_url: { url: 'https://example.com/tool.png' } },
           ],
-        } as any],
+        }],
       }],
     });
 

@@ -14,7 +14,7 @@ describe('createResponsesProxyStreamSession', () => {
       writeLines: (events) => lines.push(...events), writeRaw: () => {},
     });
     const sse = 'event: response.failed\ndata: {"sequence_number":9,"response":{"status":"failed","error":{"message":"failed"}}}\n\n';
-    const result = await session.run(new Response(sse).body!.getReader(), { end() {} });
+    const result = await session.run(new Blob([sse]).stream().getReader(), { end() {} });
     expect(result.status).toBe('failed');
     expect(lines.join('')).toContain('"sequence_number":9');
   });
@@ -105,18 +105,7 @@ describe('createResponsesProxyStreamSession', () => {
       '',
     ].join('\n');
 
-    const reader = {
-      reads: 0,
-      async read() {
-        if (this.reads > 0) return { done: true };
-        this.reads += 1;
-        return { done: false, value: new TextEncoder().encode(chunk) };
-      },
-      async cancel() {
-        return undefined;
-      },
-      releaseLock() {},
-    };
+    const reader = new Blob([chunk]).stream().getReader();
 
     const session = createResponsesProxyStreamSession({
       modelName: 'gpt-5',
@@ -128,7 +117,7 @@ describe('createResponsesProxyStreamSession', () => {
       writeRaw: () => {},
     });
 
-    const result = await session.run(reader as any, {
+    const result = await session.run(reader, {
       end() {
         ended = true;
       },
@@ -163,18 +152,7 @@ describe('createResponsesProxyStreamSession', () => {
       '',
     ].join('\n');
 
-    const reader = {
-      reads: 0,
-      async read() {
-        if (this.reads > 0) return { done: true };
-        this.reads += 1;
-        return { done: false, value: new TextEncoder().encode(chunk) };
-      },
-      async cancel() {
-        return undefined;
-      },
-      releaseLock() {},
-    };
+    const reader = new Blob([chunk]).stream().getReader();
 
     const session = createResponsesProxyStreamSession({
       modelName: 'gpt-5',
@@ -186,7 +164,7 @@ describe('createResponsesProxyStreamSession', () => {
       writeRaw: () => {},
     });
 
-    const result = await session.run(reader as any, {
+    const result = await session.run(reader, {
       end() {
         ended = true;
       },

@@ -377,7 +377,7 @@ describe('anthropicMessagesResponseBridge.serializeFinal', () => {
       redactedReasoningContent: 'ciphertext',
       finishReason: 'stop',
       toolCalls: [],
-    } as any, {
+    }, {
       promptTokens: 9,
       completionTokens: 3,
       totalTokens: 12,

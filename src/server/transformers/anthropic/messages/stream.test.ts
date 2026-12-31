@@ -1,23 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { asRecord } from '../../../shared/values.js';
+import { parseProtocolObject } from '../../../test-fixtures/protocol/serialized.js';
 
+import type { AnthropicExtendedStreamEvent } from './aggregator.js';
+import type { AnthropicMessagesNormalizedFinalResponse } from './responseBridge.js';
 import { anthropicMessagesTransformer, serializeAnthropicFinalAsStream } from './index.js';
 
-type SerializedAnthropicEvent = {
-  event: string;
-  payload: Record<string, any>;
-};
+function readEvents(serialized: string) {
+  const { events, rest } = anthropicMessagesTransformer.pullSseEvents(serialized);
+  expect(rest).toBe('');
+  return events.map(({ event, data }) => {
+    const { type, index, delta, content_block } = parseProtocolObject(data);
+    expect(type).toBe(event);
+    return { type, index, delta: asRecord(delta), content_block: asRecord(content_block) };
+  });
+}
 
-function collectSerializedEvents(events: Array<Record<string, unknown>>): SerializedAnthropicEvent[] {
+function collectSerializedEvents(events: AnthropicExtendedStreamEvent[]) {
   const streamContext = anthropicMessagesTransformer.createStreamContext('claude-opus-4-6');
   const downstreamContext = anthropicMessagesTransformer.createDownstreamContext();
   const serialized = events
-    .flatMap((event) => anthropicMessagesTransformer.serializeStreamEvent(event as any, streamContext, downstreamContext))
+    .flatMap((event) => anthropicMessagesTransformer.serializeStreamEvent(event, streamContext, downstreamContext))
     .join('');
 
-  return anthropicMessagesTransformer.pullSseEvents(serialized).events.map((item) => ({
-    event: item.event,
-    payload: JSON.parse(item.data),
-  }));
+  return readEvents(serialized);
 }
 
 describe('anthropicMessagesStream.serializeEvent', () => {
@@ -27,7 +33,7 @@ describe('anthropicMessagesStream.serializeEvent', () => {
     const send = (payload: object) => {
       const event = anthropicMessagesTransformer.transformStreamEvent(payload, stream, 'test');
       const lines = anthropicMessagesTransformer.serializeStreamEvent(event, stream, downstream);
-      return anthropicMessagesTransformer.pullSseEvents(lines.join('')).events.map((e) => JSON.parse(e.data));
+      return readEvents(lines.join(''));
     };
     const items = (mode === '单项' ? ['first'] : ['first', 'second']).map((text) => ({
       type: 'reasoning', id: 'rs_' + text, summary: [{ type: 'summary_text', text }], encrypted_content: 'sig-' + text,
@@ -46,10 +52,10 @@ describe('anthropicMessagesStream.serializeEvent', () => {
     });
     events.push(...send({ type: 'response.completed', response: { status: 'completed', output: items } }));
     const blocks = events.filter((e) => e.type === 'content_block_start');
-    expect(blocks.map((e) => e.content_block.type)).toEqual(mode === '单项' ? ['thinking'] : ['thinking', 'thinking', 'thinking']);
+    expect(blocks.map((e) => e.content_block?.type)).toEqual(mode === '单项' ? ['thinking'] : ['thinking', 'thinking', 'thinking']);
     expect(events.filter((e) => e.type === 'content_block_stop').map((e) => e.index)).toEqual(blocks.map((e) => e.index));
     expect(events.filter((e) => e.type === 'content_block_delta').map((e) =>
-      [e.index, e.delta.thinking ?? e.delta.signature])).toEqual(mode === '单项'
+      [e.index, e.delta?.thinking ?? e.delta?.signature])).toEqual(mode === '单项'
       ? [[0, 'first'], [0, 'sig-first']]
       : [[0, 'first'], [1, 'second'], [1, 'sig-second'], [2, 'sig-first']]);
   });
@@ -83,10 +89,10 @@ describe('anthropicMessagesStream.serializeEvent', () => {
     ]);
 
     expect(events.map((item) => ({
-      type: item.payload.type,
-      deltaType: item.payload.delta?.type,
-      thinking: item.payload.delta?.thinking,
-      signature: item.payload.delta?.signature,
+      type: item.type,
+      deltaType: item.delta?.type,
+      thinking: item.delta?.thinking,
+      signature: item.delta?.signature,
     }))).toEqual([
       {
         type: 'message_start',
@@ -153,23 +159,23 @@ describe('anthropicMessagesStream.serializeEvent', () => {
       },
     ]);
 
-    expect(events.map((item) => item.payload.type)).toEqual([
+    expect(events.map((item) => item.type)).toEqual([
       'message_start',
       'content_block_start',
       'content_block_delta',
       'content_block_stop',
       'content_block_start',
     ]);
-    expect(events[1]?.payload.content_block).toEqual({
+    expect(events[1]?.content_block).toEqual({
       type: 'thinking',
       thinking: '',
     });
-    expect(events[2]?.payload.delta).toEqual({
+    expect(events[2]?.delta).toEqual({
       type: 'signature_delta',
       signature: 'sig-buffered',
     });
-    expect(events[3]?.payload.index).toBe(0);
-    expect(events[4]?.payload.content_block).toEqual({
+    expect(events[3]?.index).toBe(0);
+    expect(events[4]?.content_block).toEqual({
       type: 'redacted_thinking',
       data: 'ciphertext',
     });
@@ -202,11 +208,11 @@ describe('anthropicMessagesStream.serializeEvent', () => {
     ]);
 
     expect(events.map((item) => ({
-      type: item.payload.type,
-      index: item.payload.index,
-      blockType: item.payload.content_block?.type,
-      deltaType: item.payload.delta?.type,
-      partialJson: item.payload.delta?.partial_json,
+      type: item.type,
+      index: item.index,
+      blockType: item.content_block?.type,
+      deltaType: item.delta?.type,
+      partialJson: item.delta?.partial_json,
     }))).toEqual([
       {
         type: 'message_start',
@@ -273,7 +279,7 @@ describe('anthropicMessagesStream.serializeEvent', () => {
       },
     ]);
 
-    expect(events.map((item) => item.payload.type)).toEqual([
+    expect(events.map((item) => item.type)).toEqual([
       'message_start',
       'content_block_start',
       'content_block_delta',
@@ -281,15 +287,15 @@ describe('anthropicMessagesStream.serializeEvent', () => {
       'message_delta',
       'message_stop',
     ]);
-    expect(events[1]?.payload.content_block).toEqual({
+    expect(events[1]?.content_block).toEqual({
       type: 'thinking',
       thinking: '',
     });
-    expect(events[2]?.payload.delta).toEqual({
+    expect(events[2]?.delta).toEqual({
       type: 'signature_delta',
       signature: 'sig-finish-only',
     });
-    expect(events[4]?.payload.delta).toEqual({
+    expect(events[4]?.delta).toEqual({
       stop_reason: 'end_turn',
       stop_sequence: null,
     });
@@ -299,42 +305,26 @@ describe('anthropicMessagesStream.serializeEvent', () => {
     const streamContext = anthropicMessagesTransformer.createStreamContext('claude-opus-4-6');
     const downstreamContext = anthropicMessagesTransformer.createDownstreamContext();
 
-    const startSerialized = anthropicMessagesTransformer.serializeStreamEvent({
-      anthropic: {
-        startBlock: {
-          kind: 'redacted_thinking',
-          index: 1,
-        },
-        redactedThinkingData: 'ciphertext',
-      },
-    } as any, streamContext, downstreamContext).join('');
-    const stopSerialized = anthropicMessagesTransformer.serializeStreamEvent({
-      anthropic: {
-        stopBlockIndex: 1,
-      },
-    } as any, streamContext, downstreamContext).join('');
+    const send = (event: AnthropicExtendedStreamEvent) => readEvents(
+      anthropicMessagesTransformer.serializeStreamEvent(event, streamContext, downstreamContext).join(''),
+    );
+    const startEvents = send({
+      anthropic: { startBlock: { kind: 'redacted_thinking', index: 1 }, redactedThinkingData: 'ciphertext' },
+    });
+    const stopEvents = send({ anthropic: { stopBlockIndex: 1 } });
 
-    const startEvents = anthropicMessagesTransformer.pullSseEvents(startSerialized).events.map((item) => ({
-      event: item.event,
-      payload: JSON.parse(item.data),
-    }));
-    const stopEvents = anthropicMessagesTransformer.pullSseEvents(stopSerialized).events.map((item) => ({
-      event: item.event,
-      payload: JSON.parse(item.data),
-    }));
-
-    expect(startEvents.map((item) => item.payload.type)).toEqual([
+    expect(startEvents.map((item) => item.type)).toEqual([
       'message_start',
       'content_block_start',
     ]);
-    expect(startEvents[1]?.payload.content_block).toEqual({
+    expect(startEvents[1]?.content_block).toEqual({
       type: 'redacted_thinking',
       data: 'ciphertext',
     });
-    expect(stopEvents.map((item) => item.payload.type)).toEqual([
+    expect(stopEvents.map((item) => item.type)).toEqual([
       'content_block_stop',
     ]);
-    expect(stopEvents[0]?.payload.index).toBe(1);
+    expect(stopEvents[0]?.index).toBe(1);
   });
 });
 
@@ -358,34 +348,27 @@ describe('serializeAnthropicFinalAsStream', () => {
       }],
     }, streamContext, downstreamContext).join('');
 
-    const events = anthropicMessagesTransformer.pullSseEvents(serialized).events.map((item) => ({
-      event: item.event,
-      payload: JSON.parse(item.data),
-    }));
+    const events = readEvents(serialized);
 
-    expect(events.some((item) =>
-      item.payload.type === 'content_block_delta'
-      && item.payload.delta?.type === 'signature_delta'
-      && item.payload.delta?.signature === 'sig-final',
-    )).toBe(true);
-    expect(events.some((item) =>
-      item.payload.type === 'content_block_start'
-      && item.payload.content_block?.type === 'tool_use'
-      && item.payload.content_block?.id === 'call_1'
-      && item.payload.content_block?.name === 'lookup_city',
-    )).toBe(true);
-    expect(events.some((item) =>
-      item.payload.type === 'content_block_delta'
-      && item.payload.delta?.type === 'input_json_delta'
-      && item.payload.delta?.partial_json === '{"city":"Paris"}',
-    )).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'content_block_delta',
+      delta: expect.objectContaining({ type: 'signature_delta', signature: 'sig-final' }),
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'content_block_start',
+      content_block: expect.objectContaining({ type: 'tool_use', id: 'call_1', name: 'lookup_city' }),
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'content_block_delta',
+      delta: expect.objectContaining({ type: 'input_json_delta', partial_json: '{"city":"Paris"}' }),
+    }));
   });
 
   it('preserves native anthropic block order and cleans tagged signatures when serializing fallback streams', () => {
     const streamContext = anthropicMessagesTransformer.createStreamContext('claude-opus-4-6');
     const downstreamContext = anthropicMessagesTransformer.createDownstreamContext();
 
-    const serialized = serializeAnthropicFinalAsStream({
+    const native: AnthropicMessagesNormalizedFinalResponse = {
       id: 'resp_native_order_1',
       model: 'claude-opus-4-6',
       created: 1700000000,
@@ -410,30 +393,25 @@ describe('serializeAnthropicFinalAsStream', () => {
           text: 'done',
         },
       ],
-    } as any, streamContext, downstreamContext).join('');
-
-    const events = anthropicMessagesTransformer.pullSseEvents(serialized).events.map((item) => ({
-      event: item.event,
-      payload: JSON.parse(item.data),
-    }));
+    };
+    const serialized = serializeAnthropicFinalAsStream(native, streamContext, downstreamContext).join('');
+    const events = readEvents(serialized);
 
     expect(events
-      .filter((item) => item.payload.type === 'content_block_start')
-      .map((item) => item.payload.content_block?.type)).toEqual([
+      .filter((item) => item.type === 'content_block_start')
+      .map((item) => item.content_block?.type)).toEqual([
       'thinking',
       'tool_use',
       'text',
     ]);
-    expect(events.some((item) =>
-      item.payload.type === 'content_block_delta'
-      && item.payload.delta?.type === 'signature_delta'
-      && item.payload.delta?.signature === 'sig-native',
-    )).toBe(true);
-    expect(events.some((item) =>
-      item.payload.type === 'content_block_delta'
-      && item.payload.delta?.type === 'input_json_delta'
-      && item.payload.delta?.partial_json === '{"city":"Paris"}',
-    )).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'content_block_delta',
+      delta: expect.objectContaining({ type: 'signature_delta', signature: 'sig-native' }),
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'content_block_delta',
+      delta: expect.objectContaining({ type: 'input_json_delta', partial_json: '{"city":"Paris"}' }),
+    }));
   });
 
   it('preserves redacted_thinking in generic normalized final fallback streams', () => {
@@ -450,29 +428,24 @@ describe('serializeAnthropicFinalAsStream', () => {
       redactedReasoningContent: 'ciphertext',
       finishReason: 'stop',
       toolCalls: [],
-    } as any, streamContext, downstreamContext).join('');
+    }, streamContext, downstreamContext).join('');
 
-    const events = anthropicMessagesTransformer.pullSseEvents(serialized).events.map((item) => ({
-      event: item.event,
-      payload: JSON.parse(item.data),
-    }));
+    const events = readEvents(serialized);
 
     expect(events
-      .filter((item) => item.payload.type === 'content_block_start')
-      .map((item) => item.payload.content_block?.type)).toEqual([
+      .filter((item) => item.type === 'content_block_start')
+      .map((item) => item.content_block?.type)).toEqual([
       'thinking',
       'redacted_thinking',
       'text',
     ]);
-    expect(events.some((item) =>
-      item.payload.type === 'content_block_start'
-      && item.payload.content_block?.type === 'redacted_thinking'
-      && item.payload.content_block?.data === 'ciphertext',
-    )).toBe(true);
-    expect(events.some((item) =>
-      item.payload.type === 'content_block_delta'
-      && item.payload.delta?.type === 'signature_delta'
-      && item.payload.delta?.signature === 'sig-redacted',
-    )).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'content_block_start',
+      content_block: expect.objectContaining({ type: 'redacted_thinking', data: 'ciphertext' }),
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'content_block_delta',
+      delta: expect.objectContaining({ type: 'signature_delta', signature: 'sig-redacted' }),
+    }));
   });
 });

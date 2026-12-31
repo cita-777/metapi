@@ -53,41 +53,11 @@
     "src/server/test-fixtures/protocol/non-cache-field-matrix.test.ts": {
       "any": 1
     },
-    "src/server/transformers/anthropic/messages/conversion.test.ts": {
-      "any": 2
-    },
-    "src/server/transformers/anthropic/messages/responseBridge.test.ts": {
-      "any": 1
-    },
-    "src/server/transformers/anthropic/messages/stream.test.ts": {
-      "any": 6
-    },
-    "src/server/transformers/canonical/openAiRequestBridge.test.ts": {
-      "any": 1
-    },
-    "src/server/transformers/openai/chat/index.test.ts": {
-      "any": 23
-    },
-    "src/server/transformers/openai/chat/responseBridge.test.ts": {
-      "any": 5
-    },
-    "src/server/transformers/openai/chat/streamBridge.test.ts": {
-      "any": 4
-    },
-    "src/server/transformers/openai/responses/aggregator.test.ts": {
-      "any": 20
-    },
-    "src/server/transformers/openai/responses/conversion.test.ts": {
-      "any": 2
-    },
-    "src/server/transformers/openai/responses/proxyStream.test.ts": {
-      "any": 2
-    },
     "src/server/transformers/openai/responses/responseBridge.test.ts": {
       "any": 5
     },
     "src/server/transformers/shared/chatFormatsCore.test.ts": {
-      "any": 3
+      "any": 2
     },
     "src/web/v2g/src/components/liquid-charts/liquid/bands/liquid-bands.ts": {
       "eslint-disable": 1

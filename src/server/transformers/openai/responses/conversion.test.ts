@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { protocolRecords } from '../../../test-fixtures/protocol/serialized.js';
 
 import { anthropicMessagesInbound } from '../../anthropic/messages/inbound.js';
 import { convertOpenAiBodyToAnthropicMessagesBody } from '../../anthropic/messages/conversion.js';
@@ -1005,12 +1006,11 @@ describe('convertOpenAiBodyToResponsesBody', () => {
       false,
     );
 
-    const toolNames = Array.isArray(result.tools)
-      ? result.tools.map((tool: any) => tool.name)
-      : [];
-    const assistantCall = Array.isArray(result.input)
-      ? result.input.find((item: any) => item.type === 'function_call')
-      : null;
+    const toolNames = protocolRecords(result.tools).map((tool) => {
+      if (typeof tool.name !== 'string') throw new TypeError('工具缺少名称');
+      return tool.name;
+    });
+    const assistantCall = protocolRecords(result.input).find(item => item.type === 'function_call');
 
     expect(toolNames).toHaveLength(2);
     expect(toolNames[0].length).toBeLessThanOrEqual(64);
@@ -1410,8 +1410,9 @@ describe('convertResponsesBodyToOpenAiBody', () => {
       false,
     );
 
-    expect(openAiBody.messages).toHaveLength(1);
-    expect(openAiBody.messages[0]).toMatchObject({
+    const messages = protocolRecords(openAiBody.messages);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
       role: 'assistant',
       content: '',
       tool_calls: [

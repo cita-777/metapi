@@ -1110,7 +1110,7 @@ describe('convertClaudeRequestToOpenAiBody', () => {
     const toolMessage = messages.find((message) => message.role === 'tool');
     expect(toolMessage).toBeTruthy();
     expect(Array.isArray(toolMessage?.content)).toBe(true);
-    expect(toolMessage?.content.some((part: any) => part?.type === 'image_url')).toBe(true);
+    expect(toolMessage?.content).toContainEqual(expect.objectContaining({ type: 'image_url' }));
   });
 });
 

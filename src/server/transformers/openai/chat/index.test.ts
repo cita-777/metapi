@@ -1,14 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { parseSsePayloads, protocolRecords } from '../../../test-fixtures/protocol/serialized.js';
 
-import { createClaudeDownstreamContext } from '../../shared/normalized.js';
-import { toTransformerMetadataRecord } from '../../shared/normalized.js';
+import { createClaudeDownstreamContext, toTransformerMetadataRecord } from '../../shared/normalized.js';
 import { openAiChatTransformer } from './index.js';
-
-function parseSsePayloads(lines: string[]): Array<Record<string, unknown>> {
-  return lines
-    .filter((line) => line.startsWith('data: ') && line.trim() !== 'data: [DONE]')
-    .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>);
-}
 
 describe('openAiChatTransformer.inbound', () => {
   it('parses chat requests into canonical envelopes', () => {
@@ -154,7 +148,7 @@ describe('openAiChatTransformer.inbound', () => {
       response_format: { type: 'json_object' },
       stream_options: { include_usage: true },
     });
-    expect((result.value as any)?.metadata).toEqual({
+    expect(result.value?.metadata).toEqual({
       modalities: ['text', 'audio'],
       audio: { voice: 'alloy', format: 'mp3' },
       reasoningEffort: 'high',
@@ -202,7 +196,7 @@ describe('openAiChatTransformer.inbound', () => {
       logit_bias: { '42': '7', invalid: 'oops' },
       stream_options: { include_usage: 1 },
     });
-    expect((result.value as any)?.metadata).toEqual({
+    expect(result.value?.metadata).toEqual({
       modalities: ['text', 'audio'],
       audio: { voice: 'alloy', format: 'wav' },
       reasoningEffort: 'medium',
@@ -276,12 +270,11 @@ describe('openAiChatTransformer.outbound', () => {
       totalTokens: 18,
     });
 
-    const choice = (payload as any).choices[0];
-    expect(choice.message.annotations).toEqual([
+    expect(payload).toHaveProperty('choices.0.message.annotations', [
       { type: 'url_citation', url_citation: { url: 'https://a.example' } },
     ]);
-    expect((payload as any).citations).toEqual(['https://c.example', 'https://a.example']);
-    expect((payload as any).usage).toMatchObject({
+    expect(payload.citations).toEqual(['https://c.example', 'https://a.example']);
+    expect(payload.usage).toMatchObject({
       prompt_tokens: 11,
       completion_tokens: 7,
       total_tokens: 18,
@@ -313,7 +306,7 @@ describe('openAiChatTransformer.outbound', () => {
       }],
     }, 'gpt-5');
 
-    expect((normalized as any).citations).toEqual(['https://shared.example/citation']);
+    expect(normalized).toHaveProperty('citations', ['https://shared.example/citation']);
   });
 
   it('maps final Responses payload terminal statuses to sub2api-like chat finish reasons', () => {
@@ -425,10 +418,11 @@ describe('openAiChatTransformer.outbound', () => {
       promptTokens: 21,
       completionTokens: 9,
       totalTokens: 30,
-    }) as any;
+    });
 
-    expect(payload.choices).toHaveLength(2);
-    expect(payload.choices[0]).toMatchObject({
+    const choices = protocolRecords(payload.choices);
+    expect(choices).toHaveLength(2);
+    expect(choices[0]).toMatchObject({
       index: 0,
       finish_reason: 'stop',
       message: {
@@ -440,7 +434,7 @@ describe('openAiChatTransformer.outbound', () => {
         ],
       },
     });
-    expect(payload.choices[1]).toMatchObject({
+    expect(choices[1]).toMatchObject({
       index: 1,
       finish_reason: 'tool_calls',
       message: {
@@ -540,7 +534,7 @@ describe('openAiChatTransformer.stream', () => {
         prompt_tokens_details: { cached_tokens: 3 },
       },
     });
-    expect(((payloads[0] as any).choices[0] as any).delta.annotations).toEqual([
+    expect(payloads[0]).toHaveProperty('choices.0.delta.annotations', [
       { type: 'url_citation', url_citation: { url: 'https://a.example' } },
     ]);
   });
@@ -596,7 +590,7 @@ describe('openAiChatTransformer.stream', () => {
       openAiChatTransformer.serializeStreamEvent(stopEvent, context, createClaudeDownstreamContext()),
     );
 
-    expect((stopPayloads[0] as any).choices[0]).toMatchObject({
+    expect(protocolRecords(stopPayloads[0].choices)[0]).toMatchObject({
       finish_reason: 'stop',
     });
 
@@ -616,7 +610,7 @@ describe('openAiChatTransformer.stream', () => {
       openAiChatTransformer.serializeStreamEvent(lengthEvent, context, createClaudeDownstreamContext()),
     );
 
-    expect((lengthPayloads[0] as any).choices[0]).toMatchObject({
+    expect(protocolRecords(lengthPayloads[0].choices)[0]).toMatchObject({
       finish_reason: 'length',
     });
   });
@@ -636,7 +630,7 @@ describe('openAiChatTransformer.stream', () => {
       openAiChatTransformer.serializeStreamEvent(event, context, createClaudeDownstreamContext()),
     );
 
-    expect((payloads[0] as any).choices[0]).toMatchObject({
+    expect(protocolRecords(payloads[0].choices)[0]).toMatchObject({
       finish_reason: 'error',
     });
   });
@@ -690,8 +684,9 @@ describe('openAiChatTransformer.stream', () => {
       openAiChatTransformer.serializeStreamEvent(event, context, createClaudeDownstreamContext()),
     );
 
-    expect(payloads[0].choices).toHaveLength(2);
-    expect((payloads[0] as any).choices[0]).toMatchObject({
+    const choices = protocolRecords(payloads[0].choices);
+    expect(choices).toHaveLength(2);
+    expect(choices[0]).toMatchObject({
       index: 0,
       delta: {
         role: 'assistant',
@@ -702,7 +697,7 @@ describe('openAiChatTransformer.stream', () => {
         ],
       },
     });
-    expect((payloads[0] as any).choices[1]).toMatchObject({
+    expect(choices[1]).toMatchObject({
       index: 1,
       delta: {
         role: 'assistant',
@@ -717,7 +712,7 @@ describe('openAiChatTransformer.stream', () => {
         ],
       },
     });
-    expect((payloads[0] as any).citations).toEqual([
+    expect(payloads[0].citations).toEqual([
       'https://shared.example',
       'https://a.example',
       'https://b.example',
@@ -753,7 +748,9 @@ describe('openAiChatTransformer.stream', () => {
       openAiChatTransformer.serializeStreamEvent(event, context, createClaudeDownstreamContext()),
     );
 
-    expect((payloads[0] as any).choices[0]).toMatchObject({
+    const choices = protocolRecords(payloads[0].choices);
+    expect(choices).toHaveLength(2);
+    expect(choices[0]).toMatchObject({
       index: 0,
       delta: {
         role: 'assistant',
@@ -761,7 +758,7 @@ describe('openAiChatTransformer.stream', () => {
         reasoning_content: 'plan-0',
       },
     });
-    expect((payloads[0] as any).choices[1]).toMatchObject({
+    expect(choices[1]).toMatchObject({
       index: 1,
       delta: {
         role: 'assistant',
@@ -792,7 +789,7 @@ describe('openAiChatTransformer.aggregator', () => {
       usageDetails: {
         prompt_tokens_details: { cached_tokens: 2 },
       },
-    } as any);
+    });
 
     openAiChatTransformer.aggregator.applyEvent(state, {
       contentDelta: 'lo',
@@ -812,7 +809,7 @@ describe('openAiChatTransformer.aggregator', () => {
         completion_tokens_details: { reasoning_tokens: 4 },
       },
       finishReason: 'tool_calls',
-    } as any);
+    });
 
     const normalized = openAiChatTransformer.aggregator.finalize(state, {
       id: 'chatcmpl-1',
@@ -839,7 +836,7 @@ describe('openAiChatTransformer.aggregator', () => {
         completion_tokens_details: { reasoning_tokens: 4 },
       },
     });
-    expect((normalized as any).annotations).toEqual([
+    expect(normalized.annotations).toEqual([
       { type: 'url_citation', url_citation: { url: 'https://a.example' } },
       { type: 'url_citation', url_citation: { url: 'https://b.example' } },
     ]);
@@ -860,7 +857,7 @@ describe('openAiChatTransformer.aggregator', () => {
       usageDetails: {
         prompt_tokens_details: { cached_tokens: 2 },
       },
-    } as any);
+    });
 
     openAiChatTransformer.aggregator.applyEvent(state, {
       choiceIndex: 1,
@@ -881,7 +878,7 @@ describe('openAiChatTransformer.aggregator', () => {
         completion_tokens_details: { reasoning_tokens: 4 },
       },
       finishReason: 'tool_calls',
-    } as any);
+    });
 
     const normalized = openAiChatTransformer.aggregator.finalize(state, {
       id: 'chatcmpl-multi',
@@ -891,10 +888,10 @@ describe('openAiChatTransformer.aggregator', () => {
       reasoningContent: '',
       finishReason: 'stop',
       toolCalls: [],
-    }) as any;
+    });
 
     expect(normalized.choices).toHaveLength(2);
-    expect(normalized.choices[0]).toMatchObject({
+    expect(normalized.choices?.[0]).toMatchObject({
       index: 0,
       content: 'hello',
       reasoningContent: 'why-0',
@@ -904,7 +901,7 @@ describe('openAiChatTransformer.aggregator', () => {
         { type: 'url_citation', url_citation: { url: 'https://a.example' } },
       ],
     });
-    expect(normalized.choices[1]).toMatchObject({
+    expect(normalized.choices?.[1]).toMatchObject({
       index: 1,
       content: 'tool-choice',
       reasoningContent: 'why-1',
