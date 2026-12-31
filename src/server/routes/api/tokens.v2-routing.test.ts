@@ -1,20 +1,18 @@
-import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
+import { createAdminRpcApp, db, schema } from '../../test-fixtures/adminRpc.js';
+import { getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
+import * as router from '../../services/tokenRouter.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { RoutePreviewPayload } from '../../../shared/routingManagement.js';
 
-type Database = typeof import('../../db/index.js');
 describe('V2 routing persistence and preview', () => {
-  let db: Database['db'];
-  let schema: Database['schema'];
   let app: FastifyInstance;
-  let router: typeof import('../../services/tokenRouter.js');
+
   beforeAll(async () => {
-    ({ db, schema } = await migrateTestDb());
-    router = await import('../../services/tokenRouter.js');
-    app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc);
+    app = await createAdminRpcApp();
   });
+
   beforeEach(async () => {
     await db.delete(schema.settings).run();
     await db.delete(schema.tokenRoutes).run();

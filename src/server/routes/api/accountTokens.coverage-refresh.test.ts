@@ -1,6 +1,6 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
-import { keyRpc } from '../../test-fixtures/keyRpc.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { createAdminRpcApp, db, schema } from '../../test-fixtures/adminRpc.js';
+import { keyRpc } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -23,12 +23,8 @@ vi.mock('../../services/platforms/index.js', () => ({
   }),
 }));
 
-type DbModule = typeof import('../../db/index.js');
-
 describe('account token coverage refresh', { timeout: 15_000 }, () => {
   let app: FastifyInstance;
-  let db: DbModule['db'];
-  let schema: DbModule['schema'];
   let seedId = 0;
 
   const nextSeed = () => {
@@ -74,10 +70,7 @@ describe('account token coverage refresh', { timeout: 15_000 }, () => {
   };
 
   beforeAll(async () => {
-    ({ db, schema } = await migrateTestDb());
-    const rpcModule = await import('../../trpc/index.js');
-
-    app = await createRouteApp(rpcModule.registerAdminRpc);
+    app = await createAdminRpcApp();
   });
 
   beforeEach(async () => {

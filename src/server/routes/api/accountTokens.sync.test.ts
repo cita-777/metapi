@@ -1,9 +1,16 @@
-import { createRouteApp, getRequiredRow, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { createAdminRpcApp, db, schema } from '../../test-fixtures/adminRpc.js';
+import { getRequiredRow } from '../../test-fixtures/tempDb.js';
 import { keyRpc, editToken, tokenBatch, tokenTarget, syncResult } from '../../test-fixtures/keyRpc.js';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { mergeAccountExtraConfig } from '../../services/accountExtraConfig.js';
+import {
+  ensureDefaultTokenForAccount,
+  maskToken,
+  syncTokensFromUpstream,
+  withAccountTokenSyncLock,
+} from '../../services/accountTokenService.js';
 
 const getApiTokensMock = vi.fn();
 const getApiTokenMock = vi.fn();
@@ -15,8 +22,6 @@ function emptyListBeforeCreation() {
   getApiTokensMock.mockResolvedValueOnce([]);
 }
 
-type AccountTokenServiceModule = typeof import('../../services/accountTokenService.js');
-
 vi.mock('../../services/platforms/index.js', () => ({
   getAdapter: () => ({
     getApiTokens: (...args: unknown[]) => getApiTokensMock(...args),
@@ -27,15 +32,10 @@ vi.mock('../../services/platforms/index.js', () => ({
   }),
 }));
 
-type DbModule = typeof import('../../db/index.js');
-type AccountToken = DbModule['schema']['accountTokens']['$inferSelect'];
+type AccountToken = typeof schema.accountTokens.$inferSelect;
 
 describe('account tokens sync routes with site status', () => {
   let app: FastifyInstance;
-  let db: DbModule['db'];
-  let schema: DbModule['schema'];
-  let maskToken: AccountTokenServiceModule['maskToken'];
-  let ensureDefaultTokenForAccount: AccountTokenServiceModule['ensureDefaultTokenForAccount'];
   let seedId = 0;
 
   function accountTokens(accountId: number): Promise<AccountToken[]> {
@@ -69,15 +69,7 @@ describe('account tokens sync routes with site status', () => {
   };
 
   beforeAll(async () => {
-    vi.resetModules();
-
-    ({ db, schema } = await migrateTestDb());
-    const accountTokenServiceModule = await import('../../services/accountTokenService.js');
-    const routesModule = await import('../../trpc/index.js');
-    maskToken = accountTokenServiceModule.maskToken;
-    ensureDefaultTokenForAccount = accountTokenServiceModule.ensureDefaultTokenForAccount;
-
-    app = await createRouteApp(routesModule.registerAdminRpc);
+    app = await createAdminRpcApp();
   });
 
   beforeEach(async () => {
@@ -245,7 +237,6 @@ describe('account tokens sync routes with site status', () => {
 
   it('恢复不替换其他默认令牌，旧身份或隔离令牌不能借当前身份恢复', async () => {
     const { account } = await seedAccount({});
-    const { syncTokensFromUpstream } = await import('../../services/accountTokenService.js');
     await db.insert(schema.accountTokens).values([
       { accountId: account.id, name: 'main', token: 'fixture-main', enabled: true, isDefault: true },
       { accountId: account.id, name: 'other', token: 'fixture-other', enabled: true },
@@ -1096,7 +1087,6 @@ describe('account tokens sync routes with site status', () => {
 
   it('站点新建令牌迟迟没有结果时，同步和再次新建不会一直等，也不会抢先执行', async () => {
     const { account } = await seedAccount({});
-    const { withAccountTokenSyncLock } = await import('../../services/accountTokenService.js');
     let finish = () => {};
     const stalled = withAccountTokenSyncLock(account.id, () => new Promise<void>((resolve) => { finish = resolve; }));
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1202,7 +1192,6 @@ describe('account tokens sync routes with site status', () => {
     const pending = await db.insert(schema.accountTokens).values({
       accountId: account.id, name: 'Later', token: 'sk-same***tail', valueStatus: 'masked_pending', source: 'created_disabled', enabled: false, modelAllowlist: '["chosen"]',
     }).returning().get();
-    const { ensureDefaultTokenForAccount } = await import('../../services/accountTokenService.js');
     expect(await ensureDefaultTokenForAccount(account.id, 'sk-same-other-tail', { source: 'sync' })).toBeNull();
     expect(await accountTokens(account.id)).toEqual([pending]);
   });
