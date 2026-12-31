@@ -8,7 +8,6 @@ export {
   createStreamTransformContext,
   extractChatChoiceText,
   hasBlockingFeedback,
-  isEmptyArgumentsObject,
   mergeOpenAiToolCall,
   normalizeChatStreamChoice,
   normalizeGeminiCandidate,
@@ -23,7 +22,6 @@ export {
   pullSseEventsWithDone,
   serializeFinalResponse,
   serializeStreamDone,
-  shouldKeepFunctionArguments,
   toClaudeStopReason,
   toClaudeTextAndToolBlocks,
   unboundResponsesTextIndex,
@@ -36,7 +34,7 @@ export {
   type ParsedSseEvent,
   type StreamTransformContext,
 } from './chatFormatsCore.js';
-export { stringifyToolInput } from './toolArguments.js';
+export { isEmptyArgumentsObject, shouldKeepFunctionArguments, stringifyToolInput } from './toolArguments.js';
 
 export type NormalizedUsage = {
   promptTokens?: number | null;
