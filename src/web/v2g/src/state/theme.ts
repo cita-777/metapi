@@ -70,7 +70,7 @@ function isThemePaletteId(value: string | null): value is ThemePaletteId {
   );
 }
 
-export function readPagePalette(): ThemePaletteId {
+function readPagePalette(): ThemePaletteId {
   if (typeof document === 'undefined') return DEFAULT_PALETTE;
   const attr = document.documentElement.getAttribute('data-palette');
   return isThemePaletteId(attr) ? attr : DEFAULT_PALETTE;

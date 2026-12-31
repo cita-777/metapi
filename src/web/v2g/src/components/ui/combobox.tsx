@@ -70,7 +70,7 @@ export function ComboboxTrigger({
   );
 }
 
-export function ComboboxContent({
+function ComboboxContent({
   children,
   className,
   sideOffset = 6,

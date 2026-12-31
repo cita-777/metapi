@@ -7,7 +7,7 @@ import type { MarketplaceModel } from '../../../../../shared/modelsMarketplace';
 import type { ManagedRoute } from '../../../../../shared/routingManagement';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 
-import { formatDateTimeMinuteLocal, parseServerUtcDateTime } from '../../../../domain/displayFormat';
+import { formatDateTimeMinuteLocal } from '../../../../domain/displayFormat';
 import type { LampState } from '@/components/shared/Lamps';
 import { connectionLamp, connectionProblem, isUsable } from '../management/connectionState';
 export { formatCompactNumber, formatCompactUsd } from '../../../../domain/displayFormat';
@@ -64,10 +64,6 @@ export function spendDecimals(values: Iterable<number>): number {
   let peak = 0;
   for (const value of values) if (Number.isFinite(value) && value > peak) peak = value;
   return peak === 0 || peak >= 0.1 ? 2 : Math.min(6, 1 + Math.ceil(-Math.log10(peak)));
-}
-
-export function parseInsightTime(value: string | null): number {
-  return parseServerUtcDateTime(value)?.getTime() ?? Number.NaN;
 }
 
 /** 站点有一个连接可用就是亮的。都不可用时按问题最轻的那个显示，并写明原因。 */

@@ -9,7 +9,7 @@ export type TextBox = {
   alternatives: string[];
 };
 
-export type Box = { path: string; control?: boolean; rect: Rect };
+type Box = { path: string; control?: boolean; rect: Rect };
 
 export type Layout = {
   viewportWidth: number;

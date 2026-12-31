@@ -4,7 +4,7 @@ import { generatedAt, sample, siteUrl, type Scenario } from './scenarios';
 export const connectionName = (id: number) => `合成连接 ${id}`;
 
 // index 是样本序号，决定连接与站点；position 是渠道在所属路由内的次序。
-export function routeChannel(
+function routeChannel(
   scenario: Scenario,
   index: number,
   { id = index + 1, routeId = 1, position = index, model = sample(scenario).model } = {},

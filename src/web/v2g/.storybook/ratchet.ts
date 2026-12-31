@@ -1,6 +1,6 @@
 import type { Finding } from './invariants';
 
-export type Scenario = { storyId: string; viewport: string; theme: string; palette: string };
+type Scenario = { storyId: string; viewport: string; theme: string; palette: string };
 export type Entry = Omit<Scenario, 'palette'> & Pick<Finding, 'rule' | 'path'>;
 export type Violation = Scenario & Finding;
 export type Measurement = Scenario & {

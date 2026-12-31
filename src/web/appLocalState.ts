@@ -3,13 +3,13 @@ import { clearAuthSession } from './authSession.js';
 
 export const THEME_MODE_STORAGE_KEY = 'theme_mode';
 export const LEGACY_THEME_STORAGE_KEY = 'theme';
-export const USER_PROFILE_STORAGE_KEY = 'user_profile';
-export const FIRST_USE_DOC_REMINDER_KEY = 'metapi_first_use_docs_reminder_seen_v1';
-export const SITES_ENABLED_ONLY_STORAGE_KEY = 'metapi:sites:enabled-only';
-export const ACCOUNTS_ENABLED_ONLY_STORAGE_KEY = 'metapi:accounts:enabled-only';
+const USER_PROFILE_STORAGE_KEY = 'user_profile';
+const FIRST_USE_DOC_REMINDER_KEY = 'metapi_first_use_docs_reminder_seen_v1';
+const SITES_ENABLED_ONLY_STORAGE_KEY = 'metapi:sites:enabled-only';
+const ACCOUNTS_ENABLED_ONLY_STORAGE_KEY = 'metapi:accounts:enabled-only';
 export const CORBEL_PALETTE_STORAGE_KEY = 'metapi:corbel:palette';
-export const DASHBOARD_CHARTS_STORAGE_KEY = 'metapi:dashboard:charts';
-export const SIDEBAR_STORAGE_KEY = 'metapi:sidebar';
+const DASHBOARD_CHARTS_STORAGE_KEY = 'metapi:dashboard:charts';
+const SIDEBAR_STORAGE_KEY = 'metapi:sidebar';
 
 /** 导航是展开还是只剩图标。没有选过时看窗口够不够宽。 */
 export function readSidebarOpen(): boolean {
