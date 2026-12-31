@@ -22,7 +22,7 @@ import {
   mergeSavedOauthProxySettings,
   resolveProxyUrlFromExtraConfig,
 } from '../accountExtraConfig.js';
-import { MODEL_DISCOVERY_TIMEOUT_MS, refreshModelsForAccount, runCodexPostRefreshProbe } from '../modelService.js';
+import { MODEL_DISCOVERY_TIMEOUT_MS, refreshModelsForAccount, runOauthPostRefreshProbe } from '../modelService.js';
 import { restoreAutomaticModelAvailability } from '../modelAvailabilityWrites.js';
 import * as routeRefreshWorkflow from '../routeRefreshWorkflow.js';
 import {
@@ -680,7 +680,7 @@ async function activatePersistedOauthAccount(input: OauthActivation) {
 
   // 逐个探测可能持续很久。先恢复连接和路由，探测失败也不再回滚导入。
   if (activateImport && persisted.account?.status === 'active' && catalogGeneration !== undefined) {
-    await runCodexPostRefreshProbe(persisted.account, persisted.site, catalogGeneration);
+    await runOauthPostRefreshProbe(persisted.account, persisted.site, catalogGeneration);
   }
   return persisted;
 }

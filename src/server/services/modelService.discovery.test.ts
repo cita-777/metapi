@@ -1665,12 +1665,14 @@ describe('refreshModelsForAccount credential discovery', () => {
     }
   });
 
-  it.each(['发现状态', '健康状态'])('Codex %s写入失败时保留原有账号和令牌模型', async (stage) => {
+  it.each(['codex', 'claude', 'antigravity'].flatMap(provider =>
+    ['发现状态', '健康状态'].map(stage => ({ provider, stage })),
+  ))('$provider $stage 写入失败时保留原有账号和令牌模型', async ({ provider, stage }) => {
     const site = await db.insert(schema.sites).values({
-      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+      name: 'fixture', platform: provider, url: 'https://models.invalid',
     }).returning().get();
     const account = await db.insert(schema.accounts).values({
-      siteId: site.id, accessToken: 'fixture', oauthProvider: 'codex', status: 'disabled',
+      siteId: site.id, accessToken: 'fixture', oauthProvider: provider, status: 'disabled',
       extraConfig: JSON.stringify({ oauth: { lastDiscoveredModels: ['old'], refreshToken: 'private-refresh' } }),
     }).returning().get();
     const token = await db.insert(schema.accountTokens).values({
@@ -1678,7 +1680,8 @@ describe('refreshModelsForAccount credential discovery', () => {
     }).returning().get();
     await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'old', available: true }).run();
     await db.insert(schema.tokenModelAvailability).values({ tokenId: token.id, modelName: 'old', available: true }).run();
-    undiciFetchMock.mockResolvedValueOnce(Response.json({ models: [{ id: 'new' }] }));
+    const models = [{ id: 'new' }];
+    undiciFetchMock.mockResolvedValueOnce(Response.json(provider === 'claude' ? { data: models } : { models }));
     const condition = stage === '发现状态'
       ? sql`json_extract(NEW.extra_config, '$.oauth.modelDiscoveryStatus') = 'healthy'`
       : sql`json_extract(NEW.extra_config, '$.runtimeHealth.state') = 'healthy'`;
@@ -1686,36 +1689,107 @@ describe('refreshModelsForAccount credential discovery', () => {
       WHEN ${condition} BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
     try {
       const result = await refreshModelsForAccount(account.id, { allowInactive: true });
+      const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      const { oauth, runtimeHealth } = JSON.parse(latest!.extraConfig!);
+      const messages = [result.errorMessage, oauth.lastModelSyncError, runtimeHealth?.reason];
+      expect(messages.some(message => /private-|Failed query|params:/.test(message))).toBe(false);
+      expect(undiciFetchMock).toHaveBeenCalledTimes(1);
       expect(result.status).toBe('failed');
-      expect(result.errorMessage).not.toContain('private-refresh');
       expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([{ modelName: 'old', available: true }]);
       expect(await db.select().from(schema.tokenModelAvailability).all()).toMatchObject([{ modelName: 'old', available: true }]);
-      const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-      expect(JSON.parse(latest!.extraConfig!).oauth.lastDiscoveredModels).toEqual(['old']);
+      expect(oauth.lastDiscoveredModels).toEqual(['old']);
     } finally {
       await db.run(sql`DROP TRIGGER reject_discovery`);
     }
   });
 
-  it('日常刷新模型超时只提示检查连接的代理', async () => {
+  it.each(['claude', 'antigravity'].flatMap(provider => [
+    { provider, status: 403, refresh: false },
+    { provider, status: 403, refresh: true },
+    { provider, status: 200, refresh: false },
+  ]))('$provider 目录异常时保留旧目录，不保存响应正文（HTTP $status，换新 $refresh）', async ({ provider, status, refresh }) => {
     const site = await db.insert(schema.sites).values({
-      name: 'fixture', platform: 'codex', url: 'https://chatgpt.com/backend-api/codex',
+      name: 'fixture', platform: provider, url: 'https://models.invalid',
+    }).returning().get();
+    await db.insert(schema.siteApiEndpoints).values({ siteId: site.id, url: 'https://endpoint.invalid' }).run();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: provider,
+      extraConfig: JSON.stringify({ oauth: { lastDiscoveredModels: ['old'], refreshToken: 'private-refresh' } }),
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'old', available: true }).run();
+    const body = refresh ? 'UNAUTHENTICATED private-upstream-body' : 'private-upstream-body';
+    undiciFetchMock.mockResolvedValueOnce(new Response(body, { status }));
+    refreshOauthAccessTokenSingleflightMock.mockRejectedValueOnce(new Error('private-token-response'));
+
+    const result = await refreshModelsForAccount(account.id);
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledTimes(refresh ? 1 : 0);
+    expect(result).toMatchObject({ status: 'failed', errorCode: status === 403 ? 'unauthorized' : 'unknown' });
+    const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    const { oauth, runtimeHealth } = JSON.parse(latest!.extraConfig!);
+    const endpoint = await db.select().from(schema.siteApiEndpoints).where(eq(schema.siteApiEndpoints.siteId, site.id)).get();
+    const messages = [result.errorMessage, oauth.lastModelSyncError, runtimeHealth.reason, endpoint?.lastFailureReason];
+    expect(messages.some(message => /private-/.test(message))).toBe(false);
+    if (status === 403) expect(messages.every(message => /HTTP 403/.test(message))).toBe(true);
+    expect(oauth.lastDiscoveredModels).toEqual(['old']);
+    expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([{ modelName: 'old', available: true }]);
+  });
+
+  it.each([
+    ['codex', 'Codex'],
+    ['claude', 'Claude OAuth'],
+    ['antigravity', 'Antigravity'],
+  ])('%s 刷新模型超时取消在途请求并提示检查连接的代理', async (provider, label) => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: provider, url: 'https://models.invalid',
     }).returning().get();
     const account = await db.insert(schema.accounts).values({
-      siteId: site.id, accessToken: 'fixture', oauthProvider: 'codex',
+      siteId: site.id, accessToken: 'fixture', oauthProvider: provider,
     }).returning().get();
-    const started = Promise.withResolvers<void>();
-    undiciFetchMock.mockImplementationOnce(() => { started.resolve(); return new Promise(() => {}); });
+    const started = Promise.withResolvers<AbortSignal>();
+    undiciFetchMock.mockImplementationOnce((_url, { signal }) => {
+      started.resolve(signal);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const pending = refreshModelsForAccount(account.id);
-      await started.promise;
+      const signal = await started.promise;
       await vi.advanceTimersByTimeAsync(12_000);
       expect(await pending).toMatchObject({
-        status: 'failed', errorCode: 'timeout', errorMessage: '读取 Codex 模型超时（12 秒），请检查此连接使用的代理',
+        status: 'failed', errorCode: 'timeout', errorMessage: `读取 ${label} 模型超时（12 秒），请检查此连接使用的代理`,
       });
+      expect(signal.aborted).toBe(true);
+      expect(undiciFetchMock).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('Claude 目录提交后的探测结果写入失败不覆盖已保存的模型和健康状态', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fixture', platform: 'claude', url: 'https://models.invalid', postRefreshProbeEnabled: true,
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'fixture', oauthProvider: 'claude',
+    }).returning().get();
+    undiciFetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'new' }] }));
+    const probe = vi.spyOn(await import('./runtimeModelProbe.js'), 'probeRuntimeModel')
+      .mockResolvedValue({ status: 'unsupported', latencyMs: 7, reason: 'fixture' });
+    await db.run(sql`CREATE TRIGGER reject_probe BEFORE UPDATE OF available ON model_availability
+      BEGIN SELECT RAISE(ABORT, 'injected failure'); END`);
+    try {
+      const result = await refreshModelsForAccount(account.id);
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ status: 'success', modelsPreview: ['new'] });
+      expect(await db.select().from(schema.modelAvailability).all()).toMatchObject([{ modelName: 'new', available: true }]);
+      const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+      expect(JSON.parse(latest!.extraConfig!)).toMatchObject({
+        oauth: { modelDiscoveryStatus: 'healthy', lastDiscoveredModels: ['new'] }, runtimeHealth: { state: 'healthy' },
+      });
+    } finally {
+      probe.mockRestore();
+      await db.run(sql`DROP TRIGGER reject_probe`);
     }
   });
 

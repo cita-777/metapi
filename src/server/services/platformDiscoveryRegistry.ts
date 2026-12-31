@@ -106,9 +106,27 @@ export async function discoverCodexModelsFromCloud(input: {
   });
 }
 
+export function isModelDiscoveryAuthFailure(message: string): boolean {
+  return /http 401|unauthorized|unauthenticated/i.test(message);
+}
+
+// 地址池会持久化失败原因。仅保留 HTTP 状态和换新所需的鉴权信号，解析错误也不能带出正文。
+async function readModelCatalog(response: Awaited<ReturnType<typeof fetch>>) {
+  if (!response.ok) {
+    const rejected = isModelDiscoveryAuthFailure(await response.text().catch(() => ''));
+    throw new Error(`HTTP ${response.status}${rejected ? ' Unauthorized' : ''}`);
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('模型目录响应格式无效');
+  }
+}
+
 export async function discoverClaudeModelsFromCloud(input: {
   site: PlatformDiscoverySite;
   account: PlatformDiscoveryAccount;
+  signal?: AbortSignal;
 }): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
@@ -119,17 +137,14 @@ export async function discoverClaudeModelsFromCloud(input: {
     const read = async (endpoint: string) => {
       const response = await fetch(endpoint, withSiteRecordProxyRequestInit(input.site, {
         method: 'GET',
+        signal: input.signal,
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',
           'anthropic-version': CLAUDE_DEFAULT_ANTHROPIC_VERSION,
         },
       }));
-      if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        throw new Error(`HTTP ${response.status}: ${text || 'Claude OAuth 模型发现失败'}`);
-      }
-      return response.json();
+      return readModelCatalog(response);
     };
     return collectModelPages(url, await read(url), 'after_id', read);
   });
@@ -139,6 +154,7 @@ export async function discoverClaudeModelsFromCloud(input: {
 export async function discoverAntigravityModelsFromCloud(input: {
   site: PlatformDiscoverySite;
   account: PlatformDiscoveryAccount;
+  signal?: AbortSignal;
 }): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
@@ -149,7 +165,7 @@ export async function discoverAntigravityModelsFromCloud(input: {
   const projectId = (oauth?.projectId || '').trim();
   const requestBody = projectId ? { project: projectId } : {};
   return runWithSiteApiEndpointPool(input.site, async (target) => {
-    let lastError = '';
+    let lastError: unknown;
     const selectedBaseUrl = stripTrailingSlashes(target.baseUrl) || ANTIGRAVITY_UPSTREAM_BASE_URL;
     const discoveryBaseUrls = target.endpointId
       ? [selectedBaseUrl]
@@ -161,6 +177,7 @@ export async function discoverAntigravityModelsFromCloud(input: {
           `${discoveryBaseUrl}/v1internal:fetchAvailableModels`,
           withSiteRecordProxyRequestInit(input.site, {
             method: 'POST',
+            signal: input.signal,
             headers: {
               Authorization: `Bearer ${accessToken}`,
               Accept: 'application/json',
@@ -170,23 +187,18 @@ export async function discoverAntigravityModelsFromCloud(input: {
             body: JSON.stringify(requestBody),
           }),
         );
-        if (!response.ok) {
-          const text = await response.text().catch(() => '');
-          lastError = `HTTP ${response.status}: ${text || '未获取到可用模型'}`;
-          continue;
-        }
-
-        const payload = await response.json();
+        const payload = await readModelCatalog(response);
         const models = normalizeDiscoveredModels(extractAntigravityModelIds(payload));
         if (models.length > 0) {
           return models;
         }
-        lastError = '未获取到可用模型';
+        lastError = new Error('未获取到可用模型');
       } catch (error) {
-        lastError = error instanceof Error ? `${discoveryBaseUrl}: ${error.message}` : String(error);
+        if (input.signal?.aborted) throw new SiteApiEndpointRequestError('请求超时', { addressIndependent: true });
+        lastError = error;
       }
     }
 
-    throw new Error(lastError || '未获取到可用模型');
+    throw lastError ?? new Error('未获取到可用模型');
   });
 }
