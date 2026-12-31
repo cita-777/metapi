@@ -1,4 +1,4 @@
-import { buildOauthProviderHeaders } from '../../services/oauth/service.js';
+import { buildOauthProviderHeaders } from '../../services/oauth/providerHeaders.js';
 import { safeFinalizeSurfaceProxyDebugTrace } from '../../services/proxyDebugTraceRuntime.js';
 
 export function buildSurfaceProviderHeaders(

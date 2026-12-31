@@ -3,7 +3,7 @@ import { OpenRouterUrlError, resolveOpenRouterApiUrl } from './platforms/openrou
 import { awaitRequestOperation } from '../proxy-core/logicalRequestLifecycle.js';
 import { isConversationModel } from '../shared/conversationModel.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
-import { buildOauthProviderHeaders } from './oauth/service.js';
+import { buildOauthProviderHeaders } from './oauth/providerHeaders.js';
 import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from './siteProxy.js';
 import { readRuntimeResponseText } from '../proxy-core/executors/types.js';
 import { dispatchRuntimeRequest } from '../proxy-core/executors/runtimeExecutor.js';

@@ -23,7 +23,7 @@ import {
 } from '../../services/downstreamApiKeyService.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
-import { buildOauthProviderHeaders } from '../../services/oauth/service.js';
+import { buildOauthProviderHeaders } from '../../services/oauth/providerHeaders.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
 import { classifyResponsesStreamEvent } from '../../transformers/shared/protocolLifecycle.js';

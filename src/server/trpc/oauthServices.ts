@@ -4,7 +4,7 @@ import { limitOauth } from '../middleware/oauthLimits.js';
 import { publicQuotaFailure } from '../services/oauth/quota.js';
 import { subscribeOauthSession } from '../services/oauth/sessionStore.js';
 import * as oauth from '../services/oauth/service.js';
-import { createOauthRouteUnit, deleteOauthRouteUnit, updateOauthRouteUnit } from '../services/oauth/routeUnitService.js';
+import { createOauthRouteUnit, deleteOauthRouteUnit, updateOauthRouteUnit } from '../services/oauth/routeUnitCommands.js';
 import { parseSiteProxyUrlInput } from '../services/siteProxy.js';
 import type { OAuthServices } from './oauth.js';
 import { AdminDiagnostic } from './trpc.js';

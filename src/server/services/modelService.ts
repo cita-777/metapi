@@ -46,7 +46,7 @@ import { withAccountProxyOverride } from './siteProxy.js';
 import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount, OauthImportValidationError } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
 import { CODEX_TOKEN_TIMEOUT_MESSAGE } from './oauth/codexProvider.js';
-import type { OauthRefreshOptions } from './oauth/service.js';
+import type { OauthRefreshOptions } from './oauth/credentials.js';
 import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
 import {
   buildAccountModelContextLengthScope,
