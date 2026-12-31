@@ -1,10 +1,9 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type DbModule = typeof import('../db/index.js');
 type TrendServiceModule = typeof import('./downstreamApiKeyTrendService.js');
-
-const INSERT_BATCH_SIZE = 100;
 
 describe('downstreamApiKeyTrendService', () => {
   let db: DbModule['db'];
@@ -13,9 +12,7 @@ describe('downstreamApiKeyTrendService', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const trendServiceModule = await import('./downstreamApiKeyTrendService.js');
-
-    trendService = trendServiceModule;
+    trendService = await import('./downstreamApiKeyTrendService.js');
   });
 
   beforeEach(async () => {
@@ -32,17 +29,14 @@ describe('downstreamApiKeyTrendService', () => {
     }).returning().get();
 
     const sharedCreatedAt = '2026-04-05T00:15:00.000Z';
-    const sharedRows = Array.from({ length: 5_001 }, () => ({
-      downstreamApiKeyId: inserted.id,
-      status: 'success',
-      totalTokens: 1,
-      estimatedCost: 0.001,
-      createdAt: sharedCreatedAt,
-    }));
-
-    for (let index = 0; index < sharedRows.length; index += INSERT_BATCH_SIZE) {
-      await db.insert(schema.proxyLogs).values(sharedRows.slice(index, index + INSERT_BATCH_SIZE)).run();
-    }
+    // 保留超过一页的同时间记录，直接在测试库生成，避免逐行构造完整日志。
+    await db.run(sql`
+      WITH RECURSIVE samples(n) AS (
+        SELECT 1 UNION ALL SELECT n + 1 FROM samples WHERE n < 5001
+      )
+      INSERT INTO ${schema.proxyLogs} (downstream_api_key_id, status, total_tokens, estimated_cost, created_at)
+      SELECT ${inserted.id}, 'success', 1, 0.001, ${sharedCreatedAt} FROM samples
+    `);
 
     await db.insert(schema.proxyLogs).values({
       downstreamApiKeyId: inserted.id,
@@ -85,6 +79,28 @@ describe('downstreamApiKeyTrendService', () => {
     expect(trendService.resolveDownstreamTrendTimeZone('UTC')).toBe('UTC');
     expect(trendService.resolveDownstreamTrendTimeZone('Invalid/Zone')).toBe(fallback);
     expect(trendService.resolveDownstreamTrendTimeZone('  ')).toBe(fallback);
+  });
+
+  it.each([
+    ['America/Santiago', 'all', '2026-09-06T17:30:00Z', '2026-09-06T04:00:00.000Z'],
+    ['Australia/Lord_Howe', '24h', '2026-10-03T15:42:00Z', '2026-10-03T15:30:00.000Z'],
+    ['PST', 'all', '2026-01-05T04:15:00Z', '2026-01-04T08:00:00.000Z'],
+    ['SystemV/EST5EDT', 'all', '2026-04-26T17:30:00Z', '2026-04-26T05:00:00.000Z'],
+    ['SystemV/EST5EDT', '24h', '2026-10-25T06:30:00Z', '2026-10-25T06:00:00.000Z'],
+  ] as const)('%s 的 %s 趋势从当地日期或小时的第一个有效时刻统计用量', async (timeZone, range, createdAt, startUtc) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(createdAt) + 60_000);
+    const { id } = await db.insert(schema.downstreamApiKeys).values({
+      name: 'clock-gap', key: 'sk-clock-gap',
+    }).returning().get();
+    await db.insert(schema.proxyLogs).values({
+      downstreamApiKeyId: id, createdAt, status: 'success', totalTokens: 11, estimatedCost: 0.125,
+    }).run();
+
+    const trend = await trendService.readDownstreamApiKeyTrendBuckets({ downstreamApiKeyId: id, range, timeZone });
+    expect(trend.timeZone).toBe(timeZone);
+    expect(trend.buckets).toMatchObject([
+      { startUtc, totalRequests: 1, successRequests: 1, totalTokens: 11, totalCost: 0.125 },
+    ]);
   });
 
   it('纽约回拨的两次 01:30 分属两个整点，但仍属于同一个本地日', async () => {
