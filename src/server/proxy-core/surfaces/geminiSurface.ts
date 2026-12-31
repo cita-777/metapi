@@ -1,3 +1,4 @@
+import { createConversationAttemptLog } from './conversationAttemptLog.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { forwardOriginalStream, settleOriginalStream } from './originalResponseStream.js';
 import { prepareOriginalRequest, type ProxyPost } from '../originalRequest.js';
@@ -21,11 +22,7 @@ import { getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../ser
 import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
-import {
-  getUpstreamEndpointRuntimeStateSnapshot,
-  recordUpstreamEndpointFailure,
-  recordUpstreamEndpointSuccess,
-} from '../../services/upstreamEndpointRuntimeMemory.js';
+import { getUpstreamEndpointRuntimeStateSnapshot } from '../../services/upstreamEndpointRuntimeMemory.js';
 import {
   geminiGenerateContentTransformer,
 } from '../../transformers/gemini/generate-content/index.js';
@@ -46,11 +43,8 @@ import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { isProxyRequestParameterError, shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPolicy.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
-  captureSurfaceProxyDebugSuccessResponseBody,
   parseSurfaceProxyDebugTextPayload,
-  reserveSurfaceProxyDebugAttemptBase,
   safeInsertSurfaceProxyDebugAttempt,
-  safeUpdateSurfaceProxyDebugAttempt,
   safeUpdateSurfaceProxyDebugCandidates,
   safeUpdateSurfaceProxyDebugSelection,
   startSurfaceProxyDebugTrace,
@@ -899,7 +893,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             { forceNormalizeClaudeBody },
           ),
         });
-        const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
+        const attempts = createConversationAttemptLog({
+          debugTrace, endpointCount: endpointCandidates.length, responseDecision,
+          memory: endpointRuntimeContext,
+        });
         const endpointResult = await executeEndpointFlow({
           siteUrl: selected.site.url,
           disableCrossProtocolFallback: config.disableCrossProtocolFallback,
@@ -915,65 +912,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
             ctx.response.status,
             ctx.rawErrText || ctx.errText,
           ),
-          onAttemptFailure: async (ctx) => {
-            const memoryWrite = recordUpstreamEndpointFailure({
-              ...endpointRuntimeContext,
-              requestPath: ctx.request.path,
-              endpoint: ctx.request.endpoint,
-              status: ctx.response.status,
-              errorText: ctx.rawErrText,
-            });
-            await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
-              attemptIndex: debugAttemptBase + ctx.endpointIndex,
-              endpoint: ctx.request.endpoint,
-              requestPath: ctx.request.path,
-              targetUrl: ctx.targetUrl,
-              runtimeExecutor: ctx.request.runtime?.executor || 'default',
-              requestHeaders: ctx.request.headers,
-              requestBody: ctx.request.body,
-              responseStatus: ctx.response.status,
-              responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
-              responseBody: parseSurfaceProxyDebugTextPayload(ctx.rawErrText),
-              rawErrorText: ctx.rawErrText,
-              recoverApplied: ctx.recoverApplied === true,
-              downgradeDecision: false,
-              downgradeReason: null,
-              memoryWrite: responseDebugDecision(responseDecision(ctx.response, ctx.request.path), memoryWrite),
-            });
-          },
-          onAttemptSuccess: async (ctx) => {
-            const memoryWrite = recordUpstreamEndpointSuccess({
-              ...endpointRuntimeContext,
-              requestPath: ctx.request.path,
-              endpoint: ctx.request.endpoint,
-            });
-            const responseBody = await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);
-            await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
-              attemptIndex: debugAttemptBase + ctx.endpointIndex,
-              endpoint: ctx.request.endpoint,
-              requestPath: ctx.request.path,
-              targetUrl: ctx.targetUrl,
-              runtimeExecutor: ctx.request.runtime?.executor || 'default',
-              requestHeaders: ctx.request.headers,
-              requestBody: ctx.request.body,
-              responseStatus: ctx.response.status,
-              responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
-              responseBody,
-              rawErrorText: null,
-              recoverApplied: ctx.recoverApplied === true,
-              downgradeDecision: false,
-              downgradeReason: null,
-              memoryWrite: responseDebugDecision(responseDecision(ctx.response, ctx.request.path), memoryWrite),
-            });
-          },
+          onAttemptFailure: attempts.failed,
+          onAttemptSuccess: attempts.succeeded,
           shouldDowngrade: endpointStrategy.shouldDowngrade,
-          onDowngrade: async (ctx) => {
-            await safeUpdateSurfaceProxyDebugAttempt(debugTrace, debugAttemptBase + ctx.endpointIndex, {
-              downgradeDecision: true,
-              downgradeReason: ctx.errText,
-              rawErrorText: ctx.rawErrText,
-            });
-          },
+          onDowngrade: attempts.downgraded,
         });
         if (!endpointResult.ok) {
           lastStatus = endpointResult.status;

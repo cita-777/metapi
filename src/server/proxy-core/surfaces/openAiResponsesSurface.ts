@@ -1,4 +1,5 @@
-import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
+import { createConversationAttemptLog } from './conversationAttemptLog.js';
+import { decideOriginalResponse, originalJsonFailure, sendOriginalJson } from '../originalResponse.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
 import { prepareOriginalRequest } from '../originalRequest.js';
 import { getCurrentRequestLifecycle } from '../logicalRequestLifecycle.js';
@@ -27,11 +28,7 @@ import {
 import { buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
 import { type UpstreamEndpoint } from '../orchestration/upstreamRequest.js';
-import {
-  getUpstreamEndpointRuntimeStateSnapshot,
-  recordUpstreamEndpointFailure,
-  recordUpstreamEndpointSuccess,
-} from '../../services/upstreamEndpointRuntimeMemory.js';
+import { getUpstreamEndpointRuntimeStateSnapshot } from '../../services/upstreamEndpointRuntimeMemory.js';
 import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordDownstreamCostUsage } from '../../services/downstreamPolicyService.js';
 import { createEndpointRecovery, executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { finalResponseFailure } from '../../transformers/shared/protocolLifecycle.js';
@@ -99,11 +96,6 @@ import {
 } from './surfaceRequestContext.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
-  captureSurfaceProxyDebugSuccessResponseBody,
-  parseSurfaceProxyDebugTextPayload,
-  reserveSurfaceProxyDebugAttemptBase,
-  safeInsertSurfaceProxyDebugAttempt,
-  safeUpdateSurfaceProxyDebugAttempt,
   safeUpdateSurfaceProxyDebugCandidates,
   safeUpdateSurfaceProxyDebugSelection,
   startSurfaceProxyDebugTrace,
@@ -758,7 +750,11 @@ export async function handleOpenAiResponsesSurfaceRequest(
           return endpointStrategy.tryRecover(ctx, dispatchRetry);
         });
 
-        const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
+        const attempts = createConversationAttemptLog({
+          debugTrace, endpointCount: endpointCandidates.length, responseDecision,
+          memory: isCompactRequest ? null : endpointRuntimeContext,
+          requestBody: (request) => restoredHistory ? null : request.body,
+        });
         return executeEndpointFlow({
           siteUrl: siteApiBaseUrl,
           disableCrossProtocolFallback: isCompactRequest || config.disableCrossProtocolFallback,
@@ -779,62 +775,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
             ctx.response.status,
             ctx.rawErrText || ctx.errText,
           ),
-          onAttemptFailure: async (ctx) => {
-            const memoryWrite = isCompactRequest
-              ? null
-              : recordUpstreamEndpointFailure({
-                ...endpointRuntimeContext,
-                requestPath: ctx.request.path,
-                endpoint: ctx.request.endpoint,
-                status: ctx.response.status,
-                errorText: ctx.rawErrText,
-              });
-            await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
-              attemptIndex: debugAttemptBase + ctx.endpointIndex,
-              endpoint: ctx.request.endpoint,
-              requestPath: ctx.request.path,
-              targetUrl: ctx.targetUrl,
-              runtimeExecutor: ctx.request.runtime?.executor || 'default',
-              requestHeaders: ctx.request.headers,
-              requestBody: restoredHistory ? null : ctx.request.body,
-              responseStatus: ctx.response.status,
-              responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
-              responseBody: parseSurfaceProxyDebugTextPayload(ctx.rawErrText),
-              rawErrorText: ctx.rawErrText,
-              recoverApplied: ctx.recoverApplied === true,
-              downgradeDecision: false,
-              downgradeReason: null,
-              memoryWrite: responseDebugDecision(responseDecision(ctx.response, ctx.request.path), memoryWrite),
-            });
-          },
-          onAttemptSuccess: async (ctx) => {
+          onAttemptFailure: attempts.failed,
+          onAttemptSuccess: (ctx) => {
             expectedChoices = getExpectedChatChoices(ctx.request);
-            const memoryWrite = isCompactRequest
-              ? null
-              : recordUpstreamEndpointSuccess({
-                ...endpointRuntimeContext,
-                requestPath: ctx.request.path,
-                endpoint: ctx.request.endpoint,
-              });
-            const decision = responseDecision(ctx.response, ctx.request.path);
-            const responseBody = decision.mode === 'original' ? null : await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);
-            await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
-              attemptIndex: debugAttemptBase + ctx.endpointIndex,
-              endpoint: ctx.request.endpoint,
-              requestPath: ctx.request.path,
-              targetUrl: ctx.targetUrl,
-              runtimeExecutor: ctx.request.runtime?.executor || 'default',
-              requestHeaders: ctx.request.headers,
-              requestBody: restoredHistory ? null : ctx.request.body,
-              responseStatus: ctx.response.status,
-              responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
-              responseBody,
-              rawErrorText: null,
-              recoverApplied: ctx.recoverApplied === true,
-              downgradeDecision: false,
-              downgradeReason: null,
-              memoryWrite: responseDebugDecision(decision, memoryWrite),
-            });
+            return attempts.succeeded(ctx);
           },
           shouldDowngrade: endpointStrategy.shouldDowngrade,
           onDowngrade: async (ctx) => {
@@ -842,11 +786,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
               currentEndpoint: ctx.request.endpoint,
               upstreamErrorText: ctx.rawErrText,
             });
-            await safeUpdateSurfaceProxyDebugAttempt(debugTrace, debugAttemptBase + ctx.endpointIndex, {
-              downgradeDecision: true,
-              downgradeReason: ctx.errText,
-              rawErrorText: ctx.rawErrText,
-            });
+            await attempts.downgraded(ctx);
             return failureToolkit.log({
               selected,
               modelRequested: requestedModel,
