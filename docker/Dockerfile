@@ -42,10 +42,13 @@ RUN node_modules/.bin/esbuild dist/server/index.js \
 
 # Keep an immutable bootstrap bundle in the image.  All user-triggered
 # versions are written to the persistent runtime volume instead.
+# A checkout under umask 077 can leave the bundled code unreadable by uid 1000.
+# Normalize only the staged app files, before copying dependencies or mounting volumes.
 RUN mkdir -p /tmp/metapi-bootstrap \
   && cp -a dist drizzle package.json /tmp/metapi-bootstrap/ \
   && mkdir -p /tmp/metapi-bootstrap/scripts/runtime \
   && cp scripts/runtime/*.mjs /tmp/metapi-bootstrap/scripts/runtime/ \
+  && chmod -R u=rwX,go=rX /tmp/metapi-bootstrap \
   && npm prune --omit=dev --no-audit --no-fund \
   && npm rebuild better-sqlite3 --no-audit --no-fund \
   && rm -rf node_modules/@resvg/resvg-js-linux-*-musl \
@@ -70,8 +73,8 @@ ENV METAPI_BOOTSTRAP_DIR=/app/bootstrap
 
 COPY --from=builder /tmp/cosign /usr/local/bin/cosign
 COPY --from=builder /tmp/metapi-bootstrap ./bootstrap
-COPY scripts/runtime/*.mjs ./
-COPY docker/volume-access.mjs ./
+COPY --from=builder /tmp/metapi-bootstrap/scripts/runtime/ ./
+COPY --chmod=0644 docker/volume-access.mjs ./
 
 RUN install -d -o 1000 -g 1000 /app/data /app/runtime \
   && command -v setpriv \

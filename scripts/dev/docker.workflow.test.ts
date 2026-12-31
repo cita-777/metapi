@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { load } from 'js-yaml';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -97,12 +97,19 @@ describe('docker and release workflows', () => {
 // 设置 METAPI_TEST_DOCKER_IMAGE 为本地构建的镜像名后运行。仅使用隔离网络和临时卷。
 const image = process.env.METAPI_TEST_DOCKER_IMAGE || '';
 describe.runIf(image)('Docker upgrade entrypoint', () => {
+  const lifecycleTimeout = 90_000;
+
+  // VFS 会在创建时复制整个本地镜像。等容器创建完成再计启动时间，
+  // 否则客户端超时后，守护进程可能在清理结束后才把容器注册到卷上。
+  function create(name: string, ...args: string[]) {
+    execFileSync('docker', ['create', '--pull=never', '--network', 'none', '--name', name, ...args], { timeout: lifecycleTimeout });
+  }
+
   it.each(['default', '1000:1000'])('starts with unrelated volume entries and a read-only dist (%s)', (user) => {
     const name = `metapi-685-r2-test-${randomUUID()}`;
     const volumes = [`${name}-data`, `${name}-runtime`];
     const mounts = ['-v', `${volumes[0]}:/app/data`, '-v', `${volumes[1]}:/app/runtime`];
     const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 35_000 });
-    const options = ['--network', 'none', '--pull=never', ...mounts];
     const ready = () => {
       const probe = `
         for i in {1..100}; do
@@ -119,41 +126,48 @@ describe.runIf(image)('Docker upgrade entrypoint', () => {
       expect(response).toMatch(/^HTTP\/1\.1 200/);
       expect(response).toContain('"ready":true');
     };
-    try {
-      docker('run', '--rm', '--name', `${name}-setup`, ...options, '--entrypoint', 'sh', image, '-ec', `
-        mkdir -m 700 /app/data/lost+found /app/runtime/lost+found
-        mkdir /app/runtime/@eaDir
-        chown 1026:100 /app/runtime/@eaDir
-        mkdir -m 700 /app/runtime/staging /app/runtime/releases
-        chown 1000:1000 /app/runtime/staging /app/runtime/releases
-        mkdir -m 700 /app/runtime/staging/stale /app/runtime/releases/1.3.9
-      `);
-      docker('run', '-d', '--name', name, ...options, ...(user === 'default' ? [] : ['--user', user]),
-        '-e', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:.', image);
-      ready();
-      // docker exec 与健康检查一样以容器用户运行、不经过 ENTRYPOINT，用它复现 Compose 健康检查。
-      const [, entry, ...probe] = composeHealthcheck();
-      docker('exec', name, entry, ...probe);
-      expect(docker('exec', name, entry, 'node', '-e', 'process.stdout.write(process.getuid() + ":" + process.getgid())')).toBe('1000:1000');
-      docker('exec', '-u', '1000:1000', name, 'chmod', '555', '/app/runtime/releases', '/app/runtime/current/dist');
-      docker('restart', name);
-      ready();
-      expect(docker('exec', name, 'stat', '-c', '%u:%g %a',
-        '/app/data/lost+found', '/app/runtime/lost+found', '/app/runtime/@eaDir',
-        '/app/runtime/current/dist').trim().split('\n')).toEqual(['0:0 700', '0:0 700', '1026:100 755', '1000:1000 555']);
-    } finally {
-      spawnSync('docker', ['rm', '-f', name]);
-      docker('volume', 'rm', ...volumes);
-    }
-  }, 90_000);
+    // 单独清理，卷清理错误不会盖住最先失败的命令。
+    onTestFinished(() => {
+      spawnSync('docker', ['rm', '-f', name, `${name}-setup`], { timeout: 35_000 });
+      docker('volume', 'rm', '--force', ...volumes);
+    });
+
+    create(`${name}-setup`, '--rm', ...mounts, '--entrypoint', 'sh', image, '-ec', `
+      mkdir -m 700 /app/data/lost+found /app/runtime/lost+found
+      mkdir /app/runtime/@eaDir
+      chown 1026:100 /app/runtime/@eaDir
+      mkdir -m 700 /app/runtime/staging /app/runtime/releases
+      chown 1000:1000 /app/runtime/staging /app/runtime/releases
+      mkdir -m 700 /app/runtime/staging/stale /app/runtime/releases/1.3.9
+    `);
+    docker('start', '-a', `${name}-setup`);
+    create(name, ...mounts, ...(user === 'default' ? [] : ['--user', user]),
+      '-e', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:.', image);
+    docker('start', name);
+    ready();
+    // docker exec 与健康检查一样以容器用户运行、不经过 ENTRYPOINT，用它复现 Compose 健康检查。
+    const [, entry, ...probe] = composeHealthcheck();
+    docker('exec', name, entry, ...probe);
+    expect(docker('exec', name, entry, 'node', '-e', 'process.stdout.write(process.getuid() + ":" + process.getgid())')).toBe('1000:1000');
+    docker('exec', '-u', '1000:1000', name, 'chmod', '555', '/app/runtime/releases', '/app/runtime/current/dist');
+    docker('restart', name);
+    ready();
+    expect(docker('exec', name, 'stat', '-c', '%u:%g %a',
+      '/app/data/lost+found', '/app/runtime/lost+found', '/app/runtime/@eaDir',
+      '/app/runtime/current/dist').trim().split('\n')).toEqual(['0:0 700', '0:0 700', '1026:100 755', '1000:1000 555']);
+  }, lifecycleTimeout);
 
   function run(options: string[], ...command: string[]) {
-    const result = spawnSync('docker', [
-      'run', '--rm', '--pull=never', '--name', `metapi-685-r2-test-${process.pid}`,
-      '--network', 'none', '--tmpfs', '/app/runtime:mode=755', ...options, image, ...command,
-    ], { encoding: 'utf8', timeout: 15_000 });
-    if (result.error) throw result.error;
-    return result;
+    const name = `metapi-685-r2-test-${randomUUID()}`;
+    try {
+      create(name, '--rm', '--tmpfs', '/app/runtime:mode=755', ...options, image, ...command);
+      const result = spawnSync('docker', ['start', '-a', name], { encoding: 'utf8', timeout: 15_000 });
+      if (result.error) throw result.error;
+      return result;
+    } finally {
+      // 客户端中断或启动失败时，容器可能尚未进入 --rm 生效的运行阶段。
+      spawnSync('docker', ['rm', '-f', '-v', name], { timeout: 15_000 });
+    }
   }
 
   it('honors the runner startup block even with a root-owned database and 1.3.x Cmd', () => {
