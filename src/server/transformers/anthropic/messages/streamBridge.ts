@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { asTrimmedString, isRecord, cloneJsonValue, parseJsonSafe } from '../../../shared/values.js';
+import type { PendingToolPosition } from '../../shared/responsesToolCalls.js';
 import { flushThinkTagDelta } from '../../shared/thinkTagParser.js';
 import { ensureClaudeStartEvents, serializeSse } from '../../shared/streamEvents.js';
 import {
@@ -54,7 +55,7 @@ type MessagesStreamContext = StreamTransformContext & {
 };
 type ContentEvent = Pick<AnthropicExtendedStreamEvent, 'anthropic' | 'contentDelta' | 'redactedReasoningContent'>
   & ReasoningEvent & { native?: NativeBlock };
-type QueuedOutput = number | ContentEvent | { index: number | undefined; firstNewIndex: number };
+type QueuedOutput = number | ContentEvent | PendingToolPosition;
 
 type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   thinkingBlockIndex?: number | null;
