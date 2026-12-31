@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -123,6 +124,43 @@ describe('TokenRouter oauth route units', () => {
       expect((await router.countModelProtocolChannels([model]))[model].responses.unsupported).toBe(1);
       expect(await router.selectChannel(model, strict)).toBeNull();
     } finally { resetUpstreamEndpointRuntimeState(); }
+  });
+
+  it.each([
+    { tokenId: 22, useAccessToken: false, eligible: false },
+    { tokenId: 21, useAccessToken: false, eligible: true },
+    { tokenId: 22, useAccessToken: true, eligible: true },
+  ])('池成员按实际凭据排除令牌 $tokenId（使用访问令牌=$useAccessToken）', async ({ tokenId, useAccessToken, eligible }) => {
+    const accessToken = useAccessToken ? 'separate-access' : '';
+    const { accountA, accountB, channel, router, site } = await createRoundRobinPool();
+    const model = 'gpt-5.4';
+    // 只让非外层账号 B 参与，避免轮询掩盖排除失效。
+    await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, accountA.id)).run();
+    await db.update(schema.accounts).set({ accessToken, apiToken: 'model-key' }).where(eq(schema.accounts.id, accountB.id)).run();
+    await db.insert(schema.accountTokens).values([
+      { id: 21, accountId: accountB.id, name: 'old', token: 'model-key' },
+      { id: 22, accountId: accountB.id, name: 'default', token: 'model-key', isDefault: true },
+    ]).run();
+    const policy = {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
+      excludedCredentialRefs: [{ kind: 'account_token' as const, siteId: site.id, accountId: accountB.id, tokenId }],
+    };
+    expect(await router.previewSelectedChannel(model)).toMatchObject({
+      account: { id: accountB.id }, token: null, tokenValue: accessToken || 'model-key',
+    });
+    const selected = await router.selectChannel(model, policy);
+    const preview = await router.previewRouteDraft({
+      model, iterations: 1,
+      route: {
+        id: channel.routeId, modelPattern: model, routeMode: 'pattern', sourceRouteIds: [], enabled: true,
+        channels: [{
+          id: channel.id, accountId: accountA.id, oauthRouteUnitId: channel.oauthRouteUnitId,
+          tokenId: null, sourceModel: null, priority: 0, weight: 10, enabled: true,
+        }],
+      },
+    }, policy);
+    expect(selected?.account.id).toBe(eligible ? accountB.id : undefined);
+    expect(preview.decision.candidates).toMatchObject([{ channelId: channel.id, eligible }]);
   });
 
   it('round robins across healthy oauth route unit members while keeping a single outer channel', async () => {
@@ -408,6 +446,15 @@ describe('TokenRouter oauth route units', () => {
     }).returning().get();
 
     const router = new TokenRouter();
+    // 预览不推进轮转，首次真实选路应只因排除默认 Key 而跳过 A。
+    expect((await router.previewSelectedChannel('gpt-5.4'))?.account.id).toBe(accountA.id);
+    const restricted = await router.selectChannel('gpt-5.4', {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
+      excludedCredentialRefs: [{ kind: 'default_api_key', siteId: site.id, accountId: accountA.id }],
+    });
+    expect(restricted?.account.id).toBe(accountB.id);
+    expect(restricted?.tokenValue).toBe('oauth-access-token-b');
+
     const selected = await router.selectChannel('gpt-5.4');
 
     expect(selected?.channel.id).toBe(channel.id);

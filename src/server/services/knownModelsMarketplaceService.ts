@@ -6,7 +6,7 @@ import {
   getCredentialModeFromExtraConfig,
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
-import { isUsableAccountToken } from './accountTokenService.js';
+import { getAccountFallbackToken, indexAccountFallbackTokens, isUsableAccountToken } from './accountTokenService.js';
 import {
   isAccountTokenCurrentIdentity,
   isAccountTokenModelAllowed,
@@ -28,7 +28,6 @@ type Owner = {
   account: Account;
   site: Site;
   supportsDirect: boolean;
-  directToken?: Token;
   byModel: Map<string, MarketplaceAccount>;
 };
 
@@ -64,12 +63,8 @@ export async function getKnownModelsMarketplace(
       byModel: new Map(),
     });
   }
-  const tokenById = new Map<number, Token>();
-  for (const token of tokens) {
-    tokenById.set(token.id, token);
-    const owner = owners.get(token.accountId);
-    if (owner && token.token === owner.account.apiToken) owner.directToken ??= token;
-  }
+  const tokenById = new Map(tokens.map((token) => [token.id, token]));
+  const fallbackByAccountId = indexAccountFallbackTokens(tokens, (id) => owners.get(id)?.account.apiToken);
 
   const models = new Map<string, MarketplaceModel>();
   const ensureModel = (name: string): MarketplaceModel => {
@@ -162,10 +157,11 @@ export async function getKnownModelsMarketplace(
     const source = row.isManual ? 'manual' : 'account-discovery';
     if (!model.sources?.includes(source)) model.sources?.push(source);
     // 令牌可用性已按账号和模型合并。账号发现只能补充直连能力，不能覆盖令牌的结果。
+    const directToken = getAccountFallbackToken(owner.account, fallbackByAccountId);
     const available =
       row.available === true &&
       owner.supportsDirect &&
-      (!owner.directToken || tokenCanServe(owner.directToken, owner.account, row.modelName));
+      (!directToken || tokenCanServe(directToken, owner.account, row.modelName));
     addAccount(model, owner, available, row.latencyMs);
   }
   if (includePricing) {

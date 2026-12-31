@@ -1,5 +1,6 @@
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
+import { hasOauthProvider } from './accountExtraConfig.js';
 import { and, eq, isNull, ne, or } from 'drizzle-orm';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
 import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
@@ -246,6 +247,37 @@ export function isMaskedPendingAccountToken(token: Pick<AccountTokenRow, 'token'
 export function isUsableAccountToken(token: AccountTokenRow | null | undefined): boolean {
   if (!token) return false;
   return token.identityStatus !== 'quarantined' && token.enabled === true && isReadyAccountToken(token);
+}
+
+/** 只认同账号同值的唯一默认项。没有或有多个默认项时保留首条匹配，不能跳过停用或受限的令牌。 */
+export function indexAccountFallbackTokens(
+  tokens: readonly AccountTokenRow[],
+  apiTokenFor: (accountId: number) => string | null | undefined,
+) {
+  const matches = new Map<number, AccountTokenRow>();
+  const defaults = new Map<number, AccountTokenRow | null>();
+  for (const token of tokens) {
+    const { accountId } = token;
+    if (token.token !== apiTokenFor(accountId)) continue;
+    if (!matches.has(accountId)) matches.set(accountId, token);
+    if (token.isDefault === true) defaults.set(accountId, defaults.has(accountId) ? null : token);
+  }
+  for (const [accountId, token] of defaults) {
+    if (token) matches.set(accountId, token);
+  }
+  return matches;
+}
+
+/** 未绑定的 OAuth 通道使用独立访问令牌时，不继承账号默认 Key 的模型限制和身份。 */
+export function getAccountFallbackToken(
+  account: typeof schema.accounts.$inferSelect,
+  fallbackByAccountId: ReadonlyMap<number, AccountTokenRow>,
+) {
+  const token = fallbackByAccountId.get(account.id);
+  if (!token) return null;
+  const accessToken = account.accessToken.trim();
+  if (accessToken && accessToken !== token.token.trim() && hasOauthProvider(account)) return null;
+  return token;
 }
 
 function normalizeTokenGroup(value: string | null | undefined, tokenName?: string | null): string | null {
