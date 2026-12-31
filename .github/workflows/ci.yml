@@ -212,13 +212,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Build web
-        run: npm run build:web
-
-      - name: Verify rebuilding the web app removes stale files
+      - name: Build web and verify stale files are removed
         run: |
+          mkdir -p dist/web
           touch dist/web/previous-build
           npm run build:web
+          test -s dist/web/index.html
           test ! -e dist/web/previous-build
 
       - name: Verify the web build rejects 1.x
