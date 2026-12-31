@@ -104,8 +104,9 @@ async function rebuildWithConcurrentChange(change: () => Promise<void>) {
   finally { hook.mockRestore(); }
 }
 
-it.each([true, false])('旧重建不会删除新重建刚补回的自动通道（群组引用=%s）', async (grouped) => {
+it.each([true, false])('旧重建不会删除并发写入刚补回的自动通道（群组引用=%s）', async (grouped) => {
   const { db, schema } = await import('../../db/index.js');
+  const { exactChannelKey, reconcileExactChannels } = await import('../../services/exactRouteChannels.js');
   const { site, source } = await setupSource();
   if (!grouped) await db.delete(schema.routeGroupSources).run();
   await db.update(schema.accounts).set({ status: 'expired' }).run();
@@ -117,9 +118,14 @@ it.each([true, false])('旧重建不会删除新重建刚补回的自动通道�
   let newer;
   const older = await rebuildWithConcurrentChange(async () => {
     await db.update(schema.accounts).set({ status: 'active' }).where(eq(schema.accounts.id, recovered.id)).run();
-    newer = await rebuildOnly();
+    // 同一实例的完整重建会排在本轮之后。直接同步精确路由，让独立写入在旧快照清理前提交。
+    const existing = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.routeId, source.id)).all();
+    const candidate = { accountId: recovered.id, tokenId: null, oauthRouteUnitId: null };
+    newer = await reconcileExactChannels(source.id, existing, new Map([[exactChannelKey(candidate), candidate]]));
   });
-  expect(newer).toMatchObject({ createdChannels: 1, removedChannels: 1, removedRoutes: 0 });
+  expect(newer).toMatchObject({ created: 1, removed: 1 });
+  expect(await db.select().from(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, source.id)).get())
+    .toMatchObject({ id: source.id, modelPattern: source.modelPattern });
   expect(older).toMatchObject({ removedChannels: 0, removedRoutes: 0 });
   expect(await db.select().from(schema.routeChannels).all()).toMatchObject([
     { routeId: source.id, accountId: recovered.id, manualOverride: false },
