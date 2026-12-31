@@ -170,8 +170,8 @@ type StableFirstPoolPlan = {
 };
 
 type StableFirstObservationProgressState = {
-  requestCount: number;
-  lastObservationAtMs: number | null;
+  readonly requestCount: number;
+  readonly lastObservationAtMs: number | null;
 };
 
 const stableFirstLastSelectedSiteByKey = new Map<string, number>();
@@ -646,6 +646,25 @@ export type RouteDecisionExplanation = RouteDecision & {
   effectiveWeights?: RoutingWeights;
 };
 
+type StableFirstSelection = {
+  rotationKey: string;
+  usedObservation: boolean;
+  selectedSiteId: number;
+  nowMs: number;
+};
+
+type SelectionPlan = RouteDecisionExplanation & { stableSelection?: StableFirstSelection };
+
+// 轮转进度只在本次模拟中使用，不对外返回或写入决策快照。
+function explainPlan({ stableSelection: _selection, ...decision }: SelectionPlan, route?: RouteRow): RouteDecisionExplanation {
+  if (!route) return decision;
+  return {
+    ...decision,
+    preset: parseRouteRoutingConfig(route.routingConfig)?.preset ?? (route.routingStrategy === 'stable_first' ? 'stable' : 'balanced'),
+    effectiveWeights: resolveEffectiveRoutingWeights(route.routingConfig),
+  };
+}
+
 const DEFAULT_DOWNSTREAM_POLICY: DownstreamRoutingPolicy = EMPTY_DOWNSTREAM_ROUTING_POLICY;
 
 type ExplainSelectionOptions = {
@@ -1074,29 +1093,26 @@ function shouldUseStableFirstObservationCandidate(
   });
 }
 
-function updateStableFirstObservationProgress(
-  rotationKey: string,
-  input: {
-    usedObservation: boolean;
-    selectedSiteId?: number | null;
-    nowMs?: number;
-  },
-  selectionState = liveStableFirstSelectionState,
+function recordStableFirstSelection(
+  selectionState: StableFirstSelectionState,
+  { rotationKey, usedObservation, selectedSiteId, nowMs }: StableFirstSelection,
 ): void {
   if (!rotationKey) return;
-  const nowMs = input.nowMs ?? Date.now();
+  rememberStableFirstSiteSelectionForKey(
+    usedObservation ? `${rotationKey}:observe` : rotationKey,
+    selectedSiteId,
+    selectionState,
+  );
   const previous = selectionState.progress.get(rotationKey) ?? {
     requestCount: 0,
     lastObservationAtMs: null,
   };
-  if (input.usedObservation) {
+  if (usedObservation) {
     rememberStableFirstObservationProgressForKey(rotationKey, {
       requestCount: 0,
       lastObservationAtMs: nowMs,
     }, selectionState);
-    if (typeof input.selectedSiteId === 'number' && input.selectedSiteId > 0) {
-      rememberStableFirstObservationSiteCooldown(rotationKey, input.selectedSiteId, nowMs, selectionState);
-    }
+    rememberStableFirstObservationSiteCooldown(rotationKey, selectedSiteId, nowMs, selectionState);
     return;
   }
   rememberStableFirstObservationProgressForKey(rotationKey, {
@@ -1107,6 +1123,16 @@ function updateStableFirstObservationProgress(
 
 function isExplicitTokenChannel(candidate: RouteChannelCandidate): boolean {
   return typeof candidate.channel.tokenId === 'number' && candidate.channel.tokenId > 0;
+}
+
+function samplePreviewChannel(pool: RouteDecisionCandidate[], random: number) {
+  const threshold = random * pool.reduce((sum, candidate) => sum + candidate.probability, 0);
+  let cursor = 0;
+  for (const candidate of pool) {
+    cursor += candidate.probability;
+    if (cursor >= threshold) return candidate;
+  }
+  return pool[pool.length - 1];
 }
 
 export class InvalidRoutePreview extends Error {}
@@ -1165,43 +1191,42 @@ export class TokenRouter {
       return { channel: { ...channel }, account: owner.accounts, site: owner.sites, token: token ?? null,
         routeUnit: units.get(unitId) ?? null, routeUnitMembers: (members.get(unitId) ?? []).map((member) => ({ member: member.member, account: member.account, site: member.site, token: null })) };
     }) };
-    // This copy owns round-robin timestamps. No dispatch, cache write, quota, health or ledger mutation.
-    const simulator = new TokenRouter({ selectedSites: new Map(this.stableState.selectedSites), progress: new Map([...this.stableState.progress].map(([key, value]) => [key, { ...value }])), cooldowns: new Map(this.stableState.cooldowns) });
-    const decision = simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
+    // 模拟只在通道和轮转状态的副本上推进，复用每次选路的站点分组。
+    const simulator = new TokenRouter({
+      selectedSites: new Map(this.stableState.selectedSites),
+      progress: new Map(this.stableState.progress),
+      cooldowns: new Map(this.stableState.cooldowns),
+    });
+    const plan = () => simulator.explainSelectionDetails(match, input.model, { downstreamPolicy });
+    const first = plan();
     const counts: Record<string, number> = {};
-    const randomState = { value: (input.seed ?? 1) >>> 0 };
-    const random = () => { randomState.value = (1664525 * randomState.value + 1013904223) >>> 0; return randomState.value / 4294967296; };
+    let randomState = (input.seed ?? 1) >>> 0;
+    function random() {
+      randomState = (1664525 * randomState + 1013904223) >>> 0;
+      return randomState / 4294967296;
+    }
     for (let iteration = 0; iteration < input.iterations; iteration += 1) {
-      const current = route.routingStrategy === 'weighted' ? decision : simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
+      const current = iteration === 0 || route.routingStrategy === 'weighted' ? first : plan();
       const pool = current.candidates.filter((candidate) => candidate.probability > 0);
       if (!pool.length) break;
-      const total = pool.reduce((sum, candidate) => sum + candidate.probability, 0);
-      const threshold = random() * total;
-      const cursor = { value: 0 };
-      const chosen = route.routingStrategy === 'stable_first' ? pool.find((candidate) => candidate.channelId === current.selectedChannelId) : pool.find((candidate) => { cursor.value += candidate.probability; return cursor.value >= threshold; }) ?? pool[pool.length - 1];
+      const chosen = current.stableSelection
+        ? pool.find((candidate) => candidate.channelId === current.selectedChannelId)
+        : samplePreviewChannel(pool, random());
       if (!chosen) break;
       const key = String(channelIds[chosen.channelId] ?? chosen.channelId);
       counts[key] = (counts[key] ?? 0) + 1;
-      if (route.routingStrategy === 'stable_first') {
-        const nowMs = Date.now(); const rotationKey = simulator.buildStableFirstRotationKey(route.id, input.model);
-        const mappedModel = resolveMappedModel(input.model, route.modelMapping);
-        const eligible = match.channels.filter((candidate) => current.candidates.some((row) =>
-          row.channelId === candidate.channel.id && row.eligible && !row.avoidedByRecentFailure && !row.protocolDisposition,
-        ));
-        const plan = buildStableFirstPoolPlan(eligible, () => mappedModel, nowMs);
-        const selected = match.channels.find((candidate) => candidate.channel.id === chosen.channelId);
-        if (selected) {
-          const usedObservation = plan.observationSiteIds.has(selected.site.id);
-          rememberStableFirstSiteSelectionForKey(usedObservation ? `${rotationKey}:observe` : rotationKey, selected.site.id, simulator.stableState);
-          updateStableFirstObservationProgress(rotationKey, { usedObservation, selectedSiteId: selected.site.id, nowMs }, simulator.stableState);
-        }
+      if (current.stableSelection) {
+        recordStableFirstSelection(simulator.stableState, current.stableSelection);
       }
       if (route.routingStrategy === 'round_robin') {
         const channel = match.channels.find((candidate) => candidate.channel.id === chosen.channelId)?.channel;
         if (channel) channel.lastSelectedAt = new Date(Date.now() + iteration + 1).toISOString();
       }
     }
-    return { snapshotAt: new Date().toISOString(), iterations: input.iterations, counts, decision, channelIds };
+    return {
+      snapshotAt: new Date().toISOString(), iterations: input.iterations, counts, channelIds,
+      decision: explainPlan(first, route),
+    };
   }
 
   /**
@@ -1422,16 +1447,14 @@ export class TokenRouter {
   }
 
   private explainSelectionFromMatch(match: RouteMatch | null, requestedModel: string, options: ExplainSelectionOptions = {}): RouteDecisionExplanation {
-    const decision = this.explainSelectionDetails(match, requestedModel, options);
-    if (!match) return decision;
-    return { ...decision, preset: parseRouteRoutingConfig(match.route.routingConfig)?.preset ?? (match.route.routingStrategy === 'stable_first' ? 'stable' : 'balanced'), effectiveWeights: resolveEffectiveRoutingWeights(match.route.routingConfig) };
+    return explainPlan(this.explainSelectionDetails(match, requestedModel, options), match?.route);
   }
 
   private explainSelectionDetails(
     match: RouteMatch | null,
     requestedModel: string,
     options: ExplainSelectionOptions = {},
-  ): RouteDecisionExplanation {
+  ): SelectionPlan {
     const excludeChannelIds = options.excludeChannelIds ?? [];
     const downstreamPolicy = options.downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY;
 
@@ -1754,6 +1777,10 @@ export class TokenRouter {
         matched: true,
         routeId: match.route.id,
         modelPattern: match.route.modelPattern,
+        stableSelection: {
+          rotationKey, selectedSiteId: weighted.selected.site.id, nowMs,
+          usedObservation: poolPlan.observationSiteIds.has(weighted.selected.site.id),
+        },
         selectedChannelId: weighted.selected.channel.id,
         selectedAccountId: selectedChannel.accountId,
         selectedLabel,
@@ -1867,15 +1894,12 @@ export class TokenRouter {
   ): Promise<void> {
     if (!match) return;
 
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const useChannelSourceModelForCost = (options.useChannelSourceModelForCost ?? false) || requestedByDisplayName;
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
+    const models = resolveRouteModel(requestedModel, match.route);
+    const modelFor = options.useChannelSourceModelForCost ? models.sourceOrMappedModelFor : models.modelFor;
     const refreshedKeys = options.refreshedKeys ?? new Set<string>();
 
     await Promise.allSettled(match.channels.map(async (candidate) => {
-      const modelName = useChannelSourceModelForCost
-        ? (asTrimmedString(candidate.channel.sourceModel) || mappedModel)
-        : mappedModel;
+      const modelName = modelFor(candidate);
       if (!modelName) return;
 
       let { site, account } = candidate;
@@ -3031,16 +3055,9 @@ export class TokenRouter {
     if (recordSelection) {
       if (selected.routeUnit) await this.recordRouteUnitMemberSelection(selected.routeUnit.id, dispatchCandidate.account.id);
       if (stableFirstRotationKey) {
-        rememberStableFirstSiteSelectionForKey(
-          usedObservation ? `${stableFirstRotationKey}:observe` : stableFirstRotationKey,
-          dispatchCandidate.site.id,
-          this.stableState,
-        );
-        updateStableFirstObservationProgress(stableFirstRotationKey, {
-          usedObservation,
-          selectedSiteId: dispatchCandidate.site.id,
-          nowMs,
-        }, this.stableState);
+        recordStableFirstSelection(this.stableState, {
+          rotationKey: stableFirstRotationKey, usedObservation, selectedSiteId: dispatchCandidate.site.id, nowMs,
+        });
       }
       await this.recordChannelSelection(selected.channel.id);
     }

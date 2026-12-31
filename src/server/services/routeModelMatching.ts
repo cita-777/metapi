@@ -46,8 +46,9 @@ export function resolveRouteModel(
 ) {
   const mappedModel = resolveMappedModel(requestedModel, route.modelMapping);
   const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, route.displayName);
-  function modelFor({ channel }: { channel: { sourceModel: string | null } }) {
-    return requestedByDisplayName ? asTrimmedString(channel.sourceModel) || mappedModel : mappedModel;
+  function sourceOrMappedModelFor({ channel }: { channel: { sourceModel: string | null } }) {
+    return asTrimmedString(channel.sourceModel) || mappedModel;
   }
-  return { mappedModel, requestedByDisplayName, modelFor };
+  const modelFor = requestedByDisplayName ? sourceOrMappedModelFor : () => mappedModel;
+  return { mappedModel, requestedByDisplayName, modelFor, sourceOrMappedModelFor };
 }

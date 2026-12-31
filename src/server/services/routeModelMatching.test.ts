@@ -30,6 +30,7 @@ describe('路由模型映射', () => {
     expect(group.modelFor({ channel })).toBe('vendor/model');
     expect(group.modelFor({ channel: { sourceModel: ' ' } })).toBe('default');
     expect(direct.modelFor({ channel })).toBe('default');
+    expect(direct.sourceOrMappedModelFor({ channel })).toBe('vendor/model');
     expect(channelSupportsRequestedModel(channel.sourceModel, 'MODEL')).toBe(true);
     expect(channelSupportsRequestedModel(channel.sourceModel, 'other')).toBe(false);
   });
