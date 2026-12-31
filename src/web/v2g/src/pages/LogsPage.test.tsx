@@ -104,7 +104,7 @@ describe('从图表打开使用日志', () => {
     vi.setSystemTime(Date.parse(to) + 1_800_000);
     // 会话也用图表的时钟计算过期时间。
     persistAuthSession(undefined, 'trend-test');
-    serve(page(many));
+    serve(page([3, 2, 1].map(id => log({ id, createdAt: from }))));
     server.on({
       'GET /api/trpc/downstreamKeys.trend': {
         id: 1, range: '24h', bucketSeconds: 3600, timeZone: 'UTC', usageUnavailable: false,
@@ -126,8 +126,10 @@ describe('从图表打开使用日志', () => {
     expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
     // 原样确认，特别是回拨后的第二个 01:00，不能退回第一个 01:00。
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    fireEvent.click(await screen.findByRole('button', { name: '结束时间（不含）' }));
-    fireEvent.click(await screen.findByRole('button', { name: '应用' }));
+    const time = within(await filterGroup('时间'));
+    fireEvent.click(time.getByRole('button', { name: '结束时间（不含）' }));
+    const end = within(await screen.findByRole('dialog', { name: '结束时间（不含）' }));
+    fireEvent.click(end.getByRole('button', { name: '应用' }));
     expect(view.address()).toBe(url.pathname + url.search);
     expect(lastQuery()).toMatchObject({ from, to });
   });
@@ -136,20 +138,21 @@ describe('从图表打开使用日志', () => {
     vi.stubEnv('TZ', 'Asia/Kolkata');
     const from = '2026-11-01T23:34:45.321Z';
     const to = '2026-11-02T00:34:45.321Z';
-    serve(page(many));
+    serve(page([log({ createdAt: '2026-11-02T00:00:00.000Z' })]));
     const view = renderPage(<LogsPage />, { path: `/logs?${new URLSearchParams({ from, to })}` });
     await list();
     expect(lastQuery()).toMatchObject({ from, to });
     expect(screen.getByText('2026-11-02 05:04:45.321 – 2026-11-02 06:04:45.321')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    const picker = await screen.findByRole('button', { name: '起始时间' });
+    const picker = within(await filterGroup('时间')).getByRole('button', { name: '起始时间' });
     expect(picker.textContent).toContain('2026-11-02 05:04:45.321');
     fireEvent.click(picker);
-    const field = await screen.findByRole('textbox', { name: '起始时间' });
+    const start = within(await screen.findByRole('dialog', { name: '起始时间' }));
+    const field = start.getByRole('textbox', { name: '起始时间' });
     expect((field as HTMLInputElement).value).toBe('2026-11-02 05:04');
     expect(lastQuery()).toMatchObject({ from, to });
     fireEvent.change(field, { target: { value: '2026-11-02 05:06' } });
-    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    fireEvent.click(start.getByRole('button', { name: '应用' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ from: '2026-11-01T23:36:00.000Z', to }));
     expect(new URL(view.address(), 'http://localhost').searchParams.get('from')).toBe('2026-11-02T05:06');
   });
@@ -304,7 +307,8 @@ describe('使用日志', () => {
         expect(body).not.toHaveProperty('to');
       }
     }
-    expect(screen.getAllByRole('listitem')[0]!.textContent).toContain(action === '重试' ? 'model-101' : 'model-102');
+    const models = screen.getAllByRole('listitem').map(row => within(row).getByText(/^model-/).textContent);
+    expect(models).toEqual(action === '重试' ? ['model-101'] : ['model-102', 'model-101']);
     expect(screen.getByRole('button', { name: /^成功/ }).textContent).toContain(String(expected.total));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出当前结果' })); });
     const { maxId, to } = expected.snapshot;
