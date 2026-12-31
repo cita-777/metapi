@@ -248,6 +248,25 @@ export function isUsableAccountToken(token: AccountTokenRow | null | undefined):
   return token.identityStatus !== 'quarantined' && token.enabled === true && isReadyAccountToken(token);
 }
 
+/** 只认同账号同值的唯一默认项。没有或有多个默认项时保留首条匹配，不能跳过停用或受限的令牌。 */
+export function indexAccountFallbackTokens(
+  tokens: readonly AccountTokenRow[],
+  apiTokenFor: (accountId: number) => string | null | undefined,
+) {
+  const matches = new Map<number, AccountTokenRow>();
+  const defaults = new Map<number, AccountTokenRow | null>();
+  for (const token of tokens) {
+    const { accountId } = token;
+    if (token.token !== apiTokenFor(accountId)) continue;
+    if (!matches.has(accountId)) matches.set(accountId, token);
+    if (token.isDefault === true) defaults.set(accountId, defaults.has(accountId) ? null : token);
+  }
+  for (const [accountId, token] of defaults) {
+    if (token) matches.set(accountId, token);
+  }
+  return matches;
+}
+
 function normalizeTokenGroup(value: string | null | undefined, tokenName?: string | null): string | null {
   const explicit = (value || '').trim();
   if (explicit.length > 0) return explicit;

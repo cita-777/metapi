@@ -670,6 +670,38 @@ describe('TokenRouter downstream policy', () => {
     expect(decision.candidates).toMatchObject([{ channelId: 101, eligible: expected !== null }]);
   });
 
+  it('切换同值默认令牌后，选路和预览使用新令牌的限制，显式绑定仍按原令牌判断', async () => {
+    const { setAdminDefaultToken } = await import('./accountTokenAdminService.js');
+    const model = 'model-a';
+    await db.insert(schema.sites).values({ id: 1, name: 'local', url: 'http://127.0.0.1', platform: 'new-api' }).run();
+    await db.insert(schema.accounts).values({ id: 1, siteId: 1, accessToken: 'session', apiToken: 'same-key' }).run();
+    await db.insert(schema.accountTokens).values([
+      { id: 21, accountId: 1, name: 'old', token: 'same-key', isDefault: true, modelAllowlist: '["other"]' },
+      { id: 22, accountId: 1, name: 'chosen', token: 'same-key', modelAllowlist: '["model-a"]' },
+    ]).run();
+    await db.insert(schema.tokenRoutes).values({ id: 10, modelPattern: model }).run();
+    await db.insert(schema.routeChannels).values({ id: 101, routeId: 10, accountId: 1, manualOverride: true }).run();
+
+    const router = new TokenRouter();
+    expect(await router.previewSelectedChannel(model)).toBeNull();
+    await setAdminDefaultToken({ accountId: 1, id: 22, expectedRevision: 1, expectedIdentityRevision: 1 });
+    expect((await router.selectChannel(model))?.token?.id).toBe(22);
+    expect(await router.previewSelectedChannel(model, {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
+      excludedCredentialRefs: [{ kind: 'account_token', siteId: 1, accountId: 1, tokenId: 22 }],
+    })).toBeNull();
+
+    const channel = { id: 101, accountId: 1, sourceModel: null, priority: 0, weight: 1, enabled: true };
+    const preview = await router.previewRouteDraft({
+      model, iterations: 1,
+      route: {
+        id: 10, modelPattern: model, routeMode: 'pattern', routingStrategy: 'weighted', sourceRouteIds: [], enabled: true,
+        channels: [{ ...channel, tokenId: null }, { ...channel, id: 'bound', tokenId: 21 }],
+      },
+    });
+    expect(preview.decision.candidates).toMatchObject([{ channelId: 101, eligible: true }, { eligible: false }]);
+  });
+
   it('excludes default api key channels by downstream credential refs', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'site-default',

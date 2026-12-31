@@ -47,7 +47,7 @@ import {
   type RouteRoutingStrategy,
 } from './routeRoutingStrategy.js';
 import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
-import { isUsableAccountToken } from './accountTokenService.js';
+import { indexAccountFallbackTokens, isUsableAccountToken } from './accountTokenService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { parseCodexQuotaResetHint } from './oauth/quota.js';
 import {
@@ -82,7 +82,7 @@ interface RouteMatch {
       member: typeof schema.oauthRouteUnitMembers.$inferSelect;
       account: typeof schema.accounts.$inferSelect;
       site: typeof schema.sites.$inferSelect;
-      token: null;
+      fallbackTokenId: number | null;
     }>;
   }>;
 }
@@ -448,6 +448,31 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<EnabledRoute[]> {
   return routes;
 }
 
+/** 普通选路和草稿共用同一批令牌，池成员可能不是外层通道的账号。 */
+async function loadRouteCredentials(unitIds: number[], accounts: RouteChannelCandidate['account'][]) {
+  const [units, rowsByUnit] = await Promise.all([
+    loadOauthRouteUnitSummariesByIds(unitIds),
+    listOauthRouteUnitMembersByUnitIds(unitIds),
+  ]);
+  const apiTokens = new Map(accounts.map(({ id, apiToken }) => [id, apiToken]));
+  for (const rows of rowsByUnit.values()) {
+    for (const { account } of rows) {
+      if (account.apiToken) apiTokens.set(account.id, account.apiToken);
+    }
+  }
+  const tokenRows: Array<typeof schema.accountTokens.$inferSelect> = apiTokens.size
+    ? await db.select().from(schema.accountTokens).where(inArray(schema.accountTokens.accountId, [...apiTokens.keys()])).all()
+    : [];
+  const fallbackByAccountId = indexAccountFallbackTokens(tokenRows, (id) => apiTokens.get(id));
+  const members = new Map<number, RouteChannelCandidate['routeUnitMembers']>();
+  for (const [id, rows] of rowsByUnit) {
+    members.set(id, rows.map(({ member, account, site }) => ({
+      member, account, site, fallbackTokenId: fallbackByAccountId.get(account.id)?.id ?? null,
+    })));
+  }
+  return { units, members, tokenRows, fallbackByAccountId };
+}
+
 /** 一次读取整个批次的通道、令牌与 OAuth 成员，避免每条路由往返数据库。 */
 async function loadRouteMatches(
   routes: RouteRow[], enabledRoutes: RouteRow[], reloadChannels = false,
@@ -498,26 +523,10 @@ async function loadRouteMatches(
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
     .leftJoin(schema.accountTokens, eq(schema.routeChannels.tokenId, schema.accountTokens.id))
     .where(inArray(schema.routeChannels.routeId, sourceIds)).all() : [];
-  const unitIds = [...new Set(channels.flatMap((row) => row.route_channels.oauthRouteUnitId ? [row.route_channels.oauthRouteUnitId] : []))];
-  const fallbackValues = new Map<number, string>();
-  for (const row of channels) {
-    if (row.route_channels.tokenId === null && row.accounts.apiToken) {
-      fallbackValues.set(row.accounts.id, row.accounts.apiToken);
-    }
-  }
-  const [routeUnitSummaries, routeUnitMembersByUnitId, fallbackTokens] = await Promise.all([
-    loadOauthRouteUnitSummariesByIds(unitIds),
-    listOauthRouteUnitMembersByUnitIds(unitIds),
-    fallbackValues.size
-      ? db.select().from(schema.accountTokens).where(inArray(schema.accountTokens.accountId, [...fallbackValues.keys()])).all()
-      : [],
-  ]);
-  const fallbackByAccountId = new Map<number, typeof schema.accountTokens.$inferSelect>();
-  for (const token of fallbackTokens) {
-    if (!fallbackByAccountId.has(token.accountId) && token.token === fallbackValues.get(token.accountId)) {
-      fallbackByAccountId.set(token.accountId, token);
-    }
-  }
+  const { units, members, fallbackByAccountId } = await loadRouteCredentials(
+    channels.flatMap(({ route_channels }) => route_channels.oauthRouteUnitId ? [route_channels.oauthRouteUnitId] : []),
+    channels.flatMap(({ route_channels, accounts }) => route_channels.tokenId === null && accounts.apiToken ? [accounts] : []),
+  );
   const channelsByRoute = new Map<number, typeof channels>();
   for (const row of channels) {
     const list = channelsByRoute.get(row.route_channels.routeId) ?? [];
@@ -536,17 +545,8 @@ async function loadRouteMatches(
       account: row.accounts,
       site: { ...row.sites, platform: normalizePlatformAlias(row.sites.platform) },
       token: row.route_channels.tokenId === null ? (fallbackByAccountId.get(row.accounts.id) ?? null) : row.account_tokens,
-      routeUnit: row.route_channels.oauthRouteUnitId
-        ? (routeUnitSummaries.get(row.route_channels.oauthRouteUnitId) || null)
-        : null,
-      routeUnitMembers: row.route_channels.oauthRouteUnitId
-        ? (routeUnitMembersByUnitId.get(row.route_channels.oauthRouteUnitId) || []).map((member) => ({
-          member: member.member,
-          account: member.account,
-          site: member.site,
-          token: null,
-        }))
-        : [],
+      routeUnit: units.get(row.route_channels.oauthRouteUnitId ?? 0) ?? null,
+      routeUnitMembers: members.get(row.route_channels.oauthRouteUnitId ?? 0) ?? [],
     }));
 
     // 保留显式配置，避免把精确路由给派发回填的模型名额外公开给列表。
@@ -1179,17 +1179,20 @@ export class TokenRouter {
     });
     const accountRows: Array<{ accounts: typeof schema.accounts.$inferSelect; sites: typeof schema.sites.$inferSelect }> = channels.length
       ? await db.select().from(schema.accounts).innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id)).where(inArray(schema.accounts.id, channels.map((channel) => channel.accountId))).all() : [];
-    const tokenRows: Array<typeof schema.accountTokens.$inferSelect> = channels.length ? await db.select().from(schema.accountTokens).where(inArray(schema.accountTokens.accountId, channels.map((channel) => channel.accountId))).all() : [];
-    const unitIds = channels.flatMap((channel) => channel.oauthRouteUnitId ? [channel.oauthRouteUnitId] : []);
-    const [units, members] = await Promise.all([loadOauthRouteUnitSummariesByIds(unitIds), listOauthRouteUnitMembersByUnitIds(unitIds)]);
+    const { units, members, tokenRows, fallbackByAccountId } = await loadRouteCredentials(
+      channels.flatMap((channel) => channel.oauthRouteUnitId ? [channel.oauthRouteUnitId] : []),
+      accountRows.map(({ accounts }) => accounts),
+    );
+    const owners = new Map(accountRows.map((row) => [row.accounts.id, row]));
+    const tokenById = new Map(tokenRows.map((token) => [token.id, token]));
     const match: RouteMatch = { route, channels: channels.map((channel) => {
-      const owner = accountRows.find((row) => row.accounts.id === channel.accountId);
+      const owner = owners.get(channel.accountId);
       if (!owner) throw new InvalidRoutePreview(`账号 ${channel.accountId} 不存在`);
-      const token = channel.tokenId ? tokenRows.find((row) => row.id === channel.tokenId && row.accountId === channel.accountId) : tokenRows.find((row) => row.accountId === channel.accountId && row.token === owner.accounts.apiToken);
-      if (channel.tokenId && !token) throw new InvalidRoutePreview('令牌不存在或不属于当前账号');
+      const token = channel.tokenId ? tokenById.get(channel.tokenId) : fallbackByAccountId.get(channel.accountId);
+      if (channel.tokenId && token?.accountId !== channel.accountId) throw new InvalidRoutePreview('令牌不存在或不属于当前账号');
       const unitId = channel.oauthRouteUnitId ?? 0;
       return { channel: { ...channel }, account: owner.accounts, site: owner.sites, token: token ?? null,
-        routeUnit: units.get(unitId) ?? null, routeUnitMembers: (members.get(unitId) ?? []).map((member) => ({ member: member.member, account: member.account, site: member.site, token: null })) };
+        routeUnit: units.get(unitId) ?? null, routeUnitMembers: members.get(unitId) ?? [] };
     }) };
     // 模拟只在通道和轮转状态的副本上推进，复用每次选路的站点分组。
     const simulator = new TokenRouter({
@@ -2673,11 +2676,7 @@ export class TokenRouter {
     }
 
     const tokenValue = this.resolveRouteUnitMemberTokenValue(memberCandidate);
-    const downstreamExclusionReason = this.resolveDownstreamExclusionReason(
-      this.buildRouteUnitMemberDispatchCandidate(outerCandidate, memberCandidate),
-      tokenValue,
-      options.downstreamPolicy,
-    );
+    const downstreamExclusionReason = this.resolveDownstreamExclusionReason(memberCandidate, tokenValue, options.downstreamPolicy);
     if (downstreamExclusionReason) {
       reasonParts.push(downstreamExclusionReason);
     }
@@ -2838,7 +2837,7 @@ export class TokenRouter {
   }
 
   private resolveDownstreamExclusionReason(
-    candidate: RouteChannelCandidate,
+    candidate: RouteChannelCandidate | RouteChannelCandidate['routeUnitMembers'][number],
     tokenValue: string | null,
     downstreamPolicy?: DownstreamRoutingPolicy,
   ): string | null {
@@ -2848,13 +2847,14 @@ export class TokenRouter {
       return '站点已被下游密钥排除';
     }
 
-    const { account, site, channel, token } = candidate;
+    const { account, site } = candidate;
+    const tokenId = 'member' in candidate ? candidate.fallbackTokenId : candidate.token?.id;
     for (const ref of downstreamPolicy.excludedCredentialRefs) {
       if (account.id !== ref.accountId || site.id !== ref.siteId) continue;
-      if (ref.kind === 'account_token' && token?.id !== ref.tokenId) continue;
+      if (ref.kind === 'account_token' && tokenId !== ref.tokenId) continue;
 
-      if (channel.tokenId != null) {
-        if (ref.kind !== 'account_token' || channel.tokenId !== ref.tokenId) continue;
+      if ('channel' in candidate && candidate.channel.tokenId != null) {
+        if (ref.kind !== 'account_token' || candidate.channel.tokenId !== ref.tokenId) continue;
       } else if (!tokenValue || tokenValue !== account.apiToken?.trim()) {
         // OAuth 池成员可能用访问令牌，也可能回退到账号默认 Key。
         continue;

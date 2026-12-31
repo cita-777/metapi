@@ -33,4 +33,13 @@ it('目录按账号合并手工和令牌发现结果，不让手工记录绕过�
   expect(models.find(model => model.name === 'chat')).toMatchObject({
     availability: 'unavailable', accounts: [{ available: false, tokens: [{ available: false }] }],
   });
+
+  const addDefault = async (name: string) => {
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id, name, token: 'fixture-primary', isDefault: true,
+    }).run();
+    return (await getKnownModelsMarketplace(false)).find(model => model.name === 'chat')?.availability;
+  };
+  expect(await addDefault('chosen')).toBe('connected');
+  expect(await addDefault('conflicting')).toBe('unavailable');
 });
