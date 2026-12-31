@@ -25,13 +25,20 @@ function parseOpenAiSsePayload(lines: string[]): Record<string, unknown> {
   return JSON.parse(dataLine.slice(6)) as Record<string, unknown>;
 }
 
-function streamChatTools(...payloads: object[]) {
+function createChatToolStream() {
   const context = createStreamTransformContext('test');
   const downstream = createClaudeDownstreamContext();
-  for (const payload of payloads) {
+  const send = (payload: object) => {
     const event = normalizeUpstreamStreamEvent(payload, context, 'test');
     serializeNormalizedStreamEvent('openai', event, context, downstream);
-  }
+    return event.toolCallDeltas;
+  };
+  return { context, send };
+}
+
+function streamChatTools(...payloads: object[]) {
+  const { context, send } = createChatToolStream();
+  for (const payload of payloads) send(payload);
   return Object.values(context.toolCalls);
 }
 
@@ -420,12 +427,21 @@ describe('chatFormatsCore inline think parsing', () => {
       next,
       { type, item_id: 'ct_A', delta: 'a' },
     )).toEqual(expected);
-    expect(streamChatTools(
+    const pending = [
       { type: 'response.output_item.added', item },
       next,
       { type, output_index: 0, item_id: 'ct_A', delta: 'a' },
-      { type: 'response.completed', response: { output: [] } },
-    )).toEqual(expected);
+    ];
+    const end = { type: 'response.completed', response: { output: [] } };
+    expect(streamChatTools(...pending, end)).toEqual(expected);
+    const second = { type: item.type, name: item.name, input: 'b!' };
+    const completed = [expected[0], { id: 'call_B', name: 'read', arguments: 'b!' }];
+    expect(streamChatTools(
+      ...pending, { type: 'response.completed', response: { output: [{ ...second, call_id: 'call_B' }] } },
+    )).toEqual(completed);
+    expect(streamChatTools(
+      ...pending, { type: 'response.output_item.done', output_index: 1, item: second }, end,
+    )).toEqual(completed);
   });
 
   it('Responses 后续确认两种 ID 属于不同工具时，增量只交付给实际调用', () => {
@@ -460,6 +476,25 @@ describe('chatFormatsCore inline think parsing', () => {
       { type: 'response.output_item.done', item: items[1] },
       { type: 'response.completed', response: { output: items } },
     )).toEqual(items.map((item, i) => ({ id: item[field], name: 'read', arguments: i ? 'b!' : 'a?' })));
+    expect(streamChatTools(
+      ...items.map((item) => ({ type: 'response.output_item.added', item: { type, name: item.name, [field]: item[field] } })),
+      { ...part(items[1], 'b'), output_index: 1 },
+      { ...part(items[0], 'a'), output_index: 0 },
+      { type: 'response.output_item.done', output_index: 1, item: items[1] },
+      { type: 'response.completed', response: { output: items } },
+    )).toEqual(items.map((item, i) => ({ id: item[field], name: 'read', arguments: i ? 'b' : 'a' })));
+  });
+
+  it('Responses 后补下标只会延后仍可能属于该位置的工具参数', () => {
+    const { send } = createChatToolStream();
+    const item = { type: 'custom_tool_call', name: 'read' };
+    const type = 'response.custom_tool_call_input.delta';
+    send({ type: 'response.output_item.added', output_index: 0, item: { ...item, id: 'A' } });
+    send({ type: 'response.output_item.added', item: { ...item, id: 'B' } });
+    expect(send({ type, output_index: 1, call_id: 'cb', delta: 'b' })).toBeUndefined();
+    expect(send({ type, item_id: 'A', delta: 'a' })).toEqual([{ index: 0, argumentsDelta: 'a' }]);
+    expect(send({ type: 'response.output_item.done', item: { ...item, id: 'B', call_id: 'cb' } }))
+      .toEqual([{ index: 1, argumentsDelta: 'b' }]);
   });
 
   it.each([
@@ -503,13 +538,41 @@ describe('chatFormatsCore inline think parsing', () => {
     )).toEqual([{ id: 'ct_A', name: 'write', arguments: expected }]);
   });
 
+  it('Responses 暂存已定位的参数时，先交付工具身份并保留自定义类型', () => {
+    const { context, send } = createChatToolStream();
+    const item = { type: 'custom_tool_call', id: 'A', name: 'read' };
+    const type = 'response.custom_tool_call_input.delta';
+    send({ type: 'response.output_item.added', output_index: 0, item });
+    expect(send({ type, call_id: 'ca', delta: 'a' })).toBeUndefined();
+    const second = { type, output_index: 1, item_id: 'B', name: 'read' };
+    expect(send({ ...second, delta: 'b' })).toEqual([{ index: 1, id: 'B', name: 'read' }]);
+    expect(context.responsesCustomTools?.[1]).toBe('open');
+    expect(send({ ...second, delta: '!' })).toBeUndefined();
+    send({ type: 'response.output_item.done', item: { ...item, call_id: 'ca', input: 'a' } });
+    expect(send({ type: 'response.completed', response: { output: [] } })).toEqual([{ index: 1, argumentsDelta: 'b!' }]);
+    expect(context.toolCalls[1]).toEqual({ id: 'B', name: 'read', arguments: 'b!' });
+  });
+
+  it.each(['input', 'item'])('Responses 暂存 %s 完成快照时，Messages 等参数归位后才关闭自定义工具', (end) => {
+    const stream = anthropicMessagesStream;
+    const context = stream.createContext('test');
+    const downstream = createClaudeDownstreamContext();
+    const send = (frame: object) => stream.serializeEvent(stream.normalizeEvent(frame, context, 'test'), context, downstream);
+    const item = { type: 'custom_tool_call', id: 'A', name: 'read' };
+    send({ type: 'response.output_item.added', output_index: 0, item });
+    send({ type: 'response.custom_tool_call_input.delta', call_id: 'ca', delta: 'raw' });
+    expect(send(end === 'input'
+      ? { type: 'response.custom_tool_call_input.done', output_index: 0, item_id: 'A', input: 'raw' }
+      : { type: 'response.output_item.done', output_index: 0, item: { ...item, input: 'raw' } },
+    )).toEqual([]);
+    const lines = send({ type: 'response.output_item.done', item: { ...item, call_id: 'ca', input: 'raw' } });
+    lines.push(...send({ type: 'response.completed', response: { output: [] } }));
+    const inputs = pullSseEventsWithDone(lines.join('')).events.map(({ data }) => JSON.parse(data).delta?.partial_json).filter(Boolean);
+    expect(inputs).toEqual([JSON.stringify({ value: 'raw' })]);
+  });
+
   it('Responses 完整配对只认领一次两侧未归位的增量，其余已知工具继续即时输出', () => {
-    const context = createStreamTransformContext('test');
-    const send = (payload: object) => {
-      const event = normalizeUpstreamStreamEvent(payload, context, 'test');
-      serializeNormalizedStreamEvent('openai', event, context, createClaudeDownstreamContext());
-      return event.toolCallDeltas;
-    };
+    const { context, send } = createChatToolStream();
     const item = { type: 'custom_tool_call', name: 'read' };
     const type = 'response.custom_tool_call_input.delta';
     send({ type: 'response.output_item.added', item: { ...item, id: 'A' } });
