@@ -1,19 +1,16 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import '../../test-fixtures/isolatedDb.js';
+import { createRouteApp } from '../../test-fixtures/tempDb.js';
+import { registerAdminRpc } from '../../trpc/index.js';
+import { db, schema, switchRuntimeDatabase } from '../../db/index.js';
 import type { FastifyInstance } from 'fastify';
 import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 
-type DbModule = typeof import('../../db/index.js');
-
 describe('stats proxy logs routes', () => {
   let app: FastifyInstance;
-  let db: DbModule['db'];
-  let schema: DbModule['schema'];
 
   beforeAll(async () => {
-    ({ db, schema } = await migrateTestDb());
-    const routesModule = await import('../../trpc/index.js');
-
-    app = await createRouteApp(routesModule.registerAdminRpc);
+    await switchRuntimeDatabase('sqlite', '');
+    app = await createRouteApp(registerAdminRpc);
   });
 
   beforeEach(async () => {

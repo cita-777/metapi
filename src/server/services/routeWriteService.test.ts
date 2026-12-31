@@ -1,4 +1,11 @@
-import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import '../test-fixtures/isolatedDb.js';
+import { createRouteApp } from '../test-fixtures/tempDb.js';
+import { registerAdminRpc } from '../trpc/index.js';
+import { db, externalSqlExecutor, schema as s, switchRuntimeDatabase } from '../db/index.js';
+import * as routes from './routeWriteService.js';
+import * as channels from './routeChannelWriteService.js';
+import * as router from './tokenRouter.js';
+import * as sync from './patternRouteChannelSyncService.js';
 import { eq, type DrizzleConfig } from 'drizzle-orm';
 import type { AsyncBatchRemoteCallback, RemoteCallback } from 'drizzle-orm/sqlite-proxy';
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,23 +55,11 @@ for (const [dialect, url] of [
   ['postgres', process.env.DB_PARITY_POSTGRES_URL],
 ] as const) {
   describe.skipIf(dialect !== 'sqlite' && !url)(dialect + ' route and channel writes', () => {
-    let db: Awaited<ReturnType<typeof migrateTestDb>>['db'];
-    let s: Awaited<ReturnType<typeof migrateTestDb>>['schema'];
-    let routes: typeof import('./routeWriteService.js');
-    let channels: typeof import('./routeChannelWriteService.js');
-    let router: typeof import('./tokenRouter.js');
-    let sync: typeof import('./patternRouteChannelSyncService.js');
     let app: Awaited<ReturnType<typeof createRouteApp>>;
 
     beforeAll(async () => {
-      const database = await migrateTestDb();
-      if (dialect !== 'sqlite') await database.switchRuntimeDatabase(dialect, url!);
-      ({ db, schema: s } = database);
-      routes = await import('./routeWriteService.js');
-      channels = await import('./routeChannelWriteService.js');
-      router = await import('./tokenRouter.js');
-      sync = await import('./patternRouteChannelSyncService.js');
-      app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
+      await switchRuntimeDatabase(dialect, url!);
+      app = await createRouteApp(registerAdminRpc);
     });
 
     beforeEach(async () => {
@@ -91,7 +86,6 @@ for (const [dialect, url] of [
     async function seedChannels(...rows: (typeof s.routeChannels.$inferInsert)[]) {
       await db.insert(s.routeChannels).values(rows).run();
       if (dialect === 'postgres') {
-        const { externalSqlExecutor } = await import('../db/index.js');
         await db.transaction((tx) =>
           advanceRestoredPostgresSequences([s.tokenRoutes, s.routeChannels], externalSqlExecutor(tx)));
       }

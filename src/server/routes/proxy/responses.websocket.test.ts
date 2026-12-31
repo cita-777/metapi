@@ -10,6 +10,8 @@ import { z } from 'zod';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { config } from '../../config.js';
+import { responsesProxyRoute } from './responses.js';
+import { proxyAuthMiddleware } from '../../middleware/auth.js';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
 import { createLogicalRequestLifecycle, runWithLogicalRequest } from '../../proxy-core/logicalRequestLifecycle.js';
 import { prepareWebsocketTurn } from '../../proxy-core/responsesContinuation.js';
@@ -292,8 +294,6 @@ describe('responses websocket transport', () => {
   let rejectedUpgradeBody: string;
 
   beforeAll(async () => {
-    const { responsesProxyRoute } = await import('./responses.js');
-    const { proxyAuthMiddleware } = await import('../../middleware/auth.js');
     app = Fastify();
     const authenticate = (request: FastifyRequest, reply: FastifyReply) => proxyAuthMiddleware(request, reply);
     app.get('/v1/auth-check', { onRequest: authenticate }, async () => ({ ok: true }));
