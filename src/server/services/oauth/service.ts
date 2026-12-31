@@ -71,14 +71,6 @@ type OAuthProviderMetadata = ReturnType<typeof listOauthProviders>[number];
 const MANUAL_CALLBACK_DELAY_MS = 15_000;
 const OAUTH_QUOTA_BATCH_REFRESH_CONCURRENCY = 4;
 const MAX_OAUTH_IMPORT_BATCH_SIZE = 100;
-type OauthExtraConfigInput = Parameters<typeof buildOauthInfo>[0];
-type OauthProviderHeaderAccountInput = Pick<
-  typeof schema.accounts.$inferSelect,
-  'extraConfig' | 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId'
-> & {
-  extraConfig?: OauthExtraConfigInput;
-};
-
 type OAuthStartInstructions = {
   redirectUri: string;
   callbackPort: number;
@@ -1603,23 +1595,6 @@ export async function startOauthRebind(accountId: number, options: RebindOptions
   const oauth = getOauthInfoFromAccount(account);
   if (!oauth) throw new ResourceIdentityError(422, '该连接不是 OAuth 管理账号');
   return beginAuthorization({ ...parsed, requestOrigin, provider: oauth.provider, rebindAccountId: accountId }, 'rebind');
-}
-
-export function buildOauthProviderHeaders(input: {
-  account?: OauthProviderHeaderAccountInput | null;
-  extraConfig?: OauthExtraConfigInput;
-  downstreamHeaders?: Record<string, unknown>;
-}) {
-  const oauth = getOauthInfoFromAccount(input.account || {
-    extraConfig: input.extraConfig,
-  });
-  if (!oauth) return {};
-  const definition = getOAuthProviderDefinition(oauth.provider);
-  if (!definition?.buildProxyHeaders) return {};
-  return definition.buildProxyHeaders({
-    oauth,
-    downstreamHeaders: input.downstreamHeaders,
-  });
 }
 
 export type OauthRefreshOptions = {
