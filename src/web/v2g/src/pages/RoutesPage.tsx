@@ -123,7 +123,7 @@ interface RouteRow extends RouteSummary {
   was: Standing;
 }
 
-export function RoutesPage() {
+export default function RoutesPage() {
   const { isNarrow } = useSidebar();
   const filters = useFilters(FILTERS);
   const { view, brand, site, strategy, kind, state: condition, endpoint } = filters.values;
@@ -401,7 +401,7 @@ export function RoutesPage() {
           停用
         </Button>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+          <DropdownMenuTrigger>
             <Button size="xs" variant="ghost" disabled={action.busy}>
               调度方式
             </Button>
@@ -410,7 +410,7 @@ export function RoutesPage() {
             {(Object.keys(STRATEGIES) as Strategy[]).map((key) => (
               <DropdownMenuItem
                 key={key}
-                onSelect={() =>
+                onClick={() =>
                   void each(
                     // 合并路由会联动修改独享来源的策略和版本，先按各自的原版本保存来源。
                     [...picked].sort((a, b) => Number(a.routeMode === 'explicit_group') - Number(b.routeMode === 'explicit_group')),
@@ -658,5 +658,3 @@ export function RoutesPage() {
     </div>
   );
 }
-
-export default RoutesPage;

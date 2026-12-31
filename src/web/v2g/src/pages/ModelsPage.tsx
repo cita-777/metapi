@@ -55,7 +55,7 @@ function compareNullable(left: number | null, right: number | null, direction: 1
   return (left - right) * direction;
 }
 
-export function ModelsPage() {
+export default function ModelsPage() {
   const filters = useFilters(FILTERS);
   const { view, brand, site, access, endpoint } = filters.values;
   const order = useFilters({ sort: SORTS.map((item) => item.value) });
@@ -175,13 +175,13 @@ export function ModelsPage() {
         action={
           models.length > 0 && (
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
+              <DropdownMenuTrigger>
                 <Button size="icon-sm" variant="ghost" aria-label="更多操作" disabled={maintenance.busy}>
                   <Ellipsis />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void refreshCatalog()}>
+                <DropdownMenuItem onClick={() => void refreshCatalog()}>
                   <RefreshCw />
                   重新读取所有连接的模型
                 </DropdownMenuItem>
@@ -275,5 +275,3 @@ export function ModelsPage() {
     </div>
   );
 }
-
-export default ModelsPage;

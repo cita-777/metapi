@@ -173,7 +173,7 @@ export function FacetFilter<V extends string>({
         </Sheet>
       ) : (
         <Popover>
-          <PopoverTrigger ref={trigger} asChild>
+          <PopoverTrigger ref={trigger}>
             {button}
           </PopoverTrigger>
           <PopoverContent

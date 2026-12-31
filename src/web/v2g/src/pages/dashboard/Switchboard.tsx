@@ -573,7 +573,7 @@ function SocketButton({ socket, columns, narrow, name, account, count, dim, isOp
   );
   return (
     <Popover open={isOpen} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>
+      <PopoverTrigger>
         <button
           type="button"
           aria-label={`${name.text}，${socket.calls.length} 次请求`}

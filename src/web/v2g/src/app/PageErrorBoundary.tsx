@@ -1,7 +1,7 @@
 import { Component, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/primitives';
+import { Card } from '@/components/ui/card';
 import { EmptyMessage } from '@/components/shared/ManagementUi';
 import { ErrorText } from '@/components/shared/ErrorText';
 
@@ -29,7 +29,7 @@ export class PageErrorBoundary extends Component<
     if (!error) return this.props.children;
     const loadFailed = LOAD_FAILURE.test(error.message);
     return (
-      <Card role="alert" material="thick" elevation="flat" className="gap-0 py-0">
+      <Card role="alert" className="gap-0 py-0">
         <EmptyMessage
           state="error"
           title={loadFailed ? '页面没有加载成功' : '这个页面出错了'}

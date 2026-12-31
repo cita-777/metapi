@@ -12,7 +12,7 @@ import { DateTimePicker, DateTimeRange, normalizeLocalDateInput } from '../share
 import { SearchField, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './controls';
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogTitle,
-  ConfirmationPopover, ConfirmationPopoverContent, ConfirmationPopoverTrigger,
+  Popover, ConfirmationPopoverContent, PopoverTrigger,
   Dialog, DialogContent, DialogTitle,
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
   Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle,
@@ -115,10 +115,10 @@ describe('Base UI 组件适配后的用户行为', () => {
     const onCancel = vi.fn();
     const onConfirm = vi.fn();
     const errors = vi.spyOn(console, 'error');
-    await render(<ConfirmationPopover>
-      <ConfirmationPopoverTrigger asChild><Button variant="secondary">重置数据</Button></ConfirmationPopoverTrigger>
+    await render(<Popover>
+      <PopoverTrigger><Button variant="secondary">重置数据</Button></PopoverTrigger>
       <ConfirmationPopoverContent title="重置演示数据" onCancel={onCancel} onConfirm={onConfirm} />
-    </ConfirmationPopover>);
+    </Popover>);
     const trigger = control('重置数据');
     await act(async () => trigger.focus());
     await click(trigger);
@@ -190,8 +190,8 @@ describe('Base UI 组件适配后的用户行为', () => {
     await render(<Dialog defaultOpen onOpenChange={onOpenChange}>
       <DialogContent><DialogTitle>连接详情</DialogTitle>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button variant="secondary">更多操作</Button></DropdownMenuTrigger>
-          <DropdownMenuContent><DropdownMenuItem onSelect={onSelect}>复制配置</DropdownMenuItem></DropdownMenuContent>
+          <DropdownMenuTrigger><Button variant="secondary">更多操作</Button></DropdownMenuTrigger>
+          <DropdownMenuContent><DropdownMenuItem onClick={onSelect}>复制配置</DropdownMenuItem></DropdownMenuContent>
         </DropdownMenu>
       </DialogContent>
     </Dialog>);

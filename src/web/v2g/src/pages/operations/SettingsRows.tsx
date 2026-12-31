@@ -29,7 +29,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/overlays';
-import { Textarea } from '@/components/ui/primitives';
+import { Textarea } from '@/components/ui/textarea';
 import { useDomainResource } from '@/app/domainResources';
 import { cn } from '@/lib/utils';
 import { getAllBrands } from '../../../../components/brandRegistry';

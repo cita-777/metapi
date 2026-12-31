@@ -100,7 +100,7 @@ export function RouteActions({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
+        <DropdownMenuTrigger>
           <Button
             type="button"
             size="icon-sm"
@@ -112,31 +112,31 @@ export function RouteActions({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onSelect={() => void rebuildRoutes(action)}>
+          <DropdownMenuItem onClick={() => void rebuildRoutes(action)}>
             <RefreshCw />
             刷新模型并重新生成
           </DropdownMenuItem>
           <DropdownMenuItem
-            onSelect={() =>
+            onClick={() =>
               void action.run(api.routes.refreshDecisions, ['routes'], '选中概率已更新')
             }
           >
             <Percent />
             重新计算选中概率
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setEditSites(true)}>
+          <DropdownMenuItem onClick={() => setEditSites(true)}>
             <Ban />
             按站点禁用模型
           </DropdownMenuItem>
           {missingTokens.length > 0 && (
-            <DropdownMenuItem onSelect={() => setShowMissing(true)}>
+            <DropdownMenuItem onClick={() => setShowMissing(true)}>
               <KeyRound />
               缺少令牌的连接
               <span className="cb-faint ml-auto pl-3 text-xs tabular-nums">{missingTokens.length}</span>
             </DropdownMenuItem>
           )}
           <DropdownMenuItem
-            onSelect={() => {
+            onClick={() => {
               downloadJson('metapi-routes', routes);
               toast.success(`已导出 ${routes.length} 条路由`);
             }}

@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/controls";
-import { Textarea } from "@/components/ui/primitives";
+import { Textarea } from "@/components/ui/textarea";
 import { BrandAvatar } from "@/components/shared/BrandAvatar";
 import {
   Choice,

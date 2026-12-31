@@ -64,7 +64,7 @@ export function RowMenu({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
+        <DropdownMenuTrigger>
           {trigger ?? (
             <Button
               variant="ghost"
@@ -83,7 +83,7 @@ export function RowMenu({
                 <Item {...item} />
               </DropdownMenuItem>
             ) : (
-              <DropdownMenuItem key={item.label} disabled={item.disabled} onSelect={item.onSelect}>
+              <DropdownMenuItem key={item.label} disabled={item.disabled} onClick={() => item.onSelect?.()}>
                 <Item {...item} />
               </DropdownMenuItem>
             ),
@@ -94,7 +94,7 @@ export function RowMenu({
               key={item.label}
               variant="destructive"
               disabled={item.disabled}
-              onSelect={() => {
+              onClick={() => {
                 setAsked(item);
                 setAsking(true);
               }}

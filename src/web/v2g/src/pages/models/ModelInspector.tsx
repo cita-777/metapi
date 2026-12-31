@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { ChevronRight, Play, Plus, Power, PowerOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SearchField, Switch } from '@/components/ui/controls';
-import { Badge } from '@/components/ui/primitives';
+import { Badge } from '@/components/ui/badge';
 import { BrandAvatar } from '@/components/shared/BrandAvatar';
 import { CopyButton } from '@/components/shared/CopyButton';
 import { Money } from '@/components/shared/Money';

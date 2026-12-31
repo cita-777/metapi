@@ -37,10 +37,8 @@ import {
   SheetDescription,
   SheetBody,
   SheetFooter,
-} from "@/components/ui/overlays";
-import {
-  ConfirmationPopover,
-  ConfirmationPopoverTrigger,
+  Popover,
+  PopoverTrigger,
   ConfirmationPopoverContent,
 } from "@/components/ui/overlays";
 import { afterDrawerClose } from "./address";
@@ -834,10 +832,10 @@ export function ConfirmButton({
   onConfirm: () => void;
 }) {
   return (
-    <ConfirmationPopover>
-      <ConfirmationPopoverTrigger asChild>
+    <Popover>
+      <PopoverTrigger>
         <Button {...props}>{children}</Button>
-      </ConfirmationPopoverTrigger>
+      </PopoverTrigger>
       <ConfirmationPopoverContent
         title={title}
         description={description}
@@ -845,7 +843,7 @@ export function ConfirmButton({
         cancelLabel="取消"
         onConfirm={onConfirm}
       />
-    </ConfirmationPopover>
+    </Popover>
   );
 }
 /** 标题和按钮能说清楚时不写说明；什么都不传时表示筛选没有结果。 */
