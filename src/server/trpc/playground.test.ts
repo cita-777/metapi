@@ -1,12 +1,14 @@
 import '../test-fixtures/isolatedDb.js';
+import { createRouteApp } from '../test-fixtures/tempDb.js';
 import { deferNextFetch, fetchMock } from '../test-fixtures/undiciMock.js';
 import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
 import { ORIGINAL_EVENT_LIMIT } from '../proxy-core/originalStreamObserver.js';
 import { responseCompressionHook } from '../middleware/responseCompression.js';
 import { zstdCompressSync } from 'node:zlib';
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerAdminRpc } from './index.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { getKeyMock } = vi.hoisted(() => ({ getKeyMock: vi.fn() }));
 vi.mock('../services/downstreamApiKeyService.js', () => ({ getDownstreamApiKeyById: getKeyMock }));
@@ -20,9 +22,8 @@ describe('测试台传输', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    const { registerAdminRpc } = await import('./index.js');
     config.authToken = 'test-admin';
-    app = Fastify();
+    app = await createRouteApp();
     app.addHook('onSend', responseCompressionHook);
     await app.register(registerAdminRpc);
   });
@@ -30,10 +31,6 @@ describe('测试台传输', () => {
   beforeEach(() => {
     fetchMock.mockReset();
     getKeyMock.mockReset();
-  });
-
-  afterAll(async () => {
-    await app.close();
   });
 
   it('rejects proxy test paths outside the whitelist', async () => {

@@ -7,10 +7,12 @@ import { afterAll, beforeEach, expect } from 'vitest';
 const parity = new Set([
   'DB_PARITY_MYSQL_URL', 'DB_PARITY_POSTGRES_URL', 'DB_PARITY_SQLITE', 'DB_PARITY_SKIP_LIVE_SCHEMA',
 ]);
+// 切换测试库时只读取当前仓库的迁移，不将版本写入宿主的更新目录。
 for (const name of Object.keys(process.env)) {
   if (parity.has(name)) continue;
   if (/^(OPENAI|ANTHROPIC|GEMINI|DB)_|(?:^|_)(API_KEY|TOKEN|SECRET|PASSWORD)$/i.test(name)
-    || /^(SYSTEM_PROXY_URL|WEBHOOK_URL|BARK_URL|SERVERCHAN_KEY|SMTP_PASS)$/i.test(name)) {
+    || /^(SYSTEM_PROXY_URL|WEBHOOK_URL|BARK_URL|SERVERCHAN_KEY|SMTP_PASS)$/i.test(name)
+    || /^(METAPI_RELEASE_ROOT|UPDATE_CENTER_RUNTIME_DIR)$/i.test(name)) {
     delete process.env[name];
   }
 }

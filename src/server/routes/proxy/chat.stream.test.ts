@@ -8,6 +8,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, 
 import { config } from '../../config.js';
 import { normalizePayloadRulesConfig, setLegacyPayloadSites } from '../../services/payloadRules.js';
 import { recordUpstreamEndpointFailure, resetUpstreamEndpointRuntimeState } from '../../services/upstreamEndpointRuntimeMemory.js';
+import { chatProxyRoute, claudeMessagesProxyRoute } from './chat.js';
+import { responsesProxyRoute } from './responses.js';
+import { searchProxyRoute } from './search.js';
 
 const selectChannelMock = vi.fn();
 const selectNextChannelMock = vi.fn();
@@ -90,9 +93,6 @@ describe('chat proxy stream behavior', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    const { chatProxyRoute, claudeMessagesProxyRoute } = await import('./chat.js');
-    const { responsesProxyRoute } = await import('./responses.js');
-    const { searchProxyRoute } = await import('./search.js');
     app = Fastify();
     await app.register(chatProxyRoute);
     await app.register(claudeMessagesProxyRoute);
