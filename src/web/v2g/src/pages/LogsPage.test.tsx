@@ -87,6 +87,7 @@ function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => Insig
 const lastQuery = () =>
   Object.fromEntries(server.requests(LIST).at(-1)!.query);
 const list = () => screen.findByRole('list');
+const paging = () => within(screen.getByRole('navigation', { name: '分页' }));
 const filterGroup = (name: string) => screen.findByRole('group', { name });
 
 const many = Array.from({ length: 6 }, (_, index) => log({ id: index + 1, downstreamApiKeyId: index === 0 ? 5 : 1 }));
@@ -215,7 +216,7 @@ describe('使用日志', () => {
     serve(page(many, { totalCount: 120, successCount: 100, failedCount: 20 }));
     renderPage(<LogsPage />);
     await list();
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    fireEvent.click(paging().getByRole('button', { name: '下一页' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '6', to: page(many).snapshot.to }));
     fireEvent.click(screen.getByRole('button', { name: /^失败/ }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ status: 'failed', offset: '0' }));
@@ -234,7 +235,7 @@ describe('使用日志', () => {
     renderPage(<><Link to="/logs">日志首页</Link><LogsPage /></>, { path: '/logs' });
     await list();
     await chooseOption('自动刷新', '不自动刷新');
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    fireEvent.click(paging().getByRole('button', { name: '下一页' }));
     const snapshot = { maxId: '51', to: first.snapshot.to };
     await waitFor(() => expect(lastQuery()).toMatchObject({ ...snapshot, offset: '50' }));
     latest = page([log({ id: 52, modelRequested: 'new-model' })], { totalCount: 52, successCount: 52 });
@@ -244,7 +245,7 @@ describe('使用日志', () => {
       // 读取失败时列表和分页栏都收起，从导航回到日志首页。
       fireEvent.click(screen.getByRole('link', { name: '日志首页' }));
     } else {
-      fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+      fireEvent.click(paging().getByRole('button', { name: '上一页' }));
     }
     const download = await screen.findByRole('button', { name: '导出当前结果' });
     expect(lastQuery()).toMatchObject({ ...snapshot, offset: '0' });
@@ -274,15 +275,17 @@ describe('使用日志', () => {
     let failures = 2;
     serve(async query => {
       const offset = Number(query.get('offset'));
-      if (!offset && !query.has('maxId')) return first;
       if (offset && failures-- > 0) return reply(503);
-      return listUsageLogs(records, {
+      const result = !offset && !query.has('maxId') ? first : listUsageLogs(records, {
         limit: 50, offset, maxId: Number(query.get('maxId')) || undefined, to: query.get('to') ?? undefined,
       }, now + 1000);
+      // 快照、总数和翻页按完整日志计算，第一页只渲染可能被挤到下一页的末条记录。
+      return offset ? result : { ...result, items: result.items.slice(-1) };
     });
     serveExport(expected.total);
     await act(async () => { renderPage(<LogsPage />); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '下一页' })); });
+    expect(screen.getAllByRole('listitem').at(-1)?.textContent).toContain('model-102');
+    await act(async () => { fireEvent.click(paging().getByRole('button', { name: '下一页' })); });
     expect(lastQuery()).toMatchObject({ offset: '50', maxId: '151', to: first.snapshot.to });
     const retry = () => fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '重试' }));
     await act(async () => {
@@ -306,7 +309,7 @@ describe('使用日志', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出当前结果' })); });
     const { maxId, to } = expected.snapshot;
     expect(server.requests('POST /api/trpc/usage.export')[0]!.body).toMatchObject({ maxId, to });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '上一页' })); });
+    await act(async () => { fireEvent.click(paging().getByRole('button', { name: '上一页' })); });
     expect(lastQuery()).toMatchObject({ offset: '0', maxId: String(maxId), to });
     expect(server.requests(LIST)).toHaveLength(5);
   });
@@ -642,7 +645,7 @@ describe('使用日志', () => {
     renderPage(<LogsPage />);
     fireEvent.click(await screen.findByRole('button', { name: '导出当前结果' }));
     await ready.promise;
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    fireEvent.click(paging().getByRole('button', { name: '下一页' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '51', to: first.snapshot.to }));
     if (state === '加载失败') {
       await act(async () => next.resolve(reply(503)));

@@ -333,26 +333,29 @@ describe('路由操作', () => {
       'POST /api/trpc/routes.update': routeSaved,
       'POST /api/trpc/routes.updateChannels': rpc(receipt([failed(2)], [20])),
     });
-    renderPage(<RoutesPage />, { path: '/routes' });
+    await act(async () => { renderPage(<RoutesPage />, { path: '/routes' }); });
     await list(2);
-    fireEvent.click(power('model-a'));
-    fireEvent.click(await screen.findByRole('button', { name: '重试同步' }));
+    await act(async () => { fireEvent.click(power('model-a')); });
+    const alert = await screen.findByRole('alert');
+    fireEvent.click(within(alert).getByRole('button', { name: '重试同步' }));
     try {
       await waitFor(() => expect(server.requests(retry)[0]?.body).toEqual({ ids: [20, 21] }));
-      await chooseFromMenu('model-b', '编辑');
-      fireEvent.click(await screen.findByRole('switch', { name: '启用通道 user-2' }));
-      save();
+      await act(async () => { press(/^model-b/); });
+      const editor = within(await screen.findByRole('dialog'));
+      fireEvent.click(await editor.findByRole('switch', { name: '启用通道 user-2' }));
+      await act(async () => { fireEvent.click(editor.getByRole('button', { name: '保存更改' })); });
       await screen.findByText('路由已保存');
     } finally {
       await act(async () => first.resolve());
     }
-    const button = screen.getByRole('button', { name: '重试同步' });
-    expect(button.closest('[role=alert]')?.textContent).toContain('#20');
-    expect(button.closest('[role=alert]')?.textContent).not.toContain('#21');
+    const current = screen.getByRole('alert');
+    const button = within(current).getByRole('button', { name: '重试同步' });
+    expect(current.textContent).toContain('#20');
+    expect(current.textContent).not.toContain('#21');
     expect(screen.queryByText('部分路由已移除或不再需要同步')).toBeNull();
     server.on({ [retry]: rpc(receipt([done(20)]).result) });
-    fireEvent.click(button);
-    await waitFor(() => expect(screen.queryByRole('button', { name: '重试同步' })).toBeNull());
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.queryByRole('button', { name: '重试同步' })).toBeNull();
     expect(server.requests(retry).map(({ body }) => body)).toEqual([{ ids: [20, 21] }, { ids: [20] }]);
   });
 
