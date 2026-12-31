@@ -1,5 +1,7 @@
-import { StrictMode } from 'react';
-import { act, create } from 'react-test-renderer';
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { deferred } from '../../../test-utils/deferred';
+import { resetBrowserStorage } from '../../../test-utils/browserStorage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearAuthSession,
@@ -8,50 +10,18 @@ import {
 } from '../../../authSession';
 import { useAdminSession } from './useAdminSession';
 
-function memoryStorage() {
-  const entries = new Map<string, string>();
-  return {
-    getItem: (key: string) => entries.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      entries.set(key, value);
-    },
-    removeItem: (key: string) => {
-      entries.delete(key);
-    },
-  };
-}
-
-let latest: ReturnType<typeof useAdminSession>;
-let root: ReturnType<typeof create> | undefined;
-function Harness() {
-  latest = useAdminSession();
-  return null;
-}
-async function mount(strict = false) {
-  await act(async () => {
-    root = create(
-      strict ? (
-        <StrictMode>
-          <Harness />
-        </StrictMode>
-      ) : (
-        <Harness />
-      ),
-    );
-  });
+function mount(reactStrictMode = false) {
+  return act(async () => renderHook(useAdminSession, { reactStrictMode }));
 }
 
 describe('admin session lifecycle', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('localStorage', memoryStorage());
+    resetBrowserStorage();
   });
-  afterEach(async () => {
-    await act(async () => {
-      root?.unmount();
-    });
-    root = undefined;
+  afterEach(() => {
+    cleanup();
+    clearAuthSession();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -62,17 +32,17 @@ describe('admin session lifecycle', () => {
       .fn()
       .mockResolvedValue(Response.json({ result: { data: { masked: 'test****' } } }));
     vi.stubGlobal('fetch', fetchMock);
-    await mount();
+    const { result } = await mount();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(latest.status).toBe('login');
+    expect(result.current.status).toBe('login');
     await act(async () => {
-      expect(await latest.login(' token-a ')).toBe(true);
+      expect(await result.current.login(' token-a ')).toBe(true);
     });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/credentials.info');
     expect(getAuthToken()).toBe('token-a');
-    expect(latest.authInfo?.masked).toBe('test****');
-    expect(latest.status).toBe('authenticated');
+    expect(result.current.authInfo?.masked).toBe('test****');
+    expect(result.current.status).toBe('authenticated');
   });
 
   it.each([
@@ -89,12 +59,12 @@ describe('admin session lifecycle', () => {
             Response.json({ error: message }, { status: Number(status) }),
           ),
       );
-      await mount();
+      const { result } = await mount();
       await act(async () => {
-        expect(await latest.login('bad-token')).toBe(false);
+        expect(await result.current.login('bad-token')).toBe(false);
       });
-      expect(latest.status).toBe('login');
-      expect(latest.error).toBe(expected);
+      expect(result.current.status).toBe('login');
+      expect(result.current.error).toBe(expected);
       expect(getAuthToken()).toBeNull();
     },
   );
@@ -104,40 +74,35 @@ describe('admin session lifecycle', () => {
       Response.json({ error: 'invalid token' }, { status: 401 }),
     );
     vi.stubGlobal('fetch', fetchMock);
-    await mount();
+    const { result } = await mount();
     await act(async () => {
-      expect(await latest.login('metapi-demo-session')).toBe(false);
+      expect(await result.current.login('metapi-demo-session')).toBe(false);
     });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[0][0]).toBe('/api/trpc/credentials.info');
     expect(getAuthToken()).toBeNull();
-    expect(latest.status).toBe('login');
-    expect(latest.authInfo).toBeNull();
+    expect(result.current.status).toBe('login');
+    expect(result.current.authInfo).toBeNull();
   });
 
   it('aborts a login when input changes and ignores the old response', async () => {
-    let finish!: (response: Response) => void;
-    const fetchMock = vi.fn(
-      (_url: string, _options: RequestInit) =>
-        new Promise<Response>((resolve) => {
-          finish = resolve;
-        }),
-    );
+    const request = deferred<Response>();
+    const fetchMock = vi.fn((_url: string, _options: RequestInit) => request.promise);
     vi.stubGlobal('fetch', fetchMock);
-    await mount();
+    const { result } = await mount();
     let pending!: Promise<boolean>;
     await act(async () => {
-      pending = latest.login('token-a');
+      pending = result.current.login('token-a');
     });
     await act(async () => {
-      latest.cancelLogin();
+      result.current.cancelLogin();
     });
     expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
-    finish(Response.json({ result: { data: { masked: 'old****' } } }));
+    request.resolve(Response.json({ result: { data: { masked: 'old****' } } }));
     await act(async () => {
       expect(await pending).toBe(false);
     });
-    expect(latest.status).toBe('login');
+    expect(result.current.status).toBe('login');
     expect(getAuthToken()).toBeNull();
   });
 
@@ -148,15 +113,15 @@ describe('admin session lifecycle', () => {
       .mockRejectedValueOnce(new TypeError('offline'))
       .mockResolvedValueOnce(Response.json({ result: { data: { masked: 'saved****' } } }));
     vi.stubGlobal('fetch', fetchMock);
-    await mount();
-    expect(latest.status).toBe('error');
-    expect(latest.authInfo).toBeNull();
-    expect(latest.error).toBe('无法连接到服务器');
+    const { result } = await mount();
+    expect(result.current.status).toBe('error');
+    expect(result.current.authInfo).toBeNull();
+    expect(result.current.error).toBe('无法连接到服务器');
     expect(getAuthToken()).toBe('saved');
     await act(async () => {
-      latest.retry();
+      result.current.retry();
     });
-    expect(latest.status).toBe('authenticated');
+    expect(result.current.status).toBe('authenticated');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -175,14 +140,39 @@ describe('admin session lifecycle', () => {
             ),
           ),
       );
-      await mount();
-      expect(latest.status).toBe('login');
-      expect(latest.authInfo).toBeNull();
-      expect(latest.error).toBe(
+      const { result } = await mount();
+      expect(getAuthToken()).toBeNull();
+      expect(result.current.status).toBe('login');
+      expect(result.current.authInfo).toBeNull();
+      expect(result.current.error).toBe(
         status === 403 ? '当前 IP 不在管理白名单中' : '登录令牌无效',
       );
     },
   );
+
+  it('保存的令牌收到明确拒绝，即使响应正文中断也会退出', async () => {
+    persistAuthSession(undefined, 'saved');
+    const body = new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 401 })));
+    const { result } = await mount();
+    expect(result.current.status).toBe('login');
+    expect(result.current.error).toBe('登录令牌无效');
+    expect(getAuthToken()).toBeNull();
+  });
+
+  it('切换身份后旧验证请求的拒绝不影响新会话', async () => {
+    persistAuthSession(undefined, 'old');
+    const request = deferred<Response>();
+    vi.stubGlobal('fetch', vi.fn()
+      .mockReturnValueOnce(request.promise)
+      .mockResolvedValueOnce(Response.json({ result: { data: { masked: 'new****' } } })));
+    const { result } = await mount();
+    await act(async () => { persistAuthSession(undefined, 'new'); });
+    await act(async () => { request.resolve(Response.json({ error: 'invalid token' }, { status: 401 })); });
+    expect(result.current.authInfo?.masked).toBe('new****');
+    expect(result.current.error).toBeNull();
+    expect(getAuthToken()).toBe('new');
+  });
 
   it('uses a single bootstrap request under StrictMode and expires the session', async () => {
     persistAuthSession(undefined, 'saved', 1000);
@@ -190,14 +180,14 @@ describe('admin session lifecycle', () => {
       .fn()
       .mockResolvedValue(Response.json({ result: { data: { masked: 'saved****' } } }));
     vi.stubGlobal('fetch', fetchMock);
-    await mount(true);
+    const { result } = await mount(true);
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(latest.status).toBe('authenticated');
+    expect(result.current.status).toBe('authenticated');
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(latest.status).toBe('login');
-    expect(latest.authInfo).toBeNull();
+    expect(result.current.status).toBe('login');
+    expect(result.current.authInfo).toBeNull();
     expect(getAuthToken()).toBeNull();
   });
 
@@ -207,13 +197,14 @@ describe('admin session lifecycle', () => {
       (_url: string, _options: RequestInit) => new Promise<Response>(() => {}),
     );
     vi.stubGlobal('fetch', fetchMock);
-    await mount();
+    const { result } = await mount();
     await act(async () => {
-      latest.logout();
+      result.current.logout();
     });
     expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
-    expect(latest.status).toBe('login');
-    expect(latest.authInfo).toBeNull();
+    expect(result.current.status).toBe('login');
+    expect(result.current.authInfo).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -223,13 +214,10 @@ describe('admin session lifecycle', () => {
       (_url: string, _options: RequestInit) => new Promise<Response>(() => {}),
     );
     vi.stubGlobal('fetch', fetchMock);
-    await mount();
-    await act(async () => {
-      root?.unmount();
-      root = undefined;
-    });
+    const { unmount } = await mount();
+    unmount();
     expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
-    clearAuthSession();
   });
 });

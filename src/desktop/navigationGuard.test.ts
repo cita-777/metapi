@@ -113,9 +113,8 @@ describe('desktop navigation guard', () => {
       onError,
     });
 
-    safeOpenExternal('https://example.com/docs');
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(onError).toHaveBeenCalledWith('https://example.com/docs', error);
+    const url = 'https://docs.example.test/';
+    safeOpenExternal(url);
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(url, error));
   });
 });

@@ -1,7 +1,7 @@
 import type { ManagementAccount } from '../../../../shared/managementResources';
 import type { ReactNode } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { ThemePreferencesProvider } from '@/app/ThemePreferences';
 import { TooltipProvider } from '@/components/ui/overlays';
@@ -9,6 +9,7 @@ import { SidebarProvider } from '@/components/ui/sidebar';
 import { Notifications } from '@/components/ui/toast';
 import { clearAuthSession, persistAuthSession } from '../../../authSession';
 import { I18nProvider } from '../i18n';
+import { setupBrowserTests } from './browser';
 
 /** 测试里的服务端收到的一次请求。 */
 export interface ServedRequest {
@@ -122,44 +123,15 @@ function matchesMedia(query: string): boolean {
   return /prefers-reduced-motion(?::\s*reduce)?\)/.test(query);
 }
 
-class Observer {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-  takeRecords() {
-    return [];
-  }
-}
-
 /** 在测试文件顶层调用一次：每条测试都从干净的浏览器和服务端开始。 */
 export function setupPageTests(): void {
+  setupBrowserTests(matchesMedia);
   beforeEach(() => {
     viewport = DESKTOP;
     replies.clear();
     received.length = 0;
     unexpected.length = 0;
     clipboard.length = 0;
-    // jsdom 没有实现下面这些浏览器接口。
-    Object.defineProperties(Element.prototype, {
-      getAnimations: { configurable: true, value: () => [] },
-      scrollIntoView: { configurable: true, value: () => {} },
-      animate: {
-        configurable: true,
-        value: () => ({ cancel() {}, finish() {}, finished: Promise.resolve() }),
-      },
-    });
-    vi.stubGlobal('SVGGeometryElement', class extends SVGElement {});
-    vi.stubGlobal('ResizeObserver', Observer);
-    vi.stubGlobal('IntersectionObserver', Observer);
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      media: query,
-      get matches() {
-        return matchesMedia(query);
-      },
-      addEventListener() {},
-      removeEventListener() {},
-    }));
-    vi.stubGlobal('scrollTo', () => {});
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: {
@@ -168,24 +140,13 @@ export function setupPageTests(): void {
         },
       },
     });
-    const stored = new Map([['app_language', 'zh']]);
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => void stored.set(key, value),
-      removeItem: (key: string) => void stored.delete(key),
-    });
     vi.stubGlobal('fetch', answer);
     persistAuthSession(undefined, 'test-admin-token');
   });
   afterEach(() => {
-    cleanup();
     clearAuthSession();
-    Reflect.deleteProperty(Element.prototype, 'getAnimations');
-    Reflect.deleteProperty(Element.prototype, 'animate');
     Reflect.deleteProperty(navigator, 'clipboard');
     vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
     expect(unexpected, '界面请求了测试没有准备的接口').toEqual([]);
   });
 }

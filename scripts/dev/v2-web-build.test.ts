@@ -150,15 +150,13 @@ describe('2.x 管理前端', () => {
     expect(readme).toContain('[Liquid Charts]');
   });
 
-  it('根安装统一 React 19、renderer 与 types，生产不要求嵌套安装', () => {
+  it('根安装统一 React 19、React DOM 与 types，生产不要求嵌套安装', () => {
     const reactVersion = require('react/package.json').version as string;
     expect(reactVersion).toMatch(/^19\./);
     expect(require('react-dom/package.json').version).toBe(reactVersion);
-    expect(require('react-test-renderer/package.json').version).toBe(reactVersion);
     expect(require('@types/react/package.json').version).toMatch(/^19\./);
     expect(require('@types/react-dom/package.json').version).toMatch(/^19\./);
-    expect(require('@types/react-test-renderer/package.json').version).toMatch(/^19\./);
-    for (const consumer of ['react-dom', 'react-test-renderer', '@animate-ui/react', '@base-ui/react', '@visx/shape', 'motion']) {
+    for (const consumer of ['react-dom', '@animate-ui/react', '@base-ui/react', '@visx/shape', 'motion']) {
       const fromConsumer = createRequire(realpathSync(resolve(root, 'node_modules', consumer, 'package.json')));
       expect(fromConsumer.resolve('react'), consumer).toBe(require.resolve('react'));
     }

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { resetBrowserStorage } from './test-utils/browserStorage';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api } from './api';
 import { deferred } from './test-utils/deferred';
@@ -9,13 +10,9 @@ import {
   persistAuthSession,
 } from './authSession';
 
-declare const jsdom: { window: Window };
-
 beforeEach(() => {
   vi.useFakeTimers();
-  // Node 的同名全局不是浏览器 Storage，使用 Vitest 创建的真实 jsdom Storage。
-  vi.stubGlobal('localStorage', jsdom.window.localStorage);
-  localStorage.clear();
+  resetBrowserStorage();
   persistAuthSession(undefined, 'token-a');
 });
 
