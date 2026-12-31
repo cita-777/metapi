@@ -1,5 +1,6 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
+import { previewResultSchema } from '../../shared/routingManagement.js';
 import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -1619,6 +1620,52 @@ describe('TokenRouter selection scoring', () => {
     expect(third?.channel.id).toBe(channelC.id);
     expect(fourth?.channel.id).toBe(channelA.id);
     expect(decision.summary.join(' ')).toContain('按配置顺序轮询站点');
+  });
+
+  it('稳定优先用显示名预览时按实际来源模型轮转，不重复命中观察池', async () => {
+    const model = 'shared-alias';
+    const route = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'family-*', displayName: model, routingStrategy: 'stable_first', enabled: true,
+    }).returning().get();
+    async function addChannel(sourceModel: string, successCount: number) {
+      const site = await createSite(sourceModel);
+      const account = await createAccount(site.id, sourceModel);
+      const token = await createToken(account.id, sourceModel);
+      const channel = await db.insert(schema.routeChannels).values({
+        routeId: route.id, accountId: account.id, tokenId: token.id, sourceModel,
+        priority: 0, weight: 10, enabled: true, successCount,
+      }).returning().get();
+      return { id: channel.id, accountId: account.id, tokenId: token.id, sourceModel, priority: 0, weight: 10, enabled: true };
+    }
+    const primary = await addChannel('family-a', 48);
+    const observation = await addChannel('family-b', 0);
+    const other = await createRoute('other-*');
+    const history = await db.insert(schema.routeChannels).values({
+      routeId: other.id, accountId: observation.accountId, tokenId: observation.tokenId,
+    }).returning().get();
+    const router = new TokenRouter();
+    // 站点整体历史充足，但只有一次请求使用了当前来源模型。
+    for (let i = 0; i < 14; i++) {
+      await router.recordSuccess(history.id, 100, 0, i === 0 ? observation.sourceModel : 'other-model');
+    }
+
+    const iterations = 25;
+    const preview = await router.previewRouteDraft({
+      route: { id: route.id, modelPattern: route.modelPattern, displayName: model, routingStrategy: 'stable_first',
+        routeMode: 'pattern', sourceRouteIds: [], enabled: true, channels: [primary, observation] },
+      model, iterations,
+    });
+    previewResultSchema.parse(preview);
+    const dispatched: Record<string, number> = {};
+    for (let i = 0; i < iterations; i++) {
+      const selection = await router.selectChannel(model);
+      if (!selection) throw new Error('预期选出一个站点');
+      const key = selection.channel.id;
+      if (key === observation.id) expect(i + 1).toBe(24);
+      dispatched[key] = (dispatched[key] ?? 0) + 1;
+    }
+    expect(dispatched).toEqual({ [primary.id]: 24, [observation.id]: 1 });
+    expect(preview.counts).toEqual(dispatched);
   });
 
   it('stable_first gives observation-pool sites occasional real traffic without background probing', async () => {

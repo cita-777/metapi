@@ -1,6 +1,10 @@
 import { asFiniteNumber } from '../../shared/numbers.js';
 export { asFiniteNumber, parseFiniteNumber, isNonNegativeNumber, parseDistinctBatchIds } from '../../shared/numbers.js';
 
+export function clampNumber(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
 export function parseFloatPrefix(value: unknown): number | undefined {
   return asFiniteNumber(typeof value === 'string' ? Number.parseFloat(value.trim()) : value);
 }
