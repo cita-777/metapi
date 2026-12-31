@@ -1,7 +1,11 @@
-import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
+import { registerAuthenticatedAdmin } from '../../test-fixtures/authenticatedAdmin.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { db, schema, switchRuntimeDatabase } from '../../db/index.js';
+import { clearSnapshotCache } from '../../services/snapshotCacheService.js';
+import { createRouteApp, getRequiredRow, parseStoredJson } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const convergence = vi.hoisted(() => vi.fn());
 vi.mock('../../services/platforms/index.js', () => ({
@@ -24,36 +28,26 @@ vi.mock('../../services/accountMutationWorkflow.js', () => ({
   rebuildRoutesBestEffort: async () => true,
 }));
 
-let database: typeof import('../../db/index.js');
 let app: FastifyInstance;
-const headers = { authorization: 'Bearer management-fixture' };
+const authToken = 'management-fixture';
+const headers = { authorization: `Bearer ${authToken}` };
 beforeAll(async () => {
-  vi.stubEnv('AUTH_TOKEN', 'management-fixture');
-  database = await migrateTestDb();
-  const { authMiddleware } = await import('../../middleware/auth.js');
-  const { createAdminAuthHook } = await import('../../middleware/apiPath.js');
-  const { isPublicApiRoute } = await import('../../desktop.js');
-  app = await createRouteApp(async (server) => {
-    server.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
-    await server.register((await import('./adminHttp.js')).adminHttpRoutes);
-
-    await server.register((await import('../../trpc/index.js')).registerAdminRpc);
-  });
+  await switchRuntimeDatabase('sqlite', '');
+  app = await createRouteApp(registerAuthenticatedAdmin);
 });
 beforeEach(async () => {
+  withConfig({ authToken, accountCredentialSecret: authToken });
   convergence.mockReset().mockResolvedValue({});
-  await database.db.delete(database.schema.adminSnapshots).run();
-  await database.db.delete(database.schema.tokenRoutes).run();
-  await database.db.delete(database.schema.accounts).run();
-  await database.db.delete(database.schema.sites).run();
-  await database.db.delete(database.schema.downstreamApiKeys).run();
-  (await import('../../services/snapshotCacheService.js')).clearSnapshotCache();
+  await db.delete(schema.adminSnapshots).run();
+  await db.delete(schema.tokenRoutes).run();
+  await db.delete(schema.accounts).run();
+  await db.delete(schema.sites).run();
+  await db.delete(schema.downstreamApiKeys).run();
+  clearSnapshotCache();
 });
-afterAll(() => vi.unstubAllEnvs());
 
 describe('management resource projections', () => {
   it('订阅身份仅记录在连接配置中时，账号列表与站点汇总使用同一归属', async () => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'Claude', url: 'https://api.anthropic.com', platform: 'claude',
     }).returning().get();
@@ -96,7 +90,6 @@ describe('management resource projections', () => {
   });
 
   it('lists safe site and account fields without credentials, and keeps notes independent of upstream username', async () => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test', apiKey: 'site-secret', proxyUrl: 'http://u:proxy-secret@localhost:8080', customHeaders: '{"Authorization":"header-secret"}' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'upstream', accessToken: 'access-secret', apiToken: 'api-secret', extraConfig: '{"credentialMode":"session","displayName":"Visible name","note":"Saved note","oauth":{"refreshToken":"refresh-secret"}}' }).returning().get();
     const sites = await app.inject({ url: '/api/sites', headers });
@@ -163,7 +156,6 @@ describe('management resource projections', () => {
   });
 
   it('uses the management route preset and token policy in a route linked to the same account', async () => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'Shared', platform: 'new-api', url: 'https://links.example.test',
     }).returning().get();
@@ -207,21 +199,21 @@ describe('management resource projections', () => {
   });
 
   it('persists initial disabled state before queuing initialization and omits secrets from creation result', async () => {
-    const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
+    const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
     const response = await app.inject({ method: 'POST', url: '/api/accounts', headers, payload: { siteId: site.id, accessToken: 'session-secret', credentialMode: 'session', status: 'disabled', displayName: 'Disabled connection', note: 'Wait for enable' } });
     expect(response.statusCode).toBe(201);
     expect(response.json()).toMatchObject({ identityRevision: 1, initialization: { status: 'queued', taskId: 'fixture-initialization' } });
     expect(response.body).not.toContain('session-secret');
-    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts));
+    const saved = await getRequiredRow(db.select().from(schema.accounts));
     expect(saved.status).toBe('disabled');
     expect(parseStoredJson(saved.extraConfig)).toMatchObject({ displayName: 'Disabled connection', note: 'Wait for enable' });
   });
 
   it('returns the committed revision for password creation without exposing the credential', async () => {
-    const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
+    const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
     const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password', isPinned: true, sortOrder: 8, unitCost: 0.5 } });
     expect(response.statusCode).toBe(200);
-    const saved = await getRequiredRow(database.db.select().from(database.schema.accounts));
+    const saved = await getRequiredRow(db.select().from(schema.accounts));
     expect(response.json().result.data).toMatchObject({ success: true, accountId: saved.id, identityRevision: saved.identityRevision });
     expect(response.body).not.toContain('password-login-secret');
     expect(response.json().result.data).not.toHaveProperty('coverageRefresh');
@@ -229,14 +221,13 @@ describe('management resource projections', () => {
   });
 
   it('密码登录已创建连接但模型发现失败时，回执带上失败原因', async () => {
-    const site = await database.db.insert(database.schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
+    const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
     convergence.mockResolvedValue({ modelRefreshResult: { status: 'failed', errorMessage: '模型获取失败（请求超时）' } });
     const response = await app.inject({ method: 'POST', url: '/api/trpc/accounts.login', headers, payload: { siteId: site.id, username: 'upstream', password: 'fixture-password' } });
     expect(response.json().result.data).toMatchObject({ coverageRefresh: { refresh: [{ status: 'failed', errorMessage: '模型获取失败（请求超时）' }] } });
   });
 
   it('does not report a successful account update when it is deleted during convergence', async () => {
-    const { db, schema } = database;
     const site = await db.insert(schema.sites).values({ name: 'fixture', platform: 'new-api', url: 'https://site.example.test' }).returning().get();
     const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'old-session' }).returning().get();
     convergence.mockImplementationOnce(async () => { await db.delete(schema.accounts).where(eq(schema.accounts.id, account.id)).run(); return {}; });
@@ -246,7 +237,7 @@ describe('management resource projections', () => {
   });
 
   it('keeps key list and normal update masked, reveals only on authenticated directed reads, and preserves zero budgets', async () => {
-    const key = await database.db.insert(database.schema.downstreamApiKeys).values({ name: 'fixture', key: 'sk-super-secret-test', maxCost: 0 }).returning().get();
+    const key = await db.insert(schema.downstreamApiKeys).values({ name: 'fixture', key: 'sk-super-secret-test', maxCost: 0 }).returning().get();
     const list = await app.inject({ url: '/api/trpc/downstreamKeys.list', headers });
     expect(list.json().result.data).toMatchObject([{ id: key.id, maxCost: 0 }]);
     expect(list.headers['cache-control']).toBe('no-store');
