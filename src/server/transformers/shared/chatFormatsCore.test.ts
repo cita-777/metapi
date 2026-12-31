@@ -410,6 +410,76 @@ describe('chatFormatsCore inline think parsing', () => {
     expect(send([b, c, a])).toEqual([{ index: 2, id: 'ct_C', name: 'write', argumentsDelta: 'next' }]);
   });
 
+  it.each([
+    { type: 'function_call', field: 'arguments', value: '{}' },
+    { type: 'custom_tool_call', field: 'input', value: 'raw' },
+  ])('Responses 重放匿名 $type 保留同帧内的独立调用，仍交付新增的带 ID 工具', ({ type, field, value }) => {
+    const { context, send } = createChatToolStream();
+    const item = { type, name: 'read', [field]: value };
+    const end = (...output: object[]) => send({ type: 'response.completed', response: { id: 'resp', status: 'completed', output } });
+    expect(end(item)).toEqual([{ index: 0, id: 'call_0', name: 'read', argumentsDelta: value }]);
+    expect(end({ ...item })).toBeUndefined();
+    const real = { ...item, call_id: 'call_0' };
+    expect(end(item, item, real)).toEqual([
+      { index: 1, id: 'call_1', name: 'read', argumentsDelta: value },
+      { index: 2, id: 'call_0', name: 'read', argumentsDelta: value },
+    ]);
+    expect(end(item, item, real)).toBeUndefined();
+    expect(end({ ...item, [field]: 'next' })).toEqual([{ index: 3, id: 'call_0_1', name: 'read', argumentsDelta: 'next' }]);
+    expect(context.nextResponsesToolCallIndex).toBe(4);
+  });
+
+  it.each([0, 1, undefined])('Responses 匿名工具不能复用压缩终帧已由真实 ID 认领的下标 %s', (output_index) => {
+    const item = { type: 'function_call', name: 'read' };
+    const b = { ...item, id: 'B', call_id: 'cb', arguments: '{"b":2}' };
+    const c = { ...item, arguments: '{"c":3}' };
+    const end = { type: 'response.completed', response: { output: output_index ? [b, c] : [c, b] } };
+    expect(streamChatTools({ type: 'response.output_item.done', output_index, item: b }, end, end)).toEqual([
+      { id: 'cb', name: 'read', arguments: b.arguments },
+      { id: 'call_' + (output_index ?? 0), name: 'read', arguments: c.arguments },
+    ]);
+  });
+
+  it('Responses 生成的匿名 ID 避开同帧及已交付的真实调用 ID', () => {
+    const item = { type: 'function_call', name: 'read', arguments: '{"a":1}' };
+    const known = { ...item, call_id: 'call_0', arguments: '{"b":2}' };
+    const end = { type: 'response.completed', response: { output: [item, known] } };
+    expect(streamChatTools(end, end).map((tool) => tool.id)).toEqual(['call_0_1', 'call_0']);
+    expect(normalizeUpstreamFinalResponse(end.response, 'test').toolCalls.map((tool) => tool.id)).toEqual(['call_0_1', 'call_0']);
+    for (const output_index of [0, undefined]) {
+      expect(streamChatTools(
+        { type: 'response.output_item.done', output_index, item: known },
+        { type: 'response.completed', response: { output: [item] } },
+      )).toEqual([
+        { id: 'call_0', name: 'read', arguments: known.arguments },
+        { id: 'call_0_1', name: 'read', arguments: item.arguments },
+      ]);
+    }
+  });
+
+  it.each([
+    { type: 'function_call', initial: ' \t', expected: [' \t{"a":1}'] },
+    { type: 'function_call', initial: '{}', expected: ['{}', '{"a":1}'] },
+    { type: 'custom_tool_call', initial: ' \t', expected: [' \t', '{"a":1}'] },
+  ])('Responses 匿名快照只可补齐函数的纯空白参数，$type 已交付 $initial', ({ type, initial, expected }) => {
+    const field = type === 'function_call' ? 'arguments' : 'input';
+    const item = { type, name: 'read' };
+    expect(streamChatTools(
+      { type: 'response.output_item.done', item: { ...item, call_id: 'ca', [field]: initial } },
+      { type: 'response.completed', response: { output: [{ ...item, [field]: '{"a":1}' }] } },
+    ).map((tool) => tool.arguments)).toEqual(expected);
+  });
+
+  it.each([{ arguments: '{ "b": 2, "a": 1 }' }, { arguments: '{}' }, { arguments: ' \t' }, { input: '{"other":1}' }])(
+    'Responses 匿名终帧的等价参数或兼容占位 %o 不新增已完成的调用', (fields) => {
+      const item = { type: 'function_call', name: 'read' };
+      const known = { ...item, call_id: 'ca', arguments: '{"a":1,"b":2}' };
+      const end = { type: 'response.completed', response: { output: [{ ...item, ...fields }] } };
+      expect(streamChatTools({ type: 'response.output_item.done', item: known }, end, end))
+        .toEqual([{ id: 'ca', name: 'read', arguments: known.arguments }]);
+    },
+  );
+
   it('Responses 同帧首次出现的跨字段重名不能作为别名，重放后仍保留两项', () => {
     const a = { type: 'function_call', id: 'shared', arguments: { a: 1 } };
     const b = { type: 'custom_tool_call', id: 'ct_B', call_id: 'shared', input: 'b' };
@@ -796,6 +866,16 @@ describe('chatFormatsCore inline think parsing', () => {
       { type: 'response.custom_tool_call_input.delta', delta: 'a' },
       { type: 'response.completed', response: { output } },
     )).toEqual(output.map((item) => ({ id: item.call_id, arguments: item.input })));
+    const end = { type: 'response.completed', response: { output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'head' }] },
+      { type: 'custom_tool_call', name: 'read', input: 'ab' },
+      output[1],
+    ] } };
+    expect(streamChatTools(
+      { type: 'response.output_text.delta', output_index: 0, delta: 'head' },
+      { type: 'response.custom_tool_call_input.delta', delta: 'a' },
+      end, end,
+    )).toEqual([{ id: 'call_1', name: 'read', arguments: 'ab' }, { id: 'call_b', arguments: 'b' }]);
   });
 
   it('Responses 并行工具按已知 ID 补全缺下标的帧，不占用显式下标 0', () => {
