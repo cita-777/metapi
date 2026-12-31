@@ -1,7 +1,9 @@
-import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { registerAuthenticatedAdmin } from '../../test-fixtures/authenticatedAdmin.js';
+import { withConfig } from '../../test-fixtures/withConfig.js';
+import { db, schema, switchRuntimeDatabase } from '../../db/index.js';
+import * as tasks from '../../services/backgroundTaskService.js';
+import { createRouteApp } from '../../test-fixtures/tempDb.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isPublicApiRoute } from '../../desktop.js';
-import { createAdminAuthHook } from '../../middleware/apiPath.js';
 import { checkinTaskResultSchema, listCheckinLogsPageSchema } from '../../../shared/checkinAdminContracts.js';
 
 const adapter = vi.hoisted(() => ({ checkin: vi.fn(), supportsCheckin: true }));
@@ -13,29 +15,22 @@ vi.mock('../../services/checkinScheduler.js', () => ({
   updateCheckinSchedule: apply, updateBalanceRefreshCron: vi.fn(), updateLogCleanupSettings: vi.fn(),
 }));
 
-const headers = { authorization: 'Bearer fixture-admin' };
+const authToken = 'fixture-admin';
+const headers = { authorization: `Bearer ${authToken}` };
 const trigger = '/api/trpc/checkin.trigger';
 const schedule = '/api/trpc/settings.save';
 const logs = '/api/checkin/logs';
-let database: Awaited<ReturnType<typeof migrateTestDb>>;
 let app: Awaited<ReturnType<typeof createRouteApp>>;
-let tasks: typeof import('../../services/backgroundTaskService.js');
 const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
 
 beforeAll(async () => {
-  database = await migrateTestDb();
-  tasks = await import('../../services/backgroundTaskService.js');
-  const { config } = await import('../../config.js');
-  config.authToken = 'fixture-admin';
-  const { authMiddleware } = await import('../../middleware/auth.js');
+  await switchRuntimeDatabase('sqlite', '');
   app = await createRouteApp();
-  app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
-  await app.register((await import('./adminHttp.js')).adminHttpRoutes);
-  await app.register((await import('../../trpc/index.js')).registerAdminRpc);
+  await registerAuthenticatedAdmin(app);
 });
 
 beforeEach(async () => {
-  const { db, schema } = database;
+  withConfig({ authToken });
   await db.delete(schema.settings).run();
   await db.delete(schema.checkinLogs).run();
   await db.delete(schema.events).run();

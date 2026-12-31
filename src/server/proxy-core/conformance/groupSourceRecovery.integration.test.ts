@@ -1,5 +1,11 @@
-import { createRouteApp, getRequiredRow, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import '../../test-fixtures/isolatedDb.js';
+import { createRouteApp, getRequiredRow } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
+import { db, schema, switchRuntimeDatabase } from '../../db/index.js';
+import { adminHttpRoutes } from '../../routes/api/adminHttp.js';
+import { oauthRoutes } from '../../routes/api/oauth.js';
+import { proxyRoutes } from '../../routes/proxy/router.js';
+import { registerAdminRpc } from '../../trpc/index.js';
 import { eq } from 'drizzle-orm';
 import { RemotePreparedQuery } from 'drizzle-orm/sqlite-proxy';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -10,7 +16,7 @@ const requests: string[] = [];
 let expired = false;
 
 beforeAll(async () => {
-  await migrateTestDb();
+  await switchRuntimeDatabase('sqlite', '');
   const mock = await createRouteApp();
   mock.get('/v1/models', () => ({ object: 'list', data: [{ id: 'embedding', object: 'model' }] }));
   mock.post<{ Body: { model: string } }>('/v1/embeddings', ({ body }, reply) => {
@@ -19,18 +25,12 @@ beforeAll(async () => {
     return { object: 'list', model: body.model, data: [{ embedding: [0.5], index: 0 }], usage: { prompt_tokens: 1, total_tokens: 1 } };
   });
   upstream = await mock.listen({ host: '127.0.0.1', port: 0 });
-  const app = await createRouteApp(
-    (await import('../../routes/api/adminHttp.js')).adminHttpRoutes,
-    (await import('../../routes/api/oauth.js')).oauthRoutes,
-    (await import('../../trpc/index.js')).registerAdminRpc,
-    (await import('../../routes/proxy/router.js')).proxyRoutes,
-  );
+  const app = await createRouteApp(adminHttpRoutes, oauthRoutes, registerAdminRpc, proxyRoutes);
   base = await app.listen({ host: '127.0.0.1', port: 0 });
 });
 
 beforeEach(async () => {
   withConfig({ proxyToken: 'test-proxy', notifyEnabled: false, proxyMaxChannelAttempts: 1 });
-  const { db, schema } = await import('../../db/index.js');
   await db.delete(schema.sites).run();
   await db.delete(schema.tokenRoutes).run();
   requests.length = 0;
@@ -87,7 +87,6 @@ async function setupSource(manual = false) {
 
 // 等 SQLite 返回第一轮的通道快照后再执行并发操作，所有读写都经过真实数据库。
 async function rebuildWithConcurrentChange(change: () => Promise<void>) {
-  const { db, schema } = await import('../../db/index.js');
   const snapshot = db.select().from(schema.routeChannels).toSQL().sql;
   const { all } = RemotePreparedQuery.prototype;
   const hook = vi.spyOn(RemotePreparedQuery.prototype, 'all').mockImplementation(async function (
@@ -105,7 +104,6 @@ async function rebuildWithConcurrentChange(change: () => Promise<void>) {
 }
 
 it.each([true, false])('旧重建不会删除并发写入刚补回的自动通道（群组引用=%s）', async (grouped) => {
-  const { db, schema } = await import('../../db/index.js');
   const { exactChannelKey, reconcileExactChannels } = await import('../../services/exactRouteChannels.js');
   const { site, source } = await setupSource();
   if (!grouped) await db.delete(schema.routeGroupSources).run();
@@ -134,7 +132,6 @@ it.each([true, false])('旧重建不会删除并发写入刚补回的自动通�
 });
 
 it.each([true, false])('重建期间改为手动的通道保留权重（有其他候选=%s）', async (hasCandidate) => {
-  const { db, schema } = await import('../../db/index.js');
   const { account, site, source } = await setupSource();
   const channel = await getRequiredRow(db.select().from(schema.routeChannels));
   if (hasCandidate) {
@@ -187,7 +184,6 @@ it.each(['routes', 'accounts', 'sites', 'accounts/batch', 'sites/batch'])('主�
 });
 
 it.each(['accounts', 'accounts/batch', 'sites', 'sites/batch', 'oauth/connections'])('删除 %s 后清空保留来源和群组的选路摘要', async (resource) => {
-  const { db, schema } = await import('../../db/index.js');
   const { account, site, source } = await setupSource();
   if (resource === 'oauth/connections') {
     await db.update(schema.accounts).set({
