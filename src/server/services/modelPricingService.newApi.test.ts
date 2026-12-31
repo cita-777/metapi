@@ -106,6 +106,25 @@ describe('New API 定价', () => {
     expect(init.headers.Authorization === (cookieFirst ? undefined : `Bearer ${token}`)).toBe(true);
   });
 
+  it.each([false, true])('模型说明只取自定价目录，保留模型名大小写并忽略空值（包装响应 %s）', async (wrapped) => {
+    const rows = [
+      { model_name: ' Qwen/Model ', model_description: ' Chat model ' },
+      { model_name: 'blank', model_description: '  ' },
+      { model_name: 'no-description' },
+      { model_name: ' ', model_description: 'orphan' },
+    ];
+    fetchMock.mockResolvedValueOnce(Response.json(wrapped ? { data: rows } : rows));
+    const catalog = await fetchModelPricingCatalog({
+      site: { id: wrapped ? 99010 : 99011, url: 'https://pricing.example.test', platform: 'new-api' },
+      account: { id: 1, accessToken: 'fixture=', extraConfig: null }, modelName: 'Qwen/Model',
+    });
+
+    expect(catalog?.models.map(({ modelName, modelDescription }) => [modelName, modelDescription]))
+      .toEqual([['blank', null], ['no-description', null], ['Qwen/Model', 'Chat model']]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe('/api/pricing');
+  });
+
   it('New API 普通 JSON 只请求一次，带等号的会话按 Cookie 读取', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({
       data: [{ model_name: 'fixture-model', quota_type: 0, model_ratio: 1, completion_ratio: 1, enable_groups: ['default'] }],

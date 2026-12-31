@@ -101,6 +101,26 @@ describe('runtime schema bootstrap live upgrade path', { timeout: 120_000 }, () 
       }
     });
 
+    run(`${dialect} 从缺少计费、密钥、客户端和流式列的旧库升级并保留日志`, async () => {
+      const connectionString = isMysql ? process.env.DB_PARITY_MYSQL_URL! : process.env.DB_PARITY_POSTGRES_URL!;
+      const input = { dialect, connectionString };
+      await (isMysql ? resetMySqlSchema : resetPostgresSchema)(connectionString);
+      await (isMysql ? applyMySqlStatements : applyPostgresStatements)(connectionString, [
+        ...__schemaIntrospectionTestUtils.splitSqlStatements(generateBootstrapSql(dialect, baselineContract)),
+        'ALTER TABLE proxy_logs DROP COLUMN billing_details',
+        'INSERT INTO proxy_logs (total_tokens) VALUES (123)',
+      ]);
+
+      await bootstrapRuntimeDatabaseSchema(input);
+      expect(await introspectLiveSchema(input)).toEqual(currentContract);
+      const client = await createRuntimeSchemaClient(input);
+      try {
+        expect(await client.queryScalar('SELECT total_tokens FROM proxy_logs WHERE billing_details IS NULL')).toBe(123);
+      } finally {
+        await client.close();
+      }
+    });
+
     run(`${dialect} 拒绝复制到已有数据的旧库后列类型未变`, async () => {
       await migrateTestDb();
       const { migrateCurrentDatabase } = await import('../services/databaseMigrationService.js');
@@ -175,41 +195,5 @@ describe('runtime schema bootstrap live upgrade path', { timeout: 120_000 }, () 
     } finally {
       try { await client.query('ROLLBACK'); } finally { await client.end(); }
     }
-  });
-
-  mysqlRuntime('upgrades mysql runtime schemas from an older live contract', async () => {
-    const connectionString = process.env.DB_PARITY_MYSQL_URL!;
-    const baselineStatements = __schemaIntrospectionTestUtils.splitSqlStatements(
-      generateBootstrapSql('mysql', baselineContract),
-    );
-
-    await resetMySqlSchema(connectionString);
-    await applyMySqlStatements(connectionString, baselineStatements);
-
-    await bootstrapRuntimeDatabaseSchema({
-      dialect: 'mysql',
-      connectionString,
-    });
-
-    const live = await introspectLiveSchema({ dialect: 'mysql', connectionString });
-    expect(live).toEqual(currentContract);
-  });
-
-  postgresRuntime('upgrades postgres runtime schemas from an older live contract', async () => {
-    const connectionString = process.env.DB_PARITY_POSTGRES_URL!;
-    const baselineStatements = __schemaIntrospectionTestUtils.splitSqlStatements(
-      generateBootstrapSql('postgres', baselineContract),
-    );
-
-    await resetPostgresSchema(connectionString);
-    await applyPostgresStatements(connectionString, baselineStatements);
-
-    await bootstrapRuntimeDatabaseSchema({
-      dialect: 'postgres',
-      connectionString,
-    });
-
-    const live = await introspectLiveSchema({ dialect: 'postgres', connectionString });
-    expect(live).toEqual(currentContract);
   });
 });

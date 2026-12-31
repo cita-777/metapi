@@ -1,8 +1,8 @@
 import { pullSseEventsWithDone } from '../transformers/shared/streamEvents.js';
-import { asRecord, isNonNullObject, isRecord } from '../shared/values.js';
+import { asRecord, isRecord } from '../shared/values.js';
 import { parseFiniteNumber, roundNonNegativeInteger } from '../shared/numbers.js';
 import {
-  normalizeGeminiUsage, readGeminiUsageSummary, type GeminiUsageSummary,
+  applyGeminiUsageSummary, normalizeGeminiUsage, readGeminiUsageSummary, type GeminiUsageSummary,
 } from '../transformers/gemini/generate-content/usage.js';
 
 export interface ParsedProxyUsage {
@@ -90,22 +90,11 @@ const USAGE_DETAIL_KEYS = [
   'cacheCreation',
 ] as const;
 
-function hasOwn(record: Record<string, unknown>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(record, key);
-}
-
-function hasExplicitUsageValue(value: unknown): boolean {
-  if (value === null || value === undefined) return false;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed.length > 0 && Number.isFinite(Number(trimmed));
-  }
-  if (Array.isArray(value)) {
-    return value.some((entry) => hasExplicitUsageValue(entry));
-  }
-  if (!isRecord(value)) return false;
-  return Object.values(value).some((entry) => hasExplicitUsageValue(entry));
+function hasReportedUsage(record: Record<string, unknown>): boolean {
+  return USAGE_DIRECT_KEYS.some(key => isReportedCount(record[key])) || USAGE_DETAIL_KEYS.some(key => {
+    const details = record[key];
+    return isRecord(details) && Object.values(details).some(isReportedCount);
+  });
 }
 
 function collectUsageCandidates(payload: unknown): Array<Record<string, unknown>> {
@@ -151,17 +140,22 @@ function collectUsageCandidates(payload: unknown): Array<Record<string, unknown>
   return candidates;
 }
 
+// 只接受数字和数字字符串。Number([999])、Number(true) 等隐式转换会凭空增加计费量。
+function tokenCount(value: unknown) {
+  return roundNonNegativeInteger(parseFiniteNumber(value));
+}
+
 function firstPositiveInt(record: Record<string, unknown>, keys: readonly string[]): number {
   for (const key of keys) {
-    const value = roundNonNegativeInteger(record[key]);
+    const value = tokenCount(record[key]);
     if (value > 0) return value;
   }
   return 0;
 }
 
 function sumNumericFields(value: unknown): number {
-  if (!isNonNullObject(value)) return 0;
-  return Object.values(value).reduce<number>((sum, item) => sum + roundNonNegativeInteger(item), 0);
+  if (!isRecord(value)) return 0;
+  return Object.values(value).reduce<number>((sum, item) => sum + tokenCount(item), 0);
 }
 
 function detectPromptTokensIncludeCache(record: Record<string, unknown>): boolean | null {
@@ -192,7 +186,7 @@ function detectPromptTokensIncludeCache(record: Record<string, unknown>): boolea
   return null;
 }
 
-function isReportedCacheCount(value: unknown): boolean {
+function isReportedCount(value: unknown): boolean {
   return (parseFiniteNumber(value) ?? -1) >= 0;
 }
 
@@ -213,13 +207,13 @@ function getCacheUsage(record: Record<string, unknown>) {
     [record.claude_cache_creation_5_m_tokens, record.claude_cache_creation_1_h_tokens],
     [record.claudeCacheCreation5mTokens, record.claudeCacheCreation1hTokens],
   ];
-  const cacheReadTokens = firstPositiveInt(record, CACHE_READ_KEYS) || Math.max(...readDetails.map(roundNonNegativeInteger));
+  const cacheReadTokens = firstPositiveInt(record, CACHE_READ_KEYS) || Math.max(...readDetails.map(tokenCount));
   const cacheCreationTokens = firstPositiveInt(record, CACHE_CREATION_KEYS)
-    || Math.max(...splits.map(([a, b]) => roundNonNegativeInteger(a) + roundNonNegativeInteger(b)))
-    || Math.max(...creationDetails.map(roundNonNegativeInteger));
-  const readReported = CACHE_READ_KEYS.some((key) => isReportedCacheCount(record[key])) || readDetails.some(isReportedCacheCount);
-  const creationReported = CACHE_CREATION_KEYS.some((key) => isReportedCacheCount(record[key]))
-    || creationDetails.some(isReportedCacheCount) || splits.some((pair) => pair.some(isReportedCacheCount));
+    || Math.max(...splits.map(([a, b]) => tokenCount(a) + tokenCount(b)))
+    || Math.max(...creationDetails.map(tokenCount));
+  const readReported = CACHE_READ_KEYS.some((key) => isReportedCount(record[key])) || readDetails.some(isReportedCount);
+  const creationReported = CACHE_CREATION_KEYS.some((key) => isReportedCount(record[key]))
+    || creationDetails.some(isReportedCount) || splits.some((pair) => pair.some(isReportedCount));
   return {
     cacheReadTokens,
     cacheCreationTokens,
@@ -318,21 +312,36 @@ export function captureGeminiUsage(geminiUsage: GeminiUsageSummary): {
   };
 }
 
+// 补全和嵌入只有一份用量回执。候选、向量和扩展里的同名字段不能参与计费。
+export function readDirectUsage(payload: unknown): ParsedProxyUsage | null {
+  if (!isRecord(payload)) return null;
+  const gemini: GeminiUsageSummary = {};
+  if (applyGeminiUsageSummary(gemini, payload)) {
+    const { parsedUsage, upstreamUsagePresent } = captureGeminiUsage(gemini);
+    return upstreamUsagePresent ? parsedUsage : null;
+  }
+  for (const record of [payload.usage, payload.token_usage, payload.tokenUsage, payload]) {
+    if (isRecord(record) && hasReportedUsage(record)) return selectUsage([record], payload);
+  }
+  return null;
+}
+
 export function parseProxyUsage(payload: unknown): ParsedProxyUsage {
   if (!payload || typeof payload !== 'object') return { ...ZERO_USAGE };
   const geminiUsage = readGeminiUsageSummary(payload);
   if (geminiUsage) return captureGeminiUsage(geminiUsage).parsedUsage;
-  const candidates = collectUsageCandidates(payload);
+  return selectUsage(collectUsageCandidates(payload), payload);
+}
 
+function selectUsage(candidates: Record<string, unknown>[], root: unknown): ParsedProxyUsage {
   let best = { ...ZERO_USAGE };
   let bestScore = -1;
 
   for (const candidate of candidates) {
-    if (!USAGE_DIRECT_KEYS.some((key) => hasOwn(candidate, key))
-      && !USAGE_DETAIL_KEYS.some((key) => hasOwn(candidate, key))) continue;
+    if (!hasReportedUsage(candidate)) continue;
     const parsed = parseUsageRecord(candidate);
     const score = parsed.totalTokens * 10_000 + parsed.promptTokens + parsed.completionTokens;
-    if (parsed.totalTokens === 0 && candidate !== candidates[0]) {
+    if (parsed.totalTokens === 0 && candidate !== root) {
       // 仅带缓存的嵌套帧不参与通用计费，仍须保留它对账单归属的约束。
       if (bestScore <= 0 && parsed.reasoningTokens !== undefined) best.reasoningTokens = parsed.reasoningTokens;
       const cache = parsed.reportedCache;
@@ -354,10 +363,7 @@ export function hasProxyUsagePayload(payload: unknown): boolean {
   const geminiUsage = readGeminiUsageSummary(payload);
   if (geminiUsage) return Object.keys(geminiUsage).length > 0;
   const candidates = collectUsageCandidates(payload);
-  return candidates.some((candidate) => (
-    USAGE_DIRECT_KEYS.some((key) => hasOwn(candidate, key) && hasExplicitUsageValue(candidate[key]))
-    || USAGE_DETAIL_KEYS.some((key) => hasOwn(candidate, key) && hasExplicitUsageValue(candidate[key]))
-  ));
+  return candidates.some(hasReportedUsage);
 }
 
 export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsage): ParsedProxyUsage {

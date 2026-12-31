@@ -7,10 +7,9 @@ import { toLocalDayKeyFromStoredUtc } from './localTimeService.js';
 import { serializeHistoricalSite } from './proxySourceSnapshot.js';
 import {
   accumulateUsageRows, createUsageBuckets, fetchProjectionBatch, modelUsageMetrics,
-  siteUsageMetrics, USAGE_PROJECTOR_KEY,
+  siteUsageMetrics, USAGE_PROJECTOR_KEY, type UsageTable,
 } from './usageAggregationService.js';
 
-type UsageTable = typeof schema.siteDayUsage | typeof schema.siteHourUsage | typeof schema.modelDayUsage;
 type UsageRow = Awaited<ReturnType<typeof fetchProjectionBatch>>[number];
 type Totals = ReturnType<typeof createUsageBuckets>;
 const BATCH = 500;
@@ -60,7 +59,7 @@ async function affectedDays(tx: typeof db, owners: HistoryOwners, through: numbe
 }
 
 type CallCounts = Record<'successCalls' | 'failedCalls' | 'totalCalls', number>;
-type UsageValues<D extends string, M extends string> = { siteId: number } & CallCounts & Record<D, string> & Record<M, number>;
+type UsageValues<D extends string, M extends string> = UsageTable['$inferInsert'] & CallCounts & Record<D, string> & Record<M, number>;
 
 // 同一时间与模型下同时核对原站和现站。两侧合计与明细一致时，可按原始站点重新分配。
 // 已过保留期的余量只留在其原有站点。若两种时序都无法证明归属，不用一个站点的总量猜测另一个。
@@ -86,7 +85,7 @@ async function reconcileBuckets<D extends string, M extends string>(
     const keys = [...group.values()];
     const sample = original.get(keys[0]) ?? current.get(keys[0])!;
     const where = and(...dimensions.map((field) => eq(table[field], sample[field])));
-    const rows: Array<Row & { id: number }> = await tx.select().from(table).where(where).all();
+    const rows = await tx.select().from<UsageTable>(table).where(where).all() as Array<Row & { id: number }>;
     const stored = new Map(rows.map((row) => [row.siteId, row]));
     const entries = [...group].map(([siteId, key]) => ({ siteId, key, row: stored.get(siteId) }));
     const remaining = entries.filter(({ siteId }) => !ids.sites.has(siteId));
@@ -104,7 +103,7 @@ async function reconcileBuckets<D extends string, M extends string>(
     for (const { row, key } of remaining) {
       const kept = retained.get(key);
       if (!row) {
-        if (kept) await tx.insert(table).values(kept).run();
+        if (kept) await tx.insert<UsageTable>(table).values(kept).run();
         continue;
       }
       const origin = original.get(key);
@@ -127,7 +126,7 @@ async function reconcileBuckets<D extends string, M extends string>(
       if (values.totalCalls !== values.successCalls + values.failedCalls || values.latencyCount > values.totalCalls) continue;
       if (metrics.every((field) => Math.abs(values[field] - row[field]) <= EPSILON)) continue;
       if (metrics.every((field) => values[field] <= EPSILON)) await tx.delete(table).where(eq(table.id, row.id)).run();
-      else await tx.update(table).set({ ...values, updatedAt: new Date().toISOString() }).where(eq(table.id, row.id)).run();
+      else await tx.update<UsageTable>(table).set({ ...values, updatedAt: new Date().toISOString() }).where(eq(table.id, row.id)).run();
     }
   }
 }

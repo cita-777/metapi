@@ -105,19 +105,7 @@ export const anthropicMessagesTransformer = {
       claudeContext,
     );
   },
-  consumeSseEventBlock(
-    eventBlock: { event: string; data: string },
-    streamContext: StreamTransformContext,
-    claudeContext: ClaudeDownstreamContext,
-    modelName: string,
-  ) {
-    return consumeAnthropicSseEvent(
-      eventBlock,
-      streamContext,
-      claudeContext,
-      modelName,
-    );
-  },
+  consumeSseEventBlock: consumeAnthropicSseEvent,
   pullSseEvents(buffer: string) {
     return anthropicMessagesStream.pullSseEvents(buffer);
   },

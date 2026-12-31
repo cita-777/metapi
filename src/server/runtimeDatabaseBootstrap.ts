@@ -5,14 +5,9 @@ import {
   type RuntimeSchemaDialect,
 } from './db/runtimeSchemaBootstrap.js';
 
-let sqliteMigrationsBootstrapped = false;
-
-export async function runSqliteRuntimeMigrations(): Promise<void> {
-  const migrateModule = await import('./db/migrate.js');
-  if (!sqliteMigrationsBootstrapped) {
-    sqliteMigrationsBootstrapped = true;
-  }
-  migrateModule.runSqliteMigrations();
+async function runSqliteRuntimeMigrations(): Promise<void> {
+  const { runSqliteMigrations } = await import('./db/sqliteMigrations.js');
+  runSqliteMigrations();
 }
 
 type EnsureRuntimeDatabaseReadyInput = {
@@ -45,9 +40,3 @@ export async function ensureRuntimeDatabaseReady(input: EnsureRuntimeDatabaseRea
 
   await ensureExternal();
 }
-
-export const __runtimeDatabaseBootstrapTestUtils = {
-  resetSqliteMigrationsBootstrapped() {
-    sqliteMigrationsBootstrapped = false;
-  },
-};

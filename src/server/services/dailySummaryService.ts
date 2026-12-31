@@ -3,7 +3,6 @@ import { db, schema } from '../db/index.js';
 import { getLocalDayRangeUtc, formatLocalDateTime, getResolvedTimeZone } from './localTimeService.js';
 import { readCheckinLogReward } from './checkinRewardParser.js';
 import { estimateRewardWithTodayIncomeFallback } from './todayIncomeRewardService.js';
-import { getProxyLogBaseSelectFields } from './proxyLogStore.js';
 
 type RewardKind = NonNullable<typeof schema.checkinLogs.$inferSelect.rewardKind>;
 
@@ -45,7 +44,6 @@ function round6(value: number): number {
 }
 
 export async function collectDailySummaryMetrics(now = new Date()): Promise<DailySummaryMetrics> {
-  const proxyLogBaseFields = getProxyLogBaseSelectFields();
   const { localDay, startUtc, endUtc } = getLocalDayRangeUtc(now);
 
   const accountRows = await db.select().from(schema.accounts)
@@ -114,10 +112,10 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
     todayReward += reward;
   }
 
-  const todayProxyRows = await db.select({
-    proxy_logs: proxyLogBaseFields,
-    accounts: schema.accounts,
-    sites: schema.sites,
+  const todayProxyLogs = await db.select({
+    status: schema.proxyLogs.status,
+    totalTokens: schema.proxyLogs.totalTokens,
+    estimatedCost: schema.proxyLogs.estimatedCost,
   }).from(schema.proxyLogs)
     .leftJoin(schema.accounts, eq(schema.proxyLogs.accountId, schema.accounts.id))
     .leftJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -128,7 +126,6 @@ export async function collectDailySummaryMetrics(now = new Date()): Promise<Dail
       or(isNull(schema.proxyLogs.accountId), eq(schema.sites.status, 'active')),
     ))
     .all();
-  const todayProxyLogs = todayProxyRows.map((row) => row.proxy_logs);
   const proxySuccess = todayProxyLogs.filter((log) => log.status === 'success').length;
   const proxyFailed = todayProxyLogs.filter((log) => log.status === 'failed').length;
   const proxyTotalTokens = todayProxyLogs.reduce((sum, log) => sum + (log.totalTokens || 0), 0);

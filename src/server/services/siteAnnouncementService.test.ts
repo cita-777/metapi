@@ -42,13 +42,14 @@ describe('siteAnnouncementService', () => {
   });
 
   it.each([['anyrouter', 'new-api'], ['cpa', 'cliproxyapi']])('公告按 %s 或 %s 精确筛选同一平台', async (alias, canonical) => {
-    const { loadSiteAnnouncements } = await import('./siteAnnouncementStore.js');
+    const { listAnnouncements } = await import('./messageRecordService.js');
     const site = await db.insert(schema.sites).values({ platform: canonical, name: 'fixture', url: 'https://panel.example.test' }).returning().get();
     await db.insert(schema.siteAnnouncements).values([alias, canonical, canonical + '-other'].map((platform) => ({
       siteId: site.id, platform, sourceKey: platform, title: platform, content: 'fixture',
     }))).run();
     for (const platform of [alias, canonical]) {
-      const rows = await loadSiteAnnouncements({ platform });
+      const { items: rows, total } = await listAnnouncements({ platform });
+      expect(total).toBe(2);
       expect(rows.map((row) => row.title).sort()).toEqual([alias, canonical].sort());
       expect(rows.map((row) => row.platform)).toEqual([canonical, canonical]);
     }

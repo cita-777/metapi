@@ -4,9 +4,39 @@ import {
   mergeProxyUsage,
   parseProxyUsage,
   pullSseDataEvents,
+  readDirectUsage,
 } from './proxyUsageParser.js';
 
 describe('proxyUsageParser', () => {
+  it.each([
+    { usage: { prompt_tokens: 2, completion_tokens: 1 }, tokenUsage: { total_tokens: 999 } },
+    { token_usage: { input_tokens: 2, output_tokens: 1 } },
+    { tokenUsage: { promptTokens: 2, completionTokens: 1 } },
+    { usage_metadata: { prompt_token_count: 2, candidates_token_count: 1 } },
+    { prompt_tokens: 2, total_tokens: 3 },
+  ])('直接转发只读取一份用量回执 %j', (payload) => {
+    expect(readDirectUsage(payload)).toMatchObject({ promptTokens: 2, completionTokens: 1, totalTokens: 3 });
+  });
+
+  it('直接转发区分零用量与缺失、无效或仅出现在返回内容里的数字', () => {
+    expect(readDirectUsage({ usage: { total_tokens: 0 } })?.totalTokens).toBe(0);
+    expect(readDirectUsage({ usage: { total_tokens: -1 } })).toBeNull();
+    expect(readDirectUsage({ usage: {}, data: [{ total_tokens: 123 }] })).toBeNull();
+    expect(readDirectUsage({ usage: { total_tokens: null } })).toBeNull();
+    const mixed = { usage: { prompt_tokens: 2, completion_tokens: [999], cache_read_input_tokens: true } };
+    expect(readDirectUsage(mixed)).toMatchObject({ totalTokens: 2, cacheReadTokens: 0 });
+    expect(parseProxyUsage(mixed)).toEqual(readDirectUsage(mixed));
+    expect(hasProxyUsagePayload({ usage: { completion_tokens: [999] } })).toBe(false);
+  });
+
+  it('嵌套回执只报缓存时保留账单匹配信息，不凭空增加普通计费量', () => {
+    const payload = { usage: { prompt_tokens: 0, completion_tokens: 0, cache_read_input_tokens: 7 } };
+    expect(readDirectUsage(payload)).toEqual(parseProxyUsage(payload));
+    expect(readDirectUsage(payload)).toMatchObject({
+      totalTokens: 0, cacheReadTokens: 0, reportedCache: { read: 7, includedInPrompt: false },
+    });
+  });
+
   it('parses standard OpenAI usage fields', () => {
     const usage = parseProxyUsage({
       usage: {

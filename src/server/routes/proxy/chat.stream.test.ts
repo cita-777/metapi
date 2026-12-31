@@ -1,5 +1,7 @@
+import { logValues, modelEndpoints, resolveUsage } from '../../test-fixtures/proxyAccountingMock.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
-import { fetchMock } from '../../test-fixtures/undiciMock.js';
+import { fetchMock, jsonRecords, postedJson } from '../../test-fixtures/undiciMock.js';
+import assert from 'node:assert/strict';
 import { zstdCompressSync } from 'node:zlib';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -14,19 +16,6 @@ const recordFailureMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
 const reportProxyAllFailedMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
-const estimateProxyCostMock = vi.fn(async (_arg?: any) => 0);
-const buildProxyBillingDetailsMock = vi.fn(async (_arg?: any) => null);
-const modelEndpoints = new Map<string, string[]>();
-const resolveProxyUsageWithSelfLogFallbackMock = vi.fn(async ({ usage }: any) => ({
-  ...usage,
-  estimatedCostFromQuota: 0,
-  recoveredFromSelfLog: false,
-}));
-const dbInsertMock = vi.fn((_arg?: any) => ({
-  values: () => ({
-    run: () => undefined,
-  }),
-}));
 
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
@@ -50,26 +39,15 @@ vi.mock('../../services/alertRules.js', () => ({
   isTokenExpiredError: () => false,
 }));
 
-vi.mock('../../services/modelPricingService.js', () => ({
-  estimateProxyCost: (arg: any) => estimateProxyCostMock(arg),
-  buildProxyBillingDetails: (arg: any) => buildProxyBillingDetailsMock(arg),
-  fetchModelPricingCatalog: async () => null,
-  getCachedModelEndpointTypes: ({ modelName }: { modelName: string }) => modelEndpoints.get(modelName),
-}));
-
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
   shouldRetryProxyRequest: () => false,
   shouldAbortSameSiteEndpointFallback: () => false,
   RETRYABLE_TIMEOUT_PATTERNS: [/(request timed out|connection timed out|read timeout|\btimed out\b)/i],
 }));
 
-vi.mock('../../services/proxyUsageFallbackService.js', () => ({
-  resolveProxyUsageWithSelfLogFallback: (arg: any) => resolveProxyUsageWithSelfLogFallbackMock(arg),
-}));
-
 vi.mock('../../db/index.js', () => ({
   db: {
-    insert: (arg: any) => dbInsertMock(arg),
+    insert: () => ({ values: logValues }),
     select: () => ({
       from: () => ({
         where: () => ({
@@ -88,10 +66,6 @@ vi.mock('../../db/index.js', () => ({
       }),
     }),
   },
-  hasProxyLogBillingDetailsColumn: async () => false,
-  hasProxyLogClientColumns: async () => false,
-  hasProxyLogDownstreamApiKeyIdColumn: async () => false,
-  hasProxyLogStreamTimingColumns: async () => false,
   schema: {
     proxyLogs: {},
     accounts: { id: {} },
@@ -102,6 +76,15 @@ vi.mock('../../db/index.js', () => ({
     },
   },
 }));
+
+function expectClaudeToolMessages(messages: unknown) {
+  const turns = jsonRecords.parse(messages);
+  const assistant = turns.find((item) => item.role === 'assistant');
+  expect(assistant?.content).toContainEqual(expect.objectContaining({ type: 'tool_use' }));
+  const user = turns.find((item) => item.role === 'user' && Array.isArray(item.content)
+    && jsonRecords.parse(item.content).some((part) => part.type === 'tool_result'));
+  expect(user?.content).toHaveProperty('0.tool_use_id', 'call_abc');
+}
 
 describe('chat proxy stream behavior', () => {
   let app: FastifyInstance;
@@ -126,11 +109,6 @@ describe('chat proxy stream behavior', () => {
     refreshModelsAndRebuildRoutesMock.mockReset();
     reportProxyAllFailedMock.mockReset();
     reportTokenExpiredMock.mockReset();
-    estimateProxyCostMock.mockClear();
-    buildProxyBillingDetailsMock.mockClear();
-    modelEndpoints.clear();
-    resolveProxyUsageWithSelfLogFallbackMock.mockClear();
-    dbInsertMock.mockClear();
     resetUpstreamEndpointRuntimeState();
 
     selectChannelMock.mockReturnValue({
@@ -200,6 +178,10 @@ describe('chat proxy stream behavior', () => {
     expect(response.body).toContain('"chat.completion.chunk"');
     expect(response.body).toContain('hello from upstream');
     expect(response.body).toContain('data: [DONE]');
+    expect(logValues).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      promptTokens: 11, completionTokens: 7, totalTokens: 18, estimatedCost: 0,
+      errorMessage: expect.stringContaining('[usage:upstream]'),
+    }));
     expect(recordSuccessMock).toHaveBeenCalledTimes(1);
     expect(recordFailureMock).not.toHaveBeenCalled();
   });
@@ -307,6 +289,10 @@ describe('chat proxy stream behavior', () => {
     expect(response.body).toContain('你好，来自 zstd 原生 SSE');
     expect(response.body).not.toContain('(�/�');
     expect(response.body).toContain('data: [DONE]');
+    expect(logValues).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      promptTokens: null, completionTokens: null, totalTokens: null, estimatedCost: null,
+      errorMessage: expect.stringContaining('[usage:unknown]'),
+    }));
   });
 
   it('returns upstream_error for empty non-stream chat responses when empty-content failure is enabled', async () => {
@@ -518,6 +504,10 @@ describe('chat proxy stream behavior', () => {
     expect(response.headers['content-type']).toContain('text/event-stream');
     expect(response.body).toContain('visible answer despite zero output usage');
     expect(response.body).toContain('data: [DONE]');
+    expect(logValues).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      promptTokens: 11, completionTokens: 0, totalTokens: 11, estimatedCost: 0,
+      errorMessage: expect.stringContaining('[usage:upstream]'),
+    }));
     expect(recordSuccessMock).toHaveBeenCalledTimes(1);
     expect(recordFailureMock).not.toHaveBeenCalled();
   });
@@ -865,7 +855,7 @@ describe('chat proxy stream behavior', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    const forwardedBody = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string);
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.messages).toEqual([
       { role: 'user', content: 'hello' },
     ]);
@@ -931,10 +921,10 @@ describe('chat proxy stream behavior', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/v1/responses');
-    const forwardedBody = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string);
+    expect(postedJson().url).toContain('/v1/responses');
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.previous_response_id).toBe('resp_prev_1');
-    expect(forwardedBody.input[0]).toEqual({
+    expect(jsonRecords.parse(forwardedBody.input)[0]).toEqual({
       type: 'function_call_output',
       call_id: 'toolu_missing',
       output: '{"matches":1}',
@@ -1042,12 +1032,11 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    expect(options.headers['anthropic-beta']).toContain('claude-code-20250219');
-    expect(options.headers['anthropic-beta']).toContain('code-2025-09-30');
-    expect(options.headers['x-claude-client']).toBe('claude-code');
+    const { headers, body: forwardedBody } = postedJson();
+    expect(headers['anthropic-beta']).toContain('claude-code-20250219');
+    expect(headers['anthropic-beta']).toContain('code-2025-09-30');
+    expect(headers['x-claude-client']).toBe('claude-code');
 
-    const forwardedBody = JSON.parse(options.body);
     expect(forwardedBody.metadata).toEqual({ session_id: 'abc123' });
     expect(forwardedBody.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 });
   });
@@ -1146,8 +1135,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(forwardedBody.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 });
   });
 
@@ -1193,15 +1181,13 @@ describe('chat proxy stream behavior', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock.mock.calls.length).toBe(2);
 
-    const [_firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [_secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const firstBody = JSON.parse(firstOptions.body);
-    const secondBody = JSON.parse(secondOptions.body);
+    const firstBody = postedJson().body;
+    const secondBody = postedJson(1).body;
 
     expect(Array.isArray(firstBody.messages)).toBe(true);
-    expect(Array.isArray(secondBody.messages)).toBe(true);
-    expect(Array.isArray(secondBody.messages[0]?.content)).toBe(true);
-    expect(secondBody.messages[0]?.content).toEqual(
+    const [message] = jsonRecords.parse(secondBody.messages);
+    expect(Array.isArray(message.content)).toBe(true);
+    expect(message.content).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           type: 'text',
@@ -1260,12 +1246,10 @@ describe('chat proxy stream behavior', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock.mock.calls.length).toBe(2);
 
-    const [_firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [_secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const firstBody = JSON.parse(firstOptions.body);
-    const secondBody = JSON.parse(secondOptions.body);
+    const firstBody = postedJson().body;
+    const secondBody = postedJson(1).body;
 
-    expect(firstBody.messages[0]?.content).toEqual(
+    expect(jsonRecords.parse(firstBody.messages)[0].content).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           type: 'document',
@@ -1273,7 +1257,7 @@ describe('chat proxy stream behavior', () => {
         }),
       ]),
     );
-    expect(secondBody.messages[0]?.content).toEqual(
+    expect(jsonRecords.parse(secondBody.messages)[0].content).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           type: 'document',
@@ -1329,9 +1313,9 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock.mock.calls.length).toBe(3);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
     expect(firstUrl).toContain('/v1/messages');
     expect(secondUrl).toContain('/v1/messages');
     expect(thirdUrl).toContain('/v1/chat/completions');
@@ -1414,9 +1398,8 @@ describe('chat proxy stream behavior', () => {
     expect(body.output_text).toContain('hello from responses');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwarded } = postedJson();
     expect(targetUrl).toContain('/v1/responses');
-    const forwarded = JSON.parse(options.body);
     expect(forwarded.model).toBe('upstream-gpt');
     expect(forwarded.input).toEqual([
       {
@@ -1469,9 +1452,8 @@ describe('chat proxy stream behavior', () => {
     expect(body.object).toBe('response');
     expect(body.output_text).toContain('hello from forced sub2api stream');
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwarded = JSON.parse(options.body);
-    expect(options.headers.accept).toBe('text/event-stream');
+    const { body: forwarded, headers } = postedJson();
+    expect(headers.accept).toBe('text/event-stream');
     expect(forwarded.stream).toBe(true);
     expect(forwarded.store).toBe(false);
   });
@@ -1522,9 +1504,9 @@ describe('chat proxy stream behavior', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
     expect(firstUrl).toContain('/v1/responses');
     expect(secondUrl).toContain('/v1/chat/completions');
     expect(thirdUrl).toContain('/v1/messages');
@@ -1799,12 +1781,11 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    expect(options.headers['openai-beta']).toBe('responses-2025-03-11');
-    expect(options.headers['x-stainless-lang']).toBe('typescript');
-    expect(options.headers.originator).toBe('codex_cli_rs');
+    const { headers, body: forwardedBody } = postedJson();
+    expect(headers['openai-beta']).toBe('responses-2025-03-11');
+    expect(headers['x-stainless-lang']).toBe('typescript');
+    expect(headers.originator).toBe('codex_cli_rs');
 
-    const forwardedBody = JSON.parse(options.body);
     expect(forwardedBody.metadata).toEqual({ session_id: 'abc123' });
     expect(forwardedBody.reasoning).toEqual({ effort: 'high' });
     expect(forwardedBody.include).toEqual(['reasoning.encrypted_content']);
@@ -1848,13 +1829,11 @@ describe('chat proxy stream behavior', () => {
     expect(body.output_text).toContain('ok after stripping metadata');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
+    const { url: firstUrl, body: firstBody } = postedJson();
+    const { url: secondUrl, body: secondBody } = postedJson(1);
     expect(firstUrl).toContain('/v1/responses');
     expect(secondUrl).toContain('/v1/responses');
 
-    const firstBody = JSON.parse(firstOptions.body);
-    const secondBody = JSON.parse(secondOptions.body);
     expect(firstBody.metadata).toEqual({ trace_id: 'req-1' });
     expect(secondBody.metadata).toBeUndefined();
   });
@@ -1897,10 +1876,8 @@ describe('chat proxy stream behavior', () => {
     expect(body.output_text).toContain('ok after core retry');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [_firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [_secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const firstBody = JSON.parse(firstOptions.body);
-    const secondBody = JSON.parse(secondOptions.body);
+    const firstBody = postedJson().body;
+    const secondBody = postedJson(1).body;
     expect(firstBody.store).toBe(true);
     expect(secondBody.store).toBeUndefined();
     expect(secondBody.input).toEqual([
@@ -1959,12 +1936,9 @@ describe('chat proxy stream behavior', () => {
     expect(body.output_text).toContain('ok after strict retry');
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    const [, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const [, thirdOptions] = fetchMock.mock.calls[2] as [string, any];
-    const firstBody = JSON.parse(firstOptions.body);
-    const secondBody = JSON.parse(secondOptions.body);
-    const thirdBody = JSON.parse(thirdOptions.body);
+    const firstBody = postedJson().body;
+    const secondBody = postedJson(1).body;
+    const thirdBody = postedJson(2).body;
     expect(firstBody.temperature).toBe(0.7);
     expect(secondBody.temperature).toBe(0.7);
     expect(thirdBody.temperature).toBeUndefined();
@@ -2103,20 +2077,16 @@ describe('chat proxy stream behavior', () => {
     expect(body.output_text).toContain('ok after minimal headers retry');
 
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    const [, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [, secondOptions] = fetchMock.mock.calls[1] as [string, any];
-    const [, thirdOptions] = fetchMock.mock.calls[2] as [string, any];
-    const [, fourthOptions] = fetchMock.mock.calls[3] as [string, any];
+    const { headers: firstHeaders, body: firstBody } = postedJson();
+    const { headers: secondHeaders, body: secondBody } = postedJson(1);
+    const { headers: thirdHeaders, body: thirdBody } = postedJson(2);
+    const { headers: fourthHeaders, body: fourthBody } = postedJson(3);
 
-    expect(firstOptions.headers['openai-beta']).toBe('responses-2025-03-11');
-    expect(secondOptions.headers['openai-beta']).toBe('responses-2025-03-11');
-    expect(thirdOptions.headers['openai-beta']).toBe('responses-2025-03-11');
-    expect(fourthOptions.headers['openai-beta']).toBeUndefined();
+    expect(firstHeaders['openai-beta']).toBe('responses-2025-03-11');
+    expect(secondHeaders['openai-beta']).toBe('responses-2025-03-11');
+    expect(thirdHeaders['openai-beta']).toBe('responses-2025-03-11');
+    expect(fourthHeaders['openai-beta']).toBeUndefined();
 
-    const firstBody = JSON.parse(firstOptions.body);
-    const secondBody = JSON.parse(secondOptions.body);
-    const thirdBody = JSON.parse(thirdOptions.body);
-    const fourthBody = JSON.parse(fourthOptions.body);
     expect(firstBody.user).toBe('user-123');
     expect(secondBody.user).toBeUndefined();
     expect(thirdBody.user).toBeUndefined();
@@ -2186,7 +2156,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(400);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
+    const firstUrl = postedJson().url;
     expect(firstUrl).toContain('/v1/responses');
 
     const body = response.json();
@@ -2228,8 +2198,8 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
     expect(firstUrl).toContain('/v1/responses');
     expect(secondUrl).toContain('/v1/chat/completions');
     const body = response.json();
@@ -2278,14 +2248,14 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl, firstOptions] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
+    const { url: firstUrl, headers: firstHeaders } = postedJson();
+    const { url: secondUrl, headers: secondHeaders } = postedJson(1);
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/chat/completions');
-    expect(firstOptions.headers['openai-beta']).toBe('responses-2025-03-11');
-    expect(secondOptions.headers['openai-beta']).toBeUndefined();
-    expect(secondOptions.headers['content-type']).toBe('application/json');
-    expect(secondOptions.headers.accept).toBe('application/json');
+    expect(firstHeaders['openai-beta']).toBe('responses-2025-03-11');
+    expect(secondHeaders['openai-beta']).toBeUndefined();
+    expect(secondHeaders['content-type']).toBe('application/json');
+    expect(secondHeaders.accept).toBe('application/json');
   });
 
   it('sets stream accept header for /v1/responses when downstream omits accept', async () => {
@@ -2315,8 +2285,8 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    expect(options.headers.accept).toBe('text/event-stream');
+    const { headers } = postedJson();
+    expect(headers.accept).toBe('text/event-stream');
   });
 
   it('preserves legitimate repeated short deltas when /v1/responses is converted from /v1/messages stream', async () => {
@@ -2418,29 +2388,23 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwarded } = postedJson();
     expect(targetUrl).toContain('/v1/chat/completions');
 
-    const forwarded = JSON.parse(options.body);
     expect(Array.isArray(forwarded.messages)).toBe(true);
 
-    const assistantWithToolCall = forwarded.messages.find((item: any) =>
-      item?.role === 'assistant'
-      && Array.isArray(item?.tool_calls)
-      && item.tool_calls.length > 0,
-    );
-    expect(assistantWithToolCall).toBeTruthy();
-    expect(assistantWithToolCall.tool_calls[0].id).toBe('call_abc');
-    expect(assistantWithToolCall.tool_calls[0].function?.name).toBe('Glob');
-    expect(assistantWithToolCall.tool_calls[0].function?.arguments).toContain('README*');
+    const messages = jsonRecords.parse(forwarded.messages);
+    const assistant = messages.find((item) => item.role === 'assistant'
+      && Array.isArray(item.tool_calls) && item.tool_calls.length > 0);
+    expect(assistant?.tool_calls).toHaveProperty('0.id', 'call_abc');
+    expect(assistant?.tool_calls).toHaveProperty('0.function.name', 'Glob');
+    expect(assistant?.tool_calls).toHaveProperty('0.function.arguments', expect.stringContaining('README*'));
 
-    const toolMessage = forwarded.messages.find((item: any) => item?.role === 'tool');
-    expect(toolMessage).toBeTruthy();
-    expect(toolMessage.tool_call_id).toBe('call_abc');
-    expect(toolMessage.content).toContain('matches');
-
-    expect(forwarded.tools?.[0]?.function?.name).toBe('Glob');
-    expect(forwarded.tool_choice?.function?.name).toBe('Glob');
+    const tool = messages.find((item) => item.role === 'tool');
+    expect(tool?.tool_call_id).toBe('call_abc');
+    expect(tool?.content).toContain('matches');
+    expect(forwarded).toHaveProperty('tools.0.function.name', 'Glob');
+    expect(forwarded).toHaveProperty('tool_choice.function.name', 'Glob');
   });
 
   it('preserves function_call/function_call_output when /v1/responses falls back to /v1/messages', async () => {
@@ -2486,23 +2450,12 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwarded } = postedJson();
     expect(targetUrl).toContain('/v1/messages');
 
-    const forwarded = JSON.parse(options.body);
     expect(Array.isArray(forwarded.messages)).toBe(true);
 
-    const assistantMessage = forwarded.messages.find((item: any) => item?.role === 'assistant');
-    expect(Array.isArray(assistantMessage?.content)).toBe(true);
-    expect(assistantMessage.content.some((part: any) => part?.type === 'tool_use')).toBe(true);
-
-    const userToolResultMessage = forwarded.messages.find((item: any) =>
-      item?.role === 'user'
-      && Array.isArray(item?.content)
-      && item.content.some((part: any) => part?.type === 'tool_result'),
-    );
-    expect(userToolResultMessage).toBeTruthy();
-    expect(userToolResultMessage.content[0].tool_use_id).toBe('call_abc');
+    expectClaudeToolMessages(forwarded.messages);
   });
 
   it('routes /v1/responses to /v1/messages when upstream catalog is anthropic-only', async () => {
@@ -2535,7 +2488,7 @@ describe('chat proxy stream behavior', () => {
     expect(body.output_text).toContain('hello from anthropic messages upstream');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/messages');
   });
 
@@ -2610,10 +2563,10 @@ describe('chat proxy stream behavior', () => {
     expect(secondResponse.json().output_text).toContain('ok via recovered responses');
     expect(fetchMock).toHaveBeenCalledTimes(4);
 
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
-    const [fourthUrl] = fetchMock.mock.calls[3] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
+    const fourthUrl = postedJson(3).url;
     expect(firstUrl).toContain('/v1/responses');
     expect(secondUrl).toContain('/v1/chat/completions');
     expect(thirdUrl).toContain('/v1/messages');
@@ -2663,7 +2616,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode, response.body).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/responses');
   });
 
@@ -2787,10 +2740,10 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toContain('/v1/responses');
-    const forwardedBody = JSON.parse(options.body);
-    expect(forwardedBody.input[0].content[1]).toEqual({
+    const [message] = jsonRecords.parse(forwardedBody.input);
+    expect(jsonRecords.parse(message.content)[1]).toEqual({
       type: 'input_file',
       filename: 'remote.pdf',
       file_url: 'https://example.com/remote.pdf',
@@ -2843,10 +2796,10 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toContain('/v1/messages');
-    const forwardedBody = JSON.parse(options.body);
-    expect(forwardedBody.messages[0].content[1]).toMatchObject({
+    const [message] = jsonRecords.parse(forwardedBody.messages);
+    expect(jsonRecords.parse(message.content)[1]).toMatchObject({
       type: 'document',
       title: 'remote.pdf',
       source: {
@@ -2928,7 +2881,7 @@ describe('chat proxy stream behavior', () => {
     });
 
     expect(remoteResponse.statusCode).toBe(200);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/v1/responses');
+    expect(postedJson().url).toContain('/v1/responses');
 
     const inlineResponse = await app.inject({
       method: 'POST',
@@ -2953,7 +2906,7 @@ describe('chat proxy stream behavior', () => {
     });
 
     expect(inlineResponse.statusCode).toBe(200);
-    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/v1/messages');
+    expect(postedJson(1).url).toContain('/v1/messages');
   });
 
   it('prefers native /v1/responses for claude-family /v1/responses requests that opt into reasoning without injecting a generic default include', async () => {
@@ -3002,9 +2955,8 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toContain('/v1/responses');
-    const forwardedBody = JSON.parse(options.body);
     expect(forwardedBody.include).toBeUndefined();
   });
 
@@ -3041,7 +2993,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/messages');
   });
 
@@ -3092,9 +3044,8 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toContain('/v1/responses');
-    const forwardedBody = JSON.parse(options.body);
     expect(forwardedBody.include).toEqual(['reasoning.encrypted_content']);
   });
 
@@ -3141,7 +3092,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/messages');
   });
 
@@ -3188,7 +3139,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/messages');
   });
 
@@ -3231,11 +3182,11 @@ describe('chat proxy stream behavior', () => {
       payload: url === '/v1/responses' ? { model, input: 'hello' }
         : { model, max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] },
     });
-    const paths = () => fetchMock.mock.calls.map(([target]) => new URL(target).pathname);
+    const paths = () => fetchMock.mock.calls.map((_, index) => new URL(postedJson(index).url).pathname);
     const first = await send();
     expect(first.statusCode, first.body).toBe(200);
     expect(paths()).toEqual(expected);
-    expect(JSON.parse(fetchMock.mock.lastCall?.[1].body)).toMatchObject({ temperature: 0.31 });
+    expect(postedJson(-1).body).toMatchObject({ temperature: 0.31 });
     fetchMock.mockClear();
     expect((await send()).statusCode).toBe(200);
     expect(paths()).toEqual(['/v1/responses']);
@@ -3283,7 +3234,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/responses');
   });
 
@@ -3328,8 +3279,8 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
     expect(firstUrl).toContain('/v1/responses');
     expect(secondUrl).toContain('/v1/chat/completions');
   });
@@ -3384,9 +3335,9 @@ describe('chat proxy stream behavior', () => {
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
     expect(firstUrl).toContain('/v1/messages');
     expect(secondUrl).toContain('/v1/chat/completions');
     expect(thirdUrl).toContain('/v1/responses');
@@ -3426,7 +3377,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
+    const firstUrl = postedJson().url;
     expect(firstUrl).toContain('/v1/messages');
     const body = response.json();
     expect(body?.error?.message).toContain('/v1/messages');
@@ -3479,9 +3430,9 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/messages');
     expect(thirdUrl).toContain('/v1/responses');
@@ -3535,13 +3486,12 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl, secondOptions] = fetchMock.mock.calls[1] as [string, any];
+    const firstUrl = postedJson().url;
+    const { url: secondUrl, headers: secondHeaders, body: forwarded } = postedJson(1);
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/responses');
     expect(secondUrl).not.toContain('/v1/messages');
-    expect(secondOptions.headers.accept).toBe('text/event-stream');
-    const forwarded = JSON.parse(secondOptions.body);
+    expect(secondHeaders.accept).toBe('text/event-stream');
     expect(forwarded.stream).toBe(true);
     expect(forwarded.store).toBe(false);
     expect(response.json()?.choices?.[0]?.message?.content).toContain('ok via direct responses preference');
@@ -3616,9 +3566,9 @@ describe('chat proxy stream behavior', () => {
     expect(secondResponse.statusCode).toBe(200);
     expect(secondResponse.json()?.choices?.[0]?.message?.content).toContain('ok via direct messages preference');
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/messages');
     expect(thirdUrl).toContain('/v1/messages');
@@ -3698,9 +3648,9 @@ describe('chat proxy stream behavior', () => {
     expect(secondResponse.statusCode).toBe(200);
     expect(secondResponse.json()?.choices?.[0]?.message?.content).toContain('ok via learned direct responses preference');
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/responses');
     expect(secondUrl).not.toContain('/v1/messages');
@@ -3758,9 +3708,9 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
-    const [thirdUrl] = fetchMock.mock.calls[2] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
+    const thirdUrl = postedJson(2).url;
     expect(firstUrl).toContain('/v1/messages');
     expect(secondUrl).toContain('/v1/chat/completions');
     expect(thirdUrl).toContain('/v1/responses');
@@ -3807,7 +3757,7 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/responses');
     expect(targetUrl).not.toContain('/v1/messages');
   });
@@ -3878,19 +3828,18 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
-    expect(fetchMock.mock.calls[0]?.[0]).toContain('/v1/responses');
-    const forwardedInput = Array.isArray(forwardedBody.input) ? forwardedBody.input : [];
+    const forwardedBody = postedJson().body;
+    expect(postedJson().url).toContain('/v1/responses');
+    const forwardedInput = jsonRecords.parse(forwardedBody.input);
 
-    const functionCall = forwardedInput.find((item: any) => item?.type === 'function_call');
-    expect(functionCall).toBeTruthy();
+    const functionCall = forwardedInput.find((item) => item.type === 'function_call');
+    assert(functionCall);
     expect(functionCall.call_id).toBe('toolu_abc');
     expect(functionCall.name).toBe('Glob');
     expect(String(functionCall.arguments || '')).toContain('README*');
 
-    const toolOutput = forwardedInput.find((item: any) => item?.type === 'function_call_output');
-    expect(toolOutput).toBeTruthy();
+    const toolOutput = forwardedInput.find((item) => item.type === 'function_call_output');
+    assert(toolOutput);
     expect(toolOutput.call_id).toBe('toolu_abc');
     expect(String(toolOutput.output || '')).toContain('matches');
   });
@@ -3952,9 +3901,8 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
-    expect(fetchMock.mock.calls[0]?.[0]).toContain('/v1/responses');
+    const forwardedBody = postedJson().body;
+    expect(postedJson().url).toContain('/v1/responses');
     expect(forwardedBody.metadata).toEqual({ user_id: 'user-1' });
     expect(forwardedBody.reasoning).toEqual({
       budget_tokens: 1024,
@@ -4011,11 +3959,11 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, headers } = postedJson();
     expect(targetUrl).toContain('/v1/messages');
-    expect(options.headers['x-api-key']).toBe('sk-claude');
-    expect(options.headers['anthropic-version']).toBeTruthy();
-    expect(options.headers.Authorization).toBeUndefined();
+    expect(headers['x-api-key']).toBe('sk-claude');
+    expect(headers['anthropic-version']).toBeTruthy();
+    expect(headers.Authorization).toBeUndefined();
   });
 
   it('preserves openai tool context when /v1/chat/completions is routed to /v1/messages upstream', async () => {
@@ -4092,24 +4040,13 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(Array.isArray(forwardedBody.messages)).toBe(true);
 
-    const assistantMessage = forwardedBody.messages.find((item: any) => item?.role === 'assistant');
-    expect(Array.isArray(assistantMessage?.content)).toBe(true);
-    expect(assistantMessage.content.some((part: any) => part?.type === 'tool_use')).toBe(true);
+    expectClaudeToolMessages(forwardedBody.messages);
 
-    const userToolResultMessage = forwardedBody.messages.find((item: any) =>
-      item?.role === 'user'
-      && Array.isArray(item?.content)
-      && item.content.some((part: any) => part?.type === 'tool_result'),
-    );
-    expect(userToolResultMessage).toBeTruthy();
-    expect(userToolResultMessage.content[0].tool_use_id).toBe('call_abc');
-
-    expect(forwardedBody.tools?.[0]?.name).toBe('Glob');
-    expect(forwardedBody.tools?.[0]?.input_schema?.properties?.pattern?.type).toBe('string');
+    expect(forwardedBody).toHaveProperty('tools.0.name', 'Glob');
+    expect(forwardedBody).toHaveProperty('tools.0.input_schema.properties.pattern.type', 'string');
     expect(forwardedBody.tool_choice).toEqual({ type: 'tool', name: 'Glob' });
   });
 
@@ -4165,17 +4102,15 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [_targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
-    const forwardedBody = JSON.parse(options.body);
+    const forwardedBody = postedJson().body;
     expect(Array.isArray(forwardedBody.messages)).toBe(true);
 
-    const userMessages = forwardedBody.messages.filter((item: any) => item?.role === 'user');
-    expect(userMessages.length).toBe(1);
-    expect(Array.isArray(userMessages[0]?.content)).toBe(true);
-    expect(userMessages[0].content.filter((part: any) => part?.type === 'tool_result').length).toBe(2);
-    expect(userMessages[0].content.some((part: any) => part?.type === 'tool_result' && part?.tool_use_id === 'call_one')).toBe(true);
-    expect(userMessages[0].content.some((part: any) => part?.type === 'tool_result' && part?.tool_use_id === 'call_two')).toBe(true);
-    expect(userMessages[0].content.some((part: any) => part?.type === 'text' && part?.text === 'continue')).toBe(true);
+    const users = jsonRecords.parse(forwardedBody.messages).filter((item) => item.role === 'user');
+    expect(users).toHaveLength(1);
+    const parts = jsonRecords.parse(users[0].content);
+    const results = parts.filter((part) => part.type === 'tool_result');
+    expect(results.map((part) => part.tool_use_id).sort()).toEqual(['call_one', 'call_two']);
+    expect(parts).toContainEqual(expect.objectContaining({ type: 'text', text: 'continue' }));
   });
 
   it('converts /v1/responses function_call SSE to OpenAI tool_calls on /v1/chat/completions', async () => {
@@ -4321,7 +4256,7 @@ describe('chat proxy stream behavior', () => {
     expect(response.body).toContain('"finish_reason":"error"');
     expect(response.body).not.toContain('"finish_reason":"stop"');
     expect(response.body.match(/\[DONE\]/g)).toHaveLength(1);
-    expect(resolveProxyUsageWithSelfLogFallbackMock).toHaveBeenCalledWith(expect.objectContaining({
+    expect(resolveUsage).toHaveBeenCalledWith(expect.objectContaining({
       usage: expect.objectContaining({ promptTokens: 3, completionTokens: 1, totalTokens: 4 }),
     }));
     expect(recordSuccessMock).not.toHaveBeenCalled();
@@ -4432,14 +4367,12 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toContain('/v1/responses');
 
-    const forwardedBody = JSON.parse(options.body);
-    expect(Array.isArray(forwardedBody.input)).toBe(true);
-    expect(forwardedBody.input.some((item: any) => item?.type === 'function_call')).toBe(true);
-    expect(forwardedBody.input.some((item: any) => item?.type === 'function_call_output')).toBe(true);
-    expect(forwardedBody.tools?.[0]?.name).toBe('Glob');
+    const types = jsonRecords.parse(forwardedBody.input).map((item) => item.type);
+    expect(types).toEqual(expect.arrayContaining(['function_call', 'function_call_output']));
+    expect(forwardedBody).toHaveProperty('tools.0.name', 'Glob');
     expect(forwardedBody.tool_choice).toEqual({ type: 'function', name: 'Glob' });
   });
 
@@ -4486,9 +4419,8 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toContain('/v1/responses');
-    const forwardedBody = JSON.parse(options.body);
     expect(forwardedBody.tools).toEqual([
       { type: 'function', name: 'legacy_lookup', parameters: { type: 'object' } },
     ]);
@@ -4524,9 +4456,9 @@ describe('chat proxy stream behavior', () => {
     expect(response.statusCode, response.body).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(selectChannelMock).toHaveBeenCalledWith('__search', expect.anything());
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toBe('https://upstream.example.com/v1/search');
-    expect(JSON.parse(options.body)).toMatchObject({
+    expect(forwardedBody).toMatchObject({
       query: 'metapi protocol compatibility',
       max_results: 2,
     });
@@ -4592,9 +4524,9 @@ describe('chat proxy stream behavior', () => {
     expect(response.statusCode, response.body).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(selectChannelMock).toHaveBeenCalledWith('__search', expect.anything());
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, body: forwardedBody } = postedJson();
     expect(targetUrl).toBe('https://upstream.example.com/v1/search');
-    expect(JSON.parse(options.body)).toMatchObject({
+    expect(forwardedBody).toMatchObject({
       query: 'metapi responses web search',
       max_results: 3,
     });
@@ -4651,9 +4583,9 @@ describe('chat proxy stream behavior', () => {
 
     expect(response.statusCode).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl, options] = fetchMock.mock.calls[0] as [string, any];
+    const { url: targetUrl, headers } = postedJson();
     expect(targetUrl).toContain('/v1beta/openai/chat/completions');
-    expect(options.headers.Authorization).toBe('Bearer gemini-key');
+    expect(headers.Authorization).toBe('Bearer gemini-key');
   });
 
   it('chooses /v1/messages upstream when catalog indicates messages-only endpoint support', async () => {
@@ -4686,7 +4618,7 @@ describe('chat proxy stream behavior', () => {
     expect(body?.choices?.[0]?.message?.content).toContain('hello from messages only');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/messages');
   });
 
@@ -4720,7 +4652,7 @@ describe('chat proxy stream behavior', () => {
     expect(body?.choices?.[0]?.message?.content).toContain('hello from messages endpoint');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [targetUrl] = fetchMock.mock.calls[0] as [string, any];
+    const targetUrl = postedJson().url;
     expect(targetUrl).toContain('/v1/messages');
   });
 
@@ -4765,8 +4697,8 @@ describe('chat proxy stream behavior', () => {
     expect(body?.choices?.[0]?.message?.content).toContain('fallback to messages from openai-only catalog');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/messages');
   });
@@ -4812,8 +4744,8 @@ describe('chat proxy stream behavior', () => {
     expect(body?.choices?.[0]?.message?.content).toContain('fallback from messages');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/messages');
   });
@@ -4859,8 +4791,8 @@ describe('chat proxy stream behavior', () => {
     expect(body?.choices?.[0]?.message?.content).toContain('fallback from bad_response_status_code');
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [firstUrl] = fetchMock.mock.calls[0] as [string, any];
-    const [secondUrl] = fetchMock.mock.calls[1] as [string, any];
+    const firstUrl = postedJson().url;
+    const secondUrl = postedJson(1).url;
     expect(firstUrl).toContain('/v1/chat/completions');
     expect(secondUrl).toContain('/v1/messages');
   });

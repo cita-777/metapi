@@ -11,7 +11,7 @@ import {
   zstdDecompressSync,
 } from 'node:zlib';
 import { Readable } from 'node:stream';
-import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { ReadableStream } from 'node:stream/web';
 import { combineRequestSignal, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import {
   Headers,
@@ -176,22 +176,10 @@ export async function readRuntimeResponseText(
     : decoded.toString('utf8');
 }
 
-function asNodeReadableStream(
-  stream: globalThis.ReadableStream<Uint8Array>,
-): NodeReadableStream<any> {
-  return stream as unknown as NodeReadableStream<any>;
-}
-
-function asWebReadableStream(
-  stream: NodeReadableStream<any>,
-): globalThis.ReadableStream<Uint8Array> {
-  return stream as unknown as globalThis.ReadableStream<Uint8Array>;
-}
-
 function prependReadableStreamChunks(
   initialChunks: Uint8Array[],
   sourceReader: ReadableStreamDefaultReader<Uint8Array>,
-): globalThis.ReadableStream<Uint8Array> {
+): ReadableStream<Uint8Array> {
   const pendingChunks = [...initialChunks];
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -251,10 +239,10 @@ async function resolveRuntimeResponseReader(
   }
 
   const decoded = decodeRuntimeResponseStream(
-    Readable.fromWeb(asNodeReadableStream(reconstructedBody)),
+    Readable.fromWeb(reconstructedBody),
     contentEncoding,
   );
-  return asWebReadableStream(Readable.toWeb(decoded)).getReader();
+  return Readable.toWeb(decoded).getReader();
 }
 
 export function getRuntimeResponseReader(

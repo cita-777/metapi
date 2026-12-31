@@ -3,7 +3,7 @@ import { globalSearchQuerySchema, globalSearchResultSchema, type GlobalSearchQue
 import { SearchQueueFullError, containsModelCredential, sanitizeDisplayText, withAdminDataErrors } from './adminDataSupport.js';
 import { platformForSearch } from './sitePlatformAliases.js';
 import { and, desc, eq, gt, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { db, readSnapshotSignal, runtimeDbDialect, schema, withReadSnapshot, type RuntimeDbDialect } from '../db/index.js';
+import { db, readSnapshotSignal, runtimeDbDialect, schema, withReadSnapshot, type RuntimeDbDialect, type ReadDb } from '../db/index.js';
 import {
   getAccountDisplayMetadata,
   hasOauthProvider,
@@ -232,25 +232,25 @@ type Source = 'token' | 'direct';
 
 // 分别按两张可用性表的主键前进。先确定本批，再按主键核对资格，不能让关联顺序、
 // 同名组大小或 MySQL 对名称的排序规则影响翻页。游标只携带数字，不回传疑似凭据。
-async function modelPage(tx: typeof db, source: Source, query: string, cursor?: number): Promise<Candidate[]> {
+async function modelPage(tx: ReadDb, source: Source, query: string, cursor?: number): Promise<Candidate[]> {
   const table = source === 'token' ? schema.tokenModelAvailability : schema.modelAvailability;
   const ownerId = source === 'token' ? schema.tokenModelAvailability.tokenId : schema.modelAvailability.accountId;
   const after = cursor === undefined ? undefined : gt(table.id, cursor);
   const match = and(eq(table.available, true), buildContainsIgnoreCaseCondition(table.modelName, query));
   // SQLite 是同步驱动。即便关键词完全没有命中，每次也最多扫描一批就让出事件循环。
   const sqlite = runtimeDbDialect === 'sqlite';
-  const name = sqlite ? sql`case when ${match} then ${table.modelName} end` : table.modelName;
+  const name = sqlite ? sql<string | null>`case when ${match} then ${table.modelName} end` : table.modelName;
   const page = tx.select({ id: table.id, ownerId, name }).from(table)
     .where(sqlite ? after : and(after, match)).orderBy(table.id).limit(MODEL_PAGE_SIZE);
   if (!sqlite) return page.all();
   // SQLite 连未命中的行也要读游标，直接取这三列，减少逐行映射占用快照的时间。
-  const rows: Array<[number, number, string | null]> = await page.values();
+  const rows = await page.values() as Array<[number, number, string | null]>;
   return rows.map(([id, ownerId, name]) => ({ id, ownerId, name }));
 }
 
 type Owner = { accountId: number; siteId: number; modelAllowlist: string | null };
 
-async function modelOwners(tx: typeof db, source: Source, ids: number[]): Promise<Map<number, Owner>> {
+async function modelOwners(tx: ReadDb, source: Source, ids: number[]): Promise<Map<number, Owner>> {
   const { accountTokens, accounts, sites } = schema;
   if (source === 'direct') {
     const rows: Array<DirectAccount & { siteId: number }> = await tx.select({

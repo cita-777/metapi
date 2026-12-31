@@ -5,9 +5,9 @@ import { configUrlText } from '../contracts/sharedPayloadSchemas.js';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord, maskSecret } from '../shared/values.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import cron from 'node-cron';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { db, externalSqlExecutor, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
@@ -1255,9 +1255,7 @@ class WebdavRequestError extends Error {}
 
 async function fetchBackupWebdav(url: string, init: RequestInit): Promise<Response> {
   const controller = new AbortController();
-  let timeoutHandle: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-    controller.abort();
-  }, BACKUP_WEBDAV_FETCH_TIMEOUT_MS);
+  const timeoutHandle = setTimeout(() => controller.abort(), BACKUP_WEBDAV_FETCH_TIMEOUT_MS);
 
   try {
     return await fetch(url, {
@@ -1265,20 +1263,17 @@ async function fetchBackupWebdav(url: string, init: RequestInit): Promise<Respon
       redirect: 'error',
       signal: controller.signal,
     });
-  } catch (error: any) {
-    if (error?.name === 'AbortError') {
+  } catch (error) {
+    if (isRecord(error) && error.name === 'AbortError') {
       throw new WebdavRequestError(`WebDAV 请求超时（${Math.max(1, Math.round(BACKUP_WEBDAV_FETCH_TIMEOUT_MS / 1000))}s）`);
     }
-    if (error?.message === 'fetch failed') {
-      const code = ['ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN'].includes(error.cause?.code) ? `（${error.cause.code}）` : '';
-      throw new WebdavRequestError(`连不上 WebDAV 服务器${code}，请检查地址和网络`);
-    }
-    throw new WebdavRequestError('连不上 WebDAV 服务器，请检查地址和网络');
+    const code = isRecord(error) && error.message === 'fetch failed' && isRecord(error.cause)
+      ? error.cause.code : null;
+    const detail = typeof code === 'string' && ['ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)
+      ? `（${code}）` : '';
+    throw new WebdavRequestError(`连不上 WebDAV 服务器${detail}，请检查地址和网络`);
   } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-      timeoutHandle = null;
-    }
+    clearTimeout(timeoutHandle);
   }
 }
 
@@ -1915,7 +1910,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         schema.sites, schema.siteApiEndpoints, schema.accounts, schema.accountTokens, schema.tokenRoutes,
         schema.routeGroupSources, schema.oauthRouteUnits, schema.oauthRouteUnitMembers,
         schema.routeChannels, schema.proxyLogs, schema.checkinLogs,
-      ], (statement) => tx.execute(sql.raw(statement)));
+      ], externalSqlExecutor(tx));
     }
     return convertSitePlatformAliases(tx, section.sites);
   });
@@ -2107,7 +2102,7 @@ export async function exportBackupToWebdav(expected?: WebdavTarget) {
       lastSyncAt: syncedAt,
       lastError: null,
     };
-  } catch (error: any) {
+  } catch (error) {
     const previousState = await loadBackupWebdavState();
     await writeBackupWebdavState({
       lastSyncAt: previousState.lastSyncAt,
@@ -2172,7 +2167,7 @@ function startBackupWebdavScheduler(config: BackupWebdavConfig) {
 
   try {
     validateBackupWebdavConfig(config);
-  } catch (error: any) {
+  } catch (error) {
     console.warn(`[backup/webdav] invalid config: ${errorMessage(error, 'unknown error')}`);
     return;
   }

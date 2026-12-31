@@ -10,7 +10,8 @@ import {
 import { matchCheckinEventTitles } from '../../shared/checkinEventTitles.js';
 import { NOTICE_TITLE } from '../../shared/generatedAnnouncementTitle.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { db, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { usageInteger } from '../db/usageInteger.js';
 import { sanitizeDisplayText, utcSecondBoundary, withAdminDataErrors } from './adminDataSupport.js';
 import { formatUtcSqlDateTime, getResolvedTimeZone } from './localTimeService.js';
@@ -31,7 +32,7 @@ function unread(kind: RecordKind) {
 }
 
 async function countRecords(tx: typeof db, kind: RecordKind, condition: SQL | undefined) {
-  const result = await tx.select({ total: sql`count(*)` }).from(tables[kind]).where(condition).get();
+  const [result] = await tx.select({ total: sql`count(*)` }).from(tables[kind]).where(condition).all();
   return usageInteger(result.total);
 }
 
@@ -168,7 +169,7 @@ export function markRecordsRead(kind: RecordKind, input: RecordIds) {
     // 先按主键顺序锁定当前记录。已读项仍是成功，保留首次阅读时间，缺项单独回报。
     const query = tx.select({ id: table.id, unread: sql`case when ${unread(kind)} then 1 else 0 end` })
       .from(table).where(inArray(table.id, ids)).orderBy(table.id);
-    const rows: Array<{ id: number; unread: number }> = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+    const rows = await forUpdate(query).all();
     const states = new Map(rows.map(row => [row.id, Boolean(Number(row.unread))]));
     const items: RecordReadResult['items'] = ids.map(id => ({
       id, status: !states.has(id) ? 'missing' : states.get(id) ? 'marked' : 'alreadyRead',

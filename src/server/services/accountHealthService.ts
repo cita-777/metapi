@@ -1,6 +1,7 @@
 import { parseRecordOrEmpty } from '../shared/values.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
 import {
@@ -210,7 +211,7 @@ export async function setAccountRuntimeHealth(
       eq(schema.accounts.id, accountId),
       input.expectedSiteId === undefined ? undefined : eq(schema.accounts.siteId, input.expectedSiteId),
     ));
-    const account = await (transactional && runtimeDbDialect !== 'sqlite' ? query.for('update') : query).get();
+    const account = await (transactional ? forUpdate(query) : query).get();
     if (!account) return null;
     if (input.expectedIdentityRevision !== undefined && input.expectedIdentityRevision !== account.identityRevision) return null;
 

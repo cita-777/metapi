@@ -184,6 +184,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
   const successCountByAccount: Record<number, number> = {};
   const parsedRewardCountByAccount: Record<number, number> = {};
   for (const log of todayCheckins) {
+    if (log.accountId === null) continue;
     const { amount: rewardNum, legacy, kind } = readCheckinLogReward(log);
     if (kind !== "balance") continue;
     if (legacy) successCountByAccount[log.accountId] = (successCountByAccount[log.accountId] || 0) + 1;
@@ -191,7 +192,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
     if (!legacy) { presetRewardByAccount[log.accountId] = (presetRewardByAccount[log.accountId] || 0) + rewardNum; continue; }
     rewardByAccount[log.accountId] =
       (rewardByAccount[log.accountId] || 0) + rewardNum;
-    if (legacy) parsedRewardCountByAccount[log.accountId] = (parsedRewardCountByAccount[log.accountId] || 0) + 1;
+    parsedRewardCountByAccount[log.accountId] = (parsedRewardCountByAccount[log.accountId] || 0) + 1;
   }
 
   const oauthCounts = new Map<number, number>();

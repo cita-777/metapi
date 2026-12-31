@@ -282,10 +282,9 @@ export async function createOauthRouteUnit(input: {
         throw new Error('所选连接已属于其他路由单元');
       }
 
-      const inserted = await insertAndGetById<typeof schema.oauthRouteUnits.$inferSelect>({
+      const inserted = await insertAndGetById({
         txDb: tx,
         table: schema.oauthRouteUnits,
-        idColumn: schema.oauthRouteUnits.id,
         values: {
           siteId: expectedSiteId,
           provider: expectedProvider,

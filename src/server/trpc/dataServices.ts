@@ -28,6 +28,12 @@ function redactTrace<T extends object>(row: T): T {
     [key, typeof value === 'string' ? sanitizeDisplayText(value) : value])) as T;
 }
 
+function redactTraceRow<T extends { createdAt: string | null }>(row: T) {
+  const trace = redactTrace(row);
+  if (trace.createdAt === null) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR' });
+  return { ...trace, createdAt: trace.createdAt };
+}
+
 export function createAdminDataServices(
   req: FastifyRequest, res: FastifyReply, clientIp: string, download: AdminDataServices['export'],
 ): AdminDataServices {
@@ -73,11 +79,11 @@ export function createAdminDataServices(
     export: download,
     clients: listLogClients,
     async traces(input) {
-      return { items: (await listProxyDebugTraces(input)).map(redactTrace) };
+      return { items: (await listProxyDebugTraces(input)).map(redactTraceRow) };
     },
     async trace(id) {
       const detail = await getProxyDebugTraceDetail(id);
-      return detail && { trace: redactTrace(detail.trace), attempts: detail.attempts.map(redactTrace) };
+      return detail && { trace: redactTraceRow(detail.trace), attempts: detail.attempts.map(redactTrace) };
     },
     async models(includePricing) {
       const models = (await getKnownModelsMarketplace(includePricing)).filter(model => !containsModelCredential(model.name));

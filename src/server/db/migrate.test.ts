@@ -66,12 +66,10 @@ describe('sqlite migrate bootstrap', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.resetModules();
 
-    const migrateModule = await import('./migrate.js');
-    expect(migrateModule).toMatchObject({
-      runSqliteMigrations: expect.any(Function),
-    });
+    await import('./migrate.js');
+    const { __migrateTestUtils } = await import('./sqliteMigrations.js');
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Skipping SQLite migrations for mysql'));
-    expect(migrateModule.__migrateTestUtils.resolveMigrationsFolder({
+    expect(__migrateTestUtils.resolveMigrationsFolder({
       METAPI_RELEASE_ROOT: resolve('/app/runtime/releases/1.2.3'),
     })).toBe(resolve('/app/runtime/releases/1.2.3/drizzle'));
     logSpy.mockRestore();
@@ -111,7 +109,8 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DB_TYPE = 'sqlite';
     process.env.DB_URL = copyPath;
     vi.resetModules();
-    const { runSqliteMigrations } = await import('./migrate.js');
+    await import('./migrate.js');
+    const { runSqliteMigrations } = await import('./sqliteMigrations.js');
     runSqliteMigrations();
 
     const copy = new Database(copyPath, { readonly: true });
@@ -153,9 +152,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    await expect(import('./migrate.js')).resolves.toMatchObject({
-      runSqliteMigrations: expect.any(Function),
-    });
+    await import('./migrate.js');
 
     const verified = new Database(dbPath, { readonly: true });
     const appliedRows = verified
@@ -174,8 +171,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    const migrateModule = await import('./migrate.js');
-    const { __migrateTestUtils } = migrateModule;
+    const { __migrateTestUtils } = await import('./sqliteMigrations.js');
 
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -232,8 +228,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    const migrateModule = await import('./migrate.js');
-    const { __migrateTestUtils } = migrateModule;
+    const { __migrateTestUtils } = await import('./sqliteMigrations.js');
 
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -293,8 +288,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    const migrateModule = await import('./migrate.js');
-    const { __migrateTestUtils } = migrateModule;
+    const { __migrateTestUtils } = await import('./sqliteMigrations.js');
 
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -330,8 +324,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    const migrateModule = await import('./migrate.js');
-    const { __migrateTestUtils } = migrateModule;
+    const { __migrateTestUtils } = await import('./sqliteMigrations.js');
 
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -388,8 +381,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    const migrateModule = await import('./migrate.js');
-    const { __migrateTestUtils } = migrateModule;
+    const { __migrateTestUtils } = await import('./sqliteMigrations.js');
 
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -482,9 +474,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    await expect(import('./migrate.js')).resolves.toMatchObject({
-      runSqliteMigrations: expect.any(Function),
-    });
+    await import('./migrate.js');
 
     const verified = new Database(dbPath, { readonly: true });
     const appliedRows = verified
@@ -526,9 +516,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    await expect(import('./migrate.js')).resolves.toMatchObject({
-      runSqliteMigrations: expect.any(Function),
-    });
+    await import('./migrate.js');
 
     const verified = new Database(dbPath, { readonly: true });
     const appliedRows = verified
@@ -573,9 +561,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    await expect(import('./migrate.js')).resolves.toMatchObject({
-      runSqliteMigrations: expect.any(Function),
-    });
+    await import('./migrate.js');
 
     const verified = new Database(dbPath, { readonly: true });
     const latestApplied = verified
@@ -623,9 +609,7 @@ describe('sqlite migrate bootstrap', () => {
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    await expect(import('./migrate.js')).resolves.toMatchObject({
-      runSqliteMigrations: expect.any(Function),
-    });
+    await import('./migrate.js');
 
     const verified = new Database(dbPath, { readonly: true });
     const sites = verified
@@ -667,35 +651,36 @@ describe('sqlite migrate bootstrap', () => {
     verified.close();
   });
 
+  it('读取旧迁移记录失败时关闭临时连接', async () => {
+    const directory = createTempDir('metapi-migrate-journal-');
+    process.env.DATA_DIR = directory;
+    const sqlite = new Database(join(directory, 'hub.db'));
+    sqlite.exec('CREATE TABLE __drizzle_migrations (unexpected_column text)');
+    sqlite.close();
+
+    const { runSqliteMigrations } = await import('./sqliteMigrations.js');
+    const close = vi.spyOn(Database.prototype, 'close');
+    try {
+      expect(runSqliteMigrations).toThrow();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      close.mockRestore();
+    }
+  });
+
   it('fails fast when duplicate-column recovery exceeds the retry budget', async () => {
     const dataDir = createTempDir('metapi-migrate-retry-budget-');
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
 
-    const migrateModule = await import('./migrate.js');
-    const { __migrateTestUtils } = migrateModule as {
-      __migrateTestUtils: Record<string, unknown>;
-    };
-
-    const runSqliteMigrationRecoveryLoop = __migrateTestUtils
-      .runSqliteMigrationRecoveryLoop as ((input: {
-        runMigrate: () => void;
-        recoverDuplicateColumnMigrationError: (error: unknown) => { tag: string; recoveredCount: number } | null;
-        isSitesPlatformUrlUniqueConflictError: (error: unknown) => boolean;
-        deduplicateLegacySitesForUniqueIndex: () => boolean;
-        closeSqlite: () => void;
-      }) => void) | undefined;
-    const retryBudget = __migrateTestUtils.sqliteMigrationRecoveryRetryBudget as number | undefined;
+    const { __migrateTestUtils } = await import('./sqliteMigrations.js');
+    const { runSqliteMigrationRecoveryLoop, sqliteMigrationRecoveryRetryBudget } = __migrateTestUtils;
 
     const runMigrate = vi.fn(() => {
       throw new Error('duplicate column name: token_group');
     });
-    const closeSqlite = vi.fn();
 
-    expect(runSqliteMigrationRecoveryLoop).toBeTypeOf('function');
-    expect(typeof retryBudget).toBe('number');
-
-    expect(() => runSqliteMigrationRecoveryLoop!({
+    expect(() => runSqliteMigrationRecoveryLoop({
       runMigrate,
       recoverDuplicateColumnMigrationError: () => ({
         tag: '0007_account_token_group',
@@ -703,10 +688,8 @@ describe('sqlite migrate bootstrap', () => {
       }),
       isSitesPlatformUrlUniqueConflictError: () => false,
       deduplicateLegacySitesForUniqueIndex: () => false,
-      closeSqlite,
     })).toThrow(/retry budget/i);
 
-    expect(runMigrate).toHaveBeenCalledTimes((retryBudget ?? 0) + 1);
-    expect(closeSqlite).toHaveBeenCalledTimes(1);
+    expect(runMigrate).toHaveBeenCalledTimes(sqliteMigrationRecoveryRetryBudget + 1);
   });
 });

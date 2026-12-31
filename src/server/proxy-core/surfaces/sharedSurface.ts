@@ -3,6 +3,7 @@ import { Headers } from 'undici';
 import { isHopByHopHeader, withoutConnectionHeaders } from '../../shared/headers.js';
 import type { ProxySourceSnapshot } from '../../services/proxySourceSnapshot.js';
 import { ProxyDispatchTrace } from '../proxyDispatchTrace.js';
+import { asRecord } from '../../shared/values.js';
 import { errorMessage as getErrorMessage } from '../../shared/errors.js';
 import { getCurrentRequestLifecycle, requestCanRetry, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import type { FastifyRequest } from 'fastify';
@@ -103,7 +104,7 @@ type SurfaceSuccessSelectedChannel = SurfaceSelectedChannel & {
 type SurfaceResolvedUsageSummary = Awaited<ReturnType<typeof resolveSurfaceUsage>>;
 
 // 规则、原文转发和兼容重试都可能改变请求体，只读取成功派发的版本。
-export function getExpectedChatChoices({ body }: BuiltEndpointRequest): number {
+export function getExpectedChatChoices({ body }: Pick<BuiltEndpointRequest, 'body'>): number {
   const { n } = body;
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 1;
 }
@@ -215,7 +216,6 @@ export async function runWithSurfaceSiteConcurrency<T>(
 }
 
 export class SurfaceEndpointError extends SiteApiEndpointRequestError {
-  readonly siteApiEndpointUpstreamFailure = true;
   readonly aggregateFailure: EndpointFlowFailure['aggregateFailure'];
 
   constructor(result: EndpointFlowFailure) {
@@ -229,34 +229,18 @@ export class SurfaceEndpointError extends SiteApiEndpointRequestError {
   }
 }
 
-export function getSurfaceRequestFailure(error: unknown): {
-  status: number;
-  message: string;
-  isSiteConcurrencyBusy: boolean;
-  attemptTimedOut: boolean;
-} {
-  const endpointError = error as {
-    name?: unknown;
-    status?: unknown;
-    rawErrText?: unknown;
-    siteConcurrencyTimeout?: unknown;
-    attemptTimedOut?: unknown;
-  } | null;
-  const isEndpointError = (
-    error instanceof SiteApiEndpointRequestError
-    || (typeof error === 'object' && error !== null && endpointError?.name === 'SiteApiEndpointRequestError')
-  );
-  const status = isEndpointError && typeof endpointError?.status === 'number'
-    ? endpointError.status
-    : 502;
-  const message = typeof endpointError?.rawErrText === 'string' && endpointError.rawErrText.trim()
-    ? endpointError.rawErrText
-    : (error instanceof Error ? error.message : 'Upstream request failed');
+export function getSurfaceRequestFailure(error: unknown) {
+  const details = asRecord(error);
+  const endpoint = error instanceof SiteApiEndpointRequestError || details?.name === 'SiteApiEndpointRequestError';
+  const status = typeof details?.status === 'number' ? details.status : null;
+  const rawErrText = typeof details?.rawErrText === 'string' ? details.rawErrText : null;
   return {
-    status,
-    message,
-    isSiteConcurrencyBusy: endpointError?.siteConcurrencyTimeout === true,
-    attemptTimedOut: isEndpointError && endpointError?.attemptTimedOut === true,
+    status: endpoint && status !== null ? status : 502,
+    message: rawErrText?.trim() ? rawErrText : (error instanceof Error ? error.message : 'Upstream request failed'),
+    isSiteConcurrencyBusy: details?.siteConcurrencyTimeout === true,
+    attemptTimedOut: endpoint && details?.attemptTimedOut === true,
+    // 对话入口还接收带 HTTP 状态的上游错误。保留状态缺失与明确返回 502 的区别。
+    upstream: endpoint || (status !== null && status >= 500) ? { status, rawErrText } : null,
   };
 }
 
@@ -365,32 +349,28 @@ export function handleSurfaceStreamReadError(error: unknown, headersSent: boolea
   return { status: 'failed' as const, errorMessage: getErrorMessage(error, 'upstream stream interrupted') };
 }
 
-type RouteAttempt = {
+export type DirectAttempt = {
   selected: NonNullable<SelectedChannel>;
   requestedModel: string;
   modelName: string;
   request: FastifyRequest;
   requestStartedAtMs: number;
   retryCount: number;
-} & (
-  | { surface: 'videos' }
-  | {
-    surface: 'completions' | 'embeddings' | 'images' | 'search';
-    downstreamResponse?: SurfaceProxyLog['downstreamResponse'];
-    dispatchTrace: ProxyDispatchTrace;
-    downstreamPath: string;
-    clientContext: DownstreamClientContext;
-    downstreamApiKeyId: number | null;
-    isStream: boolean;
-  }
-);
+  surface: AttemptBillingInput['surface'];
+  downstreamResponse?: SurfaceProxyLog['downstreamResponse'];
+  dispatchTrace: ProxyDispatchTrace;
+  downstreamPath: string;
+  clientContext: DownstreamClientContext;
+  downstreamApiKeyId: number | null;
+  isStream: boolean;
+};
 
 type AttemptLogEntry = Pick<SurfaceProxyLog,
   'status' | 'httpStatus' | 'latencyMs' | 'firstByteLatencyMs' | 'attemptTimedOut' | 'errorMessage'
   | 'promptTokens' | 'completionTokens' | 'totalTokens' | 'estimatedCost' | 'billingDetails' | 'usageSource'
 >;
 
-function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, entry: AttemptLogEntry) {
+function writeAttemptLog(attempt: DirectAttempt, entry: AttemptLogEntry) {
   // 这些接口在发起日志写入后即可响应；Gemini 单独等待日志落库。
   void writeSurfaceProxyLog({
     warningScope: attempt.surface,
@@ -404,7 +384,6 @@ function writeAttemptLog(attempt: Exclude<RouteAttempt, { surface: 'videos' }>, 
     downstreamApiKeyId: attempt.downstreamApiKeyId,
     isStream: attempt.isStream,
     retryCount: attempt.retryCount,
-    ...ZERO_PROXY_TOKENS,
     ...entry,
   });
 }
@@ -431,7 +410,7 @@ export async function recordMeteredSurfaceOutcome(input: Omit<SurfaceProxyLog, '
   });
 }
 
-export async function recordProxyAttemptSuccess(input: RouteAttempt & AttemptBillingInput & {
+export async function recordProxyAttemptSuccess(input: DirectAttempt & AttemptBillingInput & {
   httpStatus: number;
   latencyMs: number;
   firstByteLatencyMs?: number | null;
@@ -458,23 +437,24 @@ export async function recordProxyAttemptSuccess(input: RouteAttempt & AttemptBil
   }
 }
 
-export async function recordProxyAttemptFailure(input: RouteAttempt & {
+export async function recordProxyAttemptFailure(input: DirectAttempt & {
   httpStatus: number;
   errorText: string;
   firstByteLatencyMs?: number | null;
   latencyMs?: number;
-  stream?: UsageResponseContext;
+  usage?: UsageResponseContext;
   malformedResponse?: boolean;
+  unconfirmed?: boolean;
   attemptTimedOut?: boolean;
 }) {
   const { surface, selected, httpStatus, errorText, modelName } = input;
   const label = input.malformedResponse ? 'record malformed upstream response' : 'record channel failure';
   await runProxyBestEffort(surface, label, () => tokenRouter.recordFailure(selected.channel.id, {
-    status: input.stream ? 502 : httpStatus, errorText, modelName,
+    status: input.isStream && input.usage ? 502 : httpStatus, errorText, modelName,
   }, selected.account.id, selected.sourceSnapshot));
-  if (input.surface === 'completions' && input.stream) {
+  if (input.usage) {
     await recordMeteredSurfaceOutcome({
-      ...input, ...input.stream,
+      ...input, ...input.usage,
       warningScope: surface, modelRequested: input.requestedModel, modelActual: modelName,
       latencyMs: input.latencyMs ?? Date.now() - input.requestStartedAtMs, failure: errorText,
       recordDownstreamCost: (cost) => recordDownstreamCostUsage(input.request, cost),
@@ -486,7 +466,7 @@ export async function recordProxyAttemptFailure(input: RouteAttempt & {
       status: 'failed',
       httpStatus,
       errorMessage: errorText,
-      estimatedCost: 0,
+      ...(input.unconfirmed ? { usageSource: 'unknown' as const } : { ...ZERO_PROXY_TOKENS, estimatedCost: 0 }),
       attemptTimedOut: input.attemptTimedOut,
       firstByteLatencyMs: input.firstByteLatencyMs,
       latencyMs: input.latencyMs ?? Date.now() - input.requestStartedAtMs,

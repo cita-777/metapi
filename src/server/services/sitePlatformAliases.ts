@@ -1,6 +1,7 @@
 import { and, eq, ne, sql, type SQLWrapper } from 'drizzle-orm';
 import { PLATFORM_ALIASES, normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { db, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { parseSettingValue, upsertSetting } from '../db/upsertSetting.js';
 import { LEGACY_PAYLOAD_PROTOCOL, setLegacyPayloadSites } from './payloadRules.js';
 
@@ -56,7 +57,7 @@ export async function convertSitePlatformAliases(tx: typeof db, imported?: Alias
 export async function removeLegacyPayloadRegistration(tx: typeof db, id: number) {
   const { settings } = schema;
   const query = tx.select({ value: settings.value }).from(settings).where(eq(settings.key, LEGACY_PAYLOAD_SITES_KEY));
-  const saved = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+  const saved = await forUpdate(query).get();
   const ids = parseSettingValue(saved?.value ?? null);
   if (Array.isArray(ids) && ids.includes(id)) {
     await upsertSetting(LEGACY_PAYLOAD_SITES_KEY, ids.filter((siteId) => siteId !== id), tx);

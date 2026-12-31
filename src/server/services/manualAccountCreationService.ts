@@ -264,10 +264,9 @@ async function createManualAccountWithProxy({
   const sortOrder = body.sortOrder ?? await getNextAccountSortOrder();
   // 初始化仍需知道默认令牌保存失败。账号字段只放可用值，否则后续模型发现不会再尝试读取完整 Key。
   const maskedDefault = !managed && tokenType === 'session' && isMaskedTokenValue(apiToken);
-  const insertAccount = (txDb: typeof db) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+  const insertAccount = (txDb: typeof db) => insertAndGetById({
     txDb,
     table: schema.accounts,
-    idColumn: schema.accounts.id,
     values: {
       siteId: body.siteId,
       status: body.status ?? 'active',

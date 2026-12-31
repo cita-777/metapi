@@ -1,5 +1,6 @@
 import { and, eq, lt } from "drizzle-orm";
 import { db, runtimeDbDialect, schema } from "../db/index.js";
+import { mysqlDuplicateUpdate } from "../db/dialectQueries.js";
 import type {
   PersistedSnapshotRecord,
   SnapshotPersistenceAdapter,
@@ -70,51 +71,24 @@ export async function writeAdminSnapshot<T>(
   identity: AdminSnapshotIdentity,
   record: PersistedSnapshotRecord<T>,
 ): Promise<void> {
-  const payload = JSON.stringify(record.payload);
-  const values = {
-    namespace: identity.namespace,
-    snapshotKey: serializeSnapshotKey(identity.key),
-    payload,
+  const { adminSnapshots: table } = schema;
+  const set = {
+    payload: JSON.stringify(record.payload),
     generatedAt: record.generatedAt,
     expiresAt: record.expiresAt,
     staleUntil: record.staleUntil,
     updatedAt: new Date().toISOString(),
   };
-
+  const insert = db.insert(table).values({
+    namespace: identity.namespace,
+    snapshotKey: serializeSnapshotKey(identity.key),
+    ...set,
+  });
   if (runtimeDbDialect === "mysql") {
-    await (db
-      .insert(schema.adminSnapshots)
-      .values(values) as any)
-      .onDuplicateKeyUpdate({
-        set: {
-          payload: values.payload,
-          generatedAt: values.generatedAt,
-          expiresAt: values.expiresAt,
-          staleUntil: values.staleUntil,
-          updatedAt: values.updatedAt,
-        },
-      })
-      .run();
-    return;
+    await mysqlDuplicateUpdate(insert, set);
+  } else {
+    await insert.onConflictDoUpdate({ target: [table.namespace, table.snapshotKey], set }).run();
   }
-
-  await (db
-    .insert(schema.adminSnapshots)
-    .values(values) as any)
-    .onConflictDoUpdate({
-      target: [
-        schema.adminSnapshots.namespace,
-        schema.adminSnapshots.snapshotKey,
-      ],
-      set: {
-        payload: values.payload,
-        generatedAt: values.generatedAt,
-        expiresAt: values.expiresAt,
-        staleUntil: values.staleUntil,
-        updatedAt: values.updatedAt,
-      },
-    })
-    .run();
 }
 
 export async function deleteExpiredAdminSnapshots(beforeIso?: string) {

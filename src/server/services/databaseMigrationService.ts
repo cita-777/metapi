@@ -1,9 +1,9 @@
-﻿import { getTableColumns, getTableName, sql } from 'drizzle-orm';
+﻿import { getTableColumns, getTableName } from 'drizzle-orm';
 import { config } from '../config.js';
 import { asTrimmedString } from '../shared/values.js';
 import { parseSettingValue } from '../db/upsertSetting.js';
 import currentSchemaContract from '../db/generated/schemaContract.json' with { type: 'json' };
-import { db, schema } from '../db/index.js';
+import { db, externalSqlExecutor, schema } from '../db/index.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { usageInteger } from '../db/usageInteger.js';
 import { prepareUpdateCenterDatabaseAttempt } from './updateCenterDatabaseCompatibility.js';
@@ -214,7 +214,7 @@ async function toBackupSnapshot(mysqlTarget?: SqlClient): Promise<BackupSnapshot
   return db.transaction(async (tx: typeof db) => {
     if (mysqlTarget) {
       const identity = await compareMysqlDatabases(
-        (statement) => tx.execute(sql.raw(statement)),
+        externalSqlExecutor(tx),
         (statement) => queryRuntimeRows(mysqlTarget, statement),
       ).catch(() => 'unknown');
       if (identity === 'same') throw new DatabaseTargetConflictError(SELF_MIGRATION);

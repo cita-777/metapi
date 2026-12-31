@@ -341,9 +341,9 @@ async function createMySqlClient(connectionString: string, ssl: boolean): Promis
     begin: async () => { await connection.beginTransaction(); },
     commit: async () => { await connection.commit(); },
     rollback: async () => { await connection.rollback(); },
-    execute: async (sqlText, params = []) => connection.execute(sqlText, params as any[]),
+    execute: async (sqlText, params = []) => connection.execute(sqlText, params as mysql.ExecuteValues[]),
     queryScalar: async (sqlText, params = []) => {
-      const [rows] = await connection.query(sqlText, params as any[]);
+      const [rows] = await connection.query(sqlText, params);
       if (!Array.isArray(rows) || rows.length === 0) return 0;
       const row = rows[0] as Record<string, unknown>;
       return Number(Object.values(row)[0]) || 0;

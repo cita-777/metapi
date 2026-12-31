@@ -1,16 +1,10 @@
 import { fetchMock } from '../test-fixtures/undiciMock.js';
+import type { SendMailOptions } from 'nodemailer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sendMailMock = vi.fn();
-const createTransportMock = vi.fn(() => ({
-  sendMail: (...args: unknown[]) => sendMailMock(...args),
-}));
-
+const sendMailMock = vi.hoisted(() => vi.fn<(message: SendMailOptions) => Promise<unknown>>());
 vi.mock('nodemailer', () => ({
-  default: {
-    createTransport: (...args: unknown[]) => (createTransportMock as any)(...args),
-  },
-  createTransport: (...args: unknown[]) => (createTransportMock as any)(...args),
+  default: { createTransport: () => ({ sendMail: sendMailMock }) },
 }));
 
 const withExplicitProxyRequestInitMock = vi.fn(
@@ -21,47 +15,48 @@ const withExplicitProxyRequestInitMock = vi.fn(
 );
 
 vi.mock('./siteProxy.js', () => ({
-  withExplicitProxyRequestInit: (...args: unknown[]) => withExplicitProxyRequestInitMock(...args),
+  withExplicitProxyRequestInit: withExplicitProxyRequestInitMock,
 }));
+
+async function enableTelegram() {
+  const { config } = await import('../config.js');
+  config.telegramEnabled = true;
+  config.telegramBotToken = '123456:telegram-token';
+  config.telegramChatId = '-1001234567890';
+  config.smtpEnabled = false;
+  return config;
+}
 
 describe('notifyService', () => {
   beforeEach(async () => {
     vi.resetModules();
     sendMailMock.mockReset();
-    createTransportMock.mockClear();
     fetchMock.mockReset();
     withExplicitProxyRequestInitMock.mockClear();
 
-    const { config } = await import('../config.js');
-    config.notifyCooldownSec = 300;
-    config.webhookEnabled = false;
-    config.webhookUrl = '';
-    config.barkEnabled = false;
-    config.barkUrl = '';
-    config.serverChanEnabled = false;
-    config.serverChanKey = '';
-    (config as any).telegramEnabled = false;
-    (config as any).telegramBotToken = '';
-    (config as any).telegramChatId = '';
-    (config as any).telegramUseSystemProxy = false;
-    config.systemProxyUrl = '';
-    (config as any).telegramMessageThreadId = '';
-    config.smtpEnabled = true;
-    config.smtpHost = 'smtp.example.com';
-    config.smtpPort = 465;
-    config.smtpSecure = true;
-    config.smtpUser = 'demo-user';
-    config.smtpPass = 'demo-pass';
-    config.smtpFrom = 'sender@example.com';
-    config.smtpTo = 'receiver@example.com';
+    const { buildConfig } = await import('../config.js');
+    const { withConfig } = await import('../test-fixtures/withConfig.js');
+    withConfig(buildConfig({
+      WEBHOOK_ENABLED: 'false',
+      BARK_ENABLED: 'false',
+      SERVERCHAN_ENABLED: 'false',
+      SMTP_ENABLED: 'true',
+      SMTP_HOST: 'smtp.example.com',
+      SMTP_PORT: '465',
+      SMTP_SECURE: 'true',
+      SMTP_USER: 'demo-user',
+      SMTP_PASS: 'demo-pass',
+      SMTP_FROM: 'sender@example.com',
+      SMTP_TO: 'receiver@example.com',
+    }));
   });
 
   it('bypasses cooldown when bypassThrottle is enabled', async () => {
     sendMailMock.mockResolvedValue({ accepted: ['receiver@example.com'] });
     const { sendNotification } = await import('./notifyService.js');
 
-    await (sendNotification as any)('测试通知', 'same-message', 'info', { bypassThrottle: true });
-    await (sendNotification as any)('测试通知', 'same-message', 'info', { bypassThrottle: true });
+    await sendNotification('测试通知', 'same-message', 'info', { bypassThrottle: true });
+    await sendNotification('测试通知', 'same-message', 'info', { bypassThrottle: true });
 
     expect(sendMailMock).toHaveBeenCalledTimes(2);
   });
@@ -72,7 +67,7 @@ describe('notifyService', () => {
 
     const { sendNotification } = await import('./notifyService.js');
     await expect(
-      (sendNotification as any)('测试通知', 'message', 'info', {
+      sendNotification('测试通知', 'message', 'info', {
         requireChannel: true,
         throwOnFailure: true,
       }),
@@ -84,7 +79,7 @@ describe('notifyService', () => {
     const { sendNotification } = await import('./notifyService.js');
 
     await expect(
-      (sendNotification as any)('测试通知', 'message', 'info', {
+      sendNotification('测试通知', 'message', 'info', {
         bypassThrottle: true,
         throwOnFailure: true,
       }),
@@ -112,7 +107,7 @@ describe('notifyService', () => {
     const { sendNotification } = await import('./notifyService.js');
 
     await expect(
-      (sendNotification as any)('测试通知', 'message', 'info', {
+      sendNotification('测试通知', 'message', 'info', {
         bypassThrottle: true,
         throwOnFailure: true,
       }),
@@ -173,18 +168,14 @@ describe('notifyService', () => {
     await sendNotification('测试通知', 'message', 'info', { bypassThrottle: true });
 
     expect(sendMailMock).toHaveBeenCalledTimes(1);
-    const payload = sendMailMock.mock.calls[0]?.[0] as { text?: string };
+    const payload = sendMailMock.mock.calls[0]?.[0];
     expect(payload?.text || '').toContain('Local Time:');
     expect(payload?.text || '').toContain('UTC Time:');
   });
 
   it('sends telegram message without topic when telegram thread id is empty', async () => {
-    const { config } = await import('../config.js');
-    (config as any).telegramEnabled = true;
-    (config as any).telegramBotToken = '123456:telegram-token';
-    (config as any).telegramChatId = '-1001234567890';
-    (config as any).telegramMessageThreadId = '';
-    config.smtpEnabled = false;
+    const config = await enableTelegram();
+    config.telegramMessageThreadId = '';
 
     fetchMock.mockResolvedValue({
       ok: true,
@@ -213,12 +204,8 @@ describe('notifyService', () => {
   });
 
   it('sends telegram topic id when telegram thread id is configured', async () => {
-    const { config } = await import('../config.js');
-    (config as any).telegramEnabled = true;
-    (config as any).telegramBotToken = '123456:telegram-token';
-    (config as any).telegramChatId = '-1001234567890';
-    (config as any).telegramMessageThreadId = '77';
-    config.smtpEnabled = false;
+    const config = await enableTelegram();
+    config.telegramMessageThreadId = '77';
 
     fetchMock.mockResolvedValue({
       ok: true,
@@ -234,12 +221,8 @@ describe('notifyService', () => {
   });
 
   it('uses TELEGRAM_API_BASE_URL when configured', async () => {
-    const { config } = await import('../config.js');
-    (config as any).telegramEnabled = true;
-    (config as any).telegramBotToken = '123456:telegram-token';
-    (config as any).telegramChatId = '-1001234567890';
-    (config as any).telegramApiBaseUrl = 'https://tg-proxy.example.com/custom/';
-    config.smtpEnabled = false;
+    const config = await enableTelegram();
+    config.telegramApiBaseUrl = 'https://tg-proxy.example.com/custom/';
 
     fetchMock.mockResolvedValue({
       ok: true,
@@ -258,13 +241,9 @@ describe('notifyService', () => {
   });
 
   it('applies system proxy dispatcher when telegramUseSystemProxy is enabled', async () => {
-    const { config } = await import('../config.js');
-    (config as any).telegramEnabled = true;
-    (config as any).telegramBotToken = '123456:telegram-token';
-    (config as any).telegramChatId = '-1001234567890';
-    (config as any).telegramUseSystemProxy = true;
+    const config = await enableTelegram();
+    config.telegramUseSystemProxy = true;
     config.systemProxyUrl = 'http://127.0.0.1:7890';
-    config.smtpEnabled = false;
 
     fetchMock.mockResolvedValue({ ok: true, status: 200 });
 
@@ -282,13 +261,9 @@ describe('notifyService', () => {
   });
 
   it('does not apply proxy dispatcher when telegramUseSystemProxy is disabled', async () => {
-    const { config } = await import('../config.js');
-    (config as any).telegramEnabled = true;
-    (config as any).telegramBotToken = '123456:telegram-token';
-    (config as any).telegramChatId = '-1001234567890';
-    (config as any).telegramUseSystemProxy = false;
+    const config = await enableTelegram();
+    config.telegramUseSystemProxy = false;
     config.systemProxyUrl = 'http://127.0.0.1:7890';
-    config.smtpEnabled = false;
 
     fetchMock.mockResolvedValue({ ok: true, status: 200 });
 

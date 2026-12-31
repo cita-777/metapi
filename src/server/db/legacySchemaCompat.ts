@@ -17,11 +17,6 @@ import {
   type RouteGroupingSchemaInspector,
 } from './routeGroupingSchemaCompatibility.js';
 import {
-  ensureSharedIndexSchemaCompatibility,
-  SHARED_INDEX_COMPATIBILITY_SPECS,
-  type SharedIndexSchemaInspector,
-} from './sharedIndexSchemaCompatibility.js';
-import {
   ensureSiteSchemaCompatibility,
   SITE_COLUMN_COMPATIBILITY_SPECS,
   SITE_TABLE_COMPATIBILITY_SPECS,
@@ -34,8 +29,7 @@ export interface LegacySchemaCompatInspector extends
   SiteSchemaInspector,
   RouteGroupingSchemaInspector,
   ProxyFileSchemaInspector,
-  AccountTokenSchemaInspector,
-  SharedIndexSchemaInspector {}
+  AccountTokenSchemaInspector {}
 
 const BOOTSTRAP_OWNED_LEGACY_TABLES = [
   'account_tokens',
@@ -113,7 +107,6 @@ const LEGACY_COMPAT_INDEXES = new Set([
     .filter((indexName): indexName is string => Boolean(indexName)),
   ...PROXY_FILE_INDEX_COMPATIBILITY_SPECS.map((spec) => spec.indexName),
   ...BOOTSTRAP_OWNED_LEGACY_INDEXES,
-  ...SHARED_INDEX_COMPATIBILITY_SPECS.map((spec) => spec.indexName),
 ]);
 
 const LEGACY_COMPAT_UPDATES = new Set(
@@ -189,5 +182,4 @@ export async function ensureLegacySchemaCompatibility(inspector: LegacySchemaCom
   await ensureRouteGroupingSchemaCompatibility(wrappedInspector);
   await ensureProxyFileSchemaCompatibility(wrappedInspector);
   await ensureAccountTokenSchemaCompatibility(wrappedInspector);
-  await ensureSharedIndexSchemaCompatibility(wrappedInspector);
 }

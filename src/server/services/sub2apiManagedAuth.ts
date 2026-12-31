@@ -3,7 +3,7 @@ import { fetch, Headers } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord } from '../shared/values.js';
 import { exactTextMatch } from '../db/textComparison.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { runtimeDbDialect, schema } from '../db/index.js';
 import {
   getSub2ApiAuthFromExtraConfig,
@@ -179,7 +179,7 @@ export async function refreshSub2ApiManagedSession(params: {
         eq(schema.accounts.siteId, params.site.id),
         eq(schema.accounts.identityRevision, params.account.identityRevision),
         exactTextMatch(schema.accounts.accessToken, current.accessToken, runtimeDbDialect),
-        eq(schema.accounts.status, current.status),
+        sql`${schema.accounts.status} = ${current.status}`,
         exactTextMatch(schema.accounts.extraConfig, current.extraConfig, runtimeDbDialect),
       )).run();
       return result.changes === 1 ? { accessToken: refreshed.accessToken, extraConfig: nextExtraConfig } : null;

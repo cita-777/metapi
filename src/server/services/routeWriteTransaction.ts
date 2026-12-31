@@ -1,6 +1,7 @@
 import { and, eq, inArray, or } from 'drizzle-orm';
 import { batchIdsSchema, makeBatchResult, type BatchOutcome, type BatchResult } from '../../shared/batchWrite.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import {
   automaticChannelCondition, buildChannelPairKey, invalidateRouteSnapshotsInTransaction, isExactSourceRoute, isPatternGroupRoute,
   rebuildAutomaticRouteChannelsByModelPattern, updatePatternModelExclusions, withPatternRouteMutation,
@@ -10,7 +11,7 @@ import { invalidateTokenRouterCache, matchesModelPattern } from './tokenRouter.j
 
 export type RouteRow = typeof schema.tokenRoutes.$inferSelect;
 export type ChannelRow = typeof schema.routeChannels.$inferSelect;
-export type RouteTx = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete'>;
+export type RouteTx = typeof db;
 export type RouteWriteResult = {
   result: BatchResult;
   /** 即使原路由或通道已删除，仍能按失败的派生路由 ID 恢复。 */
@@ -41,7 +42,7 @@ export function fitsRouteLookup(id: number): boolean {
 export async function lockRoutes(tx: RouteTx, ids: number[]): Promise<Map<number, RouteRow>> {
   const { tokenRoutes } = schema;
   const query = tx.select().from(tokenRoutes).where(inArray(tokenRoutes.id, ids.filter(fitsRouteLookup))).orderBy(tokenRoutes.id);
-  const rows: RouteRow[] = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).all();
+  const rows: RouteRow[] = await forUpdate(query).all();
   return new Map(rows.map((row) => [row.id, row]));
 }
 

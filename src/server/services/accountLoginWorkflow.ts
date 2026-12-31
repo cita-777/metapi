@@ -218,10 +218,9 @@ export async function loginAndPersistAccount(input: AccountLoginPayload & { expe
     }
   } else {
     const sortOrder = input.sortOrder ?? await getNextAccountSortOrder();
-    const created = await withUnchangedSite(site, (txDb) => insertAndGetById<typeof schema.accounts.$inferSelect>({
+    const created = await withUnchangedSite(site, (txDb) => insertAndGetById({
       txDb,
       table: schema.accounts,
-      idColumn: schema.accounts.id,
       values: {
         siteId,
         status: input.status ?? "active",

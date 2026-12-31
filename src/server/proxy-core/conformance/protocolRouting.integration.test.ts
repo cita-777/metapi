@@ -591,8 +591,8 @@ describe('Gemini 混合列表', () => {
     const { key, channelIds } = await harness.fixture('openai', channels, firstModel);
     await db.update(schema.tokenRoutes).set({ routingStrategy: 'round_robin' }).run();
     if (!options.shared) {
-      const route = await insertAndGetById<{ id: number }>({
-        table: schema.tokenRoutes, idColumn: schema.tokenRoutes.id,
+      const route = await insertAndGetById({
+        table: schema.tokenRoutes,
         values: { modelPattern: nativeModel, routingStrategy: 'round_robin' }, insertErrorMessage: '无法创建原生路由',
       });
       await db.update(schema.routeChannels).set({ routeId: route.id })

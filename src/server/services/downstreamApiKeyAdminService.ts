@@ -5,6 +5,7 @@ import {
   downstreamCreate, downstreamEdit, downstreamKeyBatchSchema, downstreamKeyTargetSchema, maskedDownstreamKeySchema,
 } from '../../shared/keyAdminContracts.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { forUpdate } from '../db/dialectQueries.js';
 import { hideCredentialEchoes } from './credentialDisplayText.js';
 import { listDownstreamApiKeys, normalizeDownstreamApiKeyPayload, normalizeTagsInput, toDownstreamApiKeyPolicyView, toMaskedDownstreamApiKeyView, toPersistenceJson } from './downstreamApiKeyService.js';
 import { KeyAdminError, parseKeyInput, readKeyData, readKeySecret, runKeyBatch, type SecretReadAccess } from './keyAdminAccess.js';
@@ -39,7 +40,7 @@ export async function maintainDownstreamKeys(input: unknown, signal?: AbortSigna
   return runKeyBatch(command.ids, (id) => db.transaction(async (tx: typeof db) => {
     const where = eq(keys.id, id);
     const query = tx.select().from(keys).where(where);
-    const row = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+    const row = await forUpdate(query).get();
     if (!row) throw new KeyAdminError('not_found');
     if (command.action === 'delete') {
       const deleted = await tx.delete(keys).where(where).run();
@@ -230,7 +231,7 @@ export async function saveDownstreamKey(input: unknown, edit: boolean) {
       let current: ReturnType<typeof toDownstreamApiKeyPolicyView> | undefined;
       if (id) {
         const query = tx.select().from(keys).where(eq(keys.id, id));
-        const row = await (runtimeDbDialect === 'sqlite' ? query : query.for('update')).get();
+        const row = await forUpdate(query).get();
         if (!row) throw new KeyAdminError('not_found');
         current = toDownstreamApiKeyPolicyView(row);
       }

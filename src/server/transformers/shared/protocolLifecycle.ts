@@ -49,7 +49,7 @@ export function finalResponseFailure(payload: unknown) {
 export function createUpstreamStreamCompletion(path: string, expectedChoices = 1) {
   const endpoint = path.split('?')[0];
   const protocol = endpoint.includes(':streamGenerateContent') ? 'gemini'
-    : endpoint.endsWith('/chat/completions') ? 'chat'
+    : endpoint.endsWith('/chat/completions') || endpoint === '/v1/completions' ? 'chat'
     : endpoint.endsWith('/messages') ? 'messages' : 'responses';
   const expected = {
     chat: 'finish_reason',

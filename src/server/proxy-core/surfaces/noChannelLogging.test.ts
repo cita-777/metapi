@@ -407,7 +407,7 @@ describe('无可用通道的代理请求日志记录', () => {
     });
   });
 
-  it.each(entryCases)('$name 尝试过通道失败后重试又无通道时只留一条失败日志', async (entry) => {
+  function selectOneChannel(entry: EntryCase) {
     const selected = {
       channel: { id: 11, routeId: 22 },
       account: { id: 33, username: 'tester' },
@@ -419,7 +419,28 @@ describe('无可用通道的代理请求日志记录', () => {
     mocks.selectChannel.mockResolvedValueOnce(selected);
     mocks.selectNextChannel.mockResolvedValue(null);
     mocks.resolveUpstreamEndpointCandidates.mockResolvedValue([entry.endpointCandidate]);
+  }
+
+  it.each(entryCases.filter(entry => entry.scope === 'images'))('$name 收到 502 时保留失败，不再选通道或假定免费', async (entry) => {
+    selectOneChannel(entry);
     fetchMock.mockResolvedValueOnce(new Response('upstream gateway error', { status: 502 }));
+    const response = await app.inject({ method: 'POST', url: entry.path, headers, payload: entry.payload });
+    expect(response.statusCode).toBe(502);
+    expect(response.body).toContain('upstream gateway error');
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(mocks.selectNextChannel).not.toHaveBeenCalled();
+    expect(mocks.recordFailure).toHaveBeenCalledOnce();
+    expect(mocks.insertProxyLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      channelId: 11, accountId: 33, status: 'failed', httpStatus: 502, retryCount: 0, totalTokens: null, estimatedCost: null,
+    }));
+  });
+
+  it.each(entryCases)('$name 尝试过通道失败后重试又无通道时只留一条失败日志', async (entry) => {
+    selectOneChannel(entry);
+    // 图片和视频只有在上游明确拒绝时才能换通道。
+    const media = entry.scope === 'images' || entry.scope === 'videos';
+    const status = media ? 429 : 502;
+    fetchMock.mockResolvedValueOnce(new Response(media ? 'rate limit' : 'upstream gateway error', { status }));
 
     const response = await app.inject({
       method: 'POST',
@@ -431,13 +452,14 @@ describe('无可用通道的代理请求日志记录', () => {
     expect(response.statusCode).toBe(entry.plainTextNoChannel || entry.returnsUpstreamFailure ? 502 : 503);
     if (entry.returnsUpstreamFailure) expect(response.body).toContain('upstream gateway error');
     expect(mocks.recordFailure).toHaveBeenCalledTimes(1);
+    if (media) expect(mocks.selectNextChannel).toHaveBeenCalledOnce();
     if (entry.logsAttemptFailure) {
       expect(mocks.insertProxyLog).toHaveBeenCalledTimes(1);
       expect(mocks.insertProxyLog).toHaveBeenCalledWith(expect.objectContaining({
         channelId: 11,
         accountId: 33,
         status: 'failed',
-        httpStatus: 502,
+        httpStatus: status,
       }));
     } else {
       // 视频的失败尝试不写日志，由无通道日志补上这次请求。

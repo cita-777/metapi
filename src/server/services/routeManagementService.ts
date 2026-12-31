@@ -25,7 +25,7 @@ async function fetchChannelsForRouteRows(
   const explicitSourceRouteIds = Array.from(new Set(routes
     .filter((route) => isExplicitGroupRoute(route))
     .flatMap((route) => route.sourceRouteIds)));
-  const explicitSourceRoutes: Pick<RouteWithSources, 'id' | 'modelPattern' | 'routeMode' | 'enabled'>[] = explicitSourceRouteIds.length > 0
+  const explicitSourceRoutes = explicitSourceRouteIds.length > 0
     ? (await db.select({
       id: schema.tokenRoutes.id,
       modelPattern: schema.tokenRoutes.modelPattern,

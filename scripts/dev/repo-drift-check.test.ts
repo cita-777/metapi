@@ -114,7 +114,7 @@ describe('repo drift check', () => {
     const after = runRepoDriftCheck({ root, writeBaseline: true });
     expect(after.violations.map(item => item.file)).toEqual([fixed, added]);
     expect(JSON.parse(readFileSync(join(root, baseline), 'utf8'))).toEqual({
-      tracked_debt: { [id]: 1 }, allowlistedFiles: { [id]: [kept] }, escapeHatches: {},
+      allowlistedFiles: { [id]: [kept] }, escapeHatches: {},
     });
     expect(runRepoDriftCheck({ root }).violations).toEqual(after.violations);
   });
