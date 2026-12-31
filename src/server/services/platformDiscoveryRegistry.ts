@@ -5,7 +5,7 @@ import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
 import { fetch } from 'undici';
 import { schema } from '../db/index.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
-import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from './siteApiEndpointService.js';
+import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError, type SiteApiEndpointTarget } from './siteApiEndpointService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { CLAUDE_DEFAULT_ANTHROPIC_VERSION } from './oauth/claudeProvider.js';
 import {
@@ -15,8 +15,23 @@ import {
   ANTIGRAVITY_UPSTREAM_BASE_URL,
 } from './oauth/antigravityProvider.js';
 
-type PlatformDiscoverySite = typeof schema.sites.$inferSelect;
-type PlatformDiscoveryAccount = typeof schema.accounts.$inferSelect;
+type DiscoveryInput = {
+  site: typeof schema.sites.$inferSelect;
+  account: typeof schema.accounts.$inferSelect;
+  signal?: AbortSignal;
+};
+
+// 同一次发现的所有分页和正文读取共用本地时限，取消不能记作某个地址的故障。
+function runCatalogRequest<T>(input: DiscoveryInput, read: (target: SiteApiEndpointTarget) => Promise<T>) {
+  return runWithSiteApiEndpointPool(input.site, async (target) => {
+    try {
+      return await read(target);
+    } catch (error) {
+      if (input.signal?.aborted) throw new SiteApiEndpointRequestError('请求超时', { addressIndependent: true });
+      throw error;
+    }
+  });
+}
 
 function normalizeDiscoveredModels(models: string[]): string[] {
   const normalizedModels: string[] = [];
@@ -65,11 +80,7 @@ function buildAntigravityDiscoveryBaseUrls(siteUrl: string): string[] {
   });
 }
 
-export async function discoverCodexModelsFromCloud(input: {
-  site: PlatformDiscoverySite;
-  account: PlatformDiscoveryAccount;
-  signal?: AbortSignal;
-}): Promise<string[]> {
+export async function discoverCodexModelsFromCloud(input: DiscoveryInput): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('Codex OAuth 缺少访问令牌，请重新授权');
@@ -84,12 +95,11 @@ export async function discoverCodexModelsFromCloud(input: {
     headers['Chatgpt-Account-Id'] = oauth.accountId;
   }
 
-  return runWithSiteApiEndpointPool(input.site, async (target) => {
+  return runCatalogRequest(input, async (target) => {
     const response = await fetch(
       buildCodexModelsEndpoint(target.baseUrl),
       withSiteRecordProxyRequestInit(input.site, { method: 'GET', headers, signal: input.signal }),
     ).catch(() => {
-      if (input.signal?.aborted) throw new SiteApiEndpointRequestError('请求超时', { addressIndependent: true });
       throw new SiteApiEndpointRequestError('无法连接 Codex 模型目录，请检查此连接使用的代理', { status: 502 });
     });
     if (!response.ok) {
@@ -123,16 +133,12 @@ async function readModelCatalog(response: Awaited<ReturnType<typeof fetch>>) {
   }
 }
 
-export async function discoverClaudeModelsFromCloud(input: {
-  site: PlatformDiscoverySite;
-  account: PlatformDiscoveryAccount;
-  signal?: AbortSignal;
-}): Promise<string[]> {
+export async function discoverClaudeModelsFromCloud(input: DiscoveryInput): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('Claude OAuth 缺少访问令牌，请重新授权');
   }
-  const payload = await runWithSiteApiEndpointPool(input.site, async (target) => {
+  const payload = await runCatalogRequest(input, async (target) => {
     const url = `${stripTrailingSlashes(target.baseUrl)}/v1/models`;
     const read = async (endpoint: string) => {
       const response = await fetch(endpoint, withSiteRecordProxyRequestInit(input.site, {
@@ -151,11 +157,7 @@ export async function discoverClaudeModelsFromCloud(input: {
   return normalizeDiscoveredModels(extractClaudeModelIds(payload));
 }
 
-export async function discoverAntigravityModelsFromCloud(input: {
-  site: PlatformDiscoverySite;
-  account: PlatformDiscoveryAccount;
-  signal?: AbortSignal;
-}): Promise<string[]> {
+export async function discoverAntigravityModelsFromCloud(input: DiscoveryInput): Promise<string[]> {
   const accessToken = input.account.accessToken.trim();
   if (!accessToken) {
     throw new Error('Antigravity OAuth 缺少访问令牌，请重新授权');
@@ -164,7 +166,7 @@ export async function discoverAntigravityModelsFromCloud(input: {
   const oauth = getOauthInfoFromAccount(input.account);
   const projectId = (oauth?.projectId || '').trim();
   const requestBody = projectId ? { project: projectId } : {};
-  return runWithSiteApiEndpointPool(input.site, async (target) => {
+  return runCatalogRequest(input, async (target) => {
     let lastError: unknown;
     const selectedBaseUrl = stripTrailingSlashes(target.baseUrl) || ANTIGRAVITY_UPSTREAM_BASE_URL;
     const discoveryBaseUrls = target.endpointId
@@ -194,7 +196,7 @@ export async function discoverAntigravityModelsFromCloud(input: {
         }
         lastError = new Error('未获取到可用模型');
       } catch (error) {
-        if (input.signal?.aborted) throw new SiteApiEndpointRequestError('请求超时', { addressIndependent: true });
+        input.signal?.throwIfAborted();
         lastError = error;
       }
     }

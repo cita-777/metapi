@@ -1736,20 +1736,38 @@ describe('refreshModelsForAccount credential discovery', () => {
   });
 
   it.each([
-    ['codex', 'Codex'],
-    ['claude', 'Claude OAuth'],
-    ['antigravity', 'Antigravity'],
-  ])('%s 刷新模型超时取消在途请求并提示检查连接的代理', async (provider, label) => {
+    ['codex', 'Codex', '请求'],
+    ['codex', 'Codex', '读取目录'],
+    ['claude', 'Claude OAuth', '请求'],
+    ['claude', 'Claude OAuth', '读取下一页'],
+    ['claude', 'Claude OAuth', '读取错误正文'],
+    ['antigravity', 'Antigravity', '请求'],
+    ['antigravity', 'Antigravity', '读取目录'],
+    ['antigravity', 'Antigravity', '请求内置地址'],
+  ])('%s 刷新模型超时取消在途操作，不改变地址状态（%s，%s）', async (provider, label, phase) => {
     const site = await db.insert(schema.sites).values({
       name: 'fixture', platform: provider, url: 'https://models.invalid',
     }).returning().get();
+    const endpoints = phase === '请求内置地址' ? [] : await db.insert(schema.siteApiEndpoints).values([
+      { siteId: site.id, url: 'https://endpoint.invalid', lastFailedAt: '2024-01-01T00:00:00.000Z', lastFailureReason: 'previous failure' },
+      { siteId: site.id, url: 'https://fallback.invalid', sortOrder: 1 },
+    ]).returning().all();
     const account = await db.insert(schema.accounts).values({
       siteId: site.id, accessToken: 'fixture', oauthProvider: provider,
     }).returning().get();
     const started = Promise.withResolvers<AbortSignal>();
-    undiciFetchMock.mockImplementationOnce((_url, { signal }) => {
-      started.resolve(signal);
-      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    const paged = phase === '读取下一页';
+    if (paged) undiciFetchMock.mockResolvedValueOnce(Response.json({
+      data: [{ id: 'first' }], has_more: true, last_id: 'first',
+    }));
+    undiciFetchMock.mockImplementationOnce(async (_url, { signal }) => {
+      const waitForAbort = () => {
+        started.resolve(signal);
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      };
+      if (phase.startsWith('请求')) return waitForAbort();
+      if (phase === '读取错误正文') return { ok: false, status: 503, text: waitForAbort };
+      return { ok: true, json: waitForAbort };
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -1760,7 +1778,9 @@ describe('refreshModelsForAccount credential discovery', () => {
         status: 'failed', errorCode: 'timeout', errorMessage: `读取 ${label} 模型超时（12 秒），请检查此连接使用的代理`,
       });
       expect(signal.aborted).toBe(true);
-      expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+      expect(undiciFetchMock).toHaveBeenCalledTimes(paged ? 2 : 1);
+      if (paged) expect(undiciFetchMock.mock.calls[1][0]).toContain('after_id=first');
+      expect(await db.select().from(schema.siteApiEndpoints).orderBy(schema.siteApiEndpoints.id).all()).toEqual(endpoints);
     } finally {
       vi.useRealTimers();
     }
