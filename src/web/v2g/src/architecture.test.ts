@@ -12,6 +12,8 @@ const demo = workbench + 'demo/';
 const api = 'src/web/api.ts';
 const transport = 'src/web/apiTransport.ts';
 const read = (name: string) => readFileSync(resolve(root, name), 'utf8');
+// 防止 esbuild 在浏览器模式下默认代入 development，漏掉生产分支的依赖。
+const keepNodeEnv = { 'process.env.NODE_ENV': 'process.env.NODE_ENV' };
 
 let modules: Metafile['inputs'];
 const reachable = new Set([entry]);
@@ -27,6 +29,7 @@ beforeAll(async () => {
     stdin: { contents: sources.map(file => 'import ' + JSON.stringify('./' + file)).join(';\n'), resolveDir: root },
     bundle: true, write: false, metafile: true, outdir: 'dist/web',
     packages: 'external', format: 'esm', jsx: 'automatic',
+    define: keepNodeEnv,
     alias: { '@': resolve(root, workbench) },
     logOverride: { 'unsupported-dynamic-import': 'error' },
   });
@@ -54,24 +57,38 @@ it('工作台和演示不加载旧页面、服务端或数据库，所有管理�
   expect([...transports]).toEqual([api]);
 });
 
+function browserPath(node: ts.Expression) {
+  const parts: string[] = [];
+  while (!ts.isIdentifier(node)) {
+    if (ts.isPropertyAccessExpression(node)) parts.unshift(node.name.text);
+    else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+      parts.unshift(node.argumentExpression.text);
+    } else if (!ts.isParenthesizedExpression(node) && !ts.isNonNullExpression(node)) return '';
+    node = node.expression;
+  }
+  if (!/^(?:window|globalThis|self)$/.test(node.text)) parts.unshift(node.text);
+  return parts.join('.');
+}
+
 it('页面通过会话传输发请求，不把业务数据存入浏览器，兼容局域网 HTTP', () => {
   for (const file of Object.keys(modules)) {
     if ((!file.startsWith(workbench) && !reachable.has(file)) || file === transport || !/\.[cm]?[jt]sx?$/.test(file)) continue;
     const source = read(file);
     if (!/\b(fetch|XMLHttpRequest|WebSocket|EventSource|localStorage|sessionStorage|crypto|navigator)\b/.test(source)) continue;
-    const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
     function visit(node: ts.Node) {
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-        const call = node.expression.getText(syntax);
-        expect(call, file).not.toMatch(/^(?:(?:window|globalThis|self)\.)?(?:fetch|XMLHttpRequest|WebSocket|EventSource)$/);
-        if (file.startsWith(workbench) && /\b(?:localStorage|sessionStorage)\.setItem$/.test(call)) {
+        const call = browserPath(node.expression);
+        expect(call, file).not.toMatch(/^(?:fetch|XMLHttpRequest|WebSocket|EventSource)$/);
+        if (file.startsWith(workbench) && /^(?:localStorage|sessionStorage)\.setItem$/.test(call)) {
           expect(file).toBe(workbench + 'app/ThemePreferences.tsx');
           expect(call).toBe('localStorage.setItem');
-          expect(node.arguments?.[0]?.getText(syntax)).toMatch(/^(?:THEME_MODE_STORAGE_KEY|CORBEL_PALETTE_STORAGE_KEY)$/);
+          const key = node.arguments?.[0];
+          expect(key && ts.isIdentifier(key) && key.text).toMatch(/^(?:THEME_MODE_STORAGE_KEY|CORBEL_PALETTE_STORAGE_KEY)$/);
         }
       }
-      if (file.startsWith(workbench) && ts.isPropertyAccessExpression(node)) {
-        expect(node.getText(syntax), file).not.toMatch(/\b(?:crypto\.(?:randomUUID|subtle)|navigator\.clipboard)$/);
+      if (file.startsWith(workbench) && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
+        expect(browserPath(node), file).not.toMatch(/^(?:crypto\.(?:randomUUID|subtle)|navigator\.clipboard)$/);
       }
       ts.forEachChild(node, visit);
     }
@@ -102,7 +119,7 @@ it('只有入口能动态加载演示代码，Storybook 只复用合成数据，
   for (const enabled of [true, false]) {
     const { metafile } = await build({
       absWorkingDir: root, entryPoints: [entry], bundle: true, external: ['*'],
-      write: false, metafile: true, define: { __METAPI_DEMO__: String(enabled) },
+      write: false, metafile: true, define: { ...keepNodeEnv, __METAPI_DEMO__: String(enabled) },
     });
     expect(metafile.inputs[entry].imports.some(edge => edge.path === imports[0])).toBe(enabled);
   }
