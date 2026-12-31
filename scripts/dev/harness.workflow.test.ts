@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { load } from 'js-yaml';
-import { minimatch } from 'minimatch';
+import { minimatch, Minimatch } from 'minimatch';
 import { parseOptions } from '../../test/scripts/e2e/run-proxy-e2e.mjs';
 
 type Step = { id?: string; if?: string; uses?: string; run?: string; with?: Record<string, string> };
@@ -15,7 +15,10 @@ type Job = {
   permissions?: Record<string, string>;
 };
 const ciWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-const { on, jobs } = load(ciWorkflow) as { on: Record<string, unknown>; jobs: Record<string, Job> };
+const { on, jobs } = load(ciWorkflow) as {
+  on: { push: { 'paths-ignore': string[] } };
+  jobs: Record<string, Job>;
+};
 
 // 只支持 ci.yml 的 if 用到的子集：属性路径、字符串字面量、==、!=、&&、|| 和括号。遇到其他语法直接报错。
 function evaluateIf(expression: string, context: Record<string, unknown>): boolean {
@@ -62,6 +65,8 @@ describe('CI change lanes', () => {
   const rules = load(filter.with!.filters) as Record<string, unknown[]>;
   // 展开 filters 内的 YAML 锚点。当前规则只使用正向的 * 和 **。
   const patterns = (lane: string) => rules[lane].flat(Infinity) as string[];
+  const matches = (lane: string, path: string) =>
+    patterns(lane).some((glob) => minimatch(path, glob, { dot: true }));
 
   it('runs all lanes outside PRs, above the PR files limit, or without filter outputs', () => {
     expect(on.push).toEqual({
@@ -103,7 +108,7 @@ describe('CI change lanes', () => {
     });
     // 非 PR 不运行过滤步骤，所有通道取默认值 true。
     const lanesFor = (files: readonly string[] | null) => Object.fromEntries(lanes.map((lane) => [lane, String(
-      files === null || files.some((path) => patterns(lane).some((glob) => minimatch(path, glob, { dot: true }))),
+      files === null || files.some((path) => matches(lane, path)),
     )]));
 
     it.each([
@@ -158,10 +163,21 @@ describe('CI change lanes', () => {
       expect(patterns(lane), lane).toEqual(expect.arrayContaining(shared));
     }
     expect(patterns('e2e')).toEqual(expect.arrayContaining(patterns('server')));
-    expect(patterns('docs')).toEqual(expect.arrayContaining([
-      'docs/**', 'README.md', 'README_CN.md', 'CONTRIBUTING.md', 'SECURITY.md',
-      'CODE_OF_CONDUCT.md', '.github/workflows/docs-pages.yml',
-    ]));
+  });
+
+  it('checks Pages inputs and files excluded from push CI before merging', () => {
+    const pages = load(readFileSync(resolve(process.cwd(), '.github/workflows/docs-pages.yml'), 'utf8')) as {
+      on: { push: { paths: string[] } };
+    };
+    const paths = pages.on.push.paths;
+    expect(paths.length).toBeGreaterThan(0);
+    for (const path of new Set([...paths, ...on.push['paths-ignore']])) {
+      // 目录模式要覆盖整个子树。把 docs/** 当文件名匹配会让 docs/* 误过。
+      const covered = new Minimatch(path).hasMagic()
+        ? patterns('docs').some((glob) => glob === path || (glob.endsWith('/**') && path.startsWith(glob.slice(0, -2))))
+        : matches('docs', path);
+      expect(covered, path).toBe(true);
+    }
   });
 
   it.each([
@@ -179,8 +195,7 @@ describe('CI change lanes', () => {
     ['drizzle/meta/_journal.json', ['server', 'db', 'e2e']],
     ['scripts/runtime/database-state.mjs', ['server', 'desktop', 'db', 'e2e']],
   ] as const)('matches the expected lanes for %s', (path, expected) => {
-    const matches = lanes.filter((lane) => patterns(lane).some((glob) => minimatch(path, glob, { dot: true })));
-    expect(matches).toEqual(expected);
+    expect(lanes.filter((lane) => matches(lane, path))).toEqual(expected);
   });
 });
 
