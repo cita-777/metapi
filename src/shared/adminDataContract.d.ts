@@ -12,7 +12,6 @@ export const USAGE_LOG_EXPORT_LIMIT: 10000;
 export const USAGE_LOG_EXPORT_WINDOW_MS: number;
 export const recordIdSchema: Contract<number>;
 export const timezoneSchema: Contract<string>;
-export const timeRangeSchema: Contract<TimeRange>;
 
 type AccessType = 'account' | 'oauth' | 'unknown';
 type Termination = 'completed' | 'upstream_error' | 'client_abort' | 'timeout' | 'unknown';

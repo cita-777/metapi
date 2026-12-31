@@ -121,7 +121,7 @@ export const upstreamCreateResult = z.discriminatedUnion('local', [
 ]);
 export const tokenGroups = z.array(text);
 const count = z.int().nonnegative();
-export const syncOutcome = z.discriminatedUnion('status', [
+const syncOutcome = z.discriminatedUnion('status', [
   z.strictObject({
     accountId: id, status: z.literal('synced'), created: count, updated: count, defaultTokenId: id.nullable(),
     maskedPending: count.optional(), pendingTokenIds: z.array(id).optional(), total: count.optional(), deferred: count.optional(),
