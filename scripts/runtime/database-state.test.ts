@@ -90,6 +90,21 @@ describe('database floor outside the runtime volume', () => {
       expect(await readDatabaseHighWaterAsync(runtime, env)).toBeNull();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+  it.each(['mysql', 'postgres', 'PostgreSQL', 'https', 'sqlite://mysql'])(
+    'SQLite 路径和升级记录都拒绝 %s 地址，错误不包含输入', (scheme) => {
+      const url = `${scheme}://user:private-fixture@127.0.0.1:1/sample`;
+      const error = 'SQLite 连接串不能是网络 URL，请先选择 MySQL 或 PostgreSQL';
+      expect(() => resolveRuntimeSqlitePath(url, '/unused')).toThrow(new Error(error));
+      expect(() => databaseFloorPath({ DB_TYPE: 'sqlite', DB_URL: url })).toThrow(new Error(error));
+    },
+  );
+
+  it('文件地址无效时不回显凭据或原始路径', () => {
+    for (const url of ['file://user:private-fixture@127.0.0.1/data', 'file:///private-fixture%XX']) {
+      expect(() => resolveRuntimeSqlitePath(url, '/unused')).toThrow(new Error('SQLite 文件地址无效'));
+    }
+  });
+
   it('resolves the same SQLite file URL decoding used by application and migrations', () => {
     expect(resolveRuntimeSqlitePath('file:///tmp/fixture%20db%2Fhub.db', '/unused')).toBe('/tmp/fixture db/hub.db');
     expect(resolveRuntimeSqlitePath('sqlite:// ./data/hub.db', '/unused', '/app')).toBe('/app/data/hub.db');

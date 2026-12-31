@@ -7,6 +7,7 @@ import { db, externalSqlExecutor, schema } from '../db/index.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { usageInteger } from '../db/usageInteger.js';
 import { prepareUpdateCenterDatabaseAttempt } from './updateCenterDatabaseCompatibility.js';
+import { normalizeSqliteTarget } from '../../../scripts/runtime/database-state.mjs';
 import { compareMysqlDatabases, isCurrentDatabase } from './runtimeDatabaseIdentity.js';
 import {
   createLegacySchemaInspector,
@@ -60,7 +61,6 @@ export interface DatabaseMigrationSummary {
   rows: Record<MigrationTable | 'settings', number>;
 }
 
-type SqlClient = RuntimeSchemaClient;
 type SettingRow = typeof schema.settings.$inferSelect;
 
 interface InsertStatement {
@@ -141,29 +141,6 @@ function assertDialectUrl(dialect: MigrationDialect, connectionString: string): 
   }
 }
 
-function normalizeSqliteTarget(raw: string): string {
-  if (!raw) throw new Error('SQLite 目标路径不能为空');
-  const trimmed = raw.trim();
-  if (!trimmed) throw new Error('SQLite 目标路径不能为空');
-  if (trimmed === ':memory:') return trimmed;
-
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith('file://')) {
-    const parsed = new URL(trimmed);
-    return decodeURIComponent(parsed.pathname);
-  }
-  if (lower.startsWith('sqlite://')) {
-    return trimmed.slice('sqlite://'.length).trim();
-  }
-
-  // Guard against accidentally saving a network URL under sqlite dialect.
-  // This would be treated as a local sqlite file path and produce a broken runtime DB.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    throw new Error('SQLite 连接串不能是网络 URL，请先选择 MySQL 或 PostgreSQL');
-  }
-  return trimmed;
-}
-
 export function normalizeMigrationInput(input: DatabaseMigrationInput): NormalizedDatabaseMigrationInput {
   const rawDialect = asTrimmedString(input.dialect).toLowerCase();
   if (!DIALECTS.includes(rawDialect as MigrationDialect)) {
@@ -177,7 +154,9 @@ export function normalizeMigrationInput(input: DatabaseMigrationInput): Normaliz
   }
 
   if (dialect === 'sqlite') {
-    connectionString = normalizeSqliteTarget(connectionString);
+    // 管理端允许大小写混用的协议名，文件名本身区分大小写。
+    const target = connectionString.replace(/^(file|sqlite):\/\//i, (prefix) => prefix.toLowerCase());
+    connectionString = normalizeSqliteTarget(target);
   } else {
     assertDialectUrl(dialect, connectionString);
   }
@@ -210,7 +189,7 @@ export class DatabaseTargetConflictError extends Error {}
 const SELF_MIGRATION = '不能将当前数据库迁移到自身';
 const UNKNOWN_TARGET = '无法确认目标数据库与当前数据库不同，已停止迁移';
 
-async function toBackupSnapshot(mysqlTarget?: SqlClient): Promise<BackupSnapshot> {
+async function toBackupSnapshot(mysqlTarget?: RuntimeSchemaClient): Promise<BackupSnapshot> {
   return db.transaction(async (tx: typeof db) => {
     if (mysqlTarget) {
       const identity = await compareMysqlDatabases(
@@ -242,11 +221,7 @@ async function toBackupSnapshot(mysqlTarget?: SqlClient): Promise<BackupSnapshot
   }, { isolationLevel: 'repeatable read' });
 }
 
-async function createClient(input: NormalizedDatabaseMigrationInput): Promise<SqlClient> {
-  return createRuntimeSchemaClient(input);
-}
-
-async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise<void> {
+async function ensureTargetState(client: RuntimeSchemaClient, overwrite: boolean): Promise<void> {
   if (overwrite) return;
   const inspector = createLegacySchemaInspector(client);
   for (const table of ['settings', ...migrationTables.map((key) => getTableName(schema[key]))]) {
@@ -256,7 +231,7 @@ async function ensureTargetState(client: SqlClient, overwrite: boolean): Promise
   }
 }
 
-async function clearTargetData(client: SqlClient): Promise<void> {
+async function clearTargetData(client: RuntimeSchemaClient): Promise<void> {
   const tables = migrationTables.map((key) => getTableName(schema[key])).reverse();
   for (const table of ['admin_snapshots', ...tables, 'settings']) {
     await client.execute(`DELETE FROM ${quoteIdent(client.dialect, table)}`);
@@ -315,7 +290,7 @@ function buildInsertSql(dialect: MigrationDialect, statement: InsertStatement): 
   };
 }
 
-async function insertAllRows(client: SqlClient, statements: InsertStatement[]) {
+async function insertAllRows(client: RuntimeSchemaClient, statements: InsertStatement[]) {
   let settings = 0;
   for (const statement of statements) {
     const { sqlText, params } = buildInsertSql(client.dialect, statement);
@@ -326,30 +301,16 @@ async function insertAllRows(client: SqlClient, statements: InsertStatement[]) {
   return settings;
 }
 
-export async function bootstrapRuntimeDatabaseSchema(input: Pick<NormalizedDatabaseMigrationInput, 'dialect' | 'connectionString' | 'ssl'>): Promise<void> {
-  const client = await createClient({
-    dialect: input.dialect,
-    connectionString: input.connectionString,
-    overwrite: true,
-    ssl: input.ssl,
-  });
-  try {
-    await ensureRuntimeDatabaseSchema(client);
-  } finally {
-    await client.close();
-  }
-}
-
 async function openMigration(input: NormalizedDatabaseMigrationInput) {
   if (isCurrentDatabase(input.dialect, input.connectionString, input.ssl)) {
     throw new DatabaseTargetConflictError(SELF_MIGRATION);
   }
   if (config.dbType !== 'mysql' || input.dialect !== 'mysql') {
-    return { snapshot: await toBackupSnapshot(), client: await createClient(input) };
+    return { snapshot: await toBackupSnapshot(), client: await createRuntimeSchemaClient(input) };
   }
 
   // 用快照事务和后续写入的同一条目标连接核验，不能另开连接后再按地址重连。
-  const client = await createClient(input).catch(() => {
+  const client = await createRuntimeSchemaClient(input).catch(() => {
     throw new DatabaseTargetConflictError(UNKNOWN_TARGET);
   });
   try {
@@ -410,7 +371,7 @@ export async function migrateCurrentDatabase(input: DatabaseMigrationInput): Pro
 
 export async function testDatabaseConnection(input: DatabaseMigrationInput): Promise<{ dialect: MigrationDialect; connection: string }> {
   const normalized = normalizeMigrationInput(input);
-  const client = await createClient(normalized);
+  const client = await createRuntimeSchemaClient(normalized);
   try {
     await client.execute('SELECT 1');
   } finally {
@@ -424,7 +385,6 @@ export async function testDatabaseConnection(input: DatabaseMigrationInput): Pro
 }
 
 export const __databaseMigrationServiceTestUtils = {
-  ensureSchema: ensureRuntimeDatabaseSchema,
   buildStatements,
   serializeColumnValue,
 };

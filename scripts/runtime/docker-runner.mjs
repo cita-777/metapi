@@ -1,4 +1,4 @@
-import { databaseDialect, readDatabaseHighWater, recordDatabaseAttempt } from './database-state.mjs';
+import { databaseDialect, readDatabaseHighWater, recordDatabaseAttempt, resolveRuntimeSqlitePath } from './database-state.mjs';
 import { acquireRuntimeUpdateLock, withRuntimeFileLock, readRuntimeJson, writeJsonAtomic, patchRuntimeState, normalizePending, readPending, writePending, removePending } from './runtime-state.mjs';
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
@@ -609,8 +609,8 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
   });
 }
 
-function assertDatabaseCompatibility(runtime, manifest, allowForward = false) {
-  const highWater = readDatabaseHighWater(runtime, stableDatabaseEnv(process.env));
+function assertDatabaseCompatibility(runtime, manifest, allowForward = false, databaseEnv = stableDatabaseEnv(process.env)) {
+  const highWater = readDatabaseHighWater(runtime, databaseEnv);
   if (!canRunDatabaseContract(manifest.databaseCompatibility, highWater, allowForward)) {
     throw new Error('DATABASE_INCOMPATIBLE: target cannot run the schema or data migrations already attempted; automatic database restore is not supported');
   }
@@ -621,8 +621,10 @@ export function stableDatabaseEnv(env, cwd = process.cwd()) {
   if (env.DATA_DIR) next.DATA_DIR = resolve(cwd, env.DATA_DIR);
   const dialect = databaseDialect(env);
   const url = String(env.DB_URL || '').trim();
-  if (dialect === 'sqlite' && url && url !== ':memory:' && !url.startsWith('file://')) {
-    next.DB_URL = resolve(cwd, url.startsWith('sqlite://') ? url.slice('sqlite://'.length).trim() : url);
+  if (dialect === 'sqlite' && url) {
+    const path = resolveRuntimeSqlitePath(url, next.DATA_DIR, cwd);
+    // 文件 URL 已是稳定地址。传给子进程时保留原编码，避免重复解码。
+    if (!url.startsWith('file://')) next.DB_URL = path;
   }
   return next;
 }
@@ -632,9 +634,9 @@ async function launchVersion(runtime, root, pending, startupError, options) {
   if (pending && manifest.version !== pending.targetVersion) {
     throw new Error(`pending update targets ${pending.targetVersion}, but current release is ${manifest.version}`);
   }
-  assertDatabaseCompatibility(runtime, manifest, !pending?.rollbackApplied && pending?.reason !== 'manual-rollback');
+  assertDatabaseCompatibility(runtime, manifest, !pending?.rollbackApplied && pending?.reason !== 'manual-rollback', options.databaseEnv);
   const childEnv = {
-    ...stableDatabaseEnv(process.env),
+    ...options.databaseEnv,
     NODE_ENV: 'production',
     METAPI_RELEASE_ROOT: root,
     METAPI_RELEASE_VERSION: manifest.version,
@@ -659,7 +661,7 @@ async function launchVersion(runtime, root, pending, startupError, options) {
   }
 
   // Persist before starting DDL: a failed migration may already have changed data.
-  recordDatabaseAttempt(runtime, manifest, 'migration-started', stableDatabaseEnv(process.env));
+  recordDatabaseAttempt(runtime, manifest, 'migration-started', options.databaseEnv);
   const migrationPromise = runChild(process.execPath, [join(root, manifest.migrationEntrypoint)], { cwd: root, env: childEnv });
   if (!(await waitForChildExit(migrationPromise, options.migrationTimeoutMs))) {
     await stopAndReap(migrationPromise, options.childStopGraceMs);
@@ -669,7 +671,7 @@ async function launchVersion(runtime, root, pending, startupError, options) {
   if (shuttingDown) return migration;
   if (migration.code !== 0 || migration.signal) throw new Error(`migration exited with ${migration.code || migration.signal}`);
 
-  recordDatabaseAttempt(runtime, manifest, 'ready', stableDatabaseEnv(process.env));
+  recordDatabaseAttempt(runtime, manifest, 'ready', options.databaseEnv);
   if (pending) {
     pending = markPendingHealthCheck(runtime, pending);
   }
@@ -735,6 +737,9 @@ async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHI
   const runtime = resolveRuntimeDir();
   const bootstrap = resolveBootstrapDir();
   if (!existsSync(bootstrap)) throw new Error(`bootstrap bundle is missing: ${bootstrap}`);
+  // Validate the configured database target before touching update transaction state.
+  // An invalid SQLite URL must leave pending recovery metadata intact for a later restart.
+  const databaseEnv = stableDatabaseEnv(process.env);
   mkdirSync(runtime, { recursive: true });
   const persisted = withRuntimeFileLock(runtime, 'state', () => readRuntimeJson(join(runtime, 'state.json')));
   if (persisted?.startupBlocked) throw new Error('update transaction exhausted; restore a matched database and runtime snapshot before restarting');
@@ -752,7 +757,7 @@ async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHI
   }
   while (!shuttingDown) {
     try {
-      const result = await launchVersion(runtime, current, pending, startupError, { healthTimeoutMs, childStopGraceMs, migrationTimeoutMs });
+      const result = await launchVersion(runtime, current, pending, startupError, { healthTimeoutMs, childStopGraceMs, migrationTimeoutMs, databaseEnv });
       if (shuttingDown) return;
       if (result?.restartRequested) {
         current = resolveSymlinkPointer(runtime, 'current') || current;
@@ -776,7 +781,7 @@ async function run({ healthTimeoutMs = HEALTH_TIMEOUT_MS, childStopGraceMs = CHI
         const failed = current;
         try {
           const previousManifest = readManifest(previous);
-          assertDatabaseCompatibility(runtime, previousManifest);
+          assertDatabaseCompatibility(runtime, previousManifest, false, databaseEnv);
           const failedManifest = readManifest(failed);
           const rollbackPending = {
             ...pending,

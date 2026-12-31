@@ -11,13 +11,36 @@ export function databaseDialect(env) {
   return value === 'postgresql' || value === 'postgres' ? 'postgres' : value === 'mysql' ? 'mysql' : 'sqlite';
 }
 
+// 迁移目标应保留相对路径。只有运行时知道应当按哪个工作目录展开。
+export function normalizeSqliteTarget(value) {
+  const raw = value.trim();
+  if (raw.startsWith('file://')) {
+    try {
+      const address = new URL(raw);
+      if (address.hostname && address.hostname !== 'localhost') {
+        throw new Error('SQLite 文件地址必须指向本机');
+      }
+      // 兼容已保存的编码路径，包括编码后的分隔符。不要把含凭据的 URL 带入异常。
+      return decodeURIComponent(address.pathname);
+    } catch {
+      throw new Error('SQLite 文件地址无效');
+    }
+  }
+  const path = raw.startsWith('sqlite://') ? raw.slice('sqlite://'.length).trim() : raw;
+  if (!path) throw new Error('SQLite 目标路径不能为空');
+  // 去掉 SQLite 前缀后再验证，避免把外部连接串解析成包含凭据的本地目录。
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+    throw new Error('SQLite 连接串不能是网络 URL，请先选择 MySQL 或 PostgreSQL');
+  }
+  return path;
+}
+
 export function resolveRuntimeSqlitePath(url, dataDir, cwd = process.cwd()) {
   const raw = String(url || '').trim();
   if (!raw) return resolve(cwd, dataDir || './data', 'hub.db');
   if (raw === ':memory:') return raw;
-  // 保留应用/迁移已有的 file URL 解码语义，包括编码后的分隔符。
-  if (raw.startsWith('file://')) return decodeURIComponent(new URL(raw).pathname);
-  return resolve(cwd, raw.startsWith('sqlite://') ? raw.slice('sqlite://'.length).trim() : raw);
+  const path = normalizeSqliteTarget(raw);
+  return raw.startsWith('file://') ? path : resolve(cwd, path);
 }
 
 function databasePort(port) {
