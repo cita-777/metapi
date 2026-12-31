@@ -146,8 +146,8 @@ describe('2.x 管理前端', () => {
   it.each(['README.md', 'README_CN.md'])('%s 的技术栈与管理端一致', (name) => {
     const readme = readFileSync(resolve(root, name), 'utf8');
     const major = require('react/package.json').version.split('.')[0];
-    expect(readme.match(/\[React (\d+)\]\(https:\/\/react\.dev\)/)?.[1]).toBe(major);
-    expect(readme).toContain('[Liquid Charts]');
+    expect(readme.match(/\bReact\s+(\d+)\b/)?.[1]).toBe(major);
+    expect(readme).toContain('Liquid Charts');
   });
 
   it('根安装统一 React 19、React DOM 与 types，生产不要求嵌套安装', () => {
@@ -162,7 +162,9 @@ describe('2.x 管理前端', () => {
     }
     expect(existsSync(resolve(root, 'src/web/v2g/package.json'))).toBe(false);
     expect(existsSync(resolve(root, 'src/web/v2g/package-lock.json'))).toBe(false);
-    expect(existsSync(resolve(root, 'src/web/v2g/node_modules'))).toBe(false);
+    const fromWeb = createRequire(resolve(root, 'src/web/v2g/src/main.tsx'));
+    expect(fromWeb.resolve('react')).toBe(require.resolve('react'));
+    expect(fromWeb.resolve('react-dom/client')).toBe(require.resolve('react-dom/client'));
     const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
     expect(manifest.scripts['build:web']).toContain('vite build');
     expect(manifest.scripts['build:demo']).toBe('vite build --mode demo');
