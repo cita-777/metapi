@@ -151,7 +151,7 @@ function assertLegacyCompatMutation(sqlText: string): void {
   }
 }
 
-export async function executeLegacyCompat(
+async function executeLegacyCompat(
   execute: (sqlText: string) => Promise<void>,
   sqlText: string,
 ): Promise<void> {

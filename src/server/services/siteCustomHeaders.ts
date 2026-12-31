@@ -1,7 +1,7 @@
 import { Headers, type HeadersInit } from 'undici';
 
-export type SiteCustomHeadersRecord = Record<string, string>;
-export type SiteCustomHeadersMergePriority = 'request' | 'site';
+type SiteCustomHeadersRecord = Record<string, string>;
+type SiteCustomHeadersMergePriority = 'request' | 'site';
 
 export type SiteCustomHeadersMergeOptions = {
   priority?: SiteCustomHeadersMergePriority;
@@ -99,7 +99,7 @@ export function parseSiteCustomHeadersInput(input: unknown): ParsedSiteCustomHea
   }
 }
 
-export function readSiteCustomHeaders(input: unknown): SiteCustomHeadersRecord | null {
+function readSiteCustomHeaders(input: unknown): SiteCustomHeadersRecord | null {
   const parsed = parseSiteCustomHeadersInput(input);
   if (!parsed.valid) {
     return null;

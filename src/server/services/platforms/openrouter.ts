@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { detectPlatformByUrlHint, normalizeOpenRouterUrl } from '../../../shared/platformIdentity.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
-import type { OpenRouterKey } from '../../shared/managementResources.js';
+import type { OpenRouterKey } from '../../../shared/managementResources.js';
 import { asFiniteNumber, parseFiniteNumber } from '../../shared/numbers.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';

@@ -1,7 +1,7 @@
 import { formatUsd } from '../../../domain/displayFormat';
 import { getBrand, type BrandInfo } from '../../../components/brandRegistry';
 
-export function cleanModelToken(raw: string): string {
+function cleanModelToken(raw: string): string {
   if (!raw.startsWith('re:')) return raw;
   return raw
     .slice(3)

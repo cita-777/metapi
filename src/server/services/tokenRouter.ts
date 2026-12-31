@@ -1,8 +1,15 @@
 ﻿import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import assert from 'node:assert/strict';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { asFiniteNumber } from '../shared/numbers.js';
-import { isRecord } from '../shared/values.js';
+import { clampNumber } from '../shared/numbers.js';
+import { asTrimmedString } from '../shared/values.js';
+import {
+  channelSupportsRequestedModel,
+  isRouteDisplayNameMatch,
+  normalizeModelAlias,
+  resolveMappedModel,
+  resolveRouteModel,
+} from './routeModelMatching.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { and, eq, exists, inArray } from 'drizzle-orm';
@@ -13,23 +20,28 @@ import type { RoutePreviewPayload, RoutingPreset, RoutingWeights } from '../../s
 import { isAccountTokenCurrentIdentity, isAccountTokenModelAllowed } from './accountTokenModelPolicy.js';
 import { db, schema } from '../db/index.js';
 import { forUpdate } from '../db/dialectQueries.js';
-import { upsertSetting } from '../db/upsertSetting.js';
+import {
+  clearRuntimeHealthStatesForChannels,
+  ensureSiteRuntimeHealthStateLoaded,
+  getSiteRuntimeHealthDetails,
+  isUsageLimitRateLimitFailure,
+  recordSiteRuntimeFailure,
+  recordSiteRuntimeSuccess,
+  resetSiteRuntimeHealthState as resetRuntimeHealth,
+  resolveStableFirstSuccessRate,
+  type SiteRuntimeFailureContext,
+  type SiteRuntimeHealthDetails,
+} from './siteRuntimeHealth.js';
 import {
   config,
   normalizeTokenRouterFailureCooldownMaxSec,
   TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
 } from '../config.js';
 import { getAdapter } from './platforms/index.js';
-import type { ModelProtocolCounts } from '../shared/modelsMarketplace.js';
+import type { ModelProtocolCounts } from '../../shared/modelsMarketplace.js';
 import { channelProtocolSupport, conversationProtocols, readChannelProtocolEvidence, type ProtocolSupport } from './channelProtocolSupport.js';
 import { getCachedModelEndpointTypes, getCachedModelRoutingReferenceCost, getModelPricingCacheKey, refreshModelPricingCatalog } from './modelPricingService.js';
 import { proxyChannelCoordinator, type ProxyChannelLoadSnapshot } from './proxyChannelCoordinator.js';
-import {
-  MODEL_UNSUPPORTED_PATTERNS,
-  NON_RETRYABLE_REQUEST_PATTERNS,
-  PROTOCOL_ENDPOINT_FAILURE_PATTERNS,
-  RETRYABLE_TIMEOUT_PATTERNS,
-} from '../proxy-core/orchestration/failureVocabulary.js';
 import {
   normalizeRouteRoutingStrategy,
   type RouteRoutingStrategy,
@@ -121,27 +133,6 @@ type FailureAwareChannel = {
   lastFailAt?: string | null;
 };
 
-type SiteRuntimeFailureContext = {
-  status?: number | null;
-  errorText?: string | null;
-  modelName?: string | null;
-};
-
-type SiteRuntimeHealthState = {
-  penaltyScore: number;
-  latencyEmaMs: number | null;
-  transientFailureStreak: number;
-  lastTransientFailureAtMs: number | null;
-  recentSuccessCount: number;
-  recentFailureCount: number;
-  recentWindowUpdatedAtMs: number;
-  breakerLevel: number;
-  breakerUntilMs: number | null;
-  lastUpdatedAtMs: number;
-  lastFailureAtMs: number | null;
-  lastSuccessAtMs: number | null;
-};
-
 const FAILURE_BACKOFF_BASE_SEC = 15;
 const SHORT_WINDOW_LIMIT_COOLDOWN_MS = 5 * 60 * 1000;
 // Keep weighted-route backoff within the JavaScript Date range when fail counts grow large.
@@ -150,86 +141,16 @@ const MIN_EFFECTIVE_UNIT_COST = 1e-6;
 const ROUND_ROBIN_FAILURE_THRESHOLD = 3;
 const ROUND_ROBIN_COOLDOWN_LEVELS_SEC = [0, 10 * 60, 60 * 60, 24 * 60 * 60] as const;
 const STABLE_FIRST_SITE_SCORE_RATIO = 0.92;
-const SITE_RUNTIME_HEALTH_DECAY_HALF_LIFE_MS = 10 * 60 * 1000;
-const SITE_RUNTIME_MIN_MULTIPLIER = 0.08;
-const SITE_RUNTIME_LATENCY_BASELINE_MS = 2_500;
-const SITE_RUNTIME_LATENCY_WINDOW_MS = 30_000;
-const SITE_RUNTIME_MAX_LATENCY_PENALTY = 0.35;
-const SITE_RUNTIME_LATENCY_EMA_ALPHA = 0.3;
-const SITE_RUNTIME_BREAKER_STREAK_THRESHOLD = 3;
-const SITE_RUNTIME_BREAKER_LEVELS_MS = [0, 60_000, 5 * 60_000, 30 * 60 * 1000] as const;
-const SITE_TRANSIENT_STREAK_WINDOW_MS = 5 * 60 * 1000;
-const SITE_RECENT_OUTCOME_HALF_LIFE_MS = 30 * 60 * 1000;
-const SITE_RECENT_SUCCESS_CONFIDENCE_SAMPLES = 12;
-const SITE_RECENT_SUCCESS_PRIOR_SUCCESSES = 1;
-const SITE_RECENT_SUCCESS_PRIOR_FAILURES = 1;
-const SITE_RECENT_SUCCESS_FALLBACK_RATE = 0.5;
-const SITE_RECENT_MODEL_WEIGHT = 0.65;
 const SITE_HISTORICAL_HEALTH_MIN_MULTIPLIER = 0.45;
 const SITE_HISTORICAL_HEALTH_MAX_SAMPLE = 24;
 const SITE_HISTORICAL_LATENCY_BASELINE_MS = 2_000;
 const SITE_HISTORICAL_LATENCY_WINDOW_MS = 20_000;
 const SITE_HISTORICAL_MAX_LATENCY_PENALTY = 0.18;
-const SITE_RUNTIME_HEALTH_SETTING_KEY = 'token_router_site_runtime_health_v1';
-const SITE_RUNTIME_HEALTH_PERSIST_DEBOUNCE_MS = 500;
-const SITE_RUNTIME_HEALTH_PERSIST_STALE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const SITE_RUNTIME_HEALTH_PERSIST_IDLE_TTL_MS = 12 * 60 * 60 * 1000;
-const SITE_RUNTIME_HEALTH_PERSIST_MIN_PENALTY = 0.02;
-
-const SITE_TRANSIENT_FAILURE_PATTERNS: RegExp[] = [
-  /bad\s+gateway/i,
-  /gateway\s+time-?out/i,
-  ...RETRYABLE_TIMEOUT_PATTERNS,
-  /service\s+unavailable/i,
-  /temporar(?:y|ily)\s+unavailable/i,
-  /cpu\s+overloaded/i,
-  /overloaded/i,
-  /connection\s+reset/i,
-  /connection\s+refused/i,
-  /econnreset/i,
-  /econnrefused/i,
-];
-
-const USAGE_LIMIT_RATE_LIMIT_PATTERNS: RegExp[] = [
-  /usage_limit_reached/i,
-  /usage\s+limit\s+has\s+been\s+reached/i,
-  /quota\s+exceeded/i,
-  /rate\s+limit/i,
-  /\blimit\b/i,
-];
-
-type SiteRuntimeHealthPersistencePayload = {
-  version: 1;
-  savedAtMs: number;
-  globalBySiteId: Record<string, SiteRuntimeHealthState>;
-  modelBySiteId: Record<string, Record<string, SiteRuntimeHealthState>>;
-};
-
-type SiteRuntimeHealthDetails = {
-  globalMultiplier: number;
-  modelMultiplier: number;
-  combinedMultiplier: number;
-  globalBreakerOpen: boolean;
-  modelBreakerOpen: boolean;
-  modelKey: string;
-  recentSuccessRate: number;
-  recentSampleCount: number;
-  recentConfidence: number;
-};
-
 type WeightedSelectionMode = 'weighted' | 'stable_first';
 type WeightedSelectionResult = {
   selected: RouteChannelCandidate | null;
   details: Array<{ candidate: RouteChannelCandidate; probability: number; reason: string }>;
   stableSiteCount: number;
-};
-
-type RecentOutcomeSnapshot = {
-  successCount: number;
-  failureCount: number;
-  sampleCount: number;
-  successRate: number;
-  confidence: number;
 };
 
 type StableFirstSitePoolState = {
@@ -249,12 +170,10 @@ type StableFirstPoolPlan = {
 };
 
 type StableFirstObservationProgressState = {
-  requestCount: number;
-  lastObservationAtMs: number | null;
+  readonly requestCount: number;
+  readonly lastObservationAtMs: number | null;
 };
 
-const siteRuntimeHealthStates = new Map<number, SiteRuntimeHealthState>();
-const siteModelRuntimeHealthStates = new Map<number, Map<string, SiteRuntimeHealthState>>();
 const stableFirstLastSelectedSiteByKey = new Map<string, number>();
 const MAX_STABLE_FIRST_ROTATION_KEYS = 1024;
 const stableFirstObservationProgressByKey = new Map<string, StableFirstObservationProgressState>();
@@ -268,12 +187,6 @@ type StableFirstSelectionState = {
 };
 const liveStableFirstSelectionState: StableFirstSelectionState = { selectedSites: stableFirstLastSelectedSiteByKey, progress: stableFirstObservationProgressByKey, cooldowns: stableFirstObservationSiteCooldownByKey };
 const requestIdentityRevisions = new WeakMap<object, { accounts: Map<number, number>; tokens: Map<number, number> }>();
-
-let siteRuntimeHealthLoaded = false;
-let siteRuntimeHealthLoadPromise: Promise<void> | null = null;
-let siteRuntimeHealthSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let siteRuntimeHealthPersistInFlight: Promise<void> | null = null;
-let siteRuntimeHealthPersistPending = false;
 
 const STABLE_FIRST_PRIMARY_SUCCESS_RATE_RATIO = 0.92;
 const STABLE_FIRST_TRUSTED_RECENT_CONFIDENCE = 0.5;
@@ -363,183 +276,9 @@ function resolveRoundRobinCooldownSec(level: number): number {
   return ROUND_ROBIN_COOLDOWN_LEVELS_SEC[normalizedLevel] ?? 0;
 }
 
-function resolveSiteRuntimeBreakerMs(level: number): number {
-  const normalizedLevel = Math.max(0, Math.min(SITE_RUNTIME_BREAKER_LEVELS_MS.length - 1, Math.trunc(level)));
-  return SITE_RUNTIME_BREAKER_LEVELS_MS[normalizedLevel] ?? 0;
-}
-
-function matchesAnyPattern(patterns: RegExp[], input?: string | null): boolean {
-  const text = (input || '').trim();
-  if (!text) return false;
-  return patterns.some((pattern) => pattern.test(text));
-}
-
-function isUsageLimitRateLimitFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  const status = typeof context.status === 'number' ? context.status : 0;
-  if (status !== 429) return false;
-  return matchesAnyPattern(USAGE_LIMIT_RATE_LIMIT_PATTERNS, context.errorText);
-}
-
-function isModelScopedRuntimeFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  return matchesAnyPattern(MODEL_UNSUPPORTED_PATTERNS, context.errorText);
-}
-
-function isProtocolRuntimeFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  return matchesAnyPattern(PROTOCOL_ENDPOINT_FAILURE_PATTERNS, context.errorText);
-}
-
-function isValidationRuntimeFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  return matchesAnyPattern(NON_RETRYABLE_REQUEST_PATTERNS, context.errorText);
-}
-
-function clampNumber(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
 function isContributionCloseToBest(value: number, bestValue: number, ratio = STABLE_FIRST_SITE_SCORE_RATIO): boolean {
   if (bestValue <= 0) return true;
   return value >= (bestValue * ratio);
-}
-
-function readFiniteInteger(value: unknown): number | null {
-  const normalized = asFiniteNumber(value, null);
-  return normalized == null ? null : Math.trunc(normalized);
-}
-
-function readNullableTimestamp(value: unknown): number | null {
-  const normalized = readFiniteInteger(value);
-  if (normalized == null || normalized <= 0) return null;
-  return normalized;
-}
-
-function decayRecentOutcomeCount(value: number, elapsedMs: number): number {
-  if (!Number.isFinite(value) || value <= 0) return 0;
-  if (elapsedMs <= 0) return value;
-  const decayFactor = Math.pow(0.5, elapsedMs / SITE_RECENT_OUTCOME_HALF_LIFE_MS);
-  return value * decayFactor;
-}
-
-function buildRecentOutcomeSnapshot(
-  successCount: number,
-  failureCount: number,
-): RecentOutcomeSnapshot {
-  const normalizedSuccessCount = Math.max(0, successCount);
-  const normalizedFailureCount = Math.max(0, failureCount);
-  const sampleCount = normalizedSuccessCount + normalizedFailureCount;
-  const successRate = (
-    normalizedSuccessCount + SITE_RECENT_SUCCESS_PRIOR_SUCCESSES
-  ) / (
-    sampleCount + SITE_RECENT_SUCCESS_PRIOR_SUCCESSES + SITE_RECENT_SUCCESS_PRIOR_FAILURES
-  );
-  return {
-    successCount: normalizedSuccessCount,
-    failureCount: normalizedFailureCount,
-    sampleCount,
-    successRate,
-    confidence: clampNumber(sampleCount / SITE_RECENT_SUCCESS_CONFIDENCE_SAMPLES, 0, 1),
-  };
-}
-
-function getRecentOutcomeSnapshot(state: SiteRuntimeHealthState | null | undefined, nowMs = Date.now()): RecentOutcomeSnapshot {
-  if (!state) {
-    return buildRecentOutcomeSnapshot(0, 0);
-  }
-  const updatedAtMs = state.recentWindowUpdatedAtMs;
-  const elapsedMs = Math.max(0, nowMs - updatedAtMs);
-  return buildRecentOutcomeSnapshot(
-    decayRecentOutcomeCount(state.recentSuccessCount, elapsedMs),
-    decayRecentOutcomeCount(state.recentFailureCount, elapsedMs),
-  );
-}
-
-function refreshRecentOutcomeWindow(state: SiteRuntimeHealthState, nowMs = Date.now()): void {
-  const snapshot = getRecentOutcomeSnapshot(state, nowMs);
-  state.recentSuccessCount = snapshot.successCount;
-  state.recentFailureCount = snapshot.failureCount;
-  state.recentWindowUpdatedAtMs = nowMs;
-}
-
-function blendRecentOutcomeSnapshots(
-  globalSnapshot: RecentOutcomeSnapshot,
-  modelSnapshot: RecentOutcomeSnapshot | null,
-): RecentOutcomeSnapshot {
-  if (!modelSnapshot || modelSnapshot.sampleCount <= 0) {
-    return globalSnapshot;
-  }
-  const modelWeight = SITE_RECENT_MODEL_WEIGHT;
-  const globalWeight = 1 - modelWeight;
-  return buildRecentOutcomeSnapshot(
-    (globalSnapshot.successCount * globalWeight) + (modelSnapshot.successCount * modelWeight),
-    (globalSnapshot.failureCount * globalWeight) + (modelSnapshot.failureCount * modelWeight),
-  );
-}
-
-function resolveStableFirstSuccessRate(
-  details: SiteRuntimeHealthDetails,
-  historicalSuccessRate: number | null | undefined,
-): number {
-  const fallbackRate = historicalSuccessRate ?? SITE_RECENT_SUCCESS_FALLBACK_RATE;
-  return (
-    (details.recentSuccessRate * details.recentConfidence)
-    + (fallbackRate * (1 - details.recentConfidence))
-  );
-}
-
-function resolveSiteRuntimeFailurePenalty(context: SiteRuntimeFailureContext = {}): number {
-  const status = typeof context.status === 'number' ? context.status : 0;
-  const errorText = (context.errorText || '').trim();
-
-  if (isUsageLimitRateLimitFailure({ status, errorText })) {
-    return 0.4;
-  }
-
-  if (isModelScopedRuntimeFailure({ status, errorText })) {
-    return 0.9;
-  }
-
-  if (isProtocolRuntimeFailure({ status, errorText })) {
-    return 0.6;
-  }
-
-  if (isValidationRuntimeFailure({ status, errorText })) {
-    return 0.25;
-  }
-
-  if (status >= 500 || matchesAnyPattern(SITE_TRANSIENT_FAILURE_PATTERNS, errorText)) {
-    return 2.5;
-  }
-
-  if (status === 429) {
-    return 2.2;
-  }
-
-  if (status === 401 || status === 403) {
-    return 1.8;
-  }
-
-  if (status >= 400 && status < 500) {
-    return 0.9;
-  }
-
-  return 1.2;
-}
-
-function isTransientSiteRuntimeFailure(context: SiteRuntimeFailureContext = {}): boolean {
-  const status = typeof context.status === 'number' ? context.status : 0;
-  const errorText = (context.errorText || '').trim();
-  if (isUsageLimitRateLimitFailure({ status, errorText })) {
-    return false;
-  }
-  if (isModelScopedRuntimeFailure({ status, errorText })) {
-    return false;
-  }
-  if (isProtocolRuntimeFailure({ status, errorText })) {
-    return false;
-  }
-  if (isValidationRuntimeFailure({ status, errorText })) {
-    return false;
-  }
-  return status >= 500 || status === 429 || matchesAnyPattern(SITE_TRANSIENT_FAILURE_PATTERNS, errorText);
 }
 
 function resolveShortWindowLimitCooldown(
@@ -571,421 +310,12 @@ function resolveShortWindowLimitCooldown(
   return new Date(nowMs + SHORT_WINDOW_LIMIT_COOLDOWN_MS).toISOString();
 }
 
-function getDecayedSiteRuntimePenalty(state: SiteRuntimeHealthState, nowMs: number): number {
-  if (!Number.isFinite(state.penaltyScore) || state.penaltyScore <= 0) return 0;
-  const elapsedMs = Math.max(0, nowMs - state.lastUpdatedAtMs);
-  if (elapsedMs <= 0) return state.penaltyScore;
-  const decayFactor = Math.pow(0.5, elapsedMs / SITE_RUNTIME_HEALTH_DECAY_HALF_LIFE_MS);
-  return state.penaltyScore * decayFactor;
-}
-
-function hydrateSiteRuntimeHealthState(raw: unknown): SiteRuntimeHealthState | null {
-  if (!isRecord(raw)) return null;
-
-  const lastUpdatedAtMs = readFiniteInteger(raw.lastUpdatedAtMs) ?? Date.now();
-  const recentWindowUpdatedAtMs = readFiniteInteger(raw.recentWindowUpdatedAtMs) ?? lastUpdatedAtMs;
-  return {
-    penaltyScore: Math.max(0, asFiniteNumber(raw.penaltyScore, null) ?? 0),
-    latencyEmaMs: asFiniteNumber(raw.latencyEmaMs, null),
-    transientFailureStreak: Math.max(0, readFiniteInteger(raw.transientFailureStreak) ?? 0),
-    lastTransientFailureAtMs: readNullableTimestamp(raw.lastTransientFailureAtMs),
-    recentSuccessCount: Math.max(0, asFiniteNumber(raw.recentSuccessCount, null) ?? 0),
-    recentFailureCount: Math.max(0, asFiniteNumber(raw.recentFailureCount, null) ?? 0),
-    recentWindowUpdatedAtMs: Math.max(0, recentWindowUpdatedAtMs),
-    breakerLevel: Math.max(0, readFiniteInteger(raw.breakerLevel) ?? 0),
-    breakerUntilMs: readNullableTimestamp(raw.breakerUntilMs),
-    lastUpdatedAtMs: Math.max(0, lastUpdatedAtMs),
-    lastFailureAtMs: readNullableTimestamp(raw.lastFailureAtMs),
-    lastSuccessAtMs: readNullableTimestamp(raw.lastSuccessAtMs),
-  };
-}
-
-function cloneSiteRuntimeHealthState(state: SiteRuntimeHealthState): SiteRuntimeHealthState {
-  return {
-    penaltyScore: state.penaltyScore,
-    latencyEmaMs: state.latencyEmaMs,
-    transientFailureStreak: state.transientFailureStreak,
-    lastTransientFailureAtMs: state.lastTransientFailureAtMs,
-    recentSuccessCount: state.recentSuccessCount,
-    recentFailureCount: state.recentFailureCount,
-    recentWindowUpdatedAtMs: state.recentWindowUpdatedAtMs,
-    breakerLevel: state.breakerLevel,
-    breakerUntilMs: state.breakerUntilMs,
-    lastUpdatedAtMs: state.lastUpdatedAtMs,
-    lastFailureAtMs: state.lastFailureAtMs,
-    lastSuccessAtMs: state.lastSuccessAtMs,
-  };
-}
-
-function getOrCreateRuntimeHealthState<K>(states: Map<K, SiteRuntimeHealthState>, key: K, nowMs = Date.now()): SiteRuntimeHealthState {
-  const existing = states.get(key);
-  if (!existing) {
-    const initial: SiteRuntimeHealthState = {
-      penaltyScore: 0,
-      latencyEmaMs: null,
-      transientFailureStreak: 0,
-      lastTransientFailureAtMs: null,
-      recentSuccessCount: 0,
-      recentFailureCount: 0,
-      recentWindowUpdatedAtMs: nowMs,
-      breakerLevel: 0,
-      breakerUntilMs: null,
-      lastUpdatedAtMs: nowMs,
-      lastFailureAtMs: null,
-      lastSuccessAtMs: null,
-    };
-    states.set(key, initial);
-    return initial;
-  }
-
-  const nextPenalty = getDecayedSiteRuntimePenalty(existing, nowMs);
-  if (nextPenalty !== existing.penaltyScore || existing.lastUpdatedAtMs !== nowMs) {
-    existing.penaltyScore = nextPenalty;
-    existing.lastUpdatedAtMs = nowMs;
-  }
-  return existing;
-}
-
-function getOrCreateSiteRuntimeHealthState(siteId: number, nowMs = Date.now()): SiteRuntimeHealthState {
-  return getOrCreateRuntimeHealthState(siteRuntimeHealthStates, siteId, nowMs);
-}
-
-function getSiteModelRuntimeHealthState(siteId: number, modelName?: string | null): SiteRuntimeHealthState | null {
-  const modelKey = normalizeModelAlias(modelName || '');
-  if (!modelKey) return null;
-  return siteModelRuntimeHealthStates.get(siteId)?.get(modelKey) ?? null;
-}
-
-function getOrCreateSiteModelRuntimeHealthState(
-  siteId: number,
-  modelName?: string | null,
-  nowMs = Date.now(),
-): SiteRuntimeHealthState | null {
-  const modelKey = normalizeModelAlias(modelName || '');
-  if (!modelKey) return null;
-  let modelStates = siteModelRuntimeHealthStates.get(siteId);
-  if (!modelStates) {
-    modelStates = new Map<string, SiteRuntimeHealthState>();
-    siteModelRuntimeHealthStates.set(siteId, modelStates);
-  }
-  return getOrCreateRuntimeHealthState(modelStates, modelKey, nowMs);
-}
-
-function isRuntimeHealthBreakerOpen(state: SiteRuntimeHealthState | null | undefined, nowMs = Date.now()): boolean {
-  if (!state) return false;
-  return typeof state.breakerUntilMs === 'number' && state.breakerUntilMs > nowMs;
-}
-
-function getRuntimeHealthMultiplier(state: SiteRuntimeHealthState | null | undefined, nowMs = Date.now()): number {
-  if (!state) return 1;
-  if (isRuntimeHealthBreakerOpen(state, nowMs)) {
-    return SITE_RUNTIME_MIN_MULTIPLIER;
-  }
-  const penaltyScore = getDecayedSiteRuntimePenalty(state, nowMs);
-  const failurePenaltyFactor = 1 / (1 + penaltyScore);
-  const latencyPenaltyRatio = state.latencyEmaMs == null
-    ? 0
-    : clampNumber(
-      (state.latencyEmaMs - SITE_RUNTIME_LATENCY_BASELINE_MS) / SITE_RUNTIME_LATENCY_WINDOW_MS,
-      0,
-      1,
-    );
-  const latencyFactor = 1 - (latencyPenaltyRatio * SITE_RUNTIME_MAX_LATENCY_PENALTY);
-  return clampNumber(failurePenaltyFactor * latencyFactor, SITE_RUNTIME_MIN_MULTIPLIER, 1);
-}
-
-function getSiteRuntimeHealthDetails(siteId: number, modelName?: string | null, nowMs = Date.now()): SiteRuntimeHealthDetails {
-  const modelKey = normalizeModelAlias(modelName || '');
-  const globalState = siteRuntimeHealthStates.get(siteId);
-  const modelState = modelKey ? getSiteModelRuntimeHealthState(siteId, modelKey) : null;
-  const globalMultiplier = getRuntimeHealthMultiplier(globalState, nowMs);
-  const modelMultiplier = modelState ? getRuntimeHealthMultiplier(modelState, nowMs) : 1;
-  const globalRecentSnapshot = getRecentOutcomeSnapshot(globalState, nowMs);
-  const modelRecentSnapshot = modelState ? getRecentOutcomeSnapshot(modelState, nowMs) : null;
-  const recentSnapshot = blendRecentOutcomeSnapshots(globalRecentSnapshot, modelRecentSnapshot);
-  return {
-    globalMultiplier,
-    modelMultiplier,
-    combinedMultiplier: clampNumber(
-      globalMultiplier * modelMultiplier,
-      SITE_RUNTIME_MIN_MULTIPLIER * SITE_RUNTIME_MIN_MULTIPLIER,
-      1,
-    ),
-    globalBreakerOpen: isRuntimeHealthBreakerOpen(globalState, nowMs),
-    modelBreakerOpen: isRuntimeHealthBreakerOpen(modelState, nowMs),
-    modelKey,
-    recentSuccessRate: recentSnapshot.successRate,
-    recentSampleCount: recentSnapshot.sampleCount,
-    recentConfidence: recentSnapshot.confidence,
-  };
-}
-
-function applyRuntimeHealthFailure(state: SiteRuntimeHealthState, context: SiteRuntimeFailureContext = {}, nowMs = Date.now()): void {
-  refreshRecentOutcomeWindow(state, nowMs);
-  state.recentFailureCount += 1;
-  state.penaltyScore += resolveSiteRuntimeFailurePenalty(context);
-  if (isTransientSiteRuntimeFailure(context)) {
-    const lastTransientFailureAtMs = state.lastTransientFailureAtMs;
-    const shouldContinueStreak = (
-      typeof lastTransientFailureAtMs === 'number'
-      && (nowMs - lastTransientFailureAtMs) <= SITE_TRANSIENT_STREAK_WINDOW_MS
-    );
-    state.transientFailureStreak = shouldContinueStreak
-      ? state.transientFailureStreak + 1
-      : 1;
-    state.lastTransientFailureAtMs = nowMs;
-    if (state.transientFailureStreak >= SITE_RUNTIME_BREAKER_STREAK_THRESHOLD) {
-      state.breakerLevel = Math.min(state.breakerLevel + 1, SITE_RUNTIME_BREAKER_LEVELS_MS.length - 1);
-      const breakerMs = resolveSiteRuntimeBreakerMs(state.breakerLevel);
-      state.breakerUntilMs = breakerMs > 0 ? nowMs + breakerMs : null;
-      state.transientFailureStreak = 0;
-    }
-  } else {
-    state.transientFailureStreak = 0;
-    state.lastTransientFailureAtMs = null;
-  }
-  state.lastFailureAtMs = nowMs;
-}
-
-function applyRuntimeHealthSuccess(state: SiteRuntimeHealthState, latencyMs: number, nowMs = Date.now()): void {
-  refreshRecentOutcomeWindow(state, nowMs);
-  state.recentSuccessCount += 1;
-  state.penaltyScore = Math.max(0, state.penaltyScore * 0.2 - 0.3);
-  state.transientFailureStreak = 0;
-  state.lastTransientFailureAtMs = null;
-  state.breakerLevel = 0;
-  state.breakerUntilMs = null;
-  state.lastSuccessAtMs = nowMs;
-  const normalizedLatencyMs = Math.max(0, Math.trunc(latencyMs));
-  state.latencyEmaMs = state.latencyEmaMs == null
-    ? normalizedLatencyMs
-    : (state.latencyEmaMs * (1 - SITE_RUNTIME_LATENCY_EMA_ALPHA))
-      + (normalizedLatencyMs * SITE_RUNTIME_LATENCY_EMA_ALPHA);
-}
-
-function shouldPersistSiteRuntimeHealthState(state: SiteRuntimeHealthState, nowMs = Date.now()): boolean {
-  const lastTouchedAtMs = Math.max(
-    state.lastUpdatedAtMs,
-    state.lastFailureAtMs ?? 0,
-    state.lastSuccessAtMs ?? 0,
-    state.lastTransientFailureAtMs ?? 0,
-  );
-  if ((nowMs - lastTouchedAtMs) > SITE_RUNTIME_HEALTH_PERSIST_STALE_TTL_MS) {
-    return false;
-  }
-
-  if (isRuntimeHealthBreakerOpen(state, nowMs)) return true;
-  if (getDecayedSiteRuntimePenalty(state, nowMs) >= SITE_RUNTIME_HEALTH_PERSIST_MIN_PENALTY) return true;
-  if (getRecentOutcomeSnapshot(state, nowMs).sampleCount > 0.01) return true;
-  if ((state.latencyEmaMs ?? 0) > 0) return true;
-  return (nowMs - lastTouchedAtMs) <= SITE_RUNTIME_HEALTH_PERSIST_IDLE_TTL_MS;
-}
-
-function buildSiteRuntimeHealthPersistencePayload(nowMs = Date.now()): SiteRuntimeHealthPersistencePayload {
-  const globalBySiteId: Record<string, SiteRuntimeHealthState> = {};
-  const modelBySiteId: Record<string, Record<string, SiteRuntimeHealthState>> = {};
-
-  for (const [siteId, state] of siteRuntimeHealthStates.entries()) {
-    if (!shouldPersistSiteRuntimeHealthState(state, nowMs)) continue;
-    globalBySiteId[String(siteId)] = cloneSiteRuntimeHealthState(state);
-  }
-
-  for (const [siteId, modelStates] of siteModelRuntimeHealthStates.entries()) {
-    const persistedModels: Record<string, SiteRuntimeHealthState> = {};
-    for (const [modelKey, state] of modelStates.entries()) {
-      if (!shouldPersistSiteRuntimeHealthState(state, nowMs)) continue;
-      persistedModels[modelKey] = cloneSiteRuntimeHealthState(state);
-    }
-    if (Object.keys(persistedModels).length > 0) {
-      modelBySiteId[String(siteId)] = persistedModels;
-    }
-  }
-
-  return {
-    version: 1,
-    savedAtMs: nowMs,
-    globalBySiteId,
-    modelBySiteId,
-  };
-}
-
-async function persistSiteRuntimeHealthState(): Promise<void> {
-  const inFlight = siteRuntimeHealthPersistInFlight;
-  if (inFlight) {
-    if (!siteRuntimeHealthPersistPending) return inFlight;
-    // 前一次写入的错误由它的调用方接收，排队的变更仍需落库。
-    return inFlight.then(persistSiteRuntimeHealthState, persistSiteRuntimeHealthState);
-  }
-  if (!siteRuntimeHealthPersistPending) return;
-
-  const payload = buildSiteRuntimeHealthPersistencePayload();
-  const persistTask = upsertSetting(SITE_RUNTIME_HEALTH_SETTING_KEY, payload);
-  siteRuntimeHealthPersistPending = false;
-  siteRuntimeHealthPersistInFlight = persistTask;
-  try {
-    await persistTask;
-  } catch (error) {
-    if (siteRuntimeHealthPersistInFlight === persistTask) {
-      siteRuntimeHealthPersistPending = true;
-    }
-    throw error;
-  } finally {
-    if (siteRuntimeHealthPersistInFlight === persistTask) {
-      siteRuntimeHealthPersistInFlight = null;
-    }
-  }
-}
-
-function scheduleSiteRuntimeHealthPersistence(): void {
-  siteRuntimeHealthPersistPending = true;
-  if (siteRuntimeHealthSaveTimer) return;
-  siteRuntimeHealthSaveTimer = setTimeout(() => {
-    siteRuntimeHealthSaveTimer = null;
-    void persistSiteRuntimeHealthState().catch((error) => {
-      console.error('Failed to persist site runtime health state', error);
-    });
-  }, SITE_RUNTIME_HEALTH_PERSIST_DEBOUNCE_MS);
-}
-
-async function loadSiteRuntimeHealthStateFromSettings(): Promise<void> {
-  siteRuntimeHealthStates.clear();
-  siteModelRuntimeHealthStates.clear();
-
-  const row = await db.select({ value: schema.settings.value })
-    .from(schema.settings)
-    .where(eq(schema.settings.key, SITE_RUNTIME_HEALTH_SETTING_KEY))
-    .get();
-  if (!row?.value) return;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(row.value);
-  } catch {
-    return;
-  }
-  if (!isRecord(parsed)) return;
-
-  const globalBySiteId = isRecord(parsed.globalBySiteId) ? parsed.globalBySiteId : {};
-  for (const [siteIdKey, stateRaw] of Object.entries(globalBySiteId)) {
-    const siteId = Number(siteIdKey);
-    if (!Number.isFinite(siteId) || siteId <= 0) continue;
-    const state = hydrateSiteRuntimeHealthState(stateRaw);
-    if (!state) continue;
-    siteRuntimeHealthStates.set(siteId, state);
-  }
-
-  const modelBySiteId = isRecord(parsed.modelBySiteId) ? parsed.modelBySiteId : {};
-  for (const [siteIdKey, modelStatesRaw] of Object.entries(modelBySiteId)) {
-    const siteId = Number(siteIdKey);
-    if (!Number.isFinite(siteId) || siteId <= 0 || !isRecord(modelStatesRaw)) continue;
-    const hydratedModelStates = new Map<string, SiteRuntimeHealthState>();
-    for (const [rawModelKey, stateRaw] of Object.entries(modelStatesRaw)) {
-      const modelKey = normalizeModelAlias(rawModelKey);
-      if (!modelKey) continue;
-      const state = hydrateSiteRuntimeHealthState(stateRaw);
-      if (!state) continue;
-      hydratedModelStates.set(modelKey, state);
-    }
-    if (hydratedModelStates.size > 0) {
-      siteModelRuntimeHealthStates.set(siteId, hydratedModelStates);
-    }
-  }
-}
-
-async function ensureSiteRuntimeHealthStateLoaded(): Promise<void> {
-  if (siteRuntimeHealthLoaded) return;
-  if (!siteRuntimeHealthLoadPromise) {
-    siteRuntimeHealthLoadPromise = (async () => {
-      try {
-        await loadSiteRuntimeHealthStateFromSettings();
-        siteRuntimeHealthLoaded = true;
-      } catch (error) {
-        console.warn('Failed to restore site runtime health state from settings', error);
-        siteRuntimeHealthLoadPromise = null;
-        siteRuntimeHealthLoaded = false;
-      }
-    })();
-  }
-  await siteRuntimeHealthLoadPromise;
-}
-
-function recordSiteRuntimeFailure(siteId: number, context: SiteRuntimeFailureContext = {}, nowMs = Date.now()): void {
-  applyRuntimeHealthFailure(getOrCreateSiteRuntimeHealthState(siteId, nowMs), context, nowMs);
-  const modelState = getOrCreateSiteModelRuntimeHealthState(siteId, context.modelName, nowMs);
-  if (modelState) {
-    applyRuntimeHealthFailure(modelState, context, nowMs);
-  }
-  scheduleSiteRuntimeHealthPersistence();
-}
-
-function recordSiteRuntimeSuccess(siteId: number, latencyMs: number, modelName?: string | null, nowMs = Date.now()): void {
-  applyRuntimeHealthSuccess(getOrCreateSiteRuntimeHealthState(siteId, nowMs), latencyMs, nowMs);
-  const modelState = getOrCreateSiteModelRuntimeHealthState(siteId, modelName, nowMs);
-  if (modelState) {
-    applyRuntimeHealthSuccess(modelState, latencyMs, nowMs);
-  }
-  scheduleSiteRuntimeHealthPersistence();
-}
+export { flushSiteRuntimeHealthPersistence } from './siteRuntimeHealth.js';
 
 export function resetSiteRuntimeHealthState(): void {
-  siteRuntimeHealthStates.clear();
-  siteModelRuntimeHealthStates.clear();
+  resetRuntimeHealth();
   stableFirstObservationProgressByKey.clear();
   stableFirstObservationSiteCooldownByKey.clear();
-  siteRuntimeHealthLoaded = false;
-  siteRuntimeHealthLoadPromise = null;
-  if (siteRuntimeHealthSaveTimer) {
-    clearTimeout(siteRuntimeHealthSaveTimer);
-    siteRuntimeHealthSaveTimer = null;
-  }
-  siteRuntimeHealthPersistInFlight = null;
-  siteRuntimeHealthPersistPending = false;
-}
-
-export function flushSiteRuntimeHealthPersistence(): Promise<void> {
-  if (siteRuntimeHealthSaveTimer) {
-    clearTimeout(siteRuntimeHealthSaveTimer);
-    siteRuntimeHealthSaveTimer = null;
-  }
-  return persistSiteRuntimeHealthState();
-}
-
-function clearRuntimeHealthStatesForChannels(rows: Array<{
-  siteId: number;
-  sourceModel: string | null;
-  routeModelPattern: string;
-}>): boolean {
-  let changed = false;
-  const modelKeysBySiteId = new Map<number, Set<string>>();
-
-  for (const row of rows) {
-    if (siteRuntimeHealthStates.delete(row.siteId)) {
-      changed = true;
-    }
-
-    const resolvedModelName = normalizeChannelSourceModel(row.sourceModel)
-      || (isExactTokenRouteModelPattern(row.routeModelPattern) ? row.routeModelPattern.trim() : '');
-    const modelKey = normalizeModelAlias(resolvedModelName);
-    if (!modelKey) continue;
-    const keys = modelKeysBySiteId.get(row.siteId);
-    if (keys) keys.add(modelKey);
-    else modelKeysBySiteId.set(row.siteId, new Set([modelKey]));
-  }
-
-  for (const [siteId, modelKeys] of modelKeysBySiteId.entries()) {
-    const modelStates = siteModelRuntimeHealthStates.get(siteId);
-    if (!modelStates) continue;
-    for (const modelKey of modelKeys) {
-      if (modelStates.delete(modelKey)) {
-        changed = true;
-      }
-    }
-    if (modelStates.size === 0) {
-      siteModelRuntimeHealthStates.delete(siteId);
-    }
-  }
-
-  return changed;
 }
 
 function buildRuntimeBreakerReason(details: SiteRuntimeHealthDetails): string {
@@ -1006,11 +336,11 @@ function runtimeBreakerSummary(avoided: Array<{ reason: string }>): string {
   return `${label} ${avoided.length}`;
 }
 
-type RuntimeModelResolver = string | ((candidate: RouteChannelCandidate) => string);
+type RuntimeModelResolver = (candidate: RouteChannelCandidate) => string;
 
 function filterSiteRuntimeBrokenCandidatesByModel(
   candidates: RouteChannelCandidate[],
-  modelName: RuntimeModelResolver,
+  modelFor: RuntimeModelResolver,
   nowMs = Date.now(),
 ): {
   candidates: RouteChannelCandidate[];
@@ -1023,12 +353,9 @@ function filterSiteRuntimeBrokenCandidatesByModel(
     };
   }
 
-  const resolveModelName = typeof modelName === 'function'
-    ? modelName
-    : (() => modelName);
   const avoided: Array<{ candidate: RouteChannelCandidate; reason: string }> = [];
   const healthy = candidates.filter((candidate) => {
-    const details = getSiteRuntimeHealthDetails(candidate.site.id, resolveModelName(candidate), nowMs);
+    const details = getSiteRuntimeHealthDetails(candidate.site.id, modelFor(candidate), nowMs);
     const blocked = details.globalBreakerOpen || details.modelBreakerOpen;
     if (blocked) {
       avoided.push({
@@ -1202,7 +529,7 @@ async function loadRouteMatches(
     const mapped = channelRows.map((row) => ({
       channel: {
         ...row.route_channels,
-        sourceModel: normalizeChannelSourceModel(row.route_channels.sourceModel)
+        sourceModel: asTrimmedString(row.route_channels.sourceModel)
           || fallbackSourceModelByRouteId.get(row.route_channels.routeId)
           || null,
       },
@@ -1224,7 +551,7 @@ async function loadRouteMatches(
 
     // 保留显式配置，避免把精确路由给派发回填的模型名额外公开给列表。
     const configuredSourceModels = channelRows.flatMap(({ route_channels: channel }) =>
-      channel.enabled && channel.sourceModel ? [normalizeChannelSourceModel(channel.sourceModel)] : []);
+      channel.enabled && channel.sourceModel ? [asTrimmedString(channel.sourceModel)] : []);
     const match = { route, channels: mapped, configuredSourceModels };
     // 旧的来源列表也可能在失效后才进入本次查询，尤其是引用精确路由的群组。
     if (generation === routeCacheGeneration && enabledRoutes === routeCacheSnapshot.routes) {
@@ -1319,12 +646,30 @@ export type RouteDecisionExplanation = RouteDecision & {
   effectiveWeights?: RoutingWeights;
 };
 
+type StableFirstSelection = {
+  rotationKey: string;
+  usedObservation: boolean;
+  selectedSiteId: number;
+  nowMs: number;
+};
+
+type SelectionPlan = RouteDecisionExplanation & { stableSelection?: StableFirstSelection };
+
+// 轮转进度只在本次模拟中使用，不对外返回或写入决策快照。
+function explainPlan({ stableSelection: _selection, ...decision }: SelectionPlan, route?: RouteRow): RouteDecisionExplanation {
+  if (!route) return decision;
+  return {
+    ...decision,
+    preset: parseRouteRoutingConfig(route.routingConfig)?.preset ?? (route.routingStrategy === 'stable_first' ? 'stable' : 'balanced'),
+    effectiveWeights: resolveEffectiveRoutingWeights(route.routingConfig),
+  };
+}
+
 const DEFAULT_DOWNSTREAM_POLICY: DownstreamRoutingPolicy = EMPTY_DOWNSTREAM_ROUTING_POLICY;
 
 type ExplainSelectionOptions = {
   excludeChannelIds?: number[];
   bypassSourceModelCheck?: boolean;
-  useChannelSourceModelForCost?: boolean;
   downstreamPolicy?: DownstreamRoutingPolicy;
 };
 
@@ -1335,7 +680,7 @@ type PricingReferenceRefreshOptions = {
 };
 
 type CandidateSelectionOptions = CandidateEligibilityOptions & {
-  runtimeHealth?: { model: RuntimeModelResolver; nowMs: number };
+  runtimeHealthAtMs?: number;
 };
 
 type CandidateEligibilityOptions = {
@@ -1352,27 +697,14 @@ type CostSignal = {
   source: 'observed' | 'configured' | 'catalog' | 'fallback';
 };
 
-export function matchesModelPattern(model: string, pattern: string): boolean {
-  return matchesTokenRouteModelPattern(model, pattern);
-}
-
-function normalizeRouteDisplayName(displayName: string | null | undefined): string {
-  return (displayName || '').trim();
-}
-
-function isRouteDisplayNameMatch(model: string, displayName: string | null | undefined): boolean {
-  const alias = normalizeRouteDisplayName(displayName);
-  return !!alias && alias === model;
-}
-
 function getExposedModelNameForRoute(route: RouteRow, policy?: DownstreamRoutingPolicy): string {
-  const name = normalizeRouteDisplayName(route.displayName) || route.modelPattern.trim();
+  const name = asTrimmedString(route.displayName) || route.modelPattern.trim();
   // 密钥可能只允许真实模型名，别名不匹配时让列表入口按实际路由继续验权。
   return policy && !isModelAllowedByDownstreamPolicy(name, policy) ? route.modelPattern.trim() : name;
 }
 
 function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayName'>): boolean {
-  const displayName = normalizeRouteDisplayName(route.displayName);
+  const displayName = asTrimmedString(route.displayName);
   const modelPattern = route.modelPattern.trim();
   return !!displayName && displayName !== modelPattern;
 }
@@ -1380,14 +712,14 @@ function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayNam
 function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: ReadonlySet<string>): RouteRow[] {
   const routes = enabled.filter((route) => !route.emptyExact);
   const candidates = requested ? routes.filter((route) => requested.has(route.modelPattern.trim())
-    || requested.has(normalizeRouteDisplayName(route.displayName))) : routes;
+    || requested.has(asTrimmedString(route.displayName))) : routes;
   if (!candidates.length) return [];
   const exactModelNames = new Set(
     routes
       .filter((route) => (
         !isExplicitGroupRoute(route)
         && isExactTokenRouteModelPattern(route.modelPattern)
-        && !!normalizeRouteDisplayName(route.displayName)
+        && !!asTrimmedString(route.displayName)
       ))
       .map((route) => route.modelPattern.trim().toLowerCase())
       .filter(Boolean),
@@ -1395,7 +727,7 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
   const coveringGroups = routes.filter((route) => (
     route.enabled
     && (
-      (isExplicitGroupRoute(route) && normalizeRouteDisplayName(route.displayName).length > 0 && route.sourceRouteIds.length > 0)
+      (isExplicitGroupRoute(route) && asTrimmedString(route.displayName).length > 0 && route.sourceRouteIds.length > 0)
       || (!isExplicitGroupRoute(route) && !isExactTokenRouteModelPattern(route.modelPattern) && hasCustomDisplayName(route))
     )
   ));
@@ -1404,7 +736,7 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
 
   return candidates.filter((route) => {
     if (isExplicitGroupRoute(route)) {
-      return normalizeRouteDisplayName(route.displayName).length > 0;
+      return asTrimmedString(route.displayName).length > 0;
     }
     if (!isExactTokenRouteModelPattern(route.modelPattern)) return true;
     if (hasCustomDisplayName(route)) return true;
@@ -1414,7 +746,7 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
 
     return !coveringGroups.some((groupRoute) => {
       if (groupRoute.id === route.id) return false;
-      const groupDisplayName = normalizeRouteDisplayName(groupRoute.displayName);
+      const groupDisplayName = asTrimmedString(groupRoute.displayName);
       if (
         !groupDisplayName
         || exactModelNames.has(groupDisplayName.toLowerCase())
@@ -1429,40 +761,15 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
       if (isExplicitGroupRoute(groupRoute)) {
         return groupRoute.sourceRouteIds.includes(route.id);
       }
-      return matchesModelPattern(exactModel, groupRoute.modelPattern);
+      return matchesTokenRouteModelPattern(exactModel, groupRoute.modelPattern);
     });
   });
-}
-
-export function normalizeModelAlias(modelName: string): string {
-  const normalized = modelName.trim().toLowerCase();
-  if (!normalized) return '';
-  const slashIndex = normalized.lastIndexOf('/');
-  if (slashIndex >= 0 && slashIndex < normalized.length - 1) {
-    return normalized.slice(slashIndex + 1);
-  }
-  return normalized;
-}
-
-function isModelAliasEquivalent(left: string, right: string): boolean {
-  const a = normalizeModelAlias(left);
-  const b = normalizeModelAlias(right);
-  return !!a && !!b && a === b;
-}
-
-function channelSupportsRequestedModel(channelSourceModel: string | null | undefined, requestedModel: string): boolean {
-  const source = (channelSourceModel || '').trim();
-  if (!source) return true;
-  if (source === requestedModel) return true;
-  if (isModelAliasEquivalent(source, requestedModel)) return true;
-  if (matchesModelPattern(requestedModel, source)) return true;
-  return false;
 }
 
 function matchEnabledRoute(routes: EnabledRoute[], model: string, downstreamPolicy: DownstreamRoutingPolicy) {
   if (!isModelAllowedByDownstreamPolicy(model, downstreamPolicy)) return undefined;
   if (downstreamPolicy.allowedRouteIds.length > 0
-    && !downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern))) {
+    && !downstreamPolicy.supportedModels.some((pattern) => matchesTokenRouteModelPattern(model, pattern))) {
     const allowSet = new Set(downstreamPolicy.allowedRouteIds);
     routes = routes.filter((route) => allowSet.has(route.id));
   }
@@ -1481,7 +788,7 @@ function matchRouteByPriority(routes: EnabledRoute[], model: string) {
       && route.modelPattern.trim() === model
     ))
     || routes.find((route) => !isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
-    || routes.find((route) => !isExplicitGroupRoute(route) && matchesModelPattern(model, route.modelPattern));
+    || routes.find((route) => !isExplicitGroupRoute(route) && matchesTokenRouteModelPattern(model, route.modelPattern));
 }
 
 function isModelAllowedByDownstreamPolicy(requestedModel: string, policy: DownstreamRoutingPolicy): boolean {
@@ -1489,61 +796,10 @@ function isModelAllowedByDownstreamPolicy(requestedModel: string, policy: Downst
   const hasSupportedPatterns = supportedPatterns.length > 0;
   const hasAllowedRoutes = policy.allowedRouteIds.length > 0;
   if (!hasSupportedPatterns && !hasAllowedRoutes) return policy.denyAllWhenEmpty === true ? false : true;
-  const matchedSupportedPattern = supportedPatterns.some((pattern) => matchesModelPattern(requestedModel, pattern));
+  const matchedSupportedPattern = supportedPatterns.some((pattern) => matchesTokenRouteModelPattern(requestedModel, pattern));
   if (matchedSupportedPattern) return true;
   if (hasAllowedRoutes) return true;
   return false;
-}
-
-function parseModelMappingRecord(modelMapping?: string | Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!modelMapping) return null;
-  if (typeof modelMapping === 'object' && !Array.isArray(modelMapping)) {
-    return modelMapping as Record<string, unknown>;
-  }
-  if (typeof modelMapping !== 'string') return null;
-  try {
-    const parsed = JSON.parse(modelMapping);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-export function resolveMappedModel(requestedModel: string, modelMapping?: string | Record<string, unknown> | null): string {
-  const parsed = parseModelMappingRecord(modelMapping);
-  if (!parsed) return requestedModel;
-
-  const entries = Object.entries(parsed)
-    .filter(([, value]) => typeof value === 'string' && value.trim().length > 0) as Array<[string, string]>;
-
-  const exact = entries.find(([pattern]) => pattern === requestedModel);
-  if (exact) return exact[1].trim();
-
-  for (const [pattern, target] of entries) {
-    if (matchesModelPattern(requestedModel, pattern)) {
-      return target.trim();
-    }
-  }
-
-  return requestedModel;
-}
-
-function normalizeChannelSourceModel(channelSourceModel: string | null | undefined): string {
-  return (channelSourceModel || '').trim();
-}
-
-function resolveActualModelForSelectedChannel(
-  requestedModel: string,
-  route: RouteRow,
-  mappedModel: string,
-  channelSourceModel: string | null | undefined,
-): string {
-  const sourceModel = normalizeChannelSourceModel(channelSourceModel);
-  if (isRouteDisplayNameMatch(requestedModel, route.displayName) && sourceModel) {
-    return sourceModel;
-  }
-  return mappedModel;
 }
 
 function resolveRouteStrategy(route: Pick<RouteRow, 'routingStrategy'>): RouteRoutingStrategy {
@@ -1732,7 +988,7 @@ function buildSiteHistoricalHealthMetrics(candidates: RouteChannelCandidate[]): 
 
 function buildStableFirstPoolPlan(
   candidates: RouteChannelCandidate[],
-  modelName: string | ((candidate: RouteChannelCandidate) => string),
+  modelFor: RuntimeModelResolver,
   nowMs = Date.now(),
 ): StableFirstPoolPlan {
   if (candidates.length <= 0) {
@@ -1745,9 +1001,6 @@ function buildStableFirstPoolPlan(
     };
   }
 
-  const resolveModelName = typeof modelName === 'function'
-    ? modelName
-    : (() => modelName);
   const historicalBySiteId = buildSiteHistoricalHealthMetrics(candidates);
   const leaderBySiteId = new Map<number, RouteChannelCandidate>();
   const siteStateById = new Map<number, StableFirstSitePoolState>();
@@ -1761,7 +1014,7 @@ function buildStableFirstPoolPlan(
   }
 
   for (const [siteId, leader] of leaderBySiteId.entries()) {
-    const healthDetails = getSiteRuntimeHealthDetails(siteId, resolveModelName(leader), nowMs);
+    const healthDetails = getSiteRuntimeHealthDetails(siteId, modelFor(leader), nowMs);
     const historical = historicalBySiteId.get(siteId);
     assert(historical);
     const effectiveSuccessRate = resolveStableFirstSuccessRate(healthDetails, historical.successRate);
@@ -1840,29 +1093,26 @@ function shouldUseStableFirstObservationCandidate(
   });
 }
 
-function updateStableFirstObservationProgress(
-  rotationKey: string,
-  input: {
-    usedObservation: boolean;
-    selectedSiteId?: number | null;
-    nowMs?: number;
-  },
-  selectionState = liveStableFirstSelectionState,
+function recordStableFirstSelection(
+  selectionState: StableFirstSelectionState,
+  { rotationKey, usedObservation, selectedSiteId, nowMs }: StableFirstSelection,
 ): void {
   if (!rotationKey) return;
-  const nowMs = input.nowMs ?? Date.now();
+  rememberStableFirstSiteSelectionForKey(
+    usedObservation ? `${rotationKey}:observe` : rotationKey,
+    selectedSiteId,
+    selectionState,
+  );
   const previous = selectionState.progress.get(rotationKey) ?? {
     requestCount: 0,
     lastObservationAtMs: null,
   };
-  if (input.usedObservation) {
+  if (usedObservation) {
     rememberStableFirstObservationProgressForKey(rotationKey, {
       requestCount: 0,
       lastObservationAtMs: nowMs,
     }, selectionState);
-    if (typeof input.selectedSiteId === 'number' && input.selectedSiteId > 0) {
-      rememberStableFirstObservationSiteCooldown(rotationKey, input.selectedSiteId, nowMs, selectionState);
-    }
+    rememberStableFirstObservationSiteCooldown(rotationKey, selectedSiteId, nowMs, selectionState);
     return;
   }
   rememberStableFirstObservationProgressForKey(rotationKey, {
@@ -1873,6 +1123,16 @@ function updateStableFirstObservationProgress(
 
 function isExplicitTokenChannel(candidate: RouteChannelCandidate): boolean {
   return typeof candidate.channel.tokenId === 'number' && candidate.channel.tokenId > 0;
+}
+
+function samplePreviewChannel(pool: RouteDecisionCandidate[], random: number) {
+  const threshold = random * pool.reduce((sum, candidate) => sum + candidate.probability, 0);
+  let cursor = 0;
+  for (const candidate of pool) {
+    cursor += candidate.probability;
+    if (cursor >= threshold) return candidate;
+  }
+  return pool[pool.length - 1];
 }
 
 export class InvalidRoutePreview extends Error {}
@@ -1931,43 +1191,42 @@ export class TokenRouter {
       return { channel: { ...channel }, account: owner.accounts, site: owner.sites, token: token ?? null,
         routeUnit: units.get(unitId) ?? null, routeUnitMembers: (members.get(unitId) ?? []).map((member) => ({ member: member.member, account: member.account, site: member.site, token: null })) };
     }) };
-    // This copy owns round-robin timestamps. No dispatch, cache write, quota, health or ledger mutation.
-    const simulator = new TokenRouter({ selectedSites: new Map(this.stableState.selectedSites), progress: new Map([...this.stableState.progress].map(([key, value]) => [key, { ...value }])), cooldowns: new Map(this.stableState.cooldowns) });
-    const decision = simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
+    // 模拟只在通道和轮转状态的副本上推进，复用每次选路的站点分组。
+    const simulator = new TokenRouter({
+      selectedSites: new Map(this.stableState.selectedSites),
+      progress: new Map(this.stableState.progress),
+      cooldowns: new Map(this.stableState.cooldowns),
+    });
+    const plan = () => simulator.explainSelectionDetails(match, input.model, { downstreamPolicy });
+    const first = plan();
     const counts: Record<string, number> = {};
-    const randomState = { value: (input.seed ?? 1) >>> 0 };
-    const random = () => { randomState.value = (1664525 * randomState.value + 1013904223) >>> 0; return randomState.value / 4294967296; };
+    let randomState = (input.seed ?? 1) >>> 0;
+    function random() {
+      randomState = (1664525 * randomState + 1013904223) >>> 0;
+      return randomState / 4294967296;
+    }
     for (let iteration = 0; iteration < input.iterations; iteration += 1) {
-      const current = route.routingStrategy === 'weighted' ? decision : simulator.explainSelectionFromMatch(match, input.model, { downstreamPolicy });
+      const current = iteration === 0 || route.routingStrategy === 'weighted' ? first : plan();
       const pool = current.candidates.filter((candidate) => candidate.probability > 0);
       if (!pool.length) break;
-      const total = pool.reduce((sum, candidate) => sum + candidate.probability, 0);
-      const threshold = random() * total;
-      const cursor = { value: 0 };
-      const chosen = route.routingStrategy === 'stable_first' ? pool.find((candidate) => candidate.channelId === current.selectedChannelId) : pool.find((candidate) => { cursor.value += candidate.probability; return cursor.value >= threshold; }) ?? pool[pool.length - 1];
+      const chosen = current.stableSelection
+        ? pool.find((candidate) => candidate.channelId === current.selectedChannelId)
+        : samplePreviewChannel(pool, random());
       if (!chosen) break;
       const key = String(channelIds[chosen.channelId] ?? chosen.channelId);
       counts[key] = (counts[key] ?? 0) + 1;
-      if (route.routingStrategy === 'stable_first') {
-        const nowMs = Date.now(); const rotationKey = simulator.buildStableFirstRotationKey(route.id, input.model);
-        const mappedModel = resolveMappedModel(input.model, route.modelMapping);
-        const eligible = match.channels.filter((candidate) => current.candidates.some((row) =>
-          row.channelId === candidate.channel.id && row.eligible && !row.avoidedByRecentFailure && !row.protocolDisposition,
-        ));
-        const plan = buildStableFirstPoolPlan(eligible, mappedModel, nowMs);
-        const selected = match.channels.find((candidate) => candidate.channel.id === chosen.channelId);
-        if (selected) {
-          const usedObservation = plan.observationSiteIds.has(selected.site.id);
-          rememberStableFirstSiteSelectionForKey(usedObservation ? `${rotationKey}:observe` : rotationKey, selected.site.id, simulator.stableState);
-          updateStableFirstObservationProgress(rotationKey, { usedObservation, selectedSiteId: selected.site.id, nowMs }, simulator.stableState);
-        }
+      if (current.stableSelection) {
+        recordStableFirstSelection(simulator.stableState, current.stableSelection);
       }
       if (route.routingStrategy === 'round_robin') {
         const channel = match.channels.find((candidate) => candidate.channel.id === chosen.channelId)?.channel;
         if (channel) channel.lastSelectedAt = new Date(Date.now() + iteration + 1).toISOString();
       }
     }
-    return { snapshotAt: new Date().toISOString(), iterations: input.iterations, counts, decision, channelIds };
+    return {
+      snapshotAt: new Date().toISOString(), iterations: input.iterations, counts, channelIds,
+      decision: explainPlan(first, route),
+    };
   }
 
   /**
@@ -2091,12 +1350,11 @@ export class TokenRouter {
     const counts = Object.fromEntries(conversationProtocols.map((protocol) =>
       [protocol, { supported: 0, unknown: 0, unsupported: 0 }])) as ModelProtocolCounts;
     if (!match) return counts;
-    const mapped = resolveMappedModel(requestedModel, match.route.modelMapping);
-    const bypassSourceModelCheck = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
+    const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const seen = new Set<number>();
     for (const candidate of match.channels) {
       if (seen.has(candidate.channel.id)) continue;
-      const actualModel = resolveActualModelForSelectedChannel(requestedModel, match.route, mapped, candidate.channel.sourceModel);
+      const actualModel = modelFor(candidate);
       const options = { requestedModel, actualModel, bypassSourceModelCheck, downstreamPolicy, nowIso };
       if (this.getCandidateEligibilityReasons(candidate, options).length) continue;
       seen.add(candidate.channel.id);
@@ -2138,7 +1396,6 @@ export class TokenRouter {
     const fallbackRequestedModel = match?.route.modelPattern || `route:${routeId}`;
     return this.explainSelectionFromMatch(match, fallbackRequestedModel, {
       bypassSourceModelCheck: true,
-      useChannelSourceModelForCost: true,
       downstreamPolicy,
     });
   }
@@ -2152,7 +1409,7 @@ export class TokenRouter {
     return Object.fromEntries(routeIds.map((routeId) => {
       const match = matches.get(routeId) ?? null;
       return [String(routeId), this.explainSelectionFromMatch(match, match?.route.modelPattern || `route:${routeId}`, {
-        bypassSourceModelCheck: true, useChannelSourceModelForCost: true, downstreamPolicy,
+        bypassSourceModelCheck: true, downstreamPolicy,
       })];
     }));
   }
@@ -2190,16 +1447,14 @@ export class TokenRouter {
   }
 
   private explainSelectionFromMatch(match: RouteMatch | null, requestedModel: string, options: ExplainSelectionOptions = {}): RouteDecisionExplanation {
-    const decision = this.explainSelectionDetails(match, requestedModel, options);
-    if (!match) return decision;
-    return { ...decision, preset: parseRouteRoutingConfig(match.route.routingConfig)?.preset ?? (match.route.routingStrategy === 'stable_first' ? 'stable' : 'balanced'), effectiveWeights: resolveEffectiveRoutingWeights(match.route.routingConfig) };
+    return explainPlan(this.explainSelectionDetails(match, requestedModel, options), match?.route);
   }
 
   private explainSelectionDetails(
     match: RouteMatch | null,
     requestedModel: string,
     options: ExplainSelectionOptions = {},
-  ): RouteDecisionExplanation {
+  ): SelectionPlan {
     const excludeChannelIds = options.excludeChannelIds ?? [];
     const downstreamPolicy = options.downstreamPolicy ?? DEFAULT_DOWNSTREAM_POLICY;
 
@@ -2220,14 +1475,9 @@ export class TokenRouter {
       };
     }
 
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const bypassSourceModelCheck = (options.bypassSourceModelCheck ?? false) || requestedByDisplayName;
-    const useChannelSourceModelForCost = (options.useChannelSourceModelForCost ?? false) || requestedByDisplayName;
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
+    const { requestedByDisplayName, mappedModel, modelFor } = resolveRouteModel(requestedModel, match.route);
+    const bypassSourceModelCheck = options.bypassSourceModelCheck || requestedByDisplayName;
     const routeStrategy = resolveRouteStrategy(match.route);
-    const runtimeModelResolver = requestedByDisplayName
-      ? ((candidate: RouteChannelCandidate) => normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
-      : mappedModel;
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -2238,7 +1488,7 @@ export class TokenRouter {
         : (routeStrategy === 'stable_first' ? '路由策略：稳定优先' : '路由策略：按权重随机'),
     ];
     if (requestedByDisplayName) {
-      summary.push(`按显示名命中：${normalizeRouteDisplayName(match.route.displayName)}`);
+      summary.push(`按显示名命中：${asTrimmedString(match.route.displayName)}`);
       summary.push('显示名仅用于聚合展示，实际转发模型按选中通道来源模型决定');
     }
     const eligibleRows: RouteChannelCandidate[] = [];
@@ -2263,9 +1513,10 @@ export class TokenRouter {
     };
 
     for (const row of match.channels) {
+      const actualModel = modelFor(row);
       const reasonParts = this.getCandidateEligibilityReasons(row, {
         requestedModel,
-        actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, row.channel.sourceModel),
+        actualModel,
         bypassSourceModelCheck,
         excludeChannelIds,
         nowIso,
@@ -2282,12 +1533,7 @@ export class TokenRouter {
         username: row.account.username || `account-${row.account.id}`,
         siteName: row.site.name || 'unknown',
         tokenName: row.token?.name || 'default',
-        sourceModel: resolveActualModelForSelectedChannel(
-          requestedModel,
-          match.route,
-          mappedModel,
-          row.channel.sourceModel,
-        ),
+        sourceModel: actualModel,
         priority: row.channel.priority ?? 0,
         weight: row.channel.weight ?? 10,
         eligible,
@@ -2304,9 +1550,9 @@ export class TokenRouter {
       }
     }
 
-    const available = this.selectProtocolTier(eligibleRows, match, mappedModel, {
+    const available = this.selectProtocolTier(eligibleRows, modelFor, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-      runtimeHealth: { model: runtimeModelResolver, nowMs },
+      runtimeHealthAtMs: nowMs,
     }, { candidateMap, summary });
     if (available.length === 0) {
       summary.push(downstreamPolicy.protocolRouting?.mode === 'strict'
@@ -2325,7 +1571,7 @@ export class TokenRouter {
 
     if (routeStrategy === 'round_robin') {
       const rawOrdered = this.getRoundRobinCandidates(available);
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawOrdered, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawOrdered, modelFor, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
           const target = getDecisionCandidate(item.candidate.channel.id);
@@ -2362,12 +1608,7 @@ export class TokenRouter {
 
       const selectedChannel = getSelectedDecision(selected);
       const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-      const actualModel = resolveActualModelForSelectedChannel(
-        requestedModel,
-        match.route,
-        mappedModel,
-        selected.channel.sourceModel,
-      );
+      const actualModel = modelFor(selected);
       summary.push(`全局轮询：可用 ${ordered.length}，忽略优先级`);
       summary.push(`最终选择：${selectedLabel}`);
       if (actualModel !== mappedModel) {
@@ -2389,7 +1630,7 @@ export class TokenRouter {
     }
 
     if (routeStrategy === 'stable_first') {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, modelFor, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
           const target = getDecisionCandidate(item.candidate.channel.id);
@@ -2410,7 +1651,7 @@ export class TokenRouter {
       const rotationKey = this.buildStableFirstRotationKey(match.route.id, requestedModel);
       const poolPlan = buildStableFirstPoolPlan(
         filteredCandidates,
-        useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+        modelFor,
         nowMs,
       );
       const observationDueNow = poolPlan.observationCandidates.length > 0
@@ -2430,7 +1671,7 @@ export class TokenRouter {
         && !observationDueNow;
       const primaryWeighted = this.calculateWeightedSelection(
         poolPlan.primaryCandidates,
-        useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         'stable_first',
@@ -2439,7 +1680,7 @@ export class TokenRouter {
       const observationWeighted = poolPlan.observationCandidates.length > 0
         ? this.calculateWeightedSelection(
           poolPlan.observationCandidates,
-          useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+          modelFor,
           downstreamPolicy,
           nowMs,
           'stable_first',
@@ -2524,12 +1765,7 @@ export class TokenRouter {
 
       const selectedChannel = getSelectedDecision(weighted.selected);
       const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-      const actualModel = resolveActualModelForSelectedChannel(
-        requestedModel,
-        match.route,
-        mappedModel,
-        weighted.selected.channel.sourceModel,
-      );
+      const actualModel = modelFor(weighted.selected);
       summary.push(`最终选择：${selectedLabel}（P${weighted.selected.channel.priority ?? 0}）`);
       if (actualModel !== mappedModel) {
         summary.push(`实际转发模型：${actualModel}`);
@@ -2541,6 +1777,10 @@ export class TokenRouter {
         matched: true,
         routeId: match.route.id,
         modelPattern: match.route.modelPattern,
+        stableSelection: {
+          rotationKey, selectedSiteId: weighted.selected.site.id, nowMs,
+          usedObservation: poolPlan.observationSiteIds.has(weighted.selected.site.id),
+        },
         selectedChannelId: weighted.selected.channel.id,
         selectedAccountId: selectedChannel.accountId,
         selectedLabel,
@@ -2563,7 +1803,7 @@ export class TokenRouter {
 
     for (const [priority, rawLayer] of sortedLayers) {
 
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, modelFor, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
           const target = getDecisionCandidate(item.candidate.channel.id);
@@ -2583,7 +1823,7 @@ export class TokenRouter {
 
       const weighted = this.calculateWeightedSelection(
         filteredLayer,
-        useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         'weighted',
@@ -2627,12 +1867,7 @@ export class TokenRouter {
 
     const selectedChannel = getSelectedDecision(selected);
     const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-    const actualModel = resolveActualModelForSelectedChannel(
-      requestedModel,
-      match.route,
-      mappedModel,
-      selected.channel.sourceModel,
-    );
+    const actualModel = modelFor(selected);
     summary.push(`最终选择：${selectedLabel}（P${selectedPriority}）`);
     if (actualModel !== mappedModel) {
       summary.push(`实际转发模型：${actualModel}`);
@@ -2659,15 +1894,12 @@ export class TokenRouter {
   ): Promise<void> {
     if (!match) return;
 
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const useChannelSourceModelForCost = (options.useChannelSourceModelForCost ?? false) || requestedByDisplayName;
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
+    const models = resolveRouteModel(requestedModel, match.route);
+    const modelFor = options.useChannelSourceModelForCost ? models.sourceOrMappedModelFor : models.modelFor;
     const refreshedKeys = options.refreshedKeys ?? new Set<string>();
 
     await Promise.allSettled(match.channels.map(async (candidate) => {
-      const modelName = useChannelSourceModelForCost
-        ? (normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
-        : mappedModel;
+      const modelName = modelFor(candidate);
       if (!modelName) return;
 
       let { site, account } = candidate;
@@ -2945,10 +2177,7 @@ export class TokenRouter {
       cooldownUntil: null,
     }).where(inArray(schema.routeChannels.id, normalizedChannelIds)).run();
 
-    if (clearRuntimeHealthStatesForChannels(runtimeHealthRows)) {
-      siteRuntimeHealthPersistPending = true;
-      await flushSiteRuntimeHealthPersistence();
-    }
+    await clearRuntimeHealthStatesForChannels(runtimeHealthRows);
 
     invalidateTokenRouterCache();
     return Number(result?.changes || normalizedChannelIds.length);
@@ -3111,7 +2340,7 @@ export class TokenRouter {
     )).all();
     const enabled = new Set(routes.filter((route) => !isExplicitGroupRoute(route)).map((route) => route.id));
     for (const source of sources) {
-      if (enabled.has(source.routeId)) names.add(normalizeChannelSourceModel(source.sourceModel));
+      if (enabled.has(source.routeId)) names.add(asTrimmedString(source.sourceModel));
     }
     return names;
   }
@@ -3138,8 +2367,9 @@ export class TokenRouter {
       const route = matchEnabledRoute(routes, model, policy);
       const match = route && matches.get(route.id);
       if (!match) continue;
-      const available = this.getAvailableCandidates(match, resolveMappedModel(model, match.route.modelMapping), {
-        requestedModel: model, bypassSourceModelCheck: isRouteDisplayNameMatch(model, match.route.displayName),
+      const { modelFor, requestedByDisplayName } = resolveRouteModel(model, match.route);
+      const available = this.getAvailableCandidates(match, modelFor, {
+        requestedModel: model, bypassSourceModelCheck: requestedByDisplayName,
         downstreamPolicy: policy,
       });
       if (available.length) names.add(model);
@@ -3149,20 +2379,19 @@ export class TokenRouter {
 
   // --- Private methods ---
 
-  private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateSelectionOptions) {
+  private getAvailableCandidates(match: RouteMatch, modelFor: RuntimeModelResolver, options: CandidateSelectionOptions) {
     const { requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy } = options;
     const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(candidate, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-      actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, candidate.channel.sourceModel),
+      actualModel: modelFor(candidate),
     }).length === 0);
-    return this.selectProtocolTier(eligible, match, mappedModel, options);
+    return this.selectProtocolTier(eligible, modelFor, options);
   }
 
   /** 每次换通道先排除已尝试项，再把最高可用档交给原来的路由策略。不要修改共享的路由快照。 */
   private selectProtocolTier(
     eligible: RouteChannelCandidate[],
-    match: RouteMatch,
-    mappedModel: string,
+    modelFor: RuntimeModelResolver,
     options: CandidateSelectionOptions,
     explanations?: { candidateMap: Map<number, RouteDecisionCandidate>; summary: string[] },
   ): RouteChannelCandidate[] {
@@ -3172,7 +2401,7 @@ export class TokenRouter {
     const evaluated: RouteChannelCandidate[] = [];
     for (const candidate of eligible) {
       const { channel } = candidate;
-      const actualModel = resolveActualModelForSelectedChannel(options.requestedModel, match.route, mappedModel, channel.sourceModel);
+      const actualModel = modelFor(candidate);
       const pooled = isOauthRouteUnitCandidate(candidate);
       const members = pooled ? this.getEligibleRouteUnitMembers(candidate, { ...options, actualModel }) : [];
       const dispatchable = options.excludeChannelIds?.includes(channel.id)
@@ -3192,8 +2421,8 @@ export class TokenRouter {
     }
     // 只在新选路和解释时跨档避让熔断。复用会话仍按原协议档判断，避免无故换上游。
     // 先在所有可派发通道中避让，全部熔断时由原筛选器保留所有档。
-    const { candidates, avoided } = mode === 'prefer' && options.runtimeHealth
-      ? filterSiteRuntimeBrokenCandidatesByModel(evaluated, options.runtimeHealth.model, options.runtimeHealth.nowMs)
+    const { candidates, avoided } = mode === 'prefer' && options.runtimeHealthAtMs !== undefined
+      ? filterSiteRuntimeBrokenCandidatesByModel(evaluated, modelFor, options.runtimeHealthAtMs)
       : { candidates: evaluated, avoided: [] };
     const best = mode === 'strict' || candidates.some((row) => row.protocolSupport === 'supported') ? 'supported'
       : candidates.some((row) => row.protocolSupport === 'unknown') ? 'unknown' : 'unsupported';
@@ -3234,50 +2463,34 @@ export class TokenRouter {
     excludeChannelIds: number[] = [],
     recordSelection = true,
   ): Promise<SelectedChannel | null> {
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const bypassSourceModelCheck = requestedByDisplayName;
+    const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const routeStrategy = resolveRouteStrategy(match.route);
-    const runtimeModelResolver = requestedByDisplayName
-      ? ((candidate: RouteChannelCandidate) => normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
-      : mappedModel;
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = this.getAvailableCandidates(match, mappedModel, {
+    const available = this.getAvailableCandidates(match, modelFor, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-      runtimeHealth: { model: runtimeModelResolver, nowMs },
+      runtimeHealthAtMs: nowMs,
     });
 
     if (available.length === 0) return null;
 
+    const dispatch = { requestedModel, modelFor, downstreamPolicy, recordSelection, nowIso, nowMs, excludeChannelIds };
+
     if (routeStrategy === 'round_robin') {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, modelFor, nowMs);
       const selected = this.selectRoundRobinCandidate(breakerFiltered.candidates);
       if (!selected) return null;
-      return await this.finalizeSelectedCandidateForDispatch(
-        selected,
-        match,
-        requestedModel,
-        mappedModel,
-        downstreamPolicy,
-        recordSelection,
-        nowIso,
-        nowMs,
-        undefined,
-        undefined,
-        false,
-        excludeChannelIds,
-      );
+      return this.finalizeSelectedCandidateForDispatch(selected, dispatch);
     }
 
     if (routeStrategy === 'stable_first') {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, modelFor, nowMs);
       const candidates = filterRecentlyFailedCandidates(breakerFiltered.candidates, nowMs);
       const rotationKey = this.buildStableFirstRotationKey(match.route.id, requestedModel);
       const poolPlan = buildStableFirstPoolPlan(
         candidates,
-        requestedByDisplayName ? runtimeModelResolver : mappedModel,
+        modelFor,
         nowMs,
       );
       const shouldUseObservation = (
@@ -3295,26 +2508,17 @@ export class TokenRouter {
         : (poolPlan.primaryCandidates.length > 0 ? poolPlan.primaryCandidates : poolPlan.observationCandidates);
       const selected = this.stableFirstSelect(
         selectionPool,
-        requestedByDisplayName ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         shouldUseObservation ? `${rotationKey}:observe` : rotationKey,
       );
       if (!selected) return null;
-      return await this.finalizeSelectedCandidateForDispatch(
-        selected,
-        match,
-        requestedModel,
-        mappedModel,
-        downstreamPolicy,
-        recordSelection,
-        nowIso,
-        nowMs,
-        rotationKey,
-        `${rotationKey}:observe`,
-        shouldUseObservation,
-        excludeChannelIds,
-      );
+      return this.finalizeSelectedCandidateForDispatch(selected, {
+        ...dispatch,
+        stableFirstRotationKey: rotationKey,
+        usedObservation: shouldUseObservation,
+      });
     }
 
     const layers = new Map<number, typeof available>();
@@ -3327,30 +2531,17 @@ export class TokenRouter {
 
     const sortedLayers = [...layers].sort(([a], [b]) => a - b);
     for (const [, rawLayer] of sortedLayers) {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, modelFor, nowMs);
       const candidates = filterRecentlyFailedCandidates(breakerFiltered.candidates, nowMs);
       const selected = this.weightedRandomSelect(
         candidates,
-        requestedByDisplayName ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         match.route.routingConfig,
       );
       if (!selected) continue;
-      const resolved = await this.finalizeSelectedCandidateForDispatch(
-        selected,
-        match,
-        requestedModel,
-        mappedModel,
-        downstreamPolicy,
-        recordSelection,
-        nowIso,
-        nowMs,
-        undefined,
-        undefined,
-        false,
-        excludeChannelIds,
-      );
+      const resolved = await this.finalizeSelectedCandidateForDispatch(selected, dispatch);
       if (resolved) return resolved;
     }
 
@@ -3381,24 +2572,19 @@ export class TokenRouter {
       }
       candidates = { ...match, channels: [pinned] };
     }
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const bypassSourceModelCheck = requestedByDisplayName;
+    const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const routeStrategy = resolveRouteStrategy(match.route);
-    const runtimeModelResolver = requestedByDisplayName
-      ? ((candidate: RouteChannelCandidate) => normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
-      : mappedModel;
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = this.getAvailableCandidates(candidates, mappedModel, {
+    const available = this.getAvailableCandidates(candidates, modelFor, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
     });
 
     const preferred = available.find((candidate) => candidate.channel.id === preferredChannelId);
     if (!preferred) return null;
 
-    const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel([preferred], runtimeModelResolver, nowMs);
+    const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel([preferred], modelFor, nowMs);
     if (breakerFiltered.candidates.length <= 0) return null;
 
     const selected = breakerFiltered.candidates.find((candidate) => candidate.channel.id === preferredChannelId);
@@ -3407,20 +2593,13 @@ export class TokenRouter {
       return null;
     }
     const recordSelection = !preview && pinnedAccountId === undefined;
-    return await this.finalizeSelectedCandidateForDispatch(
-      selected,
-      match,
-      requestedModel,
-      mappedModel,
-      downstreamPolicy,
-      recordSelection && (routeStrategy === 'round_robin' || routeStrategy === 'stable_first'),
-      nowIso,
-      nowMs,
-      routeStrategy === 'stable_first' ? this.buildStableFirstRotationKey(match.route.id, requestedModel) : undefined,
-      routeStrategy === 'stable_first' ? `${this.buildStableFirstRotationKey(match.route.id, requestedModel)}:observe` : undefined,
-      false,
-      excludeChannelIds,
-    );
+    return this.finalizeSelectedCandidateForDispatch(selected, {
+      requestedModel, modelFor, downstreamPolicy, nowIso, nowMs, excludeChannelIds,
+      recordSelection: recordSelection && (routeStrategy === 'round_robin' || routeStrategy === 'stable_first'),
+      stableFirstRotationKey: routeStrategy === 'stable_first'
+        ? this.buildStableFirstRotationKey(match.route.id, requestedModel)
+        : undefined,
+    });
   }
 
   private async findRoute(model: string, downstreamPolicy: DownstreamRoutingPolicy, reloadChannels = false): Promise<RouteMatch | null> {
@@ -3779,7 +2958,7 @@ export class TokenRouter {
 
   private buildStableFirstRotationKey(routeId: number, requestedModel: string): string {
     const normalizedModel = normalizeModelAlias(requestedModel)
-      || normalizeRouteDisplayName(requestedModel).toLowerCase()
+      || asTrimmedString(requestedModel).toLowerCase()
       || String(routeId);
     return `${routeId}:${normalizedModel}`;
   }
@@ -3820,18 +2999,20 @@ export class TokenRouter {
 
   private async finalizeSelectedCandidateForDispatch(
     selected: RouteChannelCandidate,
-    match: RouteMatch,
-    requestedModel: string,
-    mappedModel: string,
-    downstreamPolicy: DownstreamRoutingPolicy,
-    recordSelection: boolean,
-    nowIso: string,
-    nowMs: number,
-    stableFirstRotationKey?: string,
-    stableFirstObservationKey?: string,
-    usedObservation = false,
-    excludeChannelIds: number[] = [],
+    options: {
+      requestedModel: string;
+      modelFor: RuntimeModelResolver;
+      downstreamPolicy: DownstreamRoutingPolicy;
+      recordSelection: boolean;
+      nowIso: string;
+      nowMs: number;
+      excludeChannelIds: number[];
+      stableFirstRotationKey?: string;
+      usedObservation?: boolean;
+    },
   ): Promise<SelectedChannel | null> {
+    const { requestedModel, modelFor, downstreamPolicy, nowIso, nowMs, excludeChannelIds } = options;
+    const { recordSelection, stableFirstRotationKey, usedObservation = false } = options;
     let dispatchCandidate = selected;
     let resolvedRouteUnitMemberTokenValue: string | null = null;
     if (isOauthRouteUnitCandidate(selected)) {
@@ -3848,7 +3029,7 @@ export class TokenRouter {
       dispatchCandidate = this.buildRouteUnitMemberDispatchCandidate(selected, member);
     }
 
-    const actualModel = resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, selected.channel.sourceModel);
+    const actualModel = modelFor(selected);
     const lifecycle = getCurrentRequestLifecycle();
     const identity = lifecycle ? requestIdentityRevisions.get(lifecycle) ?? { accounts: new Map<number, number>(), tokens: new Map<number, number>() } : null;
     const pinnedAccount = identity?.accounts.get(dispatchCandidate.account.id);
@@ -3873,17 +3054,10 @@ export class TokenRouter {
 
     if (recordSelection) {
       if (selected.routeUnit) await this.recordRouteUnitMemberSelection(selected.routeUnit.id, dispatchCandidate.account.id);
-      if (stableFirstRotationKey && stableFirstObservationKey) {
-        rememberStableFirstSiteSelectionForKey(
-          usedObservation ? stableFirstObservationKey : stableFirstRotationKey,
-          dispatchCandidate.site.id,
-          this.stableState,
-        );
-        updateStableFirstObservationProgress(stableFirstRotationKey, {
-          usedObservation,
-          selectedSiteId: dispatchCandidate.site.id,
-          nowMs,
-        }, this.stableState);
+      if (stableFirstRotationKey) {
+        recordStableFirstSelection(this.stableState, {
+          rotationKey: stableFirstRotationKey, usedObservation, selectedSiteId: dispatchCandidate.site.id, nowMs,
+        });
       }
       await this.recordChannelSelection(selected.channel.id);
     }
@@ -3900,24 +3074,24 @@ export class TokenRouter {
 
   private weightedRandomSelect(
     candidates: RouteChannelCandidate[],
-    modelName: string | ((candidate: RouteChannelCandidate) => string),
+    modelFor: RuntimeModelResolver,
     downstreamPolicy: DownstreamRoutingPolicy,
     nowMs = Date.now(),
     routingConfig?: string | null,
   ) {
-    return this.calculateWeightedSelection(candidates, modelName, downstreamPolicy, nowMs, 'weighted', undefined, routingConfig).selected;
+    return this.calculateWeightedSelection(candidates, modelFor, downstreamPolicy, nowMs, 'weighted', undefined, routingConfig).selected;
   }
 
   private stableFirstSelect(
     candidates: RouteChannelCandidate[],
-    modelName: string | ((candidate: RouteChannelCandidate) => string),
+    modelFor: RuntimeModelResolver,
     downstreamPolicy: DownstreamRoutingPolicy,
     nowMs = Date.now(),
     stableFirstRotationKey?: string,
   ) {
     return this.calculateWeightedSelection(
       candidates,
-      modelName,
+      modelFor,
       downstreamPolicy,
       nowMs,
       'stable_first',
@@ -3927,7 +3101,7 @@ export class TokenRouter {
 
   private calculateWeightedSelection(
     candidates: RouteChannelCandidate[],
-    modelName: string | ((candidate: RouteChannelCandidate) => string),
+    modelFor: RuntimeModelResolver,
     downstreamPolicy: DownstreamRoutingPolicy,
     nowMs = Date.now(),
     selectionMode: WeightedSelectionMode = 'weighted',
@@ -3943,12 +3117,9 @@ export class TokenRouter {
     }
 
     const { baseWeightFactor, valueScoreFactor, costWeight, balanceWeight, usageWeight } = resolveEffectiveRoutingWeights(routingConfig);
-    const resolveModelName = typeof modelName === 'function'
-      ? modelName
-      : (() => modelName);
-    const effectiveCosts = candidates.map((candidate) => resolveEffectiveUnitCost(candidate, resolveModelName(candidate)));
+    const effectiveCosts = candidates.map((candidate) => resolveEffectiveUnitCost(candidate, modelFor(candidate)));
     const runtimeHealthDetails = candidates.map((candidate) => (
-      getSiteRuntimeHealthDetails(candidate.site.id, resolveModelName(candidate), nowMs)
+      getSiteRuntimeHealthDetails(candidate.site.id, modelFor(candidate), nowMs)
     ));
     const channelLoadSnapshots = candidates.map((candidate) => (
       proxyChannelCoordinator.getChannelLoadSnapshot({
@@ -4189,7 +3360,6 @@ export class TokenRouter {
 export const tokenRouter = new TokenRouter();
 
 export const __tokenRouterTestUtils = {
-  resolveMappedModel,
   getStableFirstRotationCacheSize: () => stableFirstLastSelectedSiteByKey.size,
   rememberStableFirstSiteSelectionForKey,
 };

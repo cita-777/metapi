@@ -17,7 +17,7 @@ export function parseRouteDecisionSnapshot(value: unknown): unknown | null {
   }
 }
 
-export async function saveRouteDecisionSnapshot(routeId: number, snapshot: unknown): Promise<void> {
+async function saveRouteDecisionSnapshot(routeId: number, snapshot: unknown): Promise<void> {
   const refreshedAt = formatUtcSqlDateTime(new Date());
   await db.update(schema.tokenRoutes)
     .set({

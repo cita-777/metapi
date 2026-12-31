@@ -1,7 +1,7 @@
 import { eq, inArray } from 'drizzle-orm';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { decisionSchema, type ManagedRouteChannel } from '../../shared/routingManagement.js';
-import { isExactTokenRouteModelPattern, isTokenRouteRegexPattern, parseTokenRouteRegexPattern } from '../../shared/tokenRoutePatterns.js';
+import { isExactTokenRouteModelPattern, isTokenRouteRegexPattern, matchesTokenRouteModelPattern, parseTokenRouteRegexPattern } from '../../shared/tokenRoutePatterns.js';
 import { db, schema } from '../db/index.js';
 import { getKnownModelsMarketplace } from './knownModelsMarketplaceService.js';
 import {
@@ -11,7 +11,6 @@ import {
 import { parseRouteDecisionSnapshot } from './routeDecisionSnapshotStore.js';
 import { getRouteWithSources, isExplicitGroupRoute, listRoutesWithSources, type RouteWithSources } from './routeGroupSources.js';
 import { normalizeRouteRoutingStrategy } from './routeRoutingStrategy.js';
-import { matchesModelPattern } from './tokenRouter.js';
 
 async function fetchChannelsForRouteRows(
   routes: RouteWithSources[],
@@ -191,5 +190,5 @@ export async function matchRouteModels(pattern: string) {
     return { matches: [], error: '无效或不支持的正则表达式' };
   }
   const models = await getKnownModelsMarketplace(false);
-  return { matches: models.filter(model => matchesModelPattern(model.name, pattern)).map(model => model.name) };
+  return { matches: models.filter(model => matchesTokenRouteModelPattern(model.name, pattern)).map(model => model.name) };
 }

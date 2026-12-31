@@ -31,7 +31,7 @@ const measures = [
   'latencySamples',
 ] as const;
 
-export function aggregateInsightDays(logs: InsightLog[]): Delta[] {
+function aggregateInsightDays(logs: InsightLog[]): Delta[] {
   const groups = new Map<string, Delta>();
   for (const log of logs) {
     const localDay = toLocalDayKeyFromStoredUtc(log.createdAt);

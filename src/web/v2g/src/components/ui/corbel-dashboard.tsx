@@ -30,9 +30,6 @@ export type CorbelTheme = "light" | "dark";
 
 /** 动效曲线：迅速到达、从容落位，无过冲回弹 */
 export const CORBEL_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
-export const CORBEL_IN_OUT: [number, number, number, number] = [
-  0.65, 0, 0.35, 1,
-];
 export const CORBEL_CALM: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 /** Corbel 容器：统一包裹 reduced-motion 策略与令牌作用域 */

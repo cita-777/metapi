@@ -5,7 +5,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { maskSecret } from '../shared/values.js';
 import { AdminOperationError, guardAdminOperation, parseAdminInput, recordSettingsEvent } from './adminOperationGuard.js';
-import { serializeRuntimeSettingsWrite } from './runtimeSettingsService.js';
+import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 
 let session = new AbortController();
 

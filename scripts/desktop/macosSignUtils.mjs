@@ -7,7 +7,7 @@ export function getMacAppPath(context) {
   return `${context.appOutDir}/${context.packager.appInfo.productFilename}.app`;
 }
 
-export async function inspectSignature(appPath) {
+async function inspectSignature(appPath) {
   try {
     const { stdout, stderr } = await execFileAsync('codesign', ['-dv', '--verbose=4', appPath]);
     const output = `${stdout}\n${stderr}`;
@@ -25,7 +25,7 @@ export async function inspectSignature(appPath) {
   }
 }
 
-export async function adHocSign(appPath) {
+async function adHocSign(appPath) {
   await execFileAsync('codesign', ['--force', '--deep', '--sign', '-', appPath]);
 }
 

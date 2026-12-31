@@ -1,6 +1,6 @@
 import { type NormalizedStreamEvent } from '../../shared/normalized.js';
 
-export type AnthropicAggregatedContentBlock =
+type AnthropicAggregatedContentBlock =
   | {
     type: 'text';
     text: string;
@@ -21,7 +21,7 @@ export type AnthropicAggregatedContentBlock =
     inputJson: string;
   };
 
-export type AnthropicStreamExtension = {
+type AnthropicStreamExtension = {
   signatureDelta?: string;
   redactedThinkingData?: string;
   startBlock?: {
@@ -35,7 +35,7 @@ export type AnthropicExtendedStreamEvent = NormalizedStreamEvent & {
   anthropic?: AnthropicStreamExtension;
 };
 
-export type AnthropicBlockLifecycleEntry = {
+type AnthropicBlockLifecycleEntry = {
   kind: 'thinking' | 'redacted_thinking';
   phase: 'start' | 'stop';
   index?: number;

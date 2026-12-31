@@ -143,7 +143,7 @@ export default function RoutesPage() {
     view: `${filters.place} ${modelParam ?? ''}`,
     inspected: createFlag ? 'create' : editId,
   });
-  const { resource, routes, accounts, connById, readConnById, modelById, routeSwitches, defaults } = resources;
+  const { resource, routes, accounts, connById, readConnById, modelIds, routeSwitches, defaults } = resources;
   const { missingTokens, endpointsByModel } = useRouteHints(Boolean(resource.data));
   const action = useResourceAction({ floating: true });
   const [batchStop, setBatchStop] = useState<AbortController>();
@@ -181,7 +181,7 @@ export default function RoutesPage() {
         return {
           id: route.id,
           route,
-          name: route.name || modelById.get(route.modelId)?.name || route.modelId,
+          name: route.name || route.modelId,
           sites: [...new Set(connections.map((connection) => connection.site))],
           connections: connections.map((connection) => channelName(route, connection)),
           endpoints: [...new Set(route.matchedModelIds.flatMap((id) => endpointsByModel.get(id) ?? []))],
@@ -191,7 +191,7 @@ export default function RoutesPage() {
           was: before === route ? standingOf(route, readConnById) : standingOf(before),
         };
       }),
-    [routes, placed, connById, readConnById, modelById, endpointsByModel],
+    [routes, placed, connById, readConnById, endpointsByModel],
   );
   // 灯阵按品牌排列，同一品牌的模型挨在一起。
   const panelRows = useMemo(
@@ -332,7 +332,7 @@ export default function RoutesPage() {
 
   const menuOf = ({ id, route, name, cooling }: RouteRow): (RowAction | false)[] => [
     { label: '编辑', icon: <Pencil />, onSelect: () => openEditor(id) },
-    modelById.has(route.modelId) && {
+    modelIds.has(route.modelId) && {
       label: '查看模型',
       icon: <Eye />,
       to: `/models?inspect=${encodeURIComponent(route.modelId)}`,

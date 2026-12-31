@@ -2,7 +2,7 @@ import { containsModelCredential, sanitizeDisplayText } from './adminDataSupport
 import { aggregateRoutingInsights } from '../../shared/routingInsightAggregation.js';
 import { and, asc, eq, gte, lt, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import type { DashboardInsightResponse } from '../shared/routingInsights.js';
+import type { DashboardInsightResponse } from '../../shared/routingInsights.js';
 import { getMatchingBrandNames } from '../../shared/modelBrand.js';
 import { getInsightProjectionState } from './insightDayProjection.js';
 import { projectInsightSource } from './proxyLogQueryService.js';

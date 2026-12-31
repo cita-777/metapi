@@ -1,4 +1,4 @@
-export function normalizeAccountTokenModelAllowlist(models: readonly string[] | null): string[] | null {
+function normalizeAccountTokenModelAllowlist(models: readonly string[] | null): string[] | null {
   if (models === null) return null;
   const normalized = [...new Set(models.map((model) => model.trim()).filter(Boolean))];
   return normalized.length > 0 ? normalized : null;

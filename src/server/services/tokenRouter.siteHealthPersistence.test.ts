@@ -146,6 +146,21 @@ describe('站点运行健康快照持久化', () => {
     expect(thirdSnapshot.globalBySiteId[siteId].recentFailureCount).toBe(2);
   });
 
+  it('重置后忽略尚未完成的旧读取，下次选路仍可恢复快照', async () => {
+    const health = await import('./siteRuntimeHealth.js');
+    await router.recordFailure(channelId, failure);
+    await flush();
+
+    health.resetSiteRuntimeHealthState();
+    const restoring = health.ensureSiteRuntimeHealthStateLoaded();
+    health.resetSiteRuntimeHealthState();
+    await restoring;
+    expect(health.getSiteRuntimeHealthDetails(siteId, model).recentSampleCount).toBe(0);
+
+    await health.ensureSiteRuntimeHealthStateLoaded();
+    expect(health.getSiteRuntimeHealthDetails(siteId, model).recentSampleCount).toBe(1);
+  });
+
   it('没有新变化时并发刷新等待在途写入且只写一次', async () => {
     const release = Promise.withResolvers<void>();
     const upsert = settings.upsertSetting;

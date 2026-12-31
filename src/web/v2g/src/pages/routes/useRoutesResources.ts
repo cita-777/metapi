@@ -17,12 +17,11 @@ import { useI18n } from '../../../../i18n';
 import type { RouteDecision } from '../../../../../shared/tokenRouteContract';
 import { invalidateDomains, useDomainResource } from '@/app/domainResources';
 import { useSwitches } from '@/components/shared/useSwitches';
-import { resolveBrand } from '@/lib/modelPresentation';
-import type { Model } from '@/types';
+import { normalizeAccountStatus } from '../management/connectionState';
+import { modelNamesByRoute } from '../management/modelRoutes';
 import { connectionNamer, readConnections, type ConnectionNamer } from '../management/connectionNames';
 import { connectionSwitch } from '../management/useConnectionSwitches';
 import {
-  ACCOUNT_STATES,
   routePayload,
   type ChannelRecord,
   type RouteAccount,
@@ -74,15 +73,16 @@ export function projectRoutesResources(
   nameOf: ConnectionNamer,
 ) {
   const models = data?.models ?? [];
+  const matches = modelNamesByRoute(models);
   const accounts = new Map<number, RouteAccount>();
   const accountOf = (id: number, username: string | null, status: string | null | undefined) => {
     const account = accounts.get(id) ?? {
       id,
       name: nameOf(id, username),
-      status: status === 'active' || status === 'expired' ? status : 'disabled',
+      status: normalizeAccountStatus(status),
     };
     accounts.set(id, account);
-    return { accountId: id, name: account.name, ...ACCOUNT_STATES[account.status] };
+    return { accountId: id, name: account.name, status: account.status };
   };
   const connections = new Map<string, RouteConnection>();
   for (const model of models) {
@@ -144,29 +144,14 @@ export function projectRoutesResources(
         0,
       ),
       decision: data?.decisions[String(route.id)],
-      matchedModelIds: models
-        .filter((model) => model.routeIds?.includes(route.id))
-        .map((model) => model.name),
+      matchedModelIds: matches.get(route.id) ?? [],
     };
   });
   return {
     routes,
     accounts: [...accounts.values()],
     connById: connections as ReadonlyMap<string, RouteConnection>,
-    modelById: new Map(
-      models.map((model): [string, Model] => [
-        model.name,
-        {
-          id: model.name,
-          name: model.name,
-          provider: resolveBrand(model.name)?.name ?? '其他',
-          input: null,
-          output: null,
-          ctx: '',
-          tags: model.tags,
-        },
-      ]),
-    ),
+    modelIds: new Set(models.map(model => model.name)),
   };
 }
 
@@ -569,9 +554,12 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
   });
   const connById = useMemo(() => {
     if (connectionSwitches.rows === read.accounts) return read.connById;
-    const shown = new Map(connectionSwitches.rows.map(({ id, status }) => [id, ACCOUNT_STATES[status]]));
+    const shown = new Map(connectionSwitches.rows.map(({ id, status }) => [id, status]));
     return new Map(
-      [...read.connById].map(([id, connection]) => [id, { ...connection, ...shown.get(connection.accountId) }]),
+      [...read.connById].map(([id, connection]) => {
+        const status = shown.get(connection.accountId) ?? connection.status;
+        return [id, status === connection.status ? connection : { ...connection, status }];
+      }),
     );
   }, [read, connectionSwitches.rows]);
   return {
@@ -581,7 +569,7 @@ export function useRoutesResources({ view, inspected }: { view: string; inspecte
     connById,
     /** 读到的那一刻的连接，不带刚拨动的结果，排序和归类用。 */
     readConnById: read.connById,
-    modelById: read.modelById,
+    modelIds: read.modelIds,
     nameOf,
     routeSwitches,
     sync,

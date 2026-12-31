@@ -131,7 +131,7 @@ function appendPart(
   }
 }
 
-export type GeminiGenerateContentCandidateAggregate = {
+type GeminiGenerateContentCandidateAggregate = {
   index: number;
   metadata?: GeminiRecord;
   contentMetadata?: GeminiRecord;
@@ -170,7 +170,7 @@ export function createGeminiGenerateContentAggregateState(): GeminiGenerateConte
   };
 }
 
-export function geminiCandidateIndex(index: unknown): number {
+function geminiCandidateIndex(index: unknown): number {
   return typeof index === 'number' && Number.isFinite(index) ? Math.max(0, Math.trunc(index)) : 0;
 }
 

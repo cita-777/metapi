@@ -87,6 +87,7 @@ function serve(respond: InsightLogsResponse | ((query: URLSearchParams) => Insig
 const lastQuery = () =>
   Object.fromEntries(server.requests(LIST).at(-1)!.query);
 const list = () => screen.findByRole('list');
+const paging = () => within(screen.getByRole('navigation', { name: '分页' }));
 const filterGroup = (name: string) => screen.findByRole('group', { name });
 
 const many = Array.from({ length: 6 }, (_, index) => log({ id: index + 1, downstreamApiKeyId: index === 0 ? 5 : 1 }));
@@ -94,16 +95,18 @@ const many = Array.from({ length: 6 }, (_, index) => log({ id: index + 1, downst
 describe('从图表打开使用日志', () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it.each([
+  const hours = [
     ['America/New_York', '2026-11-01T05:00:00.000Z', '2026-11-01T06:00:00.000Z'],
     ['Asia/Kolkata', '2026-01-10T04:30:00.000Z', '2026-01-10T05:30:00.000Z'],
-  ])('%s 密钥小时柱从图表到日志请求保留整桶和密钥编号', async (zone, from, to) => {
+  ] as const;
+
+  it.each(hours)('%s 密钥小时柱从图表到日志请求保留整桶和密钥编号', async (zone, from, to) => {
     vi.stubEnv('TZ', zone);
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.parse(to) + 1_800_000);
     // 会话也用图表的时钟计算过期时间。
     persistAuthSession(undefined, 'trend-test');
-    serve(page(many));
+    serve(page([3, 2, 1].map(id => log({ id, createdAt: from }))));
     server.on({
       'GET /api/trpc/downstreamKeys.trend': {
         id: 1, range: '24h', bucketSeconds: 3600, timeZone: 'UTC', usageUnavailable: false,
@@ -123,32 +126,44 @@ describe('从图表打开使用日志', () => {
     const url = new URL(view.address(), 'http://localhost');
     expect(Object.fromEntries(url.searchParams)).toEqual({ keyId: '1', from, to });
     expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
-    // 原样确认，特别是回拨后的第二个 01:00，不能退回第一个 01:00。
+  });
+
+  it.each(hours)('%s 直接确认图表链接的结束时间，保留原来的绝对时刻', async (zone, from, to) => {
+    vi.stubEnv('TZ', zone);
+    serve(page([log({ createdAt: from })]));
+    const path = `/logs?${new URLSearchParams({ keyId: '1', from, to })}`;
+    const view = renderPage(<LogsPage />, { path });
+    await list();
+    expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
+    // 回拨后的第二个 01:00 不能退回第一个 01:00。
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    fireEvent.click(await screen.findByRole('button', { name: '结束时间（不含）' }));
-    fireEvent.click(await screen.findByRole('button', { name: '应用' }));
-    expect(view.address()).toBe(url.pathname + url.search);
-    expect(lastQuery()).toMatchObject({ from, to });
+    const time = within(await filterGroup('时间'));
+    fireEvent.click(time.getByRole('button', { name: '结束时间（不含）' }));
+    const end = within(await screen.findByRole('dialog', { name: '结束时间（不含）' }));
+    await act(async () => { fireEvent.click(end.getByRole('button', { name: '应用' })); });
+    expect(view.address()).toBe(path);
+    expect(lastQuery()).toMatchObject({ downstreamApiKeyId: '1', from, to });
   });
 
   it('打开时间选择器显示本地时间，确认修改后只改变编辑过的端点', async () => {
     vi.stubEnv('TZ', 'Asia/Kolkata');
     const from = '2026-11-01T23:34:45.321Z';
     const to = '2026-11-02T00:34:45.321Z';
-    serve(page(many));
+    serve(page([log({ createdAt: '2026-11-02T00:00:00.000Z' })]));
     const view = renderPage(<LogsPage />, { path: `/logs?${new URLSearchParams({ from, to })}` });
     await list();
     expect(lastQuery()).toMatchObject({ from, to });
     expect(screen.getByText('2026-11-02 05:04:45.321 – 2026-11-02 06:04:45.321')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    const picker = await screen.findByRole('button', { name: '起始时间' });
+    const picker = within(await filterGroup('时间')).getByRole('button', { name: '起始时间' });
     expect(picker.textContent).toContain('2026-11-02 05:04:45.321');
     fireEvent.click(picker);
-    const field = await screen.findByRole('textbox', { name: '起始时间' });
+    const start = within(await screen.findByRole('dialog', { name: '起始时间' }));
+    const field = start.getByRole('textbox', { name: '起始时间' });
     expect((field as HTMLInputElement).value).toBe('2026-11-02 05:04');
     expect(lastQuery()).toMatchObject({ from, to });
     fireEvent.change(field, { target: { value: '2026-11-02 05:06' } });
-    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    fireEvent.click(start.getByRole('button', { name: '应用' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ from: '2026-11-01T23:36:00.000Z', to }));
     expect(new URL(view.address(), 'http://localhost').searchParams.get('from')).toBe('2026-11-02T05:06');
   });
@@ -215,7 +230,7 @@ describe('使用日志', () => {
     serve(page(many, { totalCount: 120, successCount: 100, failedCount: 20 }));
     renderPage(<LogsPage />);
     await list();
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    fireEvent.click(paging().getByRole('button', { name: '下一页' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '6', to: page(many).snapshot.to }));
     fireEvent.click(screen.getByRole('button', { name: /^失败/ }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ status: 'failed', offset: '0' }));
@@ -234,7 +249,7 @@ describe('使用日志', () => {
     renderPage(<><Link to="/logs">日志首页</Link><LogsPage /></>, { path: '/logs' });
     await list();
     await chooseOption('自动刷新', '不自动刷新');
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    fireEvent.click(paging().getByRole('button', { name: '下一页' }));
     const snapshot = { maxId: '51', to: first.snapshot.to };
     await waitFor(() => expect(lastQuery()).toMatchObject({ ...snapshot, offset: '50' }));
     latest = page([log({ id: 52, modelRequested: 'new-model' })], { totalCount: 52, successCount: 52 });
@@ -244,7 +259,7 @@ describe('使用日志', () => {
       // 读取失败时列表和分页栏都收起，从导航回到日志首页。
       fireEvent.click(screen.getByRole('link', { name: '日志首页' }));
     } else {
-      fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+      fireEvent.click(paging().getByRole('button', { name: '上一页' }));
     }
     const download = await screen.findByRole('button', { name: '导出当前结果' });
     expect(lastQuery()).toMatchObject({ ...snapshot, offset: '0' });
@@ -274,15 +289,17 @@ describe('使用日志', () => {
     let failures = 2;
     serve(async query => {
       const offset = Number(query.get('offset'));
-      if (!offset && !query.has('maxId')) return first;
       if (offset && failures-- > 0) return reply(503);
-      return listUsageLogs(records, {
+      const result = !offset && !query.has('maxId') ? first : listUsageLogs(records, {
         limit: 50, offset, maxId: Number(query.get('maxId')) || undefined, to: query.get('to') ?? undefined,
       }, now + 1000);
+      // 快照、总数和翻页按完整日志计算，第一页只渲染可能被挤到下一页的末条记录。
+      return offset ? result : { ...result, items: result.items.slice(-1) };
     });
     serveExport(expected.total);
     await act(async () => { renderPage(<LogsPage />); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '下一页' })); });
+    expect(screen.getAllByRole('listitem').at(-1)?.textContent).toContain('model-102');
+    await act(async () => { fireEvent.click(paging().getByRole('button', { name: '下一页' })); });
     expect(lastQuery()).toMatchObject({ offset: '50', maxId: '151', to: first.snapshot.to });
     const retry = () => fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: '重试' }));
     await act(async () => {
@@ -301,12 +318,13 @@ describe('使用日志', () => {
         expect(body).not.toHaveProperty('to');
       }
     }
-    expect(screen.getAllByRole('listitem')[0]!.textContent).toContain(action === '重试' ? 'model-101' : 'model-102');
+    const models = screen.getAllByRole('listitem').map(row => within(row).getByText(/^model-/).textContent);
+    expect(models).toEqual(action === '重试' ? ['model-101'] : ['model-102', 'model-101']);
     expect(screen.getByRole('button', { name: /^成功/ }).textContent).toContain(String(expected.total));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '导出当前结果' })); });
     const { maxId, to } = expected.snapshot;
     expect(server.requests('POST /api/trpc/usage.export')[0]!.body).toMatchObject({ maxId, to });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '上一页' })); });
+    await act(async () => { fireEvent.click(paging().getByRole('button', { name: '上一页' })); });
     expect(lastQuery()).toMatchObject({ offset: '0', maxId: String(maxId), to });
     expect(server.requests(LIST)).toHaveLength(5);
   });
@@ -642,7 +660,7 @@ describe('使用日志', () => {
     renderPage(<LogsPage />);
     fireEvent.click(await screen.findByRole('button', { name: '导出当前结果' }));
     await ready.promise;
-    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    fireEvent.click(paging().getByRole('button', { name: '下一页' }));
     await waitFor(() => expect(lastQuery()).toMatchObject({ offset: '50', maxId: '51', to: first.snapshot.to }));
     if (state === '加载失败') {
       await act(async () => next.resolve(reply(503)));

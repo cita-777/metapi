@@ -1,9 +1,9 @@
-export type ProviderProfileId =
+type ProviderProfileId =
   | 'codex'
   | 'claude'
   | 'antigravity';
 
-export type ProviderEndpoint =
+type ProviderEndpoint =
   | 'chat'
   | 'messages'
   | 'responses';

@@ -37,7 +37,7 @@ type ParsedOauthInfo = {
 
 type ExtraConfigInput = string | Record<string, unknown> | null | undefined;
 
-export type OauthModelDiscoveryStatus = 'healthy' | 'abnormal';
+type OauthModelDiscoveryStatus = 'healthy' | 'abnormal';
 
 export type OauthInfo = {
   provider: string;

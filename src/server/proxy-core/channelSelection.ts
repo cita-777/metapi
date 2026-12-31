@@ -67,7 +67,7 @@ type TesterRequestInput = {
   clientIp?: string | null;
 };
 
-export function isTrustedTesterRequest(input?: TesterRequestInput): boolean {
+function isTrustedTesterRequest(input?: TesterRequestInput): boolean {
   if (!input?.headers || !isLoopbackClientIp(input.clientIp)) return false;
   if (!headerValueEquals(input.headers, TESTER_REQUEST_HEADER, '1')) return false;
   // 同机反向代理的对端也是回环地址。即使转发头被声明为逐跳头，也要按原始请求判断来源。

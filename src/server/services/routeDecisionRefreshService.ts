@@ -1,15 +1,14 @@
 import type { z } from 'zod';
 import type { modelDecisionsSchema, scopedDecisionsSchema, routeDecisionsSchema } from '../../shared/routingManagement.js';
 import { appendBackgroundTaskLog, startBackgroundTask } from './backgroundTaskService.js';
-import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { isExactTokenRouteModelPattern, matchesTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { saveRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
-import { matchesModelPattern, tokenRouter } from './tokenRouter.js';
+import { tokenRouter } from './tokenRouter.js';
 import { ROUTE_DECISION_REFRESH_TASK_TYPE } from '../../shared/tokenRouteContract.js';
 
-export { ROUTE_DECISION_REFRESH_TASK_TYPE };
-export const ROUTE_DECISION_REFRESH_DEDUPE_KEY = 'refresh-route-decision-snapshots';
+const ROUTE_DECISION_REFRESH_DEDUPE_KEY = 'refresh-route-decision-snapshots';
 
 function normalizeModels(models: string[]): string[] {
   return Array.from(new Set(
@@ -32,7 +31,7 @@ type RefreshOptions = {
   onProgress?: (message: string) => void;
 };
 
-export async function refreshAllRouteDecisionSnapshots(options: RefreshOptions = {}): Promise<{
+async function refreshAllRouteDecisionSnapshots(options: RefreshOptions = {}): Promise<{
   exactModelCount: number;
   wildcardRouteCount: number;
 }> {
@@ -60,7 +59,7 @@ export async function refreshAllRouteDecisionSnapshots(options: RefreshOptions =
   for (const [index, model] of exactModels.entries()) {
     options.onProgress?.(`刷新精确模型概率 ${index + 1}/${exactModels.length}：${model}`);
     const matchingRoutes = routes.filter((route) => (
-      isExactTokenRouteModelPattern(route.modelPattern) && matchesModelPattern(model, route.modelPattern)
+      isExactTokenRouteModelPattern(route.modelPattern) && matchesTokenRouteModelPattern(model, route.modelPattern)
     ));
     const snapshotWrites: Array<{ routeId: number; snapshot: unknown }> = [];
     for (const route of matchingRoutes) {
@@ -121,7 +120,7 @@ export async function modelDecisions(parsed: z.output<typeof modelDecisionsSchem
       const decision = decisions[model];
       for (const route of routes) {
         if (!isExactTokenRouteModelPattern(route.modelPattern)) continue;
-        if (!matchesModelPattern(model, route.modelPattern)) continue;
+        if (!matchesTokenRouteModelPattern(model, route.modelPattern)) continue;
         snapshotWrites.push({ routeId: route.id, snapshot: decision });
       }
     }

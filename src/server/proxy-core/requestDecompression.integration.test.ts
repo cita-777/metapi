@@ -8,7 +8,7 @@ import { brotliCompressSync, createGunzip, deflateSync, gzipSync, zstdCompressSy
 import { eq } from 'drizzle-orm';
 import Fastify, { type FastifyReply } from 'fastify';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createLogicalRequestLifecycle, getCurrentRequestLifecycle, runWithLogicalRequest, type LogicalRequestLifecycle } from './logicalRequestLifecycle.js';
+import { createLogicalRequestLifecycle, getCurrentRequestLifecycle, isManagedProxySurface, runWithLogicalRequest, type LogicalRequestLifecycle } from './logicalRequestLifecycle.js';
 
 vi.mock('node:zlib', async (importOriginal) => {
   const zlib = await importOriginal<typeof import('node:zlib')>();
@@ -18,7 +18,7 @@ vi.mock('node:zlib', async (importOriginal) => {
 const limit = 32 * 1024;
 const app = Fastify({ bodyLimit: limit, forceCloseConnections: true });
 const headers = { 'content-type': 'Application/JSON; charset=utf-8', authorization: 'Bearer synthetic-proxy' };
-const json = Buffer.from('{"input":"中文 🐦"}');
+const json = Buffer.from(' { "input": "中文 🐦" }\n');
 const codecs = [
   ['gzip', gzipSync], ['x-gzip', gzipSync], ['deflate', deflateSync],
   ['br', brotliCompressSync], ['zstd', zstdCompressSync],
@@ -26,6 +26,7 @@ const codecs = [
 let address: string;
 const onParsing = vi.fn<() => void>();
 const onHandler = vi.fn<(lifecycle: LogicalRequestLifecycle | undefined, reply: FastifyReply) => void | Promise<void>>();
+const unmanagedRoutes = new Set<string>();
 
 beforeAll(async () => {
   await migrateTestDb();
@@ -45,6 +46,12 @@ beforeAll(async () => {
     };
   });
   app.post('/api/example', async () => ({}));
+  app.addHook('onRoute', ({ method, url }) => {
+    // Fastify 自动为 GET 注册 HEAD。
+    for (const verb of [method].flat()) {
+      if (verb !== 'HEAD' && !isManagedProxySurface(verb, url)) unmanagedRoutes.add(`${verb} ${url}`);
+    }
+  });
   await app.register((await import('../routes/proxy/router.js')).proxyRoutes);
   address = await app.listen({ host: '127.0.0.1', port: 0 });
 });
@@ -83,16 +90,33 @@ async function uploadInParts(token: string, duringUpload: () => Promise<void>, c
 }
 
 describe('代理 JSON 请求体解压', () => {
-  it.each([
+  it('实际注册的代理路由只有本地资源、升级入口和预留接口不托管逻辑请求', () => {
+    expect(unmanagedRoutes).toEqual(new Set([
+      'GET /v1/models',
+      'POST /v1/files', 'GET /v1/files', 'GET /v1/files/:fileId', 'GET /v1/files/:fileId/content', 'DELETE /v1/files/:fileId',
+      'GET /v1/responses', 'GET /responses', 'GET /responses/*', 'POST /v1/images/variations',
+    ]));
+  });
+
+  const conversations = [
     '/v1/responses', '/v1/responses/compact', '/responses', '/responses/compact',
     '/v1/chat/completions', '/chat/completions', '/v1/messages', '/v1/messages/count_tokens',
-    '/v1/completions', '/v1/embeddings', '/v1/search', '/v1/rerank',
-    '/v1/images/generations', '/v1/images/edits', '/v1/videos',
     '/v1beta/models/test:generateContent', '/gemini/v1/models/test:countTokens',
+  ];
+  it.each([
+    ...conversations, '/v1/completions', '/v1/embeddings', '/v1/search', '/v1/rerank',
+    '/v1/images/generations', '/v1/images/edits', '/v1/videos',
     '/v1internal:generateContent', '/v1internal:streamGenerateContent', '/v1internal:countTokens',
   ])('覆盖 %s', async (url) => {
+    const { originalRequestText } = await import('./originalRequestCapture.js');
+    using sites = vi.spyOn(await import('../services/originalContentSites.js'), 'mayHaveOriginalContentSite');
+    sites.mockReturnValue(true);
+    let original: string | undefined;
+    onHandler.mockClear().mockImplementationOnce((_, reply) => { original = originalRequestText(reply.request); });
     const response = await send('gzip', gzipSync(json), url);
     expect(response.statusCode, response.body).toBe(200);
+    expect(onHandler.mock.lastCall?.[0]).toBeDefined();
+    expect(original).toBe(conversations.includes(url) ? json.toString() : undefined);
     expect(response.json()).toEqual({ body: JSON.parse(json.toString()), length: String(json.length) });
   });
 

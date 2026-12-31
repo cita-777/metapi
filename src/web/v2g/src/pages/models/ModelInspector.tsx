@@ -54,7 +54,7 @@ export function ModelInspector({
   resources: ModelsResources;
   onClose: () => void;
 }) {
-  const { protocolCounts } = model.detail;
+  const { protocolCounts, contextLength } = model.detail;
   const { routesByModelId, modelAccess, power } = resources;
   const [query, setQuery] = useState('');
   const access = modelAccess.get(model.id);
@@ -69,8 +69,8 @@ export function ModelInspector({
   );
   const routes = routesByModelId.get(model.id) ?? [];
   // 凭据失效的连接要先更新凭据，直接启用不起作用。
-  const stopped = connections.filter((conn) => conn.status !== 'ok' && !conn.expired);
-  const running = connections.filter((conn) => conn.status === 'ok');
+  const stopped = connections.filter((conn) => conn.status === 'disabled');
+  const running = connections.filter((conn) => conn.status === 'active');
   const flipAll = (picked: readonly ModelConnection[], on: boolean) =>
     void flipPicked(
       power,
@@ -92,7 +92,7 @@ export function ModelInspector({
 
   return (
     <Editor
-      title={model.name}
+      title={model.detail.name}
       avatar={<BrandAvatar model={model.id} size={36} />}
       onClose={onClose}
       footer={
@@ -137,7 +137,11 @@ export function ModelInspector({
 
       <SpecFigures
         items={[
-          { label: '上下文', value: model.detail.contextLength ? formatCompactNumber(model.detail.contextLength) : '', title: model.ctx },
+          {
+            label: '上下文',
+            value: contextLength ? formatCompactNumber(contextLength) : '',
+            title: contextLength ? contextLength.toLocaleString() : '',
+          },
           { label: '输入 / 百万', value: model.input === null ? '' : formatPrice(model.input) },
           { label: '输出 / 百万', value: model.output === null ? '' : formatPrice(model.output) },
         ]}
@@ -197,9 +201,9 @@ export function ModelInspector({
           {model.detail.description}
         </p>
       )}
-      {model.tags.length > 0 && (
+      {model.detail.tags.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {model.tags.map((tag) => (
+          {model.detail.tags.map((tag) => (
             <Badge key={tag} variant="secondary">
               {tag}
             </Badge>
@@ -284,7 +288,7 @@ export function ModelInspector({
                       </span>
                     )}
                   </span>
-                  {conn.expired ? (
+                  {conn.status === 'expired' ? (
                     <Button asChild size="xs" variant="secondary" className="shrink-0">
                       <Link to={editConnectionPath(conn.id)}>更新凭据</Link>
                     </Button>

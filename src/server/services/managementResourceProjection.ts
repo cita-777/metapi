@@ -2,7 +2,7 @@ import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { externalCheckinUrlSchema } from '../../shared/adminAccountSchemas.js';
 import { findOauthProviderForSite } from './oauth/oauthSiteRegistry.js';
 import type { schema } from '../db/index.js';
-import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
+import type { ManagementAccount, ManagementSite } from '../../shared/managementResources.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import type { AccountOverviewRow } from './accountsOverviewService.js';
 import type { CoverageBatchRebuildResult } from './accountMutationWorkflow.js';

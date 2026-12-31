@@ -4,7 +4,7 @@ import { antigravityOauthProvider } from './antigravityProvider.js';
 
 export type OAuthProviderId = 'codex' | 'claude' | 'antigravity';
 
-export type OAuthProviderMetadata = {
+type OAuthProviderMetadata = {
   provider: OAuthProviderId;
   label: string;
   platform: string;
@@ -29,9 +29,9 @@ export type OAuthProviderExchangeResult = {
   providerData?: Record<string, unknown>;
 };
 
-export type OAuthProviderRefreshResult = OAuthProviderExchangeResult;
+type OAuthProviderRefreshResult = OAuthProviderExchangeResult;
 
-export type OAuthProviderProxyHeaderInput = {
+type OAuthProviderProxyHeaderInput = {
   oauth: {
     provider: string;
     accountKey?: string;

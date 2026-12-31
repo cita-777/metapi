@@ -28,7 +28,3 @@ export function rows(scenario: Scenario) {
   if (scenario === 'Loading' || scenario === 'Error' || scenario === 'Empty') return [];
   return Array.from({ length: 6 }, (_, i) => sample(scenario, i));
 }
-
-export function yuan(value: number) {
-  return '¥' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}

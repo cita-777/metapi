@@ -18,7 +18,7 @@ function cloneOptionalString(value: string | null | undefined): string | undefin
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-export function canonicalAttachmentFromNormalizedInputFile(
+function canonicalAttachmentFromNormalizedInputFile(
   file: NormalizedInputFile,
 ): CanonicalAttachment {
   return {

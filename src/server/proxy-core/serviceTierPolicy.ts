@@ -1,7 +1,7 @@
 import { asTrimmedString, isRecord } from '../shared/values.js';
-export type ServiceTierAction = 'pass' | 'filter' | 'block';
+type ServiceTierAction = 'pass' | 'filter' | 'block';
 
-export type ServiceTierRule = {
+type ServiceTierRule = {
   action: ServiceTierAction;
   tiers?: string[];
   models?: string[];

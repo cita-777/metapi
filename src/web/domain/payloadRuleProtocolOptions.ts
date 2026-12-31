@@ -1,4 +1,4 @@
-export const PAYLOAD_RULE_PROTOCOL_OPTIONS: Array<{ value: string; label: string }> = [
+const PAYLOAD_RULE_PROTOCOL_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '', label: '全部平台' },
   { value: 'codex', label: 'Codex' },
   { value: 'sub2api', label: 'Sub2API' },

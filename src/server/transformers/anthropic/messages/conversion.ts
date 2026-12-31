@@ -143,7 +143,7 @@ function isAnthropicWebSearchTool(value: Record<string, unknown>): boolean {
   return ANTHROPIC_WEB_SEARCH_TOOL_TYPES.has(type) || name === 'web_search' || name === 'google_search';
 }
 
-export function normalizeAnthropicToolInput(raw: unknown): unknown {
+function normalizeAnthropicToolInput(raw: unknown): unknown {
   if (raw === undefined || raw === null) return {};
   if (isNonNullObject(raw)) return raw;
   if (typeof raw === 'string') return parseJsonOrValue(raw);

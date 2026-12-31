@@ -33,7 +33,7 @@ import { resolveUpdateReminderCandidate, type UpdateReminderCandidate } from '..
 
 type UpdateCenterTask = ReturnType<typeof listBackgroundTasks>[number];
 
-export type UpdateCenterInstalledVersionSummary = {
+type UpdateCenterInstalledVersionSummary = {
   version: string;
   current: boolean;
   previous: boolean;
@@ -169,7 +169,7 @@ function cachedReleaseForChannel(runtime: UpdateCenterRuntimeState, channel: Rel
   return candidate;
 }
 
-export async function buildUpdateCenterStatus(): Promise<UpdateCenterStatusResult> {
+async function buildUpdateCenterStatus(): Promise<UpdateCenterStatusResult> {
   const [config, local] = await Promise.all([
     loadUpdateCenterConfig(),
     inspectLocalState(),
@@ -178,7 +178,7 @@ export async function buildUpdateCenterStatus(): Promise<UpdateCenterStatusResul
   return buildStatusResponse(config, latestRelease, local);
 }
 
-export async function buildCachedUpdateCenterStatus(): Promise<UpdateCenterStatusResult> {
+async function buildCachedUpdateCenterStatus(): Promise<UpdateCenterStatusResult> {
   return buildUpdateCenterStatus();
 }
 

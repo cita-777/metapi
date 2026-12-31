@@ -345,7 +345,7 @@ export function formatSiteAnnouncementSeenAt(
   return formatDateTimeLocal(value, 'zh-CN', timeZone);
 }
 
-export function renderSiteAnnouncementHtml(content: string): string {
+function renderSiteAnnouncementHtml(content: string): string {
   const raw = content.trim();
   if (!raw) return '<p>-</p>';
 

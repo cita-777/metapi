@@ -153,7 +153,7 @@ export type AnthropicUsageMetadata = {
   cachedTokens?: number;
 };
 
-export type AnthropicNormalizedUsage = NormalizedUsage & AnthropicUsageMetadata & {
+type AnthropicNormalizedUsage = NormalizedUsage & AnthropicUsageMetadata & {
   promptTokensIncludeCache?: boolean | null;
 };
 

@@ -129,7 +129,7 @@ export default function ModelsPage() {
             (!access || accessFilters[access].test(m)),
         )
         .sort((a, b) => {
-          const byName = a.name.localeCompare(b.name);
+          const byName = a.detail.name.localeCompare(b.detail.name);
           const most = (count: (m: ModelView) => number) => count(b) - count(a) || byName;
           switch (sort) {
             case 'connections':

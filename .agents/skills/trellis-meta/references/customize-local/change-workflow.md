@@ -13,7 +13,7 @@ When the user wants to change Trellis phases, next-action hints, whether to crea
 | Need | Edit point |
 | --- | --- |
 | Change phase names or phase order | `Phase Index` and the corresponding Phase sections. |
-| Change whether to create a task when there is no task | `[workflow-state:no_task]` state block. |
+| Change when to create a task | Root `AGENTS.md` and Phase 1. |
 | Change the next step during planning | Phase 1 and `[workflow-state:planning]`. |
 | Change whether an agent is required during in_progress | Phase 2 and `[workflow-state:in_progress]`. |
 | Change wrap-up after completion | Phase 3 and `[workflow-state:completed]`. |
@@ -27,17 +27,9 @@ When the user wants to change Trellis phases, next-action hints, whether to crea
 4. Workflow-state changes only need an edit to the `[workflow-state:STATUS]` block in `.trellis/workflow.md`. The hook is parser-only — it reads whatever you put in the block. Keep the opening and closing tags' STATUS strings identical (`[workflow-state:foo]…[/workflow-state:foo]`); mismatched STATUS pairs are silently dropped.
 5. Make the AI reread `.trellis/workflow.md`; do not keep using rules from the old conversation.
 
-## Example: Relax Task Creation Requirements
+## Task creation
 
-To change when task creation can be skipped, usually edit `[workflow-state:no_task]`:
-
-```md
-[workflow-state:no_task]
-Task is not required when the answer is a one-reply explanation, no files are changed, and no research is needed.
-[/workflow-state:no_task]
-```
-
-If the formal Phase 1 flow also needs to change, synchronize the Phase 1 section.
+The Codex hook is silent when the session has no active task. Keep task creation guidance in the root `AGENTS.md` and align Phase 1 with it.
 
 ## Example: One Platform Does Not Use Sub-Agents
 

@@ -1,5 +1,5 @@
 import { executeAddColumn, normalizeSchemaErrorMessage } from './schemaSql.js';
-export type SiteSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
+type SiteSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface SiteSchemaInspector {
   dialect: SiteSchemaDialect;

@@ -14,14 +14,14 @@ export interface ProtocolRouting extends ProtocolRequestConstraints {
   protocol: ConversationProtocol;
 }
 
-export type DownstreamAccountTokenCredentialRef = {
+type DownstreamAccountTokenCredentialRef = {
   kind: 'account_token';
   siteId: number;
   accountId: number;
   tokenId: number;
 };
 
-export type DownstreamDefaultApiKeyCredentialRef = {
+type DownstreamDefaultApiKeyCredentialRef = {
   kind: 'default_api_key';
   siteId: number;
   accountId: number;

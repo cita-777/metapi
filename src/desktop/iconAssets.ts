@@ -7,7 +7,7 @@ export function getDesktopRuntimeIconPath(appPath: string) {
   return join(appPath, DESKTOP_RUNTIME_ICON_RELATIVE_PATH);
 }
 
-export function getDesktopTrayTemplateIconPath(appPath: string) {
+function getDesktopTrayTemplateIconPath(appPath: string) {
   return join(appPath, DESKTOP_TRAY_TEMPLATE_ICON_RELATIVE_PATH);
 }
 

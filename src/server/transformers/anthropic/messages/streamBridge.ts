@@ -70,7 +70,7 @@ type ExtendedClaudeDownstreamContext = ClaudeDownstreamContext & {
   toolInputScan?: { offset: number; depth: number; inString: boolean; escaped: boolean; closed: boolean };
 };
 
-export const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
+const ANTHROPIC_RAW_SSE_EVENT_NAMES = new Set([
   'message_start',
   'content_block_start',
   'content_block_delta',
@@ -87,11 +87,11 @@ function serializeToolInputDelta(input: unknown): string | null {
   return JSON.stringify(input);
 }
 
-export function isAnthropicRawSseEventName(value: unknown): value is string {
+function isAnthropicRawSseEventName(value: unknown): value is string {
   return typeof value === 'string' && ANTHROPIC_RAW_SSE_EVENT_NAMES.has(value);
 }
 
-export function serializeAnthropicRawSseEvent(event: string, data: string): string {
+function serializeAnthropicRawSseEvent(event: string, data: string): string {
   const dataLines = data.split('\n').map((line) => `data: ${line}`).join('\n');
   if (event) {
     return `event: ${event}\n${dataLines}\n\n`;
@@ -111,7 +111,7 @@ function ensureContext(context: ClaudeDownstreamContext): ExtendedClaudeDownstre
   return extended;
 }
 
-export function syncAnthropicRawStreamStateFromEvent(
+function syncAnthropicRawStreamStateFromEvent(
   eventName: string,
   parsedPayload: unknown,
   streamContext: StreamTransformContext,

@@ -24,7 +24,7 @@ export type CanonicalMessageRole =
   | 'assistant'
   | 'tool';
 
-export type CanonicalTextPart = {
+type CanonicalTextPart = {
   type: 'text';
   text: string;
   thought?: boolean;
@@ -38,7 +38,7 @@ export type CanonicalImagePart = {
   mimeType?: string | null;
 };
 
-export type CanonicalFilePart = {
+type CanonicalFilePart = {
   type: 'file';
   fileId?: string;
   fileUrl?: string;
@@ -47,7 +47,7 @@ export type CanonicalFilePart = {
   filename?: string;
 };
 
-export type CanonicalToolCallPart = {
+type CanonicalToolCallPart = {
   type: 'tool_call';
   id: string;
   name: string;

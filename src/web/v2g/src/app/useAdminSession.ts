@@ -16,7 +16,7 @@ import {
 import { isAbortError } from '../../../components/useAsyncResource';
 import { resolveLoginErrorMessage } from '../../../loginError';
 
-export function authFailureMessage(error: unknown): string {
+function authFailureMessage(error: unknown): string {
   if (error instanceof ApiError) {
     const known = resolveLoginErrorMessage(error.status, error.message);
     return error.status === 403 && known === '登录失败，请检查服务状态'

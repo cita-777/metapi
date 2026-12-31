@@ -1,5 +1,5 @@
 import { executeAddColumn } from './schemaSql.js';
-export type RouteGroupingSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
+type RouteGroupingSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface RouteGroupingSchemaInspector {
   dialect: RouteGroupingSchemaDialect;

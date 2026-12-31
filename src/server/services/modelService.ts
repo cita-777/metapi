@@ -31,7 +31,8 @@ import {
   resolvePlatformUserId,
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
-import { invalidateTokenRouterCache, normalizeModelAlias } from './tokenRouter.js';
+import { invalidateTokenRouterCache } from './tokenRouter.js';
+import { normalizeModelAlias } from './routeModelMatching.js';
 import {
   activeRouteOwner, isEligibleRouteToken, loadRouteModelFilter, loadRouteTokenAvailability,
 } from './routeCandidateEligibility.js';

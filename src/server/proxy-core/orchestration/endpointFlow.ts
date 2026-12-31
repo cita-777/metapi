@@ -122,7 +122,7 @@ export function createEndpointRecovery(
   };
 }
 
-export function withUpstreamPath(path: string, message: string): string {
+function withUpstreamPath(path: string, message: string): string {
   return `[upstream:${path}] ${message}`;
 }
 

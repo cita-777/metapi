@@ -4,9 +4,10 @@ import { forUpdate } from '../db/dialectQueries.js';
 import {
   isEligibleRouteToken, loadRouteChannelFilter, loadRouteModelFilter, loadRouteTokenAvailability,
 } from './routeCandidateEligibility.js';
-import { invalidateTokenRouterCache, matchesModelPattern, normalizeModelAlias } from './tokenRouter.js';
+import { invalidateTokenRouterCache } from './tokenRouter.js';
+import { normalizeModelAlias } from './routeModelMatching.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
-import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { isExactTokenRouteModelPattern, matchesTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 
 type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'delete'>;
@@ -121,20 +122,16 @@ function collectRemovedExactModelPatterns(routes: PatternRouteChannelAffectedRou
   for (const route of routes || []) {
     if (!isExactSourceRoute(route) || route.enabled !== true) continue;
     const modelPattern = route.modelPattern.trim();
-    const modelKey = normalizeModelKey(modelPattern);
-    if (!modelKey || normalized.some((item) => normalizeModelKey(item) === modelKey)) continue;
+    const modelKey = normalizeModelAlias(modelPattern);
+    if (!modelKey || normalized.some((item) => normalizeModelAlias(item) === modelKey)) continue;
     normalized.push(modelPattern);
   }
   return normalized;
 }
 
-function normalizeModelKey(modelName: string): string {
-  return normalizeModelAlias(modelName);
-}
-
 function normalizeAllowedModelKeys(modelNames: string[] | undefined): Set<string> | undefined {
   if (modelNames === undefined) return undefined;
-  return new Set(modelNames.map(normalizeModelKey).filter(Boolean));
+  return new Set(modelNames.map(normalizeModelAlias).filter(Boolean));
 }
 
 function normalizeAllowedAvailabilityCandidateKeys(keys: string[] | undefined): Set<string> | undefined {
@@ -147,7 +144,7 @@ function buildAvailabilityCandidateKey(input: {
   tokenId: number;
   modelName: string;
 }): string {
-  return `${input.accountId}:${input.tokenId}:${normalizeModelKey(input.modelName)}`;
+  return `${input.accountId}:${input.tokenId}:${normalizeModelAlias(input.modelName)}`;
 }
 
 async function getPersistedModelExclusions(database: DbExecutor = db): Promise<Set<string>> {
@@ -161,7 +158,7 @@ async function getPersistedModelExclusions(database: DbExecutor = db): Promise<S
     if (!Array.isArray(parsed)) return new Set();
     return new Set(parsed
       .filter((modelName): modelName is string => typeof modelName === 'string')
-      .map(normalizeModelKey)
+      .map(normalizeModelAlias)
       .filter(Boolean));
   } catch {
     return new Set();
@@ -183,7 +180,7 @@ async function persistModelExclusions(
   modelPatterns: string[],
   database: DbExecutor = db,
 ): Promise<void> {
-  const exclusions = new Set(modelPatterns.map(normalizeModelKey).filter(Boolean));
+  const exclusions = new Set(modelPatterns.map(normalizeModelAlias).filter(Boolean));
   if (exclusions.size === 0) return;
   const existing = await getPersistedModelExclusions(database);
   let changed = false;
@@ -199,7 +196,7 @@ async function clearModelExclusions(
   modelPatterns: string[],
   database: DbExecutor = db,
 ): Promise<void> {
-  const exclusions = new Set(modelPatterns.map(normalizeModelKey).filter(Boolean));
+  const exclusions = new Set(modelPatterns.map(normalizeModelAlias).filter(Boolean));
   if (exclusions.size === 0) return;
   const existing = await getPersistedModelExclusions(database);
   let changed = false;
@@ -247,7 +244,7 @@ async function getPatternTokenCandidates(
     if (!isEligibleRouteToken(row)) continue;
     const modelName = row.token_model_availability.modelName?.trim();
     if (!modelName || !isModelAllowed(row.accounts.siteId, modelName)) continue;
-    if (allowedModelKeys && !allowedModelKeys.has(normalizeModelKey(modelName))) continue;
+    if (allowedModelKeys && !allowedModelKeys.has(normalizeModelAlias(modelName))) continue;
     if (allowedAvailabilityCandidateKeys && !allowedAvailabilityCandidateKeys.has(buildAvailabilityCandidateKey({
       accountId: row.accounts.id,
       tokenId: row.account_tokens.id,
@@ -271,7 +268,7 @@ type RoutePattern = { id: number; modelPattern: string };
 
 function matchesSource(source: RoutePattern, target: RoutePattern) {
   // 原有接口会先改名再重建，此时目标上仍有只支持旧模型的自动通道。
-  return source.id !== target.id && matchesModelPattern(source.modelPattern, target.modelPattern);
+  return source.id !== target.id && matchesTokenRouteModelPattern(source.modelPattern, target.modelPattern);
 }
 
 async function getMatchedExactRouteChannelCandidates(
@@ -326,7 +323,7 @@ async function loadPatternCandidates(
   database: DbExecutor,
 ) {
   const isModelAllowed = await loadRouteModelFilter(database);
-  const excluded = new Set((options.excludeExactModelPatterns || []).map(normalizeModelKey).filter(Boolean));
+  const excluded = new Set((options.excludeExactModelPatterns || []).map(normalizeModelAlias).filter(Boolean));
   const deleted = targets.some((target) => !isExactTokenRouteModelPattern(target.modelPattern))
     ? await getPersistedModelExclusions(database) : [];
   const exact = await getMatchedExactRouteChannelCandidates(targets, isModelAllowed, database);
@@ -348,7 +345,7 @@ async function loadPatternCandidates(
       if (!matchesSource(route, target)) continue;
       matchedSourceIds.add(route.id);
       // 停用的精确来源也占用模型名，不能通过令牌可用性绕过停用。
-      if (wildcard) availabilityExclusions.add(normalizeModelKey(route.modelPattern));
+      if (wildcard) availabilityExclusions.add(normalizeModelAlias(route.modelPattern));
     }
     for (const { routeId, candidate } of exact.candidates) {
       if (!matchedSourceIds.has(routeId)) continue;
@@ -358,8 +355,8 @@ async function loadPatternCandidates(
       if (!current || (!current.enabled && candidate.enabled)) pending.set(key, candidate);
     }
     for (const candidate of availability) {
-      if (availabilityExclusions.has(normalizeModelKey(candidate.sourceModel))) continue;
-      if (!matchesModelPattern(candidate.sourceModel, target.modelPattern)) continue;
+      if (availabilityExclusions.has(normalizeModelAlias(candidate.sourceModel))) continue;
+      if (!matchesTokenRouteModelPattern(candidate.sourceModel, target.modelPattern)) continue;
       const key = buildChannelPairKey(candidate);
       if (!pending.has(key)) pending.set(key, candidate);
     }
@@ -556,7 +553,7 @@ async function rebuildAllPatternRouteChannelsInternal(
       route.enabled
       && isPatternGroupRoute(route)
       && (includedModelPatterns.length === 0
-        || includedModelPatterns.some((modelPattern) => matchesModelPattern(modelPattern, route.modelPattern)))
+        || includedModelPatterns.some((modelPattern) => matchesTokenRouteModelPattern(modelPattern, route.modelPattern)))
     ));
 
   const result: PatternRouteChannelSyncResult = {

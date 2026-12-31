@@ -56,7 +56,7 @@ const accountsSnapshotPersistence =
     key: "all",
   });
 
-export function resolveStoredCredentialMode(
+function resolveStoredCredentialMode(
   account: typeof schema.accounts.$inferSelect,
 ): AccountCredentialMode {
   const fromConfig = getCredentialModeFromExtraConfig(account.extraConfig);
@@ -64,7 +64,7 @@ export function resolveStoredCredentialMode(
   return isNonEmptyString(account.accessToken) ? "session" : "apikey";
 }
 
-export function buildCapabilitiesFromCredentialMode(
+function buildCapabilitiesFromCredentialMode(
   credentialMode: AccountCredentialMode,
   hasSessionToken: boolean,
   oauthIdentity?:

@@ -1,7 +1,7 @@
 import { emptyCommandSchema, updateCommandSchema, updateConfigSchema } from '../../shared/adminOperations.js';
 import { AdminOperationError, guardAdminOperation, parseAdminInput } from './adminOperationGuard.js';
 import { appendBackgroundTaskLog, startBackgroundTask } from './backgroundTaskService.js';
-import { serializeRuntimeSettingsWrite } from './runtimeSettingsService.js';
+import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 import { loadUpdateCenterConfig, saveUpdateCenterConfig } from './updateCenterConfigService.js';
 import { getUpdateCenterLocalStatus, installUpdateCenterRelease, rollbackUpdateCenter } from './updateCenterLocalUpdateService.js';
 import { getUpdateCenterStatus, refreshUpdateCenterStatusCache } from './updateCenterStatusService.js';

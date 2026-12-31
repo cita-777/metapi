@@ -117,7 +117,7 @@ export function getCredentialModeFromExtraConfig(extraConfig?: ExtraConfigInput)
   return normalizeCredentialMode(parsed.credentialMode);
 }
 
-export function getOauthProviderFromExtraConfig(extraConfig?: ExtraConfigInput): string | undefined {
+function getOauthProviderFromExtraConfig(extraConfig?: ExtraConfigInput): string | undefined {
   const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
   return asNonEmptyString(parsed.oauth?.provider);
 }
@@ -242,7 +242,7 @@ function normalizeSubscriptionItems(raw: unknown): SubscriptionPlanSummary[] {
     .filter((item): item is SubscriptionPlanSummary => !!item);
 }
 
-export function normalizeSub2ApiSubscriptionSummary(
+function normalizeSub2ApiSubscriptionSummary(
   raw: unknown,
 ): StoredSub2ApiSubscriptionSummary | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
