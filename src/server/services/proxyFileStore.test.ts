@@ -11,8 +11,7 @@ describe('proxyFileStore', () => {
 
   beforeAll(async () => {
     ({ db, schema } = await migrateTestDb());
-    const storeModule = await import('./proxyFileStore.js');
-    store = storeModule;
+    store = await import('./proxyFileStore.js');
   });
 
   beforeEach(async () => {
@@ -130,8 +129,7 @@ describe('proxyFileStore', () => {
       },
     ]).run();
 
-    const purgeExpiredProxyFiles = (store as Record<string, any>).purgeExpiredProxyFiles;
-    const deleted = await purgeExpiredProxyFiles?.('2026-03-10 00:00:00');
+    const deleted = await store.purgeExpiredProxyFiles('2026-03-10 00:00:00');
 
     expect(deleted).toBe(1);
 

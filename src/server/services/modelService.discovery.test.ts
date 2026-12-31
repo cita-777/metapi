@@ -2,7 +2,7 @@ import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { CODEX_CLIENT_VERSION } from '../shared/codexClientIdentity.js';
 import { withConfig } from '../test-fixtures/withConfig.js';
 import Database from 'better-sqlite3';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import {
   buildAccountModelContextLengthScope,
@@ -845,7 +845,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       source: 'manual',
       enabled: true,
       isDefault: true,
-      valueStatus: 'ready' as any,
+      valueStatus: 'ready',
     }).returning().get();
 
     await db.insert(schema.modelAvailability).values({
@@ -927,7 +927,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       source: 'sync',
       enabled: true,
       isDefault: false,
-      valueStatus: 'masked_pending' as any,
+      valueStatus: 'masked_pending',
     }).returning().get();
 
     const result = await refreshModelsForAccount(account.id);
@@ -1072,6 +1072,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     await expect(refreshModelsForAccount(account.id)).resolves.toMatchObject({ status: 'success', modelCount: 1 });
     const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(saved).toMatchObject({ oauthProvider: 'codex', oauthAccountKey: 'legacy-id' });
+    assert(typeof saved?.extraConfig === 'string');
     expect(JSON.parse(saved.extraConfig).oauth).toMatchObject({
       refreshToken: 'refresh', modelDiscoveryStatus: 'healthy', quota: { windows: { fiveHour: { used: 45 } } },
     });

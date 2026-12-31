@@ -5,7 +5,6 @@ import {
 } from 'node:fs';
 import { dirname, join, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { requireProjectNode } from './node-version-check.mjs';
 
 export function parseIncludes(text) {
   return text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
@@ -102,12 +101,11 @@ export async function ensureNativeModule({ npmExecPath, dryRun = false } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const major = requireProjectNode('setup:worktree');
     copyWorktreeFiles();
     const npmExecPath = process.env.npm_execpath || (process.platform === 'win32'
       ? join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
       : undefined);
-    installDependencies(major, npmExecPath);
+    installDependencies(Number(process.versions.node.split('.')[0]), npmExecPath);
     await ensureNativeModule({ npmExecPath });
   } catch (error) {
     console.error(error.message);

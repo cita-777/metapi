@@ -339,27 +339,6 @@ jobs:
       - name: Run typecheck
         run: npm run typecheck
 
-  repo-drift:
-    name: Repo Drift Check
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
-
-      - name: Run repo drift check
-        run: npm run repo:drift-check
-
   qa-guards:
     name: QA Guards
     runs-on: ubuntu-latest
@@ -381,6 +360,9 @@ jobs:
 
       - name: Install dependencies for syntax and workflow parsers
         run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+
+      - name: Check repository boundaries
+        run: npm run repo:drift-check
 
       - name: Check auth boundary against main
         run: node test/scripts/ci/auth-boundary-guard.mjs --base origin/main
@@ -698,7 +680,6 @@ jobs:
       - e2e-proxy
       - build-desktop
       - typecheck
-      - repo-drift
       - qa-guards
       - schema-sqlite
       - schema-mysql

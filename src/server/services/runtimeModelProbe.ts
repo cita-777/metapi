@@ -4,7 +4,7 @@ import { awaitRequestOperation } from '../proxy-core/logicalRequestLifecycle.js'
 import { isConversationModel } from '../shared/conversationModel.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { buildOauthProviderHeaders } from './oauth/service.js';
-import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit } from './siteProxy.js';
+import { resolveChannelProxyUrl, withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from './siteProxy.js';
 import { readRuntimeResponseText } from '../proxy-core/executors/types.js';
 import { dispatchRuntimeRequest } from '../proxy-core/executors/runtimeExecutor.js';
 import { buildUpstreamEndpointRequest } from './upstreamRequestBuilder.js';
@@ -57,8 +57,10 @@ function buildProbeBody(modelName: string): Record<string, unknown> {
 }
 
 export async function probeRuntimeModel(input: {
-  site: typeof schema.sites.$inferSelect;
-  account: typeof schema.accounts.$inferSelect;
+  site: SiteProxyConfigLike & Pick<typeof schema.sites.$inferSelect, 'id' | 'url' | 'platform' | 'apiKey'>;
+  account: Pick<typeof schema.accounts.$inferSelect,
+    'id' | 'accessToken' | 'apiToken' | 'extraConfig' | 'oauthProvider' | 'oauthAccountKey' | 'oauthProjectId'
+  >;
   modelName: string;
   timeoutMs: number;
   tokenValue?: string | null;
