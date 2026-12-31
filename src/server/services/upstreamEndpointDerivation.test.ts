@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fetchModelPricingCatalogMock = vi.fn(async (_arg?: unknown): Promise<any> => null);
+const fetchModelPricingCatalogMock = vi.fn(async (_arg: unknown) => null);
 
 vi.mock('./modelPricingService.js', () => ({
   fetchModelPricingCatalog: (arg: unknown) => fetchModelPricingCatalogMock(arg),
@@ -21,13 +21,13 @@ const baseContext = {
     id: 2,
     accessToken: 'token-demo',
     apiToken: null,
+    extraConfig: null,
   },
 };
 
 describe('upstreamEndpointDerivation', () => {
   beforeEach(() => {
-    fetchModelPricingCatalogMock.mockReset();
-    fetchModelPricingCatalogMock.mockResolvedValue(null);
+    fetchModelPricingCatalogMock.mockClear();
     resetUpstreamEndpointRuntimeState();
   });
 

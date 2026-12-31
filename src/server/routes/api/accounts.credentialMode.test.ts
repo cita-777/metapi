@@ -1,8 +1,9 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import '../../test-fixtures/undiciMock.js';
 import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
+import type { ManagementAccountsResponse } from '../../shared/managementResources.js';
 import type { FastifyInstance } from 'fastify';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const verifyTokenMock = vi.fn();
@@ -219,16 +220,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
     expect(listResponse.statusCode).toBe(200);
 
-    const body = listResponse.json() as {
-      generatedAt: string;
-      accounts: Array<{
-        id: number;
-        runtimeHealth?: { state?: string; reason?: string };
-        capabilities?: { proxyOnly?: boolean };
-      }>;
-      sites: any[];
-    };
-    const list = body.accounts;
+    const { accounts: list } = listResponse.json<ManagementAccountsResponse>();
     expect(list).toHaveLength(1);
     expect(list[0]?.capabilities?.proxyOnly).toBe(true);
     expect(list[0]?.runtimeHealth).toMatchObject({
@@ -275,20 +267,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
     expect(listResponse.statusCode).toBe(200);
 
-    const body = listResponse.json() as {
-      generatedAt: string;
-      accounts: Array<{
-        id: number;
-        credentialMode?: string;
-        capabilities?: {
-          canCheckin?: boolean;
-          canRefreshBalance?: boolean;
-          proxyOnly?: boolean;
-        };
-      }>;
-      sites: any[];
-    };
-    const list = body.accounts;
+    const { accounts: list } = listResponse.json<ManagementAccountsResponse>();
     const item = list.find((entry) => entry.id === account.id);
     expect(item?.credentialMode).toBe('session');
     expect(item?.capabilities).toMatchObject({
@@ -369,23 +348,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     });
     expect(listResponse.statusCode).toBe(200);
 
-    const body = listResponse.json() as {
-      generatedAt: string;
-      accounts: Array<{
-        id: number;
-        capabilities?: {
-          canCheckin?: boolean;
-          canRefreshBalance?: boolean;
-          proxyOnly?: boolean;
-        };
-        runtimeHealth?: {
-          state?: string;
-          reason?: string;
-        };
-      }>;
-      sites: any[];
-    };
-    const list = body.accounts;
+    const { accounts: list } = listResponse.json<ManagementAccountsResponse>();
     const item = list.find((entry) => entry.id === account.id);
     expect(item?.capabilities).toMatchObject({
       canCheckin: false,
@@ -465,7 +428,8 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     expect(updateResponse.statusCode).toBe(200);
 
     const updated = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
-    const parsedUpdated = JSON.parse(updated?.extraConfig || '{}') as {
+    assert.isDefined(updated);
+    const parsedUpdated = JSON.parse(updated.extraConfig || '{}') as {
       sub2apiAuth?: { refreshToken?: string; tokenExpiresAt?: number };
     };
     expect(parsedUpdated.sub2apiAuth?.refreshToken).toBe('new-refresh-token');
@@ -664,18 +628,6 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
   });
 
   it('rejects array payloads when updating account', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'Update Site',
-      url: 'https://update.example.com',
-      platform: 'new-api',
-    }).returning().get();
-    const account = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'update-user',
-      accessToken: 'access-token',
-      status: 'active',
-    }).returning().get();
-
     const response = await app.inject({
       method: 'POST',
       url: '/api/trpc/accounts.edit',

@@ -841,10 +841,9 @@ describe('chatFormatsCore inline think parsing', () => {
         finish_reason: null,
       }],
     });
-    const toolCall = (((payload.choices as any[])[0] as any).delta.tool_calls[0]) as Record<string, unknown>;
-    expect(toolCall.id).toBeUndefined();
-    expect(toolCall.type).toBeUndefined();
-    expect((toolCall.function as Record<string, unknown>).name).toBeUndefined();
+    expect(payload).not.toHaveProperty('choices.0.delta.tool_calls.0.id');
+    expect(payload).not.toHaveProperty('choices.0.delta.tool_calls.0.type');
+    expect(payload).not.toHaveProperty('choices.0.delta.tool_calls.0.function.name');
   });
 
   it('backfills late real tool identity after earlier id-less argument deltas', () => {

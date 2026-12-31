@@ -103,7 +103,7 @@ describe('databaseMigrationService', () => {
     expect(() => normalizeMigrationInput({
       dialect: 'oracle',
       connectionString: 'oracle://db',
-    } as any)).toThrow(/鏂硅█|sqlite\/mysql\/postgres/i);
+    })).toThrow(/数据库方言无效.*sqlite\/mysql\/postgres/i);
   });
 
   it('rejects postgres input when scheme mismatches', () => {
@@ -234,22 +234,6 @@ describe('databaseMigrationService', () => {
           postRefreshProbeLatencyThresholdMs: 750,
           status: 'active',
         }],
-        siteApiEndpoints: [],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
-        accounts: [],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
-        tokenRoutes: [],
-        routeChannels: [],
-        routeGroupSources: [],
-        proxyLogs: [],
-        proxyVideoTasks: [],
-        proxyFiles: [],
-        downstreamApiKeys: [],
-        events: [],
       },
       preferences: {
         settings: [],
@@ -306,26 +290,11 @@ describe('databaseMigrationService', () => {
           createdAt: '2026-03-30T00:00:00.000Z',
           updatedAt: '2026-03-31T12:05:00.000Z',
         }],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
-        accounts: [],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
-        tokenRoutes: [],
-        routeChannels: [],
-        routeGroupSources: [],
-        proxyLogs: [],
-        proxyVideoTasks: [],
-        proxyFiles: [],
-        downstreamApiKeys: [],
-        events: [],
       },
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     const endpointStatement = statements.find((statement) => statement.table === 'site_api_endpoints');
     expect(endpointStatement?.columns).toEqual([
@@ -361,7 +330,6 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
-        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -370,8 +338,6 @@ describe('databaseMigrationService', () => {
           customHeaders: { 'x-site-scope': 'internal' },
           status: 'active',
         }],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
         accounts: [{
           id: 2,
           siteId: 1,
@@ -380,10 +346,6 @@ describe('databaseMigrationService', () => {
           extraConfig: { platformUserId: 42 },
           status: 'active',
         }],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
         tokenRoutes: [{
           id: 3,
           modelPattern: '*',
@@ -391,8 +353,6 @@ describe('databaseMigrationService', () => {
           decisionSnapshot: { channels: [1] },
           enabled: true,
         }],
-        routeChannels: [],
-        routeGroupSources: [],
         proxyLogs: [{
           id: 4,
           billingDetails: { total: 1.25 },
@@ -406,7 +366,6 @@ describe('databaseMigrationService', () => {
           statusSnapshot: { status: 'done' },
           upstreamResponseMeta: { id: 'video' },
         }],
-        proxyFiles: [],
         downstreamApiKeys: [{
           id: 6,
           name: 'managed-key',
@@ -418,12 +377,11 @@ describe('databaseMigrationService', () => {
           excludedCredentialRefs: [{ kind: 'default_api_key', siteId: 1, accountId: 2 }],
           enabled: true,
         }],
-        events: [],
       },
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     const siteStatement = statements.find((statement) => statement.table === 'sites');
     const accountStatement = statements.find((statement) => statement.table === 'accounts');
@@ -463,7 +421,6 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
-        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -472,8 +429,6 @@ describe('databaseMigrationService', () => {
           customHeaders: { 'x-site-scope': 'internal' },
           status: 'active',
         }],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
         accounts: [{
           id: 2,
           siteId: 1,
@@ -481,10 +436,6 @@ describe('databaseMigrationService', () => {
           extraConfig: { platformUserId: 1234 },
           status: 'active',
         }],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
         tokenRoutes: [{
           id: 3,
           modelPattern: 'gpt-*',
@@ -492,8 +443,6 @@ describe('databaseMigrationService', () => {
           decisionSnapshot: { candidates: [1, 2] },
           enabled: true,
         }],
-        routeChannels: [],
-        routeGroupSources: [],
         proxyLogs: [{
           id: 4,
           billingDetails: { currency: 'usd', total: 1.23 },
@@ -507,7 +456,6 @@ describe('databaseMigrationService', () => {
           statusSnapshot: { status: 'done' },
           upstreamResponseMeta: { id: 'video' },
         }],
-        proxyFiles: [],
         downstreamApiKeys: [{
           id: 6,
           name: 'managed',
@@ -517,12 +465,11 @@ describe('databaseMigrationService', () => {
           allowedRouteIds: [10, 11],
           siteWeightMultipliers: { 1: 2, 2: 0.5 },
         }],
-        events: [],
       },
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     const sitesStatement = statements.find((statement) => statement.table === 'sites');
     expect(sitesStatement?.values[sitesStatement.columns.indexOf('custom_headers')]).toBe('{"x-site-scope":"internal"}');
@@ -552,7 +499,6 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
-        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -561,8 +507,6 @@ describe('databaseMigrationService', () => {
           customHeaders: { 'x-site-scope': 'internal' },
           status: 'active',
         }],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
         accounts: [{
           id: 2,
           siteId: 1,
@@ -571,10 +515,6 @@ describe('databaseMigrationService', () => {
           extraConfig: { platformUserId: 1001, credentialMode: 'session' },
           status: 'active',
         }],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
         tokenRoutes: [{
           id: 3,
           modelPattern: 'gpt-*',
@@ -582,8 +522,6 @@ describe('databaseMigrationService', () => {
           decisionSnapshot: { matched: true, channels: [1] },
           enabled: true,
         }],
-        routeChannels: [],
-        routeGroupSources: [],
         proxyLogs: [{
           id: 4,
           billingDetails: { source: 'pricing', total: 1.25 },
@@ -601,7 +539,6 @@ describe('databaseMigrationService', () => {
           statusSnapshot: { status: 'done' },
           upstreamResponseMeta: { id: 'video' },
         }],
-        proxyFiles: [],
         downstreamApiKeys: [{
           id: 6,
           name: 'managed',
@@ -611,12 +548,11 @@ describe('databaseMigrationService', () => {
           siteWeightMultipliers: { 1: 2 },
           enabled: true,
         }],
-        events: [],
       },
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     const siteStatement = statements.find((statement) => statement.table === 'sites');
     const accountStatement = statements.find((statement) => statement.table === 'accounts');
@@ -642,7 +578,6 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
-        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -651,8 +586,6 @@ describe('databaseMigrationService', () => {
           customHeaders: { 'x-site-scope': 'internal' },
           status: 'active',
         }],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
         accounts: [{
           id: 2,
           siteId: 1,
@@ -661,10 +594,6 @@ describe('databaseMigrationService', () => {
           extraConfig: { platformUserId: 42 },
           status: 'active',
         }],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
         tokenRoutes: [{
           id: 3,
           modelPattern: 'gpt-*',
@@ -672,8 +601,6 @@ describe('databaseMigrationService', () => {
           decisionSnapshot: { matched: true, routeId: 3 },
           enabled: true,
         }],
-        routeChannels: [],
-        routeGroupSources: [],
         proxyLogs: [{
           id: 4,
           billingDetails: { total: 1.25, currency: 'USD' },
@@ -687,7 +614,6 @@ describe('databaseMigrationService', () => {
           statusSnapshot: { status: 'done' },
           upstreamResponseMeta: { id: 'video-1' },
         }],
-        proxyFiles: [],
         downstreamApiKeys: [{
           id: 6,
           name: 'managed-key',
@@ -696,12 +622,11 @@ describe('databaseMigrationService', () => {
           allowedRouteIds: [3],
           siteWeightMultipliers: { 1: 1.5 },
         }],
-        events: [],
       },
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     const sitesStatement = statements.find((statement) => statement.table === 'sites');
     const accountsStatement = statements.find((statement) => statement.table === 'accounts');
@@ -727,7 +652,6 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
-        siteApiEndpoints: [],
         sites: [{
           id: 1,
           name: 'demo',
@@ -736,8 +660,6 @@ describe('databaseMigrationService', () => {
           customHeaders: { 'x-site-scope': 'internal' },
           status: 'active',
         }],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
         accounts: [{
           id: 2,
           siteId: 1,
@@ -747,10 +669,6 @@ describe('databaseMigrationService', () => {
           extraConfig: { platformUserId: 42, credentialMode: 'session' },
           status: 'active',
         }],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
         tokenRoutes: [{
           id: 3,
           modelPattern: '*',
@@ -758,8 +676,6 @@ describe('databaseMigrationService', () => {
           decisionSnapshot: { matched: true, routeId: 3 },
           enabled: true,
         }],
-        routeChannels: [],
-        routeGroupSources: [],
         proxyLogs: [{
           id: 4,
           billingDetails: { source: 'pricing', usd: 1.25 },
@@ -775,7 +691,6 @@ describe('databaseMigrationService', () => {
           statusSnapshot: { status: 'done' },
           upstreamResponseMeta: { id: 'video' },
         }],
-        proxyFiles: [],
         downstreamApiKeys: [{
           id: 6,
           name: 'managed',
@@ -785,12 +700,11 @@ describe('databaseMigrationService', () => {
           siteWeightMultipliers: { 1: 2 },
           enabled: true,
         }],
-        events: [],
       },
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     const sitesStatement = statements.find((statement) => statement.table === 'sites');
     const accountsStatement = statements.find((statement) => statement.table === 'accounts');
@@ -816,20 +730,12 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
-        siteApiEndpoints: [],
-        sites: [],
-        siteAnnouncements: [],
         siteDisabledModels: [{
           id: 3,
           siteId: 12,
           modelName: 'claude-opus-4-6',
           createdAt: '2026-03-14T00:00:00.000Z',
         }],
-        accounts: [],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
         tokenRoutes: [{
           id: 10,
           modelPattern: 'claude-opus-4-6',
@@ -844,8 +750,6 @@ describe('databaseMigrationService', () => {
           createdAt: '2026-03-14T00:00:00.000Z',
           updatedAt: '2026-03-14T01:00:00.000Z',
         }],
-        routeChannels: [],
-        proxyLogs: [],
         proxyVideoTasks: [{
           id: 5,
           publicId: 'video-public-id',
@@ -883,13 +787,11 @@ describe('databaseMigrationService', () => {
           groupRouteId: 12,
           sourceRouteId: 13,
         }],
-        downstreamApiKeys: [],
-        events: [],
       },
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     expect(statements.some((statement) => statement.table === 'site_disabled_models')).toBe(true);
     expect(statements.some((statement) => statement.table === 'proxy_video_tasks')).toBe(true);
@@ -906,22 +808,6 @@ describe('databaseMigrationService', () => {
       version: 'test',
       timestamp: Date.now(),
       accounts: {
-        siteApiEndpoints: [],
-        sites: [],
-        siteDisabledModels: [],
-        accounts: [],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
-        tokenRoutes: [],
-        routeChannels: [],
-        routeGroupSources: [],
-        proxyLogs: [],
-        proxyVideoTasks: [],
-        proxyFiles: [],
-        downstreamApiKeys: [],
-        events: [],
         siteAnnouncements: [{
           id: 11,
           siteId: 3,
@@ -945,7 +831,7 @@ describe('databaseMigrationService', () => {
       preferences: {
         settings: [],
       },
-    } as any);
+    });
 
     const statement = statements.find((item) => item.table === 'site_announcements');
     expect(statement).toBeDefined();
@@ -1039,25 +925,7 @@ describe('databaseMigrationService', () => {
     const statements = __databaseMigrationServiceTestUtils.buildStatements({
       version: 'test',
       timestamp: Date.now(),
-      accounts: {
-        siteApiEndpoints: [],
-        sites: [],
-        siteAnnouncements: [],
-        siteDisabledModels: [],
-        accounts: [],
-        accountTokens: [],
-        checkinLogs: [],
-        modelAvailability: [],
-        tokenModelAvailability: [],
-        tokenRoutes: [],
-        routeChannels: [],
-        routeGroupSources: [],
-        proxyLogs: [],
-        proxyVideoTasks: [],
-        proxyFiles: [],
-        downstreamApiKeys: [],
-        events: [],
-      },
+      accounts: {},
       preferences: {
         settings: [
           { key: 'db_type', value: 'sqlite' },
@@ -1066,7 +934,7 @@ describe('databaseMigrationService', () => {
           { key: 'routing_fallback_unit_cost', value: 0.25 },
         ],
       },
-    } as any);
+    });
 
     const migratedSettingKeys = statements
       .filter((statement) => statement.table === 'settings')

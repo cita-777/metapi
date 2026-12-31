@@ -38,21 +38,20 @@ vi.mock('./oauth/service.js', () => ({
 describe('probeRuntimeModel', () => {
   const site = {
     id: 1,
-    name: 'probe-site',
+    apiKey: null,
     url: 'https://probe.example.com',
     platform: 'new-api',
-    status: 'active',
-  } as any;
+  };
 
   const account = {
     id: 1,
-    siteId: 1,
-    username: 'probe-user',
+    oauthProvider: null,
+    oauthAccountKey: null,
+    oauthProjectId: null,
     accessToken: '',
     apiToken: 'sk-probe',
-    status: 'active',
     extraConfig: null,
-  } as any;
+  };
 
   beforeEach(() => {
     vi.resetModules();

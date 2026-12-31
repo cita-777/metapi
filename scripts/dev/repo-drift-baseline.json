@@ -1,60 +1,8 @@
 {
-  "allowlistedFiles": {
-  },
+  "allowlistedFiles": {},
   "escapeHatches": {
     "scripts/runtime/runtime-state.test.ts": {
       "@ts-expect-error": 1
-    },
-    "src/server/db/index.proxy-wrap.test.ts": {
-      "any": 4
-    },
-    "src/server/proxy-core/orchestration/endpointFlow.test.ts": {
-      "any": 2
-    },
-    "src/server/routes/api/accountTokens.batch.test.ts": {
-      "any": 1
-    },
-    "src/server/routes/api/accounts.credentialMode.test.ts": {
-      "any": 3
-    },
-    "src/server/routes/api/downstreamApiKeys.test.ts": {
-      "any": 4
-    },
-    "src/server/services/backupService.test.ts": {
-      "any": 5
-    },
-    "src/server/services/dashboardResourceSummary.test.ts": {
-      "any": 5
-    },
-    "src/server/services/databaseMigrationService.test.ts": {
-      "any": 10
-    },
-    "src/server/services/modelService.discovery.test.ts": {
-      "any": 2
-    },
-    "src/server/services/oauth/oauthAccount.test.ts": {
-      "any": 2
-    },
-    "src/server/services/proxyFileStore.test.ts": {
-      "any": 1
-    },
-    "src/server/services/runtimeModelProbe.test.ts": {
-      "any": 2
-    },
-    "src/server/services/tokenRouter.downstream-policy.test.ts": {
-      "any": 3
-    },
-    "src/server/services/upstreamEndpointDerivation.test.ts": {
-      "any": 1
-    },
-    "src/server/test-fixtures/protocol/non-cache-field-matrix.test.ts": {
-      "any": 1
-    },
-    "src/server/transformers/openai/responses/responseBridge.test.ts": {
-      "any": 5
-    },
-    "src/server/transformers/shared/chatFormatsCore.test.ts": {
-      "any": 2
     },
     "src/web/v2g/src/components/liquid-charts/liquid/bands/liquid-bands.ts": {
       "eslint-disable": 1

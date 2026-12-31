@@ -123,7 +123,7 @@ describe('account token batch routes', () => {
     await db.update(schema.accountTokens)
       .set({
         enabled: false,
-        valueStatus: 'masked_pending' as any,
+        valueStatus: 'masked_pending',
         token: 'sk-mask***tail',
       })
       .where(eq(schema.accountTokens.id, 1))
@@ -179,7 +179,9 @@ describe('account token batch routes', () => {
   });
 
   it('rejects batch payloads whose ids include non-number values', async () => {
-    const response = await tokenBatch(app, [1, '2'], 'enable');
+    const response = await keyRpc(app, 'accountTokens.batch', {
+      targets: [await tokenTarget(1), { ...await tokenTarget(2), id: '2' }], action: 'enable',
+    });
 
     expect(response.statusCode).toBe(400);
     expect(response.json().data.code).toBe('BAD_REQUEST');

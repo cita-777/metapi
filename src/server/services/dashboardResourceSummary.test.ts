@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { createRouteApp, migrateTestDb } from '../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, expect, it } from 'vitest';
+import { decisionsSchema, routesSchema } from '../../shared/routingManagement.js';
 
 type Database = typeof import('../db/index.js');
 let db: Database['db'];
@@ -11,19 +10,15 @@ let app: FastifyInstance;
 let service: typeof import('./dashboardResourceSummary.js');
 let routing: typeof import('./tokenRouter.js');
 beforeAll(async () => {
-  process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'metapi-resource-counts-'));
-  await import('../db/migrate.js');
-  ({ db, schema } = await import('../db/index.js'));
+  ({ db, schema } = await migrateTestDb());
   service = await import('./dashboardResourceSummary.js');
   routing = await import('./tokenRouter.js');
-  app = Fastify();
-  await app.register((await import('../trpc/index.js')).registerAdminRpc);
+  app = await createRouteApp((await import('../trpc/index.js')).registerAdminRpc);
 });
 beforeEach(async () => {
   for (const table of [schema.proxyLogs, schema.siteDayUsage, schema.insightDayUsage, schema.downstreamApiKeys, schema.routeGroupSources, schema.routeChannels, schema.tokenRoutes, schema.tokenModelAvailability, schema.modelAvailability, schema.accountTokens, schema.accounts, schema.sites]) await db.delete(table).run();
   routing.invalidateTokenRouterCache();
 });
-afterAll(async () => { await app.close(); delete process.env.DATA_DIR; });
 
 it('counts exactly the connected marketplace without shipping catalogs or scanning usage logs', async () => {
   const site = await db.insert(schema.sites).values({ name: 'Count site', url: 'https://counts.invalid', platform: 'new-api', status: 'active' }).returning().get();
@@ -75,14 +70,21 @@ it('keeps route availability and model/site counts equivalent across all/account
     { groupRouteId: routes[4]!.id, sourceRouteId: routes[1]!.id },
     { groupRouteId: routes[4]!.id, sourceRouteId: routes[2]!.id },
   ]).run();
-  const allRoutes = (await app.inject({ method: 'GET', url: '/api/trpc/routes.list' })).json().result.data;
-  const decisions = (await app.inject({ method: 'POST', url: '/api/trpc/routes.decisions', payload: { routeIds: routes.map((route) => route.id) } })).json().result.data.decisions;
+  const list = await app.inject({ method: 'GET', url: '/api/trpc/routes.list' });
+  const response = await app.inject({
+    method: 'POST', url: '/api/trpc/routes.decisions', payload: { routeIds: routes.map(route => route.id) },
+  });
+  const allRoutes = routesSchema.parse(list.json().result.data);
+  const { decisions } = decisionsSchema.parse(response.json().result.data);
   const { getOauthInfoFromAccount } = await import('./oauth/oauthAccount.js');
   expect(getOauthInfoFromAccount(accounts[1]!)).toBeTruthy();
   for (const scope of ['all', 'account', 'oauth'] as const) {
     const ids = new Set(accounts.filter((account) => scope === 'all' || (scope === 'oauth') === !!getOauthInfoFromAccount(account)).map((account) => account.id));
-    const visible = allRoutes.filter((route: any) => scope === 'all' || route.channels.some((channel: any) => ids.has(channel.accountId)));
-    const ready = visible.filter((route: any) => route.enabled && decisions[String(route.id)]?.candidates.some((candidate: any) => candidate.eligible && candidate.probability > 0 && route.channels.some((channel: any) => channel.id === candidate.channelId && ids.has(channel.accountId))));
+    const visible = allRoutes.filter(route => scope === 'all' || route.channels.some(channel => ids.has(channel.accountId)));
+    const ready = visible.filter(route => route.enabled && decisions[route.id]?.candidates.some(candidate =>
+      candidate.eligible && candidate.probability > 0
+      && route.channels.some(channel => channel.id === candidate.channelId && ids.has(channel.accountId)),
+    ));
     const summary = await service.readDashboardResourceSummary(scope);
     expect(summary.totalRoutes).toBe(visible.length);
     expect(summary.readyRoutes).toBe(ready.length);

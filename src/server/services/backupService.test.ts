@@ -1,5 +1,5 @@
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asc, eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../db/index.js');
@@ -32,6 +32,11 @@ describe('backupService', () => {
     queueRefreshSpy = vi.spyOn(routeRefreshWorkflow, 'queueModelRefreshAndRouteRebuild').mockImplementation(() => ({
       task: {
         id: 'mock-refresh-task',
+        revision: 1,
+        warning: null,
+        firstLogSeq: null,
+        lastLogSeq: 0,
+        logsTruncated: false,
         type: 'route',
         title: '刷新模型并重建路由',
         status: 'pending',
@@ -88,7 +93,9 @@ describe('backupService', () => {
     const source = { version: 1, kind: 'site', siteId: 11, platform: 'anyrouter' };
     await db.insert(schema.proxyLogs).values({ accountId: 11, sourceSnapshot: JSON.stringify(source), status: 'success', modelRequested: 'gpt-test' }).run();
     // 外部数据库会规范化 JSON 文本，先确认内容，再逐字比较转换和恢复前后的存储值。
-    const { sourceSnapshot } = await db.select({ sourceSnapshot: schema.proxyLogs.sourceSnapshot }).from(schema.proxyLogs).get();
+    const log = await db.select({ sourceSnapshot: schema.proxyLogs.sourceSnapshot }).from(schema.proxyLogs).get();
+    const sourceSnapshot = log?.sourceSnapshot;
+    assert(typeof sourceSnapshot === 'string');
     expect(JSON.parse(sourceSnapshot)).toEqual(source);
     await db.insert(schema.insightDayUsage).values({
       localDay: '2026-01-01', siteIdSnapshot: 11, platformSnapshot: 'anyrouter', model: 'gpt-test',
@@ -227,7 +234,7 @@ describe('backupService', () => {
       expect([1, 2, 3].map(isLegacyPayloadSite)).toEqual([true, false, false]);
       const restored = await db.select().from(schema.accounts).orderBy(asc(schema.accounts.id)).all();
       expect(restored.map((row: AccountRow) => row.balanceUsed)).toEqual([5, 0, 0]);
-      expect((await db.select().from(schema.accountTokens).get()).accountId).toBe(2);
+      expect(await db.select().from(schema.accountTokens).get()).toMatchObject({ accountId: 2 });
       expect(await db.select().from(schema.resourceIdentityOperations).all()).toEqual(backup.accounts.identityOperations);
     } finally {
       setLegacyPayloadSites([]);
@@ -288,6 +295,7 @@ describe('backupService', () => {
       await migrateSitePlatformAliases();
     }
     const restored = await db.select().from(schema.sites).where(eq(schema.sites.id, 81)).get();
+    assert.isDefined(restored);
     expect(restored.platform).toBe('openai');
     expect(hasLegacyPayloadProtocol(restored)).toBe(false);
     await db.update(schema.sites).set({ platform: 'new-api' }).run();
@@ -309,6 +317,7 @@ describe('backupService', () => {
     for (const id of [91, 92, 93]) expect(hasLegacyPayloadProtocol({ id, platform: 'new-api' })).toBe(false);
     await db.insert(schema.sites).values({ ...native, name: 'fresh' }).run();
     const fresh = await db.select().from(schema.sites).where(eq(schema.sites.name, 'fresh')).get();
+    assert.isDefined(fresh);
     if ((await import('../db/index.js')).runtimeDbDialect === 'sqlite') expect(fresh.id).toBeGreaterThan(93);
     expect(hasLegacyPayloadProtocol(fresh)).toBe(false);
   });
@@ -512,7 +521,9 @@ describe('backupService', () => {
       updatedAt: now,
     }).run();
 
-    const exported = await backupService.exportBackup('all') as any;
+    const exported = await backupService.exportBackup('all');
+    assert('accounts' in exported && 'preferences' in exported);
+    assert.isDefined(exported.accounts.downstreamApiKeys);
     expect(exported.version).toBe('2.1');
     expect(exported.accounts.siteDisabledModels).toEqual([
       { siteId: site.id, modelName: 'gpt-hidden' },
@@ -561,7 +572,7 @@ describe('backupService', () => {
     const { mayHaveOriginalContentSite } = await import('./originalContentSites.js');
     await db.update(schema.sites).set({ preserveOriginalContent: false }).where(eq(schema.sites.id, site.id)).run();
     await vi.waitFor(() => expect(mayHaveOriginalContentSite()).toBe(false));
-    const result = await backupService.importBackup(exported as Record<string, unknown>);
+    const result = await backupService.importBackup(exported);
 
     expect(mayHaveOriginalContentSite()).toBe(true);
     expect(result.allImported).toBe(true);
@@ -637,8 +648,9 @@ describe('backupService', () => {
       { key: 'routing_fallback_unit_cost', value: JSON.stringify(0.25) },
     ]).run();
 
-    const exported = await backupService.exportBackup('preferences') as any;
-    const exportedSettingKeys = exported.preferences.settings.map((row: { key: string }) => row.key);
+    const exported = await backupService.exportBackup('preferences');
+    assert('preferences' in exported);
+    const exportedSettingKeys = exported.preferences.settings.map(row => row.key);
 
     expect(exportedSettingKeys).toContain('routing_fallback_unit_cost');
     expect(exportedSettingKeys).not.toContain('db_type');
@@ -802,7 +814,7 @@ describe('backupService', () => {
       createdAt: localRuntimeAt,
     }).run();
 
-    const result = await backupService.importBackup(exported as unknown as Record<string, unknown>);
+    const result = await backupService.importBackup(exported);
 
     expect(result.allImported).toBe(true);
     expect(result.sections.accounts).toBe(true);
@@ -1013,7 +1025,8 @@ describe('backupService', () => {
       updatedAt: exportedAt,
     }).returning().get();
 
-    const exported = await backupService.exportBackup('accounts') as any;
+    const exported = await backupService.exportBackup('accounts');
+    assert('accounts' in exported);
     expect(exported.version).toBe('2.1');
 
     await db.insert(schema.events).values({
@@ -1205,7 +1218,7 @@ describe('backupService', () => {
       },
     ]).run();
 
-    const result = await backupService.importBackup(exported as Record<string, unknown>);
+    const result = await backupService.importBackup(exported);
 
     expect(result.allImported).toBe(true);
     expect(result.sections.accounts).toBe(true);
@@ -1715,8 +1728,8 @@ describe('backupService', () => {
       } as Record<string, unknown>;
 
       const result = await backupService.importBackup(payload);
-      const summary = (result as any).summary;
-      const warnings = (result as any).warnings;
+      const { summary, warnings } = result;
+      assert.isDefined(summary);
 
       expect(result.allImported).toBe(true);
       expect(result.sections.accounts).toBe(true);
