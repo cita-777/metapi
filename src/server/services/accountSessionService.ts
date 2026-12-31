@@ -1,4 +1,6 @@
-import { ApiTokenCreationError } from './platforms/base.js';
+import { DEFAULT_API_TOKEN_NAME } from './platforms/base.js';
+import { OpenRouterCreationError } from './platforms/openrouter.js';
+import { DuplicateModelKeyCreation, ManagedModelKeySaveError } from './managedModelKeyService.js';
 import { isTokenExpiredError } from './alertRules.js';
 import { AccountUpdateConflictError } from './accountIdentityTransaction.js';
 import { API_KEY_REJECTED_MESSAGE } from './apiKeyRejection.js';
@@ -152,14 +154,15 @@ export function accountFailure(error: unknown) {
   function reject<const S extends 400 | 404 | 409 | 422>(status: S, code: string, message: string) {
     return { status, body: { code, message } };
   }
-  if (error instanceof ApiTokenCreationError && error.outcome === 'not_created') {
-    return reject(400, 'CREATION_REJECTED', error.message);
+  if (error instanceof DuplicateModelKeyCreation) {
+    return reject(409, 'CREATION_CONFLICT', error.message);
   }
-  if (error instanceof Error && error.message === '可能已创建，请先到 OpenRouter 核对，勿重复提交') {
-    return reject(409, 'CREATION_UNCONFIRMED', error.message);
+  if (error instanceof OpenRouterCreationError) {
+    return error.outcome === 'not_created'
+      ? reject(400, 'CREATION_REJECTED', error.message)
+      : reject(409, 'CREATION_UNCONFIRMED', error.message);
   }
-  if (error instanceof Error && (error.message === 'OpenRouter 已创建模型 Key「metapi」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key'
-    || error.message === 'OpenRouter 已创建模型 Key「metapi」，连接身份随后已变化，请先核对')) {
+  if (error instanceof ManagedModelKeySaveError && error.keyName === DEFAULT_API_TOKEN_NAME) {
     return reject(409, 'MODEL_KEY_CREATED', error.message);
   }
   if (error instanceof AccountUpdateConflictError && error.message === '验证期间站点已变更，请重新打开表单') {
@@ -176,9 +179,6 @@ export function accountFailure(error: unknown) {
   }
   if (error instanceof Error) {
     if (error.message === API_KEY_REJECTED_MESSAGE) return reject(422, 'invalid-access-token', API_KEY_REJECTED_MESSAGE);
-    if (error.message === '正在创建或已提交过本次操作，请先到 OpenRouter 核对，勿重复提交') {
-      return reject(409, 'CREATION_CONFLICT', error.message);
-    }
     if (['这是站点级访问令牌，不是 API Key', '这是管理 Key，请切换到管理 Key 模式', '这是普通 API Key，请切换到 API Key 模式',
       '当前凭证是 API Key，请切换到 API Key 模式，或改用 Session Token'].includes(error.message)) {
       return reject(422, 'mode-mismatch', error.message);

@@ -53,6 +53,26 @@ async function fixture(status = 'active', username = 'fixture', platformUserId =
   }).returning().get();
 }
 describe('管理端会话保存与初始化', () => {
+  it('只识别创建操作的类型和结果，不能通过相同文案伪造回执', async () => {
+    const { DuplicateModelKeyCreation, ManagedModelKeySaveError } = await import('./managedModelKeyService.js');
+    const { OpenRouterCreationError } = await import('./platforms/openrouter.js');
+    const { DEFAULT_API_TOKEN_NAME } = await import('./platforms/base.js');
+    const cases = [
+      [new DuplicateModelKeyCreation(), 409, 'CREATION_CONFLICT'],
+      [new OpenRouterCreationError(), 409, 'CREATION_UNCONFIRMED'],
+      [new OpenRouterCreationError(403), 400, 'CREATION_REJECTED'],
+      [new ManagedModelKeySaveError(DEFAULT_API_TOKEN_NAME), 409, 'MODEL_KEY_CREATED'],
+      [new ManagedModelKeySaveError(DEFAULT_API_TOKEN_NAME, 'identity_changed'), 409, 'MODEL_KEY_CREATED'],
+    ] as const;
+    for (const [error, status, code] of cases) {
+      expect(accounts.accountFailure(error)).toEqual({ status, body: { code, message: error.message } });
+      const unrelated = new Error(error.message);
+      expect(() => accounts.accountFailure(unrelated)).toThrow(unrelated);
+    }
+    const unexpected = new ManagedModelKeySaveError('private fixture');
+    expect(() => accounts.accountFailure(unexpected)).toThrow(unexpected);
+  });
+
   it('验证不回显会话、关联 Key 或上游错误，也不允许利用代理参数跳过原用户核对', async () => {
     const account = await fixture();
     const body = { ...createBody(), accountId: account.id, proxyUrl: null };

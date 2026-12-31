@@ -1,11 +1,11 @@
 import { AccountVerificationError } from './accountVerificationDiagnostics.js';
 import { isTokenExpiredError } from './alertRules.js';
-import { resolveApiKeyBalanceSource } from './platforms/base.js';
+import { DEFAULT_API_TOKEN_NAME, resolveApiKeyBalanceSource } from './platforms/base.js';
 import { modelKeyRebuildWarning, usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { withUnchangedSite } from './siteWriteScope.js';
 import { savePastedModelKey } from './accountTokenService.js';
 import {
-  assertModelKeyCreationAllowed, createManagedModelKey, requireModelKeyCreationOptions,
+  assertModelKeyCreationAllowed, createManagedModelKey, ManagedModelKeySaveError, requireModelKeyCreationOptions,
   withModelKeyCreationLock, type ModelKeyCreationOptions,
 } from './managedModelKeyService.js';
 import { withTimeout } from '../shared/async.js';
@@ -334,7 +334,8 @@ async function createManualAccountWithProxy({
 
   const account: typeof schema.accounts.$inferSelect | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, result.id), eq(schema.accounts.identityRevision, result.identityRevision))).get();
   if (!account) {
-    throw new Error(created ? 'OpenRouter 已创建模型 Key「metapi」，连接身份随后已变化，请先核对' : '创建账号失败');
+    if (created) throw new ManagedModelKeySaveError(DEFAULT_API_TOKEN_NAME, 'identity_changed');
+    throw new Error('创建账号失败');
   }
   return { account, initialization };
 }

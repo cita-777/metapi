@@ -11,16 +11,20 @@ import { AccountUpdateConflictError, lockAccountIdentity } from './accountIdenti
 import { repairDefaultTokenForDatabase } from './accountTokenService.js';
 import { verifyTypedKey } from './accountTokenVerification.js';
 import { hideCredentialEchoes } from './credentialDisplayText.js';
-import { ApiTokenCreationError, DEFAULT_API_TOKEN_NAME, type CreateApiTokenResult, type PlatformAdapter } from './platforms/base.js';
+import { backgroundErrorSummary } from '../shared/errors.js';
+import { DEFAULT_API_TOKEN_NAME, type CreateApiTokenResult, type PlatformAdapter } from './platforms/base.js';
+import { OpenRouterCreationError } from './platforms/openrouter.js';
 
 type Account = typeof schema.accounts.$inferSelect;
 type Site = typeof schema.sites.$inferSelect;
 export type ModelKeyCreationOptions = { creationId: string; limitUsd?: number };
 
-/** 仅在上游已返回完整 Key、本地提交未确认时构造。保留清理线索，不传递驱动错误或 Key。 */
+/** 上游已返回完整 Key，本地状态无法确认。只保留核对线索，不传递驱动错误或 Key。 */
 export class ManagedModelKeySaveError extends Error {
-  constructor(readonly keyName: string) {
-    super(`OpenRouter 已创建模型 Key「${keyName}」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key`);
+  constructor(readonly keyName: string, reason: 'save_failed' | 'identity_changed' = 'save_failed') {
+    super(reason === 'identity_changed'
+      ? `OpenRouter 已创建模型 Key「${keyName}」，连接身份随后已变化，请先核对`
+      : `OpenRouter 已创建模型 Key「${keyName}」，本地保存失败或连接身份已变化，请到 OpenRouter 核对并移除该 Key`);
   }
 }
 
@@ -181,16 +185,17 @@ export async function createManagedModelKey(input: CreateInput) {
     try {
       created = await adapter.createApiToken(site.url, managementKey, undefined, { name, limitUsd });
     } catch (error) {
-      if (error instanceof ApiTokenCreationError && error.outcome === 'not_created') {
+      if (!(error instanceof OpenRouterCreationError)) throw new OpenRouterCreationError();
+      if (error.outcome === 'not_created') {
         try {
           await db.delete(operations).where(submitted).run();
-        } catch {
-          // 释放失败时保留登记，仍向用户返回本次创建的原始错误。
+        } catch (releaseError) {
+          console.warn('[model-key] 释放创建登记失败', backgroundErrorSummary(releaseError));
         }
       }
       throw error;
     }
-    if (typeof created === 'boolean') throw new Error('可能已创建，请先到 OpenRouter 核对，勿重复提交');
+    if (typeof created === 'boolean') throw new OpenRouterCreationError();
     try {
       return await db.transaction(async (tx: typeof db) => {
         // 与账号恢复一样先写登记，再触碰站点、账号和令牌。后续任一步失败都会回滚这次状态变更。
