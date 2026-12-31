@@ -1,4 +1,5 @@
 import { createRouteApp, getRequiredRow, migrateTestDb, parseStoredJson } from '../../test-fixtures/tempDb.js';
+import { adminHttpRoutes } from '../../routes/api/adminHttp.js';
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { eq } from 'drizzle-orm';
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -69,6 +70,14 @@ function renewOnQuotaRead(accessToken = 'renewed') {
 }
 
 describe('授权会话与连接归属', () => {
+  let registerAdminRpc: typeof import('../../trpc/index.js').registerAdminRpc;
+  let oauthRoutes: typeof import('../../routes/api/oauth.js').oauthRoutes;
+
+  beforeAll(async () => {
+    ({ registerAdminRpc } = await import('../../trpc/index.js'));
+    ({ oauthRoutes } = await import('../../routes/api/oauth.js'));
+  });
+
   it.each([true, false])('人工与自动回调竞速和重放只交换、保存一次（人工先到 %s）', async (manualFirst) => {
     const start = await oauth.startOauthSession({ provider: 'codex', initialStatus: 'disabled' });
     const { state, manual } = callback(start);
@@ -162,7 +171,7 @@ describe('授权会话与连接归属', () => {
   ] as const)('Codex %s在路由重建中拒绝%s启用，回调到期时撤销暂存写入', async (kind, entry) => {
     const { db, schema } = database;
     const target = kind === '停用重绑' ? await fixture('disabled') : undefined;
-    const app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc);
+    const app = await createRouteApp(registerAdminRpc);
     vi.useFakeTimers({ toFake: ['Date'] });
     const start = target
       ? await oauth.startOauthRebind(target.account.id, { expectedIdentityRevision: 1 })
@@ -214,7 +223,7 @@ describe('授权会话与连接归属', () => {
     '重绑在路由重建期间过期，只撤销本次修改（%s）', async (change) => {
       const { db, schema } = database;
       const { account } = await fixture();
-      const app = change === '批量停用' ? await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc) : null;
+      const app = change === '批量停用' ? await createRouteApp(registerAdminRpc) : null;
       vi.useFakeTimers({ toFake: ['Date'] });
       const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1, proxyUrl: 'http://localhost:9001' });
       const expiresAt = sessions.getOauthSessionSnapshot(start.sessionId)!.expiresAt;
@@ -292,8 +301,7 @@ describe('授权会话与连接归属', () => {
   ])('重绑失败时只保留用户明确保存的代理字段（$field）', async ({ staged, update, expected }) => {
     const { db, schema } = database;
     const { account } = await fixture();
-    const app = await createRouteApp((await import('../../routes/api/oauth.js')).oauthRoutes,
-      (await import('../../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
+    const app = await createRouteApp(oauthRoutes, adminHttpRoutes, registerAdminRpc);
     const start = await oauth.startOauthRebind(account.id, {
       expectedIdentityRevision: 1, proxyUrl: 'http://localhost:9001', useSystemProxy: staged,
     });
@@ -313,7 +321,7 @@ describe('授权会话与连接归属', () => {
   it.each(['active', 'disabled'])('授权失败仍保留编辑时确认的代理、停用和名称备注（原状态 %s）', async (initialStatus) => {
     const { db, schema } = database;
     const { account } = await fixture(initialStatus);
-    const app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc);
+    const app = await createRouteApp(registerAdminRpc);
     const proxyUrl = 'http://localhost:9001';
     const start = await oauth.startOauthRebind(account.id, { expectedIdentityRevision: 1, proxyUrl, useSystemProxy: true });
     let status: number | undefined;
@@ -335,8 +343,7 @@ describe('授权会话与连接归属', () => {
   it.each(['新建', '重绑'] as const)('额度换新后初始化失败，手动回调和回读都指明实际保留的连接（%s）', async (kind) => {
     const { db, schema } = database;
     const target = kind === '重绑' ? await fixture() : undefined;
-    const app = await createRouteApp((await import('../../routes/api/oauth.js')).oauthRoutes,
-      (await import('../../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
+    const app = await createRouteApp(oauthRoutes, adminHttpRoutes, registerAdminRpc);
     const start = target ? await oauth.startOauthRebind(target.account.id, { expectedIdentityRevision: 1 }) : await oauth.startOauthSession({ provider: 'codex' });
     const { state, manual } = callback(start);
     renewOnQuotaRead();
@@ -397,8 +404,7 @@ describe('授权会话与连接归属', () => {
 
   it.each(['回滚后重建路由期间', '首次查询后'] as const)('%s确认另一身份，旧回调不再提示启用该编号', async (when) => {
     const { db, schema } = database;
-    const app = await createRouteApp((await import('../../routes/api/oauth.js')).oauthRoutes,
-      (await import('../../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
+    const app = await createRouteApp(oauthRoutes, adminHttpRoutes, registerAdminRpc);
     const start = await oauth.startOauthSession({ provider: 'codex' });
     const { manual } = callback(start);
     renewOnQuotaRead();
@@ -455,8 +461,7 @@ describe('授权会话与连接归属', () => {
 
   it.each(['浏览器', '回环'] as const)('%s自动回调跨过期限，只在管理端查询或订阅中保留有时限的恢复提示', async (entry) => {
     const { db, schema } = database;
-    const app = await createRouteApp((await import('../../routes/api/oauth.js')).oauthRoutes,
-      (await import('../../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc);
+    const app = await createRouteApp(oauthRoutes, adminHttpRoutes, registerAdminRpc);
     const local = await import('./localCallbackServer.js');
     const loopback = entry === '回环'
       ? await local.startOAuthLoopbackCallbackServer('codex', { host: '127.0.0.1', port: 0 }) : null;
@@ -528,9 +533,7 @@ describe('授权会话与连接归属', () => {
   });
 
   it('重启清除授权会话后，不重放回调，核对列表中的停用连接即可继续保存', async () => {
-    const app = await createRouteApp(
-      (await import('../../routes/api/adminHttp.js')).adminHttpRoutes, (await import('../../trpc/index.js')).registerAdminRpc,
-    );
+    const app = await createRouteApp(adminHttpRoutes, registerAdminRpc);
     const start = await oauth.startOauthSession({ provider: 'codex' });
     const { state, manual } = callback(start);
     renewOnQuotaRead();
@@ -774,7 +777,7 @@ describe('授权会话与连接归属', () => {
         await oauth.syncOauthConnectionQuota(account.id, account.identityRevision);
         throw new Error('fixture rebuild failed');
       });
-      const app = await createRouteApp((await import('../../trpc/index.js')).registerAdminRpc);
+      const app = await createRouteApp(registerAdminRpc);
       const result = await app.inject({
         method: 'POST', url: '/api/trpc/oauth.import', payload: { data: importData, proxyUrl: secondProxy },
       });
