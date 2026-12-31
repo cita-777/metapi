@@ -38,7 +38,7 @@ import {
   markOauthSessionSuccess,
   trackOauthCallback,
 } from './sessionStore.js';
-import { getOAuthLoopbackCallbackServerState } from './localCallbackServer.js';
+import { getOAuthLoopbackCallbackServerState } from './callbackServerState.js';
 import {
   getOAuthProviderDefinition,
   listOAuthProviderDefinitions,

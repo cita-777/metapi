@@ -3,6 +3,13 @@ import { type AddressInfo } from 'node:net';
 import { shutdownOauthSessions } from './sessionStore.js';
 import { renderOauthCallbackPage } from './callbackPage.js';
 import { getOAuthProviderDefinition, listOAuthProviderDefinitions } from './providers.js';
+import {
+  clearCallbackStates,
+  getOAuthLoopbackCallbackServerState,
+  recordCallbackState,
+  resetCallbackState,
+  type OAuthLoopbackCallbackServerState,
+} from './callbackServerState.js';
 import { handleOauthCallback, isOauthIdentityError } from './service.js';
 
 type CallbackHandler = typeof handleOauthCallback;
@@ -13,20 +20,7 @@ type StartOAuthLoopbackCallbackServerOptions = {
   callbackHandler?: CallbackHandler;
 };
 
-export type OAuthLoopbackCallbackServerState = {
-  provider: string;
-  attempted: boolean;
-  ready: boolean;
-  host?: string;
-  port: number;
-  path: string;
-  origin: string;
-  redirectUri: string;
-  error?: string;
-};
-
 const servers = new Map<string, Server>();
-const states = new Map<string, OAuthLoopbackCallbackServerState>();
 const startPromises = new Map<string, Promise<OAuthLoopbackCallbackServerState>>();
 
 function respondHtml(request: IncomingMessage, response: ServerResponse, statusCode: number) {
@@ -35,33 +29,6 @@ function respondHtml(request: IncomingMessage, response: ServerResponse, statusC
     'Cache-Control': 'no-store',
   });
   response.end(renderOauthCallbackPage(statusCode === 200, request.headers['accept-language']));
-}
-
-function normalizeOrigin(host: string | undefined, port: number): string {
-  if (!host || host === '::' || host === '0.0.0.0') {
-    return `http://localhost:${port}`;
-  }
-  if (host.includes(':') && !host.startsWith('[')) {
-    return `http://[${host}]:${port}`;
-  }
-  return `http://${host}:${port}`;
-}
-
-function createDefaultState(provider: string): OAuthLoopbackCallbackServerState {
-  const definition = getOAuthProviderDefinition(provider);
-  if (!definition) {
-    throw new Error(`不支持的 OAuth 提供方：${provider}`);
-  }
-  return {
-    provider,
-    attempted: false,
-    ready: false,
-    host: definition.loopback.host,
-    port: definition.loopback.port,
-    path: definition.loopback.path,
-    origin: normalizeOrigin(definition.loopback.host, definition.loopback.port),
-    redirectUri: definition.loopback.redirectUri,
-  };
 }
 
 async function handleCallbackRequest(
@@ -113,10 +80,6 @@ async function handleCallbackRequest(
   }
 }
 
-export function getOAuthLoopbackCallbackServerState(provider: string): OAuthLoopbackCallbackServerState {
-  return { ...(states.get(provider) || createDefaultState(provider)) };
-}
-
 export async function startOAuthLoopbackCallbackServer(
   provider: string,
   options: StartOAuthLoopbackCallbackServerOptions = {},
@@ -143,18 +106,16 @@ export async function startOAuthLoopbackCallbackServer(
     });
 
     const finalizeFailure = (error: Error) => {
-      const failedState: OAuthLoopbackCallbackServerState = {
+      recordCallbackState({
         provider,
         attempted: true,
         ready: false,
         host,
         port,
         path,
-        origin: normalizeOrigin(host, port),
         redirectUri,
         error: error.message || `启动 ${provider} OAuth 回调监听服务失败`,
-      };
-      states.set(provider, failedState);
+      });
       servers.delete(provider);
       reject(error);
     };
@@ -170,17 +131,15 @@ export async function startOAuthLoopbackCallbackServer(
       const address = server.address() as AddressInfo | null;
       const listeningPort = address?.port || port;
       const listeningHost = address?.address || host;
-      const nextState: OAuthLoopbackCallbackServerState = {
+      recordCallbackState({
         provider,
         attempted: true,
         ready: true,
         host: listeningHost,
         port: listeningPort,
         path,
-        origin: normalizeOrigin(listeningHost, listeningPort),
         redirectUri,
-      };
-      states.set(provider, nextState);
+      });
       resolve(getOAuthLoopbackCallbackServerState(provider));
     });
   }).finally(() => {
@@ -208,7 +167,7 @@ export async function stopOAuthLoopbackCallbackServers(): Promise<void> {
   shutdownOauthSessions();
   const activeServers = Array.from(servers.entries());
   servers.clear();
-  states.clear();
+  clearCallbackStates();
   startPromises.clear();
 
   await Promise.all(activeServers.map(async ([provider, server]) => {
@@ -217,6 +176,6 @@ export async function stopOAuthLoopbackCallbackServers(): Promise<void> {
     }).catch((error) => {
       console.warn(`[oauth] 关闭 ${provider} 本地回调服务器失败`, error);
     });
-    states.set(provider, createDefaultState(provider));
+    resetCallbackState(provider);
   }));
 }
