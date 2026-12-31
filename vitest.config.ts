@@ -28,8 +28,11 @@ export default defineConfig({
     // React switches to the production build where act() is not supported.
     // Force a safe default so local/CI runs are stable.
     env: {
-      // 给隔离测试一个确定存在的哨兵，避免开发机本来就没有密钥时空跑通过。
+      // 在隔离脚本执行前注入合成值，保证空白环境也能检出漏删。
       OPENAI_HERMETIC_SENTINEL: 'synthetic',
+      DB_URL: ':memory:',
+      METAPI_RELEASE_ROOT: 'synthetic-release',
+      UPDATE_CENTER_RUNTIME_DIR: 'synthetic-runtime',
       NODE_ENV: process.env.NODE_ENV && process.env.NODE_ENV !== 'production' ? process.env.NODE_ENV : 'test',
     },
   },

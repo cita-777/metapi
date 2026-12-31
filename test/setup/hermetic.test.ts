@@ -12,6 +12,8 @@ it('isolates credentials and storage before server configuration loads', () => {
   ]) {
     expect(process.env[name], name).toBeUndefined();
   }
+  expect(config.dbUrl).toBe('');
+  expect(config.updateCenterRuntimeDir).toBe('');
   expect(config.dataDir).toBe(process.env.DATA_DIR);
   expect(dirname(config.dataDir)).toBe(tmpdir());
   expect(statSync(config.dataDir).isDirectory()).toBe(true);
