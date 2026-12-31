@@ -646,6 +646,30 @@ describe('TokenRouter downstream policy', () => {
     expect(allowedCandidate?.eligible).toBe(true);
   });
 
+  it.each([null, 'codex'])('未绑定通道仅在实际使用被排除的默认令牌时失效（OAuth=%s）', async (oauthProvider) => {
+    await db.insert(schema.sites).values({ id: 1, name: 'local', url: 'http://127.0.0.1', platform: 'new-api' }).run();
+    await db.insert(schema.accounts).values({
+      id: 1, siteId: 1, accessToken: 'session', apiToken: 'model-key', oauthProvider,
+    }).run();
+    await db.insert(schema.accountTokens).values({
+      id: 22, accountId: 1, name: 'default', token: 'model-key', isDefault: true,
+    }).run();
+    await db.insert(schema.tokenRoutes).values({ id: 10, modelPattern: 'model-a' }).run();
+    await db.insert(schema.routeChannels).values({ id: 101, routeId: 10, accountId: 1, manualOverride: true }).run();
+
+    const router = new TokenRouter();
+    const policy: DownstreamRoutingPolicy = {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
+      excludedCredentialRefs: [{ kind: 'account_token', siteId: 1, accountId: 1, tokenId: 22 }],
+    };
+    expect((await router.previewSelectedChannel('model-a'))?.channel.id).toBe(101);
+    const expected = oauthProvider ? 101 : null;
+    expect((await router.previewSelectedChannel('model-a', policy))?.channel.id ?? null).toBe(expected);
+    expect((await router.selectPreferredChannel('model-a', 101, policy))?.channel.id ?? null).toBe(expected);
+    const decision = await router.explainSelectionForRoute(10, 'model-a', [], policy);
+    expect(decision.candidates).toMatchObject([{ channelId: 101, eligible: expected !== null }]);
+  });
+
   it('excludes default api key channels by downstream credential refs', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'site-default',

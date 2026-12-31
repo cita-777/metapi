@@ -2672,15 +2672,16 @@ export class TokenRouter {
       reasonParts.push(`站点状态=${memberCandidate.site.status || 'disabled'}`);
     }
 
+    const tokenValue = this.resolveRouteUnitMemberTokenValue(memberCandidate);
     const downstreamExclusionReason = this.resolveDownstreamExclusionReason(
       this.buildRouteUnitMemberDispatchCandidate(outerCandidate, memberCandidate),
+      tokenValue,
       options.downstreamPolicy,
     );
     if (downstreamExclusionReason) {
       reasonParts.push(downstreamExclusionReason);
     }
 
-    const tokenValue = this.resolveRouteUnitMemberTokenValue(memberCandidate);
     if (!tokenValue) reasonParts.push('令牌不可用');
 
     if (isOauthRouteUnitMemberCoolingDown(memberCandidate.member, nowIso)) {
@@ -2838,6 +2839,7 @@ export class TokenRouter {
 
   private resolveDownstreamExclusionReason(
     candidate: RouteChannelCandidate,
+    tokenValue: string | null,
     downstreamPolicy?: DownstreamRoutingPolicy,
   ): string | null {
     if (!downstreamPolicy) return null;
@@ -2846,30 +2848,18 @@ export class TokenRouter {
       return '站点已被下游密钥排除';
     }
 
+    const { account, site, channel, token } = candidate;
     for (const ref of downstreamPolicy.excludedCredentialRefs) {
-      if (ref.kind === 'account_token') {
-        if (
-          candidate.channel.tokenId === ref.tokenId
-          && candidate.token?.id === ref.tokenId
-          && candidate.account.id === ref.accountId
-          && candidate.site.id === ref.siteId
-        ) {
-          return 'API Key/令牌已被下游密钥排除';
-        }
+      if (account.id !== ref.accountId || site.id !== ref.siteId) continue;
+      if (ref.kind === 'account_token' && token?.id !== ref.tokenId) continue;
+
+      if (channel.tokenId != null) {
+        if (ref.kind !== 'account_token' || channel.tokenId !== ref.tokenId) continue;
+      } else if (!tokenValue || tokenValue !== account.apiToken?.trim()) {
+        // OAuth 池成员可能用访问令牌，也可能回退到账号默认 Key。
         continue;
       }
-
-      if (
-        candidate.channel.tokenId == null
-        && candidate.account.id === ref.accountId
-        && candidate.site.id === ref.siteId
-      ) {
-        const resolvedTokenValue = this.resolveChannelTokenValue(candidate);
-        const accountApiToken = candidate.account.apiToken?.trim() || '';
-        if (resolvedTokenValue && accountApiToken && resolvedTokenValue === accountApiToken) {
-          return 'API Key/令牌已被下游密钥排除';
-        }
-      }
+      return 'API Key/令牌已被下游密钥排除';
     }
 
     return null;
@@ -2914,7 +2904,8 @@ export class TokenRouter {
       reasonParts.push(`站点状态=${candidate.site.status || 'disabled'}`);
     }
 
-    const downstreamExclusionReason = this.resolveDownstreamExclusionReason(candidate, options.downstreamPolicy);
+    const tokenValue = this.resolveChannelTokenValue(candidate, options.actualModel ?? options.requestedModel);
+    const downstreamExclusionReason = this.resolveDownstreamExclusionReason(candidate, tokenValue, options.downstreamPolicy);
     if (downstreamExclusionReason) {
       reasonParts.push(downstreamExclusionReason);
     }
@@ -2923,7 +2914,6 @@ export class TokenRouter {
       reasonParts.push('当前请求已尝试');
     }
 
-    const tokenValue = this.resolveChannelTokenValue(candidate, options.actualModel ?? options.requestedModel);
     if (!tokenValue) reasonParts.push('令牌不可用或实际模型不在允许范围');
 
     if (candidate.channel.cooldownUntil && candidate.channel.cooldownUntil > nowIso) {

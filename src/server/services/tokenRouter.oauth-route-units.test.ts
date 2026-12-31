@@ -408,6 +408,15 @@ describe('TokenRouter oauth route units', () => {
     }).returning().get();
 
     const router = new TokenRouter();
+    // 预览不推进轮转，首次真实选路应只因排除默认 Key 而跳过 A。
+    expect((await router.previewSelectedChannel('gpt-5.4'))?.account.id).toBe(accountA.id);
+    const restricted = await router.selectChannel('gpt-5.4', {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
+      excludedCredentialRefs: [{ kind: 'default_api_key', siteId: site.id, accountId: accountA.id }],
+    });
+    expect(restricted?.account.id).toBe(accountB.id);
+    expect(restricted?.tokenValue).toBe('oauth-access-token-b');
+
     const selected = await router.selectChannel('gpt-5.4');
 
     expect(selected?.channel.id).toBe(channel.id);
