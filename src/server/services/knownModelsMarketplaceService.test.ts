@@ -42,4 +42,15 @@ it('目录按账号合并手工和令牌发现结果，不让手工记录绕过�
   };
   expect(await addDefault('chosen')).toBe('connected');
   expect(await addDefault('conflicting')).toBe('unavailable');
+
+  const oauth = await db.insert(schema.accounts).values({
+    siteId: site.id, oauthProvider: 'codex', accessToken: 'oauth-access', apiToken: 'model-key',
+  }).returning().get();
+  await db.insert(schema.accountTokens).values([
+    { accountId: oauth.id, name: 'old', token: 'model-key' },
+    { accountId: oauth.id, name: 'default', token: 'model-key', isDefault: true, modelAllowlist: '["other"]' },
+  ]).run();
+  await db.insert(schema.modelAvailability).values({ accountId: oauth.id, modelName: 'model-a', available: true }).run();
+  const direct = (await getKnownModelsMarketplace(false)).find(model => model.name === 'model-a');
+  expect(direct).toMatchObject({ availability: 'connected', accounts: [{ id: oauth.id, available: true }] });
 });

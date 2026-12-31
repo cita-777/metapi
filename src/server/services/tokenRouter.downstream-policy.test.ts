@@ -670,6 +670,34 @@ describe('TokenRouter downstream policy', () => {
     expect(decision.candidates).toMatchObject([{ channelId: 101, eligible: expected !== null }]);
   });
 
+  it.each([false, true])('OAuth 按实际凭据应用模型限制（访问令牌与默认 Key 相同=%s）', async (sameKey) => {
+    const model = 'model-a';
+    await db.insert(schema.sites).values({ id: 1, name: 'local', url: 'http://127.0.0.1', platform: 'codex' }).run();
+    await db.insert(schema.accounts).values({
+      id: 1, siteId: 1, oauthProvider: 'codex', accessToken: sameKey ? 'model-key' : 'oauth-access', apiToken: 'model-key',
+    }).run();
+    await db.insert(schema.accountTokens).values([
+      { id: 21, accountId: 1, name: 'old', token: 'model-key' },
+      { id: 22, accountId: 1, name: 'default', token: 'model-key', isDefault: true, modelAllowlist: '["other"]' },
+    ]).run();
+    await db.insert(schema.tokenRoutes).values({ id: 10, modelPattern: model }).run();
+    const channels = [null, 22].map((tokenId, index) => ({
+      id: 101 + index, accountId: 1, tokenId, sourceModel: null, priority: 0, weight: 1, enabled: true,
+    }));
+    await db.insert(schema.routeChannels).values(channels.map((channel) => ({ ...channel, routeId: 10 }))).run();
+
+    const router = new TokenRouter();
+    const selected = await router.selectChannel(model);
+    const preview = await router.previewRouteDraft({
+      model, iterations: 1,
+      route: { id: 10, modelPattern: model, routeMode: 'pattern', sourceRouteIds: [], enabled: true, channels },
+    });
+    expect({
+      selected: selected?.channel.id, draft: preview.decision.candidates.map((row) => row.eligible),
+    }).toEqual({ selected: sameKey ? undefined : 101, draft: [!sameKey, false] });
+    if (!sameKey) expect(selected).toMatchObject({ tokenValue: 'oauth-access', token: null, sourceSnapshot: { tokenId: null } });
+  });
+
   it('切换同值默认令牌后，选路和预览使用新令牌的限制，显式绑定仍按原令牌判断', async () => {
     const { setAdminDefaultToken } = await import('./accountTokenAdminService.js');
     const model = 'model-a';

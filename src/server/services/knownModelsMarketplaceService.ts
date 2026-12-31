@@ -6,7 +6,7 @@ import {
   getCredentialModeFromExtraConfig,
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
-import { indexAccountFallbackTokens, isUsableAccountToken } from './accountTokenService.js';
+import { getAccountFallbackToken, indexAccountFallbackTokens, isUsableAccountToken } from './accountTokenService.js';
 import {
   isAccountTokenCurrentIdentity,
   isAccountTokenModelAllowed,
@@ -157,7 +157,7 @@ export async function getKnownModelsMarketplace(
     const source = row.isManual ? 'manual' : 'account-discovery';
     if (!model.sources?.includes(source)) model.sources?.push(source);
     // 令牌可用性已按账号和模型合并。账号发现只能补充直连能力，不能覆盖令牌的结果。
-    const directToken = fallbackByAccountId.get(row.accountId);
+    const directToken = getAccountFallbackToken(owner.account, fallbackByAccountId);
     const available =
       row.available === true &&
       owner.supportsDirect &&

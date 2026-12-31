@@ -47,7 +47,7 @@ import {
   type RouteRoutingStrategy,
 } from './routeRoutingStrategy.js';
 import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
-import { indexAccountFallbackTokens, isUsableAccountToken } from './accountTokenService.js';
+import { getAccountFallbackToken, indexAccountFallbackTokens, isUsableAccountToken } from './accountTokenService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { parseCodexQuotaResetHint } from './oauth/quota.js';
 import {
@@ -544,7 +544,7 @@ async function loadRouteMatches(
       },
       account: row.accounts,
       site: { ...row.sites, platform: normalizePlatformAlias(row.sites.platform) },
-      token: row.route_channels.tokenId === null ? (fallbackByAccountId.get(row.accounts.id) ?? null) : row.account_tokens,
+      token: row.route_channels.tokenId === null ? getAccountFallbackToken(row.accounts, fallbackByAccountId) : row.account_tokens,
       routeUnit: units.get(row.route_channels.oauthRouteUnitId ?? 0) ?? null,
       routeUnitMembers: members.get(row.route_channels.oauthRouteUnitId ?? 0) ?? [],
     }));
@@ -1188,7 +1188,7 @@ export class TokenRouter {
     const match: RouteMatch = { route, channels: channels.map((channel) => {
       const owner = owners.get(channel.accountId);
       if (!owner) throw new InvalidRoutePreview(`账号 ${channel.accountId} 不存在`);
-      const token = channel.tokenId ? tokenById.get(channel.tokenId) : fallbackByAccountId.get(channel.accountId);
+      const token = channel.tokenId ? tokenById.get(channel.tokenId) : getAccountFallbackToken(owner.accounts, fallbackByAccountId);
       if (channel.tokenId && token?.accountId !== channel.accountId) throw new InvalidRoutePreview('令牌不存在或不属于当前账号');
       const unitId = channel.oauthRouteUnitId ?? 0;
       return { channel: { ...channel }, account: owner.accounts, site: owner.sites, token: token ?? null,

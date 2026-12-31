@@ -1,5 +1,6 @@
 import { isMaskedTokenValue } from '../shared/maskedToken.js';
 import { isAccountTokenCurrentIdentity } from './accountTokenModelPolicy.js';
+import { hasOauthProvider } from './accountExtraConfig.js';
 import { and, eq, isNull, ne, or } from 'drizzle-orm';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
 import { withUnchangedSite, type SiteSnapshot } from './siteWriteScope.js';
@@ -265,6 +266,18 @@ export function indexAccountFallbackTokens(
     if (token) matches.set(accountId, token);
   }
   return matches;
+}
+
+/** 未绑定的 OAuth 通道使用独立访问令牌时，不继承账号默认 Key 的模型限制和身份。 */
+export function getAccountFallbackToken(
+  account: typeof schema.accounts.$inferSelect,
+  fallbackByAccountId: ReadonlyMap<number, AccountTokenRow>,
+) {
+  const token = fallbackByAccountId.get(account.id);
+  if (!token) return null;
+  const accessToken = account.accessToken.trim();
+  if (accessToken && accessToken !== token.token.trim() && hasOauthProvider(account)) return null;
+  return token;
 }
 
 function normalizeTokenGroup(value: string | null | undefined, tokenName?: string | null): string | null {
