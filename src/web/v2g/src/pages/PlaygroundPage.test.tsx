@@ -3,7 +3,7 @@ import { rpc } from '@/testing/routeRpc';
 import { useState } from 'react';
 import { taskStream } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { chooseOption, copied, renderPage, reply, server, setupPageTests } from '@/testing/page';
 import { channel, downstreamKey, route } from '@/testing/records';
 import type { MarketplaceModel } from '../../../api';
@@ -513,14 +513,16 @@ describe('参数', () => {
     expect(sent()[1]!.jsonBody).not.toHaveProperty('temperature');
     await idle();
   });
+});
 
-  it('密钥和通道只能选一个，停用的密钥不列出来', async () => {
+describe('高级设置', () => {
+  beforeEach(async () => {
     serve({
       'GET /api/trpc/routes.list': rpc([route({ id: 5, modelPattern: 'chat-*', channels: [channel({ id: 7 })] })]),
       'GET /api/trpc/downstreamKeys.list': [
-          downstreamKey({ id: 3, name: '命令行' }),
-          downstreamKey({ id: 4, name: '旧密钥', enabled: false }),
-        ],
+        downstreamKey({ id: 3, name: '命令行' }),
+        downstreamKey({ id: 4, name: '旧密钥', enabled: false }),
+      ],
     });
     renderPage(<PlaygroundPage />);
     await ready();
@@ -528,17 +530,24 @@ describe('参数', () => {
     fireEvent.click(
       within(screen.getByRole('complementary', { name: '参数' })).getByRole('button', { name: '高级设置' }),
     );
+  });
+
+  it('密钥和通道只能选一个', async () => {
     await chooseOption('下游密钥', '命令行');
     ask('一');
     await screen.findByText('收到');
     await idle();
     expect(sent()[0]).toMatchObject({ downstreamKeyId: 3 });
+    expect(sent()[0]).not.toHaveProperty('forcedChannelId');
     await chooseOption('指定通道', /user-7/);
     ask('二');
     await waitFor(() => expect(sent()).toHaveLength(2));
     expect(sent()[1]).toMatchObject({ forcedChannelId: 7 });
     expect(sent()[1]).not.toHaveProperty('downstreamKeyId');
     await idle();
+  });
+
+  it('下游密钥不列出停用项', async () => {
     fireEvent.click(screen.getByRole('combobox', { name: '下游密钥' }));
     await screen.findByRole('option', { name: '命令行' });
     expect(screen.queryByRole('option', { name: '旧密钥' })).toBeNull();

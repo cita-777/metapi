@@ -20,6 +20,13 @@ setupPageTests();
 
 const route = ({ id, modelPattern = 'model', displayName = null }: { id: number; modelPattern?: string; displayName?: string | null }) => ({ id, modelPattern, displayName });
 
+async function createKey(editor: HTMLElement) {
+  await act(async () => {
+    fireEvent.click(within(editor).getByRole('button', { name: '创建密钥' }));
+  });
+  return screen.findByRole('dialog', { name: /密钥已创建/ });
+}
+
 const cards = async () => within(await screen.findByRole('list', { name: '密钥' })).getAllByRole('listitem');
 const power = (name: string) => screen.getByRole('switch', { name: `启用密钥 ${name}` });
 const isOn = (name: string) => power(name).getAttribute('aria-checked') === 'true';
@@ -168,8 +175,7 @@ describe('下游密钥', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建密钥' }));
     const editor = await screen.findByRole('dialog', { name: '创建下游密钥' });
     fireEvent.change(within(editor).getByLabelText('密钥名称'), { target: { value: '命令行' } });
-    fireEvent.click(within(editor).getByRole('button', { name: '创建密钥' }));
-    const usage = await screen.findByRole('dialog', { name: /密钥已创建/ });
+    const usage = await createKey(editor);
     const { key, name } = server.requests('POST /api/trpc/downstreamKeys.create')[0]!.body as { key: string; name: string };
     expect(name).toBe('命令行');
     expect(within(usage).getByText(key)).toBeTruthy();
@@ -186,8 +192,7 @@ describe('下游密钥', () => {
     const nameInput = within(editor).getByLabelText<HTMLInputElement>('密钥名称');
     expect(nameInput.value).toBe('默认密钥');
     expect(document.activeElement).toBe(nameInput);
-    fireEvent.click(within(editor).getByRole('button', { name: '创建密钥' }));
-    await screen.findByRole('dialog', { name: /密钥已创建/ });
+    await createKey(editor);
     expect(server.requests('POST /api/trpc/downstreamKeys.create')[0]!.body).toMatchObject({ name: '默认密钥' });
   });
 
