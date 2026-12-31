@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
+import { createSerialQueue } from '../shared/async.js';
 import { forUpdate } from '../db/dialectQueries.js';
 import {
   isEligibleRouteToken, loadRouteChannelFilter, loadRouteModelFilter, loadRouteTokenAvailability,
@@ -64,24 +65,8 @@ type SyncPatternRouteChannelsAfterAffectedRouteChangesInput = {
   rebuildAllPatternRoutes?: boolean;
 };
 
-// Route mutations can arrive concurrently from separate requests.  Keep the
-// read/modify/write of the persisted exclusion set and the corresponding
-// pattern replacement together so one deletion cannot overwrite another.
-let patternRouteMutationTail: Promise<void> = Promise.resolve();
-
-export async function withPatternRouteMutation<T>(operation: () => Promise<T>): Promise<T> {
-  const previous = patternRouteMutationTail;
-  let release!: () => void;
-  patternRouteMutationTail = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await previous;
-  try {
-    return await operation();
-  } finally {
-    release();
-  }
-}
+// 通配组的排除项和通道一起更新，避免并发删除互相覆盖。
+export const withPatternRouteMutation = createSerialQueue();
 
 type RouteModeModelPattern = {
   modelPattern: string;

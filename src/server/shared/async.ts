@@ -1,5 +1,15 @@
 export { mapWithConcurrency } from '../../shared/async.js';
 
+/** 每次调用创建一条独立队列。失败返回给发起方，后续操作仍按提交顺序执行。 */
+export function createSerialQueue() {
+  let tail = Promise.resolve();
+  return <T>(run: () => T | Promise<T>): Promise<T> => {
+    const result = tail.then(run);
+    tail = result.then(() => undefined, () => undefined);
+    return result;
+  };
+}
+
 export async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
