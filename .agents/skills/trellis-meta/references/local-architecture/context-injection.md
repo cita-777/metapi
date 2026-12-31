@@ -26,7 +26,7 @@ If the user feels the AI does not know the current task in a new session, first 
 
 ## workflow-state
 
-workflow-state is a lightweight hint injected around each user turn. Based on current task status, it selects a block from `.trellis/workflow.md`, such as `no_task`, `planning`, `in_progress`, or `completed`.
+For an active Trellis task, the Codex hook selects a prompt from `.trellis/workflow.md` based on its status. A broken task pointer gets a diagnostic. A session without a task gets no extra prompt.
 
 If the user wants to change "what the AI should do next in a given state," edit the corresponding state block in `.trellis/workflow.md` first.
 

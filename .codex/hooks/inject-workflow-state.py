@@ -1,38 +1,9 @@
 #!/usr/bin/env python3
-"""Trellis per-turn breadcrumb hook (UserPromptSubmit / BeforeAgent equivalent).
+"""Report the workflow step only for an active Trellis task.
 
-Runs on every user prompt. Resolves the active task through Trellis'
-session-aware active task resolver and emits a short <workflow-state>
-block reminding the main AI what task is active and its expected flow.
-
-The emitted ``hookEventName`` field is platform-aware: most hosts expect
-``UserPromptSubmit`` (Claude Code naming, also accepted by Cursor / Qoder /
-CodeBuddy / Droid / Codex / Copilot wiring), but Gemini CLI 0.40.x renamed
-its per-turn event to ``BeforeAgent`` and its schema validator rejects the
-legacy name. ``_detect_platform`` picks the right value at runtime.
-Breadcrumb text is pulled exclusively from workflow.md
-[workflow-state:STATUS] tag blocks — workflow.md is the single source of
-truth. There are no fallback dicts in this script: when workflow.md is
-missing or a tag is absent, the breadcrumb degrades to a generic
-"Refer to workflow.md for current step." line so users see (and fix)
-the broken state instead of the hook silently masking it.
-
-Which platforms register this hook is decided by SHARED_HOOKS_BY_PLATFORM
-in templates/shared-hooks/index.ts — currently Claude, Codex, Gemini,
-Qoder, Copilot, CodeBuddy, Droid, Kiro, Trae and ZCode. That table is the
-source of truth; each listed platform's collect<Platform>Templates() pulls
-this file into its template map through collectSharedHooks(), and a single
-writer puts that map on disk at init time. Kiro wires this via the CLI
-custom agent's ``hooks.userPromptSubmit`` and the IDE ``.kiro.hook``
-``promptSubmit`` event; its output branch emits a plain-text breadcrumb
-(Kiro adds hook stdout directly to the conversation context).
-
-Silent exit 0 case (no output):
-  - No .trellis/ directory found (not a Trellis project)
-
-When a session points at a task directory whose task.json is missing, malformed,
-or missing a usable status, the hook emits a task_error breadcrumb instead of
-misreporting the session as having no active task.
+Ordinary requests follow the root AGENTS.md without extra context.
+Unreadable and stale task pointers still get an explicit diagnostic.
+Active-task prompts come from the workflow-state blocks in workflow.md.
 """
 from __future__ import annotations
 
@@ -98,7 +69,7 @@ def _detect_platform(input_data: dict) -> str | None:
     # therefore be checked LAST, or every one of them is detected as claude and
     # the context key becomes `claude_<their-session-id>`. That key does not
     # match the session file `task.py start` wrote under the host's real name,
-    # so every turn reports no_task while the pointer exists on disk.
+    # so this hook misses the active task even when its pointer exists.
     # Observed on CodeBuddy IDE 4.10.4: session file `codebuddy_ae54840e….json`
     # alongside marker `update-check-claude_ae54840e….marker`, same id.
     env_map = {
@@ -141,54 +112,27 @@ def _detect_platform(input_data: dict) -> str | None:
     return None
 
 
-def _resolve_active_task(root: Path, input_data: dict):
-    scripts_dir = root / ".trellis" / "scripts"
-    if str(scripts_dir) not in sys.path:
-        sys.path.insert(0, str(scripts_dir))
-    from common.active_task import resolve_active_task  # type: ignore[import-not-found]
-
-    return resolve_active_task(root, input_data, platform=_detect_platform(input_data))
-
-
-def get_active_task(
-    root: Path, input_data: dict
-) -> tuple[str, str, str] | None:
-    """Return active task data, a task-record error, or no task pointer.
-
-    ``(task_id, "task_error", source)`` is distinct from ``None``: a session
-    pointer can exist even when its task record is missing or unreadable, and
-    that state needs a diagnostic breadcrumb rather than the normal ``no_task``
-    prompt.
-    """
-    active = _resolve_active_task(root, input_data)
-    if not active.task_path:
-        return None
-
-    task_dir = Path(active.task_path)
-    if not task_dir.is_absolute():
-        task_dir = root / task_dir
-    if active.stale:
-        return task_dir.name, f"stale_{active.source_type}", active.source
-
+def read_task_status(task_dir: Path) -> tuple[str, str]:
+    """Keep a broken record distinct from a session with no task pointer."""
     task_json = task_dir / "task.json"
     if not task_json.is_file():
-        return task_dir.name, "task_error", active.source
+        return task_dir.name, "task_error"
     try:
         data = json.loads(task_json.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return task_dir.name, "task_error", active.source
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return task_dir.name, "task_error"
     if not isinstance(data, dict):
-        return task_dir.name, "task_error", active.source
+        return task_dir.name, "task_error"
 
     task_id = data.get("id") or task_dir.name
     status = data.get("status", "")
     if not isinstance(status, str) or not status:
-        return task_dir.name, "task_error", active.source
-    return task_id, status, active.source
+        return task_dir.name, "task_error"
+    return task_id, status
 
 
 # ---------------------------------------------------------------------------
-# Breadcrumb loading: parse workflow.md, fall back to hardcoded defaults
+# Active-task prompts from workflow.md
 # ---------------------------------------------------------------------------
 
 # Supports STATUS values with letters, digits, underscores, hyphens
@@ -197,6 +141,7 @@ _TAG_RE = re.compile(
     r"\[workflow-state:([A-Za-z0-9_-]+)\]\s*\n(.*?)\n\s*\[/workflow-state:\1\]",
     re.DOTALL,
 )
+
 
 def load_breadcrumbs(root: Path) -> dict[str, str]:
     """Parse workflow.md for [workflow-state:STATUS] blocks.
@@ -208,11 +153,9 @@ def load_breadcrumbs(root: Path) -> dict[str, str]:
     workflow.md, rather than the hook silently masking the issue.
     """
     workflow = root / ".trellis" / "workflow.md"
-    if not workflow.is_file():
-        return {}
     try:
         content = workflow.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return {}
 
     result: dict[str, str] = {}
@@ -222,44 +165,6 @@ def load_breadcrumbs(root: Path) -> dict[str, str]:
         if body:
             result[status] = body
     return result
-
-
-def _read_trellis_config(root: Path) -> dict:
-    """Load .trellis/config.yaml via the bundled trellis_config helper.
-
-    The helper lives in .trellis/scripts/common; the hook lives outside the
-    scripts tree, so we extend sys.path before importing.
-    """
-    scripts_dir = root / ".trellis" / "scripts"
-    if str(scripts_dir) not in sys.path:
-        sys.path.insert(0, str(scripts_dir))
-    try:
-        from common.trellis_config import read_trellis_config  # type: ignore[import-not-found]
-    except Exception:
-        return {}
-    try:
-        return read_trellis_config(root)
-    except Exception:
-        return {}
-
-
-DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD = "no-trellis"
-
-
-def _resolve_skip_keyword(config: dict) -> str:
-    """Read `prompt_injection.skip_keyword` from parsed .trellis/config.yaml.
-
-    Mirrors `common.config.get_prompt_injection_config()`. Defaults to
-    "no-trellis"; "" disables the escape hatch entirely. A non-string value
-    falls back to the default.
-    """
-    if isinstance(config, dict):
-        section = config.get("prompt_injection")
-        if isinstance(section, dict):
-            raw = section.get("skip_keyword", DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD)
-            if isinstance(raw, str):
-                return raw
-    return DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD
 
 
 def prompt_has_skip_keyword(prompt: str, keyword: str) -> bool:
@@ -275,45 +180,7 @@ def prompt_has_skip_keyword(prompt: str, keyword: str) -> bool:
     return re.search(pattern, prompt, re.IGNORECASE) is not None
 
 
-def _resolve_codex_dispatch_mode(config: dict) -> str:
-    """Normalize `codex.dispatch_mode` from .trellis/config.yaml to "auto" or "inline".
-
-    Defaults to `auto`. The legacy `sub-agent` value is an alias for `auto`.
-    Any other explicit value (including invalid ones) falls back to `inline`
-    without per-turn warnings. Shared by `_codex_mode_banner` (the per-turn
-    banner) and `resolve_breadcrumb_key` (the breadcrumb tag key) so the two
-    stay in lockstep.
-    """
-    mode = "auto"
-    if isinstance(config, dict):
-        codex_cfg = config.get("codex")
-        if isinstance(codex_cfg, dict):
-            cfg_mode = str(codex_cfg.get("dispatch_mode", mode)).strip().lower()
-            if cfg_mode == "inline":
-                mode = "inline"
-            elif cfg_mode in ("auto", "sub-agent"):
-                mode = "auto"
-            else:
-                mode = "inline"
-    return mode
-
-
-def _codex_mode_banner(config: dict) -> str:
-    """Emit a `<codex-mode>` banner for the additionalContext payload.
-
-    Reads `codex.dispatch_mode` from .trellis/config.yaml; defaults to
-    `auto`, which dispatches Trellis sub-agents using native Codex context
-    injection with a child-side fallback. This does not rely on inherited
-    parent transcripts: `fork_turns` remains caller-controlled, and
-    fresh-history sub-agents still receive their explicit delegated task and
-    inherited session configuration. `inline` is an explicit opt-out; the
-    legacy `sub-agent` value is an alias for `auto`. Invalid explicit values
-    fall back to `inline` without per-turn warnings. The banner makes the
-    active mode explicit to Codex AI per turn, complementing the workflow-state
-    body which is per-status. Mode tells AI which dispatch protocol to follow;
-    workflow-state tells AI what step it's at.
-    """
-    mode = _resolve_codex_dispatch_mode(config)
+def _codex_mode_banner(mode: str) -> str:
     if mode == "auto":
         meaning = (
             "auto: implement/check work defaults to Trellis sub-agents; native Codex "
@@ -328,31 +195,10 @@ def _codex_mode_banner(config: dict) -> str:
     return f"<codex-mode>{meaning}</codex-mode>"
 
 
-def resolve_breadcrumb_key(
-    status: str, platform: str | None, config: dict
-) -> str:
-    """Pick the breadcrumb tag key based on Codex dispatch_mode.
-
-    Codex defaults to ``auto`` and therefore uses the ordinary ``<status>``
-    breadcrumb for native SubagentStart dispatch with child-side fallback;
-    it does not depend on an inherited parent transcript. ``inline`` selects
-    the parallel ``<status>-inline`` tag; ``sub-agent`` remains an alias for
-    ``auto``. Invalid explicit values fall back to inline without per-turn
-    warnings.
-
-    Non-codex platforms return the plain status unchanged.
-    """
-    if platform == "codex":
-        mode = _resolve_codex_dispatch_mode(config)
-        return f"{status}-inline" if mode == "inline" else status
-    return status
-
-
 def build_breadcrumb(
-    task_id: Optional[str],
+    task_id: str,
     status: str,
     templates: dict[str, str],
-    source: str | None = None,
     breadcrumb_key: str | None = None,
 ) -> str:
     """Build the <workflow-state>...</workflow-state> block.
@@ -360,7 +206,6 @@ def build_breadcrumb(
     - Known status (tag present in workflow.md) → detailed template body
     - Unknown status (no tag, or workflow.md missing) → generic
       "Refer to workflow.md for current step." line
-    - `no_task` pseudo-status (task_id is None) → header omits task info
     """
     lookup_key = breadcrumb_key or status
     body = templates.get(lookup_key)
@@ -368,7 +213,7 @@ def build_breadcrumb(
         body = templates.get(status)
     if body is None:
         body = "Refer to workflow.md for current step."
-    header = f"Status: {status}" if task_id is None else f"Task: {task_id} ({status})"
+    header = f"Task: {task_id} ({status})"
     return f"<workflow-state>\n{header}\n{body}\n</workflow-state>"
 
 
@@ -422,31 +267,32 @@ def main() -> int:
     if root is None:
         return 0  # not a Trellis project
 
-    config = _read_trellis_config(root)
-    if prompt_has_skip_keyword(data.get("prompt", ""), _resolve_skip_keyword(config)):
-        return 0  # user opted out of the per-turn breadcrumb for this turn
+    sys.path.insert(0, str(root / ".trellis" / "scripts"))
+    from common.active_task import resolve_active_task
 
-    templates = load_breadcrumbs(root)
     platform = _detect_platform(data)
-    task = get_active_task(root, data)
-    if task is None:
-        # No active task — the no_task breadcrumb tells AI to work directly.
-        no_task_key = resolve_breadcrumb_key("no_task", platform, config)
-        breadcrumb = build_breadcrumb(
-            None, "no_task", templates, breadcrumb_key=no_task_key
-        )
+    active = resolve_active_task(root, data, platform=platform)
+    if not active.task_path:
+        return 0
+
+    from common.config import prompt_skip_keyword, resolve_codex_dispatch_mode
+    from common.trellis_config import read_trellis_config
+
+    config = read_trellis_config(root)
+    if prompt_has_skip_keyword(data.get("prompt", ""), prompt_skip_keyword(config)):
+        return 0
+
+    task_dir = root / active.task_path
+    if active.stale:
+        task_id, status = task_dir.name, f"stale_{active.source_type}"
     else:
-        task_id, status, source = task
-        status_key = resolve_breadcrumb_key(status, platform, config)
-        source_for_breadcrumb = None if platform == "codex" else source
-        breadcrumb = build_breadcrumb(
-            task_id, status, templates, source_for_breadcrumb, breadcrumb_key=status_key
-        )
-    if platform == "codex":
-        # Dispatch mode only matters inside a task; ordinary requests get the
-        # no_task breadcrumb alone.
-        if task is not None:
-            breadcrumb = f"{_codex_mode_banner(config)}\n\n{breadcrumb}"
+        task_id, status = read_task_status(task_dir)
+
+    mode = resolve_codex_dispatch_mode(config) if platform == "codex" else None
+    status_key = f"{status}-inline" if mode == "inline" else status
+    breadcrumb = build_breadcrumb(task_id, status, load_breadcrumbs(root), status_key)
+    if mode:
+        breadcrumb = f"{_codex_mode_banner(mode)}\n\n{breadcrumb}"
 
     # Kiro (CLI userPromptSubmit / IDE promptSubmit) adds a hook's stdout
     # directly to the conversation context — no JSON envelope. Emit the bare
