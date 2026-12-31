@@ -1,6 +1,6 @@
 import { and, eq, gt, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import type { DashboardResourceSummary, ResourceCounts } from '../shared/routingInsights.js';
+import type { DashboardResourceSummary, ResourceCounts } from '../../shared/routingInsights.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { getKnownModelsMarketplace } from './knownModelsMarketplaceService.js';

@@ -4,7 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest';
 import type { ManagedRoute, ManagedRouteChannel, RouteDraftPreview } from '../../../../shared/routingManagement';
 import type { RouteDecisionCandidate } from '../../../../shared/tokenRouteContract';
-import type { MarketplaceModel } from '../../../../server/shared/modelsMarketplace';
+import type { MarketplaceModel } from '../../../../shared/modelsMarketplace';
 import { persistAuthSession } from '../../../authSession';
 import { taskReply } from '../../../test-utils/taskEvents';
 import { deferred } from '../../../test-utils/deferred';

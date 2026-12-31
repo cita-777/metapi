@@ -1,4 +1,4 @@
-import type { ManagementSite } from '../server/shared/managementResources.js';
+import type { ManagementSite } from './managementResources.js';
 
 export declare const modelKeyRebuildWarning: string;
 export declare function usesManagementKey(platform: unknown): boolean;

@@ -20,7 +20,7 @@ import {
   TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
 } from '../config.js';
 import { getAdapter } from './platforms/index.js';
-import type { ModelProtocolCounts } from '../shared/modelsMarketplace.js';
+import type { ModelProtocolCounts } from '../../shared/modelsMarketplace.js';
 import { channelProtocolSupport, conversationProtocols, readChannelProtocolEvidence, type ProtocolSupport } from './channelProtocolSupport.js';
 import { getCachedModelEndpointTypes, getCachedModelRoutingReferenceCost, getModelPricingCacheKey, refreshModelPricingCatalog } from './modelPricingService.js';
 import { proxyChannelCoordinator, type ProxyChannelLoadSnapshot } from './proxyChannelCoordinator.js';

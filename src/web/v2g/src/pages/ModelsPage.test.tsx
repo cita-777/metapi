@@ -3,7 +3,7 @@ import { rpc, rebuilt } from '@/testing/routeRpc';
 import { subscribedId, taskReply } from '../../../test-utils/taskEvents';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { MarketplaceAccount, MarketplaceModel } from '../../../../server/shared/modelsMarketplace';
+import type { MarketplaceAccount, MarketplaceModel } from '../../../../shared/modelsMarketplace';
 import type { RouteSummary } from '../../../../shared/routingManagement';
 import { confirmWith, copied, renderPage, reply, server, setupPageTests, type ServedRequest } from '@/testing/page';
 import { account, accountBatch } from '@/testing/records';
