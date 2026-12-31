@@ -111,7 +111,7 @@
     "pg-connection-string": "^2.14.1",
     "rate-limiter-flexible": "^11.9.0",
     "socks": "^2.8.11",
-    "tar": "8.1.12",
+    "tar": "8.2.2",
     "undici": "^6.29.2",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
