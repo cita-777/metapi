@@ -1,24 +1,13 @@
+import '../test-fixtures/isolatedDb.js';
 import { eq } from 'drizzle-orm';
-import { migrateTestDb } from '../test-fixtures/tempDb.js';
-import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-
-type DbModule = typeof import('../db/index.js');
-type TokenRouterModule = typeof import('./tokenRouter.js');
+import { db, schema, switchRuntimeDatabase } from '../db/index.js';
+import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
+import { TokenRouter, invalidateTokenRouterCache, __tokenRouterTestUtils as tokenRouterTestUtils } from './tokenRouter.js';
 
 describe('TokenRouter oauth route units', () => {
-  let db: DbModule['db'];
-  let schema: DbModule['schema'];
-  let TokenRouter: TokenRouterModule['TokenRouter'];
-  let invalidateTokenRouterCache: TokenRouterModule['invalidateTokenRouterCache'];
-  let tokenRouterTestUtils: TokenRouterModule['__tokenRouterTestUtils'];
-
   beforeAll(async () => {
-    ({ db, schema } = await migrateTestDb());
-    const tokenRouterModule = await import('./tokenRouter.js');
-    TokenRouter = tokenRouterModule.TokenRouter;
-    invalidateTokenRouterCache = tokenRouterModule.invalidateTokenRouterCache;
-    tokenRouterTestUtils = tokenRouterModule.__tokenRouterTestUtils;
+    await switchRuntimeDatabase('sqlite', '');
   });
 
   beforeEach(async () => {
@@ -102,13 +91,32 @@ describe('TokenRouter oauth route units', () => {
       manualOverride: false,
     }).returning().get();
 
-    return { site, channel, accountA, accountB, router: new TokenRouter() };
+    const draftChannel = {
+      id: channel.id, accountId: accountA.id, oauthRouteUnitId: channel.oauthRouteUnitId,
+      tokenId: null, sourceModel: null, priority: 0, weight: 10, enabled: true,
+    };
+    return { site, channel, draftChannel, accountA, accountB, router: new TokenRouter() };
   }
 
-  it('池内按实际成员的证据筛选，计数和严格模式只认支持的成员', async () => {
+  it.each(['pattern', 'explicit_group'] as const)('%s 的显示名预览和派发都按来源模型筛选池成员', async (routeMode) => {
     const { recordUpstreamEndpointFailure, resetUpstreamEndpointRuntimeState } = await import('./upstreamEndpointRuntimeMemory.js');
-    const { site, accountA, accountB, channel, router } = await createRoundRobinPool();
+    const { site, accountA, accountB, channel, draftChannel, router } = await createRoundRobinPool();
     const model = 'gpt-5.4';
+    const displayName = 'public';
+    const grouped = routeMode === 'explicit_group';
+    const modelPattern = grouped ? 'group' : model;
+    let id = channel.routeId;
+    if (grouped) {
+      const group = await db.insert(schema.tokenRoutes).values({ modelPattern, displayName, routeMode }).returning().get();
+      id = group.id;
+      await db.insert(schema.routeGroupSources).values({ groupRouteId: id, sourceRouteId: channel.routeId }).run();
+    } else {
+      await db.update(schema.tokenRoutes).set({ displayName }).where(eq(schema.tokenRoutes.id, id)).run();
+    }
+    const route = {
+      id, modelPattern, displayName, routeMode, enabled: true,
+      sourceRouteIds: grouped ? [channel.routeId] : [], channels: grouped ? [] : [draftChannel],
+    };
     const strict = { ...EMPTY_DOWNSTREAM_ROUTING_POLICY, protocolRouting: { mode: 'strict', protocol: 'responses' } } as const;
     try {
       const reject = (account: typeof accountA) => recordUpstreamEndpointFailure({
@@ -117,8 +125,18 @@ describe('TokenRouter oauth route units', () => {
       });
       reject(accountA);
       expect((await router.countModelProtocolChannels([model]))[model].responses.supported).toBe(1);
-      expect((await router.explainSelection(model, [], strict)).selectedAccountId).toBe(accountB.id);
-      expect((await router.selectChannel(model, strict))?.account.id).toBe(accountB.id);
+      const preview = await router.previewRouteDraft({ model: displayName, iterations: 1, route }, strict);
+      const decision = await router.explainSelection(displayName, [], strict);
+      const selected = await router.selectChannel(displayName, strict);
+      expect(selected).toMatchObject({ actualModel: model, account: { id: accountB.id } });
+      expect(decision).toMatchObject({ actualModel: model, selectedAccountId: accountB.id });
+      expect(preview.decision).toMatchObject({ actualModel: model, selectedAccountId: accountB.id });
+      if (!grouped) {
+        const edited = await router.previewRouteDraft({
+          model: displayName, iterations: 1, route: { ...route, modelMapping: JSON.stringify({ [model]: 'edited' }) },
+        });
+        expect(edited.decision.actualModel).toBe('edited');
+      }
       expect((await router.selectPreferredChannel(model, channel.id, strict))?.account.id).toBe(accountB.id);
       reject(accountB);
       expect((await router.countModelProtocolChannels([model]))[model].responses.unsupported).toBe(1);
@@ -132,7 +150,7 @@ describe('TokenRouter oauth route units', () => {
     { tokenId: 22, useAccessToken: true, eligible: true },
   ])('池成员按实际凭据排除令牌 $tokenId（使用访问令牌=$useAccessToken）', async ({ tokenId, useAccessToken, eligible }) => {
     const accessToken = useAccessToken ? 'separate-access' : '';
-    const { accountA, accountB, channel, router, site } = await createRoundRobinPool();
+    const { accountA, accountB, channel, draftChannel, router, site } = await createRoundRobinPool();
     const model = 'gpt-5.4';
     // 只让非外层账号 B 参与，避免轮询掩盖排除失效。
     await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, accountA.id)).run();
@@ -153,25 +171,28 @@ describe('TokenRouter oauth route units', () => {
       model, iterations: 1,
       route: {
         id: channel.routeId, modelPattern: model, routeMode: 'pattern', sourceRouteIds: [], enabled: true,
-        channels: [{
-          id: channel.id, accountId: accountA.id, oauthRouteUnitId: channel.oauthRouteUnitId,
-          tokenId: null, sourceModel: null, priority: 0, weight: 10, enabled: true,
-        }],
+        channels: [draftChannel],
       },
     }, policy);
     expect(selected?.account.id).toBe(eligible ? accountB.id : undefined);
+    expect(preview.decision.selectedAccountId).toBe(selected?.account.id);
     expect(preview.decision.candidates).toMatchObject([{ channelId: channel.id, eligible }]);
   });
 
-  it('round robins across healthy oauth route unit members while keeping a single outer channel', async () => {
+  it.each(['weighted', 'round_robin', 'stable_first'])('%s 解释选中成员但不推进池内轮询', async (routingStrategy) => {
     const { router, channel, accountA, accountB } = await createRoundRobinPool();
-    const first = await router.selectChannel('gpt-5.4');
-    const second = await router.selectChannel('gpt-5.4');
+    await db.update(schema.tokenRoutes).set({ routingStrategy }).where(eq(schema.tokenRoutes.id, channel.routeId)).run();
+    const model = 'gpt-5.4';
+    const first = await router.selectChannel(model);
+    const decision = await router.explainSelection(model);
+    const preview = await router.previewSelectedChannel(model);
+    const second = await router.selectChannel(model);
 
-    expect(first?.channel.id).toBe(channel.id);
-    expect(second?.channel.id).toBe(channel.id);
-    expect(first?.account.id).toBe(accountA.id);
-    expect(second?.account.id).toBe(accountB.id);
+    expect(first).toMatchObject({ channel: { id: channel.id }, account: { id: accountA.id } });
+    expect(second).toMatchObject({ channel: { id: channel.id }, account: { id: accountB.id } });
+    expect(preview?.account.id).toBe(accountB.id);
+    expect(decision.selectedAccountId).toBe(accountB.id);
+    expect(decision.candidates).toMatchObject([{ channelId: channel.id, accountId: accountB.id, username: accountB.username }]);
   });
 
   it('sticks to the same oauth route unit member until it becomes unavailable', async () => {
@@ -445,14 +466,22 @@ describe('TokenRouter oauth route units', () => {
       manualOverride: false,
     }).returning().get();
 
+    await db.insert(schema.accountTokens).values({
+      accountId: accountA.id, name: 'outer-key', token: 'oauth-api-token-a', isDefault: true,
+    }).run();
     const router = new TokenRouter();
     // 预览不推进轮转，首次真实选路应只因排除默认 Key 而跳过 A。
     expect((await router.previewSelectedChannel('gpt-5.4'))?.account.id).toBe(accountA.id);
-    const restricted = await router.selectChannel('gpt-5.4', {
+    const policy = {
       ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
-      excludedCredentialRefs: [{ kind: 'default_api_key', siteId: site.id, accountId: accountA.id }],
-    });
+      excludedCredentialRefs: [{ kind: 'default_api_key' as const, siteId: site.id, accountId: accountA.id }],
+    };
+    const decision = await router.explainSelection('gpt-5.4', [], policy);
+    const restricted = await router.selectChannel('gpt-5.4', policy);
     expect(restricted?.account.id).toBe(accountB.id);
+    expect(decision.selectedAccountId).toBe(accountB.id);
+    expect(decision.selectedLabel).toBe(`${accountB.username} @ ${site.name} / ${restricted?.tokenName}`);
+    expect(decision.candidates).toMatchObject([{ accountId: accountB.id, tokenName: 'default' }]);
     expect(restricted?.tokenValue).toBe('oauth-access-token-b');
 
     const selected = await router.selectChannel('gpt-5.4');
@@ -462,78 +491,28 @@ describe('TokenRouter oauth route units', () => {
     expect(selected?.tokenValue).toBe('oauth-api-token-a');
   });
 
-  it('does not immediately retry the same pooled member during failover when it just failed', async () => {
-    const site = await db.insert(schema.sites).values({
-      name: 'ChatGPT Codex OAuth',
-      url: 'https://chatgpt.com/backend-api/codex',
-      platform: 'codex',
-      status: 'active',
-    }).returning().get();
-
-    const accountA = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'failover-a@example.com',
-      accessToken: 'oauth-access-token-a',
-      apiToken: null,
-      status: 'active',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'chatgpt-failover-a',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: { provider: 'codex', accountId: 'chatgpt-failover-a', email: 'failover-a@example.com' },
-      }),
-    }).returning().get();
-    const accountB = await db.insert(schema.accounts).values({
-      siteId: site.id,
-      username: 'failover-b@example.com',
-      accessToken: 'oauth-access-token-b',
-      apiToken: null,
-      status: 'disabled',
-      oauthProvider: 'codex',
-      oauthAccountKey: 'chatgpt-failover-b',
-      extraConfig: JSON.stringify({
-        credentialMode: 'session',
-        oauth: { provider: 'codex', accountId: 'chatgpt-failover-b', email: 'failover-b@example.com' },
-      }),
-    }).returning().get();
-
-    const route = await db.insert(schema.tokenRoutes).values({
-      modelPattern: 'gpt-5.4',
-      enabled: true,
-    }).returning().get();
-    const routeUnit = await db.insert(schema.oauthRouteUnits).values({
-      siteId: site.id,
-      provider: 'codex',
-      name: 'Failover Pool',
-      strategy: 'round_robin',
-      enabled: true,
-    }).returning().get();
-    await db.insert(schema.oauthRouteUnitMembers).values([
-      { unitId: routeUnit.id, accountId: accountA.id, sortOrder: 0 },
-      { unitId: routeUnit.id, accountId: accountB.id, sortOrder: 1 },
-    ]).run();
-    await db.insert(schema.modelAvailability).values([
-      { accountId: accountA.id, modelName: 'gpt-5.4', available: true },
-      { accountId: accountB.id, modelName: 'gpt-5.4', available: true },
-    ]).run();
-    const channel = await db.insert(schema.routeChannels).values({
-      routeId: route.id,
-      accountId: accountA.id,
-      tokenId: null,
-      oauthRouteUnitId: routeUnit.id,
-      priority: 0,
-      weight: 10,
-      enabled: true,
-      manualOverride: false,
-    }).returning().get();
-
-    const router = new TokenRouter();
-    const first = await router.selectChannel('gpt-5.4');
-    expect(first?.account.id).toBe(accountA.id);
-
+  it.each([false, true])('池内重试只选择未在退避的成员（另一成员启用=%s）', async (hasAlternative) => {
+    const { router, channel, accountA, accountB } = await createRoundRobinPool();
+    const model = 'gpt-5.4';
+    if (!hasAlternative) {
+      await db.update(schema.accounts).set({ status: 'disabled' }).where(eq(schema.accounts.id, accountB.id)).run();
+    }
+    expect((await router.selectChannel(model))?.account.id).toBe(accountA.id);
     await router.recordFailure(channel.id, { status: 503, errorText: 'upstream unavailable' }, accountA.id);
-    const failover = await router.selectNextChannel('gpt-5.4', [channel.id]);
+    const decision = await router.explainSelection(model, [channel.id]);
+    const failover = await router.selectNextChannel(model, [channel.id]);
 
-    expect(failover).toBeNull();
+    expect(decision.selectedChannelId).toBe(failover?.channel.id);
+    expect(decision.selectedAccountId).toBe(failover?.account.id);
+    expect(decision.candidates).toMatchObject([{
+      channelId: channel.id, eligible: hasAlternative, probability: hasAlternative ? 100 : 0,
+    }]);
+    if (hasAlternative) {
+      expect(failover?.account.id).toBe(accountB.id);
+    } else {
+      expect(failover).toBeNull();
+      // 新请求仍可使用唯一可用的成员。
+      expect((await router.previewSelectedChannel(model))?.account.id).toBe(accountA.id);
+    }
   });
 });
