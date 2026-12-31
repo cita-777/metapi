@@ -11,7 +11,8 @@ import { clearUsageData } from './logCleanupService.js';
 import { sendNotification } from './notifyService.js';
 import { queueModelRefreshAndRouteRebuild } from './routeRefreshWorkflow.js';
 import { RuntimeSettingsValidationError } from './runtimeSettingRegistry.js';
-import { readRuntimeSettings, retryPendingRuntimeSettings, saveRuntimeSettings, serializeRuntimeSettingsWrite } from './runtimeSettingsService.js';
+import { readRuntimeSettings, retryPendingRuntimeSettings, saveRuntimeSettings } from './runtimeSettingsService.js';
+import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 import { normalizeSiteProxyUrl, withExplicitProxyRequestInit } from './siteProxy.js';
 
 export function readWorkspace() {

@@ -3,6 +3,9 @@ import { createTempDir } from '../test-fixtures/tempDir.js';
 import { beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
 import * as runtime from './updateCenterRuntimeStateService.js';
 
+vi.mock('./notifyService.js', () => ({ sendNotification: vi.fn() }));
+
+let stubLocalCommands: () => void;
 let commands: typeof import('./updateCenterCommandService.js');
 let local: typeof import('./updateCenterLocalUpdateService.js');
 let tasks: typeof import('./backgroundTaskService.js');
@@ -15,31 +18,56 @@ beforeAll(async () => {
 });
 
 async function loadProcess() {
-  commands = await import('./updateCenterCommandService.js');
-  local = await import('./updateCenterLocalUpdateService.js');
-  tasks = await import('./backgroundTaskService.js');
+  [commands, local, tasks] = await Promise.all([
+    import('./updateCenterCommandService.js'),
+    import('./updateCenterLocalUpdateService.js'),
+    import('./backgroundTaskService.js'),
+  ]);
+  // 每次模拟进程启动只读取一次原函数。重复安装测试替身也不会调用上一次的替身。
   const inspect = local.getUpdateCenterLocalStatus;
-  vi.spyOn(local, 'getUpdateCenterLocalStatus').mockImplementation(async () => {
-    const status = await inspect();
-    status.capability.supported = true;
-    return status;
-  });
-  vi.spyOn(local, 'installUpdateCenterRelease').mockRejectedValue(new Error('private-install-error'));
-  vi.spyOn(local, 'rollbackUpdateCenter').mockRejectedValue(new Error('private-rollback-error'));
-  vi.spyOn(await import('./notifyService.js'), 'sendNotification').mockImplementation(vi.fn());
+  return () => {
+    vi.spyOn(local, 'getUpdateCenterLocalStatus').mockImplementation(async (runtimeDir) => {
+      const status = await inspect(runtimeDir);
+      status.capability.supported = true;
+      return status;
+    });
+    vi.spyOn(local, 'installUpdateCenterRelease').mockRejectedValue(new Error('private-install-error'));
+    vi.spyOn(local, 'rollbackUpdateCenter').mockRejectedValue(new Error('private-rollback-error'));
+  };
 }
+
+beforeAll(async () => {
+  stubLocalCommands = await loadProcess();
+});
 
 beforeEach(async () => {
   vi.stubEnv('UPDATE_CENTER_RUNTIME_DIR', createTempDir('metapi-ops-runtime-'));
   vi.stubEnv('UPDATE_CENTER_DISABLE_RESTART', 'false');
+  stubLocalCommands();
   await database.db.delete(database.schema.settings).run();
-  await loadProcess();
   await commands.changeUpdateConfig({ enabled: true });
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.doUnmock('../db/index.js');
+});
+
+it('并发保存的配置按提交顺序合并，前一次失败不会阻塞或覆盖后续写入', async () => {
+  const storage = await import('./updateCenterConfigService.js');
+  vi.spyOn(storage, 'saveUpdateCenterConfig').mockRejectedValueOnce(new Error('private-write-failure'));
+
+  const [failed, disabled, updated] = await Promise.allSettled([
+    commands.changeUpdateConfig({ channel: 'development' }),
+    commands.changeUpdateConfig({ enabled: false }),
+    commands.changeUpdateConfig({ autoCheck: true }),
+  ]);
+
+  expect(failed).toMatchObject({ status: 'rejected', reason: { statusCode: 500 } });
+  expect(disabled).toMatchObject({ status: 'fulfilled', value: { enabled: false, autoCheck: false } });
+  const expected = { enabled: false, autoCheck: true, channel: 'stable' };
+  expect(updated).toEqual({ status: 'fulfilled', value: expected });
+  expect(await storage.loadUpdateCenterConfig()).toEqual(expected);
 });
 
 it('拒绝旧参数、非发布版本、正式通道开发版、禁用和无法确认的持久状态', async () => {
@@ -117,7 +145,8 @@ it('同一升级复用准备任务。重启请求失败且进程任务丢失后�
   vi.restoreAllMocks();
   vi.resetModules();
   vi.doMock('../db/index.js', () => database);
-  await loadProcess();
+  stubLocalCommands = await loadProcess();
+  stubLocalCommands();
   expect(tasks.getBackgroundTask(taskId)).toBeNull();
   await runtime.patchUpdateCenterRuntimeState({ restartPending: false, updateState: 'healthy' });
   await expect(commands.submitUpdateCommand(deploy, restart)).rejects.toMatchObject({ statusCode: 409 });

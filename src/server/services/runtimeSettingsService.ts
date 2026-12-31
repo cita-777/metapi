@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 import { db, schema } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import { updateBalanceRefreshCron, updateCheckinSchedule, updateLogCleanupSettings } from './checkinScheduler.js';
@@ -63,8 +64,6 @@ export async function readRuntimeSettings(currentAdminIp = '') {
   return { ...values, persistedValues, effectiveValues, pendingFields, restartRequired: pendingFields.length > 0 };
 }
 
-const writeQueue = { current: Promise.resolve() };
-
 export function saveRuntimeSettings(input: unknown, currentAdminIp: string) {
   return serializeRuntimeSettingsWrite(async () => {
     const changes = prepareRuntimeSettings(input, { currentAdminIp });
@@ -95,12 +94,6 @@ export function saveRuntimeSettings(input: unknown, currentAdminIp: string) {
       message: application.state === 'applied' ? '运行时设置已更新' : '设置已保存，部分运行应用失败；请重试应用或重启服务',
     };
   });
-}
-
-export function serializeRuntimeSettingsWrite<T>(operation: () => Promise<T>): Promise<T> {
-  const result = writeQueue.current.then(operation);
-  writeQueue.current = result.then(() => undefined, () => undefined);
-  return result;
 }
 
 export function commitImportedRuntimeSettings(rows: Array<{ key: string; value: unknown }>) {

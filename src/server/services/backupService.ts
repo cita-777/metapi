@@ -18,7 +18,8 @@ import { convertSitePlatformAliases, LEGACY_PAYLOAD_SITES_KEY } from './sitePlat
 import { LEGACY_PAYLOAD_PROTOCOL, setLegacyPayloadSites } from './payloadRules.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint, isRetiredPlatform, normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { prepareImportedRuntimeSettings } from './runtimeSettingRegistry.js';
-import { commitImportedRuntimeSettings, serializeRuntimeSettingsWrite } from './runtimeSettingsService.js';
+import { commitImportedRuntimeSettings } from './runtimeSettingsService.js';
+import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 import { AdminOperationError } from './adminOperationGuard.js';
 import { validateBackupAccountsSection } from './backupValidation.js';
 import { isCheckinPresetSetting } from './checkinPresets/index.js';
