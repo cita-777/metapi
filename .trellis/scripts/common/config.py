@@ -10,12 +10,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from .paths import DIR_WORKFLOW, get_repo_root
-from .trellis_config import parse_simple_yaml
-
-# The YAML subset parser lives in trellis_config.py — it imports nothing from
-# this package, so hooks can load it as a single standalone file. Two byte-
-# equivalent copies is a drift hazard, not a feature.
+from .paths import get_repo_root
+from .trellis_config import read_trellis_config
 
 
 # Defaults
@@ -23,8 +19,6 @@ DEFAULT_SESSION_COMMIT_MESSAGE = "chore: record journal"
 DEFAULT_MAX_JOURNAL_LINES = 2000
 DEFAULT_SESSION_AUTO_COMMIT = True
 DEFAULT_CODEX_DISPATCH_MODE = "auto"
-
-CONFIG_FILE = "config.yaml"
 
 
 TRUE_CONFIG_VALUES = ("true", "yes", "1", "on")
@@ -69,34 +63,8 @@ def _is_true_config_value(value: object, label: str = "config flag") -> bool:
     return coerce_config_bool(value, False, label)
 
 
-def _get_config_path(repo_root: Path | None = None) -> Path:
-    """Get path to config.yaml."""
-    root = repo_root or get_repo_root()
-    return root / DIR_WORKFLOW / CONFIG_FILE
-
-
 def _load_config(repo_root: Path | None = None) -> dict:
-    """Load and parse config.yaml. Returns empty dict on any error.
-
-    Fail-open, matching ``trellis_config.read_trellis_config``: a malformed
-    config must not take down ``task.py create``. A parse failure is reported
-    once on stderr so it is not invisible.
-    """
-    config_file = _get_config_path(repo_root)
-    try:
-        content = config_file.read_text(encoding="utf-8")
-    except (OSError, IOError):
-        return {}
-    try:
-        parsed = parse_simple_yaml(content, source=str(config_file))
-    except Exception as e:
-        print(
-            f"[WARN] could not parse {config_file}: {type(e).__name__}: {e}; "
-            "using defaults",
-            file=sys.stderr,
-        )
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    return read_trellis_config(repo_root or get_repo_root(), warn=True)
 
 
 def get_session_commit_message(repo_root: Path | None = None) -> str:
@@ -149,15 +117,17 @@ def get_codex_dispatch_mode(repo_root: Path | None = None) -> str:
     place that emits a warning for invalid values; hook readers fail safely
     without producing per-turn warning noise.
     """
-    config = _load_config(repo_root)
+    return resolve_codex_dispatch_mode(_load_config(repo_root), warn=True)
+
+
+def resolve_codex_dispatch_mode(config: dict, *, warn: bool = False) -> str:
+    """Use the same mode in task.py and the hook. Only the CLI reports warnings."""
     codex = config.get("codex")
     if codex is None:
         return DEFAULT_CODEX_DISPATCH_MODE
     if not isinstance(codex, dict):
-        print(
-            f"[WARN] invalid codex config: {codex!r}; using inline",
-            file=sys.stderr,
-        )
+        if warn:
+            print(f"[WARN] invalid codex config: {codex!r}; using inline", file=sys.stderr)
         return "inline"
 
     raw = codex.get("dispatch_mode", DEFAULT_CODEX_DISPATCH_MODE)
@@ -166,10 +136,8 @@ def get_codex_dispatch_mode(repo_root: Path | None = None) -> str:
         return mode
     if mode == "sub-agent":
         return "auto"
-    print(
-        f"[WARN] invalid codex.dispatch_mode value: {raw!r}; using inline",
-        file=sys.stderr,
-    )
+    if warn:
+        print(f"[WARN] invalid codex.dispatch_mode value: {raw!r}; using inline", file=sys.stderr)
     return "inline"
 
 
@@ -245,18 +213,14 @@ def get_prompt_injection_config(repo_root: Path | None = None) -> dict[str, str]
     emit nothing for that turn. Defaults to ``"no-trellis"``. A non-string
     value falls back to the default.
     """
-    defaults = {"skip_keyword": DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD}
+    return {"skip_keyword": prompt_skip_keyword(_load_config(repo_root))}
 
-    config = _load_config(repo_root)
+
+def prompt_skip_keyword(config: dict) -> str:
     section = config.get("prompt_injection")
-    if not isinstance(section, dict):
-        return defaults
-
-    result = dict(defaults)
-    raw = section.get("skip_keyword", DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD)
-    if isinstance(raw, str):
-        result["skip_keyword"] = raw
-    return result
+    if isinstance(section, dict) and isinstance(section.get("skip_keyword"), str):
+        return section["skip_keyword"]
+    return DEFAULT_PROMPT_INJECTION_SKIP_KEYWORD
 
 
 def get_hooks(event: str, repo_root: Path | None = None) -> list[str]:

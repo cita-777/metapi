@@ -31,24 +31,17 @@ When changing local AI behavior, update the routing descriptions in `workflow.md
 
 ## Workflow-State Prompt Blocks
 
-The bottom of `workflow.md` can contain state blocks like this:
-
-```text
-[workflow-state:no_task]
-...
-[/workflow-state:no_task]
-```
-
-Hooks choose the right block based on current task status and inject it into the conversation. Common states include:
+The Codex hook reads the status blocks in the Phase Index of `workflow.md`. If the session file is missing, unreadable, or has no task pointer, the session follows the root `AGENTS.md` without any extra prompt.
 
 | State | Meaning |
 | --- | --- |
-| `no_task` | The current session has no active task. |
+| `stale_session` | The session points to an invalid task directory. The hook shows a generic reminder to consult `workflow.md`. |
+| `task_error` | The task directory exists, but `task.json` is missing, unreadable, or lacks a valid status. |
 | `planning` | The task is still in requirements, research, or context configuration. |
 | `in_progress` | The task has entered implementation and checking. |
 | `completed` | The task is complete and waiting for wrap-up or archive. |
 
-If the user wants to change policies such as "whether to create a task when there is no task," "when task creation may be skipped," or "whether sub-agents are required," edit these state blocks and the routing table above them.
+To change instructions for an active task, edit its state block and the corresponding section of the workflow.
 
 ## Local Modification Patterns
 
@@ -57,7 +50,7 @@ Common changes:
 | Goal | Edit point |
 | --- | --- |
 | Add a phase | Update the Phase Index, phase body, routing, and state blocks. |
-| Change task creation policy | Update the `no_task` state block and Phase 1 description. |
+| Change task creation policy | Update the root `AGENTS.md` and Phase 1 description. |
 | Change the default implementation/check path | Update Phase 2 and skill routing. |
 | Change the wrap-up flow | Update Phase 3 and `finish-work` related descriptions. Note the current split: Phase 3.4 = AI-driven code commits (batched, user-confirmed), Phase 3.5 = `/finish-work` (archive + record session). `/finish-work` refuses to run if the working tree is dirty. |
 | Change platform differences | Update routing descriptions grouped by platform. |

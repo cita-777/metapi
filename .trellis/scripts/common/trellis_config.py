@@ -2,11 +2,8 @@
 """
 Standalone reader for .trellis/config.yaml.
 
-Owns the minimal YAML parser used across Trellis. ``common.config`` imports
-``parse_simple_yaml`` from here rather than keeping its own copy: this module
-imports nothing from the package, so hooks can load it as a single file, and
-one parser cannot drift from another. Returns an empty dict on
-missing/malformed files so callers stay simple.
+The CLI and hooks share this parser. The module can also be loaded on its
+own. Missing or malformed files return an empty dictionary.
 
 Supported subset: ``key: value`` scalars (everything is a string), nested
 mappings by indentation, ``- `` lists of scalars, ``#`` comments (whole-line
@@ -224,16 +221,20 @@ def parse_simple_yaml(content: str, source: str = "config.yaml") -> dict:
     return result
 
 
-def read_trellis_config(repo_root: Optional[Path] = None) -> dict:
+def read_trellis_config(repo_root: Optional[Path] = None, *, warn: bool = False) -> dict:
     """Read .trellis/config.yaml. Returns {} on missing or malformed file."""
     root = repo_root or Path.cwd()
     config_file = root / CONFIG_REL_PATH
     try:
         content = config_file.read_text(encoding="utf-8")
-    except (FileNotFoundError, OSError):
-        return {}
-    try:
         parsed = parse_simple_yaml(content, source=str(config_file))
-    except Exception:
+    except OSError:
+        return {}
+    except Exception as error:
+        if warn:
+            print(
+                f"[WARN] could not parse {config_file} ({type(error).__name__}), using defaults",
+                file=sys.stderr,
+            )
         return {}
     return parsed if isinstance(parsed, dict) else {}

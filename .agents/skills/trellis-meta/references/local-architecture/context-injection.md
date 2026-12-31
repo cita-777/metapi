@@ -26,7 +26,11 @@ If the user feels the AI does not know the current task in a new session, first 
 
 ## workflow-state
 
-workflow-state is a lightweight hint injected around each user turn. Based on current task status, it selects a block from `.trellis/workflow.md`, such as `no_task`, `planning`, `in_progress`, or `completed`.
+For an active Trellis task, the Codex hook selects a prompt from `.trellis/workflow.md` based on its status.
+
+- The hook emits nothing if it cannot read the session file as UTF-8 JSON or finds no non-empty `current_task` string.
+- A task path that does not resolve to a directory produces `stale_session`.
+- An existing task directory with a missing, unreadable, or invalid `task.json` produces `task_error`. The record needs a non-empty string for `status`.
 
 If the user wants to change "what the AI should do next in a given state," edit the corresponding state block in `.trellis/workflow.md` first.
 
@@ -60,7 +64,7 @@ If shell commands cannot see the same context key, `task.py current --source` ma
 | Need | Edit location |
 | --- | --- |
 | Change session-start injected content | The platform's `session-start` hook or plugin file. |
-| Change per-turn workflow-state rules | `[workflow-state:STATUS]` block in `.trellis/workflow.md`. The platform workflow-state hook parses these blocks verbatim and embeds no fallback text. |
+| Change per-turn workflow-state rules | `[workflow-state:STATUS]` block in `.trellis/workflow.md`. If no block matches, the Codex hook displays the status and a generic reminder to consult `workflow.md`. |
 | Change how sub-agents read context | Platform agent definitions, the `inject-subagent-context` hook, or agent preludes. |
 | Change JSONL validation/display | `.trellis/scripts/common/task_context.py`. |
 | Change active task resolution | `.trellis/scripts/common/active_task.py`. |
