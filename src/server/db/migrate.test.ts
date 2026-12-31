@@ -30,6 +30,24 @@ function applyMigrationSql(sqlite: Database.Database, sqlText: string) {
   }
 }
 
+// 在内存中逐句准备旧库，保留外键开关的执行顺序，正式升级仍从磁盘重新打开。
+async function prepareLegacyDatabase(
+  dbPath: string,
+  entries: MigrationJournalEntry[],
+  seed?: (sqlite: Database.Database) => void,
+) {
+  const sqlite = new Database(':memory:');
+  try {
+    for (const entry of entries) {
+      applyMigrationSql(sqlite, readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8'));
+    }
+    seed?.(sqlite);
+    await sqlite.backup(dbPath);
+  } finally {
+    sqlite.close();
+  }
+}
+
 function recordAppliedMigrations(
   sqlite: Database.Database,
   journalEntries: MigrationJournalEntry[],
@@ -139,15 +157,8 @@ describe('sqlite migrate bootstrap', () => {
   it('accepts an already-synced sqlite schema with an empty drizzle journal', async () => {
     const dataDir = createTempDir('metapi-migrate-');
     const dbPath = join(dataDir, 'hub.db');
-    const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
-
-    for (const entry of journalEntries) {
-      const sqlText = readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8');
-      applyMigrationSql(sqlite, sqlText);
-    }
-
-    sqlite.close();
+    await prepareLegacyDatabase(dbPath, journalEntries);
 
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
@@ -443,7 +454,6 @@ describe('sqlite migrate bootstrap', () => {
   it('replays missing migrations before marking a duplicate-column migration as applied', async () => {
     const dataDir = createTempDir('metapi-migrate-partial-journal-');
     const dbPath = join(dataDir, 'hub.db');
-    const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
     const missingTags = new Set([
       '0006_site_disabled_models',
@@ -461,15 +471,11 @@ describe('sqlite migrate bootstrap', () => {
     ]);
     const appliedEntries = journalEntries.filter((entry) => !missingTags.has(entry.tag));
 
-    for (const entry of appliedEntries) {
-      const sqlText = readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8');
-      applyMigrationSql(sqlite, sqlText);
-    }
-    recordAppliedMigrations(sqlite, appliedEntries);
-
-    // Simulate legacy compatibility code adding token_group before the formal 0007 migration ran.
-    sqlite.exec('ALTER TABLE account_tokens ADD COLUMN token_group text;');
-    sqlite.close();
+    await prepareLegacyDatabase(dbPath, appliedEntries, (sqlite) => {
+      recordAppliedMigrations(sqlite, appliedEntries);
+      // Simulate legacy compatibility code adding token_group before the formal 0007 migration ran.
+      sqlite.exec('ALTER TABLE account_tokens ADD COLUMN token_group text;');
+    });
 
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
@@ -499,19 +505,14 @@ describe('sqlite migrate bootstrap', () => {
   it('recovers sequential duplicate-column migrations when a legacy sqlite schema predates the drizzle journal', async () => {
     const dataDir = createTempDir('metapi-migrate-legacy-schema-');
     const dbPath = join(dataDir, 'hub.db');
-    const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
     const appliedEntries = journalEntries.filter((entry) => entry.tag !== '0019_proxy_logs_stream_timing');
 
-    for (const entry of appliedEntries) {
-      const sqlText = readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8');
-      applyMigrationSql(sqlite, sqlText);
-    }
-
-    // Simulate SQLite legacy compatibility code partially adding the latest proxy log columns
-    // before drizzle creates its own migration journal.
-    sqlite.exec('ALTER TABLE proxy_logs ADD COLUMN is_stream integer;');
-    sqlite.close();
+    await prepareLegacyDatabase(dbPath, appliedEntries, (sqlite) => {
+      // Simulate SQLite legacy compatibility code partially adding the latest proxy log columns
+      // before drizzle creates its own migration journal.
+      sqlite.exec('ALTER TABLE proxy_logs ADD COLUMN is_stream integer;');
+    });
 
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
@@ -538,25 +539,20 @@ describe('sqlite migrate bootstrap', () => {
   it('reconciles stale migration timestamps when the latest migration hash already exists', async () => {
     const dataDir = createTempDir('metapi-migrate-stale-timestamp-');
     const dbPath = join(dataDir, 'hub.db');
-    const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
-
-    for (const entry of journalEntries) {
-      const sqlText = readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8');
-      applyMigrationSql(sqlite, sqlText);
-    }
-    recordAppliedMigrations(sqlite, journalEntries);
 
     const latestEntry = journalEntries.at(-1);
     const latestSqlText = latestEntry
       ? readFileSync(join(migrationsDir, `${latestEntry.tag}.sql`), 'utf8')
       : '';
     const latestHash = createHash('sha256').update(latestSqlText).digest('hex');
-    // Introduce about 70 minutes of timestamp drift so journal reconciliation has work to do.
-    sqlite
-      .prepare('UPDATE __drizzle_migrations SET created_at = ? WHERE hash = ?')
-      .run((latestEntry?.when ?? 0) - STALE_JOURNAL_TIMESTAMP_DRIFT_MS, latestHash);
-    sqlite.close();
+    await prepareLegacyDatabase(dbPath, journalEntries, (sqlite) => {
+      recordAppliedMigrations(sqlite, journalEntries);
+      // Introduce about 70 minutes of timestamp drift so journal reconciliation has work to do.
+      sqlite
+        .prepare('UPDATE __drizzle_migrations SET created_at = ? WHERE hash = ?')
+        .run((latestEntry?.when ?? 0) - STALE_JOURNAL_TIMESTAMP_DRIFT_MS, latestHash);
+    });
 
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
@@ -576,35 +572,29 @@ describe('sqlite migrate bootstrap', () => {
   it('deduplicates legacy duplicate sites before applying the oauth site unique index', async () => {
     const dataDir = createTempDir('metapi-migrate-duplicate-sites-');
     const dbPath = join(dataDir, 'hub.db');
-    const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
     const appliedEntries = journalEntries.filter((entry) => entry.tag !== '0013_oauth_multi_provider');
 
-    for (const entry of appliedEntries) {
-      const sqlText = readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8');
-      applyMigrationSql(sqlite, sqlText);
-    }
-    recordAppliedMigrations(sqlite, appliedEntries);
+    await prepareLegacyDatabase(dbPath, appliedEntries, (sqlite) => {
+      recordAppliedMigrations(sqlite, appliedEntries);
+      sqlite.exec(`
+        INSERT INTO sites (id, name, url, platform, status, is_pinned, sort_order, global_weight)
+        VALUES
+          (101, 'Primary Codex', 'https://chatgpt.com/backend-api/codex', 'codex', 'active', 0, 0, 1),
+          (202, 'Duplicate Codex', 'https://chatgpt.com/backend-api/codex', 'codex', 'disabled', 1, 9, 3);
 
-    sqlite.exec(`
-      INSERT INTO sites (id, name, url, platform, status, is_pinned, sort_order, global_weight)
-      VALUES
-        (101, 'Primary Codex', 'https://chatgpt.com/backend-api/codex', 'codex', 'active', 0, 0, 1),
-        (202, 'Duplicate Codex', 'https://chatgpt.com/backend-api/codex', 'codex', 'disabled', 1, 9, 3);
+        INSERT INTO accounts (site_id, username, access_token, status, checkin_enabled)
+        VALUES
+          (101, 'first@example.com', 'token-a', 'active', 0),
+          (202, 'second@example.com', 'token-b', 'disabled', 0);
 
-      INSERT INTO accounts (site_id, username, access_token, status, checkin_enabled)
-      VALUES
-        (101, 'first@example.com', 'token-a', 'active', 0),
-        (202, 'second@example.com', 'token-b', 'disabled', 0);
-
-      INSERT INTO site_disabled_models (site_id, model_name)
-      VALUES
-        (101, 'gpt-5'),
-        (202, 'gpt-5'),
-        (202, 'gpt-5-mini');
-    `);
-
-    sqlite.close();
+        INSERT INTO site_disabled_models (site_id, model_name)
+        VALUES
+          (101, 'gpt-5'),
+          (202, 'gpt-5'),
+          (202, 'gpt-5-mini');
+      `);
+    });
 
     process.env.DATA_DIR = dataDir;
     vi.resetModules();
