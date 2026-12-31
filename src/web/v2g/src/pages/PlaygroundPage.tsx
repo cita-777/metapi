@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 import { api, type ManagedRoute, type MarketplaceModel } from '../../../api';
 import { getAuthSession, isCurrentAuthSession, type AuthSession } from '../../../authSession';
 import { useIsMobile } from '../../../components/useIsMobile';
-import type { ConversationUploadedFile } from '../../../domain/modelTesterSession';
+import type { ConversationUploadedFile } from '../../../domain/conversationRequest';
 import { useI18n } from '../../../i18n';
 import { isConversationModel } from '../../../../shared/conversationModel';
 import { ResourceFeedback } from './management/ResourceFeedback';

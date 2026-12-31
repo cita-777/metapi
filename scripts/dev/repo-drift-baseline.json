@@ -119,12 +119,6 @@
     "src/server/transformers/shared/chatFormatsCore.test.ts": {
       "any": 3
     },
-    "src/server/transformers/shared/chatFormatsCore.ts": {
-      "any": 19
-    },
-    "src/web/domain/modelTesterSession.test.ts": {
-      "any": 1
-    },
     "src/web/v2g/src/components/liquid-charts/liquid/bands/liquid-bands.ts": {
       "eslint-disable": 1
     },

@@ -122,17 +122,9 @@ export function getLocalDayRangeUtc(now = new Date()): {
   };
 }
 
-function getLocalRangeStart(days: number, now: Date): Date {
-  const normalizedDays = Math.max(1, Math.floor(days || 1));
-  return localMidnight(now.getFullYear(), now.getMonth(), now.getDate() - (normalizedDays - 1));
-}
-
-export function getLocalRangeStartUtc(days: number, now = new Date()): string {
-  return formatUtcSqlDateTime(getLocalRangeStart(days, now));
-}
-
 export function getLocalRangeStartDayKey(days: number, now = new Date()): string {
-  return formatLocalDate(getLocalRangeStart(days, now));
+  const normalizedDays = Math.max(1, Math.floor(days || 1));
+  return formatLocalDate(localMidnight(now.getFullYear(), now.getMonth(), now.getDate() - (normalizedDays - 1)));
 }
 
 export function getLocalHourRangeStartUtc(hours: number, now = new Date()): string {
