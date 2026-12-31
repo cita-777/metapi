@@ -707,6 +707,81 @@ describe('chatFormatsCore inline think parsing', () => {
     )).toEqual([{ id: 'fc_A', name: 'read', arguments: args }]);
   });
 
+  it.each([
+    { type: 'function_call', field: 'arguments', declared: 'id', other: 'call_id', a: '{"a":1}', b: '{"b":2}' },
+    { type: 'custom_tool_call', field: 'input', declared: 'call_id', other: 'item_id', a: 'raw A', b: 'raw B' },
+  ])('Responses 未配对的同名 $type 不能合并冲突的完成参数', ({ type, field, declared, other, a, b }) => {
+    const item = { type, name: 'read', [declared]: 'A' };
+    const start = { type: 'response.output_item.added', output_index: 1, item };
+    const args = type === 'function_call' ? 'response.function_call_arguments' : 'response.custom_tool_call_input';
+    const part = { type: args + '.delta', name: 'read', [other]: 'cb', delta: b };
+    const full = { ...item, [field]: a };
+    const done = { type: 'response.output_item.done', output_index: 1, item: full };
+    const finish = (...output: object[]) => ({ type: 'response.completed', response: { output } });
+    const expected = [{ id: 'A', name: 'read', arguments: a }, { id: 'cb', name: 'read', arguments: b }];
+    expect(streamChatTools(start, part, done, finish())).toEqual(expected);
+    expect(streamChatTools(start, part, finish(full))).toEqual(expected);
+    expect(streamChatTools(start, part, { type: args + '.done', output_index: 1, [field]: a }, finish())).toEqual(expected);
+    const second = { type, name: 'read', [declared === 'id' ? 'call_id' : 'id']: 'cb', [field]: b };
+    expect(streamChatTools(start, part, done, finish(full, second))).toEqual(expected);
+    expect(streamChatTools(start, { ...part, delta: b[0] }, done, finish({ type: 'message' }, second))).toEqual(expected);
+    expect(streamChatTools(start, { ...part, delta: ' \t' }, done, finish()).map((tool) => tool.arguments))
+      .toEqual(type === 'function_call' ? [' \t' + a] : [a, ' \t']);
+    const split = (value: string) => streamChatTools(
+      start, { ...part, delta: value.slice(0, -1) }, done, { ...part, delta: value.slice(-1) }, finish(),
+    );
+    expect(split(b)).toEqual(expected);
+    expect(split(a)).toEqual(expected.slice(0, 1));
+    const partial = [start, { ...part, delta: a.slice(0, -3) }, done, { ...part, delta: a.slice(-3, -1) }];
+    expect(streamChatTools(...partial, finish())).toEqual(expected.slice(0, 1));
+    expect(streamChatTools(...partial, finish({ ...full, [declared === 'id' ? 'call_id' : 'id']: 'cb' })))
+      .toEqual(expected.slice(0, 1));
+    expect(streamChatTools(start, { ...part, delta: undefined, [field]: a.slice(0, -1) },
+      { type: part.type, output_index: 1, delta: a.slice(-1) }, done, finish())).toEqual(expected.slice(0, 1));
+  });
+
+  it('Responses 两侧完整函数增量各自交付，交错的嵌套参数仍可合为一次调用', () => {
+    const item = { type: 'function_call', name: 'read', id: 'A' };
+    const start = { type: 'response.output_item.added', output_index: 0, item };
+    const type = 'response.function_call_arguments.delta';
+    const a = { type, item_id: 'A', delta: '{"a":1}' };
+    const b = { type, call_id: 'cb', name: 'read', delta: '{"b":2}' };
+    const end = { type: 'response.completed', response: { output: [] } };
+    for (const parts of [[a, b], [b, a]]) {
+      expect(streamChatTools(start, ...parts, end).map((tool) => tool.arguments)).toEqual([a.delta, b.delta]);
+    }
+    expect(streamChatTools(start, { ...a, delta: '{"data":[' }, b, { ...a, delta: ']}' }, end))
+      .toEqual([{ id: 'A', name: 'read', arguments: '{"data":[{"b":2}]}' }]);
+  });
+
+  it('Responses 两份已完成的自定义输入即使共享前缀也分别交付', () => {
+    const item = { type: 'custom_tool_call', name: 'read', id: 'A' };
+    const other = { call_id: 'cb', name: 'read' };
+    const a = { type: 'response.output_item.done', item: { ...item, input: 'raw A' } };
+    const b = { type: 'response.custom_tool_call_input.done', ...other, input: 'raw' };
+    for (const order of [[a, b], [b, a]]) {
+      expect(streamChatTools(
+        { type: 'response.output_item.added', item },
+        { type: 'response.custom_tool_call_input.delta', ...other, delta: 'raw' },
+        ...order, { type: 'response.completed', response: { output: [a.item] } },
+      )).toEqual([{ id: 'A', name: 'read', arguments: 'raw A' }, { id: 'cb', name: 'read', arguments: 'raw' }]);
+    }
+  });
+
+  it('Responses 只有完成快照能提前覆盖后续增量，中途快照后的相同字符仍须保留', () => {
+    const item = { type: 'function_call', name: 'read', id: 'A' };
+    const part = { type: 'response.function_call_arguments.delta', call_id: 'ca' };
+    const run = (snapshot: object) => streamChatTools(
+      { type: 'response.output_item.added', output_index: 1, item },
+      { ...part, delta: '{"a":' }, snapshot, { ...part, delta: '1}' },
+      { type: 'response.output_item.done', item: { ...item, call_id: 'ca' } },
+    ).map((tool) => tool.arguments);
+    expect(run({ ...part, arguments: '{"a":1' })).toEqual(['{"a":11}']);
+    expect(run({ type: 'response.output_item.added', item: { type: item.type, call_id: 'ca', arguments: '{"a":1' } }))
+      .toEqual(['{"a":11}']);
+    expect(run({ type: 'response.output_item.done', item: { ...item, arguments: '{"a":1}' } })).toEqual(['{"a":1}']);
+  });
+
   it.each([false, true])('Responses 条目快照先于 ID 配对时只交付一次参数，终帧补齐 ID %s', (paired) => {
     const item = { type: 'function_call', id: 'fc_A', name: 'read' };
     const call_id = 'call_A';
