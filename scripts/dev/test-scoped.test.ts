@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { buildVitestArgs, parseArgs } from './test-scoped.mjs';
+import { buildVitestArgs, parseArgs, vitestEnv } from './test-scoped.mjs';
 
 describe('定向测试入口', () => {
   it('changed 按实际合并基点选测，默认由 Vitest 决定并行度', () => {
@@ -14,14 +14,14 @@ describe('定向测试入口', () => {
 
   it('related 默认交给 Vitest 调度，也可透传显式限制', () => {
     expect(buildVitestArgs(parseArgs(['related', 'src/a.ts']))).toEqual(['related', '--run', 'src/a.ts']);
-    expect(buildVitestArgs(parseArgs(['related', 'src/a.ts', '--', '--maxWorkers=6']))).toEqual([
+    expect(buildVitestArgs(parseArgs(['related', 'src/a.ts', '--', '--maxWorkers=6'], '2'))).toEqual([
       'related', '--run', 'src/a.ts', '--maxWorkers=6',
     ]);
   });
 
   it('保留多个文件、空格、Windows 路径和分隔符后的原始参数', () => {
     const files = ['src/two words.ts', 'src\\utils.ts'];
-    const extra = ['-t', 'some test', '--reporter=verbose', '--', 'tail'];
+    const extra = ['-t', 'some test', '--reporter=verbose', '--', '--maxWorkers=2'];
     const args = parseArgs(['related', ...files, '--', ...extra], '4');
     expect(buildVitestArgs(args)).toEqual(['related', '--run', ...files, '--maxWorkers=4', ...extra]);
   });
@@ -30,6 +30,31 @@ describe('定向测试入口', () => {
     expect(buildVitestArgs(parseArgs(['changed', '--', '--bail=1']), 'abc123')).toEqual([
       'run', '--changed', 'abc123', '--bail=1',
     ]);
+  });
+
+  it('显式并行度优先于环境变量，重复的显式选项仍交给 Vitest 处理', () => {
+    const options = ['--max-workers', '50%'];
+    expect(buildVitestArgs(parseArgs(['changed', '--', ...options], 'invalid'), 'abc123')).toEqual([
+      'run', '--changed', 'abc123', ...options,
+    ]);
+    const repeated = ['--maxWorkers', '2', '--max-workers=4'];
+    expect(buildVitestArgs(parseArgs(['related', 'src/a.ts', '--', ...repeated], '1'))).toEqual([
+      'related', '--run', 'src/a.ts', ...repeated,
+    ]);
+  });
+
+  it('changed 让 Git 返回中文原路径，保留传入的 Git 配置', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'metapi-changed-'));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+    const env = vitestEnv('changed', {
+      PATH: process.env.PATH, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'test.keep', GIT_CONFIG_VALUE_0: 'yes',
+    });
+    const git = (...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+    git('init', '-q', '--template=');
+    git('config', 'core.quotePath', 'true');
+    writeFileSync(join(cwd, '通道 1.ts'), '');
+    expect(git('ls-files', '--others')).toBe('通道 1.ts');
+    expect(git('config', 'test.keep')).toBe('yes');
   });
 
   it('不把选项误当作文件', () => {
