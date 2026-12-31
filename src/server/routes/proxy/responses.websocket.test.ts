@@ -5,15 +5,18 @@ import { fetchMock, jsonRecords, postedJson } from '../../test-fixtures/undiciMo
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import { z } from 'zod';
 import WebSocket, { WebSocketServer } from 'ws';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, TestRunner, vi } from 'vitest';
 import { config } from '../../config.js';
 import { responsesProxyRoute } from './responses.js';
-import { proxyAuthMiddleware } from '../../middleware/auth.js';
+import { getProxyAuthContext, proxyAuthMiddleware } from '../../middleware/auth.js';
 import { resetRequestRateLimitStore } from '../../middleware/requestRateLimit.js';
-import { createLogicalRequestLifecycle, runWithLogicalRequest } from '../../proxy-core/logicalRequestLifecycle.js';
+import {
+  createLogicalRequestLifecycle, registerLogicalRequestLifecycle, runWithLogicalRequest,
+} from '../../proxy-core/logicalRequestLifecycle.js';
+import * as websocketSurface from '../../proxy-core/surfaces/responsesWebsocketSurface.js';
 import { prepareWebsocketTurn } from '../../proxy-core/responsesContinuation.js';
 import { proxyChannelCoordinator } from '../../services/proxyChannelCoordinator.js';
 import {
@@ -195,6 +198,14 @@ function waitForSocketClose(socket: WebSocket) {
   });
 }
 
+function terminateClientSocket(socket: WebSocket) {
+  const closed = waitForSocketClose(socket);
+  // ws 主动取消未完成的握手时会先触发一次 error，再触发 close。
+  if (socket.readyState === WebSocket.CONNECTING) socket.once('error', () => {});
+  socket.terminate();
+  return closed;
+}
+
 function waitForSocketUpgrade(socket: WebSocket) {
   return new Promise<{ headers: IncomingHttpHeaders }>((resolve, reject) => {
     socket.once('upgrade', (response) => resolve({ headers: response.headers }));
@@ -215,57 +226,39 @@ const frameSchema = z.looseObject({
 });
 type Frame = z.infer<typeof frameSchema>;
 
-async function waitForSocketMessageMatching(socket: WebSocket, predicate: (message: Frame) => boolean, timeoutMs = 1000) {
-  const [message] = await waitForSocketMessages(socket, 1, timeoutMs, predicate);
+function isTurnTerminal(frame: Frame) {
+  return ['response.completed', 'response.failed', 'response.incomplete', 'error'].includes(frame.type);
+}
+
+async function waitForSocketMessageMatching(socket: WebSocket, match: (message: Frame) => boolean) {
+  const [message] = await waitForSocketMessages(socket, 1, { match });
   return message;
 }
 
-function waitForSocketMessages(socket: WebSocket, count: number, timeoutMs = 1000, match?: (message: Frame) => boolean) {
-  return new Promise<Frame[]>((resolve, reject) => {
-    const messages: Frame[] = [];
-    const timeout = setTimeout(() => {
-      const expected = match ? 'matching websocket message' : `${count} websocket messages`;
-      onError(new Error(`Timed out waiting for ${expected}`));
-    }, timeoutMs);
-    function cleanup() {
-      clearTimeout(timeout);
-      socket.off('message', onMessage);
-      socket.off('error', onError);
-    }
-    function onError(error: unknown) {
-      cleanup();
-      reject(error);
-    }
-    function onMessage(payload: WebSocket.RawData) {
-      try {
-        const message = frameSchema.parse(JSON.parse(String(payload)));
-        if (match && !match(message)) return;
-        messages.push(message);
-        if (messages.length === count) {
-          cleanup();
-          resolve(messages);
-        }
-      } catch (error) {
-        onError(error);
-      }
-    }
-    socket.on('message', onMessage);
-    socket.once('error', onError);
-  });
+async function waitForSocketMessages(
+  socket: WebSocket,
+  count: number,
+  { match, signal = TestRunner.getCurrentTest()?.context.signal }: {
+    match?: (message: Frame) => boolean;
+    signal?: AbortSignal;
+  } = {},
+) {
+  if (socket.readyState !== WebSocket.OPEN) throw new Error('WebSocket is not open');
+  const messages: Frame[] = [];
+  for await (const [payload] of on(socket, 'message', { close: ['close'], signal })) {
+    const message = frameSchema.parse(JSON.parse(String(payload)));
+    if (match && !match(message)) continue;
+    messages.push(message);
+    if (messages.length === count) return messages;
+  }
+  throw new Error(`WebSocket closed after ${messages.length} of ${count} expected messages`);
 }
 
 function createClientSocket(baseUrl: string, headers: Record<string, string> = {}) {
-  const socket = new WebSocket(`${baseUrl}/v1/responses`, {
-    headers: {
-      Authorization: 'Bearer sk-global-proxy-token',
-      ...headers,
-    },
+  return createClientSocketForPath(`${baseUrl}/v1/responses`, {
+    Authorization: 'Bearer sk-global-proxy-token',
+    ...headers,
   });
-  trackedClientSockets.add(socket);
-  socket.once('close', () => {
-    trackedClientSockets.delete(socket);
-  });
-  return socket;
 }
 
 function createClientSocketForPath(path: string, headers: Record<string, string> = {}) {
@@ -278,10 +271,10 @@ function createClientSocketForPath(path: string, headers: Record<string, string>
 }
 
 describe('responses websocket transport', () => {
+  const handleConnection = vi.spyOn(websocketSurface, 'handleResponsesWebsocketConnection');
   let app: FastifyInstance;
   let baseUrl: string;
   let upstreamServer: WebSocketServer;
-  let upstreamSockets: Set<WebSocket>;
   let upstreamSiteUrl: string;
   let upstreamConnectionCount: number;
   let upstreamUpgradeHeaders: Record<string, string>;
@@ -298,6 +291,7 @@ describe('responses websocket transport', () => {
     const authenticate = (request: FastifyRequest, reply: FastifyReply) => proxyAuthMiddleware(request, reply);
     app.get('/v1/auth-check', { onRequest: authenticate }, async () => ({ ok: true }));
     await app.register(async (proxy) => {
+      registerLogicalRequestLifecycle(proxy, getProxyAuthContext);
       proxy.addHook('onRequest', authenticate);
       await proxy.register(responsesProxyRoute);
     });
@@ -305,12 +299,7 @@ describe('responses websocket transport', () => {
     baseUrl = address.replace(/^http:/, 'ws:');
 
     upstreamServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
-    upstreamSockets = new Set();
     upstreamServer.on('connection', (socket, request) => {
-      upstreamSockets.add(socket);
-      socket.once('close', () => {
-        upstreamSockets.delete(socket);
-      });
       upstreamConnectionCount += 1;
       upstreamUpgradeHeaders = Object.fromEntries(
         Object.entries(request.headers)
@@ -407,14 +396,12 @@ describe('responses websocket transport', () => {
     };
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(Array.from(trackedClientSockets, terminateClientSocket));
+    // 客户端关闭时，服务端可能仍在给回退的 HTTP 请求记账。
+    await Promise.allSettled(handleConnection.mock.results.map(({ value }) => value));
+    handleConnection.mockClear();
     resetRequestRateLimitStore();
-    for (const socket of trackedClientSockets) {
-      try {
-        socket.terminate();
-      } catch {}
-    }
-    trackedClientSockets.clear();
   });
 
   async function recordHttpFailures(count: number, headers: Record<string, string>) {
@@ -435,8 +422,7 @@ describe('responses websocket transport', () => {
     const blocked = createClientSocket(baseUrl, headers);
     const [, rejection] = await once(blocked, 'unexpected-response');
     rejection.resume();
-    blocked.on('error', () => {});
-    blocked.terminate();
+    await terminateClientSocket(blocked);
     return rejection;
   }
 
@@ -478,22 +464,12 @@ describe('responses websocket transport', () => {
   });
 
   afterAll(async () => {
-    for (const socket of trackedClientSockets) {
-      try {
-        socket.terminate();
-      } catch {}
-    }
-    trackedClientSockets.clear();
-    for (const socket of upstreamSockets || []) {
-      try {
-        socket.terminate();
-      } catch {}
-    }
-    upstreamSockets?.clear();
+    handleConnection.mockRestore();
     if (rejectedUpgradeServer) {
       await new Promise<void>((resolve) => rejectedUpgradeServer.close(() => resolve()));
     }
     if (upstreamServer) {
+      for (const socket of upstreamServer.clients) socket.terminate();
       await new Promise<void>((resolve) => upstreamServer.close(() => resolve()));
     }
     if (app) {
@@ -1166,30 +1142,24 @@ describe('responses websocket transport', () => {
       'data: [DONE]\n\n',
     ]));
 
+    fetchMock.mockResolvedValueOnce(createSseResponse([
+      'data: {"type":"response.completed","response":{"id":"resp_next","model":"gpt-5.4","status":"completed","output":[]}}\n\n',
+      'data: [DONE]\n\n',
+    ]));
+
     const socket = createClientSocket(baseUrl);
     await waitForSocketOpen(socket);
-    const messagePromise = waitForSocketMessageMatching(
-      socket,
-      (message) => message?.type === 'response.incomplete',
-    );
+    // 同一连接按轮次串行处理。先订阅两个终态，首轮多发的错误即便与 incomplete 同批到达也会被捕获。
+    const received = waitForSocketMessages(socket, 2, { match: isTurnTerminal });
+    socket.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.4', input: [] }));
+    socket.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.4', input: 'next' }));
 
-    socket.send(JSON.stringify({
-      type: 'response.create',
-      model: 'gpt-5.4',
-      input: [],
-    }));
-
-    const message = await messagePromise;
-    await expect(
-      waitForSocketMessageMatching(
-        socket,
-        (nextMessage) => nextMessage?.type === 'error',
-        150,
-      ),
-    ).rejects.toThrow('Timed out waiting for matching websocket message');
+    expect(await received).toMatchObject([
+      { type: 'response.incomplete', response: { id: 'resp_http_incomplete' } },
+      { type: 'response.completed', response: { id: 'resp_next' } },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     socket.close();
-
-    expect(message?.response?.id).toBe('resp_http_incomplete');
   });
 
   it('preserves previous_response_id when websocket upgrade fallback uses HTTP on incremental-capable upstreams', async () => {
@@ -1909,8 +1879,7 @@ describe('responses websocket transport', () => {
     });
 
     function sendTurn(body: Record<string, unknown>) {
-      const terminal = waitForSocketMessageMatching(socket, (frame) =>
-        ['response.completed', 'response.failed', 'response.incomplete', 'error'].includes(frame.type));
+      const terminal = waitForSocketMessageMatching(socket, isTurnTerminal);
       socket.send(JSON.stringify({ type: 'response.create', ...body }));
       return terminal;
     }
@@ -3305,7 +3274,7 @@ describe('responses websocket transport', () => {
 
     const socket = createClientSocket(baseUrl);
     await waitForSocketOpen(socket);
-    const messagesPromise = waitForSocketMessages(socket, 3, 400);
+    const messagesPromise = waitForSocketMessages(socket, 3, { signal: AbortSignal.timeout(400) });
 
     socket.send(JSON.stringify({
       type: 'response.create',
