@@ -70,8 +70,7 @@ for (const [dialect, url] of [
         expect(response.headers['content-type']).toContain('text/event-stream');
         expect(response.body.match(/^event: .+$/gm)).toEqual(['event: start', 'event: model', 'event: action', 'event: complete']);
         expect(await db.select().from(s.modelAvailability).get()).toMatchObject({ available: false });
-        // 探测提交后异步重建路由，等它读完本次的库再刷新模型。
-        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+        expect(rebuilt).toHaveBeenCalled();
       }
 
       await probeAndDisable();
@@ -136,7 +135,7 @@ for (const [dialect, url] of [
       }
       expect(probe.mock.calls.map(([input]) => input.modelName)).toEqual(['other', 'vendor/model']);
       expect(postProbe).toMatchObject({ scope: 'all', probed: 2, unsupported: 1 });
-      await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+      expect(rebuilt).toHaveBeenCalled();
       expect(await db.select().from(s.modelAvailability).orderBy(s.modelAvailability.id).all()).toMatchObject([
         { ...manual, id: original.id }, { modelName: 'other', available: true, isManual: false },
       ]);
@@ -186,7 +185,7 @@ for (const [dialect, url] of [
         expect(postProbe).toMatchObject({
           scope: 'single', probed: 1, unsupported: 1, details: [{ modelName: target, status: 'unsupported' }],
         });
-        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+        expect(rebuilt).toHaveBeenCalled();
       } else {
         expect(postProbe).toBeUndefined();
       }
@@ -265,7 +264,7 @@ for (const [dialect, url] of [
         expect(error).not.toContain(requested);
         expect({ models: await models(), disabled: await disabled() }).toEqual(before);
       } else {
-        await vi.waitFor(() => expect(rebuilt).toHaveBeenCalled());
+        expect(rebuilt).toHaveBeenCalled();
         expect(events?.slice(-3)).toEqual(['event: action', 'event: action', 'event: complete']);
         expect(await models()).toMatchObject([{ available: false }, { available: false }]);
         expect(await disabled()).toEqual(expect.arrayContaining([

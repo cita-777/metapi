@@ -2655,7 +2655,7 @@ describe('oauth routes', { timeout: 15_000 }, () => {
       expect(await db.select().from(schema.siteDisabledModels).all()).toMatchObject(changed ? [] : [{ modelName: 'gpt-5-mini' }]);
       expect(await db.select().from(schema.modelAvailability).where(eq(schema.modelAvailability.modelName, 'gpt-5-mini')).get())
         .toMatchObject({ available: changed });
-      await vi.waitFor(async () => expect(await routes()).toHaveLength(changed ? 1 : 0));
+      expect(await routes()).toHaveLength(changed ? 1 : 0);
     } finally {
       probe.mockRestore();
     }

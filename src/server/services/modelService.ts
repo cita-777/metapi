@@ -1,7 +1,7 @@
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { withTimeout } from '../shared/async.js';
+import { createSerialQueue, withTimeout } from '../shared/async.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { exactChannelKey, reconcileExactChannels, type ExactChannelCandidate } from './exactRouteChannels.js';
 import { resolveNewRouteRouting } from './routeRoutingPreset.js';
@@ -519,7 +519,7 @@ export async function prepareSiteProbe(siteId: number, options?: SiteProbeOption
         expectedIdentityRevision: account.identityRevision,
         state: 'unhealthy', reason, source: 'manual-probe', checkedAt,
       });
-      rebuildTokenRoutesFromAvailability().catch(() => {
+      await rebuildTokenRoutesFromAvailability().catch(() => {
         console.warn('[probe-site-now] route rebuild failed');
       });
     }
@@ -606,9 +606,8 @@ async function runPostRefreshProbeIfEnabled(params: {
       throw error;
     });
     if (!disabled) return undefined;
-    // Single route rebuild for all changes
-    rebuildTokenRoutesFromAvailability().catch((err) => {
-      console.warn('[post-refresh-probe] route rebuild failed', err);
+    await rebuildTokenRoutesFromAvailability().catch(() => {
+      console.warn('[post-refresh-probe] route rebuild failed');
     });
   }
 
@@ -1235,9 +1234,15 @@ async function deleteUnusedExactRoute(routeId: number, modelName: string, ownerD
   return result.changes;
 }
 
-export async function rebuildTokenRoutesFromAvailability(
-  options: RebuildTokenRoutesOptions = {},
-) {
+// 从读取候选开始排队，避免旧快照在新一轮禁用后又把通道加回来。
+// 重建中还会同步通配组，不能和通配组的写入共用一条队列。
+const enqueueRebuild = createSerialQueue();
+
+export function rebuildTokenRoutesFromAvailability(options: RebuildTokenRoutesOptions = {}) {
+  return enqueueRebuild(() => rebuildRoutes(options));
+}
+
+async function rebuildRoutes(options: RebuildTokenRoutesOptions) {
   const tokenRows = await loadRouteTokenAvailability(db);
   const usableTokenRows = tokenRows.filter((row) => isEligibleRouteToken(row));
 

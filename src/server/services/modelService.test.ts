@@ -29,7 +29,7 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     await db.delete(schema.sites).run();
   });
 
-  it('默认预设无效时不会先写入已有路由的通道，修正后再一起重建并清理过期路由', async () => {
+  it('默认预设无效时不会先写入已有路由的通道，修正后并发重建只创建一次并分别处理通配组', async () => {
     const { upsertSetting } = await import('../db/upsertSetting.js');
     const site = await db.insert(schema.sites).values({
       name: 'source', url: 'http://127.0.0.1', platform: 'new-api',
@@ -65,7 +65,14 @@ describe('rebuildTokenRoutesFromAvailability', () => {
     expect(await channels()).toEqual(beforeChannels);
 
     await upsertSetting('default_route_preset', 'stable');
-    expect(await rebuildTokenRoutesFromAvailability()).toMatchObject({ createdRoutes: 1, removedRoutes: 1 });
+    const rebuilds = await Promise.all([
+      rebuildTokenRoutesFromAvailability(),
+      rebuildTokenRoutesFromAvailability({ rebuildPatternRoutes: true }),
+    ]);
+    expect(rebuilds).toMatchObject([
+      { createdRoutes: 1, removedRoutes: 1 },
+      { createdRoutes: 0, removedRoutes: 0, rebuiltPatternRoutes: 1 },
+    ]);
     expect(await routes()).toMatchObject([
       { id: existing.id, decisionSnapshot: null },
       { id: pattern.id },
