@@ -2,6 +2,7 @@ import { disabledConnectionHint, oauthRecoveryMessage, oauthSessionNotFoundMessa
 import { publicSiteUrl } from '../managementResourceProjection.js';
 import type { OAuthSessionSnapshot } from '../../../shared/oauthSession.js';
 import { adminAccountSchemas, type AccountInitialization } from '../../../shared/adminAccountSchemas.js';
+import { errorMessage } from '../../shared/errors.js';
 import { asNonEmptyString, isRecord, parseRecordOrEmpty } from '../../shared/values.js';
 import { parsePositiveInteger } from '../../shared/numbers.js';
 import { mapWithConcurrency } from '../../shared/async.js';
@@ -1443,11 +1444,11 @@ export async function refreshOauthConnectionQuotaBatch(accountIds: number[]) {
       const { quota } = await refreshOauthConnectionQuota(accountId);
       if (quota.lastError) return { accountId, success: false, error: quota.lastError, quota };
       return { accountId, success: true, quota };
-    } catch (error: any) {
+    } catch (error) {
       return {
         accountId,
         success: false,
-        error: error?.message || '刷新 OAuth 额度失败',
+        error: errorMessage(error, '刷新 OAuth 额度失败'),
       };
     }
   }) satisfies Array<{
@@ -1519,12 +1520,12 @@ export async function importOauthConnectionsFromNativeJson(input: {
         provider: resolvedIdentity.provider,
         accountId: persisted.account?.id,
       });
-    } catch (error: any) {
+    } catch (error) {
       items.push({
         name: resolvedIdentity.name,
         status: 'failed',
         provider: resolvedIdentity.provider,
-        message: error?.message || 'OAuth 导入失败',
+        message: errorMessage(error, 'OAuth 导入失败'),
       });
       if (!continueOnItemFailure) {
         throw error;

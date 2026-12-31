@@ -2,7 +2,7 @@ import { collectModelPages } from './modelPages.js';
 import { detectPlatformByUrlHint } from '../../../shared/platformIdentity.js';
 import { fetch } from 'undici';
 import { collectKeyPages, readPanelKeyId } from './keyPagination.js';
-import { isRecord, asTrimmedString } from '../../shared/values.js';
+import { asRecord, asRecordOrEmpty, asTrimmedString, isNonNullObject, isRecord, parseJsonSafe } from '../../shared/values.js';
 import { isMaskedTokenValue } from '../../shared/maskedToken.js';
 import { parseFiniteNumber, parsePositiveInteger } from '../../shared/numbers.js';
 import { parseTimestampOrIsoDateTime } from '../../shared/dateTime.js';
@@ -16,7 +16,8 @@ import {
   unconfirmedTokenCreation,
   selectApiTokenKey,
   BasePlatformAdapter,
-  CheckinResult,
+  type TokenVerifyResult,
+  type TokenVerificationOptions,
   BalanceInfo,
   CreateApiTokenOptions,
   LoginResult,
@@ -34,6 +35,7 @@ import {
 } from '../modelContextLengthCache.js';
 
 type Sub2ApiKey = ApiTokenInfo & { id: number };
+type Sub2ApiUser = { id: number; username: string; email: string; balance: unknown };
 const KEYS_PAGE_SIZE = 100;
 
 type Sub2ApiLoginSession = {
@@ -61,17 +63,7 @@ function parseSub2ApiVerificationFailure(error: unknown): Sub2ApiFailure {
   const status = httpMatch ? Number.parseInt(httpMatch[1] || '', 10) : undefined;
   const bodyText = httpMatch?.[2]?.trim() || '';
 
-  let payload: Record<string, unknown> | null = null;
-  if (bodyText) {
-    try {
-      const parsed = JSON.parse(bodyText) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        payload = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // Plain-text body: the raw text is the message.
-    }
-  }
+  const payload = asRecord(parseJsonSafe(bodyText));
 
   const reason = typeof payload?.reason === 'string' && payload.reason.trim()
     ? payload.reason.trim()
@@ -91,16 +83,20 @@ function parseSub2ApiVerificationFailure(error: unknown): Sub2ApiFailure {
   };
 }
 
-/**
- * Sub2API adapter.
- *
- * Sub2API uses JWT-based auth with endpoints under /api/v1/*.
- * Login exchanges an email and password for an access token and an optional
- * refresh token via `POST /api/v1/auth/login`.
- * Balance is derived from a USD amount returned by /api/v1/auth/me.
- */
+// 不同列表接口的字段优先级不同，空列表也是有效结果。
+function readItems(payload: unknown, ...fields: string[]): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  if (!isRecord(payload)) return [];
+  for (const field of fields) {
+    const value = payload[field];
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
 export class Sub2ApiAdapter extends BasePlatformAdapter {
   readonly platformName = 'sub2api';
+  protected override checkinUnsupportedMessage = 'Sub2API 不支持签到';
   override readonly supportsCheckinPresets = true;
 
   private roundCurrency(value: number): number {
@@ -129,14 +125,9 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return undefined;
   }
 
-  private parseSubscriptionItem(raw: unknown): SubscriptionPlanSummary | null {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-
-    const item = raw as Record<string, unknown>;
-    const group = item.group && typeof item.group === 'object' && !Array.isArray(item.group)
-      ? item.group as Record<string, unknown>
-      : null;
-
+  private parseSubscriptionItem(item: unknown): SubscriptionPlanSummary | null {
+    if (!isRecord(item)) return null;
+    const group = asRecord(item.group);
     const normalized: SubscriptionPlanSummary = {};
 
     const id = parsePositiveInteger(item.id);
@@ -214,29 +205,11 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return Object.keys(normalized).length > 0 ? normalized : null;
   }
 
-  private parseSubscriptionItems(raw: unknown): SubscriptionPlanSummary[] {
-    const rawItems = (() => {
-      if (Array.isArray(raw)) return raw;
-      if (raw && typeof raw === 'object') {
-        const body = raw as Record<string, unknown>;
-        if (Array.isArray(body.subscriptions)) return body.subscriptions;
-        if (Array.isArray(body.items)) return body.items;
-        if (Array.isArray(body.list)) return body.list;
-        if (Array.isArray(body.data)) return body.data;
-      }
-      return [];
-    })();
-
-    return rawItems
-      .map((item) => this.parseSubscriptionItem(item))
-      .filter((item): item is SubscriptionPlanSummary => !!item);
-  }
-
   private buildSubscriptionSummary(payload: unknown): SubscriptionSummary {
-    const body = payload && typeof payload === 'object' && !Array.isArray(payload)
-      ? payload as Record<string, unknown>
-      : {};
-    const subscriptions = this.parseSubscriptionItems(payload);
+    const body = asRecordOrEmpty(payload);
+    const subscriptions = readItems(payload, 'subscriptions', 'items', 'list', 'data')
+      .map((item) => this.parseSubscriptionItem(item))
+      .filter((item) => item !== null);
     const activeCount = this.parseNonNegativeInteger(body.active_count ?? body.activeCount);
     const totalUsedUsd = this.parseNonNegativeNumber(body.total_used_usd ?? body.totalUsedUsd);
     const inferredUsedUsd = subscriptions.reduce((sum, item) => sum + (item.monthlyUsedUsd || 0), 0);
@@ -250,23 +223,14 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
   private async fetchSubscriptionSummary(baseUrl: string, accessToken: string): Promise<SubscriptionSummary | undefined> {
     const headers = this.buildAuthHeader(accessToken);
-    const summaryEndpoint = '/api/v1/subscriptions/summary';
-
-    try {
-      const res = await this.fetchJson<any>(`${baseUrl}${summaryEndpoint}`, { headers });
-      const data = this.parseSub2ApiEnvelope<any>(res, summaryEndpoint);
-      return this.buildSubscriptionSummary(data);
-    } catch {}
-
-    const fallbackEndpoints = ['/api/v1/subscriptions/active'];
-    for (const endpoint of fallbackEndpoints) {
+    for (const endpoint of ['/api/v1/subscriptions/summary', '/api/v1/subscriptions/active']) {
       try {
-        const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, { headers });
-        const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
-        return this.buildSubscriptionSummary(data);
-      } catch {}
+        const res = await this.fetchJson(baseUrl + endpoint, { headers });
+        return this.buildSubscriptionSummary(this.parseSub2ApiEnvelope(res, endpoint));
+      } catch {
+        // 部分部署只有 active，两个端点都不可用时保留未知状态。
+      }
     }
-
     return undefined;
   }
 
@@ -317,68 +281,24 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     };
   }
 
-  private parseGroupItems(payload: any): string[] {
-    const source = payload?.data ?? payload;
-    const rawItems = (() => {
-      if (Array.isArray(source)) return source;
-      if (Array.isArray(source?.items)) return source.items;
-      if (Array.isArray(source?.list)) return source.list;
-      if (Array.isArray(source?.groups)) return source.groups;
-      if (Array.isArray(source?.data)) return source.data;
-      return [];
-    })();
-
-    const groups: string[] = [];
+  private parseGroupItems(payload: unknown): string[] {
+    const source = asRecord(payload)?.data ?? payload;
+    const rawItems = readItems(source, 'items', 'list', 'groups', 'data');
+    const groups = new Set<string>();
     for (const item of rawItems) {
-      if (item == null) continue;
       if (typeof item === 'number' && Number.isFinite(item) && item > 0) {
-        groups.push(String(Math.trunc(item)));
-        continue;
-      }
-      if (typeof item === 'string') {
-        const normalized = item.trim();
-        if (normalized) groups.push(normalized);
-        continue;
-      }
-      if (typeof item !== 'object') continue;
-
-      const numericCandidates = [
-        (item as any).group_id,
-        (item as any).groupId,
-        (item as any).id,
-        (item as any).value,
-      ];
-      let picked = '';
-      for (const candidate of numericCandidates) {
-        const parsed = Number.parseInt(String(candidate), 10);
-        if (Number.isFinite(parsed) && parsed > 0) {
-          picked = String(parsed);
-          break;
-        }
-      }
-      if (picked) {
-        groups.push(picked);
-        continue;
-      }
-
-      const textCandidates = [
-        (item as any).name,
-        (item as any).group_name,
-        (item as any).groupName,
-        (item as any).title,
-        (item as any).label,
-        (item as any).code,
-      ];
-      for (const candidate of textCandidates) {
-        if (typeof candidate !== 'string') continue;
-        const normalized = candidate.trim();
-        if (!normalized) continue;
-        groups.push(normalized);
-        break;
+        groups.add(String(Math.trunc(item)));
+      } else if (typeof item === 'string') {
+        if (item.trim()) groups.add(item.trim());
+      } else if (isRecord(item)) {
+        const id = [item.group_id, item.groupId, item.id, item.value]
+          .map(value => Number.parseInt(String(value), 10))
+          .find(value => Number.isFinite(value) && value > 0);
+        const group = id ? String(id) : this.readEnvelopeString(item, ['name', 'group_name', 'groupName', 'title', 'label', 'code']);
+        if (group) groups.add(group);
       }
     }
-
-    return Array.from(new Set(groups));
+    return [...groups];
   }
 
   private async listGroups(baseUrl: string, accessToken: string): Promise<string[]> {
@@ -393,17 +313,11 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const headers = this.buildAuthHeader(accessToken);
     for (const endpoint of endpoints) {
       try {
-        const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, {
-          headers,
-        });
-        const parsed = (() => {
-          try {
-            return this.parseSub2ApiEnvelope<any>(res, endpoint);
-          } catch {
-            return res;
-          }
-        })();
-        const groups = this.parseGroupItems(parsed);
+        const res = await this.fetchJson(baseUrl + endpoint, { headers });
+        const data = isRecord(res) && typeof res.code === 'number'
+          ? this.parseSub2ApiEnvelope(res, endpoint)
+          : res;
+        const groups = this.parseGroupItems(data);
         if (groups.length > 0) return groups;
       } catch {}
     }
@@ -416,21 +330,16 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return [...new Set(keys.flatMap(({ tokenGroup }) => tokenGroup ? [tokenGroup] : []))];
   }
 
-  private extractModelIds(payload: any): string[] {
-    const source = payload?.data ?? payload;
-    const rawModels = (() => {
-      if (Array.isArray(source)) return source;
-      if (Array.isArray(source?.items)) return source.items;
-      if (Array.isArray(source?.models)) return source.models;
-      return [];
-    })();
-
-    const models = rawModels
-      .map((item: any) => (typeof item === 'string' ? item : item?.id ?? item?.name))
-      .map((value: unknown) => String(value || '').trim())
-      .map((value: string) => value.replace(/^models\//i, ''))
-      .filter(Boolean);
-    return Array.from(new Set(models));
+  private extractModelIds(payload: unknown): string[] {
+    const source = asRecord(payload)?.data ?? payload;
+    const models = new Set<string>();
+    for (const item of readItems(source, 'items', 'models')) {
+      const record = asRecord(item);
+      const value = typeof item === 'string' ? item : record?.id ?? record?.name;
+      const id = String(value || '').trim().replace(/^models\//i, '');
+      if (id) models.add(id);
+    }
+    return [...models];
   }
 
   private resolveModelEndpoints(baseUrl: string): string[] {
@@ -502,7 +411,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
           path = '/api/v1/api-keys';
           return fetchPage();
         });
-        const data = this.parseSub2ApiEnvelope<unknown>(response, path);
+        const data = this.parseSub2ApiEnvelope(response, path);
         const body = isRecord(data) ? data : {};
         const rows = Array.isArray(data) ? data : body.items ?? body.list ?? body.data;
         if (!Array.isArray(rows)) throw new Error('Sub2API 未返回有效的令牌列表');
@@ -597,8 +506,8 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         await res.body?.cancel().catch(() => {});
         return false;
       }
-      const body = await res.json().catch(() => null) as Record<string, unknown> | null;
-      if (!body || typeof body !== 'object') return false;
+      const body = await res.json().catch(() => null);
+      if (!isRecord(body)) return false;
       const rawCode = body.code;
       const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
       const message = typeof body.message === 'string' ? body.message.trim().toLowerCase() : '';
@@ -641,8 +550,8 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
    * Parse the Sub2API { code, message, data } envelope.
    * code === 0 means success; anything else is an error.
    */
-  private parseSub2ApiEnvelope<T>(body: any, endpoint: string): T {
-    if (!body || typeof body !== 'object') {
+  private parseSub2ApiEnvelope(body: unknown, endpoint: string): unknown {
+    if (!isNonNullObject(body)) {
       throw new Error(`接口 ${endpoint} 返回了无效响应`);
     }
     if (typeof body.code !== 'number') {
@@ -657,7 +566,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     if (body.data === undefined) {
       throw new Error(`接口 ${endpoint} 的响应缺少数据`);
     }
-    return body.data as T;
+    return body.data;
   }
 
   /**
@@ -675,18 +584,12 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   /**
    * Fetch user data from /api/v1/auth/me.
    */
-  private async fetchAuthMe(baseUrl: string, accessToken: string): Promise<{
-    id: number;
-    username: string;
-    email: string;
-    balance: unknown;
-  }> {
+  private async fetchAuthMe(baseUrl: string, accessToken: string): Promise<Sub2ApiUser> {
     const endpoint = '/api/v1/auth/me';
-    const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, {
+    const res = await this.fetchJson(`${baseUrl}${endpoint}`, {
       headers: this.buildAuthHeader(accessToken),
     });
-    const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
-
+    const data = asRecordOrEmpty(this.parseSub2ApiEnvelope(res, endpoint));
     const id = typeof data.id === 'number' ? data.id
       : typeof data.id === 'string' ? Number.parseInt(data.id, 10)
       : NaN;
@@ -702,10 +605,6 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     };
   }
 
-  /**
-   * Convert USD balance to internal quota unit.
-   * Uses the same conversion factor as all-api-hub (500000 per USD).
-   */
   private usdToQuota(balanceUsd: number): number {
     return Math.round(Math.max(0, balanceUsd) * 500000);
   }
@@ -785,10 +684,9 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private readEnvelopeString(payload: unknown, keys: string[]): string {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
-    const envelope = payload as Record<string, unknown>;
+    if (!isRecord(payload)) return '';
     for (const key of keys) {
-      const value = envelope[key];
+      const value = payload[key];
       if (typeof value === 'string' && value.trim()) return value.trim();
     }
     return '';
@@ -813,18 +711,16 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
    * back to the JWT `exp` claim so callers still get a renewal deadline.
    */
   private parseSub2ApiLoginSession(payload: unknown): Sub2ApiLoginSession | null {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    const envelope = payload as Record<string, unknown>;
-    const code = typeof envelope.code === 'number'
-      ? envelope.code
-      : typeof envelope.code === 'string'
-        ? Number.parseInt(envelope.code.trim(), 10)
+    if (!isRecord(payload)) return null;
+    const code = typeof payload.code === 'number'
+      ? payload.code
+      : typeof payload.code === 'string'
+        ? Number.parseInt(payload.code.trim(), 10)
         : Number.NaN;
     if (!Number.isFinite(code) || code !== 0) return null;
 
-    const data = envelope.data;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-    const body = data as Record<string, unknown>;
+    const body = payload.data;
+    if (!isRecord(body)) return null;
 
     const accessToken = this.readEnvelopeString(body, ['access_token', 'accessToken', 'token']);
     const refreshToken = this.readEnvelopeString(body, ['refresh_token', 'refreshToken']);
@@ -836,9 +732,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       : this.resolveJwtExpiryMs(accessToken);
 
     // AuthResponse carries `user`, which saves an /api/v1/auth/me round trip.
-    const user = body.user && typeof body.user === 'object' && !Array.isArray(body.user)
-      ? body.user as Record<string, unknown>
-      : null;
+    const user = asRecord(body.user);
     const platformUserId = user ? parsePositiveInteger(user.id) : undefined;
     const displayName = user
       ? this.getDisplayName(
@@ -857,10 +751,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private isSub2ApiTotpChallenge(payload: unknown): boolean {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
-    const data = (payload as Record<string, unknown>).data;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
-    return (data as Record<string, unknown>).requires_2fa === true;
+    return isRecord(payload) && asRecord(payload.data)?.requires_2fa === true;
   }
 
   private resolveJwtExpiryMs(token: string): number | undefined {
@@ -868,8 +759,8 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     if (parts.length < 3 || !parts[1]) return undefined;
     try {
       const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as unknown;
-      if (!claims || typeof claims !== 'object' || Array.isArray(claims)) return undefined;
-      const exp = (claims as Record<string, unknown>).exp;
+      if (!isRecord(claims)) return undefined;
+      const exp = claims.exp;
       const expSeconds = typeof exp === 'number'
         ? exp
         : typeof exp === 'string'
@@ -897,43 +788,42 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return 'Sub2API 登录失败：站点未返回可用会话';
   }
 
-  // --- User Info ---
+  private userInfo(user: Sub2ApiUser): UserInfo {
+    return { username: this.getDisplayName(user.username, user.email), email: user.email || undefined };
+  }
+
   override async getUserInfo(baseUrl: string, accessToken: string): Promise<UserInfo | null> {
-    try {
-      const user = await this.fetchAuthMe(baseUrl, accessToken);
-      return {
-        username: this.getDisplayName(user.username, user.email),
-        email: user.email || undefined,
-      };
-    } catch {
-      return null;
-    }
+    const user = await this.fetchAuthMe(baseUrl, accessToken).catch(() => null);
+    return user && this.userInfo(user);
   }
 
-  // --- Check-in: Not supported ---
-  async checkin(
-    _baseUrl: string,
-    _accessToken: string,
-  ): Promise<CheckinResult> {
-    return { success: false, message: 'Sub2API 不支持签到' };
+  override async verifyToken(
+    baseUrl: string, token: string, platformUserId?: number, options?: TokenVerificationOptions,
+  ): Promise<TokenVerifyResult> {
+    const base = stripTrailingSlashes(baseUrl);
+    const user = await this.fetchAuthMe(base, token).catch(() => null);
+    if (!user) return super.verifyToken(baseUrl, token, platformUserId, options);
+
+    // 身份和余额来自同一份资料。缺少余额或没有读取 Key 的权限不影响会话验证。
+    const amount = parseFiniteNumber(user.balance);
+    const balance = amount === undefined ? null
+      : this.userBalance(amount, await this.fetchSubscriptionSummary(base, token));
+    const apiToken = await this.getApiToken(base, token);
+    return { tokenType: 'session', userInfo: this.userInfo(user), balance, apiToken };
   }
 
-  // --- Balance ---
   async getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo> {
     const normalizedBase = stripTrailingSlashes(baseUrl);
     const [user, subscriptionSummary] = await Promise.all([
       this.fetchAuthMe(normalizedBase, accessToken),
       this.fetchSubscriptionSummary(normalizedBase, accessToken),
     ]);
-    const quotaValue = this.usdToQuota(requireBalanceNumber(user.balance));
-    // Sub2API only provides current balance, no usage breakdown
-    return {
-      currency: 'USD',
-      balance: quotaValue / 500000,
-      used: 0,
-      quota: quotaValue / 500000,
-      subscriptionSummary,
-    };
+    return this.userBalance(requireBalanceNumber(user.balance), subscriptionSummary);
+  }
+
+  private userBalance(amount: number, subscriptionSummary?: SubscriptionSummary): BalanceInfo {
+    const balance = this.usdToQuota(amount) / 500000;
+    return { currency: 'USD', balance, used: 0, quota: balance, subscriptionSummary };
   }
 
   // --- Models: Standard OpenAI-compatible endpoint ---
@@ -965,19 +855,17 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   override async getSiteAnnouncements(baseUrl: string, accessToken: string): Promise<SiteAnnouncement[]> {
     try {
       const endpoint = '/api/v1/announcements?page=1&page_size=100';
-      const res = await this.fetchJson<any>(`${stripTrailingSlashes(baseUrl)}${endpoint}`, {
+      const res = await this.fetchJson(`${stripTrailingSlashes(baseUrl)}${endpoint}`, {
         headers: this.buildAuthHeader(accessToken),
       });
-      const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
-      const rawItems = Array.isArray(data)
-        ? data
-        : (Array.isArray(data?.items) ? data.items : []);
+      const data = this.parseSub2ApiEnvelope(res, endpoint);
       const rows: SiteAnnouncement[] = [];
-      for (const item of rawItems) {
-        const id = Number.parseInt(String(item?.id), 10);
+      for (const item of readItems(data, 'items')) {
+        if (!isRecord(item)) continue;
+        const id = Number.parseInt(String(item.id), 10);
         if (!Number.isFinite(id) || id <= 0) continue;
-        const title = typeof item?.title === 'string' ? item.title.trim() : '';
-        const content = typeof item?.content === 'string' ? item.content.trim() : '';
+        const title = asTrimmedString(item.title);
+        const content = asTrimmedString(item.content);
         if (!title && !content) continue;
         rows.push({
           sourceKey: `announcement:${id}`,
@@ -985,10 +873,10 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
           ...(title ? {} : { titleGenerated: true }),
           content: content || title,
           level: 'info',
-          startsAt: typeof item?.starts_at === 'string' ? item.starts_at : undefined,
-          endsAt: typeof item?.ends_at === 'string' ? item.ends_at : undefined,
-          upstreamCreatedAt: typeof item?.created_at === 'string' ? item.created_at : undefined,
-          upstreamUpdatedAt: typeof item?.updated_at === 'string' ? item.updated_at : undefined,
+          startsAt: typeof item.starts_at === 'string' ? item.starts_at : undefined,
+          endsAt: typeof item.ends_at === 'string' ? item.ends_at : undefined,
+          upstreamCreatedAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+          upstreamUpdatedAt: typeof item.updated_at === 'string' ? item.updated_at : undefined,
           rawPayload: item,
         });
       }
@@ -1076,7 +964,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       const response = await this.fetchJson<unknown>(base + endpoint, {
         method: 'DELETE', headers: this.buildAuthHeader(accessToken),
       });
-      const data = this.parseSub2ApiEnvelope<unknown>(response, endpoint);
+      const data = this.parseSub2ApiEnvelope(response, endpoint);
       return data !== false && !(isRecord(data) && data.success === false);
     } catch {
       return false;

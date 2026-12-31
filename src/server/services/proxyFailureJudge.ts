@@ -1,4 +1,5 @@
-import { isNonEmptyString as hasNonEmptyString, isRecord } from '../shared/values.js';
+import { truncateNonNegativeInteger } from '../shared/numbers.js';
+import { asRecord, isNonEmptyString as hasNonEmptyString, isRecord } from '../shared/values.js';
 import { hasChatRefusalOrAudio, readChatReasoning } from '../transformers/shared/messageText.js';
 import { hasBlockingFeedback, normalizeStopReason } from '../transformers/shared/normalized.js';
 import { config } from '../config.js';
@@ -22,119 +23,71 @@ function normalizeKeywords(values: string[]): string[] {
     .map((item) => item.toLowerCase());
 }
 
-function toNonNegativeInt(value: unknown): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.trunc(n));
-}
-
 function hasToolCallLike(value: unknown): boolean {
-  if (!value) return false;
   if (Array.isArray(value)) return value.length > 0;
   if (isRecord(value)) return Object.keys(value).length > 0;
   return false;
 }
 
-function hasCompletionContentFromChoice(choice: any): boolean {
-  if (normalizeStopReason(choice?.finish_reason) === 'content_filter') return true;
-  if (hasNonEmptyString(choice?.text)) return true;
-  if (hasNonEmptyString(choice?.completion)) return true;
-  if (hasNonEmptyString(choice?.output_text)) return true;
+function hasToolCalls(value: Record<string, unknown>): boolean {
+  return hasToolCallLike(value.tool_calls) || hasToolCallLike(value.toolCalls)
+    || hasToolCallLike(value.function_call) || hasToolCallLike(value.functionCall);
+}
 
-  const message = choice?.message;
-  if (hasNonEmptyString(message?.content)) return true;
-  if (Array.isArray(message?.content)) {
-    for (const part of message.content) {
-      if (hasNonEmptyString(part?.text) || hasNonEmptyString(part?.output_text) || hasNonEmptyString(part?.content)) {
-        return true;
-      }
-    }
-  }
+function hasTextPart(part: unknown): boolean {
+  return isRecord(part) && (hasNonEmptyString(part.text)
+    || hasNonEmptyString(part.output_text) || hasNonEmptyString(part.content));
+}
 
-  if (hasChatRefusalOrAudio(message) || hasNonEmptyString(readChatReasoning(message))) return true;
-  if (hasToolCallLike(message?.tool_calls)) return true;
-  if (hasToolCallLike(message?.toolCalls)) return true;
-  if (hasToolCallLike(message?.function_call)) return true;
-  if (hasToolCallLike(message?.functionCall)) return true;
+function hasChatContent(value: unknown): boolean {
+  return isRecord(value) && (hasNonEmptyString(value.content) || hasChatRefusalOrAudio(value)
+    || hasNonEmptyString(readChatReasoning(value)) || hasToolCalls(value));
+}
 
-  if (hasToolCallLike(choice?.tool_calls)) return true;
-  if (hasToolCallLike(choice?.toolCalls)) return true;
-  if (hasToolCallLike(choice?.function_call)) return true;
-  if (hasToolCallLike(choice?.functionCall)) return true;
+function hasChoiceContent(choice: unknown): boolean {
+  if (!isRecord(choice)) return false;
+  const content = asRecord(choice.message)?.content;
+  return normalizeStopReason(choice.finish_reason) === 'content_filter'
+    || hasNonEmptyString(choice.text) || hasNonEmptyString(choice.completion)
+    || hasNonEmptyString(choice.output_text) || hasToolCalls(choice)
+    || hasChatContent(choice.message) || hasChatContent(choice.delta)
+    || (Array.isArray(content) && content.some(hasTextPart));
+}
 
-  const delta = choice?.delta;
-  if (hasNonEmptyString(delta?.content)) return true;
-  if (hasChatRefusalOrAudio(delta) || hasNonEmptyString(readChatReasoning(delta))) return true;
-  if (hasToolCallLike(delta?.tool_calls)) return true;
-  if (hasToolCallLike(delta?.toolCalls)) return true;
-  if (hasToolCallLike(delta?.function_call)) return true;
-  if (hasToolCallLike(delta?.functionCall)) return true;
+function isToolType(type: unknown): boolean {
+  const name = String(type || '').toLowerCase();
+  return name.includes('function_call') || name.includes('tool_call');
+}
 
-  return false;
+function hasContentPart(part: unknown): boolean {
+  return hasTextPart(part) || (isRecord(part) && isToolType(part.type));
+}
+
+function hasResponseOutput(item: unknown): boolean {
+  if (!isRecord(item)) return false;
+  if (isToolType(item.type) || hasToolCalls(item)
+    || hasNonEmptyString(item.text) || hasNonEmptyString(item.output_text)) return true;
+  return Array.isArray(item.content) && item.content.some((part: unknown) =>
+    hasContentPart(part) || (isRecord(part) && String(part.type).toLowerCase() === 'refusal'
+      && hasNonEmptyString(part.refusal)));
 }
 
 function hasCompletionContentFromPayload(payload: unknown): boolean {
-  if (!payload || typeof payload !== 'object') return false;
-  const obj: any = payload;
-  if (obj.type === 'message' && obj.stop_reason === 'refusal') return true;
-  if (obj.status === 'incomplete' && obj.incomplete_details?.reason === 'content_filter') return true;
-  if (obj.type === 'response.refusal.done' && hasNonEmptyString(obj.refusal)) return true;
-  if ((obj.type === 'response.completed' || obj.type === 'response.incomplete') && isRecord(obj.response)) {
-    return hasCompletionContentFromPayload(obj.response);
+  if (!isRecord(payload)) return false;
+  if (payload.type === 'message' && payload.stop_reason === 'refusal') return true;
+  if (payload.status === 'incomplete' && asRecord(payload.incomplete_details)?.reason === 'content_filter') return true;
+  if (payload.type === 'response.refusal.done' && hasNonEmptyString(payload.refusal)) return true;
+  if ((payload.type === 'response.completed' || payload.type === 'response.incomplete') && isRecord(payload.response)) {
+    return hasCompletionContentFromPayload(payload.response);
   }
-  if (hasBlockingFeedback(obj.promptFeedback) || (Array.isArray(obj.candidates)
-    && obj.candidates.some((c: { finishReason?: unknown }) => normalizeStopReason(c?.finishReason) === 'content_filter'))) return true;
+  if (hasBlockingFeedback(payload.promptFeedback) || (Array.isArray(payload.candidates)
+    && payload.candidates.some((c: unknown) => normalizeStopReason(asRecord(c)?.finishReason) === 'content_filter'))) return true;
 
-  if (Array.isArray(obj?.choices)) {
-    for (const choice of obj.choices) {
-      if (hasCompletionContentFromChoice(choice)) return true;
-    }
-    if (hasCompletionContentFromChoice(obj)) return true;
-  }
-
-  if (hasNonEmptyString(obj?.output_text)) return true;
-  if (hasNonEmptyString(obj?.outputText)) return true;
-
-  if (Array.isArray(obj?.output)) {
-    for (const item of obj.output) {
-      if (!isRecord(item)) continue;
-      const type = String((item as any).type || '').toLowerCase();
-      if (type.includes('function_call') || type.includes('tool_call')) return true;
-
-      if (hasNonEmptyString((item as any).text) || hasNonEmptyString((item as any).output_text)) return true;
-
-      if (Array.isArray((item as any).content)) {
-        for (const part of (item as any).content) {
-          if (hasNonEmptyString((part as any)?.text) || hasNonEmptyString((part as any)?.output_text) || hasNonEmptyString((part as any)?.content)) {
-            return true;
-          }
-          const partType = String((part as any)?.type || '').toLowerCase();
-          if (partType === 'refusal' && hasNonEmptyString(part?.refusal)) return true;
-          if (partType.includes('function_call') || partType.includes('tool_call')) return true;
-        }
-      }
-
-      if (hasToolCallLike((item as any).tool_calls) || hasToolCallLike((item as any).toolCalls)) return true;
-      if (hasToolCallLike((item as any).function_call) || hasToolCallLike((item as any).functionCall)) return true;
-    }
-  }
-
-  if (Array.isArray(obj?.content)) {
-    for (const part of obj.content) {
-      if (hasNonEmptyString((part as any)?.text) || hasNonEmptyString((part as any)?.output_text) || hasNonEmptyString((part as any)?.content)) {
-        return true;
-      }
-      const partType = String((part as any)?.type || '').toLowerCase();
-      if (partType.includes('function_call') || partType.includes('tool_call')) return true;
-    }
-  }
-
-  if (hasNonEmptyString(obj?.delta)) return true;
-  if (hasNonEmptyString(obj?.text)) return true;
-  if (hasToolCallLike(obj?.tool_calls) || hasToolCallLike(obj?.toolCalls)) return true;
-  if (hasToolCallLike(obj?.function_call) || hasToolCallLike(obj?.functionCall)) return true;
-
-  return false;
+  if (Array.isArray(payload.choices) && (payload.choices.some(hasChoiceContent) || hasChoiceContent(payload))) return true;
+  if (Array.isArray(payload.output) && payload.output.some(hasResponseOutput)) return true;
+  if (Array.isArray(payload.content) && payload.content.some(hasContentPart)) return true;
+  return hasNonEmptyString(payload.output_text) || hasNonEmptyString(payload.outputText)
+    || hasNonEmptyString(payload.delta) || hasNonEmptyString(payload.text) || hasToolCalls(payload);
 }
 
 function detectHasUpstreamOutput(text: string): boolean {
@@ -174,9 +127,6 @@ function detectHasUpstreamOutput(text: string): boolean {
 export function detectProxyFailure(input: {
   rawText: string;
   usage?: UsageSummary | null;
-  // Backward-compatible fields (older call sites)
-  completionTokens?: number;
-  totalTokens?: number;
 }): FailureResult | null {
   const { rawText } = input;
   const keywords = normalizeKeywords(config.proxyErrorKeywords);
@@ -192,7 +142,7 @@ export function detectProxyFailure(input: {
   }
 
   if (config.proxyEmptyContentFailEnabled) {
-    const completionTokens = toNonNegativeInt(input.usage?.completionTokens ?? input.completionTokens);
+    const completionTokens = truncateNonNegativeInteger(input.usage?.completionTokens);
     const hasOutput = detectHasUpstreamOutput(rawText);
 
     if (!hasOutput && completionTokens <= 0) {

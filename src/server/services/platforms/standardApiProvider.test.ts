@@ -1,5 +1,5 @@
 import '../../test-fixtures/isolatedDb.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   StandardApiProviderAdapterBase,
   normalizePlatformBaseUrl,
@@ -37,6 +37,7 @@ describe('standardApiProvider helpers', () => {
 
   it('provides shared unsupported login/checkin and zero-balance defaults', async () => {
     const adapter = new TestStandardApiProviderAdapter();
+    const request = vi.spyOn(adapter, 'fetchJsonImpl');
 
     await expect(adapter.login('https://api.example.com', 'user', 'pass')).resolves.toEqual({
       success: false,
@@ -47,6 +48,7 @@ describe('standardApiProvider helpers', () => {
       success: false,
       message: '该平台不支持签到',
     });
+    expect(request).not.toHaveBeenCalled();
     await expect(adapter.getBalance('https://api.example.com', 'token')).resolves.toEqual({
       balance: 0,
       used: 0,
