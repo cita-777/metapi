@@ -9,7 +9,7 @@ import {
   type MigrationDialect, type NormalizedDatabaseMigrationInput,
 } from './databaseMigrationService.js';
 import { AdminOperationError, guardAdminOperation, parseAdminInput, recordSettingsEvent } from './adminOperationGuard.js';
-import { serializeRuntimeSettingsWrite } from './runtimeSettingsService.js';
+import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 
 type DatabaseTarget = Pick<NormalizedDatabaseMigrationInput, 'dialect' | 'connectionString' | 'ssl'>;
 

@@ -4,7 +4,7 @@ import {
   BackupImportError, BackupWebdavConfigError, exportBackup, exportBackupToWebdav, getBackupWebdavConfig, importBackup,
   importBackupFromWebdav, saveBackupWebdavConfig, type BackupImportResult,
 } from './backupService.js';
-import { serializeRuntimeSettingsWrite } from './runtimeSettingsService.js';
+import { serializeRuntimeSettingsWrite } from './runtimeSettingsWriteQueue.js';
 
 // 导出文件是单独授权的敏感结果。导入回执只传递已提交段和生效状态，禁止回传设置值。
 export async function exportAdminBackup(input: unknown): ReturnType<typeof exportBackup> {
