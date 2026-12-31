@@ -2,7 +2,14 @@
 import assert from 'node:assert/strict';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { asFiniteNumber } from '../shared/numbers.js';
-import { isRecord } from '../shared/values.js';
+import { asTrimmedString, isRecord } from '../shared/values.js';
+import {
+  channelSupportsRequestedModel,
+  isRouteDisplayNameMatch,
+  normalizeModelAlias,
+  resolveMappedModel,
+  resolveRouteModel,
+} from './routeModelMatching.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { and, eq, exists, inArray } from 'drizzle-orm';
@@ -963,7 +970,7 @@ function clearRuntimeHealthStatesForChannels(rows: Array<{
       changed = true;
     }
 
-    const resolvedModelName = normalizeChannelSourceModel(row.sourceModel)
+    const resolvedModelName = asTrimmedString(row.sourceModel)
       || (isExactTokenRouteModelPattern(row.routeModelPattern) ? row.routeModelPattern.trim() : '');
     const modelKey = normalizeModelAlias(resolvedModelName);
     if (!modelKey) continue;
@@ -1006,11 +1013,11 @@ function runtimeBreakerSummary(avoided: Array<{ reason: string }>): string {
   return `${label} ${avoided.length}`;
 }
 
-type RuntimeModelResolver = string | ((candidate: RouteChannelCandidate) => string);
+type RuntimeModelResolver = (candidate: RouteChannelCandidate) => string;
 
 function filterSiteRuntimeBrokenCandidatesByModel(
   candidates: RouteChannelCandidate[],
-  modelName: RuntimeModelResolver,
+  modelFor: RuntimeModelResolver,
   nowMs = Date.now(),
 ): {
   candidates: RouteChannelCandidate[];
@@ -1023,12 +1030,9 @@ function filterSiteRuntimeBrokenCandidatesByModel(
     };
   }
 
-  const resolveModelName = typeof modelName === 'function'
-    ? modelName
-    : (() => modelName);
   const avoided: Array<{ candidate: RouteChannelCandidate; reason: string }> = [];
   const healthy = candidates.filter((candidate) => {
-    const details = getSiteRuntimeHealthDetails(candidate.site.id, resolveModelName(candidate), nowMs);
+    const details = getSiteRuntimeHealthDetails(candidate.site.id, modelFor(candidate), nowMs);
     const blocked = details.globalBreakerOpen || details.modelBreakerOpen;
     if (blocked) {
       avoided.push({
@@ -1202,7 +1206,7 @@ async function loadRouteMatches(
     const mapped = channelRows.map((row) => ({
       channel: {
         ...row.route_channels,
-        sourceModel: normalizeChannelSourceModel(row.route_channels.sourceModel)
+        sourceModel: asTrimmedString(row.route_channels.sourceModel)
           || fallbackSourceModelByRouteId.get(row.route_channels.routeId)
           || null,
       },
@@ -1224,7 +1228,7 @@ async function loadRouteMatches(
 
     // 保留显式配置，避免把精确路由给派发回填的模型名额外公开给列表。
     const configuredSourceModels = channelRows.flatMap(({ route_channels: channel }) =>
-      channel.enabled && channel.sourceModel ? [normalizeChannelSourceModel(channel.sourceModel)] : []);
+      channel.enabled && channel.sourceModel ? [asTrimmedString(channel.sourceModel)] : []);
     const match = { route, channels: mapped, configuredSourceModels };
     // 旧的来源列表也可能在失效后才进入本次查询，尤其是引用精确路由的群组。
     if (generation === routeCacheGeneration && enabledRoutes === routeCacheSnapshot.routes) {
@@ -1324,7 +1328,6 @@ const DEFAULT_DOWNSTREAM_POLICY: DownstreamRoutingPolicy = EMPTY_DOWNSTREAM_ROUT
 type ExplainSelectionOptions = {
   excludeChannelIds?: number[];
   bypassSourceModelCheck?: boolean;
-  useChannelSourceModelForCost?: boolean;
   downstreamPolicy?: DownstreamRoutingPolicy;
 };
 
@@ -1335,7 +1338,7 @@ type PricingReferenceRefreshOptions = {
 };
 
 type CandidateSelectionOptions = CandidateEligibilityOptions & {
-  runtimeHealth?: { model: RuntimeModelResolver; nowMs: number };
+  runtimeHealthAtMs?: number;
 };
 
 type CandidateEligibilityOptions = {
@@ -1352,27 +1355,14 @@ type CostSignal = {
   source: 'observed' | 'configured' | 'catalog' | 'fallback';
 };
 
-export function matchesModelPattern(model: string, pattern: string): boolean {
-  return matchesTokenRouteModelPattern(model, pattern);
-}
-
-function normalizeRouteDisplayName(displayName: string | null | undefined): string {
-  return (displayName || '').trim();
-}
-
-function isRouteDisplayNameMatch(model: string, displayName: string | null | undefined): boolean {
-  const alias = normalizeRouteDisplayName(displayName);
-  return !!alias && alias === model;
-}
-
 function getExposedModelNameForRoute(route: RouteRow, policy?: DownstreamRoutingPolicy): string {
-  const name = normalizeRouteDisplayName(route.displayName) || route.modelPattern.trim();
+  const name = asTrimmedString(route.displayName) || route.modelPattern.trim();
   // 密钥可能只允许真实模型名，别名不匹配时让列表入口按实际路由继续验权。
   return policy && !isModelAllowedByDownstreamPolicy(name, policy) ? route.modelPattern.trim() : name;
 }
 
 function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayName'>): boolean {
-  const displayName = normalizeRouteDisplayName(route.displayName);
+  const displayName = asTrimmedString(route.displayName);
   const modelPattern = route.modelPattern.trim();
   return !!displayName && displayName !== modelPattern;
 }
@@ -1380,14 +1370,14 @@ function hasCustomDisplayName(route: Pick<RouteRow, 'modelPattern' | 'displayNam
 function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: ReadonlySet<string>): RouteRow[] {
   const routes = enabled.filter((route) => !route.emptyExact);
   const candidates = requested ? routes.filter((route) => requested.has(route.modelPattern.trim())
-    || requested.has(normalizeRouteDisplayName(route.displayName))) : routes;
+    || requested.has(asTrimmedString(route.displayName))) : routes;
   if (!candidates.length) return [];
   const exactModelNames = new Set(
     routes
       .filter((route) => (
         !isExplicitGroupRoute(route)
         && isExactTokenRouteModelPattern(route.modelPattern)
-        && !!normalizeRouteDisplayName(route.displayName)
+        && !!asTrimmedString(route.displayName)
       ))
       .map((route) => route.modelPattern.trim().toLowerCase())
       .filter(Boolean),
@@ -1395,7 +1385,7 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
   const coveringGroups = routes.filter((route) => (
     route.enabled
     && (
-      (isExplicitGroupRoute(route) && normalizeRouteDisplayName(route.displayName).length > 0 && route.sourceRouteIds.length > 0)
+      (isExplicitGroupRoute(route) && asTrimmedString(route.displayName).length > 0 && route.sourceRouteIds.length > 0)
       || (!isExplicitGroupRoute(route) && !isExactTokenRouteModelPattern(route.modelPattern) && hasCustomDisplayName(route))
     )
   ));
@@ -1404,7 +1394,7 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
 
   return candidates.filter((route) => {
     if (isExplicitGroupRoute(route)) {
-      return normalizeRouteDisplayName(route.displayName).length > 0;
+      return asTrimmedString(route.displayName).length > 0;
     }
     if (!isExactTokenRouteModelPattern(route.modelPattern)) return true;
     if (hasCustomDisplayName(route)) return true;
@@ -1414,7 +1404,7 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
 
     return !coveringGroups.some((groupRoute) => {
       if (groupRoute.id === route.id) return false;
-      const groupDisplayName = normalizeRouteDisplayName(groupRoute.displayName);
+      const groupDisplayName = asTrimmedString(groupRoute.displayName);
       if (
         !groupDisplayName
         || exactModelNames.has(groupDisplayName.toLowerCase())
@@ -1429,40 +1419,15 @@ function buildVisibleEnabledRoutes(enabled: EnabledRoute[], requested?: Readonly
       if (isExplicitGroupRoute(groupRoute)) {
         return groupRoute.sourceRouteIds.includes(route.id);
       }
-      return matchesModelPattern(exactModel, groupRoute.modelPattern);
+      return matchesTokenRouteModelPattern(exactModel, groupRoute.modelPattern);
     });
   });
-}
-
-export function normalizeModelAlias(modelName: string): string {
-  const normalized = modelName.trim().toLowerCase();
-  if (!normalized) return '';
-  const slashIndex = normalized.lastIndexOf('/');
-  if (slashIndex >= 0 && slashIndex < normalized.length - 1) {
-    return normalized.slice(slashIndex + 1);
-  }
-  return normalized;
-}
-
-function isModelAliasEquivalent(left: string, right: string): boolean {
-  const a = normalizeModelAlias(left);
-  const b = normalizeModelAlias(right);
-  return !!a && !!b && a === b;
-}
-
-function channelSupportsRequestedModel(channelSourceModel: string | null | undefined, requestedModel: string): boolean {
-  const source = (channelSourceModel || '').trim();
-  if (!source) return true;
-  if (source === requestedModel) return true;
-  if (isModelAliasEquivalent(source, requestedModel)) return true;
-  if (matchesModelPattern(requestedModel, source)) return true;
-  return false;
 }
 
 function matchEnabledRoute(routes: EnabledRoute[], model: string, downstreamPolicy: DownstreamRoutingPolicy) {
   if (!isModelAllowedByDownstreamPolicy(model, downstreamPolicy)) return undefined;
   if (downstreamPolicy.allowedRouteIds.length > 0
-    && !downstreamPolicy.supportedModels.some((pattern) => matchesModelPattern(model, pattern))) {
+    && !downstreamPolicy.supportedModels.some((pattern) => matchesTokenRouteModelPattern(model, pattern))) {
     const allowSet = new Set(downstreamPolicy.allowedRouteIds);
     routes = routes.filter((route) => allowSet.has(route.id));
   }
@@ -1481,7 +1446,7 @@ function matchRouteByPriority(routes: EnabledRoute[], model: string) {
       && route.modelPattern.trim() === model
     ))
     || routes.find((route) => !isExplicitGroupRoute(route) && isRouteDisplayNameMatch(model, route.displayName))
-    || routes.find((route) => !isExplicitGroupRoute(route) && matchesModelPattern(model, route.modelPattern));
+    || routes.find((route) => !isExplicitGroupRoute(route) && matchesTokenRouteModelPattern(model, route.modelPattern));
 }
 
 function isModelAllowedByDownstreamPolicy(requestedModel: string, policy: DownstreamRoutingPolicy): boolean {
@@ -1489,61 +1454,10 @@ function isModelAllowedByDownstreamPolicy(requestedModel: string, policy: Downst
   const hasSupportedPatterns = supportedPatterns.length > 0;
   const hasAllowedRoutes = policy.allowedRouteIds.length > 0;
   if (!hasSupportedPatterns && !hasAllowedRoutes) return policy.denyAllWhenEmpty === true ? false : true;
-  const matchedSupportedPattern = supportedPatterns.some((pattern) => matchesModelPattern(requestedModel, pattern));
+  const matchedSupportedPattern = supportedPatterns.some((pattern) => matchesTokenRouteModelPattern(requestedModel, pattern));
   if (matchedSupportedPattern) return true;
   if (hasAllowedRoutes) return true;
   return false;
-}
-
-function parseModelMappingRecord(modelMapping?: string | Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!modelMapping) return null;
-  if (typeof modelMapping === 'object' && !Array.isArray(modelMapping)) {
-    return modelMapping as Record<string, unknown>;
-  }
-  if (typeof modelMapping !== 'string') return null;
-  try {
-    const parsed = JSON.parse(modelMapping);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-export function resolveMappedModel(requestedModel: string, modelMapping?: string | Record<string, unknown> | null): string {
-  const parsed = parseModelMappingRecord(modelMapping);
-  if (!parsed) return requestedModel;
-
-  const entries = Object.entries(parsed)
-    .filter(([, value]) => typeof value === 'string' && value.trim().length > 0) as Array<[string, string]>;
-
-  const exact = entries.find(([pattern]) => pattern === requestedModel);
-  if (exact) return exact[1].trim();
-
-  for (const [pattern, target] of entries) {
-    if (matchesModelPattern(requestedModel, pattern)) {
-      return target.trim();
-    }
-  }
-
-  return requestedModel;
-}
-
-function normalizeChannelSourceModel(channelSourceModel: string | null | undefined): string {
-  return (channelSourceModel || '').trim();
-}
-
-function resolveActualModelForSelectedChannel(
-  requestedModel: string,
-  route: RouteRow,
-  mappedModel: string,
-  channelSourceModel: string | null | undefined,
-): string {
-  const sourceModel = normalizeChannelSourceModel(channelSourceModel);
-  if (isRouteDisplayNameMatch(requestedModel, route.displayName) && sourceModel) {
-    return sourceModel;
-  }
-  return mappedModel;
 }
 
 function resolveRouteStrategy(route: Pick<RouteRow, 'routingStrategy'>): RouteRoutingStrategy {
@@ -1732,7 +1646,7 @@ function buildSiteHistoricalHealthMetrics(candidates: RouteChannelCandidate[]): 
 
 function buildStableFirstPoolPlan(
   candidates: RouteChannelCandidate[],
-  modelName: string | ((candidate: RouteChannelCandidate) => string),
+  modelFor: RuntimeModelResolver,
   nowMs = Date.now(),
 ): StableFirstPoolPlan {
   if (candidates.length <= 0) {
@@ -1745,9 +1659,6 @@ function buildStableFirstPoolPlan(
     };
   }
 
-  const resolveModelName = typeof modelName === 'function'
-    ? modelName
-    : (() => modelName);
   const historicalBySiteId = buildSiteHistoricalHealthMetrics(candidates);
   const leaderBySiteId = new Map<number, RouteChannelCandidate>();
   const siteStateById = new Map<number, StableFirstSitePoolState>();
@@ -1761,7 +1672,7 @@ function buildStableFirstPoolPlan(
   }
 
   for (const [siteId, leader] of leaderBySiteId.entries()) {
-    const healthDetails = getSiteRuntimeHealthDetails(siteId, resolveModelName(leader), nowMs);
+    const healthDetails = getSiteRuntimeHealthDetails(siteId, modelFor(leader), nowMs);
     const historical = historicalBySiteId.get(siteId);
     assert(historical);
     const effectiveSuccessRate = resolveStableFirstSuccessRate(healthDetails, historical.successRate);
@@ -1954,7 +1865,7 @@ export class TokenRouter {
         const eligible = match.channels.filter((candidate) => current.candidates.some((row) =>
           row.channelId === candidate.channel.id && row.eligible && !row.avoidedByRecentFailure && !row.protocolDisposition,
         ));
-        const plan = buildStableFirstPoolPlan(eligible, mappedModel, nowMs);
+        const plan = buildStableFirstPoolPlan(eligible, () => mappedModel, nowMs);
         const selected = match.channels.find((candidate) => candidate.channel.id === chosen.channelId);
         if (selected) {
           const usedObservation = plan.observationSiteIds.has(selected.site.id);
@@ -2091,12 +2002,11 @@ export class TokenRouter {
     const counts = Object.fromEntries(conversationProtocols.map((protocol) =>
       [protocol, { supported: 0, unknown: 0, unsupported: 0 }])) as ModelProtocolCounts;
     if (!match) return counts;
-    const mapped = resolveMappedModel(requestedModel, match.route.modelMapping);
-    const bypassSourceModelCheck = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
+    const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const seen = new Set<number>();
     for (const candidate of match.channels) {
       if (seen.has(candidate.channel.id)) continue;
-      const actualModel = resolveActualModelForSelectedChannel(requestedModel, match.route, mapped, candidate.channel.sourceModel);
+      const actualModel = modelFor(candidate);
       const options = { requestedModel, actualModel, bypassSourceModelCheck, downstreamPolicy, nowIso };
       if (this.getCandidateEligibilityReasons(candidate, options).length) continue;
       seen.add(candidate.channel.id);
@@ -2138,7 +2048,6 @@ export class TokenRouter {
     const fallbackRequestedModel = match?.route.modelPattern || `route:${routeId}`;
     return this.explainSelectionFromMatch(match, fallbackRequestedModel, {
       bypassSourceModelCheck: true,
-      useChannelSourceModelForCost: true,
       downstreamPolicy,
     });
   }
@@ -2152,7 +2061,7 @@ export class TokenRouter {
     return Object.fromEntries(routeIds.map((routeId) => {
       const match = matches.get(routeId) ?? null;
       return [String(routeId), this.explainSelectionFromMatch(match, match?.route.modelPattern || `route:${routeId}`, {
-        bypassSourceModelCheck: true, useChannelSourceModelForCost: true, downstreamPolicy,
+        bypassSourceModelCheck: true, downstreamPolicy,
       })];
     }));
   }
@@ -2220,14 +2129,9 @@ export class TokenRouter {
       };
     }
 
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const bypassSourceModelCheck = (options.bypassSourceModelCheck ?? false) || requestedByDisplayName;
-    const useChannelSourceModelForCost = (options.useChannelSourceModelForCost ?? false) || requestedByDisplayName;
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
+    const { requestedByDisplayName, mappedModel, modelFor } = resolveRouteModel(requestedModel, match.route);
+    const bypassSourceModelCheck = options.bypassSourceModelCheck || requestedByDisplayName;
     const routeStrategy = resolveRouteStrategy(match.route);
-    const runtimeModelResolver = requestedByDisplayName
-      ? ((candidate: RouteChannelCandidate) => normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
-      : mappedModel;
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -2238,7 +2142,7 @@ export class TokenRouter {
         : (routeStrategy === 'stable_first' ? '路由策略：稳定优先' : '路由策略：按权重随机'),
     ];
     if (requestedByDisplayName) {
-      summary.push(`按显示名命中：${normalizeRouteDisplayName(match.route.displayName)}`);
+      summary.push(`按显示名命中：${asTrimmedString(match.route.displayName)}`);
       summary.push('显示名仅用于聚合展示，实际转发模型按选中通道来源模型决定');
     }
     const eligibleRows: RouteChannelCandidate[] = [];
@@ -2263,9 +2167,10 @@ export class TokenRouter {
     };
 
     for (const row of match.channels) {
+      const actualModel = modelFor(row);
       const reasonParts = this.getCandidateEligibilityReasons(row, {
         requestedModel,
-        actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, row.channel.sourceModel),
+        actualModel,
         bypassSourceModelCheck,
         excludeChannelIds,
         nowIso,
@@ -2282,12 +2187,7 @@ export class TokenRouter {
         username: row.account.username || `account-${row.account.id}`,
         siteName: row.site.name || 'unknown',
         tokenName: row.token?.name || 'default',
-        sourceModel: resolveActualModelForSelectedChannel(
-          requestedModel,
-          match.route,
-          mappedModel,
-          row.channel.sourceModel,
-        ),
+        sourceModel: actualModel,
         priority: row.channel.priority ?? 0,
         weight: row.channel.weight ?? 10,
         eligible,
@@ -2304,9 +2204,9 @@ export class TokenRouter {
       }
     }
 
-    const available = this.selectProtocolTier(eligibleRows, match, mappedModel, {
+    const available = this.selectProtocolTier(eligibleRows, modelFor, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-      runtimeHealth: { model: runtimeModelResolver, nowMs },
+      runtimeHealthAtMs: nowMs,
     }, { candidateMap, summary });
     if (available.length === 0) {
       summary.push(downstreamPolicy.protocolRouting?.mode === 'strict'
@@ -2325,7 +2225,7 @@ export class TokenRouter {
 
     if (routeStrategy === 'round_robin') {
       const rawOrdered = this.getRoundRobinCandidates(available);
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawOrdered, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawOrdered, modelFor, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
           const target = getDecisionCandidate(item.candidate.channel.id);
@@ -2362,12 +2262,7 @@ export class TokenRouter {
 
       const selectedChannel = getSelectedDecision(selected);
       const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-      const actualModel = resolveActualModelForSelectedChannel(
-        requestedModel,
-        match.route,
-        mappedModel,
-        selected.channel.sourceModel,
-      );
+      const actualModel = modelFor(selected);
       summary.push(`全局轮询：可用 ${ordered.length}，忽略优先级`);
       summary.push(`最终选择：${selectedLabel}`);
       if (actualModel !== mappedModel) {
@@ -2389,7 +2284,7 @@ export class TokenRouter {
     }
 
     if (routeStrategy === 'stable_first') {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, modelFor, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
           const target = getDecisionCandidate(item.candidate.channel.id);
@@ -2410,7 +2305,7 @@ export class TokenRouter {
       const rotationKey = this.buildStableFirstRotationKey(match.route.id, requestedModel);
       const poolPlan = buildStableFirstPoolPlan(
         filteredCandidates,
-        useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+        modelFor,
         nowMs,
       );
       const observationDueNow = poolPlan.observationCandidates.length > 0
@@ -2430,7 +2325,7 @@ export class TokenRouter {
         && !observationDueNow;
       const primaryWeighted = this.calculateWeightedSelection(
         poolPlan.primaryCandidates,
-        useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         'stable_first',
@@ -2439,7 +2334,7 @@ export class TokenRouter {
       const observationWeighted = poolPlan.observationCandidates.length > 0
         ? this.calculateWeightedSelection(
           poolPlan.observationCandidates,
-          useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+          modelFor,
           downstreamPolicy,
           nowMs,
           'stable_first',
@@ -2524,12 +2419,7 @@ export class TokenRouter {
 
       const selectedChannel = getSelectedDecision(weighted.selected);
       const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-      const actualModel = resolveActualModelForSelectedChannel(
-        requestedModel,
-        match.route,
-        mappedModel,
-        weighted.selected.channel.sourceModel,
-      );
+      const actualModel = modelFor(weighted.selected);
       summary.push(`最终选择：${selectedLabel}（P${weighted.selected.channel.priority ?? 0}）`);
       if (actualModel !== mappedModel) {
         summary.push(`实际转发模型：${actualModel}`);
@@ -2563,7 +2453,7 @@ export class TokenRouter {
 
     for (const [priority, rawLayer] of sortedLayers) {
 
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, modelFor, nowMs);
       if (breakerFiltered.avoided.length > 0) {
         for (const item of breakerFiltered.avoided) {
           const target = getDecisionCandidate(item.candidate.channel.id);
@@ -2583,7 +2473,7 @@ export class TokenRouter {
 
       const weighted = this.calculateWeightedSelection(
         filteredLayer,
-        useChannelSourceModelForCost ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         'weighted',
@@ -2627,12 +2517,7 @@ export class TokenRouter {
 
     const selectedChannel = getSelectedDecision(selected);
     const selectedLabel = `${selectedChannel.username} @ ${selectedChannel.siteName} / ${selectedChannel.tokenName}`;
-    const actualModel = resolveActualModelForSelectedChannel(
-      requestedModel,
-      match.route,
-      mappedModel,
-      selected.channel.sourceModel,
-    );
+    const actualModel = modelFor(selected);
     summary.push(`最终选择：${selectedLabel}（P${selectedPriority}）`);
     if (actualModel !== mappedModel) {
       summary.push(`实际转发模型：${actualModel}`);
@@ -2666,7 +2551,7 @@ export class TokenRouter {
 
     await Promise.allSettled(match.channels.map(async (candidate) => {
       const modelName = useChannelSourceModelForCost
-        ? (normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
+        ? (asTrimmedString(candidate.channel.sourceModel) || mappedModel)
         : mappedModel;
       if (!modelName) return;
 
@@ -3111,7 +2996,7 @@ export class TokenRouter {
     )).all();
     const enabled = new Set(routes.filter((route) => !isExplicitGroupRoute(route)).map((route) => route.id));
     for (const source of sources) {
-      if (enabled.has(source.routeId)) names.add(normalizeChannelSourceModel(source.sourceModel));
+      if (enabled.has(source.routeId)) names.add(asTrimmedString(source.sourceModel));
     }
     return names;
   }
@@ -3138,8 +3023,9 @@ export class TokenRouter {
       const route = matchEnabledRoute(routes, model, policy);
       const match = route && matches.get(route.id);
       if (!match) continue;
-      const available = this.getAvailableCandidates(match, resolveMappedModel(model, match.route.modelMapping), {
-        requestedModel: model, bypassSourceModelCheck: isRouteDisplayNameMatch(model, match.route.displayName),
+      const { modelFor, requestedByDisplayName } = resolveRouteModel(model, match.route);
+      const available = this.getAvailableCandidates(match, modelFor, {
+        requestedModel: model, bypassSourceModelCheck: requestedByDisplayName,
         downstreamPolicy: policy,
       });
       if (available.length) names.add(model);
@@ -3149,20 +3035,19 @@ export class TokenRouter {
 
   // --- Private methods ---
 
-  private getAvailableCandidates(match: RouteMatch, mappedModel: string, options: CandidateSelectionOptions) {
+  private getAvailableCandidates(match: RouteMatch, modelFor: RuntimeModelResolver, options: CandidateSelectionOptions) {
     const { requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy } = options;
     const eligible = match.channels.filter((candidate) => this.getCandidateEligibilityReasons(candidate, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-      actualModel: resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, candidate.channel.sourceModel),
+      actualModel: modelFor(candidate),
     }).length === 0);
-    return this.selectProtocolTier(eligible, match, mappedModel, options);
+    return this.selectProtocolTier(eligible, modelFor, options);
   }
 
   /** 每次换通道先排除已尝试项，再把最高可用档交给原来的路由策略。不要修改共享的路由快照。 */
   private selectProtocolTier(
     eligible: RouteChannelCandidate[],
-    match: RouteMatch,
-    mappedModel: string,
+    modelFor: RuntimeModelResolver,
     options: CandidateSelectionOptions,
     explanations?: { candidateMap: Map<number, RouteDecisionCandidate>; summary: string[] },
   ): RouteChannelCandidate[] {
@@ -3172,7 +3057,7 @@ export class TokenRouter {
     const evaluated: RouteChannelCandidate[] = [];
     for (const candidate of eligible) {
       const { channel } = candidate;
-      const actualModel = resolveActualModelForSelectedChannel(options.requestedModel, match.route, mappedModel, channel.sourceModel);
+      const actualModel = modelFor(candidate);
       const pooled = isOauthRouteUnitCandidate(candidate);
       const members = pooled ? this.getEligibleRouteUnitMembers(candidate, { ...options, actualModel }) : [];
       const dispatchable = options.excludeChannelIds?.includes(channel.id)
@@ -3192,8 +3077,8 @@ export class TokenRouter {
     }
     // 只在新选路和解释时跨档避让熔断。复用会话仍按原协议档判断，避免无故换上游。
     // 先在所有可派发通道中避让，全部熔断时由原筛选器保留所有档。
-    const { candidates, avoided } = mode === 'prefer' && options.runtimeHealth
-      ? filterSiteRuntimeBrokenCandidatesByModel(evaluated, options.runtimeHealth.model, options.runtimeHealth.nowMs)
+    const { candidates, avoided } = mode === 'prefer' && options.runtimeHealthAtMs !== undefined
+      ? filterSiteRuntimeBrokenCandidatesByModel(evaluated, modelFor, options.runtimeHealthAtMs)
       : { candidates: evaluated, avoided: [] };
     const best = mode === 'strict' || candidates.some((row) => row.protocolSupport === 'supported') ? 'supported'
       : candidates.some((row) => row.protocolSupport === 'unknown') ? 'unknown' : 'unsupported';
@@ -3234,50 +3119,34 @@ export class TokenRouter {
     excludeChannelIds: number[] = [],
     recordSelection = true,
   ): Promise<SelectedChannel | null> {
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const bypassSourceModelCheck = requestedByDisplayName;
+    const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const routeStrategy = resolveRouteStrategy(match.route);
-    const runtimeModelResolver = requestedByDisplayName
-      ? ((candidate: RouteChannelCandidate) => normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
-      : mappedModel;
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = this.getAvailableCandidates(match, mappedModel, {
+    const available = this.getAvailableCandidates(match, modelFor, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
-      runtimeHealth: { model: runtimeModelResolver, nowMs },
+      runtimeHealthAtMs: nowMs,
     });
 
     if (available.length === 0) return null;
 
+    const dispatch = { requestedModel, modelFor, downstreamPolicy, recordSelection, nowIso, nowMs, excludeChannelIds };
+
     if (routeStrategy === 'round_robin') {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, modelFor, nowMs);
       const selected = this.selectRoundRobinCandidate(breakerFiltered.candidates);
       if (!selected) return null;
-      return await this.finalizeSelectedCandidateForDispatch(
-        selected,
-        match,
-        requestedModel,
-        mappedModel,
-        downstreamPolicy,
-        recordSelection,
-        nowIso,
-        nowMs,
-        undefined,
-        undefined,
-        false,
-        excludeChannelIds,
-      );
+      return this.finalizeSelectedCandidateForDispatch(selected, dispatch);
     }
 
     if (routeStrategy === 'stable_first') {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(available, modelFor, nowMs);
       const candidates = filterRecentlyFailedCandidates(breakerFiltered.candidates, nowMs);
       const rotationKey = this.buildStableFirstRotationKey(match.route.id, requestedModel);
       const poolPlan = buildStableFirstPoolPlan(
         candidates,
-        requestedByDisplayName ? runtimeModelResolver : mappedModel,
+        modelFor,
         nowMs,
       );
       const shouldUseObservation = (
@@ -3295,26 +3164,17 @@ export class TokenRouter {
         : (poolPlan.primaryCandidates.length > 0 ? poolPlan.primaryCandidates : poolPlan.observationCandidates);
       const selected = this.stableFirstSelect(
         selectionPool,
-        requestedByDisplayName ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         shouldUseObservation ? `${rotationKey}:observe` : rotationKey,
       );
       if (!selected) return null;
-      return await this.finalizeSelectedCandidateForDispatch(
-        selected,
-        match,
-        requestedModel,
-        mappedModel,
-        downstreamPolicy,
-        recordSelection,
-        nowIso,
-        nowMs,
-        rotationKey,
-        `${rotationKey}:observe`,
-        shouldUseObservation,
-        excludeChannelIds,
-      );
+      return this.finalizeSelectedCandidateForDispatch(selected, {
+        ...dispatch,
+        stableFirstRotationKey: rotationKey,
+        usedObservation: shouldUseObservation,
+      });
     }
 
     const layers = new Map<number, typeof available>();
@@ -3327,30 +3187,17 @@ export class TokenRouter {
 
     const sortedLayers = [...layers].sort(([a], [b]) => a - b);
     for (const [, rawLayer] of sortedLayers) {
-      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, runtimeModelResolver, nowMs);
+      const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel(rawLayer, modelFor, nowMs);
       const candidates = filterRecentlyFailedCandidates(breakerFiltered.candidates, nowMs);
       const selected = this.weightedRandomSelect(
         candidates,
-        requestedByDisplayName ? runtimeModelResolver : mappedModel,
+        modelFor,
         downstreamPolicy,
         nowMs,
         match.route.routingConfig,
       );
       if (!selected) continue;
-      const resolved = await this.finalizeSelectedCandidateForDispatch(
-        selected,
-        match,
-        requestedModel,
-        mappedModel,
-        downstreamPolicy,
-        recordSelection,
-        nowIso,
-        nowMs,
-        undefined,
-        undefined,
-        false,
-        excludeChannelIds,
-      );
+      const resolved = await this.finalizeSelectedCandidateForDispatch(selected, dispatch);
       if (resolved) return resolved;
     }
 
@@ -3381,24 +3228,19 @@ export class TokenRouter {
       }
       candidates = { ...match, channels: [pinned] };
     }
-    const mappedModel = resolveMappedModel(requestedModel, match.route.modelMapping);
-    const requestedByDisplayName = isRouteDisplayNameMatch(requestedModel, match.route.displayName);
-    const bypassSourceModelCheck = requestedByDisplayName;
+    const { modelFor, requestedByDisplayName: bypassSourceModelCheck } = resolveRouteModel(requestedModel, match.route);
     const routeStrategy = resolveRouteStrategy(match.route);
-    const runtimeModelResolver = requestedByDisplayName
-      ? ((candidate: RouteChannelCandidate) => normalizeChannelSourceModel(candidate.channel.sourceModel) || mappedModel)
-      : mappedModel;
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const available = this.getAvailableCandidates(candidates, mappedModel, {
+    const available = this.getAvailableCandidates(candidates, modelFor, {
       requestedModel, bypassSourceModelCheck, excludeChannelIds, nowIso, downstreamPolicy,
     });
 
     const preferred = available.find((candidate) => candidate.channel.id === preferredChannelId);
     if (!preferred) return null;
 
-    const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel([preferred], runtimeModelResolver, nowMs);
+    const breakerFiltered = filterSiteRuntimeBrokenCandidatesByModel([preferred], modelFor, nowMs);
     if (breakerFiltered.candidates.length <= 0) return null;
 
     const selected = breakerFiltered.candidates.find((candidate) => candidate.channel.id === preferredChannelId);
@@ -3407,20 +3249,13 @@ export class TokenRouter {
       return null;
     }
     const recordSelection = !preview && pinnedAccountId === undefined;
-    return await this.finalizeSelectedCandidateForDispatch(
-      selected,
-      match,
-      requestedModel,
-      mappedModel,
-      downstreamPolicy,
-      recordSelection && (routeStrategy === 'round_robin' || routeStrategy === 'stable_first'),
-      nowIso,
-      nowMs,
-      routeStrategy === 'stable_first' ? this.buildStableFirstRotationKey(match.route.id, requestedModel) : undefined,
-      routeStrategy === 'stable_first' ? `${this.buildStableFirstRotationKey(match.route.id, requestedModel)}:observe` : undefined,
-      false,
-      excludeChannelIds,
-    );
+    return this.finalizeSelectedCandidateForDispatch(selected, {
+      requestedModel, modelFor, downstreamPolicy, nowIso, nowMs, excludeChannelIds,
+      recordSelection: recordSelection && (routeStrategy === 'round_robin' || routeStrategy === 'stable_first'),
+      stableFirstRotationKey: routeStrategy === 'stable_first'
+        ? this.buildStableFirstRotationKey(match.route.id, requestedModel)
+        : undefined,
+    });
   }
 
   private async findRoute(model: string, downstreamPolicy: DownstreamRoutingPolicy, reloadChannels = false): Promise<RouteMatch | null> {
@@ -3779,7 +3614,7 @@ export class TokenRouter {
 
   private buildStableFirstRotationKey(routeId: number, requestedModel: string): string {
     const normalizedModel = normalizeModelAlias(requestedModel)
-      || normalizeRouteDisplayName(requestedModel).toLowerCase()
+      || asTrimmedString(requestedModel).toLowerCase()
       || String(routeId);
     return `${routeId}:${normalizedModel}`;
   }
@@ -3820,18 +3655,20 @@ export class TokenRouter {
 
   private async finalizeSelectedCandidateForDispatch(
     selected: RouteChannelCandidate,
-    match: RouteMatch,
-    requestedModel: string,
-    mappedModel: string,
-    downstreamPolicy: DownstreamRoutingPolicy,
-    recordSelection: boolean,
-    nowIso: string,
-    nowMs: number,
-    stableFirstRotationKey?: string,
-    stableFirstObservationKey?: string,
-    usedObservation = false,
-    excludeChannelIds: number[] = [],
+    options: {
+      requestedModel: string;
+      modelFor: RuntimeModelResolver;
+      downstreamPolicy: DownstreamRoutingPolicy;
+      recordSelection: boolean;
+      nowIso: string;
+      nowMs: number;
+      excludeChannelIds: number[];
+      stableFirstRotationKey?: string;
+      usedObservation?: boolean;
+    },
   ): Promise<SelectedChannel | null> {
+    const { requestedModel, modelFor, downstreamPolicy, nowIso, nowMs, excludeChannelIds } = options;
+    const { recordSelection, stableFirstRotationKey, usedObservation = false } = options;
     let dispatchCandidate = selected;
     let resolvedRouteUnitMemberTokenValue: string | null = null;
     if (isOauthRouteUnitCandidate(selected)) {
@@ -3848,7 +3685,7 @@ export class TokenRouter {
       dispatchCandidate = this.buildRouteUnitMemberDispatchCandidate(selected, member);
     }
 
-    const actualModel = resolveActualModelForSelectedChannel(requestedModel, match.route, mappedModel, selected.channel.sourceModel);
+    const actualModel = modelFor(selected);
     const lifecycle = getCurrentRequestLifecycle();
     const identity = lifecycle ? requestIdentityRevisions.get(lifecycle) ?? { accounts: new Map<number, number>(), tokens: new Map<number, number>() } : null;
     const pinnedAccount = identity?.accounts.get(dispatchCandidate.account.id);
@@ -3873,9 +3710,9 @@ export class TokenRouter {
 
     if (recordSelection) {
       if (selected.routeUnit) await this.recordRouteUnitMemberSelection(selected.routeUnit.id, dispatchCandidate.account.id);
-      if (stableFirstRotationKey && stableFirstObservationKey) {
+      if (stableFirstRotationKey) {
         rememberStableFirstSiteSelectionForKey(
-          usedObservation ? stableFirstObservationKey : stableFirstRotationKey,
+          usedObservation ? `${stableFirstRotationKey}:observe` : stableFirstRotationKey,
           dispatchCandidate.site.id,
           this.stableState,
         );
@@ -3900,24 +3737,24 @@ export class TokenRouter {
 
   private weightedRandomSelect(
     candidates: RouteChannelCandidate[],
-    modelName: string | ((candidate: RouteChannelCandidate) => string),
+    modelFor: RuntimeModelResolver,
     downstreamPolicy: DownstreamRoutingPolicy,
     nowMs = Date.now(),
     routingConfig?: string | null,
   ) {
-    return this.calculateWeightedSelection(candidates, modelName, downstreamPolicy, nowMs, 'weighted', undefined, routingConfig).selected;
+    return this.calculateWeightedSelection(candidates, modelFor, downstreamPolicy, nowMs, 'weighted', undefined, routingConfig).selected;
   }
 
   private stableFirstSelect(
     candidates: RouteChannelCandidate[],
-    modelName: string | ((candidate: RouteChannelCandidate) => string),
+    modelFor: RuntimeModelResolver,
     downstreamPolicy: DownstreamRoutingPolicy,
     nowMs = Date.now(),
     stableFirstRotationKey?: string,
   ) {
     return this.calculateWeightedSelection(
       candidates,
-      modelName,
+      modelFor,
       downstreamPolicy,
       nowMs,
       'stable_first',
@@ -3927,7 +3764,7 @@ export class TokenRouter {
 
   private calculateWeightedSelection(
     candidates: RouteChannelCandidate[],
-    modelName: string | ((candidate: RouteChannelCandidate) => string),
+    modelFor: RuntimeModelResolver,
     downstreamPolicy: DownstreamRoutingPolicy,
     nowMs = Date.now(),
     selectionMode: WeightedSelectionMode = 'weighted',
@@ -3943,12 +3780,9 @@ export class TokenRouter {
     }
 
     const { baseWeightFactor, valueScoreFactor, costWeight, balanceWeight, usageWeight } = resolveEffectiveRoutingWeights(routingConfig);
-    const resolveModelName = typeof modelName === 'function'
-      ? modelName
-      : (() => modelName);
-    const effectiveCosts = candidates.map((candidate) => resolveEffectiveUnitCost(candidate, resolveModelName(candidate)));
+    const effectiveCosts = candidates.map((candidate) => resolveEffectiveUnitCost(candidate, modelFor(candidate)));
     const runtimeHealthDetails = candidates.map((candidate) => (
-      getSiteRuntimeHealthDetails(candidate.site.id, resolveModelName(candidate), nowMs)
+      getSiteRuntimeHealthDetails(candidate.site.id, modelFor(candidate), nowMs)
     ));
     const channelLoadSnapshots = candidates.map((candidate) => (
       proxyChannelCoordinator.getChannelLoadSnapshot({
@@ -4189,7 +4023,6 @@ export class TokenRouter {
 export const tokenRouter = new TokenRouter();
 
 export const __tokenRouterTestUtils = {
-  resolveMappedModel,
   getStableFirstRotationCacheSize: () => stableFirstLastSelectedSiteByKey.size,
   rememberStableFirstSiteSelectionForKey,
 };

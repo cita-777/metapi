@@ -9,7 +9,8 @@ import { buildChannelPairKey, isExactSourceRoute, isPatternGroupRoute } from './
 import {
   commitRouteWrites, fitsRouteLookup, lockRoutes, type ChannelRow, type PrimaryWrite, type RouteRow, type RouteTx, type RouteWriteResult,
 } from './routeWriteTransaction.js';
-import { matchesModelPattern, normalizeModelAlias, resolveMappedModel } from './tokenRouter.js';
+import { matchesTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { normalizeModelAlias, resolveMappedModel } from './routeModelMatching.js';
 
 export type ChannelPatch = {
   tokenId?: number | null;
@@ -214,7 +215,7 @@ export async function updateRouteChannels(updates: readonly ChannelUpdate[]): Pr
       }
       // 启用的目标会整条同步，包括上次失败遗留的副本。停用的目标仅会撤下已失效的副本。
       if (!row.manualOverride && isPatternGroupRoute(route) && changedSources.some((change) => (
-        matchesModelPattern(change.model, route.modelPattern)
+        matchesTokenRouteModelPattern(change.model, route.modelPattern)
         && (route.enabled || change.retiredPair === buildChannelPairKey(row)
           || (change.disabledModel && change.disabledModel === row.sourceModel?.trim().toLowerCase()))
       ))) {

@@ -7,7 +7,8 @@ import {
   rebuildAutomaticRouteChannelsByModelPattern, updatePatternModelExclusions, withPatternRouteMutation,
 } from './patternRouteChannelSyncService.js';
 import { routeChannelOwnerIds } from './routeCandidateEligibility.js';
-import { invalidateTokenRouterCache, matchesModelPattern } from './tokenRouter.js';
+import { matchesTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { invalidateTokenRouterCache } from './tokenRouter.js';
 
 export type RouteRow = typeof schema.tokenRoutes.$inferSelect;
 export type ChannelRow = typeof schema.routeChannels.$inferSelect;
@@ -85,7 +86,7 @@ async function removeRevokedCopies(tx: RouteTx, byRoute: Map<number, RevokedSour
     if (!source?.enabled || !isExactSourceRoute(source)) continue;
     const pair = buildChannelPairKey(channel, source.modelPattern);
     for (const [target, { pairs }] of byRoute) {
-      if (pairs.has(pair) && matchesModelPattern(source.modelPattern, routesById.get(target)!.modelPattern)) pairs.delete(pair);
+      if (pairs.has(pair) && matchesTokenRouteModelPattern(source.modelPattern, routesById.get(target)!.modelPattern)) pairs.delete(pair);
     }
   }
   const stale = affected.filter(revoked);
@@ -137,7 +138,7 @@ async function prepareSync(tx: RouteTx, writes: PrimaryWrite[]): Promise<SyncTar
       const pairs = new Set<string>();
       const disabledModels = new Set<string>();
       for (const [model, source] of sources) {
-        if (!matchesModelPattern(model, route.modelPattern)) continue;
+        if (!matchesTokenRouteModelPattern(model, route.modelPattern)) continue;
         if (disabled.has(model)) disabledModels.add(model.trim().toLowerCase());
         for (const id of source.ids) requestIds.add(id);
         for (const pair of source.pairs) pairs.add(pair);
