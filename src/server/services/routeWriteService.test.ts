@@ -305,6 +305,51 @@ for (const [dialect, url] of [
       for (const name of ['group', 'model-a', 'wildcard']) expect(await engine.selectChannel(name), name).toBeNull();
     });
 
+    it.each([false, true])('更换默认令牌后复用原通道，不绕过手动停用（手动=%s）', async (manualOverride) => {
+      await seedOwner();
+      await seedToken(21, 'model-a');
+      await db.insert(s.tokenRoutes).values({ id: 10, modelPattern: 'model-a', ...snapshot }).run();
+      const original = {
+        id: 101, routeId: 10, accountId: 1, manualOverride, enabled: !manualOverride, priority: 3, successCount: 9,
+      };
+      await seedChannels({ ...original, tokenId: 21 });
+
+      // 旧令牌被移除时外键会把通道的 tokenId 置空。
+      await db.delete(s.accountTokens).where(eq(s.accountTokens.id, 21)).run();
+      await seedToken(22, 'model-a');
+      await db.update(s.accountTokens).set({ isDefault: true }).where(eq(s.accountTokens.id, 22)).run();
+
+      const { rebuildTokenRoutesFromAvailability } = await import('./modelService.js');
+      const result = await rebuildTokenRoutesFromAvailability();
+      const selected = await new router.TokenRouter().previewSelectedChannel('model-a');
+      expect(selected?.channel.id ?? null).toBe(manualOverride ? null : 101);
+      expect(await routeChannels(10)).toMatchObject([{ ...original, tokenId: 22 }]);
+      expect(await readRoute(10)).toMatchObject(cleared);
+      expect(result).toMatchObject({ createdChannels: 0, removedChannels: 0 });
+
+      await rebuildTokenRoutesFromAvailability();
+      expect(await routeChannels(10)).toMatchObject([{ ...original, tokenId: 22 }]);
+    });
+
+    it('多个空绑定优先复用手动通道，保留另一个令牌的通道', async () => {
+      await seedOwner();
+      await seedToken(21, 'model-a');
+      await seedToken(22, 'model-a');
+      await db.update(s.accountTokens).set({ isDefault: true }).where(eq(s.accountTokens.id, 22)).run();
+      await db.insert(s.tokenRoutes).values({ id: 10, modelPattern: 'model-a' }).run();
+      const owner = { routeId: 10, accountId: 1 };
+      await seedChannels(
+        { ...owner, id: 101 },
+        { ...owner, id: 102, manualOverride: true, enabled: false, ...stats },
+        { ...owner, id: 103, tokenId: 21 },
+      );
+
+      expect(await rebuild()).toMatchObject({ createdChannels: 0, removedChannels: 1 });
+      expect(await readChannel(101)).toBeUndefined();
+      expect(await readChannel(102)).toMatchObject({ tokenId: 22, manualOverride: true, enabled: false, ...stats });
+      expect(await readChannel(103)).toMatchObject({ tokenId: 21, enabled: true });
+    });
+
     it.each(['site model', 'allowlist', 'brand', 'site', 'account', 'token policy', 'stale token'])(
       'honors the %s filter during rebuild, wildcard re-enable and recovery', async (filter) => {
         await seed();

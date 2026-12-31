@@ -3,10 +3,11 @@ import { usesManagementKey } from '../../shared/siteConnectionModes.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { withTimeout } from '../shared/async.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { exactChannelKey, reconcileExactChannels, type ExactChannelCandidate } from './exactRouteChannels.js';
 import { resolveNewRouteRouting } from './routeRoutingPreset.js';
 import { AccountUpdateConflictError, lockAccountIdentity, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { sharedOAuthSiteMessage, siteHasOAuthAccounts } from './siteWriteScope.js';
-import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
+import { and, eq, inArray, notExists } from 'drizzle-orm';
 import { errorMessage as getErrorMessage } from '../shared/errors.js';
 import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
@@ -1449,25 +1450,7 @@ export async function rebuildTokenRoutesFromAvailability(
     }
   }
 
-  const modelCandidates = new Map<string, Map<string, {
-    accountId: number;
-    tokenId: number | null;
-    oauthRouteUnitId: number | null;
-  }>>();
-  const buildCandidateKey = (input: {
-    accountId: number;
-    tokenId: number | null;
-    oauthRouteUnitId: number | null;
-  }) => (
-    input.oauthRouteUnitId
-      ? `route-unit:${input.oauthRouteUnitId}`
-      : `${input.accountId}:${input.tokenId ?? 'account'}`
-  );
-  const buildChannelKey = (channel: typeof schema.routeChannels.$inferSelect) => (
-    channel.oauthRouteUnitId
-      ? `route-unit:${channel.oauthRouteUnitId}`
-      : `${channel.accountId}:${channel.tokenId ?? 'account'}`
-  );
+  const modelCandidates = new Map<string, Map<string, ExactChannelCandidate>>();
   const addModelCandidate = (
     modelNameRaw: string | null | undefined,
     accountId: number,
@@ -1478,7 +1461,7 @@ export async function rebuildTokenRoutesFromAvailability(
     const modelName = (modelNameRaw || '').trim();
     if (!isModelAllowed(siteId, modelName)) return;
     const candidate = { accountId, tokenId, oauthRouteUnitId };
-    const key = buildCandidateKey(candidate);
+    const key = exactChannelKey(candidate);
     const candidates = modelCandidates.get(modelName);
     if (candidates) candidates.set(key, candidate);
     else modelCandidates.set(modelName, new Map([[key, candidate]]));
@@ -1506,6 +1489,13 @@ export async function rebuildTokenRoutesFromAvailability(
 
   const routes = await db.select().from(schema.tokenRoutes).all();
   const channels = await db.select().from(schema.routeChannels).all();
+  const channelsByRoute = new Map<number, typeof channels>();
+  for (const channel of channels) {
+    const { routeId } = channel;
+    const rows = channelsByRoute.get(routeId);
+    if (rows) rows.push(channel);
+    else channelsByRoute.set(routeId, [channel]);
+  }
   const routesByModel = new Map<string, typeof schema.tokenRoutes.$inferSelect>();
   for (const route of routes) {
     if (route.routeMode !== 'explicit_group' && !routesByModel.has(route.modelPattern)) {
@@ -1529,19 +1519,11 @@ export async function rebuildTokenRoutesFromAvailability(
     enabled: boolean;
   }> = [];
 
-  // 本轮只评估过快照中的通道，删除时还要复核用户是否已经手动调整。
-  async function removeStaleChannels(routeId: number, channelIds: number[]) {
-    if (!channelIds.length) return;
-    const { routeChannels } = schema;
-    const removed = await db.delete(routeChannels).where(and(
-      eq(routeChannels.routeId, routeId),
-      inArray(routeChannels.id, channelIds),
-      or(eq(routeChannels.manualOverride, false), isNull(routeChannels.manualOverride)),
-    )).run();
-    if (removed.changes > 0) {
-      removedChannels += removed.changes;
-      affectedExactRouteIds.add(routeId);
-    }
+  async function syncChannels(routeId: number, candidates: Map<string, ExactChannelCandidate>) {
+    const diff = await reconcileExactChannels(routeId, channelsByRoute.get(routeId) ?? [], candidates);
+    createdChannels += diff.created;
+    removedChannels += diff.removed;
+    if (diff.created || diff.removed || diff.rebound) affectedExactRouteIds.add(routeId);
   }
 
   for (const [modelName, candidateMap] of modelCandidates.entries()) {
@@ -1562,55 +1544,7 @@ export async function rebuildTokenRoutesFromAvailability(
       affectedExactRouteIds.add(route.id);
     }
 
-    const routeChannels = channels.filter((channel) => channel.routeId === route.id);
-    const desiredKeys = new Set(Array.from(candidateMap.keys()));
-
-    for (const [candidateKey, candidate] of candidateMap.entries()) {
-      const exists = routeChannels.some((channel) => buildChannelKey(channel) === candidateKey);
-      if (exists) continue;
-
-      const inserted = await db.insert(schema.routeChannels).values({
-        routeId: route.id,
-        accountId: candidate.accountId,
-        tokenId: candidate.tokenId,
-        oauthRouteUnitId: candidate.oauthRouteUnitId,
-        priority: 0,
-        weight: 10,
-        enabled: true,
-        manualOverride: false,
-      }).run();
-      const insertedId = getInsertedRowId(inserted);
-      if (insertedId == null) continue;
-      const created = await db.select().from(schema.routeChannels).where(eq(schema.routeChannels.id, insertedId)).get();
-      if (!created) continue;
-      channels.push(created);
-      createdChannels++;
-      affectedExactRouteIds.add(route.id);
-      desiredKeys.add(candidateKey);
-    }
-
-    const staleChannelIds: number[] = [];
-    for (const channel of routeChannels) {
-      const channelKey = buildChannelKey(channel);
-      if (desiredKeys.has(channelKey)) {
-        continue;
-      }
-
-      if (!channel.tokenId) {
-        const preferred = await getPreferredAccountToken(channel.accountId);
-        if (preferred && desiredKeys.has(`${channel.accountId}:${preferred.id}`)) {
-          await db.update(schema.routeChannels)
-            .set({ tokenId: preferred.id })
-            .where(eq(schema.routeChannels.id, channel.id))
-            .run();
-          affectedExactRouteIds.add(route.id);
-          continue;
-        }
-      }
-
-      if (!channel.manualOverride) staleChannelIds.push(channel.id);
-    }
-    await removeStaleChannels(route.id, staleChannelIds);
+    await syncChannels(route.id, candidateMap);
   }
 
   for (const route of routes) {
@@ -1620,10 +1554,7 @@ export async function rebuildTokenRoutesFromAvailability(
 
     // 映射别名本来就可能没有同名上游模型。
     if (route.modelMapping) continue;
-    const staleChannelIds = channels
-      .filter((channel) => channel.routeId === route.id && !channel.manualOverride)
-      .map((channel) => channel.id);
-    await removeStaleChannels(route.id, staleChannelIds);
+    await syncChannels(route.id, new Map());
     const deleted = await deleteUnusedExactRoute(route.id, modelPattern, options.deletedOwnerSourceIds?.has(route.id));
     if (deleted > 0) {
       removedRoutes += deleted;
@@ -1632,7 +1563,7 @@ export async function rebuildTokenRoutesFromAvailability(
     }
   }
 
-  const exactRouteTopologyChanged = createdRoutes > 0 || createdChannels > 0 || removedChannels > 0 || removedRoutes > 0;
+  const exactRouteTopologyChanged = affectedExactRouteIds.size > 0 || removedRoutes > 0;
   const patternRouteSync = exactRouteTopologyChanged || options.rebuildPatternRoutes
     ? await syncPatternRouteChannelsAfterAffectedRouteChanges({
       affectedRouteIds: [...affectedExactRouteIds],
