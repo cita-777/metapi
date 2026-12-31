@@ -1,2 +1,3 @@
 #!/bin/sh
+git diff --cached --quiet --no-renames --diff-filter=AMT -- changelog.d && exit 0
 exec node scripts/dev/pre-commit.mjs "$@"

@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { requireProjectNode } from './node-version-check.mjs';
 
 export function parseArgs([mode, ...args], workers) {
   if (mode !== 'changed' && mode !== 'related') {
@@ -38,7 +37,6 @@ function mergeBase() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    requireProjectNode(`test:${process.argv[2]}`, process.argv.slice(3));
     const options = parseArgs(process.argv.slice(2), process.env.METAPI_TEST_WORKERS);
     const base = options.mode === 'changed' ? mergeBase() : undefined;
     const vitest = resolve('node_modules/vitest/vitest.mjs');

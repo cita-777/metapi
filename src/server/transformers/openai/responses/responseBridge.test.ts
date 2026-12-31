@@ -373,7 +373,7 @@ describe('openai responses response bridge', () => {
         totalTokens: 1555,
       },
       serializationMode: 'compact',
-    } as any);
+    });
 
     expect(payload).toEqual(upstreamPayload);
   });
@@ -411,7 +411,7 @@ describe('openai responses response bridge', () => {
         totalTokens: 18,
       },
       serializationMode: 'compact',
-    } as any);
+    });
 
     expect(payload).toEqual({
       id: 'resp_chatcmpl_compact',
@@ -475,7 +475,7 @@ describe('openai responses response bridge', () => {
         completionTokens: 7,
         totalTokens: 18,
       },
-    } as any);
+    });
 
     expect(payload).toMatchObject({
       object: 'response',
@@ -791,7 +791,7 @@ describe('openai responses response bridge', () => {
         reasoningSignature: 'metapi:openai-encrypted-reasoning:enc-sig-1',
         finishReason: 'stop',
         toolCalls: [],
-      } as any,
+      },
       usage: {
         promptTokens: 1,
         completionTokens: 2,
@@ -830,7 +830,7 @@ describe('openai responses response bridge', () => {
         reasoningSignature: 'metapi:openai-encrypted-reasoning:enc-only-1',
         finishReason: 'stop',
         toolCalls: [],
-      } as any,
+      },
       usage: {
         promptTokens: 1,
         completionTokens: 2,

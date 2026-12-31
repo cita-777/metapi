@@ -28,7 +28,7 @@ describe('non-cache cross-protocol field matrix', () => {
       tools: [{ type: 'function', name: 'legacy_tool' }],
       tool_choice: { type: 'function', name: 'legacy_tool' },
     });
-    expect((legacyChatToResponses.input as any[]).some((item) => item.type === 'function_call_output')).toBe(true);
+    expect(legacyChatToResponses.input).toContainEqual(expect.objectContaining({ type: 'function_call_output' }));
 
     expect(convertOpenAiToolsToAnthropic([
       { type: 'web_search' },

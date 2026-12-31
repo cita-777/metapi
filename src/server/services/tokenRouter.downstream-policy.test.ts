@@ -1,4 +1,4 @@
-import { EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
+import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -285,9 +285,7 @@ describe('TokenRouter downstream policy', () => {
 
     const router = new TokenRouter();
     const deniedPick = await router.selectChannel('gpt-4o-mini', {
-      allowedRouteIds: [],
-      supportedModels: [],
-      siteWeightMultipliers: {},
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
       denyAllWhenEmpty: true,
     });
 
@@ -551,12 +549,10 @@ describe('TokenRouter downstream policy', () => {
     }).returning().get();
 
     const router = new TokenRouter();
-    const policy: any = {
+    const policy: DownstreamRoutingPolicy = {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
       allowedRouteIds: [route.id],
-      supportedModels: [],
-      siteWeightMultipliers: {},
       excludedSiteIds: [site.id],
-      excludedCredentialRefs: [],
     };
 
     const pick = await router.selectChannel('gpt-4o-mini', policy);
@@ -631,11 +627,9 @@ describe('TokenRouter downstream policy', () => {
     }).returning().get();
 
     const router = new TokenRouter();
-    const policy: any = {
+    const policy: DownstreamRoutingPolicy = {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
       allowedRouteIds: [route.id],
-      supportedModels: [],
-      siteWeightMultipliers: {},
-      excludedSiteIds: [],
       excludedCredentialRefs: [
         { kind: 'account_token', siteId: site.id, accountId: blockedAccount.id, tokenId: blockedToken.id },
       ],
@@ -698,11 +692,9 @@ describe('TokenRouter downstream policy', () => {
     }).returning().get();
 
     const router = new TokenRouter();
-    const policy: any = {
+    const policy: DownstreamRoutingPolicy = {
+      ...EMPTY_DOWNSTREAM_ROUTING_POLICY,
       allowedRouteIds: [route.id],
-      supportedModels: [],
-      siteWeightMultipliers: {},
-      excludedSiteIds: [],
       excludedCredentialRefs: [
         { kind: 'default_api_key', siteId: site.id, accountId: blockedAccount.id },
       ],

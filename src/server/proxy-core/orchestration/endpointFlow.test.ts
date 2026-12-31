@@ -1,8 +1,8 @@
 import { fetchMock } from '../../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { fetch } from 'undici';
-import type { BuiltEndpointRequest, EndpointFlowFailure } from './endpointFlow.js';
-import { isEndpointNotFoundFailure, selectEndpointFlowFailure } from './endpointFlow.js';
+import type { BuiltEndpointRequest, EndpointFlowFailure, ExecuteEndpointFlowInput } from './endpointFlow.js';
+import { executeEndpointFlow, isEndpointNotFoundFailure, selectEndpointFlowFailure } from './endpointFlow.js';
 
 vi.mock('../../services/siteProxy.js', () => ({
   withSiteProxyRequestInit: async (_targetUrl: string, init: RequestInit) => init,
@@ -22,14 +22,6 @@ function toUndiciResponse(response: Response): Awaited<ReturnType<typeof fetch>>
 }
 
 describe('executeEndpointFlow', () => {
-  let executeEndpointFlow: (input: any) => Promise<any>;
-
-  beforeEach(async () => {
-    if (!executeEndpointFlow) {
-      ({ executeEndpointFlow } = await import('./endpointFlow.js'));
-    }
-  });
-
   beforeEach(() => {
     fetchMock.mockReset();
   });
@@ -55,7 +47,7 @@ describe('executeEndpointFlow', () => {
   });
 
   it('uses the injected dispatchRequest hook instead of the default fetch path', async () => {
-    const dispatchRequest = vi.fn(async () => toUndiciResponse(new Response(JSON.stringify({ ok: true }), {
+    const dispatchRequest = vi.fn<NonNullable<ExecuteEndpointFlowInput['dispatchRequest']>>(async () => toUndiciResponse(new Response(JSON.stringify({ ok: true }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     })));
@@ -539,7 +531,7 @@ describe('executeEndpointFlow', () => {
     const result = await executeEndpointFlow({
       siteUrl: 'https://relay.example.test',
       endpointCandidates: ['chat', 'responses'],
-      buildRequest: (endpoint: 'chat' | 'responses') => ({
+      buildRequest: (endpoint) => ({
         ...requestFor(endpoint === 'chat' ? '/v1/chat/completions' : '/v1/responses'),
         endpoint,
       }),
