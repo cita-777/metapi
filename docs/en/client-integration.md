@@ -54,6 +54,12 @@ export METAPI_API_KEY
 
 The compatibility aliases `POST /chat/completions`, `POST /responses`, and `POST /responses/compact` correspond respectively to the same-named `/v1` endpoints above.
 
+### Legacy completions, embeddings, and search {#旧版补全、向量嵌入和搜索}
+
+For `/v1/completions`, `/v1/embeddings`, and `/v1/search`, configure the site’s final API base URL so requests reach it without a redirect. The gateway does not automatically resend a request after a redirect, a connection failure, or a local timeout waiting for the first byte. If the upstream returns an HTTP error, the routing policy applies. For a non-streaming request, the gateway returns 502 if the upstream sends a successful HTTP status but the body is interrupted, lacks valid JSON, or explicitly reports failure. A completion that matches a failure keyword or the empty-content rule is also not retried. Check usage before trying again. The upstream may already have charged you.
+
+Once a legacy completion stream starts, the HTTP status is fixed. For one candidate, a valid `finish_reason` or a standalone `[DONE]` confirms completion. With multiple candidates, each must finish. If the upstream reports failure or omits the required end markers, the gateway records a failure without adding a success marker. For completions and embeddings, if the upstream sends a successful HTTP status and reports usage, the gateway accounts for the usage it received once, even if the body or stream later fails.
+
 ### Gemini Model List {#gemini-模型列表}
 
 `GET /v1beta/models` and `GET /gemini/:geminiApiVersion/models` prioritize fetching the list from Gemini native sites available to the current key. Even if routes from other platforms appear first, model fields such as `supportedGenerationMethods` and `inputTokenLimit` provided by native sites are retained. The list is filtered by key permissions and available routes, so models can be listed even when only new models are configured.
@@ -101,7 +107,9 @@ curl https://metapi.example.com/v1/images/generations \
   -d '{"model":"填你在 Metapi 里配置的图像模型","prompt":"一只戴着太空头盔的橘猫","size":"1024x1024"}'
 ```
 
-The response maintains the standard `{ "created": ..., "data": [...] }` structure, in which at least one item in the `data` array contains a non-empty `url` or `b64_json`. If the upstream returns a success status but has no image data, the gateway treats it as an anomaly and retries according to the channel policy, preventing the client from receiving an unusable empty result.
+The response uses the standard `{ "created": ..., "data": [...] }` structure. At least one item in the `data` array must have a nonempty `url` or `b64_json`. If the upstream reports success but returns no usable image, the gateway returns 502.
+
+When generating or editing an image, check the task and charges with the upstream before trying again. The upstream may already have completed the task and charged you. The gateway does not automatically resend these requests after a redirect, a connection failure, a timeout, a server error, or a successful response with no usable image. Set the site’s API base URL to the final destination. If the upstream explicitly rejects the request, for example because of rate limiting, the gateway may try another address or channel according to the routing policy.
 
 ## Client Configuration Examples {#客户端配置示例}
 
