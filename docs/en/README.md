@@ -48,7 +48,7 @@ The outline and expressions of Plush π are uniformly defined by `src/brand/pi.t
 | Operations troubleshooting and routine maintenance | [Operations Manual](./operations.md) / [FAQ](./faq.md) | When new troubleshooting cases, backup and restore, health checks, or typical errors change |
 | FAQ / tutorial collaboration and knowledge capture | [FAQ/Tutorial Contribution Guidelines](./community/faq-tutorial-guidelines.md) | When adding tutorials, FAQ templates, or content submission workflows |
 | Repository directory and organization conventions | [Directory Conventions](./project-structure.md) | When directory structure, archiving policy, or naming conventions change |
-| Architecture drift checks | [Drift checks and tracked debt](./engineering/harness-engineering.md) | When the scope of automated checks or the handling of known debt changes |
+| Local checks | [Local checks and CI](./engineering/harness-engineering.md) | When the commands for targeted tests or the scope of checks change |
 
 ## Maintenance conventions {#维护约定}
 

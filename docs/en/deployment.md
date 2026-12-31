@@ -54,6 +54,8 @@ After enabling Update Center, select "Stable" or "Development", save, and then c
   `v1.4.1-dev.1` → `v1.4.1-dev.2` → `v1.4.1`.
 - Saving the channel does not immediately install a version. The background task starts only after you click the install button. When switching from Development back to Stable,
   even if the stable version number is lower, an explicit switch-back action is provided.
+- When the Node.js major version stays the same, changing the image tag does not switch channels. If the runtime volume contains a Stable release, recreating the container with a Development image keeps the Stable release, and vice versa. Switch channels in Update Center.
+- A fresh deployment uses the release bundled with the image, regardless of channel. The same applies when the release in the runtime volume uses a different Node.js major version from the image, for example when upgrading from 1.4.0.
 
 The candidate version is first written to a new directory and switched atomically; Runner checks `/healthz` within 60 seconds.
 The application verifies the target version's database schema fingerprint and migration content; only versions compatible with the current database are eligible for switch-back.
@@ -69,7 +71,7 @@ Users of 1.3.x must first switch to a complete image of 1.4.0 or higher to get t
 Subsequent Development and Stable releases use independent, fixed tags and signed artifacts. GitHub Latest and Docker `latest`
 point only to the highest published stable version; Development releases do not overwrite them.
 
-When building from source, `npm run build:web` selects the admin UI from the major version in the root `package.json`. A v1.x package serves the original UI and a v2.x package serves V2g. Each serves its UI at `/` and uses the shared server source and database migrations. Docker images, server bundles and desktop packages include the UI built for that release. Use the full release tag to select a specific version.
+Metapi 2.x Docker images, standalone server bundles, and desktop packages all serve V2g at `/`. When you build from source, `npm run build:web` checks the version in the root `package.json`. To use the 1.x interface, check out the full release tag for the version you need or use the corresponding maintenance branch.
 
 Docker images use anonymous volumes by default. After mounting a runtime volume that can be reused across container recreation
 via Compose or Docker commands, set `UPDATE_CENTER_RUNTIME_PERSISTENT=true` to declare persistence.
@@ -367,7 +369,7 @@ allows reuse of the current release. Restore write access to install new version
 and leftover staging files do not block startup.
 
 Set a non-root user explicitly if overriding the entrypoint. The root filesystem can be read-only, but both mounts must be writable
-and runtime must allow execution to load native modules. If a path still fails, stop the service
+and the runtime mount must allow execution. Mounting it with `noexec` prevents native modules from loading. If a path still fails, stop the service
 and back up before granting access. This example uses the default SQLite bind mount. Substitute
 the reported path and your UID/GID, and check for shared hard links first:
 

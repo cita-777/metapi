@@ -124,12 +124,12 @@
     }
   },
   "docs/README.md": {
-    "sourceHash": "ff97a2b91e7306476cee0053d7428aaab6f4db7b105ebac9c3ab453b87313053",
-    "targetHash": "f13427c9242b2f7ded63d227aef518610579e35591bff33b0a23638bc0b7ad59"
+    "sourceHash": "1a6b3ac50c0513497651b60bcf3f50baddf4b84480423b8af9651d053f7c1223",
+    "targetHash": "ec9a579f251ca08f3a225f5b7ca1f044e3775754d7c4357f2734686b3784b375"
   },
   "docs/client-integration.md": {
-    "sourceHash": "3ba6178e108a54c27cd83b3e2785c29341535bc643d3f3b02e3d85c73788f833",
-    "targetHash": "820490d27337a939eb8e528cdbd234889c41d5cb3f90db696fa41b46825fdd11"
+    "sourceHash": "6cc4bf8f3dcc0f218a66a123d27b2644e369954d8a3ccac60e856f5a9afd17fa",
+    "targetHash": "217ae160537bdb368e327cfefa70293d80a2e40b8d587d5bce1b900db90bc35a"
   },
   "docs/community/faq-tutorial-guidelines.md": {
     "sourceHash": "104d617592f11c16453822edf01ecaad328e8ed4aec9be58cb57042a5dfdb051",
@@ -140,8 +140,8 @@
     "targetHash": "0385192e5cb0e8b8b853eb01a7367b40c77009f6e3d9cba7a63d4f8d05994400"
   },
   "docs/deployment.md": {
-    "sourceHash": "874c9151ec97d0f332d500b9b1ba7c4e7914b853e89a5364f85c7b94ae8546e9",
-    "targetHash": "6e670f0092a67e3e641cd9a50f86b16210c393cfae11644238b54b29bc5c7915"
+    "sourceHash": "99c0bbd3ec406bba44502c217a3a777df3164b0532ccd6fd0a3a7a44bbaa7165",
+    "targetHash": "83ae454743764c385ce217cea52b17ab9d7ce5b6b8268b234ae83f9230f7eaa4"
   },
   "docs/engineering/harness-engineering.md": {
     "sourceHash": "af4e712231025dae94bd9de85d754aa41703389366588a2a4ea09082be65f2db",
@@ -168,8 +168,8 @@
     "targetHash": "0bf9b905010d22260ffb7b2981ea254a59c83b567c0738aa603b8172b0b3fc34"
   },
   "docs/project-structure.md": {
-    "sourceHash": "3553fe5c974dad30e6de19947ab54944ee58a5279269c22fe6d6cf507cdb15ba",
-    "targetHash": "b789de30246f9362cfe81c4d16b4da8ca9f5231852b3a7f0458fd488d188b1b4"
+    "sourceHash": "f05bb86d788933d35f84a356c4b658e8fc67138b985324fb6c5639b22f7455bd",
+    "targetHash": "c68b199422fe6399e748cea182ad6f7e458e72c99f3f70a643cf20f065fd0e1e"
   },
   "docs/translation.md": {
     "sourceHash": "48b3ab9a122eacf17884caa0e63027b1053f153b0f470e3f650b0f9cecb68aa2",

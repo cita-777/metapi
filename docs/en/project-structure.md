@@ -107,7 +107,7 @@ docs/
 ├── .vitepress/           # 文档站导航与主题配置
 ├── community/            # 社区贡献规范
 ├── en/                   # 发布到根路径的英文译文
-├── engineering/          # 工程漂移检查与已知技术债
+├── engineering/          # 本地检查与 CI
 ├── logos/                # 文档与 README 使用的 Logo 素材
 ├── public/               # 文档站公开静态资源
 ├── screenshots/          # 文档截图
