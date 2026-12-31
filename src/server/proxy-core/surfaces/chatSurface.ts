@@ -1,3 +1,4 @@
+import { createConversationAttemptLog } from './conversationAttemptLog.js';
 import { usesPlainApiKey } from '../originalContent.js';
 import { decideOriginalResponse, originalJsonFailure, responseDebugDecision, sendOriginalJson } from '../originalResponse.js';
 import { handleOriginalConversationStream } from './originalResponseStream.js';
@@ -6,22 +7,23 @@ import { runProxyBestEffort } from '../proxyAccounting.js';
 import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { withoutConnectionHeaders } from '../../shared/headers.js';
 import { isDeepStrictEqual, TextDecoder } from 'node:util';
-import { handleConversationFailure, type ConversationFailure } from './conversationFailure.js';
+import {
+  acquireConversationChannelLease,
+  handleConversationFailure,
+  handleDetectedConversationFailure,
+  handleUnavailableConversationChannel,
+  type ConversationFailure,
+} from './conversationFailure.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../../config.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
-import { reportProxyAllFailed } from '../../services/alertService.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import type { DownstreamFormat } from '../../transformers/shared/normalized.js';
 import { promoteRequiredEndpointCandidateAfterProtocolError } from '../../transformers/shared/endpointCompatibility.js';
 import { shouldForceResponsesUpstreamStream } from '../capabilities/responsesCompact.js';
 import { buildClaudeCountTokensUpstreamRequest, buildUpstreamEndpointRequest, hasAssistantToolCallHistory } from '../../services/upstreamRequestBuilder.js';
 import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
-import {
-  getUpstreamEndpointRuntimeStateSnapshot,
-  recordUpstreamEndpointFailure,
-  recordUpstreamEndpointSuccess,
-} from '../../services/upstreamEndpointRuntimeMemory.js';
+import { getUpstreamEndpointRuntimeStateSnapshot } from '../../services/upstreamEndpointRuntimeMemory.js';
 import {
   ensureModelAllowedForDownstreamKey,
   getDownstreamRoutingPolicy,
@@ -55,10 +57,7 @@ import { shouldAbortSameSiteEndpointFallback } from '../../services/proxyRetryPo
 import { applyOpenAiServiceTierPolicy, type ServiceTierPolicyResult } from '../serviceTierPolicy.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import {
-  acquireSurfaceChannelLease,
   bindSurfaceStickyChannel,
-  buildSurfaceConcurrencyBusyMessage,
-  finalizeRetryAsUpstreamFailure,
   getExpectedChatChoices,
   handleSurfaceStreamReadError,
   buildSurfaceStickySessionKey,
@@ -70,7 +69,6 @@ import {
   selectSurfaceChannelForAttempt,
   SurfaceEndpointError,
   trySurfaceOauthRefreshRecovery,
-  writeNoChannelProxyLog,
 } from './sharedSurface.js';
 import {
   buildSurfaceProviderHeaders,
@@ -79,17 +77,12 @@ import {
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
-  captureSurfaceProxyDebugSuccessResponseBody,
-  parseSurfaceProxyDebugTextPayload,
-  reserveSurfaceProxyDebugAttemptBase,
   safeInsertSurfaceProxyDebugAttempt,
-  safeUpdateSurfaceProxyDebugAttempt,
   safeUpdateSurfaceProxyDebugCandidates,
   safeUpdateSurfaceProxyDebugSelection,
   startSurfaceProxyDebugTrace,
 } from '../../services/proxyDebugTraceRuntime.js';
 import {
-  buildForcedChannelUnavailableMessage,
   withConversationProtocol,
   canRetryChannelSelection,
   getTesterForcedChannelId,
@@ -235,41 +228,13 @@ export async function handleChatSurfaceRequest(
     });
 
     if (!selected) {
-      if (lastRetryFailure) {
-        await reportProxyAllFailed({
-          model: requestedModel,
-          reason: lastRetryFailure.reason ?? `upstream returned HTTP ${lastRetryFailure.status}`,
-        });
-        await finalizeDebugFailure(
-          lastRetryFailure.status,
-          lastRetryFailure.payload,
-          lastRetryFailure.upstreamPath ?? null,
-        );
-        return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
-      }
-      const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId, downstreamPolicy.protocolRouting);
-      await writeNoChannelProxyLog({
-        warningScope: 'chat',
-        modelRequested: requestedModel,
-        downstreamPath,
-        errorMessage: noChannelMessage,
-        retryCount,
-        requestStartedAtMs,
-        isStream,
-        clientContext,
-        downstreamApiKeyId,
+      const failure = await handleUnavailableConversationChannel({
+        warningScope: 'chat', modelRequested: requestedModel, downstreamPath, retryCount, requestStartedAtMs,
+        isStream, clientContext, downstreamApiKeyId,
+        forcedChannelId, protocolRouting: downstreamPolicy.protocolRouting, previous: lastRetryFailure,
       });
-      await reportProxyAllFailed({
-        model: requestedModel,
-        reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
-      });
-      const payload = {
-        error: { message: noChannelMessage, type: 'server_error' as const },
-      };
-      await finalizeDebugFailure(503, payload, null);
-      return reply.code(503).send({
-        error: { message: noChannelMessage, type: 'server_error' },
-      });
+      await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
+      return reply.code(failure.status).send(failure.payload);
     }
 
     excludeChannelIds.push(selected.channel.id);
@@ -423,7 +388,10 @@ export async function handleChatSurfaceRequest(
         }
         return endpointStrategy.tryRecover(ctx, retry);
       });
-      const debugAttemptBase = reserveSurfaceProxyDebugAttemptBase(debugTrace, endpointCandidates.length);
+      const attempts = createConversationAttemptLog({
+        debugTrace, endpointCount: endpointCandidates.length, responseDecision,
+        memory: endpointRuntimeContext,
+      });
       return executeEndpointFlow({
         siteUrl: siteApiBaseUrl,
         disableCrossProtocolFallback: config.disableCrossProtocolFallback,
@@ -442,58 +410,10 @@ export async function handleChatSurfaceRequest(
           ctx.response.status,
           ctx.rawErrText || ctx.errText,
         ),
-        onAttemptFailure: async (ctx) => {
-          const memoryWrite = recordUpstreamEndpointFailure({
-            ...endpointRuntimeContext,
-            requestPath: ctx.request.path,
-            endpoint: ctx.request.endpoint,
-            status: ctx.response.status,
-            errorText: ctx.rawErrText,
-          });
-          await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
-            attemptIndex: debugAttemptBase + ctx.endpointIndex,
-            endpoint: ctx.request.endpoint,
-            requestPath: ctx.request.path,
-            targetUrl: ctx.targetUrl,
-            runtimeExecutor: ctx.request.runtime?.executor || 'default',
-            requestHeaders: ctx.request.headers,
-            requestBody: ctx.request.body,
-            responseStatus: ctx.response.status,
-            responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
-            responseBody: parseSurfaceProxyDebugTextPayload(ctx.rawErrText),
-            rawErrorText: ctx.rawErrText,
-            recoverApplied: ctx.recoverApplied === true,
-            downgradeDecision: false,
-            downgradeReason: null,
-            memoryWrite: responseDebugDecision(responseDecision(ctx.response, ctx.request.path), memoryWrite),
-          });
-        },
-        onAttemptSuccess: async (ctx) => {
+        onAttemptFailure: attempts.failed,
+        onAttemptSuccess: (ctx) => {
           expectedChoices = getExpectedChatChoices(ctx.request);
-          const memoryWrite = recordUpstreamEndpointSuccess({
-            ...endpointRuntimeContext,
-            requestPath: ctx.request.path,
-            endpoint: ctx.request.endpoint,
-          });
-          const decision = responseDecision(ctx.response, ctx.request.path);
-          const responseBody = decision.mode === 'original' ? null : await captureSurfaceProxyDebugSuccessResponseBody(debugTrace, ctx);
-          await safeInsertSurfaceProxyDebugAttempt(debugTrace, {
-            attemptIndex: debugAttemptBase + ctx.endpointIndex,
-            endpoint: ctx.request.endpoint,
-            requestPath: ctx.request.path,
-            targetUrl: ctx.targetUrl,
-            runtimeExecutor: ctx.request.runtime?.executor || 'default',
-            requestHeaders: ctx.request.headers,
-            requestBody: ctx.request.body,
-            responseStatus: ctx.response.status,
-            responseHeaders: buildSurfaceProxyDebugResponseHeaders(ctx.response),
-            responseBody,
-            rawErrorText: null,
-            recoverApplied: ctx.recoverApplied === true,
-            downgradeDecision: false,
-            downgradeReason: null,
-            memoryWrite: responseDebugDecision(decision, memoryWrite),
-          });
+          return attempts.succeeded(ctx);
         },
         shouldDowngrade: endpointStrategy.shouldDowngrade,
         onDowngrade: async (ctx) => {
@@ -501,11 +421,7 @@ export async function handleChatSurfaceRequest(
             currentEndpoint: ctx.request.endpoint,
             upstreamErrorText: ctx.rawErrText,
           });
-          await safeUpdateSurfaceProxyDebugAttempt(debugTrace, debugAttemptBase + ctx.endpointIndex, {
-            downgradeDecision: true,
-            downgradeReason: ctx.errText,
-            rawErrorText: ctx.rawErrText,
-          });
+          await attempts.downgraded(ctx);
           return failureToolkit.log({
             selected,
             modelRequested: requestedModel,
@@ -519,41 +435,18 @@ export async function handleChatSurfaceRequest(
       });
     };
     let startTime = Date.now();
-    const leaseResult = await acquireSurfaceChannelLease({
-      stickySessionKey,
-      selected,
+    const leaseResult = await acquireConversationChannelLease({
+      selected, stickySessionKey, requestedModel, retryCount, failureToolkit, previous: lastRetryFailure,
     });
     if (leaseResult.status === 'timeout') {
-      clearSurfaceStickyChannel({
-        stickySessionKey,
-        selected,
-      });
-      const busyMessage = buildSurfaceConcurrencyBusyMessage(leaseResult.scope || 'channel', leaseResult.waitMs);
-      await failureToolkit.log({
-        selected,
-        modelRequested: requestedModel,
-        status: 'failed',
-        httpStatus: 503,
-        latencyMs: leaseResult.waitMs,
-        errorMessage: busyMessage,
-        retryCount,
-      });
-      // 繁忙只说明没排上队，不盖掉之前通道返回的真实错误。
-      lastRetryFailure ??= {
-        status: 503,
-        payload: { error: { message: busyMessage, type: 'server_error' as const } },
-        reason: busyMessage,
-      };
+      const { failure } = leaseResult;
       if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+        lastRetryFailure = failure;
         retryCount += 1;
         continue;
       }
-      await finalizeDebugFailure(
-        lastRetryFailure.status,
-        lastRetryFailure.payload,
-        lastRetryFailure.upstreamPath ?? null,
-      );
-      return reply.code(lastRetryFailure.status).send(lastRetryFailure.payload);
+      await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
+      return reply.code(failure.status).send(failure.payload);
     }
     const channelLease = leaseResult.lease;
 
@@ -727,32 +620,17 @@ export async function handleChatSurfaceRequest(
           const latency = Date.now() - startTime;
           const failure = detectProxyFailure({ rawText, usage: parsedUsage });
           if (failure) {
-            clearSurfaceStickyChannel({
-              stickySessionKey,
-              selected,
-            });
-            const failureOutcome = await failureToolkit.handleDetectedFailure({
+            const result = await handleDetectedConversationFailure({
               ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
+              failureToolkit, stickySessionKey, forcedChannelId,
             });
-            const terminalFailureOutcome = failureOutcome.action === 'retry'
-              ? (canRetryChannelSelection(retryCount, forcedChannelId)
-                ? null
-                : finalizeRetryAsUpstreamFailure(failure.status, failure.reason))
-              : failureOutcome;
-            if (!terminalFailureOutcome) {
-              lastRetryFailure = {
-                ...finalizeRetryAsUpstreamFailure(failure.status, failure.reason),
-                upstreamPath: successfulUpstreamPath,
-              };
+            if (result.retry) {
+              lastRetryFailure = result.failure;
               retryCount += 1;
               continue;
             }
-            await finalizeDebugFailure(
-              terminalFailureOutcome.status,
-              terminalFailureOutcome.payload,
-              successfulUpstreamPath,
-            );
-            return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
+            await finalizeDebugFailure(result.failure.status, result.failure.payload, successfulUpstreamPath);
+            return reply.code(result.failure.status).send(result.failure.payload);
           }
 
           const streamResult = streamSession.consumeUpstreamFinalPayload(fallbackData, typeof fallbackData === 'string' ? fallbackData : '', streamResponse);
@@ -900,32 +778,17 @@ export async function handleChatSurfaceRequest(
       const failure = collected?.failure ?? detectProxyFailure({ rawText, usage: parsedUsage })
         ?? (original ? originalJsonFailure(upstreamData) : finalResponseFailure(upstreamData));
       if (failure) {
-        clearSurfaceStickyChannel({
-          stickySessionKey,
-          selected,
-        });
-        const failureOutcome = await failureToolkit.handleDetectedFailure({
+        const result = await handleDetectedConversationFailure({
           ...failureContext, failure, latencyMs: latency, parsedUsage, upstreamUsagePresent,
+          failureToolkit, stickySessionKey, forcedChannelId,
         });
-        const terminalFailureOutcome = failureOutcome.action === 'retry'
-          ? (canRetryChannelSelection(retryCount, forcedChannelId)
-            ? null
-            : finalizeRetryAsUpstreamFailure(failure.status, failure.reason))
-          : failureOutcome;
-        if (!terminalFailureOutcome) {
-          lastRetryFailure = {
-            ...finalizeRetryAsUpstreamFailure(failure.status, failure.reason),
-            upstreamPath: successfulUpstreamPath,
-          };
+        if (result.retry) {
+          lastRetryFailure = result.failure;
           retryCount += 1;
           continue;
         }
-        await finalizeDebugFailure(
-          terminalFailureOutcome.status,
-          terminalFailureOutcome.payload,
-          successfulUpstreamPath,
-        );
-        return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
+        await finalizeDebugFailure(result.failure.status, result.failure.payload, successfulUpstreamPath);
+        return reply.code(result.failure.status).send(result.failure.payload);
       }
       const downstreamResponse = original ? upstreamData : downstreamTransformer.serializeFinalResponse(
         isGeminiNativeRuntimePath(successfulUpstreamPath)
@@ -1095,29 +958,13 @@ export async function handleClaudeCountTokensSurfaceRequest(
     });
 
     if (!selected) {
-      const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId, downstreamPolicy.protocolRouting);
-      await writeNoChannelProxyLog({
-        warningScope: 'chat',
-        modelRequested: requestedModel,
-        downstreamPath,
-        errorMessage: noChannelMessage,
-        retryCount,
-        unloggedAttempts,
-        requestStartedAtMs,
-        isStream: false,
-        clientContext,
-        downstreamApiKeyId,
+      const failure = await handleUnavailableConversationChannel({
+        warningScope: 'chat', modelRequested: requestedModel, downstreamPath, retryCount, requestStartedAtMs,
+        isStream: false, unloggedAttempts, clientContext, downstreamApiKeyId,
+        forcedChannelId, protocolRouting: downstreamPolicy.protocolRouting,
       });
-      await reportProxyAllFailed({
-        model: requestedModel,
-        reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
-      });
-      await finalizeDebugFailure(503, {
-        error: { message: noChannelMessage, type: 'server_error' },
-      });
-      return reply.code(503).send({
-        error: { message: noChannelMessage, type: 'server_error' },
-      });
+      await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
+      return reply.code(failure.status).send(failure.payload);
     }
 
     excludeChannelIds.push(selected.channel.id);
@@ -1187,41 +1034,17 @@ export async function handleClaudeCountTokensSurfaceRequest(
     }
     const oauth = getOauthInfoFromAccount(selected.account);
     const startTime = Date.now();
-    const leaseResult = await acquireSurfaceChannelLease({
-      stickySessionKey,
-      selected,
+    const leaseResult = await acquireConversationChannelLease({
+      selected, stickySessionKey, requestedModel, retryCount, failureToolkit,
     });
     if (leaseResult.status === 'timeout') {
-      clearSurfaceStickyChannel({
-        stickySessionKey,
-        selected,
-      });
-      const busyMessage = buildSurfaceConcurrencyBusyMessage(leaseResult.scope || 'channel', leaseResult.waitMs);
-      await failureToolkit.log({
-        selected,
-        modelRequested: requestedModel,
-        status: 'failed',
-        httpStatus: 503,
-        latencyMs: leaseResult.waitMs,
-        errorMessage: busyMessage,
-        retryCount,
-      });
+      const { failure } = leaseResult;
       if (canRetryChannelSelection(retryCount, forcedChannelId)) {
         retryCount += 1;
         continue;
       }
-      await finalizeDebugFailure(503, {
-        error: {
-          message: busyMessage,
-          type: 'server_error',
-        },
-      });
-      return reply.code(503).send({
-        error: {
-          message: busyMessage,
-          type: 'server_error',
-        },
-      });
+      await finalizeDebugFailure(failure.status, failure.payload, failure.upstreamPath ?? null);
+      return reply.code(failure.status).send(failure.payload);
     }
     const channelLease = leaseResult.lease;
 
