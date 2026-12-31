@@ -56,7 +56,6 @@ import {
   checkCodexAccountKey,
   getExpectedCodexAccountId,
   getOauthInfoFromAccount,
-  type OauthInfo,
   OauthImportValidationError,
 } from './oauthAccount.js';
 import {
