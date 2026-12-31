@@ -801,7 +801,10 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           stream: isStreamAction,
         });
         const conversationFileSummary = summarizeConversationFileInputsInOpenAiBody(openAiBody);
-        const hasNonImageFileInput = conversationFileSummary.hasDocument;
+        const requestCapabilities = {
+          hasNonImageFileInput: conversationFileSummary.hasDocument,
+          conversationFileSummary,
+        };
         const endpointCandidates = await resolveUpstreamEndpointCandidates(
           {
             site: selected.site,
@@ -810,10 +813,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           actualModel,
           'openai',
           requestedModel,
-          {
-            hasNonImageFileInput,
-            conversationFileSummary,
-          },
+          requestCapabilities,
           { protocolRouting: policy.protocolRouting, protocolSupport: selected.protocolSupport },
         );
         const endpointRuntimeContext = {
@@ -823,10 +823,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
           modelName: actualModel,
           downstreamFormat: 'openai' as const,
           requestedModelHint: requestedModel,
-          requestCapabilities: {
-            hasNonImageFileInput,
-            conversationFileSummary,
-          },
+          requestCapabilities,
         };
         await safeUpdateSurfaceProxyDebugCandidates(debugTrace, {
           endpointCandidates,

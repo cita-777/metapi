@@ -10,6 +10,7 @@ import type { ProxyDebugTraceSession } from '../../services/proxyDebugTraceStore
 import {
   recordUpstreamEndpointFailure,
   recordUpstreamEndpointSuccess,
+  type EndpointRuntimeContext,
 } from '../../services/upstreamEndpointRuntimeMemory.js';
 import type {
   BuiltEndpointRequest,
@@ -18,12 +19,10 @@ import type {
 } from '../orchestration/endpointFlow.js';
 import { responseDebugDecision, type ResponseDecision } from '../originalResponse.js';
 
-type EndpointMemory = Omit<Parameters<typeof recordUpstreamEndpointSuccess>[0], 'requestPath' | 'endpoint'>;
-
 export function createConversationAttemptLog(input: {
   debugTrace: ProxyDebugTraceSession | null;
   endpointCount: number;
-  memory: EndpointMemory | null;
+  memory: EndpointRuntimeContext | null;
   responseDecision: (response: EndpointAttemptSuccessContext['response'], path: string) => ResponseDecision;
   requestBody?: (request: BuiltEndpointRequest) => unknown;
 }) {
