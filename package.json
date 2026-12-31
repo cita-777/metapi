@@ -188,8 +188,10 @@
     "@esbuild-kit/core-utils": {
       "esbuild": "$esbuild"
     },
-    "app-builder-lib": {
-      "tar": "$tar"
+    "tar@7": "$tar",
+    "semver@>=7 <7.8.6": "^7.8.6",
+    "@fastify/static": {
+      "glob": "^15.0.20"
     },
     "mermaid": {
       "katex": "^0.18.10"
