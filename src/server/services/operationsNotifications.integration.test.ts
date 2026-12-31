@@ -1,27 +1,41 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { EventEmitter, once } from 'node:events';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
-const smtp = vi.hoisted(()=>vi.fn().mockResolvedValue({accepted:['local@example.test']}));
-vi.mock('nodemailer',()=>({default:{createTransport:()=>({sendMail:smtp})}}));
-let database:typeof import('../db/index.js');let config:typeof import('../config.js')['config'];let observer:typeof import('./balanceNotificationService.js');let notifications:typeof import('./notifyService.js');let alerts:typeof import('./alertService.js');let server:Server;const base={url:''};const received:Array<{path:string;body:string}>=[];const originalDataDir=process.env.DATA_DIR;
-beforeAll(async()=>{
-  process.env.DATA_DIR=mkdtempSync(join(tmpdir(),'metapi-operations-notify-'));await import('../db/migrate.js');database=await import('../db/index.js');config=(await import('../config.js')).config;observer=await import('./balanceNotificationService.js');notifications=await import('./notifyService.js');alerts=await import('./alertService.js');
+const smtp = vi.hoisted(() => vi.fn().mockResolvedValue({ accepted: ['local@example.test'] }));
+vi.mock('nodemailer', () => ({ default: { createTransport: () => ({ sendMail: smtp }) } }));
+let database: Awaited<ReturnType<typeof migrateTestDb>>;
+let config: typeof import('../config.js')['config'];
+let observer: typeof import('./balanceNotificationService.js');
+let notifications: typeof import('./notifyService.js');
+let alerts: typeof import('./alertService.js');
+let server: Server;
+const base = { url: '' };
+const received: Array<{ path: string; body: string }> = [];
+
+beforeAll(async () => {
+  database = await migrateTestDb();
+  config = (await import('../config.js')).config;
+  observer = await import('./balanceNotificationService.js');
+  notifications = await import('./notifyService.js');
+  alerts = await import('./alertService.js');
   server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
       const path = request.url ?? '';
       received.push({ path, body: Buffer.concat(chunks).toString() });
+      if (path === '/lost') return response.destroy();
       const status = /^\/(307|308)(?:\/|$)/.exec(path)?.[1];
       if (status) {
         response.writeHead(Number(status), { location: '/delivered' });
         return response.end();
       }
       response.setHeader('content-type', 'application/json');
-      response.statusCode = path === '/fail' ? 503 : 200;
+      if (path === '/fail') response.statusCode = 503;
+      if (path === '/reject') response.statusCode = 400;
+      if (path === '/timeout') response.statusCode = 408;
       response.end(JSON.stringify({ ok: true }));
     });
   });
@@ -35,7 +49,10 @@ beforeEach(async()=>{
   Object.assign(config,{notifyEnabled:true,notifyErrors:true,notifyBalance:true,notifyBalanceThresholdUsd:1,notifyCooldownSec:0,webhookEnabled:true,webhookUrl:`${base.url}/webhook`,barkEnabled:false,serverChanEnabled:false,telegramEnabled:false,smtpEnabled:false});
   await db.insert(schema.sites).values({id:1,name:'local site',url:'https://local.example',platform:'new-api'}).run();await db.insert(schema.accounts).values({id:1,siteId:1,accessToken:'fixture-secret',username:'local user',identityRevision:1}).run();
 });
-afterAll(async()=>{await new Promise<void>((resolve,reject)=>server.close((error)=>error?reject(error):resolve()));if(originalDataDir===undefined){delete process.env.DATA_DIR;return;}process.env.DATA_DIR=originalDataDir;});
+afterAll(async () => {
+  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+});
+
 const account=async()=>{const row:typeof database.schema.accounts.$inferSelect|undefined=await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id,1)).get();if(!row)throw new Error('missing account');return row;};
 
 describe('automatic and manual notifications',()=>{
@@ -68,6 +85,104 @@ describe('automatic and manual notifications',()=>{
     await observer.observeAccountBalance(row,'site',{currency:'USD',balance:2,used:0,quota:2});await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0.2,used:0,quota:2});expect(received).toHaveLength(2);
     await database.db.update(database.schema.accounts).set({identityRevision:2}).where(eq(database.schema.accounts.id,1)).run();config.notifyBalanceThresholdUsd=3;await observer.observeAccountBalance(row,'site',{currency:'USD',balance:0,used:0,quota:0});expect(received).toHaveLength(2);
   });
+  it.each([['/lost', 1], ['/fail', 1], ['/timeout', 1], ['/reject', 2]])(
+    '低余额提醒只在明确拒绝后允许下次观测补发（%s）', async (path, attempts) => {
+      const row = await account();
+      config.webhookUrl = base.url + path;
+      const observation = { currency: 'USD' as const, balance: 0.5, used: 0, quota: 1 };
+      await observer.observeAccountBalance(row, 'site', observation);
+      config.webhookUrl = base.url + '/webhook';
+      await observer.observeAccountBalance(row, 'site', observation);
+      expect(received).toHaveLength(attempts);
+      expect(await database.db.select().from(database.schema.events).all()).toHaveLength(1);
+      await observer.observeAccountBalance(row, 'site', { ...observation, balance: 2 });
+      await observer.observeAccountBalance(row, 'site', observation);
+      expect(received).toHaveLength(attempts + 1);
+    },
+  );
+
+  it('相同时间戳下，前一次迟到的成功回执也不能覆盖新一次低余额提醒', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const row = await account();
+    const observe = (balance: number) =>
+      observer.observeAccountBalance(row, 'site', { currency: 'USD', balance, used: 0, quota: 2 });
+    const gate = new EventEmitter();
+    const started = once(gate, 'started');
+    smtp.mockImplementationOnce(() => {
+      const receipt = once(gate, 'delivered');
+      gate.emit('started');
+      return receipt;
+    });
+    Object.assign(config, {
+      webhookEnabled: false, smtpEnabled: true, smtpHost: 'localhost', smtpPort: 25,
+      smtpFrom: 'from@example.test', smtpTo: 'local@example.test',
+    });
+    const first = observe(0.5);
+    try {
+      await started;
+      await observe(2);
+      Object.assign(config, { smtpEnabled: false, webhookEnabled: true, webhookUrl: base.url + '/reject' });
+      await observe(0.5);
+    } finally {
+      gate.emit('delivered');
+      await first;
+    }
+    config.webhookUrl = base.url + '/webhook';
+    await observe(0.5);
+    expect(received.map(request => request.path)).toEqual(['/reject', '/webhook']);
+    expect(await database.db.select().from(database.schema.events).all()).toHaveLength(2);
+  });
+
+  it('余额提醒不修改账号，即使并发观测或余额恢复', async () => {
+    const { db, schema } = database;
+    const row = await account();
+    const observe = (balance: number) =>
+      observer.observeAccountBalance(row, 'site', { currency: 'USD', balance, used: 0, quota: 2 });
+    await db.run(sql`CREATE TRIGGER reject_touch BEFORE UPDATE ON accounts BEGIN SELECT RAISE(ABORT, 'unrelated account write'); END`);
+    try {
+      await Promise.all(Array.from({ length: 8 }, () => observe(0.5)));
+      await observe(0.3);
+      await observe(2);
+      await observe(0.4);
+      expect(received).toHaveLength(2);
+      expect(await account()).toEqual(row);
+      expect(await db.select().from(schema.events).all()).toHaveLength(2);
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_touch`);
+    }
+  });
+
+  it('恢复备份后账号编号和代次复用，旧凭据的观测不能给新账号发提醒', async () => {
+    const { db, schema } = database;
+    const stale = await account();
+    await db.update(schema.accounts).set({ accessToken: 'new-fixture' }).where(eq(schema.accounts.id, stale.id)).run();
+    const observation = { currency: 'USD' as const, balance: 0.5, used: 0, quota: 2 };
+    await observer.observeAccountBalance(stale, 'site', observation);
+    expect(received).toHaveLength(0);
+    expect(await db.select().from(schema.events).all()).toHaveLength(0);
+    expect(await db.select().from(schema.settings).all()).toHaveLength(0);
+    await observer.observeAccountBalance(await account(), 'site', observation);
+    expect(received).toHaveLength(1);
+  });
+
+  it('事件写入失败时回滚低余额标记，下一次余额观测仍能提醒', async () => {
+    const { db, schema } = database;
+    const row = await account();
+    const observation = { currency: 'USD' as const, balance: 0.5, used: 0, quota: 1 };
+    await db.run(sql`CREATE TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'fail'); END`);
+    try {
+      await expect(observer.observeAccountBalance(row, 'site', observation)).rejects.toThrow();
+      expect(received).toHaveLength(0);
+      expect(await db.select().from(schema.settings).where(eq(schema.settings.key, 'balance_alert_state:1')).get()).toBeUndefined();
+    } finally {
+      await db.run(sql`DROP TRIGGER reject_event`);
+    }
+    await Promise.all(Array.from({ length: 5 }, () => observer.observeAccountBalance(row, 'site', observation)));
+    expect(received).toHaveLength(1);
+    expect(await db.select().from(schema.events).all()).toHaveLength(1);
+  });
+
   it('timestamps a low-balance event at observation even if the transaction finishes later', async ({ onTestFinished }) => {
     config.notifyEnabled = false;
     const row = await account();

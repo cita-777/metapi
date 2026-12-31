@@ -156,9 +156,9 @@ export async function sendDailyManualCheckinReminder(now = new Date()): Promise<
   const day = range.localDay;
   if (!await claimDailyReminder(day)) return;
 
-  // Keep the claim on uncertain delivery; release it only if no channel delivered.
   const delivery = await sendNotification(`人工签到提醒（${day}）`, buildReminderBody(waiting), 'info', { bypassThrottle: true });
-  if (delivery.succeeded === 0) {
+  // 没有投递或全部明确拒绝，才允许当天再次提醒。
+  if (delivery.succeeded === 0 && !delivery.unconfirmedChannels?.length) {
     await db.update(schema.settings).set({ value: null }).where(and(
       eq(schema.settings.key, reminderSettingKey), eq(schema.settings.value, JSON.stringify(day)),
     )).run();
