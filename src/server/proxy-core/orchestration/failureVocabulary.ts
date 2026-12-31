@@ -1,5 +1,5 @@
 // 重试分类、路由健康分类与端点回退错误选择共用的失败词汇表。
-export const MODEL_UNSUPPORTED_PATTERNS: RegExp[] = [
+const MODEL_UNSUPPORTED_PATTERNS: RegExp[] = [
   /当前\s*api\s*不支持所选模型/i,
   /不支持所选模型/i,
   /不支持.*模型/i,
